@@ -9,8 +9,10 @@ use super::bitbucket_dc_parse::{
 use crate::error::CliError;
 use crate::forge::auth::require_auth;
 use crate::forge::http::{
-    api_base_override, git_checkout_head_branch, json_escape, url_encode, ForgeHttpClient, JsonExt,
+    api_base_override, fetch_paginated_dc_values, git_checkout_head_branch, json_escape,
+    set_query_param, url_encode, ForgeHttpClient, JsonExt, MAX_LIST_LIMIT, MAX_PAGINATION_PAGES,
 };
+use crate::forge::http_paginate::extract_bitbucket_dc_next_start;
 use crate::forge::{
     require_capability, require_planned_op_capability, validate_branch_name, validate_line_number,
     validate_list_state, validate_pr_number, validate_review_path, validate_thread_id,
@@ -109,10 +111,27 @@ impl ForgeAdapter for BitbucketDataCenterAdapter {
             "merged" => "MERGED",
             _ => "ALL",
         };
-        let url = format!("{base}/pull-requests?state={dc_state}&limit={limit}");
-        let val = Self::client().get_json(&url, Some(&auth), &[], "bitbucket-dc")?;
-        let mut items = parse_dc_pr_list(&val);
-        filters.apply_to_summaries(&mut items, SummaryFilterOptions::STANDARD);
+        let page_limit = limit.clamp(1, 100);
+        let url = format!("{base}/pull-requests?state={dc_state}&limit={page_limit}");
+        let mut items = Vec::new();
+        let mut next_url = Some(url);
+        let mut pages = 0usize;
+        while let Some(page_url) = next_url.take() {
+            if pages >= MAX_PAGINATION_PAGES || items.len() >= limit {
+                break;
+            }
+            pages = pages.saturating_add(1);
+            let val = Self::client().get_json(&page_url, Some(&auth), &[], "bitbucket-dc")?;
+            let mut page_items = parse_dc_pr_list(&val);
+            filters.apply_to_summaries(&mut page_items, SummaryFilterOptions::STANDARD);
+            items.extend(page_items);
+            if items.len() >= limit {
+                break;
+            }
+            if let Some(next_start) = extract_bitbucket_dc_next_start(&val) {
+                next_url = Some(set_query_param(&page_url, "start", &next_start.to_string()));
+            }
+        }
         items.truncate(limit);
         Ok(items)
     }
@@ -180,8 +199,17 @@ impl ForgeAdapter for BitbucketDataCenterAdapter {
         }
         let root = Self::root_base_url(target)?;
         let url = format!("{root}/rest/build-status/1.0/commits/{}", view.head_oid);
-        let val = Self::client().get_json(&url, Some(&auth), &[], "bitbucket-dc")?;
-        let mut checks = parse_dc_statuses(&val);
+        let vals = fetch_paginated_dc_values(
+            &Self::client(),
+            &url,
+            Some(&auth),
+            &[],
+            "bitbucket-dc",
+            MAX_LIST_LIMIT,
+        )?;
+        let mut obj = std::collections::BTreeMap::new();
+        obj.insert("values".to_owned(), Value::Array(vals));
+        let mut checks = parse_dc_statuses(&Value::Object(obj));
         if required_only {
             checks.retain(|c| c.required == Some(true));
         }
@@ -453,13 +481,17 @@ impl ForgeAdapter for BitbucketDataCenterAdapter {
         let auth = require_auth(ForgeKind::BitbucketDataCenter, host)?;
         let base = Self::repo_base_url(target)?;
         let pr_val = self.fetch_pr_raw(target, number)?;
-        let act_val = Self::client().get_json(
+        let act_vals = fetch_paginated_dc_values(
+            &Self::client(),
             &format!("{base}/pull-requests/{number}/activities"),
             Some(&auth),
             &[],
             "bitbucket-dc",
+            MAX_LIST_LIMIT,
         )?;
-        Ok(parse_dc_reviews(&pr_val, &act_val))
+        let mut act_obj = std::collections::BTreeMap::new();
+        act_obj.insert("values".to_owned(), Value::Array(act_vals));
+        Ok(parse_dc_reviews(&pr_val, &Value::Object(act_obj)))
     }
 
     fn reply_thread(

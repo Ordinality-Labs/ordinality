@@ -6,9 +6,14 @@ use pqvcs_kernel::json::JsonValue as Value;
 use crate::error::CliError;
 use crate::forge::auth::ForgeAuth;
 use crate::forge::gitlab_parse::{parse_mr_checks_json, parse_mr_list_json, parse_mr_view_json};
-use crate::forge::gitlab_reviews::parse_gitlab_reviews;
+use crate::forge::gitlab_reviews::{
+    extract_gitlab_id, extract_gitlab_job_id_from_url, parse_gitlab_approvals_json,
+    parse_gitlab_discussions_json,
+};
 use crate::forge::http::{
-    api_base_override, git_checkout_head_branch, json_escape, url_encode, ForgeHttpClient, JsonExt,
+    api_base_override, fetch_paginated_link_array, git_checkout_head_branch, json_escape,
+    parse_next_page_header, set_query_param, url_encode, ForgeHttpClient, JsonExt, MAX_LIST_LIMIT,
+    MAX_PAGINATION_PAGES,
 };
 use crate::forge::{
     validate_branch_name, validate_line_number, validate_list_state, validate_pr_number,
@@ -62,17 +67,33 @@ pub(crate) fn list(
     if let Some(search) = filters.search.as_deref() {
         url.push_str(&format!("&search={}", url_encode(search)));
     }
-    let resp = ForgeHttpClient.request(
-        "GET",
-        &url,
-        Some(auth),
-        None,
-        None,
-        Some("application/json"),
-        &[],
-    )?;
-    resp.ensure_success("gitlab")?;
-    let mut items = parse_mr_list_json(&resp.body)?;
+    let mut items = Vec::new();
+    let mut next_url = Some(url);
+    let mut pages = 0usize;
+    while let Some(page_url) = next_url.take() {
+        if pages >= MAX_PAGINATION_PAGES || items.len() >= limit {
+            break;
+        }
+        pages = pages.saturating_add(1);
+        let resp = ForgeHttpClient.request(
+            "GET",
+            &page_url,
+            Some(auth),
+            None,
+            None,
+            Some("application/json"),
+            &[],
+        )?;
+        resp.ensure_success("gitlab")?;
+        let page_items = parse_mr_list_json(&resp.body)?;
+        items.extend(page_items);
+        if items.len() >= limit {
+            break;
+        }
+        if let Some(next_page) = parse_next_page_header(&resp.headers) {
+            next_url = Some(set_query_param(&page_url, "page", &next_page.to_string()));
+        }
+    }
     items.truncate(limit);
     Ok(items)
 }
@@ -143,7 +164,8 @@ pub(crate) fn checks(
 ) -> Result<Vec<CheckStatus>, CliError> {
     target.validate()?;
     validate_pr_number(number)?;
-    let url = format!("{}/merge_requests/{number}", project_api_base(target));
+    let base = project_api_base(target);
+    let url = format!("{base}/merge_requests/{number}");
     let resp = ForgeHttpClient.request(
         "GET",
         &url,
@@ -154,7 +176,32 @@ pub(crate) fn checks(
         &[],
     )?;
     resp.ensure_success("gitlab")?;
-    let mut checks = parse_mr_checks_json(&resp.body)?;
+    let mut checks = if let Ok(mr_val) = crate::forge::parse_forge_json(&resp.body)
+        && let Some(pipeline) = mr_val
+            .get("head_pipeline")
+            .or_else(|| mr_val.get("pipeline"))
+            .and_then(Value::as_object)
+        && pipeline
+            .get("jobs")
+            .and_then(Value::as_array)
+            .is_none_or(<[Value]>::is_empty)
+        && let Some(pipeline_id) = extract_gitlab_id(pipeline)
+    {
+        let jobs_url = format!("{base}/pipelines/{pipeline_id}/jobs?per_page=100");
+        match fetch_paginated_link_array(
+            &ForgeHttpClient,
+            &jobs_url,
+            Some(auth),
+            &[],
+            "gitlab",
+            MAX_LIST_LIMIT,
+        ) {
+            Ok(jobs) if !jobs.is_empty() => parse_gitlab_job_values(&jobs, &pipeline_id),
+            _ => parse_mr_checks_json(&resp.body)?,
+        }
+    } else {
+        parse_mr_checks_json(&resp.body)?
+    };
     if required_only {
         checks.retain(|c| c.required != Some(false));
     }
@@ -481,17 +528,43 @@ pub(crate) fn reviews(
     } else {
         "{}".to_owned()
     };
-    let disc_resp = ForgeHttpClient.request(
-        "GET",
-        &format!("{base}/merge_requests/{number}/discussions"),
-        Some(auth),
-        None,
-        None,
-        Some("application/json"),
-        &[],
-    )?;
-    disc_resp.ensure_success("gitlab")?;
-    parse_gitlab_reviews(&approvals_json, &disc_resp.body)
+    let (review_decision, reviews) = parse_gitlab_approvals_json(&approvals_json)?;
+    let mut comments = Vec::new();
+    let mut threads = Vec::new();
+    let mut next_url = Some(format!(
+        "{base}/merge_requests/{number}/discussions?per_page=100"
+    ));
+    let mut pages = 0usize;
+    while let Some(page_url) = next_url.take() {
+        if pages >= MAX_PAGINATION_PAGES
+            || comments.len().saturating_add(threads.len()) >= MAX_LIST_LIMIT
+        {
+            break;
+        }
+        pages = pages.saturating_add(1);
+        let disc_resp = ForgeHttpClient.request(
+            "GET",
+            &page_url,
+            Some(auth),
+            None,
+            None,
+            Some("application/json"),
+            &[],
+        )?;
+        disc_resp.ensure_success("gitlab")?;
+        let (page_comments, page_threads) = parse_gitlab_discussions_json(&disc_resp.body)?;
+        comments.extend(page_comments);
+        threads.extend(page_threads);
+        if let Some(next_page) = parse_next_page_header(&disc_resp.headers) {
+            next_url = Some(set_query_param(&page_url, "page", &next_page.to_string()));
+        }
+    }
+    Ok(ReviewFeedback {
+        review_decision,
+        reviews,
+        comments,
+        threads,
+    })
 }
 
 pub(crate) fn reply_thread(
@@ -573,4 +646,47 @@ pub(crate) fn merge(
     );
     let _ = ForgeHttpClient.put_json(&url, Some(auth), &payload, &[], "gitlab")?;
     Ok(())
+}
+
+fn parse_gitlab_job_values(jobs: &[Value], pipeline_id: &str) -> Vec<CheckStatus> {
+    let mut out = Vec::with_capacity(jobs.len());
+    for job in jobs {
+        let Some(job_obj) = job.as_object() else {
+            continue;
+        };
+        let raw_state = job_obj
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let bucket = match raw_state.to_ascii_lowercase().as_str() {
+            "success" | "passed" | "manual" => "pass",
+            "failed" | "error" => "fail",
+            "skipped" => "skipping",
+            "canceled" | "cancelled" => "cancel",
+            _ => "pending",
+        };
+        let url = job_obj
+            .get("web_url")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let job_id = extract_gitlab_id(job_obj).or_else(|| extract_gitlab_job_id_from_url(&url));
+        out.push(CheckStatus {
+            name: job_obj
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("job")
+                .to_owned(),
+            state: raw_state.to_ascii_uppercase(),
+            bucket: bucket.to_owned(),
+            url,
+            job_id,
+            run_id: Some(pipeline_id.to_owned()),
+            required: job_obj
+                .get("allow_failure")
+                .and_then(Value::as_bool)
+                .map(|allow_failure| !allow_failure),
+        });
+    }
+    out
 }
