@@ -89,7 +89,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord verify` | Verify the entire repository history and Git bridge records offline. |
 | `ord provenance` | Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline). |
 | `ord who` | Show this computer's device key, or who changed a path. |
-| `ord key` | Export, list, label, rotate, revoke, and manage local trust and team manifests for signer keys (`export`, `export-manifest`, `import`, `list`, `label`, `trust`, `untrust`, `rotate`, `revoke`). |
+| `ord key` | Export, list, label, rotate, revoke, back up, restore, and manage local trust and team manifests for signer keys (`export`, `export-manifest`, `import`, `list`, `label`, `trust`, `untrust`, `rotate`, `revoke`, `backup`, `restore`). |
 
 ### Inspection and Git colocation
 
@@ -110,6 +110,6 @@ history editing, agent attribution, portable proofs, and Git colocation.
 
 ### Hidden and compatibility commands (`ord help --all`)
 
-- `ord hosted` — hidden from default `ord --help` unless built with `--features hosted-client`; always accessible via `ord hosted --help` and `ord help --all`. Manages local enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync over TLS 1.3 (`preview`, `enroll`, `unenroll`, `status`, `trust-publisher`, `policy-import`, `disable-sync`, `enable-sync`, and with `--features hosted-client`: `login`, `policy-pull`, `proof-push`, `sync-status`).
+- `ord hosted` — hidden from default `ord --help` unless built with `--features hosted-client`; always accessible via `ord hosted --help` and `ord help --all`. Manages local enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync over TLS 1.3 (`preview`, `enroll`, `unenroll`, `logout`, `status`, `trust-publisher`, `policy-import`, `disable-sync`, `enable-sync`, and with `--features hosted-client`: `login`, `policy-pull`, `proof-push`, `sync-status`).
 - `ord sparse` — deprecated hidden compatibility shim forwarding to `ord git sparse <init|set|add|list|disable>`.
 - `ord rehearse pr` — deprecated hidden compatibility shim forwarding to `ord pr view`.

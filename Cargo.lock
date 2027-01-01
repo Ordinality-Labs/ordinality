@@ -1019,6 +1019,7 @@ dependencies = [
  "pqvcs-kernel-store",
  "pqvcs-kernel-test-support",
  "pqvcs-keystore",
+ "zeroize",
 ]
 
 [[package]]
@@ -1273,6 +1274,8 @@ dependencies = [
 name = "pqvcs-keystore"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
+ "hex",
  "libc",
  "pqvcs-kernel",
  "pqvcs-platform-signers",

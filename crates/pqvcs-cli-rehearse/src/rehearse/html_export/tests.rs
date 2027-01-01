@@ -449,3 +449,51 @@ fn html_enforces_flat_cobalt_tokens_a11y_and_keyboard_controls() {
         "stylesheet must not contain CSS transitions"
     );
 }
+
+#[test]
+fn html_includes_svg_export_and_sidebar_candidate_jump_controls() {
+    let html = render_html(&sample_plan_rehearsal());
+    assert!(
+        html.contains(
+            "<button id=\"export-svg\" type=\"button\" class=\"ctrl-btn\" title=\"Download standalone SVG\" aria-label=\"Download standalone SVG\">SVG</button>"
+        ),
+        "topbar must render enabled #export-svg button"
+    );
+    assert!(
+        html.contains("function buildStandaloneSvgCss(tok)")
+            && html.contains("function exportStandaloneSvg()"),
+        "script_views must define standalone SVG export helpers"
+    );
+    assert!(
+        html.contains("ordinality-rehearsal-graph.svg"),
+        "standalone SVG export must download ordinality-rehearsal-graph.svg"
+    );
+    assert!(
+        html.contains("function selectCandidate(idx)")
+            && html.contains("data-jump-cand=")
+            && html.contains("cand-jump-btn")
+            && html.contains("neighbor-jump-btn")
+            && html.contains("e.target.closest(\"[data-jump-cand]\")"),
+        "sidebar must render data-jump-cand buttons with delegated #detail-body navigation"
+    );
+
+    let empty = Rehearsal {
+        base: BasePin {
+            head: "sha384:0000".to_owned(),
+            tree: "sha384:1111".to_owned(),
+        },
+        completion: Completion::Complete,
+        cap_bytes: 1 << 20,
+        candidates: vec![],
+        pairs: vec![],
+        groups: None,
+        graph: None,
+        waves: None,
+    };
+    let empty_html = render_html(&empty);
+    assert!(
+        empty_html.contains("id=\"export-svg\"")
+            && empty_html.contains("Download standalone SVG\" disabled>SVG</button>"),
+        "#export-svg must be disabled when no candidates exist"
+    );
+}

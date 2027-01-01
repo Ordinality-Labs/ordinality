@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod redo;
 pub mod undo;
+pub(crate) mod undo_hunks;
 pub mod undo_revision;
 pub mod undo_run;
 pub(crate) mod undo_selective;

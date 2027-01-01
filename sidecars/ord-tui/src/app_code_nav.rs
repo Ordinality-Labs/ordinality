@@ -3,7 +3,8 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::app::{App, PaneFocus, Tab};
+use crate::app::{App, PaneFocus, Tab, TabLoadState};
+use crate::model::BlameLine;
 use crate::pane_search::{find_matches_in_lines, PaneSearchState, SearchMatch};
 
 /// Horizontal scroll column step for `h`/`l` and `Left`/`Right` in code views.
@@ -224,6 +225,8 @@ impl App {
         }
         if tab == Tab::Diff {
             self.sync_diff_focused_hunk_to_scroll();
+        } else if tab == Tab::Blame && !self.blame.lines.is_empty() {
+            self.blame_line_selected = m.line.min(self.blame.lines.len().saturating_sub(1));
         }
 
         if !self.wrap_code && !is_split_diff && matches!(tab, Tab::Diff | Tab::Blame) {
@@ -305,6 +308,8 @@ impl App {
         self.resync_diff_scroll_after_wrap_toggle();
         if self.active_tab == Tab::Diff {
             self.refresh_pane_search_on_content_change(Tab::Diff);
+        } else if self.active_tab == Tab::Blame {
+            self.ensure_blame_line_visible();
         }
     }
 
@@ -315,6 +320,175 @@ impl App {
         self.resync_diff_scroll_after_wrap_toggle();
         self.refresh_pane_search_on_content_change(Tab::Diff);
         self.set_info(format!("diff layout: {}", self.diff_layout.label()));
+    }
+
+    /// Returns the currently selected blame line in the right pane, if any.
+    pub fn selected_blame_line(&self) -> Option<&BlameLine> {
+        self.blame.lines.get(self.blame_line_selected)
+    }
+
+    pub(crate) fn is_blame_right_focused(&self) -> bool {
+        self.active_tab == Tab::Blame && self.focused_pane == PaneFocus::Right
+    }
+
+    pub(crate) fn move_blame_line_by(&mut self, delta: isize) {
+        let len = self.blame.lines.len();
+        if len == 0 {
+            self.blame_line_selected = 0;
+            self.blame_scroll = 0;
+            return;
+        }
+        let max_idx = len - 1;
+        let current = self.blame_line_selected.min(max_idx);
+        let next = if delta >= 0 {
+            current.saturating_add(delta as usize).min(max_idx)
+        } else {
+            current.saturating_sub(delta.unsigned_abs())
+        };
+        self.blame_line_selected = next;
+        self.ensure_blame_line_visible();
+    }
+
+    pub(crate) fn half_page_blame_line_by(&mut self, delta: isize) {
+        let len = self.blame.lines.len();
+        if len == 0 {
+            self.blame_line_selected = 0;
+            self.blame_scroll = 0;
+            return;
+        }
+        let scroll_delta = u16::try_from(delta.unsigned_abs()).unwrap_or(u16::MAX);
+        if delta >= 0 {
+            let max_scroll = self.max_pane_scroll(PaneFocus::Right);
+            self.blame_scroll = self
+                .blame_scroll
+                .saturating_add(scroll_delta)
+                .min(max_scroll);
+        } else {
+            let cached_max = self.cached_pane_max_scroll(PaneFocus::Right);
+            let clamped = cached_max.map_or(self.blame_scroll, |max| self.blame_scroll.min(max));
+            self.blame_scroll = clamped.saturating_sub(scroll_delta);
+        }
+        self.move_blame_line_by(delta);
+    }
+
+    pub(crate) fn jump_blame_line_top(&mut self) {
+        self.blame_line_selected = 0;
+        self.blame_scroll = 0;
+    }
+
+    pub(crate) fn jump_blame_line_bottom(&mut self) {
+        let len = self.blame.lines.len();
+        if len == 0 {
+            self.blame_line_selected = 0;
+            self.blame_scroll = 0;
+            return;
+        }
+        self.blame_line_selected = len - 1;
+        self.ensure_blame_line_visible();
+    }
+
+    pub(crate) fn ensure_blame_line_visible(&mut self) {
+        let len = self.blame.lines.len();
+        if len == 0 {
+            self.blame_line_selected = 0;
+            self.blame_scroll = 0;
+            return;
+        }
+        let selected = self.blame_line_selected.min(len - 1);
+        self.blame_line_selected = selected;
+        let viewport = usize::from(self.viewport_height.get().max(1));
+        let (line_start, line_end, max_scroll) = if self.wrap_code {
+            let lines = crate::ui_blame::render_blame_lines(&self.blame, None, &self.theme);
+            let width = self.diff_right_pane_inner_width();
+            let prefix = selected.min(lines.len());
+            let start = crate::ui_modals::wrapped_lines_rows(&lines[..prefix], width);
+            let line_rows = lines.get(prefix).map_or(1, |line| {
+                crate::ui_modals::wrapped_lines_rows(std::slice::from_ref(line), width).max(1)
+            });
+            let total = start.saturating_add(crate::ui_modals::wrapped_lines_rows(
+                &lines[prefix..],
+                width,
+            ));
+            let max_s = total.saturating_sub(viewport).min(usize::from(u16::MAX));
+            (start, start.saturating_add(line_rows), max_s)
+        } else {
+            let max_s = usize::from(self.max_pane_scroll(PaneFocus::Right));
+            (selected, selected.saturating_add(1), max_s)
+        };
+        let cur = usize::from(self.blame_scroll).min(max_scroll);
+        let next_scroll = if line_start < cur {
+            line_start.min(max_scroll)
+        } else if line_end > cur.saturating_add(viewport) {
+            line_end.saturating_sub(viewport).min(max_scroll)
+        } else {
+            cur
+        };
+        self.blame_scroll = u16::try_from(next_scroll).unwrap_or(u16::MAX);
+    }
+
+    pub(crate) fn activate_selected_blame(&mut self) {
+        if self.focused_pane == PaneFocus::Left {
+            if !self.blame.lines.is_empty() {
+                self.focused_pane = PaneFocus::Right;
+            }
+            return;
+        }
+        if let Some(line) = self.selected_blame_line()
+            && !line.revision.is_empty()
+        {
+            let rev_id = line.revision.clone();
+            let label = format!("revision {}", crate::model::short_id(&rev_id, 12));
+            self.active_tab = Tab::Diff;
+            self.focused_pane = PaneFocus::Left;
+            self.clear_cached_pane_scroll_bounds();
+            self.request_diff(Some(rev_id), None, label);
+        }
+    }
+
+    pub(crate) fn open_blame_for_selected_status(&mut self) {
+        if self.active_tab == Tab::Status
+            && let Some(change) = self.selected_status_change()
+        {
+            let path = change.path.clone();
+            self.active_tab = Tab::Blame;
+            self.focused_pane = PaneFocus::Left;
+            self.blame_line_selected = 0;
+            self.blame_scroll = 0;
+            self.clear_cached_pane_scroll_bounds();
+            self.request_blame(&path);
+            if matches!(
+                self.tab_states[Tab::Blame.index()],
+                TabLoadState::Unloaded | TabLoadState::Dirty
+            ) {
+                self.blame_override_path = Some(path);
+                self.refresh_tab(Tab::Blame);
+            } else {
+                let filtered = self.filtered_blame_file_indices();
+                if let Some(pos) = filtered
+                    .iter()
+                    .position(|&raw_idx| self.files.files[raw_idx] == path)
+                {
+                    self.blame_file_selected = pos;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn open_evolog_for_selected_log(&mut self) {
+        let rev_id = match self.active_tab {
+            Tab::Log => self.selected_log_revision().map(|rev| rev.revision.clone()),
+            Tab::Blame if self.focused_pane == PaneFocus::Right => self
+                .selected_blame_line()
+                .filter(|line| !line.revision.is_empty())
+                .map(|line| line.revision.clone()),
+            _ => None,
+        };
+        if let Some(rev_id) = rev_id {
+            self.active_tab = Tab::Evolog;
+            self.focused_pane = PaneFocus::Left;
+            self.clear_cached_pane_scroll_bounds();
+            self.request_evolog(&rev_id);
+        }
     }
 
     pub(crate) fn jump_next_block(&mut self) {
