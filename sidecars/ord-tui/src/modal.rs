@@ -1,6 +1,7 @@
 //! Reusable modal state types for `ord-tui` prompts, pickers, and dry-run confirmations.
 
 use crate::client_ext::SplitOptions;
+use crate::command_palette::CommandPaletteModal;
 use crate::model::UndoPlanData;
 use crate::worker::{CancelSlot, RequestId};
 
@@ -11,6 +12,34 @@ pub enum ActiveModal {
     TextPrompt(TextPromptModal),
     Picker(PickerModal),
     Confirm(ConfirmModal),
+    CommandPalette(CommandPaletteModal),
+    Output(OutputModal),
+}
+
+/// Scrollable read-only text output modal (used for `agent compare` and `output = "modal"` commands).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputModal {
+    pub title: String,
+    pub header: String,
+    pub lines: Vec<String>,
+    pub scroll: u16,
+}
+
+impl OutputModal {
+    pub fn scroll_down(&mut self, amount: u16, max_scroll: Option<u16>) {
+        let max = max_scroll.unwrap_or_else(|| {
+            u16::try_from(self.lines.len().saturating_sub(1)).unwrap_or(u16::MAX)
+        });
+        self.scroll = self.scroll.saturating_add(amount).min(max);
+    }
+
+    pub fn scroll_up(&mut self, amount: u16, max_scroll: Option<u16>) {
+        let clamped = match max_scroll {
+            Some(max) => self.scroll.min(max),
+            None => self.scroll,
+        };
+        self.scroll = clamped.saturating_sub(amount);
+    }
 }
 
 /// Non-blocking loading overlay shown while a modal read, dry-run preview, or write mutation runs.
@@ -282,6 +311,15 @@ pub enum PromptAction {
         stack: bool,
         draft: bool,
     },
+    AdHocCommand,
+    CustomCommandPrompt {
+        command_id: String,
+    },
+    AgentCheckpoint,
+    WorkspaceAdd,
+    WorkspaceRename {
+        old_name: String,
+    },
 }
 
 /// Single selectable option inside a [`PickerModal`].
@@ -332,6 +370,8 @@ pub enum PickerAction {
     PullMode,
     PushMode,
     PrCreateMode,
+    AgentRollbackTarget { run_id: String },
+    AgentCompareSelect { first_run: String },
 }
 
 /// Dry-run confirmation preview modal before applying destructive or history-rewriting mutations.
@@ -450,4 +490,36 @@ pub enum ConfirmAction {
         number: u64,
         undo: bool,
     },
+    AgentClose {
+        run_id: String,
+        snapshot: bool,
+    },
+    AgentRollback {
+        run_id: String,
+        checkpoint: Option<String>,
+        to_start: bool,
+    },
+    AgentPromote {
+        run_id: String,
+        save: bool,
+        message: Option<String>,
+    },
+    WorkspaceAdd {
+        path: String,
+        name: Option<String>,
+        revision: Option<String>,
+    },
+    WorkspaceRename {
+        old_name: String,
+        new_name: String,
+    },
+    WorkspaceRemove {
+        name: String,
+        force: bool,
+    },
+    WorkspaceForget {
+        name: String,
+    },
+    WorkspacePrune,
+    WorkspaceUpdateStale,
 }

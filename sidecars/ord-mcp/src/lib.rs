@@ -4,6 +4,8 @@ pub mod client;
 mod client_serde;
 #[cfg(test)]
 mod client_tests;
+pub mod doctor;
+mod progress;
 pub mod prompts;
 #[cfg(test)]
 mod prompts_tests;
@@ -15,9 +17,21 @@ mod protocol_tests;
 pub mod resources;
 #[cfg(test)]
 mod resources_tests;
+pub mod roots;
+#[cfg(test)]
+mod roots_tests;
 pub mod server;
+pub mod setup;
+mod setup_cli;
+#[cfg(test)]
+mod setup_tests;
+pub mod subscriptions;
+#[cfg(test)]
+mod subscriptions_tests;
 pub mod tools;
 mod tools_context;
+#[cfg(test)]
+mod tools_evolution_tests;
 #[cfg(test)]
 mod tools_new_tests;
 #[cfg(test)]

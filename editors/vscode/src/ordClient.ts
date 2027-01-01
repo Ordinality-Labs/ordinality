@@ -37,22 +37,9 @@ import {
   BranchCreateData,
   BranchDeleteData,
   BranchListData,
-  CleanData,
-  CliEnvelope,
-  DescribeData,
-  ENVELOPE_SCHEMA,
-  EnvelopeError,
-  EvologData,
-  GitColocateData,
-  GitFetchData,
-  GitPullData,
-  GitPushData,
-  GitSyncData,
-  LogData,
-  MergeData,
-  OpLogData,
-  OpRestoreData,
-  OpShowData,
+  CleanData, CliEnvelope, CloneData, DescribeData, ENVELOPE_SCHEMA, EnvelopeError,
+  EvologData, GitColocateData, GitFetchData, GitPullData, GitPushData, GitSyncData,
+  InitData, LogData, MergeData, OpLogData, OpRestoreData, OpShowData,
   PrCheckoutData,
   PrChecksData,
   PrCommentsData,
@@ -724,6 +711,14 @@ export class OrdClient {
       timeoutMs: options?.timeoutMs ?? DEFAULT_REMOTE_TIMEOUT_MS,
       signal: options?.signal,
     };
+  }
+
+  public init(options?: opsArgs.InitOptions & CallJsonOptions): Promise<InitData> {
+    return this.callJson<InitData>(opsArgs.buildInitArgs(options), options);
+  }
+
+  public clone(url: string, options?: opsArgs.CloneOptions & CallJsonOptions): Promise<CloneData> {
+    return this.callJson<CloneData>(opsArgs.buildCloneArgs(url, options), options);
   }
 
   public gitColocate(options?: CallJsonOptions): Promise<GitColocateData> {

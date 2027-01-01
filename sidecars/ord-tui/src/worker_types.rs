@@ -15,6 +15,11 @@ use crate::model_ext::{
     CleanData, GitColocateData, MergeData, RevertData, SplitData, StashApplyData, StashDropData,
     StashListData, StashPushData,
 };
+use crate::model_lifecycle::{
+    AgentCheckpointData, AgentCloseData, AgentCompareData, AgentPromoteData, AgentRollbackData,
+    WorkspaceAddData, WorkspaceForgetData, WorkspacePruneData, WorkspaceRemoveData,
+    WorkspaceRenameData, WorkspaceUpdateStaleData,
+};
 use crate::model_remote::{
     GitFetchData, GitPushData, GitSyncData, PrCheckoutData, PrChecksData, PrCommentsData,
     PrCreateData, PrListData, PrReadinessData, PrReadyData, PrStackStatusData, PrStatusData,
@@ -311,6 +316,57 @@ pub enum RequestKind {
     StashDrop {
         target: String,
     },
+    // Agent lifecycle actions
+    AgentDiff {
+        run_id: String,
+        label: String,
+    },
+    AgentClose {
+        run_id: Option<String>,
+        all: bool,
+        snapshot: bool,
+    },
+    AgentCheckpoint {
+        name: String,
+        message: Option<String>,
+    },
+    AgentRollback {
+        run_id: String,
+        checkpoint: Option<String>,
+        to_start: bool,
+        dry_run: bool,
+    },
+    AgentCompare {
+        run_a: String,
+        run_b: String,
+    },
+    AgentPromote {
+        run_id: String,
+        save: bool,
+        message: Option<String>,
+        dry_run: bool,
+    },
+    // Workspace lifecycle actions
+    WorkspaceAdd {
+        path: String,
+        name: Option<String>,
+        revision: Option<String>,
+    },
+    WorkspaceRename {
+        old_name: String,
+        new_name: String,
+    },
+    WorkspaceRemove {
+        name: String,
+        force: bool,
+    },
+    WorkspaceForget {
+        name: String,
+    },
+    WorkspacePrune {
+        dry_run: bool,
+    },
+    WorkspaceUpdateStale,
 }
 
 /// Request sent from the UI thread to the background worker pool.
@@ -531,6 +587,40 @@ pub enum WorkerPayload {
     StashPop(Result<StashApplyData, ClientError>),
     StashApply(Result<StashApplyData, ClientError>),
     StashDrop(Result<StashDropData, ClientError>),
+    AgentDiff {
+        label: String,
+        result: Result<DiffData, ClientError>,
+    },
+    AgentClose(Result<AgentCloseData, ClientError>),
+    AgentCheckpoint(Result<AgentCheckpointData, ClientError>),
+    AgentRollback {
+        run_id: String,
+        checkpoint: Option<String>,
+        to_start: bool,
+        dry_run: bool,
+        result: Result<AgentRollbackData, ClientError>,
+    },
+    AgentCompare {
+        run_a: String,
+        run_b: String,
+        result: Result<AgentCompareData, ClientError>,
+    },
+    AgentPromote {
+        run_id: String,
+        save: bool,
+        message: Option<String>,
+        dry_run: bool,
+        result: Result<AgentPromoteData, ClientError>,
+    },
+    WorkspaceAdd(Result<WorkspaceAddData, ClientError>),
+    WorkspaceRename(Result<WorkspaceRenameData, ClientError>),
+    WorkspaceRemove(Result<WorkspaceRemoveData, ClientError>),
+    WorkspaceForget(Result<WorkspaceForgetData, ClientError>),
+    WorkspacePrune {
+        dry_run: bool,
+        result: Result<WorkspacePruneData, ClientError>,
+    },
+    WorkspaceUpdateStale(Result<WorkspaceUpdateStaleData, ClientError>),
     /// Request was superseded or cancelled before completing.
     Skipped,
 }

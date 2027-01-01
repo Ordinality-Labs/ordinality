@@ -192,10 +192,10 @@ impl FsStore {
         read_object(&self.object_path(id))
     }
 
-    fn loose_object_exists(&self, id: &ObjectId) -> io::Result<bool> {
+    pub(super) fn loose_path_exists(&self, path: &Path) -> io::Result<bool> {
         #[cfg(debug_assertions)]
         self.loose_probes.fetch_add(1, Ordering::Relaxed);
-        self.object_path(id).try_exists()
+        path.try_exists()
     }
 
     pub(super) fn read_loose_or_pack_fallback(
@@ -233,7 +233,7 @@ impl FsStore {
         id: &ObjectId,
         snapshot: &PackIndexSnapshot,
     ) -> Result<bool, KernelError> {
-        Ok(snapshot.contains(id)? || self.loose_object_exists(id)? || self.pack_contains(id)?)
+        loose::fs_contains_with_snapshot(self, id, snapshot)
     }
 
     #[cfg(debug_assertions)]
@@ -899,9 +899,7 @@ impl ObjectStore for FsStore {
     }
 
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        Ok(self.pack_cache.contains_cached(id)?
-            || self.loose_object_exists(id)?
-            || self.pack_contains(id)?)
+        loose::fs_contains(self, id)
     }
 
     fn begin_write_batch(&self) -> Option<Box<dyn ObjectWriteBatch + '_>> {

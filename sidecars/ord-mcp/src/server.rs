@@ -1,27 +1,40 @@
-//! MCP JSON-RPC 2.0 stdio server with concurrent tool execution and preemptive cancellation.
+//! MCP JSON-RPC 2.0 stdio server with concurrent tool execution, preemptive cancellation,
+//! MCP 2025-06-18 roots discovery, resource subscriptions, and live progress notifications.
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicI64;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::client::{ClientError, OrdClient, OrdSuccess, ProcessHandle};
+use crate::client::{ClientError, OrdClient, ProcessHandle};
+use crate::progress::{
+    execute_with_optional_workspace, extract_progress_token, handle_client_response,
+    handle_resource_subscribe, handle_resource_unsubscribe, run_tool_with_progress,
+    send_roots_list_request, write_notification, write_response, PendingServerRequest,
+};
 use crate::prompts::{self, PromptError};
 use crate::protocol::{
-    negotiate_protocol_version, supports_structured_content, IncomingMessage, JsonRpcResponse,
-    RequestId, ResourceContents, ResourceReadResult, ToolAnnotations, ToolCallResult,
-    DEFAULT_PROTOCOL_VERSION, DOMAIN_ERROR, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST,
-    JSONRPC_VERSION, METHOD_NOT_FOUND, PARSE_ERROR, RESOURCE_NOT_FOUND,
+    negotiate_protocol_version, supports_structured_content, IncomingMessage, JsonRpcNotification,
+    JsonRpcResponse, RequestId, ResourceContents, ResourceReadResult, ToolAnnotations,
+    ToolCallResult, DEFAULT_PROTOCOL_VERSION, DOMAIN_ERROR, INTERNAL_ERROR, INVALID_PARAMS,
+    INVALID_REQUEST, JSONRPC_VERSION, METHOD_NOT_FOUND, PARSE_ERROR, RESOURCE_NOT_FOUND,
 };
 use crate::resources;
+use crate::roots::RootsManager;
+use crate::subscriptions::{self, SubscriptionRegistry, DEFAULT_POLL_INTERVAL};
 use crate::tools::{build_tool_invocation, catalog, find_tool, ToolArgsError};
 use crate::toolsets::ToolsetMask;
-use crate::workspace;
 
 /// Read-only MCP resource URI backed by `ord context --json`.
 pub const CONTEXT_RESOURCE_URI: &str = resources::URI_CONTEXT;
+
+/// Default interval between heartbeat `notifications/progress` frames during long commands.
+pub const DEFAULT_PROGRESS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Server-level tool capability filter enforced across `tools/list` and `tools/call`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -73,18 +86,45 @@ impl CapabilityPolicy {
 pub struct McpServer {
     client: OrdClient,
     policy: CapabilityPolicy,
+    explicit_repo: Option<PathBuf>,
+    poll_interval: Duration,
+    progress_heartbeat_interval: Duration,
 }
 
 impl McpServer {
     /// Creates a new MCP server using the provided `ord` subprocess client and capability policy.
     pub fn new(client: OrdClient, policy: CapabilityPolicy) -> Self {
-        Self { client, policy }
+        Self {
+            client,
+            policy,
+            explicit_repo: None,
+            poll_interval: DEFAULT_POLL_INTERVAL,
+            progress_heartbeat_interval: DEFAULT_PROGRESS_HEARTBEAT_INTERVAL,
+        }
+    }
+
+    /// Configures an explicit `--repo` override that takes highest precedence over MCP roots.
+    pub fn with_explicit_repo(mut self, explicit_repo: Option<PathBuf>) -> Self {
+        self.explicit_repo = explicit_repo;
+        self
+    }
+
+    /// Configures the background resource subscription polling interval (clamped to safe bounds).
+    pub fn with_poll_interval(mut self, interval: Duration) -> Self {
+        self.poll_interval = interval;
+        self
+    }
+
+    /// Configures the heartbeat interval for `notifications/progress` frames.
+    pub fn with_progress_heartbeat_interval(mut self, interval: Duration) -> Self {
+        self.progress_heartbeat_interval = interval.max(Duration::from_millis(25));
+        self
     }
 
     /// Runs the line-delimited JSON-RPC 2.0 server loop until `reader` reaches EOF.
     ///
     /// Writes protocol frames exclusively to `writer`. On EOF, all in-flight child
-    /// `ord` processes are immediately terminated and reaped before returning.
+    /// `ord` processes and background threads are immediately terminated and joined.
     pub fn run<R, W>(&self, mut reader: R, writer: W) -> io::Result<()>
     where
         R: BufRead,
@@ -93,8 +133,23 @@ impl McpServer {
         let writer = Arc::new(Mutex::new(writer));
         let active: Arc<Mutex<HashMap<RequestId, Arc<ProcessHandle>>>> =
             Arc::new(Mutex::new(HashMap::new()));
+        let roots = Arc::new(RootsManager::new());
+        let subscriptions = Arc::new(SubscriptionRegistry::new());
+        let poll_handle = ProcessHandle::new();
+        let next_server_req_id = AtomicI64::new(1);
+        let mut pending_server_requests: HashMap<RequestId, PendingServerRequest> = HashMap::new();
         let mut workers: Vec<JoinHandle<()>> = Vec::new();
         let mut negotiated_version: &'static str = DEFAULT_PROTOCOL_VERSION;
+
+        let poller = subscriptions::spawn_poller(
+            Arc::clone(&subscriptions),
+            Arc::clone(&roots),
+            self.client.clone(),
+            self.explicit_repo.clone(),
+            Arc::clone(&poll_handle),
+            Arc::clone(&writer),
+            self.poll_interval,
+        );
 
         let mut line = String::new();
         loop {
@@ -135,9 +190,22 @@ impl McpServer {
 
             let Some(method) = msg.method.as_deref() else {
                 if let Some(id) = msg.id {
-                    let resp =
-                        JsonRpcResponse::err(Some(id), INVALID_REQUEST, "missing `method` field");
-                    write_response(&writer, &resp)?;
+                    if msg.result.is_some() || msg.error.is_some() {
+                        handle_client_response(
+                            id,
+                            msg.result,
+                            msg.error,
+                            &mut pending_server_requests,
+                            &roots,
+                        );
+                    } else {
+                        let resp = JsonRpcResponse::err(
+                            Some(id),
+                            INVALID_REQUEST,
+                            "missing `method` field",
+                        );
+                        write_response(&writer, &resp)?;
+                    }
                 }
                 continue;
             };
@@ -152,6 +220,15 @@ impl McpServer {
                             .and_then(Value::as_str);
                         let version = negotiate_protocol_version(requested);
                         negotiated_version = version;
+
+                        let client_supports_roots = msg
+                            .params
+                            .as_ref()
+                            .and_then(|p| p.get("capabilities"))
+                            .and_then(|c| c.get("roots"))
+                            .is_some_and(|v| !v.is_null());
+                        roots.set_client_supports_roots(client_supports_roots);
+
                         let result = json!({
                             "protocolVersion": version,
                             "capabilities": {
@@ -159,7 +236,7 @@ impl McpServer {
                                     "listChanged": false
                                 },
                                 "resources": {
-                                    "subscribe": false,
+                                    "subscribe": true,
                                     "listChanged": false
                                 },
                                 "prompts": {
@@ -175,7 +252,22 @@ impl McpServer {
                     }
                 }
                 "notifications/initialized" => {
-                    // Client initialization acknowledgement; no response per MCP spec.
+                    if roots.client_supports_roots() {
+                        send_roots_list_request(
+                            &next_server_req_id,
+                            &mut pending_server_requests,
+                            &roots,
+                            &writer,
+                        )?;
+                    }
+                }
+                "notifications/roots/list_changed" => {
+                    send_roots_list_request(
+                        &next_server_req_id,
+                        &mut pending_server_requests,
+                        &roots,
+                        &writer,
+                    )?;
                 }
                 "notifications/cancelled" => {
                     handle_cancellation(&active, msg.params.as_ref());
@@ -205,11 +297,12 @@ impl McpServer {
                         msg.params.as_ref(),
                         include_structured,
                         &active,
+                        &roots,
+                        &subscriptions,
                         &writer,
                     )? {
                         workers.push(worker);
                     }
-                    // Reap completed worker thread handles opportunistically.
                     workers.retain(|w| !w.is_finished());
                 }
                 "resources/list" => {
@@ -228,12 +321,37 @@ impl McpServer {
                     let Some(id) = msg.id else {
                         continue;
                     };
-                    if let Some(worker) =
-                        self.dispatch_resource_read(id, msg.params.as_ref(), &active, &writer)?
-                    {
+                    if let Some(worker) = self.dispatch_resource_read(
+                        id,
+                        msg.params.as_ref(),
+                        &active,
+                        &roots,
+                        &subscriptions,
+                        &writer,
+                    )? {
                         workers.push(worker);
                     }
                     workers.retain(|w| !w.is_finished());
+                }
+                "resources/subscribe" => {
+                    if let Some(id) = msg.id {
+                        handle_resource_subscribe(
+                            id,
+                            msg.params.as_ref(),
+                            &subscriptions,
+                            &writer,
+                        )?;
+                    }
+                }
+                "resources/unsubscribe" => {
+                    if let Some(id) = msg.id {
+                        handle_resource_unsubscribe(
+                            id,
+                            msg.params.as_ref(),
+                            &subscriptions,
+                            &writer,
+                        )?;
+                    }
                 }
                 "prompts/list" => {
                     if let Some(id) = msg.id {
@@ -259,7 +377,11 @@ impl McpServer {
             }
         }
 
-        // Stdin closed: terminate and reap all in-flight child processes cleanly.
+        // Stdin closed: wake waiters, terminate and reap all child processes, and join threads.
+        roots.shutdown();
+        subscriptions.shutdown();
+        poll_handle.terminate_and_reap();
+
         let handles: Vec<Arc<ProcessHandle>> = {
             let mut guard = active.lock().unwrap_or_else(|e| e.into_inner());
             guard.drain().map(|(_, h)| h).collect()
@@ -267,18 +389,22 @@ impl McpServer {
         for handle in handles {
             handle.terminate_and_reap();
         }
+        let _ = poller.join();
         for worker in workers {
             let _ = worker.join();
         }
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn dispatch_tool_call<W>(
         &self,
         id: RequestId,
         params: Option<&Value>,
         include_structured: bool,
         active: &Arc<Mutex<HashMap<RequestId, Arc<ProcessHandle>>>>,
+        roots: &Arc<RootsManager>,
+        subscriptions: &Arc<SubscriptionRegistry>,
         writer: &Arc<Mutex<W>>,
     ) -> io::Result<Option<JoinHandle<()>>>
     where
@@ -304,8 +430,9 @@ impl McpServer {
             return Ok(None);
         };
 
-        if let Some(tool_def) = find_tool(tool_name)
-            && let Some(reason) = self.policy.block_reason(tool_name, &tool_def.annotations)
+        let tool_def = find_tool(tool_name);
+        if let Some(def) = &tool_def
+            && let Some(reason) = self.policy.block_reason(tool_name, &def.annotations)
         {
             let resp = JsonRpcResponse::err(Some(id), INVALID_PARAMS, reason);
             write_response(writer, &resp)?;
@@ -330,6 +457,10 @@ impl McpServer {
             }
         };
 
+        let progress_token = extract_progress_token(params_obj);
+        let is_mutating = tool_def.is_some_and(|def| !def.annotations.read_only_hint);
+        let tool_name_owned = tool_name.to_owned();
+
         let handle = ProcessHandle::new();
         {
             let mut guard = active.lock().unwrap_or_else(|e| e.into_inner());
@@ -337,15 +468,26 @@ impl McpServer {
         }
 
         let client = self.client.clone();
+        let explicit_repo = self.explicit_repo.clone();
+        let heartbeat_interval = self.progress_heartbeat_interval;
         let active_ref = Arc::clone(active);
+        let roots_ref = Arc::clone(roots);
+        let subs_ref = Arc::clone(subscriptions);
         let writer_ref = Arc::clone(writer);
 
         let worker = thread::spawn(move || {
-            let outcome = execute_with_optional_workspace(
+            let outcome = run_tool_with_progress(
                 &client,
+                explicit_repo.as_deref(),
+                &roots_ref,
+                &tool_name_owned,
+                invocation.root.as_deref(),
                 invocation.workspace.as_deref(),
                 &invocation.args,
                 &handle,
+                progress_token,
+                heartbeat_interval,
+                &writer_ref,
             );
 
             // Remove from active map before writing response.
@@ -358,6 +500,7 @@ impl McpServer {
                 return;
             }
 
+            let succeeded = outcome.is_ok();
             let tool_result = match outcome {
                 Ok(success) => {
                     ToolCallResult::from_success_with_structured(&success, include_structured)
@@ -377,6 +520,20 @@ impl McpServer {
             };
             if let Err(err) = write_response(&writer_ref, &resp) {
                 eprintln!("ord-mcp: failed to write response: {err}");
+                return;
+            }
+
+            if is_mutating && succeeded {
+                for uri in subs_ref.invalidate_all_and_list() {
+                    let notif = JsonRpcNotification::new(
+                        "notifications/resources/updated",
+                        Some(json!({ "uri": uri })),
+                    );
+                    if let Err(err) = write_notification(&writer_ref, &notif) {
+                        eprintln!("ord-mcp: failed to write resource update notification: {err}");
+                        break;
+                    }
+                }
             }
         });
 
@@ -388,6 +545,8 @@ impl McpServer {
         id: RequestId,
         params: Option<&Value>,
         active: &Arc<Mutex<HashMap<RequestId, Arc<ProcessHandle>>>>,
+        roots: &Arc<RootsManager>,
+        subscriptions: &Arc<SubscriptionRegistry>,
         writer: &Arc<Mutex<W>>,
     ) -> io::Result<Option<JoinHandle<()>>>
     where
@@ -413,6 +572,20 @@ impl McpServer {
             return Ok(None);
         };
 
+        let per_call_root = match params_obj.get("root") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+            Some(_) => {
+                let resp = JsonRpcResponse::err(
+                    Some(id),
+                    INVALID_PARAMS,
+                    "resources/read `params.root` must be a non-empty string",
+                );
+                write_response(writer, &resp)?;
+                return Ok(None);
+            }
+        };
+
         let Some(resolved) = resources::resolve_uri(uri) else {
             let resp = JsonRpcResponse::err_with_data(
                 Some(id),
@@ -431,17 +604,33 @@ impl McpServer {
         }
 
         let client = self.client.clone();
+        let explicit_repo = self.explicit_repo.clone();
         let active_ref = Arc::clone(active);
+        let roots_ref = Arc::clone(roots);
+        let subs_ref = Arc::clone(subscriptions);
         let writer_ref = Arc::clone(writer);
         let uri_owned = uri.to_owned();
 
         let worker = thread::spawn(move || {
-            let outcome = execute_with_optional_workspace(
-                &client,
-                resolved.workspace.as_deref(),
-                &resolved.ord_args,
-                &handle,
+            let target_repo = roots_ref.resolve_target_repo(
+                explicit_repo.as_deref(),
+                per_call_root.as_deref(),
+                client.repo_dir(),
+                "resources/read",
             );
+            let outcome = match target_repo {
+                Ok(repo_dir) => {
+                    let scoped = client.clone().with_repo_dir(repo_dir);
+                    execute_with_optional_workspace(
+                        &scoped,
+                        resolved.workspace.as_deref(),
+                        &resolved.ord_args,
+                        &handle,
+                        None,
+                    )
+                }
+                Err(err) => Err(err),
+            };
 
             {
                 let mut guard = active_ref.lock().unwrap_or_else(|e| e.into_inner());
@@ -454,6 +643,7 @@ impl McpServer {
 
             let resp = match outcome {
                 Ok(success) => {
+                    subs_ref.seed_hash_if_missing(&uri_owned, &success);
                     let text = serde_json::to_string(&success).unwrap_or_else(|_| "{}".to_owned());
                     let read_result = ResourceReadResult {
                         contents: vec![ResourceContents {
@@ -481,6 +671,9 @@ impl McpServer {
                     );
                     if let Some(hint) = err.hint() {
                         data.insert("hint".to_owned(), Value::String(hint.to_owned()));
+                    }
+                    if let Some(details) = err.details() {
+                        data.insert("details".to_owned(), details.clone());
                     }
                     JsonRpcResponse::err_with_data(
                         Some(id),
@@ -556,39 +749,15 @@ pub(crate) fn classify_resource_read_error(err: &ClientError) -> i64 {
             | "no_repository"
             | "path_not_found"
             | "unknown_revision" => RESOURCE_NOT_FOUND,
-            "invalid_workspace" | "invalid_path" | "invalid_revset" | "invalid_usage" => {
-                INVALID_PARAMS
-            }
+            "invalid_workspace" | "invalid_root" | "ambiguous_root" | "invalid_path"
+            | "invalid_revset" | "invalid_usage" => INVALID_PARAMS,
             _ => DOMAIN_ERROR,
         },
+        ClientError::Root(_) => INVALID_PARAMS,
         ClientError::BudgetExceeded { .. } => DOMAIN_ERROR,
         ClientError::Spawn { .. }
         | ClientError::Protocol { .. }
         | ClientError::Cancelled { .. } => INTERNAL_ERROR,
-    }
-}
-
-fn execute_with_optional_workspace(
-    client: &OrdClient,
-    workspace_name: Option<&str>,
-    ord_args: &[String],
-    handle: &Arc<ProcessHandle>,
-) -> Result<OrdSuccess, ClientError> {
-    if let Some(ws_name) = workspace_name {
-        let target_cmd = ord_args.first().map(String::as_str).unwrap_or("ord");
-        let allow_stale =
-            ord_args.len() == 2 && ord_args[0] == "workspace" && ord_args[1] == "update-stale";
-        let resolved_dir = workspace::resolve_workspace_dir_with_options(
-            client,
-            ws_name,
-            handle,
-            target_cmd,
-            allow_stale,
-        )?;
-        let scoped_client = client.clone().with_repo_dir(resolved_dir);
-        scoped_client.call_json_cancellable(ord_args, handle)
-    } else {
-        client.call_json_cancellable(ord_args, handle)
     }
 }
 
@@ -609,12 +778,4 @@ fn handle_cancellation(
     if let Some(h) = handle {
         h.terminate_and_reap();
     }
-}
-
-fn write_response<W: Write>(writer: &Arc<Mutex<W>>, resp: &JsonRpcResponse) -> io::Result<()> {
-    let encoded = serde_json::to_string(resp).map_err(io::Error::other)?;
-    let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
-    guard.write_all(encoded.as_bytes())?;
-    guard.write_all(b"\n")?;
-    guard.flush()
 }
