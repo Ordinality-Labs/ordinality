@@ -10,7 +10,23 @@ use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStoreError;
 
 pub use crate::diagnostic::CliDiagnostic;
-use format::{containing_dir, format_ambiguous_operation, format_locked, format_not_conflicted};
+use format::{
+    containing_dir, format_ambiguous_operation, format_entity_not_found, format_locked,
+    format_not_conflicted,
+};
+
+/// Named repository entity category for [`CliError::EntityNotFound`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntityKind {
+    /// A local branch targeted by `ord branch` subcommands.
+    Branch,
+    /// A local branch targeted by `ord switch`.
+    SwitchBranch,
+    /// A repository tag targeted by `ord tag` subcommands.
+    Tag,
+    /// A repository workspace targeted by `ord workspace` subcommands.
+    Workspace,
+}
 
 /// Why a user-supplied repository path was rejected before command execution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -339,6 +355,16 @@ pub enum CliError {
         message: String,
         /// Command-specific recovery hint.
         hint: String,
+    },
+    /// A named branch, tag, or workspace does not exist in the repository view.
+    #[error("{}", format_entity_not_found(*.kind, .name))]
+    EntityNotFound {
+        /// Which entity category was looked up.
+        kind: EntityKind,
+        /// The display-escaped missing entity name.
+        name: String,
+        /// Optional display-escaped closest matching entity name within edit distance 2.
+        suggestion: Option<String>,
     },
     /// `ord tag` failed.
     #[error("{0}")]
@@ -699,6 +725,21 @@ impl CliError {
         Self::InteractiveRequired {
             message: message.into(),
             hint: hint.into(),
+        }
+    }
+
+    /// Constructs a [`CliError::EntityNotFound`] from a raw entity name and
+    /// candidate byte slices, escaping both through [`crate::display::escape`]
+    /// and computing a bounded typo suggestion within edit distance 2.
+    pub fn entity_not_found<'a>(
+        kind: EntityKind,
+        name: &[u8],
+        candidates: impl IntoIterator<Item = &'a [u8]>,
+    ) -> Self {
+        Self::EntityNotFound {
+            kind,
+            name: crate::display::escape(name),
+            suggestion: crate::diag::suggest_entity_name(name, candidates),
         }
     }
 
