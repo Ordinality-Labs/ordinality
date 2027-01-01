@@ -137,8 +137,8 @@ pub(super) const JS_DETAILS: &str = r#"
       const otherCand = CANDIDATES[other];
       if (!otherCand) continue;
       const isConflict = e.kind.includes("conflict") || e.kind === "error";
-      html += '<button type="button" class="neighbor-btn' + (isConflict ? ' conflict-row' : '') +
-        '" data-neighbor-idx="' + other +
+      html += '<button type="button" class="neighbor-btn neighbor-jump-btn' + (isConflict ? ' conflict-row' : '') +
+        '" data-jump-cand="' + other + '" data-neighbor-idx="' + other +
         '" aria-label="Select neighbor ' + escHtml(otherCand.label) + ' (' + escHtml(e.kind) + ')"' +
         ' title="Select candidate ' + escHtml(otherCand.label) + '">' +
         '<span class="path-name">' + escHtml(otherCand.label) + '</span>' +
@@ -164,18 +164,6 @@ pub(super) const JS_DETAILS: &str = r#"
           announce("Filtered by path " + path);
         }
         renderAll();
-      });
-    });
-
-    body.querySelectorAll(".neighbor-btn[data-neighbor-idx]").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const idx = Number(btn.getAttribute("data-neighbor-idx"));
-        if (!Number.isInteger(idx) || !CANDIDATES[idx]) return;
-        state.selectedCandidate = idx;
-        state.selection = { type: "candidate", idx: idx };
-        renderAll();
-        if (window.__ordFocusCandidate) window.__ordFocusCandidate(idx);
-        announce("Selected neighbor " + CANDIDATES[idx].label);
       });
     });
   }
@@ -210,8 +198,8 @@ pub(super) const JS_DETAILS: &str = r#"
       const shared = (pair && pair.shared_paths) || [];
       let html = '<div class="detail-title">' + escHtml(left.label) + ' &times; ' + escHtml(right.label) + '</div>';
       html += '<div class="detail-kv-list">';
-      html += '<div class="detail-kv-row"><span class="k">' + escHtml(left.label) + '</span><span class="v">' + escHtml(shortId(left.head)) + '</span></div>';
-      html += '<div class="detail-kv-row"><span class="k">' + escHtml(right.label) + '</span><span class="v">' + escHtml(shortId(right.head)) + '</span></div>';
+      html += '<button type="button" class="detail-kv-row cand-jump-btn" data-jump-cand="' + sel.a + '" title="Inspect candidate ' + escHtml(left.label) + '"><span class="k">' + escHtml(left.label) + '</span><span class="v">' + escHtml(shortId(left.head)) + '</span></button>';
+      html += '<button type="button" class="detail-kv-row cand-jump-btn" data-jump-cand="' + sel.b + '" title="Inspect candidate ' + escHtml(right.label) + '"><span class="k">' + escHtml(right.label) + '</span><span class="v">' + escHtml(shortId(right.head)) + '</span></button>';
       html += '</div>';
 
       if (conflicts.length > 0) {
@@ -254,6 +242,10 @@ pub(super) const JS_DETAILS: &str = r#"
       setCliCommand(sel);
 
       let html = '<div class="detail-title">' + escHtml(left.label) + ' &mdash; ' + escHtml(right.label) + '</div>';
+      html += '<div class="detail-kv-list">';
+      html += '<button type="button" class="detail-kv-row cand-jump-btn" data-jump-cand="' + edge.a + '" title="Inspect candidate ' + escHtml(left.label) + '"><span class="k">' + escHtml(left.label) + '</span><span class="v">' + escHtml(shortId(left.head)) + '</span></button>';
+      html += '<button type="button" class="detail-kv-row cand-jump-btn" data-jump-cand="' + edge.b + '" title="Inspect candidate ' + escHtml(right.label) + '"><span class="k">' + escHtml(right.label) + '</span><span class="v">' + escHtml(shortId(right.head)) + '</span></button>';
+      html += '</div>';
       html += '<div class="detail-sec"><div class="detail-sec-hdr"><span>Evidence</span><span class="detail-sec-count">' + edge.evidence.length + '</span></div>';
       for (const ev of edge.evidence) {
         html += '<div class="context-box"><strong>' + escHtml(ev.kind) + '</strong>';

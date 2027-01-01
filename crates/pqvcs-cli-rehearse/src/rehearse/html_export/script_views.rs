@@ -347,6 +347,7 @@ pub(super) const JS_VIEWS: &str = r##"
   let graphBounds = { minX: 0, minY: 0, width: 800, height: 600 };
   let graphPositions = [];
   let graphEventsBound = false;
+  let graphFitted = false;
 
   function graphEdgeMatchesLegend(edge) {
     const f = state.graphLegendFilter;
@@ -357,68 +358,6 @@ pub(super) const JS_VIEWS: &str = r##"
     if (f === "order-effect") return edge.kind === "order-effect";
     return true;
   }
-
-  function exportGraphSvg() {
-    const svg = document.getElementById("rehearsal-svg");
-    if (!svg) return;
-    const svgNs = svg.namespaceURI;
-    const clone = svg.cloneNode(true);
-    clone.setAttribute("xmlns", svgNs);
-    const w = Math.max(1, Math.round(graphBounds.width));
-    const h = Math.max(1, Math.round(graphBounds.height));
-    clone.setAttribute("viewBox", "0 0 " + w + " " + h);
-    clone.setAttribute("width", String(w));
-    clone.setAttribute("height", String(h));
-    const world = clone.querySelector("#graph-world");
-    if (world) world.removeAttribute("transform");
-
-    const cs = window.getComputedStyle(document.documentElement);
-    const tok = name => (cs.getPropertyValue(name) || "").trim();
-    const css = [
-      ".g-edge{fill:none}",
-      ".g-edge.kind-pair-conflict{stroke:" + tok("--conflict") + ";stroke-width:2.2}",
-      ".g-edge.kind-group-conflict{stroke:" + tok("--conflict") + ";stroke-width:2.2;stroke-dasharray:6 3}",
-      ".g-edge.kind-order-dependent-conflict{stroke:" + tok("--overlap") + ";stroke-width:2.2;stroke-dasharray:5 3}",
-      ".g-edge.kind-order-effect{stroke:" + tok("--order-effect") + ";stroke-width:2;stroke-dasharray:2 3}",
-      ".g-edge.kind-clean-overlap{stroke:" + tok("--overlap") + ";stroke-width:1.5}",
-      ".g-edge.kind-error{stroke:" + tok("--conflict") + ";stroke-width:2;stroke-dasharray:2 2}",
-      ".g-edge.selected{stroke-width:3.6}.g-edge.dimmed{opacity:0.14}",
-      ".g-node-circle{stroke-width:2;fill:" + tok("--surface") + ";stroke:" + tok("--accent") + "}",
-      ".g-node.state-rehearsed .g-node-circle{stroke:" + tok("--ok") + "}",
-      ".g-node.state-conflicts-with-base .g-node-circle{fill:" + tok("--conflict-soft") + ";stroke:" + tok("--conflict") + "}",
-      ".g-node.state-unavailable .g-node-circle{fill:" + tok("--surface-subtle") + ";stroke:" + tok("--subtle-text") + ";stroke-dasharray:3 2}",
-      ".g-node.selected .g-node-circle{stroke:" + tok("--accent") + ";stroke-width:3.2;fill:" + tok("--accent-bg") + "}",
-      ".g-node.neighbor .g-node-circle{stroke-width:2.6}.g-node.dimmed{opacity:0.22}",
-      ".g-node-label{font-family:" + (tok("--mono") || "monospace") + ";font-size:11px;fill:" + tok("--text") + "}",
-      ".g-node-badge{font-family:" + (tok("--mono") || "monospace") + ";font-size:9.5px;fill:" + tok("--muted") + "}"
-    ].join("\n");
-
-    const styleEl = document.createElementNS(svgNs, "style");
-    styleEl.textContent = css;
-    const bgRect = document.createElementNS(svgNs, "rect");
-    bgRect.setAttribute("x", "0");
-    bgRect.setAttribute("y", "0");
-    bgRect.setAttribute("width", String(w));
-    bgRect.setAttribute("height", String(h));
-    bgRect.setAttribute("fill", tok("--bg") || "#ffffff");
-    const first = clone.firstChild;
-    clone.insertBefore(styleEl, first);
-    clone.insertBefore(bgRect, first);
-
-    const xml = new XMLSerializer().serializeToString(clone);
-    const blob = new Blob([xml], { type: "image/svg+xml;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const filename = "ordinality-rehearsal-graph.svg";
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 0);
-    announce("Downloaded " + filename);
-  }
-  window.__ordExportGraphSvg = exportGraphSvg;
 
   function applyGraphTransform() {
     const g = document.getElementById("graph-world");
@@ -618,11 +557,81 @@ pub(super) const JS_VIEWS: &str = r##"
         applyGraphTransform();
       }, { passive: false });
       graphEventsBound = true;
+    }
+    if (state.mode === "graph" && !graphFitted) {
+      graphFitted = true;
       fitGraph();
     } else {
       applyGraphTransform();
     }
   };
+
+  function buildStandaloneSvgCss(tok) {
+    return [
+      ".g-edge{fill:none}",
+      ".g-edge.kind-pair-conflict{stroke:" + tok("--conflict") + ";stroke-width:2.2}",
+      ".g-edge.kind-group-conflict{stroke:" + tok("--conflict") + ";stroke-width:2.2;stroke-dasharray:6 3}",
+      ".g-edge.kind-order-dependent-conflict{stroke:" + tok("--overlap") + ";stroke-width:2.2;stroke-dasharray:5 3}",
+      ".g-edge.kind-order-effect{stroke:" + tok("--order-effect") + ";stroke-width:2;stroke-dasharray:2 3}",
+      ".g-edge.kind-clean-overlap{stroke:" + tok("--overlap") + ";stroke-width:1.5}",
+      ".g-edge.kind-error{stroke:" + tok("--conflict") + ";stroke-width:2;stroke-dasharray:2 2}",
+      ".g-edge.selected{stroke-width:3.6}",
+      ".g-edge.dimmed{stroke:" + tok("--dimmed-stroke") + ";stroke-width:1.2}",
+      ".g-node-circle{stroke-width:2;fill:" + tok("--surface") + ";stroke:" + tok("--accent") + "}",
+      ".g-node.state-rehearsed .g-node-circle{stroke:" + tok("--ok") + "}",
+      ".g-node.state-conflicts-with-base .g-node-circle{fill:" + tok("--conflict-soft") + ";stroke:" + tok("--conflict") + "}",
+      ".g-node.state-unavailable .g-node-circle{fill:" + tok("--surface-subtle") + ";stroke:" + tok("--subtle-text") + ";stroke-dasharray:3 2}",
+      ".g-node.selected .g-node-circle{stroke:" + tok("--accent") + ";stroke-width:3.2;fill:" + tok("--accent-bg") + "}",
+      ".g-node.neighbor .g-node-circle{stroke-width:2.6}",
+      ".g-node.dimmed .g-node-circle{fill:" + tok("--dimmed-bg") + ";stroke:" + tok("--dimmed-border") + "}",
+      ".g-node.dimmed .g-node-label{fill:" + tok("--dimmed-text") + "}",
+      ".g-node.dimmed .g-node-badge{fill:" + tok("--dimmed-muted") + "}",
+      ".g-node-label{font-family:" + tok("--mono") + ";font-size:11px;fill:" + tok("--text") + "}",
+      ".g-node-badge{font-family:" + tok("--mono") + ";font-size:9.5px;fill:" + tok("--muted") + "}"
+    ].join("\n");
+  }
+
+  function exportStandaloneSvg() {
+    if (CANDIDATES.length === 0) { announce("No conflict graph to export"); return; }
+    if (state.mode !== "graph" || !document.getElementById("rehearsal-svg")) window.__ordRenderGraph();
+    const svg = document.getElementById("rehearsal-svg");
+    if (!svg) { announce("No conflict graph to export"); return; }
+    const svgNs = svg.namespaceURI || ("http" + "://www.w3.org/2000/svg");
+    const clone = svg.cloneNode(true);
+    const minX = Math.floor(graphBounds.minX || 0);
+    const minY = Math.floor(graphBounds.minY || 0);
+    const w = Math.max(1, Math.ceil(graphBounds.width));
+    const h = Math.max(1, Math.ceil(graphBounds.height));
+    clone.setAttribute("xmlns", svgNs);
+    clone.setAttribute("viewBox", minX + " " + minY + " " + w + " " + h);
+    clone.setAttribute("width", String(w));
+    clone.setAttribute("height", String(h));
+    const clonedWorld = clone.querySelector("#graph-world");
+    if (clonedWorld) clonedWorld.removeAttribute("transform");
+    const cs = window.getComputedStyle(document.documentElement);
+    const tok = n => (cs.getPropertyValue(n) || "").trim();
+    const styleEl = document.createElementNS(svgNs, "style");
+    styleEl.textContent = buildStandaloneSvgCss(tok);
+    const bgRect = document.createElementNS(svgNs, "rect");
+    bgRect.setAttribute("x", String(minX));
+    bgRect.setAttribute("y", String(minY));
+    bgRect.setAttribute("width", String(w));
+    bgRect.setAttribute("height", String(h));
+    bgRect.setAttribute("fill", tok("--bg") || "#f8f9ff");
+    const first = clone.firstChild;
+    clone.insertBefore(styleEl, first);
+    clone.insertBefore(bgRect, first);
+    const xml = new XMLSerializer().serializeToString(clone);
+    const url = URL.createObjectURL(new Blob([xml], { type: "image/svg+xml;charset=utf-8" }));
+    const filename = "ordinality-rehearsal-graph.svg";
+    const a = document.createElement("a");
+    a.href = url; a.download = filename;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(() => { URL.revokeObjectURL(url); }, 0);
+    announce("Downloaded " + filename);
+  }
+  window.__ordExportStandaloneSvg = exportStandaloneSvg;
+  window.__ordExportGraphSvg = exportStandaloneSvg;
 
   // =========================================================================
   // 3. WAVES VIEW (stage === "plan")

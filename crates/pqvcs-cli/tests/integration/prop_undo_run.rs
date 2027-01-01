@@ -14,9 +14,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use pqvcs_cli::keys::{AGENT_KEY_VAR, AGENT_RUN_VAR};
-use pqvcs_cli::ops::{
-    record_batch, record_batch_coalesced, CheckpointPolicy, IndexedOp, OpIndex, PendingOp,
-};
+use pqvcs_cli::ops::{record_batch_coalesced, CheckpointPolicy, IndexedOp, OpIndex, PendingOp};
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::scan;
 use pqvcs_kernel::chunk::read_file;
@@ -40,7 +38,7 @@ use pqvcs_cli_test_support::{
 mod template;
 use template::{build_shard_template, ShardTemplate};
 
-fn scan_changed(repo: &Repo, idx: &OpIndex) -> (scan::RevisionScan, View, Vec<ObjectId>) {
+fn scan_changed(repo: &Repo, idx: &OpIndex) -> (View, Vec<ObjectId>) {
     let batch = repo.store().batch();
     let scan = scan::scan_revision_with_store(repo, idx, &[], &batch).unwrap();
     let (view, rev) = scan.changed.clone().unwrap();
@@ -50,7 +48,7 @@ fn scan_changed(repo: &Repo, idx: &OpIndex) -> (scan::RevisionScan, View, Vec<Ob
     } else {
         scan.created.clone()
     };
-    (scan, view, created)
+    (view, created)
 }
 
 fn pending_op<'a>(op_type: u64, view: &'a View, created: &'a [ObjectId]) -> PendingOp<'a> {
@@ -470,7 +468,7 @@ fn run_case(case: u64, template: &ShardTemplate) {
         let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
         let (mut idx, _) = OpIndex::open(&repo).unwrap();
         edit_work(&ord, &FileState::new(), &scenario.before);
-        let (_, baseline_view, baseline_created) = scan_changed(&repo, &idx);
+        let (baseline_view, baseline_created) = scan_changed(&repo, &idx);
         let baseline_op = pending_op(op_type::SNAPSHOT, &baseline_view, &baseline_created);
         record_batch_coalesced(
             &repo,
@@ -490,13 +488,21 @@ fn run_case(case: u64, template: &ShardTemplate) {
             .unwrap();
         active.lock().unwrap();
         edit_work(&ord, &scenario.before, &scenario.first_agent);
-        let (mut first_scan, first_view, first_created) = scan_changed(&repo, &idx);
+        let (first_view, first_created) = scan_changed(&repo, &idx);
         let ops = [
             pending_op(op_type::RUN_START, &baseline_view, &[]),
             pending_op(op_type::SNAPSHOT, &first_view, &first_created),
         ];
-        record_batch(&repo, &mut idx, agent, &ops).unwrap();
-        first_scan.persist_state(&repo).unwrap();
+        record_batch_coalesced(
+            &repo,
+            &mut idx,
+            agent,
+            &ops,
+            None,
+            false,
+            CheckpointPolicy::Defer,
+        )
+        .unwrap();
         active
     };
     model.record(OpKind::Agent, &scenario.first_agent);
@@ -533,13 +539,21 @@ fn run_case(case: u64, template: &ShardTemplate) {
             {
                 let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
                 let (mut idx, _) = OpIndex::open(&repo).unwrap();
-                let (mut end_scan, end_view, end_created) = scan_changed(&repo, &idx);
+                let (end_view, end_created) = scan_changed(&repo, &idx);
                 let ops = [
                     pending_op(op_type::SNAPSHOT, &end_view, &end_created),
                     pending_op(op_type::RUN_END, &end_view, &[]),
                 ];
-                record_batch(&repo, &mut idx, agent, &ops).unwrap();
-                end_scan.persist_state(&repo).unwrap();
+                record_batch_coalesced(
+                    &repo,
+                    &mut idx,
+                    agent,
+                    &ops,
+                    None,
+                    false,
+                    CheckpointPolicy::Defer,
+                )
+                .unwrap();
             }
             drop(active);
             model.record(OpKind::Agent, &scenario.after);

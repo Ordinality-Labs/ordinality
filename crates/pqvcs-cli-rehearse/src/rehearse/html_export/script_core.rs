@@ -270,6 +270,15 @@ pub(super) const JS_CORE: &str = r#"
     if (el) el.textContent = msg;
   }
 
+  function selectCandidate(idx) {
+    if (!Number.isInteger(idx) || idx < 0 || idx >= CANDIDATES.length) return;
+    state.selectedCandidate = idx;
+    state.selection = { type: "candidate", idx: idx };
+    renderAll();
+    if (window.__ordFocusCandidate) window.__ordFocusCandidate(idx);
+    announce("Selected candidate " + CANDIDATES[idx].label);
+  }
+
   function renderDetails() {
     if (window.__ordRenderDetails) window.__ordRenderDetails();
   }
@@ -341,8 +350,6 @@ pub(super) const JS_CORE: &str = r#"
     document.querySelectorAll(".view-panel").forEach(panel => {
       panel.hidden = panel.dataset.view !== newMode;
     });
-    const exportSvgBtn = document.getElementById("export-svg");
-    if (exportSvgBtn) exportSvgBtn.hidden = newMode !== "graph";
     // Preserve selected candidate across mode switches
     if (state.selectedCandidate != null) {
       if (newMode === "graph" || newMode === "waves") {
@@ -395,7 +402,7 @@ pub(super) const JS_CORE: &str = r#"
     DATA, CANDIDATES, PAIRS, GRAPH_EDGES, IS_PLAN,
     state, pairMap, conflictCountByCand, overlapCountByCand, waveByCand, splitsByCand, groupsByCand,
     escHtml, shortId, shellArg, getPair, candidateMatchesSearch, pairMatchesFilters, cellMatchesFilters,
-    candidateMatchesClassFilter, getSortedCandidateIndices, renderAll, renderDetails, setZoom, switchMode, announce
+    candidateMatchesClassFilter, getSortedCandidateIndices, renderAll, renderDetails, setZoom, switchMode, announce, selectCandidate
   };
 
   // Wire topbar controls
@@ -441,16 +448,10 @@ pub(super) const JS_CORE: &str = r#"
   const zoomOut = document.getElementById("zoom-out");
   const zoomReset = document.getElementById("zoom-reset");
   const zoomFit = document.getElementById("zoom-fit");
-  const exportSvgBtn = document.getElementById("export-svg");
   if (zoomIn) zoomIn.addEventListener("click", () => setZoom(state.zoom + 15));
   if (zoomOut) zoomOut.addEventListener("click", () => setZoom(state.zoom - 15));
   if (zoomReset) zoomReset.addEventListener("click", () => setZoom(100));
   if (zoomFit) zoomFit.addEventListener("click", () => fitActiveView());
-  if (exportSvgBtn) {
-    exportSvgBtn.addEventListener("click", () => {
-      if (window.__ordExportGraphSvg) window.__ordExportGraphSvg();
-    });
-  }
 
   // Resizable sidebar splitter (pointer drag + keyboard arrows)
   const workspaceEl = document.querySelector(".workspace");
@@ -542,6 +543,23 @@ pub(super) const JS_CORE: &str = r#"
         }
       } catch (_err) {}
       announce(shortcutsEnabled ? "Single-key shortcuts enabled" : "Single-key shortcuts disabled");
+    });
+  }
+
+  const exportSvgBtn = document.getElementById("export-svg");
+  if (exportSvgBtn) {
+    if (CANDIDATES.length === 0) exportSvgBtn.disabled = true;
+    exportSvgBtn.addEventListener("click", () => {
+      if (window.__ordExportStandaloneSvg) window.__ordExportStandaloneSvg();
+    });
+  }
+
+  const detailBody = document.getElementById("detail-body");
+  if (detailBody) {
+    detailBody.addEventListener("click", e => {
+      const btn = e.target && e.target.closest ? e.target.closest("[data-jump-cand]") : null;
+      if (!btn) return;
+      selectCandidate(Number(btn.getAttribute("data-jump-cand")));
     });
   }
 

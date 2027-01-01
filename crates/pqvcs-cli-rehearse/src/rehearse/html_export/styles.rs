@@ -207,6 +207,7 @@ body { display: flex; flex-direction: column; }
   font-size: 11px; font-weight: 600; font-family: var(--sans); cursor: pointer; white-space: nowrap;
 }
 .ctrl-btn:hover { background: var(--surface-subtle); border-color: var(--control-border-hover); }
+.ctrl-btn:disabled { cursor: default; background: var(--dimmed-bg); border-color: var(--dimmed-border); color: var(--dimmed-text); }
 #shortcuts-toggle[aria-pressed="true"] {
   border-color: var(--accent); background: var(--accent-soft); color: var(--accent);
 }
@@ -536,6 +537,11 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 }
 .detail-kv-row .k { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .detail-kv-row .v { color: var(--text); flex-shrink: 0; }
+.cand-jump-btn {
+  width: 100%; min-height: var(--target-size-min); cursor: pointer; text-align: left; color: var(--text);
+}
+.cand-jump-btn .k { color: var(--accent); font-weight: 600; }
+.cand-jump-btn:hover { background: var(--surface-hover); border-color: var(--accent); }
 .detail-sec { display: flex; flex-direction: column; gap: 6px; }
 .detail-sec-hdr { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 600; color: var(--text); }
 .detail-sec-count { font-family: var(--mono); font-size: 11px; color: var(--muted); }
@@ -567,6 +573,12 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 .path-btn.conflict-row[aria-pressed="true"] {
   background: var(--conflict-bg); border-left: 3px solid var(--accent-container); padding-left: 6px;
 }
+.neighbor-jump-btn {
+  width: 100%; min-height: var(--target-size-min); cursor: pointer; text-align: left; color: var(--text);
+  border: 1px solid transparent; border-top: 1px solid var(--border);
+}
+.neighbor-jump-btn:first-child { border-top-color: transparent; }
+.neighbor-jump-btn:hover { background: var(--surface-hover); border-color: var(--accent); }
 .path-name { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .path-kind { flex-shrink: 0; color: var(--conflict-fg); font-weight: 600; }
 .path-kind.shared { color: var(--overlap-fg); font-weight: 500; }
