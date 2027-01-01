@@ -49,6 +49,11 @@ pub use records::{FlatEntries, WcRecords};
 #[cfg(any(test, debug_assertions))]
 pub use staged::staged_sync_hook;
 pub use staged::StagedWcState;
+#[cfg(any(test, debug_assertions))]
+pub use summary::{
+    flat_entries_record_scan_count, reset_flat_entries_record_scan_count,
+    reset_summary_full_scan_count, summary_full_scan_count,
+};
 
 use framing::decode_wc_state_bytes;
 
@@ -391,18 +396,6 @@ impl WcState {
         }
     }
 
-    /// Whether `self.records` is synchronized with `tree` and can materialize
-    /// its flattened entries directly without decoding any `Tree` objects.
-    pub fn can_derive_flat_entries(&self, tree: &ObjectId) -> bool {
-        self.base_tree.as_ref() == Some(tree)
-            && !self.has_empty_dirs()
-            && !self.records.values().any(|rec| {
-                rec.state
-                    .entry_ref()
-                    .is_some_and(|(kind, _)| kind == EntryKind::Directory)
-            })
-    }
-
     /// Reads `.ord/wc-state` (replaying any active `.ord/wc-state.journal`).
     /// A missing file is an empty cache (a repository before its first
     /// Snapshot). A file that doesn't decode is an error: reading it as empty
@@ -742,7 +735,7 @@ impl Canonical for WcState {
         }
         if let Some(base_tree) = &self.base_tree {
             base_tree.encode_into(&mut e);
-            e.u64(self.summary_flags & Self::KNOWN_SUMMARY_FLAGS);
+            e.u64(self.effective_summary_flags());
             if let Some(stats) = self.base_tree_stats {
                 encode_base_tree_stats(&mut e, stats);
             }
@@ -853,6 +846,7 @@ impl Canonical for WcState {
         if !order_ok {
             return Err(invalid("wc-state path order"));
         }
+        records.clear_summary_dirty();
         Ok(Self {
             written_ms,
             records,
@@ -896,5 +890,7 @@ mod tests_base_tree;
 mod tests_fingerprints;
 #[cfg(test)]
 mod tests_framing;
+#[cfg(test)]
+mod tests_incremental_summary;
 #[cfg(test)]
 mod tests_workspace_journal;
