@@ -124,14 +124,26 @@ class PreCommitWorkflowDiffHooksMixin:
         self.assertIn("GitHub Actions SHA pinning", res_partial.stdout)
         self.assertFalse(cargo_log.exists(), "partial commit via GIT_INDEX_FILE must skip Cargo")
 
-        # 3. Running against the default index (which has the fail-closed scope-job edit)
-        #    fails closed and invokes Cargo workspace clippy/deps.
+        # 3. Scoped Rust job edit (linux_build) in check.yml also skips local Cargo in pre-commit.
+        write_text(
+            self.repo / ".github" / "workflows" / "check.yml",
+            _inject_job_comment(_CHECK_WORKFLOW_FIXTURE, "linux_build"),
+        )
+        git(self.repo, "add", ".github/workflows/check.yml", env=alt_env)
+        res_rust_job = self.run_hook(".githooks/pre-commit", alt_env)
+        self.assertEqual(res_rust_job.returncode, 0, res_rust_job.stdout + res_rust_job.stderr)
+        self.assertIn("GitHub Actions SHA pinning", res_rust_job.stdout)
+        self.assertIn("automation unit tests", res_rust_job.stdout)
+        self.assertFalse(cargo_log.exists(), "scoped Rust check.yml job edit must skip local Cargo")
+
+        # 4. Running against the default index (which has the fail-closed scope-job edit)
+        #    skips local Clippy while still running deps policy checks (cargo deny).
         write_executable(self.repo / "scripts" / "cargo-env.sh", "#!/bin/sh\nreturn 0 2>/dev/null || exit 0\n")
         res_fc = self.run_hook(".githooks/pre-commit", env)
         self.assertEqual(res_fc.returncode, 0, res_fc.stdout + res_fc.stderr)
-        self.assertTrue(cargo_log.exists(), "fail-closed check.yml edit must invoke Cargo")
+        self.assertTrue(cargo_log.exists(), "fail-closed check.yml edit must still invoke deps checks")
         cargo_calls = cargo_log.read_text(encoding="utf-8")
-        self.assertIn("clippy", cargo_calls)
+        self.assertNotIn("clippy", cargo_calls)
         self.assertIn("deny", cargo_calls)
 
 
@@ -236,7 +248,7 @@ class PrePushWorkflowDiffHooksMixin:
         worker_env_log.unlink()
 
         # 4. Multi-ref push where a second ref touches a fail-closed job (scope) clears
-        #    ORD_WORKER_CHECK_WORKFLOW_SCOPED=0 and expands to --workspace.
+        #    ORD_WORKER_CHECK_WORKFLOW_SCOPED=0 and sets NEEDS_DEPS=1 while keeping local crate scope.
         fc_sha = branches["wf-fail-closed"]
         res_multi_fc = self.run_hook(
             ".githooks/pre-push",
@@ -249,14 +261,26 @@ class PrePushWorkflowDiffHooksMixin:
         )
         self.assertEqual(res_multi_fc.returncode, 0, res_multi_fc.stdout + res_multi_fc.stderr)
         multi_fc_log = worker_env_log.read_text(encoding="utf-8")
-        self.assertIn("--workspace", multi_fc_log)
+        self.assertIn("--package pqvcs-cli", multi_fc_log)
         self.assertIn("CHECK_WF_SCOPED=0\n", multi_fc_log)
         self.assertIn("NEEDS_DEPS=1\n", multi_fc_log)
         worker_env_log.unlink()
 
-        # 5. Multi-ref push where a second ref touches a workspace Rust job (linux_build)
-        #    expands to --workspace and sets ORD_WORKER_CHECK_WORKFLOW_SCOPED=0.
+        # 5. Scoped Rust job workflow-only push (linux_build) skips check.sh/check.ps1 completely.
         linux_rust_sha = branches["wf-linux-build"]
+        res_wf_rust = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/wf-linux-build {linux_rust_sha} refs/heads/wf-linux-build {base_sha}\n",
+            "origin",
+        )
+        self.assertEqual(res_wf_rust.returncode, 0, res_wf_rust.stdout + res_wf_rust.stderr)
+        self.assertIn("GitHub Actions SHA pinning", res_wf_rust.stdout)
+        self.assertIn("skipping full check suite", res_wf_rust.stdout)
+        self.assertFalse(worker_env_log.exists())
+
+        # 6. Multi-ref push where a second ref touches a scoped Rust job (linux_build)
+        #    keeps --package pqvcs-cli and ORD_WORKER_CHECK_WORKFLOW_SCOPED=1.
         res_multi_rust = self.run_hook(
             ".githooks/pre-push",
             env,
@@ -268,8 +292,9 @@ class PrePushWorkflowDiffHooksMixin:
         )
         self.assertEqual(res_multi_rust.returncode, 0, res_multi_rust.stdout + res_multi_rust.stderr)
         multi_rust_log = worker_env_log.read_text(encoding="utf-8")
-        self.assertIn("--workspace", multi_rust_log)
-        self.assertIn("CHECK_WF_SCOPED=0\n", multi_rust_log)
+        self.assertIn("--package pqvcs-cli", multi_rust_log)
+        self.assertNotIn("--workspace", multi_rust_log)
+        self.assertIn("CHECK_WF_SCOPED=1\n", multi_rust_log)
         _ = os.name
 
     def test_pre_push_propagates_cargo_lock_scope_env_vars(self):
