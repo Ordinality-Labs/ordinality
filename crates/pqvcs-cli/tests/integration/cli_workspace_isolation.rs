@@ -738,3 +738,5 @@ fn workspace_resolve_text_mode_returns_cli_errors_and_keeps_stdout_clean() {
         "{unreg_json}"
     );
 }
+
+mod active_rename;
