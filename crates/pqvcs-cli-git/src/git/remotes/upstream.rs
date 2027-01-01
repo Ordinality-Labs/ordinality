@@ -1,5 +1,5 @@
-//! Single-branch in-process upstream tracking resolution with bounded commit
-//! graph traversal and single-branch `git for-each-ref` fallback.
+//! In-process upstream tracking resolution (single-branch and batch) with
+//! bounded commit graph traversal and batched `git for-each-ref` fallback.
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -14,13 +14,14 @@ use crate::git::objects::CatFile;
 use crate::git::refs;
 use crate::git::refs::{is_managed_ref_name, GitState};
 
-use super::{parse_upstream_track, BranchUpstream};
+use super::{parse_for_each_ref_upstreams, parse_upstream_track, BranchUpstream};
 
 const FLAG_LOCAL: u8 = 1;
 const FLAG_UPSTREAM: u8 = 2;
 const FLAG_COMMON: u8 = FLAG_LOCAL | FLAG_UPSTREAM;
 const MAX_COMMIT_VISITS: usize = 1024;
 const COMMON_SLOP: usize = 5;
+const MAX_FALLBACK_REF_ARGS: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CommitHeapEntry {
@@ -110,6 +111,149 @@ pub fn observe_branch_upstream(
         }),
         None => observe_branch_upstream_via_git(git, branch),
     }
+}
+
+enum BatchCatFile {
+    Uninitialized,
+    Ready(Box<CatFile>),
+    Unavailable,
+}
+
+impl BatchCatFile {
+    fn get_or_init(&mut self, git: &Git, config: &GitConfig) -> Option<&mut CatFile> {
+        if matches!(self, Self::Uninitialized) {
+            *self = match CatFile::start_with_config(git, config) {
+                Ok(cf) if cf.allow_in_process() => Self::Ready(Box::new(cf)),
+                _ => Self::Unavailable,
+            };
+        }
+        match self {
+            Self::Ready(cf) => Some(cf),
+            Self::Uninitialized | Self::Unavailable => None,
+        }
+    }
+}
+
+/// Resolves upstream tracking status for all local Git branches using cached
+/// [`GitConfig`], loaded [`GitState`], and in-process commit reads.
+///
+/// Returns an empty map immediately without spawning Git when
+/// `config.branch_remotes` or `config.branch_merges` is empty. Reuses a single
+/// lazily initialized [`CatFile`] reader and shared commit-node cache across
+/// all diverged branches in the batch, and resolves any branches that fail
+/// in-process resolution (`RefStorage::Reftable`, exotic refspecs, replacement
+/// refs, clock skew, or deep divergence) in at most one batched
+/// `git for-each-ref` call.
+///
+/// Returns a map keyed by local branch name (`refs/heads/` stripped).
+pub fn observe_all_upstreams_in_process(
+    git: &Git,
+    config: &GitConfig,
+    state: &GitState,
+) -> HashMap<Vec<u8>, BranchUpstream> {
+    if config.branch_remotes.is_empty() || config.branch_merges.is_empty() {
+        return HashMap::new();
+    }
+
+    let tracked: Vec<(&[u8], &[u8], &[u8])> = config
+        .branch_remotes
+        .iter()
+        .filter_map(|(branch, remote)| {
+            let merge = config.branch_merges.get(branch)?;
+            Some((branch.as_slice(), remote.as_slice(), merge.as_slice()))
+        })
+        .collect();
+    if tracked.is_empty() {
+        return HashMap::new();
+    }
+
+    if matches!(config.ref_storage, RefStorage::Reftable) {
+        return observe_branches_upstream_via_git(git, &[]);
+    }
+
+    let folding = refs::files_name_folding(config);
+    let mut result = HashMap::with_capacity(tracked.len());
+    let mut fallback_branches: Vec<&[u8]> = Vec::new();
+    let mut cat_file = BatchCatFile::Uninitialized;
+    let mut nodes: HashMap<GitId, CommitNode> = HashMap::new();
+    let mut local_ref = Vec::new();
+
+    for (branch, remote, merge) in tracked {
+        let Some(upstream_ref) = resolve_upstream_ref(remote, merge, config) else {
+            fallback_branches.push(branch);
+            continue;
+        };
+        if !is_managed_ref_name(&upstream_ref) {
+            fallback_branches.push(branch);
+            continue;
+        }
+
+        local_ref.clear();
+        local_ref.extend_from_slice(b"refs/heads/");
+        local_ref.extend_from_slice(branch);
+
+        let Some(local_oid) = lookup_ref_oid(state, &local_ref, folding) else {
+            // Skip stale `[branch "..."]` config sections whose local ref does
+            // not exist, matching `git for-each-ref refs/heads` without spawning Git.
+            continue;
+        };
+
+        let display_name = strip_upstream_prefix(&upstream_ref);
+        let Some(upstream_oid) = lookup_ref_oid(state, &upstream_ref, folding) else {
+            result.insert(
+                branch.to_vec(),
+                BranchUpstream {
+                    name: display_name,
+                    full_ref: upstream_ref,
+                    ahead: 0,
+                    behind: 0,
+                    gone: true,
+                },
+            );
+            continue;
+        };
+
+        if local_oid == upstream_oid {
+            result.insert(
+                branch.to_vec(),
+                BranchUpstream {
+                    name: display_name,
+                    full_ref: upstream_ref,
+                    ahead: 0,
+                    behind: 0,
+                    gone: false,
+                },
+            );
+            continue;
+        }
+
+        let ahead_behind = cat_file.get_or_init(git, config).and_then(|cf| {
+            compute_ahead_behind_with_cache(cf, config, &mut nodes, local_oid, upstream_oid)
+        });
+        match ahead_behind {
+            Some((ahead, behind)) => {
+                result.insert(
+                    branch.to_vec(),
+                    BranchUpstream {
+                        name: display_name,
+                        full_ref: upstream_ref,
+                        ahead,
+                        behind,
+                        gone: false,
+                    },
+                );
+            }
+            None => {
+                fallback_branches.push(branch);
+            }
+        }
+    }
+
+    if !fallback_branches.is_empty() {
+        result.extend(observe_branches_upstream_via_git(git, &fallback_branches));
+    }
+
+    result
 }
 
 fn strip_upstream_prefix(upstream_ref: &[u8]) -> Vec<u8> {
@@ -256,9 +400,6 @@ fn load_commit_node(
     if let Some(node) = nodes.get(id) {
         return Some(node.time);
     }
-    if nodes.len() >= MAX_COMMIT_VISITS {
-        return None;
-    }
     let (kind, body) = cat_file.read_in_process(id)?;
     if kind != GitObjectType::Commit {
         return None;
@@ -285,14 +426,26 @@ fn compute_ahead_behind_in_process(
     if !cat_file.allow_in_process() {
         return None;
     }
-
     let mut nodes: HashMap<GitId, CommitNode> = HashMap::new();
+    compute_ahead_behind_with_cache(&mut cat_file, config, &mut nodes, local_oid, upstream_oid)
+}
+
+fn compute_ahead_behind_with_cache(
+    cat_file: &mut CatFile,
+    config: &GitConfig,
+    nodes: &mut HashMap<GitId, CommitNode>,
+    local_oid: &GitId,
+    upstream_oid: &GitId,
+) -> Option<(u64, u64)> {
     let mut flags: HashMap<GitId, u8> = HashMap::new();
     let mut in_queue: HashSet<GitId> = HashSet::new();
     let mut heap: BinaryHeap<CommitHeapEntry> = BinaryHeap::new();
 
     for (tip, flag) in [(local_oid, FLAG_LOCAL), (upstream_oid, FLAG_UPSTREAM)] {
-        let time = load_commit_node(&mut cat_file, config, &mut nodes, tip)?;
+        if !flags.contains_key(tip) && flags.len() >= MAX_COMMIT_VISITS {
+            return None;
+        }
+        let time = load_commit_node(cat_file, config, nodes, tip)?;
         let entry = flags.entry(tip.clone()).or_insert(0);
         *entry |= flag;
         if in_queue.insert(tip.clone()) {
@@ -312,7 +465,10 @@ fn compute_ahead_behind_in_process(
         let cur_flags = flags.get(&id).copied().unwrap_or(0);
         let parents = nodes.get(&id)?.parents.clone();
         for parent in parents {
-            let parent_time = load_commit_node(&mut cat_file, config, &mut nodes, &parent)?;
+            if !flags.contains_key(&parent) && flags.len() >= MAX_COMMIT_VISITS {
+                return None;
+            }
+            let parent_time = load_commit_node(cat_file, config, nodes, &parent)?;
             // Bail out to Git on commit clock skew so timestamp-ordered early
             // stopping can never miss an ancestor relationship.
             if parent_time > time {
@@ -379,6 +535,56 @@ fn bytes_to_os_string(bytes: Vec<u8>) -> Option<OsString> {
     {
         String::from_utf8(bytes).ok().map(OsString::from)
     }
+}
+
+fn observe_branches_upstream_via_git(
+    git: &Git,
+    branches: &[&[u8]],
+) -> HashMap<Vec<u8>, BranchUpstream> {
+    let mut full_refs: Vec<OsString> = Vec::new();
+    let use_all_heads = if branches.is_empty() || branches.len() > MAX_FALLBACK_REF_ARGS {
+        true
+    } else {
+        full_refs.reserve(branches.len());
+        let mut unrepresentable = false;
+        for branch in branches {
+            let mut full_local =
+                Vec::with_capacity(b"refs/heads/".len().saturating_add(branch.len()));
+            full_local.extend_from_slice(b"refs/heads/");
+            full_local.extend_from_slice(branch);
+            match bytes_to_os_string(full_local) {
+                Some(os) => full_refs.push(os),
+                None => {
+                    unrepresentable = true;
+                    break;
+                }
+            }
+        }
+        unrepresentable
+    };
+
+    let mut args: Vec<&OsStr> = Vec::with_capacity(if use_all_heads {
+        4
+    } else {
+        3usize.saturating_add(full_refs.len())
+    });
+    args.push(OsStr::new("for-each-ref"));
+    args.push(OsStr::new(
+        "--format=%(refname)%00%(upstream)%00%(upstream:track,nobracket)",
+    ));
+    args.push(OsStr::new("--"));
+    if use_all_heads {
+        args.push(OsStr::new("refs/heads"));
+    } else {
+        for r in &full_refs {
+            args.push(r.as_os_str());
+        }
+    }
+
+    let Ok(out) = git.run(&args, b"") else {
+        return HashMap::new();
+    };
+    parse_for_each_ref_upstreams(&out)
 }
 
 fn observe_branch_upstream_via_git(git: &Git, branch: &[u8]) -> Option<BranchUpstream> {
