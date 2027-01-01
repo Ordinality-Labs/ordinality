@@ -29,8 +29,6 @@ use rustix::io::Errno;
 use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
 
 use super::descendant_bounds;
-#[cfg(any(unix, windows))]
-use super::Disk;
 use super::NameFolding;
 #[cfg(unix)]
 use super::{abs_path, ancestors, os_name, split_last, Stat};
@@ -60,10 +58,11 @@ pub(super) const DIR_FD_HEADROOM: u64 = 128;
 #[cfg(unix)]
 pub(super) const TARGET_NOFILE_SOFT_LIMIT: u64 = (MAX_DIR_FD_CACHE_CAP as u64) + DIR_FD_HEADROOM;
 
+mod fingerprint;
 pub(super) mod probe;
 
-#[cfg(unix)]
-pub(in crate::wc::checkout) use self::probe::note_dir_fd_eviction;
+#[cfg(any(unix, windows))]
+pub(super) use self::fingerprint::{FileFingerprint, PrepassFile};
 #[cfg(target_os = "linux")]
 pub(in crate::wc::checkout) use self::probe::note_staged_file_fstat;
 #[cfg(test)]
@@ -71,6 +70,10 @@ pub(in crate::wc::checkout) use self::probe::{checkout_probe, note_blob_cache_pe
 pub(in crate::wc::checkout) use self::probe::{
     configured_blob_cache_budget, note_ancestor_lookup, note_blob_handoff_hit,
     note_blob_handoff_miss, note_dir_cache_invalidation, note_file_read, note_plan_run,
+};
+#[cfg(unix)]
+pub(in crate::wc::checkout) use self::probe::{
+    note_dir_fd_eviction, note_unix_set_record_captured_hit, note_unix_set_record_stat,
 };
 #[cfg(any(unix, windows))]
 pub(in crate::wc::checkout) use self::probe::{note_recheck_hit, note_settled_prepass_hit};
@@ -200,67 +203,6 @@ pub(super) fn stat_of_unix(st: &UnixStat) -> Stat {
 #[allow(clippy::unnecessary_cast)]
 pub(super) fn stat_exec_bit(st: &UnixStat) -> bool {
     (st.st_mode as u32) & 0o100 != 0
-}
-
-#[cfg(unix)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct FileFingerprint {
-    pub(super) dev: u64,
-    pub(super) ino: u64,
-    pub(super) size: u64,
-    pub(super) mtime_ns: u64,
-    pub(super) ctime_ns: u64,
-    pub(super) mode: u32,
-}
-
-#[cfg(unix)]
-impl FileFingerprint {
-    #[allow(clippy::unnecessary_cast)]
-    pub(super) fn from_stat(st: &UnixStat) -> Self {
-        Self {
-            dev: st.st_dev as u64,
-            ino: st.st_ino as u64,
-            size: u64::try_from(st.st_size).unwrap_or(0),
-            mtime_ns: stat_mtime_ns(st),
-            ctime_ns: stat_ctime_ns(st),
-            mode: st.st_mode as u32,
-        }
-    }
-}
-
-#[cfg(windows)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct FileFingerprint {
-    pub(super) volume_serial: u32,
-    pub(super) file_index: u64,
-    pub(super) size: u64,
-    pub(super) mtime_ns: u64,
-    pub(super) creation_time_ns: u64,
-    pub(super) file_attributes: u32,
-}
-
-#[cfg(windows)]
-impl FileFingerprint {
-    pub(super) fn from_windows_info(
-        info: &pqvcs_cli_core::windows_file_info::WindowsFileInfo,
-    ) -> Self {
-        Self {
-            volume_serial: info.volume_serial,
-            file_index: info.file_index,
-            size: info.size,
-            mtime_ns: info.mtime_ns,
-            creation_time_ns: info.creation_time_ns,
-            file_attributes: info.file_attributes,
-        }
-    }
-}
-
-#[cfg(any(unix, windows))]
-#[derive(Debug, Clone)]
-pub(super) struct PrepassFile {
-    pub(super) fingerprint: FileFingerprint,
-    pub(super) observed_ns: u64,
-    pub(super) disk: Disk,
 }
 
 #[cfg(unix)]
