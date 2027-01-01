@@ -239,7 +239,7 @@ const expectedJsonLdTypes = {
   '/': ['Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/how-it-works/': ['HowTo', 'BreadcrumbList'],
   '/try/': ['HowTo', 'BreadcrumbList'],
-  '/pricing/': ['OfferCatalog', 'BreadcrumbList'],
+  '/pricing/': ['OfferCatalog', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/portal/': ['WebPage', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/docs/': ['TechArticle', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/status/': ['FAQPage', 'BreadcrumbList'],
@@ -488,6 +488,32 @@ for (const [path, expectedType] of expectedRoutes) {
             Boolean(node.offers.priceCurrency),
           `GET ${path}: WebApplication missing valid Offer in offers`
         );
+      }
+      if (hasJsonLdType(node, 'OfferCatalog')) {
+        assert.ok(
+          Array.isArray(node.itemListElement) && node.itemListElement.length > 0,
+          `GET ${path}: OfferCatalog missing non-empty itemListElement array`
+        );
+        for (const offer of node.itemListElement) {
+          assert.ok(
+            offer && typeof offer === 'object' && hasJsonLdType(offer, 'Offer'),
+            `GET ${path}: OfferCatalog.itemListElement entries must be Offer objects`
+          );
+          assert.ok(
+            typeof offer.url === 'string' && offer.url.startsWith('https://'),
+            `GET ${path}: OfferCatalog Offer "${offer.name || ''}" url must start with https://, got ${JSON.stringify(offer.url)}`
+          );
+          assert.equal(
+            offer.itemOffered?.['@id'],
+            `${origin}/#software`,
+            `GET ${path}: OfferCatalog Offer "${offer.name || ''}" missing itemOffered @id ${origin}/#software`
+          );
+          assert.equal(
+            offer.seller?.['@id'],
+            `${origin}/#organization`,
+            `GET ${path}: OfferCatalog Offer "${offer.name || ''}" missing seller @id ${origin}/#organization`
+          );
+        }
       }
     }
     if (path === '/workbench/') {

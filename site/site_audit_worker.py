@@ -197,6 +197,8 @@ const expectedJsonLdTypes = {
   '/': ['Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/how-it-works/': ['HowTo', 'BreadcrumbList'],
   '/try/': ['HowTo', 'BreadcrumbList'],
+  '/pricing/': ['OfferCatalog', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
+  '/portal/': ['WebPage', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/docs/': ['TechArticle', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/status/': ['FAQPage', 'BreadcrumbList'],
   '/workbench/': ['WebApplication', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode']
@@ -303,6 +305,27 @@ function validateRouteJsonLd(route, html) {
         errors.push(`${route}: WebApplication missing valid Offer in offers`);
       }
     }
+    if (hasType(node, 'OfferCatalog')) {
+      if (!Array.isArray(node.itemListElement) || node.itemListElement.length === 0) {
+        errors.push(`${route}: OfferCatalog missing non-empty itemListElement array`);
+      } else {
+        for (const offer of node.itemListElement) {
+          if (!offer || typeof offer !== 'object' || !hasType(offer, 'Offer')) {
+            errors.push(`${route}: OfferCatalog.itemListElement entries must be Offer objects`);
+            continue;
+          }
+          if (typeof offer.url !== 'string' || !offer.url.startsWith('https://')) {
+            errors.push(`${route}: OfferCatalog Offer "${offer.name || ''}" url must start with https://, got ${JSON.stringify(offer.url)}`);
+          }
+          if (!offer.itemOffered || typeof offer.itemOffered !== 'object' || offer.itemOffered['@id'] !== 'https://ordinality.dev/#software') {
+            errors.push(`${route}: OfferCatalog Offer "${offer.name || ''}" missing itemOffered @id https://ordinality.dev/#software`);
+          }
+          if (!offer.seller || typeof offer.seller !== 'object' || offer.seller['@id'] !== 'https://ordinality.dev/#organization') {
+            errors.push(`${route}: OfferCatalog Offer "${offer.name || ''}" missing seller @id https://ordinality.dev/#organization`);
+          }
+        }
+      }
+    }
   }
   if (route === '/') {
     const sw = doc['@graph'].find(node => hasType(node, 'SoftwareApplication'));
@@ -339,13 +362,13 @@ function validateRouteJsonLd(route, html) {
 
 const expectedSitemapRoutes = Object.keys(expectedJsonLdTypes);
 const marketingWeights = [];
-for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
+for (const route of ['/', '/how-it-works/', '/try/', '/pricing/', '/portal/', '/docs/', '/status/']) {
   const r = await check(route, 'GET');
   if (route === '/') homeHtml = r.text;
   if (r.status !== 200) errors.push(`${route}: expected 200, got ${r.status}`);
   if (r.ct !== 'text/html; charset=utf-8') errors.push(`${route}: unexpected content-type ${r.ct}`);
   if (r.cc !== NO_CACHE) errors.push(`${route}: expected cache-control ${NO_CACHE}, got ${r.cc}`);
-  checkSecurityHeaders(r, `GET ${route}`, false, false, route);
+  checkSecurityHeaders(r, `GET ${route}`, false, isBillingPath(route), route);
   const refs = new Set([
     ...[...r.text.matchAll(/<script\\b[^>]*\\bsrc="(\\/assets\\/[^"]+)"/gi)].map(m => m[1]),
     ...[...r.text.matchAll(/<(?:img|link\\b[^>]*rel="icon")[^>]*\\b(?:src|href)="(\\/assets\\/[^"]+)"/gi)].map(m => m[1]),
@@ -385,11 +408,11 @@ if (medianMarketingBytes > 153600) {
 }
 
 for (const billingRoute of ['/pricing/', '/portal/']) {
-  for (const method of ['GET', 'HEAD']) {
-    const br = await check(billingRoute, method);
-    if (br.status !== 200 || br.ct !== 'text/html; charset=utf-8' || br.cc !== NO_CACHE) errors.push(`${method} ${billingRoute}: unexpected ${br.status} ${br.ct} cc=${br.cc}`);
-    checkSecurityHeaders(br, `${method} ${billingRoute}`, false, true);
+  const br = await check(billingRoute, 'HEAD');
+  if (br.status !== 200 || br.ct !== 'text/html; charset=utf-8' || br.cc !== NO_CACHE || br.bytes.length !== 0) {
+    errors.push(`HEAD ${billingRoute}: unexpected ${br.status} ${br.ct} cc=${br.cc} bytes=${br.bytes.length}`);
   }
+  checkSecurityHeaders(br, `HEAD ${billingRoute}`, false, true);
 }
 for (const lookalike of ['/pricing-not-a-route', '/portal-not-a-route']) {
   const lr = await check(lookalike, 'GET');
@@ -651,8 +674,8 @@ for (const route of expectedSitemapRoutes) {
   }
 }
 const sitemapUrls = [...sitemap.text.matchAll(/<url>([\\s\\S]*?)<\\/url>/g)];
-if (sitemapUrls.length < 6) {
-  errors.push(`GET /sitemap.xml: expected at least 6 <url> entries, got ${sitemapUrls.length}`);
+if (sitemapUrls.length < 8) {
+  errors.push(`GET /sitemap.xml: expected at least 8 <url> entries, got ${sitemapUrls.length}`);
 }
 for (const [, entry] of sitemapUrls) {
   const lastmod = entry.match(/<lastmod>([^<]+)<\\/lastmod>/);
