@@ -235,7 +235,7 @@ export async function runNotFoundAndExcludedSmoke({
   for (const excludedPath of ['/workbench/tokens.css', '/workbench/app.js', ...removedWorkbenchAliases]) {
     const excludedRes = await worker.fetch(new Request(`${origin}${excludedPath}`, { method: 'GET' }), assetsEnv);
     assert.equal(excludedRes.status, 404, `GET ${excludedPath}: expected 404 (excluded from Worker asset map)`);
-    assertSecurityHeaders(excludedRes, `GET ${excludedPath}`, { workbench: isWorkbenchPath(excludedPath) });
+    assertSecurityHeaders(excludedRes, `GET ${excludedPath}`, { workbench: false });
     assert.equal(
       excludedRes.headers.get('Cache-Control'),
       'no-store',
@@ -248,7 +248,14 @@ export async function runNotFoundAndExcludedSmoke({
     );
   }
 
-  for (const notFoundPath of ['/no-such-route', '/404.html', '/missing/index.html']) {
+  for (const notFoundPath of [
+    '/no-such-route',
+    '/404.html',
+    '/missing/index.html',
+    '/pricing/nonexistent',
+    '/portal/nonexistent',
+    '/workbench/nonexistent',
+  ]) {
     const notFoundRes = await worker.fetch(new Request(`${origin}${notFoundPath}`, { method: 'GET' }), assetsEnv);
     assert.equal(notFoundRes.status, 404, `GET ${notFoundPath}: expected 404`);
     assertSecurityHeaders(notFoundRes, `GET ${notFoundPath}`);

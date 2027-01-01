@@ -776,7 +776,7 @@ if (process.env.ORD_SKIP_WORKER_WRITE !== '1') {
   const handlerSource = minifyJs(read('handler.mjs'), 'handler.mjs', { isModule: true });
   writeFileSync(
     file('dist/worker.mjs'),
-    `${handlerSource}\nconst manifest=${JSON.stringify(manifest)};\nexport const cspHashes=${JSON.stringify(cspHashes)};\nexport const billingOrigin=${JSON.stringify(billingOrigin)};\nexport const routes=Object.fromEntries(Object.entries(manifest).map(([path,[type]])=>[path,type]));\nexport const assetRedirects=${JSON.stringify(assetRedirects)};\nexport default createHandler(manifest, cspHashes, assetRedirects, billingOrigin);\n`
+    `${handlerSource}\nexport const manifest=${JSON.stringify(manifest)};\nexport const cspHashes=${JSON.stringify(cspHashes)};\nexport const billingOrigin=${JSON.stringify(billingOrigin)};\nexport const routes=Object.fromEntries(Object.entries(manifest).map(([path,[type]])=>[path,type]));\nexport const assetRedirects=${JSON.stringify(assetRedirects)};\nexport default createHandler(manifest, cspHashes, assetRedirects, billingOrigin);\n`
   );
   console.log('Packaged', Object.keys(manifest).join(' '));
 }
