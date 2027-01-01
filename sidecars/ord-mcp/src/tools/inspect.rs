@@ -72,6 +72,89 @@ pub(super) fn read_only_tools() -> Vec<ToolDefinition> {
             annotations: read_only_annotations("Revision Provenance"),
         },
         ToolDefinition {
+            name: "ord_rehearse_inventory".to_owned(),
+            description: "List local integration candidates and their availability without network access (`ord rehearse inventory --json`).".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "candidates": {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 },
+                        "description": "Explicit candidate revisions or Git commits to include (`--candidate`)."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 1024,
+                        "description": "Maximum number of candidates to list (`--limit`)."
+                    }
+                },
+                "additionalProperties": false
+            }),
+            annotations: read_only_annotations("Rehearse Candidate Inventory"),
+        },
+        ToolDefinition {
+            name: "ord_rehearse_pairs".to_owned(),
+            description: "Rehearse pairwise merges of local candidates onto a base in an in-memory overlay (`ord rehearse pairs --json`), optionally saving the JSON envelope via `out`.".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "candidates": {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 },
+                        "description": "Explicit candidate revisions or Git commits to rehearse (`--candidate`)."
+                    },
+                    "base": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Base revision candidates are integrated onto (`--base`)."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 1024,
+                        "description": "Maximum number of candidates to rehearse (`--limit`)."
+                    },
+                    "overlay_cap_mib": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 65536,
+                        "description": "Stop with an incomplete result after this many MiB of new objects (`--overlay-cap-mib`)."
+                    },
+                    "out": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Atomically save the `ordinality.cli.v1` JSON envelope to this file path (outside `.ord/`) while still returning it (`--out`)."
+                    }
+                },
+                "additionalProperties": false
+            }),
+            annotations: read_only_annotations("Rehearse Pairwise Merges"),
+        },
+        ToolDefinition {
+            name: "ord_rehearse_plan".to_owned(),
+            description: "Compute a read-only merge rehearsal wave plan (`ord rehearse plan --json`), optionally saving the JSON envelope via `out` for `from_rehearsal`.".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "candidates": {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 },
+                        "description": "Candidate revisions or Git commits to include (`--candidate`)."
+                    },
+                    "base": { "type": "string", "minLength": 1, "description": "Base revision to integrate candidates onto (`--base`)." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 1024, "description": "Maximum number of candidates to rehearse (`--limit`)." },
+                    "overlay_cap_mib": { "type": "integer", "minimum": 1, "maximum": 65536, "description": "Stop with an incomplete result after this many MiB of new objects (`--overlay-cap-mib`)." },
+                    "group_size": { "type": "integer", "minimum": 3, "maximum": 8, "description": "Maximum group size for aggregate order simulation (`--group-size`)." },
+                    "orders": { "type": "integer", "minimum": 1, "maximum": 64, "description": "Number of deterministic merge orders per group (`--orders`)." },
+                    "max_groups": { "type": "integer", "minimum": 1, "maximum": 10000, "description": "Stop with an incomplete result after simulating this many groups (`--max-groups`)." },
+                    "out": { "type": "string", "minLength": 1, "description": "Atomically save the `ordinality.cli.v1` JSON envelope to this file path (outside `.ord/`) while still returning it (`--out`)." }
+                },
+                "additionalProperties": false
+            }),
+            annotations: read_only_annotations("Rehearse Merge Plan"),
+        },
+        ToolDefinition {
             name: "ord_rehearse_package".to_owned(),
             description: "Build a read-only local conflict repair package for a conflicted rehearsal candidate (`ord rehearse package --json`).".to_owned(),
             input_schema: json!({
@@ -276,6 +359,83 @@ pub(super) fn build_provenance_args(
     Ok(out)
 }
 
+pub(super) fn build_rehearse_inventory_args(
+    map: &Map<String, Value>,
+) -> Result<Vec<String>, ToolArgsError> {
+    let mut out = vec!["rehearse".to_owned(), "inventory".to_owned()];
+    for candidate in opt_str_list(map, "candidates")? {
+        if candidate.is_empty() {
+            return Err(ToolArgsError::InvalidParams(
+                "`candidates` elements must be non-empty strings".to_owned(),
+            ));
+        }
+        out.push("--candidate".to_owned());
+        out.push(candidate);
+    }
+    if let Some(limit) = opt_u64(map, "limit")? {
+        if !(1..=1024).contains(&limit) {
+            return Err(ToolArgsError::InvalidParams(
+                "`limit` must be between 1 and 1024".to_owned(),
+            ));
+        }
+        out.push("--limit".to_owned());
+        out.push(limit.to_string());
+    }
+    Ok(out)
+}
+
+pub(super) fn build_rehearse_pairs_args(
+    map: &Map<String, Value>,
+) -> Result<Vec<String>, ToolArgsError> {
+    let mut out = vec!["rehearse".to_owned(), "pairs".to_owned()];
+    for candidate in opt_str_list(map, "candidates")? {
+        if candidate.is_empty() {
+            return Err(ToolArgsError::InvalidParams(
+                "`candidates` elements must be non-empty strings".to_owned(),
+            ));
+        }
+        out.push("--candidate".to_owned());
+        out.push(candidate);
+    }
+    if let Some(base) = opt_str(map, "base")? {
+        if base.is_empty() {
+            return Err(ToolArgsError::InvalidParams(
+                "`base` must be a non-empty string".to_owned(),
+            ));
+        }
+        out.push("--base".to_owned());
+        out.push(base.to_owned());
+    }
+    if let Some(limit) = opt_u64(map, "limit")? {
+        if !(1..=1024).contains(&limit) {
+            return Err(ToolArgsError::InvalidParams(
+                "`limit` must be between 1 and 1024".to_owned(),
+            ));
+        }
+        out.push("--limit".to_owned());
+        out.push(limit.to_string());
+    }
+    if let Some(cap) = opt_u64(map, "overlay_cap_mib")? {
+        if !(1..=65536).contains(&cap) {
+            return Err(ToolArgsError::InvalidParams(
+                "`overlay_cap_mib` must be between 1 and 65536".to_owned(),
+            ));
+        }
+        out.push("--overlay-cap-mib".to_owned());
+        out.push(cap.to_string());
+    }
+    if let Some(path) = opt_str(map, "out")? {
+        if path.is_empty() {
+            return Err(ToolArgsError::InvalidParams(
+                "`out` must be a non-empty string".to_owned(),
+            ));
+        }
+        out.push("--out".to_owned());
+        out.push(path.to_owned());
+    }
+    Ok(out)
+}
+
 pub(super) fn build_rehearse_package_args(
     map: &Map<String, Value>,
 ) -> Result<Vec<String>, ToolArgsError> {
@@ -358,6 +518,85 @@ pub(super) fn build_rehearse_package_args(
         }
         out.push("--max-groups".to_owned());
         out.push(max_groups.to_string());
+    }
+    Ok(out)
+}
+
+pub(super) fn build_rehearse_plan_args(
+    map: &Map<String, Value>,
+) -> Result<Vec<String>, ToolArgsError> {
+    let mut out = vec!["rehearse".to_owned(), "plan".to_owned()];
+    for candidate in opt_str_list(map, "candidates")? {
+        if candidate.is_empty() {
+            return Err(ToolArgsError::InvalidParams(
+                "`candidates` elements must be non-empty strings".to_owned(),
+            ));
+        }
+        out.push("--candidate".to_owned());
+        out.push(candidate);
+    }
+    if let Some(base) = opt_str(map, "base")? {
+        if base.is_empty() {
+            return Err(ToolArgsError::InvalidParams(
+                "`base` must be a non-empty string".to_owned(),
+            ));
+        }
+        out.push("--base".to_owned());
+        out.push(base.to_owned());
+    }
+    if let Some(limit) = opt_u64(map, "limit")? {
+        if !(1..=1024).contains(&limit) {
+            return Err(ToolArgsError::InvalidParams(
+                "`limit` must be between 1 and 1024".to_owned(),
+            ));
+        }
+        out.push("--limit".to_owned());
+        out.push(limit.to_string());
+    }
+    if let Some(cap) = opt_u64(map, "overlay_cap_mib")? {
+        if !(1..=65536).contains(&cap) {
+            return Err(ToolArgsError::InvalidParams(
+                "`overlay_cap_mib` must be between 1 and 65536".to_owned(),
+            ));
+        }
+        out.push("--overlay-cap-mib".to_owned());
+        out.push(cap.to_string());
+    }
+    if let Some(group_size) = opt_u64(map, "group_size")? {
+        if !(3..=8).contains(&group_size) {
+            return Err(ToolArgsError::InvalidParams(
+                "`group_size` must be between 3 and 8".to_owned(),
+            ));
+        }
+        out.push("--group-size".to_owned());
+        out.push(group_size.to_string());
+    }
+    if let Some(orders) = opt_u64(map, "orders")? {
+        if !(1..=64).contains(&orders) {
+            return Err(ToolArgsError::InvalidParams(
+                "`orders` must be between 1 and 64".to_owned(),
+            ));
+        }
+        out.push("--orders".to_owned());
+        out.push(orders.to_string());
+    }
+    if let Some(max_groups) = opt_u64(map, "max_groups")? {
+        if !(1..=10000).contains(&max_groups) {
+            return Err(ToolArgsError::InvalidParams(
+                "`max_groups` must be between 1 and 10000".to_owned(),
+            ));
+        }
+        out.push("--max-groups".to_owned());
+        out.push(max_groups.to_string());
+    }
+    if let Some(path) = opt_str(map, "out")? {
+        if path.is_empty() {
+            return Err(ToolArgsError::InvalidParams(
+                "`out` must be a non-empty string".to_owned(),
+            ));
+        }
+        out.push("--out".to_owned());
+        out.push(path.to_owned());
     }
     Ok(out)
 }

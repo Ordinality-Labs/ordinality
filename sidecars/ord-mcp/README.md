@@ -42,8 +42,14 @@ Bare `ord-mcp` starts the stdio MCP server. Two helper subcommands simplify clie
 | `--lock-timeout <DURATION>` | `5s` | Lock timeout passed to `ord --lock-timeout` (overrides CLI's 30s default) |
 | `--read-only` | `false` | Expose and allow only read-only tools (`readOnlyHint == true`) |
 | `--local-only` | `false` | Expose and allow only local tools (`openWorldHint == false`) |
-| `--toolset <PROFILE>` | `full` | Composable toolset profile filter (`core`, `inspect`, `mutate`, `agent`, `pr`, `full`); repeatable or comma-separated |
+| `--toolset <PROFILE>` | `core` | Composable toolset profile filter (`core`, `inspect`, `mutate`, `agent`, `pr`, `full`); repeatable or comma-separated. Defaults to the 14-tool `core` profile; pass `--toolset full` to expose all registered tools or compose profiles (e.g. `--toolset core,inspect,mutate`). |
 | `-V`, `--version` | — | Print version information and exit (supports `--json`) |
+
+### Toolset Profiles, Rehearsal Parity & Dry-Run Previews
+
+- **Default `core` profile (14 tools)**: When `--toolset` is omitted, `ord-mcp` exposes only the 14 `core` daily coding-agent tools (`ord_context`, `ord_status`, `ord_diff`, `ord_log`, `ord_show`, `ord_branch_list`, `ord_file_show`, `ord_file_list`, `ord_file_search`, `ord_save`, `ord_describe`, `ord_switch`, `ord_undo`, `ord_redo`). Pass `--toolset full` for all registered tools, or combine profiles such as `--toolset core,inspect,pr`. Policy-blocked tool calls return structured JSON-RPC recovery hints naming the blocking flags, the required `--toolset` profile, and any read-only MCP resource alternative (such as `ord://conflicts` or `ord://agent/policy`).
+- **End-to-end merge rehearsal (`inspect` + `mutate`)**: `ord_rehearse_inventory`, `ord_rehearse_pairs`, `ord_rehearse_plan`, and `ord_rehearse_package` are registered under `inspect` (all local-only). `ord_rehearse_plan` and `ord_rehearse_pairs` accept `out` (to atomically save the `ordinality.cli.v1` JSON envelope outside `.ord/` for `from_rehearsal` in `ord_rehearse_package` or `ord_merge`) along with planning knobs (`overlay_cap_mib`, `group_size`, `orders`, `max_groups`).
+- **Dry-run previews on destructive mutations (`mutate`)**: `ord_branch_set`, `ord_branch_rename`, `ord_branch_delete`, and `ord_workspace_remove` accept `dry_run: true` to preview the exact planned change under a read lock without mutating repository state.
 
 ## Client Configuration
 
