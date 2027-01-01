@@ -200,6 +200,10 @@ if ($Worker) {
             $workerOrderedSteps.Add(@{ Name = "archive binary allowlist"; Prefix = $prefix })
             $workerExecSpecs.Add(@{ Weight = 2; Prefix = $prefix; Exe = $pythonCommand; Args = (@("scripts/check-archive-bin-allowlist.py") + $existingArgs) })
 
+            $prefix = Join-Path $staticTmpDir "test_target_hygiene"
+            $workerOrderedSteps.Add(@{ Name = "test-target hygiene guard"; Prefix = $prefix; Skipped = $false })
+            $workerExecSpecs.Add(@{ Weight = 2; Prefix = $prefix; Exe = $pythonCommand; Args = (@("scripts/check-test-target-hygiene.py") + $existingArgs) })
+
             $prefix = Join-Path $staticTmpDir "file_size_ratchet"
             $workerOrderedSteps.Add(@{ Name = "file-size ratchet"; Prefix = $prefix; Skipped = $false })
             $workerExecSpecs.Add(@{ Weight = 3; Prefix = $prefix; Exe = $pythonCommand; Args = (@("scripts/check-file-size-ratchet.py") + $existingArgs) })
@@ -354,12 +358,13 @@ $runWildcardReexports = Test-StepEnabled "WildcardReexports"
 $runPythonImports = Test-StepEnabled "PythonImports"
 $runCliMldsaCfg = Test-StepEnabled "CliMldsaCfg"
 $runArchiveBinAllowlist = Test-StepEnabled "ArchiveBinAllowlist"
+$runTestTargetHygiene = Test-StepEnabled "TestTargetHygiene"
 $runFileSizeRatchet = Test-StepEnabled "FileSizeRatchet"
 $runVisibilityRatchet = Test-StepEnabled "VisibilityRatchet"
 $runBuildFirewall = Test-StepEnabled "BuildFirewall"; $runFeatureParity = Test-StepEnabled "FeatureParity"; $runThirdPartyNotice = Test-StepEnabled "ThirdPartyNotice"
 $runCargoDeny = Test-StepEnabled "CargoDeny"
 $needsLocalSharedMetadata = $runFormat -or $runBuildFirewall -or $runFeatureParity -or $runCargoDeny
-$hasLocalPreClippyBgSteps = $runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runBuildFirewall -or $runFeatureParity -or $runThirdPartyNotice -or $runCargoDeny
+$hasLocalPreClippyBgSteps = $runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runTestTargetHygiene -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runBuildFirewall -or $runFeatureParity -or $runThirdPartyNotice -or $runCargoDeny
 
 $localWorkspaceRoot = (Get-Location).Path
 $localPreClippyOrderedSteps = [System.Collections.Generic.List[object]]::new()
@@ -439,7 +444,7 @@ if ($hasLocalPreClippyBgSteps) {
     }
 
     $localPreClippyPython = $null
-    if ($runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runFeatureParity -or $runThirdPartyNotice) {
+    if ($runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runTestTargetHygiene -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runFeatureParity -or $runThirdPartyNotice) {
         $localPreClippyPython = Resolve-PythonCommand "the static Python guard and formatting checks"
     }
 
@@ -477,6 +482,10 @@ if ($hasLocalPreClippyBgSteps) {
     if ($runArchiveBinAllowlist) {
         $prefix = Join-Path $localPreClippyTmpDir "archive_bin_allowlist"; $localPreClippyOrderedSteps.Add(@{ Name = "archive binary allowlist"; Prefix = $prefix })
         $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-archive-bin-allowlist.py") })
+    }
+    if ($runTestTargetHygiene) {
+        $prefix = Join-Path $localPreClippyTmpDir "test_target_hygiene"; $localPreClippyOrderedSteps.Add(@{ Name = "test-target hygiene guard"; Prefix = $prefix })
+        $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-test-target-hygiene.py") })
     }
     if ($runFileSizeRatchet) {
         $prefix = Join-Path $localPreClippyTmpDir "file_size_ratchet"
