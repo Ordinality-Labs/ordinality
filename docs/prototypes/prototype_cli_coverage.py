@@ -78,8 +78,8 @@ CLI_SINGLE_VERB_EXCLUSIONS: dict[str, str] = {
 
 
 # Explicit, documented exclusion list for non-UI or deferred subcommands within
-# covered CLI families. Covered families with full UI parity (`key`, `hosted`,
-# `tag`) intentionally have zero subcommand exclusions.
+# covered CLI families. Covered families with full UI parity (`tag`)
+# intentionally have zero subcommand exclusions.
 CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "branch rename": "Local branch rename utility; terminal-first pointer maintenance command.",
     "branch track": "Upstream tracking configuration in colocated `.git/config`; terminal-first Git config utility.",
@@ -91,6 +91,9 @@ CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "git remote": "Remote repository URL management; terminal-first configuration utility.",
     "git setup-signing": "Local Git GPG/SSH config helper; terminal-first setup command.",
     "git submodule": "Nested Git submodule management; filesystem-level CLI utility.",
+    "hosted logout": "Local hosted credential removal and transport profile cleanup; terminal-first auth lifecycle command.",
+    "key backup": "Passphrase-encrypted device signing key backup to file; terminal-first key recovery utility.",
+    "key restore": "Passphrase-encrypted device signing key restore from backup file; terminal-first key recovery utility.",
     "op abandon": "Checkpointed operation-log prefix compaction utility; terminal-first maintenance command.",
     "op restore": "Low-level operation-log state restore; superseded by ord undo/redo in prototype.",
     "pr close": "PR close mutation; emitted dynamically via action template in PR workbench preview.",
