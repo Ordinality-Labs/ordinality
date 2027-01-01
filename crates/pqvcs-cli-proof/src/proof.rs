@@ -17,9 +17,7 @@ use std::rc::Rc;
 
 use pqvcs_kernel::crypto::{KeyId, Profile, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::{
-    GitCommitRecord, GitId, GitObjectType, GitSyncRecord, HeadState, ObjectFormat, Origin,
-};
+use pqvcs_kernel::git::{GitCommitRecord, GitId, GitObjectType, GitSyncRecord, HeadState, Origin};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, EntryKind, Tree, TreeEntry, View};
 use pqvcs_kernel::record::{
@@ -1418,15 +1416,10 @@ fn canonical_object_list(ids: &[ObjectId]) -> Result<Vec<[u8; DIGEST_LEN]>, Proo
     Ok(set.into_iter().collect())
 }
 
-fn object_format_name(format: ObjectFormat) -> &'static [u8] {
-    match format {
-        ObjectFormat::Sha1 => b"sha1",
-        ObjectFormat::Sha256 => b"sha256",
-    }
-}
-
 pub(crate) mod git_bridge;
+pub mod saved;
 use git_bridge::{observe_git, resolve_git_and_config_read_only};
+use saved::object_format_name;
 
 /// Captures a typed proof snapshot from an already computed scan.
 ///
