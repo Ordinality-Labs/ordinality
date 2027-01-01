@@ -113,20 +113,21 @@ fn policy_active_run_check_child(work: &Path) {
     let ops_before = operation_records(work).len();
 
     // 1. Live active-run text output reflects CLI overrides, not static defaults.
-    let text_out = Command::new(binary())
-        .args([
-            "agent",
-            "policy",
-            "--check-path",
-            "src/lib.rs",
-            "--check-path",
-            "src/secrets/key.txt",
-            "--check-path",
-            "docs/readme.md",
-        ])
-        .current_dir(work)
-        .output()
-        .unwrap();
+    let text_out = crate::backend_agent_sandbox_helpers::command_output(
+        Command::new(binary())
+            .args([
+                "agent",
+                "policy",
+                "--check-path",
+                "src/lib.rs",
+                "--check-path",
+                "src/secrets/key.txt",
+                "--check-path",
+                "docs/readme.md",
+            ])
+            .current_dir(work),
+    )
+    .unwrap();
     assert_eq!(
         text_out.status.code(),
         Some(0),
@@ -161,19 +162,20 @@ fn policy_active_run_check_child(work: &Path) {
     assert!(text.contains("docs/readme.md"), "{text}");
 
     // 2. Live active-run JSON output includes run metadata and per-path verdicts.
-    let json_out = Command::new(binary())
-        .args([
-            "agent",
-            "policy",
-            "--json",
-            "--check-path",
-            "./src/lib.rs",
-            "--check-path",
-            "src/secrets/key.txt",
-        ])
-        .current_dir(work)
-        .output()
-        .unwrap();
+    let json_out = crate::backend_agent_sandbox_helpers::command_output(
+        Command::new(binary())
+            .args([
+                "agent",
+                "policy",
+                "--json",
+                "--check-path",
+                "./src/lib.rs",
+                "--check-path",
+                "src/secrets/key.txt",
+            ])
+            .current_dir(work),
+    )
+    .unwrap();
     assert_eq!(
         json_out.status.code(),
         Some(0),
@@ -208,21 +210,22 @@ fn policy_active_run_check_child(work: &Path) {
     );
 
     // 3. Explicit `--profile` inside an active run inspects the named static profile.
-    let prof_out = Command::new(binary())
-        .args([
-            "agent",
-            "policy",
-            "--profile",
-            "docs",
-            "--json",
-            "--check-path",
-            "docs/guide.md",
-            "--check-path",
-            "src/lib.rs",
-        ])
-        .current_dir(work)
-        .output()
-        .unwrap();
+    let prof_out = crate::backend_agent_sandbox_helpers::command_output(
+        Command::new(binary())
+            .args([
+                "agent",
+                "policy",
+                "--profile",
+                "docs",
+                "--json",
+                "--check-path",
+                "docs/guide.md",
+                "--check-path",
+                "src/lib.rs",
+            ])
+            .current_dir(work),
+    )
+    .unwrap();
     assert_eq!(
         prof_out.status.code(),
         Some(0),
@@ -252,11 +255,10 @@ fn policy_active_run_check_child(work: &Path) {
 
 fn scope_colocated_git_branch_child(work: &Path) {
     let git = |args: &[&str]| {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(work)
-            .output()
-            .unwrap();
+        let out = crate::backend_agent_sandbox_helpers::command_output(
+            Command::new("git").args(args).current_dir(work),
+        )
+        .unwrap();
         assert!(
             out.status.success(),
             "git {:?} failed: {}",
@@ -278,11 +280,10 @@ fn scope_writing_cli_presnapshot_child(work: &Path) {
     let ops_before = operation_records(work).len();
 
     for args in [vec!["duplicate", "main"], vec!["restore", "src/main.rs"]] {
-        let out = Command::new(binary())
-            .args(&args)
-            .current_dir(work)
-            .output()
-            .unwrap();
+        let out = crate::backend_agent_sandbox_helpers::command_output(
+            Command::new(binary()).args(&args).current_dir(work),
+        )
+        .unwrap();
         assert_eq!(
             out.status.code(),
             Some(1),

@@ -75,28 +75,59 @@ fn workspaces_tab_loads_status_streams_watch_events_and_renders_cleanly() {
     common::process::ensure_ci_linux_userns_for_agent();
     let stop_file = base.join("stop-agent");
     let ready_file = base.join("ready-agent");
-    let script = format!(
-        "echo live-from-tui > '{}/live.txt'; echo ready > '{}'; while [ ! -f '{}' ]; do sleep 0.05; done",
-        ws_a.display(),
-        ready_file.display(),
-        stop_file.display(),
-    );
-    let mut agent_child = Command::new(&ord)
-        .current_dir(&ws_a)
-        .env("ORD_KEY_DIR", &key_dir)
-        .args([
-            "agent",
-            "--allow-write",
-            base.to_str().unwrap(),
-            "--",
-            "sh",
-            "-c",
-            &script,
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
+    #[cfg(windows)]
+    let mut agent_child = {
+        let script_path = base.join("tui-agent-worker.cmd");
+        fs::write(
+            &script_path,
+            format!(
+                "@echo off\r\necho live-from-tui> \"{}\"\r\necho ready> \"{}\"\r\n:wait\r\nif exist \"{}\" exit /b 0\r\ngoto wait\r\n",
+                ws_a.join("live.txt").display(),
+                ready_file.display(),
+                stop_file.display(),
+            ),
+        )
         .unwrap();
+        Command::new(&ord)
+            .current_dir(&ws_a)
+            .env("ORD_KEY_DIR", &key_dir)
+            .args([
+                "agent",
+                "--allow-write",
+                base.to_str().unwrap(),
+                "--",
+                script_path.to_str().unwrap(),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    #[cfg(not(windows))]
+    let mut agent_child = {
+        let script = format!(
+            "echo live-from-tui > '{}/live.txt'; echo ready > '{}'; while [ ! -f '{}' ]; do sleep 0.05; done",
+            ws_a.display(),
+            ready_file.display(),
+            stop_file.display(),
+        );
+        Command::new(&ord)
+            .current_dir(&ws_a)
+            .env("ORD_KEY_DIR", &key_dir)
+            .args([
+                "agent",
+                "--allow-write",
+                base.to_str().unwrap(),
+                "--",
+                "sh",
+                "-c",
+                &script,
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
 
     let deadline = Instant::now() + Duration::from_secs(10);
     while !ready_file.exists() && Instant::now() < deadline {

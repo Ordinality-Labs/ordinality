@@ -210,11 +210,11 @@ fn work_child(work: &Path) {
     }
 
     fs::write(work.join("agent-file.txt"), b"agent work\n").unwrap();
-    let save = Command::new(binary())
-        .args(["save", "-m", "child"])
-        .current_dir(work)
-        .output()
-        .unwrap();
+    let save = child_output(
+        Command::new(binary())
+            .args(["save", "-m", "child"])
+            .current_dir(work),
+    );
     assert!(
         save.status.success(),
         "ord save failed: {}",
@@ -292,12 +292,12 @@ fn tree_digest(root: &Path) -> String {
     hex::encode(HashAlgorithm::Sha384.digest(rows.join("\n").as_bytes()))
 }
 
+fn child_output(cmd: &mut Command) -> std::process::Output {
+    crate::backend_agent_sandbox_helpers::command_output(cmd).unwrap()
+}
+
 fn git_probe(work: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args(args)
-        .current_dir(work)
-        .output()
-        .unwrap();
+    let out = child_output(Command::new("git").args(args).current_dir(work));
     if out.status.success() {
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
     } else {
@@ -351,26 +351,26 @@ fn proof_scope_child(work: &Path) {
     let fault_dir = PathBuf::from(std::env::var("ORD_AGENT_CHILD_SCAN").unwrap());
     let run_hex = std::env::var(AGENT_RUN_VAR).unwrap();
     let issued_warrant = fault_dir.join("issued-positive.acw");
-    let issue = Command::new(binary())
-        .args(["proof", "warrant", "--run", &run_hex, "--output"])
-        .arg(&issued_warrant)
-        .current_dir(work)
-        .env_remove(AGENT_RUN_VAR)
-        .env_remove(AGENT_KEY_VAR)
-        .output()
-        .unwrap();
+    let issue = child_output(
+        Command::new(binary())
+            .args(["proof", "warrant", "--run", &run_hex, "--output"])
+            .arg(&issued_warrant)
+            .current_dir(work)
+            .env_remove(AGENT_RUN_VAR)
+            .env_remove(AGENT_KEY_VAR),
+    );
     assert!(
         issue.status.success(),
         "human warrant issuance failed: {}{}",
         String::from_utf8_lossy(&issue.stdout),
         String::from_utf8_lossy(&issue.stderr)
     );
-    let positive = Command::new(binary())
-        .args(["proof", "create", "--json", "--warrant"])
-        .arg(&issued_warrant)
-        .current_dir(work)
-        .output()
-        .unwrap();
+    let positive = child_output(
+        Command::new(binary())
+            .args(["proof", "create", "--json", "--warrant"])
+            .arg(&issued_warrant)
+            .current_dir(work),
+    );
     assert!(
         positive.status.success(),
         "positive proof create failed: {}{}",
@@ -393,24 +393,24 @@ fn proof_scope_child(work: &Path) {
         .uint(pqvcs_wire_proofs::change_proof::W_NOT_BEFORE)
         .unwrap()
         .to_string();
-    let verified = Command::new(binary())
-        .args(["proof", "verify", &proof, "--repo", "."])
-        .args(["--evaluation-time", &eval_time, "--json"])
-        .current_dir(work)
-        .output()
-        .unwrap();
+    let verified = child_output(
+        Command::new(binary())
+            .args(["proof", "verify", &proof, "--repo", "."])
+            .args(["--evaluation-time", &eval_time, "--json"])
+            .current_dir(work),
+    );
     assert!(verified.status.success(), "{:?}", verified.stderr);
 
     let before = mutation_oracle(work);
     fs::write(demo.join("out-of-scope.txt"), b"first refused path\n").unwrap();
     fs::write(demo.join("zz-scope.txt"), b"second refused path\n").unwrap();
-    let negative = Command::new(binary())
-        .args(["proof", "create", "--json", "--warrant", &warrant])
-        .current_dir(work)
-        .env("ORD_TEST_FAULT", "index-done")
-        .env("ORD_TEST_FAULT_DIR", &fault_dir)
-        .output()
-        .unwrap();
+    let negative = child_output(
+        Command::new(binary())
+            .args(["proof", "create", "--json", "--warrant", &warrant])
+            .current_dir(work)
+            .env("ORD_TEST_FAULT", "index-done")
+            .env("ORD_TEST_FAULT_DIR", &fault_dir),
+    );
     let _ = fs::remove_file(demo.join("out-of-scope.txt"));
     let _ = fs::remove_file(demo.join("zz-scope.txt"));
     assert!(
@@ -452,13 +452,13 @@ fn proof_scope_child(work: &Path) {
 
     // Human mode prints readable refusal details and next action instead of JSON.
     fs::write(demo.join("out-of-scope.txt"), b"first refused path\n").unwrap();
-    let human_negative = Command::new(binary())
-        .args(["proof", "create", "--warrant", &warrant])
-        .current_dir(work)
-        .env("ORD_TEST_FAULT", "index-done")
-        .env("ORD_TEST_FAULT_DIR", &fault_dir)
-        .output()
-        .unwrap();
+    let human_negative = child_output(
+        Command::new(binary())
+            .args(["proof", "create", "--warrant", &warrant])
+            .current_dir(work)
+            .env("ORD_TEST_FAULT", "index-done")
+            .env("ORD_TEST_FAULT_DIR", &fault_dir),
+    );
     let _ = fs::remove_file(demo.join("out-of-scope.txt"));
     assert_eq!(human_negative.status.code(), Some(1));
     let human_refusal = String::from_utf8(human_negative.stdout).unwrap();
@@ -490,13 +490,13 @@ fn proof_missing_warrant_child(work: &Path) {
     let before = mutation_oracle(work);
 
     fs::write(work.join("marker.txt"), b"agent-change\n").unwrap();
-    let out = Command::new(binary())
-        .args(["proof", "create", "--json", "--output"])
-        .arg(&proof_out)
-        .current_dir(work)
-        .env("PQVCS_KEY_DIR", &empty_key_dir)
-        .output()
-        .unwrap();
+    let out = child_output(
+        Command::new(binary())
+            .args(["proof", "create", "--json", "--output"])
+            .arg(&proof_out)
+            .current_dir(work)
+            .env("PQVCS_KEY_DIR", &empty_key_dir),
+    );
     let _ = fs::remove_file(work.join("marker.txt"));
 
     assert!(
@@ -579,12 +579,12 @@ fn proof_wrong_delegator_child(work: &Path) {
     )
     .unwrap();
 
-    let out = Command::new(binary())
-        .args(["proof", "create", "--json", "--warrant"])
-        .arg(&forged_path)
-        .current_dir(work)
-        .output()
-        .unwrap();
+    let out = child_output(
+        Command::new(binary())
+            .args(["proof", "create", "--json", "--warrant"])
+            .arg(&forged_path)
+            .current_dir(work),
+    );
     let _ = fs::remove_file(work.join("forged.txt"));
 
     assert!(
@@ -616,14 +616,14 @@ fn proof_tampered_signature_child(work: &Path) {
 
     fs::write(work.join("tampered.txt"), b"tampered signature change\n").unwrap();
     let valid_path = scan_dir.join("valid-before-tamper.acw");
-    let issue = Command::new(binary())
-        .args(["proof", "warrant", "--run", &run_hex, "--output"])
-        .arg(&valid_path)
-        .current_dir(work)
-        .env_remove(AGENT_RUN_VAR)
-        .env_remove(AGENT_KEY_VAR)
-        .output()
-        .unwrap();
+    let issue = child_output(
+        Command::new(binary())
+            .args(["proof", "warrant", "--run", &run_hex, "--output"])
+            .arg(&valid_path)
+            .current_dir(work)
+            .env_remove(AGENT_RUN_VAR)
+            .env_remove(AGENT_KEY_VAR),
+    );
     assert!(
         issue.status.success(),
         "human warrant issuance failed: {}{}",
@@ -646,12 +646,12 @@ fn proof_tampered_signature_child(work: &Path) {
     )
     .unwrap();
 
-    let out = Command::new(binary())
-        .args(["proof", "create", "--json", "--warrant"])
-        .arg(&tampered_path)
-        .current_dir(work)
-        .output()
-        .unwrap();
+    let out = child_output(
+        Command::new(binary())
+            .args(["proof", "create", "--json", "--warrant"])
+            .arg(&tampered_path)
+            .current_dir(work),
+    );
     let _ = fs::remove_file(work.join("tampered.txt"));
 
     assert!(
@@ -1052,21 +1052,21 @@ fn save_reuse_child(work: &Path) {
     //    intervening `ord` command. `prepare_before_snapshot` must import it
     //    before `capture_working_copy` runs.
     fs::write(work.join("git-before-agent.txt"), b"from git\n").unwrap();
-    let add = Command::new("git")
-        .args(["add", "git-before-agent.txt"])
-        .current_dir(work)
-        .output()
-        .unwrap();
+    let add = child_output(
+        Command::new("git")
+            .args(["add", "git-before-agent.txt"])
+            .current_dir(work),
+    );
     assert!(
         add.status.success(),
         "git add failed: {}",
         String::from_utf8_lossy(&add.stderr)
     );
-    let commit = Command::new("git")
-        .args(["commit", "-m", "commit before agent save"])
-        .current_dir(work)
-        .output()
-        .unwrap();
+    let commit = child_output(
+        Command::new("git")
+            .args(["commit", "-m", "commit before agent save"])
+            .current_dir(work),
+    );
     assert!(
         commit.status.success(),
         "git commit failed: {}",
@@ -1076,11 +1076,11 @@ fn save_reuse_child(work: &Path) {
     fs::create_dir_all(work.join("nested")).unwrap();
     fs::write(work.join("nested/tracked.txt"), b"tracked in nested\n").unwrap();
     fs::write(work.join("agent-imported.txt"), b"agent after git\n").unwrap();
-    let save1 = Command::new(binary())
-        .args(["save", "-m", "after git import"])
-        .current_dir(work)
-        .output()
-        .unwrap();
+    let save1 = child_output(
+        Command::new(binary())
+            .args(["save", "-m", "after git import"])
+            .current_dir(work),
+    );
     assert!(
         save1.status.success(),
         "first agent save failed: {}",
@@ -1132,11 +1132,11 @@ fn save_reuse_child(work: &Path) {
     let big = vec![b'x'; 2 * 1024 * 1024];
     fs::write(work.join("big.bin"), &big).unwrap();
     fs::create_dir_all(work.join("nested/.git")).unwrap();
-    let save2 = Command::new(binary())
-        .args(["save", "--include", "big.bin", "-m", "include big"])
-        .current_dir(work)
-        .output()
-        .unwrap();
+    let save2 = child_output(
+        Command::new(binary())
+            .args(["save", "--include", "big.bin", "-m", "include big"])
+            .current_dir(work),
+    );
     assert!(
         save2.status.success(),
         "agent save --include failed: {}",
@@ -1161,11 +1161,11 @@ fn save_reuse_child(work: &Path) {
     let wc_state_path = work.join(".ord/wc-state");
     let wc_before_unchanged = fs::read(&wc_state_path).unwrap();
     let ops_before_unchanged = operation_records(work).len();
-    let save_unchanged = Command::new(binary())
-        .args(["save", "-m", "unchanged"])
-        .current_dir(work)
-        .output()
-        .unwrap();
+    let save_unchanged = child_output(
+        Command::new(binary())
+            .args(["save", "-m", "unchanged"])
+            .current_dir(work),
+    );
     assert!(
         !save_unchanged.status.success(),
         "unchanged agent save unexpectedly succeeded"
@@ -1181,12 +1181,12 @@ fn save_reuse_child(work: &Path) {
     fs::write(work.join("uncommitted-fail.txt"), b"should not persist\n").unwrap();
     let wc_before_fail = fs::read(&wc_state_path).unwrap();
     let ops_before_fail = operation_records(work).len();
-    let save_proof_fail = Command::new(binary())
-        .args(["save", "-m", "proof failure"])
-        .current_dir(work)
-        .env("PQVCS_KEY_DIR", &bad_key_dir)
-        .output()
-        .unwrap();
+    let save_proof_fail = child_output(
+        Command::new(binary())
+            .args(["save", "-m", "proof failure"])
+            .current_dir(work)
+            .env("PQVCS_KEY_DIR", &bad_key_dir),
+    );
     assert!(
         !save_proof_fail.status.success(),
         "agent save with invalid PQVCS_KEY_DIR unexpectedly succeeded"
@@ -1277,11 +1277,11 @@ fn scope_docs_only_child(work: &Path) {
     // In-scope edit succeeds.
     fs::create_dir_all(work.join("docs")).unwrap();
     fs::write(work.join("docs/guide.md"), b"# Guide\n").unwrap();
-    let ok_save = Command::new(binary())
-        .args(["save", "-m", "update docs"])
-        .current_dir(work)
-        .output()
-        .unwrap();
+    let ok_save = child_output(
+        Command::new(binary())
+            .args(["save", "-m", "update docs"])
+            .current_dir(work),
+    );
     assert!(
         ok_save.status.success(),
         "in-scope save failed: {}",
@@ -1291,11 +1291,11 @@ fn scope_docs_only_child(work: &Path) {
     // Out-of-scope edit fails closed without modifying oplog.
     let ops_before = operation_records(work).len();
     fs::write(work.join("Cargo.toml"), b"[package]\nname = \"oops\"\n").unwrap();
-    let bad_save = Command::new(binary())
-        .args(["save", "-m", "out of scope"])
-        .current_dir(work)
-        .output()
-        .unwrap();
+    let bad_save = child_output(
+        Command::new(binary())
+            .args(["save", "-m", "out of scope"])
+            .current_dir(work),
+    );
     assert_eq!(bad_save.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&bad_save.stderr);
     assert!(stderr.contains("Cargo.toml"), "{stderr}");
@@ -1319,11 +1319,11 @@ fn scope_deny_save_and_exit_child(work: &Path) {
     fs::create_dir_all(work.join("crates")).unwrap();
     fs::write(work.join("crates/Cargo.lock"), b"locked\n").unwrap();
     let ops_before = operation_records(work).len();
-    let bad_save = Command::new(binary())
-        .args(["save", "-m", "touch denied lockfile"])
-        .current_dir(work)
-        .output()
-        .unwrap();
+    let bad_save = child_output(
+        Command::new(binary())
+            .args(["save", "-m", "touch denied lockfile"])
+            .current_dir(work),
+    );
     assert_eq!(bad_save.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&bad_save.stderr);
     assert!(stderr.contains("crates/Cargo.lock"), "{stderr}");

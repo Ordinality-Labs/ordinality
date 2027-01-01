@@ -160,10 +160,26 @@ pub(super) fn to_wide_units(s: &OsStr) -> Result<Vec<u16>, CliError> {
     Ok(wide)
 }
 
+/// Strips a short `\\?\` verbatim prefix before calling `GetNamedSecurityInfoW`
+/// or `SetNamedSecurityInfoW` so NTFS ACL inheritance propagates reliably to
+/// existing children even when `path` was produced by `fs::canonicalize`.
+fn acl_object_path(path: &Path) -> std::borrow::Cow<'_, OsStr> {
+    let raw = path.as_os_str();
+    if let Some(s) = raw.to_str()
+        && let Some(stripped) = s.strip_prefix(r"\\?\")
+        && !stripped.starts_with("UNC\\")
+        && stripped.len() < 248
+    {
+        return std::borrow::Cow::Owned(std::ffi::OsString::from(stripped));
+    }
+    std::borrow::Cow::Borrowed(raw)
+}
+
 /// Merges or revokes an explicit ACE for `sid` on `path` while preserving all
 /// existing explicit and inherited DACL entries.
 pub(super) fn apply_appcontainer_acl(path: &Path, sid: &Sid, mode: AclMode) -> io::Result<()> {
-    let wide = to_wide_nul(path.as_os_str())
+    let object_path = acl_object_path(path);
+    let wide = to_wide_nul(object_path.as_ref())
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
 
     let mut old_dacl: *mut ACL = ptr::null_mut();

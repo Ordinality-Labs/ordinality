@@ -680,25 +680,17 @@ pub(crate) fn spawn(
         )?;
     }
 
-    // Enforce explicit deny ACEs for any `deny_paths` entry (or `key_store_dir`)
-    // located inside an allowed directory; fail closed if it cannot be denied.
+    // Enforce explicit deny ACEs for any existing `deny_paths` entry (or
+    // `key_store_dir`) located inside an allowed directory. Nonexistent deny
+    // paths are skipped without failing launch (matching Linux/macOS), while
+    // existing paths still fail closed if a deny ACE cannot be applied.
     let mut deny_targets = config.deny_paths.clone();
     if path_within_any(&config.key_store_dir, &allowed_paths) {
         deny_targets.push(config.key_store_dir.clone());
     }
     for denied in &deny_targets {
-        if !path_within_any(denied, &allowed_paths) {
+        if !path_within_any(denied, &allowed_paths) || !denied.exists() {
             continue;
-        }
-        if !denied.exists() {
-            return Err(sandbox_unavailable(
-                config.mode,
-                format!(
-                    "cannot enforce Windows AppContainer deny rule on nonexistent path '{}'",
-                    denied.display()
-                ),
-                "create the denied path before launch or pass '--sandbox off' to run unconfined",
-            ));
         }
         apply_appcontainer_acl(denied, &appcontainer_sid, AclMode::DenyAll).map_err(|e| {
             sandbox_unavailable(
@@ -715,12 +707,13 @@ pub(crate) fn spawn(
 
     let mut launch = prepare_windows_launch(program, operands, child_dir)?;
 
-    // Best-effort read/execute ACL on user-owned child executables outside
-    // `%SystemRoot%` (e.g. test binaries or user-installed CLI tools). System
+    // Best-effort read/execute ACL on user-owned child executables and batch
+    // shims outside `%SystemRoot%` (e.g. test binaries, `.cmd` shims, or
+    // user-installed CLI tools), unless the path is explicitly denied. System
     // binaries under `C:\Windows\System32` already grant `ALL APPLICATION PACKAGES` RX.
     for exe_path in &launch.exec_paths {
         if !is_under_system_root(exe_path)
-            && !path_within_any(exe_path, &allowed_paths)
+            && !path_within_any(exe_path, &deny_targets)
             && apply_appcontainer_acl(exe_path, &appcontainer_sid, AclMode::GrantReadExecute)
                 .is_ok()
         {

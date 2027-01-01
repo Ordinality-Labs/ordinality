@@ -1,10 +1,22 @@
 //! Shared sandbox allowlist CLI argument helpers for `backend_agent*` tests.
 
 use std::ffi::OsString;
+use std::io;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 
 use pqvcs_cli_test_support::OrdHarness;
+
+/// Runs `cmd` capturing stdout and stderr while setting `stdin` via
+/// [`pqvcs_cli_core::executable::null_stdin`] so child processes running inside a
+/// Windows AppContainer do not fail opening `NUL` (`ERROR_ACCESS_DENIED`).
+pub(crate) fn command_output(cmd: &mut Command) -> io::Result<Output> {
+    cmd.stdin(pqvcs_cli_core::executable::null_stdin())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?
+        .wait_with_output()
+}
 
 const CHILD_HELPER_ENVS: &[&str] = &[
     "ORD_AGENT_CHILD_MODE",

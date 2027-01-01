@@ -236,23 +236,50 @@ fn proof_create_json_emits_refusal_json_for_warrant_window_and_delegation_failur
 
     // Start an agent run that prints its env and leaves an active delegation.
     let env_file = ord.dir().join("agent-env.txt");
-    let script = format!(
-        "printf '%s\\n%s\\n' \"$ORD_AGENT_RUN\" \"$ORD_AGENT_KEY\" > '{}'",
-        env_file.display()
-    );
-    let agent = ord.run([
-        "agent",
-        "--name",
-        "warrant-test",
-        "--hours",
-        "1",
-        "--allow-write",
-        ord.dir().to_str().unwrap(),
-        "--",
-        "sh",
-        "-c",
-        &script,
-    ]);
+    #[cfg(windows)]
+    let agent = {
+        let script_path = ord.dir().join("dump-agent-env.cmd");
+        fs::write(
+            &script_path,
+            format!(
+                "@echo off\r\necho %ORD_AGENT_RUN%> \"{}\"\r\necho %ORD_AGENT_KEY%>> \"{}\"\r\n",
+                env_file.display(),
+                env_file.display(),
+            ),
+        )
+        .unwrap();
+        ord.run([
+            "agent",
+            "--name",
+            "warrant-test",
+            "--hours",
+            "1",
+            "--allow-write",
+            ord.dir().to_str().unwrap(),
+            "--",
+            script_path.to_str().unwrap(),
+        ])
+    };
+    #[cfg(not(windows))]
+    let agent = {
+        let script = format!(
+            "printf '%s\\n%s\\n' \"$ORD_AGENT_RUN\" \"$ORD_AGENT_KEY\" > '{}'",
+            env_file.display()
+        );
+        ord.run([
+            "agent",
+            "--name",
+            "warrant-test",
+            "--hours",
+            "1",
+            "--allow-write",
+            ord.dir().to_str().unwrap(),
+            "--",
+            "sh",
+            "-c",
+            &script,
+        ])
+    };
     assert!(
         agent.status.success(),
         "ord agent failed: {}",

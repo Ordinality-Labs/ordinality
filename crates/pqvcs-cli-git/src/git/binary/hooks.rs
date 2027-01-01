@@ -48,7 +48,7 @@ impl Git {
         command
             .args(args)
             .current_dir(&self.work_tree)
-            .stdin(Stdio::null())
+            .stdin(pqvcs_cli_core::executable::null_stdin())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         pqvcs_cli_core::env::apply_to_command(&mut command);
@@ -93,7 +93,7 @@ impl Git {
             .args(["-c", HOOKS_OVERRIDE])
             .args(args)
             .current_dir(cwd)
-            .stdin(Stdio::null())
+            .stdin(pqvcs_cli_core::executable::null_stdin())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         pqvcs_cli_core::env::apply_to_command(&mut command);
@@ -134,7 +134,7 @@ impl Git {
             .args(args)
             .current_dir(&self.work_tree)
             .stdin(if stdin.is_empty() {
-                Stdio::null()
+                pqvcs_cli_core::executable::null_stdin()
             } else {
                 Stdio::piped()
             })
