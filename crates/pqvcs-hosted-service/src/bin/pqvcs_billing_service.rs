@@ -6,9 +6,11 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use pqvcs_hosted_service::billing::{
-    BillingConfig, BillingHttpServer, BillingService, GcsStoreConfig, HttpStripeClient,
+    BillingConfig, BillingHttpServer, BillingService, GcsStoreConfig, HttpPortalEmailSender,
+    HttpStripeClient, PortalEmailSender, UnconfiguredPortalEmailSender,
 };
 use pqvcs_kernel::crypto::SecretKey;
 
@@ -43,6 +45,9 @@ fn run() -> Result<(), String> {
                STRIPE_TEAM_PRICE_ID             Stripe annual Team per-seat Price ID\n\
                STRIPE_CA_CERT_FILE              Optional PEM CA bundle override for Stripe TLS\n\
                PQVCS_PORTAL_TOKEN_SECRET        HMAC secret for customer portal bearer tokens\n\
+               PQVCS_PORTAL_EMAIL_API_URL       Optional HTTPS JSON email API URL for portal challenges\n\
+               PQVCS_PORTAL_EMAIL_API_KEY       Bearer API key for PQVCS_PORTAL_EMAIL_API_URL\n\
+               PQVCS_PORTAL_EMAIL_FROM          Sender address (default: billing@ordinality.dev)\n\
                PQVCS_BILLING_ALLOWED_ORIGIN     CORS origin (default: https://ordinality.dev)"
         );
         return Ok(());
@@ -99,7 +104,26 @@ fn run() -> Result<(), String> {
         stripe = stripe.with_ca_cert_pem(pem);
     }
 
-    let service = BillingService::new(cfg, issuer_key, stripe).map_err(|err| err.to_string())?;
+    let email_sender: Arc<dyn PortalEmailSender> = match std::env::var("PQVCS_PORTAL_EMAIL_API_URL")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+    {
+        Some(api_url) => {
+            let api_key = required_env("PQVCS_PORTAL_EMAIL_API_KEY")?;
+            let from_email = std::env::var("PQVCS_PORTAL_EMAIL_FROM")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| "billing@ordinality.dev".to_owned());
+            Arc::new(
+                HttpPortalEmailSender::from_https_url(&api_url, api_key, from_email)
+                    .map_err(|err| err.to_string())?,
+            )
+        }
+        None => Arc::new(UnconfiguredPortalEmailSender),
+    };
+
+    let service = BillingService::with_email_sender(cfg, issuer_key, stripe, email_sender)
+        .map_err(|err| err.to_string())?;
     let server = BillingHttpServer::bind(bind, service, allowed_origin)?;
     eprintln!("pqvcs-billing-service listening on {bind}");
     server.serve_forever()

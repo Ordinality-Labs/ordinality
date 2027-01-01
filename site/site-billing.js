@@ -244,6 +244,10 @@
     const apiBase = (root.dataset.billingApi || '').replace(/\/+$/, '');
     const authForm = byId('portal-auth-form');
     const authStatus = byId('portal-auth-status');
+    const authSubmitBtn = byId('portal-auth-submit');
+    const codeField = byId('portal-code-field');
+    const codeInput = byId('portal-code');
+    const resendBtn = byId('portal-resend-btn');
     const logoutBtn = byId('portal-logout-btn');
     const stripeBtn = byId('portal-stripe-btn');
     const refreshBtn = byId('portal-refresh-btn');
@@ -251,6 +255,7 @@
     const countPill = byId('portal-license-count');
     const tbody = byId('portal-licenses-tbody');
     let portalToken = '';
+    let challengePending = false;
 
     const checkoutReturn = consumeCheckoutParam();
     if (checkoutReturn === 'success') {
@@ -259,6 +264,16 @@
         'Payment received. Sign in below with your billing owner email and appliance Tenant ID to download your ML-DSA-87 signed license.txt.',
         'is-success'
       );
+    }
+
+    function setChallengePending(pending) {
+      challengePending = pending;
+      if (codeField) codeField.hidden = !pending;
+      if (resendBtn) resendBtn.hidden = !pending;
+      if (authSubmitBtn) {
+        authSubmitBtn.textContent = pending ? 'Verify & sign in' : 'Send verification code';
+      }
+      if (!pending && codeInput) codeInput.value = '';
     }
 
     function setSignedIn(signedIn) {
@@ -349,6 +364,28 @@
       }
     }
 
+    async function requestChallenge(email, tenant) {
+      authStatus.textContent = 'Sending verification code...';
+      try {
+        const res = await fetch(`${apiBase}/v1/billing/portal/auth/challenge`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, tenant_id_hex: tenant })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          authStatus.textContent = data.error || `Unable to send verification code (HTTP ${res.status}).`;
+          return;
+        }
+        setChallengePending(true);
+        authStatus.textContent =
+          data.message ||
+          'If the email and tenant ID match a billing account, a verification code has been sent.';
+      } catch {
+        authStatus.textContent = billingUnreachableMessage('authentication');
+      }
+    }
+
     authForm?.addEventListener('submit', async event => {
       event.preventDefault();
       const email = String(byId('portal-email')?.value || '').trim();
@@ -357,12 +394,25 @@
         authStatus.textContent = 'Enter a valid billing owner email and 32-character hex Tenant ID.';
         return;
       }
-      authStatus.textContent = 'Authenticating billing owner...';
+      if (!challengePending) {
+        await requestChallenge(email, tenant);
+        return;
+      }
+      const challengeCode = String(codeInput?.value || '').trim();
+      if (!challengeCode) {
+        authStatus.textContent = 'Enter the verification code sent to your billing owner email.';
+        return;
+      }
+      authStatus.textContent = 'Verifying code...';
       try {
         const res = await fetch(`${apiBase}/v1/billing/portal/auth`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email, tenant_id_hex: tenant })
+          body: JSON.stringify({
+            email,
+            tenant_id_hex: tenant,
+            challenge_code: challengeCode
+          })
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.access_token) {
@@ -370,6 +420,7 @@
           return;
         }
         portalToken = data.access_token;
+        setChallengePending(false);
         setSignedIn(true);
         authStatus.textContent = `Signed in as ${data.email} for tenant ${data.tenant_id_hex}.`;
         await loadPortalLicenses();
@@ -378,8 +429,26 @@
       }
     });
 
+    resendBtn?.addEventListener('click', async () => {
+      const email = String(byId('portal-email')?.value || '').trim();
+      const tenant = normalizeTenantHex(byId('portal-tenant')?.value);
+      if (!email || !email.includes('@') || !tenant) {
+        authStatus.textContent = 'Enter a valid billing owner email and 32-character hex Tenant ID.';
+        return;
+      }
+      await requestChallenge(email, tenant);
+    });
+
+    byId('portal-email')?.addEventListener('input', () => {
+      if (challengePending) setChallengePending(false);
+    });
+    byId('portal-tenant')?.addEventListener('input', () => {
+      if (challengePending) setChallengePending(false);
+    });
+
     logoutBtn?.addEventListener('click', () => {
       portalToken = '';
+      setChallengePending(false);
       setSignedIn(false);
       authStatus.textContent = 'Signed out.';
       if (sessionStatus) sessionStatus.textContent = '';

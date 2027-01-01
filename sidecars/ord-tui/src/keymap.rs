@@ -61,6 +61,7 @@ pub enum Action {
     ScrollRight,
     ResetHScroll,
     ToggleWrap,
+    ToggleDiffLayout,
     NextBlock,
     PrevBlock,
     ToggleHunk,
@@ -165,6 +166,9 @@ impl Action {
             "scroll_right" => Some(Self::ScrollRight),
             "reset_hscroll" => Some(Self::ResetHScroll),
             "toggle_wrap" => Some(Self::ToggleWrap),
+            "toggle_diff_layout" | "diff_layout" | "side_by_side" | "split_diff" => {
+                Some(Self::ToggleDiffLayout)
+            }
             "next_block" | "next_hunk" => Some(Self::NextBlock),
             "prev_block" | "prev_hunk" => Some(Self::PrevBlock),
             "toggle_hunk" => Some(Self::ToggleHunk),
@@ -226,7 +230,9 @@ impl Action {
         match self {
             // Tab-specific highest-priority actions (priority 3)
             Self::LogRevset if tab == Tab::Log => Some(3),
-            Self::ToggleHunk | Self::ClearHunks if tab == Tab::Diff => Some(3),
+            Self::ToggleHunk | Self::ClearHunks | Self::ToggleDiffLayout if tab == Tab::Diff => {
+                Some(3)
+            }
             Self::ConflictResolveHunk
             | Self::ConflictNextHunk
             | Self::ConflictPrevHunk
@@ -625,6 +631,7 @@ impl Default for Keymap {
                 &[KeyBinding::new(KeyCode::Home, KeyModifiers::NONE)],
             ),
             (Action::ToggleWrap, &[KeyBinding::char('W')]),
+            (Action::ToggleDiffLayout, &[KeyBinding::char('v')]),
             (Action::NextBlock, &[KeyBinding::char('}')]),
             (Action::PrevBlock, &[KeyBinding::char('{')]),
             (Action::ToggleHunk, &[KeyBinding::char(' ')]),
