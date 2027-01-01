@@ -13,6 +13,16 @@ M.defaults = {
     relative_time = true,
     show_provenance = true,
   },
+  signs = {
+    enabled = false,
+    debounce_ms = 120,
+    priority = 6,
+    add = "┃",
+    change = "┃",
+    delete = "▁",
+    topdelete = "‾",
+    changedelete = "~",
+  },
   keymaps = {
     enabled = false,
     prefix = "<leader>o",
