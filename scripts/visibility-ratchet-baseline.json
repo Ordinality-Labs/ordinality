@@ -171,7 +171,7 @@
     },
     "pqvcs-server-hosted-runtime": {
       "unreferenced_pub": 56,
-      "own_test_only_pub": 26
+      "own_test_only_pub": 23
     },
     "pqvcs-server-hosted-types": {
       "unreferenced_pub": 16,
@@ -202,7 +202,7 @@
       "own_test_only_pub": 70
     },
     "pqvcs-server-proofs-change": {
-      "unreferenced_pub": 54,
+      "unreferenced_pub": 53,
       "own_test_only_pub": 91
     },
     "pqvcs-server-proofs-core": {
@@ -215,7 +215,7 @@
     },
     "pqvcs-server-proofs-witness": {
       "unreferenced_pub": 63,
-      "own_test_only_pub": 24
+      "own_test_only_pub": 18
     },
     "pqvcs-server-qualification": {
       "unreferenced_pub": 113,
