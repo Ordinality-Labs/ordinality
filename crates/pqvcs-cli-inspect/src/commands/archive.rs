@@ -126,12 +126,15 @@ pub fn run(args: &ArchiveArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
     let folding = repo.config().name_folding();
     let idx = super::open_index_read_only(&repo)?;
-    if args.output.is_some() {
-        super::warn_if_git_stale(ctx, &repo, &idx);
-    }
+    let bridge = if args.output.is_some() {
+        super::warn_if_git_stale(ctx, &repo, &idx)
+    } else {
+        None
+    };
 
     let raw_filters = normalize_path_filters(repo.root(), ctx.work_dir(), &args.paths, folding)?;
-    let resolved = resolve_read_only_revision(&repo, &idx, ctx, args.rev.as_deref(), &raw_filters)?;
+    let resolved =
+        resolve_read_only_revision(&repo, &idx, ctx, args.rev.as_deref(), &raw_filters, bridge)?;
     let change = load_change(&resolved.overlay, &resolved.rev_id)?;
     let mtime_secs = change.time / 1_000;
 
