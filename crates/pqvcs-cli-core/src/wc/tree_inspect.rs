@@ -449,6 +449,7 @@ impl TreeCache<'_> {
             depth: usize,
             stats: TreeStats,
             leaves: usize,
+            has_conflict: bool,
             pending_dirs: Vec<(usize, ObjectId)>,
         }
 
@@ -463,11 +464,15 @@ impl TreeCache<'_> {
          -> Result<Frame, CliError> {
             let mut stats = TreeStats::default();
             let mut leaves = 0usize;
+            let mut has_conflict = false;
             let mut pending_dirs = Vec::new();
             for entry in tree.entries() {
                 if entry.kind == EntryKind::Directory {
                     pending_dirs.push((entry.name.len(), entry.target.clone()));
                 } else {
+                    if entry.kind == EntryKind::Conflict {
+                        has_conflict = true;
+                    }
                     stats.add_entry(entry.name.len(), None)?;
                     leaves = leaves.saturating_add(1);
                 }
@@ -479,11 +484,12 @@ impl TreeCache<'_> {
                 depth,
                 stats,
                 leaves,
+                has_conflict,
                 pending_dirs,
             })
         };
 
-        let mut memo: HashMap<ObjectId, (TreeStats, usize)> = HashMap::new();
+        let mut memo: HashMap<ObjectId, (TreeStats, usize, bool)> = HashMap::new();
         let root_frame = make_frame(root.clone(), &root_tree, None, 0)?;
         {
             let candidates: Vec<&ObjectId> = root_frame
@@ -503,10 +509,12 @@ impl TreeCache<'_> {
                 };
                 while let Some((name_len, child_id)) = frame.pending_dirs.pop() {
                     let child_depth = frame.depth.saturating_add(1);
-                    if let Some(&(child_stats, child_leaves)) = memo.get(&child_id) {
+                    if let Some(&(child_stats, child_leaves, child_conflict)) = memo.get(&child_id)
+                    {
                         budget.check_depth(child_depth)?;
                         frame.stats.add_entry(name_len, Some(child_stats))?;
                         frame.leaves = frame.leaves.saturating_add(child_leaves);
+                        frame.has_conflict |= child_conflict;
                         continue;
                     }
                     let Some(sub_tree) = self.try_load(&child_id)? else {
@@ -517,7 +525,7 @@ impl TreeCache<'_> {
                     };
                     if sub_tree.entries().is_empty() {
                         let empty_stats = TreeStats::default();
-                        self.insert_stats(child_id, Some(empty_stats));
+                        self.record_clean_subtree(child_id, empty_stats);
                         frame.stats.add_entry(name_len, Some(empty_stats))?;
                         frame.leaves = frame.leaves.saturating_add(1);
                         continue;
@@ -543,13 +551,19 @@ impl TreeCache<'_> {
             let Some(frame) = stack.pop() else {
                 return Ok(0);
             };
-            self.insert_stats(frame.id.clone(), Some(frame.stats));
-            memo.insert(frame.id, (frame.stats, frame.leaves));
+            if frame.has_conflict {
+                self.insert_stats(frame.id.clone(), Some(frame.stats));
+                self.record_conflicted_subtree(frame.id.clone());
+            } else {
+                self.record_clean_subtree(frame.id.clone(), frame.stats);
+            }
+            memo.insert(frame.id, (frame.stats, frame.leaves, frame.has_conflict));
             if let Some(parent) = stack.last_mut() {
                 if let Some(name_len) = frame.parent_name_len {
                     parent.stats.add_entry(name_len, Some(frame.stats))?;
                 }
                 parent.leaves = parent.leaves.saturating_add(frame.leaves);
+                parent.has_conflict |= frame.has_conflict;
             } else {
                 frame.stats.check_at(0, 0)?;
                 return Ok(frame.leaves);

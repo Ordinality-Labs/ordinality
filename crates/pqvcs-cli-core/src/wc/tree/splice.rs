@@ -14,9 +14,10 @@ use crate::error::CliError;
 use crate::wc::state::Entry;
 
 use super::patch::StatsDelta;
+use super::stats_index::SubtreeConflictState;
 use super::{tree_entry_to_entry, TreeBudget, TreeCache, TreePatch, TreeStats};
 
-type PatchedEntry = (Entry, Option<TreeStats>);
+type PatchedEntry = (Entry, Option<TreeStats>, SubtreeConflictState);
 
 enum BaseTree {
     Inherit,
@@ -108,8 +109,9 @@ impl TreeCache<'_> {
             && let Some(base_stats) = self.cached_root_stats(base_root)
             && let Some(orig_tree) = self.try_load(base_root)?
         {
-            let (entries, delta, changed) =
-                self.apply_dir_children_delta(write_store, &orig_tree, children, 0, 0)?;
+            let base_clean = self.cached_clean_subtree_stats(base_root).is_some();
+            let (entries, delta, changed, added_conflict) =
+                self.apply_dir_children_delta(write_store, &orig_tree, children, 0, 0, base_clean)?;
             if !changed || entries == orig_tree.entries() {
                 return Ok(base_root.clone());
             }
@@ -118,7 +120,12 @@ impl TreeCache<'_> {
             let id = write_store.unwrap_or(self.store).put(&tree.encode()?)?;
             self.trees.insert(id.clone(), Some(Rc::new(tree)));
             new_stats.check_at(0, 0)?;
-            self.record_computed_stats(id.clone(), Some(new_stats));
+            let result_conflict = match added_conflict {
+                SubtreeConflictState::Conflicted => SubtreeConflictState::Conflicted,
+                SubtreeConflictState::Clean if base_clean => SubtreeConflictState::Clean,
+                _ => SubtreeConflictState::Unknown,
+            };
+            self.record_stats_and_conflict(id.clone(), Some(new_stats), result_conflict);
             return Ok(id);
         }
         let root_entry = TreeEntry {
@@ -127,7 +134,7 @@ impl TreeCache<'_> {
             target: base_root.clone(),
         };
         match self.apply_patch(write_store, Some(&root_entry), &root_patch, 0, 0)? {
-            Some((entry, stats)) => {
+            Some((entry, stats, _)) => {
                 if let Some(stats) = stats {
                     stats.check_at(0, 0)?;
                 }
@@ -137,7 +144,7 @@ impl TreeCache<'_> {
                 let empty = Tree::new(Vec::new())?;
                 let id = write_store.unwrap_or(self.store).put(&empty.encode()?)?;
                 self.trees.insert(id.clone(), Some(Rc::new(empty)));
-                self.record_computed_stats(id.clone(), Some(TreeStats::default()));
+                self.record_clean_subtree(id.clone(), TreeStats::default());
                 Ok(id)
             }
         }
@@ -229,7 +236,14 @@ impl TreeCache<'_> {
                 } else {
                     None
                 };
-                Ok(Some((entry.clone(), child_stats)))
+                let conflict = match entry.kind {
+                    EntryKind::Conflict => SubtreeConflictState::Conflicted,
+                    EntryKind::Directory => {
+                        self.conflict_state_of_dir(&entry.target, child_stats.is_some())
+                    }
+                    _ => SubtreeConflictState::Clean,
+                };
+                Ok(Some((entry.clone(), child_stats, conflict)))
             }
             PatchNode::Dir { base, children } => {
                 self.apply_dir_full(write_store, existing, base, children, depth, prefix_len)
@@ -244,13 +258,15 @@ impl TreeCache<'_> {
         children: &BTreeMap<Vec<u8>, PatchNode>,
         depth: usize,
         prefix_len: usize,
-    ) -> Result<(Vec<TreeEntry>, StatsDelta, bool), CliError> {
+        parent_clean: bool,
+    ) -> Result<(Vec<TreeEntry>, StatsDelta, bool, SubtreeConflictState), CliError> {
         TreeBudget::default().check_depth(depth)?;
         let child_depth = depth.saturating_add(1);
         let sep_prefix_len = prefix_len.saturating_add(usize::from(prefix_len > 0));
         let mut out = Vec::with_capacity(orig_tree.entries().len().saturating_add(children.len()));
         let mut delta = StatsDelta::default();
         let mut changed = false;
+        let mut added_conflict = SubtreeConflictState::Clean;
         let mut old_entries = orig_tree.entries().iter().peekable();
         let mut patch_entries = children.iter().peekable();
 
@@ -265,35 +281,37 @@ impl TreeCache<'_> {
                 Ordering::Greater => {
                     patch_entries.next();
                     let child_prefix_len = sep_prefix_len.saturating_add(patch_name.len());
-                    if self.apply_patch_delta(
+                    let (c_changed, c_conflict) = self.apply_patch_delta(
                         write_store,
                         patch_name,
                         None,
                         child_patch,
                         child_depth,
                         child_prefix_len,
+                        parent_clean,
                         &mut delta,
                         &mut out,
-                    )? {
-                        changed = true;
-                    }
+                    )?;
+                    changed |= c_changed;
+                    added_conflict = added_conflict.combine(c_conflict);
                 }
                 Ordering::Equal => {
                     old_entries.next();
                     patch_entries.next();
                     let child_prefix_len = sep_prefix_len.saturating_add(patch_name.len());
-                    if self.apply_patch_delta(
+                    let (c_changed, c_conflict) = self.apply_patch_delta(
                         write_store,
                         patch_name,
                         Some(old_entry),
                         child_patch,
                         child_depth,
                         child_prefix_len,
+                        parent_clean,
                         &mut delta,
                         &mut out,
-                    )? {
-                        changed = true;
-                    }
+                    )?;
+                    changed |= c_changed;
+                    added_conflict = added_conflict.combine(c_conflict);
                 }
             }
         }
@@ -302,20 +320,21 @@ impl TreeCache<'_> {
         }
         for (patch_name, child_patch) in patch_entries {
             let child_prefix_len = sep_prefix_len.saturating_add(patch_name.len());
-            if self.apply_patch_delta(
+            let (c_changed, c_conflict) = self.apply_patch_delta(
                 write_store,
                 patch_name,
                 None,
                 child_patch,
                 child_depth,
                 child_prefix_len,
+                parent_clean,
                 &mut delta,
                 &mut out,
-            )? {
-                changed = true;
-            }
+            )?;
+            changed |= c_changed;
+            added_conflict = added_conflict.combine(c_conflict);
         }
-        Ok((out, delta, changed))
+        Ok((out, delta, changed, added_conflict))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -327,9 +346,10 @@ impl TreeCache<'_> {
         node: &PatchNode,
         depth: usize,
         prefix_len: usize,
+        parent_clean: bool,
         delta: &mut StatsDelta,
         out: &mut Vec<TreeEntry>,
-    ) -> Result<bool, CliError> {
+    ) -> Result<(bool, SubtreeConflictState), CliError> {
         match node {
             PatchNode::Replace(None) => {
                 if let Some(oe) = existing {
@@ -339,9 +359,9 @@ impl TreeCache<'_> {
                         None
                     };
                     delta.remove_entry(name.len(), old_child);
-                    return Ok(true);
+                    return Ok((true, SubtreeConflictState::Clean));
                 }
-                Ok(false)
+                Ok((false, SubtreeConflictState::Clean))
             }
             PatchNode::Replace(Some(entry)) => {
                 if let Some(oe) = existing
@@ -349,7 +369,7 @@ impl TreeCache<'_> {
                     && oe.target == entry.target
                 {
                     out.push(oe.clone());
-                    return Ok(false);
+                    return Ok((false, SubtreeConflictState::Clean));
                 }
                 let new_child = if entry.kind == EntryKind::Directory {
                     let stats = self.subtree_stats_lenient(&entry.target, depth)?;
@@ -373,12 +393,19 @@ impl TreeCache<'_> {
                 } else {
                     delta.add_entry(name.len(), new_child);
                 }
+                let entry_conflict = match entry.kind {
+                    EntryKind::Conflict => SubtreeConflictState::Conflicted,
+                    EntryKind::Directory => {
+                        self.conflict_state_of_dir(&entry.target, new_child.is_some())
+                    }
+                    _ => SubtreeConflictState::Clean,
+                };
                 out.push(TreeEntry {
                     name: name.to_vec(),
                     kind: entry.kind,
                     target: entry.target.clone(),
                 });
-                Ok(true)
+                Ok((true, entry_conflict))
             }
             PatchNode::Dir { base, children } => {
                 TreeBudget::default().check_depth(depth)?;
@@ -386,47 +413,62 @@ impl TreeCache<'_> {
                     BaseTree::Inherit => match existing {
                         Some(oe) if oe.kind == EntryKind::Directory => {
                             if let Some(orig_tree) = self.try_load(&oe.target)? {
-                                let (sub_entries, sub_delta, sub_changed) = self
+                                let sub_base_clean = parent_clean
+                                    || self.cached_clean_subtree_stats(&oe.target).is_some();
+                                let (sub_entries, sub_delta, sub_changed, sub_added) = self
                                     .apply_dir_children_delta(
                                         write_store,
                                         &orig_tree,
                                         children,
                                         depth,
                                         prefix_len,
+                                        sub_base_clean,
                                     )?;
                                 if !sub_changed {
                                     if orig_tree.entries().is_empty() {
                                         delta.remove_entry(name.len(), Some(TreeStats::default()));
-                                        return Ok(true);
+                                        return Ok((true, SubtreeConflictState::Clean));
                                     }
                                     out.push(oe.clone());
-                                    return Ok(false);
+                                    return Ok((false, SubtreeConflictState::Clean));
                                 }
                                 if sub_entries.is_empty() {
                                     delta.lift_child(name.len(), sub_delta, false, true);
                                     delta.remove_entry(name.len(), None);
-                                    return Ok(true);
+                                    return Ok((true, SubtreeConflictState::Clean));
                                 }
                                 if sub_entries == orig_tree.entries() {
                                     out.push(oe.clone());
-                                    return Ok(false);
+                                    return Ok((false, SubtreeConflictState::Clean));
                                 }
                                 delta.lift_child(name.len(), sub_delta, true, false);
                                 let sub_tree = Tree::new(sub_entries)?;
                                 let target =
                                     write_store.unwrap_or(self.store).put(&sub_tree.encode()?)?;
                                 self.trees.insert(target.clone(), Some(Rc::new(sub_tree)));
-                                if let Some(old_sub_stats) = self.cached_root_stats(&oe.target)
-                                    && let Ok(sub_stats) = sub_delta.apply_to(old_sub_stats)
-                                {
-                                    self.record_computed_stats(target.clone(), Some(sub_stats));
-                                }
+                                let sub_stats = self
+                                    .cached_root_stats(&oe.target)
+                                    .and_then(|old_s| sub_delta.apply_to(old_s).ok());
+                                let sub_conflict = match sub_added {
+                                    SubtreeConflictState::Conflicted => {
+                                        SubtreeConflictState::Conflicted
+                                    }
+                                    SubtreeConflictState::Clean if sub_base_clean => {
+                                        SubtreeConflictState::Clean
+                                    }
+                                    _ => SubtreeConflictState::Unknown,
+                                };
+                                self.record_stats_and_conflict(
+                                    target.clone(),
+                                    sub_stats,
+                                    sub_conflict,
+                                );
                                 out.push(TreeEntry {
                                     name: name.to_vec(),
                                     kind: EntryKind::Directory,
                                     target,
                                 });
-                                Ok(true)
+                                Ok((true, sub_added))
                             } else if node.has_any_set() {
                                 let built = self.apply_dir_full(
                                     write_store,
@@ -437,19 +479,21 @@ impl TreeCache<'_> {
                                     prefix_len,
                                 )?;
                                 delta.remove_entry(name.len(), None);
-                                if let Some((new_entry, new_stats)) = built {
+                                let mut c = SubtreeConflictState::Clean;
+                                if let Some((new_entry, new_stats, new_conflict)) = built {
                                     delta.add_entry(name.len(), new_stats);
+                                    c = new_conflict;
                                     out.push(TreeEntry {
                                         name: name.to_vec(),
                                         kind: new_entry.kind,
                                         target: new_entry.target,
                                     });
                                 }
-                                Ok(true)
+                                Ok((true, c))
                             } else {
                                 self.stats.insert(oe.target.clone(), None);
                                 out.push(oe.clone());
-                                Ok(false)
+                                Ok((false, SubtreeConflictState::Clean))
                             }
                         }
                         Some(oe) => {
@@ -463,18 +507,20 @@ impl TreeCache<'_> {
                                     prefix_len,
                                 )?;
                                 delta.remove_entry(name.len(), None);
-                                if let Some((new_entry, new_stats)) = built {
+                                let mut c = SubtreeConflictState::Clean;
+                                if let Some((new_entry, new_stats, new_conflict)) = built {
                                     delta.add_entry(name.len(), new_stats);
+                                    c = new_conflict;
                                     out.push(TreeEntry {
                                         name: name.to_vec(),
                                         kind: new_entry.kind,
                                         target: new_entry.target,
                                     });
                                 }
-                                Ok(true)
+                                Ok((true, c))
                             } else {
                                 out.push(oe.clone());
-                                Ok(false)
+                                Ok((false, SubtreeConflictState::Clean))
                             }
                         }
                         None => {
@@ -487,17 +533,17 @@ impl TreeCache<'_> {
                                     depth,
                                     prefix_len,
                                 )?;
-                                if let Some((new_entry, new_stats)) = built {
+                                if let Some((new_entry, new_stats, new_conflict)) = built {
                                     delta.add_entry(name.len(), new_stats);
                                     out.push(TreeEntry {
                                         name: name.to_vec(),
                                         kind: new_entry.kind,
                                         target: new_entry.target,
                                     });
-                                    return Ok(true);
+                                    return Ok((true, new_conflict));
                                 }
                             }
-                            Ok(false)
+                            Ok((false, SubtreeConflictState::Clean))
                         }
                     },
                     BaseTree::Empty | BaseTree::Override(_) => {
@@ -509,12 +555,12 @@ impl TreeCache<'_> {
                             depth,
                             prefix_len,
                         )?;
-                        if let (Some(oe), Some((new_entry, _))) = (existing, &built)
+                        if let (Some(oe), Some((new_entry, _, _))) = (existing, &built)
                             && oe.kind == new_entry.kind
                             && oe.target == new_entry.target
                         {
                             out.push(oe.clone());
-                            return Ok(false);
+                            return Ok((false, SubtreeConflictState::Clean));
                         }
                         if let Some(oe) = existing {
                             let old_child = if oe.kind == EntryKind::Directory {
@@ -524,16 +570,16 @@ impl TreeCache<'_> {
                             };
                             delta.remove_entry(name.len(), old_child);
                         }
-                        if let Some((new_entry, new_stats)) = built {
+                        if let Some((new_entry, new_stats, new_conflict)) = built {
                             delta.add_entry(name.len(), new_stats);
                             out.push(TreeEntry {
                                 name: name.to_vec(),
                                 kind: new_entry.kind,
                                 target: new_entry.target,
                             });
-                            return Ok(true);
+                            return Ok((true, new_conflict));
                         }
-                        Ok(existing.is_some())
+                        Ok((existing.is_some(), SubtreeConflictState::Clean))
                     }
                 }
             }
@@ -562,14 +608,23 @@ impl TreeCache<'_> {
                         None
                     } else {
                         self.stats.insert(e.target.clone(), None);
-                        return Ok(Some((tree_entry_to_entry(e), None)));
+                        return Ok(Some((
+                            tree_entry_to_entry(e),
+                            None,
+                            SubtreeConflictState::Clean,
+                        )));
                     }
                 }
                 Some(e) => {
                     if has_any_set() {
                         None
                     } else {
-                        return Ok(Some((tree_entry_to_entry(e), None)));
+                        let conflict = if e.kind == EntryKind::Conflict {
+                            SubtreeConflictState::Conflicted
+                        } else {
+                            SubtreeConflictState::Clean
+                        };
+                        return Ok(Some((tree_entry_to_entry(e), None, conflict)));
                     }
                 }
                 None => {
@@ -601,7 +656,7 @@ impl TreeCache<'_> {
             )?;
             let changed = match (child_existing, &updated) {
                 (None, None) => false,
-                (Some(old), Some((new, _))) => old.kind != new.kind || old.target != new.target,
+                (Some(old), Some((new, _, _))) => old.kind != new.kind || old.target != new.target,
                 _ => true,
             };
             if changed {
@@ -618,12 +673,14 @@ impl TreeCache<'_> {
                     .subtree_stats_lenient(&orig_id, depth)?
                     .unwrap_or_default();
                 stats.check_at(depth, prefix_len)?;
+                let conflict = self.conflict_state_of_dir(&orig_id, true);
                 return Ok(Some((
                     Entry {
                         kind: EntryKind::Directory,
                         target: orig_id,
                     },
                     Some(stats),
+                    conflict,
                 )));
             }
             if depth > 0 {
@@ -633,6 +690,7 @@ impl TreeCache<'_> {
 
         let mut out = Vec::with_capacity(orig_entries.len().saturating_add(updates.len()));
         let mut stats = TreeStats::default();
+        let mut conflict = SubtreeConflictState::Clean;
         let mut old_iter = orig_entries.iter().peekable();
         let mut update_iter = updates.into_iter().peekable();
 
@@ -646,6 +704,13 @@ impl TreeCache<'_> {
                     } else {
                         None
                     };
+                    conflict = conflict.combine(match old_entry.kind {
+                        EntryKind::Conflict => SubtreeConflictState::Conflicted,
+                        EntryKind::Directory => {
+                            self.conflict_state_of_dir(&old_entry.target, child_stats.is_some())
+                        }
+                        _ => SubtreeConflictState::Clean,
+                    });
                     stats.add_entry(old_entry.name.len(), child_stats)?;
                     out.push(old_entry.clone());
                 }
@@ -653,7 +718,10 @@ impl TreeCache<'_> {
                     if ord == Ordering::Equal {
                         old_iter.next();
                     }
-                    if let Some((name, Some((entry, child_stats)))) = update_iter.next() {
+                    if let Some((name, Some((entry, child_stats, child_conflict)))) =
+                        update_iter.next()
+                    {
+                        conflict = conflict.combine(child_conflict);
                         stats.add_entry(name.len(), child_stats)?;
                         out.push(TreeEntry {
                             name: name.to_vec(),
@@ -670,11 +738,19 @@ impl TreeCache<'_> {
             } else {
                 None
             };
+            conflict = conflict.combine(match old_entry.kind {
+                EntryKind::Conflict => SubtreeConflictState::Conflicted,
+                EntryKind::Directory => {
+                    self.conflict_state_of_dir(&old_entry.target, child_stats.is_some())
+                }
+                _ => SubtreeConflictState::Clean,
+            });
             stats.add_entry(old_entry.name.len(), child_stats)?;
             out.push(old_entry.clone());
         }
         for (name, updated) in update_iter {
-            if let Some((entry, child_stats)) = updated {
+            if let Some((entry, child_stats, child_conflict)) = updated {
+                conflict = conflict.combine(child_conflict);
                 stats.add_entry(name.len(), child_stats)?;
                 out.push(TreeEntry {
                     name: name.to_vec(),
@@ -692,13 +768,14 @@ impl TreeCache<'_> {
         let tree = Tree::new(out)?;
         let new_id = write_store.unwrap_or(self.store).put(&tree.encode()?)?;
         self.trees.insert(new_id.clone(), Some(Rc::new(tree)));
-        self.record_computed_stats(new_id.clone(), Some(stats));
+        self.record_stats_and_conflict(new_id.clone(), Some(stats), conflict);
         Ok(Some((
             Entry {
                 kind: EntryKind::Directory,
                 target: new_id,
             },
             Some(stats),
+            conflict,
         )))
     }
 }
