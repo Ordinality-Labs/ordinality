@@ -269,5 +269,4 @@ pub(crate) fn base64_encode(input: &[u8]) -> String {
 }
 
 #[cfg(test)]
-#[path = "auth_tests.rs"]
 mod tests;
