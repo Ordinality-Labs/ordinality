@@ -720,16 +720,19 @@ fn laptop_key_metadata(
 /// The on-ramp's error for a key store failure. `key_path` is the key file
 /// the failure is about.
 fn store_error(e: KeyStoreError, key_path: &Path, mode: OutputMode) -> ToolError {
+    let ks = |reason| ToolError::KeyStore {
+        path: key_path.to_path_buf(),
+        reason,
+    };
     match e {
         KeyStoreError::NoLocation => ToolError::KeyStore {
             path: PathBuf::from(KEY_DIR_VAR),
             reason: "no place for the laptop key was found; set this variable to a directory",
         },
         KeyStoreError::Unreadable { source, .. } => io_error(key_path, source),
-        KeyStoreError::Damaged { .. } => ToolError::KeyStore {
-            path: key_path.to_path_buf(),
-            reason: DAMAGED,
-        },
+        KeyStoreError::Damaged { .. } => ks(DAMAGED),
+        KeyStoreError::BackupInvalid { .. } => ks("invalid key backup"),
+        KeyStoreError::BackupDecrypt => ks("failed to decrypt key backup"),
         KeyStoreError::Permissions { path } => ToolError::KeyStore {
             path,
             reason: PERMISSIONS,
@@ -756,10 +759,7 @@ fn store_error(e: KeyStoreError, key_path: &Path, mode: OutputMode) -> ToolError
             path: key_path.to_path_buf(),
             source,
         },
-        KeyStoreError::NoAtomicCreate { .. } => ToolError::KeyStore {
-            path: key_path.to_path_buf(),
-            reason: NO_ATOMIC_CREATE,
-        },
+        KeyStoreError::NoAtomicCreate { .. } => ks(NO_ATOMIC_CREATE),
         KeyStoreError::Backend { backend, reason } => {
             ToolError::SignerBackend(format!("{backend}: {reason}"))
         }
