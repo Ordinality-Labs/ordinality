@@ -227,16 +227,14 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         };
         if args.width.is_some() && resolved_layout != DiffLayoutMode::SideBySide {
-            return Err(KernelError::InvalidParams(
-                "--width requires --side-by-side or diff.layout=side-by-side",
-            )
-            .into());
+            return Err(CliError::InvalidUsage(
+                "--width requires --side-by-side or diff.layout=side-by-side".to_owned(),
+            ));
         }
         if args.overflow.is_some() && resolved_layout != DiffLayoutMode::SideBySide {
-            return Err(KernelError::InvalidParams(
-                "--overflow requires --side-by-side or diff.layout=side-by-side",
-            )
-            .into());
+            return Err(CliError::InvalidUsage(
+                "--overflow requires --side-by-side or diff.layout=side-by-side".to_owned(),
+            ));
         }
     }
 
