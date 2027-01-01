@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 
 const EXPECTED_HSTS = 'max-age=31536000; includeSubDomains';
@@ -23,7 +24,8 @@ export function isBillingPath(rawPath) {
 
 export function createSecurityHeaderAssertions(cspHashes) {
   const defaultCsp = `default-src 'self'; script-src 'self' ${cspHashes.scriptHash}; style-src 'self' ${cspHashes.styleHash}; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
-  const billingCsp = `default-src 'self'; script-src 'self' ${cspHashes.scriptHash}; style-src 'self' ${cspHashes.styleHash}; img-src 'self'; font-src 'self'; connect-src 'self' ${BILLING_ORIGIN}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
+  const billingStyleHash = cspHashes.billingStyleHash || cspHashes.styleHash;
+  const billingCsp = `default-src 'self'; script-src 'self' ${cspHashes.scriptHash}; style-src 'self' ${billingStyleHash}; img-src 'self'; font-src 'self'; connect-src 'self' ${BILLING_ORIGIN}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
   return function assertSecurityHeaders(res, label, { workbench = false, billing = false, expectHsts = true } = {}) {
     const hsts = res.headers.get('Strict-Transport-Security');
     assert.equal(
@@ -162,7 +164,7 @@ export async function runOriginRedirectSmoke({
     ...directoryRoutes.filter(path => path !== '/').map(path => [path.slice(0, -1), path]),
     ...directoryRoutes.map(path => [`${path}index.html`, path]),
   ];
-  assert.equal(basePathRedirects.length, 28, `Expected 28 non-canonical path redirects, got ${basePathRedirects.length}`);
+  assert.equal(basePathRedirects.length, 30, `Expected 30 non-canonical path redirects, got ${basePathRedirects.length}`);
 
   let collapsedOriginPathRedirects = 0;
   for (const nonCanonicalOrigin of nonCanonicalOrigins) {
@@ -196,8 +198,8 @@ export async function runOriginRedirectSmoke({
   }
   assert.equal(
     collapsedOriginPathRedirects,
-    84,
-    `Expected 84 non-canonical origin+path combinations, verified ${collapsedOriginPathRedirects}`
+    90,
+    `Expected 90 non-canonical origin+path combinations, verified ${collapsedOriginPathRedirects}`
   );
 
   const localDevUrls = ['http://localhost/', 'http://127.0.0.1/'];
@@ -607,6 +609,44 @@ export function assertWorkbenchColdLoadBudget({
     `/workbench/ cold-load gzip (level 6) transfer size ${totalBytes}B exceeds ${budgetBytes}B (100 KB) budget (${breakdownStr})`
   );
   return { totalBytes, budgetBytes, breakdownStr };
+}
+
+export function assertMarketingHtmlAssets({ html, path, isBilling, hasSiteJs, hasCliFixtures, cspHashes }) {
+  const inlineStyleMatch = html.match(/<style>([\s\S]+?)<\/style>/);
+  assert.ok(inlineStyleMatch, `GET ${path}: missing inline <style> block`);
+  const expectedStyleHash = isBilling ? cspHashes.billingStyleHash : cspHashes.styleHash;
+  assert.equal(
+    `'sha256-${createHash('sha256').update(inlineStyleMatch[1]).digest('base64')}'`,
+    expectedStyleHash,
+    `GET ${path}: inline <style> SHA-256 hash must match CSP ${isBilling ? 'billingStyleHash' : 'styleHash'}`
+  );
+  const inlineScriptMatch = html.match(/<script>([\s\S]+?)<\/script>/);
+  assert.ok(inlineScriptMatch, `GET ${path}: missing inline <script> block`);
+  assert.equal(
+    `'sha256-${createHash('sha256').update(inlineScriptMatch[1]).digest('base64')}'`,
+    cspHashes.scriptHash,
+    `GET ${path}: inline <script> SHA-256 hash must match CSP scriptHash`
+  );
+  assert.ok(
+    !/href="\/assets\/(?:tokens|control-states|site)(?:\.[0-9a-f]{16})?\.css"/.test(html),
+    `GET ${path}: unexpected external stylesheet link`
+  );
+  assert.ok(
+    !html.includes('@import "./control-states.css"'),
+    `GET ${path}: unexpected @import "./control-states.css" in inline <style>`
+  );
+  const checks = [
+    [hasSiteJs, /<script defer src="\/assets\/site\.[0-9a-f]{16}\.js"><\/script>/, /\/assets\/site(?:\.[0-9a-f]{16})?\.js/, '/assets/site.js'],
+    [hasCliFixtures, /<script defer src="\/assets\/site-cli-fixtures\.[0-9a-f]{16}\.js"><\/script>/, /\/assets\/site-cli-fixtures(?:\.[0-9a-f]{16})?\.js/, '/assets/site-cli-fixtures.js'],
+    [isBilling, /<script defer src="\/assets\/site-billing\.[0-9a-f]{16}\.js"><\/script>/, /\/assets\/site-billing(?:\.[0-9a-f]{16})?\.js/, '/assets/site-billing.js']
+  ];
+  for (const [expected, presentRe, anyRe, label] of checks) {
+    if (expected) {
+      assert.match(html, presentRe, `GET ${path}: expected fingerprinted ${label} script tag`);
+    } else {
+      assert.ok(!anyRe.test(html), `GET ${path}: unexpected ${label} reference`);
+    }
+  }
 }
 
 export async function runDocsSandboxSmoke({ loadPageIntoVm, MiniEvent, docsHtml, siteJs }) {

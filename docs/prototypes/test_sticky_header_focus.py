@@ -507,7 +507,7 @@ def _serve_site_try_page():
             "text/javascript; charset=utf-8",
             "\n".join(
                 (site_dir / name).read_text(encoding="utf-8")
-                for name in ("site.js", "site-widgets.js", "site-pages.js", "site-portal.js")
+                for name in ("site.js", "site-widgets.js", "site-pages.js")
             ).encode("utf-8"),
         ),
         "/assets/ordinality-icon.svg": ("image/svg+xml", (site_dir / "ordinality-icon.svg").read_bytes()),
