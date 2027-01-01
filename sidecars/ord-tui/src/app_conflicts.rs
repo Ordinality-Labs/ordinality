@@ -173,19 +173,18 @@ impl App {
                 value: side.clone(),
             })
             .collect();
-        self.modal = Some(ActiveModal::Picker(PickerModal {
-            title: format!(" Resolve Hunk {hunk_num} (--take --hunk {hunk_num}) "),
-            subtitle: format!(
+        self.modal = Some(ActiveModal::Picker(PickerModal::new(
+            format!(" Resolve Hunk {hunk_num} (--take --hunk {hunk_num}) "),
+            format!(
                 "Choose side for hunk {hunk_num} of `{path}` (lines {}-{}):",
                 hunk.start_line, hunk.end_line
             ),
             items,
-            selected: 0,
-            action: PickerAction::ResolveTakeSide {
+            PickerAction::ResolveTakeSide {
                 path,
                 hunk: Some(hunk_num),
             },
-        }));
+        )));
     }
 
     pub(crate) fn open_resolve_take_picker(&mut self) {
@@ -219,13 +218,12 @@ impl App {
                 value: "before".to_owned(),
             },
         ];
-        self.modal = Some(ActiveModal::Picker(PickerModal {
-            title: " Resolve Conflict (--take) — Whole File ".to_owned(),
-            subtitle: format!("Choose conflict side to overwrite entire file `{path}`:"),
+        self.modal = Some(ActiveModal::Picker(PickerModal::new(
+            " Resolve Conflict (--take) — Whole File ",
+            format!("Choose conflict side to overwrite entire file `{path}`:"),
             items,
-            selected: 0,
-            action: PickerAction::ResolveTakeSide { path, hunk: None },
-        }));
+            PickerAction::ResolveTakeSide { path, hunk: None },
+        )));
     }
 
     pub(crate) fn handle_resolve_take_dry_run_response(
