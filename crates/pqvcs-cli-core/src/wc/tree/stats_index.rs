@@ -45,6 +45,25 @@ pub(crate) enum ConflictState {
     Conflicted,
 }
 
+/// Three-valued subtree conflict state tracked by tree writers and walkers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::wc) enum SubtreeConflictState {
+    Clean,
+    Conflicted,
+    Unknown,
+}
+
+impl SubtreeConflictState {
+    /// Combines two conflict states (`Conflicted` > `Unknown` > `Clean`).
+    pub(in crate::wc) fn combine(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Conflicted, _) | (_, Self::Conflicted) => Self::Conflicted,
+            (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
+            (Self::Clean, Self::Clean) => Self::Clean,
+        }
+    }
+}
+
 /// Verified [`TreeStats`] paired with its persisted subtree conflict state for
 /// deferred `.ord/tree-stats.cache` writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -408,11 +427,64 @@ impl TreeStatsIndex {
     }
 }
 
-impl TreeCache<'_> {
+impl<'a> TreeCache<'a> {
     /// Seeds verified [`TreeStats`] for `id` into the in-memory stats cache
     /// without marking the cache dirty for disk persistence.
     pub fn seed_stats(&mut self, id: ObjectId, stats: TreeStats) {
         self.stats.insert(id, Some(stats));
+    }
+
+    /// Seeds verified [`TreeStats`] and [`SubtreeConflictSummary::Clean`] for
+    /// `id` into memory without marking the cache dirty for disk persistence.
+    pub fn seed_clean_subtree(&mut self, id: ObjectId, stats: TreeStats) {
+        self.stats.insert(id.clone(), Some(stats));
+        self.conflict_summaries
+            .insert(id, SubtreeConflictSummary::Clean(stats));
+    }
+
+    /// Returns the cached [`SubtreeConflictState`] of a directory target.
+    /// Non-tree opaque directory targets (`has_stats == false`) contain no
+    /// conflict entries and are treated as [`SubtreeConflictState::Clean`].
+    pub(in crate::wc) fn conflict_state_of_dir(
+        &mut self,
+        id: &ObjectId,
+        has_stats: bool,
+    ) -> SubtreeConflictState {
+        if !has_stats {
+            return SubtreeConflictState::Clean;
+        }
+        match self.conflict_summary(id) {
+            Some(SubtreeConflictSummary::Clean(_)) => SubtreeConflictState::Clean,
+            Some(SubtreeConflictSummary::Conflicted) => SubtreeConflictState::Conflicted,
+            None => SubtreeConflictState::Unknown,
+        }
+    }
+
+    /// Records computed [`TreeStats`] together with a [`SubtreeConflictState`].
+    pub(in crate::wc) fn record_stats_and_conflict(
+        &mut self,
+        id: ObjectId,
+        stats: Option<TreeStats>,
+        conflict: SubtreeConflictState,
+    ) {
+        match conflict {
+            SubtreeConflictState::Clean => {
+                if let Some(s) = stats {
+                    self.record_clean_subtree(id, s);
+                }
+            }
+            SubtreeConflictState::Conflicted => {
+                if let Some(s) = stats {
+                    self.record_computed_stats(id.clone(), Some(s));
+                }
+                self.record_conflicted_subtree(id);
+            }
+            SubtreeConflictState::Unknown => {
+                if let Some(s) = stats {
+                    self.record_computed_stats(id, Some(s));
+                }
+            }
+        }
     }
 
     pub(super) fn record_conflict_summary(
@@ -516,6 +588,14 @@ impl TreeCache<'_> {
         summary: SubtreeConflictSummary,
     ) {
         self.record_conflict_summary(id, summary);
+    }
+
+    /// Creates a [`TreeCache`] backed by `store` and pre-seeded from
+    /// `.ord/tree-stats.cache` for `repo`.
+    pub fn with_local_stats(store: &'a dyn pqvcs_kernel::store::ObjectStore, repo: &Repo) -> Self {
+        let mut cache = Self::new(store);
+        cache.load_local_stats(repo);
+        cache
     }
 
     /// Seeds this cache from `.ord/tree-stats.cache` (and any matching
