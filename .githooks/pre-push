@@ -263,12 +263,20 @@ run_site_parity_checks() {
     fi
 
     if [ -f "site/site_audit.py" ]; then
-        step "Site parity audit (site/site_audit.py)" without_hook_git_environment "$python_bin" site/site_audit.py
+        if [ "${site_worker_built:-false}" = "true" ]; then
+            step "Site parity audit (site/site_audit.py --reuse-build)" without_hook_git_environment "$python_bin" site/site_audit.py --reuse-build
+        else
+            step "Site parity audit (site/site_audit.py)" without_hook_git_environment "$python_bin" site/site_audit.py
+        fi
     fi
     if { [ "$site_scope_full" = "true" ] || [ "$site_has_site_files" = "true" ]; } && [ -d "site" ]; then
         for _site_test in site/test_*.py; do
             if [ -f "$_site_test" ]; then
-                step "Site unit tests (site/test_*.py)" without_hook_git_environment "$python_bin" -m unittest discover -s site -p 'test_*.py'
+                if [ -f "site/run_tests.py" ]; then
+                    step "Site unit tests (site/run_tests.py)" without_hook_git_environment "$python_bin" site/run_tests.py
+                else
+                    step "Site unit tests (site/test_*.py)" without_hook_git_environment "$python_bin" -m unittest discover -s site -p 'test_*.py'
+                fi
                 break
             fi
         done
@@ -283,6 +291,7 @@ run_site_parity_checks() {
 
 run_site_checks() {
     classify_site_pre_push_scope
+    site_worker_built=false
     if [ "$site_docs_only" != "true" ]; then
         if [ -f "site/build.mjs" ]; then
             if ! command -v node >/dev/null 2>&1; then
@@ -292,6 +301,7 @@ run_site_checks() {
                 exit 1
             fi
             step "Site Worker build (site/build.mjs)" without_hook_git_environment_command "$python_bin" node site/build.mjs
+            site_worker_built=true
             step "Site Worker smoke check (site/smoke.mjs)" without_hook_git_environment_command "$python_bin" node site/smoke.mjs
         fi
     fi

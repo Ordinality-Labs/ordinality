@@ -10,6 +10,8 @@ from site_audit_links import (
     MAX_WORKER_BUNDLE_BYTES,
     _build_worker_bundle,
     _extract_status_limitations_pairs,
+    _extract_worker_manifest_keys,
+    _resolve_existing_worker_bundle,
 )
 
 
@@ -17,9 +19,13 @@ def audit_build_and_worker(
     site_dir: Path,
     *,
     max_bundle_bytes: int = MAX_WORKER_BUNDLE_BYTES,
+    reuse_build: bool = False,
 ) -> list[str]:
     errors: list[str] = []
-    worker_path, build_stdout, build_errors = _build_worker_bundle(site_dir)
+    if reuse_build:
+        worker_path, build_errors = _resolve_existing_worker_bundle(site_dir)
+    else:
+        worker_path, _, build_errors = _build_worker_bundle(site_dir)
     if build_errors or worker_path is None:
         return build_errors
 
@@ -30,14 +36,10 @@ def audit_build_and_worker(
             f"of {max_bundle_bytes} bytes"
         )
 
-    packaged_tokens = build_stdout.strip().split()
-    packaged_assets = (
-        set(packaged_tokens[1:])
-        if packaged_tokens and packaged_tokens[0] == "Packaged"
-        else set()
-    )
     public_dir = site_dir / "dist" / "public"
     worker_source = worker_path.read_text(encoding="utf-8")
+    packaged_assets, manifest_errors = _extract_worker_manifest_keys(worker_source)
+    errors.extend(manifest_errors)
     for forbidden in (
         "/workbench/tokens.css",
         "/workbench/app.js",
