@@ -179,9 +179,8 @@ impl Keymap {
                     self.label(Action::ClearHunks),
                 ),
                 &format!(
-                    "{} / {}",
-                    Action::ToggleHunk.meta().title,
-                    Action::ClearHunks.meta().title,
+                    "Hunk select / clear | {}: Diff layout (unified / split)",
+                    self.label(Action::ToggleDiffLayout),
                 ),
             ),
         ];
