@@ -26,7 +26,10 @@ export const SECURITY_HEADERS = Object.freeze({
   xContentTypeOptions: X_CONTENT_TYPE_OPTIONS,
   referrerPolicy: REFERRER_POLICY,
 });
-const WORKBENCH_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+function buildWorkbenchCsp(styleHash) {
+  const styleSrc = styleHash ? `'self' ${styleHash}` : "'self'";
+  return `default-src 'self'; script-src 'self'; style-src ${styleSrc}; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
+}
 
 function isBillingPath(pathname) {
   return (
@@ -66,6 +69,7 @@ async function fetchStaticAsset(env, requestUrl, assetPath) {
 }
 
 export function createCspResolver(cspHashes = {}, billingOrigin = '') {
+  const WORKBENCH_CSP = buildWorkbenchCsp(cspHashes.workbenchStyleHash);
   const fallbackCsp = buildDefaultCsp(cspHashes);
   const normalizedBillingOrigin =
     typeof billingOrigin === 'string' ? billingOrigin.trim().replace(/\/+$/, '') : '';

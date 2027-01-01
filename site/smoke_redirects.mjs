@@ -4,7 +4,6 @@ import { gzipSync } from 'node:zlib';
 
 const EXPECTED_HSTS = 'max-age=31536000; includeSubDomains';
 const EXPECTED_PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
-const WORKBENCH_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
 
 export function isWorkbenchPath(rawPath) {
   const pathname = rawPath.split('?', 1)[0];
@@ -26,6 +25,8 @@ export function createSecurityHeaderAssertions(cspHashes, billingOrigin = '') {
     typeof billingOrigin === 'string' ? billingOrigin.trim().replace(/\/+$/, '') : '';
   const buildCsp = (styleHash, connectSrc = "'self'") =>
     `default-src 'self'; script-src 'self' ${cspHashes.scriptHash}; style-src 'self' ${styleHash}; img-src 'self'; font-src 'self'; connect-src ${connectSrc}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
+  const workbenchStyleSrc = cspHashes.workbenchStyleHash ? `'self' ${cspHashes.workbenchStyleHash}` : "'self'";
+  const workbenchCsp = `default-src 'self'; script-src 'self'; style-src ${workbenchStyleSrc}; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
   const defaultCsp = buildCsp(cspHashes.styleHash);
   const billingConnectSrc = normalizedBillingOrigin ? `'self' ${normalizedBillingOrigin}` : "'self'";
   const billingCsp = buildCsp(cspHashes.billingStyleHash || cspHashes.styleHash, billingConnectSrc);
@@ -46,7 +47,7 @@ export function createSecurityHeaderAssertions(cspHashes, billingOrigin = '') {
     }
 
     const csp = res.headers.get('Content-Security-Policy');
-    const expectedCsp = workbench ? WORKBENCH_CSP : billing ? billingCsp : (routeCsps.get(route) ?? defaultCsp);
+    const expectedCsp = workbench ? workbenchCsp : billing ? billingCsp : (routeCsps.get(route) ?? defaultCsp);
     assert.equal(
       csp,
       expectedCsp,
@@ -65,9 +66,7 @@ export function createSecurityHeaderAssertions(cspHashes, billingOrigin = '') {
         `${label}: CSP must keep connect-src 'self' when live billing is disabled`
       );
     }
-    if (!workbench) {
-      assert.ok(!csp.includes("'unsafe-inline'"), `${label}: non-workbench CSP must not allow 'unsafe-inline'`);
-    }
+    assert.ok(!csp.includes("'unsafe-inline'"), `${label}: CSP must not allow 'unsafe-inline'`);
 
     assert.equal(
       res.headers.get('Permissions-Policy'),
