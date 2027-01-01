@@ -4,7 +4,8 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { createLocalAssetsEnv } from './assets_shim.mjs';
-import { runBillingPortalSandboxSmoke, runDocsSandboxSmoke, runStatusSandboxSmoke } from './smoke_redirects.mjs';
+import { runDocsSandboxSmoke, runStatusSandboxSmoke } from './smoke_redirects.mjs';
+import { runBillingPortalSandboxSmoke } from './sandbox_smoke_billing.mjs';
 import { runWorkflowSandboxSmoke } from './sandbox_smoke_workflow.mjs';
 import { runTrySandboxSmoke } from './try_sandbox_smoke.mjs';
 
