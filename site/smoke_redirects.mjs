@@ -378,10 +378,19 @@ export function runStatusSandboxSmoke(doc) {
     const jsonBtn = panel.querySelector('[data-format="json"]');
     const live = panel.querySelector('.probe-live');
     assert.ok(textPre.textContent.length > 0);
-    const expectedSchemaRe = cmdId === 'pqvcs-sign'
-      ? /"schema": "ordinality\.sign\.v1"/
-      : /"schema": "ordinality\.cli\.v1"/;
+    const expectedSchemas = {
+      'pqvcs-sign': /"schema": "ordinality\.sign\.v1"/,
+      'ord-tui': /"schema": "ordinality\.tui\.v1"/,
+      'ord-mcp': /"schema": "ordinality\.mcp\.v1"/,
+    };
+    const expectedSchemaRe = expectedSchemas[cmdId] || /"schema": "ordinality\.cli\.v1"/;
     assert.match(jsonPre.textContent, expectedSchemaRe);
+    if (cmdId === 'ord-tui' || cmdId === 'ord-mcp') {
+      assert.match(jsonPre.textContent, /"command": "version"/);
+      assert.equal(textPre.textContent.trim(), `${cmdId} 0.1.0`);
+    } else if (cmdId === 'editors-vscode' || cmdId === 'editors-neovim') {
+      assert.match(jsonPre.textContent, /"command": "status"/);
+    }
     const expectJson = jsonDefaultCmds.has(cmdId);
     assert.equal(
       jsonBtn.getAttribute('aria-pressed'),
@@ -616,7 +625,7 @@ export async function runDocsSandboxSmoke({ loadPageIntoVm, MiniEvent, docsHtml,
     ['pqvcs-sign', /verified ord-v0\.1\.0/, /"schema": "ordinality\.sign\.v1"/, 'json'],
     ['config', /hash = sha384/, /"command": "config list"/, 'json'],
     ['git-mapping', /sha384:/, /"command": "git mapping"/, 'json'],
-    ['ord-mcp', /JSON-RPC 2\.0/, /"command": "ord-mcp"/, 'json']
+    ['ord-mcp', /^ord-mcp 0\.1\.0$/, /"schema": "ordinality\.mcp\.v1"[\s\S]*"command": "version"/, 'json']
   ]) {
     const card = cards.find(c => c.dataset.fixtureCmd === cmdId);
     assert.ok(card, `/docs/ missing fixture card for ${cmdId}`);
