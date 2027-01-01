@@ -8,7 +8,6 @@ use pqvcs_kernel::chunk::open_file;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::KernelError;
 
 use super::super::file_search::{
     is_binary_content, PatternMatcher, PatternScratch, BINARY_SNIFF_LEN,
@@ -31,16 +30,14 @@ use crate::term::Style;
 pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     if ctx.is_json() {
         if args.context.is_some() || args.before_context.is_some() || args.after_context.is_some() {
-            return Err(KernelError::InvalidParams(
-                "--json cannot be combined with context flags (-C, -A, -B)",
-            )
-            .into());
+            return Err(CliError::InvalidUsage(
+                "--json cannot be combined with context flags (-C, -A, -B)".to_owned(),
+            ));
         }
         if args.files_with_matches || args.count {
-            return Err(KernelError::InvalidParams(
-                "--json cannot be combined with -l/--files-with-matches or -c/--count",
-            )
-            .into());
+            return Err(CliError::InvalidUsage(
+                "--json cannot be combined with -l/--files-with-matches or -c/--count".to_owned(),
+            ));
         }
     }
     let matcher = PatternMatcher::compile(&args.pattern, args.fixed_strings, args.ignore_case)?;

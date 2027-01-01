@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 
+use pqvcs_cli_core::agent_policy::ResolvedSandboxPolicy;
 use pqvcs_cli_core::tree_path::{path_matches_prefix, paths_for_repo, resolve_path_filter};
 use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_cli_engine::blast_radius::{BlastRadiusHeadroom, BlastRadiusMeasurement};
@@ -77,8 +78,12 @@ pub(crate) struct AgentPolicySummary {
     pub(crate) timeout_ms: Option<u64>,
     pub(crate) on_scope_violation: &'static str,
     pub(crate) remote_actions: &'static str,
+    pub(crate) max_files: Option<u64>,
+    pub(crate) max_lines: Option<u64>,
+    pub(crate) max_bytes: Option<u64>,
     pub(crate) scope: Vec<String>,
     pub(crate) deny_paths: Vec<String>,
+    pub(crate) sandbox_policy: ResolvedSandboxPolicy,
     pub(crate) profiles: Vec<String>,
 }
 
@@ -248,7 +253,10 @@ pub(crate) fn collect_context(
             let wc_rev = repo.workspace_working_copy(&effective_view)?.clone();
             let wc_change = load_change(&overlay, &wc_rev)?;
             let mut warnings = Vec::new();
-            emit_scan_warnings(&report, ctx.is_json(), ctx, &mut warnings);
+            // Always collect non-portability scan warnings into StatusReport.warnings
+            // so stdout counts and rendered warning lines stay consistent in both
+            // text and JSON modes without emitting duplicate stderr warnings.
+            emit_scan_warnings(&report, true, ctx, &mut warnings);
             let status_report = if enabled.contains(&ContextSection::Status) {
                 let mut status = collect_status_with_store_and_view(
                     repo,
