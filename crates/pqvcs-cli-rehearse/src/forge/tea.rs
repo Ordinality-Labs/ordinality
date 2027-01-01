@@ -304,7 +304,7 @@ impl ForgeAdapter for TeaAdapter {
         }
         target.validate()?;
         validate_pr_number(request.number)?;
-        if request.path.is_some() || request.line.is_some() {
+        if request.has_inline_comments() {
             return Err(self.cli_fallback_unsupported("inline review comments"));
         }
         if request.reply_to.is_some() || request.resolve.is_some() || request.unresolve.is_some() {
@@ -416,8 +416,7 @@ impl ForgeAdapter for TeaAdapter {
                 ]);
             }
             PlannedForgeOp::Review(req) => {
-                if req.path.is_some()
-                    || req.line.is_some()
+                if req.has_inline_comments()
                     || req.reply_to.is_some()
                     || req.resolve.is_some()
                     || req.unresolve.is_some()
