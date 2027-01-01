@@ -29,7 +29,7 @@ use crate::hash::ObjectId;
 use crate::record::action::{decode_optional_object_id, encode_optional_object_id};
 
 /// The longest Tree_Entry name, in bytes (M2 Requirement 2.8).
-pub const MAX_NAME_LEN: usize = 255;
+pub(crate) const MAX_NAME_LEN: usize = 255;
 
 /// What a Tree_Entry puts on disk (M2 Requirement 2.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

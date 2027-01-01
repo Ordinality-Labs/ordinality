@@ -17,28 +17,16 @@ import sys
 from pathlib import Path
 
 try:
-    from scripts import doc_honesty_appliance as _appliance
+    from scripts import doc_honesty_appliance as _appliance, doc_honesty_homebrew as _homebrew
     from scripts.doc_honesty_spec_paths import (
-        ALLOWED_CONTACT_EMAIL_DOMAINS,
-        CONTACT_EMAIL_RE,
-        SPEC_PATH_CHECK_DIRS,
-        SPEC_PATH_CHECK_FILES,
-        iter_spec_markdown_files,
-        scan_contact_email_domains,
-        scan_spec_paths,
-        scan_spec_paths_in_text,
+        ALLOWED_CONTACT_EMAIL_DOMAINS, CONTACT_EMAIL_RE, SPEC_PATH_CHECK_DIRS, SPEC_PATH_CHECK_FILES,
+        iter_spec_markdown_files, scan_contact_email_domains, scan_spec_paths, scan_spec_paths_in_text,
     )
 except ModuleNotFoundError:
-    import doc_honesty_appliance as _appliance  # type: ignore[import-not-found,no-redef]
+    import doc_honesty_appliance as _appliance, doc_honesty_homebrew as _homebrew  # type: ignore[import-not-found,no-redef]
     from doc_honesty_spec_paths import (  # type: ignore[import-not-found,no-redef]
-        ALLOWED_CONTACT_EMAIL_DOMAINS,
-        CONTACT_EMAIL_RE,
-        SPEC_PATH_CHECK_DIRS,
-        SPEC_PATH_CHECK_FILES,
-        iter_spec_markdown_files,
-        scan_contact_email_domains,
-        scan_spec_paths,
-        scan_spec_paths_in_text,
+        ALLOWED_CONTACT_EMAIL_DOMAINS, CONTACT_EMAIL_RE, SPEC_PATH_CHECK_DIRS, SPEC_PATH_CHECK_FILES,
+        iter_spec_markdown_files, scan_contact_email_domains, scan_spec_paths, scan_spec_paths_in_text,
     )
 
 REPO = Path(__file__).resolve().parents[1]
@@ -62,7 +50,7 @@ PUBLIC_DOC_DIRS = tuple(
     )
 )
 RUST_CLI_DOC_DIRS = (
-    Path("crates/pqvcs-sign/src"),
+    Path("crates/pqvcs-sign/src"), Path("crates/pqvcs-sign-cli-schema/src"),
     Path("crates/pqvcs-cli/src"),
     *sorted(p.relative_to(REPO) for p in (REPO / "crates").glob("pqvcs-cli-*/src") if p.is_dir()),
 )
@@ -663,6 +651,7 @@ def scan_rust_cli_doc_comments(
     macos_ci_manual_only: bool = False,
     release_distribution_present: bool = False,
     homebrew_formula_present: bool = False,
+    homebrew_stable_only: bool = False,
     release_targets: set[str] | frozenset[str] = frozenset(),
 ) -> list[str]:
     """Scan `///` CLI doc comments in a Rust file with the full honesty rule set."""
@@ -676,7 +665,7 @@ def scan_rust_cli_doc_comments(
     return scan_markdown_text(
         rel_path, "\n".join(aligned),
         macos_ci_manual_only=macos_ci_manual_only, release_distribution_present=release_distribution_present,
-        homebrew_formula_present=homebrew_formula_present, release_targets=release_targets,
+        homebrew_formula_present=homebrew_formula_present, homebrew_stable_only=homebrew_stable_only, release_targets=release_targets,
     )
 
 
@@ -717,6 +706,7 @@ def scan_markdown_text(
     macos_ci_manual_only: bool = False,
     release_distribution_present: bool = False,
     homebrew_formula_present: bool = False,
+    homebrew_stable_only: bool = False,
     release_targets: set[str] | frozenset[str] = frozenset(),
     _use_prefilter: bool = True,
 ) -> list[str]:
@@ -724,6 +714,7 @@ def scan_markdown_text(
     violations: list[str] = []
     current_heading = ""
     in_non_goal_section = False
+    prev_homebrew_qualified = False
     platform_patterns = [UNQUALIFIED_PLATFORM_RE]
     if "x86_64-apple-darwin" not in release_targets:
         platform_patterns.append(UNQUALIFIED_INTEL_MACOS_RE)
@@ -743,6 +734,7 @@ def scan_markdown_text(
         if _use_prefilter:
             lower_joined = joined.lower()
             if not any(kw in lower_joined for kw in HONESTY_PREFILTER_KEYWORDS):
+                prev_homebrew_qualified = False
                 continue
 
         # 1. Check CNSA 2.0 mentions.
@@ -785,6 +777,12 @@ def scan_markdown_text(
         if homebrew_formula_present and not in_non_goal_section and STALE_NO_HOMEBREW_RE.search(joined):
             lineno = _first_matching_line(block, STALE_NO_HOMEBREW_RE)
             violations.append(f"{rel_path}:{lineno}: stale no-Homebrew claim while packaging/homebrew/ordinality.rb.tmpl exists")
+        violations.extend(_homebrew.check_homebrew_markdown_block(
+            rel_path, block, joined,
+            homebrew_stable_only=homebrew_stable_only, current_heading=current_heading,
+            prev_block_qualified=prev_homebrew_qualified, in_non_goal_section=in_non_goal_section,
+        ))
+        prev_homebrew_qualified = _homebrew.block_qualifies_homebrew_stable_only(joined)
         if (
             "x86_64-apple-darwin" in release_targets
             and not rel_path.startswith("sidecars/")
@@ -840,22 +838,23 @@ def scan_markdown_text(
     return violations
 
 
-def _load_repo_workflow_state(repo_root: Path) -> tuple[bool, bool, bool, set[str]]:
+def _load_repo_workflow_state(repo_root: Path) -> tuple[bool, bool, bool, bool, set[str]]:
     macos_ci_manual_only = repo_macos_ci_is_manual_only(repo_root)
     release_dist = (repo_root / RELEASE_WORKFLOW_REL_PATH).is_file() or (repo_root / PREVIEW_RELEASE_WORKFLOW_REL_PATH).is_file()
     homebrew_present = (repo_root / HOMEBREW_FORMULA_REL_PATH).is_file()
-    return macos_ci_manual_only, release_dist, homebrew_present, repo_release_targets(repo_root)
+    homebrew_stable_only = _homebrew.repo_homebrew_is_stable_only(repo_root)
+    return macos_ci_manual_only, release_dist, homebrew_present, homebrew_stable_only, repo_release_targets(repo_root)
 
 
 def scan_repository(repo_root: Path) -> list[str]:
     """Scan public markdown files, HTML walkthroughs, issue templates, and Rust CLI doc comments under repo_root."""
-    macos_ci_manual_only, release_dist, homebrew_present, release_targets = _load_repo_workflow_state(repo_root)
+    macos_ci_manual_only, release_dist, homebrew_present, homebrew_stable_only, release_targets = _load_repo_workflow_state(repo_root)
     violations: list[str] = []
     scanned: set[Path] = set()
     for rel in (*iter_public_markdown_files(repo_root), *iter_issue_template_files(repo_root)):
         scanned.add(rel)
         content = (repo_root / rel).read_text(encoding="utf-8")
-        violations.extend(scan_markdown_text(rel.as_posix(), content, macos_ci_manual_only=macos_ci_manual_only, release_distribution_present=release_dist, homebrew_formula_present=homebrew_present, release_targets=release_targets))
+        violations.extend(scan_markdown_text(rel.as_posix(), content, macos_ci_manual_only=macos_ci_manual_only, release_distribution_present=release_dist, homebrew_formula_present=homebrew_present, homebrew_stable_only=homebrew_stable_only, release_targets=release_targets))
         if not macos_ci_manual_only and rel == BUG_REPORT_TEMPLATE_REL_PATH and not APPLE_SILICON_MACOS_RE.search(content):
             violations.append(f"{rel.as_posix()}:1: omits Apple Silicon macOS option while .github/workflows/check.yml runs macos CI continuously")
     for rel in PUBLIC_HTML_FILES:
@@ -863,7 +862,7 @@ def scan_repository(repo_root: Path) -> list[str]:
         if abs_path.is_file():
             scanned.add(rel)
             extracted = extract_html_text_lines(abs_path.read_text(encoding="utf-8"))
-            violations.extend(scan_markdown_text(rel.as_posix(), extracted, macos_ci_manual_only=macos_ci_manual_only, release_distribution_present=release_dist, homebrew_formula_present=homebrew_present, release_targets=release_targets))
+            violations.extend(scan_markdown_text(rel.as_posix(), extracted, macos_ci_manual_only=macos_ci_manual_only, release_distribution_present=release_dist, homebrew_formula_present=homebrew_present, homebrew_stable_only=homebrew_stable_only, release_targets=release_targets))
     appliance_readme_present = (repo_root / APPLIANCE_README_REL_PATH).is_file()
     for rel in PUBLIC_ENTRY_POINT_FILES:
         abs_path = repo_root / rel
@@ -876,7 +875,7 @@ def scan_repository(repo_root: Path) -> list[str]:
                     f"{rel.as_posix()}:1: omits link to `deploy/appliance/README.md` while the self-hosted governance appliance is present"
                 )
     for rel in iter_rust_cli_files(repo_root):
-        violations.extend(scan_rust_cli_doc_comments(rel.as_posix(), (repo_root / rel).read_text(encoding="utf-8"), macos_ci_manual_only=macos_ci_manual_only, release_distribution_present=release_dist, homebrew_formula_present=homebrew_present, release_targets=release_targets))
+        violations.extend(scan_rust_cli_doc_comments(rel.as_posix(), (repo_root / rel).read_text(encoding="utf-8"), macos_ci_manual_only=macos_ci_manual_only, release_distribution_present=release_dist, homebrew_formula_present=homebrew_present, homebrew_stable_only=homebrew_stable_only, release_targets=release_targets))
     violations.extend(_appliance.scan_appliance_and_hosted(repo_root))
     return violations
 def _normalize_repo_rel_path(repo_root: Path, raw: str | Path) -> Path | None:
@@ -901,7 +900,7 @@ def _is_under_any(rel: Path, dirs: Sequence[Path]) -> bool:
 
 def scan_paths(repo_root: Path, paths: Sequence[str | Path]) -> list[str]:
     """Scan only the specified repo-relative files for honesty, hygiene, and spec path integrity."""
-    macos_ci_manual_only, release_dist, homebrew_present, release_targets = _load_repo_workflow_state(repo_root)
+    macos_ci_manual_only, release_dist, homebrew_present, homebrew_stable_only, release_targets = _load_repo_workflow_state(repo_root)
     violations: list[str] = []
     seen: set[Path] = set()
     check_dockerfile_pin = False
@@ -936,16 +935,16 @@ def scan_paths(repo_root: Path, paths: Sequence[str | Path]) -> list[str]:
         scanned_honesty = False
         if is_public_md or is_issue_tpl:
             scanned_honesty = True
-            violations.extend(scan_markdown_text(rel_posix, content, macos_ci_manual_only=macos_ci_manual_only, release_distribution_present=release_dist, homebrew_formula_present=homebrew_present, release_targets=release_targets))
+            violations.extend(scan_markdown_text(rel_posix, content, macos_ci_manual_only=macos_ci_manual_only, release_distribution_present=release_dist, homebrew_formula_present=homebrew_present, homebrew_stable_only=homebrew_stable_only, release_targets=release_targets))
             if not macos_ci_manual_only and rel == BUG_REPORT_TEMPLATE_REL_PATH and not APPLE_SILICON_MACOS_RE.search(content):
                 violations.append(f"{rel_posix}:1: omits Apple Silicon macOS option while .github/workflows/check.yml runs macos CI continuously")
         elif is_public_html:
             scanned_honesty = True
-            violations.extend(scan_markdown_text(rel_posix, extract_html_text_lines(content), macos_ci_manual_only=macos_ci_manual_only, release_distribution_present=release_dist, homebrew_formula_present=homebrew_present, release_targets=release_targets))
+            violations.extend(scan_markdown_text(rel_posix, extract_html_text_lines(content), macos_ci_manual_only=macos_ci_manual_only, release_distribution_present=release_dist, homebrew_formula_present=homebrew_present, homebrew_stable_only=homebrew_stable_only, release_targets=release_targets))
         if is_entry_point and not scanned_honesty:
             violations.extend(scan_hygiene_lines(rel_posix, content))
         if is_rust_cli:
-            violations.extend(scan_rust_cli_doc_comments(rel_posix, content, macos_ci_manual_only=macos_ci_manual_only, release_distribution_present=release_dist, homebrew_formula_present=homebrew_present, release_targets=release_targets))
+            violations.extend(scan_rust_cli_doc_comments(rel_posix, content, macos_ci_manual_only=macos_ci_manual_only, release_distribution_present=release_dist, homebrew_formula_present=homebrew_present, homebrew_stable_only=homebrew_stable_only, release_targets=release_targets))
         if is_spec_md:
             violations.extend(scan_spec_paths_in_text(repo_root, rel, content))
     if check_dockerfile_pin:

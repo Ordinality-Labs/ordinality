@@ -206,7 +206,8 @@ runs:
           crates/pqvcs-keystore \
           crates/pqvcs-path-guard \
           crates/pqvcs-platform-signers \
-          crates/pqvcs-sign
+          crates/pqvcs-sign \
+          crates/pqvcs-sign-cli-schema
 
     - name: Restore pqvcs-sign build cache (opt-in)
       id: build_cache

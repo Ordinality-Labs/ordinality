@@ -5,7 +5,6 @@ use std::collections::BTreeSet;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 
-use clap::Args;
 use pqvcs_cli_engine::wc::scan::{self, Warning};
 use pqvcs_cli_git::git::remotes::{observe_branch_upstream, BranchUpstream};
 use pqvcs_cli_git::BridgeContextGitExt;
@@ -36,10 +35,9 @@ use crate::wc::state::{Entry, WcState};
 use crate::wc::tree::{TreeCache, TreeDiffEntry};
 
 /// Arguments of `ord status`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct StatusArgs {
     /// Inspect the working copy read-only without taking a snapshot or acquiring a write lock.
-    #[arg(long)]
     pub no_snapshot: bool,
 }
 
@@ -961,3 +959,5 @@ pub(crate) mod status_json;
 mod status_render;
 #[cfg(test)]
 mod tests;
+
+mod cli_args;

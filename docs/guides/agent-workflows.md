@@ -12,13 +12,21 @@ copy.
 > shipped and no CNSA 2.0 compliance claim is offered, no hardware-backed keys
 > are provided, and Git author/committer identities remain unverified claims.
 
-> **Cooperative local attribution, not OS sandboxing.** Do not treat agent
-> attribution or path scopes as process containment. The ephemeral agent key is
-> passed in the environment of the child process tree (`ORD_AGENT_RUN` and
-> `ORD_AGENT_KEY`), and a process running as the same OS user can also read your
-> local device key directory. Local agent attribution is cooperative in this
-> preview; real containment requires an OS sandbox or container without access
-> to the key directory.
+> **Native OS sandboxing by default.** In `workspace` (default) and `strict`
+> modes, `ord agent` enforces native OS process, filesystem, environment, and
+> network containment before spawning the child process—without Docker or any
+> background daemon. Writes are confined to the active (or `--isolated`)
+> workspace root, `.ord`, an approved per-run temporary directory, and explicit
+> `--allow-write` paths; the local device key store and concrete `--deny-path`
+> locations are blocked from reads and writes; inherited host environment
+> secrets are scrubbed by default; and outbound network access defaults to
+> `off`. If the host OS cannot enforce the requested sandbox mode, `ord agent`
+> fails closed instead of running unconfined. Pass `--sandbox off` to
+> explicitly opt out (in `--sandbox off`, attribution and path scopes are
+> cooperative only, and the child inherits the host environment and filesystem
+> permissions). Note that the ephemeral run-scoped `ORD_AGENT_KEY` is still
+> passed in the child's environment so in-run `ord save` commands can sign
+> operations under the run's delegation.
 
 ---
 
@@ -71,6 +79,49 @@ history or Git moves.
   by `--isolated` (requires `--isolated`; defaults to `agent-<run_prefix>`).
 - `--base <rev>`: base revision for the isolated workspace provisioned by
   `--isolated` (requires `--isolated`; defaults to `@-`, or the initial root).
+- `--sandbox <strict|workspace|off>`: native OS containment mode (defaults to
+  configured preference or `workspace`). `workspace` allows read-only host
+  system access while confining writes to the workspace, `.ord`, and a per-run
+  temp directory and blocking the local device key store and concrete
+  `--deny-path` targets; `strict` tightens host read access; `off` explicitly
+  opts out to unconfined execution.
+- `--network <off|allowlist|host>`: outbound network policy for sandboxed runs
+  (defaults to configured preference or `off`). `off` disables outbound network
+  access; `allowlist` routes outbound HTTP/HTTPS through a local allowlist
+  proxy limited to `--allow-host` / `agent.network_allowlist`; `host` allows
+  unrestricted host networking.
+- `--allow-host <host[:port]>`: allowlisted outbound host for `--network
+  allowlist` (repeatable).
+- `--allow-read <path>`: additional host filesystem path permitted for read
+  access inside the sandbox (repeatable).
+- `--allow-write <path>`: additional host filesystem path permitted for write
+  access inside the sandbox (repeatable).
+- `--allow-env <var>`: additional host environment variable name permitted in
+  the scrubbed child environment (repeatable).
+
+### Native OS sandboxing and platform requirements
+
+`ord agent` probes the host OS before mutating repository state or spawning the
+child command, records the active sandbox mode, backend name, and network
+policy in local run metadata (`ord agent show` and `ord agent list`), and fails
+closed with a remediation hint if containment cannot be enforced:
+
+- **Linux:** Uses unprivileged user, mount, and network namespaces combined
+  with Landlock LSM when the kernel supports Landlock (`linux-landlock-userns`
+  or `linux-mount-userns`), or falls back to `bwrap` (`bubblewrap`,
+  `linux-bwrap`) when direct user namespaces are restricted. Requires either
+  unprivileged user namespaces (`kernel.unprivileged_userns_clone=1` and
+  AppArmor userns permission) or `bwrap` on `PATH`.
+- **macOS:** Uses native Seatbelt (`sandbox-exec`, `macos-seatbelt`) with a
+  generated per-run profile confining writes, blocking the device key store and
+  concrete `--deny-path` targets, and controlling outbound network access.
+- **Windows:** Uses Windows AppContainer isolation paired with a Windows Job
+  Object (`windows-appcontainer`) that terminates the entire process tree on
+  `--timeout` or delegation expiry.
+- **Explicit opt-out (`--sandbox off`):** Disables OS sandboxing and
+  environment scrubbing for environments where host sandboxing is unavailable
+  or intentionally bypassed. Post-hoc `ord save` / run-close scope enforcement
+  still runs as defense in depth.
 
 ### Accepted vs. refused edits
 
@@ -160,14 +211,19 @@ reusable defaults and named profiles with `ord config set`.
 - **Base defaults:** `agent.default_name`, `agent.default_hours`,
   `agent.default_ttl`, `agent.default_timeout`, `agent.on_scope_violation`,
   `agent.remote_actions`, `agent.default_scope`, `agent.deny_paths`,
-  `agent.default_max_files`, `agent.default_max_lines`, and
-  `agent.default_max_bytes`.
+  `agent.default_max_files`, `agent.default_max_lines`,
+  `agent.default_max_bytes`, `agent.sandbox`, `agent.network`,
+  `agent.network_allowlist`, `agent.allow_read`, `agent.allow_write`, and
+  `agent.allow_env`.
 - **Named profiles:** `agent.profile.<name>.name`,
   `agent.profile.<name>.hours`, `agent.profile.<name>.ttl`,
   `agent.profile.<name>.timeout`, `agent.profile.<name>.on_scope_violation`,
   `agent.profile.<name>.remote_actions`, `agent.profile.<name>.scope`,
   `agent.profile.<name>.deny_paths`, `agent.profile.<name>.max_files`,
-  `agent.profile.<name>.max_lines`, and `agent.profile.<name>.max_bytes`.
+  `agent.profile.<name>.max_lines`, `agent.profile.<name>.max_bytes`,
+  `agent.profile.<name>.sandbox`, `agent.profile.<name>.network`,
+  `agent.profile.<name>.network_allowlist`, `agent.profile.<name>.allow_read`,
+  `agent.profile.<name>.allow_write`, and `agent.profile.<name>.allow_env`.
 
 Resolution precedence for `name`, `hours`/`ttl`, `timeout`,
 `on_scope_violation`, `remote_actions`, `scope`, and diff-size budgets
@@ -412,8 +468,11 @@ processes.
 
 Prebuilt binaries are published alongside `ord` for Linux, macOS, and Windows:
 
-- **Homebrew (macOS and Linux)** — `ord-mcp` is installed automatically with the
-  `ordinality` formula:
+- **Homebrew (macOS and Linux, numbered stable releases only)** — `ord-mcp` is
+  installed automatically with the `ordinality` formula on numbered stable
+  releases published by `.github/workflows/release.yml` (`Ordinality-Labs/tap`
+  is not populated for `v0.1.0-preview.N` prereleases; preview users should use
+  the installer scripts or GitHub Release archives below):
 
   ```console
   $ brew install Ordinality-Labs/tap/ordinality
@@ -453,6 +512,9 @@ flags when launching `ord-mcp`:
 
 - `--read-only`: expose and allow only read-only tools (`readOnlyHint == true`).
 - `--local-only`: expose and allow only local tools (`openWorldHint == false`).
+- `--toolset <profile>`: expose and allow only tools belonging to the selected
+  composable toolset profile (`core`, `inspect`, `mutate`, `agent`, `pr`, or
+  `full`; repeatable or comma-separated; defaults to `full`).
 
 In addition to the default repository resources (`ord://context`, `ord://status`,
 `ord://branches`, `ord://conflicts`, `ord://agent/policy`, `ord://log/recent`),

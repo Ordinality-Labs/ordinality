@@ -88,13 +88,13 @@ PORT_SOURCE_REQUIREMENTS = {
     },
     "hosted-transport-operator": {
         "definitionPins": {
-            "crates/pqvcs-hosted-net/src/lib.rs": [
+            "crates/pqvcs-hosted-net/src/client.rs": [
                 "pub trait HostedTransport",
                 "pub trait OperatorTransport",
             ],
         },
         "implementationPins": {
-            "crates/pqvcs-hosted-net/src/lib.rs": [
+            "crates/pqvcs-hosted-net/src/client.rs": [
                 "impl HostedTransport for AuthenticatedClient",
                 "impl OperatorTransport for OperatorClient",
             ],
@@ -112,7 +112,7 @@ PORT_SOURCE_REQUIREMENTS = {
     "recovery-store-operations-sink": {
         "definitionPins": {
             "crates/pqvcs-hosted-store/src/recovery.rs": ["pub trait RecoveryStore"],
-            "crates/pqvcs-server-hosted-ops/src/hosted_operations.rs": ["pub trait OperationsSink"],
+            "crates/pqvcs-server-hosted-ops/src/hosted_operations/telemetry.rs": ["pub trait OperationsSink"],
         },
         "implementationPins": {
             "crates/pqvcs-hosted-store/src/recovery.rs": ["impl RecoveryStore for PgHostedStore"],

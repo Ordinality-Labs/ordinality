@@ -178,7 +178,7 @@ pub fn load_read_only_with_store<S: ObjectStore>(
 
 /// Like [`load_read_only_with_store`], reusing a pre-read `.ord/git/config`
 /// [`ObjectFormat`] when the caller already loaded [`BridgeConfig`](colocate::BridgeConfig).
-pub fn load_read_only_with_store_and_format<S: ObjectStore>(
+pub(crate) fn load_read_only_with_store_and_format<S: ObjectStore>(
     repo: &Repo,
     store: &S,
     idx: &OpIndex,
@@ -189,7 +189,7 @@ pub fn load_read_only_with_store_and_format<S: ObjectStore>(
 
 /// Like [`load`], reusing a pre-read `.ord/git/config` [`ObjectFormat`] when
 /// the caller already loaded [`BridgeConfig`](colocate::BridgeConfig).
-pub fn load_with_format(
+pub(crate) fn load_with_format(
     repo: &Repo,
     idx: &OpIndex,
     config_format: Option<ObjectFormat>,
@@ -306,6 +306,7 @@ pub fn load_prefix(repo: &Repo, idx: &OpIndex, count: usize) -> Result<Mapping, 
     let prefix = entries.get(..count.min(entries.len())).unwrap_or(entries);
     let mut mapping = Mapping::empty();
     let mut expected_format = colocate::read_config(repo)?.map(|bridge| bridge.object_format);
+    let _ = seed_from_checkpoint(repo.store(), idx, &mut mapping, &mut expected_format)?;
     replay_entries(
         repo.store(),
         &mut mapping,
@@ -336,6 +337,7 @@ where
 {
     let mut mapping = Mapping::empty();
     let mut expected_format = colocate::read_config(repo)?.map(|bridge| bridge.object_format);
+    let _ = seed_from_checkpoint(store, idx, &mut mapping, &mut expected_format)?;
     replay_entries(
         store,
         &mut mapping,
@@ -348,6 +350,48 @@ where
     Ok(mapping)
 }
 
+fn seed_from_checkpoint<S: ObjectStore>(
+    store: &S,
+    idx: &OpIndex,
+    mapping: &mut Mapping,
+    expected_format: &mut Option<ObjectFormat>,
+) -> Result<bool, CliError> {
+    let Some(ckpt) = idx.checkpoint_state()? else {
+        return Ok(false);
+    };
+    if ckpt.git_sync_point.is_none() && ckpt.git_commit_records.is_empty() {
+        return Ok(false);
+    }
+    for commit_id in &ckpt.git_commit_records {
+        let bytes = store.get(commit_id)?;
+        let commit = GitCommitRecord::decode(&bytes).map_err(KernelError::from)?;
+        let change = Change::decode(&store.get(&commit.revision)?).map_err(KernelError::from)?;
+        validate::validate_commit_record(
+            commit_id,
+            &commit,
+            expected_format,
+            None,
+            &change,
+            mapping,
+            None,
+            None,
+        )
+        .map_err(|violation| CliError::GitData(violation.git_data_message()))?;
+        mapping.add_commit(commit_id, &commit);
+    }
+    if let Some(sync_id) = &ckpt.git_sync_point {
+        let sync = GitSyncRecord::decode(&store.get(sync_id)?).map_err(KernelError::from)?;
+        validate::check_object_format(
+            expected_format,
+            sync.format,
+            format!("git sync record {}", sync_id.render()),
+        )
+        .map_err(|violation| CliError::GitData(violation.git_data_message()))?;
+        mapping.sync_point = Some(sync);
+    }
+    Ok(true)
+}
+
 fn load_inner<S: ObjectStore>(
     repo: &Repo,
     store: &S,
@@ -357,13 +401,22 @@ fn load_inner<S: ObjectStore>(
 ) -> Result<Mapping, CliError> {
     let entries = idx.git_sync_entries();
     let Some((_, last_sync_id)) = entries.last() else {
-        return Ok(Mapping::empty());
+        if idx.checkpoint_state()?.is_none() {
+            return Ok(Mapping::empty());
+        }
+        let mut mapping = Mapping::empty();
+        let mut expected_format = match known_config_format {
+            Some(fmt) => fmt,
+            None => colocate::read_config(repo)?.map(|bridge| bridge.object_format),
+        };
+        let _ = seed_from_checkpoint(store, idx, &mut mapping, &mut expected_format)?;
+        return Ok(mapping);
     };
-    let can_write = allow_write && repo.lock_mode() == LockMode::Write;
     let config_format = match known_config_format {
         Some(fmt) => fmt,
         None => colocate::read_config(repo)?.map(|bridge| bridge.object_format),
     };
+    let can_write = allow_write && repo.lock_mode() == LockMode::Write;
 
     if let Some(cached) = read_cache(repo) {
         let format_matches_config = config_format.is_none_or(|fmt| {
@@ -403,6 +456,7 @@ fn load_inner<S: ObjectStore>(
 
     let mut mapping = Mapping::empty();
     let mut expected_format = config_format;
+    let _ = seed_from_checkpoint(store, idx, &mut mapping, &mut expected_format)?;
     replay_entries(
         store,
         &mut mapping,

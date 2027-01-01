@@ -22,6 +22,8 @@ use super::{loose_ref_path, valid_update_name, HeadUpdate, RefUpdate};
 use pqvcs_cli_core::repo::dir_flush_log;
 use pqvcs_cli_core::repo::flush_dir_raw;
 use pqvcs_cli_core::CliError;
+#[cfg(target_os = "linux")]
+use pqvcs_kernel::atomic_rename::is_syncfs_unsupported;
 use pqvcs_kernel_store::fs::run_sync_batch;
 
 /// Minimum number of file and directory barriers on Linux before
@@ -356,17 +358,6 @@ enum SyncFsOutcome {
 }
 
 #[cfg(target_os = "linux")]
-fn is_syncfs_unsupported(err: &io::Error) -> bool {
-    matches!(
-        err.raw_os_error(),
-        Some(code)
-            if code == rustix::io::Errno::NOSYS.raw_os_error()
-                || code == rustix::io::Errno::PERM.raw_os_error()
-                || code == rustix::io::Errno::INVAL.raw_os_error()
-    )
-}
-
-#[cfg(target_os = "linux")]
 fn syncfs_dir(dir: &File) -> io::Result<()> {
     #[cfg(debug_assertions)]
     syncfs_hook::before_call()?;
@@ -418,7 +409,9 @@ fn try_syncfs_barriers(
             Err(error) => return Err(CliError::io(target.as_path(), error)),
         };
         if let Err(err) = syncfs_dir(&handle) {
-            if is_syncfs_unsupported(&err) {
+            if is_syncfs_unsupported(&err)
+                || err.raw_os_error() == Some(rustix::io::Errno::INVAL.raw_os_error())
+            {
                 return Ok(SyncFsOutcome::Unsupported);
             }
             return Err(CliError::io(target.as_path(), err));

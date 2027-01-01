@@ -7,7 +7,6 @@
 
 use std::fmt::Write as _;
 
-use clap::{Args, Subcommand};
 pub(super) use pqvcs_cli_engine::commands::undo_helpers::{
     diff_branches, write_branch_deltas, write_branch_deltas_json, BranchDelta,
 };
@@ -39,8 +38,10 @@ use crate::revset::{self, DateBound};
 use crate::term::{format_timestamp, Style};
 use crate::wc::tree::TreeCache;
 
+pub use super::op_abandon::OpAbandonArgs;
+
 /// Subcommands of `ord op`.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub enum OpCommand {
     /// List operations newest first.
     Log(OpLogArgs),
@@ -50,79 +51,63 @@ pub enum OpCommand {
     Diff(OpDiffArgs),
     /// Restore the repository and working copy to a past operation's output state.
     Restore(OpRestoreArgs),
+    /// Compact `.ord/oplog` by abandoning old prefix operations into a signed checkpoint.
+    Abandon(OpAbandonArgs),
 }
 
 /// Arguments of `ord op log`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct OpLogArgs {
     /// Show at most this many operations.
-    #[arg(short = 'n', value_name = "COUNT")]
     pub count: Option<u64>,
     /// Show only operations of this type (e.g. `rebase`, `save`, `run start`).
-    #[arg(long = "op-type", value_name = "TYPE")]
     pub op_type: Option<String>,
     /// Show only operations whose signer (or agent run ID) contains TEXT.
-    #[arg(long, value_name = "TEXT")]
     pub author: Option<String>,
     /// Show only operations at or after this UTC date/time or relative duration (e.g. `2026-12-01`, `7d`).
-    #[arg(long, value_name = "DATE")]
     pub since: Option<String>,
     /// Show only operations at or before this UTC date/time or relative duration.
-    #[arg(long, value_name = "DATE")]
     pub until: Option<String>,
     /// Reverse output order (oldest first).
-    #[arg(long)]
     pub reverse: bool,
 }
 
 /// Arguments of `ord op show`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct OpShowArgs {
     /// Operation to inspect (`Op_ID` hex prefix, optional `<alg>:` prefix, or `@` for latest).
-    #[arg(value_name = "OP")]
     pub op: String,
     /// Show working-copy paths changed by this operation.
-    #[arg(long)]
     pub stat: bool,
     /// Show unified diff patches for working-copy changes in this operation.
-    #[arg(short = 'p', long = "patch")]
     pub patch: bool,
 }
 
 /// Arguments of `ord op diff`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct OpDiffArgs {
     /// Starting operation (`Op_ID` prefix or `@`).
-    #[arg(long, value_name = "OP1")]
     pub from: String,
     /// Ending operation (`Op_ID` prefix or `@`; defaults to `@`).
-    #[arg(long, value_name = "OP2")]
     pub to: Option<String>,
     /// Show working-copy paths changed between the two operations.
-    #[arg(long)]
     pub stat: bool,
     /// Show unified diff patches for working-copy changes between the two operations.
-    #[arg(short = 'p', long = "patch")]
     pub patch: bool,
 }
 
 /// Arguments of `ord op restore`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct OpRestoreArgs {
     /// Operation to restore (`Op_ID` hex prefix, optional `<alg>:` prefix, or `@` for latest).
-    #[arg(value_name = "OP")]
     pub op: String,
     /// Show what restoring this operation would change without modifying the repository or working copy.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Allow restore during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
     pub force: bool,
     /// Show per-file diffstat for the restore preview or summary.
-    #[arg(long)]
     pub stat: bool,
     /// Show unified diff patches for the restore preview or summary.
-    #[arg(short = 'p', long = "patch")]
     pub patch: bool,
 }
 
@@ -133,6 +118,7 @@ pub fn op(command: &OpCommand, ctx: &RunContext) -> Result<(), CliError> {
         OpCommand::Show(args) => op_show(args, ctx),
         OpCommand::Diff(args) => op_diff(args, ctx),
         OpCommand::Restore(args) => super::op_restore::op_restore(args, ctx),
+        OpCommand::Abandon(args) => super::op_abandon::op_abandon(args, ctx),
     }
 }
 
@@ -756,3 +742,5 @@ mod tests {
         );
     }
 }
+
+mod cli_args;

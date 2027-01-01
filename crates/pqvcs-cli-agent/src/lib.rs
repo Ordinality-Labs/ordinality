@@ -17,6 +17,7 @@
 #![warn(missing_docs, missing_debug_implementations)]
 
 pub mod commands;
+mod sandbox;
 mod signal;
 
 pub(crate) use pqvcs_cli_core::display;

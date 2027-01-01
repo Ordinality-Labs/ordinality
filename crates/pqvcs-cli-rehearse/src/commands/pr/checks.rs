@@ -6,7 +6,6 @@ use std::fmt::Write as _;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use clap::Args;
 use pqvcs_cli_engine::commands::{open_index_read_only, RunContext};
 use pqvcs_cli_git::git::remotes::{current_attached_branch, resolve_remote_trunk};
 
@@ -47,40 +46,29 @@ pub(crate) const CHECKS_FAILED_EXIT_CODE: u8 = 1;
 pub(crate) const CHECKS_TIMEOUT_EXIT_CODE: u8 = 124;
 
 /// Arguments of `ord pr checks`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PrChecksArgs {
     /// Pull request or merge request number (inferred from current branch when omitted; conflicts with `--stack`).
-    #[arg(value_name = "NUMBER", conflicts_with = "stack")]
     pub number: Option<u64>,
     /// Aggregate CI checks for every branch in the local stack in bottom-to-top order.
-    #[arg(long, conflicts_with = "number")]
     pub stack: bool,
     /// Override the trunk / base branch for `--stack` (defaults to remote trunk or `main`).
-    #[arg(long, value_name = "BRANCH", requires = "stack")]
     pub base: Option<String>,
     /// Poll until no checks remain in the `pending` bucket or `--timeout` expires.
-    #[arg(long)]
     pub watch: bool,
     /// Polling interval in seconds when `--watch` is enabled (minimum 1s, default 10s).
-    #[arg(long, value_name = "SECONDS", default_value_t = DEFAULT_WATCH_INTERVAL_SECS)]
     pub interval: u64,
     /// Maximum wait time in seconds when `--watch` is enabled (default 1800s).
-    #[arg(long, value_name = "SECONDS", default_value_t = DEFAULT_WATCH_TIMEOUT_SECS)]
     pub timeout: u64,
     /// Stop watching immediately as soon as any check fails (used with `--watch`).
-    #[arg(long)]
     pub fail_fast: bool,
     /// Only show and evaluate required checks.
-    #[arg(long)]
     pub required: bool,
     /// Fetch bounded failure logs for checks in the `fail` bucket.
-    #[arg(long)]
     pub failed_logs: bool,
     /// Maximum bytes of failure log output retained per failing check (default 16384).
-    #[arg(long, value_name = "BYTES", default_value_t = DEFAULT_MAX_LOG_BYTES)]
     pub max_log_bytes: usize,
     /// Shared forge overrides.
-    #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
 }
 
@@ -666,5 +654,81 @@ fn write_check_with_log_json<S: JsonSink>(obj: &mut JsonObject<'_, S>, item: &Ch
             f.field_u64("returned_bytes", log.returned_bytes as u64);
             f.field_opt_str("error", log.error.as_deref());
         });
+    }
+}
+
+impl clap::Args for PrChecksArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::u64_arg("number").value_name("NUMBER").conflicts_with("stack").help("Pull request or merge request number (inferred from current branch when omitted; conflicts with `--stack`)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("stack").long("stack").conflicts_with("number").help("Aggregate CI checks for every branch in the local stack in bottom-to-top order"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::string("base").long("base").value_name("BRANCH").requires("stack").help("Override the trunk / base branch for `--stack` (defaults to remote trunk or `main`)"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("watch")
+                .long("watch")
+                .help("Poll until no checks remain in the `pending` bucket or `--timeout` expires"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::u64_arg("interval").long("interval").value_name("SECONDS").default_value({ static DEFAULT: std::sync::OnceLock<String> = std::sync::OnceLock::new(); DEFAULT.get_or_init(|| (DEFAULT_WATCH_INTERVAL_SECS).to_string()).as_str() }).help("Polling interval in seconds when `--watch` is enabled (minimum 1s, default 10s)"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::u64_arg("timeout")
+                .long("timeout")
+                .value_name("SECONDS")
+                .default_value({
+                    static DEFAULT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+                    DEFAULT
+                        .get_or_init(|| (DEFAULT_WATCH_TIMEOUT_SECS).to_string())
+                        .as_str()
+                })
+                .help("Maximum wait time in seconds when `--watch` is enabled (default 1800s)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("fail_fast")
+                .long("fail-fast")
+                .help("Stop watching immediately as soon as any check fails (used with `--watch`)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("required")
+                .long("required")
+                .help("Only show and evaluate required checks"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("failed_logs")
+                .long("failed-logs")
+                .help("Fetch bounded failure logs for checks in the `fail` bucket"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::usize_arg("max_log_bytes").long("max-log-bytes").value_name("BYTES").default_value({ static DEFAULT: std::sync::OnceLock<String> = std::sync::OnceLock::new(); DEFAULT.get_or_init(|| (DEFAULT_MAX_LOG_BYTES).to_string()).as_str() }).help("Maximum bytes of failure log output retained per failing check (default 16384)"));
+        cmd = <ForgeOverrideArgs as clap::Args>::augment_args(cmd);
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for PrChecksArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            number: pqvcs_cli_runtime::cli_args::take_opt(matches, "number")?,
+            stack: pqvcs_cli_runtime::cli_args::take_flag(matches, "stack"),
+            base: pqvcs_cli_runtime::cli_args::take_opt(matches, "base")?,
+            watch: pqvcs_cli_runtime::cli_args::take_flag(matches, "watch"),
+            interval: pqvcs_cli_runtime::cli_args::take_req(matches, "interval")?,
+            timeout: pqvcs_cli_runtime::cli_args::take_req(matches, "timeout")?,
+            fail_fast: pqvcs_cli_runtime::cli_args::take_flag(matches, "fail_fast"),
+            required: pqvcs_cli_runtime::cli_args::take_flag(matches, "required"),
+            failed_logs: pqvcs_cli_runtime::cli_args::take_flag(matches, "failed_logs"),
+            max_log_bytes: pqvcs_cli_runtime::cli_args::take_req(matches, "max_log_bytes")?,
+            overrides: <ForgeOverrideArgs as clap::FromArgMatches>::from_arg_matches_mut(matches)?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
     }
 }

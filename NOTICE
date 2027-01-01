@@ -16,6 +16,7 @@ The dependency walk starts at every workspace binary target:
     pqvcs-bench::pqvcs-bench
     pqvcs-bench::pqvcs-bench-compare
     pqvcs-build-firewall::pqvcs-build-firewall
+    pqvcs-cli-assets::pqvcs-cli-assets
     pqvcs-cli::ord
     pqvcs-cli::ord-fault
     pqvcs-e5-test-adapter::pqvcs-e5-test-adapter
@@ -42,7 +43,7 @@ retained because Cargo models them as normal dependencies and their
 expansions are compiled into the artifacts. This is intentionally
 conservative while release packaging is still being decided.
 
-The resulting list has 85 packages.
+The resulting list has 83 packages.
 
 THIRD-PARTY PACKAGES
 
@@ -98,10 +99,6 @@ clap_complete 4.6.10
   License: MIT OR Apache-2.0
   Repository: https://github.com/clap-rs/clap
 
-clap_derive 4.6.9
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/clap-rs/clap
-
 clap_lex 1.1.2
   License: MIT OR Apache-2.0
   Repository: https://github.com/clap-rs/clap
@@ -141,10 +138,6 @@ getrandom 0.2.17
 getrandom 0.4.3
   License: MIT OR Apache-2.0
   Repository: https://github.com/rust-random/getrandom
-
-heck 0.5.0
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/withoutboats/heck
 
 hex 0.4.3
   License: MIT OR Apache-2.0

@@ -8,7 +8,6 @@ mod tests;
 use std::io::{self, BufRead};
 use std::path::PathBuf;
 
-use clap::{Args, Subcommand};
 use pqvcs_cli_wc::wc::overlay::ScanOverlayStore;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -49,15 +48,14 @@ use crate::wc::tree_merge;
 use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// Top-level arguments of `ord stash`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct StashArgs {
     /// Stash subcommand (defaults to `list` when omitted).
-    #[command(subcommand)]
     pub subcommand: Option<StashCommand>,
 }
 
 /// Subcommands of `ord stash`.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub enum StashCommand {
     /// Stash uncommitted working-copy edits and reset the working copy to `@-`.
     Push(StashPushArgs),
@@ -76,96 +74,76 @@ pub enum StashCommand {
 }
 
 /// Arguments of `ord stash push`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct StashPushArgs {
     /// Optional unique name for the stash entry.
-    #[arg(long = "name", value_name = "NAME")]
     pub name: Option<String>,
     /// Optional description for the stash entry.
-    #[arg(short = 'm', long = "message")]
     pub message: Option<String>,
     /// Interactively select individual diff hunks to stash.
-    #[arg(short = 'p', long = "patch")]
     pub patch: bool,
     /// Allow stash push during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
     pub force: bool,
     /// Preview what stash push would change without modifying the repository or working copy.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Optional paths to stash (default: all modified paths).
-    #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
 }
 
 /// Arguments of `ord stash pop`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct StashPopArgs {
     /// Stash index (`0`, `stash@{0}`), name, or operation ID prefix (defaults to `0`, the latest stash).
-    #[arg(value_name = "STASH")]
     pub stash: Option<String>,
     /// Allow stash pop during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
     pub force: bool,
     /// Show what stash pop would change without modifying the repository or working copy.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
 }
 
 /// Arguments of `ord stash apply`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct StashApplyArgs {
     /// Stash index (`0`, `stash@{0}`), name, or operation ID prefix (defaults to `0`, the latest stash).
-    #[arg(value_name = "STASH")]
     pub stash: Option<String>,
     /// Allow stash apply during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
     pub force: bool,
     /// Show what stash apply would change without modifying the repository or working copy.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
 }
 
 /// Arguments of `ord stash show`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct StashShowArgs {
     /// Stash index (`0`, `stash@{0}`), name, or operation ID prefix (defaults to `0`, the latest stash).
-    #[arg(value_name = "STASH")]
     pub stash: Option<String>,
     /// Show per-file change kinds and line counts instead of unified hunks.
-    #[arg(long)]
     pub stat: bool,
     /// Number of unchanged context lines around each unified diff hunk (defaults to `diff.context` or 3).
-    #[arg(short = 'U', long = "context", value_name = "N")]
     pub context: Option<usize>,
 }
 
 /// Arguments of `ord stash list`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct StashListArgs {}
 
 /// Arguments of `ord stash drop`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct StashDropArgs {
     /// Stash index (`0`, `stash@{0}`), name, or operation ID prefix (defaults to `0`, the latest stash).
-    #[arg(value_name = "STASH")]
     pub stash: Option<String>,
     /// Allow stash drop during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
     pub force: bool,
     /// Preview dropping the stash without modifying the repository.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
 }
 
 /// Arguments of `ord stash clear`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct StashClearArgs {
     /// Allow stash clear during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
     pub force: bool,
     /// Preview clearing stashes without modifying the repository.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
 }
 
@@ -208,34 +186,8 @@ pub fn stash_push_with_terminal_and_input_for_test<R: BufRead>(
     push_with_terminal_and_input(args, ctx, is_terminal, input)
 }
 
-/// Replays active stashes from the signed operation log, returned newest-first
-/// (index 0 = most recently pushed active stash).
-pub(crate) fn active_stashes(idx: &OpIndex) -> Vec<ActiveStash> {
-    let mut stack: Vec<ActiveStash> = Vec::new();
-    for op in idx.ops() {
-        if op.undone {
-            continue;
-        }
-        match op.op_type {
-            op_type::STASH_PUSH => {
-                if let Some(stashed_rev) = op.created.first() {
-                    stack.push(ActiveStash {
-                        op_id: op.op_id.clone(),
-                        revision: stashed_rev.clone(),
-                    });
-                }
-            }
-            op_type::STASH_POP | op_type::STASH_DROP => {
-                if let Some(target_op) = &op.second_input {
-                    stack.retain(|entry| &entry.op_id != target_op);
-                }
-            }
-            _ => {}
-        }
-    }
-    stack.reverse();
-    stack
-}
+mod state;
+pub(crate) use state::active_stashes;
 
 fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
     let stdin = io::stdin();
@@ -870,3 +822,5 @@ fn apply_or_pop_dry_run(
         write_stdout(ctx, &out)
     })
 }
+
+mod cli_args;

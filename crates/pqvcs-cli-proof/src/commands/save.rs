@@ -758,15 +758,15 @@ fn save_with_terminal_and_input(
             proof::ProofSnapshotError::Cli(error) => error,
             error => CliError::Proof(error.to_string()),
         })?;
-        let (path, warrant_id) = agent_proof::create_agent_proof(
+        agent_proof::create_agent_proof(
             &repo,
             &batch,
             resolved,
             signer.ensure_verified_key_store()?,
             &snapshot,
             ctx,
-        )?;
-        (Some(path), Some(warrant_id))
+        )?
+        .unzip()
     } else {
         (None, None)
     };

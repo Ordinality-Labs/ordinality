@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(target_os = "linux")]
+use pqvcs_kernel::atomic_rename::is_syncfs_unsupported;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::View;
@@ -601,16 +603,13 @@ pub(crate) fn append_and_sync_oplog_batch(
                     pre_sync_err = Some(err);
                     return Err(std::io::Error::other("pre-sync hook failed"));
                 }
-                match syncfs_oplog_file(file) {
+                match syncfs_oplog_file(file).map_err(std::io::Error::from) {
                     Ok(()) => Ok(()),
-                    Err(errno)
-                        if errno == rustix::io::Errno::NOSYS
-                            || errno == rustix::io::Errno::PERM =>
-                    {
+                    Err(err) if is_syncfs_unsupported(&err) => {
                         syncfs_unsupported = true;
                         file.sync_data()
                     }
-                    Err(errno) => Err(std::io::Error::from(errno)),
+                    Err(err) => Err(err),
                 }
             });
             if let Some(err) = pre_sync_err {

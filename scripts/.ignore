@@ -5,4 +5,9 @@ wildcard-ratchet-baseline.json
 *-baseline.json
 automation/workflow_cache_keys_support.py
 automation/workflow_linker_hash_support.py
+automation/action_cache_keys_contract_support.py
+automation/required_checks_support.py
+automation/workflow_npm_pins_support.py
+automation/workflow_ui_parity_support.py
+automation/site_audit.py
 automation/harness_helpers.py

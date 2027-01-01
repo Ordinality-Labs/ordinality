@@ -8,9 +8,10 @@ use pqvcs_server_foundation::config::{Profile, ProfileSet};
 use pqvcs_server_foundation::id::Digest48;
 use pqvcs_server_foundation::rec_codec::{put_id_list, HashAlg, TypedId};
 use pqvcs_server_foundation::storage::{
-    BoundedReadError, CreateExclusiveOutcome, FenceToken, PublishMode, PublishReceipt, StorageFs,
+    BoundedReadError, CreateExclusiveOutcome, PublishMode, PublishReceipt, StorageFs,
     StorageObjectMetadata, StoragePath,
 };
+use pqvcs_server_foundation_test_support::MockFloorFs;
 use pqvcs_server_hosted_lifecycle::closure_backup::{
     BackupInstallOutcome, BackupPaths, BoundaryMark, ClosureBackupStore, ClosureVerificationInput,
     CommittedPin, ReceiptSignatureVerifier, VerifiedCommittedFacts,
@@ -337,68 +338,6 @@ pub(super) fn test_paths() -> BackupPaths {
     .unwrap()
 }
 
-#[derive(Default)]
-pub(super) struct MemFs {
-    pub(super) objects: BTreeMap<StoragePath, Vec<u8>>,
-}
-
-impl StorageFs for MemFs {
-    fn read_at(
-        &mut self,
-        path: &StoragePath,
-        offset: u64,
-        buf: &mut [u8],
-    ) -> Result<usize, StorageFailure> {
-        let bytes = self.objects.get(path).ok_or(StorageFailure::NotFound)?;
-        let start = usize::try_from(offset).map_err(|_| StorageFailure::OutOfRange)?;
-        if start > bytes.len() {
-            return Err(StorageFailure::OutOfRange);
-        }
-        let slice = &bytes[start..];
-        let count = slice.len().min(buf.len());
-        buf[..count].copy_from_slice(&slice[..count]);
-        Ok(count)
-    }
-
-    fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
-        if !self.objects.contains_key(path) {
-            return Err(StorageFailure::NotFound);
-        }
-        Ok(StorageObjectMetadata {
-            generation: 0,
-            fence: FenceToken::new(1),
-        })
-    }
-
-    fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
-        if self.objects.contains_key(path) {
-            return Err(StorageFailure::AlreadyExists);
-        }
-        self.objects.insert(path.clone(), bytes.to_vec());
-        Ok(())
-    }
-
-    fn publish(
-        &mut self,
-        path: &StoragePath,
-        bytes: &[u8],
-        mode: PublishMode,
-    ) -> Result<PublishReceipt, StorageFailure> {
-        if matches!(mode, PublishMode::NoReplace) && self.objects.contains_key(path) {
-            return Err(StorageFailure::AlreadyExists);
-        }
-        self.objects.insert(path.clone(), bytes.to_vec());
-        Ok(PublishReceipt {
-            generation: 0,
-            fence: FenceToken::new(1),
-        })
-    }
-
-    fn sync_dir(&mut self, _: &StoragePath) -> Result<(), StorageFailure> {
-        Ok(())
-    }
-}
-
 pub(super) struct CountingFs<S> {
     pub(super) inner: S,
     read_bounded_calls: BTreeMap<StoragePath, usize>,
@@ -492,7 +431,7 @@ impl<S: StorageFs> StorageFs for CountingFs<S> {
 }
 
 pub(super) fn install_bundle(
-    store: &mut ClosureBackupStore<CountingFs<MemFs>>,
+    store: &mut ClosureBackupStore<CountingFs<MockFloorFs>>,
     fixture: &BundleFixture,
 ) -> TypedId {
     let receipts = fixture.receipt_verifier();

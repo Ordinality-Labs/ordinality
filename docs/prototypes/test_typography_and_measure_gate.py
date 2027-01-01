@@ -74,6 +74,13 @@ def _build_site_route_map() -> dict[str, tuple[str, bytes]]:
     docs = "https://ordinality-labs.github.io/ordinality"
     walkthrough = "https://ordinality-labs.github.io/ordinality/prototypes/"
     layout = (SITE_DIR / "layout.html").read_text(encoding="utf-8")
+    tokens_css = (PROTOTYPES_DIR / "tokens.css").read_text(encoding="utf-8")
+    control_states_css = (PROTOTYPES_DIR / "control-states.css").read_text(encoding="utf-8")
+    site_css = "\n".join(
+        (SITE_DIR / name).read_text(encoding="utf-8")
+        for name in ("site.css", "site-sandbox.css", "site-portal.css")
+    ).replace('@import "./control-states.css";', "")
+    inline_styles = f"<style>{tokens_css}\n{control_states_css}\n{site_css}</style>"
 
     routes: dict[str, tuple[str, bytes]] = {}
     for path, page_id, title, description in MARKETING_PAGES:
@@ -100,6 +107,9 @@ def _build_site_route_map() -> dict[str, tuple[str, bytes]]:
             "docs": docs,
             "walkthrough": walkthrough,
             "seoHead": "",
+            "styles": inline_styles,
+            "scripts": '\n  <script defer src="/assets/site.js"></script>',
+            "jsonld": "",
             "main": main_html,
         }
         rendered = re.sub(r"\{\{(\w+)\}\}", lambda m: parts.get(m.group(1), ""), layout)
@@ -111,7 +121,7 @@ def _build_site_route_map() -> dict[str, tuple[str, bytes]]:
     )
     routes["/assets/site.css"] = (
         "text/css; charset=utf-8",
-        (SITE_DIR / "site.css").read_bytes(),
+        site_css.encode("utf-8"),
     )
     routes["/assets/site.js"] = (
         "text/javascript; charset=utf-8",
@@ -193,7 +203,9 @@ def assert_static_type_scale_and_css_floor() -> None:
         f"Heading type scale must be monotonic (h1 > h2 > h3 >= 12px): {tokens}"
     )
 
-    css_files = sorted(PROTOTYPES_DIR.glob("*.css")) + [SITE_DIR / "site.css"]
+    css_files = sorted(PROTOTYPES_DIR.glob("*.css")) + [
+        SITE_DIR / name for name in ("site.css", "site-sandbox.css", "site-portal.css")
+    ]
     violations: list[str] = []
     for css_path in css_files:
         for line_no, line in enumerate(css_path.read_text(encoding="utf-8").splitlines(), 1):

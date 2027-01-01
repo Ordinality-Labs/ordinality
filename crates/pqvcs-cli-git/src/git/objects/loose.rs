@@ -7,6 +7,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+#[cfg(target_os = "linux")]
+use pqvcs_kernel::atomic_rename::is_syncfs_unsupported;
 use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::git::{git_object_id, GitId, GitObjectHasher, GitObjectType, ObjectFormat};
 use pqvcs_kernel::hash::ObjectId;
@@ -792,16 +794,6 @@ fn syncfs_dir(dir: &File) -> io::Result<()> {
     #[cfg(debug_assertions)]
     syncfs_hook::before_call()?;
     rustix::fs::syncfs(dir).map_err(io::Error::from)
-}
-
-#[cfg(target_os = "linux")]
-fn is_syncfs_unsupported(err: &io::Error) -> bool {
-    matches!(
-        err.raw_os_error(),
-        Some(code)
-            if code == rustix::io::Errno::NOSYS.raw_os_error()
-                || code == rustix::io::Errno::PERM.raw_os_error()
-    )
 }
 
 struct TempCleanupGuard(Option<PathBuf>);

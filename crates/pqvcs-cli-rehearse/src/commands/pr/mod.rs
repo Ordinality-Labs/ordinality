@@ -39,9 +39,6 @@ mod threads;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use clap::builder::TypedValueParser as _;
-use clap::{Args, Subcommand};
-
 pub use self::checkout::PrCheckoutArgs;
 pub use self::checks::PrChecksArgs;
 pub use self::comments::PrCommentsArgs;
@@ -80,7 +77,7 @@ const DEFAULT_LIST_LIMIT: usize = 30;
 const MAX_LIST_LIMIT: usize = 1000;
 
 /// Subcommands of `ord pr`.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub enum PrCommand {
     /// Run local read-only readiness checks (verify, provenance, rehearsal, proof).
     Check(PrCheckArgs),
@@ -121,65 +118,44 @@ pub enum PrCommand {
 }
 
 /// Arguments of `ord pr check`.
-#[derive(Debug, Clone, Args)]
+#[derive(Debug, Clone)]
 pub struct PrCheckArgs {
     /// Source / head branch to check (defaults to the current branch; conflicts with `--stack`).
-    #[arg(long, value_name = "BRANCH", conflicts_with = "stack")]
     pub head: Option<String>,
     /// Check every branch in the local branch stack in topological order.
-    #[arg(long)]
     pub stack: bool,
     /// Target / base branch (defaults to remote trunk or `main`).
-    #[arg(long, value_name = "BRANCH")]
     pub base: Option<String>,
     /// Also rehearse pairwise merges against sibling candidate revision(s). May be repeated.
-    #[arg(long = "against", value_name = "REV")]
     pub against: Vec<String>,
     /// Compare the branch revisions against an older revset using `Change_ID`-aware range-diff.
-    #[arg(long, value_name = "OLD_REVSET", conflicts_with = "predecessors")]
     pub compare: Option<String>,
     /// Summarize inter-revision changes against each revision's first predecessor.
-    #[arg(long, conflicts_with = "compare")]
     pub predecessors: bool,
     /// Fail readiness (`blocked`) if no verified offline `.ocp` proof bundle is present.
-    #[arg(long)]
     pub require_proof: bool,
     /// Explicit path to an `.ocp` proof bundle to verify offline.
-    #[arg(long, value_name = "PATH")]
     pub proof: Option<PathBuf>,
     /// Stop rehearsal with `incomplete` after this many MiB of new in-memory overlay objects.
-    #[arg(
-        long,
-        value_name = "MIB",
-        default_value_t = crate::rehearse::capped::DEFAULT_CAP_BYTES >> 20,
-        value_parser = clap::value_parser!(u32).range(1..=65536).map(u64::from)
-    )]
     pub overlay_cap_mib: u64,
     /// Override the Git remote name used when resolving the default trunk branch.
-    #[arg(long, value_name = "REMOTE")]
     pub remote: Option<String>,
     /// Fail readiness (`blocked`) if any human signer or agent delegator in `base..head` is untrusted or revoked.
-    #[arg(long)]
     pub require_trusted: bool,
     /// Fail readiness (`blocked`) if any human signer or agent delegator in `base..head` is revoked.
-    #[arg(long)]
     pub fail_on_revoked: bool,
     /// Evaluate only the repository-local trust store without loading the user-global key store.
-    #[arg(long)]
     pub local_trust_only: bool,
 }
 
 /// Shared forge override flags for self-hosted and multi-forge instances.
-#[derive(Debug, Clone, Default, Args)]
+#[derive(Debug, Clone, Default)]
 pub struct ForgeOverrideArgs {
     /// Override the detected forge (`github`, `gitlab`, `gitea`, `forgejo`, or `azure-devops`).
-    #[arg(long, value_enum)]
     pub forge: Option<ForgeKind>,
     /// Override the Git remote used to detect the forge repository.
-    #[arg(long, value_name = "REMOTE")]
     pub remote: Option<String>,
     /// Override the forge repository (`OWNER/REPO`, `GROUP/SUB/PROJECT`, or `HOST/OWNER/REPO`).
-    #[arg(long, value_name = "REPO")]
     pub repo: Option<String>,
 }
 
@@ -195,232 +171,149 @@ impl ForgeOverrideArgs {
 }
 
 /// Arguments of `ord pr list`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PrListArgs {
     /// Filter by request state (`open`, `closed`, `merged`, `all`).
-    #[arg(long, default_value = "open", value_name = "STATE")]
     pub state: String,
     /// Maximum number of requests to list (default 30, maximum 1000).
-    #[arg(
-        long,
-        value_name = "N",
-        default_value_t = DEFAULT_LIST_LIMIT,
-        value_parser = clap::value_parser!(u16).range(1..=1000).map(usize::from)
-    )]
     pub limit: usize,
     /// Filter by author login/handle.
-    #[arg(long, value_name = "USER")]
     pub author: Option<String>,
     /// Filter by assignee login/handle.
-    #[arg(long, value_name = "USER")]
     pub assignee: Option<String>,
     /// Filter by label (may be repeated).
-    #[arg(long = "label", value_name = "LABEL")]
     pub labels: Vec<String>,
     /// Filter by target / base branch name.
-    #[arg(long, value_name = "BRANCH")]
     pub base: Option<String>,
     /// Filter by source / head branch name.
-    #[arg(long, value_name = "BRANCH")]
     pub head: Option<String>,
     /// Filter to draft requests only.
-    #[arg(long)]
     pub draft: bool,
     /// Filter using a free-text search query.
-    #[arg(long, value_name = "QUERY")]
     pub search: Option<String>,
     /// Shared forge overrides.
-    #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
 }
 
 /// Arguments of `ord pr view`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PrViewArgs {
     /// Pull request or merge request number (inferred from current branch when omitted).
-    #[arg(value_name = "NUMBER")]
     pub number: Option<u64>,
     /// Show only metadata without fetching the unified diff.
-    #[arg(long)]
     pub no_diff: bool,
     /// Include review decision, top-level comments, and inline review threads.
-    #[arg(long)]
     pub comments: bool,
     /// Show only unresolved inline review threads (requires `--comments`).
-    #[arg(long, requires = "comments")]
     pub unresolved: bool,
     /// Shared forge overrides.
-    #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
 }
 
 /// Arguments of `ord pr create`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PrCreateArgs {
     /// Request title (defaults to the revision description first line or branch name).
-    #[arg(short = 't', long, value_name = "TITLE")]
     pub title: Option<String>,
     /// Request description body.
-    #[arg(short = 'b', long, value_name = "BODY")]
     pub body: Option<String>,
     /// Target / base branch (defaults to remote trunk, or parent branch under `--stack`).
-    #[arg(long, value_name = "BRANCH")]
     pub base: Option<String>,
     /// Source / head branch (defaults to the current Git branch; conflicts with `--stack`).
-    #[arg(long, value_name = "BRANCH", conflicts_with = "stack")]
     pub head: Option<String>,
     /// Open or update linked requests for the entire local branch stack in topological order.
-    #[arg(long)]
     pub stack: bool,
     /// Push unpushed branch(es) to the remote before opening requests.
-    #[arg(long)]
     pub push: bool,
     /// Open the request(s) as draft.
-    #[arg(long)]
     pub draft: bool,
     /// Request review from user(s) or team(s) (may be repeated).
-    #[arg(short = 'r', long = "reviewer", value_name = "USER")]
     pub reviewers: Vec<String>,
     /// Assign user(s) to the request (may be repeated).
-    #[arg(short = 'a', long = "assignee", value_name = "USER")]
     pub assignees: Vec<String>,
     /// Add label(s) to the request (may be repeated).
-    #[arg(short = 'l', long = "label", value_name = "LABEL")]
     pub labels: Vec<String>,
     /// Associate the request with a milestone.
-    #[arg(short = 'm', long = "milestone", value_name = "MILESTONE")]
     pub milestone: Option<String>,
     /// Open the pull/merge request creation flow in the web browser.
-    #[arg(short = 'w', long)]
     pub web: bool,
     /// Populate title and body from commit history.
-    #[arg(short = 'f', long)]
     pub fill: bool,
     /// Attach a verified `.ocp` proof receipt summary and digest to the request description.
-    #[arg(long)]
     pub attach_proof: bool,
     /// Explicit path to an `.ocp` proof bundle (implies `--attach-proof`).
-    #[arg(long, value_name = "PATH")]
     pub proof: Option<PathBuf>,
     /// Attach an offline-verified Markdown provenance summary to the request description.
-    #[arg(long)]
     pub attach_provenance: bool,
     /// Evaluate only the repository-local trust store when verifying provenance.
-    #[arg(long)]
     pub local_trust_only: bool,
     /// Run local readiness checks (`ord pr check`) before pushing or contacting the forge.
-    #[arg(long)]
     pub check: bool,
     /// Print the planned forge operations without contacting the network.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Shared forge overrides.
-    #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
 }
 
 /// Arguments of `ord pr review`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PrReviewArgs {
     /// Pull request or merge request number (inferred from current branch when omitted).
-    #[arg(value_name = "NUMBER")]
     pub number: Option<u64>,
     /// Approve the request.
-    #[arg(long, conflicts_with = "request_changes")]
     pub approve: bool,
     /// Request changes on the request.
-    #[arg(long, conflicts_with = "approve")]
     pub request_changes: bool,
     /// Leave a review comment without approving or requesting changes.
-    #[arg(long, conflicts_with_all = ["approve", "request_changes"])]
     pub comment: bool,
     /// Review comment body.
-    #[arg(short = 'b', long, value_name = "TEXT")]
     pub body: Option<String>,
     /// Repository-relative file path for an inline review comment (requires `--line`).
-    #[arg(long, alias = "file", value_name = "PATH", requires = "line")]
     pub path: Option<String>,
     /// 1-based line number for an inline review comment (requires `--path`).
-    #[arg(long, value_name = "LINE", requires = "path")]
     pub line: Option<u64>,
     /// Reply to an inline review thread by its thread ID (requires `--body`).
-    #[arg(long = "reply-to", value_name = "THREAD_ID")]
     pub reply_to: Option<String>,
     /// Mark an inline review thread resolved (defaults to `--reply-to` ID if omitted).
-    #[arg(
-        long,
-        value_name = "THREAD_ID",
-        num_args = 0..=1,
-        default_missing_value = "",
-        conflicts_with = "unresolve"
-    )]
     pub resolve: Option<String>,
     /// Mark an inline review thread unresolved (defaults to `--reply-to` ID if omitted).
-    #[arg(
-        long,
-        value_name = "THREAD_ID",
-        num_args = 0..=1,
-        default_missing_value = "",
-        conflicts_with = "resolve"
-    )]
     pub unresolve: Option<String>,
     /// Print the planned forge command without contacting the network.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Shared forge overrides.
-    #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
 }
 
 /// Arguments of `ord pr merge`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PrMergeArgs {
     /// Pull request or merge request number (inferred from current branch when omitted; conflicts with `--stack`).
-    #[arg(value_name = "NUMBER", conflicts_with = "stack")]
     pub number: Option<u64>,
     /// Merge ready pull/merge requests in the local branch stack bottom-to-top.
-    #[arg(long, conflicts_with = "number")]
     pub stack: bool,
     /// Stop merging the stack after this branch name or PR/MR number (requires `--stack`).
-    #[arg(
-        long,
-        alias = "up-to",
-        value_name = "BRANCH|NUMBER",
-        requires = "stack"
-    )]
     pub upto: Option<String>,
     /// Override the trunk / base branch for `--stack` (defaults to remote trunk or `main`).
-    #[arg(long, value_name = "BRANCH", requires = "stack")]
     pub base: Option<String>,
     /// Skip CI check / pipeline preflight validation during `--stack` merge (requires `--stack`).
-    #[arg(long, requires = "stack")]
     pub skip_checks: bool,
     /// Skip review approval preflight validation during `--stack` merge (requires `--stack`).
-    #[arg(long, requires = "stack")]
     pub skip_reviews: bool,
     /// Create a merge commit (default).
-    #[arg(long, conflicts_with_all = ["squash", "rebase"])]
     pub merge: bool,
     /// Squash commits when merging.
-    #[arg(long, conflicts_with_all = ["merge", "rebase"])]
     pub squash: bool,
     /// Rebase commits when merging.
-    #[arg(long, conflicts_with_all = ["merge", "squash"])]
     pub rebase: bool,
     /// Delete the source/head branch after merging.
-    #[arg(long)]
     pub delete_branch: bool,
     /// Enable auto-merge once checks pass.
-    #[arg(long)]
     pub auto: bool,
     /// Enqueue the request in the forge merge queue / merge train.
-    #[arg(long)]
     pub queue: bool,
     /// Print the planned forge command without contacting the network.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Shared forge overrides.
-    #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
 }
 
@@ -960,3 +853,5 @@ fn merge(args: &PrMergeArgs, ctx: &RunContext) -> Result<(), CliError> {
         ctx.print_human(&out)
     }
 }
+
+mod cli_args;

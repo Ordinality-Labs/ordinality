@@ -7,13 +7,15 @@ use std::sync::atomic::AtomicBool;
 
 use pqvcs_kernel_store::FsStore;
 
+use super::discovered::DiscoveredWorkspaceKind;
 #[cfg(unix)]
 use super::require_owner;
 #[cfg(windows)]
 use super::WindowsOwnerChecker;
 use super::{
     check_file_owner, check_oplog_owner, normalize_cwd, open_file_nofollow, probe_repo_dir,
-    read_config_from_file, FileAccess, OwnerCheckSubject, Repo, DEFAULT_WORKSPACE_NAME, REPO_DIR,
+    read_config_from_file, DiscoveredRepo, FileAccess, OwnerCheckSubject, Repo,
+    VerifiedRepoDiscovery, DEFAULT_WORKSPACE_NAME, REPO_DIR,
 };
 use crate::error::CliError;
 
@@ -60,53 +62,70 @@ impl Repo {
         Self::open_read_only_nonblocking_checked(cwd, check_owner)
     }
 
-    fn open_read_only_nonblocking_checked(
-        cwd: &Path,
-        mut check_owner: impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
+    /// Opens an already-discovered repository directly at `discovered.root` in
+    /// strictly read-only mode without blocking on `.ord/lock` or re-walking
+    /// ancestor directories.
+    ///
+    /// When `verified` is `Some`, consumes the one-shot discovery handoff to
+    /// skip repeated owner-context lookup, `.ord` probes, `.ord/workspace`
+    /// reads, `.ord` ownership checks, and (when captured) `.ord/config`
+    /// reopen/ownership checks while preserving [`LockProbeStatus`] semantics.
+    pub fn open_discovered_read_only_nonblocking(
+        discovered: &DiscoveredRepo,
+        verified: Option<VerifiedRepoDiscovery>,
     ) -> Result<(Self, LockProbeStatus), CliError> {
-        let cwd = normalize_cwd(cwd)?;
-        for root in cwd.ancestors() {
-            let dir = root.join(REPO_DIR);
-            let Some(dir_subject) = probe_repo_dir(&dir) else {
-                continue;
-            };
-            if let Some(res) = crate::repo_workspace::try_open_secondary_workspace_nonblocking(
-                root,
-                &dir,
-                &dir_subject,
-                &mut check_owner,
-            ) {
-                return res;
-            }
-            let config_path = dir.join("config");
-            let (config_file, config_meta) =
-                match open_file_nofollow(&config_path, FileAccess::Read) {
-                    Ok(opened) => opened,
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                        if fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none()) {
-                            continue;
-                        }
-                        check_owner(&dir, &dir_subject)?;
-                        return Err(CliError::io(&config_path, e));
-                    }
-                    Err(e) => {
-                        check_owner(&dir, &dir_subject)?;
-                        return Err(CliError::io(&config_path, e));
-                    }
-                };
-            check_owner(&dir, &dir_subject)?;
-            check_file_owner(&config_path, &config_file, &config_meta, &mut check_owner)?;
-            check_oplog_owner(&dir.join("oplog"), &mut check_owner)?;
+        if let Some(verified) = verified {
+            let (workspace_kind, owner, config_file) = verified.into_parts();
+            #[cfg(unix)]
+            let uid = owner.uid;
+            #[cfg(unix)]
+            let mut check_owner =
+                |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
+            #[cfg(windows)]
+            let checker = owner.checker;
+            #[cfg(windows)]
+            let mut check_owner =
+                |path: &Path, file: &std::fs::File| checker.check_handle(path, file);
+            #[cfg(not(any(unix, windows)))]
+            let mut check_owner = |_: &Path, _: &fs::Metadata| Ok(());
 
+            let config_path = discovered.repo_dir.join("config");
+            let config_file = match config_file {
+                Some(file) => file,
+                None => {
+                    let (file, meta) = match open_file_nofollow(&config_path, FileAccess::Read) {
+                        Ok(opened) => opened,
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                            return match Self::try_open_at_root_read_only_nonblocking(
+                                &discovered.root,
+                                &mut check_owner,
+                            )? {
+                                Some(opened) => Ok(opened),
+                                None => Err(CliError::NoRepository),
+                            };
+                        }
+                        Err(e) => return Err(CliError::io(&config_path, e)),
+                    };
+                    check_file_owner(&config_path, &file, &meta, &mut check_owner)?;
+                    file
+                }
+            };
+            let workspace_name = match workspace_kind {
+                DiscoveredWorkspaceKind::Primary => {
+                    check_oplog_owner(&discovered.repo_dir.join("oplog"), &mut check_owner)?;
+                    DEFAULT_WORKSPACE_NAME.to_owned()
+                }
+                DiscoveredWorkspaceKind::Secondary { name } => name,
+            };
             let config = read_config_from_file(&config_path, config_file)?;
-            let lock_path = dir.join("lock");
+            let lock_path = discovered.workspace_dir.join("lock");
             let (lock, probe_status) = probe_lock_file_nonblocking(&lock_path, &mut check_owner)?;
             let repo = Self {
-                root: root.to_path_buf(),
-                dir: dir.clone(),
-                workspace_dir: dir.clone(),
-                workspace_name: DEFAULT_WORKSPACE_NAME.to_owned(),
-                store: FsStore::new(&dir, config.hash),
+                root: discovered.root.clone(),
+                dir: discovered.repo_dir.clone(),
+                workspace_dir: discovered.workspace_dir.clone(),
+                workspace_name,
+                store: FsStore::new(&discovered.repo_dir, config.hash),
                 config,
                 mode: LockMode::Read,
                 lock_info: None,
@@ -117,7 +136,91 @@ impl Repo {
             };
             return Ok((repo, probe_status));
         }
+
+        #[cfg(unix)]
+        let uid = rustix::process::geteuid().as_raw();
+        #[cfg(unix)]
+        let mut check_owner =
+            |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
+        #[cfg(windows)]
+        let checker = WindowsOwnerChecker::current_process();
+        #[cfg(windows)]
+        let mut check_owner = |path: &Path, file: &std::fs::File| checker.check_handle(path, file);
+        #[cfg(not(any(unix, windows)))]
+        let mut check_owner = |_: &Path, _: &fs::Metadata| Ok(());
+
+        match Self::try_open_at_root_read_only_nonblocking(&discovered.root, &mut check_owner)? {
+            Some(opened) => Ok(opened),
+            None => Err(CliError::NoRepository),
+        }
+    }
+
+    fn open_read_only_nonblocking_checked(
+        cwd: &Path,
+        mut check_owner: impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
+    ) -> Result<(Self, LockProbeStatus), CliError> {
+        let cwd = normalize_cwd(cwd)?;
+        for root in cwd.ancestors() {
+            if let Some(opened) =
+                Self::try_open_at_root_read_only_nonblocking(root, &mut check_owner)?
+            {
+                return Ok(opened);
+            }
+        }
         Err(CliError::NoRepository)
+    }
+
+    fn try_open_at_root_read_only_nonblocking(
+        root: &Path,
+        check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
+    ) -> Result<Option<(Self, LockProbeStatus)>, CliError> {
+        let dir = root.join(REPO_DIR);
+        let Some(dir_subject) = probe_repo_dir(&dir) else {
+            return Ok(None);
+        };
+        if let Some(res) = crate::repo_workspace::try_open_secondary_workspace_nonblocking(
+            root,
+            &dir,
+            &dir_subject,
+            check_owner,
+        ) {
+            return res.map(Some);
+        }
+        let config_path = dir.join("config");
+        let (config_file, config_meta) = match open_file_nofollow(&config_path, FileAccess::Read) {
+            Ok(opened) => opened,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none()) {
+                    return Ok(None);
+                }
+                check_owner(&dir, &dir_subject)?;
+                return Err(CliError::io(&config_path, e));
+            }
+            Err(e) => {
+                check_owner(&dir, &dir_subject)?;
+                return Err(CliError::io(&config_path, e));
+            }
+        };
+        check_owner(&dir, &dir_subject)?;
+        check_file_owner(&config_path, &config_file, &config_meta, check_owner)?;
+        check_oplog_owner(&dir.join("oplog"), check_owner)?;
+
+        let config = read_config_from_file(&config_path, config_file)?;
+        let lock_path = dir.join("lock");
+        let (lock, probe_status) = probe_lock_file_nonblocking(&lock_path, check_owner)?;
+        let repo = Self {
+            root: root.to_path_buf(),
+            dir: dir.clone(),
+            workspace_dir: dir.clone(),
+            workspace_name: DEFAULT_WORKSPACE_NAME.to_owned(),
+            store: FsStore::new(&dir, config.hash),
+            config,
+            mode: LockMode::Read,
+            lock_info: None,
+            _lock: lock,
+            oplog_owner_checked: AtomicBool::new(true),
+        };
+        Ok(Some((repo, probe_status)))
     }
 }
 

@@ -12,7 +12,7 @@ use super::{
 };
 #[cfg(debug_assertions)]
 use super::{sync_data_hook, syncfs_hook};
-use pqvcs_kernel::atomic_rename::AtomicPublishSyncMode;
+use pqvcs_kernel::atomic_rename::{is_syncfs_unsupported, AtomicPublishSyncMode};
 use pqvcs_kernel::error::KernelError;
 
 mod two_phase;
@@ -688,15 +688,6 @@ pub(super) fn finish_targeted_linux(
         sync_dir(parent)?;
     }
     Ok((published_count, published_bytes))
-}
-
-pub(super) fn is_syncfs_unsupported(err: &io::Error) -> bool {
-    matches!(
-        err.raw_os_error(),
-        Some(code)
-            if code == rustix::io::Errno::NOSYS.raw_os_error()
-                || code == rustix::io::Errno::PERM.raw_os_error()
-    )
 }
 
 pub(super) fn cleanup_staged(staged: impl IntoIterator<Item = StagedWrite>) {

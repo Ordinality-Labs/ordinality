@@ -225,7 +225,7 @@ class CiScopeTestBase(unittest.TestCase):
 
     def classify_action_graph_in_process(self, paths: list[str]) -> dict[str, str]:
         lanes = self._ci_scope_graph.classify_action_lanes_for_graph(self._workspace_graph, paths)
-        return {k: ("true" if lanes[k] else "false") for k in ("sign_action", "verify_proof_action")}
+        return {k: ("true" if lanes[k] else "false") for k in ("sign_action", "verify_proof_action", "verify_provenance_action")}
 
     def classify_visual_tool_graph_in_process(self, paths: list[str]) -> dict[str, str]:
         lanes = self._ci_scope_graph.classify_visual_tool_lanes_for_graph(self._workspace_graph, paths)
@@ -240,7 +240,7 @@ class CiScopeTestBase(unittest.TestCase):
         deps_on = s["deps"] == "true"
         gha_rust = s["rust"] == "true" or deps_on
         lanes = self._ci_scope_graph.classify_secondary_lanes_for_graph(self._workspace_graph, rel_paths) if gha_rust else {"fault": False, "no_default": False, "e5": False, "doctest": False}
-        action_lanes = self._ci_scope_graph.classify_action_lanes_for_graph(self._workspace_graph, rel_paths) if gha_rust else {"sign_action": False, "verify_proof_action": False}
+        action_lanes = self._ci_scope_graph.classify_action_lanes_for_graph(self._workspace_graph, rel_paths) if gha_rust else {"sign_action": False, "verify_proof_action": False, "verify_provenance_action": False}
         return expected_check_outputs(
             gha_rust, s["actions"] == "true",
             linux_rust=True if deps_on else s["linux_rust"] == "true",
@@ -451,22 +451,10 @@ done
 if [ -n "${{GH_API_LOG:-}}" ]; then
     printf '%s\\n' "$endpoint" >> "$GH_API_LOG"
 fi
-entry_json="$("{jq_bin}" -c --arg ep "$endpoint" '(to_entries | map(select(.key as $k | $ep | startswith($k))) | sort_by(.key | length) | reverse | .[0].value) // null' "$GH_API_CONFIG")"
-if [ "$entry_json" = "null" ] || [ -z "$entry_json" ]; then
-    exit 1
-fi
-case "$entry_json" in
-    *'"exit_code"'*)
-        exit_code="$(printf '%s' "$entry_json" | "{jq_bin}" -r '.exit_code // 0')"
-        if [ "$exit_code" != "0" ]; then
-            exit "$exit_code"
-        fi
-        ;;
-esac
 if [ -n "$jq_expr" ]; then
-    printf '%s' "$entry_json" | "{jq_bin}" -r "(.json // {{}}) | ($jq_expr)"
+    exec "{jq_bin}" -r --arg __gh_ep "$endpoint" "((to_entries | map(select(.key as \\$__gh_k | \\$__gh_ep | startswith(\\$__gh_k))) | sort_by(.key | length) | reverse | .[0].value) // null) as \\$__gh_entry | if \\$__gh_entry == null then (\\"\\" | halt_error(1)) elif ((\\$__gh_entry.exit_code // 0) != 0) then (\\"\\" | halt_error((\\$__gh_entry.exit_code | tonumber))) else ((\\$__gh_entry.json // {{}}) | ($jq_expr)) end" "$GH_API_CONFIG"
 else
-    printf '%s' "$entry_json" | "{jq_bin}" -r '.json // {{}}'
+    exec "{jq_bin}" -r --arg __gh_ep "$endpoint" '((to_entries | map(select(.key as $__gh_k | $__gh_ep | startswith($__gh_k))) | sort_by(.key | length) | reverse | .[0].value) // null) as $__gh_entry | if $__gh_entry == null then ("" | halt_error(1)) elif (($__gh_entry.exit_code // 0) != 0) then ("" | halt_error(($__gh_entry.exit_code | tonumber))) else ($__gh_entry.json // {{}}) end' "$GH_API_CONFIG"
 fi
 """,
             )

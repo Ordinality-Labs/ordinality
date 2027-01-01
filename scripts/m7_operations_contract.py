@@ -404,7 +404,15 @@ def _operations_surface_errors(contract: dict[str, Any]) -> list[str]:
 def _source_errors(contract: dict[str, Any]) -> list[str]:
     errors: list[str] = []
     try:
-        source = RUST_MODULE_PATH.read_text(encoding="utf-8")
+        source_parts = [RUST_MODULE_PATH.read_text(encoding="utf-8")]
+        submod_dir = RUST_MODULE_PATH.with_suffix("")
+        if submod_dir.is_dir():
+            source_parts.extend(
+                path.read_text(encoding="utf-8")
+                for path in sorted(submod_dir.glob("*.rs"))
+                if path.name != "tests.rs"
+            )
+        source = "\n".join(source_parts)
     except OSError:
         return ["hosted operations Rust module is missing"]
     test_source = source

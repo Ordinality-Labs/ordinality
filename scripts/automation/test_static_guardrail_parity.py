@@ -6,6 +6,11 @@ import re
 import unittest
 from pathlib import Path
 
+try:
+    from scripts.automation.harness_helpers import read_check_ps1_text, read_check_sh_text
+except ModuleNotFoundError:
+    from harness_helpers import read_check_ps1_text, read_check_sh_text
+
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_SH = ROOT / "scripts" / "check.sh"
 CHECK_PS1 = ROOT / "scripts" / "check.ps1"
@@ -51,8 +56,8 @@ def _extract_ci_static_python_guardrails(ci_static_block: str) -> tuple[set[str]
 
 class StaticGuardrailParityTest(unittest.TestCase):
     def test_ci_static_python_guardrails_have_local_windows_and_doc_parity(self) -> None:
-        sh_text = CHECK_SH.read_text(encoding="utf-8")
-        ps1_text = CHECK_PS1.read_text(encoding="utf-8")
+        sh_text = read_check_sh_text(CHECK_SH)
+        ps1_text = read_check_ps1_text(CHECK_PS1)
         conventions_text = CONVENTIONS_MD.read_text(encoding="utf-8")
         contributing_text = CONTRIBUTING_MD.read_text(encoding="utf-8")
 
@@ -75,18 +80,18 @@ class StaticGuardrailParityTest(unittest.TestCase):
 
         ps1_ci_static = _extract_block(
             ps1_text,
-            "    if ($CiStatic) {\n",
-            "    if ($Worker) {\n",
+            "if ($CiStatic) {\n",
+            "if ($Worker) {\n",
         )
         ps1_local_pre_clippy = _extract_block(
             ps1_text,
-            '    $runFormat = Test-StepEnabled "Format"',
-            "    function Invoke-BinaryConformanceSuites {",
+            '$runFormat = Test-StepEnabled "Format"',
+            "function Invoke-BinaryConformanceSuites {",
         )
         ps1_local_tail = _extract_block(
             ps1_text,
-            "    $localBgTmpDir = $null; $localStaticSteps = [System.Collections.Generic.List[object]]::new();",
-            "    $hasNextest = [bool](Get-Command cargo-nextest",
+            "$localBgTmpDir = $null; $localStaticSteps = [System.Collections.Generic.List[object]]::new();",
+            "$hasNextest = [bool](Get-Command cargo-nextest",
         )
         ps1_local_full = ps1_local_pre_clippy + "\n" + ps1_local_tail
 
@@ -157,9 +162,10 @@ class StaticGuardrailParityTest(unittest.TestCase):
                         f"CONTRIBUTING.md is missing `{test_target}`",
                     )
 
-        # Windows -CiStatic must enforce third-party NOTICE freshness gated by Test-StepEnabled.
-        self.assertIn('Test-StepEnabled "ThirdPartyNotice"', ps1_ci_static)
-        self.assertIn("scripts/update-third-party-notice.py --check", ps1_ci_static)
+        # Third-party NOTICE freshness is OS-independent and owned by linux_static;
+        # Windows -CiStatic omits it while local check.ps1 still enforces it above.
+        self.assertNotIn('Test-StepEnabled "ThirdPartyNotice"', ps1_ci_static)
+        self.assertNotIn("scripts/update-third-party-notice.py --check", ps1_ci_static)
 
         # Conventions and CONTRIBUTING docs must list the notice, artifact schema, and format-helper checks.
         for required_cmd in (

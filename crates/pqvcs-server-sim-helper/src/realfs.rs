@@ -760,14 +760,11 @@ fn sync_dir(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+// Mirrors `pqvcs_kernel::atomic_rename::is_syncfs_unsupported` without adding a `pqvcs-kernel` dep.
 #[cfg(target_os = "linux")]
 fn is_syncfs_unsupported(err: &io::Error) -> bool {
-    matches!(
-        err.raw_os_error(),
-        Some(code)
-            if code == rustix::io::Errno::NOSYS.raw_os_error()
-                || code == rustix::io::Errno::PERM.raw_os_error()
-    )
+    use rustix::io::Errno;
+    matches!(err.raw_os_error(), Some(c) if c == Errno::NOSYS.raw_os_error() || c == Errno::PERM.raw_os_error())
 }
 
 #[cfg(target_os = "linux")]

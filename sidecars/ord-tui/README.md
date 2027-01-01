@@ -27,10 +27,10 @@ Install `ord` and `ord-tui` together with SHA-256 and GitHub build provenance ve
   # Upgrade an existing install:
   pwsh scripts/install-ord.ps1 -WithTui -Upgrade
   ```
-- **Homebrew (macOS & Linux)**:
+- **Homebrew (macOS & Linux, numbered stable releases only)**:
+  Homebrew installation via `Ordinality-Labs/tap` is reserved for numbered stable releases published by `.github/workflows/release.yml` and is not populated for `v0.1.0-preview.N` prereleases (during the preview, use the installer scripts above, the prebuilt GitHub Release archives, the evaluation container, or Cargo source builds):
   ```bash
-  brew tap Ordinality-Labs/tap
-  brew install ordinality
+  brew tap Ordinality-Labs/tap && brew install ordinality
   ```
 - **Evaluation container**:
   ```bash
@@ -60,6 +60,53 @@ cargo run --manifest-path sidecars/ord-tui/Cargo.toml -- -C /path/to/repo --ord-
 cargo run --manifest-path sidecars/ord-tui/Cargo.toml -- --no-mouse -C /path/to/repo
 ```
 
+### CLI Options
+
+| Flag | Description |
+| --- | --- |
+| `-C`, `--repo <PATH>` | Target Ordinality repository directory (defaults to `.`) |
+| `--ord-bin <PATH>` | Path to the `ord` binary (defaults to `ORD_BIN` or `ord` on `PATH`) |
+| `--lock-timeout <DURATION>` | Repository lock timeout passed to `ord --lock-timeout` (defaults to `5s`) |
+| `--proof <PATH>` | Optional `.ocp` proof bundle to inspect in the Proof/Waves tab |
+| `--config <PATH>` | Path to a TOML configuration file (overrides `ORD_TUI_CONFIG` and XDG default) |
+| `--no-mouse` | Disable terminal mouse capture (allows immediate native terminal text selection) |
+| `-V`, `--version` | Print version information and exit |
+| `--json` | Emit minified JSON output (supported with `--version`) |
+
+## Configuration (TOML)
+
+`ord-tui` loads optional theme and keybinding customization from a TOML file using the following resolution order:
+
+1. `--config <PATH>` CLI flag
+2. `ORD_TUI_CONFIG` environment variable
+3. `$XDG_CONFIG_HOME/ord-tui/config.toml` (falling back to `$HOME/.config/ord-tui/config.toml`)
+
+If no config file exists at the default XDG path, `ord-tui` starts cleanly with built-in defaults. Any syntax error, missing explicit config file, unknown section or action/color key, invalid color value, or attempt to rebind `Ctrl+c` produces a non-fatal warning and falls back to defaults.
+
+### Supported TOML sections
+
+- **`[theme]`**: select a built-in preset with `preset = "dark" | "light" | "high-contrast"` (top-level `theme = "light"` shorthand is also supported) and optionally override semantic color keys directly under `[theme]`.
+- **`[theme.colors]` / `[colors]`**: override individual semantic palette tokens (such as `accent`, `border_focused`, `diff_added`, `diff_deleted`, `diff_hunk_selected`) on top of the active preset.
+- **`[keys]` / `[keymap]`**: rebind normal-mode actions (snake_case or kebab-case action names) to a key string or array of key strings. `Ctrl+c` is reserved as a non-remappable emergency exit binding in all modes.
+
+Example `$XDG_CONFIG_HOME/ord-tui/config.toml`:
+
+```toml
+[theme]
+preset = "high-contrast"
+
+[theme.colors]
+accent = "cyan"
+diff_hunk_selected = "#22c55e"
+
+[keys]
+next_block = "}"
+prev_block = "{"
+toggle_hunk = "Space"
+clear_hunks = "c"
+toggle_wrap = "W"
+```
+
 ## Mouse Controls & Capture Toggle
 
 Mouse capture is enabled by default in interactive terminals (and disabled cleanly on normal exit, `Ctrl+c`, or panic):
@@ -81,6 +128,10 @@ Mouse capture is enabled by default in interactive terminals (and disabled clean
 | `g` / `G` | Jump to top / bottom of the focused list or detail pane |
 | `Ctrl+d` / `Ctrl+u` | Scroll half a page down / up in the focused pane |
 | `PgUp` / `PgDn` | Scroll detail pane by 10 lines |
+| `{` / `}` | Jump to previous / next hunk (Diff tab) or conflict block (Conflicts tab) (`PrevBlock` / `NextBlock`) |
+| `Space` / `c` (Diff tab) | Toggle / clear hunk selection (`ToggleHunk` / `ClearHunks`); apply selected hunks with `x` (Restore), `L` (Split), or `S` (Squash) |
+| `h` / `l` / `Left` / `Right`, `Home` (Diff / Blame) | Pan horizontally / reset horizontal scroll to column 0 when line wrap is off (`ScrollLeft` / `ScrollRight` / `ResetHScroll`) |
+| `W` (Diff / Blame) | Toggle code line wrapping (`ToggleWrap`) |
 | `/` (non-Log list tabs) / `f` | Incremental case-insensitive filter for the active list (`Enter` keeps filter, `Esc` clears) |
 | `Enter` | Inspect diff for selected file or revision |
 | `b` (Status tab) | Open Blame for selected file |
@@ -90,9 +141,10 @@ Mouse capture is enabled by default in interactive terminals (and disabled clean
 | `c` (Status / Log tabs) | Open branch picker (`ord branch list --json`) and dry-run preview `ord switch --non-interactive` |
 | `n` (Status / Log tabs) | Prompt for name and create a branch (`ord branch create`) |
 | `D` (Status / Log tabs) | Open branch picker and confirm `ord branch delete` |
-| `x` (Status tab) | Dry-run preview and confirm `ord restore -- <path>` for selected file |
+| `x` (Status / Diff tabs) | Dry-run preview and confirm `ord restore -- <path>` (Status) or hunk-scoped `ord restore --hunk ...` for selected hunks (Diff) |
+| `L` (Status / Log / Diff tabs) | Dry-run preview and confirm `ord split` by path or hunk-scoped `ord split --hunk ...` for selected hunks (Diff) |
 | `/` (Log tab) | Filter log by revset (`ord log -r <revset> --json`; empty resets to `--all`) |
-| `S` (Log tab) | Prompt for destination and dry-run preview `ord squash` for selected revision |
+| `S` (Log / Diff tabs) | Prompt for destination and dry-run preview `ord squash` for selected revision (Log) or hunk-scoped `ord squash --hunk ...` for selected hunks (Diff) |
 | `R` (Log tab) | Prompt for destination and dry-run preview `ord rebase` for selected revision |
 | `A` (Log tab) | Dry-run preview and confirm `ord abandon` for selected revision |
 | `t` (Conflicts tab) | Pick conflict side (`current`/`after`/`before`) and run `ord resolve --take <side>` |

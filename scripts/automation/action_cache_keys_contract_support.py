@@ -29,6 +29,7 @@ SIGN_SOURCE_BUILD_CRATES: tuple[str, ...] = (
     "pqvcs-path-guard",
     "pqvcs-platform-signers",
     "pqvcs-sign",
+    "pqvcs-sign-cli-schema",
 )
 
 CLI_SOURCE_BUILD_CRATES: tuple[str, ...] = (
