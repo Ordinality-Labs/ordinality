@@ -7,6 +7,7 @@ import argparse
 from collections.abc import Iterator
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import subprocess
 
@@ -267,7 +268,7 @@ def _serve_bundled_worker() -> Iterator[int]:
     """Build site/dist/worker.mjs and serve it on an ephemeral localhost port via Node."""
     subprocess.run(
         ["node", str(REPO_ROOT / "site" / "build.mjs")],
-        cwd=REPO_ROOT,
+        cwd=REPO_ROOT, env={**os.environ, "ORD_ALLOW_SHALLOW_LASTMOD": "1"},
         check=True,
         capture_output=True,
         text=True,

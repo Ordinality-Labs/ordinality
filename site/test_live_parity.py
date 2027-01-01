@@ -3,230 +3,57 @@
 
 from __future__ import annotations
 
-import http.server
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
-import threading
 import unittest
-from dataclasses import dataclass
 from pathlib import Path
 
 import deploy_alert_issue
+from live_parity_test_support import (
+    BUILD_SCRIPT,
+    HANDLER_SCRIPT,
+    IMMUTABLE_CC,
+    NOT_FOUND_CC,
+    PUBLIC_DIR,
+    REDIRECT_CC,
+    REDIRECTS,
+    REPO_ROOT,
+    REVALIDATED_CC,
+    SITE_DIR,
+    WORKER_BUNDLE,
+    _AssetEntry,
+    _csp_for_path,
+    _load_security_headers,
+    _load_worker_assets,
+    _LocalWorkerServer,
+    _matches_if_none_match,
+    _route_to_public_path,
+)
 
-SITE_DIR = Path(__file__).resolve().parent
-REPO_ROOT = SITE_DIR.parent
 LIVE_PARITY_SCRIPT = SITE_DIR / "live_parity.mjs"
-HANDLER_SCRIPT = SITE_DIR / "handler.mjs"
-BUILD_SCRIPT = SITE_DIR / "build.mjs"
-WORKER_BUNDLE = SITE_DIR / "dist" / "worker.mjs"
-PUBLIC_DIR = SITE_DIR / "dist" / "public"
 DEPLOY_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "site-deploy.yml"
-
-REDIRECTS = {
-    "/Home.html": "/workbench/#working-copy",
-    "/HowItWorks.html": "/how-it-works/",
-    "/TryIt.html": "/try/",
-    "/workbench/Home.html": "/workbench/#working-copy",
-    "/workbench/HowItWorks.html": "/how-it-works/",
-    "/workbench/TryIt.html": "/try/",
-}
-
-IMMUTABLE_CC = "public, max-age=31536000, immutable"
-REVALIDATED_CC = "no-cache"
-REDIRECT_CC = "public, max-age=3600"
-NOT_FOUND_CC = "no-store"
-
-@dataclass(frozen=True)
-class _AssetEntry:
-    mime: str
-    body: bytes
-    etag: str
-    cache_control: str
+SITE_AUDIT_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "site-audit.yml"
+CHECK_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "check.yml"
 
 
-def _matches_if_none_match(header_value: str | None, etag: str) -> bool:
-    if not header_value or not etag:
-        return False
-    trimmed = header_value.strip()
-    if trimmed == "*":
-        return True
-    for part in trimmed.split(","):
-        token = part.strip()
-        if token == etag or token == f"W/{etag}":
-            return True
-    return False
+def _extract_job_block(workflow_text: str, job_name: str) -> str:
+    pattern = rf"^  {re.escape(job_name)}:\n(.*?)(?=\n  [A-Za-z0-9_-]+:\n|\Z)"
+    match = re.search(pattern, workflow_text, re.MULTILINE | re.DOTALL)
+    assert match is not None, f"missing job {job_name!r} in workflow"
+    return match.group(1)
 
 
-def _route_to_public_path(route: str) -> Path:
-    normalized = route.lstrip("/")
-    if not normalized:
-        return PUBLIC_DIR / "index.html"
-    if normalized.endswith("/"):
-        return PUBLIC_DIR / normalized / "index.html"
-    return PUBLIC_DIR / normalized
-
-
-def _load_security_headers() -> dict[str, object]:
-    probe = (
-        "import { pathToFileURL } from 'node:url'; "
-        "const { SECURITY_HEADERS, createCspResolver } = await import(pathToFileURL(process.argv[1]).href); "
-        "const worker = await import(pathToFileURL(process.argv[2]).href); "
-        "const resolveCsp = createCspResolver(worker.cspHashes || {}, worker.billingOrigin || ''); "
-        "const routeCsps = Object.fromEntries(Object.keys(worker.cspHashes?.routeStyleHashes || {}).map(p => [p, resolveCsp(p)])); "
-        "console.log(JSON.stringify({ ...SECURITY_HEADERS, defaultCsp: resolveCsp('/'), billingCsp: resolveCsp('/pricing/'), workbenchCsp: resolveCsp('/workbench/'), routeCsps }));"
+def _extract_checkout_with_block(job_block: str) -> str:
+    match = re.search(
+        r"- uses:\s*actions/checkout@[^\n]+\n\s+with:\n((?:\s{10,}[^\n]+\n)+)",
+        job_block,
     )
-    proc = subprocess.run(
-        ["node", "--input-type=module", "-e", probe, str(HANDLER_SCRIPT), str(WORKER_BUNDLE)],
-        cwd=str(REPO_ROOT), check=True, capture_output=True, text=True,
-    )
-    return json.loads(proc.stdout)
-
-
-def _csp_for_path(sec: dict[str, object], path: str) -> str:
-    clean = path.split("?", 1)[0]
-    if clean == "/workbench" or clean.startswith("/workbench/"):
-        return str(sec["workbenchCsp"])
-    if clean == "/pricing" or clean.startswith("/pricing/") or clean == "/portal" or clean.startswith("/portal/"):
-        return str(sec["billingCsp"])
-    route_csps = sec.get("routeCsps")
-    return str(route_csps[clean]) if isinstance(route_csps, dict) and clean in route_csps else str(sec["defaultCsp"])
-
-
-def _load_worker_assets() -> tuple[dict[str, _AssetEntry], dict[str, str]]:
-    subprocess.run(["node", str(BUILD_SCRIPT)], cwd=str(REPO_ROOT), check=True, capture_output=True)
-    probe = (
-        "import { pathToFileURL } from 'node:url'; "
-        "const mod = await import(pathToFileURL(process.argv[1]).href); "
-        "console.log(JSON.stringify({ manifest: mod.manifest, assetRedirects: mod.assetRedirects }));"
-    )
-    proc = subprocess.run(
-        ["node", "--input-type=module", "-e", probe, str(WORKER_BUNDLE)],
-        cwd=str(REPO_ROOT), check=True, capture_output=True, text=True,
-    )
-    exported = json.loads(proc.stdout)
-    assets: dict[str, _AssetEntry] = {}
-    for route, entry in exported["manifest"].items():
-        digest = str(entry[2]) if len(entry) > 2 else ""
-        immutable = bool(entry[3]) if len(entry) > 3 else False
-        cache_control = NOT_FOUND_CC if route == "/404.html" else (IMMUTABLE_CC if immutable else REVALIDATED_CC)
-        assets[route] = _AssetEntry(
-            mime=str(entry[0]), body=_route_to_public_path(route).read_bytes(),
-            etag=f'"{digest}"' if digest else "", cache_control=cache_control,
-        )
-    return assets, exported["assetRedirects"]
-
-
-class _LocalWorkerServer:
-    """Minimal HTTP server mirroring site/handler.mjs with injectable faults."""
-
-    def __init__(
-        self,
-        assets: dict[str, _AssetEntry],
-        overrides: dict | None = None,
-        asset_redirects: dict[str, str] | None = None,
-        security_headers: dict[str, str] | None = None,
-    ) -> None:
-        self.assets = assets
-        self.overrides = overrides or {}
-        self.redirects = {**REDIRECTS, **(asset_redirects or {})}
-        self.security_headers = security_headers or _load_security_headers()
-        self.request_counts: dict[str, int] = {}
-        self._lock = threading.Lock()
-        server_ref = self
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
-                return
-
-            def _send_security_headers(self, path: str) -> None:
-                sec = server_ref.security_headers
-                self.send_header("Content-Security-Policy", _csp_for_path(sec, path))
-                self.send_header("Permissions-Policy", str(sec["permissionsPolicy"]))
-                self.send_header("X-Frame-Options", str(sec["xFrameOptions"]))
-                self.send_header("X-Content-Type-Options", str(sec["xContentTypeOptions"]))
-                self.send_header("Referrer-Policy", str(sec["referrerPolicy"]))
-
-            def do_GET(self) -> None:  # noqa: N802
-                path = self.path.split("?", 1)[0]
-                with server_ref._lock:
-                    count = server_ref.request_counts.get(path, 0) + 1
-                    server_ref.request_counts[path] = count
-
-                override = server_ref.overrides.get(path)
-                if callable(override):
-                    try:
-                        override = override(count, self.headers)
-                    except TypeError:
-                        override = override(count)
-                if override is not None:
-                    status, headers, body = override
-                    self.send_response(status)
-                    for k, v in headers.items():
-                        self.send_header(k, v)
-                    self.end_headers()
-                    self.wfile.write(body)
-                    return
-
-                index_target = path[: -len("index.html")] if path.endswith("/index.html") else None
-                redirect_target = (
-                    server_ref.redirects[path]
-                    if path in server_ref.redirects
-                    else index_target
-                    if index_target and index_target in server_ref.assets
-                    else f"{path}/"
-                    if f"{path}/" in server_ref.assets
-                    else None
-                )
-                if redirect_target is not None:
-                    self.send_response(308)
-                    self.send_header("Location", redirect_target)
-                    self.send_header("Cache-Control", REDIRECT_CC)
-                    self._send_security_headers(path)
-                    self.end_headers()
-                    return
-
-                if path != "/404.html" and path in server_ref.assets:
-                    asset = server_ref.assets[path]
-                    if _matches_if_none_match(self.headers.get("If-None-Match"), asset.etag):
-                        self.send_response(304)
-                        self.send_header("ETag", asset.etag)
-                        self.send_header("Cache-Control", asset.cache_control)
-                        self._send_security_headers(path)
-                        self.end_headers()
-                        return
-                    self.send_response(200)
-                    self.send_header("Content-Type", asset.mime)
-                    self.send_header("ETag", asset.etag)
-                    self.send_header("Cache-Control", asset.cache_control)
-                    self._send_security_headers(path)
-                    self.end_headers()
-                    self.wfile.write(asset.body)
-                    return
-
-                not_found = server_ref.assets["/404.html"]
-                self.send_response(404)
-                self.send_header("Content-Type", not_found.mime)
-                self.send_header("Cache-Control", NOT_FOUND_CC)
-                self.send_header("X-Robots-Tag", "noindex")
-                self._send_security_headers(path)
-                self.end_headers()
-                self.wfile.write(not_found.body)
-
-        self._httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.origin = f"http://127.0.0.1:{self._httpd.server_port}"
-        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
-
-    def __enter__(self) -> _LocalWorkerServer:
-        self._thread.start()
-        return self
-
-    def __exit__(self, *_: object) -> None:
-        self._httpd.shutdown()
-        self._httpd.server_close()
-        self._thread.join(timeout=5)
+    assert match is not None, "missing actions/checkout with: block"
+    return match.group(1)
 
 
 class LiveParityTests(unittest.TestCase):
@@ -603,12 +430,124 @@ class LiveParityTests(unittest.TestCase):
         ):
             self.assertIn(expected, text, f"missing {expected!r} in site-deploy.yml")
         # Ensure scheduled-parity also runs live-site drift auditing.
-        sched_block = text.split("scheduled-parity:", 1)[1].split("deploy-alert:", 1)[0]
+        sched_block = _extract_job_block(text, "scheduled-parity")
         self.assertIn("python3 site/site_audit.py --check-live", sched_block)
+        # Ensure all five site build/audit/parity workflow jobs use blobless full-history checkouts.
+        workflow_jobs = (
+            (DEPLOY_WORKFLOW, "validate"),
+            (DEPLOY_WORKFLOW, "deploy"),
+            (DEPLOY_WORKFLOW, "scheduled-parity"),
+            (SITE_AUDIT_WORKFLOW, "site-audit"),
+            (CHECK_WORKFLOW, "linux_site"),
+        )
+        for workflow_path, job_name in workflow_jobs:
+            self.assertTrue(workflow_path.is_file(), f"missing {workflow_path}")
+            job_block = _extract_job_block(workflow_path.read_text(encoding="utf-8"), job_name)
+            checkout_with = _extract_checkout_with_block(job_block)
+            self.assertIn(
+                "fetch-depth: 0",
+                checkout_with,
+                f"{workflow_path.name}:{job_name} checkout must set fetch-depth: 0",
+            )
+            self.assertIn(
+                "filter: blob:none",
+                checkout_with,
+                f"{workflow_path.name}:{job_name} checkout must set filter: blob:none",
+            )
+        # Keep deploy-alert shallow because it does not build the site.
+        alert_checkout = _extract_checkout_with_block(_extract_job_block(text, "deploy-alert"))
+        self.assertIn("fetch-depth: 1", alert_checkout)
+        self.assertNotIn("fetch-depth: 0", alert_checkout)
         # Ensure no raw 32-hex Cloudflare account or zone IDs appear in the workflow.
         self.assertIsNone(
             re.search(r"(?:account_id|zone_id)\s*[:=]\s*['\"]?[0-9a-f]{32}", text, re.IGNORECASE)
         )
+
+    def test_shallow_clone_build_guard_enforces_ci_and_warns_locally(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            shallow_dir = Path(tmp) / "shallow"
+            subprocess.run(
+                ["git", "clone", "--depth=1", REPO_ROOT.as_uri(), str(shallow_dir)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            # Overlay working-tree build scripts so the guard is exercised even before committing.
+            shutil.copy2(BUILD_SCRIPT, shallow_dir / "site" / "build.mjs")
+            shutil.copy2(SITE_DIR / "build_lastmod.mjs", shallow_dir / "site" / "build_lastmod.mjs")
+
+            base_env = {
+                k: v
+                for k, v in os.environ.items()
+                if k not in {"CI", "SOURCE_DATE_EPOCH", "ORD_ALLOW_SHALLOW_LASTMOD"}
+            }
+
+            for ci_value in ("true", "1"):
+                ci_proc = subprocess.run(
+                    ["node", "site/build.mjs"],
+                    cwd=str(shallow_dir),
+                    env={**base_env, "CI": ci_value},
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(ci_proc.returncode, 0, f"expected failure for CI={ci_value}")
+                self.assertIn("fetch-depth: 0", ci_proc.stderr)
+                self.assertIn("filter: blob:none", ci_proc.stderr)
+
+            local_proc = subprocess.run(
+                ["node", "site/build.mjs"],
+                cwd=str(shallow_dir),
+                env=base_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(local_proc.returncode, 0, local_proc.stderr)
+            self.assertIn("WARNING:", local_proc.stderr)
+            self.assertIn("Shallow Git clone", local_proc.stderr)
+
+            allow_proc = subprocess.run(
+                ["node", "site/build.mjs"],
+                cwd=str(shallow_dir),
+                env={**base_env, "CI": "true", "ORD_ALLOW_SHALLOW_LASTMOD": "1"},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(allow_proc.returncode, 0, allow_proc.stderr)
+            self.assertEqual(allow_proc.stderr.strip(), "")
+
+            epoch_proc = subprocess.run(
+                ["node", "site/build.mjs"],
+                cwd=str(shallow_dir),
+                env={**base_env, "CI": "true", "SOURCE_DATE_EPOCH": "1700000000"},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(epoch_proc.returncode, 0, epoch_proc.stderr)
+            self.assertEqual(epoch_proc.stderr.strip(), "")
+
+            standalone_out = Path(tmp) / "standalone"
+            standalone_out.mkdir()
+            standalone_proc = subprocess.run(
+                ["node", "site/build.mjs"],
+                cwd=str(shallow_dir),
+                env={
+                    **base_env,
+                    "CI": "true",
+                    "ORD_SKIP_WORKER_WRITE": "1",
+                    "ORD_STANDALONE_OUT_DIR": str(standalone_out),
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(standalone_proc.returncode, 0, standalone_proc.stderr)
+            self.assertEqual(standalone_proc.stderr.strip(), "")
+            self.assertTrue((standalone_out / "HowItWorks.html").is_file())
+            self.assertTrue((standalone_out / "TryIt.html").is_file())
 
     def test_deploy_workflow_preflight_reports_specific_missing_secrets_without_leaking_values(self) -> None:
         text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
