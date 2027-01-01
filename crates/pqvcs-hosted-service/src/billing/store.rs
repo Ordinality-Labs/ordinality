@@ -2,70 +2,152 @@
 //! Pilot rate-limiting, and signed portal session token store.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use aws_lc_rs::constant_time;
-use serde_json::{json, Value};
 
 use crate::appliance::write_file_atomic;
 
+use super::gcs_store::{GcsStateClient, GcsStoreConfig, GcsWriteOutcome};
+use super::store_codec::{load_gcs_state, load_state_file, serialize_state};
 use super::{
     BillingError, CustomerSubscriptionRecord, IssuedLicenseRecord, PortalChallengeRecord,
     PORTAL_AUTH_FAILED_MSG,
 };
 
-#[derive(Debug, Default)]
-struct BillingState {
-    /// Stripe webhook `event.id` -> issued `license_id` for idempotent retries.
-    processed_events: BTreeMap<String, String>,
+const MAX_GCS_CAS_ATTEMPTS: usize = 8;
+
+#[derive(Debug, Default, Clone)]
+pub(super) struct BillingState {
+    /// Stripe webhook `event.id` -> issued `license_id` (or `status:<state>`) for idempotent retries.
+    pub(super) processed_events: BTreeMap<String, String>,
     /// `tenant_id_hex` -> customer/subscription binding.
-    customers: BTreeMap<String, CustomerSubscriptionRecord>,
+    pub(super) customers: BTreeMap<String, CustomerSubscriptionRecord>,
     /// `license_id` -> signed `license.txt` artifact.
-    licenses: BTreeMap<String, IssuedLicenseRecord>,
+    pub(super) licenses: BTreeMap<String, IssuedLicenseRecord>,
     /// Normalized work email -> last Pilot issuance timestamp (ms).
-    pilot_by_email_ms: BTreeMap<String, u64>,
+    pub(super) pilot_by_email_ms: BTreeMap<String, u64>,
     /// `tenant_id_hex` -> last Pilot issuance timestamp (ms).
-    pilot_by_tenant_ms: BTreeMap<String, u64>,
+    pub(super) pilot_by_tenant_ms: BTreeMap<String, u64>,
     /// `tenant_id_hex` -> active single-use portal email challenge (keyed MAC only).
-    portal_challenges: BTreeMap<String, PortalChallengeRecord>,
+    pub(super) portal_challenges: BTreeMap<String, PortalChallengeRecord>,
     /// Normalized email -> recent portal challenge request timestamps (secs).
-    portal_challenge_requests_by_email_secs: BTreeMap<String, Vec<u64>>,
+    pub(super) portal_challenge_requests_by_email_secs: BTreeMap<String, Vec<u64>>,
     /// `tenant_id_hex` -> recent portal challenge request timestamps (secs).
-    portal_challenge_requests_by_tenant_secs: BTreeMap<String, Vec<u64>>,
+    pub(super) portal_challenge_requests_by_tenant_secs: BTreeMap<String, Vec<u64>>,
     /// Normalized email -> recent portal auth verification attempt timestamps (secs).
-    portal_auth_attempts_by_email_secs: BTreeMap<String, Vec<u64>>,
+    pub(super) portal_auth_attempts_by_email_secs: BTreeMap<String, Vec<u64>>,
     /// `tenant_id_hex` -> recent portal auth verification attempt timestamps (secs).
-    portal_auth_attempts_by_tenant_secs: BTreeMap<String, Vec<u64>>,
+    pub(super) portal_auth_attempts_by_tenant_secs: BTreeMap<String, Vec<u64>>,
     /// Monotonic counter for deterministic unique license IDs.
-    next_seq: u64,
+    pub(super) next_seq: u64,
+    /// Last observed GCS object generation (`0` means object does not exist yet).
+    pub(super) gcs_generation: u64,
 }
 
-/// Thread-safe store for billing state with optional atomic JSON persistence.
+enum StoreBackend {
+    Memory,
+    File(PathBuf),
+    Gcs(GcsStateClient),
+}
+
+/// Thread-safe store for billing state with optional atomic JSON file or durable GCS persistence.
 pub struct BillingStore {
-    state_file: Option<PathBuf>,
+    backend: StoreBackend,
     inner: Mutex<BillingState>,
 }
 
 impl BillingStore {
-    /// Opens an in-memory or file-backed billing store.
-    pub fn open(state_file: Option<PathBuf>) -> Result<Self, BillingError> {
-        let state = match &state_file {
-            Some(path) if path.is_file() => load_state_file(path)?,
-            _ => BillingState::default(),
+    /// Opens an in-memory, file-backed, or GCS-backed billing store.
+    pub fn open(
+        state_file: Option<PathBuf>,
+        gcs_store: Option<GcsStoreConfig>,
+    ) -> Result<Self, BillingError> {
+        let (backend, state) = if let Some(gcs_cfg) = gcs_store {
+            let client = GcsStateClient::new(gcs_cfg)?;
+            let state = load_gcs_state(&client)?;
+            (StoreBackend::Gcs(client), state)
+        } else if let Some(path) = state_file {
+            let state = if path.is_file() {
+                load_state_file(&path)?
+            } else {
+                BillingState::default()
+            };
+            (StoreBackend::File(path), state)
+        } else {
+            (StoreBackend::Memory, BillingState::default())
         };
         Ok(Self {
-            state_file,
+            backend,
             inner: Mutex::new(state),
         })
     }
 
-    pub(super) fn lookup_processed_event(&self, event_id: &str) -> Option<String> {
-        let guard = self
+    fn refresh_if_remote(&self, guard: &mut BillingState) {
+        if let StoreBackend::Gcs(client) = &self.backend
+            && let Ok(mut remote) = load_gcs_state(client)
+        {
+            copy_ephemeral_rate_limits(guard, &mut remote);
+            *guard = remote;
+        }
+    }
+
+    fn mutate_and_persist<F, T>(&self, mut mutate: F) -> Result<T, BillingError>
+    where
+        F: FnMut(&mut BillingState) -> Result<T, BillingError>,
+    {
+        let mut guard = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &self.backend {
+            StoreBackend::Memory => mutate(&mut guard),
+            StoreBackend::File(path) => {
+                let mut candidate = guard.clone();
+                let res = mutate(&mut candidate)?;
+                let payload = serialize_state(&candidate);
+                let bytes = serde_json::to_vec_pretty(&payload).map_err(|err| {
+                    BillingError::Upstream(format!("encode billing state: {err}"))
+                })?;
+                write_file_atomic(path, &bytes, true).map_err(|err| {
+                    BillingError::Upstream(format!("persist billing state: {err}"))
+                })?;
+                *guard = candidate;
+                Ok(res)
+            }
+            StoreBackend::Gcs(client) => {
+                for _ in 0..MAX_GCS_CAS_ATTEMPTS {
+                    let mut candidate = load_gcs_state(client)?;
+                    copy_ephemeral_rate_limits(&guard, &mut candidate);
+                    let expected_gen = candidate.gcs_generation;
+                    let res = mutate(&mut candidate)?;
+                    let payload = serialize_state(&candidate);
+                    let bytes = serde_json::to_vec_pretty(&payload).map_err(|err| {
+                        BillingError::Upstream(format!("encode billing state: {err}"))
+                    })?;
+                    match client.write_state_cas(&bytes, expected_gen)? {
+                        GcsWriteOutcome::Written(new_gen) => {
+                            candidate.gcs_generation = new_gen;
+                            *guard = candidate;
+                            return Ok(res);
+                        }
+                        GcsWriteOutcome::PreconditionFailed => continue,
+                    }
+                }
+                Err(BillingError::Upstream(
+                    "GCS billing state optimistic concurrency retries exhausted".to_owned(),
+                ))
+            }
+        }
+    }
+
+    pub(super) fn lookup_processed_event(&self, event_id: &str) -> Option<String> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.refresh_if_remote(&mut guard);
         guard.processed_events.get(event_id).cloned()
     }
 
@@ -76,10 +158,11 @@ impl BillingStore {
         now_ms: u64,
         cooldown_ms: u64,
     ) -> Result<(), BillingError> {
-        let guard = self
+        let mut guard = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.refresh_if_remote(&mut guard);
         if let Some(prev) = guard.pilot_by_email_ms.get(email)
             && now_ms.saturating_sub(*prev) < cooldown_ms
         {
@@ -107,6 +190,7 @@ impl BillingStore {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.refresh_if_remote(&mut guard);
         guard.next_seq = guard.next_seq.saturating_add(1);
         format!("lic_{prefix}_{:06}", guard.next_seq)
     }
@@ -116,36 +200,38 @@ impl BillingStore {
         record: IssuedLicenseRecord,
         now_ms: u64,
     ) -> Result<(), BillingError> {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.customers.contains_key(&record.tenant_id_hex) {
-            return Err(BillingError::Conflict(
-                "a billing record already exists for this tenant ID".to_owned(),
-            ));
-        }
-        guard
-            .pilot_by_email_ms
-            .insert(record.billing_email.clone(), now_ms);
-        guard
-            .pilot_by_tenant_ms
-            .insert(record.tenant_id_hex.clone(), now_ms);
-        let customer = CustomerSubscriptionRecord {
-            tenant_id_hex: record.tenant_id_hex.clone(),
-            billing_email: record.billing_email.clone(),
-            stripe_customer_id: None,
-            stripe_subscription_id: None,
-            tier: record.tier.clone(),
-            max_seats: record.max_seats,
-            max_repos: record.max_repos,
-            latest_license_id: record.license_id.clone(),
-        };
-        guard
-            .customers
-            .insert(record.tenant_id_hex.clone(), customer);
-        guard.licenses.insert(record.license_id.clone(), record);
-        self.persist_locked(&guard)
+        self.mutate_and_persist(|state| {
+            if state.customers.contains_key(&record.tenant_id_hex) {
+                return Err(BillingError::Conflict(
+                    "a billing record already exists for this tenant ID".to_owned(),
+                ));
+            }
+            state.next_seq = state.next_seq.max(parse_license_seq(&record.license_id));
+            state
+                .pilot_by_email_ms
+                .insert(record.billing_email.clone(), now_ms);
+            state
+                .pilot_by_tenant_ms
+                .insert(record.tenant_id_hex.clone(), now_ms);
+            let customer = CustomerSubscriptionRecord {
+                tenant_id_hex: record.tenant_id_hex.clone(),
+                billing_email: record.billing_email.clone(),
+                stripe_customer_id: None,
+                stripe_subscription_id: None,
+                tier: record.tier.clone(),
+                subscription_status: "trialing".to_owned(),
+                max_seats: record.max_seats,
+                max_repos: record.max_repos,
+                latest_license_id: record.license_id.clone(),
+            };
+            state
+                .customers
+                .insert(record.tenant_id_hex.clone(), customer);
+            state
+                .licenses
+                .insert(record.license_id.clone(), record.clone());
+            Ok(())
+        })
     }
 
     pub(super) fn record_stripe_issuance(
@@ -154,48 +240,96 @@ impl BillingStore {
         record: IssuedLicenseRecord,
         stripe_customer_id: Option<String>,
         stripe_subscription_id: Option<String>,
+        subscription_status: &str,
     ) -> Result<(), BillingError> {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let prev = guard.customers.get(&record.tenant_id_hex).cloned();
-        let customer = CustomerSubscriptionRecord {
-            tenant_id_hex: record.tenant_id_hex.clone(),
-            billing_email: if record.billing_email.is_empty() {
-                prev.as_ref()
+        self.mutate_and_persist(|state| {
+            state.next_seq = state.next_seq.max(parse_license_seq(&record.license_id));
+            let prev = state.customers.get(&record.tenant_id_hex).cloned();
+            let customer = CustomerSubscriptionRecord {
+                tenant_id_hex: record.tenant_id_hex.clone(),
+                billing_email: if record.billing_email.is_empty() {
+                    prev.as_ref()
+                        .map(|p| p.billing_email.clone())
+                        .unwrap_or_default()
+                } else {
+                    record.billing_email.clone()
+                },
+                stripe_customer_id: stripe_customer_id
+                    .clone()
+                    .or_else(|| prev.as_ref().and_then(|p| p.stripe_customer_id.clone())),
+                stripe_subscription_id: stripe_subscription_id
+                    .clone()
+                    .or_else(|| prev.as_ref().and_then(|p| p.stripe_subscription_id.clone())),
+                tier: record.tier.clone(),
+                subscription_status: subscription_status.to_owned(),
+                max_seats: record.max_seats,
+                max_repos: record.max_repos,
+                latest_license_id: record.license_id.clone(),
+            };
+            state
+                .processed_events
+                .insert(event_id.clone(), record.license_id.clone());
+            state
+                .customers
+                .insert(record.tenant_id_hex.clone(), customer);
+            state
+                .licenses
+                .insert(record.license_id.clone(), record.clone());
+            Ok(())
+        })
+    }
+
+    pub(super) fn record_subscription_status(
+        &self,
+        event_id: String,
+        tenant_id_hex: &str,
+        stripe_customer_id: Option<String>,
+        stripe_subscription_id: Option<String>,
+        subscription_status: &str,
+    ) -> Result<(), BillingError> {
+        self.mutate_and_persist(|state| {
+            let prev = state.customers.get(tenant_id_hex).cloned();
+            let customer = CustomerSubscriptionRecord {
+                tenant_id_hex: tenant_id_hex.to_owned(),
+                billing_email: prev
+                    .as_ref()
                     .map(|p| p.billing_email.clone())
-                    .unwrap_or_default()
-            } else {
-                record.billing_email.clone()
-            },
-            stripe_customer_id: stripe_customer_id
-                .or_else(|| prev.as_ref().and_then(|p| p.stripe_customer_id.clone())),
-            stripe_subscription_id: stripe_subscription_id
-                .or_else(|| prev.as_ref().and_then(|p| p.stripe_subscription_id.clone())),
-            tier: record.tier.clone(),
-            max_seats: record.max_seats,
-            max_repos: record.max_repos,
-            latest_license_id: record.license_id.clone(),
-        };
-        guard
-            .processed_events
-            .insert(event_id, record.license_id.clone());
-        guard
-            .customers
-            .insert(record.tenant_id_hex.clone(), customer);
-        guard.licenses.insert(record.license_id.clone(), record);
-        self.persist_locked(&guard)
+                    .unwrap_or_default(),
+                stripe_customer_id: stripe_customer_id
+                    .clone()
+                    .or_else(|| prev.as_ref().and_then(|p| p.stripe_customer_id.clone())),
+                stripe_subscription_id: stripe_subscription_id
+                    .clone()
+                    .or_else(|| prev.as_ref().and_then(|p| p.stripe_subscription_id.clone())),
+                tier: prev
+                    .as_ref()
+                    .map(|p| p.tier.clone())
+                    .unwrap_or_else(|| "team".to_owned()),
+                subscription_status: subscription_status.to_owned(),
+                max_seats: prev.as_ref().map(|p| p.max_seats).unwrap_or(0),
+                max_repos: prev.as_ref().map(|p| p.max_repos).unwrap_or(0),
+                latest_license_id: prev
+                    .as_ref()
+                    .map(|p| p.latest_license_id.clone())
+                    .unwrap_or_default(),
+            };
+            state
+                .processed_events
+                .insert(event_id.clone(), format!("status:{subscription_status}"));
+            state.customers.insert(tenant_id_hex.to_owned(), customer);
+            Ok(())
+        })
     }
 
     pub(super) fn find_customer_by_tenant(
         &self,
         tenant_id_hex: &str,
     ) -> Option<CustomerSubscriptionRecord> {
-        let guard = self
+        let mut guard = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.refresh_if_remote(&mut guard);
         guard.customers.get(tenant_id_hex).cloned()
     }
 
@@ -203,10 +337,11 @@ impl BillingStore {
         &self,
         subscription_id: &str,
     ) -> Option<CustomerSubscriptionRecord> {
-        let guard = self
+        let mut guard = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.refresh_if_remote(&mut guard);
         guard
             .customers
             .values()
@@ -218,10 +353,11 @@ impl BillingStore {
         &self,
         customer_id: &str,
     ) -> Option<CustomerSubscriptionRecord> {
-        let guard = self
+        let mut guard = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.refresh_if_remote(&mut guard);
         guard
             .customers
             .values()
@@ -230,10 +366,11 @@ impl BillingStore {
     }
 
     pub(super) fn list_licenses_for_tenant(&self, tenant_id_hex: &str) -> Vec<IssuedLicenseRecord> {
-        let guard = self
+        let mut guard = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.refresh_if_remote(&mut guard);
         let mut items: Vec<_> = guard
             .licenses
             .values()
@@ -253,17 +390,17 @@ impl BillingStore {
         tenant_id_hex: &str,
         license_id: &str,
     ) -> Option<IssuedLicenseRecord> {
-        let guard = self
+        let mut guard = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.refresh_if_remote(&mut guard);
         guard
             .licenses
             .get(license_id)
             .filter(|rec| rec.tenant_id_hex == tenant_id_hex)
             .cloned()
     }
-
     pub(super) fn check_and_record_portal_challenge_request(
         &self,
         email: &str,
@@ -276,6 +413,7 @@ impl BillingStore {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.refresh_if_remote(&mut guard);
         let purged = purge_expired_portal_state(&mut guard, now_secs, window_secs);
         if rate_limit_exceeded(
             &guard.portal_challenge_requests_by_email_secs,
@@ -287,7 +425,7 @@ impl BillingStore {
             max_requests,
         ) {
             if purged {
-                let _ = self.persist_locked(&guard);
+                let _ = self.persist_locked(&mut guard);
             }
             return Err(BillingError::RateLimited(
                 "too many portal authentication requests; please try again later".to_owned(),
@@ -304,7 +442,7 @@ impl BillingStore {
             .or_default()
             .push(now_secs);
         if purged {
-            self.persist_locked(&guard)?;
+            self.persist_locked(&mut guard)?;
         }
         Ok(())
     }
@@ -315,26 +453,20 @@ impl BillingStore {
         now_secs: u64,
         window_secs: u64,
     ) -> Result<(), BillingError> {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        purge_expired_portal_state(&mut guard, now_secs, window_secs);
-        guard
-            .portal_challenges
-            .insert(record.tenant_id_hex.clone(), record);
-        self.persist_locked(&guard)
+        self.mutate_and_persist(|state| {
+            purge_expired_portal_state(state, now_secs, window_secs);
+            state
+                .portal_challenges
+                .insert(record.tenant_id_hex.clone(), record.clone());
+            Ok(())
+        })
     }
 
     pub(super) fn remove_portal_challenge(&self, tenant_id_hex: &str) -> Result<(), BillingError> {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.portal_challenges.remove(tenant_id_hex).is_some() {
-            self.persist_locked(&guard)?;
-        }
-        Ok(())
+        self.mutate_and_persist(|state| {
+            state.portal_challenges.remove(tenant_id_hex);
+            Ok(())
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -352,6 +484,7 @@ impl BillingStore {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.refresh_if_remote(&mut guard);
         let purged = purge_expired_portal_state(&mut guard, now_secs, window_secs);
 
         if rate_limit_exceeded(
@@ -364,7 +497,7 @@ impl BillingStore {
             max_attempts_per_window,
         ) {
             if purged {
-                let _ = self.persist_locked(&guard);
+                let _ = self.persist_locked(&mut guard);
             }
             return Err(BillingError::RateLimited(
                 "too many portal authentication attempts; please try again later".to_owned(),
@@ -391,7 +524,7 @@ impl BillingStore {
         if !customer_matches {
             let _ = constant_time::verify_slices_are_equal(candidate_mac, &dummy_mac);
             if purged {
-                let _ = self.persist_locked(&guard);
+                let _ = self.persist_locked(&mut guard);
             }
             return Err(BillingError::Unauthorized(
                 PORTAL_AUTH_FAILED_MSG.to_owned(),
@@ -401,7 +534,7 @@ impl BillingStore {
         let Some(challenge) = guard.portal_challenges.get_mut(tenant_id_hex) else {
             let _ = constant_time::verify_slices_are_equal(candidate_mac, &dummy_mac);
             if purged {
-                let _ = self.persist_locked(&guard);
+                let _ = self.persist_locked(&mut guard);
             }
             return Err(BillingError::Unauthorized(
                 PORTAL_AUTH_FAILED_MSG.to_owned(),
@@ -410,7 +543,7 @@ impl BillingStore {
 
         if now_secs > challenge.expires_at_secs {
             guard.portal_challenges.remove(tenant_id_hex);
-            let _ = self.persist_locked(&guard);
+            let _ = self.persist_locked(&mut guard);
             return Err(BillingError::Unauthorized(
                 PORTAL_AUTH_FAILED_MSG.to_owned(),
             ));
@@ -422,7 +555,7 @@ impl BillingStore {
 
         if mac_ok && email_ok {
             guard.portal_challenges.remove(tenant_id_hex);
-            self.persist_locked(&guard)?;
+            self.persist_locked(&mut guard)?;
             return Ok(());
         }
 
@@ -430,22 +563,49 @@ impl BillingStore {
         if challenge.failed_attempts >= max_failed_per_challenge {
             guard.portal_challenges.remove(tenant_id_hex);
         }
-        let _ = self.persist_locked(&guard);
+        let _ = self.persist_locked(&mut guard);
         Err(BillingError::Unauthorized(
             PORTAL_AUTH_FAILED_MSG.to_owned(),
         ))
     }
 
-    fn persist_locked(&self, state: &BillingState) -> Result<(), BillingError> {
-        let Some(path) = &self.state_file else {
-            return Ok(());
-        };
-        let payload = serialize_state(state);
-        let bytes = serde_json::to_vec_pretty(&payload)
-            .map_err(|err| BillingError::Upstream(format!("encode billing state: {err}")))?;
-        write_file_atomic(path, &bytes, true)
-            .map_err(|err| BillingError::Upstream(format!("persist billing state: {err}")))
+    fn persist_locked(&self, state: &mut BillingState) -> Result<(), BillingError> {
+        match &self.backend {
+            StoreBackend::Memory => Ok(()),
+            StoreBackend::File(path) => {
+                let payload = serialize_state(state);
+                let bytes = serde_json::to_vec_pretty(&payload).map_err(|err| {
+                    BillingError::Upstream(format!("encode billing state: {err}"))
+                })?;
+                write_file_atomic(path, &bytes, true)
+                    .map_err(|err| BillingError::Upstream(format!("persist billing state: {err}")))
+            }
+            StoreBackend::Gcs(client) => {
+                let payload = serialize_state(state);
+                let bytes = serde_json::to_vec_pretty(&payload).map_err(|err| {
+                    BillingError::Upstream(format!("encode billing state: {err}"))
+                })?;
+                match client.write_state_cas(&bytes, state.gcs_generation)? {
+                    GcsWriteOutcome::Written(new_gen) => {
+                        state.gcs_generation = new_gen;
+                        Ok(())
+                    }
+                    GcsWriteOutcome::PreconditionFailed => Err(BillingError::Upstream(
+                        "GCS billing state concurrent modification conflict".to_owned(),
+                    )),
+                }
+            }
+        }
     }
+}
+
+fn copy_ephemeral_rate_limits(src: &BillingState, dst: &mut BillingState) {
+    dst.portal_challenge_requests_by_email_secs =
+        src.portal_challenge_requests_by_email_secs.clone();
+    dst.portal_challenge_requests_by_tenant_secs =
+        src.portal_challenge_requests_by_tenant_secs.clone();
+    dst.portal_auth_attempts_by_email_secs = src.portal_auth_attempts_by_email_secs.clone();
+    dst.portal_auth_attempts_by_tenant_secs = src.portal_auth_attempts_by_tenant_secs.clone();
 }
 
 fn purge_expired_portal_state(state: &mut BillingState, now_secs: u64, window_secs: u64) -> bool {
@@ -488,194 +648,10 @@ fn rate_limit_exceeded(map: &BTreeMap<String, Vec<u64>>, key: &str, max_requests
     map.get(key).is_some_and(|ts| ts.len() >= max_requests)
 }
 
-fn serialize_state(state: &BillingState) -> Value {
-    let customers: Vec<Value> = state
-        .customers
-        .values()
-        .map(|c| {
-            json!({
-                "tenant_id_hex": c.tenant_id_hex,
-                "billing_email": c.billing_email,
-                "stripe_customer_id": c.stripe_customer_id,
-                "stripe_subscription_id": c.stripe_subscription_id,
-                "tier": c.tier,
-                "max_seats": c.max_seats,
-                "max_repos": c.max_repos,
-                "latest_license_id": c.latest_license_id,
-            })
-        })
-        .collect();
-    let licenses: Vec<Value> = state
-        .licenses
-        .values()
-        .map(|l| {
-            json!({
-                "license_id": l.license_id,
-                "tenant_id_hex": l.tenant_id_hex,
-                "billing_email": l.billing_email,
-                "tier": l.tier,
-                "max_seats": l.max_seats,
-                "max_repos": l.max_repos,
-                "issued_at_ms": l.issued_at_ms,
-                "expires_at_ms": l.expires_at_ms,
-                "source_event": l.source_event,
-                "license_text": l.license_text,
-            })
-        })
-        .collect();
-    let portal_challenges: Vec<Value> = state
-        .portal_challenges
-        .values()
-        .map(|c| {
-            json!({
-                "tenant_id_hex": c.tenant_id_hex,
-                "billing_email": c.billing_email,
-                "code_mac_hex": c.code_mac_hex,
-                "issued_at_secs": c.issued_at_secs,
-                "expires_at_secs": c.expires_at_secs,
-                "failed_attempts": c.failed_attempts,
-            })
-        })
-        .collect();
-    json!({
-        "schema": "pqvcs/billing-state/v1",
-        "next_seq": state.next_seq,
-        "processed_events": state.processed_events,
-        "pilot_by_email_ms": state.pilot_by_email_ms,
-        "pilot_by_tenant_ms": state.pilot_by_tenant_ms,
-        "customers": customers,
-        "licenses": licenses,
-        "portal_challenges": portal_challenges,
-    })
-}
-
-fn load_state_file(path: &Path) -> Result<BillingState, BillingError> {
-    let bytes = fs::read(path)
-        .map_err(|err| BillingError::Upstream(format!("read billing state: {err}")))?;
-    let val: Value = serde_json::from_slice(&bytes)
-        .map_err(|err| BillingError::Upstream(format!("parse billing state: {err}")))?;
-    let mut state = BillingState {
-        next_seq: val.get("next_seq").and_then(Value::as_u64).unwrap_or(0),
-        ..BillingState::default()
-    };
-    if let Some(obj) = val.get("processed_events").and_then(Value::as_object) {
-        for (k, v) in obj {
-            if let Some(s) = v.as_str() {
-                state.processed_events.insert(k.clone(), s.to_owned());
-            }
-        }
-    }
-    if let Some(obj) = val.get("pilot_by_email_ms").and_then(Value::as_object) {
-        for (k, v) in obj {
-            if let Some(n) = v.as_u64() {
-                state.pilot_by_email_ms.insert(k.clone(), n);
-            }
-        }
-    }
-    if let Some(obj) = val.get("pilot_by_tenant_ms").and_then(Value::as_object) {
-        for (k, v) in obj {
-            if let Some(n) = v.as_u64() {
-                state.pilot_by_tenant_ms.insert(k.clone(), n);
-            }
-        }
-    }
-    if let Some(arr) = val.get("customers").and_then(Value::as_array) {
-        for item in arr {
-            if let (Some(tenant), Some(email), Some(tier), Some(latest)) = (
-                item.get("tenant_id_hex").and_then(Value::as_str),
-                item.get("billing_email").and_then(Value::as_str),
-                item.get("tier").and_then(Value::as_str),
-                item.get("latest_license_id").and_then(Value::as_str),
-            ) {
-                state.customers.insert(
-                    tenant.to_owned(),
-                    CustomerSubscriptionRecord {
-                        tenant_id_hex: tenant.to_owned(),
-                        billing_email: email.to_owned(),
-                        stripe_customer_id: item
-                            .get("stripe_customer_id")
-                            .and_then(Value::as_str)
-                            .map(ToOwned::to_owned),
-                        stripe_subscription_id: item
-                            .get("stripe_subscription_id")
-                            .and_then(Value::as_str)
-                            .map(ToOwned::to_owned),
-                        tier: tier.to_owned(),
-                        max_seats: item.get("max_seats").and_then(Value::as_u64).unwrap_or(1),
-                        max_repos: item.get("max_repos").and_then(Value::as_u64).unwrap_or(1),
-                        latest_license_id: latest.to_owned(),
-                    },
-                );
-            }
-        }
-    }
-    if let Some(arr) = val.get("licenses").and_then(Value::as_array) {
-        for item in arr {
-            if let (Some(id), Some(tenant), Some(email), Some(tier), Some(text)) = (
-                item.get("license_id").and_then(Value::as_str),
-                item.get("tenant_id_hex").and_then(Value::as_str),
-                item.get("billing_email").and_then(Value::as_str),
-                item.get("tier").and_then(Value::as_str),
-                item.get("license_text").and_then(Value::as_str),
-            ) {
-                state.licenses.insert(
-                    id.to_owned(),
-                    IssuedLicenseRecord {
-                        license_id: id.to_owned(),
-                        tenant_id_hex: tenant.to_owned(),
-                        billing_email: email.to_owned(),
-                        tier: tier.to_owned(),
-                        max_seats: item.get("max_seats").and_then(Value::as_u64).unwrap_or(1),
-                        max_repos: item.get("max_repos").and_then(Value::as_u64).unwrap_or(1),
-                        issued_at_ms: item
-                            .get("issued_at_ms")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0),
-                        expires_at_ms: item
-                            .get("expires_at_ms")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0),
-                        source_event: item
-                            .get("source_event")
-                            .and_then(Value::as_str)
-                            .unwrap_or("unknown")
-                            .to_owned(),
-                        license_text: text.to_owned(),
-                    },
-                );
-            }
-        }
-    }
-    if let Some(arr) = val.get("portal_challenges").and_then(Value::as_array) {
-        for item in arr {
-            if let (Some(tenant), Some(email), Some(mac)) = (
-                item.get("tenant_id_hex").and_then(Value::as_str),
-                item.get("billing_email").and_then(Value::as_str),
-                item.get("code_mac_hex").and_then(Value::as_str),
-            ) {
-                state.portal_challenges.insert(
-                    tenant.to_owned(),
-                    PortalChallengeRecord {
-                        tenant_id_hex: tenant.to_owned(),
-                        billing_email: email.to_owned(),
-                        code_mac_hex: mac.to_owned(),
-                        issued_at_secs: item
-                            .get("issued_at_secs")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0),
-                        expires_at_secs: item
-                            .get("expires_at_secs")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0),
-                        failed_attempts: item
-                            .get("failed_attempts")
-                            .and_then(Value::as_u64)
-                            .and_then(|v| u32::try_from(v).ok())
-                            .unwrap_or(0),
-                    },
-                );
-            }
-        }
-    }
-    Ok(state)
+fn parse_license_seq(license_id: &str) -> u64 {
+    license_id
+        .rsplit('_')
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0)
 }

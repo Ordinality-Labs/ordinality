@@ -375,10 +375,26 @@ fn handle_connection<S: StripeClient>(
                     &json!({"status": "ignored", "event_type": event_type}),
                     allowed_origin,
                 ),
+                Ok(WebhookOutcome::StatusUpdated {
+                    event_type,
+                    tenant_id_hex,
+                    subscription_status,
+                }) => write_json(
+                    stream,
+                    200,
+                    "OK",
+                    &json!({
+                        "status": "status_updated",
+                        "event_type": event_type,
+                        "tenant_id_hex": tenant_id_hex,
+                        "subscription_status": subscription_status,
+                    }),
+                    allowed_origin,
+                ),
                 Err(err) => write_billing_error(stream, &err, allowed_origin),
             }
         }
-        ("POST", "/v1/billing/portal/auth/challenge") => {
+        ("POST", "/v1/billing/portal/auth/challenge" | "/v1/portal/auth/challenge") => {
             match parse_portal_challenge_req(body).and_then(|(email, tenant)| {
                 service.request_portal_challenge(&email, &tenant, now_secs)
             }) {
@@ -396,7 +412,7 @@ fn handle_connection<S: StripeClient>(
                 Err(err) => write_billing_error(stream, &err, allowed_origin),
             }
         }
-        ("POST", "/v1/billing/portal/auth") => {
+        ("POST", "/v1/billing/portal/auth" | "/v1/portal/auth") => {
             match parse_portal_auth_req(body)
                 .and_then(|req| service.authenticate_portal_owner(req, now_secs))
             {
@@ -415,7 +431,7 @@ fn handle_connection<S: StripeClient>(
                 Err(err) => write_billing_error(stream, &err, allowed_origin),
             }
         }
-        ("POST", "/v1/billing/portal/session") => {
+        ("POST", "/v1/billing/portal/session" | "/v1/portal/session") => {
             let tok = auth_header.as_deref().unwrap_or("");
             let return_url = serde_json::from_slice::<Value>(body).ok().and_then(|v| {
                 v.get("return_url")
@@ -433,10 +449,14 @@ fn handle_connection<S: StripeClient>(
                 Err(err) => write_billing_error(stream, &err, allowed_origin),
             }
         }
-        ("GET", "/v1/billing/portal/licenses") => {
+        ("GET", "/v1/billing/portal/licenses" | "/v1/portal/licenses") => {
             let tok = auth_header.as_deref().unwrap_or("");
             match service.list_portal_licenses(tok, now_secs) {
                 Ok(items) => {
+                    let subscription_status = service
+                        .portal_subscription_status(tok, now_secs)
+                        .ok()
+                        .flatten();
                     let list: Vec<Value> = items
                         .iter()
                         .map(|r| license_record_json(r, false))
@@ -445,17 +465,26 @@ fn handle_connection<S: StripeClient>(
                         stream,
                         200,
                         "OK",
-                        &json!({"licenses": list}),
+                        &json!({
+                            "licenses": list,
+                            "subscription_status": subscription_status,
+                        }),
                         allowed_origin,
                     )
                 }
                 Err(err) => write_billing_error(stream, &err, allowed_origin),
             }
         }
-        ("GET", p) if p.starts_with("/v1/billing/portal/licenses/") && p.ends_with("/download") => {
+        ("GET", p)
+            if (p.starts_with("/v1/billing/portal/licenses/")
+                || p.starts_with("/v1/portal/licenses/"))
+                && p.ends_with("/download") =>
+        {
             let tok = auth_header.as_deref().unwrap_or("");
             let id = p
-                .trim_start_matches("/v1/billing/portal/licenses/")
+                .strip_prefix("/v1/billing/portal/licenses/")
+                .or_else(|| p.strip_prefix("/v1/portal/licenses/"))
+                .unwrap_or("")
                 .trim_end_matches("/download");
             match service.download_portal_license(tok, id, now_secs) {
                 Ok(rec) => write_text(

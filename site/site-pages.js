@@ -556,7 +556,7 @@ if (byId('license-portal')) {
   async function downloadLicense(licenseId) {
     if (!portalToken) return;
     try {
-      const res = await fetch(`${apiBase}/v1/portal/licenses/${encodeURIComponent(licenseId)}/download`, {
+      const res = await fetch(`${apiBase}/v1/billing/portal/licenses/${encodeURIComponent(licenseId)}/download`, {
         headers: { Authorization: `Bearer ${portalToken}` }
       });
       if (!res.ok) {
@@ -574,7 +574,7 @@ if (byId('license-portal')) {
     if (!portalToken) return;
     if (countPill) countPill.textContent = 'Loading...';
     try {
-      const res = await fetch(`${apiBase}/v1/portal/licenses`, {
+      const res = await fetch(`${apiBase}/v1/billing/portal/licenses`, {
         headers: { Authorization: `Bearer ${portalToken}` }
       });
       const data = await res.json().catch(() => ({}));
@@ -626,7 +626,7 @@ if (byId('license-portal')) {
   async function requestChallenge(email, tenant) {
     authStatus.textContent = 'Sending verification code...';
     try {
-      const res = await fetch(`${apiBase}/v1/portal/auth/challenge`, {
+      const res = await fetch(`${apiBase}/v1/billing/portal/auth/challenge`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, tenant_id_hex: tenant })
@@ -664,7 +664,7 @@ if (byId('license-portal')) {
     }
     authStatus.textContent = 'Verifying code...';
     try {
-      const res = await fetch(`${apiBase}/v1/portal/auth`, {
+      const res = await fetch(`${apiBase}/v1/billing/portal/auth`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -724,7 +724,7 @@ if (byId('license-portal')) {
     if (!portalToken) return;
     sessionStatus.textContent = 'Opening Stripe Customer Portal...';
     try {
-      const res = await fetch(`${apiBase}/v1/portal/session`, {
+      const res = await fetch(`${apiBase}/v1/billing/portal/session`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

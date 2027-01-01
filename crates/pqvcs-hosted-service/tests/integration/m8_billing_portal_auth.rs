@@ -606,47 +606,60 @@ fn billing_http_server_end_to_end_pilot_and_portal_download() {
         "tenant_id_hex": TENANT_KNOWN
     }))
     .unwrap();
-    let (status, _) = plain_http_request(
-        handle.addr(),
-        "POST",
-        "/v1/billing/portal/auth/challenge",
-        &[("Content-Type", "application/json")],
-        &challenge_body,
-    );
-    assert_eq!(status, 202);
-    let code = emails.take_messages()[0].1.clone();
+    for prefix in ["/v1/billing/portal", "/v1/portal"] {
+        let (status, _) = plain_http_request(
+            handle.addr(),
+            "POST",
+            &format!("{prefix}/auth/challenge"),
+            &[("Content-Type", "application/json")],
+            &challenge_body,
+        );
+        assert_eq!(status, 202);
+        let code = emails.take_messages()[0].1.clone();
 
-    let auth_body = serde_json::to_vec(&json!({
-        "email": "platform@contoso.example",
-        "tenant_id_hex": TENANT_KNOWN,
-        "challenge_code": code
-    }))
-    .unwrap();
-    let (status, auth_resp) = plain_http_request(
-        handle.addr(),
-        "POST",
-        "/v1/billing/portal/auth",
-        &[("Content-Type", "application/json")],
-        &auth_body,
-    );
-    assert_eq!(status, 200);
-    let auth_json: Value = serde_json::from_str(&auth_resp).unwrap();
-    let bearer = format!("Bearer {}", auth_json["access_token"].as_str().unwrap());
+        let auth_body = serde_json::to_vec(&json!({
+            "email": "platform@contoso.example",
+            "tenant_id_hex": TENANT_KNOWN,
+            "challenge_code": code
+        }))
+        .unwrap();
+        let (status, auth_resp) = plain_http_request(
+            handle.addr(),
+            "POST",
+            &format!("{prefix}/auth"),
+            &[("Content-Type", "application/json")],
+            &auth_body,
+        );
+        assert_eq!(status, 200);
+        let auth_json: Value = serde_json::from_str(&auth_resp).unwrap();
+        let bearer = format!("Bearer {}", auth_json["access_token"].as_str().unwrap());
 
-    let dl_path = format!("/v1/billing/portal/licenses/{license_id}/download");
-    let (status, dl_text) = plain_http_request(
-        handle.addr(),
-        "GET",
-        &dl_path,
-        &[("Authorization", &bearer)],
-        &[],
-    );
-    assert_eq!(status, 200);
-    let verified = SignedApplianceLicense::decode_text(&dl_text)
-        .expect("decode downloaded license")
-        .verify(&issuer_pub)
-        .expect("verify downloaded ML-DSA-87");
-    assert_eq!(verified.payload().max_seats, 12);
+        let (status, list_resp) = plain_http_request(
+            handle.addr(),
+            "GET",
+            &format!("{prefix}/licenses"),
+            &[("Authorization", &bearer)],
+            &[],
+        );
+        assert_eq!(status, 200);
+        let list_json: Value = serde_json::from_str(&list_resp).unwrap();
+        assert_eq!(list_json["licenses"].as_array().unwrap().len(), 1);
+
+        let dl_path = format!("{prefix}/licenses/{license_id}/download");
+        let (status, dl_text) = plain_http_request(
+            handle.addr(),
+            "GET",
+            &dl_path,
+            &[("Authorization", &bearer)],
+            &[],
+        );
+        assert_eq!(status, 200);
+        let verified = SignedApplianceLicense::decode_text(&dl_text)
+            .expect("decode downloaded license")
+            .verify(&issuer_pub)
+            .expect("verify downloaded ML-DSA-87");
+        assert_eq!(verified.payload().max_seats, 12);
+    }
 
     handle.shutdown();
 }

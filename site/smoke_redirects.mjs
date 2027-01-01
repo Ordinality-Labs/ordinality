@@ -503,7 +503,7 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
       },
       fetch: async (url, init = {}) => {
         requests.push({ url, method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null });
-        if (url.endsWith('/v1/portal/auth/challenge')) {
+        if (url.endsWith('/v1/billing/portal/auth/challenge')) {
           return {
             ok: true,
             status: 202,
@@ -513,7 +513,7 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
             })
           };
         }
-        if (url.endsWith('/v1/portal/auth')) {
+        if (url.endsWith('/v1/billing/portal/auth')) {
           return {
             ok: true,
             status: 200,
@@ -533,14 +533,14 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
     doc.getElementById('portal-auth-form').dispatchEvent(new MiniEvent('submit'));
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(requests.length, 1);
-    assert.match(requests[0].url, /\/v1\/portal\/auth\/challenge$/);
+    assert.match(requests[0].url, /\/v1\/billing\/portal\/auth\/challenge$/);
     assert.equal(doc.getElementById('portal-code-field').hidden, false);
 
     doc.getElementById('portal-code').value = 'deadbeef0123456789abcdef01234567';
     doc.getElementById('portal-auth-form').dispatchEvent(new MiniEvent('submit'));
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(requests.length, 3);
-    assert.match(requests[1].url, /\/v1\/portal\/auth$/);
+    assert.match(requests[1].url, /\/v1\/billing\/portal\/auth$/);
     assert.equal(requests[1].body.challenge_code, 'deadbeef0123456789abcdef01234567');
     assert.match(doc.getElementById('portal-auth-status').textContent, /Signed in as ops@company\.com/);
   }

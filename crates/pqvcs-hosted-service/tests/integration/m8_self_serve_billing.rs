@@ -278,6 +278,7 @@ fn stripe_checkout_webhooks_seat_expansion_and_idempotency() {
             "object": {
                 "id": "sub_acme_01",
                 "customer": "cus_acme_01",
+                "status": "active",
                 "current_period_end": now_secs + 365 * 86400,
                 "items": { "data": [{ "quantity": 30 }] },
                 "metadata": { "tenant_id_hex": TENANT_A_HEX, "max_repos": "30" }

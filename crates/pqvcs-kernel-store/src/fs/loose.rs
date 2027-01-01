@@ -335,3 +335,25 @@ pub fn materialize_decoded_sha384_dir(
     }
     Ok(dest.to_path_buf())
 }
+
+pub(super) fn fs_contains(store: &super::FsStore, id: &ObjectId) -> Result<bool, KernelError> {
+    let checked = match store.pack_cache.contains_cached_checked(id)? {
+        crate::pack_cache::CachedContains::Hit => return Ok(true),
+        crate::pack_cache::CachedContains::Miss(checked) => checked,
+    };
+    if store.loose_path_exists(&store.object_path(id))? {
+        return Ok(true);
+    }
+    store.pack_cache.contains_after_miss(id, checked.as_ref())
+}
+
+pub(super) fn fs_contains_with_snapshot(
+    store: &super::FsStore,
+    id: &ObjectId,
+    snapshot: &crate::pack_cache::PackIndexSnapshot,
+) -> Result<bool, KernelError> {
+    if snapshot.contains(id)? || store.loose_path_exists(&store.object_path(id))? {
+        return Ok(true);
+    }
+    store.pack_cache.contains_after_miss(id, Some(snapshot))
+}
