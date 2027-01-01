@@ -137,7 +137,7 @@ pub(super) fn collect_hosted_checks(repo: &Repo) -> (Vec<DoctorCheck>, LocalHost
                 .map(format_utc_ms)
                 .unwrap_or_else(|| "unknown".to_owned());
             issues.push(format!(
-                "hosted credentials for {} expired at {exp}; run 'ord hosted login' or 'ord hosted logout'",
+                "hosted credentials for {} expired at {exp}; re-authenticate with the pinned appliance or run 'ord hosted logout'",
                 escape(id.as_bytes())
             ));
         }

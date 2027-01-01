@@ -584,7 +584,7 @@ impl NestedChild {
             Self::HostedPolicyImport => "Verify and activate a signed policy release from a local file",
             Self::HostedDisableSync => "Disable the offline local transfer gate without contacting a host or changing policy or local proofs",
             Self::HostedEnableSync => "Re-enable the offline local transfer gate for the pinned enrollment without contacting a host",
-            Self::HostedLogout => "Remove local hosted mTLS credentials and clear credentials_path in the transport profile",
+            Self::HostedLogout => "Remove local hosted credentials and clear credentials_path from `.ord/hosted-transport`",
             #[cfg(feature = "hosted-client")]
             Self::HostedLogin => "Authenticate via OIDC and obtain short-lived per-user mTLS credentials from the pinned appliance",
             #[cfg(feature = "hosted-client")]
@@ -653,8 +653,8 @@ impl NestedChild {
             Self::KeyLabel => "Assign a human-readable label to a signer Key_ID",
             Self::KeyTrust => "Mark a signer key (by public key file or Key_ID) as locally trusted",
             Self::KeyUntrust => "Clear local trust for a signer Key_ID without deleting repository signer files",
-            Self::KeyBackup => "Create an encrypted, passphrase-protected backup of the active device signing key",
-            Self::KeyRestore => "Verify and restore a device signing key from an encrypted backup file",
+            Self::KeyBackup => "Write a passphrase-encrypted backup of the active device signing key",
+            Self::KeyRestore => "Restore a device signing key from a passphrase-encrypted backup after verifying its Key_ID",
             Self::RehearseInventory => "List integration candidates and their availability. Writes nothing",
             Self::RehearsePairs => "Merge every candidate onto one base, then every pair, in memory. Writes nothing",
             Self::RehearsePlan => "Run the full read-only rehearsal pipeline (pairs, bounded groups, conflict graph, and verified repair waves) in one in-memory overlay",

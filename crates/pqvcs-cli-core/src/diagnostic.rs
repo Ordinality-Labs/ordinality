@@ -811,11 +811,11 @@ pub(crate) fn format_keystore_diagnostic(error: &KeyStoreError) -> CliDiagnostic
         ),
         KeyStoreError::BackupInvalid { reason } => CliDiagnostic::with_hint(
             format!("invalid key backup: {}", escape(reason.as_bytes())),
-            "verify that the backup file was created with 'ord key backup' and is not truncated",
+            "verify that the backup file was created with 'ord key backup --output <PATH>' and is not truncated",
         ),
         KeyStoreError::BackupDecrypt => CliDiagnostic::with_hint(
             "could not decrypt key backup: wrong passphrase or tampered backup file",
-            "re-enter the exact passphrase used with 'ord key backup' and verify the backup file was not modified",
+            "re-enter the exact passphrase used with 'ord key backup --output <PATH>' and verify the backup file was not modified",
         ),
     }
 }

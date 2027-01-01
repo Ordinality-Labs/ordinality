@@ -5,7 +5,7 @@
 //! shell-history leaks) and are held in [`zeroize::Zeroizing`] buffers.
 
 use std::fmt::Write as _;
-use std::io::{self, BufRead, IsTerminal, Write as _};
+use std::io::{self, BufRead, Write as _};
 use std::path::PathBuf;
 
 use pqvcs_kernel::crypto::Profile;
@@ -191,7 +191,7 @@ fn resolve_passphrase(
         return read_passphrase_line_from_stdin(None);
     }
 
-    let interactive = io::stdin().is_terminal();
+    let interactive = ctx.stdin_is_interactive();
     let prompt = if interactive {
         Some("Enter backup passphrase: ")
     } else {

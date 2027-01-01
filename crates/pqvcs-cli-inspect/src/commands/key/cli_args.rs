@@ -470,7 +470,7 @@ impl clap::Args for KeyRestoreArgs {
             pqvcs_cli_runtime::cli_args::path("backup")
                 .required(true)
                 .value_name("BACKUP_FILE")
-                .help("Path to an encrypted device key backup file created by 'ord key backup'"),
+                .help("Path to an encrypted device key backup file created by 'ord key backup --output <PATH>'"),
         );
         cmd = cmd.arg(
             pqvcs_cli_runtime::cli_args::string("passphrase_env")

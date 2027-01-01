@@ -208,7 +208,7 @@ fn enroll_local_repo(h: &OrdHarness) -> String {
 
 #[test]
 fn hosted_status_logout_unenroll_and_doctor_bugreport_hosted_checks() {
-    let h = OrdHarness::new("hosted-auth-diag-cli");
+    let h = OrdHarness::shared("hosted-auth-diag-cli");
     ok(h.run_in_process(["init", "--no-git"]));
     let _digest = enroll_local_repo(&h);
 
