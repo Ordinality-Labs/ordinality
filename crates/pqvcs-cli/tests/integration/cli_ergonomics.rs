@@ -2,9 +2,11 @@
 //! `ord doctor`, global `--quiet`/`--verbose`, `user.name`/`user.email`
 //! preferences, and Git identity import during `ord init`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
-use pqvcs_cli_test_support::git::{git, init_git, run_ord_in_process};
+use crate::in_process_runner::run_ord_in_process;
+use pqvcs_cli_test_support::git::{git, init_git};
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 #[test]

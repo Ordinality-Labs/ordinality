@@ -3,6 +3,7 @@
 //! unchanged exit codes across `ord pr sync`, `ord pr create`, `ord pr check`,
 //! and `ord doctor` / `ord doctor --fix`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli::repo::{LockMode, Repo};
@@ -145,9 +146,8 @@ mod unix_pty_progress_tests {
     use std::ffi::OsStr;
     use std::fs;
 
-    use pqvcs_cli_test_support::git::{
-        colocated_with_two_branch_stack_bare_origin, run_ord_in_process,
-    };
+    use crate::in_process_runner::{run_ord_in_process, OrdHarnessInProcessExt};
+    use pqvcs_cli_test_support::git::colocated_with_two_branch_stack_bare_origin;
     use pqvcs_cli_test_support::{write_executable, OrdHarness, TestDir};
 
     use super::assert_no_progress_on_stderr;

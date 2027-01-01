@@ -7,11 +7,12 @@ mod unix_pr_presentation_tests {
     use std::fs;
     use std::path::PathBuf;
 
+    use crate::in_process_runner::{ok_ord_in_process, run_ord_with_env};
     use pqvcs_cli::term::strip_ansi;
     use pqvcs_cli_test_support::forge::{
         mock_forge_commands, ForgeCommandGuard, ForgeCommandOutput,
     };
-    use pqvcs_cli_test_support::git::{colocated_with_remote, ok_ord_in_process, run_ord_with_env};
+    use pqvcs_cli_test_support::git::colocated_with_remote;
     use pqvcs_cli_test_support::{stderr, stdout, write_executable, TestDir};
 
     use crate::unix_pty::run_ord_in_pty_with_env;

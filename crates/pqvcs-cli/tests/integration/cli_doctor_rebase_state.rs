@@ -2,6 +2,7 @@
 //! via `ord doctor`, `ord verify`, `ord verify --repair`, and
 //! `ord rebase --abort --force`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::path::{Path, PathBuf};
 

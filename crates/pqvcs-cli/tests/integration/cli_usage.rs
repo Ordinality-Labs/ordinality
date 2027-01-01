@@ -1,6 +1,7 @@
 //! Exit statuses that hold for every build of `ord` (Requirement 18.1): usage
 //! errors exit 2, and a command run outside any repository fails with 1.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use pqvcs_cli_test_support::OrdHarness;
 
 #[test]

@@ -1,5 +1,6 @@
 //! Integration tests for `ord diff --side-by-side` (`-y`) and `--width`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli::term::strip_ansi;

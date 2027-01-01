@@ -306,6 +306,30 @@ class ZstdPrefixTest(unittest.TestCase):
         self.assertFalse(ok_nopic)
         self.assertIn("pkg-config binary not found", msg_nopic)
 
+    def test_probe_pkg_config_falls_back_on_windows_batch_wrapper_and_timeout(self) -> None:
+        wrapper = r"C:\Strawberry\perl\bin\pkg-config.BAT"
+        tools = self.root / "native-tools"
+        tools.mkdir()
+        with mock.patch.dict(os.environ, {"PKG_CONFIG": "", "PATH": str(tools)}, clear=False), \
+                mock.patch.object(self.mod.shutil, "which", return_value=wrapper), \
+                mock.patch.object(self.mod.subprocess, "run") as run:
+            ok, msg = self.mod.probe_pkg_config(self.root)
+            self.assertFalse(ok)
+            self.assertIn("batch wrapper", msg)
+            run.assert_not_called()
+
+            native = tools / "pkg-config.exe"
+            native.write_bytes(b"")
+            run.return_value = subprocess.CompletedProcess([], 0, stdout="-lzstd", stderr="")
+            ok, msg = self.mod.probe_pkg_config(self.root)
+            self.assertTrue(ok, msg)
+            self.assertEqual(run.call_args.args[0][0], str(native))
+
+            run.side_effect = subprocess.TimeoutExpired([str(native)], 15)
+            ok, msg = self.mod.probe_pkg_config(self.root)
+            self.assertFalse(ok)
+            self.assertIn("timed out", msg)
+
     def test_cli_shim_cache_key_subcommand(self) -> None:
         gh_out = self.root / "cli_key.out"
         proc = subprocess.run(

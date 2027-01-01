@@ -1,6 +1,7 @@
 //! Regression tests for non-interactive, `ORD_NON_INTERACTIVE=1`, and
 //! `--json` interactive guards on `ord agent review` and `ord tag set`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufRead};

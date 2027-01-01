@@ -1,5 +1,6 @@
 //! CLI integration tests for `ord init` (Requirements 6.1 to 6.5, 18.1).
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli::ops::OpIndex;
@@ -10,7 +11,8 @@ use pqvcs_kernel::history::{Change, Tree};
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use pqvcs_kernel::store::ObjectStore;
 
-use pqvcs_cli_test_support::git::{git, init_git, run_ord_in_process};
+use crate::in_process_runner::run_ord_in_process;
+use pqvcs_cli_test_support::git::{git, init_git};
 use pqvcs_cli_test_support::{text, OrdHarness};
 
 fn assert_no_init_leftovers(ord: &OrdHarness) {

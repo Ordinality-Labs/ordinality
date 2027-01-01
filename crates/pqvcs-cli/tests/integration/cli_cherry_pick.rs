@@ -1,5 +1,6 @@
 //! CLI integration tests for `ord cherry-pick` (and its `ord pick` alias).
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli::keys::device_signer;

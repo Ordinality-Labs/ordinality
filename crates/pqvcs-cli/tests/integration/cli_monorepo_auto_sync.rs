@@ -6,9 +6,9 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+use crate::in_process_runner::{ok_ord_in_process as ok_ord, run_ord_in_process};
 use pqvcs_cli_test_support::git::{
-    disable_git_maintenance_at, git_executable, init_git, isolate_git, ok_ord_in_process as ok_ord,
-    run_ord_in_process,
+    disable_git_maintenance_at, git_executable, init_git, isolate_git,
 };
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
@@ -173,7 +173,7 @@ fn auto_sync_lfs_defers_output_wraps_failures_resyncs_and_skips_noop_pulls() {
 
     let run_lfs = |args: &[&str], fail: bool| -> Output {
         let fail_val = if fail { "1" } else { "0" };
-        pqvcs_cli_test_support::git::run_ord_in_process_with_env(
+        crate::in_process_runner::run_ord_in_process_with_env(
             &ord,
             &ord.work(),
             args,

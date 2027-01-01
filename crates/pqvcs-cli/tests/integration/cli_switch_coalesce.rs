@@ -6,9 +6,10 @@ mod linux_syncfs_barriers {
     use std::fs;
     use std::process::Command;
 
+    use crate::in_process_runner::ok_ord_in_process;
     use pqvcs_cli::head::{self, LocalHead};
     use pqvcs_cli::repo::{LockMode, Repo};
-    use pqvcs_cli_test_support::git::{colocated_repo, git_text, ok_ord_in_process};
+    use pqvcs_cli_test_support::git::{colocated_repo, git_text};
     use pqvcs_cli_test_support::OrdHarness;
 
     fn read_local_head(ord: &OrdHarness) -> Option<LocalHead> {

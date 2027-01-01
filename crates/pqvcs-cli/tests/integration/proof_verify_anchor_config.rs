@@ -3,7 +3,8 @@
 use std::ffi::OsStr;
 use std::fs;
 
-use pqvcs_cli_test_support::{run_in_process_in, run_in_process_with_env, TestDir};
+use crate::in_process_runner::{run_in_process_in, run_in_process_with_env};
+use pqvcs_cli_test_support::TestDir;
 
 const POSITIVE_BUNDLE: &[u8] = include_bytes!("../fixtures/positive-agent-change.ocp");
 

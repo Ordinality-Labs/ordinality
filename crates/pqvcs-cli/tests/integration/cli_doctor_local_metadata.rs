@@ -2,10 +2,10 @@
 //! `ord doctor` diagnostics on corrupt local working-copy metadata, and
 //! `ord verify --repair` local metadata repair.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
+use pqvcs_cli_test_support::{assert_ok, snapshot_tree, OrdHarness};
 use std::fs;
 use std::path::{Path, PathBuf};
-
-use pqvcs_cli_test_support::{assert_ok, snapshot_tree, OrdHarness};
 
 #[test]
 fn doctor_handles_torn_journal_and_corrupt_local_metadata_without_mutating_ord() {

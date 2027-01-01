@@ -1,5 +1,6 @@
 //! CLI integration tests for `ord undo --revision <REV>` (M9 Requirement R18 / SCRUM-352).
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -180,7 +181,7 @@ fn undo_revision_resolves_change_id_tag_and_parent_revset() {
 fn undo_revision_dry_run_is_byte_identical_in_colocated_git_repo() {
     let ord = OrdHarness::shared("undo-rev-dry-run-colocated");
     pqvcs_cli_test_support::git::init_git(&ord, "false");
-    let run_isolated = |args: &[&str]| pqvcs_cli_test_support::git::run_ord_in_process(&ord, args);
+    let run_isolated = |args: &[&str]| crate::in_process_runner::run_ord_in_process(&ord, args);
 
     assert!(run_isolated(&["init", "--git"]).status.success());
     fs::write(ord.work().join("one.txt"), b"one\n").unwrap();
@@ -525,7 +526,7 @@ fn undo_revision_refuses_existing_conflict_without_mutating_state() {
 fn undo_revision_requires_yes_off_terminal_and_respects_git_in_progress_guard() {
     let ord = OrdHarness::shared("undo-rev-guards");
     pqvcs_cli_test_support::git::init_git(&ord, "false");
-    let run_isolated = |args: &[&str]| pqvcs_cli_test_support::git::run_ord_in_process(&ord, args);
+    let run_isolated = |args: &[&str]| crate::in_process_runner::run_ord_in_process(&ord, args);
 
     assert!(run_isolated(&["init", "--git"]).status.success());
     fs::write(ord.work().join("a.txt"), b"a\n").unwrap();

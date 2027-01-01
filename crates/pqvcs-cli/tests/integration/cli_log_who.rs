@@ -3,13 +3,13 @@
 //! commands are other tasks, so each test records its Operations with
 //! `ops::record`, signed by a Device_Key kept in the test's `PQVCS_KEY_DIR`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use pqvcs_cli::keys::Signer;
-use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo, LOCK_WAIT_ENV};
+use pqvcs_cli::{keys::Signer, ops::OpIndex};
 use pqvcs_kernel::crypto::{default_composite_algorithm, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};

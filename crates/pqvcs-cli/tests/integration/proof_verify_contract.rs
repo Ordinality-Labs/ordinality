@@ -1,11 +1,13 @@
 //! M5 verifier and proof-create JSON contract integration tests.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::ffi::OsStr;
 use std::fs;
 
 use pqvcs_wire_proofs::change_proof::{self, RecordKind};
 
-use pqvcs_cli_test_support::{run_in_process_in, TestDir};
+use crate::in_process_runner::run_in_process_in;
+use pqvcs_cli_test_support::TestDir;
 
 const POSITIVE_BUNDLE: &[u8] = include_bytes!("../fixtures/positive-agent-change.ocp");
 
