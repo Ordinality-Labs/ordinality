@@ -15,6 +15,16 @@ function createTrySimulatorEngine(cliFixtures) {
     return value == null ? value : JSON.parse(JSON.stringify(value));
   }
 
+  function errorResult(cmd, err, status, diff = `error: ${err.message}`) {
+    return {
+      status,
+      statusOk: false,
+      diff,
+      json: { schema: 'ordinality.cli.v1', command: cmd, ok: false, error: { kind: err.kind, message: err.message } },
+      json_pill: 'ok: false'
+    };
+  }
+
   function createInitialRepoState() {
     return {
       branch: 'main',
@@ -142,7 +152,7 @@ function createTrySimulatorEngine(cliFixtures) {
     const positionals = [];
     let afterDoubleDash = false;
     const startIdx = (sub === 'proof' || sub === 'git' || sub === 'agent' || sub === 'config') && sub2 ? 2 : 1;
-    const takesValue = new Set(['message', 'from', 'run', 'output', 'warrant', 'trust-anchors', 'name', 'scope', 'limit']);
+    const takesValue = new Set(['message', 'from', 'run', 'output', 'warrant', 'trust-anchors', 'evaluation-time', 'name', 'scope', 'limit']);
     for (let i = startIdx; i < rest.length; i += 1) {
       const tok = rest[i];
       if (afterDoubleDash) {
@@ -207,8 +217,10 @@ function createTrySimulatorEngine(cliFixtures) {
     base.data.parent = head.revision;
     base.data.parent_prefix = head.revision.slice(0, 19);
     base.data.changes = changes.map(ch => ({ path: ch.path, kind: ch.kind }));
-    if (base.data.git) {
-      base.data.git.status = repo.colocated ? 'active' : 'off';
+    if (!repo.colocated) {
+      base.data.git = null;
+    } else if (base.data.git) {
+      base.data.git.status = 'active';
       if (base.data.git.head) {
         base.data.git.head.branch = repo.branch;
         base.data.git.head.oid = head.gitOid;
@@ -224,20 +236,26 @@ function createTrySimulatorEngine(cliFixtures) {
     };
   }
 
-  function buildDiffResult() {
+  function buildDiffResult(parsed) {
+    const flags = parsed?.flags || {};
+    const includePatch = !(flags.stat || flags['name-only'] || flags['name-status']);
     const changes = repo.workingCopyChanges;
     const fromRev = repo.revisions[0].revision;
     const toRev = changes.length === 0 ? fromRev : makeHash('sha384', repo.nextSeq);
     const toTree = makeHash('sha384', repo.nextSeq + 1);
-    const files = changes.map(ch => ({
-      path: ch.path,
-      change: ch.kind,
-      before_kind: ch.kind === 'added' ? null : 'file',
-      after_kind: ch.kind === 'deleted' ? null : 'file',
-      binary: false,
-      insertions: ch.added || 0,
-      deletions: ch.removed || 0
-    }));
+    const files = changes.map(ch => {
+      const entry = {
+        path: ch.path,
+        change: ch.kind,
+        before_kind: ch.kind === 'added' ? null : 'file',
+        after_kind: ch.kind === 'deleted' ? null : 'file',
+        binary: false,
+        insertions: ch.added || 0,
+        deletions: ch.removed || 0
+      };
+      if (includePatch) entry.patch = ch.diff || `+ (${ch.kind} ${ch.path})`;
+      return entry;
+    });
     const summary = {
       files: files.length,
       insertions: files.reduce((sum, f) => sum + f.insertions, 0),
@@ -411,17 +429,31 @@ function createTrySimulatorEngine(cliFixtures) {
         data: {
           schema: 'pqvcs/log/v1',
           mode: 'revisions',
-          revisions: slice.map((entry, idx) => ({
-            change_id: `${entry.changeId}kkkkkkkkkkkkkkkkkkkkkkkk`,
-            revision: entry.revision,
-            timestamp: entry.timestamp,
-            signer: entry.signer,
-            signer_key_id: entry.signerKeyId,
-            agent_run: entry.agentRun,
-            description: entry.description,
-            working_copy: idx === 0,
-            branches: idx === 0 && repo.colocated ? [repo.branch] : []
-          }))
+          revisions: slice.map((entry, idx) => {
+            const parentRev = repo.revisions[idx + 1]?.revision || null;
+            const effParentRev = slice[idx + 1]?.revision || null;
+            return {
+              change_id: `${entry.changeId}kkkkkkkkkkkkkkkkkkkkkkkk`,
+              revision: entry.revision,
+              parents: parentRev ? [parentRev] : [],
+              effective_parents: effParentRev ? [effParentRev] : [],
+              time: Date.parse(entry.timestamp) || 1768478400000,
+              timestamp: entry.timestamp,
+              signer: entry.signer,
+              signer_key_id: entry.signerKeyId,
+              agent_run: entry.agentRun,
+              trust: { status: 'untrusted', revocation_reason: null },
+              tag: null,
+              description: entry.description,
+              working_copy: idx === 0,
+              has_conflict: false,
+              branches: idx === 0 && repo.colocated ? [repo.branch] : [],
+              remotes: [],
+              tags: [],
+              files: null,
+              stat: null
+            };
+          })
         }
       },
       json_pill: 'ok: true'
@@ -511,24 +543,33 @@ function createTrySimulatorEngine(cliFixtures) {
 
   function runUndo(parsed) {
     const runPrefix = typeof parsed.flags.run === 'string' ? parsed.flags.run : '8f2a';
-    const dryRun = Boolean(parsed.flags['dry-run']) || !parsed.flags.yes;
+    const hasDryRun = Boolean(parsed.flags['dry-run']);
+    const hasYes = Boolean(parsed.flags.yes);
+    const isJson = Boolean(parsed.flags.json);
     const targetRun = repo.agentRuns.find(r => r.runId.startsWith(runPrefix) || r.shortId === runPrefix);
     if (!targetRun) {
-      return {
-        status: 'not found · run',
-        statusOk: false,
-        diff: `error: no recorded agent run matches prefix "${runPrefix}"`,
-        json: {
-          schema: 'ordinality.cli.v1',
-          command: 'undo',
-          ok: false,
-          error: { kind: 'unknown_run', message: `No agent run matches prefix ${runPrefix}.` }
-        },
-        json_pill: 'ok: false'
-      };
+      return errorResult(
+        'undo',
+        { kind: 'unknown_run', message: `No agent run matches prefix ${runPrefix}.` },
+        'not found · run',
+        `error: no recorded agent run matches prefix "${runPrefix}"`
+      );
     }
+    if (!hasDryRun && isJson && !hasYes) {
+      return errorResult(
+        'undo',
+        { kind: 'confirmation_required', message: 'refusing to apply without confirmation: pass --yes' },
+        'confirmation required'
+      );
+    }
+    const dryRun = hasDryRun || !hasYes;
     const alreadyUndone = targetRun.undone;
+    let appliedOpId = null;
+    let appliedWc = null;
     if (!dryRun && !alreadyUndone) {
+      const opSeq = repo.nextSeq;
+      appliedOpId = makeHash('sha384', opSeq);
+      appliedWc = makeHash('sha384', opSeq + 1);
       targetRun.undone = true;
       repo.operations += 1;
       repo.objects += 2;
@@ -537,8 +578,8 @@ function createTrySimulatorEngine(cliFixtures) {
       repo.revisions.unshift({
         rev: revLabel,
         changeId: `kxyz${repo.nextRevNum}`,
-        revision: makeHash('sha384', repo.nextSeq),
-        gitOid: makeGitOid(repo.nextSeq),
+        revision: appliedWc,
+        gitOid: makeGitOid(opSeq),
         timestamp: '2026-01-15T12:08:00Z',
         signer: 'you a1b2c3d40003',
         signerKeyId: DEVICE_KEY_ID,
@@ -551,6 +592,16 @@ function createTrySimulatorEngine(cliFixtures) {
     const base = cloneJson(cliFixtures.undo?.json) || { schema: 'ordinality.cli.v1', command: 'undo', ok: true, data: {} };
     base.data.dry_run = dryRun;
     base.data.noop = alreadyUndone;
+    base.data.op_id = null;
+    delete base.data.working_copy;
+    delete base.data.checkout;
+    if (alreadyUndone) {
+      base.data.plans = [];
+    } else if (!dryRun) {
+      base.data.op_id = appliedOpId;
+      base.data.working_copy = appliedWc;
+      base.data.checkout = { written: targetRun.changedPaths.length, removed: 0, rescued: 0, unmaterialized: 0, pending: 0 };
+    }
     return {
       status: alreadyUndone ? 'noop · already undone' : (dryRun ? 'dry-run · 1 revert' : `undone · run ${targetRun.shortId}`),
       statusOk: !dryRun,
@@ -596,18 +647,12 @@ function createTrySimulatorEngine(cliFixtures) {
       const target = parsed.positionals[0] || 'change.ocp';
       const bundle = repo.proofs.get(target);
       if (!bundle) {
-        return {
-          status: `missing · ${target}`,
-          statusOk: false,
-          diff: `proof rejected: ${target} not found in simulated workspace.\nCreate it first with: ord proof create --output ${target}`,
-          json: {
-            schema: 'ordinality.cli.v1',
-            command: 'proof verify',
-            ok: false,
-            error: { kind: 'path_not_found', message: `Proof bundle ${target} not found.` }
-          },
-          json_pill: 'ok: false'
-        };
+        return errorResult(
+          'proof verify',
+          { kind: 'path_not_found', message: `Proof bundle ${target} not found.` },
+          `missing · ${target}`,
+          `proof rejected: ${target} not found in simulated workspace.\nCreate it first with: ord proof create --output ${target}`
+        );
       }
       bundle.verified = true;
       const base = cloneJson(cliFixtures['proof-verify']?.json) || { schema: 'ordinality.cli.v1', command: 'proof verify', ok: true, data: {} };
@@ -632,35 +677,18 @@ function createTrySimulatorEngine(cliFixtures) {
     }
     if (parsed.sub2 === 'warrant') return { ...cliFixtures['proof-warrant'], statusOk: false };
     if (parsed.sub2 === 'protect') return { ...cliFixtures['proof-protect'], statusOk: false };
-    return {
-      status: 'unknown · proof',
-      statusOk: false,
-      diff: 'Supported proof subcommands: create, show, verify, warrant, protect.',
-      json: {
-        schema: 'ordinality.cli.v1',
-        command: 'proof',
-        ok: false,
-        error: { kind: 'invalid_usage', message: 'Specify a proof subcommand (create, show, verify, warrant, protect).' }
-      },
-      json_pill: 'ok: false'
-    };
+    return errorResult(
+      'proof',
+      { kind: 'invalid_usage', message: 'Specify a proof subcommand (create, show, verify, warrant, protect).' },
+      'unknown · proof',
+      'Supported proof subcommands: create, show, verify, warrant, protect.'
+    );
   }
 
   function executeCommand(rawInput) {
     const parsed = parseCommand(rawInput);
     if (parsed.error) {
-      return {
-        status: 'invalid command',
-        statusOk: false,
-        diff: parsed.error,
-        json: {
-          schema: 'ordinality.cli.v1',
-          command: 'cli',
-          ok: false,
-          error: { kind: 'invalid_usage', message: parsed.error }
-        },
-        json_pill: 'ok: false'
-      };
+      return errorResult('cli', { kind: 'invalid_usage', message: parsed.error }, 'invalid command', parsed.error);
     }
     repo.runCount += 1;
     const { sub, sub2, flags } = parsed;
@@ -674,7 +702,7 @@ function createTrySimulatorEngine(cliFixtures) {
       repo.guidedDone.add('status');
       return buildStatusResult();
     }
-    if (sub === 'diff') return buildDiffResult();
+    if (sub === 'diff') return buildDiffResult(parsed);
     if (sub === 'save') return runSave(parsed);
     if (sub === 'log') return runLog(parsed);
     if (sub === 'restore') return runRestore(parsed);
@@ -732,18 +760,12 @@ function createTrySimulatorEngine(cliFixtures) {
         };
       }
     }
-    return {
-      status: `unknown · ${sub || 'ord'}`,
-      statusOk: false,
-      diff: `Simulated browser sandbox does not implement "ord ${sub}". Try init, status, diff, save, restore, log, who, verify, agent, undo, resolve, proof, config, version, or git.`,
-      json: {
-        schema: 'ordinality.cli.v1',
-        command: sub || 'ord',
-        ok: false,
-        error: { kind: 'unsupported_in_sandbox', message: `Command "ord ${sub}" is not simulated in this browser sandbox.` }
-      },
-      json_pill: 'ok: false'
-    };
+    return errorResult(
+      sub || 'ord',
+      { kind: 'unsupported_in_sandbox', message: `Command "ord ${sub}" is not simulated in this browser sandbox.` },
+      `unknown · ${sub || 'ord'}`,
+      `Simulated browser sandbox does not implement "ord ${sub}". Try init, status, diff, save, restore, log, who, verify, agent, undo, resolve, proof, config, version, or git.`
+    );
   }
 
   return {
