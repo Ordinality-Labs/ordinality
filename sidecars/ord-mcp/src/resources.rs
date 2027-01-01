@@ -124,6 +124,19 @@ pub fn template_catalog() -> Vec<ResourceTemplate> {
     ]
 }
 
+/// Returns the read-only MCP resource URI that provides an equivalent view for `tool_name`, if any.
+pub fn resource_alternative_for_tool(tool_name: &str) -> Option<&'static str> {
+    match tool_name {
+        "ord_context" => Some(URI_CONTEXT),
+        "ord_status" => Some(URI_STATUS),
+        "ord_branch_list" => Some(URI_BRANCHES),
+        "ord_resolve_list" => Some(URI_CONFLICTS),
+        "ord_agent_policy" => Some(URI_AGENT_POLICY),
+        "ord_log" => Some(URI_LOG_RECENT),
+        _ => None,
+    }
+}
+
 fn resource_args_for_suffix(suffix: &str) -> Option<Vec<String>> {
     match suffix {
         "context" => Some(vec!["context".to_owned()]),
