@@ -326,7 +326,7 @@ fn progress_token_streams_notifications_before_final_tool_response() {
     let mut mcp = RawMcpSession::spawn(
         &ord,
         &repo,
-        &["--repo", repo.to_str().unwrap()],
+        &["--repo", repo.to_str().unwrap(), "--toolset", "inspect"],
         &[
             ("PQVCS_KEY_DIR", &key_dir_str),
             ("ORD_MCP_PROGRESS_HEARTBEAT_MS", "50"),
@@ -393,7 +393,7 @@ fn progress_token_streams_incremental_stderr_lines_from_subprocess() {
     let mut mcp = RawMcpSession::spawn(
         &fake_ord,
         &dir,
-        &["--repo", dir.to_str().unwrap()],
+        &["--repo", dir.to_str().unwrap(), "--toolset", "inspect"],
         &[("ORD_MCP_PROGRESS_HEARTBEAT_MS", "500")],
     );
 
