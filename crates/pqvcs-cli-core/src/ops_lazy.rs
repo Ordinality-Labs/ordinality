@@ -1,6 +1,7 @@
 //! Lazy full-body loading state and fast-path accessors for read-only
 //! [`crate::ops::OpIndex`].
 
+use std::collections::HashSet;
 use std::fs::File;
 use std::io;
 use std::path::PathBuf;
@@ -107,6 +108,7 @@ pub(crate) struct LazyReadOnlyIndex {
     pub(crate) tail_frames: Vec<Frame>,
     pub(crate) tail_ops: Vec<StreamedTailOp>,
     pub(crate) has_tail_undo: bool,
+    pub(crate) has_tail_run_start: bool,
     pub(crate) has_rescue_ops: bool,
     pub(crate) current_view: Option<ObjectId>,
     pub(crate) last_git_sync: Option<ObjectId>,
@@ -179,12 +181,46 @@ pub(crate) fn build_streamed_tail_op(
     })
 }
 
-/// Computes `(git_sync_count, rescue_count, last_op_unique_creator)` for the v5
-/// checkpoint header so encoder and lazy reader share the exact same lookback rule.
+/// O(1) summary fields stored in the v6 checkpoint header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HeaderSummary {
+    pub(crate) git_sync_count: u64,
+    pub(crate) rescue_count: u64,
+    pub(crate) last_op_unique_creator: bool,
+    pub(crate) has_open_agent_run: bool,
+}
+
+/// Returns whether `ops` contains any open agent run (`RUN_START` without a
+/// matching `RUN_END` or `RUN_CLOSED`).
+fn ops_have_open_agent_run(ops: &[IndexedOp]) -> bool {
+    if !ops.iter().any(|op| op.op_type == op_type::RUN_START) {
+        return false;
+    }
+    let mut ended_runs: HashSet<Option<&[u8]>> = HashSet::new();
+    let mut closed_starts: HashSet<&ObjectId> = HashSet::new();
+    for op in ops {
+        if op.op_type == op_type::RUN_END {
+            ended_runs.insert(op.run.as_deref());
+        } else if op.op_type == op_type::RUN_CLOSED
+            && let Some(start_id) = op.second_input.as_ref()
+        {
+            closed_starts.insert(start_id);
+        }
+    }
+    ops.iter().any(|op| {
+        op.op_type == op_type::RUN_START
+            && !ended_runs.contains(&op.run.as_deref())
+            && !closed_starts.contains(&op.op_id)
+    })
+}
+
+/// Computes `(git_sync_count, rescue_count, last_op_unique_creator, has_open_agent_run)`
+/// for the v6 checkpoint header so encoder and lazy reader share the exact same
+/// summary rules.
 pub(crate) fn compute_header_summary(
     index: &IndexData,
     recent_window_count: usize,
-) -> Option<(u64, u64, bool)> {
+) -> Option<HeaderSummary> {
     let git_sync_count = u64::try_from(index.git_sync_entries.len()).ok()?;
     let rescue_count = u64::try_from(
         index
@@ -209,7 +245,20 @@ pub(crate) fn compute_header_summary(
                 .iter()
                 .all(|rev| index.revision_creator.get(rev) == Some(&op.position))
     });
-    Some((git_sync_count, rescue_count, last_op_unique_creator))
+    // Compacted logs starting with `op_type::CHECKPOINT` may carry open agent
+    // runs in the checkpoint blob, so mark `has_open_agent_run = true` to force
+    // exact verification rather than ever returning a false negative.
+    let has_open_agent_run = index
+        .ops
+        .first()
+        .is_some_and(|op| op.op_type == op_type::CHECKPOINT)
+        || ops_have_open_agent_run(&index.ops);
+    Some(HeaderSummary {
+        git_sync_count,
+        rescue_count,
+        last_op_unique_creator,
+        has_open_agent_run,
+    })
 }
 
 impl LazyReadOnlyIndex {
@@ -445,6 +494,43 @@ impl OpIndex {
                 .any(|op| op.op_type == op_type::RESCUE),
             OpIndexState::Lazy(lazy) => lazy.has_rescue_ops,
         }
+    }
+
+    /// Whether the operation log contains any open agent run (`RUN_START`
+    /// without a matching `RUN_END` or `RUN_CLOSED`), including runs carried
+    /// across a leading `op_type::CHECKPOINT` boundary.
+    ///
+    /// On a lazy read-only index whose checkpoint header reports no open agent
+    /// runs and whose streamed tail contains no `RUN_START`, this returns
+    /// `false` in O(1) without hydrating the full checkpoint body.
+    pub fn has_open_agent_runs(&self) -> bool {
+        if let OpIndexState::Lazy(lazy) = &self.state
+            && !lazy.header.has_open_agent_run
+            && !lazy.has_tail_run_start
+        {
+            return false;
+        }
+        let ops = self.ops();
+        if ops_have_open_agent_run(ops) {
+            return true;
+        }
+        if ops
+            .first()
+            .is_some_and(|op| op.op_type == op_type::CHECKPOINT)
+        {
+            let Ok(Some(ckpt)) = self.checkpoint_state() else {
+                // Fail conservatively if the leading CHECKPOINT state cannot be decoded.
+                return true;
+            };
+            if ckpt.open_agent_runs.is_empty() {
+                return false;
+            }
+            return ckpt
+                .open_agent_runs
+                .iter()
+                .any(|entry| self.checkpoint_run_is_open(&entry.start_op_id));
+        }
+        false
     }
 
     /// Returns whether this read-only index observed operations beyond the
