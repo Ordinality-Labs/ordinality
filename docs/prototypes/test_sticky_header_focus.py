@@ -479,7 +479,7 @@ def _serve_site_try_page():
     control_states_css = (prototypes_dir / "control-states.css").read_text(encoding="utf-8")
     site_css = "\n".join(
         (site_dir / name).read_text(encoding="utf-8")
-        for name in ("site.css", "site-sandbox.css", "site-chart.css", "site-portal.css")
+        for name in ("site.css", "site-sandbox.css", "site-pages.css", "site-chart.css", "site-portal.css")
     ).replace('@import "./control-states.css";', "")
     try_html = (
         layout_html.replace("{{id}}", "try")
@@ -507,7 +507,7 @@ def _serve_site_try_page():
             "text/javascript; charset=utf-8",
             "\n".join(
                 (site_dir / name).read_text(encoding="utf-8")
-                for name in ("site.js", "site-widgets.js", "site-pages.js")
+                for name in ("site.js", "site-widgets.js", "site-pages.js", "site-portal.js")
             ).encode("utf-8"),
         ),
         "/assets/ordinality-icon.svg": ("image/svg+xml", (site_dir / "ordinality-icon.svg").read_bytes()),

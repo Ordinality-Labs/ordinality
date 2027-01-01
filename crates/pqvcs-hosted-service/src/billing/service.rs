@@ -14,9 +14,9 @@ use crate::license::{
 };
 
 use super::email::{PortalEmailSender, UnconfiguredPortalEmailSender};
+use super::portal_token::{compute_challenge_mac, sign_portal_token, verify_portal_token};
 use super::store::BillingStore;
 use super::stripe::{verify_stripe_webhook_signature, StripeCheckoutParams, StripeClient};
-use super::token::{compute_challenge_mac, sign_portal_token, verify_portal_token};
 use super::{
     parse_tenant_id_hex, validate_email, BillingConfig, BillingError, CheckoutRequest,
     CheckoutSessionResult, IssuedLicenseRecord, PilotTrialRequest, PortalAuthRequest,
@@ -61,7 +61,12 @@ impl<S: StripeClient> BillingService<S> {
                 "license issuer key must be ML-DSA-87".to_owned(),
             ));
         }
-        let store = BillingStore::open(config.state_file.clone(), config.gcs_store.clone())?;
+        let store = BillingStore::open_with_compaction(
+            config.state_file.clone(),
+            config.gcs_store.clone(),
+            config.journal_compact_entries,
+            config.journal_compact_bytes,
+        )?;
         Ok(Self {
             config,
             issuer_key,

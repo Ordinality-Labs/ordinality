@@ -1,4 +1,4 @@
-//! Portal session token signing/verification and challenge MAC computation.
+//! Signed HMAC-SHA256 customer portal bearer session tokens.
 
 use std::borrow::Cow;
 use std::fmt;

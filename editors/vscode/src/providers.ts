@@ -1,6 +1,6 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { formatRelativeTime, shortId } from "./formatting";
+import { shortId } from "./formatting";
 import { OrdClient, OrdClientError } from "./ordClient";
 import {
   LogFileTreeItem,
@@ -8,15 +8,23 @@ import {
   resolveProviderRepoKey,
 } from "./providerHelpers";
 import {
+  OP_SHOW_SCHEME,
+  formatOpShowDocument,
+} from "./opLogProvider";
+import {
   AgentRunSummary,
   LogRevision,
-  OpEntry,
   ResolveConflict,
   StatusChange,
   VerifyData,
 } from "./types";
 
 export { EvologTreeItem, EvologTreeProvider } from "./evologProvider";
+export {
+  OP_SHOW_SCHEME,
+  OpLogTreeItem,
+  OpLogTreeProvider,
+} from "./opLogProvider";
 export { LogFileTreeItem } from "./providerHelpers";
 
 export const REV_SCHEME = "ordinality-rev";
@@ -44,7 +52,8 @@ export class OrdinalityContentProvider
       if (
         doc.uri.scheme === REV_SCHEME ||
         doc.uri.scheme === BLAME_SCHEME ||
-        doc.uri.scheme === CONFLICT_SCHEME
+        doc.uri.scheme === CONFLICT_SCHEME ||
+        doc.uri.scheme === OP_SHOW_SCHEME
       ) {
         if (normalizedTarget) {
           const params = new URLSearchParams(doc.uri.query ?? "");
@@ -115,6 +124,18 @@ export class OrdinalityContentProvider
         return err instanceof OrdClientError
           ? err.formatForUser()
           : String(err);
+      }
+    }
+    if (uri.scheme === OP_SHOW_SCHEME) {
+      const opId = params.get("op") ?? relPath;
+      if (!opId) {
+        return "";
+      }
+      try {
+        const details = await client.opShow(opId, { stat: true, patch: true });
+        return formatOpShowDocument(details);
+      } catch (err) {
+        rethrowForUser(err);
       }
     }
     return "";
@@ -324,74 +345,6 @@ export class LogTreeProvider
       }
       const log = await client.log(50);
       return log.revisions.map((r) => new LogTreeItem(r, repoRoot));
-    } catch (err) {
-      return [errorItem(err)];
-    }
-  }
-}
-
-export class OpLogTreeItem extends vscode.TreeItem {
-  public readonly entry: OpEntry;
-  public readonly repoRoot?: string;
-
-  constructor(entry: OpEntry, repoRoot?: string) {
-    super(
-      `${shortId(entry.op_id, 10)} ${entry.op_type}${entry.undone ? " (undone)" : ""}`,
-      vscode.TreeItemCollapsibleState.None
-    );
-    this.entry = entry;
-    this.repoRoot = repoRoot;
-    this.description = `${formatRelativeTime(entry.time, entry.timestamp)} · ${entry.signer}`;
-    this.tooltip = [
-      `Op ID:     ${entry.op_id}`,
-      `Type:      ${entry.op_type}`,
-      `Time:      ${entry.timestamp}`,
-      `Signer:    ${entry.signer}`,
-      `Undone:    ${entry.undone}`,
-      entry.workload ? `Workload:  ${entry.workload}` : "",
-      entry.agent_run ? `Agent Run: ${entry.agent_run}` : "",
-      entry.created.length > 0 ? `Created:   ${entry.created.length} revision(s)` : "",
-    ]
-      .filter(Boolean)
-      .join("\n");
-    this.contextValue = "opLogEntry";
-    this.iconPath = new vscode.ThemeIcon(
-      entry.undone ? "history" : "git-commit"
-    );
-  }
-}
-
-export class OpLogTreeProvider
-  implements vscode.TreeDataProvider<vscode.TreeItem>
-{
-  private readonly onDidChangeEmitter = new vscode.EventEmitter<void>();
-  public readonly onDidChangeTreeData = this.onDidChangeEmitter.event;
-
-  constructor(
-    private readonly getClient: () => OrdClient | undefined,
-    private readonly getWorkspaceRoot?: () => string | undefined
-  ) {}
-
-  public refresh(): void {
-    this.onDidChangeEmitter.fire();
-  }
-
-  public getTreeItem(element: vscode.TreeItem): vscode.TreeItem {
-    return element;
-  }
-
-  public async getChildren(): Promise<vscode.TreeItem[]> {
-    const client = this.getClient();
-    if (!client) {
-      return [];
-    }
-    const root = this.getWorkspaceRoot?.();
-    try {
-      const res = await client.opLog(50);
-      if (res.operations.length === 0) {
-        return [new vscode.TreeItem("No operations recorded")];
-      }
-      return res.operations.map((entry) => new OpLogTreeItem(entry, root));
     } catch (err) {
       return [errorItem(err)];
     }

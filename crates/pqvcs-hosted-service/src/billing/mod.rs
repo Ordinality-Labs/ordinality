@@ -12,11 +12,13 @@
 mod email;
 mod gcs_store;
 mod http;
+mod journal;
+mod portal_challenge;
+mod portal_token;
 mod service;
 mod store;
 mod store_codec;
 mod stripe;
-mod token;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -61,6 +63,10 @@ pub(crate) const PORTAL_AUTH_FAILED_MSG: &str =
 /// Uniform 202 message returned on portal challenge initiation regardless of tenant existence.
 pub(crate) const PORTAL_CHALLENGE_ACCEPTED_MSG: &str =
     "If the email and tenant ID match a billing account, a verification code has been sent.";
+/// Default number of appended journal records before compacting into a snapshot.
+pub(crate) const DEFAULT_JOURNAL_COMPACT_ENTRIES: usize = 1024;
+/// Default appended journal size in bytes (4 MiB) before compacting into a snapshot.
+pub(crate) const DEFAULT_JOURNAL_COMPACT_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Free/consumer email domains rejected for automated Pilot work-email issuance.
 const CONSUMER_EMAIL_DOMAINS: &[&str] = &[
@@ -111,6 +117,10 @@ pub struct BillingConfig {
     pub portal_challenge_max_requests_per_window: usize,
     /// Maximum portal auth verification attempts per email or tenant per window.
     pub portal_auth_max_attempts_per_window: usize,
+    /// Compact the sibling journal into an atomic snapshot after this many appended entries (`0` disables entry-count trigger).
+    pub journal_compact_entries: usize,
+    /// Compact the sibling journal into an atomic snapshot after this many appended bytes (`0` disables byte-size trigger).
+    pub journal_compact_bytes: u64,
 }
 
 impl BillingConfig {
@@ -137,6 +147,8 @@ impl BillingConfig {
             portal_challenge_max_requests_per_window:
                 DEFAULT_PORTAL_CHALLENGE_MAX_REQUESTS_PER_WINDOW,
             portal_auth_max_attempts_per_window: DEFAULT_PORTAL_AUTH_MAX_ATTEMPTS_PER_WINDOW,
+            journal_compact_entries: DEFAULT_JOURNAL_COMPACT_ENTRIES,
+            journal_compact_bytes: DEFAULT_JOURNAL_COMPACT_BYTES,
         }
     }
 }

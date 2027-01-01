@@ -32,7 +32,8 @@ mod windows_acl;
 pub use error::KeyStoreError;
 pub use file::{
     device_entry_name, durability_marker_name, Created, DeviceKeyDirEnvStatus, DeviceKeyDirSource,
-    KeyStore, RotatedKey, DEVICE_KEY_DIR_VAR, DEVICE_KEY_DIR_VARS, LEGACY_DEVICE_KEY_DIR_VAR,
+    KeyStore, RestoredKey, RotatedKey, DEVICE_KEY_DIR_VAR, DEVICE_KEY_DIR_VARS, KEY_BACKUP_SCHEMA,
+    LEGACY_DEVICE_KEY_DIR_VAR,
 };
 pub use signer::{
     CloudKmsSigner, KeyUri, OsKeychainSigner, Pkcs11Signer, SignerBackend, SignerBackendKind,

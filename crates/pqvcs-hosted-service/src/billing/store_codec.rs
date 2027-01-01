@@ -1,4 +1,5 @@
-//! JSON serialization and deserialization for persistent [`BillingState`].
+//! JSON serialization and deserialization for persistent [`BillingState`]
+//! and compacted [`BillingSnapshot`] files.
 
 use std::fs;
 use std::path::Path;
@@ -6,11 +7,12 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use super::gcs_store::GcsStateClient;
-use super::store::BillingState;
-use super::{BillingError, CustomerSubscriptionRecord, IssuedLicenseRecord, PortalChallengeRecord};
+use super::journal::{license_from_json, license_to_json};
+use super::store::{BillingSnapshot, BillingState};
+use super::{BillingError, CustomerSubscriptionRecord, PortalChallengeRecord};
 
-pub(super) fn serialize_state(state: &BillingState) -> Value {
-    let customers: Vec<Value> = state
+pub(super) fn serialize_snapshot(snapshot: &BillingSnapshot) -> Value {
+    let customers: Vec<Value> = snapshot
         .customers
         .values()
         .map(|c| {
@@ -27,25 +29,8 @@ pub(super) fn serialize_state(state: &BillingState) -> Value {
             })
         })
         .collect();
-    let licenses: Vec<Value> = state
-        .licenses
-        .values()
-        .map(|l| {
-            json!({
-                "license_id": l.license_id,
-                "tenant_id_hex": l.tenant_id_hex,
-                "billing_email": l.billing_email,
-                "tier": l.tier,
-                "max_seats": l.max_seats,
-                "max_repos": l.max_repos,
-                "issued_at_ms": l.issued_at_ms,
-                "expires_at_ms": l.expires_at_ms,
-                "source_event": l.source_event,
-                "license_text": l.license_text,
-            })
-        })
-        .collect();
-    let portal_challenges: Vec<Value> = state
+    let licenses: Vec<Value> = snapshot.licenses.values().map(license_to_json).collect();
+    let portal_challenges: Vec<Value> = snapshot
         .portal_challenges
         .values()
         .map(|c| {
@@ -61,10 +46,10 @@ pub(super) fn serialize_state(state: &BillingState) -> Value {
         .collect();
     json!({
         "schema": "pqvcs/billing-state/v1",
-        "next_seq": state.next_seq,
-        "processed_events": state.processed_events,
-        "pilot_by_email_ms": state.pilot_by_email_ms,
-        "pilot_by_tenant_ms": state.pilot_by_tenant_ms,
+        "next_seq": snapshot.next_seq,
+        "processed_events": snapshot.processed_events,
+        "pilot_by_email_ms": snapshot.pilot_by_email_ms,
+        "pilot_by_tenant_ms": snapshot.pilot_by_tenant_ms,
         "customers": customers,
         "licenses": licenses,
         "portal_challenges": portal_challenges,
@@ -91,10 +76,8 @@ pub(super) fn load_state_file(path: &Path) -> Result<BillingState, BillingError>
 fn deserialize_state(bytes: &[u8]) -> Result<BillingState, BillingError> {
     let val: Value = serde_json::from_slice(bytes)
         .map_err(|err| BillingError::Upstream(format!("parse billing state: {err}")))?;
-    let mut state = BillingState {
-        next_seq: val.get("next_seq").and_then(Value::as_u64).unwrap_or(0),
-        ..BillingState::default()
-    };
+    let mut state = BillingState::default();
+    state.next_seq = val.get("next_seq").and_then(Value::as_u64).unwrap_or(0);
     if let Some(obj) = val.get("processed_events").and_then(Value::as_object) {
         for (k, v) in obj {
             if let Some(s) = v.as_str() {
@@ -124,67 +107,34 @@ fn deserialize_state(bytes: &[u8]) -> Result<BillingState, BillingError> {
                 item.get("tier").and_then(Value::as_str),
                 item.get("latest_license_id").and_then(Value::as_str),
             ) {
-                state.customers.insert(
-                    tenant.to_owned(),
-                    CustomerSubscriptionRecord {
-                        tenant_id_hex: tenant.to_owned(),
-                        billing_email: email.to_owned(),
-                        stripe_customer_id: item
-                            .get("stripe_customer_id")
-                            .and_then(Value::as_str)
-                            .map(ToOwned::to_owned),
-                        stripe_subscription_id: item
-                            .get("stripe_subscription_id")
-                            .and_then(Value::as_str)
-                            .map(ToOwned::to_owned),
-                        tier: tier.to_owned(),
-                        subscription_status: item
-                            .get("subscription_status")
-                            .and_then(Value::as_str)
-                            .unwrap_or("active")
-                            .to_owned(),
-                        max_seats: item.get("max_seats").and_then(Value::as_u64).unwrap_or(1),
-                        max_repos: item.get("max_repos").and_then(Value::as_u64).unwrap_or(1),
-                        latest_license_id: latest.to_owned(),
-                    },
-                );
+                state.upsert_customer(CustomerSubscriptionRecord {
+                    tenant_id_hex: tenant.to_owned(),
+                    billing_email: email.to_owned(),
+                    stripe_customer_id: item
+                        .get("stripe_customer_id")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned),
+                    stripe_subscription_id: item
+                        .get("stripe_subscription_id")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned),
+                    tier: tier.to_owned(),
+                    subscription_status: item
+                        .get("subscription_status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("active")
+                        .to_owned(),
+                    max_seats: item.get("max_seats").and_then(Value::as_u64).unwrap_or(1),
+                    max_repos: item.get("max_repos").and_then(Value::as_u64).unwrap_or(1),
+                    latest_license_id: latest.to_owned(),
+                });
             }
         }
     }
     if let Some(arr) = val.get("licenses").and_then(Value::as_array) {
         for item in arr {
-            if let (Some(id), Some(tenant), Some(email), Some(tier), Some(text)) = (
-                item.get("license_id").and_then(Value::as_str),
-                item.get("tenant_id_hex").and_then(Value::as_str),
-                item.get("billing_email").and_then(Value::as_str),
-                item.get("tier").and_then(Value::as_str),
-                item.get("license_text").and_then(Value::as_str),
-            ) {
-                state.licenses.insert(
-                    id.to_owned(),
-                    IssuedLicenseRecord {
-                        license_id: id.to_owned(),
-                        tenant_id_hex: tenant.to_owned(),
-                        billing_email: email.to_owned(),
-                        tier: tier.to_owned(),
-                        max_seats: item.get("max_seats").and_then(Value::as_u64).unwrap_or(1),
-                        max_repos: item.get("max_repos").and_then(Value::as_u64).unwrap_or(1),
-                        issued_at_ms: item
-                            .get("issued_at_ms")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0),
-                        expires_at_ms: item
-                            .get("expires_at_ms")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0),
-                        source_event: item
-                            .get("source_event")
-                            .and_then(Value::as_str)
-                            .unwrap_or("unknown")
-                            .to_owned(),
-                        license_text: text.to_owned(),
-                    },
-                );
+            if let Some(rec) = license_from_json(item) {
+                state.upsert_license(rec);
             }
         }
     }
