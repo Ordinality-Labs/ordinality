@@ -8,7 +8,8 @@ use crate::config::ConfigLoadResult;
 use crate::keymap::Action;
 use crate::modal::{ActiveModal, ConfirmAction, ConfirmModal, PromptAction, TextPromptModal};
 use crate::model::{short_id, RestoreData, SquashData};
-use crate::ui_diff::hunk_line_offsets;
+use crate::ui_diff::{build_selected_diff_patch_lines, hunk_line_offsets, hunk_row_offsets};
+use crate::ui_modals::wrapped_lines_rows;
 use crate::worker::RequestKind;
 
 const MAX_PREVIEW_DIFF_LINES: usize = 120;
@@ -67,6 +68,91 @@ impl App {
             .collect()
     }
 
+    /// Returns the inner text width of the right-hand pane from the latest layout
+    /// cache, defaulting to 80 columns before the first frame is drawn.
+    pub(crate) fn diff_right_pane_inner_width(&self) -> u16 {
+        self.mouse
+            .layout
+            .borrow()
+            .right_pane
+            .map_or(80, |r| r.width.saturating_sub(2).max(1))
+    }
+
+    /// Returns 0-based row offsets for `@@` hunk headers in the selected diff file,
+    /// using wrapped visual rows when `wrap_code` is enabled and logical lines otherwise.
+    pub(crate) fn diff_hunk_row_offsets(&self) -> Vec<u16> {
+        let Some(patch) = self.selected_diff_file().and_then(|f| f.patch.as_deref()) else {
+            return Vec::new();
+        };
+        if !self.wrap_code {
+            return hunk_line_offsets(patch);
+        }
+        let styled_lines = build_selected_diff_patch_lines(self, &self.theme);
+        hunk_row_offsets(
+            patch,
+            &styled_lines,
+            true,
+            self.diff_right_pane_inner_width(),
+        )
+    }
+
+    /// Computes the vertical scroll ceiling for the selected diff file in the
+    /// current wrap mode.
+    fn diff_max_scroll_for_current_mode(&self) -> u16 {
+        if self.active_tab == Tab::Diff
+            && let Some(cached) = self.cached_pane_max_scroll(PaneFocus::Right)
+        {
+            return cached;
+        }
+        let total_rows = if self.wrap_code {
+            let styled_lines = build_selected_diff_patch_lines(self, &self.theme);
+            wrapped_lines_rows(&styled_lines, self.diff_right_pane_inner_width())
+        } else {
+            self.selected_diff_file()
+                .and_then(|file| file.patch.as_deref())
+                .map_or(1, |patch| patch.lines().count().max(1))
+        };
+        let viewport = usize::from(self.viewport_height.get().max(1));
+        u16::try_from(total_rows.saturating_sub(viewport)).unwrap_or(u16::MAX)
+    }
+
+    /// Aligns `diff_focused_hunk` with the hunk currently visible in the diff viewport.
+    pub(crate) fn sync_diff_focused_hunk_to_scroll(&mut self) {
+        if self.active_tab != Tab::Diff {
+            return;
+        }
+        let offsets = self.diff_hunk_row_offsets();
+        if offsets.is_empty() {
+            self.diff_focused_hunk = 0;
+            return;
+        }
+        let view_start = self.diff_scroll;
+        let view_end = view_start.saturating_add(self.viewport_height.get().max(1));
+        let target_idx = offsets
+            .iter()
+            .position(|&off| off >= view_start && off < view_end)
+            .or_else(|| offsets.iter().rposition(|&off| off <= view_start))
+            .unwrap_or(0);
+        self.diff_focused_hunk = target_idx;
+    }
+
+    /// Recomputes and clamps `diff_scroll` to the focused hunk row after `wrap_code` changes.
+    pub(crate) fn resync_diff_scroll_after_wrap_toggle(&mut self) {
+        if self.active_tab != Tab::Diff {
+            return;
+        }
+        let offsets = self.diff_hunk_row_offsets();
+        let max_scroll = self.diff_max_scroll_for_current_mode();
+        if offsets.is_empty() {
+            self.diff_focused_hunk = 0;
+            self.diff_scroll = self.diff_scroll.min(max_scroll);
+            return;
+        }
+        let focused_idx = self.diff_focused_hunk.min(offsets.len() - 1);
+        self.diff_focused_hunk = focused_idx;
+        self.diff_scroll = offsets[focused_idx].min(max_scroll);
+    }
+
     /// Toggles selection of the currently focused hunk in `Tab::Diff`.
     pub fn toggle_focused_diff_hunk(&mut self) {
         let Some(path) = self.selected_diff_file().map(|f| f.path.clone()) else {
@@ -88,12 +174,13 @@ impl App {
         if entry.is_empty() {
             self.diff_selected_hunks.remove(&path);
         }
-        if let Some(patch) = self.selected_diff_file().and_then(|f| f.patch.as_deref()) {
-            let offsets = hunk_line_offsets(patch);
-            if let Some(&hunk_offset) = offsets.get(hunk_num.saturating_sub(1))
-                && self.diff_scroll < hunk_offset
-            {
-                self.diff_scroll = hunk_offset;
+        let offsets = self.diff_hunk_row_offsets();
+        if let Some(&hunk_offset) = offsets.get(hunk_num.saturating_sub(1)) {
+            let view_start = self.diff_scroll;
+            let view_end = view_start.saturating_add(self.viewport_height.get().max(1));
+            if hunk_offset < view_start || hunk_offset >= view_end {
+                let max_scroll = self.diff_max_scroll_for_current_mode();
+                self.diff_scroll = hunk_offset.min(max_scroll);
             }
         }
         let total = self.selected_hunk_count();
@@ -113,34 +200,26 @@ impl App {
 
     /// Advances focus to the next hunk in the selected diff file and scrolls to it.
     pub fn focus_next_diff_hunk(&mut self) {
-        let Some(patch) = self.selected_diff_file().and_then(|f| f.patch.as_deref()) else {
-            return;
-        };
-        let offsets = hunk_line_offsets(patch);
+        let offsets = self.diff_hunk_row_offsets();
         if offsets.is_empty() {
             return;
         }
-        let target_idx = offsets
-            .iter()
-            .position(|&off| off > self.diff_scroll)
-            .unwrap_or(offsets.len() - 1);
+        let last_idx = offsets.len() - 1;
+        let current = self.diff_focused_hunk.min(last_idx);
+        let target_idx = current.saturating_add(1).min(last_idx);
         self.diff_focused_hunk = target_idx;
         self.diff_scroll = offsets[target_idx];
     }
 
     /// Moves focus to the previous hunk in the selected diff file and scrolls to it.
     pub fn focus_prev_diff_hunk(&mut self) {
-        let Some(patch) = self.selected_diff_file().and_then(|f| f.patch.as_deref()) else {
-            return;
-        };
-        let offsets = hunk_line_offsets(patch);
+        let offsets = self.diff_hunk_row_offsets();
         if offsets.is_empty() {
             return;
         }
-        let target_idx = offsets
-            .iter()
-            .rposition(|&off| off < self.diff_scroll)
-            .unwrap_or(0);
+        let last_idx = offsets.len() - 1;
+        let current = self.diff_focused_hunk.min(last_idx);
+        let target_idx = current.saturating_sub(1);
         self.diff_focused_hunk = target_idx;
         self.diff_scroll = offsets[target_idx];
     }
