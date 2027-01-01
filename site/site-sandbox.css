@@ -471,6 +471,7 @@
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  min-width: 0;
   padding: var(--space-4) var(--space-4);
   background: var(--surface);
   border-right: 1px solid var(--hairline);
@@ -545,6 +546,7 @@
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  min-width: 0;
   gap: var(--space-3);
   padding: var(--space-4) var(--space-4);
   background: var(--panel);
@@ -585,6 +587,7 @@
   padding: var(--space-3) var(--space-4);
   font: .78rem/1.55 var(--font-mono);
   color: var(--ink-secondary);
+  overflow-wrap: break-word;
 }
 .sandbox-lens-panel .lens-head {
   font-size: var(--text-sm);
@@ -605,6 +608,7 @@
   padding: var(--space-3) var(--space-4);
   font: .8rem/1.55 var(--font-mono);
   color: var(--ink-muted);
+  overflow-wrap: break-word;
 }
 .sandbox-cli .cli-cmd { color: var(--cobalt); font-weight: 600 }
 .sandbox-cli .cli-val { color: var(--ink) }
@@ -693,10 +697,10 @@
 
 /* Responsive Breakpoints (ordered wide -> narrow to preserve mobile nav cascade) */
 @media (max-width: 60rem) {
-  .hero-split { grid-template-columns: 1fr }
-  .sandbox-grid { grid-template-columns: 1fr }
+  .hero-split { grid-template-columns: minmax(0, 1fr) }
+  .sandbox-grid { grid-template-columns: minmax(0, 1fr) }
   .sandbox-history { border-right: 0; border-bottom: 1px solid var(--hairline) }
-  .try-sandbox-output { grid-template-columns: 1fr }
+  .try-sandbox-output { grid-template-columns: minmax(0, 1fr) }
 }
 
 @media (max-width: 54rem) {
@@ -714,9 +718,9 @@
   nav ul { flex-wrap: wrap; justify-content: flex-start; gap: 0 var(--space-5); font-size: var(--text-base) }
   nav a { min-width: 2.75rem; min-height: 2.75rem }
   .copy { min-width: 2.75rem; min-height: 2.75rem }
-  .split { grid-template-columns: 1fr; gap: var(--space-7) }
+  .split { grid-template-columns: minmax(0, 1fr); gap: var(--space-7) }
   .workflow-intro { flex-direction: column; align-items: flex-start; gap: var(--space-3) }
-  .overview-grid { grid-template-columns: 1fr }
+  .overview-grid { grid-template-columns: minmax(0, 1fr) }
   .overview-grid article + article { border-left: 0; border-top: 1px solid var(--hairline) }
   .proof-file { width: 100% }
   footer .fine { gap: var(--space-2) var(--space-5); justify-content: flex-start; font-size: var(--text-md) }
@@ -724,7 +728,7 @@
 }
 
 @media (max-width: 44rem) {
-  .limitations dl div { grid-template-columns: 1fr; gap: var(--space-1-5) }
+  .limitations dl div { grid-template-columns: minmax(0, 1fr); gap: var(--space-1-5) }
 }
 
 @media (max-width: 38rem) {

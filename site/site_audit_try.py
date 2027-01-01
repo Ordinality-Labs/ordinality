@@ -706,6 +706,50 @@ def audit_copy_and_snippets(site_dir: Path) -> list[str]:
         errors.append("site/site.js: selectSystem does not support comma-separated data-system values")
     if "copyTarget" not in js_text:
         errors.append("site/site.js: clipboard controller missing data-copy-target support")
+    if "code.step-code, pre > code" not in js_text:
+        errors.append("site/site.js: clipboard controller missing hardened 'code.step-code, pre > code' fallback lookup")
+
+    copy_containers = {"snippet", "fixture-card", "probe-readout", "reference-example", "try-output-pane", "example", "step-row"}
+
+    class _CopyBlockParser(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.stack: list[tuple[str, set[str], list[bool], list[dict[str, str]]]] = []
+            self.containers: list[tuple[list[bool], list[dict[str, str]]]] = []
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            tag_l = tag.lower()
+            attr_map = {k.lower(): (v or "") for k, v in attrs}
+            classes = set(attr_map.get("class", "").split())
+            if tag_l == "code":
+                is_cmd = ("step-code" in classes) or (bool(self.stack) and self.stack[-1][0] == "pre")
+                for _, anc_cls, codes, _ in self.stack:
+                    if anc_cls & copy_containers:
+                        codes.append(is_cmd)
+            if "copy" in classes:
+                for _, anc_cls, _, copies in reversed(self.stack):
+                    if anc_cls & copy_containers:
+                        copies.append(attr_map)
+                        break
+            if tag_l not in _HTML_VOID_ELEMENTS:
+                self.stack.append((tag_l, classes, [], []))
+        def handle_endtag(self, tag: str) -> None:
+            tag_l = tag.lower()
+            for idx in range(len(self.stack) - 1, -1, -1):
+                if self.stack[idx][0] == tag_l:
+                    for _, cls, codes, copies in self.stack[idx:]:
+                        if (cls & copy_containers) and copies:
+                            self.containers.append((codes, copies))
+                    del self.stack[idx:]
+                    break
+    for html_path in sorted(site_dir.glob("*.html")):
+        parser = _CopyBlockParser()
+        parser.feed(html_path.read_text(encoding="utf-8"))
+        for codes, copies in parser.containers:
+            if any(codes) and not codes[0]:
+                for copy_attrs in copies:
+                    if not copy_attrs.get("data-copy-target", "").strip():
+                        label = copy_attrs.get("aria-label") or "(unlabeled .copy)"
+                        errors.append(f"site/{html_path.name}: fallback .copy button {label!r} places inline <code> ahead of command target without data-copy-target")
 
     return errors
 
