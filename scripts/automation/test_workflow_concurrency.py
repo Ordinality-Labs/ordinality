@@ -53,7 +53,7 @@ MAIN_PUSH_SERIALIZED_WORKFLOW_ALLOWLIST: frozenset[str] = frozenset(
         "pages.yml", "site-deploy.yml",
         "repro.yml",
         "ruleset-drift.yml",
-        "storefront-drift.yml",
+        "storefront-drift.yml", "wif-vars-drift.yml",
     }
 )
 

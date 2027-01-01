@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -785,6 +787,13 @@ class SiteAuditTests(unittest.TestCase):
                 any("site/site.js" in e and "'SCOPE_VIOLATION'" in e for e in errors),
                 errors,
             )
+
+    def test_main_json_flag_emits_valid_json_report(self) -> None:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(site_audit.main(["--skip-build", "--json"]), 0)
+        report = json.loads(buf.getvalue())
+        self.assertTrue(report["passed"] and "docs_links" in report["checks"])
 
 
 if __name__ == "__main__":

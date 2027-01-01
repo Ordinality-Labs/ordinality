@@ -21,5 +21,7 @@
 #[cfg(feature = "pkcs11")]
 pub mod pkcs11;
 pub mod win_cred;
+#[cfg(windows)]
+pub mod win_dll;
 pub mod win_fd;
 pub mod win_shell;

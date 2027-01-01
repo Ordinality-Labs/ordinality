@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::{flush_dir, Repo};
+#[cfg(target_os = "linux")]
+use pqvcs_kernel::atomic_rename::is_syncfs_unsupported;
 use pqvcs_kernel::hash::ObjectId;
 
 #[cfg(any(unix, test))]
@@ -289,14 +291,7 @@ pub(in crate::wc::checkout) fn finalize_coalesced(
                 // post-Barrier 3 View decode and `.ord/wc-rev` read.
                 return Ok((report, next, cached_trees));
             }
-            Err(err)
-                if matches!(
-                    err.raw_os_error(),
-                    Some(code)
-                        if code == rustix::io::Errno::NOSYS.raw_os_error()
-                            || code == rustix::io::Errno::PERM.raw_os_error()
-                ) =>
-            {
+            Err(err) if is_syncfs_unsupported(&err) => {
                 // Fall through to `flush_surviving_dirs_fallback` before
                 // syncing and committing `.ord/wc-state`, `.ord/head`, and
                 // removing `.ord/checkout-pending`.

@@ -3,6 +3,8 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use crate::test_dir::TestDir;
+#[cfg(target_os = "linux")]
+use pqvcs_kernel::atomic_rename::is_syncfs_unsupported;
 use pqvcs_kernel::atomic_rename::{
     atomic_publish_file, atomic_publish_file_with, is_busy_error, is_busy_error_parts,
     rename_with_retry, rename_with_retry_for_platform, rename_with_retry_using, sync_dir,
@@ -321,4 +323,26 @@ fn atomic_publish_options_default_uses_sync_all_and_builder_sets_sync_modes() {
         atomic_publish_file(&target, payload.as_bytes(), opts).unwrap();
         assert_eq!(fs::read(&target).unwrap(), payload.as_bytes());
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn is_syncfs_unsupported_matches_enosys_and_eperm_only() {
+    assert!(is_syncfs_unsupported(&io::Error::from_raw_os_error(
+        libc::ENOSYS
+    )));
+    assert!(is_syncfs_unsupported(&io::Error::from_raw_os_error(
+        libc::EPERM
+    )));
+
+    assert!(!is_syncfs_unsupported(&io::Error::from_raw_os_error(
+        libc::EINVAL
+    )));
+    assert!(!is_syncfs_unsupported(&io::Error::from_raw_os_error(
+        libc::EIO
+    )));
+    assert!(!is_syncfs_unsupported(&io::Error::from(
+        io::ErrorKind::PermissionDenied
+    )));
+    assert!(!is_syncfs_unsupported(&io::Error::other("non-os error")));
 }

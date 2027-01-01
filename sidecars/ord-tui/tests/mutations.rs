@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use crossterm::event::KeyCode;
 
+use common::client::branch_list;
 use common::input::{send_key, type_text};
 use common::process::{run_ord, setup_repo_with_initial_commit};
 use common::render::render_safe_at;
@@ -35,7 +36,7 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
 
     // Modify file.txt and refresh
     fs::write(repo.join("file.txt"), "base line\nchanged line\n").expect("modify file");
-    app.refresh_all();
+    app.invalidate_and_refresh_active();
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert_eq!(app.status.changes.len(), 1);
 
@@ -67,7 +68,7 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
 
     // 3. Save prompt: test Backspace, Esc cancellation (zero mutations), then real Save
     fs::write(repo.join("file.txt"), "base line\nsaved v2\n").expect("write v2");
-    app.refresh_all();
+    app.invalidate_and_refresh_active();
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     send_key(&mut app, KeyCode::Char('s'));
     assert!(matches!(app.modal, Some(ActiveModal::TextPrompt(_))));
@@ -92,7 +93,7 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
             .revisions
             .iter()
             .any(|r| r.description.contains("second commit")),
-        "refresh_all should mark Log dirty so visiting it loads newly saved commit"
+        "invalidate_and_refresh_active should mark Log dirty so visiting it loads newly saved commit"
     );
 
     // 4. Describe on Log tab (pre-populated with existing description, empty rejected)
@@ -217,7 +218,7 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
     send_key(&mut app, KeyCode::Enter);
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(app.modal.is_none());
-    let branches = app.client.branch_list().expect("branch list");
+    let branches = branch_list(&app.client).expect("branch list");
     assert!(branches.branches.iter().any(|b| b.name == "feature"));
 
     // 2. Switch to 'feature' via 'c' picker -> dry-run confirm -> 'y'
@@ -248,7 +249,7 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
     send_key(&mut app, KeyCode::Char('y'));
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(app.modal.is_none());
-    let branches = app.client.branch_list().expect("branch list after switch");
+    let branches = branch_list(&app.client).expect("branch list after switch");
     assert_eq!(branches.head.branch.as_deref(), Some("feature"));
 
     // 3. Make two commits on feature, squash second into first via 'S' on Log tab
@@ -256,7 +257,7 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
     app.client.save("feat part 1", false).expect("save part 1");
     fs::write(repo.join("feat.txt"), "part 1\npart 2\n").expect("write feat 2");
     app.client.save("feat part 2", false).expect("save part 2");
-    app.refresh_all();
+    app.invalidate_and_refresh_active();
     assert!(app.wait_for_idle(Duration::from_secs(15)));
 
     app.select_tab(Tab::Log);
@@ -355,7 +356,7 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
     // 6. Switch back to 'main' with uncommitted edits -> opens Carry/Discard strategy picker -> dry-run -> confirm
     fs::write(repo.join("dirty.txt"), "uncommitted\n").expect("write dirty.txt");
     app.select_tab(Tab::Status);
-    app.refresh_all();
+    app.invalidate_and_refresh_active();
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(!app.status.changes.is_empty());
     send_key(&mut app, KeyCode::Char('c'));
@@ -389,10 +390,7 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
     send_key(&mut app, KeyCode::Char('y'));
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(app.modal.is_none());
-    let branches = app
-        .client
-        .branch_list()
-        .expect("branch list after switch to main");
+    let branches = branch_list(&app.client).expect("branch list after switch to main");
     assert_eq!(branches.head.branch.as_deref(), Some("main"));
 
     // 7. Now delete non-active branch 'feature' via 'D' picker -> confirm -> 'y'
@@ -417,7 +415,7 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
     send_key(&mut app, KeyCode::Char('y'));
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(app.modal.is_none());
-    let branches = app.client.branch_list().expect("branch list after delete");
+    let branches = branch_list(&app.client).expect("branch list after delete");
     assert!(!branches.branches.iter().any(|b| b.name == "feature"));
 
     let _ = fs::remove_dir_all(&base);
@@ -518,7 +516,7 @@ fn conflict_resolution_take_and_mark_resolved_workflow() {
 
     // 2. Undo the resolution so the conflict returns, then edit file cleanly and resolve via 'm' (--mark-resolved)
     app.client.undo(false).expect("undo resolve");
-    app.refresh_all();
+    app.invalidate_and_refresh_active();
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert_eq!(app.conflicts.conflicts.len(), 1);
     fs::write(repo.join("file.txt"), "manually merged version\n").expect("write manual merge");

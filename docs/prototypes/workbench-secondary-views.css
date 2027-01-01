@@ -447,3 +447,61 @@
 .proof-create-form[hidden] {
   display: none;
 }
+
+/* ── 8. Co-located Target Size & Responsive Reflow (workbench-views chunk) ───── */
+
+#view-key-trust-blame .key-select-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--target-size-min, 24px);
+}
+
+@media (max-width: 960px) {
+  .al-workbench-grid,
+  .lifecycle-split,
+  .lifecycle-inputs-row,
+  .hosted-sync-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .al-workbench-grid {
+    min-height: auto;
+    overflow: visible;
+  }
+
+  .al-workbench-grid > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  #view-action-log .left-rail,
+  #view-action-log .center-stream {
+    border-right: none;
+    border-bottom: 1px solid var(--hairline);
+    overflow-y: visible;
+  }
+
+  #view-action-log .right-inspector {
+    overflow-y: visible;
+  }
+}
+
+@media (max-width: 640px) {
+  #view-action-log .left-rail,
+  #view-action-log .center-stream,
+  #view-action-log .right-inspector {
+    padding: var(--space-3);
+  }
+
+  #view-action-log .tree-indent-1 {
+    padding-left: var(--space-2);
+  }
+
+  #view-action-log .tree-indent-2 {
+    padding-left: var(--space-4);
+  }
+
+  #view-action-log .checklist-row dd {
+    text-align: left;
+  }
+}

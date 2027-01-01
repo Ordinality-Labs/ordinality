@@ -38,6 +38,7 @@
     "onCommand:ordinality.stash",
     "onCommand:ordinality.abandon",
     "onCommand:ordinality.toggleInlineBlame",
+    "onCommand:ordinality.remoteMenu",
     "onCommand:ordinality.gitSync",
     "onCommand:ordinality.gitFetch",
     "onCommand:ordinality.gitPull",
@@ -344,6 +345,11 @@
         "icon": "$(comment)"
       },
       {
+        "command": "ordinality.remoteMenu",
+        "title": "Ordinality: Git Remote & Sync Menu",
+        "icon": "$(sync)"
+      },
+      {
         "command": "ordinality.gitSync",
         "title": "Ordinality: Sync Git Bridge",
         "icon": "$(sync)"
@@ -529,32 +535,7 @@
         {
           "command": "ordinality.stash",
           "when": "scmProvider == ordinality",
-          "group": "2_history@5"
-        },
-        {
-          "command": "ordinality.abandon",
-          "when": "scmProvider == ordinality",
-          "group": "2_history@6"
-        },
-        {
-          "command": "ordinality.merge",
-          "when": "scmProvider == ordinality",
-          "group": "2_history@7"
-        },
-        {
-          "command": "ordinality.split",
-          "when": "scmProvider == ordinality",
-          "group": "2_history@8"
-        },
-        {
-          "command": "ordinality.revert",
-          "when": "scmProvider == ordinality",
-          "group": "2_history@9"
-        },
-        {
-          "command": "ordinality.clean",
-          "when": "scmProvider == ordinality",
-          "group": "2_history@10"
+          "group": "2_history@3"
         },
         {
           "command": "ordinality.gitFetch",
@@ -572,24 +553,14 @@
           "group": "3_remote@3"
         },
         {
-          "command": "ordinality.gitPull",
+          "command": "ordinality.gitPush",
           "when": "scmProvider == ordinality",
           "group": "3_remote@4"
         },
         {
-          "command": "ordinality.gitPush",
-          "when": "scmProvider == ordinality",
-          "group": "3_remote@5"
-        },
-        {
           "command": "ordinality.gitSync",
           "when": "scmProvider == ordinality",
-          "group": "3_remote@6"
-        },
-        {
-          "command": "ordinality.gitColocate",
-          "when": "scmProvider == ordinality",
-          "group": "3_remote@7"
+          "group": "3_remote@5"
         }
       ],
       "scm/resourceState/context": [

@@ -1,10 +1,9 @@
-use std::collections::BTreeMap;
-
 use pqvcs_server_error::error::StorageFailure;
 use pqvcs_server_foundation::rec_codec::{put_id, HashAlg, TypedId};
 use pqvcs_server_foundation::storage::{
     FenceToken, PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata, StoragePath,
 };
+use pqvcs_server_foundation_test_support::MockFloorFs;
 use pqvcs_server_hosted_lifecycle::physical_disposal::{
     validate_journal, CopyAcknowledgementSigner, CopyDisposalRequest, DisposalRecord,
     ObjectFenceHold, PhysicalDisposalError, PhysicalDisposalFs, PhysicalDisposalStore,
@@ -109,53 +108,30 @@ impl NativeHasher for TestHasher {
     }
 }
 
-#[derive(Debug, Clone)]
-struct MemoryEntry {
-    bytes: Vec<u8>,
-    generation: u64,
-    fence: FenceToken,
-}
+#[derive(Debug, Default)]
+struct DisposalFs(MockFloorFs);
 
-#[derive(Debug, Clone)]
-struct MemoryDisposalFs {
-    files: BTreeMap<StoragePath, MemoryEntry>,
-    max_object_bytes: usize,
-    next_generation: u64,
-    next_fence: u64,
-    fail_sync_dir_once: Option<StoragePath>,
-}
-
-impl MemoryDisposalFs {
+impl DisposalFs {
     fn new(max_object_bytes: usize) -> Self {
-        Self {
-            files: BTreeMap::new(),
-            max_object_bytes,
-            next_generation: 1,
-            next_fence: 1,
-            fail_sync_dir_once: None,
-        }
-    }
-
-    fn alloc_receipt(&mut self) -> PublishReceipt {
-        let generation = self.next_generation;
-        let fence = FenceToken::new(self.next_fence);
-        self.next_generation += 1;
-        self.next_fence += 1;
-        PublishReceipt { generation, fence }
+        let mut inner = MockFloorFs::new();
+        inner.max_read_bytes = Some(65_536);
+        inner.max_object_bytes = Some(max_object_bytes);
+        inner.eof_out_of_range = true;
+        Self(inner)
     }
 
     fn file_len(&self, path: &StoragePath) -> Option<usize> {
-        self.files.get(path).map(|entry| entry.bytes.len())
+        self.0.file_len(path)
     }
 }
 
-impl StorageFs for MemoryDisposalFs {
+impl StorageFs for DisposalFs {
     fn max_read_bytes(&self) -> usize {
-        65_536
+        self.0.max_read_bytes()
     }
 
     fn max_object_bytes(&self) -> usize {
-        self.max_object_bytes
+        self.0.max_object_bytes()
     }
 
     fn read_at(
@@ -164,28 +140,15 @@ impl StorageFs for MemoryDisposalFs {
         offset: u64,
         buf: &mut [u8],
     ) -> Result<usize, StorageFailure> {
-        let entry = self.files.get(path).ok_or(StorageFailure::NotFound)?;
-        let start = usize::try_from(offset).map_err(|_| StorageFailure::OutOfRange)?;
-        if start >= entry.bytes.len() {
-            return Err(StorageFailure::OutOfRange);
-        }
-        let available = &entry.bytes[start..];
-        let count = available.len().min(buf.len());
-        buf[..count].copy_from_slice(&available[..count]);
-        Ok(count)
+        self.0.read_at(path, offset, buf)
     }
 
     fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
-        let entry = self.files.get(path).ok_or(StorageFailure::NotFound)?;
-        Ok(StorageObjectMetadata {
-            generation: entry.generation,
-            fence: entry.fence,
-        })
+        self.0.stat(path)
     }
 
     fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
-        self.publish(path, bytes, PublishMode::NoReplace)?;
-        Ok(())
+        self.0.create_exclusive(path, bytes)
     }
 
     fn publish(
@@ -194,61 +157,29 @@ impl StorageFs for MemoryDisposalFs {
         bytes: &[u8],
         mode: PublishMode,
     ) -> Result<PublishReceipt, StorageFailure> {
-        if bytes.len() > self.max_object_bytes {
-            return Err(StorageFailure::BoundsExceeded);
-        }
-        match mode {
-            PublishMode::NoReplace => {
-                if self.files.contains_key(path) {
-                    return Err(StorageFailure::AlreadyExists);
-                }
-            }
-            PublishMode::ReplaceExpected { generation, fence } => {
-                let current = self.files.get(path).ok_or(StorageFailure::NotFound)?;
-                if current.generation != generation || current.fence != fence {
-                    return Err(StorageFailure::FenceMismatch {
-                        expected: fence.get(),
-                        actual: current.fence.get(),
-                    });
-                }
-            }
-        }
-        let receipt = self.alloc_receipt();
-        self.files.insert(
-            path.clone(),
-            MemoryEntry {
-                bytes: bytes.to_vec(),
-                generation: receipt.generation,
-                fence: receipt.fence,
-            },
-        );
-        Ok(receipt)
+        self.0.publish(path, bytes, mode)
     }
 
     fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
-        if self.fail_sync_dir_once.as_ref() == Some(path) {
-            self.fail_sync_dir_once = None;
-            return Err(StorageFailure::Timeout);
-        }
-        Ok(())
+        self.0.sync_dir(path)
     }
 }
 
-impl PhysicalDisposalFs for MemoryDisposalFs {
+impl PhysicalDisposalFs for DisposalFs {
     fn unlink_expected(
         &mut self,
         path: &StoragePath,
         generation: u64,
         fence: FenceToken,
     ) -> Result<(), StorageFailure> {
-        let current = self.files.get(path).ok_or(StorageFailure::NotFound)?;
-        if current.generation != generation || current.fence != fence {
+        let (_, cur_gen, cur_fence) = self.0.objects.get(path).ok_or(StorageFailure::NotFound)?;
+        if *cur_gen != generation || *cur_fence != fence.get() {
             return Err(StorageFailure::FenceMismatch {
                 expected: fence.get(),
-                actual: current.fence.get(),
+                actual: *cur_fence,
             });
         }
-        self.files.remove(path);
+        self.0.objects.remove(path);
         Ok(())
     }
 }
@@ -291,7 +222,7 @@ fn phase2_witness_for_alg(alg: HashAlg) -> SyncedTombstone {
     };
 
     let tombstone_path = StoragePath::parse(b"authority/tombstone.log").expect("tombstone path");
-    let mut store = TombstoneStore::new(MemoryDisposalFs::new(64 * 1024), tombstone_path, alg)
+    let mut store = TombstoneStore::new(DisposalFs::new(64 * 1024), tombstone_path, alg)
         .expect("tombstone store");
     let empty = store.initialize(&hasher).expect("init tombstone");
     let pins = |tip| TombstoneReplayPins {
@@ -326,11 +257,11 @@ fn max_outcome_frame_len_matches_worst_case_encoded_frame_across_paths_and_algs(
         for raw_copy_path in copy_paths {
             let copy_path = StoragePath::parse(raw_copy_path).expect("copy path");
             let run_sync_pending_recovery = |max_object_bytes: usize| {
-                let mut fs = MemoryDisposalFs::new(max_object_bytes);
+                let mut fs = DisposalFs::new(max_object_bytes);
                 fs.create_exclusive(&copy_path, b"copy bytes")
                     .expect("seed copy");
                 let copy_meta = fs.stat(&copy_path).expect("copy metadata");
-                fs.fail_sync_dir_once = Some(copy_path.parent());
+                fs.0.fail_sync_dir_once = Some((copy_path.parent(), StorageFailure::Timeout));
                 let mut store =
                     PhysicalDisposalStore::new(fs, journal_path.clone()).expect("disposal store");
                 let make_request = || CopyDisposalRequest {
