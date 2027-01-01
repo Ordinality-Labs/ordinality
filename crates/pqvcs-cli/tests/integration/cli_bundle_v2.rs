@@ -10,7 +10,7 @@ use pqvcs_kernel::artifact::{ArtifactDigest, Claims, SignatureFile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
 
-use pqvcs_cli_test_support::git::{colocated_with_save_repo, git_ok};
+use pqvcs_cli_test_support::git::{airgapped_bundle_pair, colocated_with_save_repo, git_ok};
 use pqvcs_cli_test_support::{ok_output as ok, stdout, with_write_repo, OrdHarness};
 
 fn copy_dir_recursive(src: &Path, dst: &Path) {
@@ -61,14 +61,7 @@ fn snapshot_ord_without_wc_state(root: &Path) -> BTreeSet<(PathBuf, u64)> {
 }
 
 fn setup_pair_with_shared_base(prefix: &str) -> (OrdHarness, OrdHarness) {
-    let alice = OrdHarness::new(&format!("{prefix}-alice"));
-    ok(alice.run_in_process(["init", "--no-git"]));
-    fs::write(alice.work().join("base.txt"), "base content\n").unwrap();
-    ok(alice.run_in_process(["save", "-m", "base"]));
-
-    let bob = OrdHarness::new(&format!("{prefix}-bob"));
-    copy_dir_recursive(&alice.work(), &bob.work());
-    (alice, bob)
+    airgapped_bundle_pair(prefix)
 }
 
 fn extract_json_str(json: &str, key: &str) -> String {

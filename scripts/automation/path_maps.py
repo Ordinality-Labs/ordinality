@@ -575,6 +575,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/scip_index_helper.py": ("test_stitch_loop_sync_hardening",),
     "scripts/automation/verify_wif_github_vars.py": ("test_verify_wif_github_vars",),
     "scripts/generate_try_fixtures.py": ("test_site_try_smoke",),
+    "scripts/try_fixtures_workflow.py": ("test_site_try_smoke",),
     "scripts/site_try_smoke.py": ("test_site_try_smoke",),
     "site/docs.html": ("test_site_try_smoke", "test_site_audit"),
     "site/try.html": ("test_site_try_smoke", "test_site_audit"),
@@ -627,6 +628,15 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/naming_guard_pre_push_test.py": ("test_naming_guard",),
     "scripts/automation/naming_guard_regex_test.py": ("test_naming_guard",),
     "scripts/automation/githooks_posix_shim.py": (
+        *GITHOOKS_MODULES,
+        "test_check_ps1",
+        "test_githooks_zero_diff",
+        "test_docs_static_scope",
+        "test_naming_guard",
+        "test_run_tests",
+        "test_worker_overlap",
+    ),
+    "scripts/automation/githooks_warm_python.py": (
         *GITHOOKS_MODULES,
         "test_check_ps1",
         "test_githooks_zero_diff",

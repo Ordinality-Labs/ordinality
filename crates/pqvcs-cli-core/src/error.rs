@@ -642,6 +642,14 @@ pub enum CliError {
         /// Deterministic non-zero exit status.
         exit_code: u8,
     },
+    /// A `diff` run that already printed its output and exits with a
+    /// non-zero contract status (for example, 1 for `--exit-code` when
+    /// differences exist or 2 for `--check` when hygiene issues are found).
+    #[error("diff exited with status {exit_code}")]
+    DiffExit {
+        /// Diff contract exit status.
+        exit_code: u8,
+    },
     /// A signed history bundle operation (`ord bundle`) failed.
     #[error("bundle error: {0}")]
     Bundle(String),

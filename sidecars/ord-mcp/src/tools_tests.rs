@@ -24,7 +24,7 @@ const OPEN_WORLD_TOOLS: &[&str] = &[
 #[test]
 fn catalog_contains_expected_read_and_write_tools_with_valid_schemas() {
     let tools = catalog();
-    assert_eq!(tools.len(), 71);
+    assert_eq!(tools.len(), 72);
 
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
     let unique: HashSet<&str> = names.iter().copied().collect();
@@ -59,6 +59,7 @@ fn catalog_contains_expected_read_and_write_tools_with_valid_schemas() {
         "ord_bisect_run",
         "ord_bisect_reset",
         "ord_doctor",
+        "ord_doctor_fix",
         "ord_verify",
         "ord_proof_show",
         "ord_resolve_list",

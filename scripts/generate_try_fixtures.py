@@ -28,10 +28,24 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
+try:
+    from scripts.try_fixtures_workflow import (
+        FIXED_WORKFLOW_TAMPER_OFFSETS,
+        _rewrite_scope_ocp,
+        generate_workflow_proof_fixtures as _generate_workflow_proof_fixtures_impl,
+    )
+except ImportError:
+    from try_fixtures_workflow import (
+        FIXED_WORKFLOW_TAMPER_OFFSETS,
+        _rewrite_scope_ocp,
+        generate_workflow_proof_fixtures as _generate_workflow_proof_fixtures_impl,
+    )
+
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_TRY_HTML = ROOT / "site" / "try.html"
 DEFAULT_METADATA_RS = ROOT / "crates" / "pqvcs-cli" / "src" / "cli" / "metadata.rs"
 DEFAULT_OUTPUT = ROOT / "site" / "try-fixtures.generated.json"
+DEFAULT_WORKFLOW_OUTPUT = ROOT / "site" / "workflow-proof-fixtures.generated.json"
 
 FIXED_TIMESTAMP_ISO = "2026-01-15T12:00:00Z"
 FIXED_TIMESTAMP_MS = 1768478400000
@@ -644,14 +658,49 @@ def format_fixtures_json(fixtures: dict[str, dict[str, Any]]) -> str:
     return json.dumps(fixtures, indent=2, ensure_ascii=False) + "\n"
 
 
+def generate_workflow_proof_fixtures(ord_bin: Path) -> dict[str, dict[str, Any]]:
+    """Run real `ord proof verify --json` for /how-it-works/ valid, tamper, and scope scenarios."""
+    return _generate_workflow_proof_fixtures_impl(
+        ord_bin,
+        normalizer_cls=_Normalizer,
+        build_env=_build_env,
+        parse_cli_json=_parse_cli_json,
+        run_cmd=_run_cmd,
+        fixed_timestamp_ms=FIXED_TIMESTAMP_MS,
+    )
+
+
+def _write_or_check(path: Path, rendered: str, *, check: bool, ord_arg: str, label: str) -> int:
+    if check:
+        if not path.is_file():
+            print(f"error: generated fixture file missing: {path}", file=sys.stderr)
+            return 1
+        existing = path.read_text(encoding="utf-8")
+        if existing != rendered:
+            sys.stderr.writelines(
+                difflib.unified_diff(
+                    existing.splitlines(keepends=True), rendered.splitlines(keepends=True),
+                    fromfile=str(path), tofile="<freshly generated>",
+                )
+            )
+            print(f"\nerror: {path} is out of date; regenerate with:\n  python3 scripts/generate_try_fixtures.py --ord {ord_arg}", file=sys.stderr)
+            return 1
+        print(f"Verified {label} in {path} match real ord output.")
+        return 0
+    path.write_text(rendered, encoding="utf-8")
+    print(f"Generated {label} at {path}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Generate or verify deterministic /try/ CLI fixtures from real `ord` outputs."
+        description="Generate or verify deterministic /try/ and /how-it-works/ CLI fixtures from real `ord` outputs."
     )
     parser.add_argument("--ord", default=os.environ.get("ORD", "target/debug/ord"))
     parser.add_argument("--try-html", type=Path, default=DEFAULT_TRY_HTML)
     parser.add_argument("--metadata-rs", type=Path, default=DEFAULT_METADATA_RS)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--workflow-output", type=Path, default=DEFAULT_WORKFLOW_OUTPUT)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args(argv)
 
@@ -661,34 +710,14 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     fixtures = generate_fixtures(ord_bin, try_html=args.try_html, metadata_rs=args.metadata_rs)
-    rendered = format_fixtures_json(fixtures)
-
-    if args.check:
-        if not args.output.is_file():
-            print(f"error: generated fixture file missing: {args.output}", file=sys.stderr)
-            return 1
-        existing = args.output.read_text(encoding="utf-8")
-        if existing != rendered:
-            sys.stderr.writelines(
-                difflib.unified_diff(
-                    existing.splitlines(keepends=True),
-                    rendered.splitlines(keepends=True),
-                    fromfile=str(args.output),
-                    tofile="<freshly generated>",
-                )
-            )
-            print(
-                f"\nerror: {args.output} is out of date; regenerate with:\n"
-                f"  python3 scripts/generate_try_fixtures.py --ord {args.ord}",
-                file=sys.stderr,
-            )
-            return 1
-        print(f"Verified {len(fixtures)} /try/ CLI fixtures in {args.output} match real ord output.")
-        return 0
-
-    args.output.write_text(rendered, encoding="utf-8")
-    print(f"Generated {len(fixtures)} /try/ CLI fixtures at {args.output}")
-    return 0
+    rc_try = _write_or_check(
+        args.output, format_fixtures_json(fixtures), check=args.check, ord_arg=args.ord, label=f"{len(fixtures)} /try/ CLI fixtures"
+    )
+    wf_fixtures = generate_workflow_proof_fixtures(ord_bin)
+    rc_wf = _write_or_check(
+        args.workflow_output, format_fixtures_json(wf_fixtures), check=args.check, ord_arg=args.ord, label="6 /how-it-works/ proof fixtures"
+    )
+    return 0 if (rc_try == 0 and rc_wf == 0) else 1
 
 
 if __name__ == "__main__":

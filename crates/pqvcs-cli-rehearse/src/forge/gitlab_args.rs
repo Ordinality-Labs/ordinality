@@ -273,13 +273,13 @@ pub(crate) fn build_review_args(target: &ForgeTarget, request: &ReviewRequest) -
     if let Some(id) = request.unresolve.as_deref() {
         return build_discussion_resolve_args(target, request.number, id, false);
     }
-    if let (Some(path), Some(line)) = (request.path.as_deref(), request.line) {
+    if let Some(first) = request.resolved_comments().first() {
         return build_inline_discussion_args(
             target,
             request.number,
-            path,
-            line,
-            request.body.as_deref().unwrap_or_default(),
+            &first.path,
+            first.line,
+            &first.body,
         );
     }
     match request.action {

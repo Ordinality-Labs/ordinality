@@ -133,6 +133,7 @@
     "site/**/*.woff2",
     "site/ordinality-icon.svg",
     "site/try-fixtures.generated.json",
+    "site/workflow-proof-fixtures.generated.json",
     "NOTICE",
     "site/site_audit*.py",
     "site/live_audit.py",
