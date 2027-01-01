@@ -123,11 +123,31 @@
   width: 100%;
   min-height: 2.35rem;
   padding: var(--space-2) var(--space-2-5);
-  border: 1px solid var(--hairline-strong, var(--hairline));
+  border: 1px solid var(--control-border);
   border-radius: var(--radius-sm);
   background: var(--panel);
   color: var(--ink);
   font: 400 var(--text-base)/1.3 var(--font-sans);
+}
+.form-field input[type="text"]:hover:not(:disabled),
+.form-field input[type="email"]:hover:not(:disabled),
+.form-field input[type="number"]:hover:not(:disabled) {
+  border-color: var(--control-border-hover);
+}
+.form-field input[type="text"]:focus-visible,
+.form-field input[type="email"]:focus-visible,
+.form-field input[type="number"]:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  border-color: var(--cobalt);
+}
+.form-field input[type="text"]:disabled,
+.form-field input[type="email"]:disabled,
+.form-field input[type="number"]:disabled {
+  background: var(--control-disabled-bg);
+  color: var(--control-disabled-fg);
+  border-color: var(--control-disabled-border);
+  cursor: not-allowed;
 }
 .range-pair {
   display: grid;
@@ -185,6 +205,10 @@
   gap: var(--space-3);
 }
 .portal-table-wrap { overflow-x: auto }
+.portal-table-wrap:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+}
 .portal-table {
   width: 100%;
   border-collapse: collapse;
@@ -235,4 +259,8 @@
   .configurator-grid,
   .portal-grid,
   .form-row { grid-template-columns: 1fr }
+}
+@media (max-width: 36rem) {
+  .pricing-grid,
+  .form-field-split { grid-template-columns: 1fr }
 }
