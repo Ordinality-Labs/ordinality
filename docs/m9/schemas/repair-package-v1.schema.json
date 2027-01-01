@@ -134,7 +134,8 @@
               "type": "array",
               "items": {"$ref": "#/$defs/head_digest"}
             },
-            "rehearsal_sha384": {"type": ["string", "null"]}
+            "rehearsal_sha384": {"type": ["string", "null"]},
+            "resolution_bundle_sha384": {"type": "string", "pattern": "^sha384:[0-9a-f]{96}$"}
           }
         }
       }
