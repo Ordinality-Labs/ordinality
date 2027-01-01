@@ -757,3 +757,4 @@ fn enforce_trust_policy_handles_fail_on_revoked_and_trusted_only_combinations() 
 }
 
 mod batch;
+mod tags;
