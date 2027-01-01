@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use super::package_codec::{decode_archive_package, decode_export_package, encode_archive_package};
 use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader, RecordError};
@@ -240,6 +241,7 @@ fn decode_state_snapshot_v2(bytes: &[u8]) -> Result<HostedArchiveService, Hosted
                     expires_at_ms,
                     receipt,
                     state,
+                    closure_roots: OnceLock::new(),
                 },
             )
             .is_some()
@@ -374,6 +376,7 @@ fn decode_state_snapshot_v1(bytes: &[u8]) -> Result<HostedArchiveService, Hosted
                     expires_at_ms: proof.expires_at_ms,
                     receipt,
                     state,
+                    closure_roots: OnceLock::new(),
                 },
             )
             .is_some()

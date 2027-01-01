@@ -16,6 +16,11 @@ impl OutputBuffer {
         Self::default()
     }
 
+    /// Wraps a caller-supplied shared byte buffer.
+    pub fn from_shared(bytes: Arc<Mutex<Vec<u8>>>) -> Self {
+        Self { bytes }
+    }
+
     /// Returns a cloned handle to the underlying shared capture buffer.
     pub fn shared_buffer(&self) -> Arc<Mutex<Vec<u8>>> {
         Arc::clone(&self.bytes)

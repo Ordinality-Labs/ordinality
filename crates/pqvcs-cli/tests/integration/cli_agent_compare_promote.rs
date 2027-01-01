@@ -340,11 +340,13 @@ fn compare_secondary_workspace_runs_diverged_bases_and_promote_winner() {
         "expected diff to resolve ws-b's output tree: {stdout}"
     );
 
-    // Promote run B (from ws-b) into default workspace with --save -m and --discard run A.
+    // Promote run B (from ws-b) into default workspace with --force (discarding
+    // run A's conflicting lib.rs edit), --save -m, and --discard run A.
     let prom_out = ord.run_in_process([
         "agent",
         "promote",
         &run_b[..8],
+        "--force",
         "--save",
         "-m",
         "Adopt ws-b winner",
@@ -400,11 +402,12 @@ fn promote_dry_run_save_discard_and_oplog_preservation() {
     let ord_before = ord_dir_snapshot(&ord);
     let ops_before = read_ops(&ord);
 
-    // 1. Dry-run preview (human + JSON) leaves .ord/ and working copy untouched.
+    // 1. Dry-run preview (human + JSON) with --force leaves .ord/ and working copy untouched.
     let dry_human = ord.run_in_process([
         "agent",
         "promote",
         &run_a[..8],
+        "--force",
         "--dry-run",
         "--save",
         "-m",
@@ -422,6 +425,7 @@ fn promote_dry_run_save_discard_and_oplog_preservation() {
         "agent",
         "promote",
         &run_a[..8],
+        "--force",
         "--dry-run",
         "--save",
         "-m",
@@ -444,11 +448,12 @@ fn promote_dry_run_save_discard_and_oplog_preservation() {
         "losing attempt\n"
     );
 
-    // 2. Real promote with --save -m "Winner" --discard <run_b> --json.
+    // 2. Real promote with --force --save -m "Winner" --discard <run_b> --json.
     let prom = ord.run_in_process([
         "agent",
         "promote",
         &run_a[..8],
+        "--force",
         "--save",
         "-m",
         "Winner",

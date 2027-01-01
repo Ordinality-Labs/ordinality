@@ -17,7 +17,10 @@ try:
         discover_prototype_files,
         is_core_view_covered,
     )
-    from docs.prototypes.prototype_dag_viewer_audit import audit_html_dag_viewer
+    from docs.prototypes.prototype_dag_viewer_audit import (
+        audit_html_dag_viewer,
+        audit_html_rehearse_viewer,
+    )
     from docs.prototypes.prototype_content_audit import (
         audit_cli_commands,
         audit_distribution_honesty,
@@ -34,7 +37,10 @@ except ModuleNotFoundError:
         discover_prototype_files,
         is_core_view_covered,
     )
-    from prototype_dag_viewer_audit import audit_html_dag_viewer  # type: ignore[import-not-found,no-redef]
+    from prototype_dag_viewer_audit import (  # type: ignore[import-not-found,no-redef]
+        audit_html_dag_viewer,
+        audit_html_rehearse_viewer,
+    )
     from prototype_content_audit import (  # type: ignore[import-not-found,no-redef]
         audit_cli_commands,
         audit_distribution_honesty,
@@ -343,6 +349,58 @@ class PrototypeAuditParityTest(unittest.TestCase):
             self.assertIn(".shortcut-guide must declare max-height and overflow-y: auto", joined_a11y)
             self.assertIn("grid-template-rows: 1fr 260px", joined_a11y)
             self.assertIn("overflow: visible", joined_a11y)
+
+    def test_html_rehearse_viewer_audit_passes_shipped_sources_and_rejects_regressions(self) -> None:
+        shipped = audit_html_rehearse_viewer(SUITE_CLUTTER_PATTERNS)
+        self.assertTrue(shipped["passed"], shipped)
+        self.assertEqual(shipped["clutter_count"], 0)
+        self.assertEqual(shipped["rgba_count"], 0)
+        self.assertEqual(shipped["focus_error_count"], 0)
+        self.assertEqual(shipped["contrast_error_count"], 0)
+        self.assertEqual(shipped["token_error_count"], 0)
+        self.assertEqual(shipped["aria_error_count"], 0)
+        self.assertEqual(shipped["a11y_error_count"], 0)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            bad_styles = tmp / "styles.rs"
+            bad_views = tmp / "script_views.rs"
+            bad_core = tmp / "script_core.rs"
+            bad_html = tmp / "html_export.rs"
+            bad_styles.write_text(
+                'pub(super) const CSS: &str = r#"\n'
+                ":root { --accent: #004ac6; --accent-container: #2563eb; --border: #c3c6d7; --accent-soft: rgba(219, 225, 255, 0.45); }\n"
+                ".topbar { overflow: hidden; }\n"
+                ".mode-tab { transition: color 0.12s; }\n"
+                ".shortcut-guide { box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16); }\n"
+                ".g-node.dimmed { opacity: 0.22; }\n"
+                '"#;\n',
+                encoding="utf-8",
+            )
+            bad_views.write_text(
+                'pub(super) const JS_VIEWS: &str = r##"\n'
+                'const s = \'<svg id="rehearsal-svg" role="img" aria-label="Conflict graph">\';\n'
+                '"##;\n',
+                encoding="utf-8",
+            )
+            bad_core.write_text(
+                'pub(super) const JS_CORE: &str = r#"\nfunction noop() {}\n"#;\n',
+                encoding="utf-8",
+            )
+            bad_html.write_text('pub(crate) fn render_html() -> String { String::new() }\n', encoding="utf-8")
+            bad_report = audit_html_rehearse_viewer(
+                SUITE_CLUTTER_PATTERNS,
+                styles_rs=bad_styles,
+                views_rs=bad_views,
+                core_rs=bad_core,
+                html_rs=bad_html,
+            )
+            self.assertFalse(bad_report["passed"])
+            self.assertGreaterEqual(bad_report["clutter_count"], 2)
+            self.assertGreaterEqual(bad_report["rgba_count"], 2)
+            self.assertGreaterEqual(bad_report["token_error_count"], 2)
+            self.assertGreaterEqual(bad_report["aria_error_count"], 1)
+            self.assertGreaterEqual(bad_report["a11y_error_count"], 4)
 
     def test_auto_discovery_passive_panel_and_checkbox_target_size_regressions(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
