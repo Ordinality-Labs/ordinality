@@ -304,6 +304,14 @@ def _is_loopback_127_url(endpoint: str) -> bool:
     return parsed.hostname == "127.0.0.1"
 
 
+def _parse_endpoint_port(endpoint: str) -> int | None:
+    parsed = urlparse(endpoint if "://" in endpoint else f"https://{endpoint}")
+    try:
+        return parsed.port
+    except ValueError:
+        return None
+
+
 def validate_appliance_command(
     source_label: str,
     lineno: int,
@@ -359,12 +367,20 @@ def validate_appliance_command(
                     has_server_name = True
             idx += 1
 
-        if admin_endpoint is not None and _is_loopback_127_url(admin_endpoint) and not has_server_name:
-            violations.append(
-                f"{source_label}:{lineno}: remote `pqvcs-appliance {subcommand}` snippet targets "
-                f"loopback `{admin_endpoint}` without `--server-name`; pass "
-                "`--server-name appliance.ordinality.local` for TLS verification"
-            )
+        if admin_endpoint is not None:
+            admin_port = _parse_endpoint_port(admin_endpoint)
+            if admin_port != 8448:
+                violations.append(
+                    f"{source_label}:{lineno}: remote `pqvcs-appliance {subcommand}` snippet "
+                    f"`--admin-endpoint {admin_endpoint}` must target HTTPS admin port 8448 "
+                    "(not mTLS port 8443)"
+                )
+            if _is_loopback_127_url(admin_endpoint) and not has_server_name:
+                violations.append(
+                    f"{source_label}:{lineno}: remote `pqvcs-appliance {subcommand}` snippet targets "
+                    f"loopback `{admin_endpoint}` without `--server-name`; pass "
+                    "`--server-name appliance.ordinality.local` for TLS verification"
+                )
 
     return violations
 
@@ -529,12 +545,23 @@ def make_appliance_cli_honesty_test_case(
                 html_path.write_text(
                     "<div class=\"snippet\"><pre><code>pqvcs-appliance license-install \\\n"
                     "  --license-file ./license.txt \\\n"
-                    "  --admin-endpoint https://appliance.internal:8443 \\\n"
+                    "  --admin-endpoint https://appliance.internal:8448 \\\n"
                     "  --admin-token-file /etc/ordinality/operator.secret</code></pre></div>\n",
                     encoding="utf-8",
                 )
                 violations = check_html_appliance_commands(html_path, "site/portal.html", REPO_ROOT)
                 self.assertEqual(len(violations), 1, violations)
                 self.assertIn("--admin-token-file", violations[0])
+
+                html_path.write_text(
+                    "<div class=\"snippet\"><pre><code>pqvcs-appliance license-install \\\n"
+                    "  --license-file ./license.txt \\\n"
+                    "  --admin-endpoint https://appliance.internal:8443 \\\n"
+                    "  --credentials /etc/ordinality/operator-credentials.conf</code></pre></div>\n",
+                    encoding="utf-8",
+                )
+                port_violations = check_html_appliance_commands(html_path, "site/portal.html", REPO_ROOT)
+                self.assertEqual(len(port_violations), 1, port_violations)
+                self.assertIn("8448", port_violations[0])
 
     return ApplianceCliHonestyTests

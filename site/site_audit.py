@@ -204,6 +204,42 @@ def audit_status_and_honesty(site_dir: Path) -> list[str]:
         if needle not in status_text:
             errors.append(f"site/status.html: missing {label} ({needle!r})")
 
+    required_billing_preview_markers = (
+        ("early developer preview", "early developer preview notice"),
+        ("draft", "draft file format notice"),
+        ("not frozen", "unfrozen file format notice"),
+        ("compliance", "no-compliance disclaimer"),
+        ("certification", "no cryptographic certification disclaimer"),
+    )
+    for page_name in ("pricing.html", "portal.html"):
+        page_path = site_dir / page_name
+        if not page_path.is_file():
+            errors.append(f"missing site/{page_name}")
+            continue
+        page_text = page_path.read_text(encoding="utf-8")
+        page_lower = page_text.lower()
+        for needle, label in required_billing_preview_markers:
+            if needle not in page_lower:
+                errors.append(f"site/{page_name}: missing {label} ({needle!r})")
+        if page_name == "pricing.html":
+            forbidden_pricing_patterns = (
+                (
+                    "unqualified production self-hosted-single-tenant claim",
+                    re.compile(r"\bproduction\s+(?:<code>)?self-hosted-single-tenant\b", re.IGNORECASE),
+                ),
+                (
+                    "unqualified production appliance claim",
+                    re.compile(r"\bproduction\s+appliance\b", re.IGNORECASE),
+                ),
+                (
+                    "unqualified support SLA promise",
+                    re.compile(r"\bdedicated\s+onboarding\s+and\s+support\s+slas\b", re.IGNORECASE),
+                ),
+            )
+            for label, pattern in forbidden_pricing_patterns:
+                if pattern.search(page_text):
+                    errors.append(f"site/{page_name}: contains {label}")
+
     return errors
 
 

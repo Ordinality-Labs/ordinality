@@ -131,10 +131,11 @@ if (routeKeys.length !== 49 || fingerprintedRouteKeys.length !== 36) {
 const EXPECTED_HSTS = 'max-age=31536000; includeSubDomains';
 const EXPECTED_PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
 const cspHashes = workerMod.cspHashes || {};
+const billingOrigin = typeof workerMod.billingOrigin === 'string' ? workerMod.billingOrigin.trim().replace(/\\/+$/, '') : '';
 const defaultScriptSrc = cspHashes.scriptHash ? `'self' ${cspHashes.scriptHash}` : "'self'";
 const buildCsp = (styleHash, connectSrc = "'self'") => `default-src 'self'; script-src ${defaultScriptSrc}; style-src ${styleHash ? `'self' ${styleHash}` : "'self'"}; img-src 'self'; font-src 'self'; connect-src ${connectSrc}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
 const DEFAULT_CSP = buildCsp(cspHashes.styleHash);
-const BILLING_CSP = buildCsp(cspHashes.billingStyleHash || cspHashes.styleHash, "'self' https://billing.ordinality.dev");
+const BILLING_CSP = buildCsp(cspHashes.billingStyleHash || cspHashes.styleHash, billingOrigin ? `'self' ${billingOrigin}` : "'self'");
 const ROUTE_CSPS = new Map(Object.entries(cspHashes.routeStyleHashes || {}).map(([p, h]) => [p, buildCsp(h)]));
 const WORKBENCH_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
 
