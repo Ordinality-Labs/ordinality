@@ -66,9 +66,9 @@ DURATION_SECS_RE = re.compile(r"\b\d+s\b")
 NON_JSON_METADATA_COMMANDS: frozenset[str] = frozenset()
 
 try:
-    from scripts.try_companion_fixtures import COMPANION_PROBE_FIXTURES
+    from scripts.try_companion_fixtures import build_companion_fixtures
 except ImportError:
-    from try_companion_fixtures import COMPANION_PROBE_FIXTURES
+    from try_companion_fixtures import build_companion_fixtures
 
 
 class _TryCommandParser(HTMLParser):
@@ -280,7 +280,7 @@ def _run_cmd(
     return proc
 
 
-def _parse_cli_json(stdout: str, label: str) -> dict[str, Any]:
+def _parse_cli_json(stdout: str, label: str, *, expected_schema: str = "ordinality.cli.v1") -> dict[str, Any]:
     try:
         payload = json.loads(stdout)
     except json.JSONDecodeError as exc:
@@ -288,7 +288,7 @@ def _parse_cli_json(stdout: str, label: str) -> dict[str, Any]:
     expected_keys = {"schema", "command", "ok", "data"}
     if not isinstance(payload, dict) or set(payload.keys()) != expected_keys:
         raise RuntimeError(f"{label}: unexpected JSON envelope keys: {payload!r}")
-    if payload.get("schema") != "ordinality.cli.v1" or payload.get("ok") is not True:
+    if payload.get("schema") != expected_schema or payload.get("ok") is not True:
         raise RuntimeError(f"{label}: unexpected envelope header: {payload!r}")
     return payload
 
@@ -332,6 +332,9 @@ def generate_fixtures(
     *,
     try_html: Path = DEFAULT_TRY_HTML,
     metadata_rs: Path = DEFAULT_METADATA_RS,
+    pqvcs_sign_bin: Path | None = None,
+    ord_tui_bin: Path | None = None,
+    ord_mcp_bin: Path | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Execute `ord` in an isolated temp workspace and return normalized fixtures."""
     verify_metadata_json_eligibility(metadata_rs)
@@ -418,6 +421,11 @@ def generate_fixtures(
             "export function ExportCsv() {\n  return <button>Export CSV</button>;\n}\n", encoding="utf-8"
         )
         capture_json("status", "1 added · main", ["status"])
+        editor_status_json = _parse_cli_json(
+            _run_cmd([ord_str, "status", "--no-snapshot", "--json"], repo_main, env).stdout,
+            "editors-status",
+        )
+        editor_status_diff = _run_cmd([ord_str, "status", "--no-snapshot"], repo_main, env).stdout
 
         save_json = _parse_cli_json(
             _run_cmd([ord_str, "save", "-m", "Add CSV export", "--json"], repo_main, env).stdout, "save"
@@ -657,8 +665,20 @@ def generate_fixtures(
                 out_entry["json_text"] = entry["json_text"]
             ordered[cmd_key] = out_entry
 
-    for companion_key, companion_entry in COMPANION_PROBE_FIXTURES.items():
-        ordered[companion_key] = companion_entry
+        # Normalize editor status probe after Pass 1/2 so /try/ placeholder indices stay untouched.
+        ordered.update(
+            build_companion_fixtures(
+                editor_status_diff=norm.normalize_text(editor_status_diff),
+                editor_status_json=norm.normalize_json(editor_status_json),
+                tmp_path=tmp_path,
+                env=env,
+                run_cmd=_run_cmd,
+                parse_cli_json=_parse_cli_json,
+                pqvcs_sign_bin=pqvcs_sign_bin,
+                ord_tui_bin=ord_tui_bin,
+                ord_mcp_bin=ord_mcp_bin,
+            )
+        )
 
     return ordered
 
@@ -706,6 +726,9 @@ def main(argv: list[str] | None = None) -> int:
         description="Generate or verify deterministic /try/ and /how-it-works/ CLI fixtures from real `ord` outputs."
     )
     parser.add_argument("--ord", default=os.environ.get("ORD", "target/debug/ord"))
+    parser.add_argument("--pqvcs-sign", default=None, help="Optional path to pqvcs-sign binary for live verify fixture capture.")
+    parser.add_argument("--ord-tui", default=None, help="Optional path to ord-tui binary for live --version fixture capture.")
+    parser.add_argument("--ord-mcp", default=None, help="Optional path to ord-mcp binary for live --version fixture capture.")
     parser.add_argument("--try-html", type=Path, default=DEFAULT_TRY_HTML)
     parser.add_argument("--metadata-rs", type=Path, default=DEFAULT_METADATA_RS)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
@@ -713,12 +736,31 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args(argv)
 
+    def _resolve_optional_bin(raw_path: str | None, label: str) -> Path | None:
+        if raw_path is None:
+            return None
+        resolved = Path(raw_path).resolve()
+        if not (resolved.is_file() and os.access(resolved, os.X_OK)):
+            print(f"error: {label} binary not found or not executable: {resolved}", file=sys.stderr)
+            raise SystemExit(1)
+        return resolved
+
     ord_bin = Path(args.ord).resolve()
     if not (ord_bin.is_file() and os.access(ord_bin, os.X_OK)):
         print(f"error: ord binary not found or not executable: {ord_bin}", file=sys.stderr)
         return 1
+    pqvcs_sign_bin = _resolve_optional_bin(args.pqvcs_sign, "pqvcs-sign")
+    ord_tui_bin = _resolve_optional_bin(args.ord_tui, "ord-tui")
+    ord_mcp_bin = _resolve_optional_bin(args.ord_mcp, "ord-mcp")
 
-    fixtures = generate_fixtures(ord_bin, try_html=args.try_html, metadata_rs=args.metadata_rs)
+    fixtures = generate_fixtures(
+        ord_bin,
+        try_html=args.try_html,
+        metadata_rs=args.metadata_rs,
+        pqvcs_sign_bin=pqvcs_sign_bin,
+        ord_tui_bin=ord_tui_bin,
+        ord_mcp_bin=ord_mcp_bin,
+    )
     rc_try = _write_or_check(
         args.output, format_fixtures_json(fixtures), check=args.check, ord_arg=args.ord, label=f"{len(fixtures)} /try/ CLI fixtures"
     )
