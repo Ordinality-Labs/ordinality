@@ -686,22 +686,12 @@
   overflow-y: auto;
 }
 
-/* ── Git Bridge Clone / Pull Preview Row ──────────────────────────────── */
-
-.bridge-clone-pull-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: var(--space-1-5);
-  margin-top: var(--space-2);
-}
-
 @media (max-width: 960px) {
   .pr-workbench-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .pr-review-grid,
-  .bridge-clone-pull-row {
+  .pr-review-grid {
     grid-template-columns: 1fr;
   }
 }
