@@ -206,7 +206,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/test_check_python_imports.py",
     "scripts/check-cli-mldsa-cfg.py",
     "scripts/check_cli_mldsa_cfg.py",
-    "scripts/check-archive-bin-allowlist.py", "scripts/check_archive_bin_allowlist.py",
+    "scripts/check-archive-bin-allowlist.py", "scripts/check_archive_bin_allowlist.py", "scripts/check-test-target-hygiene.py", "scripts/check_test_target_hygiene.py", "scripts/test_check_test_target_hygiene.py",
     "scripts/check-file-size-ratchet.py",
     "scripts/check_file_size_ratchet.py",
     "scripts/file-size-ratchet-baseline.json",
