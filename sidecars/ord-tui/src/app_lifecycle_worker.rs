@@ -1,6 +1,6 @@
 //! Background worker payload handlers for `Tab::Agents` and `Tab::Workspaces` lifecycle mutations.
 
-use crate::app::{App, PaneFocus, Tab, TabLoadState};
+use crate::app::App;
 use crate::modal::{ActiveModal, ConfirmAction, ConfirmModal, OutputModal};
 use crate::model::{short_id, UndoFilePlan};
 use crate::worker::{RequestId, WorkerPayload};
@@ -14,30 +14,6 @@ fn append_plan_lines(lines: &mut Vec<String>, plans: &[UndoFilePlan]) {
 impl App {
     pub(crate) fn apply_lifecycle_worker_payload(&mut self, id: RequestId, payload: WorkerPayload) {
         match payload {
-            WorkerPayload::AgentDiff { label, result } => {
-                if !self.take_modal_read_if_latest(id) {
-                    return;
-                }
-                match result {
-                    Ok(data) => {
-                        self.diff = data;
-                        self.diff_selected = 0;
-                        self.diff_scroll = 0;
-                        self.diff_hscroll = 0;
-                        self.diff_focused_hunk = 0;
-                        self.diff_selected_hunks.clear();
-                        self.diff_target_label = label.clone();
-                        self.diff_rev = None;
-                        self.diff_path = None;
-                        self.tab_states[Tab::Diff.index()] = TabLoadState::Loaded;
-                        self.loaded_tabs[Tab::Diff.index()] = true;
-                        self.active_tab = Tab::Diff;
-                        self.focused_pane = PaneFocus::Left;
-                        self.set_info(format!("loaded diff for {label}"));
-                    }
-                    Err(err) => self.set_active_error(&err),
-                }
-            }
             WorkerPayload::AgentClose(result) => {
                 if !self.take_write_mutation_if_active(id) {
                     return;
