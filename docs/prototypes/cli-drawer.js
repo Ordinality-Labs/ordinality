@@ -334,88 +334,104 @@
       }
 
       if (cmdHead === 'proof') {
-        var proofWantsJson = args.indexOf('--json') !== -1;
-        var proofEnv = proofWantsJson && window.OrdCliEnvelope ? window.OrdCliEnvelope : null;
-        var requestedBundle = null;
-        args.forEach(function (arg) {
-          if (requestedBundle || arg.indexOf('-') === 0) return;
-          var match = (state.data.proofBundles || []).find(function (b) {
-            return b.bundleId === arg || b.filePath === arg || arg.indexOf(b.bundleId) !== -1;
-          });
-          if (match) requestedBundle = match;
-        });
-        var selectedAction = getSelectedActionLogEntry();
-        var bundleId =
-          (requestedBundle && requestedBundle.bundleId) ||
-          (selectedAction && selectedAction.proofId) ||
-          state.selectedProofId ||
-          (state.data.proofBundles[0] && state.data.proofBundles[0].bundleId);
-        var bundle =
-          requestedBundle ||
-          state.data.proofBundles.find(function (b) { return b.bundleId === bundleId; }) ||
-          state.data.proofBundles[0];
         var proofBuilders = window.OrdCliBuilders;
-        var proofCmdStr = (parsed && (parsed.normalizedCmd || parsed.cleaned)) || '';
-        var precondition = proofBuilders ? proofBuilders.validateProofVerifyInvocation(proofCmdStr, bundle) : null;
-        var proofText = 'repo: ' + repoLabel + ' | ACCEPTED (EXIT 0) | 0 network calls';
-        var proofOut = proofText;
-        var proofExitCode = 0;
-        if (precondition && !precondition.ok) {
-          var prePrefix = bundle ? 'repo: ' + repoLabel + ' | ' + bundle.bundleId + ' (' + bundle.changeId + '): ' : 'repo: ' + repoLabel + ' | ';
-          proofText = prePrefix + 'REFUSED (EXIT 1) | ' + precondition.code + ' (' + precondition.field + ') | ' + precondition.hint;
-          proofOut = proofEnv
-            ? proofEnv.buildProofVerify({
-                accepted: false, code: precondition.code, field: precondition.field,
-                path: bundle ? bundle.filePath : null, next_action_detail: precondition.hint, message: proofText
-              })
-            : proofText;
-          return { output: proofOut, exitCode: 1, announcement: proofText, isError: true };
+        var proofCmdStr = (parsed && (parsed.normalizedCmd || parsed.cleaned)) || ('ord proof ' + args.join(' ')).trim();
+        var resolveDrawerBundle = function (proofParsed) {
+          var requestedBundle = null;
+          (proofParsed.positionals || []).forEach(function (arg) {
+            if (requestedBundle) return;
+            var match = (state.data.proofBundles || []).find(function (b) {
+              return b.bundleId === arg || b.filePath === arg || arg.indexOf(b.bundleId) !== -1;
+            });
+            if (match) requestedBundle = match;
+          });
+          var selectedAction = getSelectedActionLogEntry();
+          var bundleId =
+            (requestedBundle && requestedBundle.bundleId) ||
+            (selectedAction && selectedAction.proofId) ||
+            state.selectedProofId ||
+            (state.data.proofBundles[0] && state.data.proofBundles[0].bundleId);
+          return (
+            requestedBundle ||
+            state.data.proofBundles.find(function (b) { return b.bundleId === bundleId; }) ||
+            state.data.proofBundles[0]
+          );
+        };
+        if (proofBuilders && typeof proofBuilders.dispatchProofCommand === 'function') {
+          return proofBuilders.dispatchProofCommand(proofCmdStr, {
+            repoLabel: repoLabel,
+            branch: (state.data.repo && state.data.repo.branch) || 'main',
+            envelope: window.OrdCliEnvelope || null,
+            resolveBundle: resolveDrawerBundle,
+            onVerify: function (proofParsed, precondition, bundle) {
+              var proofEnv = proofParsed.json && window.OrdCliEnvelope ? window.OrdCliEnvelope : null;
+              var proofText = 'repo: ' + repoLabel + ' | ACCEPTED (EXIT 0) | 0 network calls';
+              var proofOut = proofText;
+              var proofExitCode = 0;
+              if (precondition && !precondition.ok) {
+                var prePrefix = bundle ? 'repo: ' + repoLabel + ' | ' + bundle.bundleId + ' (' + bundle.changeId + '): ' : 'repo: ' + repoLabel + ' | ';
+                proofText = prePrefix + 'REFUSED (EXIT 1) | ' + precondition.code + ' (' + precondition.field + ') | ' + precondition.hint;
+                proofOut = proofEnv
+                  ? proofEnv.buildProofVerify({
+                      accepted: false, code: precondition.code, field: precondition.field,
+                      path: bundle ? bundle.filePath : proofParsed.path,
+                      evaluation_time: precondition.evaluationTime,
+                      next_action_detail: precondition.hint, message: proofText
+                    })
+                  : proofText;
+                return { output: proofOut, exitCode: 1, announcement: proofText, isError: true };
+              }
+              if (bundle) {
+                var verification = evaluateProofBundle(bundle);
+                state.proofVerifications[bundle.bundleId] = verification;
+                state.proofDirty[bundle.bundleId] = false;
+                delete state.resolverProofStatus[bundle.bundleId];
+                renderOfflineProofs();
+                renderConflictResolver();
+                renderActionLog();
+                var sigCheck = verification.checks.find(function (c) { return c.key === 'signature'; });
+                var hashCheck = verification.checks.find(function (c) { return c.key === 'treeHash'; });
+                var sigStatus = sigCheck ? sigCheck.status : 'PASS';
+                var hashStatus = hashCheck ? hashCheck.status : 'PASS';
+                var prefix = 'repo: ' + repoLabel + ' | ' + bundle.bundleId + ' (' + bundle.changeId + '): ';
+                if (verification.verdict === 'refused') {
+                  proofExitCode = 1;
+                  var code = verification.firstRefusal && verification.firstRefusal.code ? verification.firstRefusal.code : 'PROOF_REFUSED';
+                  proofText = prefix + verification.badgeText + ' | ' + code + ' | ML-DSA-87 + ECDSA P-384 ' + sigStatus + ' | SHA-384 ' + hashStatus + ' | 0 network calls';
+                  proofOut = proofEnv
+                    ? proofEnv.buildProofVerify({
+                        accepted: false, code: code,
+                        field: (verification.firstRefusal && verification.firstRefusal.field) || 'authorization.signature',
+                        path: bundle.filePath || null, evaluation_time: precondition ? precondition.evaluationTime : null, message: proofText
+                      })
+                    : proofText;
+                } else if (verification.verdict === 'incomplete') {
+                  proofExitCode = 3;
+                  proofText = prefix + verification.badgeText + ' | missing [' + verification.missingObjects.join(', ') + '] | 0 network calls';
+                  proofOut = proofEnv
+                    ? proofEnv.buildProofVerify({
+                        accepted: false, code: 'ERR_PCC_MISSING_OBJECT', field: 'repository.objects',
+                        path: bundle.filePath || null, missing_dependencies: verification.missingObjects || [],
+                        evaluation_time: precondition ? precondition.evaluationTime : null, message: proofText
+                      })
+                    : proofText;
+                } else {
+                  proofText = prefix + verification.badgeText + ' | ML-DSA-87 + ECDSA P-384 ' + sigStatus + ' | SHA-384 ' + hashStatus + ' | 0 network calls';
+                  proofOut = proofEnv
+                    ? proofEnv.buildProofVerify({
+                        accepted: true, proof_digest: bundle.proofDigest || bundle.digest,
+                        capsule_digest: bundle.capsuleDigest, evaluation_time: precondition ? precondition.evaluationTime : null
+                      })
+                    : proofText;
+                }
+              } else if (proofEnv) {
+                proofOut = proofEnv.buildProofVerify({ accepted: true, evaluation_time: precondition ? precondition.evaluationTime : null });
+              }
+              return { output: proofOut, exitCode: proofExitCode, announcement: proofText, isError: proofExitCode !== 0 };
+            }
+          });
         }
-        if (bundle) {
-          var verification = evaluateProofBundle(bundle);
-          state.proofVerifications[bundle.bundleId] = verification;
-          state.proofDirty[bundle.bundleId] = false;
-          delete state.resolverProofStatus[bundle.bundleId];
-          renderOfflineProofs();
-          renderConflictResolver();
-          renderActionLog();
-          var sigCheck = verification.checks.find(function (c) { return c.key === 'signature'; });
-          var hashCheck = verification.checks.find(function (c) { return c.key === 'treeHash'; });
-          var sigStatus = sigCheck ? sigCheck.status : 'PASS';
-          var hashStatus = hashCheck ? hashCheck.status : 'PASS';
-          var prefix = 'repo: ' + repoLabel + ' | ' + bundle.bundleId + ' (' + bundle.changeId + '): ';
-          if (verification.verdict === 'refused') {
-            proofExitCode = 1;
-            var code = verification.firstRefusal && verification.firstRefusal.code ? verification.firstRefusal.code : 'PROOF_REFUSED';
-            proofText = prefix + verification.badgeText + ' | ' + code + ' | ML-DSA-87 + ECDSA P-384 ' + sigStatus + ' | SHA-384 ' + hashStatus + ' | 0 network calls';
-            proofOut = proofEnv
-              ? proofEnv.buildProofVerify({
-                  accepted: false, code: code,
-                  field: (verification.firstRefusal && verification.firstRefusal.field) || 'authorization.signature',
-                  path: bundle.filePath || null, message: proofText
-                })
-              : proofText;
-          } else if (verification.verdict === 'incomplete') {
-            proofExitCode = 3;
-            proofText = prefix + verification.badgeText + ' | missing [' + verification.missingObjects.join(', ') + '] | 0 network calls';
-            proofOut = proofEnv
-              ? proofEnv.buildProofVerify({
-                  accepted: false, code: 'ERR_PCC_MISSING_OBJECT', field: 'repository.objects',
-                  path: bundle.filePath || null, missing_dependencies: verification.missingObjects || [], message: proofText
-                })
-              : proofText;
-          } else {
-            proofText = prefix + verification.badgeText + ' | ML-DSA-87 + ECDSA P-384 ' + sigStatus + ' | SHA-384 ' + hashStatus + ' | 0 network calls';
-            proofOut = proofEnv
-              ? proofEnv.buildProofVerify({
-                  accepted: true, proof_digest: bundle.proofDigest || bundle.digest, capsule_digest: bundle.capsuleDigest
-                })
-              : proofText;
-          }
-        } else if (proofEnv) {
-          proofOut = proofEnv.buildProofVerify({ accepted: true });
-        }
-        return { output: proofOut, exitCode: proofExitCode, announcement: proofText, isError: proofExitCode !== 0 };
+        return { output: ['Usage:', 'ord', 'proof', '<create|warrant|verify|protect|show>', '[OPTIONS]'].join(' '), exitCode: 2, announcement: 'ord proof exited 2.', isError: true };
       }
 
       if (cmdHead === 'clone') {
@@ -647,7 +663,7 @@
               : 'ord proof verify --trust-anchors .ord/signers ' + proofPath;
           return [
             'ord log [--author <TEXT>] | ord undo --dry-run --run 8f2a | ord undo --run 8f2a --yes | ord undo --op op_91f4c2',
-            sampleProofCmd,
+            sampleProofCmd + ' | ord proof show ' + proofPath,
             'ord clone https://github.com/' + repoName + '.git | ord pull --dry-run'
           ];
         },
@@ -664,6 +680,7 @@
             { cmd: 'ord log --author agent', label: 'Action Log', view: 'action-log' },
             { cmd: 'ord undo --dry-run --run 8f2a', label: 'Action Log', view: 'action-log' },
             { cmd: sampleProofCmd, label: 'Offline Proofs', view: 'offline-proofs' },
+            { cmd: 'ord proof show ' + proofPath + ' --json', label: 'Offline Proofs', view: 'offline-proofs' },
             { cmd: 'ord pull --dry-run', label: 'Git Bridge', view: 'git-bridge' }
           ];
         },
