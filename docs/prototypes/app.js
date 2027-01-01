@@ -186,7 +186,7 @@
   var routeCoordinator = {
     normalizeHashRoute: function (rawHash) {
       var parsed = parseHashRoute(rawHash), cleanRev = parsed.rev ? String(parsed.rev).replace(/^#/, '') : null;
-      return { view: parsed.view || 'working-copy', hasExplicitView: Boolean(parsed.view), repo: parsed.repo || null, repoId: parsed.repo || DEFAULT_REPO_ID, rev: cleanRev || null, revId: cleanRev || null, unknownView: parsed.unknownView, search: parsed.search };
+      return { view: parsed.view || 'working-copy', hasExplicitView: Boolean(parsed.view), repo: parsed.repo || null, repoId: parsed.repo || DEFAULT_REPO_ID, rev: cleanRev || null, revId: cleanRev || null, cli: Boolean(parsed.cli), unknownView: parsed.unknownView, search: parsed.search };
     },
     setIntent: function (intent) { return shellBus.setRouteIntent ? shellBus.setRouteIntent(intent) : intent; },
     getIntent: function () { return shellBus.getRouteIntent ? shellBus.getRouteIntent() : { token: 0, view: state.activeView, repoId: state.repoId, revId: state.activeRevId || null, explicitRev: false }; },
@@ -459,7 +459,7 @@
       announceStatus('Unknown view "' + route.unknownView + '"; showing Working Copy.');
     } else if (route.hasExplicitView) { if (route.view !== state.activeView) switchView(route.view, false, { silent: true }); }
     else if (state.activeView !== 'working-copy') switchView('working-copy', false, { silent: true });
-    if (parsed.cli && typeof openCliDrawerRef === 'function') openCliDrawerRef();
+    if (route.cli && typeof openCliDrawerRef === 'function') openCliDrawerRef();
   }
 
   /* ── Lazy View & Style Dispatch ───────────────────────────────────────── */
