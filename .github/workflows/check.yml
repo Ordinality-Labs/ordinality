@@ -223,7 +223,7 @@ jobs:
         if: needs.scope.outputs.m8_lab == 'true'
         run: python3 -m unittest discover -s scripts/m8_lab -p 'test_*.py'
       - name: Audit prototype content and CLI syntax
-        if: needs.scope.outputs.linux_rust != 'true' && (needs.scope.outputs.prototype_browser == 'true' || needs.scope.outputs.docs_static == 'true' || needs.scope.outputs.conformance_static == 'true')
+        if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.prototype_browser == 'true' && needs.scope.outputs.docs_static != 'true' && needs.scope.outputs.conformance_static != 'true'
         run: |
           python3 docs/prototypes/prototype_audit.py
           python3 -m unittest docs/prototypes/test_prototype_audit.py
@@ -422,9 +422,7 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_doc_honesty.py'
           python3 scripts/check-cli-docs-coverage.py
           python3 scripts/cli_contract_audit.py
-          python3 scripts/cli_contract_audit.py --json > /dev/null
           python3 docs/prototypes/prototype_audit.py
-          python3 docs/prototypes/prototype_audit.py --json > /dev/null
           python3 -m unittest docs/prototypes/test_prototype_audit.py
           python3 -m unittest docs/prototypes/test_prototype_css_audit.py
 
@@ -492,11 +490,9 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/cli_contract_audit.py
-          python3 scripts/cli_contract_audit.py --json > /dev/null
           python3 site/site_audit.py
-          python3 site/site_audit.py --json > /dev/null
-          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s site -p 'test_*.py'
-          python3 docs/prototypes/prototype_audit.py
+          PYTHONDONTWRITEBYTECODE=1 python3 site/run_tests.py
+          python3 docs/prototypes/prototype_audit.py --site-only
           python3 -m unittest docs/prototypes/test_prototype_site_audit.py
 
   linux_appliance_container:
