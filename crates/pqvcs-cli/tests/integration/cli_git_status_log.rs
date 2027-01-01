@@ -6,9 +6,9 @@ mod tests {
     use std::process::Command;
 
     use crate::cli_git_colocate::git_ok;
-    use crate::in_process_runner::{
-        ok_ord_in_process, run_ord_in_process_with_env, OrdHarnessInProcessExt,
-    };
+    #[cfg(unix)]
+    use crate::in_process_runner::OrdHarnessInProcessExt;
+    use crate::in_process_runner::{ok_ord_in_process, run_ord_in_process_with_env};
     use pqvcs_cli_test_support::git::{
         colocated_repo, colocated_with_save_repo, git, init_git, isolate_git,
     };

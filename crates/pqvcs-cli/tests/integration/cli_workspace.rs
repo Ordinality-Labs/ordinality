@@ -2,15 +2,13 @@
 //! `pqvcs/view/v3` encoding, concurrent `ord agent` runs across workspaces, stale
 //! workspace recovery, and colocated linked Git worktrees.
 
-#[cfg(unix)]
-use std::ffi::OsStr;
 use std::fs;
-#[cfg(unix)]
-use std::path::Path;
 #[cfg(unix)]
 use std::process::Command;
 #[cfg(unix)]
 use std::thread;
+#[cfg(unix)]
+use std::{ffi::OsStr, path::Path};
 
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
@@ -18,6 +16,7 @@ use pqvcs_cli::term::strip_ansi;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::store::ObjectStore;
 
+#[cfg(unix)]
 use crate::in_process_runner::run_ord_in_process_with_env;
 use crate::in_process_runner::{ok_ord_in_process, ok_ord_in_process_in, run_ord_in_process_in};
 #[cfg(unix)]

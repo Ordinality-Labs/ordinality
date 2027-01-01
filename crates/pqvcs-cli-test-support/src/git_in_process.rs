@@ -98,6 +98,7 @@ pub(crate) fn init_no_git_in_process(ord: &OrdHarness) {
 }
 
 /// Runs `ord config set <key> <value>` in-process with isolated Git environment overrides.
+#[cfg(not(windows))]
 pub(crate) fn config_set_in_process(ord: &OrdHarness, key: &str, value: &str) {
     let _env = isolate_git_env(ord);
     let ctx = super::run_context(ord);

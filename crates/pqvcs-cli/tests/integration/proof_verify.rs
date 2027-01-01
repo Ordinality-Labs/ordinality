@@ -13,9 +13,9 @@ use pqvcs_wire_proofs::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
 };
 
-use pqvcs_cli_test_support::TestDir;
 #[cfg(unix)]
-use pqvcs_cli_test_support::{binary, git as git_common};
+use pqvcs_cli_test_support::binary;
+use pqvcs_cli_test_support::{git as git_common, TestDir};
 
 #[cfg(unix)]
 const POSITIVE_BUNDLE: &[u8] = include_bytes!("../fixtures/positive-agent-change.ocp");

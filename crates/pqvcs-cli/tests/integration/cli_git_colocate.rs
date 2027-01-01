@@ -1,14 +1,13 @@
 //! CLI examples for Git discovery, colocation and non-interference.
 
-use crate::in_process_runner::{GitProbeInProcessExt, OrdHarnessInProcessExt};
+use crate::in_process_runner::GitProbeInProcessExt;
 use std::{env, ffi::OsStr, fs, path::PathBuf};
 
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_kernel::record::op_type;
 
-use pqvcs_cli_test_support::fixture::Hist;
 pub(super) use pqvcs_cli_test_support::git::{git_ok, git_sync_ids, ok, ord_command, GitProbe};
-use pqvcs_cli_test_support::OrdHarness;
+use pqvcs_cli_test_support::{fixture::Hist, OrdHarness};
 
 mod tests {
     use std::collections::BTreeMap;
@@ -570,7 +569,8 @@ mod tests {
             .unwrap();
             fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let out = ord.run_in_process_with_env(
+        let out = crate::in_process_runner::OrdHarnessInProcessExt::run_in_process_with_env(
+            &ord,
             &ord.work(),
             ["status"],
             &[("TEST_HOOK_MARKERS", Some(ord.dir().as_os_str()))],
