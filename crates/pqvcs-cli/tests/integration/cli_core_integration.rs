@@ -1,5 +1,6 @@
 //! Core CLI command and configuration integration tests for `pqvcs-cli`.
 
+mod cli_archive;
 mod cli_auto_pack_counter;
 mod cli_bundle;
 mod cli_bundle_v2;

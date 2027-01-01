@@ -196,6 +196,7 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             FileCommand::CheckIgnore(_) => "file check-ignore",
         },
         Command::Blame(_) => "file annotate",
+        Command::Archive(_) => "archive",
         Command::Branch(args) => match &args.subcommand {
             None | Some(BranchCommand::List(_)) => "branch list",
             Some(BranchCommand::Create(_)) => "branch create",
