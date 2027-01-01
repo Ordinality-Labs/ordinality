@@ -528,13 +528,52 @@ where
     Ok((peeked, worker_count, hit_eof))
 }
 
+/// Collects up to `MAX_BATCH_CHUNKS` / `PREPARED_WINDOW_MAX_BYTES` borrowed
+/// slice chunks into `window`, returning accumulated bytes and any iterator error.
+fn fill_slice_window<'a, I>(
+    chunks_iter: &mut I,
+    next_idx: &mut usize,
+    window: &mut Vec<(usize, &'a [u8], u64)>,
+) -> (u64, Option<KernelError>)
+where
+    I: Iterator<Item = Result<(&'a [u8], u64), KernelError>>,
+{
+    window.clear();
+    let mut window_bytes: u64 = 0;
+    while window.len() < MAX_BATCH_CHUNKS {
+        if !window.is_empty() && window_bytes >= PREPARED_WINDOW_MAX_BYTES {
+            break;
+        }
+        let Some(chunk_res) = chunks_iter.next() else {
+            break;
+        };
+        let idx = *next_idx;
+        let Some(next) = next_idx.checked_add(1) else {
+            return (
+                window_bytes,
+                Some(KernelError::InvalidParams("too many chunks in file")),
+            );
+        };
+        *next_idx = next;
+        match chunk_res {
+            Ok((content, len)) => {
+                window_bytes = window_bytes.saturating_add(len);
+                window.push((idx, content, len));
+            }
+            Err(err) => return (window_bytes, Some(err)),
+        }
+    }
+    (window_bytes, None)
+}
+
 /// Collects bounded chunk windows on the calling thread, hashes each window in
-/// parallel on [`StoreBatchPool::global`], and flushes contiguous deduplicated
-/// windows to `store` on the calling thread.
+/// parallel on [`StoreBatchPool::global`] while overlapping FastCDC cutting of
+/// window `N+1` and flushing of window `N-1`, and writes contiguous
+/// deduplicated windows to `store` on the calling thread.
 ///
 /// Keeping both `chunks_iter` and `PreparedWindowBatcher` on the calling thread
 /// preserves support for `!Sync` stores while eliminating per-file OS thread
-/// spawns and keeping peak memory bounded to one window.
+/// spawns and keeping peak memory bounded to two small metadata windows.
 #[doc(hidden)]
 pub fn run_pipelined_chunks<'a, I, F>(
     store: &dyn ObjectStore,
@@ -551,67 +590,103 @@ where
     let mut window: Vec<(usize, &'a [u8], u64)> = Vec::with_capacity(MAX_BATCH_CHUNKS);
     let mut next_idx: usize = 0;
 
-    loop {
-        window.clear();
-        let mut window_bytes: u64 = 0;
-        let mut iter_err: Option<KernelError> = None;
-
-        while window.len() < MAX_BATCH_CHUNKS {
-            if !window.is_empty() && window_bytes >= PREPARED_WINDOW_MAX_BYTES {
-                break;
-            }
-            let Some(chunk_res) = chunks_iter.next() else {
-                break;
-            };
-            let idx = next_idx;
-            match next_idx.checked_add(1) {
-                Some(next) => next_idx = next,
-                None => {
-                    iter_err = Some(KernelError::InvalidParams("too many chunks in file"));
-                    break;
-                }
-            }
-            match chunk_res {
-                Ok((content, len)) => {
-                    window_bytes = window_bytes.saturating_add(len);
-                    window.push((idx, content, len));
-                }
-                Err(err) => {
-                    iter_err = Some(err);
-                    break;
-                }
-            }
-        }
-
-        if !window.is_empty() {
-            let dispatch_bytes = if worker_count <= 1 {
-                0
-            } else {
-                usize::try_from(window_bytes).unwrap_or(usize::MAX)
-            };
-            let hashed = StoreBatchPool::global().try_map_slice_with_bytes(
-                &window,
-                dispatch_bytes,
-                |&(idx, content, len)| {
-                    let id = hash_fn(idx, content)?;
-                    Ok((id, content, len))
-                },
-            )?;
-            if let Some(err) = iter_err {
-                return Err(err);
-            }
-            for (id, content, len) in hashed {
-                batcher.push(id, content, len)?;
-            }
-            batcher.flush()?;
-        } else if let Some(err) = iter_err {
+    let mut flush_sync = |win: &[(usize, &'a [u8], u64)],
+                          bytes: usize,
+                          iter_err: Option<KernelError>|
+     -> Result<(), KernelError> {
+        let hashed = StoreBatchPool::global().try_map_slice_with_bytes(
+            win,
+            bytes,
+            |&(idx, content, len)| Ok((hash_fn(idx, content)?, content, len)),
+        )?;
+        if let Some(err) = iter_err {
             return Err(err);
-        } else {
-            break;
+        }
+        for (id, content, len) in hashed {
+            batcher.push(id, content, len)?;
+        }
+        batcher.flush()
+    };
+
+    if worker_count <= 1 {
+        loop {
+            let (_, iter_err) = fill_slice_window(&mut chunks_iter, &mut next_idx, &mut window);
+            if window.is_empty() {
+                return iter_err.map_or_else(|| batcher.finish(), Err);
+            }
+            flush_sync(&window, 0, iter_err)?;
         }
     }
 
-    batcher.finish()
+    let (first_bytes, first_err) = fill_slice_window(&mut chunks_iter, &mut next_idx, &mut window);
+    if window.is_empty() {
+        return first_err.map_or_else(|| batcher.finish(), Err);
+    }
+
+    // Single-window fast path: avoid scoped async dispatch overhead on small files.
+    if first_err.is_some()
+        || (window.len() < MAX_BATCH_CHUNKS && first_bytes < PREPARED_WINDOW_MAX_BYTES)
+    {
+        flush_sync(
+            &window,
+            usize::try_from(first_bytes).unwrap_or(usize::MAX),
+            first_err,
+        )?;
+        return batcher.finish();
+    }
+
+    let hash_ref = &hash_fn;
+    StoreBatchPool::global().scope(|scope| -> Result<Vec<(ObjectId, u64)>, KernelError> {
+        let submit_window = |win: Vec<(usize, &'a [u8], u64)>, bytes: u64| {
+            let len = win.len();
+            let dispatch_bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
+            scope.submit(win, len, dispatch_bytes, move |items, idx| {
+                let &(chunk_idx, content, _) = items.get(idx).ok_or(KernelError::InvalidParams(
+                    "chunk window index out of bounds",
+                ))?;
+                hash_ref(chunk_idx, content)
+            })
+        };
+
+        let mut in_flight = Some(submit_window(window, first_bytes));
+        let mut next_window: Vec<(usize, &'a [u8], u64)> = Vec::with_capacity(MAX_BATCH_CHUNKS);
+        let mut pending_iter_err: Option<KernelError> = None;
+
+        while let Some(handle) = in_flight.take() {
+            // Overlap FastCDC cutting of window N+1 with hashing of window N.
+            let (next_bytes, next_err) = if pending_iter_err.is_none() {
+                fill_slice_window(&mut chunks_iter, &mut next_idx, &mut next_window)
+            } else {
+                next_window.clear();
+                (0, None)
+            };
+            if let Some(err) = next_err {
+                pending_iter_err = Some(err);
+            }
+
+            // Finish window N before checking any iterator error from window N+1
+            // so lower-index worker errors always take precedence.
+            let (prev_window, prev_ids) = handle.finish()?;
+            for (id, &(_, content, len)) in prev_ids.into_iter().zip(&prev_window) {
+                batcher.push_deferred(id, content, len)?;
+            }
+
+            if !next_window.is_empty() {
+                let to_submit = std::mem::replace(&mut next_window, prev_window);
+                in_flight = Some(submit_window(to_submit, next_bytes));
+            } else {
+                next_window = prev_window;
+                if let Some(err) = pending_iter_err.take() {
+                    return Err(err);
+                }
+            }
+
+            // Flush window N while background workers hash window N+1.
+            batcher.flush()?;
+        }
+
+        pending_iter_err.map_or_else(|| batcher.finish(), Err)
+    })
 }
 
 /// Collects bounded windows of owned pre-encoded chunks on the calling thread,
