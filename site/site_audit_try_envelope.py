@@ -12,6 +12,24 @@ _PROOF_VERIFY_EVIDENCE_KEYS = (
     "authorization", "integration", "durability", "publication",
 )
 _PROOF_VERIFY_REFUSAL_CODE_RE = re.compile(r"^ERR_(?:PCC|ACW)_[A-Z0-9_]+$")
+_ERROR_KIND_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+_PROOF_VERIFY_REFUSAL_MARKERS = frozenset(
+    {
+        "contract",
+        "evidence",
+        "accepted",
+        "status",
+        "code",
+        "field",
+        "next_action",
+        "expected_scope",
+        "missing_dependencies",
+        "resource_budget",
+        "input",
+        "evaluation_time",
+        *_PROOF_VERIFY_FABRICATED_KEYS,
+    }
+)
 
 
 def _validate_cli_v1_envelope(
@@ -55,24 +73,42 @@ def _validate_cli_v1_envelope(
     if extra:
         errors.append(f"{label}: unexpected top-level envelope key(s): {', '.join(extra)}")
 
+    envelope_ok = not errors
     if ok:
         if "data" in payload and not isinstance(payload["data"], dict):
             errors.append(f"{label}: 'data' must be an object when ok is true")
+            envelope_ok = False
     elif is_pending:
         if payload.get("verified_offline") is not False:
             errors.append(f"{label}: 'verified_offline' must be false when status is 'pending'")
+            envelope_ok = False
     else:
         err_obj = payload.get("error")
         if not isinstance(err_obj, dict):
             errors.append(f"{label}: 'error' must be an object when ok is false")
+            envelope_ok = False
         else:
-            if not isinstance(err_obj.get("kind"), str) or not err_obj["kind"].strip():
+            kind = err_obj.get("kind")
+            if not isinstance(kind, str) or not kind.strip():
                 errors.append(f"{label}: error.kind must be a non-empty string")
+            elif not _ERROR_KIND_RE.match(kind):
+                errors.append(
+                    f"{label}: error.kind must be lowercase snake_case, got {kind!r}"
+                )
             if not isinstance(err_obj.get("message"), str) or not err_obj["message"].strip():
                 errors.append(f"{label}: error.message must be a non-empty string")
 
-    if command == "proof verify" and not errors:
-        errors.extend(_validate_proof_verify_payload(payload, label))
+    if command == "proof verify" and envelope_ok:
+        err_obj = payload.get("error")
+        is_proof_refusal = (
+            isinstance(err_obj, dict)
+            and (
+                err_obj.get("kind") == "proof_refused"
+                or any(k in err_obj for k in _PROOF_VERIFY_REFUSAL_MARKERS)
+            )
+        )
+        if ok or is_proof_refusal:
+            errors.extend(_validate_proof_verify_payload(payload, label))
 
     return errors
 
