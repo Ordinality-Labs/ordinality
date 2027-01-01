@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 
-use pqvcs_cli_core::codeowners::Codeowners;
+use pqvcs_cli_core::{codeowners::Codeowners, wc::tree::TreeCache};
 use pqvcs_cli_inspect::commands::provenance::{self, ProvenanceReport, TrustPolicy, ADVISORY_NOTE};
 use pqvcs_cli_inspect::commands::range_diff::{self, RangeDiffSummary};
 use pqvcs_cli_inspect::commands::verify::{self, Summary as VerifySummary};
@@ -21,6 +21,7 @@ use pqvcs_cli_rehearse::commands::pr::{
 use pqvcs_cli_rehearse::rehearse::{
     rehearse_branch_against, BranchRehearsalReport, CandidateState, Completion, PairClass,
 };
+use pqvcs_cli_wc::wc::tree_merge::conflict_paths_with_cache;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
@@ -206,12 +207,12 @@ fn run_readiness_check(args: &PrCheckArgs, ctx: &RunContext) -> Result<CheckRepo
 
     // 2. Unresolved working-copy conflicts.
     progress.phase("scanning working-copy conflicts...");
+    let mut tree_cache = TreeCache::with_local_stats(repo.store(), &repo);
     let mut working_copy_conflicts = Vec::new();
     if let Some(ref view) = stored_view {
         let wc_id = repo.workspace_working_copy(view)?;
         let wc_change = Change::decode(&repo.store().get(wc_id)?).map_err(KernelError::from)?;
-        let paths = pqvcs_cli_wc::wc::tree_merge::conflict_paths(repo.store(), &wc_change.tree)?;
-        for path in paths {
+        for path in conflict_paths_with_cache(&mut tree_cache, &wc_change.tree)? {
             working_copy_conflicts.push(escape(&path));
         }
         if !working_copy_conflicts.is_empty() {
@@ -304,8 +305,7 @@ fn run_readiness_check(args: &PrCheckArgs, ctx: &RunContext) -> Result<CheckRepo
         let mut branch_conflicts = Vec::new();
         if let Some(ref rev_id) = head_rev_opt {
             let change = Change::decode(&repo.store().get(rev_id)?).map_err(KernelError::from)?;
-            let paths = pqvcs_cli_wc::wc::tree_merge::conflict_paths(repo.store(), &change.tree)?;
-            for path in paths {
+            for path in conflict_paths_with_cache(&mut tree_cache, &change.tree)? {
                 branch_conflicts.push(escape(&path));
             }
             if !branch_conflicts.is_empty() {
