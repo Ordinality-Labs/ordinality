@@ -50,11 +50,14 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
     blocks = _extract_media_blocks(css_text)
     narrow_index: int | None = None
     narrow_nav_ok = False
+    mobile_60rem_bodies: list[str] = []
     mobile_38rem_bodies: list[str] = []
     mobile_36rem_bodies: list[str] = []
 
     for i, (query, body) in enumerate(blocks):
-        if "(max-width: 38rem)" in query:
+        if "(max-width: 60rem)" in query:
+            mobile_60rem_bodies.append(body)
+        elif "(max-width: 38rem)" in query:
             mobile_38rem_bodies.append(body)
         elif "(max-width: 36rem)" in query:
             mobile_36rem_bodies.append(body)
@@ -118,6 +121,34 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
             errors.append("site/site.css: .try-status-pill must not set flex-shrink: 0")
         if not re.search(r"\bmax-width\s*:\s*100%(?:\s*;|\s*$)", pill_decls):
             errors.append("site/site.css: .try-status-pill must set max-width: 100%")
+
+    if not mobile_60rem_bodies:
+        errors.append("site/site-sandbox.css: missing @media (max-width: 60rem) block")
+    else:
+        mobile_60rem_body = "\n".join(mobile_60rem_bodies)
+        sandbox_grid_match = re.search(r"(?:^|[\s}])\.sandbox-grid\s*\{([^}]*)\}", mobile_60rem_body)
+        if not sandbox_grid_match:
+            errors.append("site/site-sandbox.css: @media (max-width: 60rem) missing .sandbox-grid rule")
+        else:
+            grid_decls = re.sub(r"\s+", " ", sandbox_grid_match.group(1)).strip()
+            if not re.search(r"\bgrid-template-columns\s*:\s*minmax\(\s*0\s*,\s*1fr\s*\)(?:\s*;|\s*$)", grid_decls):
+                errors.append(
+                    "site/site-sandbox.css: @media (max-width: 60rem) .sandbox-grid must use grid-template-columns: minmax(0, 1fr)"
+                )
+
+    inspector_hint_match = re.search(r"\.sales-inspector-hint\s*\{([^}]*)\}", cleaned)
+    if not inspector_hint_match:
+        errors.append("site/site-chart.css: missing .sales-inspector-hint rule")
+    else:
+        hint_decls = re.sub(r"\s+", " ", inspector_hint_match.group(1)).strip()
+        if re.search(r"\bwhite-space\s*:\s*nowrap\b", hint_decls):
+            errors.append("site/site-chart.css: .sales-inspector-hint must not set white-space: nowrap")
+        if re.search(r"\bflex-shrink\s*:\s*0\b", hint_decls):
+            errors.append("site/site-chart.css: .sales-inspector-hint must not set flex-shrink: 0")
+        if not re.search(r"\bmin-width\s*:\s*0(?:\s*;|\s*$)", hint_decls):
+            errors.append("site/site-chart.css: .sales-inspector-hint must set min-width: 0")
+        if not re.search(r"\boverflow-wrap\s*:\s*break-word(?:\s*;|\s*$)", hint_decls):
+            errors.append("site/site-chart.css: .sales-inspector-hint must set overflow-wrap: break-word")
 
     if re.search(r"\.directory\s+li\s+a\s+span\s*\{", cleaned):
         errors.append(
