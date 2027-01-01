@@ -680,13 +680,13 @@ class CiScopeWorkflowContractsTest(
             "scripts/cargo-tee-active-units.cmd",
             "scripts/cargo_tee_active_units.py",
             "scripts/sccache-probe.ps1",
-            "scripts/aws-lc-prefix.py",
-            "scripts/aws_lc_prefix.py",
+            "scripts/aws-lc-prefix.py", "scripts/aws_lc_prefix.py",
+            "scripts/zstd-prefix.py", "scripts/zstd_prefix.py",
             "scripts/generate-firewall-graph.py", "scripts/generate_firewall_graph.py",
             "scripts/partition-nextest-archive.py", "scripts/partition_nextest_archive.py", "scripts/partition_nextest_archive_io.py",
             "actions/batch-upload-artifacts/*", "actions/cargo-registry-cache/*",
             "actions/export-gha-cache-env/*",
-            "actions/restore-aws-lc-prefix/*",
+            "actions/restore-aws-lc-prefix/*", "actions/restore-zstd-prefix/*",
             "actions/setup-ci-tools/*", "actions/setup-rust-toolchain/*",
         )
         self.assertEqual(graph.NON_SECONDARY_CI_CONFIG_PATTERNS, expected_ci_config_paths)
@@ -723,7 +723,7 @@ class CiScopeWorkflowContractsTest(
             "actions/cargo-registry-cache/action.yml",
             "actions/export-gha-cache-env/action.yml",
             "actions/export-gha-cache-env/index.js",
-            "actions/restore-aws-lc-prefix/action.yml",
+            "actions/restore-aws-lc-prefix/action.yml", "actions/restore-zstd-prefix/action.yml",
             "actions/setup-ci-tools/action.yml",
         ):
             with self.subTest(automation_helper_path=helper_path):
@@ -779,7 +779,7 @@ class CiScopeWorkflowContractsTest(
             "actions/cargo-registry-cache/action.yml",
             "actions/export-gha-cache-env/action.yml",
             "actions/export-gha-cache-env/index.js",
-            "actions/restore-aws-lc-prefix/action.yml",
+            "actions/restore-aws-lc-prefix/action.yml", "actions/restore-zstd-prefix/action.yml",
             "actions/setup-ci-tools/action.yml",
             "actions/setup-rust-toolchain/action.yml",
             "docs/m4/operations-guide.md",
