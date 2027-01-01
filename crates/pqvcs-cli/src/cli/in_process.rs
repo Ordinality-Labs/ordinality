@@ -271,10 +271,12 @@ where
             }
             return 0;
         }
-        if let Some(top_help) = super::help::resolve_top_level_help(
+        if let Some(top_help) = super::help::top_level::resolve_top_level_help_with_vt(
             &raw_args,
             || base_ctx.stdout_is_terminal(),
             || base_ctx.stderr_is_terminal(),
+            || pqvcs_cli_runtime::VtEnableResult::Enabled,
+            || pqvcs_cli_runtime::VtEnableResult::Enabled,
         ) {
             match top_help.stream {
                 super::help::TopLevelHelpStream::Stdout => {

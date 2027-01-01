@@ -9,16 +9,21 @@
 
 /// Outcome of attempting to enable virtual terminal processing on a standard
 /// console handle (stdout or stderr).
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+#[cfg(windows)]
+pub use pqvcs_platform_signers::win_console::VtEnableResult;
+
+/// Outcome of attempting to enable virtual terminal processing on a standard
+/// console handle (stdout or stderr).
+#[cfg(not(windows))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum VtEnableResult {
+pub enum VtEnableResult {
     /// Virtual terminal processing is active (already enabled, newly enabled,
     /// or not required on this platform).
     Enabled,
-    /// Stdout is not a Win32 console handle (e.g. a non-console PTY such as
-    /// MinTTY/MSYS2, or a redirected/invalid handle).
+    /// The stream is not a Win32 console handle (e.g. a non-console PTY such
+    /// as MinTTY/MSYS2, or a redirected/invalid handle).
     NotConsole,
-    /// Stdout is a Win32 console handle, but `SetConsoleMode` rejected
+    /// The stream is a Win32 console handle, but `SetConsoleMode` rejected
     /// `ENABLE_VIRTUAL_TERMINAL_PROCESSING`.
     Failed,
 }
@@ -27,50 +32,17 @@ pub(crate) enum VtEnableResult {
 mod imp {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::System::Console::{
-        GetConsoleMode, GetConsoleScreenBufferInfo, GetStdHandle, SetConsoleMode, CONSOLE_MODE,
-        CONSOLE_SCREEN_BUFFER_INFO, ENABLE_VIRTUAL_TERMINAL_PROCESSING, STD_ERROR_HANDLE,
-        STD_HANDLE, STD_OUTPUT_HANDLE,
+        GetConsoleScreenBufferInfo, GetStdHandle, CONSOLE_SCREEN_BUFFER_INFO, STD_OUTPUT_HANDLE,
     };
 
     use super::VtEnableResult;
 
-    fn enable_vt_for_handle(std_handle: STD_HANDLE) -> VtEnableResult {
-        // SAFETY: `GetStdHandle` has no preconditions and returns a
-        // process-owned standard handle (or null / `INVALID_HANDLE_VALUE`)
-        // that must not be closed by the caller.
-        let handle = unsafe { GetStdHandle(std_handle) };
-        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-            return VtEnableResult::NotConsole;
-        }
-
-        let mut mode: CONSOLE_MODE = 0;
-        // SAFETY: `handle` is non-null and not `INVALID_HANDLE_VALUE`, and
-        // `&mut mode` is a valid writable pointer to a `CONSOLE_MODE`.
-        let got_mode = unsafe { GetConsoleMode(handle, &mut mode) };
-        if got_mode == 0 {
-            return VtEnableResult::NotConsole;
-        }
-
-        if (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0 {
-            return VtEnableResult::Enabled;
-        }
-
-        // SAFETY: `handle` was verified as a Win32 console handle by
-        // `GetConsoleMode` above.
-        let set_ok = unsafe { SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) };
-        if set_ok != 0 {
-            VtEnableResult::Enabled
-        } else {
-            VtEnableResult::Failed
-        }
-    }
-
     pub(super) fn enable_stdout_vt() -> VtEnableResult {
-        enable_vt_for_handle(STD_OUTPUT_HANDLE)
+        pqvcs_platform_signers::win_console::enable_stdout_vt()
     }
 
     pub(super) fn enable_stderr_vt() -> VtEnableResult {
-        enable_vt_for_handle(STD_ERROR_HANDLE)
+        pqvcs_platform_signers::win_console::enable_stderr_vt()
     }
 
     pub(super) fn stdout_terminal_columns() -> Option<usize> {
@@ -141,12 +113,12 @@ mod imp {
 }
 
 /// Attempts to enable `ENABLE_VIRTUAL_TERMINAL_PROCESSING` on standard output.
-pub(crate) fn enable_stdout_vt() -> VtEnableResult {
+pub fn enable_stdout_vt() -> VtEnableResult {
     imp::enable_stdout_vt()
 }
 
 /// Attempts to enable `ENABLE_VIRTUAL_TERMINAL_PROCESSING` on standard error.
-pub(crate) fn enable_stderr_vt() -> VtEnableResult {
+pub fn enable_stderr_vt() -> VtEnableResult {
     imp::enable_stderr_vt()
 }
 

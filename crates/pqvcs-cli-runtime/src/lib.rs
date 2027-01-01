@@ -42,6 +42,7 @@ pub mod trust_anchors;
 mod trust_anchors_tests;
 pub mod trust_manifest;
 
+pub use console::{enable_stderr_vt, enable_stdout_vt, VtEnableResult};
 pub use remote_gate::RemoteActionApproval;
 pub use run_context::{OutputBuffer, RunContext};
 

@@ -78,6 +78,62 @@ pub(crate) fn resolve_stream_color(
     resolve_stream_color_with_env(choice, is_json, |name| std::env::var_os(name), is_tty)
 }
 
+/// Resolves whether a single output stream should emit ANSI SGR styling,
+/// gating interactive `--color=auto` ANSI on Win32 VT enablement and
+/// attempting VT enablement when forced color targets a TTY.
+pub(crate) fn resolve_stream_color_with_env_and_vt(
+    choice: ColorChoice,
+    is_json: bool,
+    env: impl Fn(&str) -> Option<OsString>,
+    is_tty: impl FnOnce() -> bool,
+    enable_vt: impl FnOnce() -> pqvcs_platform_signers::win_console::VtEnableResult,
+) -> bool {
+    if is_json || choice == ColorChoice::Never {
+        return false;
+    }
+    if choice == ColorChoice::Always {
+        if is_tty() {
+            let _ = enable_vt();
+        }
+        return true;
+    }
+    match resolve_env_color_policy(env) {
+        EnvColorPolicy::Always => {
+            if is_tty() {
+                let _ = enable_vt();
+            }
+            true
+        }
+        EnvColorPolicy::Never => false,
+        EnvColorPolicy::UseTty => {
+            if !is_tty() {
+                return false;
+            }
+            !matches!(
+                enable_vt(),
+                pqvcs_platform_signers::win_console::VtEnableResult::Failed
+            )
+        }
+    }
+}
+
+/// Resolves whether a single stream should emit ANSI styling against the
+/// process environment, gating interactive ANSI on Win32 VT enablement.
+pub(crate) fn resolve_stream_color_with_vt(
+    choice: ColorChoice,
+    is_json: bool,
+    is_tty: impl FnOnce() -> bool,
+    enable_vt: impl FnOnce() -> pqvcs_platform_signers::win_console::VtEnableResult,
+) -> bool {
+    resolve_stream_color_with_env_and_vt(
+        choice,
+        is_json,
+        |name| std::env::var_os(name),
+        is_tty,
+        enable_vt,
+    )
+}
+
 /// Resolves independent `(stdout_color, stderr_color)` flags using caller-supplied
 /// environment and terminal probes, evaluating the environment policy at most once
 /// and probing each terminal only when neither flags nor environment decide color.

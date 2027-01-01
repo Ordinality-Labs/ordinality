@@ -20,6 +20,9 @@
 
 #[cfg(feature = "pkcs11")]
 pub mod pkcs11;
+pub mod win_console;
+#[cfg(test)]
+mod win_console_tests;
 pub mod win_cred;
 #[cfg(windows)]
 pub mod win_dll;

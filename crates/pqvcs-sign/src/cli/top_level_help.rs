@@ -11,8 +11,10 @@ use std::io::{self, Write as _};
 use std::path::Path;
 use std::process::ExitCode;
 
+use pqvcs_platform_signers::win_console::{enable_stderr_vt, enable_stdout_vt, VtEnableResult};
+
 use super::fast_path::parse_color_arg;
-use super::should_emit_clap_ansi_with_tty;
+use super::should_emit_clap_ansi_with_tty_and_vt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TopLevelHelpStream {
@@ -138,11 +140,29 @@ pub(super) fn match_top_level_help_kind(raw_args: &[OsString]) -> Option<TopLeve
 
 /// Resolves a pre-rendered top-level help response for `raw_args` (including
 /// `argv[0]`), honoring `--color`, `--json`, `NO_COLOR`, `TERM=dumb`,
-/// `CLICOLOR_FORCE`, `CLICOLOR`, and terminal detection for the target stream.
+/// `CLICOLOR_FORCE`, `CLICOLOR`, terminal detection, and Win32 VT enablement.
 pub(super) fn resolve_top_level_help(
     raw_args: &[OsString],
     stdout_is_terminal: impl FnOnce() -> bool,
     stderr_is_terminal: impl FnOnce() -> bool,
+) -> Option<TopLevelHelp> {
+    resolve_top_level_help_with_vt(
+        raw_args,
+        stdout_is_terminal,
+        stderr_is_terminal,
+        enable_stdout_vt,
+        enable_stderr_vt,
+    )
+}
+
+/// Resolves a pre-rendered top-level help response with injectable VT
+/// enablement callbacks so unit tests avoid mutating process console handles.
+pub(super) fn resolve_top_level_help_with_vt(
+    raw_args: &[OsString],
+    stdout_is_terminal: impl FnOnce() -> bool,
+    stderr_is_terminal: impl FnOnce() -> bool,
+    enable_stdout_vt: impl FnOnce() -> VtEnableResult,
+    enable_stderr_vt: impl FnOnce() -> VtEnableResult,
 ) -> Option<TopLevelHelp> {
     let kind = match_top_level_help_kind(raw_args)?;
     let (stream, exit_code, use_stderr) = match kind {
@@ -151,32 +171,14 @@ pub(super) fn resolve_top_level_help(
         }
         TopLevelHelpKind::ShortStderr => (TopLevelHelpStream::Stderr, 2, true),
     };
-    #[cfg(windows)]
-    let (mut stdout_tty, mut stderr_tty) = (false, false);
-    let use_ansi = should_emit_clap_ansi_with_tty(
+    let use_ansi = should_emit_clap_ansi_with_tty_and_vt(
         raw_args,
         use_stderr,
-        || {
-            let is_tty = stdout_is_terminal();
-            #[cfg(windows)]
-            {
-                stdout_tty = is_tty;
-            }
-            is_tty
-        },
-        || {
-            let is_tty = stderr_is_terminal();
-            #[cfg(windows)]
-            {
-                stderr_tty = is_tty;
-            }
-            is_tty
-        },
+        stdout_is_terminal,
+        stderr_is_terminal,
+        enable_stdout_vt,
+        enable_stderr_vt,
     );
-    #[cfg(windows)]
-    if stdout_tty || stderr_tty {
-        return None;
-    }
     let text = match (kind, use_ansi) {
         (TopLevelHelpKind::ShortStdout | TopLevelHelpKind::ShortStderr, false) => {
             TOP_LEVEL_SHORT_HELP_PLAIN

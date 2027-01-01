@@ -1087,6 +1087,7 @@ dependencies = [
  "pqvcs-cli-core",
  "pqvcs-kernel",
  "pqvcs-keystore",
+ "pqvcs-platform-signers",
  "windows-sys 0.61.2",
 ]
 

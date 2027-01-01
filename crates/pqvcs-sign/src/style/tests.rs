@@ -255,3 +255,91 @@ fn sign_style_plain_and_colored_roundtrip() {
         assert_eq!(f(colored, ""), "");
     }
 }
+
+#[test]
+fn stream_color_with_vt_gates_auto_and_probes_forced_color() {
+    use super::resolve_stream_color_with_env_and_vt;
+    use pqvcs_platform_signers::win_console::VtEnableResult;
+    use std::cell::Cell;
+
+    for (vt, expected) in [
+        (VtEnableResult::Enabled, true),
+        (VtEnableResult::NotConsole, true),
+        (VtEnableResult::Failed, false),
+    ] {
+        let calls = Cell::new(0usize);
+        let enabled = resolve_stream_color_with_env_and_vt(
+            ColorChoice::Auto,
+            false,
+            env_map(&[]),
+            || true,
+            || {
+                calls.set(calls.get() + 1);
+                vt
+            },
+        );
+        assert_eq!(enabled, expected, "vt={vt:?}");
+        assert_eq!(calls.get(), 1, "vt={vt:?}");
+    }
+
+    // Forced color on TTY attempts VT enablement without downgrading on Failed.
+    for (choice, pairs) in [
+        (ColorChoice::Always, &[][..]),
+        (ColorChoice::Auto, &[("CLICOLOR_FORCE", "1")][..]),
+    ] {
+        let tty_calls = Cell::new(0usize);
+        assert!(resolve_stream_color_with_env_and_vt(
+            choice,
+            false,
+            env_map(pairs),
+            || true,
+            || {
+                tty_calls.set(tty_calls.get() + 1);
+                VtEnableResult::Failed
+            },
+        ));
+        assert_eq!(tty_calls.get(), 1, "choice={choice:?} pairs={pairs:?}");
+
+        let pipe_calls = Cell::new(0usize);
+        assert!(resolve_stream_color_with_env_and_vt(
+            choice,
+            false,
+            env_map(pairs),
+            || false,
+            || {
+                pipe_calls.set(pipe_calls.get() + 1);
+                VtEnableResult::Failed
+            },
+        ));
+        assert_eq!(pipe_calls.get(), 0, "choice={choice:?} pairs={pairs:?}");
+    }
+
+    // Non-TTY, --color=never, --json, NO_COLOR, TERM=dumb, and CLICOLOR=0 never invoke VT.
+    type EnvPairs<'a> = &'a [(&'a str, &'a str)];
+    let suppressed: &[(ColorChoice, bool, EnvPairs<'_>, bool)] = &[
+        (ColorChoice::Auto, false, &[], false),
+        (ColorChoice::Never, false, &[], true),
+        (ColorChoice::Always, true, &[], true),
+        (ColorChoice::Auto, false, &[("NO_COLOR", "1")], true),
+        (ColorChoice::Auto, false, &[("TERM", "dumb")], true),
+        (ColorChoice::Auto, false, &[("CLICOLOR", "0")], true),
+    ];
+    for &(choice, is_json, pairs, is_tty) in suppressed {
+        let calls = Cell::new(0usize);
+        assert!(!resolve_stream_color_with_env_and_vt(
+            choice,
+            is_json,
+            env_map(pairs),
+            || is_tty,
+            || {
+                calls.set(calls.get() + 1);
+                VtEnableResult::Enabled
+            },
+        ));
+        assert_eq!(
+            calls.get(),
+            0,
+            "choice={choice:?} is_json={is_json} pairs={pairs:?}"
+        );
+    }
+}

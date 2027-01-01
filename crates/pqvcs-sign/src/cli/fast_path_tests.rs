@@ -684,8 +684,9 @@ fn fast_path_matches_git_signer_variants_and_rejects_invalid_or_unsupported() {
 #[test]
 fn top_level_help_matcher_handles_color_overrides_and_fallthroughs() {
     use super::top_level_help::{
-        match_top_level_help_kind, resolve_top_level_help, TopLevelHelpKind,
-        TOP_LEVEL_LONG_HELP_ANSI, TOP_LEVEL_LONG_HELP_PLAIN, TOP_LEVEL_SHORT_HELP_PLAIN,
+        match_top_level_help_kind, resolve_top_level_help, resolve_top_level_help_with_vt,
+        TopLevelHelpKind, TOP_LEVEL_LONG_HELP_ANSI, TOP_LEVEL_LONG_HELP_PLAIN,
+        TOP_LEVEL_SHORT_HELP_PLAIN,
     };
 
     for bin in [
@@ -738,60 +739,54 @@ fn top_level_help_matcher_handles_color_overrides_and_fallthroughs() {
     assert_eq!(match_top_level_help_kind(&[]), None);
 
     for bin in ["pqvcs-sign", "pqvcs-sign.exe"] {
-        assert_eq!(
-            resolve_top_level_help(&os_args(&[bin, "--help"]), || false, || false)
+        for (args, tty, expected) in [
+            (&[bin, "--help"][..], false, TOP_LEVEL_LONG_HELP_PLAIN),
+            (
+                &[bin, "--color=always", "--help"],
+                false,
+                TOP_LEVEL_LONG_HELP_ANSI,
+            ),
+            (
+                &[bin, "--color=always", "--json", "-h"],
+                true,
+                TOP_LEVEL_SHORT_HELP_PLAIN,
+            ),
+            (
+                &[bin, "--color", "never", "--help"],
+                true,
+                TOP_LEVEL_LONG_HELP_PLAIN,
+            ),
+        ] {
+            let text = resolve_top_level_help(&os_args(args), || tty, || tty)
                 .unwrap()
-                .text,
-            TOP_LEVEL_LONG_HELP_PLAIN,
-            "bin={bin}"
-        );
-        assert_eq!(
-            resolve_top_level_help(
-                &os_args(&[bin, "--color=always", "--help"]),
-                || false,
-                || { false }
-            )
-            .unwrap()
-            .text,
-            TOP_LEVEL_LONG_HELP_ANSI,
-            "bin={bin}"
-        );
-        assert_eq!(
-            resolve_top_level_help(
-                &os_args(&[bin, "--color=always", "--json", "-h"]),
-                || true,
-                || true
-            )
-            .unwrap()
-            .text,
-            TOP_LEVEL_SHORT_HELP_PLAIN,
-            "bin={bin}"
-        );
-        assert_eq!(
-            resolve_top_level_help(
-                &os_args(&[bin, "--color", "never", "--help"]),
-                || true,
-                || true
-            )
-            .unwrap()
-            .text,
-            TOP_LEVEL_LONG_HELP_PLAIN,
-            "bin={bin}"
-        );
+                .text;
+            assert_eq!(text, expected, "args={args:?}");
+        }
     }
-    #[cfg(windows)]
     if std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
         && std::env::var_os("TERM").is_none_or(|v| v != "dumb")
         && std::env::var_os("CLICOLOR_FORCE").is_none_or(|v| v.is_empty() || v == "0")
         && std::env::var_os("CLICOLOR").is_none_or(|v| v != "0")
     {
+        use pqvcs_platform_signers::win_console::VtEnableResult as Vt;
+        let run = |a, o, e, ov, ev| {
+            resolve_top_level_help_with_vt(&os_args(a), || o, || e, || ov, || ev)
+                .unwrap()
+                .text
+        };
         assert_eq!(
-            resolve_top_level_help(&os_args(&["pqvcs-sign.exe", "--help"]), || true, || false),
-            None
+            run(
+                &["pqvcs-sign.exe", "--help"],
+                true,
+                false,
+                Vt::Enabled,
+                Vt::Failed
+            ),
+            TOP_LEVEL_LONG_HELP_ANSI
         );
         assert_eq!(
-            resolve_top_level_help(&os_args(&["pqvcs-sign.exe"]), || false, || true),
-            None
+            run(&["pqvcs-sign.exe"], false, true, Vt::Enabled, Vt::Failed),
+            TOP_LEVEL_SHORT_HELP_PLAIN
         );
     }
     for fallthrough in [

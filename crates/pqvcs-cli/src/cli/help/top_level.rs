@@ -1,8 +1,11 @@
 //! Pre-rendered top-level help fast path for `ord`, `-h`, `--help`, `help`, and `help --all` (parity-tested with `build_cli_command()`).
-use crate::cli::{color, parse_lock_timeout};
-use crate::term::ColorChoice;
+use crate::cli::color;
+use pqvcs_cli_runtime::VtEnableResult;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
+
+mod flag_scanner;
+pub(super) use flag_scanner::{GlobalFlagScanner, GlobalFlagStep};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::cli) enum TopLevelHelpStream {
@@ -39,10 +42,6 @@ impl TopLevelHelp {
     }
 }
 
-fn is_hyphen_prefixed(arg: &OsStr) -> bool {
-    arg.as_encoded_bytes().first() == Some(&b'-')
-}
-
 fn is_ord_binary_name(arg: &OsStr) -> bool {
     let Some(name) = Path::new(arg).file_name().and_then(OsStr::to_str) else {
         return false;
@@ -54,214 +53,6 @@ fn is_ord_binary_name(arg: &OsStr) -> bool {
     #[cfg(not(windows))]
     {
         name == "ord" || name.eq_ignore_ascii_case("ord.exe")
-    }
-}
-
-#[derive(Debug, Default)]
-pub(super) struct GlobalFlagScanner {
-    seen_change_dir: bool,
-    seen_repository: bool,
-    seen_color: bool,
-    seen_no_pager: bool,
-    seen_time: bool,
-    seen_json: bool,
-    seen_non_interactive: bool,
-    seen_lock_timeout: bool,
-    seen_quiet: bool,
-    seen_verbose: bool,
-    pub(super) color: Option<ColorChoice>,
-    pub(super) no_pager: bool,
-    pub(super) json: bool,
-    pub(super) quiet: bool,
-    pub(super) verbose: bool,
-}
-
-pub(super) enum GlobalFlagStep {
-    Consumed(usize),
-    NotAFlag,
-    Invalid,
-}
-
-impl GlobalFlagScanner {
-    /// Attempts to consume a single [`GlobalArgs`](crate::cli::GlobalArgs) flag
-    /// starting at `args[idx]`, rejecting unknown, invalid, duplicate, or
-    /// conflicting flags.
-    pub(super) fn try_consume(&mut self, args: &[OsString], idx: usize) -> GlobalFlagStep {
-        let Some(arg) = args.get(idx) else {
-            return GlobalFlagStep::NotAFlag;
-        };
-        let Some(text) = arg.to_str() else {
-            return GlobalFlagStep::Invalid;
-        };
-        if text == "-C" {
-            if self.seen_repository {
-                return GlobalFlagStep::Invalid;
-            }
-            let Some(next) = args.get(idx.saturating_add(1)) else {
-                return GlobalFlagStep::Invalid;
-            };
-            if is_hyphen_prefixed(next) {
-                return GlobalFlagStep::Invalid;
-            }
-            self.seen_change_dir = true;
-            return GlobalFlagStep::Consumed(idx.saturating_add(2));
-        }
-        if let Some(rest) = text.strip_prefix("-C") {
-            if rest.is_empty() || rest.starts_with('-') || self.seen_repository {
-                return GlobalFlagStep::Invalid;
-            }
-            self.seen_change_dir = true;
-            return GlobalFlagStep::Consumed(idx.saturating_add(1));
-        }
-        if text == "-R" || text == "--repository" {
-            if self.seen_change_dir || self.seen_repository {
-                return GlobalFlagStep::Invalid;
-            }
-            let Some(next) = args.get(idx.saturating_add(1)) else {
-                return GlobalFlagStep::Invalid;
-            };
-            if is_hyphen_prefixed(next) {
-                return GlobalFlagStep::Invalid;
-            }
-            self.seen_repository = true;
-            return GlobalFlagStep::Consumed(idx.saturating_add(2));
-        }
-        if let Some(rest) = text
-            .strip_prefix("--repository=")
-            .or_else(|| text.strip_prefix("-R"))
-        {
-            if rest.is_empty()
-                || rest.starts_with('-')
-                || self.seen_change_dir
-                || self.seen_repository
-            {
-                return GlobalFlagStep::Invalid;
-            }
-            self.seen_repository = true;
-            return GlobalFlagStep::Consumed(idx.saturating_add(1));
-        }
-        if text == "--color" {
-            if self.seen_color {
-                return GlobalFlagStep::Invalid;
-            }
-            let Some(next) = args.get(idx.saturating_add(1)).and_then(|v| v.to_str()) else {
-                return GlobalFlagStep::Invalid;
-            };
-            let Some(parsed) = ColorChoice::parse(next) else {
-                return GlobalFlagStep::Invalid;
-            };
-            self.seen_color = true;
-            self.color = Some(parsed);
-            return GlobalFlagStep::Consumed(idx.saturating_add(2));
-        }
-        if let Some(rest) = text.strip_prefix("--color=") {
-            if self.seen_color {
-                return GlobalFlagStep::Invalid;
-            }
-            let Some(parsed) = ColorChoice::parse(rest) else {
-                return GlobalFlagStep::Invalid;
-            };
-            self.seen_color = true;
-            self.color = Some(parsed);
-            return GlobalFlagStep::Consumed(idx.saturating_add(1));
-        }
-        if text == "--no-pager" {
-            if self.seen_no_pager {
-                return GlobalFlagStep::Invalid;
-            }
-            self.seen_no_pager = true;
-            self.no_pager = true;
-            return GlobalFlagStep::Consumed(idx.saturating_add(1));
-        }
-        if text == "--time" {
-            if self.seen_time {
-                return GlobalFlagStep::Invalid;
-            }
-            let Some(next) = args.get(idx.saturating_add(1)).and_then(|v| v.to_str()) else {
-                return GlobalFlagStep::Invalid;
-            };
-            if !matches!(next, "relative" | "utc") {
-                return GlobalFlagStep::Invalid;
-            }
-            self.seen_time = true;
-            return GlobalFlagStep::Consumed(idx.saturating_add(2));
-        }
-        if let Some(rest) = text.strip_prefix("--time=") {
-            if self.seen_time || !matches!(rest, "relative" | "utc") {
-                return GlobalFlagStep::Invalid;
-            }
-            self.seen_time = true;
-            return GlobalFlagStep::Consumed(idx.saturating_add(1));
-        }
-        if text == "--json" {
-            if self.seen_json {
-                return GlobalFlagStep::Invalid;
-            }
-            self.seen_json = true;
-            self.json = true;
-            return GlobalFlagStep::Consumed(idx.saturating_add(1));
-        }
-        if text == "--non-interactive" {
-            if self.seen_non_interactive {
-                return GlobalFlagStep::Invalid;
-            }
-            self.seen_non_interactive = true;
-            return GlobalFlagStep::Consumed(idx.saturating_add(1));
-        }
-        if text == "--lock-timeout" {
-            if self.seen_lock_timeout {
-                return GlobalFlagStep::Invalid;
-            }
-            let Some(next) = args.get(idx.saturating_add(1)).and_then(|v| v.to_str()) else {
-                return GlobalFlagStep::Invalid;
-            };
-            if next.starts_with('-') || parse_lock_timeout(next).is_err() {
-                return GlobalFlagStep::Invalid;
-            }
-            self.seen_lock_timeout = true;
-            return GlobalFlagStep::Consumed(idx.saturating_add(2));
-        }
-        if let Some(rest) = text.strip_prefix("--lock-timeout=") {
-            if self.seen_lock_timeout || parse_lock_timeout(rest).is_err() {
-                return GlobalFlagStep::Invalid;
-            }
-            self.seen_lock_timeout = true;
-            return GlobalFlagStep::Consumed(idx.saturating_add(1));
-        }
-        if text == "-q" || text == "--quiet" {
-            if self.seen_quiet || self.seen_verbose {
-                return GlobalFlagStep::Invalid;
-            }
-            self.seen_quiet = true;
-            self.quiet = true;
-            return GlobalFlagStep::Consumed(idx.saturating_add(1));
-        }
-        if text == "-v" || text == "--verbose" {
-            if self.seen_verbose || self.seen_quiet {
-                return GlobalFlagStep::Invalid;
-            }
-            self.seen_verbose = true;
-            self.verbose = true;
-            return GlobalFlagStep::Consumed(idx.saturating_add(1));
-        }
-        if text.starts_with('-') {
-            return GlobalFlagStep::Invalid;
-        }
-        GlobalFlagStep::NotAFlag
-    }
-
-    /// Consumes zero or more consecutive valid global flags starting at `idx`,
-    /// returning the next index or `None` if an invalid/conflicting flag was
-    /// encountered.
-    pub(super) fn consume_all(&mut self, args: &[OsString], mut idx: usize) -> Option<usize> {
-        while idx < args.len() {
-            match self.try_consume(args, idx) {
-                GlobalFlagStep::Consumed(next) => idx = next,
-                GlobalFlagStep::NotAFlag => return Some(idx),
-                GlobalFlagStep::Invalid => return None,
-            }
-        }
-        Some(idx)
     }
 }
 
@@ -316,11 +107,30 @@ pub(in crate::cli) fn match_top_level_help_kind(raw_args: &[OsString]) -> Option
 
 /// Resolves a pre-rendered top-level help response for `raw_args` (including
 /// `argv[0]`), honoring `--color`, `--json`, `NO_COLOR`, `TERM=dumb`,
-/// `CLICOLOR_FORCE`, `CLICOLOR`, and terminal detection for the target stream.
+/// `CLICOLOR_FORCE`, `CLICOLOR`, terminal detection, and Win32 VT enablement.
 pub(in crate::cli) fn resolve_top_level_help(
     raw_args: &[OsString],
     stdout_is_terminal: impl FnOnce() -> bool,
     stderr_is_terminal: impl FnOnce() -> bool,
+) -> Option<TopLevelHelp> {
+    resolve_top_level_help_with_vt(
+        raw_args,
+        stdout_is_terminal,
+        stderr_is_terminal,
+        pqvcs_cli_runtime::enable_stdout_vt,
+        pqvcs_cli_runtime::enable_stderr_vt,
+    )
+}
+
+/// Resolves a pre-rendered top-level help response with injectable VT
+/// enablement hooks so tests and in-process callers avoid mutating process
+/// console handles.
+pub(in crate::cli) fn resolve_top_level_help_with_vt(
+    raw_args: &[OsString],
+    stdout_is_terminal: impl FnOnce() -> bool,
+    stderr_is_terminal: impl FnOnce() -> bool,
+    enable_stdout_vt: impl FnOnce() -> VtEnableResult,
+    enable_stderr_vt: impl FnOnce() -> VtEnableResult,
 ) -> Option<TopLevelHelp> {
     let kind = match_top_level_help_kind(raw_args)?;
     let (stream, exit_code) = match kind {
@@ -329,26 +139,36 @@ pub(in crate::cli) fn resolve_top_level_help(
         | TopLevelHelpKind::AllStdout => (TopLevelHelpStream::Stdout, 0),
         TopLevelHelpKind::ShortStderr => (TopLevelHelpStream::Stderr, 2),
     };
+    let target_is_tty = || match stream {
+        TopLevelHelpStream::Stdout => stdout_is_terminal(),
+        TopLevelHelpStream::Stderr => stderr_is_terminal(),
+    };
+    let enable_target_vt = || match stream {
+        TopLevelHelpStream::Stdout => enable_stdout_vt(),
+        TopLevelHelpStream::Stderr => enable_stderr_vt(),
+    };
     let use_ansi = match color::resolve_clap_color_choice(raw_args) {
         clap::ColorChoice::Never => false,
-        clap::ColorChoice::Always => true,
+        clap::ColorChoice::Always => {
+            if target_is_tty() {
+                let _ = enable_target_vt();
+            }
+            true
+        }
         clap::ColorChoice::Auto => {
             if pqvcs_cli_core::env::var_os("CLICOLOR_FORCE")
                 .is_some_and(|v| !v.is_empty() && v != "0")
             {
+                if target_is_tty() {
+                    let _ = enable_target_vt();
+                }
                 true
             } else if pqvcs_cli_core::env::var_os("CLICOLOR").is_some_and(|v| v == "0") {
                 false
+            } else if target_is_tty() {
+                !matches!(enable_target_vt(), VtEnableResult::Failed)
             } else {
-                let is_tty = match stream {
-                    TopLevelHelpStream::Stdout => stdout_is_terminal(),
-                    TopLevelHelpStream::Stderr => stderr_is_terminal(),
-                };
-                #[cfg(windows)]
-                if is_tty {
-                    return None;
-                }
-                is_tty
+                false
             }
         }
     };
