@@ -227,6 +227,16 @@ commits = ["24742f85042bdc385cbfb8236b0f0d92001a0e11"]
 paths = ['''^scripts/automation/storefront_audit\.py$''']
 regexes = ['''^allow_anonymous=args\.allow_anonymous$''']
 
+[[rules.allowlists]]
+description = "Allowlist historical bundled Azure SDK CRC64 WASM base64 and Azurite emulator devstoreaccount1 key literals in commit 2b7bbb29 (removed in 1108ae3b)"
+condition = "AND"
+commits = ["2b7bbb2935152f54237ffaa3db4eff1782591ea7"]
+paths = ['''^actions/batch-upload-artifacts/dist/index\.cjs$''']
+regexes = [
+  '''^sgByAFNgIMIAUgBzYCCAsgACADQQNyNgIEIAAgA2oiByAEQQN0IgQgA2siBUEBcjYCBCAAIARqIAU2AgACQ$''',
+  '''^Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==$''',
+]
+
 [[rules]]
 id = "private-key"
 

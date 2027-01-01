@@ -56,16 +56,17 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             linux_build,
         )
         self.assertIn('scripts/check.sh --ci-build --scope-e5 "${SCOPE_E5}"', linux_build)
-        upload_linux_e5_match = re.search(
-            r"^      - name: Upload Linux E5 test adapter\n(.*?)(?=^      - |\Z)",
+        upload_linux_batch_match = re.search(
+            r"^      - name: Upload Linux build artifacts\n(.*?)(?=^      - |\Z)",
             linux_build,
             flags=re.MULTILINE | re.DOTALL,
         )
-        self.assertIsNotNone(upload_linux_e5_match, "missing Upload Linux E5 test adapter step in linux_build")
-        assert upload_linux_e5_match is not None
+        self.assertIsNotNone(upload_linux_batch_match, "missing Upload Linux build artifacts step in linux_build")
+        assert upload_linux_batch_match is not None
+        self.assertIn('"name": "linux-e5-test-adapter"', upload_linux_batch_match.group(1))
         self.assertIn(
-            "if: needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true'",
-            upload_linux_e5_match.group(1),
+            '"enabled": ${{ needs.scope.outputs.e5 == \'true\' || needs.scope.outputs.binary_replay == \'true\' }}',
+            upload_linux_batch_match.group(1),
         )
 
         linux_e5 = self._extract_check_workflow_job_body(workflow_text, "linux_e5")
@@ -119,15 +120,16 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
         )
         self.assertNotIn("needs.scope.outputs.cache_pruning == 'true'\n", windows_build)
         upload_archive_match = re.search(
-            r"^      - name: Upload Windows nextest archive \(shard 1\)\n(.*?)(?=^      - |\Z)",
+            r"^      - name: Upload Windows build artifacts\n(.*?)(?=^      - |\Z)",
             windows_build,
             flags=re.MULTILINE | re.DOTALL,
         )
         self.assertIsNotNone(
             upload_archive_match,
-            "missing Upload Windows nextest archive (shard 1) step in windows_build",
+            "missing Upload Windows build artifacts step in windows_build",
         )
         assert upload_archive_match is not None
+        self.assertIn('"name": "windows-nextest-archive-shard-1"', upload_archive_match.group(1))
         self.assertIn(
             "if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')",
             upload_archive_match.group(1),
@@ -190,37 +192,42 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
         for expected in (
             "SCOPE_E5: ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }}",
             './scripts/check.ps1 -CiBuild -ScopeE5 "$env:SCOPE_E5"',
-            "- name: Upload Windows E5 test adapter",
-            "name: windows-e5-test-adapter",
-            "path: target/debug/pqvcs-e5-test-adapter.exe",
+            "- name: Upload Windows build artifacts",
+            '"name": "windows-e5-test-adapter"',
+            '"paths": ["target/debug/pqvcs-e5-test-adapter.exe"]',
         ):
             self.assertIn(expected, windows_build)
-        upload_windows_e5_match = re.search(
-            r"^      - name: Upload Windows E5 test adapter\n(.*?)(?=^      - |\Z)",
+        upload_windows_batch_match = re.search(
+            r"^      - name: Upload Windows build artifacts\n(.*?)(?=^      - |\Z)",
             windows_build,
             flags=re.MULTILINE | re.DOTALL,
         )
-        self.assertIsNotNone(upload_windows_e5_match, "missing Upload Windows E5 test adapter step in windows_build")
-        assert upload_windows_e5_match is not None
+        self.assertIsNotNone(upload_windows_batch_match, "missing Upload Windows build artifacts step in windows_build")
+        assert upload_windows_batch_match is not None
         self.assertIn(
-            "if: (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && (needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true')",
-            upload_windows_e5_match.group(1),
+            "if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')",
+            upload_windows_batch_match.group(1),
+        )
+        self.assertIn(
+            '"enabled": ${{ needs.scope.outputs.e5 == \'true\' || needs.scope.outputs.binary_replay == \'true\' }}',
+            upload_windows_batch_match.group(1),
         )
         linux_build = self._extract_check_workflow_job_body(
             workflow_text, "linux_build"
         )
         upload_linux_qual_match = re.search(
-            r"^      - name: Upload Linux qualification adapter\n(.*?)(?=^      - |\Z)",
+            r"^      - name: Upload Linux build artifacts\n(.*?)(?=^      - |\Z)",
             linux_build,
             flags=re.MULTILINE | re.DOTALL,
         )
         self.assertIsNotNone(
             upload_linux_qual_match,
-            "missing Upload Linux qualification adapter step in linux_build",
+            "missing Upload Linux build artifacts step in linux_build",
         )
         assert upload_linux_qual_match is not None
+        self.assertIn('"name": "linux-qualification-adapter"', upload_linux_qual_match.group(1))
         self.assertIn(
-            "if: needs.scope.outputs.linux_fault == 'true' && needs.scope.outputs.linux_no_default == 'true'",
+            '"enabled": ${{ needs.scope.outputs.linux_fault == \'true\' && needs.scope.outputs.linux_no_default == \'true\' }}',
             upload_linux_qual_match.group(1),
         )
         windows_e5 = self._extract_check_workflow_job_body(
