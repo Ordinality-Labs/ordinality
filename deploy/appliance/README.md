@@ -139,8 +139,9 @@ pqvcs-appliance license-install \
 pqvcs-appliance license-install \
   --license-file /path/to/license.txt \
   --admin-endpoint https://127.0.0.1:8448 \
-  --ca-cert /var/lib/ordinality/tls/ca.der \
-  --admin-token-file /var/lib/ordinality/secrets/operator.secret
+  --server-name appliance.ordinality.local \
+  --credentials ./operator-credentials.conf \
+  --ca-cert /var/lib/ordinality/tls/ca.der
 ```
 
 You can also renew or expand quotas with **zero downtime** by replacing
