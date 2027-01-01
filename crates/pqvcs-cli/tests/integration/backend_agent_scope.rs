@@ -3,10 +3,10 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
+use std::process::{Command, Output};
 
+use pqvcs_cli_agent::commands::agent::test_hook::{AgentChildGuard, AgentChildOutcome};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
@@ -17,7 +17,7 @@ use pqvcs_kernel::record::{
 use crate::backend_agent::{
     indexed_ops, init_repository, operation_records, ord_with_private_key_dir,
 };
-use pqvcs_cli_test_support::{binary, OrdHarness};
+use pqvcs_cli_test_support::OrdHarness;
 
 /// Extracts the `STATUS` column token from each data row of `ord agent list`
 /// table output so status assertions cannot be tripped by random hex run IDs
@@ -49,88 +49,60 @@ c853dead  ended   2026-04-20T00:00:00Z  2026-04-20T00:00:01Z  1s        1 op   l
     assert_eq!(agent_list_statuses(table), vec!["ended"]);
 }
 
-fn scoped_agent_command(
+fn run_scoped_agent(
     ord: &OrdHarness,
     mode: &str,
     scopes: &[&str],
     deny_paths: &[&str],
-) -> Command {
-    let test_exe = std::env::current_exe().unwrap();
-    let mut cmd = ord.command([
-        "agent",
-        "--name",
-        "scoped-tester",
-        "--hours",
-        "1",
-        "--allow-env",
-        "ORD_AGENT_CHILD_MODE",
-        "--allow-env",
-        "ORD_AGENT_CHILD_WORK",
-    ]);
+    extra_args: &[&str],
+) -> Output {
+    let mode = mode.to_owned();
+    let _guard = AgentChildGuard::install(move |ctx| {
+        match mode.as_str() {
+            "scope-colocated-git-branch" => scope_colocated_git_branch_child(&ctx.work_dir),
+            "scope-writing-cli-presnapshot" => scope_writing_cli_presnapshot_child(&ctx.work_dir),
+            "policy-active-run-check" => policy_active_run_check_child(&ctx.work_dir, &ctx.run_id),
+            other => panic!("unknown child mode {other}"),
+        }
+        AgentChildOutcome::exit(0)
+    });
+    let mut args: Vec<&str> = vec!["agent", "--name", "scoped-tester", "--hours", "1"];
     for scope in scopes {
-        cmd.args(["--scope", scope]);
+        args.extend_from_slice(&["--scope", scope]);
     }
     if !deny_paths.is_empty() {
-        // Tests with `--deny-path` deliberately write to denied paths to verify
-        // post-hoc `ord agent` scope refusal (git branch import / CLI pre-snapshot),
-        // which macOS Seatbelt would otherwise block with EPERM before `ord agent` checks.
-        cmd.args(["--sandbox", "off"]);
+        args.extend_from_slice(&["--sandbox", "off"]);
     }
     for deny in deny_paths {
-        cmd.args(["--deny-path", deny]);
+        args.extend_from_slice(&["--deny-path", deny]);
     }
-    cmd.args([
-        "--",
-        test_exe.to_str().unwrap(),
-        "--exact",
-        "backend_agent_scope::child_helper",
-        "--ignored",
-        "--nocapture",
-        "--test-threads=1",
-    ])
-    .env("ORD_AGENT_CHILD_MODE", mode)
-    .env("ORD_AGENT_CHILD_WORK", ord.work());
-    cmd
+    args.extend_from_slice(extra_args);
+    args.extend_from_slice(&["--", "in-process-scoped-child"]);
+    ord.run_in_process(args)
 }
 
-#[test]
-#[ignore]
-fn child_helper() {
-    let Ok(mode) = std::env::var("ORD_AGENT_CHILD_MODE") else {
-        return;
-    };
-    let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
-    match mode.as_str() {
-        "scope-colocated-git-branch" => scope_colocated_git_branch_child(&work),
-        "scope-writing-cli-presnapshot" => scope_writing_cli_presnapshot_child(&work),
-        "policy-active-run-check" => policy_active_run_check_child(&work),
-        other => panic!("unknown child mode {other}"),
-    }
-}
-
-fn policy_active_run_check_child(work: &Path) {
-    let run_id = std::env::var("ORD_AGENT_RUN").expect("ORD_AGENT_RUN should be set");
+fn policy_active_run_check_child(work: &Path, expected_run_id: &str) {
+    let run_id = pqvcs_cli::test_env::var("ORD_AGENT_RUN").expect("ORD_AGENT_RUN should be set");
+    assert_eq!(run_id, expected_run_id);
     let ops_before = operation_records(work).len();
 
     // 1. Live active-run text output reflects CLI overrides, not static defaults.
-    let text_out = crate::backend_agent_sandbox_helpers::command_output(
-        Command::new(binary())
-            .args([
-                "agent",
-                "policy",
-                "--check-path",
-                "src/lib.rs",
-                "--check-path",
-                "src/secrets/key.txt",
-                "--check-path",
-                "docs/readme.md",
-            ])
-            .current_dir(work),
-    )
-    .unwrap();
+    let text_out = pqvcs_cli::run_in_process(
+        work,
+        [
+            "agent",
+            "policy",
+            "--check-path",
+            "src/lib.rs",
+            "--check-path",
+            "src/secrets/key.txt",
+            "--check-path",
+            "docs/readme.md",
+        ],
+    );
     assert_eq!(
-        text_out.status.code(),
-        Some(0),
+        text_out.exit_code,
+        0,
         "agent policy text failed: {}",
         String::from_utf8_lossy(&text_out.stderr)
     );
@@ -162,23 +134,21 @@ fn policy_active_run_check_child(work: &Path) {
     assert!(text.contains("docs/readme.md"), "{text}");
 
     // 2. Live active-run JSON output includes run metadata and per-path verdicts.
-    let json_out = crate::backend_agent_sandbox_helpers::command_output(
-        Command::new(binary())
-            .args([
-                "agent",
-                "policy",
-                "--json",
-                "--check-path",
-                "./src/lib.rs",
-                "--check-path",
-                "src/secrets/key.txt",
-            ])
-            .current_dir(work),
-    )
-    .unwrap();
+    let json_out = pqvcs_cli::run_in_process(
+        work,
+        [
+            "agent",
+            "policy",
+            "--json",
+            "--check-path",
+            "./src/lib.rs",
+            "--check-path",
+            "src/secrets/key.txt",
+        ],
+    );
     assert_eq!(
-        json_out.status.code(),
-        Some(0),
+        json_out.exit_code,
+        0,
         "agent policy json failed: {}",
         String::from_utf8_lossy(&json_out.stderr)
     );
@@ -210,25 +180,23 @@ fn policy_active_run_check_child(work: &Path) {
     );
 
     // 3. Explicit `--profile` inside an active run inspects the named static profile.
-    let prof_out = crate::backend_agent_sandbox_helpers::command_output(
-        Command::new(binary())
-            .args([
-                "agent",
-                "policy",
-                "--profile",
-                "docs",
-                "--json",
-                "--check-path",
-                "docs/guide.md",
-                "--check-path",
-                "src/lib.rs",
-            ])
-            .current_dir(work),
-    )
-    .unwrap();
+    let prof_out = pqvcs_cli::run_in_process(
+        work,
+        [
+            "agent",
+            "policy",
+            "--profile",
+            "docs",
+            "--json",
+            "--check-path",
+            "docs/guide.md",
+            "--check-path",
+            "src/lib.rs",
+        ],
+    );
     assert_eq!(
-        prof_out.status.code(),
-        Some(0),
+        prof_out.exit_code,
+        0,
         "agent policy --profile failed: {}",
         String::from_utf8_lossy(&prof_out.stderr)
     );
@@ -255,10 +223,16 @@ fn policy_active_run_check_child(work: &Path) {
 
 fn scope_colocated_git_branch_child(work: &Path) {
     let git = |args: &[&str]| {
-        let out = crate::backend_agent_sandbox_helpers::command_output(
-            Command::new("git").args(args).current_dir(work),
-        )
-        .unwrap();
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(work)
+            .stdin(pqvcs_cli_core::executable::null_stdin())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+            .wait_with_output()
+            .unwrap();
         assert!(
             out.status.success(),
             "git {:?} failed: {}",
@@ -280,13 +254,10 @@ fn scope_writing_cli_presnapshot_child(work: &Path) {
     let ops_before = operation_records(work).len();
 
     for args in [vec!["duplicate", "main"], vec!["restore", "src/main.rs"]] {
-        let out = crate::backend_agent_sandbox_helpers::command_output(
-            Command::new(binary()).args(&args).current_dir(work),
-        )
-        .unwrap();
+        let out = pqvcs_cli::run_in_process(work, &args);
         assert_eq!(
-            out.status.code(),
-            Some(1),
+            out.exit_code,
+            1,
             "expected scope refusal for {:?}: stdout={}, stderr={}",
             args,
             String::from_utf8_lossy(&out.stdout),
@@ -313,24 +284,10 @@ fn scope_writing_cli_presnapshot_child(work: &Path) {
 -fn main() {}
 +fn main() { println!(\"hi\"); }
 ";
-    let mut apply_child = Command::new(binary())
-        .args(["apply"])
-        .current_dir(work)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    apply_child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(patch.as_bytes())
-        .unwrap();
-    let apply_out = apply_child.wait_with_output().unwrap();
+    let apply_out = pqvcs_cli::run_in_process_with_stdin(work, ["apply"], patch.as_bytes());
     assert_eq!(
-        apply_out.status.code(),
-        Some(1),
+        apply_out.exit_code,
+        1,
         "expected scope refusal for ord apply: stdout={}, stderr={}",
         String::from_utf8_lossy(&apply_out.stdout),
         String::from_utf8_lossy(&apply_out.stderr)
@@ -380,14 +337,13 @@ fn agent_refuses_colocated_git_branch_import_touching_denied_path() {
         String::from_utf8_lossy(&init.stderr)
     );
 
-    let out = scoped_agent_command(
+    let out = run_scoped_agent(
         &ord,
         "scope-colocated-git-branch",
         &["src/**"],
         &["secret/**"],
-    )
-    .output()
-    .unwrap();
+        &[],
+    );
     assert_eq!(
         out.status.code(),
         Some(1),
@@ -439,14 +395,13 @@ fn agent_refuses_writing_cli_presnapshots_touching_denied_path() {
         String::from_utf8_lossy(&baseline.stderr)
     );
 
-    let out = scoped_agent_command(
+    let out = run_scoped_agent(
         &ord,
         "scope-writing-cli-presnapshot",
         &["src/**"],
         &["secret/**"],
-    )
-    .output()
-    .unwrap();
+        &[],
+    );
     assert_eq!(
         out.status.code(),
         Some(1),
@@ -554,30 +509,13 @@ fn agent_policy_reports_active_run_guardrails_and_evaluates_check_paths() {
     );
 
     // Inside an active run with CLI overrides (`--scope`, `--deny-path`, `--on-scope-violation keep`).
-    let test_exe = std::env::current_exe().unwrap();
-    let mut cmd = ord.command([
-        "agent",
-        "--name",
-        "scoped-tester",
-        "--hours",
-        "1",
-        "--scope",
-        "src/**",
-        "--deny-path",
-        "src/secrets/**",
-        "--on-scope-violation",
-        "keep",
-        "--",
-        test_exe.to_str().unwrap(),
-        "--exact",
-        "backend_agent_scope::child_helper",
-        "--ignored",
-        "--nocapture",
-        "--test-threads=1",
-    ]);
-    cmd.env("ORD_AGENT_CHILD_MODE", "policy-active-run-check")
-        .env("ORD_AGENT_CHILD_WORK", ord.work());
-    let out = cmd.output().unwrap();
+    let out = run_scoped_agent(
+        &ord,
+        "policy-active-run-check",
+        &["src/**"],
+        &["src/secrets/**"],
+        &["--on-scope-violation", "keep"],
+    );
     assert_eq!(
         out.status.code(),
         Some(0),

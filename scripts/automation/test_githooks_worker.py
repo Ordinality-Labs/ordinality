@@ -19,6 +19,8 @@ if not __package__:
 
 from scripts import ci_scope_graph as _ci_scope_graph
 from scripts.automation import githooks_test_support as support
+from scripts.automation.githooks_posix_shim import warm_python_dispatch_sh_snippet
+from scripts.automation.githooks_warm_python import get_warm_python_dispatcher
 from scripts.automation.githooks_test_support import (
     GitHooksTestBase,
     ROOT,
@@ -332,6 +334,8 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             f"    exit 0\n"
             f"  fi\n"
             f"fi\n"
+            f"{warm_python_dispatch_sh_snippet(shell_path(sys.executable))}"
+            f"_maybe_warm_dispatch \"$@\"\n"
             f"exec \"{shell_path(sys.executable)}\" \"$@\"\n",
         )
 
@@ -363,6 +367,9 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             else:
                 env.pop("WORKER_TEST_SCOPE_HELPER_ADDR", None)
                 env.pop("WORKER_TEST_SCOPE_HELPER_TOKEN", None)
+            warm_info = get_warm_python_dispatcher() if os.name != "nt" else None
+            if warm_info is not None:
+                env["ORD_WARM_PYTHON_ADDR"], env["ORD_WARM_PYTHON_TOKEN"], env["ORD_WARM_PYTHON_TMPDIR"] = warm_info
             env["WORKER_TEST_CARGO_LOG"] = str(cargo_log)
             env["CARGO_TARGET_DIR"] = str(self.tmp_root / "worker_target")
             env.pop("WORKER_TEST_STATIC_LOG_DIR", None)

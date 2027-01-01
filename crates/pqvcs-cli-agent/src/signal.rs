@@ -412,6 +412,56 @@ pub(crate) fn wait_for_agent_child(
     Ok(outcome)
 }
 
+#[cfg(any(test, debug_assertions))]
+fn exit_status_from_code(code: i32) -> ExitStatus {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+        let byte = u8::try_from(code).unwrap_or(1);
+        ExitStatus::from_raw(i32::from(byte) << 8)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::ExitStatusExt as _;
+        ExitStatus::from_raw(u32::try_from(code).unwrap_or(1))
+    }
+}
+
+/// Builds a normal-exit [`ChildWaitOutcome`] for the in-process agent child test hook.
+#[cfg(any(test, debug_assertions))]
+pub(crate) fn simulated_exit_outcome(exit_code: i32) -> ChildWaitOutcome {
+    ChildWaitOutcome {
+        status: exit_status_from_code(exit_code),
+        timed_out: false,
+        forced_kill: false,
+        limit_ms: None,
+        limit_label: None,
+        reason: "",
+    }
+}
+
+/// Builds a timed-out [`ChildWaitOutcome`] using the real supervision plan for
+/// `delegation` and `timeout`, without sleeping for wall-clock duration.
+#[cfg(any(test, debug_assertions))]
+pub(crate) fn simulated_timeout_outcome(
+    delegation: DelegationBudget,
+    timeout: Option<Duration>,
+    forced_kill: bool,
+) -> ChildWaitOutcome {
+    let remaining_ttl = delegation.remaining(SystemClock.now());
+    let (_budget, limit, reason, _grace) =
+        compute_supervision_plan(delegation.ttl, remaining_ttl, timeout);
+    let code = if forced_kill { 137 } else { 143 };
+    ChildWaitOutcome {
+        status: exit_status_from_code(code),
+        timed_out: true,
+        forced_kill,
+        limit_ms: Some(u64::try_from(limit.as_millis()).unwrap_or(u64::MAX)),
+        limit_label: Some(crate::prefs::AgentDuration::format(limit)),
+        reason,
+    }
+}
+
 /// Waits for `child` to exit before `deadline`. If `deadline` elapses first,
 /// sends `SIGTERM` to the child process group on Unix (or terminates the child
 /// on Windows), waits up to `grace` for a clean exit, escalates to `SIGKILL`

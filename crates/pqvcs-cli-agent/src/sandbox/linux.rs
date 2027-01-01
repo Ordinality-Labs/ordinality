@@ -8,132 +8,54 @@
 
 #![allow(unsafe_code)]
 
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs;
 use std::io;
 use std::mem;
+use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::ptr;
 
 use pqvcs_cli_core::prefs::{NetworkPolicy, SandboxMode};
 use pqvcs_kernel::crypto::SecretKey;
 
 use super::env::apply_sandboxed_env;
-use super::proxy::AllowlistProxy;
+use super::linux_landlock::{apply_landlock, probe_landlock_abi};
+use super::linux_net::{bring_up_loopback, setup_child_netns_listener, UsernsAllowlistSetup};
 use super::{sandbox_unavailable, PlatformGuard, SandboxBackend, SandboxConfig, SandboxedChild};
 use crate::error::CliError;
 use crate::prefs::ScopeViolationAction;
-
-/// Unified Linux syscall numbers for Landlock (Linux 5.13+ across x86_64/aarch64/riscv64).
-const SYS_LANDLOCK_CREATE_RULESET: libc::c_long = 444;
-const SYS_LANDLOCK_ADD_RULE: libc::c_long = 445;
-const SYS_LANDLOCK_RESTRICT_SELF: libc::c_long = 446;
-
-const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1 << 0;
-const LANDLOCK_RULE_PATH_BENEATH: u32 = 1;
-
-const LANDLOCK_ACCESS_FS_EXECUTE: u64 = 1 << 0;
-const LANDLOCK_ACCESS_FS_WRITE_FILE: u64 = 1 << 1;
-const LANDLOCK_ACCESS_FS_READ_FILE: u64 = 1 << 2;
-const LANDLOCK_ACCESS_FS_READ_DIR: u64 = 1 << 3;
-const LANDLOCK_ACCESS_FS_REMOVE_DIR: u64 = 1 << 4;
-const LANDLOCK_ACCESS_FS_REMOVE_FILE: u64 = 1 << 5;
-const LANDLOCK_ACCESS_FS_MAKE_CHAR: u64 = 1 << 6;
-const LANDLOCK_ACCESS_FS_MAKE_DIR: u64 = 1 << 7;
-const LANDLOCK_ACCESS_FS_MAKE_REG: u64 = 1 << 8;
-const LANDLOCK_ACCESS_FS_MAKE_SOCK: u64 = 1 << 9;
-const LANDLOCK_ACCESS_FS_MAKE_FIFO: u64 = 1 << 10;
-const LANDLOCK_ACCESS_FS_MAKE_BLOCK: u64 = 1 << 11;
-const LANDLOCK_ACCESS_FS_MAKE_SYM: u64 = 1 << 12;
-const LANDLOCK_ACCESS_FS_REFER: u64 = 1 << 13;
-const LANDLOCK_ACCESS_FS_TRUNCATE: u64 = 1 << 14;
-
-const LANDLOCK_FS_READ: u64 =
-    LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
-const LANDLOCK_FS_WRITE_V1: u64 = LANDLOCK_ACCESS_FS_WRITE_FILE
-    | LANDLOCK_ACCESS_FS_REMOVE_DIR
-    | LANDLOCK_ACCESS_FS_REMOVE_FILE
-    | LANDLOCK_ACCESS_FS_MAKE_CHAR
-    | LANDLOCK_ACCESS_FS_MAKE_DIR
-    | LANDLOCK_ACCESS_FS_MAKE_REG
-    | LANDLOCK_ACCESS_FS_MAKE_SOCK
-    | LANDLOCK_ACCESS_FS_MAKE_FIFO
-    | LANDLOCK_ACCESS_FS_MAKE_BLOCK
-    | LANDLOCK_ACCESS_FS_MAKE_SYM;
-
-#[repr(C)]
-struct LandlockRulesetAttr {
-    handled_access_fs: u64,
-}
-
-#[repr(C)]
-struct LandlockPathBeneathAttr {
-    allowed_access: u64,
-    parent_fd: libc::c_int,
-}
-
-/// Probes the kernel's Landlock ABI version, returning `0` if unsupported.
-fn probe_landlock_abi() -> i32 {
-    // SAFETY: `landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)`
-    // is a read-only kernel feature query with no side effects.
-    let res = unsafe {
-        libc::syscall(
-            SYS_LANDLOCK_CREATE_RULESET,
-            ptr::null::<libc::c_void>(),
-            0usize,
-            LANDLOCK_CREATE_RULESET_VERSION,
-        )
-    };
-    if res > 0 {
-        i32::try_from(res).unwrap_or(1)
-    } else {
-        0
-    }
-}
 
 /// Probes whether unprivileged `unshare(CLONE_NEWUSER | CLONE_NEWNS [| CLONE_NEWNET])`
 /// works in a short-lived forked child so the parent's namespaces are untouched.
 fn probe_userns(network: NetworkPolicy) -> bool {
     let mut flags = libc::CLONE_NEWUSER | libc::CLONE_NEWNS;
-    if network == NetworkPolicy::Off {
+    if matches!(network, NetworkPolicy::Off | NetworkPolicy::Allowlist) {
         flags |= libc::CLONE_NEWNET;
     }
-    // SAFETY: `fork` followed immediately by `unshare` and `_exit` in the child
-    // is async-signal-safe and leaves the parent process state unchanged.
+    // SAFETY: `fork` followed immediately by `unshare`, optional loopback ioctl,
+    // and `_exit` in the child is async-signal-safe and leaves the parent untouched.
     unsafe {
         let pid = libc::fork();
         if pid < 0 {
             return false;
         }
         if pid == 0 {
-            let rc = libc::unshare(flags);
-            libc::_exit(if rc == 0 { 0 } else { 1 });
+            if libc::unshare(flags) != 0 {
+                libc::_exit(1);
+            }
+            if network == NetworkPolicy::Allowlist && bring_up_loopback().is_err() {
+                libc::_exit(1);
+            }
+            libc::_exit(0);
         }
         let mut status: libc::c_int = 0;
         let waited = libc::waitpid(pid, &mut status, 0);
         waited == pid && libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0
     }
-}
-
-/// Probes whether `bwrap` (`bubblewrap`) is installed on `PATH` and functional.
-fn probe_bwrap(network: NetworkPolicy) -> bool {
-    let Some(bwrap) = crate::executable::find_on_path(OsStr::new("bwrap")) else {
-        return false;
-    };
-    let mut cmd = Command::new(bwrap);
-    cmd.args(["--ro-bind", "/", "/"]);
-    if network == NetworkPolicy::Off {
-        cmd.arg("--unshare-net");
-    }
-    cmd.args(["--", "/bin/true"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    cmd.status().is_ok_and(|s| s.success())
 }
 
 /// Probes the best available Linux native sandbox backend or fails closed.
@@ -147,7 +69,7 @@ pub(crate) fn probe_backend(
         }
         return Ok(SandboxBackend::LinuxMountUserns);
     }
-    if probe_bwrap(network) {
+    if super::linux_bwrap::probe_bwrap(network) {
         return Ok(SandboxBackend::LinuxBwrap);
     }
     Err(sandbox_unavailable(
@@ -249,6 +171,7 @@ struct LinuxMountPlan {
     target_cwd: CString,
     landlock_abi: i32,
     landlock_rw: Vec<CString>,
+    net_bridge: Option<(u16, OwnedFd)>,
 }
 
 const STRICT_SYSTEM_DIRS: &[&str] = &[
@@ -261,6 +184,8 @@ fn build_mount_plan(
     config: &SandboxConfig,
     staging_dir: &Path,
     landlock_abi: i32,
+    extra_rw: Option<&Path>,
+    net_bridge: Option<(u16, OwnedFd)>,
 ) -> Result<LinuxMountPlan, CliError> {
     let uid = unsafe { libc::getuid() };
     let gid = unsafe { libc::getgid() };
@@ -270,7 +195,10 @@ fn build_mount_plan(
         .map_err(|_| CliError::BadAgentArgs("invalid gid map"))?;
 
     let mut unshare_flags = libc::CLONE_NEWUSER | libc::CLONE_NEWNS;
-    if config.network == NetworkPolicy::Off {
+    if matches!(
+        config.network,
+        NetworkPolicy::Off | NetworkPolicy::Allowlist
+    ) {
         unshare_flags |= libc::CLONE_NEWNET;
     }
 
@@ -392,6 +320,9 @@ fn build_mount_plan(
     if let Some(git_dir) = &config.git_dir {
         rw_candidates.push(git_dir.clone());
     }
+    if let Some(extra) = extra_rw {
+        rw_candidates.push(extra.to_path_buf());
+    }
     rw_candidates.extend(config.allow_write.iter().cloned());
 
     for path in rw_candidates {
@@ -456,6 +387,7 @@ fn build_mount_plan(
         target_cwd: to_cstring(&cwd_canonical)?,
         landlock_abi,
         landlock_rw,
+        net_bridge,
     })
 }
 
@@ -475,8 +407,6 @@ fn write_proc_file(path: &CStr, data: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-use std::ffi::CStr;
-
 /// Applies the precomputed Linux user/mount/network namespace and optional
 /// Landlock restrictions inside `CommandExt::pre_exec`.
 fn apply_mount_plan(plan: &LinuxMountPlan) -> io::Result<()> {
@@ -487,6 +417,9 @@ fn apply_mount_plan(plan: &LinuxMountPlan) -> io::Result<()> {
         write_proc_file(c"/proc/self/setgroups", b"deny")?;
         write_proc_file(c"/proc/self/uid_map", plan.uid_map.as_bytes())?;
         write_proc_file(c"/proc/self/gid_map", plan.gid_map.as_bytes())?;
+        if let Some((port, ref child_sock)) = plan.net_bridge {
+            setup_child_netns_listener(port, child_sock.as_raw_fd())?;
+        }
 
         // Make all existing mounts private so changes never propagate to host.
         if libc::mount(
@@ -641,80 +574,10 @@ fn apply_mount_plan(plan: &LinuxMountPlan) -> io::Result<()> {
 
         // Defense-in-depth: apply Landlock LSM ruleset if the kernel supports it.
         if plan.landlock_abi >= 1 {
-            apply_landlock(plan)?;
+            apply_landlock(plan.landlock_abi, &plan.landlock_rw)?;
         }
     }
     Ok(())
-}
-
-unsafe fn apply_landlock(plan: &LinuxMountPlan) -> io::Result<()> {
-    let mut handled = LANDLOCK_FS_READ | LANDLOCK_FS_WRITE_V1;
-    if plan.landlock_abi >= 2 {
-        handled |= LANDLOCK_ACCESS_FS_REFER;
-    }
-    if plan.landlock_abi >= 3 {
-        handled |= LANDLOCK_ACCESS_FS_TRUNCATE;
-    }
-    let attr = LandlockRulesetAttr {
-        handled_access_fs: handled,
-    };
-    let ruleset_fd = unsafe {
-        libc::syscall(
-            SYS_LANDLOCK_CREATE_RULESET,
-            (&raw const attr).cast::<libc::c_void>(),
-            mem::size_of::<LandlockRulesetAttr>(),
-            0u32,
-        )
-    };
-    if ruleset_fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let ruleset_fd = ruleset_fd as libc::c_int;
-
-    // Allow read-only across the already-pivoted root (denied paths are already 0000 tmpfs).
-    let rw_access = handled;
-    unsafe {
-        add_landlock_path_rule(ruleset_fd, c"/", LANDLOCK_FS_READ);
-        // Allow read-write only on approved writable roots and /dev/null.
-        add_landlock_path_rule(ruleset_fd, c"/dev", rw_access);
-        for rw in &plan.landlock_rw {
-            add_landlock_path_rule(ruleset_fd, rw.as_c_str(), rw_access);
-        }
-    }
-
-    if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
-        let err = io::Error::last_os_error();
-        unsafe { libc::close(ruleset_fd) };
-        return Err(err);
-    }
-    let res = unsafe { libc::syscall(SYS_LANDLOCK_RESTRICT_SELF, ruleset_fd, 0u32) };
-    let err = io::Error::last_os_error();
-    unsafe { libc::close(ruleset_fd) };
-    if res != 0 {
-        return Err(err);
-    }
-    Ok(())
-}
-
-unsafe fn add_landlock_path_rule(ruleset_fd: libc::c_int, path: &CStr, access: u64) {
-    let fd = unsafe { libc::open(path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
-    if fd < 0 {
-        return;
-    }
-    let rule = LandlockPathBeneathAttr {
-        allowed_access: access,
-        parent_fd: fd,
-    };
-    let _ = unsafe {
-        libc::syscall(
-            SYS_LANDLOCK_ADD_RULE,
-            ruleset_fd,
-            LANDLOCK_RULE_PATH_BENEATH,
-            (&raw const rule).cast::<libc::c_void>(),
-            0u32,
-        )
-    };
-    unsafe { libc::close(fd) };
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -727,7 +590,6 @@ pub(crate) fn spawn(
     child_dir: Option<&Path>,
     config: &SandboxConfig,
     backend: SandboxBackend,
-    allowlist_proxy: Option<AllowlistProxy>,
 ) -> Result<SandboxedChild, CliError> {
     if backend == SandboxBackend::LinuxBwrap {
         return super::linux_bwrap::spawn_bwrap(
@@ -738,7 +600,6 @@ pub(crate) fn spawn(
             on_scope_violation,
             child_dir,
             config,
-            allowlist_proxy,
         );
     }
 
@@ -750,11 +611,34 @@ pub(crate) fn spawn(
     let _ = fs::set_permissions(&staging_dir, fs::Permissions::from_mode(0o700));
     let staging_canonical = fs::canonicalize(&staging_dir).unwrap_or(staging_dir);
 
+    let mut temp_dirs = vec![config.temp_dir.clone(), staging_canonical.clone()];
+    let mut allowlist_setup = if config.network == NetworkPolicy::Allowlist {
+        let setup = UsernsAllowlistSetup::prepare(config, run)?;
+        if let Some(ref dir) = setup.extra_rw {
+            temp_dirs.push(dir.clone());
+        }
+        Some(setup)
+    } else {
+        None
+    };
+
     let landlock_abi = (backend == SandboxBackend::LinuxLandlockUserns)
         .then(probe_landlock_abi)
         .unwrap_or(0);
-    let plan = build_mount_plan(program, child_dir, config, &staging_canonical, landlock_abi)?;
-    let proxy_addr = allowlist_proxy.as_ref().map(|p| p.addr_string());
+    let plan_net_bridge = allowlist_setup
+        .as_mut()
+        .and_then(|s| s.plan_net_bridge.take());
+    let extra_rw = allowlist_setup.as_ref().and_then(|s| s.extra_rw.as_deref());
+    let proxy_addr = allowlist_setup.as_ref().map(|s| s.proxy_addr.as_str());
+    let plan = build_mount_plan(
+        program,
+        child_dir,
+        config,
+        &staging_canonical,
+        landlock_abi,
+        extra_rw,
+        plan_net_bridge,
+    )?;
 
     let mut cmd = crate::executable::command_for_script(program, child_dir)
         .map_err(|e| CliError::io(Path::new(program), e))?;
@@ -765,7 +649,7 @@ pub(crate) fn spawn(
         &config.allow_env,
         &config.temp_dir,
         &config.workspace_root,
-        proxy_addr.as_deref(),
+        proxy_addr,
         run,
         &secret,
         on_scope_violation,
@@ -774,21 +658,35 @@ pub(crate) fn spawn(
     cmd.process_group(0);
 
     // SAFETY: `apply_mount_plan` uses only precomputed `CString`s and raw
-    // Linux syscalls (`unshare`, `mount`, `pivot_root`, `chdir`, `umount2`,
-    // `prctl`, `landlock_*`) without heap allocation after `fork()`.
+    // Linux syscalls without heap allocation after `fork()`.
     unsafe {
         cmd.pre_exec(move || apply_mount_plan(&plan));
     }
 
-    let child = cmd
-        .spawn()
-        .map_err(|e| CliError::io(Path::new(program), e))?;
-    let temp_dirs = vec![config.temp_dir.clone(), staging_canonical];
-    let guard = match allowlist_proxy {
-        Some(proxy) => PlatformGuard::Proxy {
-            _proxy: proxy,
-            temp_dirs,
-        },
+    let mut child = cmd.spawn().map_err(|e| {
+        if config.network == NetworkPolicy::Allowlist
+            && matches!(e.raw_os_error(), Some(libc::EPERM | libc::ENOSYS))
+        {
+            sandbox_unavailable(
+                config.mode,
+                format!("failed to isolate allowlist network namespace (CLONE_NEWNET): {e}"),
+                "enable unprivileged user/network namespaces or pass '--sandbox off' to run unconfined",
+            )
+        } else {
+            CliError::io(Path::new(program), e)
+        }
+    })?;
+    drop(cmd);
+
+    let guard = match allowlist_setup {
+        Some(setup) => {
+            let (proxy, bridge) = setup.finish(&mut child, config.mode)?;
+            PlatformGuard::Proxy {
+                proxy: Some(proxy),
+                net_bridge: Some(bridge),
+                temp_dirs,
+            }
+        }
         None => PlatformGuard::TempDirs(temp_dirs),
     };
     Ok(SandboxedChild::from_std(child, backend, guard))
