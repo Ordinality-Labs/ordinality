@@ -122,7 +122,7 @@
   --text-h3: 13px;
   --text-h2: 14px;
   --text-h1: 16px;
-  --text-code-inline: 0.875em;
+  --text-code-inline: max(var(--text-xs), 0.875em);
   --text-display: clamp(2.5rem, 4.5vw, 3.75rem);
   --text-display-alt: clamp(2.75rem, 5vw, 3.75rem);
   --text-display-mobile: clamp(2rem, 8vw, 2.75rem);

@@ -1,15 +1,14 @@
-use std::fs;
-use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{fs, path::PathBuf};
 
 use pqvcs_cli_git::git::attributes::take_disk_attribute_reads;
 use pqvcs_cli_git::git::binary::Git;
-use pqvcs_cli_git::git::config::{AutoCrlf, Eol, GitConfig, RefStorage};
-use pqvcs_cli_git::git::index::refresh::{
-    refresh_zeroed_entries, stat_fields_from_mtime, TargetedRefresh,
+use pqvcs_cli_git::git::config::{AutoCrlf, GitConfig};
+use pqvcs_cli_git::git::{
+    index::refresh::{refresh_zeroed_entries, stat_fields_from_mtime, TargetedRefresh},
+    MAX_ATTRIBUTES_FILE_BYTES,
 };
-use pqvcs_cli_git::git::MAX_ATTRIBUTES_FILE_BYTES;
 use pqvcs_kernel::git::ObjectFormat;
 
 struct Scratch {
@@ -113,33 +112,7 @@ fn head_hex(scratch: &Scratch) -> String {
 fn make_cfg(autocrlf: AutoCrlf) -> GitConfig {
     GitConfig {
         autocrlf,
-        eol: Eol::Native,
-        symlinks: true,
-        ignorecase: false,
-        normalization: pqvcs_cli_core::wc::portable::Normalization::None,
-        name: None,
-        email: None,
-        editor: None,
-        commit_template: None,
-        excludes_file: None,
-        attributes_file: None,
-        attributes_file_exists: false,
-        info_attributes_exists: false,
-        object_format: ObjectFormat::Sha1,
-        ref_storage: RefStorage::Files,
-        sparse_checkout: false,
-        worktree: None,
-        bare: false,
-        filters: std::collections::BTreeMap::new(),
-        filter_required: std::collections::BTreeSet::new(),
-        non_deterministic_filters: std::collections::BTreeSet::new(),
-        lfs_storage: None,
-        hooks_path: None,
-        partial_clone_remote: None,
-        partial_clone_filter: None,
-        branch_remotes: std::collections::BTreeMap::new(),
-        branch_merges: std::collections::BTreeMap::new(),
-        remote_fetches: std::collections::BTreeMap::new(),
+        ..GitConfig::default()
     }
 }
 

@@ -147,7 +147,7 @@ class CiScopeWorkflowContractsTest(
                     expected_save_if = f"if: (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && {cache_gate}"
                 if job_name in ("linux_static", "windows_static"):
                     expected_save_if += f" && {static_full_scope_guard}"
-                if job_name in ("linux_build", "windows_build", "windows_secondary_fault_build", "windows_secondary_no_default_build"):
+                if job_name in ("linux_build", "windows_build", "macos_build", "windows_secondary_fault_build", "windows_secondary_no_default_build"):
                     expected_save_if += " && steps.prune_target_cache.outputs.should_save == 'true'"
                 self.assertEqual(save_if, expected_save_if)
 

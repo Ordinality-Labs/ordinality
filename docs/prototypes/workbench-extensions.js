@@ -249,7 +249,7 @@
       planBox.hidden = false;
       preserve(function () {
         planBox.innerHTML =
-          '<div class="card-header" style="padding: 0; border-bottom: none;">' +
+          '<div class="card-header p-0 border-b-0">' +
             '<h3 class="section-label">MERGE PLAN (' + waves.length + (waves.length === 1 ? ' wave' : ' waves') + ')</h3>' +
             '<span class="code-chip">' + escapeHtml(['ord rehearse plan', '--base', base].join(' ')) + '</span>' +
           '</div>' +
@@ -409,7 +409,7 @@
     form.innerHTML =
       '<label class="sr-only" for="proof-create-msg-input">Proof checkpoint message</label>' +
       '<input type="text" class="wc-ref-input" id="proof-create-msg-input" value="checkpoint verified snapshot" placeholder="Proof message">' +
-      '<div class="action-row-end" style="margin-top: 0;">' +
+      '<div class="action-row-end mt-0">' +
         '<button type="button" class="btn btn-xs" id="proof-create-cancel-btn">Cancel</button>' +
         '<button type="submit" class="btn btn-xs btn-primary" id="proof-create-submit-btn">Create .ocp</button>' +
       '</div>';

@@ -63,7 +63,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          fetch-depth: 0
+          filter: blob:none
       - name: Generate dry-run storefront sync plan
         env:
           STOREFRONT_AUDIT_TOKEN: ${{ secrets.STOREFRONT_AUDIT_TOKEN }}
@@ -123,7 +124,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          fetch-depth: 0
+          filter: blob:none
       - name: Verify STOREFRONT_SYNC_TOKEN is configured
         id: token_check
         shell: bash

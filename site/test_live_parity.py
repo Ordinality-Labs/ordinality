@@ -3,223 +3,63 @@
 
 from __future__ import annotations
 
-import http.server
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
-import threading
 import unittest
-from dataclasses import dataclass
 from pathlib import Path
 
 import deploy_alert_issue
+from live_parity_test_support import (
+    BUILD_SCRIPT,
+    HANDLER_SCRIPT,
+    IMMUTABLE_CC,
+    NOT_FOUND_CC,
+    PUBLIC_DIR,
+    REDIRECT_CC,
+    REDIRECTS,
+    REPO_ROOT,
+    REVALIDATED_CC,
+    SITE_DIR,
+    WORKER_BUNDLE,
+    _AssetEntry,
+    _csp_for_path,
+    _load_security_headers,
+    _load_worker_assets,
+    _LocalWorkerServer,
+    _matches_if_none_match,
+    _route_to_public_path,
+)
 
-SITE_DIR = Path(__file__).resolve().parent
-REPO_ROOT = SITE_DIR.parent
 LIVE_PARITY_SCRIPT = SITE_DIR / "live_parity.mjs"
-HANDLER_SCRIPT = SITE_DIR / "handler.mjs"
-BUILD_SCRIPT = SITE_DIR / "build.mjs"
-WORKER_BUNDLE = SITE_DIR / "dist" / "worker.mjs"
-PUBLIC_DIR = SITE_DIR / "dist" / "public"
-DEPLOY_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "site-deploy.yml"
-
-REDIRECTS = {
-    "/Home.html": "/workbench/#working-copy",
-    "/HowItWorks.html": "/how-it-works/",
-    "/TryIt.html": "/try/",
-    "/workbench/Home.html": "/workbench/#working-copy",
-    "/workbench/HowItWorks.html": "/how-it-works/",
-    "/workbench/TryIt.html": "/try/",
-}
-
-IMMUTABLE_CC = "public, max-age=31536000, immutable"
-REVALIDATED_CC = "no-cache"
-REDIRECT_CC = "public, max-age=3600"
-NOT_FOUND_CC = "no-store"
-
-@dataclass(frozen=True)
-class _AssetEntry:
-    mime: str
-    body: bytes
-    etag: str
-    cache_control: str
+WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
+DEPLOY_WORKFLOW = WORKFLOWS_DIR / "site-deploy.yml"
+SITE_AUDIT_WORKFLOW = WORKFLOWS_DIR / "site-audit.yml"
+CHECK_WORKFLOW = WORKFLOWS_DIR / "check.yml"
+STOREFRONT_DRIFT_WORKFLOW = WORKFLOWS_DIR / "storefront-drift.yml"
+STOREFRONT_SYNC_WORKFLOW = WORKFLOWS_DIR / "storefront-sync.yml"
+SITE_BUILD_INVOCATION_RE = re.compile(
+    r"(?:node\s+site/build\.mjs|python3\s+(?:site/site_audit\.py|scripts/automation/(?:site_audit|storefront_audit)\.py))"
+)
 
 
-def _matches_if_none_match(header_value: str | None, etag: str) -> bool:
-    if not header_value or not etag:
-        return False
-    trimmed = header_value.strip()
-    if trimmed == "*":
-        return True
-    for part in trimmed.split(","):
-        token = part.strip()
-        if token == etag or token == f"W/{etag}":
-            return True
-    return False
+def _extract_job_block(workflow_text: str, job_name: str) -> str:
+    pattern = rf"^  {re.escape(job_name)}:\n(.*?)(?=\n  [A-Za-z0-9_-]+:\n|\Z)"
+    match = re.search(pattern, workflow_text, re.MULTILINE | re.DOTALL)
+    assert match is not None, f"missing job {job_name!r} in workflow"
+    return match.group(1)
 
 
-def _route_to_public_path(route: str) -> Path:
-    normalized = route.lstrip("/")
-    if not normalized:
-        return PUBLIC_DIR / "index.html"
-    if normalized.endswith("/"):
-        return PUBLIC_DIR / normalized / "index.html"
-    return PUBLIC_DIR / normalized
-
-
-def _load_security_headers() -> dict[str, str]:
-    proc = subprocess.run(
-        [
-            "node",
-            "--input-type=module",
-            "-e",
-            "import { pathToFileURL } from 'node:url'; "
-            "const { SECURITY_HEADERS } = await import(pathToFileURL(process.argv[1]).href); "
-            "console.log(JSON.stringify(SECURITY_HEADERS));",
-            str(HANDLER_SCRIPT),
-        ],
-        cwd=str(REPO_ROOT),
-        check=True,
-        capture_output=True,
-        text=True,
+def _extract_checkout_with_block(job_block: str) -> str:
+    match = re.search(
+        r"- uses:\s*actions/checkout@[^\n]+\n\s+with:\n((?:\s{10,}[^\n]+\n)+)",
+        job_block,
     )
-    return json.loads(proc.stdout)
-
-
-def _load_worker_assets() -> tuple[dict[str, _AssetEntry], dict[str, str]]:
-    subprocess.run(["node", str(BUILD_SCRIPT)], cwd=str(REPO_ROOT), check=True, capture_output=True)
-    source = WORKER_BUNDLE.read_text(encoding="utf-8")
-    marker = "\nconst manifest="
-    start = source.index(marker) + len(marker)
-    end = source.index(";\nexport ", start)
-    raw_manifest: dict[str, list[object]] = json.loads(source[start:end])
-    assets: dict[str, _AssetEntry] = {}
-    for route, entry in raw_manifest.items():
-        mime = str(entry[0])
-        digest = str(entry[2]) if len(entry) > 2 else ""
-        immutable = bool(entry[3]) if len(entry) > 3 else False
-        cache_control = NOT_FOUND_CC if route == "/404.html" else (IMMUTABLE_CC if immutable else REVALIDATED_CC)
-        assets[route] = _AssetEntry(
-            mime=mime,
-            body=_route_to_public_path(route).read_bytes(),
-            etag=f'"{digest}"' if digest else "",
-            cache_control=cache_control,
-        )
-    redir_marker = "\nexport const assetRedirects="
-    redir_start = source.index(redir_marker) + len(redir_marker)
-    redir_end = source.index(";\nexport default ", redir_start)
-    asset_redirects: dict[str, str] = json.loads(source[redir_start:redir_end])
-    return assets, asset_redirects
-
-
-class _LocalWorkerServer:
-    """Minimal HTTP server mirroring site/handler.mjs with injectable faults."""
-
-    def __init__(
-        self,
-        assets: dict[str, _AssetEntry],
-        overrides: dict | None = None,
-        asset_redirects: dict[str, str] | None = None,
-        security_headers: dict[str, str] | None = None,
-    ) -> None:
-        self.assets = assets
-        self.overrides = overrides or {}
-        self.redirects = {**REDIRECTS, **(asset_redirects or {})}
-        sec = security_headers or _load_security_headers()
-        self.x_content_type_options = sec["xContentTypeOptions"]
-        self.referrer_policy = sec["referrerPolicy"]
-        self.request_counts: dict[str, int] = {}
-        self._lock = threading.Lock()
-        server_ref = self
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
-                return
-
-            def do_GET(self) -> None:  # noqa: N802
-                path = self.path.split("?", 1)[0]
-                with server_ref._lock:
-                    count = server_ref.request_counts.get(path, 0) + 1
-                    server_ref.request_counts[path] = count
-
-                override = server_ref.overrides.get(path)
-                if callable(override):
-                    try:
-                        override = override(count, self.headers)
-                    except TypeError:
-                        override = override(count)
-                if override is not None:
-                    status, headers, body = override
-                    self.send_response(status)
-                    for k, v in headers.items():
-                        self.send_header(k, v)
-                    self.end_headers()
-                    self.wfile.write(body)
-                    return
-
-                index_target = path[: -len("index.html")] if path.endswith("/index.html") else None
-                redirect_target = (
-                    server_ref.redirects[path]
-                    if path in server_ref.redirects
-                    else index_target
-                    if index_target and index_target in server_ref.assets
-                    else f"{path}/"
-                    if f"{path}/" in server_ref.assets
-                    else None
-                )
-                if redirect_target is not None:
-                    self.send_response(308)
-                    self.send_header("Location", redirect_target)
-                    self.send_header("Cache-Control", REDIRECT_CC)
-                    self.send_header("X-Content-Type-Options", server_ref.x_content_type_options)
-                    self.send_header("Referrer-Policy", server_ref.referrer_policy)
-                    self.end_headers()
-                    return
-
-                if path != "/404.html" and path in server_ref.assets:
-                    asset = server_ref.assets[path]
-                    if _matches_if_none_match(self.headers.get("If-None-Match"), asset.etag):
-                        self.send_response(304)
-                        self.send_header("ETag", asset.etag)
-                        self.send_header("Cache-Control", asset.cache_control)
-                        self.send_header("X-Content-Type-Options", server_ref.x_content_type_options)
-                        self.send_header("Referrer-Policy", server_ref.referrer_policy)
-                        self.end_headers()
-                        return
-                    self.send_response(200)
-                    self.send_header("Content-Type", asset.mime)
-                    self.send_header("ETag", asset.etag)
-                    self.send_header("Cache-Control", asset.cache_control)
-                    self.send_header("X-Content-Type-Options", server_ref.x_content_type_options)
-                    self.send_header("Referrer-Policy", server_ref.referrer_policy)
-                    self.end_headers()
-                    self.wfile.write(asset.body)
-                    return
-
-                not_found = server_ref.assets["/404.html"]
-                self.send_response(404)
-                self.send_header("Content-Type", not_found.mime)
-                self.send_header("Cache-Control", NOT_FOUND_CC)
-                self.send_header("X-Robots-Tag", "noindex")
-                self.send_header("X-Content-Type-Options", server_ref.x_content_type_options)
-                self.send_header("Referrer-Policy", server_ref.referrer_policy)
-                self.end_headers()
-                self.wfile.write(not_found.body)
-
-        self._httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.origin = f"http://127.0.0.1:{self._httpd.server_port}"
-        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
-
-    def __enter__(self) -> _LocalWorkerServer:
-        self._thread.start()
-        return self
-
-    def __exit__(self, *_: object) -> None:
-        self._httpd.shutdown()
-        self._httpd.server_close()
-        self._thread.join(timeout=5)
+    assert match is not None, "missing actions/checkout with: block"
+    return match.group(1)
 
 
 class LiveParityTests(unittest.TestCase):
@@ -228,10 +68,13 @@ class LiveParityTests(unittest.TestCase):
         cls.assets, cls.asset_redirects = _load_worker_assets()
         cls.security_headers = _load_security_headers()
 
-    def _default_security_headers(self) -> dict[str, str]:
+    def _default_security_headers(self, path: str = "/") -> dict[str, str]:
         return {
-            "X-Content-Type-Options": self.security_headers["xContentTypeOptions"],
-            "Referrer-Policy": self.security_headers["referrerPolicy"],
+            "Content-Security-Policy": _csp_for_path(self.security_headers, path),
+            "Permissions-Policy": str(self.security_headers["permissionsPolicy"]),
+            "X-Frame-Options": str(self.security_headers["xFrameOptions"]),
+            "X-Content-Type-Options": str(self.security_headers["xContentTypeOptions"]),
+            "Referrer-Policy": str(self.security_headers["referrerPolicy"]),
         }
 
     def _run_parity(
@@ -270,7 +113,7 @@ class LiveParityTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
             report = json.loads(proc.stdout)
             self.assertTrue(report["passed"])
-            self.assertEqual(report["totalRoutes"], 48)
+            self.assertEqual(report["totalRoutes"], 57)
             self.assertEqual(report["totalRoutes"], len(self.assets) - 1)
             self.assertEqual(report["matchedRoutes"], report["totalRoutes"])
             self.assertEqual(report["conditionalTotal"], report["totalRoutes"])
@@ -278,8 +121,8 @@ class LiveParityTests(unittest.TestCase):
             self.assertEqual(report["sitemapUrls"], 8)
             self.assertEqual(report["expectedSitemapUrls"], 8)
             self.assertTrue(report["sitemapOk"])
-            self.assertEqual(report["redirectsTotal"], 34)
-            self.assertEqual(report["redirectsPassed"], 34)
+            self.assertEqual(report["redirectsTotal"], 41)
+            self.assertEqual(report["redirectsPassed"], 41)
             self.assertEqual(report["originRedirectsTotal"], 0)
             self.assertTrue(report["headersOk"])
             self.assertTrue(report["notFoundPassed"])
@@ -287,7 +130,7 @@ class LiveParityTests(unittest.TestCase):
             self.assertIn("Live Site Route Parity (PASS)", summary)
             self.assertIn(f"{report['totalRoutes']}/{report['totalRoutes']}", summary)
             self.assertIn("Conditional 304 probes", summary)
-            self.assertIn("34/34", summary)
+            self.assertIn("41/41", summary)
             self.assertIn("Security & cache headers", summary)
 
     def test_mismatched_route_hash_fails_and_writes_step_summary(self) -> None:
@@ -367,8 +210,8 @@ class LiveParityTests(unittest.TestCase):
         self.assertFalse(report["headersOk"])
         route_failures = [f for f in report["failures"] if f["kind"] == "route" and f["path"] == "/docs/"]
         self.assertEqual(len(route_failures), 1, report["failures"])
-        self.assertIn("X-Content-Type-Options", route_failures[0]["detail"])
-        self.assertIn("Referrer-Policy", route_failures[0]["detail"])
+        for header in ("Content-Security-Policy", "Permissions-Policy", "X-Frame-Options", "X-Content-Type-Options", "Referrer-Policy"):
+            self.assertIn(header, route_failures[0]["detail"])
 
     def test_wrong_cache_control_fails_for_immutable_and_revalidated_routes(self) -> None:
         immutable_route = next(route for route, asset in self.assets.items() if asset.cache_control == IMMUTABLE_CC)
@@ -381,7 +224,7 @@ class LiveParityTests(unittest.TestCase):
                     "Content-Type": immutable_asset.mime,
                     "ETag": immutable_asset.etag,
                     "Cache-Control": REVALIDATED_CC,
-                    **self._default_security_headers(),
+                    **self._default_security_headers(immutable_route),
                 },
                 immutable_asset.body,
             ),
@@ -391,7 +234,7 @@ class LiveParityTests(unittest.TestCase):
                     "Content-Type": revalidated_asset.mime,
                     "ETag": revalidated_asset.etag,
                     "Cache-Control": "public, max-age=60",
-                    **self._default_security_headers(),
+                    **self._default_security_headers("/try/"),
                 },
                 revalidated_asset.body,
             ),
@@ -419,7 +262,7 @@ class LiveParityTests(unittest.TestCase):
                     "Content-Type": asset.mime,
                     "ETag": asset.etag,
                     "Cache-Control": asset.cache_control,
-                    **self._default_security_headers(),
+                    **self._default_security_headers("/how-it-works/"),
                 },
                 asset.body,
             )
@@ -445,7 +288,7 @@ class LiveParityTests(unittest.TestCase):
                 {
                     "Content-Type": not_found.mime,
                     "Cache-Control": "no-cache",
-                    **self._default_security_headers(),
+                    **self._default_security_headers("/__live-parity-nonexistent-route__"),
                 },
                 not_found.body,
             ),
@@ -469,7 +312,7 @@ class LiveParityTests(unittest.TestCase):
                 {
                     "Location": "/workbench/",
                     "Cache-Control": REDIRECT_CC,
-                    **self._default_security_headers(),
+                    **self._default_security_headers("/workbench/Home.html"),
                 },
                 b"",
             ),
@@ -478,7 +321,7 @@ class LiveParityTests(unittest.TestCase):
                 {
                     "Location": "/docs/",
                     "Cache-Control": "no-cache",
-                    **self._default_security_headers(),
+                    **self._default_security_headers("/docs"),
                 },
                 b"",
             ),
@@ -592,10 +435,156 @@ class LiveParityTests(unittest.TestCase):
             "needs.scheduled-parity.result",
         ):
             self.assertIn(expected, text, f"missing {expected!r} in site-deploy.yml")
+        # Ensure scheduled-parity also runs live-site drift auditing.
+        sched_block = _extract_job_block(text, "scheduled-parity")
+        self.assertIn("python3 site/site_audit.py --check-live", sched_block)
+        # Ensure all site build/audit/parity/storefront workflow jobs use blobless full-history checkouts.
+        workflow_jobs = (
+            (DEPLOY_WORKFLOW, "validate"),
+            (DEPLOY_WORKFLOW, "deploy"),
+            (DEPLOY_WORKFLOW, "scheduled-parity"),
+            (SITE_AUDIT_WORKFLOW, "site-audit"),
+            (CHECK_WORKFLOW, "linux_site"),
+            (STOREFRONT_DRIFT_WORKFLOW, "storefront-drift"),
+            (STOREFRONT_SYNC_WORKFLOW, "plan"),
+            (STOREFRONT_SYNC_WORKFLOW, "apply"),
+        )
+        for workflow_path, job_name in workflow_jobs:
+            self.assertTrue(workflow_path.is_file(), f"missing {workflow_path}")
+            job_block = _extract_job_block(workflow_path.read_text(encoding="utf-8"), job_name)
+            checkout_with = _extract_checkout_with_block(job_block)
+            self.assertIn(
+                "fetch-depth: 0",
+                checkout_with,
+                f"{workflow_path.name}:{job_name} checkout must set fetch-depth: 0",
+            )
+            self.assertIn(
+                "filter: blob:none",
+                checkout_with,
+                f"{workflow_path.name}:{job_name} checkout must set filter: blob:none",
+            )
+        # Keep alert-only jobs shallow because they do not build the site.
+        for workflow_path, job_name in (
+            (DEPLOY_WORKFLOW, "deploy-alert"),
+            (STOREFRONT_DRIFT_WORKFLOW, "drift-alert"),
+        ):
+            alert_checkout = _extract_checkout_with_block(
+                _extract_job_block(workflow_path.read_text(encoding="utf-8"), job_name)
+            )
+            self.assertIn("fetch-depth: 1", alert_checkout)
+            self.assertNotIn("fetch-depth: 0", alert_checkout)
+        # Ensure no workflow job invoking site/build.mjs (directly or via site/storefront audits) uses a shallow checkout.
+        for workflow_path in sorted(WORKFLOWS_DIR.glob("*.yml")):
+            wf_text = workflow_path.read_text(encoding="utf-8")
+            jobs_split = re.split(r"^jobs:\n", wf_text, maxsplit=1, flags=re.MULTILINE)
+            if len(jobs_split) < 2:
+                continue
+            for job_match in re.finditer(
+                r"^  ([A-Za-z0-9_-]+):\n(.*?)(?=\n  [A-Za-z0-9_-]+:\n|\Z)",
+                jobs_split[1],
+                flags=re.MULTILINE | re.DOTALL,
+            ):
+                job_name, job_block = job_match.group(1), job_match.group(2)
+                if not SITE_BUILD_INVOCATION_RE.search(job_block):
+                    continue
+                if "ORD_ALLOW_SHALLOW_LASTMOD" in job_block or "SOURCE_DATE_EPOCH" in job_block:
+                    continue
+                checkout_with = _extract_checkout_with_block(job_block)
+                self.assertIn(
+                    "fetch-depth: 0",
+                    checkout_with,
+                    f"{workflow_path.name}:{job_name} invokes site build/audit and must not use a shallow checkout",
+                )
         # Ensure no raw 32-hex Cloudflare account or zone IDs appear in the workflow.
         self.assertIsNone(
             re.search(r"(?:account_id|zone_id)\s*[:=]\s*['\"]?[0-9a-f]{32}", text, re.IGNORECASE)
         )
+
+    def test_shallow_clone_build_guard_enforces_ci_and_warns_locally(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            shallow_dir = Path(tmp) / "shallow"
+            subprocess.run(
+                ["git", "clone", "--depth=1", REPO_ROOT.as_uri(), str(shallow_dir)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            # Overlay working-tree build scripts so the guard is exercised even before committing.
+            shutil.copy2(BUILD_SCRIPT, shallow_dir / "site" / "build.mjs")
+            shutil.copy2(SITE_DIR / "build_lastmod.mjs", shallow_dir / "site" / "build_lastmod.mjs")
+
+            base_env = {
+                k: v
+                for k, v in os.environ.items()
+                if k not in {"CI", "SOURCE_DATE_EPOCH", "ORD_ALLOW_SHALLOW_LASTMOD"}
+            }
+
+            for ci_value in ("true", "1"):
+                ci_proc = subprocess.run(
+                    ["node", "site/build.mjs"],
+                    cwd=str(shallow_dir),
+                    env={**base_env, "CI": ci_value},
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(ci_proc.returncode, 0, f"expected failure for CI={ci_value}")
+                self.assertIn("fetch-depth: 0", ci_proc.stderr)
+                self.assertIn("filter: blob:none", ci_proc.stderr)
+
+            local_proc = subprocess.run(
+                ["node", "site/build.mjs"],
+                cwd=str(shallow_dir),
+                env=base_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(local_proc.returncode, 0, local_proc.stderr)
+            self.assertIn("WARNING:", local_proc.stderr)
+            self.assertIn("Shallow Git clone", local_proc.stderr)
+
+            allow_proc = subprocess.run(
+                ["node", "site/build.mjs"],
+                cwd=str(shallow_dir),
+                env={**base_env, "CI": "true", "ORD_ALLOW_SHALLOW_LASTMOD": "1"},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(allow_proc.returncode, 0, allow_proc.stderr)
+            self.assertEqual(allow_proc.stderr.strip(), "")
+
+            epoch_proc = subprocess.run(
+                ["node", "site/build.mjs"],
+                cwd=str(shallow_dir),
+                env={**base_env, "CI": "true", "SOURCE_DATE_EPOCH": "1700000000"},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(epoch_proc.returncode, 0, epoch_proc.stderr)
+            self.assertEqual(epoch_proc.stderr.strip(), "")
+
+            standalone_out = Path(tmp) / "standalone"
+            standalone_out.mkdir()
+            standalone_proc = subprocess.run(
+                ["node", "site/build.mjs"],
+                cwd=str(shallow_dir),
+                env={
+                    **base_env,
+                    "CI": "true",
+                    "ORD_SKIP_WORKER_WRITE": "1",
+                    "ORD_STANDALONE_OUT_DIR": str(standalone_out),
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(standalone_proc.returncode, 0, standalone_proc.stderr)
+            self.assertEqual(standalone_proc.stderr.strip(), "")
+            self.assertTrue((standalone_out / "HowItWorks.html").is_file())
+            self.assertTrue((standalone_out / "TryIt.html").is_file())
 
     def test_deploy_workflow_preflight_reports_specific_missing_secrets_without_leaking_values(self) -> None:
         text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")

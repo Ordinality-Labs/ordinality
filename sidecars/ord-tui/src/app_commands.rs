@@ -590,28 +590,60 @@ impl App {
 
     /// Handles keyboard input while `ActiveModal::Output` is open.
     pub(crate) fn handle_output_modal_key(&mut self, mut output: OutputModal, key: KeyEvent) {
-        match key.code {
-            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => {
-                self.confirm_max_scroll.set(None);
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                output.scroll_down(1, self.confirm_max_scroll.get());
-                self.modal = Some(ActiveModal::Output(output));
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                output.scroll_up(1, self.confirm_max_scroll.get());
-                self.modal = Some(ActiveModal::Output(output));
-            }
-            KeyCode::PageDown => {
-                output.scroll_down(10, self.confirm_max_scroll.get());
-                self.modal = Some(ActiveModal::Output(output));
-            }
-            KeyCode::PageUp => {
-                output.scroll_up(10, self.confirm_max_scroll.get());
-                self.modal = Some(ActiveModal::Output(output));
-            }
-            _ => {
-                self.modal = Some(ActiveModal::Output(output));
+        let max_scroll = self.confirm_max_scroll.get();
+        if self.keymap.matches_action(key, Action::CancelOrClear)
+            || self.keymap.matches_action(key, Action::Quit)
+            || self.keymap.matches_action(key, Action::Activate)
+        {
+            self.confirm_max_scroll.set(None);
+        } else if self.keymap.matches_action(key, Action::MoveDown) {
+            output.scroll_down(1, max_scroll);
+            self.modal = Some(ActiveModal::Output(output));
+        } else if self.keymap.matches_action(key, Action::MoveUp) {
+            output.scroll_up(1, max_scroll);
+            self.modal = Some(ActiveModal::Output(output));
+        } else if self.keymap.matches_action(key, Action::PageDown) {
+            output.scroll_down(10, max_scroll);
+            self.modal = Some(ActiveModal::Output(output));
+        } else if self.keymap.matches_action(key, Action::PageUp) {
+            output.scroll_up(10, max_scroll);
+            self.modal = Some(ActiveModal::Output(output));
+        } else if self.keymap.matches_action(key, Action::HalfPageDown) {
+            output.scroll_down(5, max_scroll);
+            self.modal = Some(ActiveModal::Output(output));
+        } else if self.keymap.matches_action(key, Action::HalfPageUp) {
+            output.scroll_up(5, max_scroll);
+            self.modal = Some(ActiveModal::Output(output));
+        } else if self.keymap.matches_action(key, Action::JumpTop) {
+            output.jump_top();
+            self.modal = Some(ActiveModal::Output(output));
+        } else if self.keymap.matches_action(key, Action::JumpBottom) {
+            output.jump_bottom(max_scroll);
+            self.modal = Some(ActiveModal::Output(output));
+        } else {
+            match key.code {
+                KeyCode::Esc | KeyCode::Enter => {
+                    self.confirm_max_scroll.set(None);
+                }
+                KeyCode::Down => {
+                    output.scroll_down(1, max_scroll);
+                    self.modal = Some(ActiveModal::Output(output));
+                }
+                KeyCode::Up => {
+                    output.scroll_up(1, max_scroll);
+                    self.modal = Some(ActiveModal::Output(output));
+                }
+                KeyCode::PageDown => {
+                    output.scroll_down(10, max_scroll);
+                    self.modal = Some(ActiveModal::Output(output));
+                }
+                KeyCode::PageUp => {
+                    output.scroll_up(10, max_scroll);
+                    self.modal = Some(ActiveModal::Output(output));
+                }
+                _ => {
+                    self.modal = Some(ActiveModal::Output(output));
+                }
             }
         }
     }

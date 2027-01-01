@@ -105,6 +105,13 @@ abs_path() {
   python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$1"
 }
 
+first_line() {
+  local raw="$1"
+  local line=""
+  IFS= read -r line <<< "$raw" || true
+  printf '%s\n' "$line" | tr '\r' ' ' | sed 's/[[:space:]]*$//'
+}
+
 sha256_file() {
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$1" | awk '{print $1}'
@@ -171,7 +178,8 @@ if [[ -e "$work" ]]; then
 fi
 
 repo="$(git rev-parse --show-toplevel)"
-host_target="$(rustc -vV | awk '/^host: / { print $2; exit }')"
+rustc_vv="$(rustc -vV)"
+host_target="$(printf '%s\n' "$rustc_vv" | awk '!found && /^host: / { print $2; found=1 }')"
 resolved_target="${target:-$host_target}"
 
 case "$resolved_target" in
@@ -213,19 +221,28 @@ case "$resolved_target" in
     target_env_key="$(printf '%s' "$resolved_target" | tr '[:lower:]-' '[:upper:]_')"
     export "CARGO_TARGET_${target_env_key}_LINKER=cc"
     rust_flags="${common_rustflags} -C link-arg=-Wl,--build-id=none -C link-arg=-Wl,-z,pack-relative-relocs"
-    linker_version="$(cc -Wl,--version 2>&1 | head -n 1 | tr '\r\n' ' ' | sed 's/[[:space:]]*$//')"
+    cc_ld_out="$(cc -Wl,--version 2>&1 || true)"
+    linker_version="$(printf '%s\n' "$cc_ld_out" | awk '!found && /(GNU ld|LLD|mold|gold)/ { print; found=1 }' | tr '\r\n' ' ' | sed 's/[[:space:]]*$//')"
+    if [[ -z "$linker_version" ]] && command -v ld >/dev/null 2>&1; then
+      ld_out="$(ld --version 2>&1 || true)"
+      linker_version="$(first_line "$ld_out")"
+    fi
     if [[ -z "$linker_version" ]]; then
-      linker_version="$(ld --version 2>&1 | head -n 1 | tr '\r\n' ' ' | sed 's/[[:space:]]*$//')"
+      linker_version="$(first_line "$cc_ld_out")"
     fi
     meta_key="sysroot_version"
-    meta_val="$(ldd --version 2>&1 | head -n 1 | tr '\r\n' ' ' | sed 's/[[:space:]]*$//')"
+    ldd_out="$(ldd --version 2>&1 || true)"
+    meta_val="$(first_line "$ldd_out")"
     ;;
   *-apple-darwin)
     export ZERO_AR_DATE=1
     rust_flags="${common_rustflags} -C link-arg=-Wl,-no_uuid"
-    linker_version="$(ld -v 2>&1 | head -n 1 | tr '\r\n' ' ' | sed 's/[[:space:]]*$//')"
-    sdk_ver="$(xcrun --show-sdk-version 2>/dev/null | tr -d '\r\n')"
-    sdk_build="$(xcrun --show-sdk-build-version 2>/dev/null | tr -d '\r\n')"
+    ld_v_out="$(ld -v 2>&1 || true)"
+    linker_version="$(first_line "$ld_v_out")"
+    sdk_ver="$(xcrun --show-sdk-version 2>/dev/null || true)"
+    sdk_ver="$(printf '%s' "$sdk_ver" | tr -d '\r\n')"
+    sdk_build="$(xcrun --show-sdk-build-version 2>/dev/null || true)"
+    sdk_build="$(printf '%s' "$sdk_build" | tr -d '\r\n')"
     meta_key="sdk_version"
     if [[ -n "$sdk_build" ]]; then
       meta_val="${sdk_ver} (${sdk_build})"

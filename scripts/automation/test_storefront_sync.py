@@ -501,6 +501,9 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
         self.assertIsNotNone(apply_match, "missing apply job in storefront-sync.yml")
         assert apply_match is not None
         apply_block = apply_match.group(1)
+        for job_name, block in (("plan", plan_block), ("apply", apply_block)):
+            self.assertIn("fetch-depth: 0", block, f"storefront-sync.yml:{job_name} must set fetch-depth: 0")
+            self.assertIn("filter: blob:none", block, f"storefront-sync.yml:{job_name} must set filter: blob:none")
 
         preflight_pos = apply_block.find("Verify STOREFRONT_SYNC_TOKEN is configured")
         reconcile_pos = apply_block.find("Reconcile storefront settings and approved hygiene actions")

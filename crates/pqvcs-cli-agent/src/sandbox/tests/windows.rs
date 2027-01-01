@@ -202,6 +202,7 @@ fn windows_appcontainer_enforces_token_filesystem_network_and_preserves_dacl() {
     add_test_explicit_dacl_entry(&workspace_root).unwrap();
     assert!(has_test_explicit_dacl_entry(&workspace_root).unwrap());
     let explicit_before = count_explicit_dacl_entries(&workspace_root).unwrap();
+    let deny_explicit_before = count_explicit_dacl_entries(&deny_dir).unwrap();
 
     let mut env_guard = EnvGuard::new();
     env_guard.set("ORD_TEST_WIN_APPCONTAINER_PROBE", "1");
@@ -218,7 +219,7 @@ fn windows_appcontainer_enforces_token_filesystem_network_and_preserves_dacl() {
         repo_dir,
         git_dir: None,
         key_store_dir,
-        deny_paths: vec![deny_dir],
+        deny_paths: vec![deny_dir.clone()],
         allow_read: Vec::new(),
         allow_write: Vec::new(),
         allow_env: vec![
@@ -277,6 +278,11 @@ fn windows_appcontainer_enforces_token_filesystem_network_and_preserves_dacl() {
         count_explicit_dacl_entries(&workspace_root).unwrap(),
         explicit_before,
         "temporary AppContainer SID ACE was not revoked on guard drop"
+    );
+    assert_eq!(
+        count_explicit_dacl_entries(&deny_dir).unwrap(),
+        deny_explicit_before,
+        "temporary protected DACL on deny_dir was not restored on guard drop"
     );
 }
 

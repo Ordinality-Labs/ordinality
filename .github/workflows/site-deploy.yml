@@ -33,7 +33,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          fetch-depth: 0
+          filter: blob:none
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
@@ -62,7 +63,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          fetch-depth: 0
+          filter: blob:none
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
@@ -175,7 +177,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          fetch-depth: 0
+          filter: blob:none
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
@@ -188,6 +191,19 @@ jobs:
             --retries 3 \
             --retry-delay-ms 5000 \
             --step-summary "${GITHUB_STEP_SUMMARY}"
+      - name: Run scheduled live-site drift audit
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if python3 site/site_audit.py --check-live; then
+              exit 0
+            fi
+            if [ "${attempt}" -lt 3 ]; then
+              echo "Live-site audit attempt ${attempt} failed; waiting 5s for edge propagation..." >&2
+              sleep 5
+            fi
+          done
+          exit 1
 
   deploy-alert:
     name: Reconcile deduplicated site deploy alert issue

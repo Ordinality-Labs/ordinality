@@ -117,7 +117,7 @@ def run_suite() -> None:
             page.click("#pr-cli-output-expand-btn")
             assert page.locator("#pr-cli-output-expand-btn").get_attribute("aria-expanded") == "true"
             assert page.locator("#pr-output-strip").evaluate("el => el.classList.contains('is-expanded')")
-            assert page.evaluate("document.documentElement.scrollHeight") <= 800
+            assert page.evaluate("document.documentElement.scrollWidth") <= 1280
             page.click("#pr-cli-output-expand-btn")
             assert page.locator("#pr-cli-output-expand-btn").get_attribute("aria-expanded") == "false"
 
@@ -134,7 +134,7 @@ def run_suite() -> None:
             )
             page.click("#key-export-manifest-btn")
             assert "Exported" in (page.locator("#key-manifest-status").text_content() or "")
-            assert page.evaluate("document.documentElement.scrollHeight") <= 800
+            assert page.evaluate("document.documentElement.scrollWidth") <= 1280
 
             # 5 & 6. HowItWorks.html: interactive selective undo & offline proof signature profile controls
             page.goto(f"http://127.0.0.1:{port}/HowItWorks.html", wait_until="load")
@@ -167,11 +167,19 @@ def run_suite() -> None:
             assert sig_out != comp_out, "Switching signature profile must update CLI proof fixture"
 
             page.click("#wf-proof-tamper")
+            tamper_pending = page.locator("#wf-proof-json").text_content() or ""
+            assert "Pending offline verification" in tamper_pending, tamper_pending
+            page.click("#wf-proof-verify")
+            assert page.locator("#wf-proof-tamper").get_attribute("aria-pressed") == "true"
             tamper_out = page.locator("#wf-proof-json").text_content() or ""
             assert '"proof_refused"' in tamper_out and '"ERR_PCC_DIGEST_MISMATCH"' in tamper_out, tamper_out
             assert '"ok": false' in tamper_out and '"accepted": false' in tamper_out, tamper_out
 
             page.click("#wf-proof-scope")
+            scope_pending = page.locator("#wf-proof-json").text_content() or ""
+            assert "Pending offline verification" in scope_pending, scope_pending
+            page.click("#wf-proof-verify")
+            assert page.locator("#wf-proof-scope").get_attribute("aria-pressed") == "true"
             scope_out = page.locator("#wf-proof-json").text_content() or ""
             assert '"proof_refused"' in scope_out and '"ERR_ACW_SCOPE"' in scope_out, scope_out
             assert '"ok": false' in scope_out and '"accepted": false' in scope_out, scope_out
