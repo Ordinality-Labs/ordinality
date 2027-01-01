@@ -118,7 +118,7 @@ pub(super) fn rename(args: &WorkspaceRenameArgs, ctx: &RunContext) -> Result<(),
         )));
     }
 
-    let repo = ctx.open_repo(LockMode::Write)?;
+    let mut repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = crate::keys::device_key_store()?;
     let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
@@ -145,13 +145,10 @@ pub(super) fn rename(args: &WorkspaceRenameArgs, ctx: &RunContext) -> Result<(),
         )));
     }
 
-    let fallback_root = if repo.workspace_name() == args.old_name {
-        Some(repo.root())
-    } else {
-        None
-    };
+    let renaming_active = repo.workspace_name() == args.old_name;
+    let fallback_root = renaming_active.then(|| repo.root().to_path_buf());
     let recorded_root = workspace_registry::read_workspace_root(repo.dir(), &args.old_name)?
-        .or_else(|| fallback_root.map(Path::to_path_buf));
+        .or_else(|| fallback_root.clone());
 
     let next_view = view
         .without_workspace(args.old_name.as_bytes())?
@@ -165,25 +162,26 @@ pub(super) fn rename(args: &WorkspaceRenameArgs, ctx: &RunContext) -> Result<(),
         &[],
         None,
     )?;
+    let resolved_signer = signer.into_resolved()?;
 
     let post = (|| -> Result<(), CliError> {
         let updated_root = workspace_registry::rename_workspace_root(
             repo.dir(),
             &args.old_name,
             &args.new_name,
-            fallback_root,
+            fallback_root.as_deref(),
         )?;
-        let pointer_ws_dir = if repo.workspace_name() == args.old_name {
-            Some(repo.workspace_dir().to_path_buf())
+        if renaming_active {
+            repo.rename_active_workspace(&args.new_name)?;
         } else {
-            updated_root
+            let pointer_ws_dir = updated_root
                 .as_deref()
                 .or(recorded_root.as_deref())
                 .map(|root| root.join(".ord"))
-                .filter(|dir| dir.is_dir())
-        };
-        if let Some(ws_ord_dir) = pointer_ws_dir {
-            Repo::write_workspace_pointer(&ws_ord_dir, &args.new_name, repo.dir())?;
+                .filter(|dir| dir.is_dir());
+            if let Some(ws_ord_dir) = pointer_ws_dir {
+                Repo::write_workspace_pointer(&ws_ord_dir, &args.new_name, repo.dir())?;
+            }
         }
         if ctx.is_json() {
             let path_str = updated_root
@@ -208,16 +206,7 @@ pub(super) fn rename(args: &WorkspaceRenameArgs, ctx: &RunContext) -> Result<(),
             );
             ctx.print_human(&output)?;
         }
-        if repo.workspace_name() == args.old_name {
-            // Re-open with the updated workspace pointer name so bridge sync
-            // records the renamed workspace cleanly.
-            drop(idx);
-            let renamed_repo = Repo::open(repo.root(), LockMode::Write)?;
-            let mut renamed_idx = super::open_index_write(&renamed_repo)?;
-            super::finish_with_context(&renamed_repo, &mut renamed_idx, &signer, Some(&mut bridge))
-        } else {
-            super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
-        }
+        super::finish_with_context(&repo, &mut idx, &resolved_signer, Some(&mut bridge))
     })();
 
     post.map_err(|source| CliError::RecordedThenFailed {
