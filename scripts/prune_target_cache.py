@@ -62,7 +62,7 @@ _write_restore_mtimes_github_output = _units.write_restore_mtimes_github_output
 SOURCE_MTIMES_MANIFEST = ".ci-source-mtimes.json"
 SOURCE_MTIMES_VERSION = 1
 
-# Tracked Cargo build inputs, Clippy configs, and compile-time `include_str!`-referenced files.
+# Tracked Cargo build inputs, Clippy configs, and compile-time `include_str!`/`include_bytes!`-referenced files.
 CARGO_INPUT_PATHSPECS: tuple[str, ...] = (
     "Cargo.toml",
     "Cargo.lock",
@@ -75,7 +75,7 @@ CARGO_INPUT_PATHSPECS: tuple[str, ...] = (
     "src",
     "artifacts",
     "docs/m4/operations-guide.md",
-    "scripts/check.sh",
+    "scripts/check.sh", "scripts/check_sh",
 )
 
 NON_REUSABLE_TOP_DIRS = (
