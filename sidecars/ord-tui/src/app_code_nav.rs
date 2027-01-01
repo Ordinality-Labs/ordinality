@@ -194,18 +194,24 @@ impl App {
         match_chars: usize,
     ) {
         let viewport = usize::from(self.viewport_height.get().max(1));
-        let (match_row, total_rows) = if tab == Tab::Diff && self.wrap_code {
-            let lines = crate::ui_diff::build_selected_diff_patch_lines(self, &self.theme);
+        let (match_row, total_rows, is_split_diff) = if tab == Tab::Diff {
             let width = self.diff_right_pane_inner_width();
-            let prefix = m.line.min(lines.len());
-            let row = crate::ui_modals::wrapped_lines_rows(&lines[..prefix], width);
-            let total = row.saturating_add(crate::ui_modals::wrapped_lines_rows(
-                &lines[prefix..],
-                width,
-            ));
-            (row, total)
+            let projected = crate::ui_diff::project_selected_diff_patch(self, &self.theme, width);
+            let is_split =
+                projected.effective_layout == crate::ui_diff_split::EffectiveDiffLayout::SideBySide;
+            if projected.paragraph_wrap {
+                let prefix = m.line.min(projected.lines.len());
+                let row = crate::ui_modals::wrapped_lines_rows(&projected.lines[..prefix], width);
+                let total = row.saturating_add(crate::ui_modals::wrapped_lines_rows(
+                    &projected.lines[prefix..],
+                    width,
+                ));
+                (row, total, is_split)
+            } else {
+                (m.line, projected.lines.len(), is_split)
+            }
         } else {
-            (m.line, line_count)
+            (m.line, line_count, false)
         };
         let max_scroll = total_rows
             .saturating_sub(viewport)
@@ -223,7 +229,7 @@ impl App {
             self.blame_line_selected = m.line.min(self.blame.lines.len().saturating_sub(1));
         }
 
-        if !self.wrap_code && matches!(tab, Tab::Diff | Tab::Blame) {
+        if !self.wrap_code && !is_split_diff && matches!(tab, Tab::Diff | Tab::Blame) {
             let pane_width = self
                 .mouse
                 .layout
@@ -267,6 +273,10 @@ impl App {
         if let Some(hscroll) = self.active_hscroll_mut() {
             *hscroll = hscroll.saturating_sub(HSCROLL_STEP);
         }
+        if self.active_tab == Tab::Diff && self.diff_layout == crate::config::DiffLayout::SideBySide
+        {
+            self.refresh_pane_search_on_content_change(Tab::Diff);
+        }
     }
 
     pub(crate) fn scroll_code_right(&mut self) {
@@ -276,11 +286,19 @@ impl App {
         if let Some(hscroll) = self.active_hscroll_mut() {
             *hscroll = hscroll.saturating_add(HSCROLL_STEP);
         }
+        if self.active_tab == Tab::Diff && self.diff_layout == crate::config::DiffLayout::SideBySide
+        {
+            self.refresh_pane_search_on_content_change(Tab::Diff);
+        }
     }
 
     pub(crate) fn reset_code_hscroll(&mut self) {
         if let Some(hscroll) = self.active_hscroll_mut() {
             *hscroll = 0;
+        }
+        if self.active_tab == Tab::Diff && self.diff_layout == crate::config::DiffLayout::SideBySide
+        {
+            self.refresh_pane_search_on_content_change(Tab::Diff);
         }
     }
 
@@ -288,9 +306,20 @@ impl App {
         self.wrap_code = !self.wrap_code;
         self.clear_cached_pane_scroll_bounds();
         self.resync_diff_scroll_after_wrap_toggle();
-        if self.active_tab == Tab::Blame {
+        if self.active_tab == Tab::Diff {
+            self.refresh_pane_search_on_content_change(Tab::Diff);
+        } else if self.active_tab == Tab::Blame {
             self.ensure_blame_line_visible();
         }
+    }
+
+    pub(crate) fn toggle_diff_layout(&mut self) {
+        self.diff_layout = self.diff_layout.toggle();
+        self.diff_hscroll = 0;
+        self.clear_cached_pane_scroll_bounds();
+        self.resync_diff_scroll_after_wrap_toggle();
+        self.refresh_pane_search_on_content_change(Tab::Diff);
+        self.set_info(format!("diff layout: {}", self.diff_layout.label()));
     }
 
     /// Returns the currently selected blame line in the right pane, if any.

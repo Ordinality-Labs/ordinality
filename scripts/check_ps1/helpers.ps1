@@ -375,6 +375,50 @@ function Invoke-AdapterLibTests([switch]$NoExit, [string[]]$Packages = @("pqvcs-
     }
 }
 
+function Invoke-FirewallProvenanceTests([switch]$NoExit) {
+    if ([string]::IsNullOrEmpty($ActiveUnitsFile)) {
+        Step-TestRun "cargo test (pqvcs-build-firewall provenance)" { cargo test @cargoWrapperArgs --locked -p pqvcs-build-firewall --features provenance --test integration -- at_c20_provenance provenance_bounded_reads } -NoExit:$NoExit
+        return
+    }
+    $script:lastStepExitCode = 0
+    $activeUnitsParent = Split-Path -Parent $ActiveUnitsFile
+    if ($activeUnitsParent -and -not (Test-Path -LiteralPath $activeUnitsParent)) { New-Item -ItemType Directory -Force -Path $activeUnitsParent | Out-Null }
+    Write-Host "==> build and record active Cargo units (pqvcs-build-firewall provenance)" -ForegroundColor Cyan
+    $buildLines = @(cargo test @cargoWrapperArgs --locked --no-run --message-format=json-render-diagnostics -p pqvcs-build-firewall --features provenance --test integration)
+    $buildExit = $LASTEXITCODE
+    if ($buildLines.Count -gt 0) {
+        [IO.File]::AppendAllLines($ActiveUnitsFile, [string[]]$buildLines, [Text.UTF8Encoding]::new($false))
+    } elseif (-not (Test-Path -LiteralPath $ActiveUnitsFile -PathType Leaf)) {
+        [IO.File]::AppendAllText($ActiveUnitsFile, "", [Text.UTF8Encoding]::new($false))
+    }
+    if ($buildExit -ne 0) {
+        $script:lastStepExitCode = $buildExit
+        Write-Host "FAILED: build and record active Cargo units (pqvcs-build-firewall provenance)" -ForegroundColor Red
+        if (-not $NoExit) { exit $buildExit }
+        return
+    }
+    $provenanceTestExes = [System.Collections.Generic.List[string]]::new()
+    foreach ($line in $buildLines) {
+        $text = [string]$line
+        if ($text.StartsWith("{")) {
+            $msg = $text | ConvertFrom-Json -ErrorAction SilentlyContinue
+            if ($null -ne $msg -and $msg.reason -eq "compiler-artifact" -and $null -ne $msg.profile -and $msg.profile.test -eq $true -and -not [string]::IsNullOrEmpty($msg.executable)) {
+                $provenanceTestExes.Add([string]$msg.executable)
+            }
+        }
+    }
+    if ($provenanceTestExes.Count -lt 1) {
+        $script:lastStepExitCode = 1
+        Write-Host "FAILED: pqvcs-build-firewall provenance test binary paths missing from cargo test JSON output" -ForegroundColor Red
+        if (-not $NoExit) { exit 1 }
+        return
+    }
+    foreach ($provenanceTestExe in $provenanceTestExes) {
+        Step-TestRun "cargo test (pqvcs-build-firewall provenance: $([IO.Path]::GetFileNameWithoutExtension($provenanceTestExe)))" { & $provenanceTestExe at_c20_provenance provenance_bounded_reads } -NoExit:$NoExit
+        if ($script:lastStepExitCode -ne 0) { return }
+    }
+}
+
 function Get-M7ProbeTimingPath([string]$junitPath) {
     if ([string]::IsNullOrWhiteSpace($junitPath)) { return "" }
     if ($junitPath -match '(?i)-junit\.xml$') { return ($junitPath -replace '(?i)-junit\.xml$', '-m7-probe-timing.json') }
