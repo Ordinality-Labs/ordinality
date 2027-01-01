@@ -28,7 +28,8 @@ use self::parse::{
 #[doc(hidden)]
 pub use self::parse::{parse_bool, parse_entry_autocrlf};
 use self::path_helpers::{
-    default_config_file, expand_tilde_path, home_dir, optional_config_path, path_from_bytes,
+    apply_branch_tracking_entry, default_config_file, expand_tilde_path, home_dir,
+    optional_config_path, path_from_bytes, LocalConfigMatcher,
 };
 
 #[doc(hidden)]
@@ -138,6 +139,8 @@ pub struct GitConfig {
     pub branch_remotes: BTreeMap<Vec<u8>, Vec<u8>>,
     /// Configured `branch.<name>.merge` values, keyed by case-sensitive branch name.
     pub branch_merges: BTreeMap<Vec<u8>, Vec<u8>>,
+    /// Local-origin branch names defining `branch.<name>.remote` or `.merge`.
+    pub local_tracking_branches: BTreeSet<Vec<u8>>,
     /// Configured `remote.<name>.fetch` refspec lists in precedence order, keyed
     /// by case-sensitive remote name.
     pub remote_fetches: BTreeMap<Vec<u8>, Vec<Vec<u8>>>,
@@ -400,7 +403,7 @@ fn probe_uncached_with_binary(
     )?;
     let entries = parse_config_output(&output)?;
     let files = config_files(&entries, root)?;
-    let mut config = effective_config(&entries)?;
+    let mut config = effective_config_in(&entries, Some((root, git.common_dir())))?;
     let (candidates, attributes_file_exists, info_attributes_exists) = config_candidates(
         git.exe(),
         git.git_dir(),
@@ -465,7 +468,10 @@ fn read_uncached_for(git: &Git, repo: Option<&Repo>) -> Result<GitConfig, CliErr
         ],
         b"",
     )?;
-    let mut config = effective_config(&parse_config_output(&output)?)?;
+    let mut config = effective_config_in(
+        &parse_config_output(&output)?,
+        Some((git.work_tree(), git.common_dir())),
+    )?;
     config.attributes_file_exists = config
         .attributes_file
         .as_ref()
@@ -597,6 +603,15 @@ fn nul_field(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
 /// entries win, matching Git's configuration precedence.
 #[doc(hidden)]
 pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> {
+    effective_config_in(entries, None)
+}
+
+fn effective_config_in(
+    entries: &[ConfigEntry],
+    local_dirs: Option<(&Path, &Path)>,
+) -> Result<GitConfig, CliError> {
+    let mut local_matcher =
+        local_dirs.map(|(root, common_dir)| LocalConfigMatcher::new(root, common_dir));
     let mut config = GitConfig {
         autocrlf: AutoCrlf::False,
         eol: Eol::Native,
@@ -625,27 +640,11 @@ pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> 
         hooks_path: None,
         branch_remotes: BTreeMap::new(),
         branch_merges: BTreeMap::new(),
+        local_tracking_branches: BTreeSet::new(),
         remote_fetches: BTreeMap::new(),
     };
     for entry in entries {
-        if let Some(branch) = subsection_key(&entry.key, b"branch.", b".remote") {
-            if entry.has_value && !entry.value.is_empty() {
-                config
-                    .branch_remotes
-                    .insert(branch.to_vec(), entry.value.clone());
-            } else {
-                config.branch_remotes.remove(branch);
-            }
-            continue;
-        }
-        if let Some(branch) = subsection_key(&entry.key, b"branch.", b".merge") {
-            if entry.has_value && !entry.value.is_empty() {
-                config
-                    .branch_merges
-                    .insert(branch.to_vec(), entry.value.clone());
-            } else {
-                config.branch_merges.remove(branch);
-            }
+        if apply_branch_tracking_entry(&mut config, entry, local_matcher.as_mut()) {
             continue;
         }
         if let Some(remote) = subsection_key(&entry.key, b"remote.", b".fetch") {

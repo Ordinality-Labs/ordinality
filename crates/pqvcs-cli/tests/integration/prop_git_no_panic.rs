@@ -16,8 +16,7 @@ use pqvcs_cli::commands::status::StatusArgs;
 use pqvcs_cli::git::attributes::Attributes;
 use pqvcs_cli::git::config::{AutoCrlf, Eol, GitConfig, RefStorage};
 use pqvcs_cli::git::mapping;
-use pqvcs_cli::git::objects::parse_tree;
-use pqvcs_cli::git::objects::zlib::write_stored_zlib_unbuffered;
+use pqvcs_cli::git::objects::{parse_tree, zlib::write_stored_zlib_unbuffered};
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::CliError;
@@ -477,6 +476,7 @@ fn test_git_config() -> GitConfig {
         partial_clone_filter: None,
         branch_remotes: std::collections::BTreeMap::new(),
         branch_merges: std::collections::BTreeMap::new(),
+        local_tracking_branches: std::collections::BTreeSet::new(),
         remote_fetches: std::collections::BTreeMap::new(),
     }
 }

@@ -11,9 +11,7 @@ use pqvcs_cli_core::wc::state::FlatEntries;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, ObjectFormat};
 use pqvcs_kernel::history::{Change, Conflict, Tree};
-use pqvcs_kernel::object::Blob;
-use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::{object::Blob, record::op_type, store::ObjectStore};
 
 fn test_config(autocrlf: AutoCrlf) -> GitConfig {
     GitConfig {
@@ -44,6 +42,7 @@ fn test_config(autocrlf: AutoCrlf) -> GitConfig {
         partial_clone_filter: None,
         branch_remotes: std::collections::BTreeMap::new(),
         branch_merges: std::collections::BTreeMap::new(),
+        local_tracking_branches: std::collections::BTreeSet::new(),
         remote_fetches: std::collections::BTreeMap::new(),
     }
 }

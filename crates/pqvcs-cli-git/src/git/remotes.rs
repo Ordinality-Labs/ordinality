@@ -23,9 +23,9 @@ mod tracking;
 mod tracking_history;
 mod upstream;
 pub use self::tracking::{
-    clear_branch_upstream, list_configured_branch_tracking_sections, read_branch_tracking_config,
-    rename_branch_tracking_config, restore_branch_tracking_config, set_branch_upstream,
-    validate_upstream, BranchTrackingConfig, ResolvedUpstream,
+    clear_branch_upstream, read_branch_tracking_config, rename_branch_tracking_config,
+    restore_branch_tracking_config, set_branch_upstream, validate_upstream, BranchTrackingConfig,
+    ResolvedUpstream,
 };
 pub use self::tracking_history::{
     history_path as tracking_history_path, lookup_tracking_transitions,

@@ -38,7 +38,7 @@ pub fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
 #[doc(hidden)]
 pub fn render_cache(cache: &Cache) -> String {
     let mut out = String::new();
-    line(&mut out, "format", "11");
+    line(&mut out, "format", "12");
     line(
         &mut out,
         "version",
@@ -175,6 +175,9 @@ pub fn render_cache(cache: &Cache) -> String {
     }
     for (branch, merge) in &cache.config.branch_merges {
         line(&mut out, "branch_merge", &render_pair(branch, merge));
+    }
+    for branch in &cache.config.local_tracking_branches {
+        line(&mut out, "local_tracking_branch", &escape_ascii(branch));
     }
     for (remote, fetches) in &cache.config.remote_fetches {
         for refspec in fetches {
@@ -325,6 +328,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     let mut non_deterministic_filters = BTreeSet::new();
     let mut branch_remotes = BTreeMap::new();
     let mut branch_merges = BTreeMap::new();
+    let mut local_tracking_branches = BTreeSet::new();
     let mut remote_fetches: BTreeMap<Vec<u8>, Vec<Vec<u8>>> = BTreeMap::new();
     let mut saw_end = false;
 
@@ -334,7 +338,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
         }
         let (key, value) = text_line.split_once(" = ")?;
         match key {
-            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "11")?)?,
+            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "12")?)?,
             "version" => set_once(&mut version, parse_cache_version(value)?)?,
             "binary" => set_once(&mut binary, parse_file_key(value)?)?,
             "git_dir" => {
@@ -410,6 +414,13 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
                 let (branch, merge) = parse_pair(value)?;
                 branch_merges.insert(branch, merge);
             }
+            "local_tracking_branch" => {
+                let branch = unescape(value.as_bytes())?;
+                if branch.is_empty() {
+                    return None;
+                }
+                local_tracking_branches.insert(branch);
+            }
             "remote_fetch" => {
                 let (remote, refspec) = parse_pair(value)?;
                 remote_fetches.entry(remote).or_default().push(refspec);
@@ -469,6 +480,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             hooks_path: hooks_path?,
             branch_remotes,
             branch_merges,
+            local_tracking_branches,
             remote_fetches,
         },
     })

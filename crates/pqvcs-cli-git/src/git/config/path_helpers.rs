@@ -1,10 +1,92 @@
 //! Path and home-directory resolution helpers for Git configuration files.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use pqvcs_cli_core::CliError;
 
-use super::ConfigEntry;
+use super::parse::subsection_key;
+use super::{ConfigEntry, GitConfig};
+
+/// Matches `git config --show-origin` `file:` origins against the repository's
+/// local `<common_dir>/config` file.
+pub(super) struct LocalConfigMatcher<'a> {
+    root: &'a Path,
+    local_config: PathBuf,
+    local_config_canon: Option<Option<PathBuf>>,
+}
+
+impl<'a> LocalConfigMatcher<'a> {
+    pub(super) fn new(root: &'a Path, common_dir: &Path) -> Self {
+        Self {
+            root,
+            local_config: common_dir.join("config"),
+            local_config_canon: None,
+        }
+    }
+
+    pub(super) fn matches(&mut self, origin: &[u8]) -> bool {
+        let Some(raw_path) = origin.strip_prefix(b"file:") else {
+            return false;
+        };
+        let Ok(path) = path_from_bytes(raw_path) else {
+            return false;
+        };
+        let resolved = if path.is_absolute() {
+            path
+        } else {
+            self.root.join(path)
+        };
+        if resolved == self.local_config {
+            return true;
+        }
+        let canon_local = self
+            .local_config_canon
+            .get_or_insert_with(|| std::fs::canonicalize(&self.local_config).ok());
+        if let (Some(canon_local), Ok(canon_resolved)) =
+            (canon_local.as_deref(), std::fs::canonicalize(&resolved))
+        {
+            return canon_resolved == canon_local;
+        }
+        false
+    }
+}
+
+/// Applies `branch.<name>.remote` or `branch.<name>.merge` to `config`,
+/// recording local-origin branch names (including empty values) in
+/// `config.local_tracking_branches`. Returns `true` if `entry` was handled.
+pub(super) fn apply_branch_tracking_entry(
+    config: &mut GitConfig,
+    entry: &ConfigEntry,
+    local_matcher: Option<&mut LocalConfigMatcher<'_>>,
+) -> bool {
+    if let Some(branch) = subsection_key(&entry.key, b"branch.", b".remote") {
+        if local_matcher.is_some_and(|m| m.matches(&entry.origin)) {
+            config.local_tracking_branches.insert(branch.to_vec());
+        }
+        if entry.has_value && !entry.value.is_empty() {
+            config
+                .branch_remotes
+                .insert(branch.to_vec(), entry.value.clone());
+        } else {
+            config.branch_remotes.remove(branch);
+        }
+        return true;
+    }
+    if let Some(branch) = subsection_key(&entry.key, b"branch.", b".merge") {
+        if local_matcher.is_some_and(|m| m.matches(&entry.origin)) {
+            config.local_tracking_branches.insert(branch.to_vec());
+        }
+        if entry.has_value && !entry.value.is_empty() {
+            config
+                .branch_merges
+                .insert(branch.to_vec(), entry.value.clone());
+        } else {
+            config.branch_merges.remove(branch);
+        }
+        return true;
+    }
+    false
+}
 
 /// The default global config-data file named by git-config(1).
 pub(super) fn default_config_file(name: &str) -> Option<PathBuf> {

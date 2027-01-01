@@ -178,3 +178,124 @@ fn rename_tracking_handles_absent_source_and_dotted_branch_names() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn git_config_records_and_caches_local_tracking_branches_matching_git_local() {
+    use std::collections::BTreeSet;
+
+    use pqvcs_cli_core::env::EnvGuard;
+    use pqvcs_cli_git::git::config;
+
+    let root = make_temp_dir("local-tracking-cache");
+    let home = root.join("home");
+    let work = root.join("work");
+    fs::create_dir_all(&home).expect("home dir");
+    fs::create_dir_all(&work).expect("work dir");
+
+    let mut env = EnvGuard::new();
+    env.set("HOME", &home);
+    env.set("XDG_CONFIG_HOME", root.join("xdg"));
+    env.set("GIT_CONFIG_NOSYSTEM", "1");
+    env.remove("GIT_CONFIG_GLOBAL");
+
+    git_cmd(&work, &["init", "-b", "main"]);
+    // Local normal tracking branch.
+    git_cmd(
+        &work,
+        &["config", "--local", "branch.main.remote", "origin"],
+    );
+    git_cmd(
+        &work,
+        &["config", "--local", "branch.main.merge", "refs/heads/main"],
+    );
+    // Local empty remote and empty merge values must still be detected.
+    git_cmd(
+        &work,
+        &["config", "--local", "branch.empty-remote.remote", ""],
+    );
+    git_cmd(
+        &work,
+        &["config", "--local", "branch.empty-merge.merge", ""],
+    );
+    // Quoted / special / case-sensitive branch names.
+    git_cmd(
+        &work,
+        &[
+            "config",
+            "--local",
+            "branch.Feature/Release.1=rc.remote",
+            "upstream",
+        ],
+    );
+    git_cmd(
+        &work,
+        &[
+            "config",
+            "--local",
+            "branch.with space\"quote.merge",
+            "refs/heads/main",
+        ],
+    );
+    // Local branch section with unrelated key (no remote/merge) must NOT be included.
+    git_cmd(
+        &work,
+        &["config", "--local", "branch.no-tracking.description", "hi"],
+    );
+    // Global [branch ...] section must be excluded from local_tracking_branches.
+    fs::write(
+        home.join(".gitconfig"),
+        b"[branch \"global-only\"]\n\tremote = origin\n\tmerge = refs/heads/global-only\n",
+    )
+    .expect("write global gitconfig");
+
+    let git = Git::find(&work).expect("find git");
+    let cfg = config::read_uncached(&git).expect("read_uncached");
+
+    let expected: BTreeSet<Vec<u8>> = [
+        b"Feature/Release.1=rc".to_vec(),
+        b"empty-merge".to_vec(),
+        b"empty-remote".to_vec(),
+        b"main".to_vec(),
+        b"with space\"quote".to_vec(),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(cfg.local_tracking_branches, expected);
+    // Empty values still clear effective branch_remotes/branch_merges, while
+    // global-only still appears in effective branch_remotes.
+    assert!(!cfg.branch_remotes.contains_key(b"empty-remote".as_slice()));
+    assert!(!cfg.branch_merges.contains_key(b"empty-merge".as_slice()));
+    assert_eq!(
+        cfg.branch_remotes.get(b"global-only".as_slice()),
+        Some(&b"origin".to_vec())
+    );
+
+    // Round-trip through format-12 cache codec preserves local_tracking_branches.
+    let cache = config::Cache {
+        version: git.version(),
+        binary: config::FileKey {
+            path: git.exe().to_path_buf(),
+            size: 1,
+            mtime_ns: 2,
+        },
+        git_dir: git.git_dir().to_path_buf(),
+        head_state: None,
+        files: Vec::new(),
+        candidates: Vec::new(),
+        home: None,
+        xdg_config_home: None,
+        git_config_nosystem: None,
+        userprofile: None,
+        ord_git: None,
+        path: None,
+        pathext: None,
+        msystem: None,
+        config: cfg,
+    };
+    let rendered = config::render_cache(&cache);
+    assert!(rendered.starts_with("format = 12\n"));
+    let parsed = config::parse_cache(rendered.as_bytes()).expect("parse format 12 cache");
+    assert_eq!(parsed.config.local_tracking_branches, expected);
+
+    let _ = fs::remove_dir_all(&root);
+}

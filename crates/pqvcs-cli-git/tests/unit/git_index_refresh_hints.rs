@@ -11,11 +11,9 @@ use pqvcs_cli_git::git::index::refresh::{
 };
 use pqvcs_cli_git::git::mapping;
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, ObjectFormat};
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
-use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::{encoding::Canonical, record::op_type, store::ObjectStore};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -136,6 +134,7 @@ fn make_cfg() -> GitConfig {
         partial_clone_filter: None,
         branch_remotes: BTreeMap::new(),
         branch_merges: BTreeMap::new(),
+        local_tracking_branches: BTreeSet::new(),
         remote_fetches: BTreeMap::new(),
     }
 }

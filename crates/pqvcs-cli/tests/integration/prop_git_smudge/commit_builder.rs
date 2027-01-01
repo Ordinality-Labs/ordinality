@@ -50,6 +50,7 @@ fn conversion_config(autocrlf: AutoCrlfSpec, eol: EolSpec) -> GitConfig {
         partial_clone_filter: None,
         branch_remotes: BTreeMap::new(),
         branch_merges: BTreeMap::new(),
+        local_tracking_branches: std::collections::BTreeSet::new(),
         remote_fetches: BTreeMap::new(),
     }
 }

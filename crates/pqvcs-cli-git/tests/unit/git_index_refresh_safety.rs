@@ -140,6 +140,7 @@ pub(crate) fn make_cfg() -> GitConfig {
         partial_clone_filter: None,
         branch_remotes: std::collections::BTreeMap::new(),
         branch_merges: std::collections::BTreeMap::new(),
+        local_tracking_branches: std::collections::BTreeSet::new(),
         remote_fetches: std::collections::BTreeMap::new(),
     }
 }

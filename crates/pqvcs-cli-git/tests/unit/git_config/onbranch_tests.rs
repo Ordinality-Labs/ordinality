@@ -64,6 +64,7 @@ pub(super) fn sample_cache() -> Cache {
             partial_clone_filter: None,
             branch_remotes: BTreeMap::new(),
             branch_merges: BTreeMap::new(),
+            local_tracking_branches: std::collections::BTreeSet::new(),
             remote_fetches: BTreeMap::new(),
         },
     }
@@ -99,14 +100,14 @@ fn cache_codec_round_trips_head_state_and_rejects_format_10_or_missing_head_stat
     let mut cache = sample_cache();
     cache.head_state = Some(b"ref: refs/heads/work/caf\xc3\xa9\n".to_vec());
     let rendered = render_cache(&cache);
-    assert!(rendered.starts_with("format = 11\n"));
-    let parsed = parse_cache(rendered.as_bytes()).expect("format 11 with head_state should parse");
+    assert!(rendered.starts_with("format = 12\n"));
+    let parsed = parse_cache(rendered.as_bytes()).expect("format 12 with head_state should parse");
     assert_eq!(parsed.head_state, cache.head_state);
 
-    let legacy_v10 = rendered.replacen("format = 11\n", "format = 10\n", 1);
+    let legacy_v11 = rendered.replacen("format = 12\n", "format = 11\n", 1);
     assert!(
-        parse_cache(legacy_v10.as_bytes()).is_none(),
-        "legacy format 10 cache must be rejected"
+        parse_cache(legacy_v11.as_bytes()).is_none(),
+        "legacy format 11 cache must be rejected"
     );
 
     let missing_head = rendered
