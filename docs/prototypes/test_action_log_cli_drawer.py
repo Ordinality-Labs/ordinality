@@ -188,12 +188,12 @@ def run_verification(screenshots_dir: Path | None) -> None:
             proof_btn = wb_page.locator(".ord-verb-btn[data-ord-cmd^='ord proof verify ']")
             assert (
                 proof_btn.get_attribute("data-ord-cmd")
-                == "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers"
+                == "ord proof verify --trust-anchors .ord/signers .ord/proofs/pcc_8f2a9c41.ocp"
             )
             wb_page.locator("#repo-selector").select_option("my-team/core-sdk@main")
             assert (
                 proof_btn.get_attribute("data-ord-cmd")
-                == "ord proof verify .ord/proofs/pcc_2203c9e1.ocp --trust-anchors .ord/signers"
+                == "ord proof verify --trust-anchors .ord/signers .ord/proofs/pcc_2203c9e1.ocp"
             )
             wb_page.locator("#repo-selector").select_option("my-team/app-repo@main")
 
@@ -655,11 +655,11 @@ def _verify_workbench_cli_flags_and_commands(
     # 1. Working Copy proof verify verb button carries active bundle + trust anchors
     proof_btn = page.locator(".ord-verb-btn[data-ord-cmd^='ord proof verify ']")
     assert proof_btn.get_attribute("data-ord-cmd") == (
-        "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers"
+        "ord proof verify --trust-anchors .ord/signers .ord/proofs/pcc_8f2a9c41.ocp"
     )
     page.locator("#repo-selector").select_option("my-team/core-sdk@main")
     assert proof_btn.get_attribute("data-ord-cmd") == (
-        "ord proof verify .ord/proofs/pcc_2203c9e1.ocp --trust-anchors .ord/signers"
+        "ord proof verify --trust-anchors .ord/signers .ord/proofs/pcc_2203c9e1.ocp"
     )
     page.locator("#repo-selector").select_option("my-team/app-repo@main")
 
@@ -757,7 +757,7 @@ def _verify_cli_drawer_json_envelopes(
         True,
     )
     assert proof_ok["data"]["contract"] == "pqvcs/read-only-verifier-contract/v1"
-    proof_err = parse_env("ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json", "proof verify", False)
+    proof_err = parse_env("ord proof verify --no-auto-repo .ord/proofs/pcc_8f2a9c41.ocp --json", "proof verify", False)
     assert proof_err["error"]["kind"] == "proof_refused", proof_err
 
     clone_env = parse_env("ord clone https://github.com/my-team/app-repo.git --json", "clone", True)

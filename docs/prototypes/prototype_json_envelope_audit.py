@@ -305,12 +305,39 @@ if (fs.existsSync(buildersPath)) {
   vm.runInNewContext(fs.readFileSync(buildersPath, 'utf8'), ctx);
   const b = ctx.window.OrdCliBuilders;
   assert(b && typeof b.validateProofVerifyInvocation === 'function', 'ord-cli-builders.js missing OrdCliBuilders');
-  const noAnchor = b.validateProofVerifyInvocation('ord proof verify .ord/proofs/p.ocp', { warranted: true });
-  assert(noAnchor.code === 'ERR_PCC_ACTION_SIGNATURE_INVALID', `expected ERR_PCC_ACTION_SIGNATURE_INVALID, got ${noAnchor.code}`);
-  assert(noAnchor.field === 'authorization.signature', `expected authorization.signature, got ${noAnchor.field}`);
-  const noTime = b.validateProofVerifyInvocation('ord proof verify --trust-anchors .ord/signers .ord/proofs/p.ocp', { warranted: true });
-  assert(noTime.code === 'ERR_ACW_NOT_YET_VALID', `expected ERR_ACW_NOT_YET_VALID, got ${noTime.code}`);
-  assert(noTime.field === 'warrant.not_before', `expected warrant.not_before, got ${noTime.field}`);
+  assert(b.DEFAULT_EVALUATION_TIME === 1797868330000, `expected ms DEFAULT_EVALUATION_TIME, got ${b.DEFAULT_EVALUATION_TIME}`);
+  assert(b.resolveEvaluationTime({ recordedAt: '2026-12-21T15:52:10Z' }) === '1797868330000', 'resolveEvaluationTime must return Unix ms');
+  const autoRepoOk = b.validateProofVerifyInvocation('ord proof verify .ord/proofs/p.ocp', { warranted: true });
+  assert(autoRepoOk.ok === true && autoRepoOk.exitCode === 0 && autoRepoOk.autoDiscoveredRepo === true, `expected auto-repo verify ok, got ${JSON.stringify(autoRepoOk)}`);
+  assert(typeof autoRepoOk.evaluationTime === 'number' && autoRepoOk.evaluationTime > 1e12, `expected Unix ms evaluationTime, got ${autoRepoOk.evaluationTime}`);
+  const noAutoRepo = b.validateProofVerifyInvocation('ord proof verify --no-auto-repo .ord/proofs/p.ocp', { warranted: true });
+  assert(noAutoRepo.exitCode === 1 && noAutoRepo.code === 'ERR_PCC_ACTION_SIGNATURE_INVALID', `expected ERR_PCC_ACTION_SIGNATURE_INVALID for --no-auto-repo, got ${noAutoRepo.code}`);
+  assert(noAutoRepo.field === 'authorization.signature', `expected authorization.signature, got ${noAutoRepo.field}`);
+  const explicitOk = b.validateProofVerifyInvocation('ord proof verify --trust-anchors .ord/signers .ord/proofs/p.ocp', { warranted: true });
+  assert(explicitOk.ok === true && typeof explicitOk.evaluationTime === 'number' && explicitOk.evaluationTime > 1e12, `expected explicit trust-anchors warranted ok, got ${JSON.stringify(explicitOk)}`);
+  const earlyWindow = b.validateProofVerifyInvocation(
+    'ord proof verify --evaluation-time 1797868300000 .ord/proofs/p.ocp',
+    { warranted: true, warrantNotBefore: 1797868330000, warrantExpiry: 1797871930000 }
+  );
+  assert(earlyWindow.code === 'ERR_ACW_NOT_YET_VALID' && earlyWindow.hint.includes('[1797868330000, 1797871930000] ms'), `expected ms warrant window hint, got ${earlyWindow.hint}`);
+  const expiredWindow = b.validateProofVerifyInvocation(
+    'ord proof verify --evaluation-time 1797872000000 .ord/proofs/p.ocp',
+    { warranted: true, warrantNotBefore: 1797868330000, warrantExpiry: 1797871930000 }
+  );
+  assert(expiredWindow.code === 'ERR_ACW_EXPIRED' && expiredWindow.hint.includes('[1797868330000, 1797871930000] ms'), `expected ms expired window hint, got ${expiredWindow.hint}`);
+  const showRes = b.dispatchProofCommand('ord proof show .ord/proofs/p.ocp --json', { envelope: env });
+  const showEnv = JSON.parse(showRes.output);
+  assert(showRes.exitCode === 0 && showEnv.command === 'proof show' && showEnv.data.diagnostic_only === true, 'proof show --json must emit diagnostic_only envelope');
+  const createRes = b.dispatchProofCommand('ord proof create --json', { envelope: env });
+  assert(createRes.exitCode === 0 && JSON.parse(createRes.output).command === 'proof create', 'proof create --json mismatch');
+  const warrantRes = b.dispatchProofCommand('ord proof warrant --json', { envelope: env });
+  assert(warrantRes.exitCode === 0 && JSON.parse(warrantRes.output).command === 'proof warrant', 'proof warrant --json mismatch');
+  const protectRes = b.dispatchProofCommand('ord proof protect --json', { envelope: env });
+  assert(protectRes.exitCode === 0 && JSON.parse(protectRes.output).command === 'proof protect', 'proof protect --json mismatch');
+  const missingSub = b.dispatchProofCommand('ord proof', { envelope: env });
+  assert(missingSub.exitCode === 2 && missingSub.output.includes('create|warrant|verify|protect|show'), `expected exit 2 usage for missing subcommand, got ${JSON.stringify(missingSub)}`);
+  const unknownSub = b.dispatchProofCommand('ord proof unknown', { envelope: env });
+  assert(unknownSub.exitCode === 2 && unknownSub.output.includes('create|warrant|verify|protect|show'), `expected exit 2 usage for unknown subcommand, got ${JSON.stringify(unknownSub)}`);
   const noYes = b.evaluateUndoRunInvocation('ord undo --run 8f2a --json');
   assert(noYes.code === 'confirmation_required', `expected confirmation_required, got ${noYes.code}`);
 }
