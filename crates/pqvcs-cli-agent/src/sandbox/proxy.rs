@@ -64,6 +64,7 @@ impl AllowlistProxy {
     }
 
     /// Returns the `127.0.0.1:<port>` address string for proxy env vars / firewall rules.
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn addr_string(&self) -> String {
         self.addr.to_string()
     }

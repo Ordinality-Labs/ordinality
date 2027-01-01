@@ -561,7 +561,7 @@ fn windows_appcontainer_enforces_token_filesystem_network_and_preserves_dacl() {
             &args,
             &run,
             secret,
-            ScopeViolationAction::Warn,
+            ScopeViolationAction::Keep,
             Some(&workspace_root),
             &cfg,
             backend,
