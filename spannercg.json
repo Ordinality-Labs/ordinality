@@ -116,6 +116,7 @@
     "site/live_parity.mjs",
     "site/smoke_redirects.mjs",
     "site/minify_smoke.mjs",
+    "site/run_tests.py",
     "**/*.test.ts",
     "**/*.spec.ts",
     "site/dist/**",
