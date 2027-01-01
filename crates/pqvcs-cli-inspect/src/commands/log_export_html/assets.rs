@@ -186,7 +186,7 @@ body { display: flex; flex-direction: column; }
 .kv { display: flex; flex-direction: column; gap: 4px; } .kv-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 600; }
 .kv-val { font-family: var(--mono); font-size: 13px; color: var(--text); word-break: break-all; } .kv-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .copy-btn { flex-shrink: 0; min-height: var(--target-size-min); min-width: var(--target-size-min); border: 1px solid var(--control-border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: 11.5px; font-weight: 600; padding: 2px 8px; cursor: pointer; font-family: var(--sans); }
-.copy-btn:hover { border-color: var(--accent); background: var(--card-selected-bg); } .copy-btn.copied { background: var(--copied-bg); color: var(--copied-fg); border-color: var(--copied-border); }
+.copy-btn:hover { border-color: var(--accent); background: var(--card-selected-bg); } .copy-btn.copied, .controls button.copied { background: var(--copied-bg); color: var(--copied-fg); border-color: var(--copied-border); }
 .badges { display: flex; flex-wrap: wrap; gap: 6px; } .badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: var(--radius-sm); font-size: 11.5px; font-family: var(--mono); font-weight: 600; }
 .badge.kind-working-copy { background: var(--badge-wc-bg); color: var(--badge-wc-fg); } .badge.kind-conflicted { background: var(--badge-conflict-bg); color: var(--badge-conflict-fg); }
 .badge.kind-agent, .badge.op-type { background: var(--badge-agent-bg); color: var(--badge-agent-fg); border: 1px solid var(--badge-agent-border); } .badge.kind-regular { background: var(--badge-regular-bg); color: var(--badge-regular-fg); }
@@ -278,7 +278,7 @@ pub(super) const JS: &str = r#"
   var workspace = document.querySelector('.workspace'), splitter = $('sidebar-splitter');
   var searchInput = $('search-input'), matchCountEl = $('match-count'), conflictBtn = $('conflict-filter');
   var legendBtns = document.querySelectorAll('.legend-btn'), zoomLabel = $('zoom-label'), btnReset = $('zoom-reset');
-  var shortcutsToggle = $('shortcuts-toggle'), exportSvgBtn = $('export-svg'), themeToggle = $('theme-toggle'), helpToggle = $('help-toggle');
+  var shortcutsToggle = $('shortcuts-toggle'), exportSvgBtn = $('export-svg'), copyLinkBtn = $('copy-link'), themeToggle = $('theme-toggle'), helpToggle = $('help-toggle');
   var helpClose = $('help-close'), shortcutGuide = $('shortcut-guide'), detailPanel = $('detail-panel');
   var detailHeading = $('detail-heading'), detailBody = $('detail-body'), statusEl = $('dag-status'), statusTimer = null;
   if (!svg || !canvas || !viewport) return;
@@ -290,7 +290,7 @@ pub(super) const JS: &str = r#"
 
   var VIEW_PAD = 16, MAX_SCALE = 3, BASE_MIN_SCALE = 0.2, ABS_MIN_SCALE = 0.01;
   var scale = 1, tx = 0, ty = 0, selectedIdx = nodes.length > 0 ? 0 : -1, compareIdx = -1, comparePicking = false;
-  var activeKind = '', conflictOnly = false, matchedMap = {};
+  var activeKind = '', conflictOnly = false, matchedMap = {}, isHydratingHash = false;
   var THEME_STORAGE_KEY = 'ord-dag-theme', themeModes = ['auto', 'light', 'dark'], themeIdx = 0;
   var themeLabels = { auto: 'Theme: Auto', light: 'Theme: Light', dark: 'Theme: Dark' };
   try { var savedThemeIdx = themeModes.indexOf(window.localStorage && window.localStorage.getItem(THEME_STORAGE_KEY)); if (savedThemeIdx !== -1) themeIdx = savedThemeIdx; } catch (_err) {}
@@ -639,13 +639,13 @@ pub(super) const JS: &str = r#"
   function clearCompare() {
     if (compareIdx === -1) return;
     compareIdx = -1; comparePicking = false;
-    if (selectedIdx !== -1) selectNode(selectedIdx, false);
+    if (selectedIdx !== -1) selectNode(selectedIdx, false); else writeHashState();
     announceStatus('Range comparison cleared');
   }
   function swapCompare() {
     if (compareIdx === -1 || selectedIdx === -1 || compareIdx === selectedIdx) return;
     var prevSel = selectedIdx; selectedIdx = compareIdx; compareIdx = prevSel;
-    selectNode(selectedIdx, true);
+    selectNode(selectedIdx, true); writeHashState();
     var cmpLbl = compareLabel(nodes[selectedIdx], nodes[compareIdx]);
     announceStatus('Swapped range compare to ' + cmpLbl.a + ' .. ' + cmpLbl.b);
   }
@@ -817,7 +817,7 @@ pub(super) const JS: &str = r#"
     }
     cliCommands.forEach(function (item) { cliSection.appendChild(makeCliActionRow(item.cmd, item.label)); });
     detailBody.appendChild(cliSection);
-    syncFilterPillStates();
+    syncFilterPillStates(); writeHashState();
     if (restoreDetailFocus && detailHeading) detailHeading.focus();
   }
 
@@ -849,7 +849,7 @@ pub(super) const JS: &str = r#"
       clusterEls[k].classList.toggle('dimmed', !nodes.some(function (n) { return n.runId === runId && matched[n.idx]; }));
     }
     for (var p = 0; p < runPills.length; p++) runPills[p].setAttribute('aria-pressed', mode === 'run:' + (runPills[p].getAttribute('data-run') || '') ? 'true' : 'false');
-    syncFilterPillStates();
+    syncFilterPillStates(); writeHashState();
   }
 
   function focusNodeEl(idx) {
@@ -949,10 +949,10 @@ pub(super) const JS: &str = r#"
     btn.addEventListener('click', function () { toggleKindFilter(btn.getAttribute('data-kind') || ''); });
   })(legendBtns[lb]);
 
-  if (runFilter) runFilter.addEventListener('change', applyFilters);
-  if (searchInput) searchInput.addEventListener('input', applyFilters);
-  applyFilters();
-  if (nodes.length > 0) selectNode(0, false);
-  resetView();
+  function readHashState() { return window.__ordDagHash ? window.__ordDagHash.readHashState(nodes, runFilter) : { revIdx: -1, cmpIdx: -1, q: '', run: 'all', kind: '', conflicts: false }; }
+  function writeHashState() { if (isHydratingHash || !window.__ordDagHash) return; var sel = nodes[selectedIdx], cmp = compareIdx !== -1 ? nodes[compareIdx] : null; window.__ordDagHash.writeHashState({ selectedIdx: selectedIdx, compareIdx: compareIdx, rev: sel ? sel.rev : '', cmp: cmp ? cmp.rev : '', q: searchInput ? searchInput.value.trim() : '', run: runFilter ? runFilter.value : 'all', kind: activeKind, conflicts: conflictOnly }); }
+  function hydrateFromHash(isBoot) { isHydratingHash = true; try { var h = readHashState(); if (runFilter) runFilter.value = h.run; if (searchInput) searchInput.value = h.q; activeKind = h.kind; conflictOnly = h.conflicts; applyFilters(); if (nodes.length > 0) { var targetIdx = h.revIdx !== -1 ? h.revIdx : 0; compareIdx = h.cmpIdx; selectNode(targetIdx, compareIdx !== -1); if (!isBoot && h.revIdx !== -1) centerNode(targetIdx); } return h.revIdx; } finally { isHydratingHash = false; } }
+  if (copyLinkBtn) copyLinkBtn.addEventListener('click', function () { writeHashState(); copyText(window.location.href, copyLinkBtn); }); if (runFilter) runFilter.addEventListener('change', applyFilters); if (searchInput) searchInput.addEventListener('input', applyFilters); window.addEventListener('hashchange', function () { hydrateFromHash(false); });
+  if (hydrateFromHash(true) !== -1) { resetView(); centerNode(selectedIdx); } else resetView();
 })();
 "#;
