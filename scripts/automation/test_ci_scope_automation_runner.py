@@ -498,8 +498,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (
                 [".github/workflows/check.yml"],
                 [
-                    "test_aws_lc_prefix",
-                    "test_batch_upload_artifacts",
+                    "test_aws_lc_prefix", "test_batch_upload_artifacts", "test_cancel_closed_pr_runs",
                     "test_check_archive_bin_allowlist",
                     "test_ci_scope_action_cold", "test_ci_scope_automation_runner", "test_ci_scope_linux_pr",
                     "test_ci_scope_push_doctest",
