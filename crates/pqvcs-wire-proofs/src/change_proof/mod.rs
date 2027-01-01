@@ -46,6 +46,7 @@ pub use crate::change_proof_verify::{
     DefaultProofSignatureVerifier, ProofSignatureVerifier, ProofTrustAnchors,
     SignatureVerificationRefusal, SignatureVerificationRequest, TrustedProofKey,
 };
+pub use crate::offline_bundle::change_proof_bundle_read_count;
 pub use pqvcs_wire::digest::{canonical_policy_digest, sha384, Digest384};
 
 pub use builders::{

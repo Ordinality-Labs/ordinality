@@ -5,11 +5,10 @@ use std::sync::Arc;
 use pqvcs_server_hosted::hosted_archive::HostedArchiveService;
 use pqvcs_server_hosted::hosted_scope::HostOutcome;
 use pqvcs_server_proofs::change_proof::{
-    decode, evaluate_decoded_verified_with_objects_at_times, DefaultProofSignatureVerifier,
-    ProofSignatureVerifier, ProofVerdict, RefusalCode, SignatureVerificationRefusal,
-    SignatureVerificationRequest,
+    change_proof_bundle_read_count, decode, evaluate_decoded_verified_with_objects_at_times,
+    DefaultProofSignatureVerifier, ProofSignatureVerifier, ProofVerdict, RefusalCode,
+    SignatureVerificationRefusal, SignatureVerificationRequest,
 };
-use pqvcs_server_proofs::offline_bundle::change_proof_bundle_read_count;
 use pqvcs_server_sim::SimArchiveStore;
 
 use crate::m6_archive::{m6_fixture, request, FIXTURE_RETENTION_MS, SVC_T6_ARCHIVE_INTAKE_MS};

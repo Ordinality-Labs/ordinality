@@ -1,8 +1,6 @@
 //! Server-side Proof-Carrying Change assembly, integration capture, and
 //! composed M4/M5 decision evaluation.
 
-use std::{collections::BTreeSet, fmt};
-
 use pqvcs_server_foundation::rec_codec::{Ctx, HashAlg, TypedId};
 use pqvcs_server_identity::hard_authorization::PolicyDecision;
 use pqvcs_server_identity::verify::{
@@ -21,13 +19,14 @@ use pqvcs_server_proofs_core::proof_composition::{
 };
 pub use pqvcs_wire_proofs::change_proof::{
     authorization_digest, authorization_record, bool_field, bytes_field, canonical_digest_preimage,
-    canonical_envelope_prefix, canonical_policy_digest, check_witness_intake_reconciliation,
-    checked_object_closure_roots, compute_evidence_digest, decode, decode_with_work_limit,
-    domain_digest, durability_digest, durability_record, encode, encode_record_body, evaluate,
-    evaluate_at, evaluate_at_with_objects, evaluate_at_with_objects_and_witness, evaluate_decoded,
-    evaluate_decoded_verified_with_objects, evaluate_decoded_verified_with_objects_at_times,
-    evaluate_decoded_with_witness, evaluate_inner_impl, evaluate_inner_impl_with_witness,
-    evaluate_verified, evaluate_verified_with_objects, explicit_human_warrant_absence,
+    canonical_envelope_prefix, canonical_policy_digest, change_proof_bundle_read_count,
+    check_witness_intake_reconciliation, checked_object_closure_roots, compute_evidence_digest,
+    decode, decode_with_work_limit, domain_digest, durability_digest, durability_record, encode,
+    encode_record_body, evaluate, evaluate_at, evaluate_at_with_objects,
+    evaluate_at_with_objects_and_witness, evaluate_decoded, evaluate_decoded_verified_with_objects,
+    evaluate_decoded_verified_with_objects_at_times, evaluate_decoded_with_witness,
+    evaluate_inner_impl, evaluate_inner_impl_with_witness, evaluate_verified,
+    evaluate_verified_with_objects, explicit_human_warrant_absence,
     extract_checked_object_closure_roots, first_uncovered_sorted, integration_digest,
     integration_record, is_strictly_ascending, list_field, missing_dependencies,
     object_closure_roots, policy_record, projected_envelope_digest, proposal_digest,
@@ -58,6 +57,7 @@ pub use pqvcs_wire_proofs::change_proof::{
     W_PREVIOUS_REVISION, W_PREVIOUS_TREE, W_PROPOSAL_DIGEST, W_REPOSITORY_ID, W_RUN_ID, W_SCHEMA,
     W_USE_KEY,
 };
+use std::{collections::BTreeSet, fmt};
 
 /// Typed policy evidence and its replayed land decision.
 #[derive(Debug, Clone, Copy)]

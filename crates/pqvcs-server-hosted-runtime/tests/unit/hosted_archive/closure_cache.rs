@@ -7,7 +7,7 @@ use super::{
 
 #[test]
 fn cached_closure_roots_avoid_read_change_proof_bundle_on_read_export_and_restore() {
-    use pqvcs_server_proofs_change::offline_bundle::change_proof_bundle_read_count;
+    use pqvcs_server_proofs_change::change_proof::change_proof_bundle_read_count;
 
     let (scopes, scope, caller) = scope_service();
     let mut archive = HostedArchiveService::new();
