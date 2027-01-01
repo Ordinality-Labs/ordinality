@@ -179,7 +179,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/final-unresolved-items-register.*",
     "scripts/independent-acceptance.*",
     "scripts/public-release-gate.*",
-    "scripts/repro-record.ps1",
+    "scripts/repro-record.ps1", "scripts/repro-record.sh",
     "scripts/update-third-party-notice.py",
     "scripts/update_third_party_notice.py",
     "scripts/verifier-admission-checkpoint.*",

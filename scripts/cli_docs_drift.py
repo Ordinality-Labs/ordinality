@@ -663,29 +663,27 @@ def check_revsets_help_paths(help_rs: Path, root: Path) -> list[str]:
 
 
 REVERSE_FLAG_PARITY_COMMANDS: tuple[str, ...] = (
-    "doctor", "merge", "agent", "rebase", "next", "prev", "edit", "push", "apply", "verify",
-    "key import", "restore", "squash", "split", "who", "pr check", "pr create", "pr checkout", "diff", "log",
+    "doctor", "merge", "agent", "agent promote", "rebase", "next", "prev", "edit", "push", "apply",
+    "verify", "key import", "restore", "squash", "split", "who", "pr check", "pr create", "pr checkout", "diff", "log",
 )
 
 try:
     from scripts.cli_docs_guide_checks import (
-        check_agent_base_default, check_agent_exit_status_subcommands,
-        check_agent_readonly_lock_classification, check_agent_scope_violation_modes,
-        check_agent_workflows_pref_keys, check_agent_workflows_shipped_flags,
-        check_context_min_max_bytes, check_diff_exit_codes, check_docs_editor_links_parity,
-        check_log_format_variants, check_m3_git_surface_and_push_flags, check_ord_mcp_guide_parity,
-        check_ord_tui_cli_flags, extract_ord_tui_cli_flags,
-        resolve_and_check_ord_tui_cli_flags,
+        check_agent_base_default, check_agent_exit_status_subcommands, check_agent_promote_drift_merge_docs,
+        check_agent_readonly_lock_classification, check_agent_scope_violation_modes, check_agent_workflows_pref_keys,
+        check_agent_workflows_shipped_flags, check_context_min_max_bytes, check_diff_exit_codes,
+        check_docs_editor_links_parity, check_log_format_variants, check_m2_global_flags_parity,
+        check_m2_op_subcommands_parity, check_m3_git_surface_and_push_flags, check_ord_mcp_guide_parity,
+        check_ord_tui_cli_flags, extract_ord_tui_cli_flags, resolve_and_check_ord_tui_cli_flags,
     )
 except ModuleNotFoundError:
     from cli_docs_guide_checks import (  # type: ignore[import-not-found,no-redef]
-        check_agent_base_default, check_agent_exit_status_subcommands,
-        check_agent_readonly_lock_classification, check_agent_scope_violation_modes,
-        check_agent_workflows_pref_keys, check_agent_workflows_shipped_flags,
-        check_context_min_max_bytes, check_diff_exit_codes, check_docs_editor_links_parity,
-        check_log_format_variants, check_m3_git_surface_and_push_flags, check_ord_mcp_guide_parity,
-        check_ord_tui_cli_flags, extract_ord_tui_cli_flags,
-        resolve_and_check_ord_tui_cli_flags,
+        check_agent_base_default, check_agent_exit_status_subcommands, check_agent_promote_drift_merge_docs,
+        check_agent_readonly_lock_classification, check_agent_scope_violation_modes, check_agent_workflows_pref_keys,
+        check_agent_workflows_shipped_flags, check_context_min_max_bytes, check_diff_exit_codes,
+        check_docs_editor_links_parity, check_log_format_variants, check_m2_global_flags_parity,
+        check_m2_op_subcommands_parity, check_m3_git_surface_and_push_flags, check_ord_mcp_guide_parity,
+        check_ord_tui_cli_flags, extract_ord_tui_cli_flags, resolve_and_check_ord_tui_cli_flags,
     )
 
 
@@ -734,8 +732,10 @@ def check_guide_detail_parity(
     errors.extend(check_json_exclusions_parity(root / "crates/pqvcs-cli/src/cli/metadata.rs", m2_readme, commands=commands))
     errors.extend(check_config_and_pref_keys_parity(inspect_cmds / "config/storage.rs", prefs_rs, m2_readme))
     errors.extend(check_revsets_help_paths(root / "crates/pqvcs-cli/src/cli/help.rs", root))
+    errors.extend(check_m2_global_flags_parity(root / "crates/pqvcs-cli/src/cli/help/top_level.rs", m2_readme))
     if commands is not None:
         errors.extend(check_agent_exit_status_subcommands(m2_readme, _visible_subcommands_for(commands, "agent")))
+        errors.extend(check_m2_op_subcommands_parity(m2_readme, commands))
         errors.extend(check_m3_git_surface_and_push_flags(m3_readme, commands))
         errors.extend(check_agent_workflows_shipped_flags(agent_workflows_md, commands))
     errors.extend(check_agent_scope_violation_modes(agent_args_rs, agent_workflows_md))
@@ -745,7 +745,7 @@ def check_guide_detail_parity(
     errors.extend(check_context_min_max_bytes(inspect_cmds / "context.rs", m2_readme))
     errors.extend(check_agent_base_default(agent_args_rs, m2_readme))
     errors.extend(check_agent_readonly_lock_classification(m2_readme, agent_dir / "close.rs", agent_dir / "review.rs"))
-    errors.extend(check_log_format_variants(inspect_cmds / "log/format.rs", m2_readme) + check_diff_exit_codes(inspect_cmds / "diff.rs", m2_readme))
+    errors.extend(check_agent_promote_drift_merge_docs(m2_readme, agent_workflows_md) + check_log_format_variants(inspect_cmds / "log/format.rs", m2_readme) + check_diff_exit_codes(inspect_cmds / "diff.rs", m2_readme))
     return errors
 
 

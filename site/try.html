@@ -187,7 +187,7 @@ gh attestation verify $Archive --repo Ordinality-Labs/ordinality</code></pre>
   </div>
   <div class="setup-panel" role="tabpanel" id="panel-container" aria-labelledby="tab-container">
     <h3>GHCR evaluation container &amp; 5-minute demo</h3>
-    <p>Works on <strong>macOS, Linux, and Windows</strong> hosts without installing Rust or native C toolchains locally. Run the published GHCR evaluation container (includes <code>ord</code> and <code>pqvcs-sign</code>), or open <a href="{{repo}}/blob/main/.devcontainer/devcontainer.json"><code>.devcontainer/devcontainer.json</code></a> in GitHub Codespaces or VS Code Dev Containers (with <code>/usr/local/bin/ord</code> on <code>PATH</code>).</p>
+    <p>Works on <strong>macOS, Linux, and Windows</strong> hosts without installing Rust or native C toolchains locally. Run the published GHCR evaluation container (includes <code>ord</code>, <code>pqvcs-sign</code>, <code>ord-tui</code>, and <code>ord-mcp</code>), or open <a href="{{repo}}/blob/main/.devcontainer/devcontainer.json"><code>.devcontainer/devcontainer.json</code></a> in GitHub Codespaces or VS Code Dev Containers (with <code>/usr/local/bin/ord</code> on <code>PATH</code>).</p>
     <div class="snippet">
       <div class="row"><span class="micro">GHCR Container &middot; Non-interactive checks (macOS, Linux &amp; Windows)</span><button type="button" class="copy" aria-label="Copy non-interactive GHCR container commands" hidden>Copy</button></div>
       <pre><code>docker run --rm ghcr.io/ordinality-labs/ordinality:preview ord version --json
