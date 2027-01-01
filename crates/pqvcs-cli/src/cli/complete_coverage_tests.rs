@@ -175,6 +175,7 @@ fn all_expanded_completers_are_attached_in_full_and_scoped_trees() {
         (&["save"], "squash"),
         (&["provenance"], "revset"),
         (&["who"], "revision"),
+        (&["archive"], "rev"),
         (&["workspace", "root"], "name"),
         (&["workspace", "rename"], "old_name"),
         (&["workspace", "remove"], "name"),

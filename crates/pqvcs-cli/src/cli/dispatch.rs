@@ -40,6 +40,7 @@ use crate::commands::{
     abandon::AbandonArgs,
     agent::AgentArgs,
     apply::ApplyArgs,
+    archive::ArchiveArgs,
     bisect::BisectCommand,
     branch::BranchArgs,
     bugreport::BugreportArgs,
@@ -150,6 +151,7 @@ pub(super) enum TopCommand {
     Pr,
     File,
     Blame,
+    Archive,
     Tag,
     Key,
     Rehearse,
@@ -161,7 +163,7 @@ pub(super) enum TopCommand {
 
 impl TopCommand {
     /// All top-level commands in exact [`Command`] enum declaration order.
-    pub(super) const ALL: [Self; 61] = [
+    pub(super) const ALL: [Self; 62] = [
         Self::Init,
         Self::Clone,
         Self::Fetch,
@@ -216,6 +218,7 @@ impl TopCommand {
         Self::Pr,
         Self::File,
         Self::Blame,
+        Self::Archive,
         Self::Tag,
         Self::Key,
         Self::Rehearse,
@@ -281,6 +284,7 @@ impl TopCommand {
             "pr" => Some(Self::Pr),
             "file" => Some(Self::File),
             "blame" => Some(Self::Blame),
+            "archive" => Some(Self::Archive),
             "tag" => Some(Self::Tag),
             "key" => Some(Self::Key),
             "rehearse" => Some(Self::Rehearse),
@@ -348,6 +352,7 @@ impl TopCommand {
             Self::Pr => "pr",
             Self::File => "file",
             Self::Blame => "blame",
+            Self::Archive => "archive",
             Self::Tag => "tag",
             Self::Key => "key",
             Self::Rehearse => "rehearse",
@@ -487,6 +492,7 @@ fn build_top_subcommand(
             TopCommand::Version => VersionArgs::augment_args(base),
             TopCommand::Agent => AgentArgs::augment_args(base),
             TopCommand::Blame => FileAnnotateArgs::augment_args(base),
+            TopCommand::Archive => ArchiveArgs::augment_args(base),
             TopCommand::Completions => CompletionsArgs::augment_args(base),
             TopCommand::Bugreport => BugreportArgs::augment_args(base),
             TopCommand::Shelve
@@ -663,6 +669,7 @@ fn extract_top_command(
         TopCommand::Pr => Command::Pr(PrCommand::from_arg_matches(sub_matches)?),
         TopCommand::File => Command::File(FileCommand::from_arg_matches(sub_matches)?),
         TopCommand::Blame => Command::Blame(FileAnnotateArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Archive => Command::Archive(ArchiveArgs::from_arg_matches(sub_matches)?),
         TopCommand::Tag => Command::Tag(TagCommand::from_arg_matches(sub_matches)?),
         TopCommand::Key => Command::Key(KeyCommand::from_arg_matches(sub_matches)?),
         TopCommand::Rehearse => Command::Rehearse(RehearseCommand::from_arg_matches(sub_matches)?),
