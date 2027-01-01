@@ -70,7 +70,7 @@
   }
 
   function extractPrNumber(args) {
-    var valueFlags = { '--forge': true, '--proof': true, '--body': true, '-b': true, '--path': true, '--line': true, '--title': true, '--thread': true, '--state': true };
+    var valueFlags = { '--forge': true, '--proof': true, '--body': true, '-b': true, '--path': true, '--line': true, '--title': true, '--thread': true, '--state': true, '--base': true };
     for (var i = 0; i < args.length; i += 1) {
       var tok = args[i];
       if (valueFlags[tok]) {
@@ -149,17 +149,49 @@
 
       if (head === 'rehearse') {
         var rehearseSub = rest[0] || '';
-        var rehearseArgs = rehearseSub === 'pairs' || rehearseSub === 'pr' ? rest.slice(1) : rest;
-        if (rehearseArgs[0] === '--base') rehearseArgs = rehearseArgs.slice(2);
+        var isNamedSub = rehearseSub === 'inventory' || rehearseSub === 'pairs' || rehearseSub === 'plan' || rehearseSub === 'pr';
+        var rehearseArgs = isNamedSub ? rest.slice(1) : rest;
         var resolved = resolveForgeAndPr(rehearseArgs, explicitForge);
+        var rForge = resolved.forge;
+        var rBase = readFlagValue(rehearseArgs, '--base') || (resolved.pr && resolved.pr.base) || ctx.getRepoData().branch || 'main';
+        if (rehearseSub === 'inventory') {
+          var invCandidates = rForge.items.map(function (it) {
+            return { source: rForge.id === 'gitlab' ? 'gitlab-mr' : 'github-pr', name: rForge.itemPrefix + it.number + ' ' + it.branch, head: it.branch, base: it.base, state: 'available', reason: null, next_step: null };
+          });
+          ctx.setOutput(fullCmd, global.OrdCliEnvelope.buildRehearseInventory({ candidates: invCandidates }, { pretty: true }));
+          ctx.announce('Listed ' + invCandidates.length + ' rehearsal candidates for ' + rForge.repo + '.');
+          return;
+        }
+        if (rehearseSub === 'pairs' || rehearseSub === 'plan') {
+          var pairCandidates = rForge.items.map(function (it, cIdx) {
+            return { index: cIdx, source: rForge.id === 'gitlab' ? 'gitlab-mr' : 'github-pr', name: rForge.itemPrefix + it.number + ' ' + it.branch, head: it.branch, availability: 'available', state: 'rehearsed' };
+          });
+          var pairEntries = [];
+          for (var pi = 0; pi < rForge.items.length; pi += 1) {
+            for (var pj = pi + 1; pj < rForge.items.length; pj += 1) {
+              var hasConflict = !rForge.items[pi].rehearsal.clean || !rForge.items[pj].rehearsal.clean;
+              pairEntries.push({ a: pi, b: pj, class: hasConflict ? 'conflict' : 'clean_disjoint', conflicts: [] });
+            }
+          }
+          var payload = { base: { head: rBase, tree: 'sha384:fedcba9876543210' }, candidates: pairCandidates, pairs: pairEntries };
+          if (rehearseSub === 'plan') {
+            payload.waves = rForge.items.map(function (it, wIdx) { return { wave: wIdx + 1, candidates: [it.branch] }; });
+            ctx.setOutput(fullCmd, global.OrdCliEnvelope.buildRehearsePlan(payload, { pretty: true }));
+            ctx.announce('Built rehearsal plan against ' + rBase + ' (' + pairCandidates.length + ' candidates).');
+          } else {
+            ctx.setOutput(fullCmd, global.OrdCliEnvelope.buildRehearsePairs(payload, { pretty: true }));
+            ctx.announce('Rehearsed ' + pairEntries.length + ' candidate pairs against ' + rBase + '.');
+          }
+          return;
+        }
         if (!resolved.pr) {
-          reportNotFound(fullCmd, resolved.forge, resolved.num);
+          reportNotFound(fullCmd, rForge, resolved.num);
           return;
         }
         var rPr = resolved.pr;
         ctx.setOutput(fullCmd, global.OrdCliEnvelope.buildRehearsePr({
-          forge: resolved.forge.id,
-          repo: resolved.forge.repo,
+          forge: rForge.id,
+          repo: rForge.repo,
           number: rPr.number,
           read_only: true,
           clean_merge: rPr.rehearsal.clean,
@@ -167,7 +199,7 @@
           objects_written: rPr.rehearsal.objectsWritten,
           summary: rPr.rehearsal.summary
         }, { pretty: true }));
-        ctx.announce('Rehearsed ' + resolved.forge.itemTerm + ' ' + resolved.forge.itemPrefix + rPr.number + ': ' + rPr.rehearsal.summary);
+        ctx.announce('Rehearsed ' + rForge.itemTerm + ' ' + rForge.itemPrefix + rPr.number + ': ' + rPr.rehearsal.summary);
         return;
       }
 
@@ -424,15 +456,16 @@
       if (sub === 'merge') {
         var mergeTrust = evaluatePrProofTrust(pr);
         if (mergeTrust.refused) {
-          emitPr(fullCmd, 'merge', {
-            forge: forge.id,
-            action: 'merge_refused',
-            number: pr.number,
-            status: 'refused',
-            reason: 'proof signer ' + mergeTrust.signerLabel + ' ' + mergeTrust.stateWord,
-            proof_bundle: pr.proofPath,
-            objects_written: 0
-          });
+          ctx.setOutput(
+            fullCmd,
+            global.OrdCliEnvelope.cliErrorEnvelope(
+              'pr merge',
+              'merge_refused',
+              'merge refused for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + ': proof signer ' + mergeTrust.signerLabel + ' ' + mergeTrust.stateWord,
+              'Trust or re-sign ' + (pr.proofPath || 'the attached proof bundle') + ' before merging.',
+              { pretty: true }
+            )
+          );
           ctx.announce('Merge blocked for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + ': proof signer ' + mergeTrust.stateWord + '.');
           return;
         }
