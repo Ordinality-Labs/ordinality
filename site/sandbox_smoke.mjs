@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { runStatusSandboxSmoke } from './smoke_redirects.mjs';
+import { runBillingPortalSandboxSmoke, runStatusSandboxSmoke } from './smoke_redirects.mjs';
 
 const VOID_TAGS = new Set([
   'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
@@ -311,6 +311,7 @@ function loadPageIntoVm(html, siteJs, overrides = {}) {
     window: { getSelection: () => null },
     navigator: { userAgent: 'Linux', clipboard: { writeText: async () => {} } },
     CustomEvent: MiniEvent,
+    URLSearchParams,
     setTimeout: () => 0,
     clearTimeout: () => {},
     ...overrides
@@ -326,11 +327,13 @@ async function fetchText(worker, origin, path, env) {
 }
 
 export async function runSandboxSmoke(worker, origin, env, routes = null) {
-  const [workflowHtml, tryHtml, docsHtml, statusHtml] = await Promise.all([
+  const [workflowHtml, tryHtml, docsHtml, statusHtml, pricingHtml, portalHtml] = await Promise.all([
     fetchText(worker, origin, '/how-it-works/', env),
     fetchText(worker, origin, '/try/', env),
     fetchText(worker, origin, '/docs/', env),
-    fetchText(worker, origin, '/status/', env)
+    fetchText(worker, origin, '/status/', env),
+    fetchText(worker, origin, '/pricing/', env),
+    fetchText(worker, origin, '/portal/', env)
   ]);
   const siteJsPath =
     (routes && Object.keys(routes).find(p => /^\/assets\/site\.[0-9a-f]{16}\.js$/.test(p))) ||
@@ -782,4 +785,7 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
 
   // 5. /status/ capability probes and platform/signature profile selectors
   runStatusSandboxSmoke(loadPageIntoVm(statusHtml, siteJs));
+
+  // 6. /pricing/ and /portal/ forms, validation, connectivity errors, and Stripe return banners
+  await runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, pricingHtml, portalHtml, siteJs });
 }
