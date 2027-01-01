@@ -131,6 +131,8 @@ pub const AGENT_TOOLS: &[&str] = &[
     "ord_agent_policy",
     "ord_agent_checkpoint",
     "ord_agent_checkpoint_list",
+    "ord_agent_checkpoint_show",
+    "ord_agent_checkpoint_diff",
     "ord_agent_rollback",
     "ord_agent_diff",
     "ord_agent_compare",

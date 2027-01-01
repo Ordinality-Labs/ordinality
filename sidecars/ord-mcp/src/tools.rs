@@ -362,6 +362,8 @@ pub fn build_tool_invocation(
         "ord_agent_policy" => agent::build_agent_policy_args(args),
         "ord_agent_checkpoint" => agent::build_agent_checkpoint_args(args),
         "ord_agent_checkpoint_list" => agent::build_agent_checkpoint_list_args(args),
+        "ord_agent_checkpoint_show" => agent::build_agent_checkpoint_show_args(args),
+        "ord_agent_checkpoint_diff" => agent::build_agent_checkpoint_diff_args(args),
         "ord_agent_rollback" => agent::build_agent_rollback_args(args),
         "ord_agent_diff" => agent::build_agent_diff_args(args),
         "ord_agent_compare" => agent::build_agent_compare_args(args),
