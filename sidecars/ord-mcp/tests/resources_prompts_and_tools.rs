@@ -116,7 +116,12 @@ fn prompts_list_and_get_render_guided_workflows() {
 
     run_ord(&ord, &repo, &key_dir, &["init", "--no-git"]);
     let key_dir_str = key_dir.to_string_lossy().into_owned();
-    let mut mcp = McpSession::spawn(&ord, &repo, &[("PQVCS_KEY_DIR", &key_dir_str)]);
+    let mut mcp = McpSession::spawn_with_args(
+        &ord,
+        &repo,
+        &["--toolset", "full"],
+        &[("PQVCS_KEY_DIR", &key_dir_str)],
+    );
 
     // 1. prompts/list
     mcp.send(&json!({
@@ -198,7 +203,12 @@ fn expanded_file_workspace_and_history_tools_work_against_real_repo() {
     run_ord(&ord, &repo, &key_dir, &["save", "-m", "add alpha"]);
 
     let key_dir_str = key_dir.to_string_lossy().into_owned();
-    let mut mcp = McpSession::spawn(&ord, &repo, &[("PQVCS_KEY_DIR", &key_dir_str)]);
+    let mut mcp = McpSession::spawn_with_args(
+        &ord,
+        &repo,
+        &["--toolset", "full"],
+        &[("PQVCS_KEY_DIR", &key_dir_str)],
+    );
 
     // File inspection tools: ord_file_list, ord_file_search, ord_file_annotate
     let (list_p, list_err) = parse_tool_payload(&mcp.call_tool(1, "ord_file_list", json!({})));
