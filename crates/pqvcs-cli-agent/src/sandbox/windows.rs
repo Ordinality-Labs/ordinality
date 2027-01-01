@@ -22,7 +22,7 @@ use std::ptr;
 
 use pqvcs_cli_core::prefs::{NetworkPolicy, SandboxMode};
 use pqvcs_kernel::crypto::SecretKey;
-use windows_sys::Win32::Foundation::{S_OK, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{HANDLE, S_OK, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::Security::Isolation::{
     DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
 };
