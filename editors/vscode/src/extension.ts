@@ -39,7 +39,7 @@ import {
   EvologTreeProvider,
   LogTreeItem,
   LogTreeProvider,
-  OpLogTreeProvider,
+  OP_SHOW_SCHEME, OpLogTreeProvider,
   OrdinalityContentProvider,
   ProofTreeProvider,
   REV_SCHEME,
@@ -162,7 +162,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const logProvider = new LogTreeProvider(getClient);
   const evologProvider = new EvologTreeProvider(getClient, getActiveRoot);
   removeRepoEvolog = (repoRoot: string): void => evologProvider.removeRepo(repoRoot);
-  const opLogProvider = new OpLogTreeProvider(() => getClient(), getActiveRoot);
+  const opLogProvider = new OpLogTreeProvider(getClient, getActiveRoot);
   const conflictsProvider = new ConflictsTreeProvider(() => getClient(), getActiveRoot);
   const agentsProvider = new AgentsTreeProvider(() => getClient());
   const proofProvider = new ProofTreeProvider(() => getClient(), getActiveRoot);
@@ -260,9 +260,9 @@ export function activate(context: vscode.ExtensionContext): void {
     ...(typeof vscode.languages?.registerCodeLensProvider === "function"
       ? [vscode.languages.registerCodeLensProvider({ scheme: "file" }, conflictCodeLensProvider)]
       : []),
-    vscode.workspace.registerTextDocumentContentProvider(REV_SCHEME, contentProvider),
-    vscode.workspace.registerTextDocumentContentProvider(BLAME_SCHEME, contentProvider),
-    vscode.workspace.registerTextDocumentContentProvider(CONFLICT_SCHEME, contentProvider),
+    ...[REV_SCHEME, BLAME_SCHEME, CONFLICT_SCHEME, OP_SHOW_SCHEME].map((s) =>
+      vscode.workspace.registerTextDocumentContentProvider(s, contentProvider)
+    ),
     ...registerScmCommands({
       workspaceManager,
       getClient,
