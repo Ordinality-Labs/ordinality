@@ -1,6 +1,6 @@
-use pqvcs_kernel::crypto::{KeyPair, Profile};
+use pqvcs_kernel::crypto::{KeyId, KeyPair, ParsedVerifyKey, Profile, SigAlgorithm};
 use pqvcs_kernel::encoding::{Canonical, DomainTag};
-use pqvcs_kernel::error::KernelError;
+use pqvcs_kernel::error::{KernelError, SigError};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::View;
 use pqvcs_kernel::object::{
@@ -156,4 +156,200 @@ fn view_v4_encodes_only_when_tag_objects_present_and_preserves_v1_v2_v3() {
         vec![(b"orphan".to_vec(), tag_obj)],
     )
     .is_err());
+}
+
+fn signed_tag(kp: &KeyPair, n: u8, msg: &str) -> Tag {
+    Tag::sign(
+        obj_id(n),
+        format!("Tagger {n} <t{n}@example.com>").into_bytes(),
+        1_700_000_000_000 + u64::from(n),
+        msg.as_bytes().to_vec(),
+        None,
+        kp,
+    )
+    .unwrap()
+}
+
+#[test]
+fn verify_signature_with_parsed_key_checks_headers_and_payload() {
+    let default_kp = KeyPair::generate(Profile::Default).unwrap();
+    let strict_kp = KeyPair::generate(Profile::Strict).unwrap();
+    let other_kp = KeyPair::generate(Profile::Default).unwrap();
+
+    let default_parsed = ParsedVerifyKey::from_public_key(default_kp.public());
+    let strict_parsed = ParsedVerifyKey::from_public_key(strict_kp.public());
+    let other_parsed = ParsedVerifyKey::from_public_key(other_kp.public());
+
+    let default_tag = signed_tag(&default_kp, 20, "default signed");
+    let strict_tag = signed_tag(&strict_kp, 21, "strict signed");
+
+    default_tag
+        .verify_signature_with_parsed_key(&default_parsed)
+        .unwrap();
+    strict_tag
+        .verify_signature_with_parsed_key(&strict_parsed)
+        .unwrap();
+
+    // Missing signature returns InvalidParams("tag has no native signature").
+    let mut unsigned = default_tag.clone();
+    unsigned.signature = None;
+    assert!(matches!(
+        unsigned.verify_signature_with_parsed_key(&default_parsed),
+        Err(KernelError::InvalidParams("tag has no native signature"))
+    ));
+    assert!(matches!(
+        unsigned.verify_signature(default_kp.public()),
+        Err(KernelError::InvalidParams("tag has no native signature"))
+    ));
+
+    // Wrong key returns SigError::KeyIdMismatch.
+    assert!(matches!(
+        default_tag.verify_signature_with_parsed_key(&other_parsed),
+        Err(KernelError::Signature(SigError::KeyIdMismatch))
+    ));
+
+    // Mismatched header profile returns SigError::KeyIdMismatch.
+    let mut wrong_profile = default_tag.clone();
+    wrong_profile.signature.as_mut().unwrap().header.profile = Profile::Strict;
+    assert!(matches!(
+        wrong_profile.verify_signature_with_parsed_key(&default_parsed),
+        Err(KernelError::Signature(SigError::KeyIdMismatch))
+    ));
+
+    // Mismatched header algorithm returns SigError::KeyIdMismatch.
+    let mut wrong_alg = default_tag.clone();
+    wrong_alg.signature.as_mut().unwrap().header.alg = SigAlgorithm::MlDsa87;
+    assert!(matches!(
+        wrong_alg.verify_signature_with_parsed_key(&default_parsed),
+        Err(KernelError::Signature(SigError::KeyIdMismatch))
+    ));
+
+    // Mismatched component_key_ids returns SigError::KeyIdMismatch.
+    let mut wrong_components = default_tag.clone();
+    wrong_components
+        .signature
+        .as_mut()
+        .unwrap()
+        .header
+        .component_key_ids[0] = KeyId([0xAA; KeyId::LEN]);
+    assert!(matches!(
+        wrong_components.verify_signature_with_parsed_key(&default_parsed),
+        Err(KernelError::Signature(SigError::KeyIdMismatch))
+    ));
+
+    // Tampered payload fails cryptographic verification.
+    let mut tampered = default_tag;
+    tampered.message = b"tampered".to_vec();
+    let err = tampered
+        .verify_signature_with_parsed_key(&default_parsed)
+        .unwrap_err();
+    assert!(
+        matches!(err, KernelError::Signature(ref e) if *e != SigError::KeyIdMismatch),
+        "expected cryptographic signature failure, got {err:?}"
+    );
+}
+
+#[test]
+fn verify_signatures_batch_empty_single_and_multi_signer() {
+    assert!(Tag::verify_signatures_batch(&[]).is_empty());
+
+    let signers = [
+        KeyPair::generate(Profile::Default).unwrap(),
+        KeyPair::generate(Profile::Default).unwrap(),
+        KeyPair::generate(Profile::Strict).unwrap(),
+        KeyPair::generate(Profile::Default).unwrap(),
+    ];
+
+    // Single-tag batch (inline path).
+    let single_tag = signed_tag(&signers[0], 30, "single");
+    let single_res = Tag::verify_signatures_batch(&[(&single_tag, signers[0].public())]);
+    assert_eq!(single_res.len(), 1);
+    assert!(
+        single_res[0].is_ok(),
+        "unexpected error: {:?}",
+        single_res[0]
+    );
+
+    // Multi-signer batch with repeated signers to exercise ParsedVerifyKey deduplication.
+    let mut tags = Vec::new();
+    for i in 0..16u8 {
+        let signer = &signers[usize::from(i) % signers.len()];
+        tags.push(signed_tag(signer, 40 + i, &format!("release-{i}")));
+    }
+    let items: Vec<(&Tag, &pqvcs_kernel::crypto::PublicKey)> = tags
+        .iter()
+        .enumerate()
+        .map(|(i, tag)| (tag, signers[i % signers.len()].public()))
+        .collect();
+    let results = Tag::verify_signatures_batch(&items);
+    assert_eq!(results.len(), tags.len());
+    for (i, res) in results.into_iter().enumerate() {
+        assert!(res.is_ok(), "tag {i} should verify, got {res:?}");
+    }
+}
+
+#[test]
+fn verify_signatures_batch_mixed_valid_and_invalid_preserves_order_and_errors() {
+    let kp_a = KeyPair::generate(Profile::Default).unwrap();
+    let kp_b = KeyPair::generate(Profile::Strict).unwrap();
+
+    let valid_a1 = signed_tag(&kp_a, 60, "valid-a1");
+    let valid_b = signed_tag(&kp_b, 61, "valid-b");
+    let valid_a2 = signed_tag(&kp_a, 62, "valid-a2");
+
+    let mut missing_sig = signed_tag(&kp_a, 63, "missing");
+    missing_sig.signature = None;
+
+    let wrong_key_tag = signed_tag(&kp_a, 64, "wrong-key");
+
+    let mut wrong_header_tag = signed_tag(&kp_a, 65, "wrong-header");
+    wrong_header_tag.signature.as_mut().unwrap().header.profile = Profile::Strict;
+
+    let mut tampered_tag = signed_tag(&kp_b, 66, "tampered");
+    tampered_tag.time += 1;
+
+    let items = [
+        (&valid_a1, kp_a.public()),
+        (&missing_sig, kp_a.public()),
+        (&valid_b, kp_b.public()),
+        (&wrong_key_tag, kp_b.public()),
+        (&wrong_header_tag, kp_a.public()),
+        (&tampered_tag, kp_b.public()),
+        (&valid_a2, kp_a.public()),
+    ];
+
+    let results = Tag::verify_signatures_batch(&items);
+    assert_eq!(results.len(), items.len());
+    assert!(
+        results[0].is_ok(),
+        "unexpected error at 0: {:?}",
+        results[0]
+    );
+    assert!(matches!(
+        results[1],
+        Err(KernelError::InvalidParams("tag has no native signature"))
+    ));
+    assert!(
+        results[2].is_ok(),
+        "unexpected error at 2: {:?}",
+        results[2]
+    );
+    assert!(matches!(
+        results[3],
+        Err(KernelError::Signature(SigError::KeyIdMismatch))
+    ));
+    assert!(matches!(
+        results[4],
+        Err(KernelError::Signature(SigError::KeyIdMismatch))
+    ));
+    assert!(
+        matches!(results[5], Err(KernelError::Signature(ref e)) if *e != SigError::KeyIdMismatch),
+        "expected crypto signature failure at index 5, got {:?}",
+        results[5]
+    );
+    assert!(
+        results[6].is_ok(),
+        "unexpected error at 6: {:?}",
+        results[6]
+    );
 }

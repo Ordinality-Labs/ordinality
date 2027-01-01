@@ -3111,7 +3111,8 @@ jobs:
         if: runner.environment == 'github-hosted'
         uses: ./actions/restore-aws-lc-prefix
         with:
-          prefix-path: ~/.cache/aws-lc-prefix-sidecar
+          prefix-path: ~/.cache/aws-lc-prefix
+          retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           cargo-lock: sidecars/sentry-telemetry/Cargo.lock
           cargo-toml: sidecars/sentry-telemetry/Cargo.toml
           cargo-config: .cargo/config.toml
@@ -3156,13 +3157,13 @@ jobs:
           cargo nextest run --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
       - name: Extract sidecar AWS-LC static prefix
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
-        run: python3 scripts/aws-lc-prefix.py extract --prefix ~/.cache/aws-lc-prefix-sidecar --target-dir sidecars/sentry-telemetry/target --cargo-lock sidecars/sentry-telemetry/Cargo.lock --repo-root sidecars/sentry-telemetry --os "${{ runner.os }}" --arch "${{ runner.arch }}" --build
+        run: python3 scripts/aws-lc-prefix.py extract --prefix ~/.cache/aws-lc-prefix --target-dir sidecars/sentry-telemetry/target --cargo-lock sidecars/sentry-telemetry/Cargo.lock --repo-root sidecars/sentry-telemetry --os "${{ runner.os }}" --arch "${{ runner.arch }}" --build
       - name: Save sidecar AWS-LC static prefix cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
-          path: ~/.cache/aws-lc-prefix-sidecar
+          path: ~/.cache/aws-lc-prefix
           key: ${{ steps.aws_lc_prefix.outputs.key }}
       - name: Prune stale sidecar target artifacts
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
@@ -5650,7 +5651,8 @@ jobs:
         if: runner.environment == 'github-hosted'
         uses: ./actions/restore-aws-lc-prefix
         with:
-          prefix-path: ~/.cache/aws-lc-prefix-sidecar
+          prefix-path: ~/.cache/aws-lc-prefix
+          retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           cargo-lock: sidecars/sentry-telemetry/Cargo.lock
           cargo-toml: sidecars/sentry-telemetry/Cargo.toml
           cargo-config: .cargo/config.toml
@@ -5697,13 +5699,13 @@ jobs:
       - name: Extract sidecar AWS-LC static prefix
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
         shell: pwsh
-        run: python scripts/aws-lc-prefix.py extract --prefix ~/.cache/aws-lc-prefix-sidecar --target-dir sidecars/sentry-telemetry/target --cargo-lock sidecars/sentry-telemetry/Cargo.lock --repo-root sidecars/sentry-telemetry --os "${{ runner.os }}" --arch "${{ runner.arch }}" --build
+        run: python scripts/aws-lc-prefix.py extract --prefix ~/.cache/aws-lc-prefix --target-dir sidecars/sentry-telemetry/target --cargo-lock sidecars/sentry-telemetry/Cargo.lock --repo-root sidecars/sentry-telemetry --os "${{ runner.os }}" --arch "${{ runner.arch }}" --build
       - name: Save sidecar AWS-LC static prefix cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
-          path: ~/.cache/aws-lc-prefix-sidecar
+          path: ~/.cache/aws-lc-prefix
           key: ${{ steps.aws_lc_prefix.outputs.key }}
       - name: Prune stale sidecar target artifacts
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'

@@ -291,7 +291,7 @@
     "scripts/check_cli_docs_coverage.py": 931,
     "scripts/check_fmt.py": 942,
     "scripts/check_visibility_ratchet.py": 881,
-    "scripts/ci-scope.sh": 969,
+    "scripts/ci-scope.sh": 967,
     "scripts/ci_scope_graph.py": 895,
     "scripts/cli_docs_drift.py": 902,
     "scripts/cli_docs_parity.py": 985,
