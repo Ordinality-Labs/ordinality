@@ -119,6 +119,8 @@ fn required_protect_objects_collects_v1_and_descriptor_dependencies() {
     proof_create::create(
         &ProofCreateArgs {
             message: Some("source v1 proof".to_owned()),
+            revision: None,
+            run: None,
             warrant: None,
             output: Some(v1_path.clone()),
         },
