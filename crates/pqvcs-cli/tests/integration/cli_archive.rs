@@ -1,7 +1,6 @@
 //! Integration tests for `ord archive` (`.tar`, `.tar.gz`, and `.zip` source archives).
 
 use std::fs;
-use std::process::Command;
 
 use aws_lc_rs::digest::{digest, SHA256};
 use pqvcs_cli::ops::OpIndex;
@@ -193,6 +192,7 @@ fn archive_tar_targz_zip_extract_cleanly_and_are_byte_deterministic() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
 
         let extract_tar = ord.work().join("extract_tar");
         fs::create_dir_all(&extract_tar).unwrap();
