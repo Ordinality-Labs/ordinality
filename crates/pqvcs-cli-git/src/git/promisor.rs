@@ -94,6 +94,17 @@ pub(crate) fn try_decode_promisor_id(
     Ok(Some(promisor.id))
 }
 
+/// Decodes a [`GitPromisorRef`] from already-loaded canonical object bytes, or
+/// returns `Ok(None)` when `encoded` does not carry the `pqvcs/gitpromisor/v1`
+/// domain tag.
+pub fn try_decode_promisor_ref(encoded: &[u8]) -> Result<Option<GitPromisorRef>, CliError> {
+    if !encoded.starts_with(PROMISOR_PREFIX) {
+        return Ok(None);
+    }
+    let decoded = GitPromisorRef::decode(encoded).map_err(KernelError::from)?;
+    Ok(Some(decoded))
+}
+
 /// Returns `Ok(Some(GitPromisorRef))` if `id` in `store` is a canonical
 /// `pqvcs/gitpromisor/v1` object, or `Ok(None)` for any other object kind.
 pub fn try_load_promisor_ref(
