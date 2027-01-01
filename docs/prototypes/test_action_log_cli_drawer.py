@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Iterator
 from contextlib import contextmanager
+import json
 from pathlib import Path
 import subprocess
 
@@ -236,6 +237,13 @@ def run_verification(screenshots_dir: Path | None) -> None:
             page.close()
 
             _verify_workbench_cli_flags_and_commands(browser, port, console_errors, page_errors)
+            _verify_cli_drawer_json_envelopes(
+                browser,
+                port,
+                console_errors,
+                page_errors,
+                screenshots_dir=screenshots_dir,
+            )
             _verify_mobile_cli_drawer_bounds(
                 browser,
                 port,
@@ -646,6 +654,87 @@ def _verify_workbench_cli_flags_and_commands(
         "ord resolve --mark-resolved " in c and "--hunk" not in c and "#" not in c
         for c in cmds
     ), cmds
+    page.close()
+
+
+def _verify_cli_drawer_json_envelopes(
+    browser,
+    port: int,
+    console_errors: list[str],
+    page_errors: list[str],
+    screenshots_dir: Path | None = None,
+) -> None:
+    """Verify --json emits canonical ordinality.cli.v1 envelopes in the CLI drawer and plain text without --json."""
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+    page.goto(f"http://127.0.0.1:{port}/index.html#action-log", wait_until="load")
+    page.locator("#toggle-cli-btn").click()
+
+    def run_cmd(cmd: str) -> tuple[str, str]:
+        page.locator("#cli-command-input").fill(cmd)
+        page.locator("#cli-run-btn").click()
+        entry = page.locator("#cli-log-entries .cli-entry").first
+        out = (entry.locator(".cli-entry-out").text_content() or "").strip()
+        code = entry.get_attribute("data-exit-code") or ""
+        return out, code
+
+    def parse_env(cmd: str, expected_cmd: str, expected_ok: bool) -> dict:
+        out, code = run_cmd(cmd)
+        payload = json.loads(out)
+        assert payload["schema"] == "ordinality.cli.v1", payload
+        assert payload["command"] == expected_cmd, payload
+        assert payload["ok"] is expected_ok, payload
+        assert code == ("0" if expected_ok else "1"), (cmd, code, payload)
+        return payload
+
+    undo_dry = parse_env("ord undo --dry-run --json", "undo", True)
+    assert undo_dry["data"]["schema"] == "pqvcs/undo/v1" and undo_dry["data"]["dry_run"] is True
+    undo_applied = parse_env("ord undo --op op_91f4c2 --json", "undo", True)
+    assert undo_applied["data"]["schema"] == "pqvcs/undo/v1" and undo_applied["data"]["dry_run"] is False
+    undo_refused = parse_env("ord undo --run 8f2a --json", "undo", False)
+    assert undo_refused["error"]["kind"], undo_refused
+    undo_missing = parse_env("ord undo --op nonexistent --json", "undo", False)
+    assert undo_missing["error"]["kind"] == "target_not_found", undo_missing
+
+    log_env = parse_env("ord log --json", "log", True)
+    assert log_env["data"]["schema"] == "pqvcs/log/v1" and log_env["data"]["mode"] == "operations"
+    assert isinstance(log_env["data"]["operations"], list) and len(log_env["data"]["operations"]) > 0
+    log_err = parse_env("ord log --actor agent --json", "log", False)
+    assert log_err["error"]["kind"] == "invalid_argument", log_err
+
+    proof_ok = parse_env(
+        "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --evaluation-time 1766332330 --json",
+        "proof verify",
+        True,
+    )
+    assert proof_ok["data"]["contract"] == "pqvcs/read-only-verifier-contract/v1"
+    proof_err = parse_env("ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json", "proof verify", False)
+    assert proof_err["error"]["kind"] == "proof_refused", proof_err
+
+    clone_env = parse_env("ord clone https://github.com/my-team/app-repo.git --json", "clone", True)
+    assert clone_env["data"]["directory"] == "app-repo" and clone_env["data"]["colocated"] is True
+    pull_env = parse_env("ord pull --dry-run --json", "pull", True)
+    assert pull_env["data"]["dry_run"] is True and pull_env["data"]["remote"] == "origin"
+
+    if screenshots_dir is not None:
+        screenshots_dir.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(screenshots_dir / "cli-drawer-json-envelopes.png"), full_page=False)
+
+    # Verify plain text is preserved when --json is omitted
+    for cmd, needle in (
+        ("ord undo --dry-run", "Dry-run ready for"),
+        ("ord log", "repo:"),
+        (
+            "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --evaluation-time 1766332330",
+            "0 network calls",
+        ),
+        ("ord clone https://github.com/my-team/app-repo.git", "Planned colocated clone:"),
+        ("ord pull --dry-run", "Dry-run pull from origin/"),
+    ):
+        plain_out, plain_code = run_cmd(cmd)
+        assert plain_code == "0" and not plain_out.startswith("{") and needle in plain_out, (cmd, plain_out)
+
     page.close()
 
 
