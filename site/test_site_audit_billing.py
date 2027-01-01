@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -80,6 +82,36 @@ class SiteAuditBillingTests(unittest.TestCase):
             self.assertIn("site/portal.html: missing early developer preview notice", joined)
             self.assertIn("site/portal.html: missing unfrozen file format notice", joined)
             self.assertIn("site/portal.html: missing no-compliance disclaimer", joined)
+
+    def test_build_validates_ord_billing_origin(self) -> None:
+        base_env = {k: v for k, v in os.environ.items() if not k.startswith("ORD_BILLING_")}
+        base_env["ORD_SKIP_WORKER_WRITE"] = "1"
+        for bad_origin in (
+            "https://billing.ordinality.dev; script-src 'unsafe-inline'",
+            "http://billing.ordinality.dev",
+            "https://billing.ordinality.dev/api",
+        ):
+            proc = subprocess.run(
+                ["node", str(site_audit.SITE_DIR / "build.mjs")],
+                cwd=str(site_audit.REPO_ROOT),
+                env={**base_env, "ORD_BILLING_ORIGIN": bad_origin},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc.returncode, 0, f"build.mjs must fail for {bad_origin!r}")
+            self.assertIn("Invalid billingOrigin", proc.stderr)
+
+        for good_origin in ("   ", "https://billing.ordinality.dev:8443/"):
+            proc = subprocess.run(
+                ["node", str(site_audit.SITE_DIR / "build.mjs")],
+                cwd=str(site_audit.REPO_ROOT),
+                env={**base_env, "ORD_BILLING_ORIGIN": good_origin},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"build.mjs failed for {good_origin!r}: {proc.stderr}")
 
 
 if __name__ == "__main__":

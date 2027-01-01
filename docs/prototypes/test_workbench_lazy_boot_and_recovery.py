@@ -528,12 +528,137 @@ def _verify_cold_working_copy_autocomplete_and_onloaded_isolation(page: Page, ba
     assert not page_errors, f"Unexpected page errors during autocomplete/isolation check: {page_errors}"
 
 
+def _verify_pr_workbench_direct_load_styles(
+    page: Page,
+    base_url: str,
+    *,
+    label: str,
+    is_desktop: bool,
+) -> None:
+    page_errors: list[str] = []
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+    page.goto(f"{base_url}/workbench/#pr-workbench", wait_until="load")
+    _wait_for_lazy_view(
+        page,
+        "pr-workbench",
+        ("pr-workbench",),
+        ("workbench-views", "pr-workbench"),
+        ready_selector="#pr-workbench-root .pr-workbench-grid .card",
+    )
+
+    styles_info = page.evaluate(
+        """() => {
+            const links = Array.from(document.head.querySelectorAll('link[rel="stylesheet"]'))
+                .map((el) => el.getAttribute('href') || '');
+            const viewsIdx = links.findIndex((href) => href.includes('/workbench/chunks/workbench-views.'));
+            const prIdx = links.findIndex((href) => href.includes('/workbench/chunks/pr-workbench.'));
+            const container = document.querySelector('#view-pr-workbench .workbench-container');
+            const card = document.querySelector('#pr-workbench-root .card');
+            const header = document.querySelector('#pr-workbench-root .card-header');
+            const section = document.querySelector('#pr-workbench-root .pr-workbench-grid > :first-child .card-section');
+            const lastColSection = document.querySelector('#pr-workbench-root .pr-workbench-grid > :last-child .card-section');
+            const viewEl = document.getElementById('view-pr-workbench');
+            const cs = (el) => (el ? getComputedStyle(el) : null);
+            const cStyle = cs(container);
+            const cardStyle = cs(card);
+            const hdrStyle = cs(header);
+            const secStyle = cs(section);
+            const lastSecStyle = cs(lastColSection);
+            return {
+                viewsIdx,
+                prIdx,
+                containerMaxWidth: cStyle?.maxWidth || '',
+                containerPadding: cStyle?.padding || '',
+                cardBg: cardStyle?.backgroundColor || '',
+                cardBorderTopWidth: cardStyle?.borderTopWidth || '',
+                cardBorderRadius: cardStyle?.borderTopLeftRadius || '',
+                headerPadding: hdrStyle?.padding || '',
+                sectionPadding: secStyle?.padding || '',
+                lastColSectionPadding: lastSecStyle?.padding || '',
+                viewHeightBefore: viewEl ? Math.round(viewEl.getBoundingClientRect().height) : -1,
+            };
+        }"""
+    )
+
+    assert styles_info["viewsIdx"] >= 0 and styles_info["prIdx"] >= 0, (
+        f"[{label}] Expected both workbench-views and pr-workbench stylesheet links, got {styles_info}"
+    )
+    assert styles_info["viewsIdx"] < styles_info["prIdx"], (
+        f"[{label}] workbench-views CSS link must precede pr-workbench CSS link in <head>, got {styles_info}"
+    )
+    assert styles_info["cardBg"] not in ("", "rgba(0, 0, 0, 0)", "transparent"), (
+        f"[{label}] Expected non-transparent .card background on direct load, got {styles_info['cardBg']!r}"
+    )
+    assert styles_info["cardBorderTopWidth"] == "1px", (
+        f"[{label}] Expected 1px .card border, got {styles_info['cardBorderTopWidth']!r}"
+    )
+    assert styles_info["cardBorderRadius"] == "4px", (
+        f"[{label}] Expected 4px .card border-radius, got {styles_info['cardBorderRadius']!r}"
+    )
+    assert styles_info["headerPadding"] == "8px 12px", (
+        f"[{label}] Expected 8px 12px .card-header padding, got {styles_info['headerPadding']!r}"
+    )
+    assert styles_info["sectionPadding"] == "12px", (
+        f"[{label}] Expected 12px .card-section padding, got {styles_info['sectionPadding']!r}"
+    )
+    expected_last_sec = "8px 12px" if is_desktop else "12px"
+    assert styles_info["lastColSectionPadding"] == expected_last_sec, (
+        f"[{label}] Expected {expected_last_sec!r} on last-column .card-section, "
+        f"got {styles_info['lastColSectionPadding']!r}"
+    )
+    assert styles_info["containerMaxWidth"] == "1280px", (
+        f"[{label}] Expected 1280px .workbench-container max-width, got {styles_info['containerMaxWidth']!r}"
+    )
+    expected_container_padding = "12px 16px" if is_desktop else "8px"
+    assert styles_info["containerPadding"] == expected_container_padding, (
+        f"[{label}] Expected {expected_container_padding!r} .workbench-container padding, "
+        f"got {styles_info['containerPadding']!r}"
+    )
+
+    # Switch to #conflict-resolver and back to #pr-workbench -> 0px layout shift
+    page.goto(f"{base_url}/workbench/#conflict-resolver", wait_until="load")
+    _wait_for_lazy_view(page, "conflict-resolver", ("proof-eval", "view-conflict-resolver"))
+    page.goto(f"{base_url}/workbench/#pr-workbench", wait_until="load")
+    _wait_for_lazy_view(
+        page,
+        "pr-workbench",
+        ("pr-workbench",),
+        ("workbench-views", "pr-workbench"),
+        ready_selector="#pr-workbench-root .pr-workbench-grid .card",
+    )
+    height_after = page.evaluate(
+        "() => Math.round(document.getElementById('view-pr-workbench').getBoundingClientRect().height)"
+    )
+    assert height_after == styles_info["viewHeightBefore"], (
+        f"[{label}] Expected 0px height change on #view-pr-workbench after round-trip, "
+        f"got before={styles_info['viewHeightBefore']} after={height_after}"
+    )
+    assert not page_errors, f"[{label}] Unexpected page errors: {page_errors}"
+
+
 def main() -> int:
     with serve_built_worker() as port:
         base_url = f"http://127.0.0.1:{port}"
         with sync_playwright() as p:
             browser = p.chromium.launch()
             try:
+                # Direct-load PR workbench CSS + 0px layout shift on desktop and mobile
+                for label, viewport, is_desktop in (
+                    ("pr-direct-desktop-1280x800", {"width": 1280, "height": 800}, True),
+                    ("pr-direct-mobile-375x812", {"width": 375, "height": 812}, False),
+                ):
+                    ctx_pr = browser.new_context(viewport=viewport)
+                    page_pr = ctx_pr.new_page()
+                    _install_clipboard_mock(page_pr)
+                    _verify_pr_workbench_direct_load_styles(
+                        page_pr,
+                        base_url,
+                        label=label,
+                        is_desktop=is_desktop,
+                    )
+                    ctx_pr.close()
+
                 # Copy controls + live regions + chunk recovery (desktop)
                 ctx = browser.new_context(viewport={"width": 1280, "height": 800})
                 page = ctx.new_page()
