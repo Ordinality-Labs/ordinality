@@ -101,6 +101,38 @@ fn manifest_decode_rejects_unknown_version_and_damaged_json_with_path() {
         .to_string();
     assert!(dup_err.contains("duplicate"), "{dup_err}");
     assert!(dup_err.contains(".ord/shelves/bad.json"), "{dup_err}");
+
+    for bad_paths in [r#"[""]"#, r#"["src/lib.rs",""]"#] {
+        let empty_path = format!(
+            "{{\"base_tree\":\"{base}\",\"created_at\":1,\"name\":\"bad\",\"paths\":{bad_paths},\"schema\":\"pqvcs/shelf/v1\",\"shelf_tree\":\"{shelf}\"}}\n"
+        );
+        let err = ShelfManifest::decode(empty_path.as_bytes(), path, Some("bad"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("non-empty"), "{err}");
+        assert!(err.contains(".ord/shelves/bad.json"), "{err}");
+    }
+}
+
+#[test]
+fn manifest_decode_accepts_null_optional_fields_and_sha512_ids() {
+    let path = Path::new(".ord/shelves/sha512-shelf.json");
+    let base =
+        ObjectId::from_digest(HashAlgorithm::Sha512, &[0xAA; 64]).expect("valid sha512 digest");
+    let shelf =
+        ObjectId::from_digest(HashAlgorithm::Sha512, &[0xBB; 64]).expect("valid sha512 digest");
+    let json = format!(
+        "{{\"base_tree\":\"{}\",\"created_at\":1700000000000,\"message\":null,\"name\":\"sha512-shelf\",\"paths\":null,\"schema\":\"pqvcs/shelf/v1\",\"shelf_tree\":\"{}\"}}\n",
+        base.render(),
+        shelf.render(),
+    );
+    let decoded =
+        ShelfManifest::decode(json.as_bytes(), path, Some("sha512-shelf")).expect("valid decode");
+    assert_eq!(decoded.name, "sha512-shelf");
+    assert_eq!(decoded.message, None);
+    assert_eq!(decoded.paths, None);
+    assert_eq!(decoded.base_tree, base);
+    assert_eq!(decoded.shelf_tree, shelf);
 }
 
 #[test]
