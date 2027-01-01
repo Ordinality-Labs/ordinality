@@ -310,7 +310,13 @@ fn redact_url_credentials(input: &str) -> String {
 
 fn redact_secret_assignments(input: &str) -> String {
     let secret_keys = [
-        "TOKEN", "SECRET", "PASSWORD", "PASSWD", "API_KEY", "AUTH_KEY",
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "PASSPHRASE",
+        "API_KEY",
+        "AUTH_KEY",
     ];
     let mut out = String::with_capacity(input.len());
     for chunk in input.split_inclusive('\n') {

@@ -6,8 +6,14 @@
 //! in the run stay untouched, except the Device-signed run closed Operation,
 //! which the requirement counts as part of the run.
 
+use std::collections::BTreeSet;
+use std::io::BufRead;
+
+use pqvcs_cli_engine::commands::file_diff::hunk_select::HunkSelection;
+use pqvcs_cli_wc::wc::overlay::ScanOverlayStore;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
@@ -20,6 +26,11 @@ use super::undo_engine::{
     build_target, confirm, plan_changed_paths, render_done_with_header, render_plan_json,
     render_preview, render_preview_diffs, view_root_tree, Action, Plan, PlanDiffCache, PlanJson,
     Target,
+};
+use super::undo_hunks::{
+    compute_effective_before_tree, finish_interactive_outcome, persist_effective_before_tree,
+    run_interactive_selection, verify_no_drift, DriftBaseline, InteractiveOutcome,
+    InteractiveTarget, DRIFT_MESSAGE,
 };
 use crate::commands::agent::{
     changed_by_run_with_cache, filter_changed_paths, resolve_run, run_end,
@@ -43,6 +54,8 @@ use crate::wc::tree::TreeCache;
 struct Prepared {
     start: IndexedOp,
     run_hex: String,
+    after_tree: ObjectId,
+    selection: Option<HunkSelection>,
     plans: Vec<Plan>,
     current_view: View,
     current_change: Change,
@@ -51,6 +64,71 @@ struct Prepared {
 /// Reverts one agent run's file changes, keeping later work.
 pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
+    let interactive = if args.interactive {
+        let stdin = std::io::stdin();
+        let is_terminal = ctx.stdin_is_interactive();
+        let mut locked = stdin.lock();
+        let outcome = prompt_run_hunks(args, ctx, is_terminal, &mut locked)?;
+        drop(locked);
+        match finish_interactive_outcome(ctx, outcome)? {
+            Some(selected) => Some(selected),
+            None => return Ok(()),
+        }
+    } else {
+        None
+    };
+    undo_run_exec(args, ctx, interactive)
+}
+
+#[cfg(any(test, debug_assertions))]
+pub(crate) fn undo_run_with_terminal_and_input(
+    args: &UndoArgs,
+    ctx: &RunContext,
+    is_terminal: bool,
+    input: &mut dyn BufRead,
+) -> Result<(), CliError> {
+    let _git_guard = ctx.scope_git_executable();
+    let interactive = if args.interactive {
+        let outcome = prompt_run_hunks(args, ctx, is_terminal, input)?;
+        match finish_interactive_outcome(ctx, outcome)? {
+            Some(selected) => Some(selected),
+            None => return Ok(()),
+        }
+    } else {
+        None
+    };
+    undo_run_exec(args, ctx, interactive)
+}
+
+fn prompt_run_hunks(
+    args: &UndoArgs,
+    ctx: &RunContext,
+    is_terminal: bool,
+    input: &mut dyn BufRead,
+) -> Result<InteractiveOutcome, CliError> {
+    run_interactive_selection(
+        args,
+        ctx,
+        is_terminal,
+        input,
+        |repo, idx, _simulated_view, include, exclude, folding| {
+            let resolved =
+                resolve_run_target(repo, repo.store(), idx, args, include, exclude, folding)?;
+            Ok(InteractiveTarget {
+                before_tree: resolved.before_tree,
+                after_tree: resolved.after_tree,
+                changed: resolved.changed,
+                label: format!("run {}", resolved.run_hex),
+            })
+        },
+    )
+}
+
+fn undo_run_exec(
+    args: &UndoArgs,
+    ctx: &RunContext,
+    interactive: Option<(HunkSelection, DriftBaseline)>,
+) -> Result<(), CliError> {
     if args.dry_run {
         return undo_run_dry_run(args, ctx);
     }
@@ -63,6 +141,9 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     let exclude = paths_for_repo(&repo, ctx.work_dir(), &args.exclude)?;
     let folding = repo.config().name_folding();
     let mut idx = super::open_index_write(&repo)?;
+    if let Some((_, ref baseline)) = interactive {
+        verify_no_drift(&repo, &idx, baseline)?;
+    }
     let key_store = ctx.key_store()?;
     let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
 
@@ -73,17 +154,27 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
+    let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
     let prepared = prepare(
         &repo,
-        repo.store(),
+        &overlay,
         &idx,
         args,
         None,
         &include,
         &exclude,
         folding,
+        interactive.as_ref().map(|(sel, _)| sel),
     )
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    if let Some((_, ref baseline)) = interactive
+        && prepared.current_change.tree != baseline.wc_tree
+    {
+        return Err(after_snapshot(
+            snapshot_op.as_ref(),
+            CliError::Integrate(DRIFT_MESSAGE.to_owned()),
+        ));
+    }
     if prepared.plans.is_empty() {
         if ctx.is_json() {
             let out = render_plan_json(&PlanJson {
@@ -121,7 +212,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             },
         ));
     }
-    let mut diff_cache = PlanDiffCache::new(repo.store(), &prepared.plans);
+    let mut diff_cache = PlanDiffCache::new(&overlay, &prepared.plans);
     if !ctx.is_json() && (args.stat || args.patch) {
         let extra = render_preview_diffs(
             &mut diff_cache,
@@ -139,6 +230,11 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if !confirmed {
         return Ok(());
+    }
+
+    if let Some(ref selection) = prepared.selection {
+        persist_effective_before_tree(&repo, &prepared.after_tree, selection)
+            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     }
 
     let target = build_target(
@@ -235,6 +331,7 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             &include,
             &exclude,
             folding,
+            None,
         )?;
         let style = ctx.presentation().style();
         if let Some(plan) = prepared
@@ -285,19 +382,24 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     })
 }
 
-/// Resolves the run, computes its before and after Trees, and plans every
-/// path change. This function reads objects only; nothing is written.
+struct ResolvedRunTarget {
+    start: IndexedOp,
+    run_hex: String,
+    before_tree: ObjectId,
+    after_tree: ObjectId,
+    changed: BTreeSet<Vec<u8>>,
+}
+
 #[allow(clippy::too_many_arguments)]
-fn prepare(
+fn resolve_run_target(
     repo: &Repo,
     store: &dyn ObjectStore,
     idx: &OpIndex,
     args: &UndoArgs,
-    simulated_view: Option<View>,
     include: &[Vec<u8>],
     exclude: &[Vec<u8>],
     folding: crate::wc::portable::NameFolding,
-) -> Result<Prepared, CliError> {
+) -> Result<ResolvedRunTarget, CliError> {
     let prefix = args
         .run
         .as_deref()
@@ -316,6 +418,49 @@ fn prepare(
         .ok_or_else(|| corrupt(start.position))?;
     let before_tree = view_root_tree(repo, store, before_view)?;
     let after_tree = view_root_tree(repo, store, &end.output_view)?;
+    let run_hex = start
+        .run
+        .as_deref()
+        .map(hex::encode)
+        .unwrap_or_else(|| prefix.to_owned());
+    Ok(ResolvedRunTarget {
+        start,
+        run_hex,
+        before_tree,
+        after_tree,
+        changed,
+    })
+}
+
+/// Resolves the run, computes its before and after Trees, and plans every
+/// path change. This function reads objects only; nothing is written to the
+/// durable store.
+#[allow(clippy::too_many_arguments)]
+fn prepare(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    args: &UndoArgs,
+    simulated_view: Option<View>,
+    include: &[Vec<u8>],
+    exclude: &[Vec<u8>],
+    folding: crate::wc::portable::NameFolding,
+    interactive: Option<&HunkSelection>,
+) -> Result<Prepared, CliError> {
+    let resolved = resolve_run_target(repo, store, idx, args, include, exclude, folding)?;
+    let mut tree_cache = TreeCache::new(store);
+    let (effective_before, selection) = compute_effective_before_tree(
+        store,
+        &mut tree_cache,
+        repo.config().hash,
+        &resolved.before_tree,
+        &resolved.after_tree,
+        &resolved.changed,
+        folding,
+        &args.hunks,
+        interactive,
+    )?;
+
     let current_view = match simulated_view {
         Some(view) => view,
         None => {
@@ -332,19 +477,16 @@ fn prepare(
     let plans = plan_changed_paths(
         store,
         &mut tree_cache,
-        &changed,
-        &before_tree,
-        &after_tree,
+        &resolved.changed,
+        &effective_before,
+        &resolved.after_tree,
         &current_change.tree,
     )?;
-    let run_hex = start
-        .run
-        .as_deref()
-        .map(hex::encode)
-        .unwrap_or_else(|| prefix.to_owned());
     Ok(Prepared {
-        start,
-        run_hex,
+        start: resolved.start,
+        run_hex: resolved.run_hex,
+        after_tree: resolved.after_tree,
+        selection,
         plans,
         current_view,
         current_change,

@@ -1,11 +1,53 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use super::evaluate::evaluate_inner_impl_with_witness;
+use super::evaluate::evaluate_inner_impl_with_lookup;
+use super::object_lookup::ObjectLookup;
 use super::{
     bool_field, bytes_field, decode, AcceptedProof, IncompleteProof, MissingDependency, PccRefusal,
     ProofEnvelope, ProofVerdict, RecordKind, A_DELEGATION_BYTES, P_AGENT_RUN_ID, P_DELEGATION_ID,
     W_PRESENT,
 };
+
+#[doc(hidden)]
+pub fn evaluate_inner_impl(
+    envelope: &ProofEnvelope,
+    evaluation_time: Option<u64>,
+    permit_explicit_human_warrant_absence: bool,
+    policy_bytes_override: Option<&[u8]>,
+    defer_integration_conflict: bool,
+    evidence_objects: Option<&BTreeMap<Vec<u8>, Vec<u8>>>,
+) -> Result<AcceptedProof, EvalFailure> {
+    evaluate_inner_impl_with_witness(
+        envelope,
+        evaluation_time,
+        permit_explicit_human_warrant_absence,
+        policy_bytes_override,
+        defer_integration_conflict,
+        evidence_objects,
+        None,
+    )
+}
+
+pub(crate) fn evaluate_inner_impl_with_witness(
+    envelope: &ProofEnvelope,
+    evaluation_time: Option<u64>,
+    permit_explicit_human_warrant_absence: bool,
+    policy_bytes_override: Option<&[u8]>,
+    defer_integration_conflict: bool,
+    evidence_objects: Option<&BTreeMap<Vec<u8>, Vec<u8>>>,
+    witness: Option<&crate::protected_proof::WitnessReplayContext<'_>>,
+) -> Result<AcceptedProof, EvalFailure> {
+    let lookup = evidence_objects.map(|objects| objects as &dyn ObjectLookup);
+    evaluate_inner_impl_with_lookup(
+        envelope,
+        evaluation_time,
+        permit_explicit_human_warrant_absence,
+        policy_bytes_override,
+        defer_integration_conflict,
+        lookup,
+        witness,
+    )
+}
 
 /// Evaluates an already-decoded PCC envelope without re-parsing wire bytes.
 pub fn evaluate_decoded(
@@ -24,7 +66,25 @@ pub fn evaluate_decoded_with_witness(
     objects: Option<&BTreeMap<Vec<u8>, Vec<u8>>>,
     witness: Option<&crate::protected_proof::WitnessReplayContext<'_>>,
 ) -> ProofVerdict {
-    match evaluate_inner_with_witness(envelope, evaluation_time, objects, witness) {
+    let lookup = objects.map(|map| map as &dyn ObjectLookup);
+    evaluate_decoded_with_object_lookup(envelope, evaluation_time, lookup, witness)
+}
+
+pub(crate) fn evaluate_decoded_with_object_lookup(
+    envelope: &ProofEnvelope,
+    evaluation_time: Option<u64>,
+    objects: Option<&dyn ObjectLookup>,
+    witness: Option<&crate::protected_proof::WitnessReplayContext<'_>>,
+) -> ProofVerdict {
+    match evaluate_inner_impl_with_lookup(
+        envelope,
+        evaluation_time,
+        explicit_human_warrant_absence(envelope),
+        None,
+        false,
+        objects,
+        witness,
+    ) {
         Ok(accepted) => ProofVerdict::Accepted(Box::new(accepted)),
         Err(EvalFailure::Refusal(error)) => ProofVerdict::Refused(error),
         Err(EvalFailure::Incomplete(missing)) => {
@@ -45,23 +105,6 @@ impl From<PccRefusal> for EvalFailure {
     fn from(value: PccRefusal) -> Self {
         Self::Refusal(value)
     }
-}
-
-fn evaluate_inner_with_witness(
-    envelope: &ProofEnvelope,
-    evaluation_time: Option<u64>,
-    objects: Option<&BTreeMap<Vec<u8>, Vec<u8>>>,
-    witness: Option<&crate::protected_proof::WitnessReplayContext<'_>>,
-) -> Result<AcceptedProof, EvalFailure> {
-    evaluate_inner_impl_with_witness(
-        envelope,
-        evaluation_time,
-        explicit_human_warrant_absence(envelope),
-        None,
-        false,
-        objects,
-        witness,
-    )
 }
 
 /// Returns whether the envelope carries the closed human/device shape: no

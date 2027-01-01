@@ -724,7 +724,7 @@ pub const SHARDED_PROPERTY_SCHEDULE: &[(&str, u32, usize, usize, bool)] = &[
     ("prop_git_smudge", 100, 8, 6, false),
     // Remaining cli_integration Git subprocess-heavy modules
     ("prop_git_index", 100, 8, 2, false),
-    ("prop_git_agent", 100, 8, 6, false),
+    ("prop_git_agent", 100, 8, 6, true),
     ("prop_git_clean", 100, 8, 0, false),
     ("prop_git_drift", 100, 8, 4, false),
     ("prop_git_ignore", 100, 8, 1, false),
