@@ -9,7 +9,7 @@ use pqvcs_kernel::chunk::{
 };
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::store::{MemoryStore, ObjectStore, PreparedObject};
+use pqvcs_kernel::store::{worker_budget, MemoryStore, ObjectStore, PreparedObject};
 
 use super::{filler, manifest_of, ShortReader, MIB};
 
@@ -402,8 +402,11 @@ fn store_file_reader_pools_window_buffers_and_presizes_second_buffer() {
         let params = ChunkerParams::default();
         let threshold = CHUNK_THRESHOLD as usize;
 
-        // 1. Repeated 2 MiB calls: cold call steps 64 KiB -> 1 MiB -> 9 MiB (2 probes);
-        //    warm call reuses the pooled 9 MiB buffer with 0 probes and 0 extra reallocs.
+        // 1. Repeated 2 MiB calls: cold call steps 64 KiB -> 1 MiB -> 9 MiB
+        //    (1 probe in serial mode when `worker_budget <= 1` e.g. under nextest,
+        //    2 probes in parallel window mode); warm call reuses the pooled 9 MiB
+        //    buffer with 0 probes and 0 extra reallocs.
+        let expected_cold_probes = if worker_budget(2) <= 1 { 1 } else { 2 };
         let two_mib = filler(2 * MIB + 1_337);
         let ref_store = MemoryStore::new(HashAlgorithm::Sha384);
         let expected_2m = store_file(&ref_store, HashAlgorithm::Sha384, &two_mib, &params).unwrap();
@@ -416,8 +419,8 @@ fn store_file_reader_pools_window_buffers_and_presizes_second_buffer() {
         assert_eq!(cold_len, two_mib.len() as u64);
         assert_eq!(
             cold_2m.probe_reads(),
-            2,
-            "cold 2 MiB stream should only probe twice (64 KiB -> 1 MiB -> 9 MiB), reads={:?}",
+            expected_cold_probes,
+            "cold 2 MiB stream should only probe {expected_cold_probes} time(s) (64 KiB -> 1 MiB -> 9 MiB), reads={:?}",
             cold_2m.read_buf_lens
         );
 
