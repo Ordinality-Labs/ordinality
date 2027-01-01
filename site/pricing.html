@@ -39,7 +39,7 @@
         <p class="price"><span class="price-amount">$0</span><span class="price-unit">30 days &middot; work email</span></p>
       </div>
       <ul class="pricing-features">
-        <li>Automated 30-day ML-DSA-87 signed trial license</li>
+        <li>{{pilot_trial_feature}}</li>
         <li>Up to 25 seats and 25 repositories</li>
         <li>Full single-tenant appliance, OIDC/SAML &amp; SIEM export</li>
         <li>Zero-downtime promotion to <code>self-hosted-single-tenant</code> Team or Enterprise evaluation</li>
@@ -51,18 +51,18 @@
 
     <article class="card pricing-card is-featured">
       <div class="pricing-card-head">
-        <div class="micro">Self-serve annual</div>
+        <div class="micro">{{team_card_eyebrow}}</div>
         <h2>Team</h2>
         <p class="price"><span class="price-amount">$49</span><span class="price-unit">/ seat / mo &middot; billed annually</span></p>
       </div>
       <ul class="pricing-features">
         <li>1 to 50 seats and up to 50 repositories</li>
         <li><code>self-hosted-single-tenant</code> evaluation mode (early developer preview)</li>
-        <li>Instant Stripe Checkout &amp; self-serve seat expansion</li>
+        <li>{{team_checkout_feature}}</li>
         <li>Zero-downtime hot reload via <code>PUT /v1/admin/license</code></li>
       </ul>
       <div class="pricing-cta">
-        <a class="btn" href="#pricing-configurator">Configure Team plan</a>
+        <a class="btn" href="#pricing-configurator">{{team_card_cta}}</a>
       </div>
     </article>
 
@@ -92,15 +92,7 @@
       <h2>Configure seats and licensing</h2>
       <p class="fine">Team licenses are listed at $49/seat/month billed annually ($588/seat/year) for up to 50 seats and 50 repositories. Signed ML-DSA-87 <code>license.txt</code> artifacts are verified offline by the appliance.</p>
 
-      <div id="team-preview-gate" class="preview-gate" data-billing-preview{{preview_gate_hidden}}>
-        <p class="fine"><strong>Self-serve checkout is currently in preview contact mode.</strong> Online Stripe Checkout is disabled while the appliance is in early developer preview. Email <a href="mailto:enterprise@ordinality.dev?subject=Ordinality%20Team%20License">enterprise@ordinality.dev</a> with your organization, 32-char hex Tenant ID, and desired seat and repository counts to request a signed Team or Enterprise <code>license.txt</code>.</p>
-        <div class="form-actions">
-          <a class="btn" href="mailto:enterprise@ordinality.dev?subject=Ordinality%20Team%20License">Email enterprise@ordinality.dev</a>
-          <a class="btn outline" href="/portal/#offline-license-install">Offline installation guide</a>
-        </div>
-      </div>
-
-      <form id="team-checkout-form" class="billing-form" data-billing-live novalidate{{live_forms_hidden}}>
+      <div id="team-estimator" class="billing-form">
         <div class="form-row">
           <div class="form-field">
             <label for="team-seats">Seats (1&ndash;50)</label>
@@ -115,6 +107,24 @@
           </div>
         </div>
 
+        <div class="price-breakdown" aria-live="polite">
+          <div>
+            <span class="price-breakdown-label">Estimated annual total</span>
+            <strong id="team-annual-total">$5,880 / year</strong>
+          </div>
+          <span id="team-summary-breakdown" class="fine">10 seats &times; $49/mo &times; 12 months &middot; 10 repos</span>
+        </div>
+      </div>
+
+      <div id="team-preview-gate" class="preview-gate" data-billing-preview{{preview_gate_hidden}}>
+        <p class="fine"><strong>Self-serve checkout is currently in preview contact mode.</strong> Online Stripe Checkout is disabled while the appliance is in early developer preview. Email <a href="mailto:enterprise@ordinality.dev?subject=Ordinality%20Team%20License">enterprise@ordinality.dev</a> with your organization, 32-char hex Tenant ID, and desired seat and repository counts to request a signed Team or Enterprise <code>license.txt</code>.</p>
+        <div class="form-actions">
+          <a id="team-preview-mailto" class="btn" href="mailto:enterprise@ordinality.dev?subject=Ordinality%20Team%20License">Email enterprise@ordinality.dev</a>
+          <a class="btn outline" href="/portal/#offline-license-install">Offline installation guide</a>
+        </div>
+      </div>
+
+      <form id="team-checkout-form" class="billing-form" data-billing-live novalidate{{live_forms_hidden}}>
         <div class="form-row">
           <div class="form-field">
             <label for="team-email">Billing owner email</label>
@@ -124,14 +134,6 @@
             <label for="team-tenant">Appliance Tenant ID (32-char hex)</label>
             <input id="team-tenant" name="tenant_id_hex" type="text" pattern="[0-9a-fA-F]{32}" maxlength="32" placeholder="00112233445566778899aabbccddeeff" required>
           </div>
-        </div>
-
-        <div class="price-breakdown" aria-live="polite">
-          <div>
-            <span class="price-breakdown-label">Estimated annual total</span>
-            <strong id="team-annual-total">$5,880 / year</strong>
-          </div>
-          <span id="team-summary-breakdown" class="fine">10 seats &times; $49/mo &times; 12 months &middot; 10 repos</span>
         </div>
 
         <div class="form-actions">
