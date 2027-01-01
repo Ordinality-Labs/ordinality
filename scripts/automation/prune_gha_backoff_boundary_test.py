@@ -292,7 +292,7 @@ class PruneGhaBackoffBoundaryMixin:
             "aws-lc-primitive-boundary-Linux-X64",
             "aws-lc-primitive-boundary-Linux-X64-",
             "aws-lc-primitive-boundary-",
-            "rust-toolchain-Linux-X64-1.100.1",
+            "ord-verify-proof-toolchain-Linux-X64-tc1",
             "sccache-Linux-X64-0.10.0",
             "mold-Linux-X64-3.0.0",
             "cargo-deny-Linux-X64-0.22.3",
@@ -322,7 +322,7 @@ class PruneGhaBackoffBoundaryMixin:
             pr_states={3479: "closed"},
             now=mod.parse_iso_timestamp(now_iso),
         )
-        self.assertEqual({e["id"] for e in plan.kept}, {12881244065, 12881244071})
+        self.assertEqual({e["id"] for e in plan.kept}, {12881244065, 12881244071, 12881244090})
         self.assertEqual(
             {a.entry["id"] for a in plan.to_delete},
             {12851449456, 12868587439, 12881244070, 12881244080},
