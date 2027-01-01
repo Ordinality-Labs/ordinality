@@ -20,8 +20,8 @@ mod tests {
 
     use crate::cli_git_colocate::{git_ok, git_sync_ids, ord_command, GitProbe};
     use pqvcs_cli_test_support::git::{
-        colocated_repo, colocated_with_save_repo, git, git_ignorecase, git_text, ok_ord_in_process,
-        run_ord_in_process, run_ord_in_process_with_env,
+        colocated_repo, colocated_with_save_repo, git, git_head_oid, git_ignorecase, git_ref_oid,
+        git_text, ok_ord_in_process, run_ord_in_process, run_ord_in_process_with_env,
     };
     use pqvcs_cli_test_support::OrdHarness;
 
@@ -183,20 +183,20 @@ mod tests {
         let recorded =
             GitSyncRecord::decode(&repo.store().get(sync_ids.last().unwrap()).unwrap()).unwrap();
         assert_eq!(recorded.commits, planned.commits);
-        assert_eq!(git_text(&ord, &["rev-parse", "HEAD"]), git_id);
+        assert_eq!(git_head_oid(&ord), git_id);
     }
 
     #[test]
     fn next_export_rebuilds_a_pruned_commit_after_undo() {
         let ord = colocated_with_save_repo("export-pruned");
-        let first = git_text(&ord, &["rev-parse", "HEAD"]);
+        let first = git_head_oid(&ord);
         save(&ord, "second\n");
-        let second = git_text(&ord, &["rev-parse", "HEAD"]);
+        let second = git_head_oid(&ord);
         let body = git_ok(&ord, &["cat-file", "commit", &second]);
         assert_ne!(first, second);
 
         pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["undo"]);
-        assert_eq!(git_text(&ord, &["rev-parse", "HEAD"]), first);
+        assert_eq!(git_head_oid(&ord), first);
         let undo_id = {
             let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
             let (index, _) = OpIndex::open_read_only(&repo).unwrap();
@@ -217,7 +217,7 @@ mod tests {
         assert!(!missing.status.success(), "git gc did not prune {second}");
 
         pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["undo", "--op", &undo_id]);
-        assert_eq!(git_text(&ord, &["rev-parse", "HEAD"]), second);
+        assert_eq!(git_head_oid(&ord), second);
         assert_eq!(git_ok(&ord, &["cat-file", "commit", &second]), body);
         assert_eq!(git_ok(&ord, &["show", "HEAD:note.txt"]), b"second\n");
         git_ok(&ord, &["fsck", "--strict"]);
@@ -236,9 +236,9 @@ mod tests {
     #[test]
     fn mapping_lists_a_commit_git_gc_pruned_after_undo() {
         let ord = colocated_with_save_repo("mapping-pruned");
-        let first = git_text(&ord, &["rev-parse", "HEAD"]);
+        let first = git_head_oid(&ord);
         save(&ord, "second\n");
-        let second = git_text(&ord, &["rev-parse", "HEAD"]);
+        let second = git_head_oid(&ord);
         pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["undo"]);
         git_ok(
             &ord,
@@ -276,7 +276,7 @@ mod tests {
                 "{id} is not listed in {lines:?}"
             );
         }
-        assert_eq!(git_text(&ord, &["rev-parse", "HEAD"]), first);
+        assert_eq!(git_head_oid(&ord), first);
     }
 
     #[test]
@@ -417,7 +417,7 @@ mod tests {
         let usage = run_ord_in_process(&ord, &["git", "sync", "--invalid"]);
         assert_eq!(usage.status.code(), Some(2), "{usage:?}");
         save(&ord, "before failure\n");
-        let head = git_text(&ord, &["rev-parse", "HEAD"]);
+        let head = git_head_oid(&ord);
         let syncs = {
             let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
             git_sync_ids(&OpIndex::open_read_only(&repo).unwrap().0)
@@ -443,7 +443,7 @@ mod tests {
         assert_eq!(lines.len(), 2, "unescaped Git stderr: {stderr}");
         assert!(lines[0].starts_with("ord: "), "{stderr}");
         assert_eq!(lines[1], "hint: run 'ord undo' to take it back");
-        assert_eq!(git_text(&ord, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git_head_oid(&ord), head);
 
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let (index, _) = OpIndex::open_read_only(&repo).unwrap();
@@ -470,7 +470,7 @@ mod tests {
             }
         }
 
-        let before = git_text(&ord, &["rev-parse", "refs/heads/main"]);
+        let before = git_ref_oid(&ord, "refs/heads/main");
         git_ok(&ord, &["refs", "migrate", "--ref-format=reftable"]);
         fs::write(ord.work().join("note.txt"), "second\n").unwrap();
         let probe = GitProbe::new(&ord);
@@ -534,7 +534,7 @@ mod tests {
             assert!(start.elapsed() < CHILD_TIMEOUT, "never reached update-ref");
             thread::sleep(POLL);
         }
-        assert_eq!(git_text(&ord, &["rev-parse", "refs/heads/main"]), before);
+        assert_eq!(git_ref_oid(&ord, "refs/heads/main"), before);
 
         fs::write(&release, "release\n").unwrap();
         let out = running.finish();
@@ -605,7 +605,7 @@ mod tests {
             &ord,
             &["commit", "-q", "--allow-empty", "-m", "made in Git"],
         );
-        let moved = git_text(&ord, &["rev-parse", "refs/heads/main"]);
+        let moved = git_ref_oid(&ord, "refs/heads/main");
 
         let out = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
 
@@ -616,7 +616,7 @@ mod tests {
             ),
             "{stderr}"
         );
-        assert_eq!(git_text(&ord, &["rev-parse", "refs/heads/main"]), moved);
+        assert_eq!(git_ref_oid(&ord, "refs/heads/main"), moved);
         assert!(!marker.exists());
     }
 
@@ -677,7 +677,7 @@ mod tests {
     #[test]
     fn packed_mapped_commits_still_resolve_without_being_rehydrated() {
         let ord = colocated_with_save_repo("export-packed-mapped-commit");
-        let first = git_text(&ord, &["rev-parse", "HEAD"]);
+        let first = git_head_oid(&ord);
         git_ok(&ord, &["gc", "--prune=now"]);
         assert!(
             !loose_object_exists(&ord, &first),
@@ -685,7 +685,7 @@ mod tests {
         );
 
         save(&ord, "second\n");
-        let second = git_text(&ord, &["rev-parse", "HEAD"]);
+        let second = git_head_oid(&ord);
         assert_eq!(git_text(&ord, &["rev-parse", "HEAD^"]), first);
         assert!(
             !loose_object_exists(&ord, &first),
@@ -712,7 +712,7 @@ mod tests {
             "save on Files ref backend should not spawn ref/index git children: {}",
             probe.starts()
         );
-        assert!(!git_text(&ord, &["rev-parse", "HEAD"]).is_empty());
+        assert!(!git_head_oid(&ord).is_empty());
         git_ok(&ord, &["pack-refs", "--all"]);
         assert!(ord.work().join(".git/packed-refs").is_file());
         assert!(!ord.work().join(".git/refs/heads/main").exists());
