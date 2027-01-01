@@ -16,7 +16,7 @@ pub use super::batch_linux::PublishedLooseBatch;
 #[cfg(target_os = "linux")]
 use super::batch_linux::{
     cleanup_staged, finish_linux, finish_phase1_with_pack_linux, finish_two_phase_same_mount_linux,
-    finish_with_same_mount_publish_linux, publish_without_sync_linux,
+    publish_without_sync_linux,
 };
 use super::batch_pack::{
     flush_pack_pending, lookup_in_state, materialize_mem_staged, read_staged_or_store_lookup,
@@ -273,43 +273,6 @@ impl<'a> FsStoreBatch<'a> {
         self.prepare_for_publish()?;
         let (pack_writer, staged, touched_dirs, parents) = self.take_staged_linux();
         publish_without_sync_linux(self.store, pack_writer, staged, touched_dirs, parents)
-    }
-
-    /// Flushes this batch together with an external same-filesystem staging
-    /// publisher (such as Git loose objects on the same mount) using a single
-    /// `syncfs(2)` barrier on Linux (or two coalesced `syncfs(2)` barriers when
-    /// the batch promoted to a packfile).
-    ///
-    /// Returns `Ok(true)` if both this batch and `publish_extra` were flushed
-    /// via `syncfs(2)`, or `Ok(false)` if `syncfs(2)` is unsupported
-    /// (`ENOSYS`/`EPERM`), in which case `publish_extra` has already run and
-    /// this batch's published objects and directories have been flushed via
-    /// targeted `sync_data` + `sync_dir` (the caller must flush its own
-    /// published items independently).
-    #[cfg(target_os = "linux")]
-    pub fn finish_with_same_mount_publish<E, F>(
-        self,
-        has_extra: bool,
-        publish_extra: F,
-    ) -> Result<bool, E>
-    where
-        E: From<KernelError>,
-        F: FnOnce() -> Result<(), E>,
-    {
-        self.prepare_for_publish().map_err(E::from)?;
-        let (pack_writer, staged, touched_dirs, parents) = self.take_staged_linux();
-        if pack_writer.is_none() && staged.is_empty() && !has_extra {
-            return Ok(true);
-        }
-        finish_with_same_mount_publish_linux(
-            self.store,
-            pack_writer,
-            staged,
-            touched_dirs,
-            parents,
-            has_extra,
-            publish_extra,
-        )
     }
 
     /// Runs Phase 1 `syncfs(2)` on Linux, publishes all staged objects (and any
