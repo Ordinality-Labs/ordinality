@@ -36,9 +36,9 @@ use windows_sys::Win32::Security::{
     SE_DACL_PROTECTED, TOKEN_INFORMATION_CLASS, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, MoveFileExW, CREATE_NEW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    READ_CONTROL, WRITE_OWNER,
+    CreateFileW, GetFileAttributesW, MoveFileExW, CREATE_NEW, FILE_ALL_ACCESS,
+    FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, INVALID_FILE_ATTRIBUTES, READ_CONTROL, WRITE_OWNER,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -743,6 +743,19 @@ fn check_private_handle_for_owners(
     }
 
     Ok(())
+}
+
+/// Queries the Win32 file attributes for `path` without following reparse
+/// points (`GetFileAttributesW`).
+pub(crate) fn file_attributes(path: &Path) -> io::Result<u32> {
+    let wide = encode_wide_nul(path)?;
+    // SAFETY: `wide` is a NUL-terminated UTF-16 path string live for the
+    // duration of the call.
+    let attrs = unsafe { GetFileAttributesW(wide.as_ptr()) };
+    if attrs == INVALID_FILE_ATTRIBUTES {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(attrs)
 }
 
 /// Atomically renames `from` to `to` on the same volume without replacing an
