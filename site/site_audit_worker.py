@@ -134,12 +134,11 @@ const cspHashes = workerMod.cspHashes || {};
 const defaultScriptSrc = cspHashes.scriptHash ? `'self' ${cspHashes.scriptHash}` : "'self'";
 const defaultStyleSrc = cspHashes.styleHash ? `'self' ${cspHashes.styleHash}` : "'self'";
 const DEFAULT_CSP = `default-src 'self'; script-src ${defaultScriptSrc}; style-src ${defaultStyleSrc}; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
+const BILLING_CSP = `default-src 'self'; script-src ${defaultScriptSrc}; style-src ${defaultStyleSrc}; img-src 'self'; font-src 'self'; connect-src 'self' https://billing.ordinality.dev; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
 const WORKBENCH_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
 
-function isWorkbenchPath(path) {
-  const pathname = path.split('?', 1)[0];
-  return pathname === '/workbench' || pathname.startsWith('/workbench/');
-}
+const isWorkbenchPath = path => { const p = path.split('?', 1)[0]; return p === '/workbench' || p.startsWith('/workbench/'); };
+const isBillingPath = path => { const p = path.split('?', 1)[0]; return p === '/pricing' || p.startsWith('/pricing/') || p === '/portal' || p.startsWith('/portal/'); };
 
 async function check(path, method = 'GET') {
   const res = await worker.fetch(new Request('https://ordinality.dev' + path, { method }), assetsEnv);
@@ -162,26 +161,14 @@ async function check(path, method = 'GET') {
   };
 }
 
-function checkSecurityHeaders(r, label, isWorkbench = false) {
-  if (r.hsts !== EXPECTED_HSTS) {
-    errors.push(`${label}: expected strict-transport-security ${EXPECTED_HSTS}, got ${r.hsts}`);
-  }
-  const expectedCsp = isWorkbench ? WORKBENCH_CSP : DEFAULT_CSP;
-  if (r.csp !== expectedCsp) {
-    errors.push(`${label}: expected content-security-policy ${expectedCsp}, got ${r.csp}`);
-  }
-  if (r.permissionsPolicy !== EXPECTED_PERMISSIONS_POLICY) {
-    errors.push(`${label}: expected permissions-policy ${EXPECTED_PERMISSIONS_POLICY}, got ${r.permissionsPolicy}`);
-  }
-  if (r.xfo !== 'DENY') {
-    errors.push(`${label}: expected x-frame-options DENY, got ${r.xfo}`);
-  }
-  if (r.xcto !== 'nosniff') {
-    errors.push(`${label}: expected X-Content-Type-Options nosniff, got ${r.xcto}`);
-  }
-  if (r.rp !== EXPECTED_RP) {
-    errors.push(`${label}: expected Referrer-Policy ${EXPECTED_RP}, got ${r.rp}`);
-  }
+function checkSecurityHeaders(r, label, isWorkbench = false, isBilling = false) {
+  if (r.hsts !== EXPECTED_HSTS) errors.push(`${label}: expected strict-transport-security ${EXPECTED_HSTS}, got ${r.hsts}`);
+  const expectedCsp = isWorkbench ? WORKBENCH_CSP : isBilling ? BILLING_CSP : DEFAULT_CSP;
+  if (r.csp !== expectedCsp) errors.push(`${label}: expected content-security-policy ${expectedCsp}, got ${r.csp}`);
+  if (r.permissionsPolicy !== EXPECTED_PERMISSIONS_POLICY) errors.push(`${label}: expected permissions-policy ${EXPECTED_PERMISSIONS_POLICY}, got ${r.permissionsPolicy}`);
+  if (r.xfo !== 'DENY') errors.push(`${label}: expected x-frame-options DENY, got ${r.xfo}`);
+  if (r.xcto !== 'nosniff') errors.push(`${label}: expected X-Content-Type-Options nosniff, got ${r.xcto}`);
+  if (r.rp !== EXPECTED_RP) errors.push(`${label}: expected Referrer-Policy ${EXPECTED_RP}, got ${r.rp}`);
 }
 
 let homeHtml = '';
@@ -386,6 +373,19 @@ for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   }
 }
 
+for (const billingRoute of ['/pricing/', '/portal/']) {
+  for (const method of ['GET', 'HEAD']) {
+    const br = await check(billingRoute, method);
+    if (br.status !== 200 || br.ct !== 'text/html; charset=utf-8' || br.cc !== NO_CACHE) errors.push(`${method} ${billingRoute}: unexpected ${br.status} ${br.ct} cc=${br.cc}`);
+    checkSecurityHeaders(br, `${method} ${billingRoute}`, false, true);
+  }
+}
+for (const lookalike of ['/pricing-not-a-route', '/portal-not-a-route']) {
+  const lr = await check(lookalike, 'GET');
+  if (lr.status !== 404) errors.push(`GET ${lookalike}: expected 404, got ${lr.status}`);
+  checkSecurityHeaders(lr, `GET ${lookalike}`, false, false);
+}
+
 const siteCssPath = resolveFingerprinted('/assets/site.css');
 const siteCssRes = await check(siteCssPath || '/assets/site.css', 'GET');
 if (siteCssRes.status !== 200) {
@@ -484,17 +484,20 @@ const expectedRedirects = [
   ['/workbench/HowItWorks.html', '/how-it-works/'],
   ['/workbench/HowItWorks.html?ref=audit', '/how-it-works/?ref=audit'],
   ['/workbench/TryIt.html', '/try/'],
-  ['/workbench/TryIt.html?ref=audit', '/try/?ref=audit']
+  ['/workbench/TryIt.html?ref=audit', '/try/?ref=audit'],
+  ['/pricing', '/pricing/'],
+  ['/portal', '/portal/']
 ];
 
 for (const [fromPath, expectedLocation] of expectedRedirects) {
   const isWorkbench = isWorkbenchPath(fromPath);
+  const isBilling = isBillingPath(fromPath);
   for (const method of ['GET', 'HEAD']) {
     const r = await check(fromPath, method);
     if (r.status !== 308 || r.location !== expectedLocation || r.text.length !== 0) {
       errors.push(`${method} ${fromPath}: expected 308 -> ${expectedLocation} with empty body, got ${r.status} -> ${r.location} (${r.text.length} bytes)`);
     }
-    checkSecurityHeaders(r, `${method} ${fromPath}`, isWorkbench);
+    checkSecurityHeaders(r, `${method} ${fromPath}`, isWorkbench, isBilling);
   }
 }
 
