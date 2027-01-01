@@ -236,6 +236,22 @@ def audit_status_and_honesty(site_dir: Path) -> list[str]:
                     "unqualified support SLA promise",
                     re.compile(r"\bdedicated\s+onboarding\s+and\s+support\s+slas\b", re.IGNORECASE),
                 ),
+                (
+                    "hardcoded live-only automated Pilot trial card claim",
+                    re.compile(r"\bautomated\s+30-day\b[^<]*\btrial\s+license\b", re.IGNORECASE),
+                ),
+                (
+                    "hardcoded live-only Stripe Checkout tier card claim",
+                    re.compile(r"\binstant\s+stripe\s+checkout\b", re.IGNORECASE),
+                ),
+                (
+                    "hardcoded live-only Team self-serve eyebrow",
+                    re.compile(r"\bself-serve\s+annual\b", re.IGNORECASE),
+                ),
+                (
+                    "hardcoded live-only Team checkout CTA",
+                    re.compile(r"\bconfigure\s+team\s+plan\b", re.IGNORECASE),
+                ),
             )
             for label, pattern in forbidden_pricing_patterns:
                 if pattern.search(page_text):
@@ -464,11 +480,12 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
 
 
 def audit_pricing_parity(site_dir: Path) -> list[str]:
-    """Verify Community tier pricing lists shipped companion tools (ord-mcp and ordinality.nvim)."""
+    """Verify Community tier pricing lists shipped companion tools and tier cards are mode-aware."""
     pricing_path = site_dir / "pricing.html"
     if not pricing_path.is_file():
         return ["missing site/pricing.html"]
-    pricing_lower = pricing_path.read_text(encoding="utf-8").lower()
+    pricing_text = pricing_path.read_text(encoding="utf-8")
+    pricing_lower = pricing_text.lower()
     errors: list[str] = []
     for needle, label in (
         ("ord-mcp", "ord-mcp mention"),
@@ -476,6 +493,16 @@ def audit_pricing_parity(site_dir: Path) -> list[str]:
     ):
         if needle not in pricing_lower:
             errors.append(f"site/pricing.html: missing {label} ({needle!r})")
+    for placeholder, label in (
+        ("{{pilot_trial_feature}}", "mode-aware Pilot trial feature placeholder"),
+        ("{{team_card_eyebrow}}", "mode-aware Team card eyebrow placeholder"),
+        ("{{team_checkout_feature}}", "mode-aware Team checkout feature placeholder"),
+        ("{{team_card_cta}}", "mode-aware Team card CTA placeholder"),
+        ('id="team-estimator"', "visible Team seat estimator container"),
+        ('id="team-preview-mailto"', "preview Team mailto CTA"),
+    ):
+        if placeholder not in pricing_text:
+            errors.append(f"site/pricing.html: missing {label} ({placeholder!r})")
     return errors
 
 

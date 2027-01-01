@@ -614,13 +614,28 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '', 
         `<meta name="twitter:image" content="${origin}/assets/social.jpg">`,
         `<meta name="twitter:image:alt" content="${escapedOgImageAlt}">`
       ].join('\n  ');
+  const isLiveBilling = billingMode === 'live';
   let mainHtml = expandDocsLinks(read(`${id}.html`))
     .replaceAll('{{repo}}', repo)
     .replaceAll('{{walkthrough}}', walkthrough)
     .replaceAll('{{billing_mode}}', billingMode)
     .replaceAll('{{billing_api}}', escapeHtmlAttr(billingOrigin))
-    .replaceAll('{{preview_gate_hidden}}', billingMode === 'live' ? ' hidden' : '')
-    .replaceAll('{{live_forms_hidden}}', billingMode === 'live' ? '' : ' hidden');
+    .replaceAll('{{preview_gate_hidden}}', isLiveBilling ? ' hidden' : '')
+    .replaceAll('{{live_forms_hidden}}', isLiveBilling ? '' : ' hidden')
+    .replaceAll(
+      '{{pilot_trial_feature}}',
+      isLiveBilling
+        ? 'Automated 30-day ML-DSA-87 signed trial license'
+        : 'Local evaluation bootstrap or email-requested ML-DSA-87 signed Pilot license'
+    )
+    .replaceAll('{{team_card_eyebrow}}', isLiveBilling ? 'Self-serve annual' : 'Preview contact &middot; annual')
+    .replaceAll(
+      '{{team_checkout_feature}}',
+      isLiveBilling
+        ? 'Instant Stripe Checkout &amp; self-serve seat expansion'
+        : 'Interactive seat estimator &amp; email-assisted signed <code>license.txt</code> requests'
+    )
+    .replaceAll('{{team_card_cta}}', isLiveBilling ? 'Configure Team plan' : 'Estimate Team seats');
   if (id === 'try') {
     mainHtml = mainHtml
       .replaceAll('{{try_init_status}}', () => tryInitStatusHtml)
