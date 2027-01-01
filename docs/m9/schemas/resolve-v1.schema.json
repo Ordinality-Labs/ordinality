@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ordinality.local/docs/m9/schemas/resolve-v1.schema.json",
   "title": "Ordinality resolve output (v1)",
-  "description": "Output of `ord resolve --json` for `--list`, `--show`, `--extract`, `--take`, `--mark-resolved`, `--cache-list`, and `--cache-clear` in the `ordinality.cli.v1` envelope.",
+  "description": "Output of `ord resolve --json` for `--list`, `--show`, `--extract`, `--take`, `--mark-resolved`, `--cache-list`, `--cache-clear`, `--cache-export`, and `--cache-import` in the `ordinality.cli.v1` envelope.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "command", "ok", "data"],
@@ -19,7 +19,9 @@
         { "$ref": "#/$defs/mutate_dry_run_data" },
         { "$ref": "#/$defs/take_hunk_data" },
         { "$ref": "#/$defs/cache_list_data" },
-        { "$ref": "#/$defs/cache_clear_data" }
+        { "$ref": "#/$defs/cache_clear_data" },
+        { "$ref": "#/$defs/cache_export_data" },
+        { "$ref": "#/$defs/cache_import_data" }
       ]
     }
   },
@@ -410,6 +412,64 @@
         "schema": { "const": "pqvcs/resolve/v1" },
         "mode": { "const": "cache_clear" },
         "removed": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "cache_export_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "mode",
+        "path",
+        "bundle_schema",
+        "digest",
+        "entries",
+        "objects",
+        "skipped"
+      ],
+      "properties": {
+        "schema": { "const": "pqvcs/resolve/v1" },
+        "mode": { "const": "cache_export" },
+        "path": { "type": "string", "minLength": 1 },
+        "bundle_schema": { "const": "pqvcs/resolution-cache-bundle/v1" },
+        "digest": { "type": "string", "pattern": "^sha384:[0-9a-f]{96}$" },
+        "entries": { "type": "integer", "minimum": 0 },
+        "objects": { "type": "integer", "minimum": 0 },
+        "skipped": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "cache_import_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "mode",
+        "dry_run",
+        "overwrite",
+        "path",
+        "bundle_schema",
+        "digest",
+        "entries",
+        "imported",
+        "overwritten",
+        "skipped",
+        "expired",
+        "objects_staged"
+      ],
+      "properties": {
+        "schema": { "const": "pqvcs/resolve/v1" },
+        "mode": { "const": "cache_import" },
+        "dry_run": { "type": "boolean" },
+        "overwrite": { "type": "boolean" },
+        "path": { "type": "string", "minLength": 1 },
+        "bundle_schema": { "const": "pqvcs/resolution-cache-bundle/v1" },
+        "digest": { "type": "string", "pattern": "^sha384:[0-9a-f]{96}$" },
+        "entries": { "type": "integer", "minimum": 0 },
+        "imported": { "type": "integer", "minimum": 0 },
+        "overwritten": { "type": "integer", "minimum": 0 },
+        "skipped": { "type": "integer", "minimum": 0 },
+        "expired": { "type": "integer", "minimum": 0 },
+        "objects_staged": { "type": "integer", "minimum": 0 }
       }
     }
   }

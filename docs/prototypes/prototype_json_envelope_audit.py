@@ -12,8 +12,9 @@ Verifies that:
      - `cliEnvelope` emits `{ schema: "ordinality.cli.v1", command, ok: true, data }`
      - `cliErrorEnvelope` emits `{ schema: "ordinality.cli.v1", command, ok: false, error: { kind, message, ... } }`
      - Commands with `supports_json == false` in `crates/pqvcs-cli/src/cli/metadata.rs`
-       (e.g. `key trust`, `key untrust`, `proof protect`, `split -p`, `hosted enroll`)
-       return `ok: false` with `error.kind === "json_unsupported"`
+       (parsed dynamically: e.g. `split -p`, `split --patch`, `completions`, `agent`,
+       `git lfs`, `git submodule`) return `ok: false` with
+       `error.kind === "json_unsupported"`, while supported commands return `ok: true`
      - Every typed builder (`status`, `proof show`, `proof verify`, `proof create`,
        `rehearse pairs`, `rehearse plan`, `doctor`, `verify`, `who`, `version`, `init`,
        `git colocate`, `git mapping`, `sparse`, `bisect`, `absorb`, `rebase`,
@@ -29,7 +30,24 @@ import re
 import shutil
 import subprocess
 
-PROTOTYPE_DIR = Path(__file__).resolve().parent
+try:
+    from docs.prototypes.prototype_json_envelope_helpers import (
+        PROTOTYPE_DIR,
+        REPO_ROOT,
+        RUST_CLI_METADATA_RS,
+        _extract_brace_block,
+        _validate_html_proof_verify_blocks,
+        parse_rust_unsupported_json_commands,
+    )
+except ModuleNotFoundError:
+    from prototype_json_envelope_helpers import (
+        PROTOTYPE_DIR,
+        REPO_ROOT,
+        RUST_CLI_METADATA_RS,
+        _extract_brace_block,
+        _validate_html_proof_verify_blocks,
+        parse_rust_unsupported_json_commands,
+    )
 
 _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ...] = (
     (
@@ -94,11 +112,23 @@ _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ..
         re.compile(r"\bmax_envelope_bytes\b"),
         frozenset(),
     ),
+    (
+        "fabricated_proof_verify_error_kind",
+        re.compile(r"""\bkind\s*:\s*['"](?:DIGEST_MISMATCH|SCOPE_VIOLATION)['"]"""),
+        frozenset(),
+    ),
+    (
+        "pascal_case_refusal_code",
+        re.compile(r"""['"](?:(?:Pcc|Acw)[A-Z][A-Za-z0-9]+|NeedsYes)['"]"""),
+        frozenset(),
+    ),
 )
 
 _NODE_CONTRACT_SCRIPT = r"""
 const path = require('path');
 const env = require(process.argv[1]);
+const expectedUnsupported = JSON.parse(process.argv[2]);
+const expectedUnsupportedSet = new Set(expectedUnsupported);
 
 const errors = [];
 function assert(cond, msg) {
@@ -123,13 +153,49 @@ function parseEnv(raw, expectedCmd, expectOk = true) {
   return obj;
 }
 
-// 1. Unsupported --json commands must return json_unsupported error envelope
-for (const cmd of ['key trust', 'key untrust', 'key revoke', 'proof protect', 'split -p', 'hosted enroll', 'hosted unenroll', 'hosted disable-sync', 'hosted enable-sync', 'file show', 'completions']) {
+// 1. Dynamically derived unsupported --json commands from crates/pqvcs-cli/src/cli/metadata.rs
+assert(env.supportsJson('') === false, 'supportsJson("") must be false');
+for (const cmd of expectedUnsupported) {
   assert(env.supportsJson(cmd) === false, `supportsJson(${cmd}) must be false`);
   const errObj = parseEnv(env.cliEnvelope(cmd, { dummy: 1 }), cmd, false);
-  if (errObj) {
+  if (errObj && errObj.error) {
     assert(errObj.error.kind === 'json_unsupported', `${cmd}: expected error.kind=json_unsupported, got ${errObj.error.kind}`);
   }
+}
+
+if (env.UNSUPPORTED_JSON_COMMANDS && typeof env.UNSUPPORTED_JSON_COMMANDS === 'object') {
+  for (const [cmd, isUnsupported] of Object.entries(env.UNSUPPORTED_JSON_COMMANDS)) {
+    if (isUnsupported && !expectedUnsupportedSet.has(cmd)) {
+      assert(false, `UNSUPPORTED_JSON_COMMANDS contains '${cmd}' which supports --json in metadata.rs`);
+    }
+  }
+}
+
+// 1b. Previously blocked commands that support --json in metadata.rs must return ok: true
+const SUPPORTED_JSON_COMMANDS = [
+  'file show',
+  'proof protect',
+  'hosted enroll',
+  'hosted unenroll',
+  'hosted trust-publisher',
+  'hosted disable-sync',
+  'hosted enable-sync',
+  'key export',
+  'key export-manifest',
+  'key import',
+  'key label',
+  'key trust',
+  'key untrust',
+  'key rotate',
+  'key revoke',
+  'key list',
+  'split',
+  'agent list'
+];
+for (const cmd of SUPPORTED_JSON_COMMANDS) {
+  if (expectedUnsupportedSet.has(cmd)) continue;
+  assert(env.supportsJson(cmd) === true, `supportsJson(${cmd}) must be true`);
+  parseEnv(env.cliEnvelope(cmd, { ok_probe: true }), cmd, true);
 }
 
 // 2. Typed builders
@@ -209,6 +275,44 @@ if (pvr) {
   assertProofInput(pvr.error.input, 'proof verify refused');
   assert('offset' in pvr.error, 'proof verify refusal missing offset');
   assert('cause' in pvr.error, 'proof verify refusal missing cause');
+}
+
+const pvs = parseEnv(
+  env.buildProofVerify({
+    accepted: false,
+    code: 'ERR_ACW_SCOPE',
+    field: 'warrant.scope',
+    path: 'toolbar/Export.tsx',
+    expected_scope: ['charts/**'],
+    next_action: 'narrow-change-or-reissue',
+  }),
+  'proof verify',
+  false
+);
+if (pvs) {
+  assert(pvs.error.kind === 'proof_refused', `scope refusal error.kind must be proof_refused, got ${pvs.error.kind}`);
+  assert(pvs.error.code === 'ERR_ACW_SCOPE', `scope refusal code mismatch (${pvs.error.code})`);
+  assert(pvs.error.rule === 'canonical-path-coverage', `scope refusal rule mismatch (${pvs.error.rule})`);
+  assert(Array.isArray(pvs.error.expected_scope) && pvs.error.expected_scope[0] === 'charts/**', 'scope refusal expected_scope must be an array');
+  assert(pvs.error.next_action === 'narrow-change-or-reissue', `scope refusal next_action mismatch (${pvs.error.next_action})`);
+}
+
+const fs = require('fs');
+const vm = require('vm');
+const buildersPath = path.join(path.dirname(process.argv[1]), 'ord-cli-builders.js');
+if (fs.existsSync(buildersPath)) {
+  const ctx = { window: {} };
+  vm.runInNewContext(fs.readFileSync(buildersPath, 'utf8'), ctx);
+  const b = ctx.window.OrdCliBuilders;
+  assert(b && typeof b.validateProofVerifyInvocation === 'function', 'ord-cli-builders.js missing OrdCliBuilders');
+  const noAnchor = b.validateProofVerifyInvocation('ord proof verify .ord/proofs/p.ocp', { warranted: true });
+  assert(noAnchor.code === 'ERR_PCC_ACTION_SIGNATURE_INVALID', `expected ERR_PCC_ACTION_SIGNATURE_INVALID, got ${noAnchor.code}`);
+  assert(noAnchor.field === 'authorization.signature', `expected authorization.signature, got ${noAnchor.field}`);
+  const noTime = b.validateProofVerifyInvocation('ord proof verify --trust-anchors .ord/signers .ord/proofs/p.ocp', { warranted: true });
+  assert(noTime.code === 'ERR_ACW_NOT_YET_VALID', `expected ERR_ACW_NOT_YET_VALID, got ${noTime.code}`);
+  assert(noTime.field === 'warrant.not_before', `expected warrant.not_before, got ${noTime.field}`);
+  const noYes = b.evaluateUndoRunInvocation('ord undo --run 8f2a --json');
+  assert(noYes.code === 'confirmation_required', `expected confirmation_required, got ${noYes.code}`);
 }
 
 const pc = parseEnv(env.buildProofCreate({ proof_path: '.ord/proofs/p.ocp' }), 'proof create');
@@ -448,20 +552,6 @@ _UNWRAPPED_CLI_PAYLOAD_FIELD_RE = re.compile(r"\bcommand\s*:\s*['\"]ord\b|\bok\s
 _CLI_ENVELOPE_SCHEMA_RE = re.compile(r"ordinality\.cli\.v1")
 
 
-def _extract_brace_block(text: str, open_brace_idx: int, max_chars: int = 2000) -> str:
-    depth = 0
-    end_limit = min(len(text), open_brace_idx + max_chars)
-    for idx in range(open_brace_idx, end_limit):
-        ch = text[idx]
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return text[open_brace_idx : idx + 1]
-    return text[open_brace_idx:end_limit]
-
-
 def _find_unwrapped_var_json_stringify(text: str) -> list[tuple[int, str]]:
     """Find variable-bound CLI payload objects serialized via JSON.stringify(var) without ordinality.cli.v1."""
     flagged_vars: set[str] = set()
@@ -480,10 +570,25 @@ def _find_unwrapped_var_json_stringify(text: str) -> list[tuple[int, str]]:
     return findings
 
 
-def audit_json_envelopes(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, object]:
+def audit_json_envelopes(
+    prototype_dir: Path = PROTOTYPE_DIR,
+    metadata_rs: Path | None = None,
+) -> dict[str, object]:
     """Audit prototype JS/HTML files and `cli-envelope.js` against `ordinality.cli.v1`."""
     errors: list[dict[str, object]] = []
     checked_files = 0
+    resolved_metadata_rs = metadata_rs if metadata_rs is not None else RUST_CLI_METADATA_RS
+
+    expected_unsupported: list[str] | None = None
+    try:
+        expected_unsupported = parse_rust_unsupported_json_commands(resolved_metadata_rs)
+    except (OSError, ValueError) as exc:
+        errors.append({
+            "file": str(resolved_metadata_rs),
+            "line": 1,
+            "rule": "rust_metadata_parse",
+            "error": f"failed to parse Rust supports_json metadata: {exc}",
+        })
 
     envelope_js = prototype_dir / "cli-envelope.js"
     if not envelope_js.exists():
@@ -493,7 +598,7 @@ def audit_json_envelopes(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, objec
             "error": "missing shared CLI envelope builder module docs/prototypes/cli-envelope.js",
         })
 
-    for html_name in ("index.html",):
+    for html_name in ("index.html", "HowItWorks.html"):
         html_path = prototype_dir / html_name
         if html_path.exists():
             html_text = html_path.read_text(encoding="utf-8")
@@ -529,12 +634,14 @@ def audit_json_envelopes(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, objec
                     "rule": "unwrapped_cli_json_var_missing_schema",
                     "error": f"JSON envelope/schema drift (unwrapped_cli_json_var_missing_schema): {snippet[:80]}",
                 })
+        if path.suffix == ".html":
+            errors.extend(_validate_html_proof_verify_blocks(rel, text))
 
     node_checked = False
-    if envelope_js.exists() and shutil.which("node"):
+    if envelope_js.exists() and expected_unsupported is not None and shutil.which("node"):
         node_checked = True
         proc = subprocess.run(
-            ["node", "-e", _NODE_CONTRACT_SCRIPT, str(envelope_js)],
+            ["node", "-e", _NODE_CONTRACT_SCRIPT, str(envelope_js), json.dumps(expected_unsupported)],
             capture_output=True,
             text=True,
             check=False,

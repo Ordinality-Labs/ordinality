@@ -62,7 +62,7 @@ _write_restore_mtimes_github_output = _units.write_restore_mtimes_github_output
 SOURCE_MTIMES_MANIFEST = ".ci-source-mtimes.json"
 SOURCE_MTIMES_VERSION = 1
 
-# Tracked Cargo build inputs, Clippy configs, and compile-time `include_str!`-referenced files.
+# Tracked Cargo build inputs, Clippy configs, and compile-time `include_str!`/`include_bytes!`-referenced files.
 CARGO_INPUT_PATHSPECS: tuple[str, ...] = (
     "Cargo.toml",
     "Cargo.lock",
@@ -75,7 +75,7 @@ CARGO_INPUT_PATHSPECS: tuple[str, ...] = (
     "src",
     "artifacts",
     "docs/m4/operations-guide.md",
-    "scripts/check.sh",
+    "scripts/check.sh", "scripts/check_sh",
 )
 
 NON_REUSABLE_TOP_DIRS = (
@@ -609,15 +609,12 @@ def write_source_mtimes_manifest(
             st = os.lstat(path)
             if not stat.S_ISREG(st.st_mode):
                 return rel_str, None
+            if blob_oid:
+                return rel_str, {"mtime_ns": int(st.st_mtime_ns), "blob_oid": blob_oid, "size": int(st.st_size)}
             digest = sha256_file(path)
         except OSError:
             return rel_str, None
-        return rel_str, {
-            "sha256": digest,
-            "mtime_ns": int(st.st_mtime_ns),
-            "blob_oid": blob_oid,
-            "size": int(st.st_size),
-        }
+        return rel_str, {"sha256": digest, "mtime_ns": int(st.st_mtime_ns)}
 
     for rel_str, item in _map_bounded(_hash_entry, list(clean_entries.items())):
         if item is None:
@@ -721,7 +718,7 @@ def restore_source_mtimes(
     repo_root, clean_entries, total_tracked, dirty_count = discovered
     uncached = 0
     counts = {"restored": 0, "mismatched": 0, "skipped": dirty_count, "error": 0}
-    work_items: list[tuple[str, str, str, int, str | None, int | None]] = []
+    work_items: list[tuple[str, str, str | None, int, str | None, int | None]] = []
     for rel_str, actual_blob_oid in clean_entries.items():
         entry = manifest_files.get(rel_str)
         if entry is None:
@@ -730,16 +727,17 @@ def restore_source_mtimes(
         if not isinstance(entry, dict):
             counts["skipped"] += 1
             continue
-        expected_sha256, mtime_ns = entry.get("sha256"), entry.get("mtime_ns")
-        if not isinstance(expected_sha256, str) or type(mtime_ns) is not int or mtime_ns < 0:
-            counts["skipped"] += 1
-            continue
+        mtime_ns, raw_sha256 = entry.get("mtime_ns"), entry.get("sha256")
         raw_oid, raw_size = entry.get("blob_oid"), entry.get("size")
         expected_oid = raw_oid if isinstance(raw_oid, str) and raw_oid else None
         expected_size = raw_size if type(raw_size) is int and raw_size >= 0 else None
+        expected_sha256 = raw_sha256 if isinstance(raw_sha256, str) and raw_sha256 else None
+        if type(mtime_ns) is not int or mtime_ns < 0 or ((expected_oid is None or expected_size is None) and expected_sha256 is None):
+            counts["skipped"] += 1
+            continue
         work_items.append((rel_str, actual_blob_oid, expected_sha256, mtime_ns, expected_oid, expected_size))
 
-    def _restore_one(item: tuple[str, str, str, int, str | None, int | None]) -> tuple[str, str, str | None]:
+    def _restore_one(item: tuple[str, str, str | None, int, str | None, int | None]) -> tuple[str, str, str | None]:
         rel_str, actual_oid, expected_sha256, mtime_ns, expected_oid, expected_size = item
         path = repo_root.joinpath(*rel_str.split("/"))
         try:
@@ -749,6 +747,8 @@ def restore_source_mtimes(
             if expected_oid is not None and expected_size is not None:
                 if actual_oid != expected_oid or st.st_size != expected_size:
                     return "mismatched", rel_str, None
+            elif expected_sha256 is None:
+                return "skipped", rel_str, None
             elif sha256_file(path) != expected_sha256:
                 return "mismatched", rel_str, None
             os.utime(path, ns=(mtime_ns, mtime_ns))

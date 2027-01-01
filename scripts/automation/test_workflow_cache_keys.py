@@ -59,11 +59,9 @@ SCAN_DIRS = (
     ROOT / "actions",
 )
 
-CANONICAL_PACKED_REGISTRY_KEY = (
-    "${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-"
-    "${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles(inputs.lockfile) }}"
-)
+CANONICAL_PACKED_REGISTRY_KEY = "${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles(inputs.lockfile) }}-v2"
 CANONICAL_PACKED_REGISTRY_RESTORE_KEYS = (
+    "${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles(inputs.lockfile) }}\n"
     "${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-\n"
     "${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-"
 )
@@ -331,6 +329,8 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
         test_case.assertNotIn("~/.cargo/bin", cache_path)
         test_case.assertEqual(step.with_inputs.get("key"), CANONICAL_PACKED_REGISTRY_KEY)
         test_case.assertEqual(step.with_inputs.get("restore-keys"), CANONICAL_PACKED_REGISTRY_RESTORE_KEYS)
+    test_case.assertEqual(CANONICAL_PACKED_REGISTRY_KEY.replace("${{ inputs.key-prefix }}", "cargo-registry-packed").replace("inputs.lockfile", "'Cargo.lock'"), WINDOWS_PACKED_REGISTRY_KEY)
+    test_case.assertEqual(CANONICAL_PACKED_REGISTRY_RESTORE_KEYS.replace("${{ inputs.key-prefix }}", "cargo-registry-packed").replace("inputs.lockfile", "'Cargo.lock'"), WINDOWS_PACKED_REGISTRY_RESTORE_KEYS)
 
     shared_action_counts: dict[str, int] = {}
     texts_by_rel: dict[str, str] = {}
@@ -872,11 +872,12 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                     s for s in steps if s.uses_raw and strip_yaml_scalar(s.uses_raw) == "./actions/restore-aws-lc-prefix"
                 ]
                 self.assertEqual(len(prefix_steps), 1)
-                self.assertEqual(prefix_steps[0].with_inputs.get("prefix-path"), "~/.cache/aws-lc-prefix-sidecar")
+                self.assertEqual(prefix_steps[0].with_inputs.get("prefix-path"), "~/.cache/aws-lc-prefix")
+                self.assertEqual(prefix_steps[0].with_inputs.get("retry-on-miss"), main_save)
                 self.assertEqual(prefix_steps[0].with_inputs.get("cargo-lock"), "sidecars/sentry-telemetry/Cargo.lock")
                 self.assertEqual(prefix_steps[0].with_inputs.get("cargo-toml"), "sidecars/sentry-telemetry/Cargo.toml")
                 self.assertEqual(prefix_steps[0].with_inputs.get("cargo-config"), ".cargo/config.toml")
-                self.assertNotIn("retry-on-miss", prefix_steps[0].with_inputs)
+                self.assertNotIn("aws-lc-prefix-sidecar", body)
                 self.assertIn("key: ${{ steps.aws_lc_prefix.outputs.key }}", body)
                 self.assertIn("--repo-root sidecars/sentry-telemetry", body)
                 self.assertIn("uses: ./actions/export-gha-cache-env", body)
@@ -885,7 +886,6 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 self.assertLess(body.index("- name: Export GitHub Actions cache env"), body.index("- name: Configure sccache"))
                 self.assertIn("if: runner.environment == 'github-hosted' && steps.sidecar_target_cache.outputs.cache-matched-key == ''", body)
                 self.assertIn("if: runner.environment != 'github-hosted' || steps.sidecar_target_cache.outputs.cache-matched-key == ''", body)
-
                 tgt_restore = [s for s in steps if s.name == "Restore sidecar target cache"]
                 tgt_save = [s for s in steps if s.name == "Save sidecar target cache"]
                 self.assertEqual(len(tgt_restore), 1)
