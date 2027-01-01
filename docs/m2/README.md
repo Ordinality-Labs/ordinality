@@ -826,7 +826,7 @@ Arguments and flags:
 
 Note: Git author/committer fields and optional `Ord-Signer` / `Ord-Agent-Run` Git trailers (controlled via `ord config set git_provenance_trailers true`) are advisory claims until verified offline with `ord verify` or `ord proof verify`.
 
-### `ord who [[-r <revision>] [-n <count>] <path>]`
+### `ord who [[-r <revision>] [-n <count>] <path> | --owners <path>]`
 
 Without a path, shows this computer's device key information. It never creates a key:
 
@@ -854,6 +854,8 @@ With a path, `ord who <path>` lists revisions newest first where that path chang
 ```text
 no revision changed <path>
 ```
+
+Pass `--owners <path>` to perform an offline `CODEOWNERS` lookup for `<path>` instead of listing revision history. `--owners` requires `<path>` and conflicts with `-r` / `--revision` and `-n`. It prints the normalized `Path`, the matched `CODEOWNERS` file (and line number when a rule matches), the matching `Pattern`, and the declared `Owners` (or `unowned` / `none found` when no rule or `CODEOWNERS` file applies).
 
 The path is read relative to the current directory. It does not need to exist.
 
