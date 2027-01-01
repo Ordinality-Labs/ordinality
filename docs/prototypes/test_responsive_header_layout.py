@@ -149,7 +149,12 @@ def _assert_zero_overflow_across_views(
                 f"{label_prefix} {width}x{height} #{view}: horizontal overflow detected: {metrics}"
             )
             if view in LAZY_GRID_SELECTORS:
-                expected_tracks = 1 if width <= 960 else 3
+                if width <= 960:
+                    expected_tracks = 1
+                elif view == "git-bridge" and width < 1200:
+                    expected_tracks = 2
+                else:
+                    expected_tracks = 3
                 assert metrics["gridTrackCount"] == expected_tracks, (
                     f"{label_prefix} {width}x{height} #{view}: expected {expected_tracks} grid track(s) "
                     f"for {LAZY_GRID_SELECTORS[view]}, got {metrics['gridColumns']!r}"
