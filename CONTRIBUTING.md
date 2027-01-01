@@ -174,6 +174,7 @@ python3 -m unittest discover -s scripts -p 'test_doc_honesty.py'
 python3 docs/prototypes/prototype_audit.py --json
 python3 -m unittest docs/prototypes/test_prototype_audit.py
 python3 -m unittest docs/prototypes/test_prototype_css_audit.py
+python3 -m unittest docs/prototypes/test_prototype_json_envelope_audit.py
 git diff --check
 ```
 

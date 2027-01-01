@@ -107,6 +107,10 @@ if (Test-StepEnabled "PrototypeCssAuditTests") {
     if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the prototype CSS audit unit tests" }
     $localStaticSteps.Add(@{ Name = "prototype CSS audit unit tests"; Key = "prototype_css_audit_tests"; Weight = 8; Args = @("-m", "unittest", "docs/prototypes/test_prototype_css_audit.py") })
 }
+if (Test-StepEnabled "PrototypeJsonEnvelopeAuditTests") {
+    if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the prototype JSON envelope audit unit tests" }
+    $localStaticSteps.Add(@{ Name = "prototype JSON envelope audit unit tests"; Key = "prototype_json_envelope_audit_tests"; Weight = 2; Args = @("-m", "unittest", "docs/prototypes/test_prototype_json_envelope_audit.py") })
+}
 if ($localStaticSteps.Count -gt 0) {
     $pythonCommand = Resolve-PythonCommand $localStaticPythonPurpose
     $localBgTmpBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
