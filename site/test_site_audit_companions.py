@@ -3,12 +3,15 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
 
 import site_audit
+from site_audit_fixture_specs import audit_companion_probe_contracts
+from site_audit_sandbox import _extract_rust_brace_block
 
 
 class SiteAuditCompanionParityTests(unittest.TestCase):
@@ -60,6 +63,35 @@ class SiteAuditCompanionParityTests(unittest.TestCase):
             try_errors = site_audit.audit_install_parity(site_copy)
             self.assertTrue(any("ord-tui in GHCR container docs" in e for e in try_errors), try_errors)
             self.assertTrue(any("ord-mcp in GHCR container docs" in e for e in try_errors), try_errors)
+
+    def test_rejects_short_key_invented_claims_and_drifted_companion_probes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            key_96 = "a1b2c3d40090" + ("0" * 80) + "0090"
+            for page in ("status.html", "docs.html"):
+                p = site_copy / page
+                p.write_text(p.read_text(encoding="utf-8").replace(key_96, "a1b2c3d40090"), encoding="utf-8")
+
+            fixtures = json.loads((site_copy / "try-fixtures.generated.json").read_text(encoding="utf-8"))
+            fixtures["pqvcs-sign"]["json"]["data"]["claims"] = {
+                "release": "v0.1.0-preview.1",
+                "target": "x86_64-unknown-linux-gnu",
+            }
+            fixtures["editors-vscode"]["json"]["command"] = "editors-vscode"
+            fixtures["editors-neovim"]["json"]["command"] = "editors-neovim"
+            fixtures["ord-tui"]["json"]["command"] = "ord-tui"
+            fixtures["ord-mcp"]["diff"] = "ord-mcp 0.1.0 (dev, Ordinality)"
+
+            errors = audit_companion_probe_contracts(
+                site_copy, site_audit.REPO_ROOT, fixtures, _extract_rust_brace_block
+            )
+            self.assertTrue(any("invented data.claims keys" in e for e in errors), errors)
+            self.assertTrue(any("site/status.html" in e and "96-hex-character Key_ID" in e for e in errors), errors)
+            self.assertTrue(any("site/docs.html" in e and "96-hex-character Key_ID" in e for e in errors), errors)
+            self.assertTrue(any("editors-vscode" in e and "command 'status'" in e for e in errors), errors)
+            self.assertTrue(any("editors-neovim" in e and "command 'status'" in e for e in errors), errors)
+            self.assertTrue(any("ord-tui" in e and "command 'version'" in e for e in errors), errors)
+            self.assertTrue(any("ord-mcp" in e and "plain-text diff" in e for e in errors), errors)
 
 
 if __name__ == "__main__":
