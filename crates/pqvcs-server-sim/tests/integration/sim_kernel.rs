@@ -21,5 +21,6 @@ mod m6_policy;
 mod m6_review;
 mod m6_signed_proof_cache;
 mod m6_witness;
+mod m6_witness_cache;
 mod m7_foreign_archive_scope;
 mod regional_status_proof;
