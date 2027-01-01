@@ -642,6 +642,13 @@ pub enum CliError {
         /// Deterministic non-zero exit status.
         exit_code: u8,
     },
+    /// An in-process `ord agent` invocation whose child exited with a non-zero
+    /// status code that must be propagated without calling `std::process::exit`.
+    #[error("agent child exited with status {exit_code}")]
+    AgentExit {
+        /// Propagated non-zero child exit status.
+        exit_code: u8,
+    },
     /// A signed history bundle operation (`ord bundle`) failed.
     #[error("bundle error: {0}")]
     Bundle(String),

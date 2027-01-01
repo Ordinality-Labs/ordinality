@@ -624,15 +624,10 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             format!("command '{command}' does not support --json output"),
             "re-run without '--json' for human-readable or raw output",
         ),
-        CliError::RehearseExit { exit_code } => {
-            CliDiagnostic::summary_only(format!("rehearsal exited with status {exit_code}"))
-        }
-        CliError::DoctorExit { exit_code } => {
-            CliDiagnostic::summary_only(format!("doctor exited with status {exit_code}"))
-        }
-        CliError::ForgeExit { exit_code } => {
-            CliDiagnostic::summary_only(format!("forge command exited with status {exit_code}"))
-        }
+        CliError::RehearseExit { .. }
+        | CliError::DoctorExit { .. }
+        | CliError::ForgeExit { .. }
+        | CliError::AgentExit { .. } => CliDiagnostic::summary_only(error.to_string()),
     }
 }
 

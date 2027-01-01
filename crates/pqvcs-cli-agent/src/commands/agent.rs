@@ -45,6 +45,8 @@ mod policy;
 mod promote;
 mod review;
 mod rollback;
+#[cfg(any(test, debug_assertions))]
+pub mod test_hook;
 mod watch;
 mod workspace_view;
 pub use args::{AgentArgs, AgentListArgs, AgentShowArgs, RunStatus};
@@ -97,7 +99,7 @@ use super::save::paths_for_repo;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::helpers::{corrupt, write_warning};
+use crate::helpers::corrupt;
 use crate::json::{self, JsonObject, JsonSink};
 use crate::keys::{
     device_signer_verified, ensure_key_store_outside_repo, publish_delegation, Signer,
@@ -327,7 +329,14 @@ fn run_agent(
         .as_ref()
         .map(|(_, root)| root.as_path())
         .or_else(|| ctx.child_dir());
-    let mut child = match isolated::spawn_child(
+    let mut active = Some(active);
+    let (wait_outcome, signal_guard) = isolated::run_child_and_wait(
+        ctx,
+        repo,
+        idx,
+        device,
+        &agent,
+        &mut active,
         &resolved,
         operands,
         &run,
@@ -336,52 +345,13 @@ fn run_agent(
         dir,
         &sandbox_config,
         sandbox_backend,
-    ) {
-        Ok(child) => {
-            drop(device);
-            child
-        }
-        Err(launch) => {
-            if SystemClock.now() < expiry {
-                match end_unlaunched_run(&repo, &mut idx, &agent) {
-                    Ok(()) => {}
-                    Err(CliError::AgentWindow) => delegation_expired(None),
-                    Err(e) => write_warning(&format!("could not end the agent run: {e}")),
-                }
-            } else {
-                delegation_expired(None);
-            }
-            drop(agent);
-            drop(active);
-            drop(idx);
-            drop(repo);
-            isolated::cleanup_isolated_workspace_on_launch_error(
-                ctx,
-                &device,
-                isolated_workspace.as_ref(),
-            );
-            drop(device);
-            return Err(launch);
-        }
-    };
-    drop(idx);
-    drop(repo);
-    let signal_guard = if install_signal_guard {
-        match crate::signal::SignalGuard::install(child.id()) {
-            Ok(guard) => Some(guard),
-            Err(err) => {
-                write_warning(&format!("could not install signal handler: {err}"));
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let wait_outcome =
-        crate::signal::wait_for_agent_child(&mut child, budget, policy.timeout, program)?;
-    if let Some(guard) = &signal_guard {
-        guard.clear_child();
-    }
+        expiry,
+        isolated_workspace.as_ref(),
+        install_signal_guard,
+        budget,
+        policy.timeout,
+        program,
+    )?;
     if wait_outcome.timed_out {
         run_metadata.timed_out = true;
         run_metadata.timeout_ms = wait_outcome.limit_ms;

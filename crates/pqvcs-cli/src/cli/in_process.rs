@@ -49,7 +49,8 @@ pub(super) fn finish_exit_code(
             }
             if let CliError::RehearseExit { exit_code }
             | CliError::DoctorExit { exit_code }
-            | CliError::ForgeExit { exit_code } = &e
+            | CliError::ForgeExit { exit_code }
+            | CliError::AgentExit { exit_code } = &e
             {
                 return *exit_code;
             }
@@ -85,7 +86,7 @@ fn execute_fast_path_in_process(
     stdout_buf: &OutputBuffer,
     stderr_buf: &OutputBuffer,
     startup_state: &mut StartupState,
-) -> InProcessOutput {
+) -> i32 {
     let is_json = fast.is_json();
     let prefs_mode = fast.startup_prefs_mode();
     let startup = if is_json || prefs_mode == StartupPrefsMode::None {
@@ -134,11 +135,7 @@ fn execute_fast_path_in_process(
     );
     let finish_ctx = base_ctx.with_presentation(presentation);
     let code = finish_exit_code(result, fast.json_command(), false, &finish_ctx);
-    InProcessOutput {
-        exit_code: i32::from(code),
-        stdout: stdout_buf.take_bytes(),
-        stderr: stderr_buf.take_bytes(),
-    }
+    i32::from(code)
 }
 
 /// Parses `args` (excluding `argv[0]`) and executes the `ord` CLI in-process
@@ -162,24 +159,75 @@ where
     run_in_process_inner(caller_cwd, args, Some(stdin.to_vec()))
 }
 
+/// Variant of [`run_in_process`] that writes into caller-supplied shared byte
+/// buffers so streaming commands (such as `ord agent watch`) can be observed
+/// live from another thread while executing in-process.
+#[cfg(any(test, debug_assertions))]
+pub fn run_in_process_with_buffers<I, S>(
+    caller_cwd: &Path,
+    args: I,
+    stdout_buf: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    stderr_buf: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+) -> i32
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    run_in_process_with_buffers_inner(
+        caller_cwd,
+        args,
+        None,
+        OutputBuffer::from_shared(stdout_buf),
+        OutputBuffer::from_shared(stderr_buf),
+    )
+}
+
 fn run_in_process_inner<I, S>(caller_cwd: &Path, args: I, stdin: Option<Vec<u8>>) -> InProcessOutput
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    crate::ensure_dead_run_closer_registered();
     let stdout_buf = OutputBuffer::new();
     let stderr_buf = OutputBuffer::new();
+    let exit_code = run_in_process_with_buffers_inner(
+        caller_cwd,
+        args,
+        stdin,
+        stdout_buf.clone(),
+        stderr_buf.clone(),
+    );
+    InProcessOutput {
+        exit_code,
+        stdout: stdout_buf.take_bytes(),
+        stderr: stderr_buf.take_bytes(),
+    }
+}
+
+fn run_in_process_with_buffers_inner<I, S>(
+    caller_cwd: &Path,
+    args: I,
+    stdin: Option<Vec<u8>>,
+    stdout_buf: OutputBuffer,
+    stderr_buf: OutputBuffer,
+) -> i32
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    crate::ensure_dead_run_closer_registered();
     let _stderr_guard = pqvcs_cli_core::stderr::bind(stderr_buf.shared_buffer());
     let base_ctx = match RunContext::resolve_from(caller_cwd, &[], None) {
         Ok(ctx) => ctx.with_output_buffers(stdout_buf.clone(), stderr_buf.clone()),
         Err(e) => {
             let msg = format!("{}\n", e.diagnostic().render_terminal());
-            return InProcessOutput {
-                exit_code: 1,
-                stdout: Vec::new(),
-                stderr: msg.into_bytes(),
-            };
+            let _ = std::io::Write::write_all(
+                &mut *stderr_buf
+                    .shared_buffer()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()),
+                msg.as_bytes(),
+            );
+            return 1;
         }
     };
 
@@ -192,11 +240,14 @@ where
         caller_cwd,
         &mut completion_out,
     ) {
-        return InProcessOutput {
-            exit_code: 0,
-            stdout: completion_out,
-            stderr: Vec::new(),
-        };
+        let _ = std::io::Write::write_all(
+            &mut *stdout_buf
+                .shared_buffer()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+            &completion_out,
+        );
+        return 0;
     }
 
     let mut startup_state = StartupState::new(Some(caller_cwd));
@@ -216,11 +267,7 @@ where
                 let rendered = help::format_help_topic(topic_req.topic, presentation.style());
                 let _ = base_ctx.write_stdout(&rendered);
             }
-            return InProcessOutput {
-                exit_code: 0,
-                stdout: stdout_buf.take_bytes(),
-                stderr: stderr_buf.take_bytes(),
-            };
+            return 0;
         }
         if let Some(top_help) = super::help::resolve_top_level_help(
             &raw_args,
@@ -235,11 +282,7 @@ where
                     base_ctx.write_stderr(top_help.text);
                 }
             }
-            return InProcessOutput {
-                exit_code: i32::from(top_help.exit_code),
-                stdout: stdout_buf.take_bytes(),
-                stderr: stderr_buf.take_bytes(),
-            };
+            return i32::from(top_help.exit_code);
         }
         if let Some(fast) = match_fast_path(rest) {
             return execute_fast_path_in_process(
@@ -275,11 +318,7 @@ where
                 early_command.as_deref(),
                 &e,
             );
-            return InProcessOutput {
-                exit_code: i32::from(code),
-                stdout: stdout_buf.take_bytes(),
-                stderr: stderr_buf.take_bytes(),
-            };
+            return i32::from(code);
         }
     };
     if let Some(rest) = expanded_args.get(1..)
@@ -299,11 +338,7 @@ where
         Ok(cli) => cli,
         Err(err) => {
             let code = early_error::render_clap_error(&base_ctx, &expanded_args, &err);
-            return InProcessOutput {
-                exit_code: i32::from(code),
-                stdout: stdout_buf.take_bytes(),
-                stderr: stderr_buf.take_bytes(),
-            };
+            return i32::from(code);
         }
     };
 
@@ -313,11 +348,7 @@ where
         && let Some(command) = json_cmd
     {
         let code = early_error::render_json_quiet_conflict(&base_ctx, command);
-        return InProcessOutput {
-            exit_code: i32::from(code),
-            stdout: stdout_buf.take_bytes(),
-            stderr: stderr_buf.take_bytes(),
-        };
+        return i32::from(code);
     }
     let verbosity =
         Verbosity::from_flags(cli.global.quiet && json_cmd.is_none(), cli.global.verbose);
@@ -374,9 +405,5 @@ where
     );
     let finish_ctx = base_ctx.with_presentation(presentation);
     let code = finish_exit_code(result, json_cmd, is_proof_verify, &finish_ctx);
-    InProcessOutput {
-        exit_code: i32::from(code),
-        stdout: stdout_buf.take_bytes(),
-        stderr: stderr_buf.take_bytes(),
-    }
+    i32::from(code)
 }
