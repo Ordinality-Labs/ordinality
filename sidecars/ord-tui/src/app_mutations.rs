@@ -157,6 +157,12 @@ impl App {
                     self.modal = Some(ActiveModal::Confirm(confirm));
                 }
             },
+            ActiveModal::CommandPalette(palette) => {
+                self.handle_command_palette_key(palette, key);
+            }
+            ActiveModal::Output(output) => {
+                self.handle_output_modal_key(output, key);
+            }
         }
     }
 
@@ -399,7 +405,7 @@ impl App {
         );
     }
 
-    fn preview_squash(
+    pub(crate) fn preview_squash(
         &mut self,
         source: String,
         into: String,
@@ -430,7 +436,7 @@ impl App {
         );
     }
 
-    fn preview_rebase(&mut self, revision: String, destination: String) {
+    pub(crate) fn preview_rebase(&mut self, revision: String, destination: String) {
         let message = format!(
             "Running `ord rebase -r {} -d {destination} --dry-run`...",
             short_id(&revision, 12)
@@ -529,7 +535,7 @@ impl App {
             PromptAction::PrCreateTitle { stack, draft } => {
                 self.handle_pr_create_title_submit(trimmed, stack, draft);
             }
-            _ => self.submit_ops_prompt(prompt),
+            _ => self.submit_lifecycle_or_ops_prompt(prompt),
         }
     }
 
@@ -590,7 +596,7 @@ impl App {
             | PickerAction::PrCreateMode) => {
                 self.handle_remote_picker_submit(action, item.value);
             }
-            other => self.submit_ops_picker(other, item),
+            other => self.submit_lifecycle_or_ops_picker(other, item),
         }
     }
 
@@ -733,7 +739,7 @@ impl App {
             | ConfirmAction::PrReady { .. }) => {
                 self.execute_remote_confirm(action);
             }
-            other => self.execute_ops_confirm(other),
+            other => self.execute_lifecycle_or_ops_confirm(other),
         }
     }
 
