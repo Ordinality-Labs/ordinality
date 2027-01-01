@@ -50,10 +50,10 @@ fi
 if [[ -n "$ci_static" ]]; then
     static_tmp_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
     static_tmp="$(mktemp -d "${static_tmp_base%/}/ord-ci-static-XXXXXX")"
-    pid_metadata=""; pid_a=""; pid_b=""; pid_onramp_default=""; pid_onramp_strict=""
+    pid_a=""; pid_b=""; pid_onramp_default=""; pid_onramp_strict=""
     cleanup_ci_static() {
         local pid
-        for pid in "${pid_metadata:-}" "${pid_a:-}" "${pid_b:-}" "${pid_onramp_default:-}" "${pid_onramp_strict:-}"; do
+        for pid in "${pid_a:-}" "${pid_b:-}" "${pid_onramp_default:-}" "${pid_onramp_strict:-}"; do
             [[ -n "$pid" ]] && kill_pid_tree "$pid"
         done
         [[ -n "${static_tmp:-}" ]] && rm -rf "$static_tmp"
@@ -68,7 +68,7 @@ if [[ -n "$ci_static" ]]; then
     if [[ "$ci_static_scope_linux_rust" != "false" ]]; then
         target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
         firewall_bin="${target_dir%/}/debug/pqvcs-build-firewall"; boundary_bin="${target_dir%/}/debug/aws_lc_primitive_boundary"
-        run_bg_step "$static_tmp/metadata" generate_static_cargo_metadata "$static_metadata_json" & pid_metadata=$!
+        run_bg_step "$static_tmp/metadata" generate_static_cargo_metadata "$static_metadata_json"
         prebuild_args=(-p pqvcs-build-firewall --bin pqvcs-build-firewall -p pqvcs-primitive-boundary --bin aws_lc_primitive_boundary)
         if onramp_bash="$(resolve_onramp_bash)"; then
             if [[ -z "$sign_bin" ]]; then prebuild_args+=(-p pqvcs-sign --bin pqvcs-sign); sign_bin="${target_dir%/}/debug/pqvcs-sign"; fi
@@ -188,7 +188,6 @@ if [[ -n "$ci_static" ]]; then
         if [[ "$fg_rc" -eq 0 ]]; then if [[ "$ci_static_scope_firewall_provenance" != "false" ]]; then run_firewall_provenance_tests_rc || fg_rc=$?; else printf '\033[36m==> cargo test (pqvcs-build-firewall provenance) (skipped; outside firewall_provenance closure)\033[0m\n'; fi; fi
     fi
 
-    if [[ -n "$pid_metadata" ]]; then wait "$pid_metadata" || true; pid_metadata=""; fi
     if [[ -n "$pid_a" ]]; then wait "$pid_a" || true; pid_a=""; fi
     wait "$pid_b" || true; pid_b=""
     if [[ "$onramp_launched" -eq 1 ]]; then wait "$pid_onramp_default" || true; wait "$pid_onramp_strict" || true; pid_onramp_default=""; pid_onramp_strict=""; fi
@@ -446,14 +445,12 @@ if (( ${#worker_tests[@]} )); then
     worker_tmp_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
     worker_tmp="$(mktemp -d "${worker_tmp_base%/}/ord-worker-static-XXXXXX")"
     worker_bg_pid=""
-    worker_metadata_pid=""
     cleanup_worker_static() {
         local pid
-        for pid in "${worker_bg_pid:-}" "${worker_metadata_pid:-}"; do
+        for pid in "${worker_bg_pid:-}"; do
             [[ -n "$pid" ]] && kill_pid_tree "$pid"
         done
         worker_bg_pid=""
-        worker_metadata_pid=""
         if [[ -n "${worker_tmp:-}" ]]; then
             rm -rf "$worker_tmp"
             worker_tmp=""
@@ -479,16 +476,13 @@ if (( ${#worker_tests[@]} )); then
         target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
         worker_firewall_bin="${target_dir%/}/debug/pqvcs-build-firewall"
         worker_metadata_json="$worker_tmp/cargo-metadata.json"
-        run_bg_step --direct "$worker_tmp/metadata" generate_static_cargo_metadata "$worker_metadata_json" &
-        worker_metadata_pid=$!
-        step "cargo build (pqvcs-build-firewall)" cargo build --locked -q -p pqvcs-build-firewall
-        wait "$worker_metadata_pid" || true
-        worker_metadata_pid=""
+        run_bg_step --direct "$worker_tmp/metadata" generate_static_cargo_metadata "$worker_metadata_json"
         worker_metadata_rc=0
         flush_bg_step "cargo metadata (shared static graph)" "$worker_tmp/metadata" || worker_metadata_rc=$?
         if [[ "$worker_metadata_rc" -ne 0 ]]; then
             exit "$worker_metadata_rc"
         fi
+        step "cargo build (pqvcs-build-firewall)" cargo build --locked -q -p pqvcs-build-firewall
     else
         printf '\033[36m==> locked dependency qualification and build firewall (skipped; no dependency or manifest changes)\033[0m\n'
     fi
