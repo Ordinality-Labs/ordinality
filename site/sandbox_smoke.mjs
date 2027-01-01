@@ -378,7 +378,9 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     assert.match(salesSvg.getAttribute('aria-label'), /line chart$/);
     assert.equal(exportBtn.hidden, false, 'Initial dry-run must keep Export CSV visible');
 
-    // Proof starts pending, not pre-verified; both verify buttons enabled
+    // Proof starts pending, not pre-verified; both verify buttons enabled and JSON preview gated
+    const proofJson = doc.getElementById('wf-proof-json');
+    assert.ok(proofJson, 'Missing #wf-proof-json readout');
     assert.ok(proofCardVerifyBtn, '#wf-proof-card must include inline Verify change.ocp button');
     assert.equal(verifyProofBtn.disabled, false, 'Verify change.ocp must start enabled');
     assert.equal(proofCardVerifyBtn.disabled, false, 'Card Verify change.ocp must start enabled');
@@ -386,6 +388,8 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     assert.equal(proofCardVerifyBtn.textContent, 'Verify change.ocp');
     assert.match(proofIntact.textContent, /Pending offline check/);
     assert.match(proofVerdict.textContent, /Pending offline verification/);
+    assert.match(proofJson.textContent, /Pending offline verification/);
+    assert.doesNotMatch(proofJson.textContent, /"ok"\s*:\s*true|"accepted"\s*:\s*true/);
     assert.ok(proofCard.classList.contains('is-pending'));
     assert.match(cliOutput.textContent, /Proof change\.ocp: Pending offline check/);
     assert.ok(cliOutput.querySelector('.cli-pending'), 'Initial Action Log proof status must use .cli-pending');
@@ -458,23 +462,27 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     proofCardVerifyBtn.click();
     assert.equal(renderCount, 1, 'Disabled Verify change.ocp buttons must not re-render on repeated clicks');
 
-    // Signature profile selector & ordinality.cli.v1 JSON preview
-    const proofJson = doc.getElementById('wf-proof-json');
+    // Signature profile selector & real ordinality.cli.v1 JSON preview
     const proofSig = doc.getElementById('wf-proof-sig');
     const strictBtn = doc.getElementById('wf-profile-strict');
-    assert.ok(proofJson, 'Missing #wf-proof-json readout');
     const initialEnv = JSON.parse(proofJson.textContent);
     assert.equal(initialEnv.schema, 'ordinality.cli.v1');
     assert.equal(initialEnv.command, 'proof verify');
     assert.equal(initialEnv.ok, true);
-    assert.equal(initialEnv.data.signature_profile, 'composite-mldsa87-p384');
+    assert.equal(initialEnv.data.accepted, true);
+    assert.equal(initialEnv.data.status, 'accepted');
+    assert.equal(initialEnv.data.code, 'OK');
+    assert.ok(initialEnv.data.contract && initialEnv.data.evidence && initialEnv.data.verifier_status);
+    assert.equal('signature_profile' in initialEnv.data, false);
 
     strictBtn.click();
     assert.equal(strictBtn.getAttribute('aria-pressed'), 'true');
     assert.equal(proofSig.textContent, 'ML-DSA-87 (Strict)');
     const strictEnv = JSON.parse(proofJson.textContent);
     assert.equal(strictEnv.schema, 'ordinality.cli.v1');
-    assert.equal(strictEnv.data.signature_profile, 'mldsa87-strict');
+    assert.equal(strictEnv.ok, true);
+    assert.notEqual(strictEnv.data.proof_digest, initialEnv.data.proof_digest);
+    assert.equal('signature_profile' in strictEnv.data, false);
 
     // Tamper digest updates Action Log, Offline Proofs, JSON preview, and proof card to Rejected (ERR_PCC_DIGEST_MISMATCH)
     proofTamperBtn.click();
@@ -489,7 +497,9 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     const tamperEnv = JSON.parse(proofJson.textContent);
     assert.equal(tamperEnv.schema, 'ordinality.cli.v1');
     assert.equal(tamperEnv.ok, false);
-    assert.equal(tamperEnv.error.kind, 'DIGEST_MISMATCH');
+    assert.equal(tamperEnv.error.kind, 'proof_refused');
+    assert.equal(tamperEnv.error.accepted, false);
+    assert.equal(tamperEnv.error.code, 'ERR_PCC_DIGEST_MISMATCH');
 
     // Scope mismatch updates Action Log, Offline Proofs, JSON preview, and proof card to Rejected (ERR_ACW_SCOPE)
     proofScopeBtn.click();
@@ -502,7 +512,9 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     const scopeEnv = JSON.parse(proofJson.textContent);
     assert.equal(scopeEnv.schema, 'ordinality.cli.v1');
     assert.equal(scopeEnv.ok, false);
-    assert.equal(scopeEnv.error.kind, 'SCOPE_VIOLATION');
+    assert.equal(scopeEnv.error.kind, 'proof_refused');
+    assert.equal(scopeEnv.error.accepted, false);
+    assert.equal(scopeEnv.error.code, 'ERR_ACW_SCOPE');
 
     // Clicking the inline #wf-proof-verify button re-verifies in a single renderWorkflow() pass
     const beforeCardVerifyCount = renderCount;
@@ -723,7 +735,7 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
   }
 
   // 4. /docs/ quick-filter bar and inline CLI fixture runners
-  await runDocsSandboxSmoke(loadPageIntoVm(docsHtml, siteJs), MiniEvent);
+  await runDocsSandboxSmoke({ loadPageIntoVm, MiniEvent, docsHtml, siteJs });
 
   // 5. /status/ capability probes and platform/signature profile selectors
   runStatusSandboxSmoke(loadPageIntoVm(statusHtml, siteJs));

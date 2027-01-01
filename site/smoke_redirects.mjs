@@ -551,7 +551,8 @@ export function assertWorkbenchColdLoadBudget({
   return { totalBytes, budgetBytes, breakdownStr };
 }
 
-export async function runDocsSandboxSmoke(doc, MiniEvent) {
+export async function runDocsSandboxSmoke({ loadPageIntoVm, MiniEvent, docsHtml, siteJs }) {
+  const doc = loadPageIntoVm(docsHtml, siteJs);
   const filterInput = doc.getElementById('docs-filter-input');
   const catBtns = doc.querySelectorAll('#docs-quick-filter [data-docs-cat]');
   const sections = doc.querySelectorAll('.paper.directory > section[data-docs-category]');
