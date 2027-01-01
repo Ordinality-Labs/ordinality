@@ -367,9 +367,9 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
         self.assertNotIn("untracked.txt", files)
 
         entry = files["crates/alpha/src/lib.rs"]
-        expected_sha = hashlib.sha256(tracked.read_bytes()).hexdigest()
-        self.assertEqual(entry["sha256"], expected_sha)
-        self.assertEqual(entry["mtime_ns"], actual_recorded_ns)
+        self.assertEqual(set(entry), {"blob_oid", "size", "mtime_ns"})
+        self.assertEqual(len(entry["blob_oid"]), 40)
+        self.assertEqual((entry["size"], entry["mtime_ns"]), (tracked.stat().st_size, actual_recorded_ns))
 
         # Running prune again must preserve the manifest file.
         proc2 = self.run_script("--target", str(target), cwd=repo)
