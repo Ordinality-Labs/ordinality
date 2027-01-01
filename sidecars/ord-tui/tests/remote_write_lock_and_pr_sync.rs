@@ -4,9 +4,11 @@
 
 mod common;
 
+#[cfg(unix)]
 use std::fs;
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::time::Duration;
 
 use crossterm::event::KeyCode;
@@ -17,13 +19,16 @@ use common::process::dummy_client;
 use common::process::{is_process_alive, wait_for_pid_file, write_executable};
 use common::render::render_at;
 use ord_tui::app::{App, Tab};
-use ord_tui::client::{ClientError, OrdClient};
+use ord_tui::client::ClientError;
+#[cfg(unix)]
+use ord_tui::client::OrdClient;
 use ord_tui::modal::{ActiveModal, ConfirmAction, ConfirmModal};
 use ord_tui::model::EnvelopeError;
 use ord_tui::model_remote::{
-    PrCheckItem, PrChecksData, PrCommentsData, PrListData, PrStackEntry, PrStackPrInfo,
-    PrStackStatusData, PrSummary, PrTopLevelComment, PrViewData,
+    PrCheckItem, PrChecksData, PrCommentsData, PrListData, PrSummary, PrTopLevelComment, PrViewData,
 };
+#[cfg(unix)]
+use ord_tui::model_remote::{PrStackEntry, PrStackPrInfo, PrStackStatusData};
 use ord_tui::worker::{CancelSlot, RequestKind, WorkerPayload, WorkerResponse};
 
 #[test]
