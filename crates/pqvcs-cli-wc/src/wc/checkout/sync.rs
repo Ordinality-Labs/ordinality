@@ -88,12 +88,12 @@ fn syncfs_wave_max_dirs(dir_cache_cap: usize) -> usize {
     (dir_cache_cap.saturating_mul(3) / 4).max(1)
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(debug_assertions, target_os = "linux"))]
 fn configured_syncfs_wave_limits() -> (usize, usize) {
     syncfs_hook::wave_limits().unwrap_or((SYNCFS_WAVE_MAX_BYTES, SYNCFS_WAVE_MAX_FILES))
 }
 
-#[cfg(all(not(test), target_os = "linux"))]
+#[cfg(all(not(debug_assertions), target_os = "linux"))]
 fn configured_syncfs_wave_limits() -> (usize, usize) {
     (SYNCFS_WAVE_MAX_BYTES, SYNCFS_WAVE_MAX_FILES)
 }
@@ -102,15 +102,15 @@ fn configured_syncfs_wave_limits() -> (usize, usize) {
 /// `syncfs(2)` on Linux.
 #[cfg(target_os = "linux")]
 pub(super) fn syncfs_dir(dir: &File) -> io::Result<()> {
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     syncfs_hook::before_call()?;
     rustix::fs::syncfs(dir).map_err(io::Error::from)
 }
 
-/// Test-only hook for counting and injecting failures into [`syncfs_dir`],
-/// thread-local so unit tests can run in parallel.
-#[cfg(all(test, target_os = "linux"))]
-pub(super) mod syncfs_hook;
+/// Thread-local test hook for counting and injecting [`syncfs_dir`] failures.
+#[cfg(all(debug_assertions, target_os = "linux"))]
+#[doc(hidden)]
+pub mod syncfs_hook;
 
 #[cfg(target_os = "linux")]
 pub(super) enum SyncFsOutcome {
