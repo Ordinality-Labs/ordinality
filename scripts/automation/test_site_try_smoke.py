@@ -104,6 +104,27 @@ class SiteTrySmokeTests(unittest.TestCase):
         self.assertEqual(modes["status"], "json")
         self.assertEqual(modes["git-mapping"], "json")
 
+    def test_companion_fallback_fixtures_match_real_cli_contracts(self) -> None:
+        from scripts import try_companion_fixtures
+
+        fixtures = try_companion_fixtures.COMPANION_PROBE_FIXTURES
+        self.assertNotIn("editors-vscode", fixtures)
+        self.assertNotIn("editors-neovim", fixtures)
+
+        sign_claims = fixtures["pqvcs-sign"]["json"]["data"]["claims"]
+        self.assertEqual(
+            set(sign_claims.keys()),
+            {"name", "repository", "revision", "tag", "run", "signed_at_utc", "signed_at_ms"},
+        )
+        self.assertEqual(len(fixtures["pqvcs-sign"]["json"]["data"]["key_id"]), 96)
+
+        for key, schema in (("ord-tui", "ordinality.tui.v1"), ("ord-mcp", "ordinality.mcp.v1")):
+            entry = fixtures[key]
+            self.assertEqual(entry["json"]["schema"], schema)
+            self.assertEqual(entry["json"]["command"], "version")
+            self.assertEqual(entry["json"]["data"], {"product": key, "version": "0.1.0"})
+            self.assertEqual(entry["diff"], f"{key} 0.1.0")
+
 
 if __name__ == "__main__":
     unittest.main()

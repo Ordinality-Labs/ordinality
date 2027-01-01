@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from site_audit_fixture_specs import (
+    COMPANION_FIXTURE_SCHEMAS,
     _FIXTURE_RUST_FIELD_SPECS,
     _extract_js_object,
     _extract_js_string_list,
@@ -585,7 +586,7 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
                         errors.append(
                             f"site/try-fixtures.generated.json: fixture '{cmd}' missing required envelope key {required_key!r}"
                         )
-                cmd_expected_schema = "ordinality.sign.v1" if cmd == "pqvcs-sign" else expected_schema
+                cmd_expected_schema = COMPANION_FIXTURE_SCHEMAS.get(cmd, expected_schema)
                 if cmd_expected_schema and fx_json.get("schema") != cmd_expected_schema:
                     errors.append(
                         f"site/try-fixtures.generated.json: fixture '{cmd}' schema={fx_json.get('schema')!r}, "
