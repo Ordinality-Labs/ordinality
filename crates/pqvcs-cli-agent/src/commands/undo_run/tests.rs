@@ -92,6 +92,8 @@ fn prepare_skips_untouched_sibling_directories() {
         dry_run: true,
         stat: false,
         patch: false,
+        interactive: false,
+        hunks: Vec::new(),
         exclude: Vec::new(),
         paths: Vec::new(),
     };
@@ -105,6 +107,7 @@ fn prepare_skips_untouched_sibling_directories() {
         &[],
         &[],
         crate::wc::portable::NameFolding::default(),
+        None,
     )
     .unwrap();
     assert_eq!(prepared.plans.len(), 1);
@@ -143,6 +146,8 @@ fn render_done_conflict_hints_mention_interactive_resolve_and_show() {
             undone: false,
         },
         run_hex: "deadbeef".to_owned(),
+        after_tree: id.clone(),
+        selection: None,
         plans: vec![Plan {
             path: b"c.txt".to_vec(),
             action: Action::Conflict,
