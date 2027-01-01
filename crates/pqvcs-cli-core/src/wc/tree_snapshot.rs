@@ -714,5 +714,4 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "tree_snapshot_tests.rs"]
 mod record_tests;

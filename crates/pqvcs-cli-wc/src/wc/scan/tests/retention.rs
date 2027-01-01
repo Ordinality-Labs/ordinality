@@ -1,7 +1,10 @@
-use super::*;
+use super::{
+    scan_revision_with_store_and_rules_inner, Fixture, GitWcRules, RevisionScan, ScanTimestamp,
+    Warning,
+};
 use crate::wc::portable::Problem;
 use crate::wc::state::FlatEntries;
-use crate::wc::test_support::{setup, snap_report as snap, write};
+use crate::wc::test_support::{root, setup, snap_report as snap, write};
 use crate::wc::tree::{SnapshotRetention, TreeAttrSummary};
 
 fn scan_with_retention(
