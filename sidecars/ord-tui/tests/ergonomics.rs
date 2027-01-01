@@ -199,6 +199,7 @@ fn stale_blame_and_agent_responses_are_discarded_by_request_id() {
             undone: false,
             changed_paths: vec![],
             changes: vec![],
+            checkpoints: vec![],
         })),
     });
     app.apply_worker_response(WorkerResponse {
@@ -213,6 +214,7 @@ fn stale_blame_and_agent_responses_are_discarded_by_request_id() {
             undone: false,
             changed_paths: vec![],
             changes: vec![],
+            checkpoints: vec![],
         })),
     });
     assert_eq!(
