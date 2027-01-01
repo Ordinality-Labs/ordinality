@@ -196,5 +196,4 @@ fn write_stdout_bytes(output: &mut dyn Write, bytes: &[u8]) -> Result<(), CliErr
 }
 
 #[cfg(test)]
-#[path = "recovery_confirm_tests.rs"]
 mod tests;

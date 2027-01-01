@@ -1,13 +1,15 @@
 use std::io;
 
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::HashAlgorithm;
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
 use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 use pqvcs_kernel_test_support::CountingStore;
 
-use super::*;
+use super::{confirm_tree_transition_with_terminal, TreeTransitionConfirm};
+use crate::commands::RunContext;
+use crate::error::CliError;
 use crate::term::Presentation;
 
 struct PanicReader;
