@@ -378,13 +378,7 @@ impl App {
                 }
                 None => 1,
             },
-            (Tab::Diff, _) => match self.selected_diff_file() {
-                Some(file) => file
-                    .patch
-                    .as_deref()
-                    .map_or(1, |patch| patch.lines().count().max(1)),
-                None => 1,
-            },
+            (Tab::Diff, _) => self.diff_rendered_line_count(),
             (Tab::Blame, _) => self.blame.lines.len().max(1),
             (Tab::Conflicts, _) => match &self.conflict_preview {
                 Some(entry) => {
