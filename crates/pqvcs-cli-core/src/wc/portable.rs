@@ -569,6 +569,9 @@ pub(crate) fn intrinsic_portability_summary<'a>(
     (false, max_path_len)
 }
 
+mod incremental;
+pub(crate) use incremental::has_intrinsic_portability_issue_for_added;
+
 /// The Portability_Warnings for paths about to be recorded (Requirements
 /// 10.1, 10.2, 10.9): one `(path, problem)` per flagged path, in input order.
 /// `tree_paths` are repository-relative; `root` is the repository root.
