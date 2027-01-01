@@ -4,18 +4,20 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 use pqvcs_cli_core::prefs::{
     FixToolConfig, FixToolField, LayeredPreferences, PrefKey, Preferences,
 };
 use pqvcs_kernel::hash::HashAlgorithm;
+#[cfg(unix)]
 use pqvcs_kernel::history::EntryKind;
 
-use super::runner::{
-    expand_tool_argv, format_files_with_worker_limit, FileFormatWork, FormatterCache,
-    ToolRunOutcome,
-};
+use super::runner::{expand_tool_argv, FormatterCache, ToolRunOutcome};
+#[cfg(unix)]
+use super::runner::{format_files_with_worker_limit, FileFormatWork};
 use super::{is_binary_or_non_utf8, matching_tools, select_tools};
 use crate::env::EnvGuard;
 
