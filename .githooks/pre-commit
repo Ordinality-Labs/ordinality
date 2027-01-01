@@ -305,6 +305,18 @@ staged_has_ord_tui() {
     )
 }
 
+staged_has_ord_mcp() {
+    printf '%s\n' "$staged_files" | (
+        while IFS= read -r _path; do
+            case "$_path" in
+                sidecars/ord-mcp/*.md) ;;
+                sidecars/ord-mcp/*) exit 0 ;;
+            esac
+        done
+        exit 1
+    )
+}
+
 staged_has_vscode_extension() {
     printf '%s\n' "$staged_files" | (
         while IFS= read -r _path; do
@@ -413,6 +425,7 @@ m8_lab=true
 binary_replay=true
 sentry_sidecar=true
 ord_tui=true
+ord_mcp=true
 vscode_extension=true
 pulumi=true
 site=true
@@ -434,6 +447,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
             binary_replay=false
             sentry_sidecar=false
             ord_tui=false
+            ord_mcp=false
             vscode_extension=false
             pulumi=false
             site=false
@@ -454,6 +468,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
             parsed_binary_replay=""
             parsed_sentry_sidecar=""
             parsed_ord_tui=""
+            parsed_ord_mcp=""
             parsed_vscode_extension=""
             parsed_pulumi=""
             parsed_site=""
@@ -476,6 +491,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
                     binary_replay=true|binary_replay=false) parsed_binary_replay="${line#binary_replay=}" ;;
                     sentry_sidecar=true|sentry_sidecar=false) parsed_sentry_sidecar="${line#sentry_sidecar=}" ;;
                     ord_tui=true|ord_tui=false) parsed_ord_tui="${line#ord_tui=}" ;;
+                    ord_mcp=true|ord_mcp=false) parsed_ord_mcp="${line#ord_mcp=}" ;;
                     vscode_extension=true|vscode_extension=false) parsed_vscode_extension="${line#vscode_extension=}" ;;
                     pulumi=true|pulumi=false) parsed_pulumi="${line#pulumi=}" ;;
                     site=true|site=false) parsed_site="${line#site=}" ;;
@@ -499,6 +515,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
                 binary_replay="$parsed_binary_replay"
                 sentry_sidecar="${parsed_sentry_sidecar:-true}"
                 ord_tui="${parsed_ord_tui:-true}"
+                ord_mcp="${parsed_ord_mcp:-true}"
                 vscode_extension="${parsed_vscode_extension:-true}"
                 pulumi="${parsed_pulumi:-true}"
                 site="${parsed_site:-true}"
@@ -515,6 +532,13 @@ run_ord_tui=false
 if [ "$ord_tui" = "true" ]; then
     if [ "$fail_open" = "true" ] || staged_has_ord_tui; then
         run_ord_tui=true
+    fi
+fi
+
+run_ord_mcp=false
+if [ "$ord_mcp" = "true" ]; then
+    if [ "$fail_open" = "true" ] || staged_has_ord_mcp; then
+        run_ord_mcp=true
     fi
 fi
 
@@ -850,8 +874,8 @@ if [ "$hygiene_rc" -ne 0 ]; then
     exit "$hygiene_rc"
 fi
 
-if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" ] && [ "$automation" = "false" ] && [ "$m8_lab" = "false" ] && [ "$binary_replay" = "false" ] && [ "$python_imports" = "false" ] && [ "$sentry_sidecar" = "false" ] && [ "$run_ord_tui" = "false" ] && [ "$run_vscode_extension" = "false" ] && [ "$pulumi" = "false" ] && [ "$site" = "false" ] && [ "$run_cli_contract_audit" = "false" ] && [ "$run_prototype_css_audit" = "false" ]; then
-    printf '==> [pre-commit] no Rust, dependency, workflow, automation, M8 lab, binary replay, scripts Python, Sentry sidecar, ord-tui, VS Code extension, Pulumi, or site files changed; skipping remaining checks\n'
+if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" ] && [ "$automation" = "false" ] && [ "$m8_lab" = "false" ] && [ "$binary_replay" = "false" ] && [ "$python_imports" = "false" ] && [ "$sentry_sidecar" = "false" ] && [ "$run_ord_tui" = "false" ] && [ "$run_ord_mcp" = "false" ] && [ "$run_vscode_extension" = "false" ] && [ "$pulumi" = "false" ] && [ "$site" = "false" ] && [ "$run_cli_contract_audit" = "false" ] && [ "$run_prototype_css_audit" = "false" ]; then
+    printf '==> [pre-commit] no Rust, dependency, workflow, automation, M8 lab, binary replay, scripts Python, Sentry sidecar, ord-tui, ord-mcp, VS Code extension, Pulumi, or site files changed; skipping remaining checks\n'
     exit 0
 fi
 
@@ -1016,7 +1040,7 @@ if [ "$run_vscode_extension" = "true" ]; then
     run_vscode_extension_pre_commit_checks
 fi
 
-if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$sentry_sidecar" = "false" ] && [ "$run_ord_tui" = "false" ]; then
+if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$sentry_sidecar" = "false" ] && [ "$run_ord_tui" = "false" ] && [ "$run_ord_mcp" = "false" ]; then
     exit 0
 fi
 
@@ -1031,6 +1055,11 @@ fi
 if [ "$run_ord_tui" = "true" ] && [ -f "sidecars/ord-tui/Cargo.toml" ]; then
     step "ord-tui cargo fmt --check" without_hook_git_environment_command "$python_bin" cargo fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check
     step "ord-tui cargo clippy" without_hook_git_environment_command "$python_bin" cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
+fi
+
+if [ "$run_ord_mcp" = "true" ] && [ -f "sidecars/ord-mcp/Cargo.toml" ]; then
+    step "ord-mcp cargo fmt --check" without_hook_git_environment_command "$python_bin" cargo fmt --manifest-path sidecars/ord-mcp/Cargo.toml -- --check
+    step "ord-mcp cargo clippy" without_hook_git_environment_command "$python_bin" cargo clippy --locked --manifest-path sidecars/ord-mcp/Cargo.toml --all-targets -- -D warnings
 fi
 
 run_staged_rustfmt() {
