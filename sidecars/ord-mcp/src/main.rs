@@ -81,7 +81,7 @@ struct Args {
     read_only: bool,
     /// Expose and allow only local tools (`openWorldHint == false`).
     local_only: bool,
-    /// Composable toolset profiles to expose (repeatable or comma-separated; defaults to `full`).
+    /// Composable toolset profiles to expose (repeatable or comma-separated; defaults to `core`).
     toolsets: Vec<Toolset>,
 }
 
@@ -178,7 +178,7 @@ impl ClapArgs for Args {
                 .value_delimiter(',')
                 .action(ArgAction::Append)
                 .help(
-                    "Composable toolset profiles to expose (repeatable or comma-separated; defaults to `full`).",
+                    "Composable toolset profiles to expose (repeatable or comma-separated; defaults to `core`).",
                 ),
         )
     }

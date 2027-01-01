@@ -94,8 +94,14 @@ pub struct McpSession {
 }
 
 impl McpSession {
+    #[allow(dead_code)]
     pub fn spawn(ord_bin: &Path, repo_dir: &Path, extra_env: &[(&str, &str)]) -> Self {
         Self::spawn_with_args(ord_bin, repo_dir, &[], extra_env)
+    }
+
+    #[allow(dead_code)]
+    pub fn spawn_full(ord_bin: &Path, repo_dir: &Path, extra_env: &[(&str, &str)]) -> Self {
+        Self::spawn_with_args(ord_bin, repo_dir, &["--toolset", "full"], extra_env)
     }
 
     pub fn spawn_with_args(

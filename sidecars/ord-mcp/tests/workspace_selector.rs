@@ -27,7 +27,12 @@ fn secondary_workspace_tools_resources_conflicts_and_stale_refresh() {
     run_ord(&ord, &repo, &key_dir, &["save", "-m", "initial"]);
 
     let key_dir_str = key_dir.to_string_lossy().into_owned();
-    let mut mcp = McpSession::spawn(&ord, &repo, &[("PQVCS_KEY_DIR", &key_dir_str)]);
+    let mut mcp = McpSession::spawn_with_args(
+        &ord,
+        &repo,
+        &["--toolset", "full"],
+        &[("PQVCS_KEY_DIR", &key_dir_str)],
+    );
 
     // 1. Add secondary workspace via MCP
     let ws2_dir = base.join("ws2");
