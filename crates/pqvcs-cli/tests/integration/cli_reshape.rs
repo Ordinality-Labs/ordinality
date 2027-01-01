@@ -1,6 +1,7 @@
 //! CLI integration tests for partial `ord save [PATHS...]` and commit-reshaping
 //! commands (`ord describe`, `ord squash`, `ord split`, `ord abandon`).
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli::ops::{record, OpIndex};

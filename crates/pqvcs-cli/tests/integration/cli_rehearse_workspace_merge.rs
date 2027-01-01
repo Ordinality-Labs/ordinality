@@ -2,6 +2,7 @@
 //! `ord rehearse` (`ord-workspace`) and drift-checked wave landing via
 //! `ord merge --from-rehearsal <PATH> --wave <N>`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::path::Path;
 use std::process::Output;

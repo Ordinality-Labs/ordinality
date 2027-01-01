@@ -1,6 +1,7 @@
 //! Integration tests for structured `EntityNotFound` diagnostics and typo
 //! suggestions across `ord switch`, `ord branch`, `ord tag`, and `ord workspace`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use pqvcs_cli_test_support::git::colocated_with_untracked_bare_origin;
 use pqvcs_cli_test_support::{ok_output as ok, stderr, OrdHarness};
 

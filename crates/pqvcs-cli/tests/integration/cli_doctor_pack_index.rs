@@ -2,6 +2,7 @@
 //! `ord verify` diagnostics on corrupt or missing `.idx` files, and guarded
 //! `.idx` rebuild via `ord doctor --fix` and `ord verify --repair`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::path::PathBuf;
 

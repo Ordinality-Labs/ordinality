@@ -1,5 +1,7 @@
 //! Git bridge, Git property-based, and Git unit integration tests for `pqvcs-cli`.
 
+mod in_process_runner;
+
 mod cli_bridge_config_repair;
 mod cli_git_colocate;
 mod cli_git_export;

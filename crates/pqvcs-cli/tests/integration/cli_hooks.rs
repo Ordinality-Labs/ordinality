@@ -1,13 +1,13 @@
 //! Integration tests for native pre-save hooks, `--no-verify`, `ord agent`
 //! fail-closed enforcement, and the opt-in colocated Git `pre-commit` bridge.
 
-use std::fs;
-use std::path::Path;
+use crate::in_process_runner::{run_ord_in_process, OrdHarnessInProcessExt};
 use std::process::Output;
+use std::{fs, path::Path};
 
 use pqvcs_kernel::record::op_type;
 
-use pqvcs_cli_test_support::git::{colocated_repo, git, ord_command, run_ord_in_process};
+use pqvcs_cli_test_support::git::{colocated_repo, git, ord_command};
 #[cfg(not(windows))]
 use pqvcs_cli_test_support::git::{colocated_with_bare_origin, init_git};
 use pqvcs_cli_test_support::{

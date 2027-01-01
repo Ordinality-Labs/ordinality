@@ -41,7 +41,7 @@ pub struct SharedTemplateCache {
 
 impl SharedTemplateCache {
     /// Returns the process-wide shared template cache rooted under
-    /// [`pqvcs_cli::test_tmp::temp_root`], scoped by `NEXTEST_RUN_ID` or the
+    /// [`pqvcs_cli_core::test_tmp::temp_root`], scoped by `NEXTEST_RUN_ID` or the
     /// current test executable fingerprint.
     pub fn global() -> &'static Self {
         GLOBAL_CACHE.get_or_init(|| {
@@ -49,7 +49,7 @@ impl SharedTemplateCache {
                 std::env::var_os("NEXTEST_RUN_ID").as_deref(),
                 std::env::current_exe().ok().as_deref(),
             );
-            let preferred_root = pqvcs_cli::test_tmp::temp_root().join(CACHE_SUBDIR);
+            let preferred_root = pqvcs_cli_core::test_tmp::temp_root().join(CACHE_SUBDIR);
             Self::open_at(preferred_root, &scope).unwrap_or_else(|_| {
                 let fallback_root = std::env::temp_dir().join(CACHE_SUBDIR);
                 Self::open_at(fallback_root, &scope)
@@ -63,7 +63,7 @@ impl SharedTemplateCache {
     /// stale unlocked sibling run scopes.
     pub fn open_at(cache_root: PathBuf, scope: &str) -> io::Result<Self> {
         validate_key("run scope", scope);
-        pqvcs_cli::register_runtime_hooks();
+        crate::register_runtime_hooks();
         fs::create_dir_all(&cache_root)?;
 
         let lock_path = cache_root.join(format!("{scope}.lock"));

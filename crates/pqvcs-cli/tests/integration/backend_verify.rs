@@ -1,10 +1,10 @@
 //! Signature-dependent `ord verify` regression tests.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
-use pqvcs_cli::commands::verify::Summary;
 use pqvcs_cli::keys::{ensure_signer_file, signer_path, Signer};
-use pqvcs_cli::CliError;
+use pqvcs_cli::{commands::verify::Summary, CliError};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;

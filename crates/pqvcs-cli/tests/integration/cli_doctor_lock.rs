@@ -1,11 +1,11 @@
 //! Integration tests for `ord doctor` lock holder diagnostics and self-healing
 //! `.ord/lock` recovery in primary and secondary workspaces.
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli_test_support::{assert_ok, snapshot_tree, OrdHarness};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 
 const BRIDGE_INDEX_LOCK_CONTENT: &[u8] = b"ord-index-lock/v1\npid = 999999\nsequence = 1\n";
 

@@ -1,5 +1,6 @@
 //! Integration tests for run-scoped agent checkpoints, rollback, and bounded undo.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::process::Output;

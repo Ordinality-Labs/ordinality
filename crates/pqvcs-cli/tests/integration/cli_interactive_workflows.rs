@@ -1,9 +1,9 @@
 //! Integration tests for interactive rebase, enhanced hunk selection,
 //! and shell completions + `clap_mangen` man pages.
 
-use std::fs;
-use std::io::Cursor;
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::path::PathBuf;
+use std::{fs, io::Cursor};
 
 use pqvcs_cli::commands::restore::{restore_with_terminal_and_input_for_test, RestoreArgs};
 use pqvcs_cli::commands::RunContext;

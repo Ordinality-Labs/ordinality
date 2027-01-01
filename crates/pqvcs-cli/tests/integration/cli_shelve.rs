@@ -1,5 +1,6 @@
 //! End-to-end CLI integration tests for `ord shelve {push, list, show, apply, pop, drop}`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 mod styling;
 
 use std::fs;

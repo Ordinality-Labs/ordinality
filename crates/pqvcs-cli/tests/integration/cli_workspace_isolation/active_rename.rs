@@ -2,7 +2,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use pqvcs_cli_test_support::git::{colocated_repo, ok_ord_in_process, ok_ord_in_process_in};
+use crate::in_process_runner::{ok_ord_in_process, ok_ord_in_process_in};
+use pqvcs_cli_test_support::git::colocated_repo;
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 use super::canonical_root;
