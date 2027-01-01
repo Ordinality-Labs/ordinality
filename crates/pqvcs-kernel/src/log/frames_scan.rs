@@ -19,10 +19,10 @@ use super::frames_resume::{refill_chunk_buf, RawFrameSpan, PARALLEL_PROCESS_THRE
 /// Target chunk size for zero-copy sequential log scans (2 MiB).
 const SCAN_CHUNK_BYTES: usize = 2 * 1024 * 1024;
 
-/// Minimum batch bytes before fanning out CRC32C verification across worker
-/// threads. Below 1 MiB, single-threaded hardware CRC32C (~14 GiB/s) finishes
-/// faster than waking worker threads.
-const PARALLEL_CRC_MIN_BYTES: usize = 1024 * 1024;
+/// Minimum remaining bytes before two-pass chunked parallel scan (above 1 MiB extents).
+const PARALLEL_CRC_MIN_BYTES: usize = 2 * 1024 * 1024;
+/// Minimum batch bytes inside a `SCAN_CHUNK_BYTES` chunk before fanning out.
+const PARALLEL_CRC_BATCH_MIN_BYTES: usize = 1024 * 1024;
 
 thread_local! {
     /// Reusable chunk read buffer to avoid repeated >128 KiB `mmap`/`munmap`
@@ -30,12 +30,12 @@ thread_local! {
     static SCAN_CHUNK_BUF: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
 }
 
-struct ScanBufGuard {
-    buf: Vec<u8>,
+pub(super) struct ScanBufGuard {
+    pub(super) buf: Vec<u8>,
 }
 
 impl ScanBufGuard {
-    fn take() -> Self {
+    pub(super) fn take() -> Self {
         let buf = SCAN_CHUNK_BUF.with(Cell::take);
         Self { buf }
     }
@@ -206,7 +206,7 @@ fn shrink_oversized_chunk_buf(buf: &mut Vec<u8>, buf_cursor: &mut usize, buf_len
 }
 
 fn scan_batch_workers(frame_count: usize, batch_bytes: usize) -> usize {
-    if frame_count >= PARALLEL_PROCESS_THRESHOLD && batch_bytes >= PARALLEL_CRC_MIN_BYTES {
+    if frame_count >= PARALLEL_PROCESS_THRESHOLD && batch_bytes >= PARALLEL_CRC_BATCH_MIN_BYTES {
         crate::store::worker_budget(frame_count)
     } else {
         1
