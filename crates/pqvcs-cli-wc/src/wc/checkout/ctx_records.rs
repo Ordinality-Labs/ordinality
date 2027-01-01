@@ -14,8 +14,6 @@ use pqvcs_kernel::history::EntryKind;
 #[cfg(unix)]
 use rustix::fs::{statat, symlinkat, unlinkat, AtFlags, FileType};
 
-#[cfg(unix)]
-use crate::wc::state::WcFingerprint;
 use crate::wc::state::{self, Entry, PathState, WcRecord};
 #[cfg(not(any(target_os = "linux", windows)))]
 use crate::wc::state::{fingerprint_of_metadata, mtime_ns};
@@ -33,8 +31,8 @@ use super::path_helpers::{
     os_name, remove_entry, split_last,
 };
 use super::staging::PreparedWrite;
-#[cfg(windows)]
-use super::staging::WindowsRecordMetadata;
+#[cfg(any(unix, windows))]
+use super::staging::RecordMetadata;
 use super::sync::PendingSync;
 #[cfg(test)]
 use super::test_probes::legacy_drop;
@@ -148,7 +146,7 @@ impl<'a> Ctx<'a> {
         self.set_record_with_metadata(
             path,
             state,
-            #[cfg(windows)]
+            #[cfg(any(unix, windows))]
             None,
         );
     }
@@ -157,55 +155,57 @@ impl<'a> Ctx<'a> {
         &mut self,
         path: &[u8],
         state: PathState,
-        #[cfg(windows)] captured: Option<WindowsRecordMetadata>,
+        #[cfg(any(unix, windows))] captured: Option<RecordMetadata>,
     ) {
         let (size, mtime, fingerprint) = if matches!(&state, PathState::Unmaterialized { .. }) {
             (0, 0, None)
         } else {
             #[cfg(unix)]
             {
-                let (parent, name) = split_last(path);
-                let root = self.repo.root();
-                match os_name(name) {
-                    Some(name_os) => match self.dir_cache.resolve(root, parent) {
-                        Ok(DirLookup::Dir(parent_fd)) => {
-                            match statat(parent_fd, name_os, AtFlags::SYMLINK_NOFOLLOW) {
-                                Ok(st) => {
-                                    #[allow(clippy::unnecessary_cast)]
-                                    let fp = (FileType::from_raw_mode(st.st_mode as _)
-                                        == FileType::RegularFile)
-                                        .then(|| {
-                                            let f = dir_cache::FileFingerprint::from_stat(&st);
-                                            WcFingerprint::Unix {
-                                                dev: f.dev,
-                                                ino: f.ino,
-                                                ctime_ns: f.ctime_ns,
-                                                mode: f.mode,
-                                            }
-                                        });
-                                    (
-                                        u64::try_from(st.st_size).unwrap_or(0),
-                                        dir_cache::stat_mtime_ns(&st),
-                                        fp,
-                                    )
+                if let Some(meta) = captured {
+                    dir_cache::note_unix_set_record_captured_hit();
+                    meta
+                } else {
+                    dir_cache::note_unix_set_record_stat();
+                    let (parent, name) = split_last(path);
+                    let root = self.repo.root();
+                    match os_name(name) {
+                        Some(name_os) => match self.dir_cache.resolve(root, parent) {
+                            Ok(DirLookup::Dir(parent_fd)) => {
+                                match statat(parent_fd, name_os, AtFlags::SYMLINK_NOFOLLOW) {
+                                    Ok(st) => {
+                                        #[allow(clippy::unnecessary_cast)]
+                                        if FileType::from_raw_mode(st.st_mode as _)
+                                            == FileType::RegularFile
+                                        {
+                                            dir_cache::FileFingerprint::from_stat(&st)
+                                                .to_record_metadata()
+                                        } else {
+                                            (
+                                                u64::try_from(st.st_size).unwrap_or(0),
+                                                dir_cache::stat_mtime_ns(&st),
+                                                None,
+                                            )
+                                        }
+                                    }
+                                    Err(_) => (0, 0, None),
                                 }
-                                Err(_) => (0, 0, None),
                             }
-                        }
-                        #[cfg(not(target_os = "linux"))]
-                        Ok(DirLookup::SearchOnly) => abs_path(root, path)
-                            .and_then(|a| fs::symlink_metadata(a).ok())
-                            .map_or((0, 0, None), |m| {
-                                let fp = m
-                                    .file_type()
-                                    .is_file()
-                                    .then(|| fingerprint_of_metadata(&m))
-                                    .flatten();
-                                (m.len(), mtime_ns(&m), fp)
-                            }),
-                        _ => (0, 0, None),
-                    },
-                    None => (0, 0, None),
+                            #[cfg(not(target_os = "linux"))]
+                            Ok(DirLookup::SearchOnly) => abs_path(root, path)
+                                .and_then(|a| fs::symlink_metadata(a).ok())
+                                .map_or((0, 0, None), |m| {
+                                    let fp = m
+                                        .file_type()
+                                        .is_file()
+                                        .then(|| fingerprint_of_metadata(&m))
+                                        .flatten();
+                                    (m.len(), mtime_ns(&m), fp)
+                                }),
+                            _ => (0, 0, None),
+                        },
+                        None => (0, 0, None),
+                    }
                 }
             }
             #[cfg(windows)]
@@ -287,13 +287,20 @@ impl<'a> Ctx<'a> {
             }
             return;
         };
-        self.set_record(
+        #[cfg(any(unix, windows))]
+        let captured = self.prepass_files.get(path).and_then(|pf| {
+            matches!(&pf.disk, Disk::File { content: Some(id), .. } if *id == disk)
+                .then(|| pf.fingerprint.to_record_metadata())
+        });
+        self.set_record_with_metadata(
             path,
             PathState::Pending {
                 wanted: wanted.cloned(),
                 disk,
                 reason: reason.to_vec(),
             },
+            #[cfg(any(unix, windows))]
+            captured,
         );
         self.report.pending.push(path.to_vec());
     }
