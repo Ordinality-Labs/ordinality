@@ -100,7 +100,7 @@ use self::marker::{remove_marker, write_marker, Marker, MarkerDirty};
 use self::path_helpers::dirs_of;
 #[cfg(not(target_os = "linux"))]
 use self::path_helpers::is_dir_link;
-#[cfg(any(unix, test))]
+#[cfg(unix)]
 pub(crate) use self::path_helpers::os_name;
 #[cfg(all(test, unix))]
 use self::path_helpers::os_name_for_unix;
