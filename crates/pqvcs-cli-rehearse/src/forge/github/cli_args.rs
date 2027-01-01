@@ -299,7 +299,8 @@ pub(crate) fn build_review_args(target: &ForgeTarget, request: &ReviewRequest) -
     if let Some(thread_id) = request.unresolve.as_deref() {
         return build_graphql_thread_state_args(target, thread_id, false);
     }
-    if let (Some(path), Some(line)) = (request.path.as_deref(), request.line) {
+    let comments = request.resolved_comments();
+    if !comments.is_empty() {
         let mut args = vec!["api".to_owned()];
         if let Some(host) = target.host.as_deref() {
             args.push("--hostname".to_owned());
@@ -310,22 +311,29 @@ pub(crate) fn build_review_args(target: &ForgeTarget, request: &ReviewRequest) -
             ReviewAction::Comment => "COMMENT",
             ReviewAction::RequestChanges => "REQUEST_CHANGES",
         };
-        let body = request.body.as_deref().unwrap_or_default();
         args.extend([
             format!("repos/{}/pulls/{}/reviews", target.repo, request.number),
             "--method".to_owned(),
             "POST".to_owned(),
             "-f".to_owned(),
             format!("event={event}"),
-            "-f".to_owned(),
-            format!("comments[][path]={path}"),
-            "-F".to_owned(),
-            format!("comments[][line]={line}"),
-            "-f".to_owned(),
-            "comments[][side]=RIGHT".to_owned(),
-            "-f".to_owned(),
-            format!("comments[][body]={body}"),
         ]);
+        if let Some(body) = request.summary_body() {
+            args.push("-f".to_owned());
+            args.push(format!("body={body}"));
+        }
+        for comment in &comments {
+            args.extend([
+                "-f".to_owned(),
+                format!("comments[][path]={}", comment.path),
+                "-F".to_owned(),
+                format!("comments[][line]={}", comment.line),
+                "-f".to_owned(),
+                "comments[][side]=RIGHT".to_owned(),
+                "-f".to_owned(),
+                format!("comments[][body]={}", comment.body),
+            ]);
+        }
         return args;
     }
 
