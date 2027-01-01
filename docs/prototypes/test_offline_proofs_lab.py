@@ -199,7 +199,7 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
             assert interactive_counts["checkButtons"] == 5, interactive_counts
             assert interactive_counts["jsonButtons"] >= 8, interactive_counts
 
-            # 9. Verify shared OrdCliBuilders preconditions (missing trust anchors, AcwNotYetValid, undo confirmation/NeedsYes)
+            # 9. Verify shared OrdCliBuilders preconditions (missing trust anchors, ERR_ACW_NOT_YET_VALID, undo confirmation_required)
             precondition_checks = page.evaluate(
                 """() => ({
                     pccMaxBytes: window.OrdCliBuilders.PCC_MAX_BYTES,
@@ -212,12 +212,15 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
             )
             assert precondition_checks["pccMaxBytes"] == 268435456, precondition_checks
             assert precondition_checks["missingAnchors"]["exitCode"] == 1
+            assert precondition_checks["missingAnchors"]["code"] == "ERR_PCC_ACTION_SIGNATURE_INVALID"
+            assert precondition_checks["missingAnchors"]["field"] == "authorization.signature"
             assert "trust anchors are required" in precondition_checks["missingAnchors"]["hint"]
             assert precondition_checks["missingEvalTime"]["exitCode"] == 1
-            assert precondition_checks["missingEvalTime"]["code"] == "AcwNotYetValid"
+            assert precondition_checks["missingEvalTime"]["code"] == "ERR_ACW_NOT_YET_VALID"
+            assert precondition_checks["missingEvalTime"]["field"] == "warrant.not_before"
             assert precondition_checks["undoHuman"]["requiresConfirmation"] is True
             assert precondition_checks["undoJsonNoYes"]["exitCode"] == 1
-            assert precondition_checks["undoJsonNoYes"]["code"] == "NeedsYes"
+            assert precondition_checks["undoJsonNoYes"]["code"] == "confirmation_required"
             assert precondition_checks["undoJsonWithYes"]["status"] == "execute"
 
             browser.close()

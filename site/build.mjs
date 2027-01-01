@@ -525,9 +525,10 @@ const wfFixturesMarker = '/*__WORKFLOW_PROOF_FIXTURES__*/ {}';
 if (!siteJsSource.includes(wfFixturesMarker)) {
   throw new Error('site/site.js is missing the /*__WORKFLOW_PROOF_FIXTURES__*/ {} placeholder.');
 }
-const siteJsBundled = siteJsSource
+const siteJsWithoutEnvelope = siteJsSource
   .replace(fixturesMarker, () => JSON.stringify(tryFixtures))
   .replace(wfFixturesMarker, () => JSON.stringify(workflowProofFixtures));
+const siteJsBundled = `${read('../docs/prototypes/cli-envelope.js')}\n;\n${siteJsWithoutEnvelope}`;
 addStaticText('/assets/site.js', 'text/javascript', minifyJs(siteJsBundled, 'site.js'), assetUrls);
 addStaticText('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'), assetUrls);
 addStaticBinary('/assets/ordinality-logo.png', 'image/png', readFileSync(file('ordinality-logo.png')), assetUrls);
@@ -760,7 +761,7 @@ writeStandalonePrototypes({
   repo,
   docs,
   siteCssInlined,
-  siteJsBundled,
+  siteJsBundled: siteJsWithoutEnvelope,
   tryInitStatusHtml,
   tryInitDiffHtml,
   tryInitJsonPillHtml,

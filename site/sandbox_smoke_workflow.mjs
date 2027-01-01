@@ -175,11 +175,14 @@ export function runWorkflowSandboxSmoke({ loadPageIntoVm, MiniElement, MiniEvent
   assert.equal(verifiedEnv.schema, 'ordinality.cli.v1');
   assert.equal(verifiedEnv.command, 'proof verify');
   assert.equal(verifiedEnv.ok, true);
+  assert.equal(verifiedEnv.data.contract, 'pqvcs/read-only-verifier-contract/v1');
   assert.equal(verifiedEnv.data.accepted, true);
+  assert.equal(verifiedEnv.data.status, 'accepted');
   assert.equal(verifiedEnv.data.code, 'OK');
-  assert.ok('verifier_status' in verifiedEnv.data, 'Expected real CLI verifier_status field');
-  assert.equal('signature_profile' in verifiedEnv.data, false, 'Must not fabricate signature_profile key');
-  assert.equal('verified_offline' in verifiedEnv.data, false, 'Must not fabricate verified_offline key');
+  assert.ok(verifiedEnv.data.evidence && verifiedEnv.data.verifier_status && verifiedEnv.data.resource_budget && verifiedEnv.data.input);
+  for (const badKey of ['bundle', 'signature_profile', 'run_id', 'scope_match', 'verified_offline']) {
+    assert.equal(badKey in verifiedEnv.data, false, `Must not fabricate ${badKey} key`);
+  }
 
   strictBtn.click();
   assert.equal(strictBtn.getAttribute('aria-pressed'), 'true');
@@ -187,6 +190,7 @@ export function runWorkflowSandboxSmoke({ loadPageIntoVm, MiniElement, MiniEvent
   const strictEnv = JSON.parse(proofJson.textContent);
   assert.equal(strictEnv.schema, 'ordinality.cli.v1');
   assert.equal(strictEnv.ok, true);
+  assert.equal(strictEnv.data.contract, 'pqvcs/read-only-verifier-contract/v1');
   assert.notEqual(strictEnv.data.proof_digest, verifiedEnv.data.proof_digest);
   assert.equal('signature_profile' in strictEnv.data, false);
 
@@ -208,6 +212,7 @@ export function runWorkflowSandboxSmoke({ loadPageIntoVm, MiniElement, MiniEvent
   assert.equal(tamperEnv.error.accepted, false);
   assert.equal(tamperEnv.error.code, 'ERR_PCC_DIGEST_MISMATCH');
   assert.equal(tamperEnv.error.kind, 'proof_refused');
+  assert.equal(tamperEnv.error.next_action, 'supply-matching-bytes');
 
   // Scope mismatch updates Action Log, Offline Proofs, JSON preview, and proof card to Rejected (ERR_ACW_SCOPE)
   proofScopeBtn.click();
@@ -224,6 +229,10 @@ export function runWorkflowSandboxSmoke({ loadPageIntoVm, MiniElement, MiniEvent
   assert.equal(scopeEnv.error.accepted, false);
   assert.equal(scopeEnv.error.code, 'ERR_ACW_SCOPE');
   assert.equal(scopeEnv.error.kind, 'proof_refused');
+  assert.equal(scopeEnv.error.rule, 'canonical-path-coverage');
+  assert.ok(Array.isArray(scopeEnv.error.expected_scope));
+  assert.equal(scopeEnv.error.path, 'toolbar/Export.tsx');
+  assert.equal(scopeEnv.error.next_action, 'narrow-change-or-reissue');
 
   // Clicking the inline #wf-proof-verify button re-verifies in a single renderWorkflow() pass and focuses card Reset
   const beforeCardVerifyCount = renderCount;
