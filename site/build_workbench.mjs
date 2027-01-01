@@ -90,6 +90,7 @@ export const workbenchLazyChunks = {
     'view-agent-controls.js',
     'view-agent-cli.js',
     'view-agent-events.js',
+    'view-agent-evolog.js',
     'view-agent-ops.js'
   ],
   'view-trust-hosted': [

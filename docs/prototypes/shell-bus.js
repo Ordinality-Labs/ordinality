@@ -189,7 +189,7 @@
       opDiffBranchFilter: '',
       selectedEvologRev: '@',
       evologWcFilter: '',
-      focusedEvologRev: '',
+      focusedEvologRev: '', opDiffMode: 'op-diff', evologSnapRev: '', evologCompareRev: '',
       selectedBlameFile: blameKeys[0] || '',
       selectedBlameRev: '',
       blameSignerFilter: '',
