@@ -5,8 +5,9 @@
 //! zero network calls and zero external crate dependencies.
 
 use std::fs::{self, File};
-use std::io::Read;
 use std::path::Path;
+
+use pqvcs_kernel::regular_file::read_bounded_from_file;
 
 use crate::error::CliError;
 
@@ -58,16 +59,14 @@ impl Codeowners {
         };
         let path = repo_root.join(rel);
         let file = File::open(&path).map_err(|err| CliError::io(&path, err))?;
-        let mut bytes = Vec::new();
-        file.take(MAX_CODEOWNERS_BYTES.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .map_err(|err| CliError::io(&path, err))?;
-        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_CODEOWNERS_BYTES {
+        let Some(bytes) = read_bounded_from_file(file, None, MAX_CODEOWNERS_BYTES)
+            .map_err(|err| CliError::io(&path, err))?
+        else {
             return Err(CliError::corrupt_local_metadata(
                 &path,
                 "CODEOWNERS file exceeds maximum size of 4 MiB",
             ));
-        }
+        };
         let content = String::from_utf8_lossy(&bytes);
         Ok(Some(Self::parse(rel, &content)))
     }
