@@ -1221,12 +1221,13 @@ Runs the full local, read-only rehearsal pipeline in one in-memory session: inve
 
 Emits an advisory-only, digest-bound repair package for one conflicted candidate. Never modifies any branch, working copy, `.ord`, `.git`, ref, or remote.
 
-`ord rehearse package --candidate <rev> [--base <rev>] [--github <owner/repo>] [--forge [--remote <remote>] [--repo <repo>]] [--limit <n>] [--overlay-cap-mib <n>] [--group-size <n>] [--orders <n>] [--max-groups <n>] [--from-rehearsal <path>] [--check <cmd>]... [--output <path>] [--json]`
+`ord rehearse package --candidate <rev> [--base <rev>] [--github <owner/repo>] [--forge [--remote <remote>] [--repo <repo>]] [--limit <n>] [--overlay-cap-mib <n>] [--group-size <n>] [--orders <n>] [--max-groups <n>] [--from-rehearsal <path>] [--check <cmd>]... [--output <path>] [--resolution-bundle <path>] [--json]`
 
 - `--candidate <rev>` selects one conflicted candidate by exact name, `source:name`, short branch name (`refs/heads/<name>`), or pinned head. Refuses unavailable or conflict-free candidates.
 - When `--from-rehearsal <path>` is given, parses the saved `ord rehearse plan --json` (or `pairs --json`) output and re-verifies every pinned base head, base tree, and candidate head against the local repository before emitting; mismatched or stale inputs are refused.
 - `--check <cmd>` (repeatable) records caller-provided verification commands verbatim; no checks are invented or executed.
 - `--output <path>` writes the package to a file instead of stdout.
+- `--resolution-bundle <path>` reads matching local entries from `.ord/resolution-cache/` for the package's conflicted paths without mutating the repository, writes a companion `pqvcs/resolution-cache-bundle/v1` file to `<path>`, and records its SHA-384 digest as the optional `digests.resolution_bundle_sha384` field in `pqvcs/repair-package/v1`.
 - With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse package"`) whose `data.schema` is `pqvcs/repair-package/v1`.
 
 ### `ord rehearse pr` (deprecated)
