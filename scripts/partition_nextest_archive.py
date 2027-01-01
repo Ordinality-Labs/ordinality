@@ -16,6 +16,7 @@ import copy
 import io
 import json
 import os
+import posixpath
 import shutil
 import subprocess
 import sys
@@ -80,16 +81,28 @@ def find_zstd_binary() -> str | None:
     return None
 
 
-def _normalize_archive_rel(path: str) -> str:
-    cleaned = path.replace("\\", "/").lstrip("./")
-    return cleaned
+def _is_windows_drive_path(path: str) -> bool:
+    return len(path) >= 2 and path[0].isalpha() and path[1] == ":" and (len(path) == 2 or path[2] == "/")
 
 
-def _metadata_path_to_archive_rel(meta_path: str) -> str:
-    norm = _normalize_archive_rel(meta_path)
-    if norm.startswith("target/"):
-        return norm
-    return f"target/{norm}"
+def _normalize_meta_path(path: str) -> str:
+    cleaned = path[4:] if path.startswith("\\\\?\\") else path
+    return posixpath.normpath(cleaned.replace("\\", "/"))
+
+
+def _metadata_path_to_archive_rel(meta_path: str, target_directory: str | None = None) -> str:
+    norm_path = _normalize_meta_path(meta_path)
+    if target_directory:
+        norm_target = _normalize_meta_path(target_directory)
+        if norm_target and norm_target != ".":
+            prefix = norm_target if norm_target.endswith("/") else f"{norm_target}/"
+            is_win_drive = _is_windows_drive_path(norm_target)
+            matched = norm_path.lower().startswith(prefix.lower()) if is_win_drive else norm_path.startswith(prefix)
+            if matched:
+                return f"target/{norm_path[len(prefix):]}"
+    if norm_path.startswith("target/"):
+        return norm_path
+    return f"target/{norm_path.lstrip('/')}"
 
 
 def extract_archive(archive_path: Path, extract_dir: Path, *, zstd_bin: str | None = None) -> None:
@@ -147,8 +160,8 @@ def _write_tar_stream(
     unpacked_dir: Path,
     dropped_paths: set[str],
     filtered_metadata_bytes: bytes,
-) -> None:
-    """Stream all non-dropped files from `unpacked_dir` into `tf` with filtered binaries-metadata."""
+) -> int:
+    """Stream all non-dropped files from `unpacked_dir` into `tf` and return dropped file count."""
     all_entries: list[tuple[str, Path]] = []
     for root, dirs, files in os.walk(unpacked_dir):
         dirs.sort()
@@ -166,6 +179,7 @@ def _write_tar_stream(
 
     all_entries.sort(key=lambda item: item[0])
     wrote_metadata = False
+    dropped_count = 0
     for rel, full_path in all_entries:
         if rel == BINARIES_METADATA_REL:
             info = tarfile.TarInfo(name=rel)
@@ -175,6 +189,7 @@ def _write_tar_stream(
             wrote_metadata = True
             continue
         if rel in dropped_paths:
+            dropped_count += 1
             continue
         tf.add(full_path, arcname=rel, recursive=False)
 
@@ -183,6 +198,17 @@ def _write_tar_stream(
         info.size = len(filtered_metadata_bytes)
         info.mode = 0o644
         tf.addfile(info, io.BytesIO(filtered_metadata_bytes))
+    return dropped_count
+
+
+def _check_required_drops(
+    output_path: Path, dropped_paths: set[str], dropped_count: int, require_drops: bool
+) -> None:
+    if require_drops and dropped_count == 0:
+        raise PartitionArchiveError(
+            f"expected to drop test binaries from {output_path.name} "
+            f"({len(dropped_paths)} candidate path(s)), but skipped 0 files"
+        )
 
 
 def write_filtered_archive(
@@ -193,17 +219,19 @@ def write_filtered_archive(
     filtered_metadata_bytes: bytes,
     zstd_level: int,
     zstd_bin: str | None = None,
-) -> int:
-    """Write a filtered `.tar.zst` (or `.tar`) archive and return its byte size."""
+    require_drops: bool = False,
+) -> tuple[int, int]:
+    """Write a filtered `.tar.zst` (or `.tar`) archive and return `(size_bytes, dropped_file_count)`."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = output_path.with_name(f".{output_path.name}.tmp.{os.getpid()}")
 
     try:
         if output_path.suffix == ".tar":
             with tarfile.open(tmp_path, mode="w:") as tf:
-                _write_tar_stream(tf, unpacked_dir, dropped_paths, filtered_metadata_bytes)
+                dropped_count = _write_tar_stream(tf, unpacked_dir, dropped_paths, filtered_metadata_bytes)
+            _check_required_drops(output_path, dropped_paths, dropped_count, require_drops)
             os.replace(tmp_path, output_path)
-            return output_path.stat().st_size
+            return output_path.stat().st_size, dropped_count
 
         zstd_cmd = zstd_bin if zstd_bin is not None else find_zstd_binary()
         if zstd_cmd:
@@ -216,7 +244,7 @@ def write_filtered_archive(
             assert proc.stderr is not None
             try:
                 with tarfile.open(fileobj=proc.stdin, mode="w|") as tf:
-                    _write_tar_stream(tf, unpacked_dir, dropped_paths, filtered_metadata_bytes)
+                    dropped_count = _write_tar_stream(tf, unpacked_dir, dropped_paths, filtered_metadata_bytes)
             finally:
                 proc.stdin.close()
                 stderr_bytes = proc.stderr.read()
@@ -227,12 +255,14 @@ def write_filtered_archive(
                     f"zstd compression failed (exit {rc}) for {output_path}: "
                     f"{stderr_bytes.decode('utf-8', errors='replace').strip()}"
                 )
+            _check_required_drops(output_path, dropped_paths, dropped_count, require_drops)
             os.replace(tmp_path, output_path)
-            return output_path.stat().st_size
+            return output_path.stat().st_size, dropped_count
 
         tar_bin = shutil.which("tar")
         if not tar_bin:
             raise PartitionArchiveError("neither `zstd` nor `tar` is available to compress archive")
+        dropped_count = 0
         with tempfile.TemporaryDirectory(prefix="ord-shard-stage-") as stage_raw:
             stage_dir = Path(stage_raw)
             for root, dirs, files in os.walk(unpacked_dir):
@@ -243,6 +273,7 @@ def write_filtered_archive(
                     full_path = root_path / name
                     rel = full_path.relative_to(unpacked_dir).as_posix()
                     if rel in dropped_paths:
+                        dropped_count += 1
                         continue
                     dest = stage_dir / rel
                     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -253,6 +284,7 @@ def write_filtered_archive(
                             os.link(full_path, dest)
                         except OSError:
                             shutil.copy2(full_path, dest)
+            _check_required_drops(output_path, dropped_paths, dropped_count, require_drops)
             res = subprocess.run(
                 [tar_bin, "--zstd", "-cf", str(tmp_path), "-C", str(stage_dir), "."],
                 capture_output=True,
@@ -264,7 +296,7 @@ def write_filtered_archive(
                     f"tar --zstd failed (exit {res.returncode}) for {output_path}: {res.stderr.strip()}"
                 )
         os.replace(tmp_path, output_path)
-        return output_path.stat().st_size
+        return output_path.stat().st_size, dropped_count
     finally:
         if tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
@@ -319,16 +351,20 @@ def _index_archive_binaries(
     if not isinstance(rust_binaries, dict):
         raise PartitionArchiveError("binaries-metadata.json is missing `rust-binaries` object")
 
+    build_meta = metadata.get("rust-build-meta")
+    target_directory: str | None = None
+    if isinstance(build_meta, dict):
+        raw_target_dir = build_meta.get("target-directory")
+        if isinstance(raw_target_dir, str) and raw_target_dir.strip():
+            target_directory = raw_target_dir
     test_bin_paths: dict[str, str] = {}
     for binary_id, entry in rust_binaries.items():
         if not isinstance(entry, dict):
             continue
         raw_path = entry.get("binary-path")
         if isinstance(raw_path, str) and raw_path:
-            test_bin_paths[str(binary_id)] = _metadata_path_to_archive_rel(raw_path)
-
+            test_bin_paths[str(binary_id)] = _metadata_path_to_archive_rel(raw_path, target_directory)
     non_test_paths: dict[str, list[str]] = {}
-    build_meta = metadata.get("rust-build-meta")
     if isinstance(build_meta, dict):
         non_test = build_meta.get("non-test-binaries")
         if isinstance(non_test, dict):
@@ -338,10 +374,11 @@ def _index_archive_binaries(
                 for item in entries:
                     if not isinstance(item, dict):
                         continue
-                    name = item.get("name")
-                    raw_path = item.get("path")
+                    name, raw_path = item.get("name"), item.get("path")
                     if isinstance(name, str) and name and isinstance(raw_path, str) and raw_path:
-                        non_test_paths.setdefault(name, []).append(_metadata_path_to_archive_rel(raw_path))
+                        non_test_paths.setdefault(name, []).append(
+                            _metadata_path_to_archive_rel(raw_path, target_directory)
+                        )
     return test_bin_paths, non_test_paths
 
 
@@ -417,7 +454,7 @@ def partition_archive(
         all_test_paths = set(test_bin_paths.values())
         all_non_test_paths = {p for paths in non_test_paths.values() for p in paths}
 
-        prepared: list[tuple[ArchiveSliceSpec, Path, set[str], bytes, list[str]]] = []
+        prepared: list[tuple[ArchiveSliceSpec, Path, set[str], bytes, list[str], bool]] = []
         for sl in slices:
             kept_binary_ids = set(sl.binary_ids)
             if sl.packages_match:
@@ -444,8 +481,13 @@ def partition_archive(
                 )
 
             kept_paths: set[str] = set()
-            for bid in kept_binary_ids:
-                kept_paths.add(test_bin_paths[bid])
+            for bid in sorted(kept_binary_ids):
+                rel = test_bin_paths[bid]
+                if not (unpacked_dir / rel).is_file():
+                    raise PartitionArchiveError(
+                        f"{sl.section}[{sl.entry_id}] kept test binary `{bid}` missing on disk at {rel}"
+                    )
+                kept_paths.add(rel)
             for bin_name in required_bins:
                 for rel in non_test_paths[bin_name]:
                     if not (unpacked_dir / rel).is_file():
@@ -454,6 +496,8 @@ def partition_archive(
                         )
                     kept_paths.add(rel)
 
+            dropped_test_paths = all_test_paths - kept_paths
+            require_drops = bool(dropped_test_paths)
             dropped_candidates = (all_test_paths | all_non_test_paths) - kept_paths
             dropped_paths: set[str] = set()
             for rel in dropped_candidates:
@@ -474,10 +518,12 @@ def partition_archive(
                 extra_bins=sl.extra_bins,
                 packages_match=sl.packages_match,
             )
-            prepared.append((resolved_sl, out_path, dropped_paths, filtered_bytes, sorted(required_bins)))
+            prepared.append(
+                (resolved_sl, out_path, dropped_paths, filtered_bytes, sorted(required_bins), require_drops)
+            )
 
         max_workers = min(len(prepared), max(1, os.cpu_count() or 4))
-        sizes: dict[tuple[str, str], int] = {}
+        write_results: dict[tuple[str, str], tuple[int, int]] = {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
             future_map = {
                 pool.submit(
@@ -488,12 +534,13 @@ def partition_archive(
                     filtered_metadata_bytes=filtered_bytes,
                     zstd_level=zstd_level,
                     zstd_bin=zstd_bin,
+                    require_drops=require_drops,
                 ): (sl.section, sl.entry_id)
-                for sl, out_path, dropped_paths, filtered_bytes, _ in prepared
+                for sl, out_path, dropped_paths, filtered_bytes, _, require_drops in prepared
             }
             for fut in concurrent.futures.as_completed(future_map):
                 key = future_map[fut]
-                sizes[key] = fut.result()
+                write_results[key] = fut.result()
 
     manifest: dict[str, object] = {
         "schema_version": 1,
@@ -506,11 +553,13 @@ def partition_archive(
     shards_out: dict[str, object] = manifest["shards"]  # type: ignore[assignment]
     extra_out: dict[str, object] = manifest["extra_archives"]  # type: ignore[assignment]
 
-    for sl, out_path, _, _, packaged_bins in prepared:
+    for sl, out_path, _, _, packaged_bins, _ in prepared:
+        size_bytes, dropped_file_count = write_results[(sl.section, sl.entry_id)]
         target_map = shards_out if sl.section == "shards" else extra_out
         target_map[sl.entry_id] = {
             "archive_file": out_path.name,
-            "size_bytes": sizes[(sl.section, sl.entry_id)],
+            "size_bytes": size_bytes,
+            "dropped_file_count": dropped_file_count,
             "binary_ids": sorted(set(sl.binary_ids)),
             "packages": sorted(set(sl.packages)),
             "packaged_bins": packaged_bins,
@@ -727,7 +776,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     shards_info = manifest["shards"]
     assert isinstance(shards_info, dict)
     summary_parts = [
-        f"shard {sid}={info['size_bytes'] / (1024 * 1024):.1f}MiB ({len(info['binary_ids'])} test bins, {len(info['packaged_bins'])} aux bins)"
+        (
+            f"shard {sid}={info['size_bytes'] / (1024 * 1024):.1f}MiB "
+            f"({len(info['binary_ids'])} test bins, {len(info['packaged_bins'])} aux bins, "
+            f"{info['dropped_file_count']} dropped files)"
+        )
         for sid, info in sorted(shards_info.items())
     ]
     print(
