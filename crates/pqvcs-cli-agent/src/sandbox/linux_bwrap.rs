@@ -100,9 +100,9 @@ pub(super) fn spawn_bwrap(
         },
         None => PlatformGuard::TempDirs(temp_dirs),
     };
-    Ok(SandboxedChild {
+    Ok(SandboxedChild::from_std(
         child,
-        backend: SandboxBackend::LinuxBwrap,
+        SandboxBackend::LinuxBwrap,
         guard,
-    })
+    ))
 }

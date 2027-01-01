@@ -253,9 +253,5 @@ pub(crate) fn spawn(
         },
         None => super::PlatformGuard::TempDirs(vec![config.temp_dir.clone()]),
     };
-    Ok(super::SandboxedChild {
-        child,
-        backend,
-        guard,
-    })
+    Ok(super::SandboxedChild::from_std(child, backend, guard))
 }

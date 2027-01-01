@@ -424,7 +424,6 @@ pub(crate) fn wait_for_child_with_deadline(
 ) -> Result<ChildWaitOutcome, CliError> {
     loop {
         if let Some(status) = child
-            .child
             .try_wait()
             .map_err(|e| CliError::io(Path::new(program), e))?
         {
@@ -454,7 +453,6 @@ pub(crate) fn wait_for_child_with_deadline(
         .unwrap_or_else(Instant::now);
     loop {
         if let Some(status) = child
-            .child
             .try_wait()
             .map_err(|e| CliError::io(Path::new(program), e))?
         {
@@ -478,7 +476,6 @@ pub(crate) fn wait_for_child_with_deadline(
     // Grace period elapsed: escalate to SIGKILL / TerminateJobObject and reap.
     child.terminate_tree(true);
     let status = child
-        .child
         .wait()
         .map_err(|e| CliError::io(Path::new(program), e))?;
     Ok(ChildWaitOutcome {

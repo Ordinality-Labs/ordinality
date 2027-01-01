@@ -791,9 +791,5 @@ pub(crate) fn spawn(
         },
         None => PlatformGuard::TempDirs(temp_dirs),
     };
-    Ok(SandboxedChild {
-        child,
-        backend,
-        guard,
-    })
+    Ok(SandboxedChild::from_std(child, backend, guard))
 }
