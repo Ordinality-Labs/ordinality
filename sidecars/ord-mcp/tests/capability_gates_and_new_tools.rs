@@ -51,12 +51,14 @@ fn capability_gates_filter_tools_list_and_block_calls_without_spawning_ord() {
     #[cfg(not(unix))]
     let sentinel_ord = base.join("nonexistent-ord-binary");
 
+    let full_catalog_len = ord_mcp::tools::catalog().len();
+
     // 1. --read-only omits all mutating tools and blocks mutating tools/call.
     {
         let mut mcp = McpSession::spawn_with_args(&sentinel_ord, &repo, &["--read-only"], &[]);
         let tools = list_tools(&mut mcp, 1);
         assert!(!tools.is_empty());
-        assert!(tools.len() < 70);
+        assert!(tools.len() < full_catalog_len);
         for tool in &tools {
             assert_eq!(
                 tool["annotations"]["readOnlyHint"], true,
@@ -98,7 +100,7 @@ fn capability_gates_filter_tools_list_and_block_calls_without_spawning_ord() {
         let mut mcp = McpSession::spawn_with_args(&sentinel_ord, &repo, &["--local-only"], &[]);
         let tools = list_tools(&mut mcp, 1);
         assert!(!tools.is_empty());
-        assert!(tools.len() < 70);
+        assert!(tools.len() < full_catalog_len);
         for tool in &tools {
             assert_eq!(
                 tool["annotations"]["openWorldHint"], false,
