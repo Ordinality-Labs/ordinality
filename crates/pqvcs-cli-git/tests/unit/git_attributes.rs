@@ -56,6 +56,9 @@ pub(crate) fn config(autocrlf: AutoCrlf, eol: Eol) -> GitConfig {
         branch_remotes: std::collections::BTreeMap::new(),
         branch_merges: std::collections::BTreeMap::new(),
         remote_fetches: std::collections::BTreeMap::new(),
+        remote_urls: std::collections::BTreeMap::new(),
+        remote_push_urls: std::collections::BTreeMap::new(),
+        has_url_rewrites: false,
     }
 }
 

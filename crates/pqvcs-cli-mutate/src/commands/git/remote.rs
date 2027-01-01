@@ -8,12 +8,15 @@ use pqvcs_kernel::clock::{Clock, SystemClock};
 
 use super::super::RunContext;
 use super::clone_pull::validate_git_arg;
-use super::{find_checked_git, json_output, open_write};
+use super::{find_checked_git, find_checked_git_with_config, json_output, open_write};
 use crate::display::escape;
 use crate::git::binary::Git;
 use crate::keys::ensure_key_store_outside_repo;
 use crate::repo::LockMode;
 use crate::CliError;
+
+mod parse;
+use self::parse::{parse_show_remote_urls, remotes_from_config};
 
 /// Arguments of `ord git remote`.
 #[derive(Debug, Default)]
@@ -152,10 +155,13 @@ fn list_remotes(ctx: &RunContext, json_cmd: &str) -> Result<(), CliError> {
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
-    let git = find_checked_git(&repo, "remote")?;
+    let (git, cfg) = find_checked_git_with_config(&repo, "remote")?;
     drop(repo);
 
-    let remotes = query_remotes(&git)?;
+    let remotes = match remotes_from_config(&git, &cfg) {
+        Some(remotes) => remotes,
+        None => query_remotes(&git)?,
+    };
     if ctx.is_json() {
         let out = json_output::format_remote_list_json(json_cmd, &remotes);
         return super::super::save::write_stdout(ctx, &out);
@@ -204,10 +210,7 @@ fn show_remote(args: &RemoteShowArgs, ctx: &RunContext) -> Result<(), CliError> 
     let raw = git.run(&git_args, b"")?;
     let text = String::from_utf8_lossy(&raw).into_owned();
     if ctx.is_json() {
-        let remotes = query_remotes(&git)?;
-        let matched = remotes.into_iter().find(|r| r.name == args.name);
-        let fetch_url = matched.as_ref().and_then(|r| r.fetch_url.as_deref());
-        let push_url = matched.as_ref().and_then(|r| r.push_url.as_deref());
+        let (fetch_url, push_url) = parse_show_remote_urls(&text);
         let out = json_output::format_remote_show_json(&args.name, fetch_url, push_url, &text);
         return super::super::save::write_stdout(ctx, &out);
     }

@@ -22,8 +22,8 @@ mod path_helpers;
 mod warm_cache;
 
 use self::parse::{
-    ascii_lower, filter_bool_driver, is_filter_command_key, parse_entry_bool, parse_eol,
-    parse_object_format, parse_ref_storage, subsection_key,
+    apply_remote_and_branch_entry, ascii_lower, filter_bool_driver, is_filter_command_key,
+    parse_entry_bool, parse_eol, parse_object_format, parse_ref_storage,
 };
 #[doc(hidden)]
 pub use self::parse::{parse_bool, parse_entry_autocrlf};
@@ -141,6 +141,15 @@ pub struct GitConfig {
     /// Configured `remote.<name>.fetch` refspec lists in precedence order, keyed
     /// by case-sensitive remote name.
     pub remote_fetches: BTreeMap<Vec<u8>, Vec<Vec<u8>>>,
+    /// Configured `remote.<name>.url` values (last non-empty value wins), keyed
+    /// by case-sensitive remote name.
+    pub remote_urls: BTreeMap<Vec<u8>, Vec<u8>>,
+    /// Configured `remote.<name>.pushurl` values (last non-empty value wins),
+    /// keyed by case-sensitive remote name.
+    pub remote_push_urls: BTreeMap<Vec<u8>, Vec<u8>>,
+    /// Whether any `url.<base>.insteadOf` or `url.<base>.pushInsteadOf` entry
+    /// is present in effective Git configuration.
+    pub has_url_rewrites: bool,
 }
 
 impl GitConfig {
@@ -626,39 +635,12 @@ pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> 
         branch_remotes: BTreeMap::new(),
         branch_merges: BTreeMap::new(),
         remote_fetches: BTreeMap::new(),
+        remote_urls: BTreeMap::new(),
+        remote_push_urls: BTreeMap::new(),
+        has_url_rewrites: false,
     };
     for entry in entries {
-        if let Some(branch) = subsection_key(&entry.key, b"branch.", b".remote") {
-            if entry.has_value && !entry.value.is_empty() {
-                config
-                    .branch_remotes
-                    .insert(branch.to_vec(), entry.value.clone());
-            } else {
-                config.branch_remotes.remove(branch);
-            }
-            continue;
-        }
-        if let Some(branch) = subsection_key(&entry.key, b"branch.", b".merge") {
-            if entry.has_value && !entry.value.is_empty() {
-                config
-                    .branch_merges
-                    .insert(branch.to_vec(), entry.value.clone());
-            } else {
-                config.branch_merges.remove(branch);
-            }
-            continue;
-        }
-        if let Some(remote) = subsection_key(&entry.key, b"remote.", b".fetch") {
-            if entry.has_value && !entry.value.is_empty() {
-                config
-                    .remote_fetches
-                    .entry(remote.to_vec())
-                    .or_default()
-                    .push(entry.value.clone());
-            } else {
-                // An empty `remote.<name>.fetch` entry resets the refspec list.
-                config.remote_fetches.remove(remote);
-            }
+        if apply_remote_and_branch_entry(&mut config, entry) {
             continue;
         }
         if is_filter_command_key(&entry.key) {
