@@ -25,10 +25,12 @@ use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
 mod support;
-use support::{compute_checkpoint_git_state, render_summary, write_summary_json};
+pub(super) use support::blocker_diagnostic_texts;
+use support::{
+    compute_checkpoint_git_state, render_summary, write_blocker_lines, write_summary_json,
+};
 
 use super::gc::guard::in_agent_env;
-use super::log::hex_prefix;
 use super::orphan::{self, OrphanItem};
 use super::{open_index_read_only, open_index_write, RunContext};
 use crate::error::CliError;
@@ -68,6 +70,8 @@ pub struct OpAbandonSummary {
     pub oplog_bytes_after: u64,
     /// Whether default safety guards would block a non-`--force` run.
     pub guard_blocked: bool,
+    /// Structured safety-guard blockers detected for this compaction range.
+    pub(crate) blockers: OpAbandonBlockers,
 }
 
 /// Selector describing which prefix of `.ord/oplog` to abandon.
@@ -78,13 +82,18 @@ pub(crate) enum AbandonSelector {
     Keep(usize),
 }
 
-struct Blockers {
-    open_runs: Vec<Vec<u8>>,
-    active_stashes: Vec<ObjectId>,
-    orphans: Vec<OrphanItem>,
+/// Structured safety-guard blockers detected for `ord op abandon`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct OpAbandonBlockers {
+    /// Open agent run IDs whose `RUN_START` lies in the pruned prefix.
+    pub open_runs: Vec<Vec<u8>>,
+    /// Active stash push `Op_ID`s whose `STASH_PUSH` lies in the pruned prefix.
+    pub active_stashes: Vec<ObjectId>,
+    /// Blocking orphan items reported by the read-only orphan scanner.
+    pub orphans: Vec<OrphanItem>,
 }
 
-impl Blockers {
+impl OpAbandonBlockers {
     fn is_empty(&self) -> bool {
         self.open_runs.is_empty() && self.active_stashes.is_empty() && self.orphans.is_empty()
     }
@@ -186,6 +195,7 @@ pub(crate) fn abandon_ops_in_repo(
             oplog_bytes_before,
             oplog_bytes_after: oplog_bytes_before,
             guard_blocked: false,
+            blockers: OpAbandonBlockers::default(),
         });
     }
 
@@ -200,6 +210,7 @@ pub(crate) fn abandon_ops_in_repo(
             oplog_bytes_before,
             oplog_bytes_after: oplog_bytes_before,
             guard_blocked: false,
+            blockers: OpAbandonBlockers::default(),
         });
     }
 
@@ -220,6 +231,7 @@ pub(crate) fn abandon_ops_in_repo(
             oplog_bytes_before,
             oplog_bytes_after: oplog_bytes_before,
             guard_blocked,
+            blockers,
         });
     }
 
@@ -248,6 +260,7 @@ pub(crate) fn abandon_ops_in_repo(
         oplog_bytes_before,
         oplog_bytes_after,
         guard_blocked,
+        blockers,
     })
 }
 
@@ -320,7 +333,7 @@ fn detect_blockers(
     idx: &OpIndex,
     prior: Option<&OpCheckpointState>,
     cutoff: usize,
-) -> Result<Blockers, CliError> {
+) -> Result<OpAbandonBlockers, CliError> {
     let ops = idx.ops();
     // 1. Open agent runs whose RUN_START lies in `0..cutoff` (or prior checkpoint).
     let mut run_starts: BTreeMap<Vec<u8>, (ObjectId, bool)> = BTreeMap::new();
@@ -392,46 +405,23 @@ fn detect_blockers(
         .cloned()
         .collect();
 
-    Ok(Blockers {
+    Ok(OpAbandonBlockers {
         open_runs,
         active_stashes,
         orphans,
     })
 }
 
-fn format_blockers(blockers: &Blockers) -> String {
+pub(super) fn format_blockers(blockers: &OpAbandonBlockers) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
         "op abandon refused: pruned range is required by active repository state"
     );
-    for run_id in &blockers.open_runs {
-        let short = hex_prefix(run_id, 12);
-        let _ = writeln!(
-            out,
-            "  - [open agent run] run {short}: still open in the pruned range (close with 'ord agent close {short}')"
-        );
-    }
-    for stash_op in &blockers.active_stashes {
-        let short = hex_prefix(stash_op.digest(), 12);
-        let _ = writeln!(
-            out,
-            "  - [active stash] stash op {short}: pushed in the pruned range (pop or drop with 'ord stash pop' / 'ord stash drop')"
-        );
-    }
-    for item in &blockers.orphans {
-        let _ = writeln!(
-            out,
-            "  - [{}] {}: {}",
-            item.class.label(),
-            item.id,
-            item.summary
-        );
-        let _ = writeln!(out, "    next: {}", item.recovery.next_line());
-    }
+    write_blocker_lines(&mut out, blockers);
     let _ = write!(
         out,
-        "next: resolve the item(s) above, or re-run 'ord op abandon --force' outside an agent run"
+        "next: resolve the item(s) above, or re-run 'ord op abandon <RANGE> --force' (or '--before <DATE>' / '--keep <COUNT>') outside an agent run"
     );
     out
 }
