@@ -28,6 +28,13 @@ pub(crate) fn agent_git_prefix_args(name: &str, extra_envs: &[&str]) -> Vec<OsSt
         OsString::from("--hours"),
         OsString::from("1"),
     ];
+    // Git for Windows's `sanitize_stdfds()` unconditionally opens `NUL`
+    // (`\Device\Null`) read-write on startup, which Windows AppContainer
+    // denies with `ERROR_ACCESS_DENIED`. Linux and macOS still run these
+    // Git-import integration tests inside their OS sandboxes, while Windows
+    // AppContainer isolation is covered by `pqvcs-cli-agent`'s native tests.
+    #[cfg(windows)]
+    args.push(OsString::from("--sandbox=off"));
     for var in agent_git_allow_env(extra_envs) {
         args.push(OsString::from(format!("--allow-env={var}")));
     }

@@ -362,6 +362,32 @@ pub(crate) fn build_windows_command_line_utf16(
     Ok(cmdline)
 }
 
+/// Builds a NUL-terminated UTF-16 `cmd.exe /D /C "<batch> <args...>"` command
+/// line for launching `.bat`/`.cmd` shims under `CreateProcessW`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn build_windows_batch_command_line_utf16(
+    comspec: &[u16],
+    batch: &[u16],
+    args: &[Vec<u16>],
+) -> Result<Vec<u16>, CliError> {
+    let mut inner = build_windows_command_line_utf16(batch, args)?;
+    if inner.last() == Some(&0) {
+        inner.pop();
+    }
+    let d_flag: Vec<u16> = "/D".encode_utf16().collect();
+    let c_flag: Vec<u16> = "/C".encode_utf16().collect();
+    let mut cmdline = build_windows_command_line_utf16(comspec, &[d_flag, c_flag])?;
+    if cmdline.last() == Some(&0) {
+        cmdline.pop();
+    }
+    cmdline.push(b' ' as u16);
+    cmdline.push(b'"' as u16);
+    cmdline.extend_from_slice(&inner);
+    cmdline.push(b'"' as u16);
+    cmdline.push(0);
+    Ok(cmdline)
+}
+
 /// Encodes `KEY=VALUE` pairs as a sorted, double-NUL-terminated UTF-16
 /// environment block for `CreateProcessW` with `CREATE_UNICODE_ENVIRONMENT`.
 #[cfg_attr(not(windows), allow(dead_code))]

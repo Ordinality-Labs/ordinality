@@ -11,9 +11,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
 
 use pqvcs_cli_core::prefs::{NetworkPolicy, SandboxMode};
-use windows_sys::Win32::Foundation::{
-    LocalFree, ERROR_SUCCESS, GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ, HLOCAL, S_OK,
-};
+use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS, HLOCAL, S_OK};
 use windows_sys::Win32::Security::Authorization::{
     GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW, DENY_ACCESS, EXPLICIT_ACCESS_W,
     GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, REVOKE_ACCESS, SE_FILE_OBJECT, TRUSTEE_IS_SID,
@@ -27,6 +25,9 @@ use windows_sys::Win32::Security::{
     WinCapabilityPrivateNetworkClientServerSid, ACL, CONTAINER_INHERIT_ACE,
     DACL_SECURITY_INFORMATION, OBJECT_INHERIT_ACE, PSECURITY_DESCRIPTOR, PSID,
     SECURITY_MAX_SID_SIZE, WELL_KNOWN_SID_TYPE,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
 };
 
 use super::super::env::windows_path_is_within;
@@ -204,15 +205,20 @@ pub(super) fn apply_appcontainer_acl(path: &Path, sid: &Sid, mode: AclMode) -> i
     let _sd_guard = LocalBuf::new(sd_raw, "GetNamedSecurityInfoW")?;
 
     let (access_mask, access_mode) = match mode {
-        AclMode::GrantReadWrite => (GENERIC_ALL, GRANT_ACCESS),
-        AclMode::GrantReadExecute => (GENERIC_READ | GENERIC_EXECUTE, GRANT_ACCESS),
-        AclMode::DenyAll => (GENERIC_ALL, DENY_ACCESS),
+        AclMode::GrantReadWrite => (FILE_ALL_ACCESS, GRANT_ACCESS),
+        AclMode::GrantReadExecute => (FILE_GENERIC_READ | FILE_GENERIC_EXECUTE, GRANT_ACCESS),
+        AclMode::DenyAll => (FILE_ALL_ACCESS, DENY_ACCESS),
         AclMode::Revoke => (0, REVOKE_ACCESS),
+    };
+    let inheritance = if path.is_dir() {
+        OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+    } else {
+        0
     };
     let ea = EXPLICIT_ACCESS_W {
         grfAccessPermissions: access_mask,
         grfAccessMode: access_mode,
-        grfInheritance: OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+        grfInheritance: inheritance,
         Trustee: TRUSTEE_W {
             pMultipleTrustee: ptr::null_mut(),
             MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,

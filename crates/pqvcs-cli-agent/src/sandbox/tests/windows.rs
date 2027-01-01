@@ -1,6 +1,27 @@
 use super::super::env::{
-    build_windows_command_line_utf16, build_windows_env_block_utf16, windows_path_is_within,
+    build_windows_batch_command_line_utf16, build_windows_command_line_utf16,
+    build_windows_env_block_utf16, windows_path_is_within,
 };
+
+#[test]
+fn windows_batch_command_line_wraps_inner_command_for_cmd_c() {
+    let to_u16 = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    let decode = |v: &[u16]| {
+        assert_eq!(v.last(), Some(&0));
+        String::from_utf16(&v[..v.len() - 1]).unwrap()
+    };
+
+    let cmd = build_windows_batch_command_line_utf16(
+        &to_u16(r"C:\Windows\System32\cmd.exe"),
+        &to_u16(r"C:\Users\runner\shim bin\ord-agent-shim.cmd"),
+        &[to_u16("alpha"), to_u16("beta gamma")],
+    )
+    .unwrap();
+    assert_eq!(
+        decode(&cmd),
+        r#"C:\Windows\System32\cmd.exe /D /C ""C:\Users\runner\shim bin\ord-agent-shim.cmd" alpha "beta gamma"""#
+    );
+}
 
 #[test]
 fn windows_command_line_quoting_handles_spaces_quotes_and_backslashes() {

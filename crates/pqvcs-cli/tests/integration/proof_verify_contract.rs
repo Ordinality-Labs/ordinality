@@ -238,16 +238,11 @@ fn proof_create_json_emits_refusal_json_for_warrant_window_and_delegation_failur
     let env_file = ord.dir().join("agent-env.txt");
     #[cfg(windows)]
     let agent = {
-        let script_path = ord.dir().join("dump-agent-env.cmd");
-        fs::write(
-            &script_path,
-            format!(
-                "@echo off\r\necho %ORD_AGENT_RUN%> \"{}\"\r\necho %ORD_AGENT_KEY%>> \"{}\"\r\n",
-                env_file.display(),
-                env_file.display(),
-            ),
-        )
-        .unwrap();
+        let cmd_script = format!(
+            "echo %ORD_AGENT_RUN%> \"{}\" & echo %ORD_AGENT_KEY%>> \"{}\"",
+            env_file.display(),
+            env_file.display(),
+        );
         ord.run([
             "agent",
             "--name",
@@ -257,7 +252,10 @@ fn proof_create_json_emits_refusal_json_for_warrant_window_and_delegation_failur
             "--allow-write",
             ord.dir().to_str().unwrap(),
             "--",
-            script_path.to_str().unwrap(),
+            "cmd",
+            "/D",
+            "/C",
+            &cmd_script,
         ])
     };
     #[cfg(not(windows))]

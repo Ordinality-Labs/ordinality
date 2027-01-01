@@ -41,8 +41,8 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::env::{
-    build_sandboxed_env_pairs_windows, build_windows_command_line_utf16,
-    build_windows_env_block_utf16,
+    build_sandboxed_env_pairs_windows, build_windows_batch_command_line_utf16,
+    build_windows_command_line_utf16, build_windows_env_block_utf16,
 };
 use super::proxy::AllowlistProxy;
 use super::{sandbox_unavailable, PlatformGuard, SandboxBackend, SandboxConfig, SandboxedChild};
@@ -426,15 +426,14 @@ fn prepare_windows_launch(
             .filter(|p| p.is_file())
             .or_else(|| crate::executable::find_on_path(OsStr::new("cmd.exe")))
             .unwrap_or_else(|| PathBuf::from(r"C:\Windows\System32\cmd.exe"));
-        let mut all_args = Vec::new();
-        all_args.push(to_wide_units(OsStr::new("/D"))?);
-        all_args.push(to_wide_units(OsStr::new("/C"))?);
-        all_args.push(to_wide_units(&exe_os)?);
+        let exe_units = to_wide_units(&exe_os)?;
+        let mut batch_args = Vec::new();
         for arg in cmd.get_args() {
-            all_args.push(to_wide_units(arg)?);
+            batch_args.push(to_wide_units(arg)?);
         }
         let comspec_units = to_wide_units(comspec.as_os_str())?;
-        let command_line = build_windows_command_line_utf16(&comspec_units, &all_args)?;
+        let command_line =
+            build_windows_batch_command_line_utf16(&comspec_units, &exe_units, &batch_args)?;
         let app_name = comspec
             .is_file()
             .then(|| to_wide_nul(comspec.as_os_str()))
@@ -709,15 +708,26 @@ pub(crate) fn spawn(
 
     // Best-effort read/execute ACL on user-owned child executables and batch
     // shims outside `%SystemRoot%` (e.g. test binaries, `.cmd` shims, or
-    // user-installed CLI tools), unless the path is explicitly denied. System
-    // binaries under `C:\Windows\System32` already grant `ALL APPLICATION PACKAGES` RX.
+    // user-installed CLI tools), plus their containing directory when outside
+    // `allowed_paths`, unless the path is explicitly denied. System binaries
+    // under `C:\Windows\System32` already grant `ALL APPLICATION PACKAGES` RX.
     for exe_path in &launch.exec_paths {
-        if !is_under_system_root(exe_path)
-            && !path_within_any(exe_path, &deny_targets)
+        if is_under_system_root(exe_path) || path_within_any(exe_path, &deny_targets) {
+            continue;
+        }
+        if !path_within_any(exe_path, &allowed_paths)
             && apply_appcontainer_acl(exe_path, &appcontainer_sid, AclMode::GrantReadExecute)
                 .is_ok()
         {
             guard.record_acl_path(exe_path);
+        }
+        if let Some(parent) = exe_path.parent()
+            && !is_under_system_root(parent)
+            && !path_within_any(parent, &allowed_paths)
+            && !path_within_any(parent, &deny_targets)
+            && apply_appcontainer_acl(parent, &appcontainer_sid, AclMode::GrantReadExecute).is_ok()
+        {
+            guard.record_acl_path(parent);
         }
     }
 
