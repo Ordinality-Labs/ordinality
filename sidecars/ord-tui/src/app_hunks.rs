@@ -744,6 +744,7 @@ impl App {
             }
             Action::CommandPalette => self.open_command_palette(),
             Action::AdHocCommand => self.open_adhoc_command_prompt(),
+            Action::SwitchTheme => self.open_theme_picker(),
             Action::OpenEditor => self.open_editor_for_selected_file(),
             other => self.dispatch_lifecycle_action(other),
         }

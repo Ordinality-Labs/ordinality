@@ -111,23 +111,9 @@ impl App {
                     }
                 }
             }
-            ActiveModal::Picker(mut picker) => match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => {
-                    self.set_info("canceled (no repository changes made)");
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    picker.move_down();
-                    self.modal = Some(ActiveModal::Picker(picker));
-                }
-                KeyCode::Up | KeyCode::Char('k') => {
-                    picker.move_up();
-                    self.modal = Some(ActiveModal::Picker(picker));
-                }
-                KeyCode::Enter => self.submit_picker(picker),
-                _ => {
-                    self.modal = Some(ActiveModal::Picker(picker));
-                }
-            },
+            ActiveModal::Picker(picker) => {
+                self.handle_picker_key(picker, key);
+            }
             ActiveModal::Confirm(mut confirm) => match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => {
                     self.confirm_max_scroll.set(None);
@@ -367,12 +353,10 @@ impl App {
 
     pub(crate) fn continue_switch_branch_after_status(&mut self, target: String) {
         if !self.status.changes.is_empty() {
-            self.modal = Some(ActiveModal::Picker(PickerModal {
-                title: " Working Copy Has Changes ".to_owned(),
-                subtitle: format!(
-                    "Choose how to handle uncommitted edits when switching to `{target}`:"
-                ),
-                items: vec![
+            self.modal = Some(ActiveModal::Picker(PickerModal::new(
+                " Working Copy Has Changes ",
+                format!("Choose how to handle uncommitted edits when switching to `{target}`:"),
+                vec![
                     PickerItem {
                         label: "Carry edits (--carry)".to_owned(),
                         detail: "Keep working-copy changes on the target branch".to_owned(),
@@ -384,9 +368,8 @@ impl App {
                         value: "discard".to_owned(),
                     },
                 ],
-                selected: 0,
-                action: PickerAction::SwitchDirtyStrategy { target },
-            }));
+                PickerAction::SwitchDirtyStrategy { target },
+            )));
         } else {
             self.preview_switch(target, false, false);
         }
@@ -595,6 +578,12 @@ impl App {
             | PickerAction::PushMode
             | PickerAction::PrCreateMode) => {
                 self.handle_remote_picker_submit(action, item.value);
+            }
+            PickerAction::SelectTheme => {
+                self.apply_theme_picker_selection(&item.value);
+            }
+            PickerAction::RunCommand => {
+                self.execute_picker_command(&item.value);
             }
             other => self.submit_lifecycle_or_ops_picker(other, item),
         }
