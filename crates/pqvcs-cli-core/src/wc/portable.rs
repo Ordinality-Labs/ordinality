@@ -660,72 +660,13 @@ fn components(path: &[u8]) -> Components<'_> {
     }
 }
 
-/// Collects the sorted, deduplicated direct child component names under
-/// `parent` from arena-backed [`FlatEntries`] using O(log N) binary-search
-/// jumps over deeper subtrees.
-fn collect_direct_children<'a>(
-    entries: &'a crate::wc::state::FlatEntries,
-    parent: &[u8],
-    out: &mut Vec<&'a [u8]>,
-) {
-    out.clear();
-    let (mut idx, end_idx, prefix_len) = if parent.is_empty() {
-        (0, entries.len(), 0usize)
-    } else {
-        let range = entries.descendant_indices(parent);
-        (range.start, range.end, parent.len().saturating_add(1))
-    };
+mod records;
+pub use records::{portability_warnings_for_added, portability_warnings_for_added_from_records};
 
-    while idx < end_idx {
-        let Some((key, _)) = entries.get_index(idx) else {
-            break;
-        };
-        let Some(rest) = key.get(prefix_len..) else {
-            break;
-        };
-        if let Some(slash) = rest.iter().position(|&b| b == b'/') {
-            if parent.is_empty() && slash == 0 {
-                out.push(b"");
-                if let Some(after_slash) = rest.get(1..) {
-                    let next_name = match after_slash.iter().position(|&b| b == b'/') {
-                        Some(next_slash) => after_slash.get(..next_slash).unwrap_or_default(),
-                        None => after_slash,
-                    };
-                    out.push(next_name);
-                }
-                idx = idx.saturating_add(1);
-                continue;
-            }
-            if let Some(name) = rest.get(..slash) {
-                out.push(name);
-            }
-            let child_end = prefix_len.saturating_add(slash);
-            if let Some(child_prefix) = key.get(..child_end) {
-                idx = entries.partition_point_after_prefix(
-                    child_prefix,
-                    idx.saturating_add(1),
-                    end_idx,
-                );
-            } else {
-                idx = idx.saturating_add(1);
-            }
-        } else {
-            out.push(rest);
-            idx = idx.saturating_add(1);
-        }
-    }
-
-    out.sort_unstable();
-    out.dedup();
-}
-
-/// Incremental Portability_Warnings for paths newly added in `entries`,
-/// inspecting only `added` and their direct siblings in `entries` without
-/// holding both `old` and `new` maps at once (Requirements 10.1, 10.2, 10.9).
-pub fn portability_warnings_for_added<'a>(
+fn portability_warnings_for_added_with<'a, 'b>(
     root: &Path,
     added: &[&'a [u8]],
-    entries: &crate::wc::state::FlatEntries,
+    mut collect_siblings: impl FnMut(&[u8], &mut Vec<&'b [u8]>),
 ) -> Vec<(&'a [u8], Problem)> {
     if added.is_empty() {
         return Vec::new();
@@ -747,9 +688,9 @@ pub fn portability_warnings_for_added<'a>(
 
     let mut losing_prefixes: HashSet<Vec<u8>> = HashSet::new();
     let mut seen_folded: HashSet<Vec<u8>> = HashSet::new();
-    let mut siblings: Vec<&[u8]> = Vec::new();
+    let mut siblings: Vec<&'b [u8]> = Vec::new();
     for parent in touched_parents {
-        collect_direct_children(entries, parent, &mut siblings);
+        collect_siblings(parent, &mut siblings);
         if siblings.len() < 2 {
             continue;
         }
