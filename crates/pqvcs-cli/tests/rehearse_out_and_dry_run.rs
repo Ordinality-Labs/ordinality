@@ -17,11 +17,13 @@ fn unique_temp_dir(label: &str) -> PathBuf {
 }
 
 fn ord_cmd(repo: &Path, key_dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_ord"))
+    Command::new(pqvcs_cli_test_support::binary())
         .current_dir(repo)
         .env("PQVCS_KEY_DIR", key_dir)
         .env("ORD_ALLOW_UNENCRYPTED_KEY", "1")
         .env("ORD_NO_UPDATE_CHECK", "1")
+        .env_remove("ORD_AGENT_RUN")
+        .env_remove("ORD_AGENT_KEY")
         .args(args)
         .output()
         .expect("spawn ord")
