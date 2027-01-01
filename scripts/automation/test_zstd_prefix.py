@@ -306,6 +306,35 @@ class ZstdPrefixTest(unittest.TestCase):
         self.assertFalse(ok_nopic)
         self.assertIn("pkg-config binary not found", msg_nopic)
 
+        # A successful probe exports the resolved executable so later CI steps do not
+        # depend on rediscovering pkg-config through a mutated PATH.
+        gh_env = self.root / "pkg_config.env"
+        completed = subprocess.CompletedProcess(
+            ["pkg-config", "--libs", "--static", "libzstd"],
+            0,
+            stdout="-L/fake/lib -lzstd",
+            stderr="",
+        )
+        with mock.patch.dict(os.environ, {"PKG_CONFIG": ""}, clear=False), mock.patch.object(
+            self.mod.shutil, "which", return_value="/tools/bin/pkg-config"
+        ), mock.patch.object(self.mod.subprocess, "run", return_value=completed):
+            rc = self.mod.main([
+                "verify",
+                "--prefix", str(prefix),
+                "--cargo-lock", str(self.cargo_lock),
+                "--os", "Linux",
+                "--arch", "X64",
+                "--require-pkg-config",
+                "--github-env", str(gh_env),
+            ])
+        self.assertEqual(rc, 0)
+        env_lines = dict(
+            line.split("=", 1)
+            for line in gh_env.read_text(encoding="utf-8").splitlines()
+            if "=" in line
+        )
+        self.assertEqual(env_lines["PKG_CONFIG"], "/tools/bin/pkg-config")
+
     def test_cli_shim_cache_key_subcommand(self) -> None:
         gh_out = self.root / "cli_key.out"
         proc = subprocess.run(

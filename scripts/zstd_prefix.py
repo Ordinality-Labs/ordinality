@@ -250,8 +250,15 @@ def find_zstd_headers_dir(
     return None
 
 
+def find_pkg_config_bin() -> str | None:
+    command = os.environ.get("PKG_CONFIG", "").strip() or "pkg-config"
+    if os.path.basename(command) != command:
+        return str(Path(command).resolve())
+    return shutil.which(command)
+
+
 def probe_pkg_config(pkgconfig_dir: Path) -> tuple[bool, str]:
-    pkg_config_bin = os.environ.get("PKG_CONFIG", "").strip() or shutil.which("pkg-config")
+    pkg_config_bin = find_pkg_config_bin()
     if not pkg_config_bin:
         return (False, "pkg-config binary not found in PATH")
     env = os.environ.copy()
@@ -616,13 +623,14 @@ def main(argv: list[str] | None = None) -> int:
         if ok:
             if args.github_env:
                 pkgconfig_dir = prefix / "lib" / "pkgconfig"
-                _append_kv(
-                    Path(args.github_env),
-                    [
-                        ("ZSTD_SYS_USE_PKG_CONFIG", "1"),
-                        ("PKG_CONFIG_PATH", _merged_pkg_config_path(pkgconfig_dir)),
-                    ],
-                )
+                env_pairs = [
+                    ("ZSTD_SYS_USE_PKG_CONFIG", "1"),
+                    ("PKG_CONFIG_PATH", _merged_pkg_config_path(pkgconfig_dir)),
+                ]
+                pkg_config_bin = find_pkg_config_bin()
+                if args.require_pkg_config and pkg_config_bin:
+                    env_pairs.append(("PKG_CONFIG", pkg_config_bin))
+                _append_kv(Path(args.github_env), env_pairs)
             return 0
         return 0 if args.allow_missing else 1
 
