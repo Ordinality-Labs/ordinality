@@ -4,11 +4,15 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::Write as _;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use pqvcs_cli_core::prefs::FixToolConfig;
 use pqvcs_kernel::hash::HashAlgorithm;
+use pqvcs_kernel::history::EntryKind;
 
 /// Key uniquely identifying a formatter invocation's configuration and input.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -30,12 +34,44 @@ pub(super) enum ToolRunOutcome {
     },
 }
 
-/// In-memory content-addressed cache of formatter outputs across revisions.
+#[derive(Debug)]
+enum CacheEntry {
+    InFlight,
+    Ready(ToolRunOutcome),
+}
+
+#[derive(Debug, Default)]
+struct CacheState {
+    entries: HashMap<CacheKey, CacheEntry>,
+    cache_hits: u64,
+    tool_invocations: u64,
+}
+
+/// Thread-safe in-memory content-addressed cache of formatter outputs across
+/// revisions with single-flight deduplication for concurrent workers.
 #[derive(Debug, Default)]
 pub(super) struct FormatterCache {
-    entries: HashMap<CacheKey, ToolRunOutcome>,
-    pub(super) cache_hits: u64,
-    pub(super) tool_invocations: u64,
+    state: Mutex<CacheState>,
+    ready: Condvar,
+}
+
+/// Removes an `InFlight` key and wakes waiting threads if a worker panics while
+/// executing a formatter subprocess.
+struct InFlightGuard<'a> {
+    cache: &'a FormatterCache,
+    key: Option<CacheKey>,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            let mut state = self.cache.lock_state();
+            if matches!(state.entries.get(&key), Some(CacheEntry::InFlight)) {
+                state.entries.remove(&key);
+            }
+            self.cache.ready.notify_all();
+        }
+    }
 }
 
 impl FormatterCache {
@@ -43,17 +79,50 @@ impl FormatterCache {
         Self::default()
     }
 
+    pub(super) fn cache_hits(&self) -> u64 {
+        self.lock_state().cache_hits
+    }
+
+    pub(super) fn tool_invocations(&self) -> u64 {
+        self.lock_state().tool_invocations
+    }
+
+    fn lock_state(&self) -> MutexGuard<'_, CacheState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wait_ready<'a>(&self, guard: MutexGuard<'a, CacheState>) -> MutexGuard<'a, CacheState> {
+        self.ready
+            .wait(guard)
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Runs `tool` against `input` (from `path` in `work_dir`), returning a
     /// cached result when the same tool configuration and input digest have
-    /// already been formatted.
+    /// already been formatted or are concurrently in flight.
     pub(super) fn run_tool(
-        &mut self,
+        &self,
         tool: &FixToolConfig,
         path: &str,
         input: &[u8],
         hash_alg: HashAlgorithm,
         work_dir: &Path,
     ) -> ToolRunOutcome {
+        self.run_tool_with(tool, path, input, hash_alg, work_dir, execute_pipe_tool)
+    }
+
+    pub(super) fn run_tool_with<F>(
+        &self,
+        tool: &FixToolConfig,
+        path: &str,
+        input: &[u8],
+        hash_alg: HashAlgorithm,
+        work_dir: &Path,
+        executor: F,
+    ) -> ToolRunOutcome
+    where
+        F: FnOnce(&[String], &[u8], &Path) -> ToolRunOutcome,
+    {
         let argv = expand_tool_argv(&tool.command, path);
         let input_digest = hash_alg.digest(input);
         let key = CacheKey {
@@ -61,14 +130,173 @@ impl FormatterCache {
             argv: argv.clone(),
             input_digest,
         };
-        if let Some(cached) = self.entries.get(&key) {
-            self.cache_hits = self.cache_hits.saturating_add(1);
-            return cached.clone();
+
+        let mut state = self.lock_state();
+        loop {
+            match state.entries.get(&key) {
+                Some(CacheEntry::Ready(outcome)) => {
+                    let outcome = outcome.clone();
+                    state.cache_hits = state.cache_hits.saturating_add(1);
+                    return outcome;
+                }
+                Some(CacheEntry::InFlight) => {
+                    state = self.wait_ready(state);
+                }
+                None => {
+                    state.entries.insert(key.clone(), CacheEntry::InFlight);
+                    state.tool_invocations = state.tool_invocations.saturating_add(1);
+                    break;
+                }
+            }
         }
-        self.tool_invocations = self.tool_invocations.saturating_add(1);
-        let outcome = execute_pipe_tool(&argv, input, work_dir);
-        self.entries.insert(key, outcome.clone());
+        drop(state);
+
+        let mut guard = InFlightGuard {
+            cache: self,
+            key: Some(key),
+        };
+        let outcome = executor(&argv, input, work_dir);
+
+        let mut state = self.lock_state();
+        if let Some(key) = guard.key.take() {
+            state
+                .entries
+                .insert(key, CacheEntry::Ready(outcome.clone()));
+        }
+        self.ready.notify_all();
         outcome
+    }
+}
+
+/// Prepared per-file work item ready for parallel formatter execution.
+#[derive(Debug)]
+pub(super) struct FileFormatWork<'a> {
+    pub(super) path: String,
+    pub(super) kind: EntryKind,
+    pub(super) was_rebase_conflict: bool,
+    pub(super) orig_bytes: Vec<u8>,
+    pub(super) matched_tools: Vec<&'a FixToolConfig>,
+}
+
+/// One formatter error captured while formatting a file in a worker thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct FileToolError {
+    pub(super) tool: String,
+    pub(super) exit_code: Option<i32>,
+    pub(super) stderr: String,
+}
+
+/// Completed per-file formatting outcome to apply in original candidate order.
+#[derive(Debug)]
+pub(super) struct FileFormatResult {
+    pub(super) path: Vec<u8>,
+    pub(super) kind: EntryKind,
+    pub(super) was_rebase_conflict: bool,
+    pub(super) final_bytes: Option<Vec<u8>>,
+    pub(super) applied_tools: Vec<String>,
+    pub(super) errors: Vec<FileToolError>,
+}
+
+/// Runs each file's matched formatter pipeline sequentially within the file
+/// while dispatching independent files across a bounded thread pool.
+pub(super) fn format_files_in_pool(
+    work_items: &[FileFormatWork<'_>],
+    fmt_cache: &FormatterCache,
+    hash_alg: HashAlgorithm,
+    work_dir: &Path,
+) -> Vec<FileFormatResult> {
+    let max_workers = std::thread::available_parallelism()
+        .map(NonZeroUsize::get)
+        .unwrap_or(1);
+    format_files_with_worker_limit(work_items, fmt_cache, hash_alg, work_dir, max_workers)
+}
+
+/// Formats `work_items` with at most `max_workers` scoped threads, running
+/// inline without spawning threads when one file or one worker is configured.
+pub(super) fn format_files_with_worker_limit(
+    work_items: &[FileFormatWork<'_>],
+    fmt_cache: &FormatterCache,
+    hash_alg: HashAlgorithm,
+    work_dir: &Path,
+    max_workers: usize,
+) -> Vec<FileFormatResult> {
+    let worker_count = work_items.len().min(max_workers.max(1));
+    if worker_count <= 1 {
+        return work_items
+            .iter()
+            .map(|item| format_single_file(item, fmt_cache, hash_alg, work_dir))
+            .collect();
+    }
+
+    let env_snapshot = crate::env::snapshot_overrides();
+    let next_idx = AtomicUsize::new(0);
+    let slots: Vec<Mutex<Option<FileFormatResult>>> =
+        (0..work_items.len()).map(|_| Mutex::new(None)).collect();
+
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            let env_snapshot = &env_snapshot;
+            let next_idx = &next_idx;
+            let slots = &slots;
+            scope.spawn(move || {
+                env_snapshot.apply_scoped(|| loop {
+                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = work_items.get(idx) else {
+                        break;
+                    };
+                    let result = format_single_file(item, fmt_cache, hash_alg, work_dir);
+                    if let Some(slot) = slots.get(idx) {
+                        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
+                    }
+                });
+            });
+        }
+    });
+
+    slots
+        .into_iter()
+        .filter_map(|slot| slot.into_inner().unwrap_or_else(PoisonError::into_inner))
+        .collect()
+}
+
+fn format_single_file(
+    item: &FileFormatWork<'_>,
+    fmt_cache: &FormatterCache,
+    hash_alg: HashAlgorithm,
+    work_dir: &Path,
+) -> FileFormatResult {
+    let mut current_bytes = item.orig_bytes.clone();
+    let mut applied_tools = Vec::new();
+    let mut errors = Vec::new();
+
+    for tool in &item.matched_tools {
+        match fmt_cache.run_tool(tool, &item.path, &current_bytes, hash_alg, work_dir) {
+            ToolRunOutcome::Success(out_bytes) => {
+                if out_bytes != current_bytes {
+                    current_bytes = out_bytes;
+                    applied_tools.push(tool.name.clone());
+                }
+            }
+            ToolRunOutcome::Failed { exit_code, stderr } => {
+                errors.push(FileToolError {
+                    tool: tool.name.clone(),
+                    exit_code,
+                    stderr,
+                });
+            }
+        }
+    }
+
+    let final_bytes =
+        (current_bytes != item.orig_bytes || item.was_rebase_conflict).then_some(current_bytes);
+
+    FileFormatResult {
+        path: item.path.as_bytes().to_vec(),
+        kind: item.kind,
+        was_rebase_conflict: item.was_rebase_conflict,
+        final_bytes,
+        applied_tools,
+        errors,
     }
 }
 
