@@ -18,8 +18,8 @@ use crate::error::CliError;
 use crate::wc::portable::NameFolding;
 use crate::wc::state::Entry;
 use crate::wc::tree_snapshot::BoundedLruMap;
-pub use crate::wc::tree_snapshot::{CachedBlobs, CachedTrees, SnapshotTreeState, TreeAttrSummary};
-
+pub use crate::wc::tree_snapshot::{CachedBlobs, CachedTrees, SnapshotRetention};
+pub use crate::wc::tree_snapshot::{SnapshotTreeState, TreeAttrSummary};
 const MAX_ENTRIES: usize = 1_000_000;
 const MAX_PATH_BYTES: usize = 128 << 20;
 const MAX_DEPTH: usize = 256;
