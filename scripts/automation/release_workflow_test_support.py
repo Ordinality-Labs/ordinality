@@ -239,14 +239,14 @@ def assert_release_workflow_publish_isolation(
     """Assert release.yml splits read-only dry-run packaging from write-scoped publishing."""
     resolve_body, build_body = extract_job_block(release_text, "resolve"), extract_job_block(release_text, "build")
     build_windows_body = extract_job_block(release_text, "build_windows")
-    verify_windows_repro_body = extract_job_block(release_text, "verify_windows_repro")
+    verify_repro_body = extract_job_block(release_text, "verify_repro")
     build_vscode_body = extract_job_block(release_text, "build_vscode")
     package_body = extract_job_block(release_text, "package")
     publish_body = extract_job_block(release_text, "publish")
 
     for name, body in (
         ("resolve", resolve_body), ("build", build_body), ("build_windows", build_windows_body),
-        ("verify_windows_repro", verify_windows_repro_body), ("build_vscode", build_vscode_body), ("package", package_body),
+        ("verify_repro", verify_repro_body), ("build_vscode", build_vscode_body), ("package", package_body),
     ):
         perms = extract_job_permissions(body)
         test_case.assertEqual(
@@ -259,8 +259,8 @@ def assert_release_workflow_publish_isolation(
     test_case.assertIn("is_prerelease:", resolve_body)
     for body in (build_body, build_windows_body, build_vscode_body):
         test_case.assertIn("needs: [resolve]", body)
-    test_case.assertIn("needs: [build_windows]", verify_windows_repro_body)
-    test_case.assertIn("needs: [resolve, build, verify_windows_repro, build_vscode]", package_body)
+    test_case.assertIn("needs: [build, build_windows]", verify_repro_body)
+    test_case.assertIn("needs: [resolve, build, build_windows, verify_repro, build_vscode]", package_body)
     test_case.assertIn("render-homebrew-formula.py", package_body)
     test_case.assertIn("ruby -c dist/ordinality.rb", package_body)
     test_case.assertIn("name: release-dist-bundle", package_body)
@@ -654,7 +654,7 @@ def assert_preview_workflow_publish_isolation(
         "package_release job must be read-only (contents: read)",
     )
     test_case.assertNotIn(": write", package_release_body, "package_release must not request write permissions")
-    test_case.assertIn("repro-sha256sums.txt", package_release_body)
+    test_case.assertIn("repro-sha256sums-${target}.txt", package_release_body)
     test_case.assertIn("SHA256SUMS", package_release_body)
     test_case.assertIn("release-notes.md", package_release_body)
     test_case.assertIn("name: preview-release-bundle", package_release_body)

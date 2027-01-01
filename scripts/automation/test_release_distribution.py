@@ -894,7 +894,7 @@ exit 1
         for token in (
             "uses: ./actions/push-and-attest-ghcr", "--locked --profile release-dist", "SHA256SUMS",
             "actions/attest-build-provenance@", "subject-checksums: dist/SHA256SUMS",
-            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+            "scripts/repro-record.sh", "scripts/repro-record.ps1",
             "-C link-arg=-Wl,-z,pack-relative-relocs", "readelf -d", "(RELR)", "(RELRSZ)",
             "readelf -SW", r"\.symtab", r"\.strtab",
             "--features pqvcs-cli/hosted-client,pqvcs-sign/https-transport",
@@ -907,38 +907,38 @@ exit 1
         build_block = wf_support.extract_job_block(release_text, "build")
         self.assertNotIn("steps.meta.outputs", build_block)
         self.assertNotIn("x86_64-pc-windows-msvc", build_block)
-        self.assertIn("aarch64-pc-windows-msvc", build_block)
-        self.assertIn("scripts/check-pe-imports.py", build_block)
+        self.assertNotIn("aarch64-pc-windows-msvc", build_block)
+        self.assertIn("scripts/repro-record.sh", build_block)
         offline_step = wf_support.extract_step_block(build_block, "Build air-gapped offline-only ord and pqvcs-sign binaries (Linux x86_64)")
         for token in (
             "TAG: ${{ needs.resolve.outputs.tag }}", 'if [[ -z "${TAG:-}" ]]; then',
-            "dist/ord-offline-${TAG}-${TARGET}.tar.gz", "dist/pqvcs-sign-offline-${TAG}-${TARGET}.tar.gz",
+            "dist-extra/ord-offline-${TAG}-${TARGET}.tar.gz", "dist-extra/pqvcs-sign-offline-${TAG}-${TARGET}.tar.gz",
         ):
             self.assertIn(token, offline_step)
 
         build_windows_block = wf_support.extract_job_block(release_text, "build_windows")
         for token in (
-            "runs-on: windows-latest", "env: [a, b]", "C:\\repro-a\\tree", "D:\\repro-b\\src",
-            "scripts/repro-record.ps1", "-Profile release-dist", "-Features 'pqvcs-cli/hosted-client,pqvcs-sign/https-transport'",
+            "windows-latest", "windows-11-arm", "env: [a, b]", "C:\\repro-a\\tree", "D:\\repro-b\\src",
+            "scripts/repro-record.ps1", "-Target $env:TARGET", "-Profile release-dist", "-Features 'pqvcs-cli/hosted-client,pqvcs-sign/https-transport'",
             "ord.exe version --json", "ord.exe hosted --help", "pqvcs-sign.exe --version --json",
             "scripts/check-pe-imports.py", "--forbid-eager shell32.dll", "--forbid-eager ws2_32.dll", "--require-delayload ws2_32.dll",
-            "name: record-${{ matrix.env }}", "name: release-windows-binaries", "name: release-windows-assets",
-            "name: release-ord-tui-x86_64-pc-windows-msvc", "ord-tui-$($env:TAG)-x86_64-pc-windows-msvc.zip",
-            "name: release-ord-mcp-x86_64-pc-windows-msvc", "ord-mcp-$($env:TAG)-x86_64-pc-windows-msvc.zip",
+            "name: record-${{ matrix.target }}-${{ matrix.env }}", "name: release-binaries-${{ matrix.target }}", "name: release-assets-${{ matrix.target }}",
+            "name: release-extra-${{ matrix.target }}", "ord-tui-$($env:TAG)-$($env:TARGET).zip",
+            "ord-mcp-$($env:TAG)-$($env:TARGET).zip",
         ):
             self.assertIn(token, build_windows_block)
 
-        verify_windows_block = wf_support.extract_job_block(release_text, "verify_windows_repro")
-        self.assertEqual(wf_support.extract_job_needs(verify_windows_block), ["build_windows"])
-        self.assertIn("uses: ./actions/compare-repro-records", verify_windows_block)
+        verify_repro_block = wf_support.extract_job_block(release_text, "verify_repro")
+        self.assertEqual(wf_support.extract_job_needs(verify_repro_block), ["build", "build_windows"])
+        self.assertIn("uses: ./actions/compare-repro-records", verify_repro_block)
         package_block = wf_support.extract_job_block(release_text, "package")
-        self.assertIn("verify_windows_repro", wf_support.extract_job_needs(package_block))
+        self.assertIn("verify_repro", wf_support.extract_job_needs(package_block))
         for token in (
-            "name: release-windows-binaries", "name: release-windows-assets", "name: repro-verified-checksums",
-            "sha256sum -c ../repro-checksums/repro-sha256sums.txt", "x86_64-pc-windows-msvc.zip",
+            "pattern: release-binaries-*", "pattern: release-assets-*", "pattern: repro-verified-checksums-*",
+            'sha256sum -c "../../repro-checksums/repro-verified-checksums-${target}/repro-sha256sums-${target}.txt"', "f\"{tool}-{tag}-{target}.zip\"",
         ):
             self.assertIn(token, package_block)
-        self.assertLess(package_block.index("repro-sha256sums.txt"), package_block.index('sha256sum "${sorted[@]}" > SHA256SUMS'))
+        self.assertLess(package_block.index("repro-sha256sums-${target}.txt"), package_block.index('sha256sum "${sorted[@]}" > SHA256SUMS'))
 
         sign_text = SIGN_ACTION_YML.read_text(encoding="utf-8")
         for token in ("build-from-source:", "--features https-transport", "fetch-release-binary.sh", "--allow-fallback", "steps.download.outputs.used-binary != 'true'"):
