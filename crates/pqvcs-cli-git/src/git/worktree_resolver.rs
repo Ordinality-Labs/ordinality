@@ -935,5 +935,4 @@ fn split_validated_components_inner(
 }
 
 #[cfg(test)]
-#[path = "worktree_resolver_tests.rs"]
 mod tests;

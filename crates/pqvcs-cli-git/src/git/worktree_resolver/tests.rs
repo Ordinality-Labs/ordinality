@@ -1,4 +1,11 @@
-use super::*;
+#[cfg(not(unix))]
+use std::fs;
+
+use super::split_validated_components_inner;
+#[cfg(all(not(unix), debug_assertions))]
+use super::take_regular_file_open_count;
+#[cfg(not(unix))]
+use super::{SafeOpen, SafeStat, WorktreeResolver};
 
 #[test]
 fn windows_guards_reject_ads_reserved_controls_and_invalid_chars() {
