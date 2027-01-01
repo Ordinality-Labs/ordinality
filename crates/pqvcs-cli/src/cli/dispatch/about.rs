@@ -90,6 +90,9 @@ impl TopCommand {
             Self::Blame => {
                 "Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`)"
             }
+            Self::Archive => {
+                "Export a reproducible `.tar`, `.tar.gz`, or `.zip` source archive from a revision (read-only)"
+            }
             Self::Tag => {
                 "Create, list, inspect, verify, or delete lightweight, annotated, and signed tags"
             }
