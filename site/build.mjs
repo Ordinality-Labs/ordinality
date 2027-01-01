@@ -401,7 +401,10 @@ function buildRouteJsonLd(path, title, description, mainHtml) {
     ]);
   }
   if (path === '/pricing/') {
+    const itemOffered = { '@id': `${origin}/#software` };
+    const seller = { '@id': `${origin}/#organization` };
     return renderJsonLd([
+      ...canonicalSiteEntities(),
       {
         '@type': 'OfferCatalog',
         '@id': `${url}#catalog`,
@@ -409,10 +412,10 @@ function buildRouteJsonLd(path, title, description, mainHtml) {
         description,
         url,
         itemListElement: [
-          { '@type': 'Offer', name: 'Community', price: '0', priceCurrency: 'USD', url: `${origin}/try/` },
-          { '@type': 'Offer', name: 'Pilot (30-day evaluation)', price: '0', priceCurrency: 'USD', url: `${url}#pilot-trial` },
-          { '@type': 'Offer', name: 'Team (per seat / month, billed annually)', price: '49', priceCurrency: 'USD', url: `${url}#pricing-configurator` },
-          { '@type': 'Offer', name: 'Enterprise (per seat / month, custom annual)', price: '99', priceCurrency: 'USD', url: 'mailto:enterprise@ordinality.dev' }
+          { '@type': 'Offer', name: 'Community', price: '0', priceCurrency: 'USD', url: `${origin}/try/`, itemOffered, seller },
+          { '@type': 'Offer', name: 'Pilot (30-day evaluation)', price: '0', priceCurrency: 'USD', url: `${url}#pilot-trial`, itemOffered, seller },
+          { '@type': 'Offer', name: 'Team (per seat / month, billed annually)', price: '49', priceCurrency: 'USD', url: `${url}#pricing-configurator`, itemOffered, seller },
+          { '@type': 'Offer', name: 'Enterprise (per seat / month, custom annual)', price: '99', priceCurrency: 'USD', url, itemOffered, seller }
         ]
       },
       breadcrumb('Pricing', url)

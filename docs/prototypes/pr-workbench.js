@@ -259,7 +259,7 @@
       if (cmdBadge) cmdBadge.textContent = cmd;
       if (global.OrdCommandRouter && global.OrdCommandRouter.capturePrOutput(payload, outText)) return; if (!o.skipCliDrawer) logToCli('$ ' + cmd, outText);
     }
-    function emitPr(cmd, sub, data, opts) { setOutput(cmd, global.OrdCliEnvelope.buildPr(sub, data, { pretty: true }), opts); }
+    function emitPr(cmd, sub, data, opts) { var env = global.OrdCliEnvelope; var body = env && typeof env.buildPr === 'function' ? env.buildPr(sub, data, { pretty: true }) : (env && typeof env.cliEnvelope === 'function' ? env.cliEnvelope('pr ' + String(sub || 'list').trim(), data || {}, { pretty: true }) : data); setOutput(cmd, body, opts); }
 
     function renderInitialOutput() {
       var pr = getSelectedPr();
