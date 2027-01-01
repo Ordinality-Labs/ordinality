@@ -150,6 +150,15 @@ def run_suite() -> None:
             strict_btn.focus()
             page.keyboard.press("Space")
             assert strict_btn.get_attribute("aria-pressed") == "true"
+            pending_out = page.locator("#wf-proof-json").text_content() or ""
+            assert (
+                '"schema": "ordinality.cli.v1"' in pending_out
+                and '"ok": false' in pending_out
+                and '"status": "pending"' in pending_out
+            ), pending_out
+            assert '"mldsa87-strict"' in pending_out, pending_out
+
+            page.click("#wf-proof-verify")
             sig_out = page.locator("#wf-proof-json").text_content() or ""
             assert '"schema": "ordinality.cli.v1"' in sig_out and '"ok": true' in sig_out, sig_out
             assert '"mldsa87-strict"' in sig_out, sig_out
