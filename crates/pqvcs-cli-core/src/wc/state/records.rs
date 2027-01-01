@@ -7,7 +7,6 @@
 //! lookup, prefix-range queries, and linear-time sorted delta merges.
 
 use std::borrow::Borrow;
-use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::{Bound, Range, RangeBounds};
@@ -501,16 +500,38 @@ impl<V> ExactSizeIterator for ArenaKeys<'_, V> {}
 
 /// Sorted map of `/`-separated working-copy paths to [`WcRecord`]s backed by a
 /// contiguous path byte arena and sorted span vector.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Clone, Default)]
 pub struct WcRecords {
     inner: PathArenaMap<WcRecord>,
+    /// Set when `records` is mutated directly without going through
+    /// [`super::WcState::apply_delta_and_update_summary_flags`] or
+    /// [`super::WcState::set_base_tree_with_stats`], signaling that cached
+    /// `WcState::summary_flags` may be stale.
+    summary_dirty: bool,
 }
+
+impl fmt::Debug for WcRecords {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WcRecords")
+            .field("inner", &self.inner)
+            .finish()
+    }
+}
+
+impl PartialEq for WcRecords {
+    fn eq(&self, other: &Self) -> bool {
+        self.inner == other.inner
+    }
+}
+
+impl Eq for WcRecords {}
 
 impl WcRecords {
     /// An empty record collection.
     pub fn new() -> Self {
         Self {
             inner: PathArenaMap::new(),
+            summary_dirty: false,
         }
     }
 
@@ -518,7 +539,19 @@ impl WcRecords {
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             inner: PathArenaMap::with_capacity(capacity),
+            summary_dirty: false,
         }
+    }
+
+    /// Whether `records` was mutated directly since the last trusted summary
+    /// update or decode.
+    pub(crate) fn is_summary_dirty(&self) -> bool {
+        self.summary_dirty
+    }
+
+    /// Marks `records` as synchronized with `WcState::summary_flags`.
+    pub(crate) fn clear_summary_dirty(&mut self) {
+        self.summary_dirty = false;
     }
 
     /// Appends a `(path, record)` pair during decoding, returning `false` if
@@ -541,6 +574,7 @@ impl WcRecords {
 
     /// Removes all records.
     pub fn clear(&mut self) {
+        self.summary_dirty = true;
         self.inner.clear();
     }
 
@@ -561,7 +595,9 @@ impl WcRecords {
 
     /// Returns a mutable reference to the record for `key`, if present.
     pub fn get_mut<Q: Borrow<[u8]> + ?Sized>(&mut self, key: &Q) -> Option<&mut WcRecord> {
-        self.inner.get_mut(key.borrow())
+        let rec = self.inner.get_mut(key.borrow())?;
+        self.summary_dirty = true;
+        Some(rec)
     }
 
     /// Whether `key` is present.
@@ -571,16 +607,20 @@ impl WcRecords {
 
     /// Inserts `key` -> `value`, returning the previous record if `key` existed.
     pub fn insert(&mut self, key: Vec<u8>, value: WcRecord) -> Option<WcRecord> {
+        self.summary_dirty = true;
         self.inner.insert(&key, value)
     }
 
     /// Removes `key`, returning its record if it was present.
     pub fn remove<Q: Borrow<[u8]> + ?Sized>(&mut self, key: &Q) -> Option<WcRecord> {
-        self.inner.remove(key.borrow())
+        let removed = self.inner.remove(key.borrow())?;
+        self.summary_dirty = true;
+        Some(removed)
     }
 
     /// Retains only the entries for which `f` returns `true`.
     pub fn retain(&mut self, f: impl FnMut(&[u8], &mut WcRecord) -> bool) {
+        self.summary_dirty = true;
         self.inner.retain(f);
     }
 
@@ -593,6 +633,7 @@ impl WcRecords {
 
     /// Iterates over `(&[u8], &mut WcRecord)` pairs in ascending path order.
     pub fn iter_mut(&mut self) -> IterMut<'_> {
+        self.summary_dirty = true;
         IterMut {
             inner: self.inner.iter_mut(),
         }
@@ -614,6 +655,7 @@ impl WcRecords {
 
     /// Iterates over mutable records in ascending path order.
     pub fn values_mut(&mut self) -> ValuesMut<'_> {
+        self.summary_dirty = true;
         ValuesMut {
             inner: self.inner.entries.iter_mut(),
         }
@@ -633,6 +675,9 @@ impl WcRecords {
 
     /// Removes all entries in the index range `range` in a single shift.
     pub fn drain_indices(&mut self, range: Range<usize>) {
+        if !range.is_empty() {
+            self.summary_dirty = true;
+        }
         self.inner.drain_indices(range);
     }
 
@@ -643,6 +688,9 @@ impl WcRecords {
         range: Range<usize>,
         keep: impl FnMut(&[u8], &WcRecord) -> bool,
     ) {
+        if !range.is_empty() {
+            self.summary_dirty = true;
+        }
         self.inner.retain_in_indices(range, keep);
     }
 
@@ -662,93 +710,6 @@ impl WcRecords {
     pub fn any_under(&self, path: &[u8], pred: impl FnMut(&WcRecord) -> bool) -> bool {
         self.inner.any_under(path, pred)
     }
-
-    /// Applies a batch of record upserts and deletions while maintaining
-    /// strictly ascending path order.
-    ///
-    /// Small deltas update in place via binary search; larger deltas perform a
-    /// single linear-time sorted merge into a compact arena.
-    pub fn apply_delta(&mut self, upserts: &[(Vec<u8>, WcRecord)], deletes: &[Vec<u8>]) {
-        if upserts.is_empty() && deletes.is_empty() {
-            return;
-        }
-        const SMALL_DELTA_THRESHOLD: usize = 16;
-        if upserts.len().saturating_add(deletes.len()) <= SMALL_DELTA_THRESHOLD {
-            for path in deletes {
-                self.remove(path);
-            }
-            for (path, rec) in upserts {
-                self.inner.insert(path.as_slice(), rec.clone());
-            }
-            return;
-        }
-
-        // Prepare sorted, deduplicated deletes and upserts (last upsert wins).
-        let mut sorted_deletes: Vec<&[u8]> = deletes.iter().map(Vec::as_slice).collect();
-        sorted_deletes.sort_unstable();
-        sorted_deletes.dedup();
-
-        let mut sorted_upserts: Vec<(usize, &[u8], &WcRecord)> = upserts
-            .iter()
-            .enumerate()
-            .map(|(i, (k, v))| (i, k.as_slice(), v))
-            .collect();
-        sorted_upserts.sort_by(|a, b| a.1.cmp(b.1).then_with(|| a.0.cmp(&b.0)));
-        let mut dedup_upserts: Vec<(&[u8], &WcRecord)> = Vec::with_capacity(sorted_upserts.len());
-        for (_, k, v) in sorted_upserts {
-            if let Some(last) = dedup_upserts.last_mut()
-                && last.0 == k
-            {
-                last.1 = v;
-                continue;
-            }
-            dedup_upserts.push((k, v));
-        }
-
-        let old = std::mem::take(&mut self.inner);
-        let mut out = PathArenaMap::with_capacity(old.len().saturating_add(dedup_upserts.len()));
-        out.path_bytes.reserve(old.live_path_bytes);
-        let old_bytes = old.path_bytes;
-        let mut old_iter = old.entries.into_iter().peekable();
-        let mut del_iter = sorted_deletes.into_iter().peekable();
-        let mut ups_iter = dedup_upserts.into_iter().peekable();
-
-        while old_iter.peek().is_some() || ups_iter.peek().is_some() {
-            let next_cmp = match (old_iter.peek(), ups_iter.peek()) {
-                (Some((os, _)), Some((uk, _))) => span_slice(&old_bytes, *os).cmp(uk),
-                (Some(_), None) => Ordering::Less,
-                (None, Some(_)) => Ordering::Greater,
-                (None, None) => break,
-            };
-            match next_cmp {
-                Ordering::Less => {
-                    if let Some((os, ov)) = old_iter.next() {
-                        let ok = span_slice(&old_bytes, os);
-                        while del_iter.peek().is_some_and(|&d| d < ok) {
-                            let _ = del_iter.next();
-                        }
-                        if del_iter.peek().is_some_and(|&d| d == ok) {
-                            let _ = del_iter.next();
-                        } else {
-                            out.push_raw(ok, ov);
-                        }
-                    }
-                }
-                Ordering::Equal => {
-                    let _ = old_iter.next();
-                    if let Some((uk, uv)) = ups_iter.next() {
-                        out.push_raw(uk, uv.clone());
-                    }
-                }
-                Ordering::Greater => {
-                    if let Some((uk, uv)) = ups_iter.next() {
-                        out.push_raw(uk, uv.clone());
-                    }
-                }
-            }
-        }
-        self.inner = out;
-    }
 }
 
 impl<Q: Borrow<[u8]> + ?Sized> std::ops::Index<&Q> for WcRecords {
@@ -763,6 +724,7 @@ impl<Q: Borrow<[u8]> + ?Sized> std::ops::Index<&Q> for WcRecords {
 impl From<BTreeMap<Vec<u8>, WcRecord>> for WcRecords {
     fn from(map: BTreeMap<Vec<u8>, WcRecord>) -> Self {
         let mut out = Self::with_capacity(map.len());
+        out.summary_dirty = true;
         for (k, v) in map {
             out.inner.push_raw(&k, v);
         }
@@ -779,6 +741,7 @@ impl FromIterator<(Vec<u8>, WcRecord)> for WcRecords {
             .collect();
         indexed.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         let mut out = Self::with_capacity(indexed.len());
+        out.summary_dirty = true;
         let mut dedup: Vec<(Vec<u8>, WcRecord)> = Vec::with_capacity(indexed.len());
         for (_, k, v) in indexed {
             if let Some(last) = dedup.last_mut()
@@ -944,6 +907,7 @@ impl DoubleEndedIterator for ValuesMut<'_> {
 
 impl ExactSizeIterator for ValuesMut<'_> {}
 
+mod delta;
 mod flat_entries;
 pub use flat_entries::FlatEntries;
 

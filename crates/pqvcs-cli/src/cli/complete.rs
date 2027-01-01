@@ -360,6 +360,17 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
         "provenance" => {
             with_arg_completer(sub, "revset", ArgValueCompleter::new(complete_revisions))
         }
+        "proof" => sub.mut_subcommands(|nested| match nested.get_name() {
+            "create" => {
+                let nested = with_arg_completer(
+                    nested,
+                    "revision",
+                    ArgValueCompleter::new(complete_revisions),
+                );
+                with_arg_completer(nested, "run", ArgValueCompleter::new(complete_runs))
+            }
+            _ => nested,
+        }),
         "workspace" => sub.mut_subcommands(|nested| match nested.get_name() {
             "add" => with_arg_completer(
                 nested,

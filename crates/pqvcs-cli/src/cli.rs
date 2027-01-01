@@ -262,7 +262,7 @@ enum Command {
     /// Identify this Ordinality binary.
     Version(VersionArgs),
     /// Run a command (a coding agent) under its own key.
-    Agent(AgentArgs),
+    Agent(Box<AgentArgs>),
     Hosted(Box<HostedCommand>),
     /// Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository.
     Git(GitCommand),

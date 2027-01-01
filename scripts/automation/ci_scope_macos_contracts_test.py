@@ -239,6 +239,7 @@ class CiScopeMacosContractsMixin:
 
         macos_pr_core_if = (
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' "
+            "&& needs.scope.outputs.macos_pr_core == 'true' "
             "&& github.event_name == 'pull_request' "
             "&& !contains(github.event.pull_request.labels.*.name, 'full-ci') "
             "&& needs.scope.outputs.macos_specific != 'true'"
@@ -417,7 +418,7 @@ class CiScopeMacosContractsMixin:
         self.assertIn("needs: [scope]", macos_clippy_body)
         self.assertIn("ORD_BUILD_COMMIT: static-check", macos_clippy_body)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true'",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && needs.scope.outputs.macos_clippy == 'true'",
             macos_clippy_body,
         )
         self.assertIn("rust-target-macosclippy-", macos_clippy_body)
@@ -587,7 +588,7 @@ class CiScopeMacosContractsMixin:
                 )
                 self.assertEqual(res.returncode, expected_rc, res.stdout + res.stderr)
 
-        pr_core_if = "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')"
+        pr_core_if = "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.windows_pr_core == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')"
         pr_core_build_body = self._extract_check_workflow_job_body(workflow_text, "windows_pr_core_build")
         for needle in ("runs-on: windows-latest", pr_core_if, "./scripts/check.ps1 -CiPrCore -CiBuild", "name: windows-pr-core-archive", "name: windows-ord-binary", "path: target/debug/ord.exe", "compression-level: 0", "retention-days: 1", "if-no-files-found: error"):
             self.assertIn(needle, pr_core_build_body)

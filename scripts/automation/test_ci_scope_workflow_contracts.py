@@ -374,9 +374,9 @@ class CiScopeWorkflowContractsTest(
                 {
                     "fault": "false", "no_default": "false", "e5": "false", "doctest": "false",
                     "sign_action": "false", "verify_proof_action": "false", "verify_provenance_action": "false",
-                    "ord_tui": "false", "ord_mcp": "false", "vscode_extension": "false", "appliance_container": "false",
+                    "ord_tui": "false", "ord_mcp": "false", "vscode_extension": "false", "neovim_plugin": "false", "appliance_container": "false",
                     "static_clippy_packages": "pqvcs-bench", "no_default_clippy": "false", "sign_https_clippy": "false", "firewall_provenance_clippy": "false",
-                    "linux_test_packages": "pqvcs-bench", "linux_shard_matrix": "[1]", "linux_shard_count": "1",
+                    "windows_pr_core": "false", "macos_pr_core": "false", "macos_clippy": "false", "cli_smoke": "false", "linux_test_packages": "pqvcs-bench", "linux_shard_matrix": "[1]", "linux_shard_count": "1",
                 },
             )
 
@@ -680,13 +680,13 @@ class CiScopeWorkflowContractsTest(
             "scripts/cargo-tee-active-units.cmd",
             "scripts/cargo_tee_active_units.py",
             "scripts/sccache-probe.ps1",
-            "scripts/aws-lc-prefix.py",
-            "scripts/aws_lc_prefix.py",
+            "scripts/aws-lc-prefix.py", "scripts/aws_lc_prefix.py",
+            "scripts/zstd-prefix.py", "scripts/zstd_prefix.py",
             "scripts/generate-firewall-graph.py", "scripts/generate_firewall_graph.py",
             "scripts/partition-nextest-archive.py", "scripts/partition_nextest_archive.py", "scripts/partition_nextest_archive_io.py",
             "actions/batch-upload-artifacts/*", "actions/cargo-registry-cache/*",
             "actions/export-gha-cache-env/*",
-            "actions/restore-aws-lc-prefix/*",
+            "actions/restore-aws-lc-prefix/*", "actions/restore-zstd-prefix/*",
             "actions/setup-ci-tools/*", "actions/setup-rust-toolchain/*",
         )
         self.assertEqual(graph.NON_SECONDARY_CI_CONFIG_PATTERNS, expected_ci_config_paths)
@@ -723,7 +723,7 @@ class CiScopeWorkflowContractsTest(
             "actions/cargo-registry-cache/action.yml",
             "actions/export-gha-cache-env/action.yml",
             "actions/export-gha-cache-env/index.js",
-            "actions/restore-aws-lc-prefix/action.yml",
+            "actions/restore-aws-lc-prefix/action.yml", "actions/restore-zstd-prefix/action.yml",
             "actions/setup-ci-tools/action.yml",
         ):
             with self.subTest(automation_helper_path=helper_path):
@@ -779,7 +779,7 @@ class CiScopeWorkflowContractsTest(
             "actions/cargo-registry-cache/action.yml",
             "actions/export-gha-cache-env/action.yml",
             "actions/export-gha-cache-env/index.js",
-            "actions/restore-aws-lc-prefix/action.yml",
+            "actions/restore-aws-lc-prefix/action.yml", "actions/restore-zstd-prefix/action.yml",
             "actions/setup-ci-tools/action.yml",
             "actions/setup-rust-toolchain/action.yml",
             "docs/m4/operations-guide.md",

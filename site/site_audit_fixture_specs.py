@@ -9,6 +9,11 @@ from html import unescape
 from pathlib import Path
 from typing import Any
 
+from site_audit_companions import (
+    COMPANION_RUST_FIELD_SPECS,
+    audit_companion_probe_contracts as _audit_companion_probe_contracts_impl,
+)
+
 _SITE_JS_PROOF_CODE_RE = re.compile(r"""\bcode:\s*(?:"([^"]+)"|'([^']+)')""")
 
 
@@ -208,6 +213,29 @@ _FIXTURE_RUST_FIELD_SPECS: dict[str, tuple[tuple[str, str, str, bool, bool], ...
             False,
         ),
     ),
+    "agent": (
+        (
+            "crates/pqvcs-cli-agent/src/commands/agent/summary.rs",
+            r'json::print_success_stream\(\s*ctx\s*,\s*"agent"[^{]*\{',
+            "obj",
+            False,
+            False,
+        ),
+        (
+            "crates/pqvcs-cli-agent/src/commands/agent/summary.rs",
+            r"fn\s+write_run_summary_fields\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+        (
+            "crates/pqvcs-cli-agent/src/commands/agent/metadata.rs",
+            r"fn\s+write_metadata_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
     "agent-show": (
         (
             "crates/pqvcs-cli-agent/src/commands/agent.rs",
@@ -217,7 +245,7 @@ _FIXTURE_RUST_FIELD_SPECS: dict[str, tuple[tuple[str, str, str, bool, bool], ...
             False,
         ),
         (
-            "crates/pqvcs-cli-agent/src/commands/agent.rs",
+            "crates/pqvcs-cli-agent/src/commands/agent/summary.rs",
             r"fn\s+write_run_summary_fields\b[^{]*\{",
             "obj",
             False,
@@ -326,7 +354,20 @@ _FIXTURE_RUST_FIELD_SPECS: dict[str, tuple[tuple[str, str, str, bool, bool], ...
             False,
         ),
     ),
+    **COMPANION_RUST_FIELD_SPECS,
 }
+
+
+def audit_companion_probe_contracts(
+    site_dir: Path,
+    repo_root: Path,
+    fixtures: dict[str, Any],
+    extract_brace_block: Callable[[str, int], str | None],
+) -> list[str]:
+    """Enforce real CLI contracts for companion probes on /status/ and /docs/."""
+    return _audit_companion_probe_contracts_impl(
+        site_dir, repo_root, fixtures, extract_brace_block, _extract_rust_emitter_fields
+    )
 
 
 def audit_fixture_fields_and_refusal_codes(
@@ -389,6 +430,12 @@ def audit_fixture_fields_and_refusal_codes(
                     f"site/site.js: unknown proof refusal code {code!r} "
                     "(not in RefusalCode::as_str or 'OK')"
                 )
+
+    errors.extend(
+        audit_companion_probe_contracts(
+            site_js_path.parent, repo_root, fixtures, extract_brace_block
+        )
+    )
 
     return errors
 
@@ -628,8 +675,8 @@ def audit_workflow_proof_fixtures(
 
 COMPANION_FIXTURE_SCHEMAS: dict[str, str] = {
     "pqvcs-sign": "ordinality.sign.v1",
-    "ord-tui": "ordinality.cli.v1",
-    "ord-mcp": "ordinality.cli.v1",
+    "ord-tui": "ordinality.tui.v1",
+    "ord-mcp": "ordinality.mcp.v1",
     "editors-vscode": "ordinality.cli.v1",
     "editors-neovim": "ordinality.cli.v1",
     "docs-prototypes": "ordinality.cli.v1",
@@ -667,7 +714,7 @@ def audit_try_fixtures(site_dir: Path) -> list[str]:
     if extra:
         errors.append(f"site/try-fixtures.generated.json: unexpected extra keys {extra}")
 
-    non_json_cmds = {"agent", "restore", "proof-warrant", "proof-protect"}
+    non_json_cmds = {"restore", "proof-warrant", "proof-protect"}
 
     def _has_forbidden_key(obj: Any, forbidden: str) -> bool:
         if isinstance(obj, dict):

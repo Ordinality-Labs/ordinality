@@ -321,18 +321,20 @@ class CheckScopeClosedPrGateTest(unittest.TestCase):
     def test_gate_step_skips_closed_prs_and_allows_open_or_api_error_prs(self) -> None:
         scope_text = "\n".join(extract_workflow_job_block(self.check_text, "scope"))
         step_header, script = extract_workflow_step_script(scope_text, "Draft PR fast-exit")
+        self.assertIn("HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}", step_header)
         self.assertIn("PR_NUMBER: ${{ github.event.pull_request.number }}", step_header)
         self.assertIn("GH_REPO: ${{ github.repository }}", step_header)
         self.assertIn("GH_TOKEN: ${{ github.token }}", step_header)
 
         cases = (
-            ("closed_mergify_draft", "true", "mergify/merge-queue/batch-1", "closed", 0, "skip=true"),
-            ("closed_ready_pr", "false", "feature/x", "closed", 0, "skip=true"),
-            ("open_mergify_draft", "true", "mergify/merge-queue/batch-1", "open", 0, "skip=false"),
-            ("open_ready_pr", "false", "feature/x", "open", 0, "skip=false"),
-            ("api_error_fails_open", "false", "feature/x", "", 1, "skip=false"),
+            ("closed_mergify_draft", "true", "mergify/merge-queue/batch-1", "Ordinality-Labs/ordinality", "closed", 0, "skip=true"),
+            ("closed_ready_pr", "false", "feature/x", "Ordinality-Labs/ordinality", "closed", 0, "skip=true"),
+            ("open_mergify_draft", "true", "mergify/merge-queue/batch-1", "Ordinality-Labs/ordinality", "open", 0, "skip=false"),
+            ("fork_mergify_draft_spoof", "true", "mergify/merge-queue/probe", "external-fork/ordinality", "open", 0, "skip=true"),
+            ("open_ready_pr", "false", "feature/x", "Ordinality-Labs/ordinality", "open", 0, "skip=false"),
+            ("api_error_fails_open", "false", "feature/x", "Ordinality-Labs/ordinality", "", 1, "skip=false"),
         )
-        for label, is_draft, head_ref, api_state, api_rc, expected in cases:
+        for label, is_draft, head_ref, head_repo, api_state, api_rc, expected in cases:
             with self.subTest(case=label):
                 with tempfile.TemporaryDirectory() as tmp:
                     tmp_path = Path(tmp)
@@ -347,6 +349,7 @@ class CheckScopeClosedPrGateTest(unittest.TestCase):
                         "EVENT_NAME": "pull_request",
                         "IS_DRAFT": is_draft,
                         "HEAD_REF": head_ref,
+                        "HEAD_REPO": head_repo,
                         "PR_NUMBER": "6029",
                         "GH_REPO": "Ordinality-Labs/ordinality",
                         "GH_TOKEN": "test-token",

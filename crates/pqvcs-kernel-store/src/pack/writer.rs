@@ -140,7 +140,7 @@ impl PackEmitter {
             HashAlgorithm::Sha384 => &aws_lc_rs::digest::SHA384,
             HashAlgorithm::Sha512 => &aws_lc_rs::digest::SHA512,
         });
-        let pack_crc = crc32c::crc32c(pack_header);
+        let pack_crc = pqvcs_kernel::crc32c(pack_header);
         let mut offset: u64 = 0;
         let mut pack_writer = io::BufWriter::with_capacity(PACK_WRITE_BUF_CAPACITY, pack_file);
         write_pack_chunk(&mut pack_writer, &mut hash_ctx, &mut offset, pack_header)?;
@@ -326,14 +326,14 @@ impl PackEmitter {
         let entry_crc = if let Some(crc) = precomputed_entry_crc {
             crc
         } else {
-            let mut hdr_crc = crc32c::crc32c(&entry_hdr);
+            let mut hdr_crc = pqvcs_kernel::crc32c(&entry_hdr);
             if !delta_hdr.is_empty() {
-                hdr_crc = crc32c::crc32c_append(hdr_crc, delta_hdr);
+                hdr_crc = pqvcs_kernel::crc32c_append(hdr_crc, delta_hdr);
             }
             if let Some(body_crc) = precomputed_body_crc {
                 combine_prefix_crc(hdr_crc, body_crc, body_storage.len())
             } else {
-                crc32c::crc32c_append(hdr_crc, &body_storage)
+                pqvcs_kernel::crc32c_append(hdr_crc, &body_storage)
             }
         };
         let entry_crc_bytes = entry_crc.to_be_bytes();
@@ -373,7 +373,7 @@ impl PackEmitter {
             .checked_add(payload_len)
             .ok_or_else(|| invalid_data("pack entry length overflow"))?;
         self.pack_crc = combine_prefix_crc(self.pack_crc, entry_crc, entry_body_len);
-        self.pack_crc = crc32c::crc32c_append(self.pack_crc, &entry_crc_bytes);
+        self.pack_crc = pqvcs_kernel::crc32c_append(self.pack_crc, &entry_crc_bytes);
 
         self.index_entries.push(IndexEntry {
             digest: id.digest().to_vec(),
@@ -646,7 +646,7 @@ pub(super) fn publish_index_file_with_sync(
         idx_bytes_buf.extend_from_slice(&entry.uncompressed_len.to_be_bytes());
     }
 
-    let idx_crc = crc32c::crc32c(&idx_bytes_buf);
+    let idx_crc = pqvcs_kernel::crc32c(&idx_bytes_buf);
     idx_bytes_buf.extend_from_slice(&idx_crc.to_be_bytes());
 
     atomic_publish_file(

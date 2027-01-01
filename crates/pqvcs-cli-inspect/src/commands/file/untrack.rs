@@ -88,7 +88,7 @@ pub fn untrack(args: &FileUntrackArgs, ctx: &RunContext) -> Result<(), CliError>
     tree_cache.load_local_stats(&repo);
     let new_tree = tree_cache.splice_into(&batch, &current.tree, &patches)?;
     let new_tree_stats = tree_cache.cached_root_stats(&new_tree);
-    let dirty_stats = tree_cache.take_dirty_stats();
+    let dirty_records = tree_cache.take_dirty_records();
     drop(tree_cache);
 
     let next_change = Change {
@@ -147,20 +147,19 @@ pub fn untrack(args: &FileUntrackArgs, ctx: &RunContext) -> Result<(), CliError>
     if let Some(cached_trees) = tx_res.cached_trees {
         bridge.set_cached_trees(cached_trees);
     }
-    TreeStatsIndex::persist_entries(&repo, &dirty_stats);
+    TreeStatsIndex::persist_records(&repo, &dirty_records);
     let op = tx_res.op;
 
     // Update WcState after the oplog is durable so subsequent scans see the
     // paths as untracked without touching files on disk.
     let was_synced = wc_state.base_tree.as_ref() == Some(&current.tree);
     let has_empty_dirs = wc_state.has_empty_dirs();
-    for path in &target_paths {
-        wc_state.records.remove(path.as_slice());
-    }
     if was_synced {
-        let flags = wc_state.summary_flags_from_records(has_empty_dirs);
+        let flags =
+            wc_state.apply_delta_and_update_summary_flags(&[], &target_paths, has_empty_dirs);
         wc_state.set_base_tree_with_stats(Some(new_tree), flags, new_tree_stats);
     } else {
+        wc_state.records.apply_delta(&[], &target_paths);
         wc_state.set_base_tree(None, 0);
     }
     wc_state

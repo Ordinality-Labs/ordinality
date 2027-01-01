@@ -422,7 +422,8 @@ fn colocated_status_reports_lfs_for_root_nested_info_and_external_with_zero_tree
         view_id,
         view,
         working_copy: wc_change,
-        entries: crate::wc::state::FlatEntries::from(entries.clone()),
+        entries: Some(crate::wc::state::FlatEntries::from(entries.clone())),
+        entries_directory_free: false,
         cached_trees,
         attr_summaries: Vec::new(),
     });

@@ -36,21 +36,21 @@ def static_drift_refresh_cache_clause(job_id: str) -> str:
     """Return the drift-refresh target-cache condition used by build and static Clippy jobs on main."""
     if job_id == "linux_build":
         prefix_expr = (
-            "format('rust-target-build-{0}-{1}-awslc1-strip1-{2}-{3}-{4}-{5}-{6}-', "
+            "format('rust-target-build-{0}-{1}-awslc1-zstd1-strip1-{2}-{3}-{4}-{5}-{6}-', "
             "runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), "
             "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), "
             "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)"
         )
     elif job_id in ("linux_static", "windows_static"):
         prefix_expr = (
-            "format('rust-target-static-{0}-{1}-awslc1-{2}-{3}-{4}-{5}-{6}-', "
+            "format('rust-target-static-{0}-{1}-awslc1-zstd1-{2}-{3}-{4}-{5}-{6}-', "
             "runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), "
             "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), "
             "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)"
         )
     elif job_id == "windows_build":
         prefix_expr = (
-            "format('rust-target-build-{0}-{1}-awslc1-strip1-{2}-{3}-{4}-{5}-{6}-{7}-', "
+            "format('rust-target-build-{0}-{1}-awslc1-zstd1-strip1-{2}-{3}-{4}-{5}-{6}-{7}-', "
             "runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), "
             "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), "
             "steps.windows_linker.outputs.rustflags_hash, "
@@ -58,14 +58,14 @@ def static_drift_refresh_cache_clause(job_id: str) -> str:
         )
     elif job_id == "macos_build":
         prefix_expr = (
-            "format('rust-target-macosbuild-{0}-{1}-awslc1-strip1-{2}-{3}-{4}-{5}-{6}-', "
+            "format('rust-target-macosbuild-{0}-{1}-awslc1-zstd1-strip1-{2}-{3}-{4}-{5}-{6}-', "
             "runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), "
             "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), "
             "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)"
         )
     elif job_id == "macos_clippy":
         prefix_expr = (
-            "format('rust-target-macosclippy-{0}-{1}-awslc1-{2}-{3}-{4}-{5}-{6}-', "
+            "format('rust-target-macosclippy-{0}-{1}-awslc1-zstd1-{2}-{3}-{4}-{5}-{6}-', "
             "runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), "
             "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), "
             "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)"

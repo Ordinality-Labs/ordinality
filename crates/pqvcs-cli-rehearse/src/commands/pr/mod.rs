@@ -5,7 +5,6 @@
 
 mod checkout;
 pub(crate) mod checks;
-#[cfg(test)]
 mod checks_watch;
 #[cfg(test)]
 mod checks_watch_tests;
@@ -325,6 +324,12 @@ pub struct PrMergeArgs {
     pub auto: bool,
     /// Enqueue the request in the forge merge queue / merge train.
     pub queue: bool,
+    /// Submit only the bottom-most trunk-targeted PR without waiting for completion (requires `--stack` with `--queue` or `--auto`).
+    pub no_wait: bool,
+    /// Polling interval in seconds when waiting for merge completion or CI checks during `--stack` merge.
+    pub poll_interval: u64,
+    /// Maximum wait time in seconds per layer during `--stack` merge.
+    pub timeout: u64,
     /// Print the planned forge command without contacting the network.
     pub dry_run: bool,
     /// Shared forge overrides.

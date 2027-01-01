@@ -9,15 +9,16 @@
 mod git_ctx;
 mod locks;
 mod tracking;
-use git_ctx::{load_git_read_only, GitReadOnlyContext};
+use git_ctx::{load_git_read_only, scan_parked_git_commits, GitReadOnlyContext};
 pub(crate) use locks::detect_foreign_path;
 pub(crate) use tracking::{discover_stale_git_tracking_branches, stale_tracking_id};
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::fs::{File, TryLockError};
 use std::io;
 use std::path::PathBuf;
 
+use pqvcs_cli_git::{BridgeContext, BridgeContextGitExt};
 use pqvcs_cli_runtime::term::ProgressReporter;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -26,10 +27,9 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::local_metadata::{inspect_local_metadata, MarkerStatus};
-use crate::display::{escape, shell_quote};
+use super::local_metadata::{inspect_local_metadata_with_context, MarkerStatus};
+use crate::display::escape;
 use crate::error::CliError;
-use crate::git::colocate;
 use crate::git::drift;
 use crate::git::sync as git_sync;
 use crate::helpers::load_view;
@@ -38,6 +38,7 @@ use crate::ops::OpIndex;
 use crate::repo::{LockProbeStatus, Repo};
 use crate::wc::checkout;
 use crate::wc::overlay::ScanOverlayStore;
+use crate::wc::state::WcState;
 use crate::wc::tree::TreeCache;
 
 /// Short prefix length used in human and machine identifiers.
@@ -247,12 +248,26 @@ pub(crate) fn scan_repo(
     repo: &Repo,
     idx: &OpIndex,
     lock_status: LockProbeStatus,
+    progress: Option<&mut ProgressReporter<'_>>,
+) -> Result<OrphanReport, CliError> {
+    let mut bridge_ctx = BridgeContext::default();
+    scan_repo_with_context(repo, idx, lock_status, &mut bridge_ctx, progress)
+}
+
+/// Like [`scan_repo`], reusing and populating `bridge_ctx` across diagnostic
+/// checks so `.ord/git/config`, `.ord/git/config-cache`, and the resolved `Git`
+/// handle are shared within one command invocation.
+pub(crate) fn scan_repo_with_context(
+    repo: &Repo,
+    idx: &OpIndex,
+    lock_status: LockProbeStatus,
+    bridge_ctx: &mut BridgeContext,
     mut progress: Option<&mut ProgressReporter<'_>>,
 ) -> Result<OrphanReport, CliError> {
-    let colocated = colocate::is_colocated(repo);
+    let colocated = bridge_ctx.is_colocated(repo);
     let mut items = Vec::new();
     let mut unsaved_paths = Vec::new();
-    let local_metadata = inspect_local_metadata(repo);
+    let mut local_metadata = inspect_local_metadata_with_context(repo, Some(bridge_ctx));
     let mut metadata_errors = local_metadata.error_messages();
     let mut journal_truncated_tail = local_metadata.has_truncated_journal_tail();
 
@@ -263,17 +278,24 @@ pub(crate) fn scan_repo(
     // Class 2: Unsaved working-copy files (ephemeral ScanOverlayStore).
     report_orphan_class(&mut progress, "scanning unsaved working-copy files...", 1);
     if !local_metadata.has_wc_cache_corruption() {
-        match scan_unsaved_files(repo, idx, &mut items, &mut unsaved_paths) {
+        match scan_unsaved_files(
+            repo,
+            idx,
+            local_metadata.wc_state.take(),
+            bridge_ctx,
+            &mut items,
+            &mut unsaved_paths,
+        ) {
             Ok(truncated_tail) => journal_truncated_tail |= truncated_tail,
             Err(err) => metadata_errors.push(err.to_string()),
         }
     }
 
-    // Shared read-only Git context for Classes 3 and 6 (if colocated with a valid bridge config).
+    // Shared read-only Git context for Classes 3, 6, and 8 (if colocated with a valid bridge config).
     report_orphan_class(&mut progress, "scanning unpublished revisions...", 2);
-    let git_bridge_valid = colocated && matches!(colocate::read_config(repo), Ok(Some(_)));
+    let git_bridge_valid = colocated && matches!(bridge_ctx.bridge_config(repo), Ok(Some(_)));
     let git_ctx = if git_bridge_valid {
-        load_git_read_only(repo, idx)?
+        load_git_read_only(repo, idx, bridge_ctx)?
     } else {
         None
     };
@@ -309,7 +331,7 @@ pub(crate) fn scan_repo(
     tracking::scan_stale_git_tracking(
         repo,
         idx,
-        git_ctx.as_ref().and_then(|c| c.git.as_ref()),
+        bridge_ctx.config(),
         git_ctx.as_ref().and_then(|c| c.live_state.as_ref()),
         &mut items,
     )?;
@@ -407,6 +429,8 @@ fn scan_dead_agent_runs(
 fn scan_unsaved_files(
     repo: &Repo,
     idx: &OpIndex,
+    cached_wc_state: Option<WcState>,
+    bridge_ctx: &mut BridgeContext,
     items: &mut Vec<OrphanItem>,
     unsaved_paths: &mut Vec<Vec<u8>>,
 ) -> Result<bool, CliError> {
@@ -414,8 +438,17 @@ fn scan_unsaved_files(
         return Ok(false);
     };
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-    let rules = pqvcs_cli_git::git_wc_rules_strict_read_only(repo, None)?;
-    let scan = pqvcs_cli_wc::wc::scan::scan_revision_with_store(repo, idx, &[], &overlay, rules)?;
+    let rules = pqvcs_cli_git::git_wc_rules_strict_read_only(repo, Some(bridge_ctx))?;
+    let scan = pqvcs_cli_wc::wc::scan::scan_revision_with_store_and_rules(
+        repo,
+        idx,
+        &[],
+        &[],
+        &overlay,
+        None,
+        rules,
+        cached_wc_state,
+    )?;
     let truncated_tail = scan.state.journal_had_truncated_tail();
     let Some((_, snap_rev)) = scan.changed else {
         return Ok(truncated_tail);
@@ -707,91 +740,11 @@ fn scan_interrupted_git_export(status: &MarkerStatus, items: &mut Vec<OrphanItem
     }
 }
 
-/// Class 6: Parked Git commits under `refs/ord/parked/<encoded-branch>/<n>`
-/// and `parked:<branch>:<n>` View branches.
-fn scan_parked_git_commits(
-    repo: &Repo,
-    idx: &OpIndex,
-    git_ctx: Option<&GitReadOnlyContext>,
-    items: &mut Vec<OrphanItem>,
-) -> Result<(), CliError> {
-    let mut seen_parked_branches: BTreeSet<Vec<u8>> = BTreeSet::new();
-
-    // 1. View branches named `parked:<branch>:<n>`.
-    if let Some(view_id) = idx.current_view() {
-        let view = load_view(repo.store(), view_id)?;
-        for (branch, rev) in view.branches() {
-            let Some(base) = drift::base_for_parked_branch(branch) else {
-                continue;
-            };
-            seen_parked_branches.insert(branch.clone());
-            let locations = git_ctx
-                .and_then(|ctx| ctx.exported_reachable.get(rev))
-                .cloned()
-                .unwrap_or_default();
-            let reachable_elsewhere = !locations.is_empty();
-            let rev_prefix = short_obj_id(rev);
-            let branch_label = escape(branch);
-            let base_quoted = shell_quote(&escape(base));
-            items.push(OrphanItem {
-                class: OrphanClass::ParkedGitCommit,
-                id: branch_label.clone(),
-                summary: format!(
-                    "parked branch '{branch_label}' (revision {rev_prefix}) diverged from '{base_quoted}'"
-                ),
-                reachable_elsewhere,
-                reachability_locations: locations,
-                recovery: RecoveryGuidance::command(format!("ord rebase -s {rev_prefix} -d {base_quoted}")),
-                blocks_gc: !reachable_elsewhere,
-            });
-        }
-    }
-
-    // 2. Live Git refs under `refs/ord/parked/` not already represented in the View.
-    if let Some(ctx) = git_ctx
-        && let Some(state) = &ctx.live_state
-    {
-        for (ref_name, git_id) in &state.refs {
-            if !ref_name.starts_with(b"refs/ord/parked/") {
-                continue;
-            }
-            if let Some(view_branch) = drift::branch_for_ref(ref_name)
-                && seen_parked_branches.contains(&view_branch)
-            {
-                continue;
-            }
-            let locations = ctx
-                .mapping
-                .revision_for_git(git_id)
-                .and_then(|rev| ctx.exported_reachable.get(rev))
-                .cloned()
-                .unwrap_or_default();
-            let reachable_elsewhere = !locations.is_empty();
-            let ref_label = escape(ref_name);
-            let git_hex = hex::encode(git_id.bytes());
-            let git_short = short_hex(&git_hex);
-            items.push(OrphanItem {
-                class: OrphanClass::ParkedGitCommit,
-                id: ref_label.clone(),
-                summary: format!(
-                    "parked Git ref '{ref_label}' (commit {git_short}) has not been integrated"
-                ),
-                reachable_elsewhere,
-                reachability_locations: locations,
-                recovery: RecoveryGuidance::command("ord git sync"),
-                blocks_gc: !reachable_elsewhere,
-            });
-        }
-    }
-
-    Ok(())
-}
-
-fn short_hex(hex_str: &str) -> &str {
+pub(super) fn short_hex(hex_str: &str) -> &str {
     hex_str.get(..SHORT_ID_LEN).unwrap_or(hex_str)
 }
 
-fn short_obj_id(id: &ObjectId) -> String {
+pub(super) fn short_obj_id(id: &ObjectId) -> String {
     let rendered = hex::encode(id.digest());
     short_hex(&rendered).to_owned()
 }

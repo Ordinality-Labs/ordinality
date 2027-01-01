@@ -114,35 +114,9 @@ impl App {
             ActiveModal::Picker(picker) => {
                 self.handle_picker_key(picker, key);
             }
-            ActiveModal::Confirm(mut confirm) => match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') => {
-                    self.confirm_max_scroll.set(None);
-                    self.execute_confirm_modal(confirm);
-                }
-                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
-                    self.confirm_max_scroll.set(None);
-                    self.set_info("canceled (no repository changes made)");
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    confirm.scroll_down(1, self.confirm_max_scroll.get());
-                    self.modal = Some(ActiveModal::Confirm(confirm));
-                }
-                KeyCode::Up | KeyCode::Char('k') => {
-                    confirm.scroll_up(1, self.confirm_max_scroll.get());
-                    self.modal = Some(ActiveModal::Confirm(confirm));
-                }
-                KeyCode::PageDown => {
-                    confirm.scroll_down(10, self.confirm_max_scroll.get());
-                    self.modal = Some(ActiveModal::Confirm(confirm));
-                }
-                KeyCode::PageUp => {
-                    confirm.scroll_up(10, self.confirm_max_scroll.get());
-                    self.modal = Some(ActiveModal::Confirm(confirm));
-                }
-                _ => {
-                    self.modal = Some(ActiveModal::Confirm(confirm));
-                }
-            },
+            ActiveModal::Confirm(confirm) => {
+                self.handle_confirm_key(confirm, key);
+            }
             ActiveModal::CommandPalette(palette) => {
                 self.handle_command_palette_key(palette, key);
             }
@@ -589,7 +563,7 @@ impl App {
         }
     }
 
-    fn execute_confirm_modal(&mut self, modal: ConfirmModal) {
+    pub(crate) fn execute_confirm_modal(&mut self, modal: ConfirmModal) {
         match modal.action {
             ConfirmAction::AgentUndo { run_id, plan } => {
                 if plan.noop {

@@ -99,7 +99,9 @@
         if (prov) {
           appendCliLog(
             '$ ord provenance ' + state.selectedProvenanceRevset + ' --format json',
-            cliEnvelope('provenance', prov)
+            global.OrdCliEnvelope.buildProvenance(
+              Object.assign({ revset: state.selectedProvenanceRevset, keys: state.data.keyTrustBlame.keys }, prov)
+            )
           );
           var humanCount = prov.human_signers ? prov.human_signers.length : 0;
           var agentCount = prov.agent_runs ? prov.agent_runs.length : 0;

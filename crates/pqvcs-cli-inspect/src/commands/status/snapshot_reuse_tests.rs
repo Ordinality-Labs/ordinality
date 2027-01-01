@@ -29,12 +29,31 @@ fn snapshot_tree_handoff_reuses_view_change_and_trees_and_matches_uncached() {
     std::fs::write(f.repo.root().join("src/b.rs"), b"fn b() {}\n").unwrap();
     let _ = crate::commands::prepare(&f.repo, &mut f.idx, &f.device, &verified, &[]).unwrap();
 
-    // Clean run via prepare_for_status populates SnapshotTreeState in BridgeContext.
+    // Non-colocated prepare retains CachedTrees only: no FlatEntries clone, no attr_summaries.
+    pqvcs_cli_core::wc::state::FlatEntries::reset_from_wc_records_count();
+    let (_, prepare_bridge) =
+        crate::commands::prepare(&f.repo, &mut f.idx, &f.device, &verified, &[]).unwrap();
+    assert_eq!(
+        pqvcs_cli_core::wc::state::FlatEntries::from_wc_records_count(),
+        0,
+        "non-colocated prepare must not clone FlatEntries"
+    );
+    let prepare_snap = prepare_bridge
+        .snapshot_tree()
+        .expect("prepare must retain SnapshotTreeState for CachedTrees reuse");
+    assert!(prepare_snap.entries.is_none());
+    assert!(prepare_snap.attr_summaries.is_empty());
+
+    // Clean run via prepare_for_status populates SnapshotTreeState in BridgeContext
+    // with directory-free entries and empty attr_summaries.
     let (report, mut cached_bridge) =
         crate::commands::prepare_for_status(&f.repo, &mut f.idx, &f.device, &verified).unwrap();
     let snapshot = cached_bridge
         .snapshot_tree()
         .expect("prepare_for_status must populate BridgeContext.snapshot_tree");
+    assert!(snapshot.entries.is_some());
+    assert!(snapshot.entries_directory_free);
+    assert!(snapshot.attr_summaries.is_empty());
     let view_id = f.idx.current_view().unwrap().clone();
     assert_eq!(snapshot.view_id, view_id);
     let wc_rev = snapshot.view.default_working_copy().clone();

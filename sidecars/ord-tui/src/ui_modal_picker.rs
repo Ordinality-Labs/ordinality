@@ -9,6 +9,7 @@ use ratatui::Frame;
 
 use crate::app_mouse::LayoutCache;
 use crate::command_palette::CommandPaletteModal;
+use crate::keymap::{Action, Keymap};
 use crate::modal::PickerModal;
 use crate::sanitize::sanitize_display;
 use crate::theme::Theme;
@@ -20,6 +21,7 @@ pub(crate) fn render_picker_modal(
     picker_offset: &Cell<usize>,
     cache: &mut LayoutCache,
     theme: &Theme,
+    keymap: &Keymap,
 ) {
     let area = bounded_centered_rect(70, 55, 56, 12, frame.area());
     let title = if modal.query.is_empty() {
@@ -42,16 +44,35 @@ pub(crate) fn render_picker_modal(
         cache,
     );
 
-    let filter_line = if modal.query.is_empty() {
+    let filter_key = sanitize_display(&keymap.primary_key(Action::Filter)).into_owned();
+    let cancel_key = sanitize_display(&keymap.primary_key(Action::CancelOrClear)).into_owned();
+    let filter_line = if modal.filter_active {
+        Line::from(vec![
+            Span::styled(
+                "Filter: ",
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(sanitize_display(&modal.query)),
+            Span::styled("_", Style::default().fg(theme.accent)),
+        ])
+    } else if !modal.query.is_empty() {
         Line::from(vec![
             Span::styled("Filter: ", Style::default().fg(theme.accent)),
-            Span::styled("(type to filter)", Style::default().fg(theme.muted)),
+            Span::raw(sanitize_display(&modal.query)),
+            Span::styled(
+                format!("  ({filter_key}: edit, {cancel_key}: clear)"),
+                Style::default().fg(theme.muted),
+            ),
         ])
     } else {
         Line::from(vec![
             Span::styled("Filter: ", Style::default().fg(theme.accent)),
-            Span::raw(sanitize_display(&modal.query)),
-            Span::styled("_", Style::default().fg(theme.accent)),
+            Span::styled(
+                format!("(press {filter_key} to filter)"),
+                Style::default().fg(theme.muted),
+            ),
         ])
     };
     let header = Paragraph::new(vec![
@@ -100,8 +121,9 @@ pub(crate) fn render_picker_modal(
     picker_offset.set(list_state.offset());
     cache.picker_list_area = Some(shell.body);
 
+    let footer_text = keymap.picker_modal_footer(modal.filter_active);
     let footer = Paragraph::new(Line::from(Span::styled(
-        "Type to filter | Up/Down/Ctrl+n/p: Select | Enter/Dbl-click: Choose | Esc: Clear/Close",
+        sanitize_display(&footer_text).into_owned(),
         Style::default().fg(theme.accent),
     )));
     frame.render_widget(footer, shell.footer);

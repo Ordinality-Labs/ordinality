@@ -29,7 +29,7 @@ fn bitbucket_cloud_native_http_full_lifecycle() {
             ("PUT", "/2.0/repositories/acme/app/pullrequests/42") => {
                 (200, "application/json", pr_json.to_owned())
             }
-            ("GET", "/2.0/repositories/acme/app/pullrequests/42/statuses") => (
+            ("GET", p) if p.starts_with("/2.0/repositories/acme/app/pullrequests/42/statuses") => (
                 200,
                 "application/json",
                 r#"{"values":[{"name":"pipelines","state":"SUCCESSFUL","url":"https://bitbucket.org/build/1"}]}"#.to_owned(),
@@ -40,7 +40,7 @@ fn bitbucket_cloud_native_http_full_lifecycle() {
             ("POST", "/2.0/repositories/acme/app/pullrequests/42/comments") => {
                 (201, "application/json", r#"{"id":9}"#.to_owned())
             }
-            ("GET", "/2.0/repositories/acme/app/pullrequests/42/comments") => (
+            ("GET", p) if p.starts_with("/2.0/repositories/acme/app/pullrequests/42/comments") => (
                 200,
                 "application/json",
                 r#"{"values":[{"id":9,"user":{"nickname":"bob"},"content":{"raw":"LGTM"},"created_on":"2026-01-01T00:00:00Z"}]}"#.to_owned(),

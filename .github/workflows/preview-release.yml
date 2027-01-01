@@ -122,6 +122,8 @@ jobs:
           AWS_LC_SYS_SMALL: "1"
         run: |
           set -euo pipefail
+          unset AWS_LC_SYS_SYSTEM_DIR
+          unset ZSTD_SYS_USE_PKG_CONFIG
           rustup target add "$TARGET"
           if [[ "$ENV_ID" == "a" ]]; then
             work="${RUNNER_TEMP}/repro-a/tree"
@@ -297,6 +299,8 @@ jobs:
           AWS_LC_SYS_SMALL: "1"
         run: |
           set -euo pipefail
+          unset AWS_LC_SYS_SYSTEM_DIR
+          unset ZSTD_SYS_USE_PKG_CONFIG
           rustup target add "$TARGET"
           if [[ "$ENV_ID" == "a" ]]; then
             work="${RUNNER_TEMP}/repro-a/tree"
@@ -427,6 +431,8 @@ jobs:
           AWS_LC_SYS_SMALL: "1"
         run: |
           $ErrorActionPreference = 'Stop'
+          Remove-Item Env:AWS_LC_SYS_SYSTEM_DIR -ErrorAction SilentlyContinue
+          Remove-Item Env:ZSTD_SYS_USE_PKG_CONFIG -ErrorAction SilentlyContinue
           rustup target add aarch64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw 'rustup target add aarch64-pc-windows-msvc failed' }
           $work = if ('${{ matrix.env }}' -eq 'a') { 'C:\repro-a\tree' } else { 'D:\repro-b\src' }
@@ -608,6 +614,8 @@ jobs:
         env:
           AWS_LC_SYS_SMALL: "1"
         run: |
+          Remove-Item Env:AWS_LC_SYS_SYSTEM_DIR -ErrorAction SilentlyContinue
+          Remove-Item Env:ZSTD_SYS_USE_PKG_CONFIG -ErrorAction SilentlyContinue
           $work = if ('${{ matrix.env }}' -eq 'a') { 'C:\repro-a\tree' } else { 'D:\repro-b\src' }
           New-Item -ItemType Directory -Force (Split-Path $work) | Out-Null
           $binArgs = @()

@@ -90,6 +90,7 @@
     const reposInput = byId('team-repos');
     const totalEl = byId('team-annual-total');
     const breakdownEl = byId('team-summary-breakdown');
+    const previewGate = byId('team-preview-gate');
     const checkoutForm = byId('team-checkout-form');
     const checkoutStatus = byId('team-checkout-status');
 
@@ -111,9 +112,31 @@
         if (reposInput) reposInput.value = String(repos);
       }
       const annual = seats * 49 * 12;
-      if (totalEl) totalEl.textContent = `$${annual.toLocaleString('en-US')} / year`;
+      const annualText = `$${annual.toLocaleString('en-US')} / year`;
+      const seatLabel = `${seats} seat${seats === 1 ? '' : 's'}`;
+      const repoLabel = `${repos} repo${repos === 1 ? '' : 's'}`;
+      if (totalEl) totalEl.textContent = annualText;
       if (breakdownEl) {
-        breakdownEl.textContent = `${seats} seat${seats === 1 ? '' : 's'} \u00d7 $49/mo \u00d7 12 months \u00b7 ${repos} repo${repos === 1 ? '' : 's'}`;
+        breakdownEl.textContent = `${seatLabel} \u00d7 $49/mo \u00d7 12 months \u00b7 ${repoLabel}`;
+      }
+      if (previewGate) {
+        const subject = `Ordinality Team License (${seatLabel}, ${repoLabel})`;
+        const body = [
+          'Hello Ordinality team,',
+          '',
+          'I would like to request a signed Team license.txt with the following estimate:',
+          `- Seats: ${seats}`,
+          `- Repositories: ${repos}`,
+          `- Estimated annual total: ${annualText}`,
+          '- Organization: ',
+          '- Appliance Tenant ID (32-char hex): '
+        ].join('\n');
+        const mailtoHref = `mailto:enterprise@ordinality.dev?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+        for (const link of previewGate.querySelectorAll('a')) {
+          if (String(link.getAttribute('href') || '').startsWith('mailto:enterprise@ordinality.dev')) {
+            link.setAttribute('href', mailtoHref);
+          }
+        }
       }
     }
 
@@ -370,7 +393,7 @@
           const actionTd = document.createElement('td');
           const btn = document.createElement('button');
           btn.type = 'button';
-          btn.className = 'button outline portal-dl-btn';
+          btn.className = 'btn outline portal-dl-btn';
           btn.textContent = 'Download license.txt';
           btn.addEventListener('click', () => downloadLicense(rec.license_id));
           actionTd.appendChild(btn);

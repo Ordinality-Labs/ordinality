@@ -35,8 +35,8 @@ pub(super) fn compute_base_entry_crc(
     if let Some(slot) = entry_hdr.get_mut(5..9) {
         slot.copy_from_slice(&stored_len.to_be_bytes());
     }
-    let crc = crc32c::crc32c(&entry_hdr);
-    Some(crc32c::crc32c_append(crc, payload))
+    let crc = pqvcs_kernel::crc32c(&entry_hdr);
+    Some(pqvcs_kernel::crc32c_append(crc, payload))
 }
 
 #[cfg(test)]
@@ -163,7 +163,7 @@ pub(super) fn encode_with_window(
             if let Some(key) = window_key {
                 window.insert(key, target_ref, selected.depth, raw);
             }
-            let body_crc = Some(crc32c::crc32c(&selected.body));
+            let body_crc = Some(pqvcs_kernel::crc32c(&selected.body));
             return EncodedEntry {
                 seq,
                 id,

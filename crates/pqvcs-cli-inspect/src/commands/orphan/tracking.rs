@@ -2,15 +2,13 @@
 //! colocated `.git/config` when `<name>` is absent from both `View.branches()`
 //! and `refs/heads/`.
 
-use pqvcs_cli_git::git::remotes::list_configured_branch_tracking_sections;
 use pqvcs_kernel::history::View;
 
 use super::{OrphanClass, OrphanItem, RecoveryGuidance};
 use crate::display::escape;
 use crate::error::CliError;
-use crate::git::binary::Git;
 use crate::git::colocate;
-use crate::git::config::{self, FoundGitConfig};
+use crate::git::config::{self, FoundGitConfig, GitConfig};
 use crate::git::refs::{self, GitState};
 use crate::helpers::load_view;
 use crate::ops::OpIndex;
@@ -21,19 +19,18 @@ use crate::repo::Repo;
 /// `view.branches()` and `live_state.refs` (`refs/heads/<name>`).
 pub(crate) fn find_stale_git_tracking_branches(
     view: &View,
-    git: &Git,
+    cfg: &GitConfig,
     live_state: &GitState,
 ) -> Vec<String> {
-    let Ok(configured) = list_configured_branch_tracking_sections(git) else {
-        return Vec::new();
-    };
-    configured
-        .into_iter()
+    cfg.local_tracking_branches
+        .iter()
+        .filter_map(|branch| std::str::from_utf8(branch).ok())
         .filter(|branch| {
             let ref_name = format!("refs/heads/{branch}");
             view.branch(branch.as_bytes()).is_none()
                 && !live_state.refs.contains_key(ref_name.as_bytes())
         })
+        .map(str::to_owned)
         .collect()
 }
 
@@ -55,7 +52,7 @@ pub(crate) fn discover_stale_git_tracking_branches(repo: &Repo, idx: &OpIndex) -
     let Ok(live_state) = refs::read_state(git.git_dir(), &cfg, &git) else {
         return Vec::new();
     };
-    find_stale_git_tracking_branches(&view, &git, &live_state)
+    find_stale_git_tracking_branches(&view, &cfg, &live_state)
 }
 
 /// Formats the stable `OrphanItem.id` and `PlannedRepair::id` for a stale Git
@@ -69,18 +66,18 @@ pub(crate) fn stale_tracking_id(branch: &str) -> String {
 pub(crate) fn scan_stale_git_tracking(
     repo: &Repo,
     idx: &OpIndex,
-    git: Option<&Git>,
+    git_config: Option<&GitConfig>,
     live_state: Option<&GitState>,
     items: &mut Vec<OrphanItem>,
 ) -> Result<(), CliError> {
-    let (Some(git), Some(live_state)) = (git, live_state) else {
+    let (Some(git_config), Some(live_state)) = (git_config, live_state) else {
         return Ok(());
     };
     let Some(view_id) = idx.current_view() else {
         return Ok(());
     };
     let view = load_view(repo.store(), view_id)?;
-    for branch in find_stale_git_tracking_branches(&view, git, live_state) {
+    for branch in find_stale_git_tracking_branches(&view, git_config, live_state) {
         let escaped = escape(branch.as_bytes());
         items.push(OrphanItem {
             class: OrphanClass::StaleGitTracking,

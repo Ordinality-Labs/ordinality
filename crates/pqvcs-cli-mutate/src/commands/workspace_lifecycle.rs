@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use pqvcs_cli_core::workspace_registry;
 use pqvcs_cli_engine::commands::workspace::{
-    primary_root, remove_workspace, RemoveWorkspaceOptions,
+    preview_remove_workspace, primary_root, remove_workspace, RemoveWorkspaceOptions,
+    WorkspaceRemovePreview,
 };
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -49,6 +50,8 @@ pub struct WorkspaceRemoveArgs {
     pub name: String,
     /// Remove even if the workspace has unsaved edits or an active bisect/rebase session.
     pub force: bool,
+    /// Preview the workspace removal without modifying state or deleting files.
+    pub dry_run: bool,
 }
 
 /// Arguments of `ord workspace prune`.
@@ -227,6 +230,46 @@ pub(super) fn remove(args: &WorkspaceRemoveArgs, ctx: &RunContext) -> Result<(),
     }
     Repo::validate_workspace_name(&args.name)?;
 
+    if args.dry_run {
+        let repo = ctx.open_repo(LockMode::Read)?;
+        if repo.workspace_name() == args.name {
+            return Err(CliError::Workspace(format!(
+                "cannot remove the currently active workspace '{}'; run this command from another workspace",
+                args.name
+            )));
+        }
+        let idx = super::open_index_read_only(&repo)?;
+        let WorkspaceRemovePreview {
+            name,
+            path,
+            would_remove_directory,
+            would_remove_git_worktree,
+            corrupt_root_warning,
+        } = preview_remove_workspace(
+            &repo,
+            &idx,
+            &args.name,
+            RemoveWorkspaceOptions {
+                force: args.force,
+                allow_unsaved_changes: false,
+            },
+        )?;
+        if let Some(ref warning) = corrupt_root_warning
+            && !ctx.is_json()
+        {
+            ctx.write_warning(warning);
+        }
+        return emit_remove_output(
+            ctx,
+            true,
+            &name,
+            path.as_deref(),
+            would_remove_directory,
+            would_remove_git_worktree,
+            None,
+        );
+    }
+
     let repo = ctx.open_repo(LockMode::Write)?;
     if repo.workspace_name() == args.name {
         return Err(CliError::Workspace(format!(
@@ -258,26 +301,15 @@ pub(super) fn remove(args: &WorkspaceRemoveArgs, ctx: &RunContext) -> Result<(),
         {
             ctx.write_warning(warning);
         }
-        if ctx.is_json() {
-            let path_str = removed.path.as_deref().map(|p| p.display().to_string());
-            json::print_success_stream(ctx, "workspace remove", |w| {
-                w.object(|o| {
-                    o.field_str("name", &removed.name);
-                    o.field_opt_str("path", path_str.as_deref());
-                    o.field_bool("removed_directory", removed.removed_directory);
-                    o.field_bool("git_worktree_removed", removed.git_worktree_removed);
-                    o.field_str("operation", &format_object_id(&op));
-                });
-            })?;
-        } else {
-            let style = ctx.presentation().style();
-            let output = format!(
-                "{} workspace {}\n",
-                style.ok("removed"),
-                style.branch_badge(&escape(removed.name.as_bytes())),
-            );
-            ctx.print_human(&output)?;
-        }
+        emit_remove_output(
+            ctx,
+            false,
+            &removed.name,
+            removed.path.as_deref(),
+            removed.removed_directory,
+            removed.git_worktree_removed,
+            Some(&op),
+        )?;
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
     })();
 
@@ -285,6 +317,40 @@ pub(super) fn remove(args: &WorkspaceRemoveArgs, ctx: &RunContext) -> Result<(),
         op: hex_prefix(op.digest(), HEX_PREFIX),
         source: Box::new(source),
     })
+}
+
+fn emit_remove_output(
+    ctx: &RunContext,
+    dry_run: bool,
+    name: &str,
+    path: Option<&Path>,
+    removed_directory: bool,
+    git_worktree_removed: bool,
+    op: Option<&ObjectId>,
+) -> Result<(), CliError> {
+    if ctx.is_json() {
+        let path_str = path.map(|p| p.display().to_string());
+        let op_str = op.map(format_object_id);
+        json::print_success_stream(ctx, "workspace remove", |w| {
+            w.object(|o| {
+                o.field_bool("dry_run", dry_run);
+                o.field_str("name", name);
+                o.field_opt_str("path", path_str.as_deref());
+                o.field_bool("removed_directory", removed_directory);
+                o.field_bool("git_worktree_removed", git_worktree_removed);
+                o.field_opt_str("operation", op_str.as_deref());
+            });
+        })
+    } else {
+        let style = ctx.presentation().style();
+        let verb = if dry_run { "would remove" } else { "removed" };
+        let output = format!(
+            "{} workspace {}\n",
+            style.ok(verb),
+            style.branch_badge(&escape(name.as_bytes())),
+        );
+        ctx.print_human(&output)
+    }
 }
 
 struct PruneCandidate {
@@ -584,6 +650,12 @@ impl clap::Args for WorkspaceRemoveArgs {
                 .help("Name of the secondary workspace to remove"),
         );
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("force").short('f').long("force").help("Remove even if the workspace has unsaved edits or an active bisect/rebase session"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("dry_run")
+                .short('n')
+                .long("dry-run")
+                .help("Preview the workspace removal without modifying state or deleting files"),
+        );
         cmd
     }
 
@@ -601,6 +673,7 @@ impl clap::FromArgMatches for WorkspaceRemoveArgs {
         Ok(Self {
             name: pqvcs_cli_runtime::cli_args::take_req(matches, "name")?,
             force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
         })
     }
 

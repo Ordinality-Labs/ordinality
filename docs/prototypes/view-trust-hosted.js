@@ -117,8 +117,8 @@
               '</button>' +
               trustBadge +
               '</div>' +
-              '<div class="evolog-head key-row-foot" style="margin-bottom: 0;">' +
-              '<span class="mono text-muted" style="font-size: var(--text-xs);">' +
+              '<div class="evolog-head key-row-foot mb-0">' +
+              '<span class="mono text-muted text-xs">' +
               escapeHtml(k.short_id) +
               '...</span>' +
               '<div class="key-row-actions">' +
@@ -389,7 +389,7 @@
                 '" aria-pressed="' +
                 String(isActive) +
                 '">' +
-                '<span class="mono" style="font-size: 12px;">' +
+                '<span class="mono text-xs">' +
                 escapeHtml(h.label) +
                 '</span>' +
                 '<span class="badge badge-ok">' +
@@ -406,7 +406,7 @@
                 '<button type="button" class="affected-file-row affected-file-btn" data-prov-agent-run="' +
                 escapeHtml(a.run_prefix) +
                 '">' +
-                '<span class="mono" style="font-size: 12px;">' +
+                '<span class="mono text-xs">' +
                 escapeHtml(a.run_prefix + ' (' + a.workload + ')') +
                 '</span>' +
                 '<span class="badge badge-accent">' +
@@ -423,10 +423,9 @@
             state.blameSignerFilter = state.blameSignerFilter === signer ? '' : signer;
             appendCliLog(
               '$ ord provenance ' + state.selectedProvenanceRevset + ' --format json',
-              cliEnvelope('provenance', {
-                revset: state.selectedProvenanceRevset,
-                signer_filter: state.blameSignerFilter || 'all'
-              })
+              window.OrdCliEnvelope.buildProvenance(
+                Object.assign({ revset: state.selectedProvenanceRevset, keys: kt.keys }, prov)
+              )
             );
             var msg = state.blameSignerFilter
               ? 'Highlighted lines signed by ' + state.blameSignerFilter + '.'
@@ -646,7 +645,7 @@
           (retIdx >= retSteps.length - 1 ? ' disabled' : '') +
           '>+</button>' +
           '</div>' +
-          '<span class="mono text-muted" style="font-size: var(--text-xs);">exp ' +
+          '<span class="mono text-muted text-xs">exp ' +
           preset.cancellation_export_days +
           'd</span>' +
           '<div class="inline-stepper">' +

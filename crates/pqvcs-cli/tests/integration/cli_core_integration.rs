@@ -75,6 +75,7 @@ mod cli_status;
 mod cli_tag;
 mod cli_tag_describe_shortlog;
 mod cli_tag_objects;
+mod cli_tree_conflict_cache;
 mod cli_typed_errors;
 mod cli_usage;
 mod cli_workspace;

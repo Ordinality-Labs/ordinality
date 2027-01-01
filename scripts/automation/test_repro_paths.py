@@ -1,6 +1,10 @@
+import os
 import re
+import stat
+import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 from types import ModuleType
@@ -348,6 +352,7 @@ on:
             ".github/workflows/repro.yml",
             "Cargo.toml",
             "scripts/ci-scope-graph.py",
+            "scripts/repro-record.ps1",
             "scripts/repro-record.sh",
             "crates/pqvcs-cli/Cargo.toml",
             "crates/pqvcs-sign/Cargo.toml",
@@ -414,6 +419,366 @@ on:
             "/Brepro",
         ):
             self.assertIn(token, ps1_text)
+
+
+def _write_exec(path: Path, content: str) -> None:
+    path.write_text(content, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def _init_minimal_git_repo(repo_dir: Path) -> None:
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    (repo_dir / "Cargo.lock").write_text("# lock\n", encoding="utf-8")
+    env = os.environ.copy()
+    env.update(
+        {
+            "GIT_AUTHOR_NAME": "Repro Test",
+            "GIT_AUTHOR_EMAIL": "repro-test@ordinality.dev",
+            "GIT_COMMITTER_NAME": "Repro Test",
+            "GIT_COMMITTER_EMAIL": "repro-test@ordinality.dev",
+        }
+    )
+    subprocess.run(["git", "init", "-q"], cwd=repo_dir, env=env, check=True)
+    subprocess.run(["git", "add", "Cargo.lock"], cwd=repo_dir, env=env, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo_dir, env=env, check=True)
+
+
+def _parse_record(path: Path) -> dict[str, str]:
+    record: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        key, value = line.split("=", 1)
+        record[key] = value
+    return record
+
+
+class ReproRecordScriptsRegressionTest(unittest.TestCase):
+    """Regression tests for POSIX pipefail SIGPIPE and Windows ARM64 clang-cl C flags."""
+
+    def _make_stub_toolchain(
+        self,
+        bin_dir: Path,
+        *,
+        host_triple: str = "x86_64-unknown-linux-gnu",
+        cc_script: str | None = None,
+        ld_script: str | None = None,
+        ldd_script: str | None = None,
+        xcrun_script: str | None = None,
+    ) -> None:
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        # Emit >128 KiB of trailing lines so any early-exit pipe (head -n 1 / awk exit)
+        # exceeds the 64 KiB pipe buffer and deterministically triggers SIGPIPE (141).
+        big_padding = 'python3 -c \'print(("x" * 80 + "\\n") * 2048, end="")\''
+
+        _write_exec(
+            bin_dir / "rustc",
+            textwrap.dedent(
+                f"""\
+                #!/usr/bin/env bash
+                if [[ "${{1:-}}" == "-vV" ]]; then
+                  printf 'rustc 1.100.1 (deadbeef 2026-11-25)\\n'
+                  printf 'binary: rustc\\n'
+                  printf 'host: {host_triple}\\n'
+                  printf 'release: 1.100.1\\n'
+                  {big_padding}
+                else
+                  printf 'rustc 1.100.1 (deadbeef 2026-11-25)\\n'
+                  printf 'host: {host_triple}\\n'
+                fi
+                """
+            ),
+        )
+        _write_exec(
+            bin_dir / "rustup",
+            "#!/usr/bin/env bash\nexit 0\n",
+        )
+        _write_exec(
+            bin_dir / "cargo",
+            textwrap.dedent(
+                """\
+                #!/usr/bin/env bash
+                if [[ "${1:-}" == "-V" ]]; then
+                  printf 'cargo 1.100.1\\n'
+                  exit 0
+                fi
+                target=""
+                profile="release-dist"
+                while [[ $# -gt 0 ]]; do
+                  case "$1" in
+                    --target) target="$2"; shift 2 ;;
+                    --profile) profile="$2"; shift 2 ;;
+                    --release) profile="release"; shift ;;
+                    *) shift ;;
+                  esac
+                done
+                if [[ -n "$target" ]]; then
+                  out_dir="${CARGO_TARGET_DIR}/${target}/${profile}"
+                else
+                  out_dir="${CARGO_TARGET_DIR}/${profile}"
+                fi
+                mkdir -p "$out_dir"
+                printf 'ord-stub' > "${out_dir}/ord"
+                printf 'sign-stub' > "${out_dir}/pqvcs-sign"
+                """
+            ),
+        )
+        _write_exec(
+            bin_dir / "cc",
+            cc_script
+            or textwrap.dedent(
+                f"""\
+                #!/usr/bin/env bash
+                printf 'collect2 version 13.3.0\\n'
+                printf '/usr/bin/ld -plugin /tmp/ccRANDOM.res --version\\n'
+                printf 'GNU ld (GNU Binutils for Ubuntu) 2.42\\n'
+                {big_padding}
+                """
+            ),
+        )
+        _write_exec(
+            bin_dir / "ld",
+            ld_script
+            or textwrap.dedent(
+                f"""\
+                #!/usr/bin/env bash
+                printf 'GNU ld (GNU Binutils for Ubuntu) 2.42\\n'
+                {big_padding}
+                """
+            ),
+        )
+        _write_exec(
+            bin_dir / "ldd",
+            ldd_script
+            or textwrap.dedent(
+                f"""\
+                #!/usr/bin/env bash
+                printf 'ldd (Ubuntu GLIBC 2.39-0ubuntu8.12) 2.39\\n'
+                {big_padding}
+                """
+            ),
+        )
+        if xcrun_script is not None:
+            _write_exec(bin_dir / "xcrun", xcrun_script)
+        _write_exec(bin_dir / "readelf", "#!/usr/bin/env bash\nprintf 'stub-readelf\\n'\n")
+        _write_exec(bin_dir / "otool", "#!/usr/bin/env bash\nprintf 'stub-otool\\n'\n")
+        _write_exec(bin_dir / "size", "#!/usr/bin/env bash\nprintf 'stub-size\\n'\n")
+
+    @unittest.skipIf(os.name == "nt", "POSIX repro-record.sh regression test")
+    def test_repro_record_sh_linux_probes_without_sigpipe(self) -> None:
+        script = ROOT / "scripts" / "repro-record.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo_dir = tmp_path / "repo"
+            bin_dir = tmp_path / "bin"
+            cargo_home = tmp_path / "cargo-home"
+            cargo_home.mkdir()
+            _init_minimal_git_repo(repo_dir)
+            self._make_stub_toolchain(bin_dir)
+
+            env = os.environ.copy()
+            env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+            env["CARGO_HOME"] = str(cargo_home)
+
+            out_record = tmp_path / "record-a.txt"
+            work_dir = tmp_path / "work-a"
+            proc = subprocess.run(
+                [
+                    "bash",
+                    str(script),
+                    "--env-id",
+                    "a-test",
+                    "--work",
+                    str(work_dir),
+                    "--out",
+                    str(out_record),
+                ],
+                cwd=repo_dir,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"repro-record.sh failed (rc={proc.returncode}):\nstdout={proc.stdout}\nstderr={proc.stderr}",
+            )
+            record = _parse_record(out_record)
+            self.assertEqual(record["target"], "x86_64-unknown-linux-gnu")
+            self.assertEqual(record["linker_version"], "GNU ld (GNU Binutils for Ubuntu) 2.42")
+            self.assertEqual(record["sysroot_version"], "ldd (Ubuntu GLIBC 2.39-0ubuntu8.12) 2.39")
+            self.assertIn("--remap-path-prefix=<work>=/src", record["rustflags"])
+            self.assertIn("-ffile-prefix-map=<work>=/src", record["cflags"])
+            self.assertIn("-fdebug-prefix-map=<cargo-home>=/cargo", record["cflags"])
+            self.assertIn("artifact.ord", record)
+            self.assertIn("artifact.pqvcs-sign", record)
+
+    @unittest.skipIf(os.name == "nt", "POSIX repro-record.sh regression test")
+    def test_repro_record_sh_linux_falls_back_to_ld_when_cc_exits_nonzero(self) -> None:
+        script = ROOT / "scripts" / "repro-record.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo_dir = tmp_path / "repo"
+            bin_dir = tmp_path / "bin"
+            cargo_home = tmp_path / "cargo-home"
+            cargo_home.mkdir()
+            _init_minimal_git_repo(repo_dir)
+            self._make_stub_toolchain(
+                bin_dir,
+                cc_script="#!/usr/bin/env bash\necho 'cc: fatal error: no input files' >&2\nexit 1\n",
+            )
+
+            env = os.environ.copy()
+            env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+            env["CARGO_HOME"] = str(cargo_home)
+
+            out_record = tmp_path / "record-fallback.txt"
+            proc = subprocess.run(
+                [
+                    "bash",
+                    str(script),
+                    "--env-id",
+                    "b-test",
+                    "--target",
+                    "aarch64-unknown-linux-gnu",
+                    "--work",
+                    str(tmp_path / "work-b"),
+                    "--out",
+                    str(out_record),
+                ],
+                cwd=repo_dir,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"repro-record.sh failed (rc={proc.returncode}):\nstdout={proc.stdout}\nstderr={proc.stderr}",
+            )
+            record = _parse_record(out_record)
+            self.assertEqual(record["target"], "aarch64-unknown-linux-gnu")
+            self.assertEqual(record["linker_version"], "GNU ld (GNU Binutils for Ubuntu) 2.42")
+
+    @unittest.skipIf(os.name == "nt", "POSIX repro-record.sh regression test")
+    def test_repro_record_sh_macos_probes_ld_stderr_nonzero_without_sigpipe(self) -> None:
+        script = ROOT / "scripts" / "repro-record.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo_dir = tmp_path / "repo"
+            bin_dir = tmp_path / "bin"
+            cargo_home = tmp_path / "cargo-home"
+            cargo_home.mkdir()
+            _init_minimal_git_repo(repo_dir)
+            big_padding = 'python3 -c \'import sys; sys.stderr.write(("x" * 80 + "\\n") * 2048)\''
+            self._make_stub_toolchain(
+                bin_dir,
+                host_triple="aarch64-apple-darwin",
+                ld_script=textwrap.dedent(
+                    f"""\
+                    #!/usr/bin/env bash
+                    printf '@(#)PROGRAM:ld PROJECT:ld-1115.7.3\\n' >&2
+                    {big_padding}
+                    exit 1
+                    """
+                ),
+                xcrun_script=textwrap.dedent(
+                    """\
+                    #!/usr/bin/env bash
+                    if [[ "${1:-}" == "--show-sdk-version" ]]; then
+                      printf '15.2\\n'
+                    elif [[ "${1:-}" == "--show-sdk-build-version" ]]; then
+                      printf '24C94\\n'
+                    fi
+                    """
+                ),
+            )
+
+            env = os.environ.copy()
+            env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+            env["CARGO_HOME"] = str(cargo_home)
+
+            out_record = tmp_path / "record-macos.txt"
+            proc = subprocess.run(
+                [
+                    "bash",
+                    str(script),
+                    "--env-id",
+                    "mac-test",
+                    "--target",
+                    "aarch64-apple-darwin",
+                    "--work",
+                    str(tmp_path / "work-mac"),
+                    "--out",
+                    str(out_record),
+                ],
+                cwd=repo_dir,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"repro-record.sh failed (rc={proc.returncode}):\nstdout={proc.stdout}\nstderr={proc.stderr}",
+            )
+            record = _parse_record(out_record)
+            self.assertEqual(record["target"], "aarch64-apple-darwin")
+            self.assertEqual(record["linker_version"], "@(#)PROGRAM:ld PROJECT:ld-1115.7.3")
+            self.assertEqual(record["sdk_version"], "15.2 (24C94)")
+            self.assertEqual(record["zero_ar_date"], "1")
+
+    def test_repro_record_ps1_selects_clang_cl_flags_for_windows_arm64(self) -> None:
+        ps1_text = (ROOT / "scripts" / "repro-record.ps1").read_text(encoding="utf-8")
+
+        resolved_idx = ps1_text.find("$resolvedTarget = ")
+        arm64_branch_idx = ps1_text.find("if ($resolvedTarget -eq 'aarch64-pc-windows-msvc')")
+        self.assertGreater(resolved_idx, -1, "repro-record.ps1 must compute $resolvedTarget")
+        self.assertGreater(
+            arm64_branch_idx,
+            resolved_idx,
+            "repro-record.ps1 must resolve $resolvedTarget before selecting $cFlags",
+        )
+
+        match = re.search(
+            r"if \(\$resolvedTarget -eq 'aarch64-pc-windows-msvc'\)\s*\{(?P<arm64>.*?)\}\s*else\s*\{(?P<x64>.*?)\}",
+            ps1_text,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(
+            match,
+            "repro-record.ps1 must branch on aarch64-pc-windows-msvc vs x86_64-pc-windows-msvc for $cFlags",
+        )
+        assert match is not None
+        arm64_code = "\n".join(
+            line for line in match.group("arm64").splitlines() if not line.lstrip().startswith("#")
+        )
+        x64_code = "\n".join(
+            line for line in match.group("x64").splitlines() if not line.lstrip().startswith("#")
+        )
+
+        self.assertNotIn("/pathmap:", arm64_code)
+        self.assertNotIn("/experimental:deterministic", arm64_code)
+        for flag in (
+            "-ffile-prefix-map=$Work=/src",
+            "-ffile-prefix-map=$cargoHome=/cargo",
+            "-fdebug-prefix-map=$Work=/src",
+            "-fdebug-prefix-map=$cargoHome=/cargo",
+        ):
+            self.assertIn(flag, arm64_code)
+
+        for flag in (
+            "/experimental:deterministic",
+            "/pathmap:$Work=/src",
+            "/pathmap:$cargoHome=/cargo",
+        ):
+            self.assertIn(flag, x64_code)
+
+        self.assertIn(
+            "$cFlagsRecord = $cFlags.Replace($Work, '<work>').Replace($cargoHome, '<cargo-home>')",
+            ps1_text,
+        )
+        self.assertIn('"cflags=$cFlagsRecord"', ps1_text)
 
 
 if __name__ == "__main__":

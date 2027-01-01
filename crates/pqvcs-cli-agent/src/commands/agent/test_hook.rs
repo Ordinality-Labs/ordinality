@@ -134,7 +134,11 @@ pub(crate) fn execute_in_process(
             stderr,
         } => {
             if !stdout.is_empty() {
-                let _ = std::io::Write::write_all(&mut ctx.stdout_writer(), &stdout);
+                if ctx.is_json() {
+                    let _ = std::io::Write::write_all(&mut ctx.stderr_writer(), &stdout);
+                } else {
+                    let _ = std::io::Write::write_all(&mut ctx.stdout_writer(), &stdout);
+                }
             }
             if !stderr.is_empty() {
                 let _ = std::io::Write::write_all(&mut ctx.stderr_writer(), &stderr);

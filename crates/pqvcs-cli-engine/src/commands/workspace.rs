@@ -93,6 +93,21 @@ pub struct RemovedWorkspace {
     pub corrupt_root_warning: Option<String>,
 }
 
+/// Read-only preview of a secondary workspace removal returned by [`preview_remove_workspace`].
+#[derive(Debug, Clone)]
+pub struct WorkspaceRemovePreview {
+    /// Name of the workspace that would be removed.
+    pub name: String,
+    /// Recorded workspace root path, if known.
+    pub path: Option<PathBuf>,
+    /// Whether the workspace directory on disk would be removed.
+    pub would_remove_directory: bool,
+    /// Whether a linked Git worktree would be removed via `git worktree remove`.
+    pub would_remove_git_worktree: bool,
+    /// Non-fatal warning when `--force` would remove a workspace with corrupt root metadata.
+    pub corrupt_root_warning: Option<String>,
+}
+
 /// Returns the primary repository working-copy root directory for `repo`.
 pub fn primary_root(repo: &Repo) -> Result<PathBuf, CliError> {
     repo.dir()
@@ -326,6 +341,76 @@ pub fn create_workspace(
         revision: new_rev,
         git_worktree,
         op,
+    })
+}
+
+/// Previews removing a secondary workspace under a read lock without mutating
+/// repository state, the workspace registry, or files on disk.
+///
+/// Enforces the exact same protection and safety checks as [`remove_workspace`].
+pub fn preview_remove_workspace(
+    repo: &Repo,
+    idx: &OpIndex,
+    name: &str,
+    options: RemoveWorkspaceOptions,
+) -> Result<WorkspaceRemovePreview, CliError> {
+    refuse_protected_workspace_removal(repo, idx, name)?;
+
+    let view_id = idx
+        .current_view()
+        .cloned()
+        .ok_or(KernelError::InvalidParams(
+            "workspace remove requires the init operation first",
+        ))?;
+    let view = load_view(repo, &view_id)?;
+    if view.workspace(name.as_bytes()).is_none() {
+        return Err(CliError::Workspace(format!(
+            "workspace '{name}' does not exist"
+        )));
+    }
+
+    let mut corrupt_root_warning: Option<String> = None;
+    let recorded_root = match workspace_registry::read_workspace_root(repo.dir(), name) {
+        Ok(root) => root,
+        Err(err @ CliError::CorruptLocalMetadata { .. }) if options.force => {
+            let escaped_name = escape(name.as_bytes());
+            corrupt_root_warning = Some(format!(
+                "workspace '{escaped_name}' root metadata is corrupt ({err}); removing workspace from view and deleting .ord/workspaces/{escaped_name}, but any working directory on disk was not removed and must be deleted manually"
+            ));
+            None
+        }
+        Err(err) => return Err(err),
+    };
+    if !options.force
+        && let Some(ref ws_root) = recorded_root
+        && ws_root.is_dir()
+    {
+        refuse_unsafe_workspace_remove(name, ws_root, options.allow_unsaved_changes)?;
+    }
+
+    let colocated = has_colocated_git(repo);
+    let mut would_remove_directory = false;
+    let mut would_remove_git_worktree = false;
+
+    if let Some(ref ws_root) = recorded_root {
+        if colocated {
+            let p_root = primary_root(repo)?;
+            if ws_root.exists() && is_linked_git_worktree_of(&p_root, ws_root) {
+                would_remove_git_worktree = true;
+                would_remove_directory = true;
+            }
+        }
+        if ws_root.exists() {
+            would_remove_directory = true;
+        }
+    }
+
+    Ok(WorkspaceRemovePreview {
+        name: name.to_owned(),
+        path: recorded_root,
+        would_remove_directory,
+        would_remove_git_worktree,
+        corrupt_root_warning,
     })
 }
 

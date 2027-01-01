@@ -119,6 +119,21 @@ pub trait ObjectStore {
     /// Whether an object with this Object_ID is stored. Does not verify it.
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError>;
 
+    /// Checks whether each Object_ID in `ids` is stored, returning results in
+    /// input order without verifying object contents.
+    ///
+    /// The default implementation calls [`Self::contains`] sequentially so
+    /// `!Sync` wrappers continue working unchanged. Concurrent backends
+    /// override this to share a pack-index snapshot and probe loose paths
+    /// across bounded worker threads.
+    fn contains_batch(&self, ids: &[&ObjectId]) -> Result<Vec<bool>, KernelError> {
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            out.push(self.contains(id)?);
+        }
+        Ok(out)
+    }
+
     /// Opens an optional file-scoped write batch for multi-object writes.
     ///
     /// Returns `None` by default so `!Sync` wrappers, in-memory stores, and
