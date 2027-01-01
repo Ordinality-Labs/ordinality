@@ -11,7 +11,10 @@ mod checks_watch;
 mod checks_watch_tests;
 mod comments;
 mod create;
+mod create_render;
 mod lifecycle;
+mod merge;
+mod owners;
 mod proof;
 mod provenance;
 #[cfg(test)]
@@ -45,6 +48,7 @@ pub use self::comments::PrCommentsArgs;
 pub use self::lifecycle::{
     PrCloseArgs, PrDiffArgs, PrEditArgs, PrReadyArgs, PrReopenArgs, PrStatusArgs,
 };
+pub use self::owners::changed_paths_for_branch_pair;
 pub use self::proof::{check_proof_for_branch, ProofCheckOutcome};
 pub use self::provenance::{create_with_provenance, sync_with_provenance, ProvenanceRenderer};
 pub use self::stack::{
@@ -67,7 +71,7 @@ use crate::forge::remote::{resolve_explicit_target, resolve_from_git, ForgeOverr
 use crate::forge::{
     adapter_for, require_capability, validate_line_number, validate_list_state,
     validate_review_path, validate_thread_id, ForgeKind, ForgeTarget, ListChangeRequestFilters,
-    MergeMethod, MergeRequestOptions, PlannedForgeOp, ReviewAction, ReviewRequest,
+    PlannedForgeOp, ReviewAction, ReviewRequest,
 };
 use crate::git::binary::Git;
 use crate::json;
@@ -146,6 +150,8 @@ pub struct PrCheckArgs {
     pub fail_on_revoked: bool,
     /// Evaluate only the repository-local trust store without loading the user-global key store.
     pub local_trust_only: bool,
+    /// Fail readiness (`blocked`) if any changed path in `base..head` has no declared `CODEOWNERS`.
+    pub require_owners: bool,
 }
 
 /// Shared forge override flags for self-hosted and multi-forge instances.
@@ -229,6 +235,8 @@ pub struct PrCreateArgs {
     pub draft: bool,
     /// Request review from user(s) or team(s) (may be repeated).
     pub reviewers: Vec<String>,
+    /// Automatically resolve per-branch reviewers from repository `CODEOWNERS`.
+    pub auto_reviewers: bool,
     /// Assign user(s) to the request (may be repeated).
     pub assignees: Vec<String>,
     /// Add label(s) to the request (may be repeated).
@@ -340,7 +348,7 @@ pub fn pr(command: &PrCommand, ctx: &RunContext) -> Result<(), CliError> {
         PrCommand::Review(args) => review(args, ctx),
         PrCommand::Reply(args) => threads::reply(args, ctx),
         PrCommand::ResolveThread(args) => threads::resolve_thread(args, ctx),
-        PrCommand::Merge(args) => merge(args, ctx),
+        PrCommand::Merge(args) => merge::merge(args, ctx),
     }
 }
 
@@ -748,99 +756,6 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
         let mut out = format!(
             "{verb} {} ({action_styled}){loc} in {}.\n",
             style_pr_id(style, target.kind.short_label(), number),
-            escape(target.repo_arg().as_bytes())
-        );
-        if args.dry_run {
-            let _ = writeln!(
-                out,
-                "{}",
-                style.dim(&format!("  command: {}", escape_command(&planned_cmd)))
-            );
-        }
-        ctx.print_human(&out)
-    }
-}
-
-fn merge(args: &PrMergeArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let method = if args.squash {
-        MergeMethod::Squash
-    } else if args.rebase {
-        MergeMethod::Rebase
-    } else {
-        MergeMethod::Merge
-    };
-    if args.stack {
-        return stack_merge::merge_stack(args, method, ctx);
-    }
-
-    let overrides = args.overrides.to_overrides();
-    let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
-    let adapter = adapter_for(target.kind);
-    if args.queue {
-        require_capability(
-            target.kind,
-            adapter.capabilities(&target).merge_queue,
-            "merge queue",
-        )?;
-    }
-    let number = resolve_pr_number(args.number, ctx, adapter.as_ref(), &target)?;
-    let options = MergeRequestOptions {
-        number,
-        method,
-        delete_branch: args.delete_branch,
-        auto: args.auto,
-        queue: args.queue,
-    };
-    let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Merge(&options))?;
-
-    if !args.dry_run {
-        let repo_dir = ctx.discover_repo_dir()?;
-        let summary = format!(
-            "{} #{} ({}) in {} [{}]",
-            target.kind.short_label(),
-            number,
-            method.as_str(),
-            target.repo_arg(),
-            planned_cmd.join(" "),
-        );
-        let approval =
-            ctx.authorize_remote_action(repo_dir.as_deref(), "ord pr merge", &summary)?;
-        adapter.merge(&target, &options, &approval)?;
-    }
-
-    if ctx.is_json() {
-        let repo_arg = target.repo_arg();
-        json::print_success_stream(ctx, "pr merge", |w| {
-            w.object(|obj| {
-                obj.field_str("forge", target.kind.as_str());
-                obj.field_str("repo", &repo_arg);
-                obj.field_u64("number", number);
-                obj.field_str("method", method.as_str());
-                obj.field_bool("delete_branch", args.delete_branch);
-                obj.field_bool("auto", args.auto);
-                obj.field_bool("queue", args.queue);
-                obj.field_bool("dry_run", args.dry_run);
-                if args.dry_run {
-                    obj.field_array("command", |arr| {
-                        for arg in &planned_cmd {
-                            arr.str(arg);
-                        }
-                    });
-                }
-            });
-        })
-    } else {
-        let style = ctx.presentation().style();
-        let verb = match (args.dry_run, args.queue) {
-            (true, true) => style.warning("Would enqueue"),
-            (true, false) => style.warning("Would merge"),
-            (false, true) => style.ok("Enqueued"),
-            (false, false) => style.ok("Merged"),
-        };
-        let mut out = format!(
-            "{verb} {} ({}) in {}.\n",
-            style_pr_id(style, target.kind.short_label(), number),
-            style.dim(method.as_str()),
             escape(target.repo_arg().as_bytes())
         );
         if args.dry_run {
