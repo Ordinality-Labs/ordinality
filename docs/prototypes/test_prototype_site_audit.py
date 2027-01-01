@@ -239,6 +239,22 @@ class PrototypeSiteAuditTest(unittest.TestCase):
             self.assertTrue(any("drifted from site/build.mjs" in err for err in errors), errors)
             self.assertTrue(any("copyable Homebrew command" in err for err in errors), errors)
 
+    def test_validate_cli_v1_json_block_accepts_pending_and_rejects_inconsistent_pending(self) -> None:
+        from docs.prototypes.prototype_site_audit import _validate_cli_v1_json_block
+
+        pending_ok = (
+            '{"schema":"ordinality.cli.v1","command":"proof verify","ok":false,'
+            '"status":"pending","verified_offline":false}'
+        )
+        self.assertEqual(_validate_cli_v1_json_block(pending_ok, "pending"), [])
+
+        pending_bad = (
+            '{"schema":"ordinality.cli.v1","command":"proof verify","ok":false,'
+            '"status":"pending","verified_offline":true}'
+        )
+        errs = _validate_cli_v1_json_block(pending_bad, "pending_bad")
+        self.assertTrue(any("verified_offline" in err for err in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main()
