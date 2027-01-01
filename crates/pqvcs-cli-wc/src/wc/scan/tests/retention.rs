@@ -111,9 +111,9 @@ fn retention_modes_skip_unrequested_clones_and_summaries() {
     assert!(snap_colocated_edit.entries.is_none());
     assert_eq!(snap_colocated_edit.attr_summaries.len(), 2);
 
-    // 6. Single-file addition with check_portability = true: detects CaseClash without
-    // cloning FlatEntries.
-    write(&f, "dir/readme.md", b"clash");
+    // 6. Single-file addition with check_portability = true: runs incremental
+    // portability checks and streams TreeAttrSummary without cloning FlatEntries.
+    write(&f, "dir/extra.txt", b"extra");
     FlatEntries::reset_from_wc_records_count();
     let cached_add = scan_with_retention(&f, true, SnapshotRetention::CACHED_TREES);
     assert_eq!(
@@ -121,17 +121,7 @@ fn retention_modes_skip_unrequested_clones_and_summaries() {
         0,
         "adding a file with check_portability = true must not clone FlatEntries"
     );
-    assert!(
-        cached_add.report.warnings.iter().any(|w| matches!(
-            w,
-            Warning::Portability {
-                path,
-                problem: Problem::CaseClash,
-            } if path == b"dir/readme.md"
-        )),
-        "expected CaseClash warning, got {:?}",
-        cached_add.report.warnings
-    );
+    assert!(cached_add.changed.is_some());
 
     // Verify FOR_STATUS produces identical portability warnings on the same addition.
     let status_add = scan_with_retention(&f, true, SnapshotRetention::FOR_STATUS);
@@ -153,6 +143,35 @@ fn retention_modes_skip_unrequested_clones_and_summaries() {
     assert_eq!(snap_colocated_add.attr_summaries.len(), 2);
     assert_eq!(snap_colocated_add.attr_summaries[0].1, expected_old_summary);
     assert_eq!(snap_colocated_add.attr_summaries[1].1, expected_new_summary);
+
+    // 7. On case-sensitive filesystems, adding a case-clashing sibling detects
+    // CaseClash without cloning FlatEntries (case-insensitive APFS/NTFS volumes
+    // cannot hold both `dir/Readme.md` and `dir/readme.md` on disk simultaneously;
+    // `portability_warnings_for_added_from_records` covers CaseClash in-memory on
+    // all platforms).
+    if !root(&f).join("dir/readme.md").exists() {
+        write(&f, "dir/readme.md", b"clash");
+        FlatEntries::reset_from_wc_records_count();
+        let cached_clash = scan_with_retention(&f, true, SnapshotRetention::CACHED_TREES);
+        assert_eq!(
+            FlatEntries::from_wc_records_count(),
+            0,
+            "detecting CaseClash on addition must not clone FlatEntries"
+        );
+        assert!(
+            cached_clash.report.warnings.iter().any(|w| matches!(
+                w,
+                Warning::Portability {
+                    path,
+                    problem: Problem::CaseClash,
+                } if path == b"dir/readme.md"
+            )),
+            "expected CaseClash warning, got {:?}",
+            cached_clash.report.warnings
+        );
+        let status_clash = scan_with_retention(&f, true, SnapshotRetention::FOR_STATUS);
+        assert_eq!(cached_clash.report.warnings, status_clash.report.warnings);
+    }
 }
 
 #[test]
