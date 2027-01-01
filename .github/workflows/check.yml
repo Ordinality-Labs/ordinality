@@ -885,94 +885,82 @@ jobs:
             --archive-prefix linux-nextest-archive \
             --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" \
             --manifest-output "${RUNNER_TEMP}/linux-shard-manifest.json"
-      - name: Upload Linux nextest helpers
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Upload Linux build artifacts
+        uses: ./actions/batch-upload-artifacts
         with:
-          name: linux-nextest-helpers
-          path: |
-            ${{ runner.temp }}/linux-nextest-list.json
-            ${{ runner.temp }}/linux-firewall-graph.json
-            ${{ runner.temp }}/cargo-nextest
-            ${{ runner.temp }}/pqvcs-feature-qualification-adapter
-          retention-days: 1
-          if-no-files-found: error
-      - name: Upload Linux nextest archive (shard 1)
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: linux-nextest-archive-shard-1
-          path: ${{ runner.temp }}/partitioned-archives/linux-nextest-archive-shard-1.tar.zst
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
-      - name: Upload Linux nextest archive (shard 2)
-        if: fromJSON(needs.scope.outputs.linux_shard_count || '4') >= 2
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: linux-nextest-archive-shard-2
-          path: ${{ runner.temp }}/partitioned-archives/linux-nextest-archive-shard-2.tar.zst
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
-      - name: Upload Linux nextest archive (shard 3)
-        if: fromJSON(needs.scope.outputs.linux_shard_count || '4') >= 3
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: linux-nextest-archive-shard-3
-          path: ${{ runner.temp }}/partitioned-archives/linux-nextest-archive-shard-3.tar.zst
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
-      - name: Upload Linux nextest archive (shard 4)
-        if: fromJSON(needs.scope.outputs.linux_shard_count || '4') >= 4
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: linux-nextest-archive-shard-4
-          path: ${{ runner.temp }}/partitioned-archives/linux-nextest-archive-shard-4.tar.zst
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
-      - name: Upload Linux ProductionRefusals nextest archive
-        if: (needs.scope.outputs.linux_test_packages || 'workspace') == 'workspace' || (contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-kernel,') && contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-build-firewall,') && contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-server-governance,') && contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-server-sim,'))
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: linux-production-refusals-archive
-          path: ${{ runner.temp }}/partitioned-archives/linux-production-refusals-archive.tar.zst
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
-      - name: Upload Linux E5 nextest archive
-        if: needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: linux-e5-nextest-archive
-          path: ${{ runner.temp }}/partitioned-archives/linux-e5-nextest-archive.tar.zst
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
-      - name: Upload Linux qualification adapter
-        if: needs.scope.outputs.linux_fault == 'true' && needs.scope.outputs.linux_no_default == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: linux-qualification-adapter
-          path: target/debug/pqvcs-feature-qualification-adapter
-          retention-days: 1
-          if-no-files-found: error
-      - name: Upload Linux E5 test adapter
-        if: needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: linux-e5-test-adapter
-          path: target/debug/pqvcs-e5-test-adapter
-          retention-days: 1
-          if-no-files-found: error
-      - name: Upload Linux ord binary
-        if: needs.scope.outputs.linux_test_packages == 'workspace' || contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-cli,')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: linux-ord-binary
-          path: target/debug/ord
-          retention-days: 1
-          if-no-files-found: error
+          concurrency: 4
+          manifest: |
+            [
+              {
+                "name": "linux-nextest-helpers",
+                "paths": [
+                  ${{ toJSON(format('{0}/linux-nextest-list.json', runner.temp)) }},
+                  ${{ toJSON(format('{0}/linux-firewall-graph.json', runner.temp)) }},
+                  ${{ toJSON(format('{0}/cargo-nextest', runner.temp)) }},
+                  ${{ toJSON(format('{0}/pqvcs-feature-qualification-adapter', runner.temp)) }}
+                ],
+                "retentionDays": 1
+              },
+              {
+                "name": "linux-nextest-archive-shard-1",
+                "paths": [${{ toJSON(format('{0}/partitioned-archives/linux-nextest-archive-shard-1.tar.zst', runner.temp)) }}],
+                "compressionLevel": 0,
+                "retentionDays": 1
+              },
+              {
+                "name": "linux-nextest-archive-shard-2",
+                "enabled": ${{ fromJSON(needs.scope.outputs.linux_shard_count || '4') >= 2 }},
+                "paths": [${{ toJSON(format('{0}/partitioned-archives/linux-nextest-archive-shard-2.tar.zst', runner.temp)) }}],
+                "compressionLevel": 0,
+                "retentionDays": 1
+              },
+              {
+                "name": "linux-nextest-archive-shard-3",
+                "enabled": ${{ fromJSON(needs.scope.outputs.linux_shard_count || '4') >= 3 }},
+                "paths": [${{ toJSON(format('{0}/partitioned-archives/linux-nextest-archive-shard-3.tar.zst', runner.temp)) }}],
+                "compressionLevel": 0,
+                "retentionDays": 1
+              },
+              {
+                "name": "linux-nextest-archive-shard-4",
+                "enabled": ${{ fromJSON(needs.scope.outputs.linux_shard_count || '4') >= 4 }},
+                "paths": [${{ toJSON(format('{0}/partitioned-archives/linux-nextest-archive-shard-4.tar.zst', runner.temp)) }}],
+                "compressionLevel": 0,
+                "retentionDays": 1
+              },
+              {
+                "name": "linux-production-refusals-archive",
+                "enabled": ${{ (needs.scope.outputs.linux_test_packages || 'workspace') == 'workspace' || (contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-kernel,') && contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-build-firewall,') && contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-server-governance,') && contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-server-sim,')) }},
+                "paths": [${{ toJSON(format('{0}/partitioned-archives/linux-production-refusals-archive.tar.zst', runner.temp)) }}],
+                "compressionLevel": 0,
+                "retentionDays": 1
+              },
+              {
+                "name": "linux-e5-nextest-archive",
+                "enabled": ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }},
+                "paths": [${{ toJSON(format('{0}/partitioned-archives/linux-e5-nextest-archive.tar.zst', runner.temp)) }}],
+                "compressionLevel": 0,
+                "retentionDays": 1
+              },
+              {
+                "name": "linux-qualification-adapter",
+                "enabled": ${{ needs.scope.outputs.linux_fault == 'true' && needs.scope.outputs.linux_no_default == 'true' }},
+                "paths": ["target/debug/pqvcs-feature-qualification-adapter"],
+                "retentionDays": 1
+              },
+              {
+                "name": "linux-e5-test-adapter",
+                "enabled": ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }},
+                "paths": ["target/debug/pqvcs-e5-test-adapter"],
+                "retentionDays": 1
+              },
+              {
+                "name": "linux-ord-binary",
+                "enabled": ${{ needs.scope.outputs.linux_test_packages == 'workspace' || contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-cli,') }},
+                "paths": ["target/debug/ord"],
+                "retentionDays": 1
+              }
+            ]
       - name: Compute ord binary cache key
         id: ord_replay_key
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -4385,114 +4373,89 @@ jobs:
             --zstd-level $zstdLevel `
             --manifest-output "$env:RUNNER_TEMP\windows-shard-manifest.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Upload Windows nextest helpers
+      - name: Upload Windows build artifacts
         if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./actions/batch-upload-artifacts
         with:
-          name: windows-nextest-helpers
-          path: |
-            ${{ runner.temp }}/windows-nextest-list.json
-            ${{ runner.temp }}/windows-firewall-graph.json
-            ${{ runner.temp }}/cargo-nextest.exe
-          retention-days: 1
-          if-no-files-found: error
-      - name: Upload Windows nextest archive (shard 1)
-        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-nextest-archive-shard-1
-          path: ${{ runner.temp }}/partitioned-archives/windows-nextest-archive-shard-1.tar.zst
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
-      - name: Upload Windows nextest archive (shard 2)
-        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-nextest-archive-shard-2
-          path: ${{ runner.temp }}/partitioned-archives/windows-nextest-archive-shard-2.tar.zst
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
-      - name: Upload Windows nextest archive (shard 3)
-        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-nextest-archive-shard-3
-          path: ${{ runner.temp }}/partitioned-archives/windows-nextest-archive-shard-3.tar.zst
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
-      - name: Upload Windows nextest archive (shard 4)
-        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-nextest-archive-shard-4
-          path: ${{ runner.temp }}/partitioned-archives/windows-nextest-archive-shard-4.tar.zst
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
-      - name: Upload Windows nextest archive (shard 5)
-        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-nextest-archive-shard-5
-          path: ${{ runner.temp }}/partitioned-archives/windows-nextest-archive-shard-5.tar.zst
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
-      - name: Upload Windows nextest archive (shard 6)
-        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-nextest-archive-shard-6
-          path: ${{ runner.temp }}/partitioned-archives/windows-nextest-archive-shard-6.tar.zst
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
-      - name: Upload Windows nextest archive (shard 7)
-        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-nextest-archive-shard-7
-          path: ${{ runner.temp }}/partitioned-archives/windows-nextest-archive-shard-7.tar.zst
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
-      - name: Upload Windows nextest archive (shard 8)
-        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-nextest-archive-shard-8
-          path: ${{ runner.temp }}/partitioned-archives/windows-nextest-archive-shard-8.tar.zst
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
-      - name: Upload Windows E5 nextest archive
-        if: (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && (needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-e5-nextest-archive
-          path: ${{ runner.temp }}/partitioned-archives/windows-e5-nextest-archive.tar.zst
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
-      - name: Upload Windows E5 test adapter
-        if: (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && (needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-e5-test-adapter
-          path: target/debug/pqvcs-e5-test-adapter.exe
-          retention-days: 1
-          if-no-files-found: error
-      - name: Upload Windows ord binary
-        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-ord-binary
-          path: target/debug/ord.exe
-          retention-days: 1
-          if-no-files-found: error
+          concurrency: 4
+          manifest: |
+            [
+              {
+                "name": "windows-nextest-helpers",
+                "paths": [
+                  ${{ toJSON(format('{0}/windows-nextest-list.json', runner.temp)) }},
+                  ${{ toJSON(format('{0}/windows-firewall-graph.json', runner.temp)) }},
+                  ${{ toJSON(format('{0}/cargo-nextest.exe', runner.temp)) }}
+                ],
+                "retentionDays": 1
+              },
+              {
+                "name": "windows-nextest-archive-shard-1",
+                "paths": [${{ toJSON(format('{0}/partitioned-archives/windows-nextest-archive-shard-1.tar.zst', runner.temp)) }}],
+                "compressionLevel": 0,
+                "retentionDays": 1
+              },
+              {
+                "name": "windows-nextest-archive-shard-2",
+                "paths": [${{ toJSON(format('{0}/partitioned-archives/windows-nextest-archive-shard-2.tar.zst', runner.temp)) }}],
+                "compressionLevel": 0,
+                "retentionDays": 1
+              },
+              {
+                "name": "windows-nextest-archive-shard-3",
+                "paths": [${{ toJSON(format('{0}/partitioned-archives/windows-nextest-archive-shard-3.tar.zst', runner.temp)) }}],
+                "compressionLevel": 0,
+                "retentionDays": 1
+              },
+              {
+                "name": "windows-nextest-archive-shard-4",
+                "paths": [${{ toJSON(format('{0}/partitioned-archives/windows-nextest-archive-shard-4.tar.zst', runner.temp)) }}],
+                "compressionLevel": 0,
+                "retentionDays": 1
+              },
+              {
+                "name": "windows-nextest-archive-shard-5",
+                "paths": [${{ toJSON(format('{0}/partitioned-archives/windows-nextest-archive-shard-5.tar.zst', runner.temp)) }}],
+                "compressionLevel": 0,
+                "retentionDays": 1
+              },
+              {
+                "name": "windows-nextest-archive-shard-6",
+                "paths": [${{ toJSON(format('{0}/partitioned-archives/windows-nextest-archive-shard-6.tar.zst', runner.temp)) }}],
+                "compressionLevel": 0,
+                "retentionDays": 1
+              },
+              {
+                "name": "windows-nextest-archive-shard-7",
+                "paths": [${{ toJSON(format('{0}/partitioned-archives/windows-nextest-archive-shard-7.tar.zst', runner.temp)) }}],
+                "compressionLevel": 0,
+                "retentionDays": 1
+              },
+              {
+                "name": "windows-nextest-archive-shard-8",
+                "paths": [${{ toJSON(format('{0}/partitioned-archives/windows-nextest-archive-shard-8.tar.zst', runner.temp)) }}],
+                "compressionLevel": 0,
+                "retentionDays": 1
+              },
+              {
+                "name": "windows-e5-nextest-archive",
+                "enabled": ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }},
+                "paths": [${{ toJSON(format('{0}/partitioned-archives/windows-e5-nextest-archive.tar.zst', runner.temp)) }}],
+                "compressionLevel": 0,
+                "retentionDays": 1
+              },
+              {
+                "name": "windows-e5-test-adapter",
+                "enabled": ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }},
+                "paths": ["target/debug/pqvcs-e5-test-adapter.exe"],
+                "retentionDays": 1
+              },
+              {
+                "name": "windows-ord-binary",
+                "paths": ["target/debug/ord.exe"],
+                "retentionDays": 1
+              }
+            ]
       - name: Compute ord binary cache key
         id: ord_replay_key
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -6738,52 +6701,73 @@ jobs:
             --archive-prefix macos-nextest-archive \
             --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" \
             --manifest-output "${RUNNER_TEMP}/macos-shard-manifest.json"
-      - name: Upload macOS nextest helpers
+      - name: Upload macOS build artifacts
         if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./actions/batch-upload-artifacts
         with:
-          name: macos-nextest-helpers
-          path: |
-            ${{ runner.temp }}/macos-nextest-list.json
-            ${{ runner.temp }}/cargo-nextest
-          retention-days: 1
-          if-no-files-found: error
-      - name: Upload macOS nextest archive (shard 1)
-        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          concurrency: 4
+          manifest: |
+            [
+              {
+                "name": "macos-nextest-helpers",
+                "paths": [
+                  ${{ toJSON(format('{0}/macos-nextest-list.json', runner.temp)) }},
+                  ${{ toJSON(format('{0}/cargo-nextest', runner.temp)) }}
+                ],
+                "retentionDays": 1
+              },
+              {
+                "name": "macos-nextest-archive-shard-1",
+                "paths": [${{ toJSON(format('{0}/partitioned-archives/macos-nextest-archive-shard-1.tar.zst', runner.temp)) }}],
+                "compressionLevel": 0,
+                "retentionDays": 1
+              },
+              {
+                "name": "macos-nextest-archive-shard-2",
+                "paths": [${{ toJSON(format('{0}/partitioned-archives/macos-nextest-archive-shard-2.tar.zst', runner.temp)) }}],
+                "compressionLevel": 0,
+                "retentionDays": 1
+              },
+              {
+                "name": "macos-nextest-archive-shard-3",
+                "paths": [${{ toJSON(format('{0}/partitioned-archives/macos-nextest-archive-shard-3.tar.zst', runner.temp)) }}],
+                "compressionLevel": 0,
+                "retentionDays": 1
+              },
+              {
+                "name": "macos-nextest-archive-shard-4",
+                "paths": [${{ toJSON(format('{0}/partitioned-archives/macos-nextest-archive-shard-4.tar.zst', runner.temp)) }}],
+                "compressionLevel": 0,
+                "retentionDays": 1
+              },
+              {
+                "name": "macos-ord-binary",
+                "paths": ["target/debug/ord"],
+                "retentionDays": 1
+              }
+            ]
+      - name: Compute ord binary cache key
+        id: ord_replay_key
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          hash="$(python3 scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli)"
+          echo "hash=${hash}" >> "$GITHUB_OUTPUT"
+      - name: Check ord binary cache
+        id: ord_replay_lookup
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          name: macos-nextest-archive-shard-1
-          path: ${{ runner.temp }}/partitioned-archives/macos-nextest-archive-shard-1.tar.zst
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
-      - name: Upload macOS nextest archive (shard 2)
-        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          path: target/debug/ord
+          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_replay_key.outputs.hash }}
+          lookup-only: true
+      - name: Save ord binary cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_replay_lookup.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
         with:
-          name: macos-nextest-archive-shard-2
-          path: ${{ runner.temp }}/partitioned-archives/macos-nextest-archive-shard-2.tar.zst
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
-      - name: Upload macOS nextest archive (shard 3)
-        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: macos-nextest-archive-shard-3
-          path: ${{ runner.temp }}/partitioned-archives/macos-nextest-archive-shard-3.tar.zst
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
-      - name: Upload macOS nextest archive (shard 4)
-        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: macos-nextest-archive-shard-4
-          path: ${{ runner.temp }}/partitioned-archives/macos-nextest-archive-shard-4.tar.zst
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
+          path: target/debug/ord
+          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_replay_key.outputs.hash }}
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-macosbuild-{0}-{1}-awslc1-strip1-{2}-{3}-{4}-{5}-{6}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true')) || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         env:
@@ -6811,36 +6795,6 @@ jobs:
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
-      - name: Upload macOS ord binary
-        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: macos-ord-binary
-          path: target/debug/ord
-          retention-days: 1
-          if-no-files-found: error
-      - name: Compute ord binary cache key
-        id: ord_replay_key
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        shell: bash
-        run: |
-          hash="$(python3 scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli)"
-          echo "hash=${hash}" >> "$GITHUB_OUTPUT"
-      - name: Check ord binary cache
-        id: ord_replay_lookup
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/debug/ord
-          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_replay_key.outputs.hash }}
-          lookup-only: true
-      - name: Save ord binary cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_replay_lookup.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: target/debug/ord
-          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_replay_key.outputs.hash }}
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true

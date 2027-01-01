@@ -375,7 +375,7 @@ class CheckWorkflowLinuxPrContractTest(unittest.TestCase):
         self.assertIn("LINUX_TEST_PACKAGES:", linux_build)
         self.assertIn('--packages "${LINUX_TEST_PACKAGES}"', linux_build)
         self.assertIn(
-            "if: needs.scope.outputs.linux_test_packages == 'workspace' || contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-cli,')",
+            '"enabled": ${{ needs.scope.outputs.linux_test_packages == \'workspace\' || contains(format(\',{0},\', needs.scope.outputs.linux_test_packages), \',pqvcs-cli,\') }}',
             linux_build,
         )
         self.assertIn("- name: Save target cache", linux_build)

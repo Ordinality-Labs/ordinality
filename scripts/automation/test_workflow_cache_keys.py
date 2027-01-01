@@ -567,7 +567,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             '-TestListJson "$env:RUNNER_TEMP\\windows-nextest-list.json"',
             windows_build,
         )
-        self.assertIn("${{ runner.temp }}/windows-nextest-list.json", windows_build)
+        self.assertIn("format('{0}/windows-nextest-list.json', runner.temp)", windows_build)
         for guarded_job in ("linux_build", "windows_build", "windows_secondary_fault_build", "windows_secondary_no_default_build"):
             body = extract_workflow_job_body(workflow_text, guarded_job)
             self.assertIn("id: prune_target_cache", body)

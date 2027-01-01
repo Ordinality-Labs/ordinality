@@ -133,10 +133,12 @@ site/live_parity.mjs
 site/smoke_redirects.mjs
 site/minify_smoke.mjs
 **/*.test.ts
+**/*.test.mjs
 **/*.spec.ts
 
-# Static site binary media, icon assets, and generated Worker bundles while keeping HTML/CSS/JS sources searchable (mirrored from .ignore).
+# Static site binary media, icon assets, and generated Worker/action bundles while keeping HTML/CSS/JS sources searchable (mirrored from .ignore).
 site/dist/**
+actions/batch-upload-artifacts/dist/**
 site/**/*.jpg
 site/**/*.jpeg
 site/**/*.png
