@@ -103,6 +103,7 @@ const socialCardByRoute = new Map(socialCards.map(c => [c.route, c]));
 const { createLocalAssetsEnv } = await import(pathToFileURL(process.argv[3]).href);
 const assetsEnv = createLocalAssetsEnv(process.argv[4]);
 const { workbenchLazyChunks, workbenchLazyCssChunks } = await import(pathToFileURL(process.argv[5]).href);
+const { collectLlmsDiscoveryErrors } = await import(pathToFileURL(process.argv[6]).href);
 const errors = [];
 const NO_CACHE = 'no-cache';
 const NO_STORE = 'no-store';
@@ -534,8 +535,10 @@ for (const discoveryPath of ['/llms.txt', '/llms-full.txt']) {
   if (dGet.cc !== NO_CACHE) errors.push(`GET ${discoveryPath}: expected cache-control ${NO_CACHE}, got ${dGet.cc}`);
   checkSecurityHeaders(dGet, `GET ${discoveryPath}`);
   if (dGet.text.length === 0) errors.push(`GET ${discoveryPath}: expected non-empty body`);
-  if (dGet.text.includes('/404.html')) errors.push(`GET ${discoveryPath}: must not include /404.html`);
-  if (/\\{\\{\\w+\\}\\}/.test(dGet.text)) errors.push(`GET ${discoveryPath}: unexpanded template placeholder`);
+  errors.push(...collectLlmsDiscoveryErrors(discoveryPath, dGet.text, {
+    origin: 'https://ordinality.dev',
+    billingMode: workerMod.billingOrigin ? 'live' : 'preview',
+  }));
 
   const dHead = await check(discoveryPath, 'HEAD');
   if (dHead.status !== 200) errors.push(`HEAD ${discoveryPath}: expected 200, got ${dHead.status}`);
@@ -615,6 +618,7 @@ console.log(JSON.stringify({ errors, statusFaq }));
             str(site_dir / "assets_shim.mjs"),
             str(public_dir),
             str(site_dir / "build_workbench.mjs"),
+            str(site_dir / "smoke_llms.mjs"),
         ],
         cwd=str(site_dir.parent),
         capture_output=True,
