@@ -1,10 +1,11 @@
 //! Worktree-confined path resolver with ancestor symlink/junction rejection
-//! and optional exact-case verification.
+//! and exact-entry verification (optional under `core.ignorecase` on Unix,
+//! unconditional with Windows path guards on non-Unix targets).
 //!
 //! Shared by in-process Git index stat refresh and working-tree `.gitattributes`
 //! loading so both subsystems stay strictly inside the worktree without
-//! traversing symlink or Windows junction ancestors or resolving case-folded
-//! aliases under `core.ignorecase`.
+//! traversing symlink or Windows junction ancestors or resolving case-folded,
+//! 8.3 short-name, reserved-device, or Alternate Data Stream aliases.
 
 #[cfg(unix)]
 use std::collections::VecDeque;
@@ -750,9 +751,6 @@ impl WorktreeResolver {
             let Ok(comp_str) = std::str::from_utf8(comp) else {
                 return Err(DirError::Blocked);
             };
-            if comp_str.ends_with(['.', ' ']) {
-                return Err(DirError::Missing);
-            }
             let mut next_key = Vec::with_capacity(
                 current_key
                     .len()
@@ -786,23 +784,21 @@ impl WorktreeResolver {
                         self.dirs.insert(next_key, NonUnixDirState::Blocked);
                         return Err(DirError::Blocked);
                     }
-                    if self.ignore_case {
-                        match self.verify_exact_entry_non_unix(
-                            &current_key,
-                            &current_path,
-                            std::ffi::OsStr::new(comp_str),
-                        ) {
-                            Ok(true) => {}
-                            Ok(false) => {
-                                self.dirs.insert(next_key, NonUnixDirState::Missing);
-                                return Err(DirError::Missing);
-                            }
-                            Err(err) if err.kind() == ErrorKind::NotFound => {
-                                self.dirs.insert(next_key, NonUnixDirState::Missing);
-                                return Err(DirError::Missing);
-                            }
-                            Err(err) => return Err(DirError::Io(err)),
+                    match self.verify_exact_entry_non_unix(
+                        &current_key,
+                        &current_path,
+                        std::ffi::OsStr::new(comp_str),
+                    ) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            self.dirs.insert(next_key, NonUnixDirState::Missing);
+                            return Err(DirError::Missing);
                         }
+                        Err(err) if err.kind() == ErrorKind::NotFound => {
+                            self.dirs.insert(next_key, NonUnixDirState::Missing);
+                            return Err(DirError::Missing);
+                        }
+                        Err(err) => return Err(DirError::Io(err)),
                     }
                     self.dirs.insert(
                         next_key.clone(),
@@ -825,15 +821,22 @@ impl WorktreeResolver {
         let Ok(leaf_str) = std::str::from_utf8(leaf) else {
             return SafeStat::InvalidPath;
         };
-        if leaf_str.ends_with(['.', ' ']) {
-            return SafeStat::NotFound;
-        }
         let (parent_key, parent_path) = match self.ensure_ancestor_dir_non_unix(ancestors) {
             Ok(dir) => dir,
             Err(DirError::Missing) => return SafeStat::NotFound,
             Err(DirError::Blocked) => return SafeStat::Blocked,
             Err(DirError::Io(_)) => return SafeStat::Io,
         };
+        match self.verify_exact_entry_non_unix(
+            &parent_key,
+            &parent_path,
+            std::ffi::OsStr::new(leaf_str),
+        ) {
+            Ok(true) => {}
+            Ok(false) => return SafeStat::NotFound,
+            Err(err) if err.kind() == ErrorKind::NotFound => return SafeStat::NotFound,
+            Err(_) => return SafeStat::Io,
+        }
         let target_path = parent_path.join(leaf_str);
         match fs::symlink_metadata(&target_path) {
             Ok(metadata) => {
@@ -841,18 +844,6 @@ impl WorktreeResolver {
                     || pqvcs_cli_core::helpers::is_symlink_or_reparse(&metadata)
                 {
                     return SafeStat::NotRegular;
-                }
-                if self.ignore_case {
-                    match self.verify_exact_entry_non_unix(
-                        &parent_key,
-                        &parent_path,
-                        std::ffi::OsStr::new(leaf_str),
-                    ) {
-                        Ok(true) => {}
-                        Ok(false) => return SafeStat::NotFound,
-                        Err(err) if err.kind() == ErrorKind::NotFound => return SafeStat::NotFound,
-                        Err(_) => return SafeStat::Io,
-                    }
                 }
                 let Some(stat) = StatFields::from_metadata(&metadata) else {
                     return SafeStat::Io;
@@ -871,15 +862,22 @@ impl WorktreeResolver {
         let Ok(leaf_str) = std::str::from_utf8(leaf) else {
             return SafeOpen::InvalidPath;
         };
-        if leaf_str.ends_with(['.', ' ']) {
-            return SafeOpen::NotFound;
-        }
         let (parent_key, parent_path) = match self.ensure_ancestor_dir_non_unix(ancestors) {
             Ok(dir) => dir,
             Err(DirError::Missing) => return SafeOpen::NotFound,
             Err(DirError::Blocked) => return SafeOpen::Blocked,
             Err(DirError::Io(err)) => return SafeOpen::Io(err),
         };
+        match self.verify_exact_entry_non_unix(
+            &parent_key,
+            &parent_path,
+            std::ffi::OsStr::new(leaf_str),
+        ) {
+            Ok(true) => {}
+            Ok(false) => return SafeOpen::NotFound,
+            Err(err) if err.kind() == ErrorKind::NotFound => return SafeOpen::NotFound,
+            Err(err) => return SafeOpen::Io(err),
+        }
         let target_path = parent_path.join(leaf_str);
         match pqvcs_kernel::regular_file::open_with_metadata(&target_path, false) {
             Ok((file, metadata)) => {
@@ -887,27 +885,6 @@ impl WorktreeResolver {
                     || pqvcs_cli_core::helpers::is_symlink_or_reparse(&metadata)
                 {
                     return SafeOpen::NotRegular;
-                }
-                if self.ignore_case {
-                    match self.verify_exact_entry_non_unix(
-                        &parent_key,
-                        &parent_path,
-                        std::ffi::OsStr::new(leaf_str),
-                    ) {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            drop(file);
-                            return SafeOpen::NotFound;
-                        }
-                        Err(err) if err.kind() == ErrorKind::NotFound => {
-                            drop(file);
-                            return SafeOpen::NotFound;
-                        }
-                        Err(err) => {
-                            drop(file);
-                            return SafeOpen::Io(err);
-                        }
-                    }
                 }
                 #[cfg(debug_assertions)]
                 record_regular_file_open();
@@ -922,8 +899,16 @@ impl WorktreeResolver {
 
 /// Validates and splits a Git `/`-separated relative path into `(ancestors, leaf)`.
 /// Rejects empty paths, leading/trailing/empty segments, `.`, `..`, NUL bytes,
-/// and (on non-Unix) non-UTF-8 or non-normal `Path` components.
+/// and (on non-Unix) any segment rejected by [`pqvcs_cli_core::wc::portable::windows_name_problem`]
+/// or non-normal `Path` components.
 fn split_validated_components(rel_path: &[u8]) -> Option<(Vec<&[u8]>, &[u8])> {
+    split_validated_components_inner(rel_path, cfg!(not(unix)))
+}
+
+fn split_validated_components_inner(
+    rel_path: &[u8],
+    enforce_windows_guards: bool,
+) -> Option<(Vec<&[u8]>, &[u8])> {
     if rel_path.is_empty() || rel_path.contains(&0) {
         return None;
     }
@@ -932,8 +917,10 @@ fn split_validated_components(rel_path: &[u8]) -> Option<(Vec<&[u8]>, &[u8])> {
         if segment.is_empty() || segment == b"." || segment == b".." {
             return None;
         }
-        #[cfg(not(unix))]
-        {
+        if enforce_windows_guards {
+            if pqvcs_cli_core::wc::portable::windows_name_problem(segment).is_some() {
+                return None;
+            }
             let text = std::str::from_utf8(segment).ok()?;
             let mut comps = Path::new(text).components();
             match (comps.next(), comps.next()) {
@@ -946,3 +933,7 @@ fn split_validated_components(rel_path: &[u8]) -> Option<(Vec<&[u8]>, &[u8])> {
     let leaf = parts.pop()?;
     Some((parts, leaf))
 }
+
+#[cfg(test)]
+#[path = "worktree_resolver_tests.rs"]
+mod tests;
