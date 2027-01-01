@@ -11,6 +11,37 @@
   var SCHEMA = 'ordinality.cli.v1';
   var MIB_BYTES = 1024 * 1024;
 
+  var CANONICAL_COMMANDS = [
+    'abandon', 'absorb', 'agent', 'agent checkpoint', 'agent checkpoint list', 'agent close', 'agent compare', 'agent diff',
+    'agent list', 'agent policy', 'agent promote', 'agent review', 'agent rollback', 'agent show', 'agent watch', 'apply',
+    'bisect bad', 'bisect good', 'bisect reset', 'bisect run', 'bisect skip', 'bisect start', 'bisect status', 'branch create',
+    'branch delete', 'branch list', 'branch rename', 'branch set', 'branch track', 'branch untrack', 'bugreport', 'bundle create',
+    'bundle import', 'bundle list-refs', 'bundle verify', 'cherry-pick', 'clean', 'clone', 'completions', 'config get',
+    'config list', 'config path', 'config set', 'config unset', 'context', 'describe', 'diff', 'doctor',
+    'duplicate', 'edit', 'evolog', 'fetch', 'file annotate', 'file check-ignore', 'file list', 'file search',
+    'file show', 'file track', 'file untrack', 'fix', 'gc', 'git clone', 'git colocate', 'git fetch',
+    'git lfs', 'git mapping', 'git pull', 'git push', 'git remote', 'git remote add', 'git remote list', 'git remote remove',
+    'git remote rename', 'git remote set-url', 'git remote show', 'git setup-signing', 'git sparse add', 'git sparse disable', 'git sparse init', 'git sparse list',
+    'git sparse set', 'git submodule', 'git sync', 'hosted disable-sync', 'hosted enable-sync', 'hosted enroll', 'hosted login', 'hosted policy-import',
+    'hosted policy-pull', 'hosted preview', 'hosted proof-push', 'hosted status', 'hosted sync-status', 'hosted trust-publisher', 'hosted unenroll', 'init',
+    'key export', 'key export-manifest', 'key import', 'key label', 'key list', 'key revoke', 'key rotate', 'key trust',
+    'key untrust', 'log', 'merge', 'next', 'op abandon', 'op diff', 'op log', 'op restore',
+    'op show', 'pr check', 'pr checkout', 'pr checks', 'pr close', 'pr comments', 'pr create', 'pr diff',
+    'pr edit', 'pr list', 'pr merge', 'pr ready', 'pr reopen', 'pr reply', 'pr resolve-thread', 'pr review',
+    'pr status', 'pr sync', 'pr view', 'prev', 'proof create', 'proof protect', 'proof show', 'proof verify',
+    'proof warrant', 'provenance', 'pull', 'push', 'range-diff', 'rebase', 'redo', 'rehearse inventory',
+    'rehearse package', 'rehearse pairs', 'rehearse plan', 'rehearse pr', 'resolve', 'restore', 'revert', 'save',
+    'shelve apply', 'shelve drop', 'shelve list', 'shelve pop', 'shelve push', 'shelve show', 'show', 'sparse add',
+    'sparse disable', 'sparse init', 'sparse list', 'sparse set', 'split', 'squash', 'stash apply', 'stash clear',
+    'stash drop', 'stash list', 'stash pop', 'stash push', 'stash show', 'status', 'switch', 'tag delete',
+    'tag list', 'tag set', 'tag show', 'tag verify', 'undo', 'verify', 'version', 'who',
+    'workspace add', 'workspace forget', 'workspace list', 'workspace prune', 'workspace remove', 'workspace rename', 'workspace resolve', 'workspace root',
+    'workspace update-stale'
+  ];
+
+  var CANONICAL_COMMAND_SET = {};
+  CANONICAL_COMMANDS.forEach(function (cmd) { CANONICAL_COMMAND_SET[cmd] = true; });
+
   var UNSUPPORTED_JSON_COMMANDS = {
     'file show': true, completions: true, agent: true, 'git lfs': true, 'git submodule': true,
     'proof protect': true, 'split -p': true, 'split --patch': true, 'hosted enroll': true,
@@ -34,6 +65,16 @@
       .replace(/\s+/g, ' ');
   }
 
+  function canonicalCommandTag(command) {
+    var cmd = normalizeCommand(command);
+    if (cmd === 'split -p' || cmd === 'split --patch') return 'split';
+    return cmd;
+  }
+
+  function isCanonicalCommand(command) {
+    return Boolean(CANONICAL_COMMAND_SET[canonicalCommandTag(command)]);
+  }
+
   function supportsJson(command) {
     var cmd = normalizeCommand(command);
     if (!cmd) return false;
@@ -49,7 +90,7 @@
   }
 
   function cliErrorEnvelope(command, kind, message, hint, options) {
-    var cmd = normalizeCommand(command) || String(command || '');
+    var cmd = canonicalCommandTag(command) || String(command || '');
     var errObj = { kind: String(kind || 'cli_error'), message: String(message || 'command failed') };
     if (typeof hint === 'string' && hint.length > 0) errObj.hint = hint;
     return serialize({ schema: SCHEMA, command: cmd, ok: false, error: errObj }, options);
@@ -60,14 +101,14 @@
     if (!supportsJson(cmd)) {
       var label = cmd || String(command || '');
       return cliErrorEnvelope(
-        label,
+        canonicalCommandTag(label),
         'json_unsupported',
         "'ord " + label + "' does not support --json output",
         "Run 'ord " + label + "' without --json for human-readable output.",
         options
       );
     }
-    return serialize({ schema: SCHEMA, command: cmd, ok: true, data: data === undefined ? null : data }, options);
+    return serialize({ schema: SCHEMA, command: canonicalCommandTag(cmd), ok: true, data: data === undefined ? null : data }, options);
   }
 
   function prettyEnvelope(raw) {
@@ -368,6 +409,24 @@
   }
 
   function buildRehearsePlan(input, options) { return cliEnvelope('rehearse plan', buildRehearsePlanData(input), options); }
+
+  function buildRehearseInventoryData(input) {
+    var src = input || {};
+    var candidates = Array.isArray(src.candidates) ? src.candidates : [];
+    var total = typeof src.total === 'number' ? src.total : candidates.length;
+    var limit = typeof src.limit === 'number' ? src.limit : 256;
+    var omitted = typeof src.omitted === 'number' ? src.omitted : Math.max(0, total - candidates.length);
+    return {
+      schema: 'pqvcs/rehearsal-inventory/v1',
+      limit: limit,
+      total: total,
+      truncated: src.truncated !== undefined ? Boolean(src.truncated) : omitted > 0,
+      omitted: omitted,
+      candidates: candidates
+    };
+  }
+
+  function buildRehearseInventory(input, options) { return cliEnvelope('rehearse inventory', buildRehearseInventoryData(input), options); }
   function buildRehearsePr(data, options) { return cliEnvelope('rehearse pr', data || {}, options); }
   function buildPr(subcommand, data, options) { return cliEnvelope('pr ' + String(subcommand || 'list').trim(), data || {}, options); }
 
@@ -668,12 +727,13 @@
   function buildMerge(input, options) { return cliEnvelope('merge', buildMergeData(input), options); }
 
   var api = {
-    SCHEMA: SCHEMA, HOSTED_INNER_SCHEMAS: HOSTED_INNER_SCHEMAS,
-    supportsJson: supportsJson, cliEnvelope: cliEnvelope, cliErrorEnvelope: cliErrorEnvelope, prettyEnvelope: prettyEnvelope,
+    SCHEMA: SCHEMA, CANONICAL_COMMANDS: CANONICAL_COMMANDS, HOSTED_INNER_SCHEMAS: HOSTED_INNER_SCHEMAS,
+    isCanonicalCommand: isCanonicalCommand, supportsJson: supportsJson, cliEnvelope: cliEnvelope, cliErrorEnvelope: cliErrorEnvelope, prettyEnvelope: prettyEnvelope,
     buildStatusData: buildStatusData, buildStatus: buildStatus,
     buildProofShowData: buildProofShowData, buildProofShow: buildProofShow,
     buildProofVerifyData: buildProofVerifyData, buildProofVerify: buildProofVerify,
     buildProofCreateData: buildProofCreateData, buildProofCreate: buildProofCreate,
+    buildRehearseInventoryData: buildRehearseInventoryData, buildRehearseInventory: buildRehearseInventory,
     buildRehearsePairsData: buildRehearsePairsData, buildRehearsePairs: buildRehearsePairs,
     buildRehearsePlanData: buildRehearsePlanData, buildRehearsePlan: buildRehearsePlan,
     buildRehearsePr: buildRehearsePr, buildPr: buildPr,
