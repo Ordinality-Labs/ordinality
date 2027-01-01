@@ -54,15 +54,10 @@ def load_allowlist(repo_root: Path) -> tuple[list[str], list[str]]:
         if not line:
             continue
         if any(ch.isspace() for ch in line):
-            errors.append(
-                f"{ALLOWLIST_REL.as_posix()}:{lineno}: invalid binary name `{line}` "
-                f"(expected one binary name per line)"
-            )
+            errors.append(f"{ALLOWLIST_REL.as_posix()}:{lineno}: invalid binary name `{line}` (expected one binary name per line)")
             continue
         if line in seen:
-            errors.append(
-                f"{ALLOWLIST_REL.as_posix()}:{lineno}: duplicate allowlist entry `{line}`"
-            )
+            errors.append(f"{ALLOWLIST_REL.as_posix()}:{lineno}: duplicate allowlist entry `{line}`")
             continue
         seen.add(line)
         bins.append(line)
@@ -209,17 +204,14 @@ def _validate_allowlist_against_workspace(
         pkg_info = workspace_bin_pkgs.get(bin_name)
         if pkg_info is None:
             violations.append(
-                f"{ALLOWLIST_REL.as_posix()}: allowlisted binary `{bin_name}` "
-                f"is not declared in any crates/*/Cargo.toml"
+                f"{ALLOWLIST_REL.as_posix()}: allowlisted binary `{bin_name}` is not declared in any crates/*/Cargo.toml"
             )
-        else:
-            rel_manifest, has_it = pkg_info
-            if not has_it:
-                violations.append(
-                    f"{ALLOWLIST_REL.as_posix()}: allowlisted binary `{bin_name}` "
-                    f"(declared in `{rel_manifest}`) belongs to a package with no "
-                    f"default integration test target, so `cargo --tests` will not build it"
-                )
+        elif not pkg_info[1]:
+            violations.append(
+                f"{ALLOWLIST_REL.as_posix()}: allowlisted binary `{bin_name}` "
+                f"(declared in `{pkg_info[0]}`) belongs to a package with no "
+                f"default integration test target, so `cargo --tests` will not build it"
+            )
     return violations
 
 
@@ -619,6 +611,35 @@ def required_bins_for_packages(
     return sorted(required)
 
 
+def provider_packages_for_packages(
+    packages: Iterable[str],
+    crate_bin_deps: Mapping[str, list[str]],
+    package_bins: Mapping[str, set[str]],
+) -> tuple[list[str], list[str]]:
+    """Return `(extra_provider_packages, errors)` needed to supply allowlisted binaries for `packages`."""
+    selected = list(packages)
+    selected_set = set(selected)
+    errors = [
+        f"unknown workspace package `{pkg}` (not declared under crates/*/Cargo.toml)"
+        for pkg in selected
+        if pkg not in crate_bin_deps
+    ]
+    if errors:
+        return [], errors
+
+    bin_to_pkg = {bin_name: pkg for pkg, bins in package_bins.items() for bin_name in bins}
+    extra_providers: set[str] = set()
+    for bin_name in required_bins_for_packages(selected, crate_bin_deps):
+        provider = bin_to_pkg.get(bin_name)
+        if provider is None:
+            errors.append(f"required allowlisted binary `{bin_name}` is not declared in any crates/*/Cargo.toml")
+        elif provider not in selected_set:
+            extra_providers.add(provider)
+    if errors:
+        return [], errors
+    return sorted(extra_providers), []
+
+
 def validate_shard_manifest(
     manifest_path: Path,
     crate_bin_deps: Mapping[str, list[str]],
@@ -665,16 +686,12 @@ def validate_shard_manifest(
 
             packaged_set = set(packaged_bins)
             for bin_name in sorted(packaged_set - allowlist):
-                violations.append(
-                    f"{section_label} `{entry_id}` packages non-allowlisted binary `{bin_name}`"
-                )
+                violations.append(f"{section_label} `{entry_id}` packages non-allowlisted binary `{bin_name}`")
             required = set(required_bins_for_packages(packages, crate_bin_deps)) | set(extra_bins)
             for missing_bin in sorted(required - packaged_set):
                 requesters = sorted(p for p in set(packages) if missing_bin in crate_bin_deps.get(p, ()))
                 source = f"required by {', '.join(requesters)}" if requesters else "required by extra_bins"
-                violations.append(
-                    f"{section_label} `{entry_id}` is missing required binary `{missing_bin}` ({source})"
-                )
+                violations.append(f"{section_label} `{entry_id}` is missing required binary `{missing_bin}` ({source})")
     return violations
 
 
@@ -686,34 +703,41 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("-p", "--package", action="append", dest="packages", default=[], help="Workspace package name(s) used to scope --print-bins or --print-crate-deps output.")
     parser.add_argument("--print-bins", action="store_true", help="Print allowlisted binary names (one per line), optionally scoped to -p/--package.")
     parser.add_argument("--print-crate-deps", action="store_true", help="Print JSON mapping workspace crates to required allowlisted binaries.")
+    parser.add_argument("--print-provider-packages", action="store_true", help="Print extra workspace packages (one per line) providing allowlisted binaries required by -p/--package.")
     parser.add_argument("--verify-shard-manifest", type=Path, default=None, help="Verify a partitioned shard manifest JSON includes every required binary per shard.")
     parser.add_argument("paths", nargs="*", help="Optional file or directory paths to scan (defaults to all crates/**/*.rs).")
     args = parser.parse_args(argv)
     repo_root = Path(args.repo_root).resolve()
 
-    if args.print_crate_deps or args.verify_shard_manifest is not None:
+    if args.print_crate_deps or args.print_provider_packages or args.verify_shard_manifest is not None:
         analysis = analyze_workspace_allowlist(repo_root)
         violations = list(analysis.violations)
-        if args.verify_shard_manifest is not None:
-            violations.extend(
-                validate_shard_manifest(
-                    args.verify_shard_manifest, analysis.crate_bin_deps, analysis.allowlist_set
+        provider_pkgs: list[str] = []
+        if args.print_provider_packages:
+            if not args.packages:
+                violations.append("--print-provider-packages requires at least one -p/--package")
+            else:
+                provider_pkgs, provider_errors = provider_packages_for_packages(
+                    args.packages, analysis.crate_bin_deps, analysis.package_bins
                 )
-            )
+                violations.extend(provider_errors)
+        if args.verify_shard_manifest is not None:
+            violations.extend(validate_shard_manifest(args.verify_shard_manifest, analysis.crate_bin_deps, analysis.allowlist_set))
         if violations:
             for item in violations:
                 print(f"ERROR: {item}", file=sys.stderr)
             return 1
+        if args.print_provider_packages:
+            for pkg in provider_pkgs:
+                print(pkg)
+            return 0
         if args.print_crate_deps:
             crate_bin_deps = analysis.crate_bin_deps
             if args.packages:
                 unknown = [pkg for pkg in args.packages if pkg not in crate_bin_deps]
                 if unknown:
                     for pkg in unknown:
-                        print(
-                            f"ERROR: unknown workspace package `{pkg}` (not declared under crates/*/Cargo.toml)",
-                            file=sys.stderr,
-                        )
+                        print(f"ERROR: unknown workspace package `{pkg}` (not declared under crates/*/Cargo.toml)", file=sys.stderr)
                     return 1
                 output_map = {pkg: crate_bin_deps[pkg] for pkg in sorted(set(args.packages)) if crate_bin_deps[pkg]}
             else:
@@ -731,9 +755,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.print_bins:
         selected_bins = allowlist_bins
         if args.packages:
-            selected_bins, pkg_errors = filter_allowlist_for_packages(
-                allowlist_bins, manifest_info.package_bins, args.packages
-            )
+            selected_bins, pkg_errors = filter_allowlist_for_packages(allowlist_bins, manifest_info.package_bins, args.packages)
             violations.extend(pkg_errors)
         if violations:
             for item in violations:
@@ -746,24 +768,15 @@ def main(argv: list[str] | None = None) -> int:
     files = iter_target_files(repo_root, args.paths)
     root_prefix = str(repo_root).rstrip(os.sep) + os.sep
     for path in files:
-        violations.extend(
-            check_file(path, repo_root, allowlist_set, resolved_root=repo_root, resolved_root_prefix=root_prefix)
-        )
+        violations.extend(check_file(path, repo_root, allowlist_set, resolved_root=repo_root, resolved_root_prefix=root_prefix))
 
     if violations:
         for item in violations:
             print(f"ERROR: {item}", file=sys.stderr)
-        print(
-            f"FAILED: found {len(violations)} archive binary allowlist violation(s) "
-            f"across {len(files)} Rust file(s).",
-            file=sys.stderr,
-        )
+        print(f"FAILED: found {len(violations)} archive binary allowlist violation(s) across {len(files)} Rust file(s).", file=sys.stderr)
         return 1
 
-    print(
-        f"Archive binary allowlist check passed ({len(allowlist_bins)} allowlisted binaries, "
-        f"0 violations across {len(files)} Rust files)."
-    )
+    print(f"Archive binary allowlist check passed ({len(allowlist_bins)} allowlisted binaries, 0 violations across {len(files)} Rust files).")
     return 0
 
 

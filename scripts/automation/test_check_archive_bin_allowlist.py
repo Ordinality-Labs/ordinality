@@ -233,8 +233,9 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
         self.assertIn("ci_archive_target_args=(--tests)", check_sh)
         self.assertNotIn("load_ci_archive_target_args", check_sh)
         self.assertIn("scripts/check-archive-bin-allowlist.py", check_sh)
+        self.assertIn("scripts/check-archive-bin-allowlist.py --print-provider-packages", check_sh)
         self.assertIn(
-            'cargo nextest archive --archive-file "$archive_file" --zstd-level "$nextest_zstd_level" --locked "${ci_archive_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
+            'cargo nextest archive --archive-file "$archive_file" --zstd-level "$nextest_zstd_level" --locked "${ci_archive_build_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
             check_sh,
         )
 
@@ -417,6 +418,38 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
                 [],
                 f"MACOS_TESTED_PACKAGES crate `{pkg}` requires binaries absent from macOS archive: {missing}",
             )
+
+    def test_print_provider_packages_returns_missing_allowlisted_binary_providers(self) -> None:
+        cli_res = self._run_guard_in_process(ROOT, "--print-provider-packages", "-p", "pqvcs-cli")
+        self.assertEqual(cli_res.returncode, 0, cli_res.stdout + cli_res.stderr)
+        self.assertEqual(cli_res.stdout.splitlines(), ["pqvcs-test-git-shim"])
+
+        already_included, already_errors = GUARD_MODULE.provider_packages_for_packages(
+            ["pqvcs-cli", "pqvcs-test-git-shim"],
+            self.root_analysis.crate_bin_deps,
+            self.root_analysis.package_bins,
+        )
+        self.assertEqual(already_errors, [])
+        self.assertEqual(already_included, [])
+
+        sim_providers, sim_errors = GUARD_MODULE.provider_packages_for_packages(
+            ["pqvcs-server-sim"],
+            self.root_analysis.crate_bin_deps,
+            self.root_analysis.package_bins,
+        )
+        self.assertEqual(sim_errors, [])
+        self.assertEqual(sim_providers, ["pqvcs-cli", "pqvcs-server-sim-helper"])
+
+        bad_providers, bad_errors = GUARD_MODULE.provider_packages_for_packages(
+            ["pqvcs-does-not-exist"],
+            self.root_analysis.crate_bin_deps,
+            self.root_analysis.package_bins,
+        )
+        self.assertEqual(bad_providers, [])
+        self.assertTrue(
+            any("unknown workspace package `pqvcs-does-not-exist`" in err for err in bad_errors),
+            bad_errors,
+        )
 
 
 if __name__ == "__main__":
