@@ -99,13 +99,31 @@ def assert_static_drift_refresh_duration_step(
         return
     if job_id in STATIC_DRIFT_REFRESH_JOBS:
         step_id = "static_checks"
-        expected_min_secs = 30 if job_id == "macos_clippy" else 45
+        expected_min_secs = 60 if job_id == "macos_clippy" else 120
     else:
         step_id = "build_archive"
         expected_min_secs = 90 if job_id == "windows_build" else 75
     test_case.assertIn(f"id: {step_id}", body)
     test_case.assertIn("--check-duration --marker ", body)
     test_case.assertIn(f"--min-duration-seconds {expected_min_secs}", body)
+    if job_id == "linux_static":
+        advisory_restore_pos = body.find("- name: Restore cargo-deny advisory-db cache")
+        prepare_pos = body.find("- name: Prepare target cache pruning")
+        test_case.assertNotEqual(
+            advisory_restore_pos,
+            -1,
+            "linux_static missing Restore cargo-deny advisory-db cache",
+        )
+        test_case.assertNotEqual(
+            prepare_pos,
+            -1,
+            "linux_static missing Prepare target cache pruning",
+        )
+        test_case.assertLess(
+            advisory_restore_pos,
+            prepare_pos,
+            "linux_static must restore cargo-deny advisory-db cache before Prepare target cache pruning",
+        )
 
 
 def assert_target_cache_encodes_linker_rustflags_hash(
