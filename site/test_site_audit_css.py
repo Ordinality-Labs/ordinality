@@ -222,6 +222,58 @@ class SiteAuditCssTests(unittest.TestCase):
             self.assertTrue(any("missing .system-picker responsive rule" in e for e in errors), errors)
             self.assertTrue(any("missing .system-picker button responsive rule" in e for e in errors), errors)
 
+    def test_rejects_pricing_cta_button_missing_wrap_and_alignment_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            portal_css = site_copy / "site-portal.css"
+            original = portal_css.read_text(encoding="utf-8")
+
+            stripped = original.replace(
+                ".pricing-cta .btn {\n"
+                "  width: 100%;\n"
+                "  max-width: 100%;\n"
+                "  justify-content: center;\n"
+                "  text-align: center;\n"
+                "  overflow-wrap: anywhere;\n"
+                "}",
+                ".pricing-cta .btn { width: 100%; justify-content: center }",
+                1,
+            )
+            self.assertNotEqual(stripped, original)
+            portal_css.write_text(stripped, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(
+                any(".pricing-cta .btn must set max-width: 100%" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any(".pricing-cta .btn must set text-align: center" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any(".pricing-cta .btn must set overflow-wrap: anywhere" in e for e in errors),
+                errors,
+            )
+
+            removed = original.replace(
+                ".pricing-cta .btn {\n"
+                "  width: 100%;\n"
+                "  max-width: 100%;\n"
+                "  justify-content: center;\n"
+                "  text-align: center;\n"
+                "  overflow-wrap: anywhere;\n"
+                "}\n",
+                "",
+                1,
+            )
+            self.assertNotEqual(removed, original)
+            portal_css.write_text(removed, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(
+                any("missing .pricing-cta .btn rule" in e for e in errors),
+                errors,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

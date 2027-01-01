@@ -238,7 +238,20 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
     if not portal_css_path.is_file():
         errors.append("missing site/site-portal.css")
     else:
-        portal_blocks = _extract_media_blocks(portal_css_path.read_text(encoding="utf-8"))
+        portal_css_text = portal_css_path.read_text(encoding="utf-8")
+        portal_cleaned = re.sub(r"/\*.*?\*/", "", portal_css_text, flags=re.DOTALL)
+        pricing_cta_btn_match = re.search(r"\.pricing-cta\s+\.btn\s*\{([^}]*)\}", portal_cleaned)
+        if not pricing_cta_btn_match:
+            errors.append("site/site-portal.css: missing .pricing-cta .btn rule")
+        else:
+            cta_btn_decls = re.sub(r"\s+", " ", pricing_cta_btn_match.group(1)).strip()
+            if not re.search(r"\bmax-width\s*:\s*100%(?:\s*;|\s*$)", cta_btn_decls):
+                errors.append("site/site-portal.css: .pricing-cta .btn must set max-width: 100%")
+            if not re.search(r"\btext-align\s*:\s*center(?:\s*;|\s*$)", cta_btn_decls):
+                errors.append("site/site-portal.css: .pricing-cta .btn must set text-align: center")
+            if not re.search(r"\boverflow-wrap\s*:\s*anywhere(?:\s*;|\s*$)", cta_btn_decls):
+                errors.append("site/site-portal.css: .pricing-cta .btn must set overflow-wrap: anywhere")
+        portal_blocks = _extract_media_blocks(portal_css_text)
         portal_36rem_indices: list[int] = []
         portal_collapsed_36rem: set[str] = set()
         for idx, (query, body) in enumerate(portal_blocks):
