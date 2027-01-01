@@ -7,10 +7,26 @@ import argparse
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import subprocess
 import threading
 import unittest
 
 from playwright.sync_api import sync_playwright
+
+try:
+    from docs.prototypes.test_workbench_lazy_boot_and_recovery import (
+        BUILD_MJS,
+        REPO_ROOT,
+        WORKER_MJS,
+        serve_built_worker,
+    )
+except ModuleNotFoundError:
+    from test_workbench_lazy_boot_and_recovery import (
+        BUILD_MJS,
+        REPO_ROOT,
+        WORKER_MJS,
+        serve_built_worker,
+    )
 
 ROOT = Path(__file__).resolve().parent
 
@@ -178,6 +194,9 @@ def run_repo_workspace_cache_e2e(screenshots_dir: Path | None = None) -> None:
             assert page.locator("#repo-dirty-badge").is_hidden()
             assert page.locator("#workspace-dirty-badge").is_hidden()
             assert page.locator("#workspace-selector-label").text_content().strip() == "ws: default"
+            reset_repo_hash = page.evaluate("() => window.location.hash")
+            assert "repo=my-team%2Fapp-repo%40main" in reset_repo_hash, f"Unexpected hash after repo reset: {reset_repo_hash}"
+            assert "rev=4091" in reset_repo_hash, f"Expected default rev=4091 after repo reset: {reset_repo_hash}"
 
             # 2. Mutate working-copy, pr-workbench, key-trust-blame, hosted-policy-gates on app-repo@main
             _navigate_to_view(page, "working-copy")
@@ -259,11 +278,16 @@ def run_repo_workspace_cache_e2e(screenshots_dir: Path | None = None) -> None:
             assert page.locator("#repo-dirty-badge").is_visible()
             assert "Restore" in (page.locator(".btn-hunk-revert").first.text_content() or "")
 
-            # 6. Global Reset Fixtures in #settings-popover clears ALL repositories
+            # 6. Global Reset Fixtures in #settings-popover clears ALL repositories and syncs URL hash
             page.locator("#toggle-settings-btn").click()
             page.locator("#reset-fixtures-btn").click()
             assert page.locator("#repo-dirty-badge").is_hidden()
             assert page.locator("#workspace-dirty-badge").is_hidden()
+            reset_all_hash = page.evaluate("() => window.location.hash")
+            assert "repo=my-team%2Fapp-repo%40main" in reset_all_hash, (
+                f"Expected reset hash to target default repo, got: {reset_all_hash}"
+            )
+            assert "rev=4091" in reset_all_hash, f"Expected default rev=4091 in reset hash, got: {reset_all_hash}"
             page.locator("#repo-selector").select_option("my-team/core-sdk@main")
             assert page.locator("#repo-dirty-badge").is_hidden()
 
@@ -406,12 +430,175 @@ def run_rail_header_overflow_regression() -> None:
     assert not page_errors, f"Page errors encountered: {page_errors}"
 
 
+def _ensure_fresh_workbench_bundle() -> None:
+    watch_files = (
+        ROOT / "app.js",
+        ROOT / "shell-bus.js",
+        ROOT / "home-workbench.js",
+    )
+    if not WORKER_MJS.exists() or any(
+        f.stat().st_mtime > WORKER_MJS.stat().st_mtime for f in watch_files if f.exists()
+    ):
+        subprocess.run(["node", str(BUILD_MJS)], cwd=REPO_ROOT, check=True)
+
+
+def run_route_reconciliation_regression(screenshots_dir: Path | None = None) -> None:
+    """Verify cold-load ?rev= deep-links, browser Back across repo switches, and reset hash sync on /workbench/."""
+    _ensure_fresh_workbench_bundle()
+    console_errors: list[str] = []
+    page_errors: list[str] = []
+
+    with serve_built_worker() as port:
+        base_url = f"http://127.0.0.1:{port}"
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+
+            def new_tracked_page():
+                pg = browser.new_page(viewport={"width": 1280, "height": 800})
+                pg.on(
+                    "console",
+                    lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+                )
+                pg.on("pageerror", lambda err: page_errors.append(str(err)))
+                return pg
+
+            # 1. Cold-load Action Log ?rev=4090 deep-link across lazy view-action-log chunk load
+            page = new_tracked_page()
+            page.goto(
+                f"{base_url}/workbench/#action-log?repo=my-team/app-repo@main&rev=4090",
+                wait_until="load",
+            )
+            page.wait_for_selector("#view-action-log.is-active")
+            page.wait_for_selector('#action-cards .action-card.is-selected[data-id="4090"]')
+            al_state = page.evaluate(
+                """() => ({
+                    hash: window.location.hash,
+                    repoId: window.OrdAppBridge.getRepoId(),
+                    activeRevId: window.OrdAppBridge.getState().activeRevId,
+                    actionLogSelectedId: window.OrdAppBridge.getState().actionLogSelectedId,
+                    wcRevId: window.OrdWorkingCopy.getState().revId,
+                })"""
+            )
+            assert al_state["repoId"] == "my-team/app-repo@main", f"Unexpected Action Log repo: {al_state}"
+            assert al_state["activeRevId"] == "4090", f"Expected activeRevId=4090: {al_state}"
+            assert al_state["actionLogSelectedId"] == "4090", f"Expected actionLogSelectedId=4090: {al_state}"
+            assert al_state["wcRevId"] == "4090", f"Expected Working Copy synced to 4090: {al_state}"
+            assert "rev=4090" in al_state["hash"], f"Expected rev=4090 preserved in hash: {al_state}"
+            if screenshots_dir is not None:
+                screenshots_dir.mkdir(parents=True, exist_ok=True)
+                page.screenshot(path=str(screenshots_dir / "action-log-deeplink-4090.png"), full_page=False)
+            page.close()
+
+            # 2. Cold-load Working Copy ?rev=5102 deep-link in lazy feat/auth-v2 repo
+            page = new_tracked_page()
+            page.goto(
+                f"{base_url}/workbench/#working-copy?repo=my-team/app-repo@feat/auth-v2&rev=5102",
+                wait_until="load",
+            )
+            page.wait_for_selector("#view-working-copy.is-active")
+            page.wait_for_function(
+                """() => window.OrdAppBridge.getRepoId() === 'my-team/app-repo@feat/auth-v2'
+                    && window.OrdWorkingCopy.getState().repoId === 'my-team/app-repo@feat/auth-v2'
+                    && window.OrdWorkingCopy.getState().revId === '5102'"""
+            )
+            wc_state = page.evaluate(
+                """() => ({
+                    selector: document.getElementById('repo-selector').value,
+                    repoId: window.OrdAppBridge.getRepoId(),
+                    activeRevId: window.OrdAppBridge.getState().activeRevId,
+                    wc: window.OrdWorkingCopy.getState(),
+                    headLabel: (document.getElementById('wc-head-label').textContent || '').trim(),
+                    selectedNodeId: (document.querySelector('.dag-node.is-selected') || {}).dataset
+                        ? document.querySelector('.dag-node.is-selected').getAttribute('data-id')
+                        : '',
+                })"""
+            )
+            assert wc_state["selector"] == "my-team/app-repo@feat/auth-v2", f"Unexpected selector: {wc_state}"
+            assert wc_state["repoId"] == "my-team/app-repo@feat/auth-v2", f"Unexpected repoId: {wc_state}"
+            assert wc_state["activeRevId"] == "5102", f"Expected shell activeRevId=5102: {wc_state}"
+            assert wc_state["wc"]["revId"] == "5102", f"Expected Working Copy revId=5102: {wc_state}"
+            assert "#5102" in wc_state["headLabel"], f"Expected #5102 in #wc-head-label: {wc_state}"
+            assert wc_state["selectedNodeId"] == "#5102", f"Expected #5102 DAG node selected: {wc_state}"
+            if screenshots_dir is not None:
+                screenshots_dir.mkdir(parents=True, exist_ok=True)
+                page.screenshot(path=str(screenshots_dir / "working-copy-deeplink-auth-v2-5102.png"), full_page=False)
+            page.close()
+
+            # 3. Browser Back across a repository switch when initial hash omits ?repo=
+            page = new_tracked_page()
+            page.goto(f"{base_url}/workbench/#working-copy", wait_until="load")
+            page.wait_for_selector("#view-working-copy.is-active")
+            _navigate_to_view(page, "action-log")
+            page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+            page.wait_for_function(
+                """() => window.OrdAppBridge.getRepoId() === 'my-team/core-sdk@main'
+                    && window.OrdWorkingCopy.getState().repoId === 'my-team/core-sdk@main'"""
+            )
+            page.go_back()
+            page.wait_for_selector("#view-working-copy.is-active")
+            page.wait_for_function(
+                """() => window.OrdAppBridge.getRepoId() === 'my-team/app-repo@main'
+                    && window.OrdWorkingCopy.getState().repoId === 'my-team/app-repo@main'"""
+            )
+            back_state = page.evaluate(
+                """() => ({
+                    hash: window.location.hash,
+                    selector: document.getElementById('repo-selector').value,
+                    repoId: window.OrdAppBridge.getRepoId(),
+                    wcRepoId: window.OrdWorkingCopy.getState().repoId,
+                })"""
+            )
+            assert back_state["hash"] == "#working-copy", f"Expected #working-copy on Back: {back_state}"
+            assert back_state["selector"] == "my-team/app-repo@main", f"Selector stuck after Back: {back_state}"
+            assert back_state["repoId"] == "my-team/app-repo@main", f"Shell repo stuck after Back: {back_state}"
+            assert back_state["wcRepoId"] == "my-team/app-repo@main", f"WC repo stuck after Back: {back_state}"
+
+            # 4. Reset All Fixtures from my-team/core-sdk@main updates hash and persists across reload
+            page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+            page.wait_for_function(
+                """() => window.OrdAppBridge.getRepoId() === 'my-team/core-sdk@main'
+                    && window.OrdWorkingCopy.getState().repoId === 'my-team/core-sdk@main'"""
+            )
+            page.locator("#toggle-settings-btn").click()
+            page.locator("#reset-fixtures-btn").click()
+            page.wait_for_function(
+                """() => window.OrdAppBridge.getRepoId() === 'my-team/app-repo@main'
+                    && window.OrdWorkingCopy.getState().repoId === 'my-team/app-repo@main'"""
+            )
+            reset_hash = page.evaluate("() => window.location.hash")
+            assert "repo=my-team%2Fapp-repo%40main" in reset_hash, f"Stale hash after reset: {reset_hash}"
+            assert "rev=4091" in reset_hash, f"Expected default rev=4091 after reset: {reset_hash}"
+
+            page.reload(wait_until="load")
+            page.wait_for_selector("#view-working-copy.is-active")
+            reload_state = page.evaluate(
+                """() => ({
+                    hash: window.location.hash,
+                    selector: document.getElementById('repo-selector').value,
+                    repoId: window.OrdAppBridge.getRepoId(),
+                    wc: window.OrdWorkingCopy.getState(),
+                })"""
+            )
+            assert reload_state["selector"] == "my-team/app-repo@main", f"Selector wrong after reload: {reload_state}"
+            assert reload_state["repoId"] == "my-team/app-repo@main", f"Repo wrong after reload: {reload_state}"
+            assert reload_state["wc"]["repoId"] == "my-team/app-repo@main", f"WC repo wrong after reload: {reload_state}"
+            assert reload_state["wc"]["revId"] == "4091", f"WC rev wrong after reload: {reload_state}"
+            page.close()
+            browser.close()
+
+    assert not console_errors, f"Console errors encountered: {console_errors}"
+    assert not page_errors, f"Page errors encountered: {page_errors}"
+
+
 class TestRepoWorkspaceStateCache(unittest.TestCase):
     def test_repo_and_workspace_state_caching(self) -> None:
         run_repo_workspace_cache_e2e()
 
     def test_rail_header_no_ws_pill_overflow(self) -> None:
         run_rail_header_overflow_regression()
+
+    def test_route_reconciliation_and_lazy_revision_sync(self) -> None:
+        run_route_reconciliation_regression()
 
 
 def main() -> int:
@@ -420,7 +607,8 @@ def main() -> int:
     args = parser.parse_args()
     run_repo_workspace_cache_e2e(screenshots_dir=args.screenshots_dir)
     run_rail_header_overflow_regression()
-    print("PASS: Per-repository and workspace state caching verified across all 11 views.")
+    run_route_reconciliation_regression(screenshots_dir=args.screenshots_dir)
+    print("PASS: Per-repository, workspace caching, and route reconciliation verified across all 11 views.")
     return 0
 
 
