@@ -846,7 +846,7 @@ jobs:
       - name: Restore source mtimes from target cache
         id: restore_mtimes
         if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
-        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target --refresh-threshold 15
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target --refresh-threshold 40
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         run: |
@@ -860,8 +860,8 @@ jobs:
           SCOPE_E5: ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }}
           LINUX_TEST_PACKAGES: ${{ (github.event_name == 'pull_request' && !startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/') && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.scope.outputs.cache_pruning != 'true' && needs.scope.outputs.e5 != 'true' && needs.scope.outputs.binary_replay != 'true') && needs.scope.outputs.linux_test_packages || 'workspace' }}
         run: |
-          scripts/check.sh --ci-build --scope-e5 "${SCOPE_E5}" --packages "${LINUX_TEST_PACKAGES}" --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
-          python3 scripts/prune-target-cache.py --check-duration --marker "${RUNNER_TEMP:-}/target-cache-marker.json" --min-duration-seconds 75
+          scripts/check.sh --ci-build --scope-e5 "${SCOPE_E5}" --packages "${LINUX_TEST_PACKAGES}" --binaries-metadata-json "${RUNNER_TEMP}/linux-binaries-metadata.json" --cargo-metadata-json "${RUNNER_TEMP}/linux-cargo-metadata.json" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
+          python3 scripts/prune-target-cache.py --check-duration --marker "${RUNNER_TEMP:-}/target-cache-marker.json" --min-duration-seconds 150
       - name: Stage cargo-nextest and qualification adapter for archive artifact
         run: |
           nextest_bin="$(command -v cargo-nextest)"
@@ -894,7 +894,9 @@ jobs:
           fi
           target/debug/pqvcs-feature-qualification-adapter "${plan_args[@]}"
           python3 scripts/partition-nextest-archive.py \
-            --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" \
+            --target-dir target \
+            --cargo-metadata "${RUNNER_TEMP}/linux-cargo-metadata.json" \
+            --binaries-metadata "${RUNNER_TEMP}/linux-binaries-metadata.json" \
             --shard-plan "${RUNNER_TEMP}/linux-shard-plan.json" \
             --output-dir "${RUNNER_TEMP}/partitioned-archives" \
             --archive-prefix linux-nextest-archive \
@@ -4341,7 +4343,7 @@ jobs:
         id: restore_mtimes
         if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         shell: cmd
-        run: python scripts/prune-target-cache.py --restore-mtimes --target target --refresh-threshold 15
+        run: python scripts/prune-target-cache.py --restore-mtimes --target target --refresh-threshold 40
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         shell: cmd
@@ -4355,9 +4357,9 @@ jobs:
         env:
           SCOPE_E5: ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }}
         run: |
-          ./scripts/check.ps1 -CiBuild -ScopeE5 "$env:SCOPE_E5" -CiShardCount 8 -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-nextest-list.json" -ShardPlanJson "$env:RUNNER_TEMP\windows-shard-plan.json" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
+          ./scripts/check.ps1 -CiBuild -ScopeE5 "$env:SCOPE_E5" -CiShardCount 8 -BinariesMetadataJson "$env:RUNNER_TEMP\windows-binaries-metadata.json" -CargoMetadataJson "$env:RUNNER_TEMP\windows-cargo-metadata.json" -TestListJson "$env:RUNNER_TEMP\windows-nextest-list.json" -ShardPlanJson "$env:RUNNER_TEMP\windows-shard-plan.json" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python scripts/prune-target-cache.py --check-duration --marker "$env:RUNNER_TEMP\target-cache-marker.json" --min-duration-seconds 90
+          python scripts/prune-target-cache.py --check-duration --marker "$env:RUNNER_TEMP\target-cache-marker.json" --min-duration-seconds 240
       - name: Stage cargo-nextest for archive artifact
         shell: pwsh
         run: |
@@ -4369,7 +4371,9 @@ jobs:
         run: |
           $zstdLevel = if ([string]::IsNullOrWhiteSpace($env:ORD_NEXTEST_ZSTD_LEVEL)) { "1" } else { $env:ORD_NEXTEST_ZSTD_LEVEL.Trim() }
           python scripts/partition-nextest-archive.py `
-            --archive-file "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" `
+            --target-dir target `
+            --cargo-metadata "$env:RUNNER_TEMP\windows-cargo-metadata.json" `
+            --binaries-metadata "$env:RUNNER_TEMP\windows-binaries-metadata.json" `
             --shard-plan "$env:RUNNER_TEMP\windows-shard-plan.json" `
             --output-dir "$env:RUNNER_TEMP\partitioned-archives" `
             --archive-prefix windows-nextest-archive `
@@ -6724,7 +6728,7 @@ jobs:
       - name: Restore source mtimes from target cache
         id: restore_mtimes
         if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
-        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target --refresh-threshold 15
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target --refresh-threshold 40
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         run: |
@@ -6745,19 +6749,22 @@ jobs:
               real_cargo="$(command -v cargo)"
             fi
             env CARGO="$tee_wrapper" ORD_REAL_CARGO="$real_cargo" ORD_ACTIVE_UNITS_FILE="$CARGO_ACTIVE_UNITS_FILE" \
-              cargo-nextest nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"
+              cargo-nextest nextest list --list-type binaries-only --message-format json --locked "${macos_pkgs[@]}" "${macos_target_args[@]}" > "${RUNNER_TEMP}/macos-binaries-metadata.json"
           else
-            cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"
+            cargo nextest list --list-type binaries-only --message-format json --locked "${macos_pkgs[@]}" "${macos_target_args[@]}" > "${RUNNER_TEMP}/macos-binaries-metadata.json"
           fi
+          cargo metadata --format-version 1 --locked > "${RUNNER_TEMP}/macos-cargo-metadata.json"
           cargo nextest list --locked "${macos_pkgs[@]}" "${macos_target_args[@]}" --run-ignored all --message-format json > "${RUNNER_TEMP}/macos-nextest-list.json"
           nextest_bin="$(command -v cargo-nextest)"
           cp "$nextest_bin" "${RUNNER_TEMP}/cargo-nextest"
-          python3 scripts/prune-target-cache.py --check-duration --marker "${RUNNER_TEMP:-}/target-cache-marker.json" --min-duration-seconds 75
+          python3 scripts/prune-target-cache.py --check-duration --marker "${RUNNER_TEMP:-}/target-cache-marker.json" --min-duration-seconds 180
       - name: Partition macOS nextest archives per shard
         if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true'
         run: |
           python3 scripts/partition-nextest-archive.py \
-            --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" \
+            --target-dir target \
+            --cargo-metadata "${RUNNER_TEMP}/macos-cargo-metadata.json" \
+            --binaries-metadata "${RUNNER_TEMP}/macos-binaries-metadata.json" \
             --macos-weighted \
             --test-list-json "${RUNNER_TEMP}/macos-nextest-list.json" \
             --weights-file .config/macos-shard-weights.json \
@@ -6838,15 +6845,58 @@ jobs:
           path: target/debug/ord
           key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_replay_key.outputs.hash }}
       - name: Prune stale target artifacts
+        id: prune_target_cache
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-macosbuild-{0}-{1}-awslc1-strip1-{2}-{3}-{4}-{5}-{6}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.build_archive.outputs.duration_refresh == 'true')) || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         env:
           EVENT_NAME: ${{ github.event_name }}
+          CACHE_MATCHED_KEY: ${{ steps.target_cache.outputs.cache-matched-key }}
+          CACHE_KEY_PREFIX: rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
         run: |
-          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
+          marker_path="${RUNNER_TEMP}/target-cache-marker.json"
+          prune_args=(--target target --marker "$marker_path" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
             prune_args+=(--dry-run)
           fi
           python3 scripts/prune-target-cache.py "${prune_args[@]}"
+          should_save="true"
+          if [[ -n "$CACHE_MATCHED_KEY" && "$CACHE_MATCHED_KEY" == "${CACHE_KEY_PREFIX}"* && -f "$marker_path" ]]; then
+            if ! python3 - "$marker_path" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          marker = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          build_start = float(marker["build_start"])
+          target = Path("target")
+          profile_dirs = []
+          if target.is_dir():
+              for child in target.iterdir():
+                  if not child.is_dir():
+                      continue
+                  if any((child / sub).is_dir() for sub in ("deps", "build", ".fingerprint")):
+                      profile_dirs.append(child)
+                  else:
+                      for grandchild in child.iterdir():
+                          if grandchild.is_dir() and any((grandchild / sub).is_dir() for sub in ("deps", "build", ".fingerprint")):
+                              profile_dirs.append(grandchild)
+          for profile_dir in profile_dirs:
+              for sub in ("deps", "build", ".fingerprint"):
+                  sub_path = profile_dir / sub
+                  if not sub_path.is_dir():
+                      continue
+                  for root, _, files in os.walk(sub_path):
+                      for fname in files:
+                          try:
+                              if os.stat(os.path.join(root, fname)).st_mtime >= build_start:
+                                  raise SystemExit(0)
+                          except OSError:
+                              continue
+          raise SystemExit(1)
+          PY
+            then
+              should_save="false"
+              echo "No target artifacts were rebuilt since build_start; skipping Save target cache."
+            fi
+          fi
+          echo "should_save=${should_save}" >> "$GITHUB_OUTPUT"
       - name: Extract AWS-LC static prefix
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
         run: python3 scripts/aws-lc-prefix.py extract --prefix ~/.cache/aws-lc-prefix --target-dir target --os "${{ runner.os }}" --arch "${{ runner.arch }}" --build
@@ -6858,7 +6908,7 @@ jobs:
           path: ~/.cache/aws-lc-prefix
           key: ${{ steps.aws_lc_prefix.outputs.key }}
       - name: Save target cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-macosbuild-{0}-{1}-awslc1-strip1-{2}-{3}-{4}-{5}-{6}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.build_archive.outputs.duration_refresh == 'true')
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-macosbuild-{0}-{1}-awslc1-strip1-{2}-{3}-{4}-{5}-{6}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.build_archive.outputs.duration_refresh == 'true') && steps.prune_target_cache.outputs.should_save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:

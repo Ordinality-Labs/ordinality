@@ -147,7 +147,7 @@ class CiScopeWorkflowContractsTest(
                     expected_save_if = f"if: (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && {cache_gate}"
                 if job_name in ("linux_static", "windows_static"):
                     expected_save_if += f" && {static_full_scope_guard}"
-                if job_name in ("linux_build", "windows_build", "windows_secondary_fault_build", "windows_secondary_no_default_build"):
+                if job_name in ("linux_build", "windows_build", "macos_build", "windows_secondary_fault_build", "windows_secondary_no_default_build"):
                     expected_save_if += " && steps.prune_target_cache.outputs.should_save == 'true'"
                 self.assertEqual(save_if, expected_save_if)
 
@@ -683,7 +683,7 @@ class CiScopeWorkflowContractsTest(
             "scripts/aws-lc-prefix.py",
             "scripts/aws_lc_prefix.py",
             "scripts/generate-firewall-graph.py", "scripts/generate_firewall_graph.py",
-            "scripts/partition-nextest-archive.py", "scripts/partition_nextest_archive.py",
+            "scripts/partition-nextest-archive.py", "scripts/partition_nextest_archive.py", "scripts/partition_nextest_archive_io.py",
             "actions/batch-upload-artifacts/*", "actions/cargo-registry-cache/*",
             "actions/export-gha-cache-env/*",
             "actions/restore-aws-lc-prefix/*",
@@ -785,7 +785,7 @@ class CiScopeWorkflowContractsTest(
             "docs/m4/operations-guide.md",
             "rust-toolchain.toml",
             "scripts/generate-firewall-graph.py", "scripts/generate_firewall_graph.py",
-            "scripts/partition-nextest-archive.py", "scripts/partition_nextest_archive.py",
+            "scripts/partition-nextest-archive.py", "scripts/partition_nextest_archive.py", "scripts/partition_nextest_archive_io.py",
         }
         actual_all_os_fallthrough: set[str] = set()
         for path, scoped in tracked_scopes.items():
