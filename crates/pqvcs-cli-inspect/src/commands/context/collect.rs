@@ -382,6 +382,7 @@ pub(crate) fn collect_context(
             parent_rev.as_ref(),
             &branches_by_rev,
             git_colocated,
+            &mut bridge,
         )?)
     } else {
         None

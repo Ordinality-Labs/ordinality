@@ -12,6 +12,7 @@ mod cli_context;
 mod cli_context_and_config;
 mod cli_context_policy_render;
 mod cli_context_scope_health;
+mod cli_context_upstream;
 mod cli_daily_vcs;
 mod cli_diff;
 mod cli_diff_check;

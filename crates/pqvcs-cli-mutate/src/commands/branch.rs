@@ -7,9 +7,10 @@ use std::collections::{hash_map::Entry, HashMap};
 use std::fmt::Write as _;
 
 use pqvcs_cli_git::git::remotes::{
-    has_configured_branch_upstream, observe_all_upstreams, set_and_record_branch_upstream,
-    BranchUpstream,
+    has_configured_branch_upstream, observe_all_upstreams_in_process,
+    set_and_record_branch_upstream, BranchUpstream,
 };
+use pqvcs_cli_git::{BridgeContext, BridgeContextGitExt};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitSyncRecord, HeadState};
@@ -243,20 +244,36 @@ pub(crate) fn effective_active_branch(
     Ok(None)
 }
 
-fn load_branch_upstreams(repo: &Repo) -> HashMap<Vec<u8>, BranchUpstream> {
-    if !crate::git::colocate::is_colocated(repo) {
+fn load_branch_upstreams(repo: &Repo, idx: &OpIndex) -> HashMap<Vec<u8>, BranchUpstream> {
+    let mut bridge = BridgeContext::default();
+    if !bridge.is_colocated(repo) {
         return HashMap::new();
     }
-    // Zero-child-process fast path: check `.git/config` before invoking Git.
-    if let Ok(dirs) = crate::git::colocate::resolve_git_dirs(repo.root())
-        && !has_configured_branch_upstream(&dirs.common_dir)
-    {
+    let Ok(dirs) = bridge.resolved_git_dirs(repo) else {
+        return HashMap::new();
+    };
+    // Zero-child-process fast path: check `.git/config` before loading Git config.
+    if !has_configured_branch_upstream(&dirs.common_dir) {
         return HashMap::new();
     }
-    match crate::git::config::find_and_read_read_only(repo) {
-        Ok(crate::git::config::FoundGitConfig::Ready(git, _cfg)) => observe_all_upstreams(&git),
-        _ => HashMap::new(),
+    let (git, cfg) = match crate::git::config::find_and_read_read_only(repo) {
+        Ok(crate::git::config::FoundGitConfig::Ready(git, cfg)) => (git, cfg),
+        _ => return HashMap::new(),
+    };
+    if cfg.branch_remotes.is_empty() || cfg.branch_merges.is_empty() {
+        return HashMap::new();
     }
+    let Ok(state) = crate::git::import::fast_files::observe_git_state(
+        repo,
+        idx,
+        &git,
+        &cfg,
+        &mut bridge,
+        &dirs,
+    ) else {
+        return HashMap::new();
+    };
+    observe_all_upstreams_in_process(&git, &cfg, &state)
 }
 
 fn format_branch_upstream(up: &BranchUpstream) -> String {
@@ -293,7 +310,7 @@ fn list(args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
         None => (None, None),
     };
     let upstreams = if args.verbose || ctx.is_json() {
-        load_branch_upstreams(&repo)
+        load_branch_upstreams(&repo, &idx)
     } else {
         HashMap::new()
     };

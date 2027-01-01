@@ -31,7 +31,7 @@ pub use self::tracking_history::{
     history_path as tracking_history_path, lookup_tracking_transitions,
     record_tracking_transitions, set_and_record_branch_upstream, BranchTrackingTransition,
 };
-pub use self::upstream::observe_branch_upstream;
+pub use self::upstream::{observe_all_upstreams_in_process, observe_branch_upstream};
 
 /// Upstream tracking status for a local Git branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,6 +117,10 @@ pub fn observe_all_upstreams(git: &Git) -> HashMap<Vec<u8>, BranchUpstream> {
     ) else {
         return HashMap::new();
     };
+    parse_for_each_ref_upstreams(&out)
+}
+
+pub(super) fn parse_for_each_ref_upstreams(out: &[u8]) -> HashMap<Vec<u8>, BranchUpstream> {
     let mut result = HashMap::new();
     for line in out.split(|&b| b == b'\n') {
         if line.is_empty() {
