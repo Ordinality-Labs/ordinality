@@ -200,7 +200,14 @@ pub(crate) fn build_pr_detail_lines<'a>(
         }
     }
 
-    if let Some(detail) = &app.pr_detail {
+    let selected_pr = app.selected_pr();
+    let selected_num = selected_pr.as_ref().map(|p| p.number);
+
+    if let Some(detail) = app
+        .pr_detail
+        .as_ref()
+        .filter(|d| selected_num == Some(d.number))
+    {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             format!(
@@ -235,7 +242,7 @@ pub(crate) fn build_pr_detail_lines<'a>(
                 lines.push(Line::from(sanitize_display(body_line).into_owned()));
             }
         }
-    } else if let Some(pr) = app.selected_pr() {
+    } else if let Some(pr) = selected_pr {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             format!(
@@ -259,7 +266,11 @@ pub(crate) fn build_pr_detail_lines<'a>(
         )));
     }
 
-    if let Some(checks) = &app.pr_checks {
+    if let Some(checks) = app
+        .pr_checks
+        .as_ref()
+        .filter(|c| selected_num == Some(c.number))
+    {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             format!(
@@ -295,7 +306,11 @@ pub(crate) fn build_pr_detail_lines<'a>(
         }
     }
 
-    if let Some(comments) = &app.pr_comments {
+    if let Some(comments) = app
+        .pr_comments
+        .as_ref()
+        .filter(|c| selected_num == Some(c.number))
+    {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             format!(

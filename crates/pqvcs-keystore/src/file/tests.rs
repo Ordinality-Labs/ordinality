@@ -506,14 +506,24 @@ fn load_metadata_confirmed_enforces_symlink_permission_and_ownership_checks() {
     pqvcs_kernel::atomic_rename::rename_with_retry(&marker_target, &marker_path).unwrap();
 
     // Ownership check on directory handle and marker file via expected_uid.
-    let dir_file = open_private_dir(&real_dir).unwrap();
     let euid = rustix::process::geteuid().as_raw();
     let wrong_uid = euid.wrapping_add(1);
-    assert!(store.is_durability_confirmed_in_dir(&dir_file, "k", created_key.key_id()));
+    let dir_file = open_private_dir(&real_dir, euid).unwrap();
+    assert!(store.is_durability_confirmed_in_dir(&dir_file, euid, "k", created_key.key_id()));
+    assert!(!store.is_durability_confirmed_in_dir(&dir_file, wrong_uid, "k", created_key.key_id()));
     let dir_meta = dir_file.metadata().unwrap();
     assert!(matches!(
         check_private_unix(&real_dir, &dir_meta, wrong_uid),
         Err(KeyStoreError::WrongOwner { path }) if path == real_dir
+    ));
+    assert!(matches!(
+        open_private_dir(&real_dir, wrong_uid),
+        Err(KeyStoreError::WrongOwner { path }) if path == real_dir
+    ));
+    let marker_name = durability_marker_name("k");
+    assert!(matches!(
+        durability::read_private_marker_in_dir(&dir_file, wrong_uid, &marker_name, &marker_path),
+        Err(KeyStoreError::WrongOwner { path }) if path == marker_path
     ));
 
     let _ = fs::remove_dir_all(&base);
@@ -596,6 +606,73 @@ fn rotate_archives_existing_key_preserves_permissions_and_updates_durability_mar
     assert_ne!(second_archive, archived_entry);
     assert!(store.load(archived_entry).unwrap().is_some());
     assert!(store.load(second_archive).unwrap().is_some());
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn format_durability_marker_writes_exact_123_byte_lowercase_hex_format() {
+    let mut raw = [0u8; KeyId::LEN];
+    for (i, slot) in raw.iter_mut().enumerate() {
+        *slot = u8::try_from((i * 5 + 3) & 0xff).unwrap();
+    }
+    let key_id = KeyId(raw);
+    let formatted = durability::format_durability_marker(key_id);
+    assert_eq!(durability::DURABILITY_MARKER_LEN, 123);
+    assert_eq!(formatted.len(), 123);
+
+    let expected_hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+    let expected = format!("pqvcs-keystore-durable-v1\n{expected_hex}\n");
+    assert_eq!(expected.len(), 123);
+    assert_eq!(formatted.as_slice(), expected.as_bytes());
+}
+
+#[test]
+fn oversized_durability_marker_is_rejected_and_never_overwritten() {
+    let base = std::env::temp_dir().join(format!("pqks-oversized-marker-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let dir = base.join("keys");
+    let store = KeyStore::file(&dir);
+    let (created_key, _) = store.load_or_create("k", Profile::Default).unwrap();
+    let marker_name = durability_marker_name("k");
+    let marker_path = store.durability_marker_path("k");
+
+    // A marker of exactly MAX_DURABILITY_MARKER_LEN bytes is readable (though mismatched).
+    let at_limit = vec![b'x'; durability::MAX_DURABILITY_MARKER_LEN];
+    fs::write(&marker_path, &at_limit).unwrap();
+    fs::set_permissions(&marker_path, fs::Permissions::from_mode(0o600)).unwrap();
+    let euid = rustix::process::geteuid().as_raw();
+    let dir_file = open_private_dir(&dir, euid).unwrap();
+    let read_at_limit =
+        durability::read_private_marker_in_dir(&dir_file, euid, &marker_name, &marker_path)
+            .unwrap()
+            .expect("marker at MAX_DURABILITY_MARKER_LEN should be read");
+    assert_eq!(read_at_limit.as_slice(), at_limit.as_slice());
+
+    // A marker exceeding MAX_DURABILITY_MARKER_LEN returns Ok(None), is treated
+    // as unconfirmed, and is never overwritten as a rival file.
+    let mut oversized = b"pqvcs-keystore-durable-v1\n".to_vec();
+    oversized.resize(durability::MAX_DURABILITY_MARKER_LEN + 1, b'a');
+    fs::write(&marker_path, &oversized).unwrap();
+    fs::set_permissions(&marker_path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(
+        durability::read_private_marker_in_dir(&dir_file, euid, &marker_name, &marker_path)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!store.is_durability_confirmed_in_dir(&dir_file, euid, "k", created_key.key_id()));
+
+    fail_next_dir_sync_for_test(&dir, DirSyncFault::Flush);
+    let err = store.load_metadata_confirmed("k").unwrap_err();
+    assert!(
+        matches!(&err, KeyStoreError::PublicationUncertain { entry, .. } if entry == "k"),
+        "{err:?}"
+    );
+    assert_eq!(
+        store.load_metadata_confirmed("k").unwrap(),
+        Some((created_key.key_id(), created_key.alg()))
+    );
+    assert_eq!(fs::read(&marker_path).unwrap(), oversized);
 
     let _ = fs::remove_dir_all(&base);
 }
