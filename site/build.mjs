@@ -81,16 +81,26 @@ const repoDocEntries = [
   ['Interactive browser walkthrough', `${origin}${walkthrough}`, 'Zero-install client-side walkthrough built from docs/prototypes/.'],
   ['GitHub repository', repo, 'Source code, releases, ord-tui sidecar, and editors/vscode extension.']
 ];
+const billingRoutes = new Set(['/pricing/', '/portal/']);
+const cliFixtureRoutes = new Set(['/try/', '/docs/', '/status/']);
 const layout = read('layout.html');
 const tokensCss = read('../docs/prototypes/tokens.css');
 const controlStatesCss = read('../docs/prototypes/control-states.css');
-const siteCss = `${read('site.css')}\n${read('site-sandbox.css')}\n${read('site-portal.css')}`;
+const sitePortalCss = read('site-portal.css');
+const siteCss = `${read('site.css')}\n${read('site-sandbox.css')}`;
 const siteCssInlined = siteCss.replace(/@import\s+["']\.\/control-states\.css["'];\s*/g, '');
+const billingSiteCssInlined = `${siteCssInlined}\n${sitePortalCss}`.replace(
+  /@import\s+["']\.\/control-states\.css["'];\s*/g,
+  ''
+);
 const inlineStyles = `<style>${minifyCss(`${tokensCss}\n${controlStatesCss}\n${siteCssInlined}`)}</style>`;
+const billingInlineStyles = `<style>${minifyCss(`${tokensCss}\n${controlStatesCss}\n${billingSiteCssInlined}`)}</style>`;
 const inlineCss = inlineStyles.slice('<style>'.length, -'</style>'.length);
+const billingInlineCss = billingInlineStyles.slice('<style>'.length, -'</style>'.length);
 const inlineScriptMatch = layout.match(/<script>([\s\S]*?)<\/script>/);
 const cspHashes = {
   styleHash: `'sha256-${createHash('sha256').update(inlineCss).digest('base64')}'`,
+  billingStyleHash: `'sha256-${createHash('sha256').update(billingInlineCss).digest('base64')}'`,
   ...(inlineScriptMatch
     ? { scriptHash: `'sha256-${createHash('sha256').update(inlineScriptMatch[1]).digest('base64')}'` }
     : {})
@@ -514,7 +524,10 @@ if (!siteJsSource.includes(fixturesMarker)) {
   throw new Error('site/site.js is missing the /*__TRY_CLI_FIXTURES__*/ {} placeholder.');
 }
 const siteJsBundled = siteJsSource.replace(fixturesMarker, () => JSON.stringify(tryFixtures));
-addStaticText('/assets/site.js', 'text/javascript', minifyJs(siteJsBundled, 'site.js'), assetUrls);
+const siteCliFixturesJs = `window.__ORD_CLI_FIXTURES__=${JSON.stringify(tryFixtures)};`;
+addStaticText('/assets/site.js', 'text/javascript', minifyJs(siteJsSource, 'site.js'), assetUrls);
+addStaticText('/assets/site-cli-fixtures.js', 'text/javascript', siteCliFixturesJs, assetUrls);
+addStaticText('/assets/site-billing.js', 'text/javascript', minifyJs(read('site-billing.js'), 'site-billing.js'), assetUrls);
 addStaticText('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'), assetUrls);
 addStaticBinary('/assets/ordinality-logo.png', 'image/png', readFileSync(file('ordinality-logo.png')), assetUrls);
 addStaticBinary('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')), assetUrls);
@@ -594,7 +607,14 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '', 
       .replaceAll('{{try_init_json}}', () => tryInitJsonHtml);
   }
   const jsonld = buildRouteJsonLd(path, title, description, mainHtml);
-  const scripts = interactive ? '\n  <script defer src="/assets/site.js"></script>' : '';
+  const isBilling = billingRoutes.has(path);
+  const scriptUrls = [];
+  if (interactive) {
+    if (cliFixtureRoutes.has(path)) scriptUrls.push('/assets/site-cli-fixtures.js');
+    scriptUrls.push('/assets/site.js');
+    if (isBilling) scriptUrls.push('/assets/site-billing.js');
+  }
+  const scripts = scriptUrls.map(src => `\n  <script defer src="${src}"></script>`).join('');
   const parts = {
     id: bodyClass,
     nav,
@@ -606,7 +626,7 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '', 
     docs,
     walkthrough,
     seoHead,
-    styles: inlineStyles,
+    styles: isBilling ? billingInlineStyles : inlineStyles,
     scripts,
     jsonld,
     main: mainHtml

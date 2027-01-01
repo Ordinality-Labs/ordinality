@@ -28,9 +28,9 @@ function isBillingPath(pathname) {
   );
 }
 
-function buildDefaultCsp(cspHashes = {}, connectSrc = "'self'") {
+function buildDefaultCsp(cspHashes = {}, connectSrc = "'self'", styleHash = cspHashes.styleHash) {
   const scriptSrc = cspHashes.scriptHash ? `'self' ${cspHashes.scriptHash}` : "'self'";
-  const styleSrc = cspHashes.styleHash ? `'self' ${cspHashes.styleHash}` : "'self'";
+  const styleSrc = styleHash ? `'self' ${styleHash}` : "'self'";
   return `default-src 'self'; script-src ${scriptSrc}; style-src ${styleSrc}; img-src 'self'; font-src 'self'; connect-src ${connectSrc}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
 }
 
@@ -59,7 +59,11 @@ async function fetchStaticAsset(env, requestUrl, assetPath) {
 export function createHandler(manifest, cspHashes = {}, assetRedirects = {}) {
   const routes = manifest ?? {};
   const defaultCsp = buildDefaultCsp(cspHashes);
-  const billingCsp = buildDefaultCsp(cspHashes, `'self' ${BILLING_ORIGIN}`);
+  const billingCsp = buildDefaultCsp(
+    cspHashes,
+    `'self' ${BILLING_ORIGIN}`,
+    cspHashes.billingStyleHash || cspHashes.styleHash
+  );
   const dataRedirects = assetRedirects ?? {};
   return {
     async fetch(request, env) {

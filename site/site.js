@@ -1,6 +1,9 @@
 const byId = id => document.getElementById(id);
-// Populated at build time by site/build.mjs from site/try-fixtures.generated.json.
-const cliFixtures = /*__TRY_CLI_FIXTURES__*/ {};
+// Populated via /assets/site-cli-fixtures.<hash>.js on /try/, /docs/, and /status/,
+// or at build time by site/build.mjs for standalone prototypes.
+const getCliFixtures = () =>
+  (typeof window !== 'undefined' && window.__ORD_CLI_FIXTURES__) ||
+  /*__TRY_CLI_FIXTURES__*/ {};
 
 function selector(container, select) {
   const group = document.querySelector(container);
@@ -625,6 +628,7 @@ if (byId('commands')) {
       if (runCmdBtn) runCmdBtn.textContent = 'Run command';
       return;
     }
+    const cliFixtures = getCliFixtures();
     const fx = cliFixtures[cmdId] || cliFixtures.init || cliFixtures.status;
     if (!fx) return;
     if (statusPill) statusPill.textContent = fx.status;
