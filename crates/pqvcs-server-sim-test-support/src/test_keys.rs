@@ -80,7 +80,7 @@ static CACHED_DEFAULT_PUBLISHER_KEY: LazyLock<KeyPair> =
 
 /// Reconstructs a validated [`KeyPair`] from a static `TEST_ONLY_*`
 /// [`SecretKey`] text via [`SecretKey::from_text_with_key_pair`].
-pub fn load_key_pair(text: &str) -> KeyPair {
+fn load_key_pair(text: &str) -> KeyPair {
     let (_secret, pair) =
         SecretKey::from_text_with_key_pair(text).expect("static TEST_ONLY_* key fixture decodes");
     pair
