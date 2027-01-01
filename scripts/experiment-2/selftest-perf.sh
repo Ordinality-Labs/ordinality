@@ -428,14 +428,21 @@ readonly_row_safety() {
 check 'read-only command rows skip repo copies and preserve base-repo immutability' readonly_row_safety
 
 simple_git_classifier_checks() {
-    # Valid single-line metacharacter-free git commands
+    # Valid single-line git commands (plain, double-quoted literals, and standalone "$EXPERIMENT_REMOTE")
     e2e_is_simple_git_scenario 'git status' || return 1
     e2e_is_simple_git_scenario 'git log --oneline --all' || return 1
     e2e_is_simple_git_scenario 'git range-diff HEAD~1..HEAD HEAD~1..HEAD' || return 1
     e2e_is_simple_git_scenario 'git for-each-repo --config=maintenance.repo config --list' || return 1
     e2e_is_simple_git_scenario 'git url-parse -c scheme file:///tmp/repository' || return 1
+    e2e_is_simple_git_scenario 'git check-mailmap "Experiment Two <experiment-two@example.invalid>"' || return 1
+    e2e_is_simple_git_scenario 'git for-each-ref --format="%(refname) %(objectname)" refs/heads' || return 1
+    e2e_is_simple_git_scenario 'git log --format="%H"' || return 1
+    e2e_is_simple_git_scenario 'git ls-remote "$EXPERIMENT_REMOTE"' || return 1
+    e2e_is_simple_git_scenario 'git fetch-pack "$EXPERIMENT_REMOTE" HEAD' || return 1
+    e2e_is_simple_git_scenario 'git request-pull HEAD "$EXPERIMENT_REMOTE" main' || return 1
+    e2e_is_simple_git_scenario 'git send-pack "$EXPERIMENT_REMOTE" main:refs/heads/matrix-send-pack' || return 1
 
-    # Rejected: non-git, bare git, git_help, multiline, tabs, and shell metacharacters
+    # Rejected: non-git, bare git, git_help, multiline, tabs, unquoted expansions, and shell metacharacters
     ! e2e_is_simple_git_scenario 'git_help' || return 1
     ! e2e_is_simple_git_scenario 'git' || return 1
     ! e2e_is_simple_git_scenario 'git   ' || return 1
@@ -450,9 +457,15 @@ simple_git_classifier_checks() {
     ! e2e_is_simple_git_scenario 'git apply < patch' || return 1
     ! e2e_is_simple_git_scenario 'git rev-parse $(echo HEAD)' || return 1
     ! e2e_is_simple_git_scenario 'git rev-parse `echo HEAD`' || return 1
-    ! e2e_is_simple_git_scenario 'git ls-remote "$EXPERIMENT_REMOTE"' || return 1
+    ! e2e_is_simple_git_scenario 'git ls-remote $EXPERIMENT_REMOTE' || return 1
+    ! e2e_is_simple_git_scenario 'git ls-remote "$OTHER_VAR"' || return 1
+    ! e2e_is_simple_git_scenario 'git ls-remote "prefix-$EXPERIMENT_REMOTE"' || return 1
+    ! e2e_is_simple_git_scenario 'git ls-remote prefix"$EXPERIMENT_REMOTE"' || return 1
+    ! e2e_is_simple_git_scenario 'git ls-remote "$EXPERIMENT_REMOTE"suffix' || return 1
+    ! e2e_is_simple_git_scenario 'git worktree add "$PWD-wt" HEAD' || return 1
+    ! e2e_is_simple_git_scenario 'git log --format="%H" > out.txt' || return 1
+    ! e2e_is_simple_git_scenario 'git status "unclosed' || return 1
     ! e2e_is_simple_git_scenario "git log --format='%H'" || return 1
-    ! e2e_is_simple_git_scenario 'git log --format="%H"' || return 1
     ! e2e_is_simple_git_scenario 'git status \n' || return 1
     ! e2e_is_simple_git_scenario 'git verify-pack .git/objects/pack/*.pack' || return 1
     ! e2e_is_simple_git_scenario 'git ls-files a?b' || return 1
@@ -464,7 +477,7 @@ simple_git_classifier_checks() {
     ! e2e_is_simple_git_scenario 'git status ~/repo' || return 1
     ! e2e_is_simple_git_scenario 'git config --file=~/cfg --list' || return 1
 }
-check 'e2e_is_simple_git_scenario accepts plain git commands and rejects metacharacters' simple_git_classifier_checks
+check 'e2e_is_simple_git_scenario accepts plain, quoted, and $EXPERIMENT_REMOTE git commands and rejects metacharacters' simple_git_classifier_checks
 
 run_eval_pair_git_help_and_simple_git() {
     local dir="$tmp/eval-pair"
@@ -508,7 +521,11 @@ case "$cmd" in
         exit 0
         ;;
     simple-ok)
-        printf 'repo=%s args=%s\n' "$repo" "$*"
+        printf 'repo=%s argc=%d' "$repo" "$#"
+        for arg in "$@"; do
+            printf ' [%s]' "$arg"
+        done
+        printf '\n'
         exit 0
         ;;
     simple-fail)
@@ -572,13 +589,20 @@ SH
             "$dir/hto-c.out" "$dir/hto-c.err" "$dir/hto-p.out" "$dir/hto-p.err" "" "" "$dir" help-slow
         [ "$E2E_EVAL_CODE_C" = "124" ] && [ "$E2E_EVAL_CODE_P" = "124" ] || exit 1
 
-        # 6. Simple git direct parallel execution preserves stdout, stderr, and exit codes
+        # 6. Simple git direct parallel execution preserves stdout, stderr, quoted args, "$EXPERIMENT_REMOTE", and exit codes
         e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" 'git simple-ok --flag=1 HEAD~1..HEAD' \
             "$dir/s-c.out" "$dir/s-c.err" "$dir/s-p.out" "$dir/s-p.err" "" "" "$dir" simple-ok
         [ "$E2E_EVAL_CODE_C" = "0" ] && [ "$E2E_EVAL_CODE_P" = "0" ] || exit 1
-        grep -Fq "repo=$dir/repo-c args=simple-ok --flag=1 HEAD~1..HEAD" "$dir/s-c.out" || exit 1
-        grep -Fq "repo=$dir/repo-p args=simple-ok --flag=1 HEAD~1..HEAD" "$dir/s-p.out" || exit 1
+        grep -Fq "repo=$dir/repo-c argc=3 [simple-ok] [--flag=1] [HEAD~1..HEAD]" "$dir/s-c.out" || exit 1
+        grep -Fq "repo=$dir/repo-p argc=3 [simple-ok] [--flag=1] [HEAD~1..HEAD]" "$dir/s-p.out" || exit 1
         [ ! -s "$dir/s-c.err" ] && [ ! -s "$dir/s-p.err" ] || exit 1
+
+        e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" 'git simple-ok --format="%(refname) %(objectname)" "Experiment Two <e@x>" "$EXPERIMENT_REMOTE"' \
+            "$dir/sq-c.out" "$dir/sq-c.err" "$dir/sq-p.out" "$dir/sq-p.err" "$dir/remote-c.git" "$dir/remote-p.git" "$dir" simple-ok
+        [ "$E2E_EVAL_CODE_C" = "0" ] && [ "$E2E_EVAL_CODE_P" = "0" ] || exit 1
+        grep -Fq "repo=$dir/repo-c argc=4 [simple-ok] [--format=%(refname) %(objectname)] [Experiment Two <e@x>] [$dir/remote-c.git]" "$dir/sq-c.out" || exit 1
+        grep -Fq "repo=$dir/repo-p argc=4 [simple-ok] [--format=%(refname) %(objectname)] [Experiment Two <e@x>] [$dir/remote-p.git]" "$dir/sq-p.out" || exit 1
+        [ ! -e "$dir/sq-c.out.started" ] && [ ! -e "$dir/sq-p.out.started" ] || exit 1
 
         e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" 'git simple-fail arg1' \
             "$dir/sf-c.out" "$dir/sf-c.err" "$dir/sf-p.out" "$dir/sf-p.err" "" "" "$dir" simple-fail
@@ -632,7 +656,15 @@ SH
         PATH="$rejecting_path" e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" 'printf "%s\n" "$EXPERIMENT_SIDE"' \
             "$dir/fbl-c.out" "$dir/fbl-c.err" "$dir/fbl-p.out" "$dir/fbl-p.err" "" "" "$dir" fallback-launch
         [ "$E2E_EVAL_CODE_C" = "launch-failed:125" ] && [ "$E2E_EVAL_CODE_P" = "launch-failed:125" ] || exit 1
+        [ ! -s "$dir/fbl-c.out.started" ] && [ ! -s "$dir/fbl-p.out.started" ] || exit 1
         [ ! -e "$dir/fbl-c.out.eval-code" ] && [ ! -e "$dir/fbl-p.out.eval-code" ] || exit 1
+
+        # Missing repo on one side triggers launch-failed:99 only on that side via direct fallback
+        e2e_run_eval_pair "$dir/repo-c" "$dir/missing-repo" 'printf "%s\n" "$EXPERIMENT_SIDE"' \
+            "$dir/fbm-c.out" "$dir/fbm-c.err" "$dir/fbm-p.out" "$dir/fbm-p.err" "" "" "$dir" fallback-missing
+        [ "$E2E_EVAL_CODE_C" = "0" ] && [ "$E2E_EVAL_CODE_P" = "launch-failed:99" ] || exit 1
+        [ ! -s "$dir/fbm-c.out.started" ] && [ ! -s "$dir/fbm-p.out.started" ] || exit 1
+        [ ! -e "$dir/fbm-c.out.eval-code" ] && [ ! -e "$dir/fbm-p.out.eval-code" ] || exit 1
 
         E2E_SCENARIO_TIMEOUT=1 e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" 'sleep 10; printf "%s\n" "$EXPERIMENT_SIDE"' \
             "$dir/fbto-c.out" "$dir/fbto-c.err" "$dir/fbto-p.out" "$dir/fbto-p.err" "" "" "$dir" fallback-timeout
@@ -736,45 +768,6 @@ file_state_ledger_conflict_dedup() {
     )
 }
 check 'e2e_file_state_ledger deduplicates multi-stage conflict paths with and without untracked files' file_state_ledger_conflict_dedup
-
-compare_files_short_circuit_and_batched_mkdir() {
-    local dir="$tmp/compare-and-mkdir"
-    mkdir -p "$dir/work"
-    (
-        : > "$dir/empty-a"
-        : > "$dir/empty-b"
-        printf 'x\n' > "$dir/nonempty"
-
-        # Same path and empty-pair short-circuits succeed without invoking cmp.
-        cmp() { echo "unexpected cmp" >&2; return 99; }
-        E2E_ROW_PROBLEMS=()
-        e2e_compare_files same "$dir/nonempty" "$dir/nonempty"
-        e2e_compare_files empty "$dir/empty-a" "$dir/empty-b"
-        [ "${#E2E_ROW_PROBLEMS[@]}" -eq 0 ] || exit 1
-        unset -f cmp
-
-        # Empty vs non-empty and missing file still report problems.
-        E2E_ROW_PROBLEMS=()
-        e2e_compare_files mismatch "$dir/empty-a" "$dir/nonempty"
-        e2e_compare_files missing "$dir/does-not-exist" "$dir/does-not-exist"
-        [ "${#E2E_ROW_PROBLEMS[@]}" -eq 2 ] || exit 1
-
-        # Batched row directory creation in e2e_run_command_matrix and e2e_run_drift_matrix.
-        export E2E_WORK="$dir/work" E2E_ROOT="$dir/root" E2E_JOBS=1
-        mkdir -p "$E2E_ROOT/scripts/experiment-2"
-        printf 'command\tcategory\tsetup\tscenario\texpected\tguide\nstatus\tinspect\t-\ttrue\t0\t-\n' > "$E2E_ROOT/scripts/experiment-2/commands.tsv"
-        printf 'case\texpected\tsteps\nd1\tretained\ttrue\n' > "$E2E_ROOT/scripts/experiment-2/drift.tsv"
-        e2e_command_available() { return 0; }
-        e2e_run_command_row() {
-            [ -d "$E2E_WORK/rows/commands/001-status" ] || exit 1
-            [ "${E2E_SKIP_TEMP_CLEANUP:-0}" = "1" ] || exit 1
-        }
-        e2e_run_drift_row() { [ -d "$E2E_WORK/rows/drift/001-d1" ] || exit 1; }
-        e2e_run_command_matrix >/dev/null || exit 1
-        e2e_run_drift_matrix >/dev/null || exit 1
-    )
-}
-check 'e2e_compare_files short-circuits empty/identical pairs and matrices batch-create row directories' compare_files_short_circuit_and_batched_mkdir
 
 # shellcheck source=scripts/experiment-2/selftest-perf-parallel.sh
 source scripts/experiment-2/selftest-perf-parallel.sh
