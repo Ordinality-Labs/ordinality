@@ -122,8 +122,18 @@ def _make_pr(
     author: str = "contributor",
     head_ref: str = "fix/repair",
     head_sha: str | None = None,
+    head_repo: str | None = "Ordinality-Labs/ordinality",
+    base_repo: str | None = "Ordinality-Labs/ordinality",
 ) -> dict[str, Any]:
     sha = head_sha or f"{number:040x}"
+    head: dict[str, Any] = {"ref": head_ref, "sha": sha}
+    if head_repo is not None:
+        head["repo"] = {"full_name": head_repo}
+    else:
+        head["repo"] = None
+    base: dict[str, Any] = {"ref": "main"}
+    if base_repo is not None:
+        base["repo"] = {"full_name": base_repo}
     return {
         "number": number,
         "title": f"PR #{number}",
@@ -132,7 +142,8 @@ def _make_pr(
         "draft": draft,
         "labels": [{"name": name} for name in (labels or [])],
         "user": {"login": author},
-        "head": {"ref": head_ref, "sha": sha},
+        "head": head,
+        "base": base,
     }
 
 
@@ -508,6 +519,73 @@ class TrunkFixLabelerLogicTest(unittest.TestCase):
             self.assertIn("#301", summary_text)
             self.assertIn("`labeled` (dry-run)", summary_text)
 
+    def test_is_mergify_pr_requires_same_repository_origin_for_branch_prefix(self) -> None:
+        repo = "Ordinality-Labs/ordinality"
+        same_repo_mergify = _make_pr(
+            401,
+            author="someone",
+            head_ref="mergify/merge-queue/batch-1",
+            head_repo=repo,
+        )
+        fork_spoof = _make_pr(
+            402,
+            author="external",
+            head_ref="mergify/merge-queue/probe",
+            head_repo="external-fork/ordinality",
+        )
+        deleted_fork_spoof = _make_pr(
+            403,
+            author="external",
+            head_ref="mergify/merge-queue/probe",
+            head_repo=None,
+        )
+        mergify_bot = _make_pr(404, author="mergify[bot]", head_ref="other-branch", head_repo=repo)
+
+        self.assertTrue(labeler.is_mergify_pr(same_repo_mergify, repo=repo))
+        self.assertFalse(labeler.is_mergify_pr(fork_spoof, repo=repo))
+        self.assertFalse(labeler.is_mergify_pr(deleted_fork_spoof, repo=repo))
+        self.assertTrue(labeler.is_mergify_pr(mergify_bot, repo=repo))
+
+    def test_skips_cross_repository_fork_prs_even_when_checks_and_diff_pass(self) -> None:
+        runs, jobs = _main_runs_and_jobs(check_linux="failure")
+        fork_pr = _make_pr(
+            410,
+            created_at="2026-12-31T01:00:00Z",
+            head_repo="external-fork/ordinality",
+        )
+        deleted_fork_pr = _make_pr(
+            411,
+            created_at="2026-12-31T01:30:00Z",
+            head_repo=None,
+        )
+        internal_pr = _make_pr(
+            412,
+            created_at="2026-12-31T02:00:00Z",
+            head_repo="Ordinality-Labs/ordinality",
+        )
+        client = FakeGitHubClient(
+            workflow_runs=runs,
+            run_jobs=jobs,
+            open_prs=[fork_pr, deleted_fork_pr, internal_pr],
+            check_runs_by_sha={
+                pr["head"]["sha"]: _green_check_runs(pr["number"])
+                for pr in (fork_pr, deleted_fork_pr, internal_pr)
+            },
+            files_by_pr={
+                410: [{"filename": "site/site_audit.py", "additions": 4, "deletions": 2}],
+                411: [{"filename": "site/site_audit.py", "additions": 4, "deletions": 2}],
+                412: [{"filename": "site/site_audit.py", "additions": 4, "deletions": 2}],
+            },
+        )
+
+        result = labeler.reconcile_trunk_fix_labels(client)
+        self.assertEqual(result.labeled_prs, [412])
+        self.assertEqual(client.added_labels, [(412, ["trunk-fix"])])
+        decisions = {d.number: (d.action, d.reason) for d in result.decisions}
+        self.assertEqual(decisions[410], ("skipped", "cross-repository fork PR"))
+        self.assertEqual(decisions[411], ("skipped", "cross-repository fork PR"))
+        self.assertEqual(decisions[412][0], "labeled")
+
 
 class TrunkFixWorkflowContractTest(unittest.TestCase):
     def test_workflow_triggers_permissions_and_serialized_concurrency(self) -> None:
@@ -550,10 +628,9 @@ class TrunkFixWorkflowContractTest(unittest.TestCase):
         )
 
         job_block = extract_workflow_job_block(text, "label-trunk-fix")
-        self.assertIn(
-            "cancelled",
-            extract_job_property(job_block, "if") or "",
-        )
+        job_if = extract_job_property(job_block, "if") or ""
+        self.assertIn("cancelled", job_if)
+        self.assertIn("github.event.workflow_run.head_repository.full_name == github.repository", job_if)
         job_text = "\n".join(job_block)
         self.assertIn("scripts/automation/trunk_fix_labeler.py", job_text)
         self.assertIn("--dry-run", job_text)

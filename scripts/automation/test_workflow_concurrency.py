@@ -409,19 +409,18 @@ def check_workflow_main_push_safety(workflow_name: str, text: str) -> list[str]:
 
 class WorkflowConcurrencyContractTest(unittest.TestCase):
     def test_draft_fast_exit_runs_the_suite_for_mergify_queue_drafts(self):
-        check_text = (ROOT / ".github/workflows/check.yml").read_text(encoding="utf-8")
-        step = check_text.split("- name: Draft PR fast-exit", 1)[1].split("- name:", 1)[0]
+        step = (ROOT / ".github/workflows/check.yml").read_text(encoding="utf-8").split("- name: Draft PR fast-exit", 1)[1].split("- name:", 1)[0]
+        self.assertIn("HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}", step)
         script = textwrap.dedent(step.split("run: |\n", 1)[1])
-        for head_ref, expected in (
-            ("feature/x", "skip=true"),
-            ("mergify/merge-queue/batch-1", "skip=false"),
-        ):
+        cases = (("feature/x", "Ordinality-Labs/ordinality", "skip=true"), ("mergify/merge-queue/batch-1", "Ordinality-Labs/ordinality", "skip=false"),
+                 ("mergify/merge-queue/probe", "external-fork/ordinality", "skip=true"), ("mergify/merge-queue/probe", "", "skip=true"))
+        for head_ref, head_repo, expected in cases:
             with tempfile.TemporaryDirectory() as tmp:
                 output = Path(tmp) / "out"
-                env = {**os.environ, "EVENT_NAME": "pull_request", "IS_DRAFT": "true",
-                       "HEAD_REF": head_ref, "GITHUB_OUTPUT": str(output)}
+                env = {**os.environ, "EVENT_NAME": "pull_request", "IS_DRAFT": "true", "HEAD_REF": head_ref,
+                       "HEAD_REPO": head_repo, "GH_REPO": "Ordinality-Labs/ordinality", "GITHUB_OUTPUT": str(output)}
                 subprocess.run(["bash", "-c", script], env=env, check=True, capture_output=True)
-                self.assertEqual(output.read_text(encoding="utf-8").strip(), expected, head_ref)
+                self.assertEqual(output.read_text(encoding="utf-8").strip(), expected, (head_ref, head_repo))
 
     def test_all_workflows_never_cancel_main_push_runs(self) -> None:
         workflow_files = sorted(WORKFLOWS_DIR.glob("*.yml"))

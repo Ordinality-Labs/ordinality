@@ -512,7 +512,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_gha_sccache_and_scoped_caches", "test_m7_probe_timing_and_publish", "test_partition_nextest_archive",
                     "test_preview_release",
                     "test_required_checks",
-                    "test_site_try_smoke", "test_static_guardrail_parity",
+                    "test_site_try_smoke", "test_static_guardrail_parity", "test_trunk_integrity_guard",
                     "test_windows_pr_core_sharding",
                     "test_windows_secondary_sharding",
                     "test_workflow_cache_keys",

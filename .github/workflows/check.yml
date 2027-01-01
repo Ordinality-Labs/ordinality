@@ -155,12 +155,18 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           IS_DRAFT: ${{ github.event.pull_request.draft }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
           # Mergify tests each merge-queue batch in a draft PR, so those drafts must run the suite.
-          if [[ "$EVENT_NAME" == "pull_request" && "$IS_DRAFT" == "true" && "$HEAD_REF" != mergify/merge-queue/* ]]; then
+          # Only same-repository branches may claim the mergify/merge-queue/* exemption.
+          is_same_repo_mergify=false
+          if [[ "$HEAD_REF" == mergify/merge-queue/* && -n "${HEAD_REPO:-}" && -n "${GH_REPO:-}" && "$HEAD_REPO" == "$GH_REPO" ]]; then
+            is_same_repo_mergify=true
+          fi
+          if [[ "$EVENT_NAME" == "pull_request" && "$IS_DRAFT" == "true" && "$is_same_repo_mergify" != "true" ]]; then
             echo "Draft PR: skipping full check suite until marked ready for review."
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -182,6 +188,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.gate.outputs.skip != 'true'
         with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
           fetch-depth: 0
           filter: blob:none
           sparse-checkout-cone-mode: false
@@ -191,6 +198,20 @@ jobs:
             crates/*/Cargo.toml
             crates/*/src/lib.rs
             .github/workflows/check.yml
+      - name: Fetch pull request head for diff inspection
+        if: steps.gate.outputs.skip != 'true' && github.event_name == 'pull_request'
+        shell: bash
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if ! git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+            GIT_TERMINAL_PROMPT=0 git fetch --no-tags --filter=blob:none origin "refs/pull/${PR_NUMBER}/head" 2>/dev/null || true
+          fi
+          if ! git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+            GIT_TERMINAL_PROMPT=0 git fetch --no-tags --filter=blob:none origin "${HEAD_SHA}" 2>/dev/null || true
+          fi
       - name: Classify changed paths
         id: scope
         if: steps.gate.outputs.skip != 'true'
@@ -201,6 +222,7 @@ jobs:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
           GH_REPO: ${{ github.repository }}
           GITHUB_TOKEN: ${{ github.token }}
@@ -859,7 +881,7 @@ jobs:
         id: build_archive
         env:
           SCOPE_E5: ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }}
-          LINUX_TEST_PACKAGES: ${{ (github.event_name == 'pull_request' && !startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/') && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.scope.outputs.cache_pruning != 'true' && needs.scope.outputs.e5 != 'true' && needs.scope.outputs.binary_replay != 'true') && needs.scope.outputs.linux_test_packages || 'workspace' }}
+          LINUX_TEST_PACKAGES: ${{ (github.event_name == 'pull_request' && !(startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository) && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.scope.outputs.cache_pruning != 'true' && needs.scope.outputs.e5 != 'true' && needs.scope.outputs.binary_replay != 'true') && needs.scope.outputs.linux_test_packages || 'workspace' }}
         run: |
           scripts/check.sh --ci-build --scope-e5 "${SCOPE_E5}" --packages "${LINUX_TEST_PACKAGES}" --binaries-metadata-json "${RUNNER_TEMP}/linux-binaries-metadata.json" --cargo-metadata-json "${RUNNER_TEMP}/linux-cargo-metadata.json" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
           python3 scripts/prune-target-cache.py --check-duration --marker "${RUNNER_TEMP:-}/target-cache-marker.json" --min-duration-seconds 150
@@ -872,7 +894,7 @@ jobs:
         env:
           SCOPE_E5: ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }}
           LINUX_SHARD_COUNT: ${{ needs.scope.outputs.linux_shard_count || '4' }}
-          LINUX_TEST_PACKAGES: ${{ (github.event_name == 'pull_request' && !startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/') && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.scope.outputs.cache_pruning != 'true' && needs.scope.outputs.e5 != 'true' && needs.scope.outputs.binary_replay != 'true') && needs.scope.outputs.linux_test_packages || 'workspace' }}
+          LINUX_TEST_PACKAGES: ${{ (github.event_name == 'pull_request' && !(startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository) && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.scope.outputs.cache_pruning != 'true' && needs.scope.outputs.e5 != 'true' && needs.scope.outputs.binary_replay != 'true') && needs.scope.outputs.linux_test_packages || 'workspace' }}
         run: |
           plan_args=(
             --dump-shard-plan

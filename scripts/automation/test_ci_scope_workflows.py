@@ -91,7 +91,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "EVENT_FORCED: ${{ github.event.forced }}",
             "BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}",
             "HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}",
-            "GH_REPO: ${{ github.repository }}",
+            "HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}", "GH_REPO: ${{ github.repository }}",
             "GITHUB_TOKEN: ${{ github.token }}",
             "WORKFLOW_FILE: check.yml",
             "REF_NAME: ${{ github.ref_name }}",
