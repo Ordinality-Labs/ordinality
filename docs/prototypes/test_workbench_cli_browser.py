@@ -175,6 +175,106 @@ class TestWorkbenchCliBrowser(unittest.TestCase):
                 self.assertEqual(console_errors, [])
                 browser.close()
 
+    def test_cli_autocomplete_requires_arrow_selection_before_enter(self) -> None:
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("playwright is not installed in this environment")
+
+        with serve_prototypes() as port:
+            with sync_playwright() as p:
+                browser = p.chromium.launch(headless=True)
+                page = browser.new_page(viewport={"width": 1280, "height": 900})
+                page_errors: list[str] = []
+                console_errors: list[str] = []
+                page.on("pageerror", lambda err: page_errors.append(str(err)))
+                page.on(
+                    "console",
+                    lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+                )
+
+                page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="networkidle")
+                page.locator("#toggle-cli-btn").click()
+
+                cmd_input = page.locator("#cli-command-input")
+                popover = page.locator("#cli-autocomplete-popover")
+                hint = popover.locator(".cli-autocomplete-hint")
+
+                # 1. Typing valid commands with substring suggestions and pressing Enter runs exact typed command
+                cases = [
+                    ("ord status --json", "ord hosted status --json"),
+                    ("ord log", "ord log --author agent"),
+                    ("ord prev", "ord hosted preview --json"),
+                ]
+                for typed_cmd, hijacked_cmd in cases:
+                    cmd_input.click()
+                    cmd_input.fill(typed_cmd)
+                    self.assertNotIn("is-hidden", popover.get_attribute("class") or "", typed_cmd)
+                    self.assertGreater(popover.locator(".cli-autocomplete-item").count(), 0, typed_cmd)
+                    self.assertEqual(popover.locator(".cli-autocomplete-item.is-active").count(), 0, typed_cmd)
+                    self.assertIsNone(cmd_input.get_attribute("aria-activedescendant"), typed_cmd)
+                    self.assertEqual(
+                        (hint.text_content() or "").strip(),
+                        "Tab to accept · Enter to run typed command",
+                        typed_cmd,
+                    )
+
+                    cmd_input.press("Enter")
+                    self.assertIn("is-hidden", popover.get_attribute("class") or "", typed_cmd)
+
+                    latest_cmd = (
+                        page.locator("#cli-log-entries .cli-entry .cli-entry-cmd").first.text_content() or ""
+                    ).strip()
+                    self.assertEqual(latest_cmd.lstrip("$ ").strip(), typed_cmd, typed_cmd)
+                    self.assertNotIn(hijacked_cmd, latest_cmd, typed_cmd)
+                    active_tab = page.locator('button.nav-tab[aria-current="page"]').get_attribute("data-view")
+                    self.assertEqual(active_tab, "working-copy", typed_cmd)
+
+                # 2. Tab still completes the top suggestion when nothing is arrow-selected
+                cmd_input.click()
+                cmd_input.fill("ord status --json")
+                first_suggestion = popover.locator(".cli-autocomplete-item").first.get_attribute("data-ac-cmd") or ""
+                self.assertTrue(first_suggestion)
+                cmd_input.press("Tab")
+                self.assertIn("is-hidden", popover.get_attribute("class") or "")
+                self.assertEqual(cmd_input.input_value(), first_suggestion)
+
+                # 3. ArrowDown activates index 0, updates hint and aria-activedescendant, and Enter runs it
+                cmd_input.fill("ord log")
+                self.assertEqual(popover.locator(".cli-autocomplete-item.is-active").count(), 0)
+                cmd_input.press("ArrowDown")
+                self.assertEqual(popover.locator(".cli-autocomplete-item.is-active").count(), 1)
+                self.assertEqual(cmd_input.get_attribute("aria-activedescendant"), "cli-ac-opt-0")
+                self.assertEqual(
+                    (hint.text_content() or "").strip(),
+                    "Enter to run selected suggestion · Esc to clear",
+                )
+                selected_cmd = popover.locator(".cli-autocomplete-item.is-active").get_attribute("data-ac-cmd") or ""
+                cmd_input.press("Enter")
+                self.assertIn("is-hidden", popover.get_attribute("class") or "")
+                latest_cmd = (
+                    page.locator("#cli-log-entries .cli-entry .cli-entry-cmd").first.text_content() or ""
+                ).strip()
+                self.assertEqual(latest_cmd.lstrip("$ ").strip(), selected_cmd)
+
+                # 4. ArrowUp from unselected wraps to the last suggestion, Escape dismisses cleanly
+                cmd_input.fill("ord ")
+                item_count = popover.locator(".cli-autocomplete-item").count()
+                self.assertGreater(item_count, 1)
+                cmd_input.press("ArrowUp")
+                self.assertEqual(cmd_input.get_attribute("aria-activedescendant"), f"cli-ac-opt-{item_count - 1}")
+                self.assertEqual(
+                    (hint.text_content() or "").strip(),
+                    "Enter to run selected suggestion · Esc to clear",
+                )
+                cmd_input.press("Escape")
+                self.assertIn("is-hidden", popover.get_attribute("class") or "")
+                self.assertIsNone(cmd_input.get_attribute("aria-activedescendant"))
+
+                self.assertEqual(page_errors, [])
+                self.assertEqual(console_errors, [])
+                browser.close()
+
 
 if __name__ == "__main__":
     unittest.main()

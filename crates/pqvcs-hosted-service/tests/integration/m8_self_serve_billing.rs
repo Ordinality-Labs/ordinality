@@ -497,6 +497,8 @@ fn billing_http_server_end_to_end_pilot_and_portal_download() {
     handle.shutdown();
 }
 
+mod pilot_conflict;
+
 #[test]
 fn put_admin_license_validates_atomically_swaps_and_rejects_bad_candidates() {
     let dir = unique_temp_dir("put-admin-license");

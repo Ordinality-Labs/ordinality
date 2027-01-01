@@ -113,3 +113,53 @@ pub(crate) fn git_checkout_head_branch(
     }
     Ok(())
 }
+
+impl super::ReviewRequest {
+    /// Returns `true` when this review includes one or more inline comments.
+    pub(crate) fn has_inline_comments(&self) -> bool {
+        !self.comments.is_empty() || self.path.is_some() || self.line.is_some()
+    }
+
+    /// Returns all inline comments for this review, normalizing legacy `path`/`line`/`body`
+    /// fields when `comments` is empty.
+    pub(crate) fn resolved_comments(&self) -> Vec<super::ReviewComment> {
+        if !self.comments.is_empty() {
+            return self.comments.clone();
+        }
+        if let (Some(path), Some(line)) = (self.path.as_deref(), self.line) {
+            return vec![super::ReviewComment {
+                path: path.to_owned(),
+                line,
+                body: self.body.clone().unwrap_or_default(),
+            }];
+        }
+        Vec::new()
+    }
+
+    /// Returns the distinct top-level summary body, if any.
+    ///
+    /// When `comments` is empty and legacy `path`/`line` are set, `body` belongs to the
+    /// inline comment rather than a separate top-level summary.
+    pub(crate) fn summary_body(&self) -> Option<&str> {
+        if self.comments.is_empty() && self.path.is_some() && self.line.is_some() {
+            return None;
+        }
+        self.body.as_deref().filter(|b| !b.is_empty())
+    }
+}
+
+/// Annotates a forge error during a multi-request batch review with how many
+/// inline comments already succeeded before the failure.
+pub(crate) fn with_partial_review_context(
+    err: CliError,
+    posted_comments: usize,
+    total_comments: usize,
+    stage: &str,
+) -> CliError {
+    if posted_comments == 0 {
+        return err;
+    }
+    CliError::Forge(format!(
+        "{stage} failed after {posted_comments} of {total_comments} inline comment(s) succeeded: {err}"
+    ))
+}
