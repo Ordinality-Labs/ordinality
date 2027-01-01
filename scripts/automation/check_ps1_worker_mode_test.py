@@ -351,10 +351,10 @@ class CheckPs1WorkerModeMixin:
         self.assertFalse(any("fault-injection" in c for c in calls), calls)
         self.assertFalse(any("--no-default-features" in c for c in calls), calls)
 
-        # 2. Edit in pqvcs-kernel triggers both secondary Clippy passes (narrowed 3-crate Pass 3).
+        # 2. Edit in pqvcs-kernel triggers secondary Clippy passes (narrowed 3-crate Pass 3; no separate fault-injection pass).
         proc, calls = run_worker("crates/pqvcs-kernel/src/lib.rs\n", needs_deps="0")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertTrue(any("fault-injection" in c for c in calls), calls)
+        self.assertFalse(any("fault-injection" in c for c in calls), calls)
         no_default_calls = [c for c in calls if "--no-default-features" in c]
         self.assertEqual(len(no_default_calls), 1, calls)
         self.assertNotIn("pqvcs-cli", no_default_calls[0])
@@ -362,10 +362,10 @@ class CheckPs1WorkerModeMixin:
         self.assertIn("pqvcs-sign", no_default_calls[0])
         self.assertIn("pqvcs-keystore", no_default_calls[0])
 
-        # 2b. Edit confined to pqvcs-cli skips Pass 3 Clippy while still running fault-injection.
+        # 2b. Edit confined to pqvcs-cli skips Pass 3 Clippy and runs no separate fault-injection pass.
         proc, calls = run_worker("crates/pqvcs-cli/src/main.rs\n", needs_deps="0")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertTrue(any("fault-injection" in c for c in calls), calls)
+        self.assertFalse(any("fault-injection" in c for c in calls), calls)
         self.assertFalse(any("--no-default-features" in c for c in calls), calls)
 
         # 3. Deleted file succeeds without file-not-found errors.
@@ -373,12 +373,12 @@ class CheckPs1WorkerModeMixin:
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("static checks (skipped; no existing changed files)", proc.stdout)
 
-        # 4. Fail-closed on Cargo.toml runs firewall + all three Clippy passes.
+        # 4. Fail-closed on Cargo.toml runs firewall + default and no-default Clippy passes (no separate fault-injection pass).
         proc, calls = run_worker("Cargo.toml\n", needs_deps="0")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertTrue(any("pqvcs-build-firewall" in c for c in calls), calls)
         self.assertTrue(any("--workspace" in c and c[0] == "clippy" for c in calls), calls)
-        self.assertTrue(any("fault-injection" in c for c in calls), calls)
+        self.assertFalse(any("fault-injection" in c for c in calls), calls)
         self.assertTrue(any("--no-default-features" in c for c in calls), calls)
 
         # 5. ORD_WORKER_SKIP_NAMING_GUARD=1 skips scripts/naming-guard.py while still passing.
@@ -390,7 +390,7 @@ class CheckPs1WorkerModeMixin:
         proc, calls = run_worker("docs/m9/schemas/log-v1.schema.json\n", needs_deps="0")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("cargo clippy (skipped; no compile-affecting Rust changes)", proc.stdout)
-        self.assertIn("cargo clippy (fault-injection) (skipped; no compile-affecting Rust changes)", proc.stdout)
+        self.assertNotIn("cargo clippy (fault-injection)", proc.stdout)
         self.assertIn("cargo clippy (no default features) (skipped; no compile-affecting Rust changes)", proc.stdout)
         self.assertIn("cargo clippy (pqvcs-sign https-transport) (skipped; no compile-affecting Rust changes)", proc.stdout)
         self.assertFalse(any(c and c[0] == "clippy" for c in calls), calls)
@@ -439,5 +439,5 @@ class CheckPs1WorkerModeMixin:
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertTrue(any("pqvcs-build-firewall" in c for c in calls), calls)
                 self.assertTrue(any("--workspace" in c and c[0] == "clippy" for c in calls), calls)
-                self.assertTrue(any("fault-injection" in c for c in calls), calls)
+                self.assertFalse(any("fault-injection" in c for c in calls), calls)
                 self.assertTrue(any("--no-default-features" in c for c in calls), calls)
