@@ -1,0 +1,140 @@
+name: Cancel Closed PR Runs
+
+on:
+  pull_request:
+    types: [closed]
+  workflow_run:
+    workflows: [Privacy Guard, Gitleaks]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cancel-closed-pr-runs-${{ github.event.pull_request.number || github.event.workflow_run.head_sha || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  cancel_closed_pr:
+    name: Cancel runs for closed PR
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel in-progress and queued pull_request runs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          run_ids=()
+          for status in in_progress queued; do
+            while IFS= read -r run_id; do
+              [[ -n "$run_id" ]] && run_ids+=("$run_id")
+            done < <(
+              gh api --paginate \
+                "repos/${GH_REPO}/actions/runs?event=pull_request&status=${status}&per_page=100" \
+                | jq -r \
+                  --arg pr_number "${PR_NUMBER}" \
+                  --arg head_sha "${HEAD_SHA}" \
+                  --arg head_ref "${HEAD_REF}" \
+                  --arg current_run_id "${CURRENT_RUN_ID}" \
+                  '.workflow_runs[]?
+                   | select(.id != ($current_run_id | tonumber))
+                   | select(
+                       (($pr_number != "") and any(.pull_requests[]?; .number == ($pr_number | tonumber)))
+                       or (($head_sha != "") and ($head_ref != "") and .head_sha == $head_sha and .head_branch == $head_ref)
+                     )
+                   | .id'
+            )
+          done
+
+          if [[ "${#run_ids[@]}" -eq 0 ]]; then
+            echo "No in-progress or queued pull_request runs found for closed PR #${PR_NUMBER}."
+            exit 0
+          fi
+
+          mapfile -t unique_run_ids < <(printf '%s\n' "${run_ids[@]}" | sort -u)
+          failed=0
+          for run_id in "${unique_run_ids[@]}"; do
+            [[ -n "$run_id" ]] || continue
+            cancel_output=""
+            if cancel_output="$(gh api --method POST "repos/${GH_REPO}/actions/runs/${run_id}/cancel" 2>&1)"; then
+              echo "Cancelled pull_request workflow run ${run_id} for closed PR #${PR_NUMBER}."
+            elif [[ "$cancel_output" == *"409"* ]] || [[ "$cancel_output" == *"Cannot cancel a workflow run that is completed"* ]]; then
+              echo "Workflow run ${run_id} already completed (HTTP 409); ignoring."
+            else
+              echo "Failed to cancel workflow run ${run_id}: ${cancel_output}" >&2
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+  cancel_failed_merge_queue_batch:
+    name: Cancel runs for failed merge-queue batch
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      startsWith(github.event.workflow_run.head_branch, 'mergify/merge-queue/') &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel in-progress and queued pull_request runs for failed head SHA
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          run_ids=()
+          for status in in_progress queued; do
+            while IFS= read -r run_id; do
+              [[ -n "$run_id" ]] && run_ids+=("$run_id")
+            done < <(
+              gh api --paginate \
+                "repos/${GH_REPO}/actions/runs?event=pull_request&status=${status}&head_sha=${HEAD_SHA}&per_page=100" \
+                | jq -r \
+                  --arg head_sha "${HEAD_SHA}" \
+                  --arg current_run_id "${CURRENT_RUN_ID}" \
+                  '.workflow_runs[]?
+                   | select(.id != ($current_run_id | tonumber) and .head_sha == $head_sha)
+                   | .id'
+            )
+          done
+
+          if [[ "${#run_ids[@]}" -eq 0 ]]; then
+            echo "No in-progress or queued pull_request runs found for failed merge-queue batch ${HEAD_BRANCH} (${HEAD_SHA})."
+            exit 0
+          fi
+
+          mapfile -t unique_run_ids < <(printf '%s\n' "${run_ids[@]}" | sort -u)
+          failed=0
+          for run_id in "${unique_run_ids[@]}"; do
+            [[ -n "$run_id" ]] || continue
+            cancel_output=""
+            if cancel_output="$(gh api --method POST "repos/${GH_REPO}/actions/runs/${run_id}/cancel" 2>&1)"; then
+              echo "Cancelled pull_request workflow run ${run_id} for failed merge-queue batch ${HEAD_BRANCH}."
+            elif [[ "$cancel_output" == *"409"* ]] || [[ "$cancel_output" == *"Cannot cancel a workflow run that is completed"* ]]; then
+              echo "Workflow run ${run_id} already completed (HTTP 409); ignoring."
+            else
+              echo "Failed to cancel workflow run ${run_id}: ${cancel_output}" >&2
+              failed=1
+            fi
+          done
+          exit "$failed"
