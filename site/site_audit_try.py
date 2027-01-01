@@ -15,6 +15,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
+from site_audit_fixture_specs import COMPANION_FIXTURE_SCHEMAS, audit_try_fixtures
+
 SITE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SITE_DIR.parent
 
@@ -698,115 +700,4 @@ def audit_proof_refusal_codes(site_dir: Path, repo_root: Path = REPO_ROOT) -> li
                 f"site/site.js: unknown proof refusal code {code!r} "
                 f"(must be 'OK' or a canonical code from crates/pqvcs-wire-proofs/src/change_proof/refusal.rs)"
             )
-    return errors
-
-
-COMPANION_FIXTURE_SCHEMAS: dict[str, str] = {
-    "pqvcs-sign": "ordinality.sign.v1",
-    "ord-tui": "ordinality.cli.v1",
-    "ord-mcp": "ordinality.cli.v1",
-    "editors-vscode": "ordinality.cli.v1",
-    "docs-prototypes": "ordinality.cli.v1",
-}
-
-
-def audit_try_fixtures(site_dir: Path) -> list[str]:
-    """Verify generated CLI & companion fixtures cover all 23 /try/ buttons plus companion probes."""
-    errors: list[str] = []
-    try_html_path = site_dir / "try.html"
-    fixtures_path = site_dir / "try-fixtures.generated.json"
-    if not try_html_path.is_file():
-        return ["missing site/try.html"]
-    if not fixtures_path.is_file():
-        return ["missing site/try-fixtures.generated.json"]
-
-    try_html = try_html_path.read_text(encoding="utf-8")
-    button_cmds = re.findall(r'data-cmd="([^"]+)"', try_html)
-    if not button_cmds:
-        return ["site/try.html: no data-cmd buttons found"]
-
-    try:
-        fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        return [f"site/try-fixtures.generated.json: invalid JSON ({exc})"]
-    if not isinstance(fixtures, dict):
-        return ["site/try-fixtures.generated.json: top-level value must be a JSON object"]
-
-    expected_keys = set(button_cmds) | set(COMPANION_FIXTURE_SCHEMAS.keys())
-    actual_keys = set(fixtures.keys())
-    missing = sorted(expected_keys - actual_keys)
-    extra = sorted(actual_keys - expected_keys)
-    if missing:
-        errors.append(f"site/try-fixtures.generated.json: missing button keys {missing}")
-    if extra:
-        errors.append(f"site/try-fixtures.generated.json: unexpected extra keys {extra}")
-
-    non_json_cmds = {"agent", "restore", "proof-warrant", "proof-protect"}
-
-    def _has_forbidden_key(obj: Any, forbidden: str) -> bool:
-        if isinstance(obj, dict):
-            if forbidden in obj:
-                return True
-            return any(_has_forbidden_key(v, forbidden) for v in obj.values())
-        if isinstance(obj, list):
-            return any(_has_forbidden_key(v, forbidden) for v in obj)
-        return False
-
-    all_keys = list(button_cmds) + [k for k in COMPANION_FIXTURE_SCHEMAS if k not in button_cmds]
-    for key in all_keys:
-        entry = fixtures.get(key)
-        if not isinstance(entry, dict):
-            continue
-        for req_field in ("status", "diff", "json_pill"):
-            if not isinstance(entry.get(req_field), str) or not entry[req_field].strip():
-                errors.append(f"site/try-fixtures.generated.json[{key!r}]: missing non-empty {req_field}")
-        payload = entry.get("json")
-        if key in non_json_cmds:
-            if payload is not None:
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: non-JSON command must have json: null"
-                )
-            if "ok: true" in str(entry.get("json_pill", "")).lower():
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: non-JSON command must not show 'ok: true' pill"
-                )
-            if not isinstance(entry.get("json_text"), str) or not entry["json_text"].strip():
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: non-JSON command missing json_text"
-                )
-        else:
-            if not isinstance(payload, dict):
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: expected JSON envelope object"
-                )
-                continue
-            expected_env_keys = {"schema", "command", "ok", "data"}
-            if set(payload.keys()) != expected_env_keys:
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: expected envelope keys "
-                    f"{sorted(expected_env_keys)}, got {sorted(payload.keys())}"
-                )
-            expected_schema = COMPANION_FIXTURE_SCHEMAS.get(key, "ordinality.cli.v1")
-            if payload.get("schema") != expected_schema:
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: expected schema {expected_schema!r}, "
-                    f"got {payload.get('schema')!r}"
-                )
-            if payload.get("ok") is not True:
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: expected ok: true"
-                )
-            if not isinstance(payload.get("data"), dict):
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: expected data object"
-                )
-            for forbidden in ("schema_version", "result"):
-                if _has_forbidden_key(payload, forbidden):
-                    errors.append(
-                        f"site/try-fixtures.generated.json[{key!r}]: contains forbidden key {forbidden!r}"
-                    )
-
-    if '"schema_version"' in try_html or '"result"' in try_html:
-        errors.append("site/try.html: contains drifted 'schema_version' or 'result' JSON keys")
-
     return errors
