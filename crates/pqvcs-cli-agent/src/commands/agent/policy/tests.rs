@@ -3,6 +3,7 @@
 
 use std::slice;
 
+use pqvcs_cli_engine::blast_radius::{BlastRadiusHeadroom, BlastRadiusMeasurement};
 use pqvcs_cli_runtime::run_context::OutputBuffer;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
@@ -74,6 +75,11 @@ fn active_run_policy_extracts_live_scope_ttl_and_violation_policy() {
             max_lines: Some(250),
             max_bytes: None,
         },
+        BlastRadiusMeasurement {
+            files: 2,
+            lines: 40,
+            bytes: 512,
+        },
     );
     assert_eq!(active.max_files, Some(10));
     assert_eq!(active.max_files_source, "active_run");
@@ -81,6 +87,23 @@ fn active_run_policy_extracts_live_scope_ttl_and_violation_policy() {
     assert_eq!(active.max_lines_source, "active_run");
     assert_eq!(active.max_bytes, None);
     assert_eq!(active.max_bytes_source, "default");
+    assert_eq!(
+        active.usage,
+        BlastRadiusMeasurement {
+            files: 2,
+            lines: 40,
+            bytes: 512,
+        }
+    );
+    assert_eq!(
+        active.headroom,
+        BlastRadiusHeadroom {
+            files: Some(8),
+            lines: Some(210),
+            bytes: None,
+        }
+    );
+    assert!(!active.exceeded);
     assert_eq!(active.run_id, hex::encode(run));
     assert_eq!(active.workload, b"local:scoped-coder");
     assert_eq!(active.name, b"scoped-coder");
@@ -145,6 +168,7 @@ fn expired_active_delegation_clamps_ttl_to_zero_and_denies_all_paths() {
         9_500,
         None,
         BlastRadiusBudget::default(),
+        BlastRadiusMeasurement::default(),
     );
     assert_eq!(active.remaining_ttl_ms, 0);
     assert!(active.expired);
@@ -556,4 +580,75 @@ fn static_and_active_agent_policy_render_blast_radius_text_and_json() {
         active_out.contains("\"max_bytes_source\":\"active_run\""),
         "{active_out}"
     );
+    assert!(
+        active_out.contains("\"usage\":{\"files\":0,\"lines\":0,\"bytes\":0}"),
+        "{active_out}"
+    );
+    assert!(
+        active_out.contains("\"headroom\":{\"files\":4,\"lines\":150,\"bytes\":8192}"),
+        "{active_out}"
+    );
+    assert!(active_out.contains("\"exceeded\":false"), "{active_out}");
+
+    // Modify working-copy files to exceed max_files=4 and verify live usage,
+    // zero saturating headroom, and exceeded=true in both JSON and text output.
+    for idx in 1..=5 {
+        std::fs::write(root.join(format!("mod_{idx}.txt")), "line1\nline2\n").unwrap();
+    }
+
+    let stdout = OutputBuffer::new();
+    let ctx_active_dirty_json = RunContext::resolve(slice::from_ref(&root), None)
+        .unwrap()
+        .with_presentation(active_json_pres)
+        .with_output_buffers(stdout.clone(), OutputBuffer::new())
+        .with_agent_credentials(AgentCredentials::from_str_pair(
+            hex::encode(valid_run),
+            "dummy-key",
+        ));
+    agent_policy(
+        &AgentPolicyArgs {
+            profile: None,
+            check_path: Vec::new(),
+        },
+        &ctx_active_dirty_json,
+    )
+    .unwrap();
+    let dirty_json = String::from_utf8(stdout.take_bytes()).unwrap();
+    assert!(
+        dirty_json.contains("\"usage\":{\"files\":5,\"lines\":10,\"bytes\":"),
+        "{dirty_json}"
+    );
+    assert!(
+        dirty_json.contains("\"headroom\":{\"files\":0,\"lines\":140,\"bytes\":"),
+        "{dirty_json}"
+    );
+    assert!(dirty_json.contains("\"exceeded\":true"), "{dirty_json}");
+
+    let stdout = OutputBuffer::new();
+    let ctx_active_dirty_text = RunContext::resolve(slice::from_ref(&root), None)
+        .unwrap()
+        .with_presentation(Presentation::plain())
+        .with_output_buffers(stdout.clone(), OutputBuffer::new())
+        .with_agent_credentials(AgentCredentials::from_str_pair(
+            hex::encode(valid_run),
+            "dummy-key",
+        ));
+    agent_policy(
+        &AgentPolicyArgs {
+            profile: None,
+            check_path: Vec::new(),
+        },
+        &ctx_active_dirty_text,
+    )
+    .unwrap();
+    let dirty_text = String::from_utf8(stdout.take_bytes()).unwrap();
+    assert!(
+        dirty_text.contains("usage:      5 files, 10 lines, ") && dirty_text.contains("(EXCEEDED)"),
+        "{dirty_text}"
+    );
+    assert!(
+        dirty_text.contains("headroom:   files=0, lines=140, bytes="),
+        "{dirty_text}"
+    );
+    assert!(dirty_text.contains("exceeded:   true"), "{dirty_text}");
 }
