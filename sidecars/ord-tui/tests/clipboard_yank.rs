@@ -337,3 +337,86 @@ fn clipboard_yank_handles_empty_selection_and_control_only_strings_gracefully() 
     assert!(!banner.is_error);
     assert_eq!(banner.message, "nothing selected to copy");
 }
+
+#[test]
+fn clipboard_yank_blame_left_vs_right_pane_and_fallbacks() {
+    use ord_tui::app::PaneFocus;
+    use ord_tui::model::{BlameData, BlameLine};
+
+    let mut app = App::new_offline(dummy_client(), None);
+    app.active_tab = Tab::Blame;
+    app.files = FileListData {
+        revision: "rev1".to_owned(),
+        files: vec!["src/blame_target.rs".to_owned()],
+        conflicted: vec![],
+    };
+    app.blame = BlameData {
+        revision: "rev1".to_owned(),
+        path: "src/blame_target.rs".to_owned(),
+        lines: vec![
+            BlameLine {
+                line_number: 1,
+                change_id: "chg_blame_1111".to_owned(),
+                revision: "rev_blame_1111".to_owned(),
+                timestamp: String::new(),
+                signer: "alice".to_owned(),
+                provenance: None,
+                origin_path: None,
+                content: "let a = 1;".to_owned(),
+            },
+            BlameLine {
+                line_number: 2,
+                change_id: String::new(),
+                revision: "rev_blame_2222".to_owned(),
+                timestamp: String::new(),
+                signer: "bob".to_owned(),
+                provenance: None,
+                origin_path: None,
+                content: "let b = 2;".to_owned(),
+            },
+            BlameLine {
+                line_number: 3,
+                change_id: String::new(),
+                revision: String::new(),
+                timestamp: String::new(),
+                signer: "working copy".to_owned(),
+                provenance: None,
+                origin_path: None,
+                content: "let c = 3;".to_owned(),
+            },
+        ],
+    };
+
+    // Left pane copies the tracked file path.
+    app.focused_pane = PaneFocus::Left;
+    app.handle_key(key(KeyCode::Char('C')));
+    assert_eq!(
+        app.take_pending_clipboard().as_deref(),
+        Some("src/blame_target.rs")
+    );
+
+    // Right pane copies change_id when present.
+    app.focused_pane = PaneFocus::Right;
+    app.blame_line_selected = 0;
+    app.handle_key(key(KeyCode::Char('C')));
+    assert_eq!(
+        app.take_pending_clipboard().as_deref(),
+        Some("chg_blame_1111")
+    );
+
+    // Right pane falls back to revision when change_id is empty.
+    app.blame_line_selected = 1;
+    app.handle_key(ctrl('y'));
+    assert_eq!(
+        app.take_pending_clipboard().as_deref(),
+        Some("rev_blame_2222")
+    );
+
+    // Right pane with empty change_id and revision emits nothing.
+    app.blame_line_selected = 2;
+    app.handle_key(key(KeyCode::Char('C')));
+    assert_eq!(app.take_pending_clipboard(), None);
+    let banner = app.banner.as_ref().expect("banner on empty blame line ID");
+    assert!(!banner.is_error);
+    assert_eq!(banner.message, "nothing selected to copy");
+}
