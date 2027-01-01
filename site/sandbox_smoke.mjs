@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { runBillingPortalSandboxSmoke, runStatusSandboxSmoke } from './smoke_redirects.mjs';
+import { runBillingPortalSandboxSmoke, runDocsSandboxSmoke, runStatusSandboxSmoke } from './smoke_redirects.mjs';
 
 const VOID_TAGS = new Set([
   'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
@@ -378,7 +378,9 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     assert.match(salesSvg.getAttribute('aria-label'), /line chart$/);
     assert.equal(exportBtn.hidden, false, 'Initial dry-run must keep Export CSV visible');
 
-    // Proof starts pending, not pre-verified; both verify buttons enabled
+    // Proof starts pending, not pre-verified; both verify buttons enabled and JSON preview gated
+    const proofJson = doc.getElementById('wf-proof-json');
+    assert.ok(proofJson, 'Missing #wf-proof-json readout');
     assert.ok(proofCardVerifyBtn, '#wf-proof-card must include inline Verify change.ocp button');
     assert.equal(verifyProofBtn.disabled, false, 'Verify change.ocp must start enabled');
     assert.equal(proofCardVerifyBtn.disabled, false, 'Card Verify change.ocp must start enabled');
@@ -386,6 +388,8 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     assert.equal(proofCardVerifyBtn.textContent, 'Verify change.ocp');
     assert.match(proofIntact.textContent, /Pending offline check/);
     assert.match(proofVerdict.textContent, /Pending offline verification/);
+    assert.match(proofJson.textContent, /Pending offline verification/);
+    assert.doesNotMatch(proofJson.textContent, /"ok"\s*:\s*true|"accepted"\s*:\s*true/);
     assert.ok(proofCard.classList.contains('is-pending'));
     assert.match(cliOutput.textContent, /Proof change\.ocp: Pending offline check/);
     assert.ok(cliOutput.querySelector('.cli-pending'), 'Initial Action Log proof status must use .cli-pending');
@@ -458,23 +462,27 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     proofCardVerifyBtn.click();
     assert.equal(renderCount, 1, 'Disabled Verify change.ocp buttons must not re-render on repeated clicks');
 
-    // Signature profile selector & ordinality.cli.v1 JSON preview
-    const proofJson = doc.getElementById('wf-proof-json');
+    // Signature profile selector & real ordinality.cli.v1 JSON preview
     const proofSig = doc.getElementById('wf-proof-sig');
     const strictBtn = doc.getElementById('wf-profile-strict');
-    assert.ok(proofJson, 'Missing #wf-proof-json readout');
     const initialEnv = JSON.parse(proofJson.textContent);
     assert.equal(initialEnv.schema, 'ordinality.cli.v1');
     assert.equal(initialEnv.command, 'proof verify');
     assert.equal(initialEnv.ok, true);
-    assert.equal(initialEnv.data.signature_profile, 'composite-mldsa87-p384');
+    assert.equal(initialEnv.data.accepted, true);
+    assert.equal(initialEnv.data.status, 'accepted');
+    assert.equal(initialEnv.data.code, 'OK');
+    assert.ok(initialEnv.data.contract && initialEnv.data.evidence && initialEnv.data.verifier_status);
+    assert.equal('signature_profile' in initialEnv.data, false);
 
     strictBtn.click();
     assert.equal(strictBtn.getAttribute('aria-pressed'), 'true');
     assert.equal(proofSig.textContent, 'ML-DSA-87 (Strict)');
     const strictEnv = JSON.parse(proofJson.textContent);
     assert.equal(strictEnv.schema, 'ordinality.cli.v1');
-    assert.equal(strictEnv.data.signature_profile, 'mldsa87-strict');
+    assert.equal(strictEnv.ok, true);
+    assert.notEqual(strictEnv.data.proof_digest, initialEnv.data.proof_digest);
+    assert.equal('signature_profile' in strictEnv.data, false);
 
     // Tamper digest updates Action Log, Offline Proofs, JSON preview, and proof card to Rejected (ERR_PCC_DIGEST_MISMATCH)
     proofTamperBtn.click();
@@ -489,7 +497,9 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     const tamperEnv = JSON.parse(proofJson.textContent);
     assert.equal(tamperEnv.schema, 'ordinality.cli.v1');
     assert.equal(tamperEnv.ok, false);
-    assert.equal(tamperEnv.error.kind, 'DIGEST_MISMATCH');
+    assert.equal(tamperEnv.error.kind, 'proof_refused');
+    assert.equal(tamperEnv.error.accepted, false);
+    assert.equal(tamperEnv.error.code, 'ERR_PCC_DIGEST_MISMATCH');
 
     // Scope mismatch updates Action Log, Offline Proofs, JSON preview, and proof card to Rejected (ERR_ACW_SCOPE)
     proofScopeBtn.click();
@@ -502,7 +512,9 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     const scopeEnv = JSON.parse(proofJson.textContent);
     assert.equal(scopeEnv.schema, 'ordinality.cli.v1');
     assert.equal(scopeEnv.ok, false);
-    assert.equal(scopeEnv.error.kind, 'SCOPE_VIOLATION');
+    assert.equal(scopeEnv.error.kind, 'proof_refused');
+    assert.equal(scopeEnv.error.accepted, false);
+    assert.equal(scopeEnv.error.code, 'ERR_ACW_SCOPE');
 
     // Clicking the inline #wf-proof-verify button re-verifies in a single renderWorkflow() pass
     const beforeCardVerifyCount = renderCount;
@@ -723,65 +735,7 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
   }
 
   // 4. /docs/ quick-filter bar and inline CLI fixture runners
-  {
-    const doc = loadPageIntoVm(docsHtml, siteJs);
-    const filterInput = doc.getElementById('docs-filter-input');
-    const catBtns = doc.querySelectorAll('#docs-quick-filter [data-docs-cat]');
-    const sections = doc.querySelectorAll('.paper.directory > section[data-docs-category]');
-    const cards = doc.querySelectorAll('.fixture-card[data-fixture-cmd]');
-
-    assert.ok(filterInput, '/docs/ must expose #docs-filter-input');
-    assert.equal(catBtns.length, 5, '/docs/ must expose 5 category filter buttons');
-    assert.equal(sections.length, 7, '/docs/ must expose 7 categorized sections');
-    assert.equal(cards.length, 3, '/docs/ must expose 3 runnable fixture cards');
-
-    // Category filter: Workbench Views hides non-workbench sections and surfaces #workbench-views
-    const wbBtn = catBtns.find(b => b.dataset.docsCat === 'workbench');
-    wbBtn.click();
-    assert.equal(doc.getElementById('history').hidden, true, 'Workbench Views filter should hide #history');
-    assert.equal(doc.getElementById('workbench-views').hidden, false, 'Workbench Views filter should show #workbench-views');
-
-    // Reset via All chip, then query for key-trust-blame
-    catBtns[0].click();
-    assert.equal(doc.getElementById('history').hidden, false, 'All filter should restore #history');
-    filterInput.value = 'key-trust-blame';
-    filterInput.dispatchEvent(new MiniEvent('input'));
-    assert.equal(doc.getElementById('workbench-views').hidden, false, 'Query key-trust-blame should show #workbench-views');
-    assert.equal(doc.getElementById('git').hidden, true, 'Query key-trust-blame should hide unrelated #git section');
-
-    // Run all 3 fixture cards and verify both Text and JSON outputs
-    for (const [cmdId, expectedDiff, expectedCmd] of [
-      ['who', /Try line chart/, /"command": "who"/],
-      ['proof-verify', /proof accepted/, /"command": "proof verify"/],
-      ['git-mapping', /sha384:/, /"command": "git mapping"/]
-    ]) {
-      const card = cards.find(c => c.dataset.fixtureCmd === cmdId);
-      assert.ok(card, `/docs/ missing fixture card for ${cmdId}`);
-      const copyBtn = card.querySelector('.copy');
-      const runBtn = card.querySelector('[data-fixture-run]');
-      const jsonBtn = card.querySelector('[data-format="json"]');
-      const output = card.querySelector('[data-fixture-output]');
-      const textPre = card.querySelector('[data-fixture-text]');
-      const jsonPre = card.querySelector('[data-fixture-json]');
-      const live = card.querySelector('[role="status"]');
-
-      assert.equal(copyBtn.hidden, false, `/docs/ ${cmdId} Copy button should be revealed`);
-      copyBtn.click();
-      await new Promise(resolve => setImmediate(resolve));
-      assert.equal(live.textContent, 'Copied to clipboard.', `/docs/ ${cmdId} Copy must announce via aria-live`);
-
-      assert.equal(output.hidden, true, `/docs/ ${cmdId} output should start hidden`);
-      runBtn.click();
-      assert.equal(output.hidden, false, `/docs/ ${cmdId} output should open after Run fixture`);
-      assert.equal(textPre.hidden, false, `/docs/ ${cmdId} text output should be visible`);
-      assert.match(textPre.textContent, expectedDiff);
-      assert.match(jsonPre.textContent, expectedCmd);
-
-      jsonBtn.click();
-      assert.equal(jsonPre.hidden, false, `/docs/ ${cmdId} JSON output should show when JSON toggled`);
-      assert.equal(textPre.hidden, true, `/docs/ ${cmdId} text output should hide when JSON toggled`);
-    }
-  }
+  await runDocsSandboxSmoke({ loadPageIntoVm, MiniEvent, docsHtml, siteJs });
 
   // 5. /status/ capability probes and platform/signature profile selectors
   runStatusSandboxSmoke(loadPageIntoVm(statusHtml, siteJs));
