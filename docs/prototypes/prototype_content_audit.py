@@ -775,14 +775,7 @@ def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str
     return extracted
 
 
-def validate_ord_command(
-    command: str,
-    global_flags: dict[str, bool],
-    commands: dict[str, CommandSpec],
-    *,
-    reject_hidden: bool = False,
-    warranted: bool = False,
-) -> str | None:
+def validate_ord_command(command: str, global_flags: dict[str, bool], commands: dict[str, CommandSpec], *, reject_hidden: bool = False, warranted: bool = False) -> str | None:
     """Validate a single `ord ...` invocation against the parsed CLI schema. Returns error string or None."""
     try:
         tokens = shlex.split(command)
@@ -877,14 +870,10 @@ def validate_ord_command(
                 return f"missing required flag `{sorted(req_group)[0]}` for `ord {' '.join(cmd_path)}` in `{command}`"
         if spec.requires_positional and not positionals:
             return f"missing required positional argument for `ord {' '.join(cmd_path)}` in `{command}`"
-        if cmd_path == ["proof", "verify"]:
-            if not ({"--trust-anchors", "--repo"} & seen_flags):
-                return f"`ord proof verify` requires `--trust-anchors` or `--repo` in `{command}`"
-            is_warranted_target = warranted or any(
-                re.search(r"(?:warrant|agent|\.acw\b)", pos, re.IGNORECASE) for pos in positionals
-            )
-            if is_warranted_target and "--evaluation-time" not in seen_flags:
-                return f"warranted `ord proof verify` requires `--evaluation-time` in `{command}`"
+        if cmd_path == ["proof", "verify"] and not ({"--trust-anchors", "--repo"} & seen_flags):
+            return f"`ord proof verify` requires `--trust-anchors` or `--repo` in `{command}`"
+        if cmd_path == ["proof", "verify"] and (warranted or any(re.search(r"(?:warrant|agent|\.acw\b)", p, re.I) for p in positionals)) and "--evaluation-time" not in seen_flags:
+            return f"warranted `ord proof verify` requires `--evaluation-time` in `{command}`"
         if cmd_path == ["proof", "create"] and warranted and "--warrant" not in seen_flags:
             return f"warranted `ord proof create` requires `--warrant` in `{command}`"
         if cmd_path == ["undo"] and "--run" in seen_flags and "--json" in seen_flags and not ({"--yes", "-y"} & seen_flags):
@@ -897,8 +886,7 @@ def validate_ord_command(
 def audit_wire_constant_parity(builders_js: Path = ORD_CLI_BUILDERS_JS, wire_rs: Path = WIRE_CHANGE_PROOF_RS) -> dict[str, object]:
     """Compare shared JS PCC_MAX_BYTES against crates/pqvcs-wire-proofs/src/change_proof/mod.rs."""
     errors: list[dict[str, object]] = []
-    rust_val: int | None = None
-    js_val: int | None = None
+    rust_val = js_val = None
     if not wire_rs.exists():
         errors.append({"file": str(wire_rs), "line": 1, "command": "PCC_MAX_BYTES", "error": f"Rust wire source not found: {wire_rs}"})
     elif (rust_m := re.search(r"pub\s+const\s+PCC_MAX_BYTES\s*:\s*usize\s*=\s*([0-9_]+)\s*;", wire_rs.read_text(encoding="utf-8"))):
@@ -913,7 +901,7 @@ def audit_wire_constant_parity(builders_js: Path = ORD_CLI_BUILDERS_JS, wire_rs:
         errors.append({"file": builders_js.name, "line": 1, "command": "PCC_MAX_BYTES", "error": "Could not parse PCC_MAX_BYTES in ord-cli-builders.js"})
     if rust_val is not None and js_val is not None and rust_val != js_val:
         errors.append({"file": builders_js.name, "line": 1, "command": "PCC_MAX_BYTES", "error": f"JS PCC_MAX_BYTES ({js_val}) != Rust PCC_MAX_BYTES ({rust_val})"})
-    return {"passed": len(errors) == 0, "rust_pcc_max_bytes": rust_val, "js_pcc_max_bytes": js_val, "error_count": len(errors), "errors": errors}
+    return {"passed": not errors, "rust_pcc_max_bytes": rust_val, "js_pcc_max_bytes": js_val, "error_count": len(errors), "errors": errors}
 
 
 def audit_cli_commands(

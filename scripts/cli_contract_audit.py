@@ -34,6 +34,7 @@ try:
         command_supports_json,
         load_json_contract,
     )
+    from scripts.cli_contract_payloads import check_warranted_proof_runtime_flags
     from scripts.cli_contract_schema import (
         CLI_COMMAND_DIRS,
         CLI_RS,
@@ -49,6 +50,7 @@ except ModuleNotFoundError:
         command_supports_json,
         load_json_contract,
     )
+    from cli_contract_payloads import check_warranted_proof_runtime_flags  # type: ignore[import-not-found,no-redef]
     from cli_contract_schema import (  # type: ignore[import-not-found,no-redef]
         CLI_COMMAND_DIRS,
         CLI_RS,
@@ -491,15 +493,6 @@ def extract_imperative_handler_flags(text: str) -> list[tuple[int, str, str]]:
     return hits
 
 
-def _is_warranted_proof_target(positionals: list[str], *, warranted: bool = False) -> bool:
-    if warranted:
-        return True
-    return any(
-        re.search(r"(?:warrant|agent|\.acw\b)", pos, re.IGNORECASE)
-        for pos in positionals
-    )
-
-
 def validate_ord_command(
     command: str,
     global_flags: dict[str, bool],
@@ -640,26 +633,15 @@ def validate_ord_command(
         return f"missing required positional argument for `ord {' '.join(cmd_path)}` in `{command}`"
 
     path_tuple = tuple(cmd_path)
-    if path_tuple == ("proof", "verify"):
-        if "--trust-anchors" not in seen_flags and "--repo" not in seen_flags:
-            return (
-                f"runtime constraint: `ord proof verify` requires `--trust-anchors <PATH>` or `--repo <PATH>` in `{command}`"
-            )
-        if _is_warranted_proof_target(positionals, warranted=warranted) and "--evaluation-time" not in seen_flags:
-            return (
-                f"runtime constraint: warranted `ord proof verify` requires `--evaluation-time <UNIX_SECONDS>` in `{command}`"
-            )
-    elif path_tuple == ("proof", "create"):
-        if warranted and "--warrant" not in seen_flags:
-            return (
-                f"runtime constraint: warranted `ord proof create` requires `--warrant <PATH>` in `{command}`"
-            )
-    elif path_tuple == ("undo",):
+    proof_err = check_warranted_proof_runtime_flags(
+        path_tuple, seen_flags, positionals, command, warranted=warranted
+    )
+    if proof_err is not None:
+        return proof_err
+    if path_tuple == ("undo",):
         if "--run" in seen_flags and "--json" in seen_flags and "--dry-run" not in seen_flags and "-n" not in seen_flags:
             if "--yes" not in seen_flags and "-y" not in seen_flags:
-                return (
-                    f"runtime constraint: `ord undo --run --json` requires `--yes` (or `--dry-run`) in `{command}`"
-                )
+                return f"runtime constraint: `ord undo --run --json` requires `--yes` (or `--dry-run`) in `{command}`"
 
     if json_contract is not None and "--json" in seen_flags:
         if not command_supports_json(path_tuple, seen_flags, json_contract):
@@ -739,9 +721,7 @@ def audit_directory(
                         }
                     )
 
-    json_report = audit_json_and_wire_contracts(
-        target_dir, files, json_contract, rel_prefix=rel_prefix, strict=strict
-    )
+    json_report = audit_json_and_wire_contracts(target_dir, files, json_contract, rel_prefix=rel_prefix, strict=strict)
     all_errors: list[dict[str, object]] = cli_errors + handler_errors + list(json_report["errors"])  # type: ignore[arg-type]
 
     return {
@@ -772,9 +752,7 @@ def audit_cli_and_json_contract(
     if scope in ("all", "site"):
         targets["site"] = audit_directory(site_dir, repo_root=repo_root, rel_prefix="site/", strict=strict)
     if scope in ("all", "prototypes"):
-        targets["prototypes"] = audit_directory(
-            prototype_dir, repo_root=repo_root, rel_prefix="docs/prototypes/", strict=strict
-        )
+        targets["prototypes"] = audit_directory(prototype_dir, repo_root=repo_root, rel_prefix="docs/prototypes/", strict=strict)
 
     all_errors = [err for rep in targets.values() for err in rep["errors"]]  # type: ignore[union-attr]
     return {
@@ -797,23 +775,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     report = audit_cli_and_json_contract(
-        scope=args.scope,
-        site_dir=args.site_dir,
-        prototype_dir=args.prototype_dir,
-        repo_root=args.repo_root,
-        strict=args.strict,
+        scope=args.scope, site_dir=args.site_dir, prototype_dir=args.prototype_dir, repo_root=args.repo_root, strict=args.strict
     )
     if args.json:
         print(json.dumps(report, indent=2))
     else:
         for name, sub in report["targets"].items():  # type: ignore[union-attr]
             print(
-                f"CLI CONTRACT [{name}]: files={sub['files_checked']}, "
-                f"commands={sub['checked_command_count']}, "
-                f"handler_flags={sub['checked_handler_flag_count']}, "
-                f"envelopes={sub['checked_envelope_count']}, "
-                f"wire_limits={sub['checked_wire_limit_count']}, "
-                f"errors={sub['error_count']}"
+                f"CLI CONTRACT [{name}]: files={sub['files_checked']}, commands={sub['checked_command_count']}, "
+                f"handler_flags={sub['checked_handler_flag_count']}, envelopes={sub['checked_envelope_count']}, "
+                f"wire_limits={sub['checked_wire_limit_count']}, errors={sub['error_count']}"
             )
         for err in report["errors"]:  # type: ignore[union-attr]
             print(f"  FAIL: {err['file']}:{err['line']}: {err['error']}", file=sys.stderr)

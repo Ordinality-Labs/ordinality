@@ -236,13 +236,7 @@ class PrototypeJsonEnvelopeAuditTest(unittest.TestCase):
             self.assertIn("unvalidated_inline_cli_v1_envelope", rules)
 
     def test_warranted_proof_commands_require_evaluation_time_and_warrant_flags(self) -> None:
-        import sys
-
-        repo_root = PROTOTYPE_DIR.parent.parent
-        scripts_dir = str(repo_root / "scripts")
-        if scripts_dir not in sys.path:
-            sys.path.insert(0, scripts_dir)
-        import cli_contract_audit
+        from scripts import cli_contract_audit
         try:
             from docs.prototypes import prototype_content_audit
         except ModuleNotFoundError:

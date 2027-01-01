@@ -78,6 +78,7 @@ from site_audit_links import (
     audit_external_links,
     extract_worker_external_links,
 )
+from site_audit_envelopes import audit_orphaned_fixtures
 from site_audit_worker import audit_build_and_worker
 from site_audit_metadata import (
     DESCRIPTION_MAX_LEN,
@@ -696,36 +697,6 @@ def audit_control_border_contrast_check(site_dir: Path) -> list[str]:
         css_sources,
         required_selectors=(".history-item",),
     )
-
-
-_KNOWN_ORPHANED_FIXTURES_ROLLOUT = frozenset({"cli-fixtures.json"})
-
-
-def audit_orphaned_fixtures(site_dir: Path, *, strict: bool = False) -> list[str]:
-    """Flag *fixture*.json files in site/ that are not consumed by site/build.mjs."""
-    errors: list[str] = []
-    build_mjs = site_dir / "build.mjs"
-    if not build_mjs.is_file():
-        return ["missing site/build.mjs"]
-
-    build_sources = [build_mjs] + sorted(site_dir.glob("build_*.mjs"))
-    combined_build_text = "\n".join(
-        p.read_text(encoding="utf-8", errors="ignore") for p in build_sources if p.is_file()
-    )
-    is_live_site = site_dir.resolve() == SITE_DIR.resolve()
-
-    for path in sorted(site_dir.iterdir()):
-        if not path.is_file() or path.suffix.lower() != ".json":
-            continue
-        if "fixture" not in path.name.lower():
-            continue
-        if path.name not in combined_build_text:
-            if not strict and is_live_site and path.name in _KNOWN_ORPHANED_FIXTURES_ROLLOUT:
-                continue
-            errors.append(
-                f"site/{path.name}: orphaned fixture file is not consumed by site/build.mjs"
-            )
-    return errors
 
 
 def run_audit(
