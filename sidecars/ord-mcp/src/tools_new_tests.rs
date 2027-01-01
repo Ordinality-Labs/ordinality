@@ -356,17 +356,17 @@ fn new_tools_have_expected_safety_annotations_and_capability_filtering() {
     let ro_policy = CapabilityPolicy {
         read_only: true,
         local_only: false,
-        ..CapabilityPolicy::default()
+        toolsets: crate::toolsets::ToolsetMask::FULL,
     };
     let local_policy = CapabilityPolicy {
         read_only: false,
         local_only: true,
-        ..CapabilityPolicy::default()
+        toolsets: crate::toolsets::ToolsetMask::FULL,
     };
     let both_policy = CapabilityPolicy {
         read_only: true,
         local_only: true,
-        ..CapabilityPolicy::default()
+        toolsets: crate::toolsets::ToolsetMask::FULL,
     };
 
     for tool in &all {

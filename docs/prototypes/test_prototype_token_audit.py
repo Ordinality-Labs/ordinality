@@ -26,6 +26,10 @@ class PrototypeTokenAuditTest(unittest.TestCase):
         self.assertEqual(report["inline_style_count"], 0)
         self.assertEqual(report["missing_tokens"], [])
         self.assertIn("site/site.css", report["files_checked"])
+        self.assertIn("site/workbench-masthead.css", report["files_checked"])
+        site_files = [f for f in report["files_checked"] if f.startswith("site/")]
+        self.assertEqual(len(site_files), 7, site_files)
+        self.assertEqual(report["coverage_percent"], 100.0)
 
     def _make_minimal_fixture(self, tmp: Path, css_body: str = "", html_body: str = "<div>ok</div>") -> Path:
         shutil.copyfile(PROTOTYPES_DIR / "tokens.css", tmp / "tokens.css")

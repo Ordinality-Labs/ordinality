@@ -219,6 +219,9 @@ run_site_parity_checks() {
         step "Prototype CSS audit unit tests (docs/prototypes/test_prototype_css_audit.py)" without_hook_git_environment "$python_bin" -m unittest docs/prototypes/test_prototype_css_audit.py
         prototype_css_audit_ran=true
     fi
+    if { [ "$site_scope_full" = "true" ] || [ "$site_has_prototype_files" = "true" ]; } && [ -f "docs/prototypes/test_prototype_json_envelope_audit.py" ]; then
+        step "Prototype JSON envelope audit unit tests (docs/prototypes/test_prototype_json_envelope_audit.py)" without_hook_git_environment "$python_bin" -m unittest docs/prototypes/test_prototype_json_envelope_audit.py
+    fi
 }
 
 run_site_pre_commit_checks() {

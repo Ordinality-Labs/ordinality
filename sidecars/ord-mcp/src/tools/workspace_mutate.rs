@@ -32,7 +32,8 @@ pub(super) fn mutation_tools() -> Vec<ToolDefinition> {
                 "required": ["name"],
                 "properties": {
                     "name": { "type": "string", "minLength": 1, "description": "Name of the secondary workspace to remove." },
-                    "force": { "type": "boolean", "description": "Remove even if the workspace has unsaved edits or an active session (`-f`)." }
+                    "force": { "type": "boolean", "description": "Remove even if the workspace has unsaved edits or an active session (`-f`)." },
+                    "dry_run": { "type": "boolean", "description": "Preview the workspace removal without modifying state or deleting files (`--dry-run`)." }
                 },
                 "additionalProperties": false
             }),
@@ -98,6 +99,9 @@ pub(super) fn build_workspace_remove_args(
     let mut out = vec!["workspace".to_owned(), "remove".to_owned()];
     if opt_bool(map, "force")? {
         out.push("--force".to_owned());
+    }
+    if opt_bool(map, "dry_run")? {
+        out.push("--dry-run".to_owned());
     }
     out.push("--".to_owned());
     out.push(name.to_owned());

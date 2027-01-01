@@ -18,11 +18,12 @@ impl RunContext {
     }
 
     /// Opens the repository at [`Self::repo_dir`] in a single discovery pass,
-    /// selecting the [`LockMode`] via `select_mode` once the shared `.ord`
-    /// directory is located (before acquiring `.ord/lock`).
+    /// selecting the [`LockMode`] via `select_mode` once the shared primary
+    /// `.ord` directory and workspace `.ord` directory are located (before
+    /// acquiring `.ord/lock`).
     pub fn open_repo_with_mode_selector(
         &self,
-        select_mode: impl FnOnce(&Path) -> LockMode,
+        select_mode: impl FnOnce(&Path, &Path) -> LockMode,
     ) -> Result<Repo, CliError> {
         let (cached, verified) = {
             let mut guard = self.cache.lock();

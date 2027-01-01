@@ -330,6 +330,57 @@ fn name_folding_path_key_unicode_nfd_hfs_non_utf8_and_identity() {
 }
 
 #[test]
+fn name_folding_key_into_matches_key_and_reuses_ascii_buffer() {
+    let modes = [
+        NameFolding::default(),
+        NameFolding {
+            case: true,
+            normalization: Normalization::None,
+        },
+        NameFolding {
+            case: true,
+            normalization: Normalization::Canonical,
+        },
+        NameFolding {
+            case: false,
+            normalization: Normalization::Hfs,
+        },
+        NameFolding {
+            case: true,
+            normalization: Normalization::Hfs,
+        },
+    ];
+    let inputs: [&[u8]; 7] = [
+        b"",
+        b"Readme.md",
+        b"SRC_FILE_01.rs",
+        "Caf\u{00e9}.txt".as_bytes(),
+        "Cafe\u{0301}.txt".as_bytes(),
+        "\u{2126}.txt".as_bytes(),
+        b"Bad\xffName",
+    ];
+
+    let mut buf = Vec::with_capacity(64);
+    let initial_ptr = buf.as_ptr();
+    let initial_cap = buf.capacity();
+
+    for folding in modes {
+        for input in inputs {
+            folding.key_into(input, &mut buf);
+            assert_eq!(
+                buf,
+                folding.key(input),
+                "folding={folding:?} input={input:?}"
+            );
+            if input.is_ascii() {
+                assert_eq!(buf.as_ptr(), initial_ptr);
+                assert_eq!(buf.capacity(), initial_cap);
+            }
+        }
+    }
+}
+
+#[test]
 fn name_folding_key_and_path_key_match_across_all_modes_for_ascii_mixed_and_non_utf8() {
     let modes = [
         NameFolding {

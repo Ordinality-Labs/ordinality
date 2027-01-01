@@ -771,8 +771,7 @@ fn place_disk_links(f: &Fixture<'_>, case: &HostileCase) {
 }
 
 fn assert_no_links_inside_ord(dir: &Path, skip_objects: bool) {
-    for entry in fs::read_dir(dir).unwrap() {
-        let entry = entry.unwrap();
+    for entry in fs::read_dir(dir).unwrap().map(Result::unwrap) {
         let meta = fs::symlink_metadata(entry.path()).unwrap();
         assert!(
             !meta.file_type().is_symlink(),
@@ -802,6 +801,7 @@ fn assert_ord_not_written(f: &Fixture<'_>) {
         "runs",
         "signers",
         "tree-stats.cache",
+        "tree-stats.cache.journal",
         "wc-rev",
         "wc-state",
     ];

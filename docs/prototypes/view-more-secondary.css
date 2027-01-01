@@ -293,6 +293,12 @@
   flex-shrink: 0;
 }
 
+.kv-row-control .compact-select {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .kv-control-group {
   display: inline-flex;
   align-items: center;
@@ -349,7 +355,9 @@
 }
 
 .udiff-line {
-  padding: var(--space-px) var(--space-2-5); white-space: pre;
+  padding: var(--space-px) var(--space-2-5);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .unified-diff-box .udiff-sign { width: auto; text-align: left; }
 
@@ -405,7 +413,8 @@
 }
 
 .blame-code {
-  white-space: pre;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   color: var(--ink);
 }
 

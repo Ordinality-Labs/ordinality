@@ -4,7 +4,10 @@
 //! The command name is a proposal pending decision D5.
 
 use std::fs;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
 
 use super::pr::{resolve_target_releasing_lock, ForgeOverrideArgs, PrViewArgs};
 use super::RunContext;
@@ -128,6 +131,8 @@ pub struct PairsArgs {
     pub overlay_cap_mib: u64,
     /// Output format (`text`, `matrix`, `dot`, `mermaid`, or `html`).
     pub format: PairsFormat,
+    /// Atomically write the `ordinality.cli.v1` JSON envelope to PATH while still emitting stdout (requires `--json`).
+    pub out: Option<PathBuf>,
 }
 
 /// Arguments of `ord rehearse plan`.
@@ -159,6 +164,8 @@ pub struct PlanArgs {
     pub max_groups: usize,
     /// Output format (`text` or `html`).
     pub(crate) format: PlanFormat,
+    /// Atomically write the `ordinality.cli.v1` JSON envelope to PATH while still emitting stdout (requires `--json`).
+    pub out: Option<PathBuf>,
 }
 
 /// Arguments of `ord rehearse package`.
@@ -338,6 +345,11 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
     )?;
     progress.phase("opening repository...");
     let repo = ctx.open_repo(LockMode::Read)?;
+    let out_path = args
+        .out
+        .as_deref()
+        .map(|raw| validate_and_resolve_out_path(raw, ctx, repo.dir()))
+        .transpose()?;
     let request = PairsRequest {
         candidates: Request {
             explicit: args.candidates.clone(),
@@ -354,9 +366,17 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
     let result = pairs::rehearse(&repo, &request)?;
     progress.finish();
     if ctx.is_json() {
-        crate::json::print_success_stream(ctx, "rehearse pairs", |w| {
-            w.object(|obj| pairs_render::write_json(obj, &result));
-        })?;
+        if let Some(path) = out_path.as_deref() {
+            let body = json::success_stream("rehearse pairs", 4096, |w| {
+                w.object(|obj| pairs_render::write_json(obj, &result));
+            });
+            write_rehearsal_out(path, &body)?;
+            write_json_stdout(ctx, &body)?;
+        } else {
+            crate::json::print_success_stream(ctx, "rehearse pairs", |w| {
+                w.object(|obj| pairs_render::write_json(obj, &result));
+            })?;
+        }
     } else {
         let style = ctx.presentation().style();
         match args.format {
@@ -400,6 +420,11 @@ fn plan(args: &PlanArgs, ctx: &RunContext) -> Result<(), CliError> {
     )?;
     progress.phase("opening repository...");
     let repo = ctx.open_repo(LockMode::Read)?;
+    let out_path = args
+        .out
+        .as_deref()
+        .map(|raw| validate_and_resolve_out_path(raw, ctx, repo.dir()))
+        .transpose()?;
     let request = PlanRequest {
         pairs: PairsRequest {
             candidates: Request {
@@ -423,9 +448,17 @@ fn plan(args: &PlanArgs, ctx: &RunContext) -> Result<(), CliError> {
     let result = plan::rehearse(&repo, &request)?;
     progress.finish();
     if ctx.is_json() {
-        json::print_success_stream(ctx, "rehearse plan", |w| {
-            plan_render::write_json(w, &result);
-        })?;
+        if let Some(path) = out_path.as_deref() {
+            let body = json::success_stream("rehearse plan", 4096, |w| {
+                plan_render::write_json(w, &result);
+            });
+            write_rehearsal_out(path, &body)?;
+            write_json_stdout(ctx, &body)?;
+        } else {
+            json::print_success_stream(ctx, "rehearse plan", |w| {
+                plan_render::write_json(w, &result);
+            })?;
+        }
     } else {
         match args.format {
             PlanFormat::Text => ctx.print_human(&plan_render::text(&result))?,
@@ -448,6 +481,112 @@ fn rehearsal_exit(result: &crate::rehearse::pairs_types::Rehearsal) -> Result<()
         return Err(CliError::RehearseExit { exit_code: 1 });
     }
     Ok(())
+}
+
+fn path_contains_ord_component(path: &Path) -> bool {
+    path.components().any(|comp| {
+        if let Component::Normal(seg) = comp {
+            if cfg!(windows) {
+                seg.to_string_lossy().eq_ignore_ascii_case(".ord")
+            } else {
+                seg == ".ord"
+            }
+        } else {
+            false
+        }
+    })
+}
+
+fn validate_and_resolve_out_path(
+    raw: &Path,
+    ctx: &RunContext,
+    repo_dir: &Path,
+) -> Result<PathBuf, CliError> {
+    if !ctx.is_json() {
+        return Err(CliError::Rehearse("`--out` requires `--json`".to_owned()));
+    }
+    if raw.as_os_str().is_empty() {
+        return Err(CliError::Rehearse(
+            "`--out` path must not be empty".to_owned(),
+        ));
+    }
+    let resolved = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        ctx.external_dir().join(raw)
+    };
+    if path_contains_ord_component(raw) || path_contains_ord_component(&resolved) {
+        return Err(CliError::Rehearse(format!(
+            "refusing to write rehearsal output inside `.ord/` metadata directory: '{}'",
+            resolved.display()
+        )));
+    }
+    if resolved.is_dir() {
+        return Err(CliError::Rehearse(format!(
+            "`--out` path '{}' is a directory",
+            resolved.display()
+        )));
+    }
+    let parent = resolved
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let canon_repo_dir = fs::canonicalize(repo_dir).map_err(|source| CliError::Io {
+        path: repo_dir.to_path_buf(),
+        source,
+    })?;
+    let mut existing_ancestor = parent;
+    while !existing_ancestor.exists() {
+        let Some(next) = existing_ancestor.parent() else {
+            break;
+        };
+        if next == existing_ancestor || next.as_os_str().is_empty() {
+            break;
+        }
+        existing_ancestor = next;
+    }
+    let canon_ancestor = fs::canonicalize(existing_ancestor).map_err(|source| CliError::Io {
+        path: existing_ancestor.to_path_buf(),
+        source,
+    })?;
+    if canon_ancestor.starts_with(&canon_repo_dir) {
+        return Err(CliError::Rehearse(format!(
+            "refusing to write rehearsal output inside `.ord/` metadata directory: '{}'",
+            resolved.display()
+        )));
+    }
+    if resolved.exists()
+        && let Ok(canon_target) = fs::canonicalize(&resolved)
+        && canon_target.starts_with(&canon_repo_dir)
+    {
+        return Err(CliError::Rehearse(format!(
+            "refusing to write rehearsal output inside `.ord/` metadata directory: '{}'",
+            resolved.display()
+        )));
+    }
+    Ok(resolved)
+}
+
+fn write_rehearsal_out(path: &Path, body: &str) -> Result<(), CliError> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|source| CliError::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+    atomic_publish_file(path, body.as_bytes(), AtomicPublishOptions::default()).map_err(|source| {
+        CliError::Io {
+            path: path.to_path_buf(),
+            source: source.into(),
+        }
+    })
+}
+
+fn write_json_stdout(ctx: &RunContext, body: &str) -> Result<(), CliError> {
+    match ctx.write_stdout(body) {
+        Err(CliError::Io { source, .. }) if source.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        other => other,
+    }
 }
 
 fn package(args: &PackageArgs, ctx: &RunContext) -> Result<(), CliError> {

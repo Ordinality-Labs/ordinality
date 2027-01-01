@@ -12,13 +12,37 @@
   var PCC_MAX_BYTES = 268435456; // 256 MiB (268_435_456 bytes)
   var PCC_MAX_MIB = 256;
   var DEFAULT_TRUST_ANCHORS = '.ord/signers';
-  var DEFAULT_EVALUATION_TIME = 1797868330; // 2026-12-21T15:52:10Z logical u64 epoch
+  var DEFAULT_EVALUATION_TIME = 1797868330000; // 2026-12-21T15:52:10Z in Unix milliseconds
+  var PROOF_SUBCOMMANDS = Object.freeze(['create', 'warrant', 'verify', 'protect', 'show']);
+  var PROOF_USAGE_HINT =
+    ['Usage:', 'ord', 'proof'].join(' ') +
+    ' <' +
+    PROOF_SUBCOMMANDS.join('|') +
+    '> [OPTIONS]\n' +
+    'Subcommands:\n' +
+    '  create   Create a proof-carrying change from the working copy (static preview)\n' +
+    '  warrant  Issue a device-signed agent change warrant (static preview)\n' +
+    '  verify   Verify one portable .ocp proof bundle offline\n' +
+    '  protect  Compose a protected proof from explicit local evidence (static preview)\n' +
+    '  show     Show IDs and producer-reported evidence without verifying acceptance';
   var MISSING_TRUST_ANCHORS_HINT =
     'trust anchors are required: pass --trust-anchors <PATH> or --repo <PATH>';
   var EMPTY_TRUST_ANCHORS_HINT =
     'trust anchors are empty; supply at least one trusted signer public key via --trust-anchors <PATH> or --repo <PATH>';
   var NEEDS_YES_HINT =
     'confirmation_required: --json mode requires --yes for non-interactive ord undo --run execution';
+  var PROOF_VALUE_FLAGS = Object.freeze({
+    '--trust-anchors': true,
+    '--repo': true,
+    '--evaluation-time': true,
+    '--object-root': true,
+    '--witness-trust-anchors': true,
+    '--out': true,
+    '--output': true,
+    '--warrant': true,
+    '--scope': true,
+    '--run': true
+  });
 
   function tokenizeCommand(raw) {
     var trimmed = String(raw || '').trim().replace(/^\$\s*/, '');
@@ -46,6 +70,44 @@
       }
     }
     return null;
+  }
+
+  function extractPositionalArgs(tokens) {
+    var positionals = [];
+    for (var i = 0; i < tokens.length; i += 1) {
+      var tok = tokens[i];
+      if (!tok) continue;
+      if (tok === '--') {
+        for (var j = i + 1; j < tokens.length; j += 1) positionals.push(tokens[j]);
+        break;
+      }
+      if (tok.indexOf('--') === 0) {
+        if (tok.indexOf('=') === -1 && PROOF_VALUE_FLAGS[tok] && i + 1 < tokens.length) {
+          i += 1;
+        }
+        continue;
+      }
+      if (tok.indexOf('-') === 0) continue;
+      positionals.push(tok);
+    }
+    return positionals;
+  }
+
+  function formatWarrantWindowHint(code, notBefore, expiry, evaluationTime) {
+    var suffix =
+      code === 'ERR_ACW_NOT_YET_VALID'
+        ? 'pass --evaluation-time within this window or reissue the warrant'
+        : 'pass --evaluation-time within this window to audit historically or reissue the warrant';
+    return (
+      'warrant validity window is [' +
+      String(notBefore) +
+      ', ' +
+      String(expiry) +
+      '] ms (evaluated at ' +
+      String(evaluationTime) +
+      ' ms); ' +
+      suffix
+    );
   }
 
   function isWithinEnvelopeLimit(envelopeBytes) {
@@ -89,7 +151,7 @@
     if (bundle && bundle.recordedAt) {
       var parsed = Date.parse(bundle.recordedAt);
       if (Number.isFinite(parsed) && parsed > 0) {
-        return String(Math.floor(parsed / 1000));
+        return String(parsed);
       }
     }
     return String(DEFAULT_EVALUATION_TIME);
@@ -127,37 +189,53 @@
   function validateProofVerifyInvocation(input, bundle) {
     var hasTrustAnchors = false;
     var hasRepo = false;
-    var hasEvaluationTime = false;
+    var noAutoRepo = false;
+    var explicitEvalTime = null;
     var trustAnchorsEmpty = false;
+    var hasEnclosingRepo = !(bundle && bundle.hasEnclosingRepo === false);
     var warranted = isBundleWarranted(bundle);
 
     if (typeof input === 'string') {
       var tokens = tokenizeCommand(input);
       hasTrustAnchors = Boolean(getFlagValue(tokens, '--trust-anchors'));
       hasRepo = Boolean(getFlagValue(tokens, '--repo'));
-      hasEvaluationTime = Boolean(getFlagValue(tokens, '--evaluation-time'));
+      noAutoRepo = hasFlag(tokens, '--no-auto-repo', null);
+      explicitEvalTime = getFlagValue(tokens, '--evaluation-time');
     } else if (input && typeof input === 'object') {
       hasTrustAnchors = Boolean(input.trustAnchors);
       hasRepo = Boolean(input.repo);
-      hasEvaluationTime =
+      noAutoRepo = Boolean(input.noAutoRepo);
+      if (
         input.evaluationTime !== undefined &&
         input.evaluationTime !== null &&
-        String(input.evaluationTime) !== '';
+        String(input.evaluationTime) !== ''
+      ) {
+        explicitEvalTime = String(input.evaluationTime);
+      }
       trustAnchorsEmpty = Boolean(input.trustAnchorsEmpty);
+      if (typeof input.hasEnclosingRepo === 'boolean') {
+        hasEnclosingRepo = input.hasEnclosingRepo;
+      }
       if (typeof input.warranted === 'boolean') {
         warranted = input.warranted;
       }
     }
 
+    var autoDiscoveredRepo = false;
     if (!hasTrustAnchors && !hasRepo) {
-      return {
-        ok: false,
-        verdict: 'refused',
-        exitCode: 1,
-        code: 'ERR_PCC_ACTION_SIGNATURE_INVALID',
-        field: 'authorization.signature',
-        hint: MISSING_TRUST_ANCHORS_HINT
-      };
+      if (noAutoRepo || !hasEnclosingRepo) {
+        return {
+          ok: false,
+          verdict: 'refused',
+          exitCode: 1,
+          code: 'ERR_PCC_ACTION_SIGNATURE_INVALID',
+          field: 'authorization.signature',
+          hint: MISSING_TRUST_ANCHORS_HINT,
+          evaluationTime: null,
+          autoDiscoveredRepo: false
+        };
+      }
+      autoDiscoveredRepo = true;
     }
 
     if (trustAnchorsEmpty) {
@@ -167,19 +245,59 @@
         exitCode: 1,
         code: 'ERR_PCC_ACTION_SIGNATURE_INVALID',
         field: 'authorization.signature',
-        hint: EMPTY_TRUST_ANCHORS_HINT
+        hint: EMPTY_TRUST_ANCHORS_HINT,
+        evaluationTime: null,
+        autoDiscoveredRepo: autoDiscoveredRepo
       };
     }
 
-    if (warranted && !hasEvaluationTime) {
-      return {
-        ok: false,
-        verdict: 'refused',
-        exitCode: 1,
-        code: 'ERR_ACW_NOT_YET_VALID',
-        field: 'warrant.not_before',
-        hint: 'warranted proofs require --evaluation-time <UNIX_SECONDS>'
-      };
+    var evaluationTime = null;
+    if (explicitEvalTime !== null) {
+      var parsedEval = Number(explicitEvalTime);
+      evaluationTime = Number.isFinite(parsedEval) ? parsedEval : Date.now();
+    } else if (warranted) {
+      evaluationTime = Date.now();
+    }
+
+    if (warranted && bundle && typeof evaluationTime === 'number') {
+      var notBefore =
+        typeof bundle.warrantNotBefore === 'number'
+          ? bundle.warrantNotBefore
+          : typeof bundle.notBefore === 'number'
+            ? bundle.notBefore
+            : null;
+      var expiry =
+        typeof bundle.warrantExpiry === 'number'
+          ? bundle.warrantExpiry
+          : typeof bundle.expiry === 'number'
+            ? bundle.expiry
+            : null;
+      if (notBefore !== null && expiry !== null) {
+        if (evaluationTime < notBefore) {
+          return {
+            ok: false,
+            verdict: 'refused',
+            exitCode: 1,
+            code: 'ERR_ACW_NOT_YET_VALID',
+            field: 'warrant.not_before',
+            hint: formatWarrantWindowHint('ERR_ACW_NOT_YET_VALID', notBefore, expiry, evaluationTime),
+            evaluationTime: evaluationTime,
+            autoDiscoveredRepo: autoDiscoveredRepo
+          };
+        }
+        if (evaluationTime > expiry) {
+          return {
+            ok: false,
+            verdict: 'refused',
+            exitCode: 1,
+            code: 'ERR_ACW_EXPIRED',
+            field: 'warrant.expiry',
+            hint: formatWarrantWindowHint('ERR_ACW_EXPIRED', notBefore, expiry, evaluationTime),
+            evaluationTime: evaluationTime,
+            autoDiscoveredRepo: autoDiscoveredRepo
+          };
+        }
+      }
     }
 
     return {
@@ -188,7 +306,296 @@
       exitCode: 0,
       code: null,
       field: null,
-      hint: null
+      hint: null,
+      evaluationTime: evaluationTime,
+      autoDiscoveredRepo: autoDiscoveredRepo
+    };
+  }
+
+  function parseProofInvocation(input) {
+    var tokens = [];
+    if (typeof input === 'string') {
+      tokens = tokenizeCommand(input);
+    } else if (input && Array.isArray(input.args)) {
+      tokens = input.args.map(String);
+    } else if (input && typeof input.raw === 'string') {
+      tokens = tokenizeCommand(input.raw);
+    }
+
+    var idx = 0;
+    if (tokens[idx] === 'ord') idx += 1;
+    if (tokens[idx] === 'proof') idx += 1;
+    var proofArgs = tokens.slice(idx);
+    var json = hasFlag(proofArgs, '--json', null);
+    var rawSub = proofArgs[0] ? String(proofArgs[0]).toLowerCase() : '';
+
+    if (!rawSub || PROOF_SUBCOMMANDS.indexOf(rawSub) === -1) {
+      var reason = rawSub
+        ? "unknown subcommand '" + rawSub + "' for proof"
+        : 'missing subcommand for proof';
+      return {
+        ok: false,
+        subcommand: rawSub || null,
+        args: proofArgs,
+        restArgs: proofArgs.slice(1),
+        positionals: [],
+        path: null,
+        json: json,
+        exitCode: 2,
+        code: 'invalid_subcommand',
+        message: reason + '\n' + PROOF_USAGE_HINT
+      };
+    }
+
+    var restArgs = proofArgs.slice(1);
+    var positionals = extractPositionalArgs(restArgs);
+    return {
+      ok: true,
+      subcommand: rawSub,
+      args: proofArgs,
+      restArgs: restArgs,
+      positionals: positionals,
+      path: positionals[0] || null,
+      json: json,
+      exitCode: 0,
+      code: null,
+      message: null
+    };
+  }
+
+  function buildShowEnvelopeInput(bundle, rev, path) {
+    var showSrc = bundle && bundle.showJson ? bundle.showJson : {};
+    var idsSrc = showSrc.ids || {};
+    var pubSrc = showSrc.publication || {};
+    var warrantPaths =
+      (bundle && Array.isArray(bundle.warrantScopePaths) && bundle.warrantScopePaths) ||
+      (showSrc.warrant_scope && Array.isArray(showSrc.warrant_scope.paths) && showSrc.warrant_scope.paths) ||
+      (bundle && bundle.warrantScope ? [bundle.warrantScope] : []);
+    return {
+      ids: {
+        bundle_id: idsSrc.bundle_id || (bundle && bundle.bundleId) || (rev && rev.id) || 'pcc_8f2a9c41',
+        proof_digest: idsSrc.proof_digest || (bundle && (bundle.proofDigest || bundle.treeDigest)) || (rev && rev.proofDigest) || undefined,
+        repository_id: idsSrc.repository_id || undefined,
+        change_id: idsSrc.change_id || (bundle && bundle.changeId) || (rev && rev.changeId) || 'ord-change-3e90',
+        proposal_digest: idsSrc.proposal_digest || (bundle && bundle.treeDigest) || (rev && rev.proofDigest) || undefined,
+        warrant_id:
+          idsSrc.warrant_id !== undefined
+            ? idsSrc.warrant_id
+            : bundle && bundle.acwId && bundle.acwId !== 'human-direct-sign'
+              ? bundle.acwId
+              : null
+      },
+      producer_status_claim: showSrc.producer_status_claim || 'accepted',
+      warrant_present:
+        showSrc.warrant_scope && typeof showSrc.warrant_scope.present === 'boolean'
+          ? showSrc.warrant_scope.present
+          : isBundleWarranted(bundle),
+      warrant_paths: warrantPaths,
+      publication: pubSrc,
+      first_refusal: showSrc.first_refusal || null,
+      path: path || (bundle && bundle.filePath) || '.ord/proofs/pcc_8f2a9c41.ocp'
+    };
+  }
+
+  function dispatchProofCommand(input, context) {
+    var ctx = context || {};
+    var parsed = parseProofInvocation(input);
+    var env = ctx.envelope !== undefined ? ctx.envelope : global.OrdCliEnvelope || null;
+    var repoLabel = ctx.repoLabel || 'my-team/app-repo@main';
+
+    if (!parsed.ok) {
+      var errOut =
+        parsed.json && env && typeof env.cliErrorEnvelope === 'function'
+          ? env.cliErrorEnvelope('proof', 'invalid_subcommand', parsed.message, PROOF_USAGE_HINT)
+          : parsed.message;
+      return {
+        ok: false,
+        subcommand: parsed.subcommand,
+        output: errOut,
+        exitCode: 2,
+        announcement: parsed.message.split('\n')[0] + ' (exit 2).',
+        isError: true
+      };
+    }
+
+    var bundle =
+      typeof ctx.resolveBundle === 'function' ? ctx.resolveBundle(parsed) : ctx.bundle || null;
+    var rev = ctx.rev || null;
+    var targetPath = parsed.path || (bundle && bundle.filePath) || '.ord/proofs/pcc_8f2a9c41.ocp';
+
+    if (parsed.subcommand === 'verify') {
+      var verifyTarget = bundle || (rev ? { warranted: Boolean(rev.warranted), filePath: targetPath } : null);
+      var precondition = validateProofVerifyInvocation(input, verifyTarget);
+      if (typeof ctx.onVerify === 'function') {
+        return ctx.onVerify(parsed, precondition, bundle);
+      }
+      if (!precondition.ok) {
+        var refText =
+          'repo: ' +
+          repoLabel +
+          ' | REFUSED (EXIT 1) | ' +
+          precondition.code +
+          ' (' +
+          precondition.field +
+          ') | ' +
+          precondition.hint;
+        var refOut =
+          parsed.json && env && typeof env.buildProofVerify === 'function'
+            ? env.buildProofVerify({
+                accepted: false,
+                code: precondition.code,
+                field: precondition.field,
+                path: targetPath,
+                evaluation_time: precondition.evaluationTime,
+                next_action_detail: precondition.hint,
+                message: refText
+              })
+            : refText;
+        return { ok: false, subcommand: 'verify', output: refOut, exitCode: 1, announcement: refText, isError: true };
+      }
+      var okText = 'repo: ' + repoLabel + ' | ACCEPTED (EXIT 0) | 0 network calls';
+      var okOut =
+        parsed.json && env && typeof env.buildProofVerify === 'function'
+          ? env.buildProofVerify({ accepted: true, evaluation_time: precondition.evaluationTime })
+          : okText;
+      return { ok: true, subcommand: 'verify', output: okOut, exitCode: 0, announcement: okText, isError: false };
+    }
+
+    if (parsed.subcommand === 'show') {
+      var showInput = buildShowEnvelopeInput(bundle, rev, targetPath);
+      var showIds = showInput.ids;
+      var scopeLabel = showInput.warrant_paths.length > 0 ? showInput.warrant_paths.join(', ') : 'none';
+      var showText =
+        'repo: ' +
+        repoLabel +
+        ' | proof show (diagnostic_only, unverified): ' +
+        showIds.bundle_id +
+        ' (' +
+        showIds.change_id +
+        ') | path: ' +
+        targetPath +
+        ' | warrant: ' +
+        (showIds.warrant_id || 'none') +
+        ' | scope: ' +
+        scopeLabel +
+        ' | evidence: present_unverified (unverified diagnostic view)';
+      var showOut =
+        parsed.json && env && typeof env.buildProofShow === 'function'
+          ? env.buildProofShow(showInput)
+          : showText;
+      return {
+        ok: true,
+        subcommand: 'show',
+        output: showOut,
+        exitCode: 0,
+        announcement: 'ord proof show exited 0 (diagnostic_only, unverified) for ' + showIds.bundle_id + '.',
+        isError: false
+      };
+    }
+
+    if (parsed.subcommand === 'create') {
+      var createPath = getFlagValue(parsed.restArgs, '--out') || getFlagValue(parsed.restArgs, '--output') || targetPath;
+      var createWarrant = getFlagValue(parsed.restArgs, '--warrant') || (bundle && bundle.acwId) || 'acw_4092_8f2a';
+      var createChange = (bundle && bundle.changeId) || (rev && rev.changeId) || 'ord-change-3e90';
+      var createText =
+        'repo: ' +
+        repoLabel +
+        ' | proof create (static preview, no cryptographic signing): planned bundle ' +
+        createPath +
+        ' for ' +
+        createChange +
+        ' (warrant: ' +
+        createWarrant +
+        ', 0 network calls).';
+      var createOut =
+        parsed.json && env && typeof env.buildProofCreate === 'function'
+          ? env.buildProofCreate({
+              proof_path: createPath,
+              warrant_id: createWarrant,
+              branch: ctx.branch || 'main'
+            })
+          : createText;
+      return {
+        ok: true,
+        subcommand: 'create',
+        output: createOut,
+        exitCode: 0,
+        announcement: 'ord proof create preview exited 0 for ' + createPath + ' (static preview).',
+        isError: false
+      };
+    }
+
+    if (parsed.subcommand === 'warrant') {
+      var warrantScope = getFlagValue(parsed.restArgs, '--scope') || (bundle && bundle.warrantScope) || 'src/auth/*';
+      var warrantRun = getFlagValue(parsed.restArgs, '--run') || '8f2a';
+      var warrantId = (bundle && bundle.acwId && bundle.acwId !== 'human-direct-sign' && bundle.acwId) || 'acw_4092_' + warrantRun;
+      var warrantPath = '.ord/proofs/warrants/' + warrantId + '.acw';
+      var nowMs = Date.now();
+      var warrantText =
+        'repo: ' +
+        repoLabel +
+        ' | proof warrant (static preview, no cryptographic signing): planned warrant ' +
+        warrantId +
+        ' (' +
+        warrantPath +
+        ') for run ' +
+        warrantRun +
+        ' | scope: ' +
+        warrantScope +
+        ' | window: [' +
+        nowMs +
+        ', ' +
+        (nowMs + 3600000) +
+        '] ms (0 network calls).';
+      var warrantOut =
+        parsed.json && env && typeof env.cliEnvelope === 'function'
+          ? env.cliEnvelope('proof warrant', {
+              preview: true,
+              signed: false,
+              warrant_id: warrantId,
+              warrant_path: warrantPath,
+              run_id: warrantRun,
+              scope: [warrantScope],
+              not_before_ms: nowMs,
+              expiry_ms: nowMs + 3600000,
+              network_calls: 0
+            })
+          : warrantText;
+      return {
+        ok: true,
+        subcommand: 'warrant',
+        output: warrantOut,
+        exitCode: 0,
+        announcement: 'ord proof warrant preview exited 0 for ' + warrantId + ' (static preview).',
+        isError: false
+      };
+    }
+
+    var protectOutPath = getFlagValue(parsed.restArgs, '--out') || getFlagValue(parsed.restArgs, '--output') || targetPath;
+    var protectText =
+      'repo: ' +
+      repoLabel +
+      ' | proof protect (static preview, no cryptographic signing): planned protected proof composition for ' +
+      protectOutPath +
+      ' (format: pqvcs/change-proof/v2, 0 network calls).';
+    var protectOut =
+      parsed.json && env && typeof env.cliEnvelope === 'function'
+        ? env.cliEnvelope('proof protect', {
+            preview: true,
+            signed: false,
+            proof_path: protectOutPath,
+            format: 'pqvcs/change-proof/v2',
+            witness_quorum: 'preview_only',
+            network_calls: 0
+          })
+        : protectText;
+    return {
+      ok: true,
+      subcommand: 'protect',
+      output: protectOut,
+      exitCode: 0,
+      announcement: 'ord proof protect preview exited 0 for ' + protectOutPath + ' (static preview).',
+      isError: false
     };
   }
 
@@ -282,15 +689,20 @@
     PCC_MAX_MIB: PCC_MAX_MIB,
     DEFAULT_TRUST_ANCHORS: DEFAULT_TRUST_ANCHORS,
     DEFAULT_EVALUATION_TIME: DEFAULT_EVALUATION_TIME,
+    PROOF_SUBCOMMANDS: PROOF_SUBCOMMANDS,
+    PROOF_USAGE_HINT: PROOF_USAGE_HINT,
     MISSING_TRUST_ANCHORS_HINT: MISSING_TRUST_ANCHORS_HINT,
     EMPTY_TRUST_ANCHORS_HINT: EMPTY_TRUST_ANCHORS_HINT,
     NEEDS_YES_HINT: NEEDS_YES_HINT,
     isWithinEnvelopeLimit: isWithinEnvelopeLimit,
     formatEnvelopeBoundsDetail: formatEnvelopeBoundsDetail,
+    formatWarrantWindowHint: formatWarrantWindowHint,
     isBundleWarranted: isBundleWarranted,
     resolveEvaluationTime: resolveEvaluationTime,
     buildProofVerifyCommand: buildProofVerifyCommand,
     validateProofVerifyInvocation: validateProofVerifyInvocation,
+    parseProofInvocation: parseProofInvocation,
+    dispatchProofCommand: dispatchProofCommand,
     buildUndoRunCommand: buildUndoRunCommand,
     evaluateUndoRunInvocation: evaluateUndoRunInvocation
   });

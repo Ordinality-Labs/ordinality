@@ -148,6 +148,7 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/python_imports" "$python" scripts/check-python-imports.py --receipt-path "$static_python_imports_receipt"
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py --receipt-path "$static_wildcard_receipt"
         bg_pool_launch "$worker_b_jobs" "$static_tmp/prototype_css_audit_tests" "$python" -m unittest docs/prototypes/test_prototype_css_audit.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/prototype_json_envelope_audit_tests" "$python" -m unittest docs/prototypes/test_prototype_json_envelope_audit.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/prototype_audit" "$python" docs/prototypes/prototype_audit.py --json
         bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_contract_audit" "$python" scripts/cli_contract_audit.py
         if [[ "$ci_static_scope_linux_rust" != "false" ]]; then
@@ -165,13 +166,14 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_mldsa_cfg" "$python" scripts/check-cli-mldsa-cfg.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/archive_bin_allowlist" "$python" scripts/check-archive-bin-allowlist.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/test_target_hygiene" "$python" scripts/check-test-target-hygiene.py
         if [[ "$ci_static_scope_linux_rust" != "false" ]]; then bg_pool_launch "$worker_b_jobs" "$static_tmp/firewall" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$firewall_bin" --metadata-path "$static_metadata_json" .; bg_pool_launch "$worker_b_jobs" "$static_tmp/feature_parity" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$python" scripts/check-feature-parity.py --metadata-path "$static_metadata_json"; bg_pool_launch "$worker_b_jobs" "$static_tmp/third_party_notice" "$python" scripts/update-third-party-notice.py --check; fi
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wire_m4" "$python" docs/m4/gen_wire_table.py --check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wire_m7" "$python" docs/m7/gen_wire_table.py --check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_docs" "$python" scripts/check-cli-docs-coverage.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/snapshot_drift" "$python" scripts/automation/stitch_snapshot.py check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/doc_honesty" "$python" -m unittest discover -s scripts -p 'test_doc_honesty.py'
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/static_guard_tests" "$python" -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py scripts/test_check_feature_parity.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/static_guard_tests" "$python" -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py scripts/test_check_feature_parity.py scripts/test_check_test_target_hygiene.py
         if [[ "$ci_static_scope_linux_rust" != "false" ]]; then bg_pool_launch "$worker_b_jobs" "$static_tmp/check_fmt_tests" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$python" -m unittest scripts/test_check_fmt.py; fi
         bg_pool_wait_all
         trap - EXIT INT TERM
@@ -234,6 +236,7 @@ if [[ -n "$ci_static" ]]; then
     flush_bg_step "python import hygiene check" "$static_tmp/python_imports" || bg_rc=$?
     flush_bg_step "CLI mldsa-context cfg guard" "$static_tmp/cli_mldsa_cfg" || bg_rc=$?
     flush_bg_step "archive binary allowlist" "$static_tmp/archive_bin_allowlist" || bg_rc=$?
+    flush_bg_step "test-target hygiene guard" "$static_tmp/test_target_hygiene" || bg_rc=$?
     flush_bg_step "file-size ratchet" "$static_tmp/file_size_ratchet" || bg_rc=$?
     flush_bg_step "visibility ratchet" "$static_tmp/visibility_ratchet" || bg_rc=$?
     if [[ "$ci_static_scope_linux_rust" != "false" ]]; then flush_bg_step "locked dependency qualification and build firewall" "$static_tmp/firewall" || bg_rc=$?; flush_bg_step "workspace feature parity" "$static_tmp/feature_parity" || bg_rc=$?; flush_bg_step "third-party NOTICE freshness" "$static_tmp/third_party_notice" || bg_rc=$?; fi
@@ -257,6 +260,7 @@ if [[ -n "$ci_static" ]]; then
     flush_bg_step "prototype suite audit" "$static_tmp/prototype_audit" || bg_rc=$?
     flush_bg_step "prototype audit unit tests" "$static_tmp/prototype_audit_tests" || bg_rc=$?
     flush_bg_step "prototype CSS audit unit tests" "$static_tmp/prototype_css_audit_tests" || bg_rc=$?
+    flush_bg_step "prototype JSON envelope audit unit tests" "$static_tmp/prototype_json_envelope_audit_tests" || bg_rc=$?
     flush_bg_step "experiment-2 harness self-test" "$static_tmp/experiment2" || bg_rc=$?
     if [[ "$onramp_launched" -eq 1 ]]; then
         flush_bg_step "signing action tests (default profile)" "$static_tmp/onramp_default" || bg_rc=$?
@@ -433,3 +437,4 @@ if [[ -n "$ci_shard" ]]; then
     printf '\033[32mLinux CI shard %s/%s checks passed.\033[0m\n' "$ci_shard" "$ci_shard_count"
     exit 0
 fi
+

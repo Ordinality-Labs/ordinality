@@ -335,10 +335,10 @@
                 '<button type="button" class="affected-file-row affected-file-btn" data-agent-stat-file="' +
                 escapeHtml(f.path) +
                 '">' +
-                '<span class="mono" style="font-size: 12px;">' +
+                '<span class="mono text-xs">' +
                 escapeHtml(f.path) +
                 '</span>' +
-                '<span class="mono text-muted" style="font-size: var(--text-xs);">' +
+                '<span class="mono text-muted text-xs">' +
                 escapeHtml(f.kind + ' (+' + f.added + ' -' + f.removed + ')') +
                 ' \u2192</span>' +
                 '</button>'
@@ -550,7 +550,7 @@
               '" aria-pressed="' +
               String(isEnabled) +
               '">' +
-              '<span class="mono" style="font-size: 12px;">' +
+              '<span class="mono text-xs">' +
               escapeHtml(rule.pattern) +
               '</span>' +
               '<span class="kv-control-group">' +
@@ -813,7 +813,7 @@
               '" aria-pressed="' +
               String(isActive) +
               '">' +
-              '<span class="mono" style="font-size: 12px;">' +
+              '<span class="mono text-xs">' +
               escapeHtml(b.name) +
               '</span>' +
               '<span class="badge badge-accent">' +
@@ -853,12 +853,12 @@
             '<button type="button" class="affected-file-row affected-file-btn" data-opdiff-blame-path="' +
             escapeHtml(s.path) +
             '">' +
-            '<span class="mono" style="font-size: 12px;"><strong class="text-accent">' +
+            '<span class="mono text-xs"><strong class="text-accent">' +
             escapeHtml(s.code) +
             '</strong> ' +
             escapeHtml(s.path) +
             '</span>' +
-            '<span class="mono text-muted" style="font-size: var(--text-xs);">' +
+            '<span class="mono text-muted text-xs">' +
             escapeHtml(s.status) +
             ' \u2192</span>' +
             '</button>'

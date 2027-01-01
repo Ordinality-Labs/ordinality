@@ -232,6 +232,12 @@ impl clap::Args for BranchSetArgs {
                 .long("force")
                 .help("Move an existing branch with the same name"),
         );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("dry_run")
+                .short('n')
+                .long("dry-run")
+                .help("Preview the branch update without modifying repository state"),
+        );
         cmd
     }
 
@@ -250,6 +256,7 @@ impl clap::FromArgMatches for BranchSetArgs {
             name: pqvcs_cli_runtime::cli_args::take_req(matches, "name")?,
             revision: pqvcs_cli_runtime::cli_args::take_opt(matches, "revision")?,
             force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
         })
     }
 
@@ -269,6 +276,12 @@ impl clap::Args for BranchRenameArgs {
                 .help("New branch name (when renaming a named branch)"),
         );
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("force").short('f').long("force").help("Overwrite an existing target branch or rename a branch checked out in another workspace"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("dry_run")
+                .short('n')
+                .long("dry-run")
+                .help("Preview the branch rename without modifying repository state"),
+        );
         cmd
     }
 
@@ -287,6 +300,7 @@ impl clap::FromArgMatches for BranchRenameArgs {
             first: pqvcs_cli_runtime::cli_args::take_req(matches, "first")?,
             second: pqvcs_cli_runtime::cli_args::take_opt(matches, "second")?,
             force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
         })
     }
 
@@ -380,6 +394,12 @@ impl clap::Args for BranchDeleteArgs {
                 .long("force")
                 .help("Allow deleting the currently active branch (detaches local HEAD)"),
         );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("dry_run")
+                .short('n')
+                .long("dry-run")
+                .help("Preview the branch deletion without modifying repository state"),
+        );
         cmd
     }
 
@@ -397,6 +417,7 @@ impl clap::FromArgMatches for BranchDeleteArgs {
         Ok(Self {
             name: pqvcs_cli_runtime::cli_args::take_req(matches, "name")?,
             force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
         })
     }
 

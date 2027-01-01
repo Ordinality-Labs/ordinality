@@ -1,9 +1,12 @@
-use super::{status_to_writer, CliError, ObjectId, Repo, StatusArgs};
+use super::{
+    status_to_writer, status_to_writer_with_escalation_hook, CliError, ObjectId, Repo, StatusArgs,
+};
 use crate::commands::bisect::BisectState;
 use crate::commands::RunContext;
 use crate::ops::test_support::{fixture, init, TestDir};
 use crate::repo::LockMode;
 use crate::term::Presentation;
+use pqvcs_cli_engine::wc::scan::{file_open_count, reset_file_open_count};
 use pqvcs_kernel::record::op_type;
 
 #[test]
@@ -38,13 +41,35 @@ fn default_status_on_clean_repo_succeeds_while_another_reader_holds_read_lock() 
     let _ = std::fs::remove_file(&lock_info);
     let _reader = Repo::open(&root, LockMode::Read).unwrap();
 
+    let loads_before = crate::ops::OpIndex::thread_full_index_load_count();
     let mut out = Vec::new();
     status_to_writer(&StatusArgs::default(), &ctx, &mut out).unwrap();
     let rendered = String::from_utf8(out).unwrap();
     assert!(rendered.contains("clean.txt"), "{rendered}");
+    assert_eq!(
+        crate::ops::OpIndex::thread_full_index_load_count(),
+        loads_before,
+        "clean --no-git default status must not hydrate LazyReadOnlyIndex::load_full"
+    );
     assert!(
         !lock_info.exists(),
         "clean default status must not acquire LockMode::Write or create .ord/lock.info"
+    );
+
+    let json_ctx = ctx.with_json(true);
+    let loads_before_json = crate::ops::OpIndex::thread_full_index_load_count();
+    let mut json_out = Vec::new();
+    status_to_writer(&StatusArgs::default(), &json_ctx, &mut json_out).unwrap();
+    let rendered_json = String::from_utf8(json_out).unwrap();
+    assert!(rendered_json.contains("clean.txt"), "{rendered_json}");
+    assert_eq!(
+        crate::ops::OpIndex::thread_full_index_load_count(),
+        loads_before_json,
+        "clean --no-git status --json must not hydrate LazyReadOnlyIndex::load_full"
+    );
+    assert!(
+        !lock_info.exists(),
+        "clean --no-git status --json must not acquire LockMode::Write or create .ord/lock.info"
     );
 
     let idx = crate::commands::open_index_read_only(&_reader).unwrap();
@@ -75,8 +100,14 @@ fn default_status_escalates_and_snapshots_dirty_working_copy() {
         .unwrap()
         .with_presentation(Presentation::plain())
         .with_key_store_dir(&key_store_path);
+    reset_file_open_count();
     let mut out = Vec::new();
     status_to_writer(&StatusArgs::default(), &ctx, &mut out).unwrap();
+    assert_eq!(
+        file_open_count(),
+        2,
+        "dirty working-copy escalation must reuse the read-only scan instead of rescanning"
+    );
     let rendered = String::from_utf8(out).unwrap();
     assert!(rendered.contains("tracked.txt"), "{rendered}");
     assert!(rendered.contains("added.txt"), "{rendered}");
@@ -88,6 +119,202 @@ fn default_status_escalates_and_snapshots_dirty_working_copy() {
         ops_before + 1,
         "dirty working copy must escalate to LockMode::Write and record a SNAPSHOT op"
     );
+    assert_eq!(idx.ops().last().unwrap().op_type, op_type::SNAPSHOT);
+}
+
+fn write_with_distinct_subsec_mtime(path: &std::path::Path, bytes: &[u8], prev_mtime: Option<u64>) {
+    for _ in 0..20 {
+        std::fs::write(path, bytes).unwrap();
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        let mtime = crate::wc::state::mtime_ns(&meta);
+        let distinct = prev_mtime.is_none_or(|prev| mtime != prev);
+        let subsec = !mtime.is_multiple_of(1_000_000_000);
+        if distinct && subsec {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+fn wait_past_racy_margin(path: &std::path::Path) {
+    let meta = std::fs::symlink_metadata(path).unwrap();
+    let mtime = crate::wc::state::mtime_ns(&meta);
+    let threshold_ns = match crate::wc::state::fingerprint_of_metadata(&meta) {
+        Some(crate::wc::state::WcFingerprint::Unix { ctime_ns, .. }) => {
+            crate::wc::state::unix_fingerprint_settled_threshold_ns(mtime, ctime_ns)
+        }
+        _ => mtime.checked_add(crate::wc::state::FAST_PATH_MARGIN_NS),
+    };
+    let Some(threshold_ns) = threshold_ns else {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        return;
+    };
+    loop {
+        let now_ms = u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis(),
+        )
+        .unwrap_or(u64::MAX);
+        if now_ms.saturating_mul(1_000_000) >= threshold_ns {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn default_status_touched_file_persists_wc_state_in_single_scan() {
+    let mut f = fixture();
+    init(&mut f);
+    let root = f.repo.root().to_path_buf();
+    let key_dir = TestDir::new();
+    let key_store_path = key_dir.0.join("keys");
+    let key_store = pqvcs_keystore::KeyStore::file(key_store_path.clone());
+    let verified = crate::keys::ensure_key_store_outside_repo(&root, &key_store).unwrap();
+
+    let tracked = root.join("tracked.txt");
+    let untouched = root.join("untouched.txt");
+    write_with_distinct_subsec_mtime(&tracked, b"v1\n", None);
+    write_with_distinct_subsec_mtime(&untouched, b"keep\n", None);
+    let _ = crate::commands::prepare_for_status(&f.repo, &mut f.idx, &f.device, &verified).unwrap();
+    let ops_before = f.idx.ops().len();
+    drop(f.idx);
+    drop(f.repo);
+
+    // Settle wc-state so untouched.txt is fresh on disk.
+    wait_past_racy_margin(&tracked);
+    wait_past_racy_margin(&untouched);
+    let ctx = RunContext::resolve_from(&root, &[], None)
+        .unwrap()
+        .with_presentation(Presentation::plain())
+        .with_key_store_dir(&key_store_path);
+    let mut warmup = Vec::new();
+    status_to_writer(&StatusArgs::default(), &ctx, &mut warmup).unwrap();
+
+    // Rewrite tracked.txt with identical contents and a distinct mtime, then
+    // settle past the racy margin before scanning so the single-pass status
+    // scan persists a fresh wc-state entry for tracked.txt.
+    let prev_mtime = crate::wc::state::mtime_ns(&std::fs::symlink_metadata(&tracked).unwrap());
+    write_with_distinct_subsec_mtime(&tracked, b"v1\n", Some(prev_mtime));
+    wait_past_racy_margin(&tracked);
+
+    reset_file_open_count();
+    let mut out = Vec::new();
+    status_to_writer(&StatusArgs::default(), &ctx, &mut out).unwrap();
+    assert_eq!(
+        file_open_count(),
+        1,
+        "touched clean file must persist wc-state in a single scan pass"
+    );
+    let rendered = String::from_utf8(out).unwrap();
+    assert!(rendered.contains("tracked.txt"), "{rendered}");
+
+    // No SNAPSHOT op was appended, and because tracked.txt was already past
+    // the racy margin when persisted, a subsequent clean status stays on the
+    // read-only fast path with zero file opens.
+    let lock_info = root.join(".ord").join("lock.info");
+    let _ = std::fs::remove_file(&lock_info);
+    let reader = Repo::open(&root, LockMode::Read).unwrap();
+    let idx = crate::commands::open_index_read_only(&reader).unwrap();
+    assert_eq!(idx.ops().len(), ops_before);
+
+    reset_file_open_count();
+    let mut clean_out = Vec::new();
+    status_to_writer(&StatusArgs::default(), &ctx, &mut clean_out).unwrap();
+    assert_eq!(file_open_count(), 0);
+    assert!(
+        !lock_info.exists(),
+        "settled clean status after touched refresh must stay read-only"
+    );
+}
+
+#[test]
+fn default_status_escalation_falls_back_when_concurrent_writer_advances_oplog() {
+    let mut f = fixture();
+    init(&mut f);
+    let root = f.repo.root().to_path_buf();
+    let key_dir = TestDir::new();
+    let key_store_path = key_dir.0.join("keys");
+    let key_store = pqvcs_keystore::KeyStore::file(key_store_path.clone());
+    let verified = crate::keys::ensure_key_store_outside_repo(&root, &key_store).unwrap();
+
+    std::fs::write(root.join("tracked.txt"), b"v1\n").unwrap();
+    let _ = crate::commands::prepare_for_status(&f.repo, &mut f.idx, &f.device, &verified).unwrap();
+    let ops_before = f.idx.ops().len();
+    drop(f.idx);
+    drop(f.repo);
+
+    std::fs::write(root.join("tracked.txt"), b"v2\n").unwrap();
+    let ctx = RunContext::resolve_from(&root, &[], None)
+        .unwrap()
+        .with_presentation(Presentation::plain())
+        .with_key_store_dir(&key_store_path);
+
+    reset_file_open_count();
+    let mut out = Vec::new();
+    status_to_writer_with_escalation_hook(&StatusArgs::default(), &ctx, &mut out, || {
+        // Simulate another `ord` command mutating the repo between LockMode::Read
+        // and LockMode::Write.
+        std::fs::write(root.join("concurrent.txt"), b"from-writer\n").unwrap();
+        let writer = Repo::open(&root, LockMode::Write).unwrap();
+        let (mut idx, _) = crate::ops::OpIndex::open(&writer).unwrap();
+        let _ =
+            crate::commands::prepare_for_status(&writer, &mut idx, &f.device, &verified).unwrap();
+    })
+    .unwrap();
+    let rendered = String::from_utf8(out).unwrap();
+    assert!(rendered.contains("tracked.txt"), "{rendered}");
+    assert!(rendered.contains("concurrent.txt"), "{rendered}");
+
+    let reader = Repo::open(&root, LockMode::Read).unwrap();
+    let idx = crate::commands::open_index_read_only(&reader).unwrap();
+    assert_eq!(idx.ops().len(), ops_before + 1);
+    assert_eq!(idx.ops().last().unwrap().op_type, op_type::SNAPSHOT);
+}
+
+#[test]
+fn default_status_escalation_falls_back_when_wc_state_stamp_changes() {
+    let mut f = fixture();
+    init(&mut f);
+    let root = f.repo.root().to_path_buf();
+    let key_dir = TestDir::new();
+    let key_store_path = key_dir.0.join("keys");
+    let key_store = pqvcs_keystore::KeyStore::file(key_store_path.clone());
+    let verified = crate::keys::ensure_key_store_outside_repo(&root, &key_store).unwrap();
+
+    std::fs::write(root.join("tracked.txt"), b"v1\n").unwrap();
+    let _ = crate::commands::prepare_for_status(&f.repo, &mut f.idx, &f.device, &verified).unwrap();
+    let ops_before = f.idx.ops().len();
+    drop(f.idx);
+    drop(f.repo);
+
+    std::fs::write(root.join("tracked.txt"), b"v2\n").unwrap();
+    let ctx = RunContext::resolve_from(&root, &[], None)
+        .unwrap()
+        .with_presentation(Presentation::plain())
+        .with_key_store_dir(&key_store_path);
+
+    reset_file_open_count();
+    let mut out = Vec::new();
+    status_to_writer_with_escalation_hook(&StatusArgs::default(), &ctx, &mut out, || {
+        // Modify .ord/wc-state between LockMode::Read and LockMode::Write
+        // without advancing the oplog.
+        let _ = std::fs::remove_file(root.join(".ord").join("wc-state"));
+        let _ = std::fs::remove_file(root.join(".ord").join("wc-state.journal"));
+    })
+    .unwrap();
+    assert!(
+        file_open_count() >= 2,
+        "changing .ord/wc-state stamp between locks must invalidate the staged scan and rescan"
+    );
+    let rendered = String::from_utf8(out).unwrap();
+    assert!(rendered.contains("tracked.txt"), "{rendered}");
+
+    let reader = Repo::open(&root, LockMode::Read).unwrap();
+    let idx = crate::commands::open_index_read_only(&reader).unwrap();
+    assert_eq!(idx.ops().len(), ops_before + 1);
     assert_eq!(idx.ops().last().unwrap().op_type, op_type::SNAPSHOT);
 }
 
@@ -295,4 +522,63 @@ fn default_status_escalates_for_uncheckpointed_incomplete_trailing_snapshot() {
         sidecar_exists,
         "uncheckpointed incomplete trailing snapshot must escalate and write oplog.discarded-* sidecar"
     );
+}
+
+#[test]
+fn secondary_workspace_on_colocated_primary_selects_write_up_front_unless_bisect_active() {
+    let mut f = fixture();
+    init(&mut f);
+    let primary_root = f.repo.root().to_path_buf();
+    let primary_dir = f.repo.dir().to_path_buf();
+    let current_view_id = f.idx.current_view().unwrap().clone();
+    let view = crate::helpers::load_view(f.repo.store(), &current_view_id).unwrap();
+    let initial_rev = f.repo.workspace_working_copy(&view).unwrap().clone();
+    drop(f.idx);
+    drop(f.repo);
+
+    // Mark the primary repository as colocated by creating `<primary_dir>/git/config`.
+    let git_dir = primary_dir.join("git");
+    std::fs::create_dir_all(&git_dir).unwrap();
+    std::fs::write(git_dir.join("config"), b"object_format = sha1\n").unwrap();
+
+    // Create a secondary workspace linked to the colocated primary repository.
+    let ws_parent = TestDir::new();
+    let ws_root = ws_parent.0.join("secondary-ws");
+    std::fs::create_dir_all(&ws_root).unwrap();
+    let ws = Repo::init_secondary_workspace(&ws_root, "sec-colocated", &primary_dir, &initial_rev)
+        .unwrap();
+    let ws_dir = ws.workspace_dir().to_path_buf();
+    drop(ws);
+
+    let select_status_mode = |primary: &std::path::Path, workspace: &std::path::Path| {
+        let mut checked_non_colocated = false;
+        super::snapshot::select_status_lock_mode(primary, workspace, &mut checked_non_colocated)
+    };
+
+    // 1. Primary colocated repo selects LockMode::Write in one pass.
+    let primary_ctx = RunContext::resolve_from(&primary_root, &[], None).unwrap();
+    let primary_repo = primary_ctx
+        .open_repo_with_mode_selector(select_status_mode)
+        .unwrap();
+    assert_eq!(primary_repo.lock_mode(), LockMode::Write);
+    drop(primary_repo);
+
+    // 2. Secondary workspace linked to colocated primary selects LockMode::Write in one pass
+    //    using `<primary_dir>/git/config`.
+    let ws_ctx = RunContext::resolve_from(&ws_root, &[], None).unwrap();
+    let ws_repo = ws_ctx
+        .open_repo_with_mode_selector(select_status_mode)
+        .unwrap();
+    assert_eq!(ws_repo.lock_mode(), LockMode::Write);
+    assert_eq!(ws_repo.dir(), primary_dir.as_path());
+    assert_eq!(ws_repo.workspace_dir(), ws_dir.as_path());
+    drop(ws_repo);
+
+    // 3. When `<workspace_dir>/bisect-state.json` exists, the secondary workspace
+    //    still selects LockMode::Read before checking colocation.
+    std::fs::write(ws_dir.join("bisect-state.json"), b"{}").unwrap();
+    let ws_bisect_repo = ws_ctx
+        .open_repo_with_mode_selector(select_status_mode)
+        .unwrap();
+    assert_eq!(ws_bisect_repo.lock_mode(), LockMode::Read);
 }

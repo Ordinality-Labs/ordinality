@@ -16,12 +16,14 @@ use std::fmt;
 use aws_lc_rs::digest;
 
 use crate::publication_pair::{PublicationHead, PublicationPins};
-use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
 use pqvcs_server_foundation::config::{Profile, ProfileSet};
 use pqvcs_server_foundation::rec_codec::{
     put_b, put_u64, HashAlg, Reader, RecordError, RecordErrorKind, TypedId,
 };
-use pqvcs_server_foundation::storage::{PublishMode, PublishReceipt, StorageFs, StoragePath};
+use pqvcs_server_foundation::storage::{
+    CreateExclusiveOutcome, PublishMode, PublishReceipt, StorageFs, StoragePath,
+};
 use pqvcs_server_identity::checkpoint_v2::{self, CheckpointKind, CheckpointPin, CheckpointV2};
 use pqvcs_server_identity::identity_replay::KeyIdDerivation;
 use pqvcs_server_ops_core::envelope_v2::NativeHash;
@@ -569,7 +571,7 @@ impl<S: FloorStorageFs> WitnessQuorumPublisher<S> {
             return Err(WitnessQuorumError::HeadMismatch("treeRoot"));
         }
         self.check_monotonic(&state, &note, input.head)?;
-        let operators = self.verify_note_quorum(&note, input.signed_note, verifiers.notes)?;
+        let operators = verify_note_signers(&self.pins, &note, input.signed_note, verifiers.notes)?;
         let anchor = self.target(
             input.anchor_payload,
             &self.pins.publication.identity,
@@ -624,9 +626,14 @@ impl<S: FloorStorageFs> WitnessQuorumPublisher<S> {
             return Ok(WitnessQuorumOutcome::Duplicate(Box::new(response)));
         }
 
-        self.put_immutable(&note_path, input.signed_note)?;
         if let Some(bytes) = &strict_bundle {
-            self.put_immutable(&self.paths.strict_path(note.tree_size)?, bytes)?;
+            let strict_path = self.paths.strict_path(note.tree_size)?;
+            self.put_immutable_batch(&[
+                (&note_path, input.signed_note),
+                (&strict_path, bytes.as_slice()),
+            ])?;
+        } else {
+            self.put_immutable_batch(&[(&note_path, input.signed_note)])?;
         }
         let next = State {
             tree_size: note.tree_size,
@@ -668,54 +675,6 @@ impl<S: FloorStorageFs> WitnessQuorumPublisher<S> {
             return Err(WitnessQuorumError::MonotonicityViolation("strictPolicy"));
         }
         Ok(())
-    }
-
-    fn verify_note_quorum(
-        &self,
-        note: &ParsedPublicationNote,
-        signed_note: &[u8],
-        verifier: &dyn NoteSignatureVerifier,
-    ) -> Result<BTreeSet<[u8; 16]>, WitnessQuorumError> {
-        let Some(keys) = verifier.verify_note_signers(&note.note_text, signed_note) else {
-            return Err(WitnessQuorumError::SignatureUnavailable);
-        };
-        let mut seen_keys = BTreeSet::new();
-        for key in keys {
-            if !seen_keys.insert(key.clone()) {
-                return Err(WitnessQuorumError::InvalidNote("duplicateSignerKey"));
-            }
-            let known = key == self.pins.publisher_note_key
-                || self
-                    .pins
-                    .roster
-                    .operators
-                    .iter()
-                    .any(|operator| operator.note_keys.iter().any(|pinned| pinned == &key));
-            if !known {
-                return Err(WitnessQuorumError::UnknownSigner);
-            }
-        }
-        if !seen_keys.contains(&self.pins.publisher_note_key) {
-            return Err(WitnessQuorumError::InvalidNote("publisher"));
-        }
-        let mut operators = BTreeSet::new();
-        for operator in &self.pins.roster.operators {
-            if operator
-                .note_keys
-                .iter()
-                .all(|pinned| seen_keys.contains(pinned))
-            {
-                operators.insert(operator.id);
-            }
-        }
-        let seen = u64::try_from(operators.len()).unwrap_or(u64::MAX);
-        if seen < self.pins.roster.q {
-            return Err(WitnessQuorumError::QuorumNotMet {
-                required: self.pins.roster.q,
-                seen,
-            });
-        }
-        Ok(operators)
     }
 
     fn target(
@@ -804,18 +763,31 @@ impl<S: FloorStorageFs> WitnessQuorumPublisher<S> {
         Ok(receipt)
     }
 
-    fn put_immutable(
+    fn put_immutable_batch(
         &mut self,
-        path: &StoragePath,
-        bytes: &[u8],
+        items: &[(&StoragePath, &[u8])],
     ) -> Result<(), WitnessQuorumError> {
-        match self.storage.create_exclusive(path, bytes) {
-            Ok(()) | Err(StorageFailure::AlreadyExists) => {}
-            Err(error) => return Err(WitnessQuorumError::Storage(error)),
+        if items.is_empty() {
+            return Ok(());
         }
-        self.expect_exact(path, bytes)?;
+        let outcomes = self
+            .storage
+            .create_exclusive_batch(items)
+            .map_err(WitnessQuorumError::Storage)?;
+        if outcomes.len() != items.len() {
+            let err = BackendError::new(BackendErrorKind::ProtocolViolation);
+            return Err(WitnessQuorumError::Storage(StorageFailure::Backend(err)));
+        }
+        let mut parents = BTreeSet::new();
+        for ((path, bytes), outcome) in items.iter().zip(outcomes) {
+            if outcome == CreateExclusiveOutcome::AlreadyExists {
+                self.expect_exact(path, bytes)?;
+            }
+            parents.insert(path.parent());
+        }
+        let sync_paths: Vec<&StoragePath> = parents.iter().collect();
         self.storage
-            .sync_dir(&path.parent())
+            .sync_dirs(&sync_paths)
             .map_err(WitnessQuorumError::Storage)
     }
 

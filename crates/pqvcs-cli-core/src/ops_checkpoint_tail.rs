@@ -77,6 +77,14 @@ pub(crate) fn take_u8(cursor: &mut &[u8]) -> Option<u8> {
     take_bytes(cursor, 1)?.first().copied()
 }
 
+pub(crate) fn take_bool(cursor: &mut &[u8]) -> Option<bool> {
+    match take_u8(cursor)? {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
 pub(crate) fn take_u32(cursor: &mut &[u8]) -> Option<u32> {
     let bytes: [u8; 4] = take_bytes(cursor, 4)?.try_into().ok()?;
     Some(u32::from_le_bytes(bytes))

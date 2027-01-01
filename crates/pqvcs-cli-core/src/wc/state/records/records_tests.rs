@@ -184,3 +184,85 @@ fn portability_warnings_for_added_matches_full_scan_filtered() {
     assert_eq!(actual, expected);
     assert!(!actual.is_empty());
 }
+
+#[test]
+fn flat_entries_from_wc_records_preallocates_path_bytes() {
+    let mut records = WcRecords::new();
+    for i in 0..200usize {
+        let path = format!("dir_{:02}/sub_{:02}/file_{:03}.txt", i / 20, i % 5, i).into_bytes();
+        records.insert(path, rec((i % 250) as u8));
+    }
+    let live = records.live_path_bytes();
+    assert!(live > 4096);
+    let flat = FlatEntries::from_wc_records(&records);
+    assert_eq!(flat.len(), 200);
+    assert!(
+        flat.path_bytes_capacity() >= live,
+        "expected preallocated capacity >= {live}, got {}",
+        flat.path_bytes_capacity()
+    );
+}
+
+#[test]
+fn portability_warnings_for_added_from_records_matches_flat_across_deltas() {
+    use std::path::Path;
+
+    use crate::wc::portable::{
+        portability_warnings_for_added, portability_warnings_for_added_from_records,
+    };
+    use crate::wc::state::reason;
+
+    let mut records = WcRecords::new();
+    records.insert(b"dir/Readme.md".to_vec(), rec(1));
+    records.insert(b"dir/Old/only.txt".to_vec(), rec(2));
+    records.insert(b"dir/Part/a.txt".to_vec(), rec(3));
+    records.insert(b"dir/Part/b.txt".to_vec(), rec(4));
+    records.insert(
+        b"dir/Gone.txt".to_vec(),
+        WcRecord {
+            state: PathState::Pending {
+                wanted: None,
+                disk: ObjectId::of_encoded(HashAlgorithm::Sha384, &[90]),
+                reason: reason::IN_USE.to_vec(),
+            },
+            size: 0,
+            mtime_ns: 0,
+            fingerprint: None,
+        },
+    );
+
+    let mut delta: BTreeMap<Vec<u8>, Option<Entry>> = BTreeMap::new();
+    // Case clash with surviving sibling `dir/Readme.md`.
+    delta.insert(b"dir/readme.md".to_vec(), Some(entry(EntryKind::File, 10)));
+    // Full directory deletion of `dir/Old` + case-renamed `dir/old/new.txt` -> NO clash.
+    delta.insert(b"dir/Old/only.txt".to_vec(), None);
+    delta.insert(
+        b"dir/old/new.txt".to_vec(),
+        Some(entry(EntryKind::File, 11)),
+    );
+    // Partial deletion in `dir/Part` (`a.txt` deleted, `b.txt` survives) + `dir/part/c.txt` -> CLASH.
+    delta.insert(b"dir/Part/a.txt".to_vec(), None);
+    delta.insert(b"dir/part/c.txt".to_vec(), Some(entry(EntryKind::File, 12)));
+    // Pending removal `dir/Gone.txt` is not live -> `dir/gone.txt` has NO clash.
+    delta.insert(b"dir/gone.txt".to_vec(), Some(entry(EntryKind::File, 13)));
+    // Windows reserved name.
+    delta.insert(b"CON.txt".to_vec(), Some(entry(EntryKind::File, 14)));
+
+    let mut added: Vec<&[u8]> = vec![
+        b"CON.txt",
+        b"dir/gone.txt",
+        b"dir/old/new.txt",
+        b"dir/part/c.txt",
+        b"dir/readme.md",
+    ];
+    added.sort_unstable();
+
+    let root = Path::new("/tmp/repo");
+    let mut flat = FlatEntries::from_wc_records(&records);
+    flat.apply_entry_delta(&delta);
+
+    let expected = portability_warnings_for_added(root, &added, &flat);
+    let actual = portability_warnings_for_added_from_records(root, &added, &records, &delta);
+    assert_eq!(actual, expected);
+    assert_eq!(actual.len(), 3);
+}

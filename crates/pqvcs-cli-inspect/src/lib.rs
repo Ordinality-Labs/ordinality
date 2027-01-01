@@ -18,6 +18,8 @@
 #![warn(missing_docs, missing_debug_implementations)]
 
 pub mod commands;
+#[cfg(test)]
+mod manifest_conformance_tests;
 
 pub(crate) use pqvcs_cli_core::display;
 pub(crate) use pqvcs_cli_core::env;

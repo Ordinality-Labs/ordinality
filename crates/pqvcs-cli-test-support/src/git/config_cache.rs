@@ -138,6 +138,8 @@ pub fn rebase_config_cache_paths_with(
         }
     }
 
+    rebase_remote_urls(&mut cache.config, from_home, to_home);
+
     if !rebase_probe_executable(&mut cache) {
         return;
     }
@@ -234,6 +236,8 @@ pub(crate) fn rebase_moved_config_cache_paths(
         }
     }
 
+    rebase_remote_urls(&mut cache.config, from_home, to_home);
+
     let _ = write_cache(&cache_path, &cache);
 }
 
@@ -300,7 +304,42 @@ pub(crate) fn rebase_config_cache_in_place(from_dir: &Path, to_dir: &Path) {
         }
     }
 
+    rebase_remote_urls(&mut cache.config, from_dir, to_dir);
+
     let _ = write_cache(&cache_path, &cache);
+}
+
+fn rebase_remote_urls(config: &mut GitConfig, from_dir: &Path, to_dir: &Path) {
+    let from_slash = from_dir.to_string_lossy().replace('\\', "/");
+    let to_slash = to_dir.to_string_lossy().replace('\\', "/");
+    for map in [&mut config.remote_urls, &mut config.remote_push_urls] {
+        for value in map.values_mut() {
+            let Ok(text) = std::str::from_utf8(value) else {
+                continue;
+            };
+            let (prefix, rest) = if let Some(stripped) = text.strip_prefix("file:///") {
+                ("file:///", stripped)
+            } else if let Some(stripped) = text.strip_prefix("file://") {
+                ("file://", stripped)
+            } else {
+                ("", text)
+            };
+            let rest_slash = rest.replace('\\', "/");
+            let (target_from, target_to) = if prefix == "file:///" {
+                (
+                    from_slash.trim_start_matches('/'),
+                    to_slash.trim_start_matches('/'),
+                )
+            } else {
+                (from_slash.as_str(), to_slash.as_str())
+            };
+            if let Some(tail) = rest_slash.strip_prefix(target_from)
+                && (tail.is_empty() || tail.starts_with('/'))
+            {
+                *value = format!("{prefix}{target_to}{tail}").into_bytes();
+            }
+        }
+    }
 }
 
 fn rebase_work_or_home(

@@ -1,12 +1,19 @@
 //! Arena-backed flattened tree entries (`FlatEntries`).
 
 use std::borrow::Borrow;
+#[cfg(any(test, debug_assertions))]
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
 use super::{span_slice, ArenaIter, PathArenaMap, WcRecords};
 use crate::wc::state::Entry;
+
+#[cfg(any(test, debug_assertions))]
+thread_local! {
+    static FROM_WC_RECORDS_COUNT: Cell<usize> = const { Cell::new(0) };
+}
 
 /// Sorted map of `/`-separated tree paths to flattened [`Entry`] values backed
 /// by a contiguous path byte arena and sorted span vector.
@@ -27,8 +34,13 @@ impl FlatEntries {
     /// order, omitting [`crate::wc::state::PathState::Pending`] removals that
     /// have no tree entry (`wanted: None`).
     pub fn from_wc_records(records: &WcRecords) -> Self {
+        #[cfg(any(test, debug_assertions))]
+        FROM_WC_RECORDS_COUNT.with(|c| c.set(c.get().saturating_add(1)));
         let mut out = Self {
-            inner: PathArenaMap::with_capacity(records.len()),
+            inner: PathArenaMap::with_capacity_and_bytes(
+                records.len(),
+                records.inner.live_path_bytes,
+            ),
         };
         for (path, rec) in records.iter() {
             if let Some((kind, target)) = rec.state.entry_ref() {
@@ -42,6 +54,24 @@ impl FlatEntries {
             }
         }
         out
+    }
+
+    /// Number of [`Self::from_wc_records`] calls recorded since the last reset.
+    #[cfg(any(test, debug_assertions))]
+    pub fn from_wc_records_count() -> usize {
+        FROM_WC_RECORDS_COUNT.with(Cell::get)
+    }
+
+    /// Resets the [`Self::from_wc_records`] debug call counter to zero.
+    #[cfg(any(test, debug_assertions))]
+    pub fn reset_from_wc_records_count() {
+        FROM_WC_RECORDS_COUNT.with(|c| c.set(0));
+    }
+
+    /// Current allocated capacity of the contiguous path byte arena.
+    #[cfg(test)]
+    pub(crate) fn path_bytes_capacity(&self) -> usize {
+        self.inner.path_bytes.capacity()
     }
 
     /// Appends a `(path, entry)` pair during tree flattening. Call
@@ -212,5 +242,33 @@ impl From<BTreeMap<Vec<u8>, Entry>> for FlatEntries {
             out.inner.push_raw(&k, v);
         }
         out
+    }
+}
+
+impl<V> PathArenaMap<V> {
+    pub(super) fn with_capacity_and_bytes(capacity: usize, path_bytes_capacity: usize) -> Self {
+        Self {
+            path_bytes: Vec::with_capacity(path_bytes_capacity),
+            entries: Vec::with_capacity(capacity),
+            live_path_bytes: 0,
+        }
+    }
+}
+
+impl WcRecords {
+    /// Returns the first index in `start..end` whose path is not under `prefix/`.
+    pub(crate) fn partition_point_after_prefix(
+        &self,
+        prefix: &[u8],
+        start: usize,
+        end: usize,
+    ) -> usize {
+        self.inner.partition_point_after_prefix(prefix, start, end)
+    }
+
+    /// Total live path bytes currently stored in the arena.
+    #[cfg(test)]
+    pub(crate) fn live_path_bytes(&self) -> usize {
+        self.inner.live_path_bytes
     }
 }

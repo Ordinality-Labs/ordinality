@@ -135,7 +135,7 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         ),
         CliError::ProofNothingToCapture => CliDiagnostic::with_hint(
             "no uncommitted working-copy changes to include in proof",
-            "ord proof create captures uncommitted working-copy edits rather than already-saved revisions; edit a file in the working copy or run 'ord status' to check current changes",
+            "pass 'ord proof create --revision @-' to prove the latest saved change, edit a file in the working copy, or run 'ord status' to check current changes",
         ),
         CliError::AgentNoVerify => CliDiagnostic::with_hint(
             "refusing --no-verify during an agent run: repository hooks are mandatory for agents",

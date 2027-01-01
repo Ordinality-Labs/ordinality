@@ -733,3 +733,4 @@ fn tree_stats_index_v2_conflict_states_and_v1_degradation() {
 }
 
 mod dirty_keys_tests;
+mod stats_journal_tests;

@@ -553,20 +553,12 @@ pub(super) fn finalize_state_delta(
     let records_changed = !upserts.is_empty() || !deletes.is_empty();
     let gains_freshness = !records_changed && gains_freshness;
     let upserts_vec: Vec<(Vec<u8>, WcRecord)> = upserts.into_iter().collect();
-    if records_changed {
-        old_state.records.apply_delta(&upserts_vec, &deletes);
-    }
     let new_summary_flags = if new_base_tree.is_some() {
-        if !records_changed
-            && old_state.base_tree == new_base_tree
-            && old_state.has_empty_dirs() == has_empty_dirs
-            && old_state.has_extended_summary()
-        {
-            old_state.summary_flags
-        } else {
-            old_state.summary_flags_from_records(has_empty_dirs)
-        }
+        old_state.apply_delta_and_update_summary_flags(&upserts_vec, &deletes, has_empty_dirs)
     } else {
+        if records_changed {
+            old_state.records.apply_delta(&upserts_vec, &deletes);
+        }
         0
     };
     let new_base_tree_stats = new_base_tree.as_ref().and(new_base_tree_stats);

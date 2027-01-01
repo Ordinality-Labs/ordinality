@@ -67,6 +67,34 @@ class TrySimulatorAuditTests(unittest.TestCase):
             self.assertTrue(any("err_undo_missing" in e and "lowercase snake_case" in e for e in errors), errors)
             self.assertTrue(any("err_unsupported" in e and "lowercase snake_case" in e for e in errors), errors)
 
+    def test_rejects_drifted_status_undo_log_diff_patch_and_eval_time(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = Path(tmp) / "site"
+            shutil.copytree(
+                site_audit.SITE_DIR,
+                site_copy,
+                ignore=shutil.ignore_patterns("dist", "__pycache__", "*.pyc"),
+            )
+            engine_path = site_copy / "site-try-engine.js"
+            text = engine_path.read_text(encoding="utf-8")
+            drifted = (
+                text.replace("'evaluation-time', ", "", 1)
+                .replace("base.data.git = null;", "base.data.git.status = 'off';", 1)
+                .replace("if (includePatch) entry.patch = ch.diff || `+ (${ch.kind} ${ch.path})`;", "", 1)
+                .replace("trust: { status: 'untrusted', revocation_reason: null },", "", 1)
+                .replace("if (!hasDryRun && isJson && !hasYes) {", "if (false) {", 1)
+                .replace("base.data.op_id = appliedOpId;", "base.data.op_id = null;", 1)
+            )
+            self.assertNotEqual(text, drifted)
+            engine_path.write_text(drifted, encoding="utf-8")
+            errors = site_audit.audit_try_simulator_engine(site_copy, site_audit.REPO_ROOT)
+            self.assertTrue(any("status_standalone" in e and "git: null" in e for e in errors), errors)
+            self.assertTrue(any("diff_dirty" in e and "'patch'" in e for e in errors), errors)
+            self.assertTrue(any("log_revisions" in e and "'trust'" in e for e in errors), errors)
+            self.assertTrue(any("undo_needs_yes" in e for e in errors), errors)
+            self.assertTrue(any("undo_apply" in e and "'op_id'" in e for e in errors), errors)
+            self.assertTrue(any("parse_eval_time" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()
