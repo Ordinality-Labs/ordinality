@@ -13,8 +13,10 @@ from typing import Any
 
 try:
     from scripts.clap_manual_parser import extract_manual_args_long_flags as _extract_manual_args_long_flags
+    from scripts.cli_docs_hosted_checks import check_hosted_diagnostics_docs_parity, check_hosted_guide_subcommands_parity
 except ModuleNotFoundError:
     from clap_manual_parser import extract_manual_args_long_flags as _extract_manual_args_long_flags  # type: ignore[import-not-found,no-redef]
+    from cli_docs_hosted_checks import check_hosted_diagnostics_docs_parity, check_hosted_guide_subcommands_parity  # type: ignore[import-not-found,no-redef]
 
 _NEXT_H3_OR_HIGHER_RE = re.compile(r"^#{1,3}\s+", re.MULTILINE)
 _RUST_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
