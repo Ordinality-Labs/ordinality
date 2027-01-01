@@ -7,9 +7,9 @@ pub(super) const JS_VIEWS: &str = r##"
   const CTX = window.__ORD_CTX;
   if (!CTX) return;
   const {
-    DATA, CANDIDATES, GRAPH_EDGES, state, waveByCand,
-    escHtml, shortId, getPair, candidateMatchesSearch, pairMatchesFilters,
-    candidateMatchesClassFilter, getSortedCandidateIndices, renderAll, renderDetails
+    DATA, CANDIDATES, GRAPH_EDGES, state, waveByCand, splitsByCand,
+    escHtml, shortId, getPair, candidateMatchesSearch, cellMatchesFilters,
+    candidateMatchesClassFilter, getSortedCandidateIndices, renderAll, renderDetails, announce
   } = CTX;
 
   // =========================================================================
@@ -20,6 +20,18 @@ pub(super) const JS_VIEWS: &str = r##"
   const V_ROW_HDR = 156;
   const V_COL_HDR = 28;
   let vScrollBound = false;
+  let vCurrentOrder = [];
+
+  function vMetrics(zoom) {
+    const s = (zoom || 100) / 100;
+    return {
+      cell: Math.max(14, Math.round(V_CELL * s)),
+      rowHdr: Math.max(78, Math.round(V_ROW_HDR * s)),
+      colHdr: Math.max(14, Math.round(V_COL_HDR * s)),
+      fontSize: Math.max(9, Math.min(18, Math.round(11 * s))),
+      hdrFontSize: Math.max(9, Math.min(15, Math.round(10.5 * s)))
+    };
+  }
 
   function glyphInfo(pair, isSelf) {
     if (isSelf) return { ch: "-", cls: "g-self" };
@@ -75,6 +87,7 @@ pub(super) const JS_VIEWS: &str = r##"
 
       const rowLbl = document.createElement("button");
       rowLbl.type = "button";
+      rowLbl.setAttribute("data-row-cand", String(rIdx));
       rowLbl.className = "matrix-row-label" +
         (rIdx === selA ? " highlighted" : "") +
         (!candidateMatchesSearch(rIdx) ? " dimmed" : "");
@@ -93,7 +106,7 @@ pub(super) const JS_VIEWS: &str = r##"
         const g = glyphInfo(pair, isSelf);
         const isSelected = state.selection && state.selection.type === "pair" && state.selection.a === rIdx && state.selection.b === cIdx;
         const isCrosshair = !isSelected && (rIdx === selA || cIdx === selB);
-        const dimmed = !isSelf && !pairMatchesFilters(pair, rIdx, cIdx);
+        const dimmed = !cellMatchesFilters(pair, rIdx, cIdx, isSelf);
 
         const cell = document.createElement("button");
         cell.type = "button";
@@ -121,11 +134,128 @@ pub(super) const JS_VIEWS: &str = r##"
     stage.appendChild(card);
   }
 
+  function paintVirtualWindow() {
+    const shell = document.getElementById("vmatrix-shell");
+    const layer = document.getElementById("vmatrix-layer");
+    if (!shell || !layer) return;
+    const order = vCurrentOrder;
+    const n = order.length;
+    const m = vMetrics(state.zoom);
+    const selA = state.selection && state.selection.type === "pair" ? state.selection.a : state.selectedCandidate;
+    const selB = state.selection && state.selection.type === "pair" ? state.selection.b : state.selectedCandidate;
+    const scrollTop = shell.scrollTop;
+    const scrollLeft = shell.scrollLeft;
+    const viewW = shell.clientWidth || 860;
+    const viewH = shell.clientHeight || 580;
+
+    const rStart = Math.max(0, Math.floor((scrollTop - m.colHdr) / m.cell) - 1);
+    const rEnd = Math.min(n, Math.ceil((scrollTop + viewH - m.colHdr) / m.cell) + 1);
+    const cStart = Math.max(0, Math.floor((scrollLeft - m.rowHdr) / m.cell) - 1);
+    const cEnd = Math.min(n, Math.ceil((scrollLeft + viewW - m.rowHdr) / m.cell) + 1);
+
+    const frag = document.createDocumentFragment();
+
+    // Sticky top-left corner cell
+    const corner = document.createElement("div");
+    corner.className = "vmatrix-corner";
+    corner.style.left = scrollLeft + "px";
+    corner.style.top = scrollTop + "px";
+    corner.style.width = m.rowHdr + "px";
+    corner.style.height = m.colHdr + "px";
+    frag.appendChild(corner);
+
+    // Sticky column headers for visible columns
+    for (let ci = cStart; ci < cEnd; ci++) {
+      const cIdx = order[ci];
+      const colEl = document.createElement("button");
+      colEl.type = "button";
+      colEl.className = "vmatrix-hdr-col" +
+        (cIdx === selB ? " highlighted" : "") +
+        (!candidateMatchesSearch(cIdx) ? " dimmed" : "");
+      colEl.style.left = (m.rowHdr + ci * m.cell) + "px";
+      colEl.style.top = scrollTop + "px";
+      colEl.style.width = m.cell + "px";
+      colEl.style.height = m.colHdr + "px";
+      colEl.style.fontSize = m.hdrFontSize + "px";
+      colEl.textContent = String(cIdx + 1);
+      colEl.title = (cIdx + 1) + ": " + CANDIDATES[cIdx].label;
+      colEl.addEventListener("click", () => {
+        state.selectedCandidate = cIdx;
+        state.selection = { type: "candidate", idx: cIdx };
+        renderDetails();
+        paintVirtualWindow();
+      });
+      frag.appendChild(colEl);
+    }
+
+    // Sticky row headers + visible cells
+    for (let ri = rStart; ri < rEnd; ri++) {
+      const rIdx = order[ri];
+      const top = m.colHdr + ri * m.cell;
+      const rowEl = document.createElement("button");
+      rowEl.type = "button";
+      rowEl.className = "vmatrix-hdr-row" +
+        (rIdx === selA ? " highlighted" : "") +
+        (!candidateMatchesSearch(rIdx) ? " dimmed" : "");
+      rowEl.style.left = scrollLeft + "px";
+      rowEl.style.top = top + "px";
+      rowEl.style.width = m.rowHdr + "px";
+      rowEl.style.height = m.cell + "px";
+      rowEl.style.fontSize = m.hdrFontSize + "px";
+      rowEl.textContent = (rIdx + 1) + " " + CANDIDATES[rIdx].label;
+      rowEl.title = CANDIDATES[rIdx].label;
+      rowEl.addEventListener("click", () => {
+        state.selectedCandidate = rIdx;
+        state.selection = { type: "candidate", idx: rIdx };
+        renderDetails();
+        paintVirtualWindow();
+      });
+      frag.appendChild(rowEl);
+
+      for (let ci = cStart; ci < cEnd; ci++) {
+        const cIdx = order[ci];
+        const isSelf = rIdx === cIdx;
+        const pair = getPair(rIdx, cIdx);
+        const g = glyphInfo(pair, isSelf);
+        const isSelected = state.selection && state.selection.type === "pair" && state.selection.a === rIdx && state.selection.b === cIdx;
+        const isCrosshair = !isSelected && (rIdx === selA || cIdx === selB);
+        const dimmed = !cellMatchesFilters(pair, rIdx, cIdx, isSelf);
+
+        const cell = document.createElement("button");
+        cell.type = "button";
+        cell.disabled = isSelf;
+        cell.className = "vmatrix-cell" +
+          (isSelected ? " selected" : isCrosshair ? " crosshair" : "") +
+          (dimmed ? " dimmed" : "");
+        cell.style.left = (m.rowHdr + ci * m.cell) + "px";
+        cell.style.top = top + "px";
+        cell.style.width = m.cell + "px";
+        cell.style.height = m.cell + "px";
+        cell.style.fontSize = m.fontSize + "px";
+        cell.innerHTML = '<span class="' + g.cls + '">' + g.ch + '</span>';
+        if (!isSelf) {
+          cell.addEventListener("click", () => {
+            state.selectedCandidate = rIdx;
+            state.selection = { type: "pair", a: rIdx, b: cIdx };
+            renderDetails();
+            paintVirtualWindow();
+          });
+        }
+        frag.appendChild(cell);
+      }
+    }
+
+    layer.innerHTML = "";
+    layer.appendChild(frag);
+  }
+
   function renderVirtualMatrix(stage, order) {
     stage.classList.add("virtual-mode");
+    vCurrentOrder = order;
     const n = order.length;
-    const totalW = V_ROW_HDR + n * V_CELL;
-    const totalH = V_COL_HDR + n * V_CELL;
+    const m = vMetrics(state.zoom);
+    const totalW = m.rowHdr + n * m.cell;
+    const totalH = m.colHdr + n * m.cell;
 
     let shell = document.getElementById("vmatrix-shell");
     if (!shell) {
@@ -146,102 +276,8 @@ pub(super) const JS_VIEWS: &str = r##"
     }
 
     const spacer = document.getElementById("vmatrix-spacer");
-    const layer = document.getElementById("vmatrix-layer");
     spacer.style.width = totalW + "px";
     spacer.style.height = totalH + "px";
-
-    function paintWindow() {
-      const selA = state.selection && state.selection.type === "pair" ? state.selection.a : state.selectedCandidate;
-      const selB = state.selection && state.selection.type === "pair" ? state.selection.b : state.selectedCandidate;
-      const scrollTop = shell.scrollTop;
-      const scrollLeft = shell.scrollLeft;
-      const viewW = shell.clientWidth || 860;
-      const viewH = shell.clientHeight || 580;
-
-      const rStart = Math.max(0, Math.floor((scrollTop - V_COL_HDR) / V_CELL) - 1);
-      const rEnd = Math.min(n, Math.ceil((scrollTop + viewH - V_COL_HDR) / V_CELL) + 1);
-      const cStart = Math.max(0, Math.floor((scrollLeft - V_ROW_HDR) / V_CELL) - 1);
-      const cEnd = Math.min(n, Math.ceil((scrollLeft + viewW - V_ROW_HDR) / V_CELL) + 1);
-
-      const frag = document.createDocumentFragment();
-
-      // Sticky column headers for visible columns
-      for (let ci = cStart; ci < cEnd; ci++) {
-        const cIdx = order[ci];
-        const colEl = document.createElement("button");
-        colEl.type = "button";
-        colEl.className = "vmatrix-hdr-col" + (cIdx === selB ? " highlighted" : "");
-        colEl.style.left = (V_ROW_HDR + ci * V_CELL) + "px";
-        colEl.style.top = scrollTop + "px";
-        colEl.style.width = V_CELL + "px";
-        colEl.style.height = V_COL_HDR + "px";
-        colEl.textContent = String(cIdx + 1);
-        colEl.title = (cIdx + 1) + ": " + CANDIDATES[cIdx].label;
-        colEl.addEventListener("click", () => {
-          state.selectedCandidate = cIdx;
-          state.selection = { type: "candidate", idx: cIdx };
-          renderDetails();
-          paintWindow();
-        });
-        frag.appendChild(colEl);
-      }
-
-      // Sticky row headers + visible cells
-      for (let ri = rStart; ri < rEnd; ri++) {
-        const rIdx = order[ri];
-        const top = V_COL_HDR + ri * V_CELL;
-        const rowEl = document.createElement("button");
-        rowEl.type = "button";
-        rowEl.className = "vmatrix-hdr-row" + (rIdx === selA ? " highlighted" : "");
-        rowEl.style.left = scrollLeft + "px";
-        rowEl.style.top = top + "px";
-        rowEl.style.width = V_ROW_HDR + "px";
-        rowEl.style.height = V_CELL + "px";
-        rowEl.textContent = (rIdx + 1) + " " + CANDIDATES[rIdx].label;
-        rowEl.title = CANDIDATES[rIdx].label;
-        rowEl.addEventListener("click", () => {
-          state.selectedCandidate = rIdx;
-          state.selection = { type: "candidate", idx: rIdx };
-          renderDetails();
-          paintWindow();
-        });
-        frag.appendChild(rowEl);
-
-        for (let ci = cStart; ci < cEnd; ci++) {
-          const cIdx = order[ci];
-          const isSelf = rIdx === cIdx;
-          const pair = getPair(rIdx, cIdx);
-          const g = glyphInfo(pair, isSelf);
-          const isSelected = state.selection && state.selection.type === "pair" && state.selection.a === rIdx && state.selection.b === cIdx;
-          const isCrosshair = !isSelected && (rIdx === selA || cIdx === selB);
-          const dimmed = !isSelf && !pairMatchesFilters(pair, rIdx, cIdx);
-
-          const cell = document.createElement("button");
-          cell.type = "button";
-          cell.disabled = isSelf;
-          cell.className = "vmatrix-cell" +
-            (isSelected ? " selected" : isCrosshair ? " crosshair" : "") +
-            (dimmed ? " dimmed" : "");
-          cell.style.left = (V_ROW_HDR + ci * V_CELL) + "px";
-          cell.style.top = top + "px";
-          cell.style.width = V_CELL + "px";
-          cell.style.height = V_CELL + "px";
-          cell.innerHTML = '<span class="' + g.cls + '">' + g.ch + '</span>';
-          if (!isSelf) {
-            cell.addEventListener("click", () => {
-              state.selectedCandidate = rIdx;
-              state.selection = { type: "pair", a: rIdx, b: cIdx };
-              renderDetails();
-              paintWindow();
-            });
-          }
-          frag.appendChild(cell);
-        }
-      }
-
-      layer.innerHTML = "";
-      layer.appendChild(frag);
-    }
 
     if (!vScrollBound) {
       let raf = 0;
@@ -249,13 +285,43 @@ pub(super) const JS_VIEWS: &str = r##"
         if (raf) return;
         raf = requestAnimationFrame(() => {
           raf = 0;
-          paintWindow();
+          paintVirtualWindow();
         });
       });
       vScrollBound = true;
     }
-    paintWindow();
+    paintVirtualWindow();
   }
+
+  window.__ordZoomVirtualMatrix = function (prevZoom, nextZoom) {
+    const shell = document.getElementById("vmatrix-shell");
+    const spacer = document.getElementById("vmatrix-spacer");
+    if (!shell || !spacer || vCurrentOrder.length === 0) return;
+    const prev = vMetrics(prevZoom);
+    const next = vMetrics(nextZoom);
+    const n = vCurrentOrder.length;
+    const viewW = shell.clientWidth || 860;
+    const viewH = shell.clientHeight || 580;
+
+    const anchorCol = (shell.scrollLeft + Math.max(0, viewW - prev.rowHdr) / 2) / prev.cell;
+    const anchorRow = (shell.scrollTop + Math.max(0, viewH - prev.colHdr) / 2) / prev.cell;
+    const hadScrollX = shell.scrollLeft > 0;
+    const hadScrollY = shell.scrollTop > 0;
+
+    spacer.style.width = (next.rowHdr + n * next.cell) + "px";
+    spacer.style.height = (next.colHdr + n * next.cell) + "px";
+
+    if (hadScrollX) {
+      shell.scrollLeft = Math.max(0, Math.round(anchorCol * next.cell - Math.max(0, viewW - next.rowHdr) / 2));
+    }
+    if (hadScrollY) {
+      shell.scrollTop = Math.max(0, Math.round(anchorRow * next.cell - Math.max(0, viewH - next.colHdr) / 2));
+    }
+
+    const infoEl = document.getElementById("matrix-window-info");
+    if (infoEl) infoEl.textContent = "Windowed grid (" + n + " × " + n + ") · " + state.zoom + "%";
+    paintVirtualWindow();
+  };
 
   window.__ordRenderMatrix = function () {
     const stage = document.getElementById("matrix-stage");
@@ -267,7 +333,7 @@ pub(super) const JS_VIEWS: &str = r##"
     const order = getSortedCandidateIndices();
     const infoEl = document.getElementById("matrix-window-info");
     if (order.length > VIRTUAL_THRESHOLD) {
-      if (infoEl) infoEl.textContent = "Windowed grid (" + order.length + " × " + order.length + ")";
+      if (infoEl) infoEl.textContent = "Windowed grid (" + order.length + " × " + order.length + ") · " + state.zoom + "%";
       renderVirtualMatrix(stage, order);
     } else {
       if (infoEl) infoEl.textContent = order.length + " × " + order.length + " symmetric matrix";
@@ -279,7 +345,80 @@ pub(super) const JS_VIEWS: &str = r##"
   // 2. GRAPH VIEW (Interactive Inline SVG with Pan, Zoom, Neighborhood)
   // =========================================================================
   let graphBounds = { minX: 0, minY: 0, width: 800, height: 600 };
+  let graphPositions = [];
   let graphEventsBound = false;
+
+  function graphEdgeMatchesLegend(edge) {
+    const f = state.graphLegendFilter;
+    if (!f) return true;
+    if (f === "pair-conflict") return edge.kind === "pair-conflict" || edge.kind === "error";
+    if (f === "group-conflict") return edge.kind === "group-conflict";
+    if (f === "order-overlap") return edge.kind === "order-dependent-conflict" || edge.kind === "clean-overlap";
+    if (f === "order-effect") return edge.kind === "order-effect";
+    return true;
+  }
+
+  function exportGraphSvg() {
+    const svg = document.getElementById("rehearsal-svg");
+    if (!svg) return;
+    const svgNs = svg.namespaceURI;
+    const clone = svg.cloneNode(true);
+    clone.setAttribute("xmlns", svgNs);
+    const w = Math.max(1, Math.round(graphBounds.width));
+    const h = Math.max(1, Math.round(graphBounds.height));
+    clone.setAttribute("viewBox", "0 0 " + w + " " + h);
+    clone.setAttribute("width", String(w));
+    clone.setAttribute("height", String(h));
+    const world = clone.querySelector("#graph-world");
+    if (world) world.removeAttribute("transform");
+
+    const cs = window.getComputedStyle(document.documentElement);
+    const tok = name => (cs.getPropertyValue(name) || "").trim();
+    const css = [
+      ".g-edge{fill:none}",
+      ".g-edge.kind-pair-conflict{stroke:" + tok("--conflict") + ";stroke-width:2.2}",
+      ".g-edge.kind-group-conflict{stroke:" + tok("--conflict") + ";stroke-width:2.2;stroke-dasharray:6 3}",
+      ".g-edge.kind-order-dependent-conflict{stroke:" + tok("--overlap") + ";stroke-width:2.2;stroke-dasharray:5 3}",
+      ".g-edge.kind-order-effect{stroke:" + tok("--order-effect") + ";stroke-width:2;stroke-dasharray:2 3}",
+      ".g-edge.kind-clean-overlap{stroke:" + tok("--overlap") + ";stroke-width:1.5}",
+      ".g-edge.kind-error{stroke:" + tok("--conflict") + ";stroke-width:2;stroke-dasharray:2 2}",
+      ".g-edge.selected{stroke-width:3.6}.g-edge.dimmed{opacity:0.14}",
+      ".g-node-circle{stroke-width:2;fill:" + tok("--surface") + ";stroke:" + tok("--accent") + "}",
+      ".g-node.state-rehearsed .g-node-circle{stroke:" + tok("--ok") + "}",
+      ".g-node.state-conflicts-with-base .g-node-circle{fill:" + tok("--conflict-soft") + ";stroke:" + tok("--conflict") + "}",
+      ".g-node.state-unavailable .g-node-circle{fill:" + tok("--surface-subtle") + ";stroke:" + tok("--subtle-text") + ";stroke-dasharray:3 2}",
+      ".g-node.selected .g-node-circle{stroke:" + tok("--accent") + ";stroke-width:3.2;fill:" + tok("--accent-bg") + "}",
+      ".g-node.neighbor .g-node-circle{stroke-width:2.6}.g-node.dimmed{opacity:0.22}",
+      ".g-node-label{font-family:" + (tok("--mono") || "monospace") + ";font-size:11px;fill:" + tok("--text") + "}",
+      ".g-node-badge{font-family:" + (tok("--mono") || "monospace") + ";font-size:9.5px;fill:" + tok("--muted") + "}"
+    ].join("\n");
+
+    const styleEl = document.createElementNS(svgNs, "style");
+    styleEl.textContent = css;
+    const bgRect = document.createElementNS(svgNs, "rect");
+    bgRect.setAttribute("x", "0");
+    bgRect.setAttribute("y", "0");
+    bgRect.setAttribute("width", String(w));
+    bgRect.setAttribute("height", String(h));
+    bgRect.setAttribute("fill", tok("--bg") || "#ffffff");
+    const first = clone.firstChild;
+    clone.insertBefore(styleEl, first);
+    clone.insertBefore(bgRect, first);
+
+    const xml = new XMLSerializer().serializeToString(clone);
+    const blob = new Blob([xml], { type: "image/svg+xml;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const filename = "ordinality-rehearsal-graph.svg";
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+    announce("Downloaded " + filename);
+  }
+  window.__ordExportGraphSvg = exportGraphSvg;
 
   function applyGraphTransform() {
     const g = document.getElementById("graph-world");
@@ -343,6 +482,7 @@ pub(super) const JS_VIEWS: &str = r##"
     }
 
     const pos = computeGraphPositions();
+    graphPositions = pos;
     const selNode = (state.selection && state.selection.type === "candidate") ? state.selection.idx : null;
     const selEdge = (state.selection && state.selection.type === "edge") ? state.selection.edgeIdx : null;
     const neighbors = new Set();
@@ -357,6 +497,7 @@ pub(super) const JS_VIEWS: &str = r##"
       neighbors.add(GRAPH_EDGES[selEdge].b);
     }
 
+    const legendMatchedNodes = new Set();
     const parts = ['<svg id="rehearsal-svg" role="group" aria-label="Conflict graph"><g id="graph-world">'];
     // Edges first
     GRAPH_EDGES.forEach((e, eIdx) => {
@@ -364,10 +505,14 @@ pub(super) const JS_VIEWS: &str = r##"
       const pb = pos[e.b];
       if (!pa || !pb) return;
       const isConflictEdge = e.kind !== "clean-overlap";
-      let matchesFilter = true;
+      let matchesFilter = graphEdgeMatchesLegend(e);
       if (state.conflictOnly && !state.overlapOnly && !isConflictEdge) matchesFilter = false;
       if (state.overlapOnly && !state.conflictOnly && isConflictEdge) matchesFilter = false;
       const matchesSearch = !state.search || candidateMatchesSearch(e.a) || candidateMatchesSearch(e.b);
+      if (matchesFilter && matchesSearch) {
+        legendMatchedNodes.add(e.a);
+        legendMatchedNodes.add(e.b);
+      }
       const inNeighborhood = neighbors.size === 0 || (selEdge != null ? eIdx === selEdge : (e.a === selNode || e.b === selNode));
       const dimmed = !matchesFilter || !matchesSearch || !inNeighborhood;
       const cls = "g-edge kind-" + escHtml(e.kind) + (eIdx === selEdge ? " selected" : "") + (dimmed ? " dimmed" : "");
@@ -379,7 +524,8 @@ pub(super) const JS_VIEWS: &str = r##"
     const nodeR = CANDIDATES.length > 40 ? 11 : 18;
     CANDIDATES.forEach((c, idx) => {
       const p = pos[idx];
-      const matches = candidateMatchesSearch(idx) && candidateMatchesClassFilter(idx);
+      const matchesLegend = !state.graphLegendFilter || legendMatchedNodes.has(idx);
+      const matches = candidateMatchesSearch(idx) && candidateMatchesClassFilter(idx) && matchesLegend;
       const inNeighborhood = neighbors.size === 0 || neighbors.has(idx);
       const isSelected = idx === selNode;
       const dimmed = !matches || !inNeighborhood;
@@ -499,6 +645,7 @@ pub(super) const JS_VIEWS: &str = r##"
     parts.push('<span class="metric-chip">Excluded: <strong>' + (wp.excluded || []).length + '</strong></span>');
     parts.push('</div><p class="waves-note">' + escHtml(wp.rule) + ' &mdash; ' + escHtml(wp.note) + '</p></div>');
 
+    const wFilter = state.wavesLegendFilter;
     // Wave lanes
     if (wp.waves && wp.waves.length > 0) {
       parts.push('<div class="waves-grid">');
@@ -509,7 +656,11 @@ pub(super) const JS_VIEWS: &str = r##"
         for (const m of w.members || []) {
           const cand = CANDIDATES[m.index];
           const isSel = state.selection && state.selection.type === "candidate" && state.selection.idx === m.index;
-          const matches = candidateMatchesSearch(m.index) && candidateMatchesClassFilter(m.index);
+          let matchesWaveLegend = true;
+          if (wFilter === "verified") matchesWaveLegend = !!w.verified;
+          else if (wFilter === "split") matchesWaveLegend = splitsByCand.has(m.index);
+          else if (wFilter === "excluded") matchesWaveLegend = false;
+          const matches = candidateMatchesSearch(m.index) && candidateMatchesClassFilter(m.index) && matchesWaveLegend;
           parts.push('<button type="button" class="wave-member-btn' + (isSel ? ' selected' : '') + (!matches ? ' dimmed' : '') + '" data-cand="' + m.index + '">');
           parts.push('<span class="wave-member-name">' + escHtml(cand ? cand.label : ("#" + m.index)) + '</span>');
           parts.push('<span class="wave-member-exp">' + escHtml(m.explanation) + '</span>');
@@ -528,7 +679,8 @@ pub(super) const JS_VIEWS: &str = r##"
       for (const sp of wp.splits) {
         const cand = CANDIDATES[sp.moved_candidate];
         const paths = (sp.conflicts || []).map(c => c.path + " (" + c.kind + ")").join(", ");
-        parts.push('<button type="button" class="split-callout" data-cand="' + sp.moved_candidate + '">');
+        const splitDimmed = (wFilter && wFilter !== "split") || !candidateMatchesSearch(sp.moved_candidate);
+        parts.push('<button type="button" class="split-callout' + (splitDimmed ? ' dimmed' : '') + '" data-cand="' + sp.moved_candidate + '">');
         parts.push('<strong>Wave ' + sp.original_wave + ' &rarr; Wave ' + sp.into_wave + ': ' + escHtml(cand ? cand.label : ("#" + sp.moved_candidate)) + '</strong>');
         parts.push('<span>' + escHtml(sp.reason) + (paths ? ' · ' + escHtml(paths) : '') + '</span>');
         parts.push('</button>');
@@ -541,7 +693,8 @@ pub(super) const JS_VIEWS: &str = r##"
       parts.push('<div class="section-card"><h3>Excluded Candidates (' + wp.excluded.length + ')</h3><div class="callout-list">');
       for (const ex of wp.excluded) {
         const cand = CANDIDATES[ex.index];
-        parts.push('<button type="button" class="excluded-item" data-cand="' + ex.index + '">');
+        const exDimmed = (wFilter && wFilter !== "excluded") || !candidateMatchesSearch(ex.index);
+        parts.push('<button type="button" class="excluded-item' + (exDimmed ? ' dimmed' : '') + '" data-cand="' + ex.index + '">');
         parts.push('<span><strong>' + escHtml(cand ? cand.label : ("#" + ex.index)) + '</strong>' + (ex.reason ? ' &mdash; ' + escHtml(ex.reason) : '') + '</span>');
         parts.push('<span class="badge ' + escHtml(ex.state) + '">' + escHtml(ex.state) + '</span>');
         parts.push('</button>');
@@ -593,6 +746,37 @@ pub(super) const JS_VIEWS: &str = r##"
         renderAll();
       });
     });
+  };
+
+  window.__ordFocusCandidate = function (idx) {
+    if (state.mode === "matrix") {
+      const shell = document.getElementById("vmatrix-shell");
+      if (shell && vCurrentOrder.length > 0) {
+        const pos = vCurrentOrder.indexOf(idx);
+        if (pos >= 0) {
+          const m = vMetrics(state.zoom);
+          const targetTop = Math.max(0, m.colHdr + pos * m.cell - Math.max(0, (shell.clientHeight || 580) - m.colHdr) / 2);
+          shell.scrollTop = targetTop;
+          paintVirtualWindow();
+        }
+      } else {
+        const rowBtn = document.querySelector('.matrix-row-label[data-row-cand="' + idx + '"]');
+        if (rowBtn && rowBtn.scrollIntoView) rowBtn.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+    } else if (state.mode === "graph") {
+      const vp = document.getElementById("graph-viewport");
+      const p = graphPositions[idx];
+      if (vp && p) {
+        const vw = vp.clientWidth || 880;
+        const vh = vp.clientHeight || 600;
+        state.graphPanX = vw / 2 - p.x * state.graphScale;
+        state.graphPanY = vh / 2 - p.y * state.graphScale;
+        applyGraphTransform();
+      }
+    } else if (state.mode === "waves") {
+      const el = document.querySelector('#waves-scroll [data-cand="' + idx + '"]');
+      if (el && el.scrollIntoView) el.scrollIntoView({ block: "nearest" });
+    }
   };
 
   if (window.__ORD_BOOT) window.__ORD_BOOT();
