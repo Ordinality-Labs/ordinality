@@ -55,6 +55,8 @@ function sha256CspHash(content) {
   return `'sha256-${createHash('sha256').update(content).digest('base64')}'`;
 }
 
+export const SITE_LAYER_ORDER = '@layer site-base, control-states, site-overrides;';
+
 export function buildRouteStyles({
   tokensCss,
   controlStatesCss,
@@ -72,7 +74,7 @@ export function buildRouteStyles({
   const siteBaseCss = stripControlStatesImport(siteCssRaw);
   const wrap =
     wrapInlineStyle ??
-    (siteCss => `<style>${minifyCss(`${tokensCss}\n${controlStatesCss}\n${siteCss}`)}</style>`);
+    (siteCss => `<style>${minifyCss(`${SITE_LAYER_ORDER}\n${tokensCss}\n${controlStatesCss}\n${siteCss}`)}</style>`);
 
   const compileStyle = extraCss => {
     const tag = wrap(`${siteBaseCss}\n${stripControlStatesImport(extraCss)}`);

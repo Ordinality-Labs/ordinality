@@ -3,6 +3,7 @@
  * Strict flat zero-clutter aesthetic: zero gradients, zero shadows, zero animations.
  */
 
+@layer site-base {
 :root {
   --gutter: var(--space-6);
   --space: calc(var(--space-12) + var(--space-2));
@@ -765,3 +766,31 @@ p + .textlink { margin-top: var(--space-3) }
 .example .copy-status.is-error { color: var(--warn) }
 .example .try-run-status { margin-top: 0; min-height: 0; font: 500 var(--text-md)/1.4 var(--font-mono); color: var(--ink-secondary) }
 .example .try-run-status:not(:empty) { padding-top: var(--space-2) }
+}
+
+@layer site-overrides {
+.btn:not(.outline):hover:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--cobalt-hover);
+  border-color: var(--cobalt-hover);
+  color: var(--panel);
+}
+.btn:not(.outline):active:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--control-primary-active-bg);
+  border-color: var(--control-primary-active-bg);
+  color: var(--panel);
+}
+.switch button[aria-pressed="true"],
+.switch button[aria-selected="true"],
+.families button[aria-pressed="true"] {
+  background: var(--cobalt);
+  border-color: var(--cobalt);
+  color: var(--panel);
+  font-weight: 600;
+}
+.commands button[aria-pressed="true"] {
+  background: var(--cobalt-tint);
+  border-color: var(--cobalt);
+  color: var(--cobalt);
+  font-weight: 600;
+}
+}

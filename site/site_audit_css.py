@@ -387,3 +387,129 @@ def audit_control_border_contrast_check(site_dir: Path) -> list[str]:
             '.form-field input[type="number"]',
         ),
     )
+
+
+LAYERED_SITE_CSS_FILES: tuple[str, ...] = (
+    "site.css",
+    "site-sandbox.css",
+    "site-pages.css",
+    "site-try.css",
+    "site-chart.css",
+    "site-portal.css",
+)
+EXPECTED_LAYER_ORDER = "@layer site-base, control-states, site-overrides;"
+_ALLOWED_TOP_LEVEL_LAYERS = frozenset({"site-base", "site-overrides"})
+
+
+def _find_unlayered_top_level_headers(css_text: str) -> tuple[set[str], list[str]]:
+    """Return (declared_layer_blocks, unlayered_rule_headers) from top-level CSS."""
+    cleaned = re.sub(r"/\*.*?\*/", "", css_text, flags=re.DOTALL)
+    declared_layers: set[str] = set()
+    unlayered: list[str] = []
+    idx = 0
+    length = len(cleaned)
+    while idx < length:
+        while idx < length and cleaned[idx].isspace():
+            idx += 1
+        if idx >= length:
+            break
+        start = idx
+        in_quote: str | None = None
+        while idx < length:
+            ch = cleaned[idx]
+            if in_quote:
+                if ch == "\\" and idx + 1 < length:
+                    idx += 2
+                    continue
+                if ch == in_quote:
+                    in_quote = None
+                idx += 1
+                continue
+            if ch in ('"', "'"):
+                in_quote = ch
+                idx += 1
+                continue
+            if ch in ("{", ";"):
+                break
+            idx += 1
+        header = re.sub(r"\s+", " ", cleaned[start:idx]).strip()
+        if idx >= length:
+            if header:
+                unlayered.append(header[:80])
+            break
+        delim = cleaned[idx]
+        idx += 1
+        if delim == ";":
+            if header and not header.startswith("@layer "):
+                unlayered.append(header[:80])
+            continue
+        depth = 1
+        in_quote = None
+        while idx < length and depth > 0:
+            ch = cleaned[idx]
+            if in_quote:
+                if ch == "\\" and idx + 1 < length:
+                    idx += 2
+                    continue
+                if ch == in_quote:
+                    in_quote = None
+                idx += 1
+                continue
+            if ch in ('"', "'"):
+                in_quote = ch
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+            idx += 1
+        layer_match = re.fullmatch(r"@layer\s+([a-zA-Z0-9_-]+)", header)
+        if layer_match and layer_match.group(1) in _ALLOWED_TOP_LEVEL_LAYERS:
+            declared_layers.add(layer_match.group(1))
+        else:
+            unlayered.append(header[:80])
+    return declared_layers, unlayered
+
+
+def audit_css_layer_order(site_dir: Path) -> list[str]:
+    """Verify explicit @layer ordering so @layer control-states beats site-base rules."""
+    errors: list[str] = []
+    for builder_name in ("build_bundles.mjs", "build.mjs"):
+        builder_path = site_dir / builder_name
+        if not builder_path.is_file():
+            errors.append(f"missing site/{builder_name}")
+            continue
+        builder_text = builder_path.read_text(encoding="utf-8")
+        if EXPECTED_LAYER_ORDER not in builder_text:
+            errors.append(
+                f"site/{builder_name}: must declare explicit cascade order `{EXPECTED_LAYER_ORDER}`"
+            )
+
+    for css_name in LAYERED_SITE_CSS_FILES:
+        css_path = site_dir / css_name
+        if not css_path.is_file():
+            errors.append(f"missing site/{css_name}")
+            continue
+        css_text = css_path.read_text(encoding="utf-8")
+        declared_layers, unlayered = _find_unlayered_top_level_headers(css_text)
+        if "site-base" not in declared_layers:
+            errors.append(f"site/{css_name}: must wrap base styles inside `@layer site-base`")
+        for header in unlayered:
+            errors.append(
+                f"site/{css_name}: unlayered top-level CSS rule overrides `@layer control-states`: {header}"
+            )
+
+    pages_css_path = site_dir / "site-pages.css"
+    if pages_css_path.is_file():
+        pages_cleaned = re.sub(
+            r"/\*.*?\*/", "", pages_css_path.read_text(encoding="utf-8"), flags=re.DOTALL
+        )
+        for redundant in (
+            r"\.wb-views-cats\s+\.filter-btn\[aria-pressed=",
+            r"\.status-filter-cats\s+\.filter-btn\[aria-pressed=",
+        ):
+            if re.search(redundant, pages_cleaned):
+                errors.append(
+                    f"site/site-pages.css: redundant filter-btn [aria-pressed] override should be handled by `@layer control-states` ({redundant})"
+                )
+
+    return errors
