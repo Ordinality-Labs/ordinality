@@ -55,6 +55,7 @@ impl Action {
         Self::SearchNext,
         Self::SearchPrev,
         Self::OpenBlame,
+        Self::OpenDiff,
         Self::OpenEvolog,
         Self::ScrollLeft,
         Self::ScrollRight,
@@ -156,6 +157,7 @@ impl Action {
             Self::SearchNext => "search_next",
             Self::SearchPrev => "search_prev",
             Self::OpenBlame => "open_blame",
+            Self::OpenDiff => "open_diff",
             Self::OpenEvolog => "open_evolog",
             Self::ScrollLeft => "scroll_left",
             Self::ScrollRight => "scroll_right",
@@ -258,6 +260,7 @@ impl Action {
             Self::SearchNext => "Next Detail Search Match",
             Self::SearchPrev => "Previous Detail Search Match",
             Self::OpenBlame => "Open Blame for Selected File",
+            Self::OpenDiff => "Open Read-Only Diff (Oplog/Agents/Evolog)",
             Self::OpenEvolog => "Open Evolution Log for Revision",
             Self::ScrollLeft => "Scroll Code Left",
             Self::ScrollRight => "Scroll Code Right",
@@ -350,6 +353,7 @@ impl Action {
             }
             Self::Clean => "Status",
             Self::OpenEditor => "Status, Diff, Conflicts",
+            Self::OpenDiff => "Oplog, Agents, Evolog",
             Self::Restore => "Status, Diff",
             Self::Squash => "Log, Diff",
             Self::Split => "Status, Log, Diff",
@@ -444,6 +448,7 @@ impl Action {
             | Self::PageUp
             | Self::Activate
             | Self::OpenBlame
+            | Self::OpenDiff
             | Self::OpenEvolog => "Navigation & Tabs",
             Self::LogRevset
             | Self::Filter
