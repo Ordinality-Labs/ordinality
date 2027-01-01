@@ -246,15 +246,15 @@ const sandbox = {
 vm.runInNewContext(cliSrc, sandbox);
 
 const state = {
-  selectedKeyShortId: '8a1e4d90c3f2',
+  selectedKeyShortId: 'bbbbbbbbbbbb',
   selectedHostedPreset: 'strict-evidence',
   selectedHostedRelease: 'policy-release-v4-draft.rec',
   hostedDisabledItems: {},
   data: {
     keyTrustBlame: {
       keys: [
-        { short_id: '7f05f2e8812c', key_id: '7f05f2e8812c4a91', label: 'dev-device', active_device: true, trusted: true, revoked: false, scope: 'global' },
-        { short_id: '8a1e4d90c3f2', key_id: '8a1e4d90c3f29901', label: 'ci-signer', active_device: false, trusted: true, revoked: false, scope: 'local' }
+        { short_id: 'aaaaaaaaaaaa', key_id: 'aaaaaaaaaaaaaaaa', label: 'dev-device', active_device: true, trusted: true, revoked: false, scope: 'global' },
+        { short_id: 'bbbbbbbbbbbb', key_id: 'bbbbbbbbbbbbbbbb', label: 'ci-signer', active_device: false, trusted: true, revoked: false, scope: 'local' }
       ],
       blameFiles: {},
       provenanceByRevset: {}
@@ -280,11 +280,11 @@ const hostedExec = adapters['hosted-policy-gates'].execute;
 
 const cases = [
   ['key rotate', () => trustExec({ verb: 'key', args: ['rotate', '--label', 'dev-next'] })],
-  ['key revoke', () => trustExec({ verb: 'key', args: ['revoke', '8a1e4d90c3f2', '--reason', 'rotated'] })],
-  ['key label', () => trustExec({ verb: 'key', args: ['label', '8a1e4d90c3f2', '--label', 'ci-v2'] })],
+  ['key revoke', () => trustExec({ verb: 'key', args: ['revoke', 'bbbbbbbbbbbb', '--reason', 'rotated'] })],
+  ['key label', () => trustExec({ verb: 'key', args: ['label', 'bbbbbbbbbbbb', '--label', 'ci-v2'] })],
   ['key export', () => trustExec({ verb: 'key', args: ['export'] })],
-  ['key trust', () => trustExec({ verb: 'key', args: ['trust', '8a1e4d90c3f2', '--local', '--json'] })],
-  ['key untrust', () => trustExec({ verb: 'key', args: ['untrust', '8a1e4d90c3f2', '--json'] })],
+  ['key trust', () => trustExec({ verb: 'key', args: ['trust', 'bbbbbbbbbbbb', '--local', '--json'] })],
+  ['key untrust', () => trustExec({ verb: 'key', args: ['untrust', 'bbbbbbbbbbbb', '--json'] })],
   ['hosted enable-sync', () => hostedExec({ verb: 'hosted', args: ['enable-sync'] })],
   ['hosted disable-sync', () => hostedExec({ verb: 'hosted', args: ['disable-sync'] })],
   ['hosted enroll', () => hostedExec({ verb: 'hosted', args: ['enroll'] })],
