@@ -266,3 +266,76 @@ def copy_check_ps1(src_check_ps1: Path, dst_check_ps1: Path) -> None:
     src_dir = src_check_ps1.parent / "check_ps1"
     if src_dir.is_dir():
         shutil.copytree(src_dir, dst_check_ps1.parent / "check_ps1", dirs_exist_ok=True)
+
+
+def with_hook_git_env(env: dict[str, str], repo: Path) -> dict[str, str]:
+    env["GIT_DIR"] = str(repo / ".git")
+    env["GIT_WORK_TREE"] = str(repo)
+    env["GIT_INDEX_FILE"] = str(repo / ".git" / "index")
+    return env
+
+
+def read_ref_sha(repo: Path, ref: str = "HEAD") -> str:
+    git_dir, target = repo / ".git", ref
+    if target == "HEAD":
+        head = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
+        if head.startswith("ref: "):
+            target = head[5:].strip()
+        elif len(head) in (40, 64):
+            return head
+    if not target.startswith("refs/"):
+        target = f"refs/heads/{target}"
+    ref_path = git_dir / target
+    if ref_path.is_file():
+        return ref_path.read_text(encoding="utf-8").strip()
+    packed = git_dir / "packed-refs"
+    if packed.is_file():
+        for line in packed.read_text(encoding="utf-8").splitlines():
+            if line and not line.startswith(("#", "^")):
+                sha, _, name = line.partition(" ")
+                if name == target:
+                    return sha
+    return git(repo, "rev-parse", ref)
+
+
+def commit_files(repo: Path, files: dict[str, str], message: str, *, all_tracked: bool = False) -> str:
+    paths = list(files.keys())
+    for rel, content in files.items():
+        write_text(repo / rel, content)
+    if all_tracked and paths:
+        git(repo, "commit", "-m", message, "--", *paths)
+    else:
+        if paths:
+            git(repo, "add", *paths)
+        git(repo, "commit", "-m", message)
+    return read_ref_sha(repo)
+
+
+def fast_import_branches(
+    repo: Path,
+    specs: list[tuple[str, str, dict[str, str | None], str]],
+    *,
+    author_email: str = "12345+hook-test@users.noreply.github.com",
+) -> dict[str, str]:
+    chunks: list[bytes] = []
+    for branch, parent_sha, files, message in specs:
+        ref = branch if branch.startswith("refs/") else f"refs/heads/{branch}"
+        msg = message.encode("utf-8")
+        chunks.append(
+            f"reset {ref}\ncommit {ref}\ncommitter Hook Test <{author_email}> 1700000000 +0000\ndata {len(msg)}\n".encode("utf-8")
+            + msg
+            + b"\n"
+        )
+        if parent_sha:
+            chunks.append(f"from {parent_sha}\n".encode("utf-8"))
+        for rel, content in files.items():
+            if content is None:
+                chunks.append(f"D {rel}\n".encode("utf-8"))
+            else:
+                raw = content.encode("utf-8")
+                chunks.append(f"M 100644 inline {rel}\ndata {len(raw)}\n".encode("utf-8") + raw + b"\n")
+    chunks.append(b"done\n")
+    proc = subprocess.run(["git", "fast-import", "--quiet", "--done"], cwd=repo, input=b"".join(chunks), capture_output=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"git fast-import failed: {proc.stderr.decode('utf-8', 'replace')}")
+    return {branch: read_ref_sha(repo, branch) for branch, _, _, _ in specs}
