@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 'Skip Wrangler deployment and run offline validation plus live parity checks only'
+        description: 'Skip Wrangler deployment and run offline validation, pre-deploy readiness checks, and live parity checks only'
         required: false
         type: boolean
         default: false
@@ -83,44 +83,15 @@ jobs:
           npm --prefix .github/npm-tools ci --ignore-scripts
       - name: Build Cloudflare Worker bundle
         run: node site/build.mjs
-      - name: Deploy Worker with Wrangler
-        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+      - name: Generate Wrangler config and run pre-deploy readiness check
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_WORKER_NAME: ${{ vars.CLOUDFLARE_WORKER_NAME || 'ordinality-site' }}
           CLOUDFLARE_ROUTE_PATTERN: ${{ vars.CLOUDFLARE_ROUTE_PATTERN || '' }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
         run: |
           set -euo pipefail
-          missing_secrets=()
-          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
-            missing_secrets+=("CLOUDFLARE_API_TOKEN")
-          fi
-          if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
-            missing_secrets+=("CLOUDFLARE_ACCOUNT_ID")
-          fi
-          if [ "${#missing_secrets[@]}" -gt 0 ]; then
-            missing_list="${missing_secrets[*]}"
-            echo "ERROR: Missing required secret(s) in the production-site environment: ${missing_list}" >&2
-            echo "::error title=Missing production-site deployment secret(s)::Missing required secret(s) in the production-site environment: ${missing_list}. See site/README.md to configure the production-site environment."
-            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-              readme_ref="site/README.md"
-              if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_SHA:-}" ]; then
-                readme_ref="[\`site/README.md\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/site/README.md#production-site-github-environment-setup)"
-              fi
-              {
-                echo "## Site Deployment Blocked: Missing \`production-site\` Secret(s)"
-                echo ""
-                echo "Missing required secret(s) in the \`production-site\` GitHub Environment: \`${missing_list}\`."
-                echo ""
-                echo "### Remediation"
-                echo "1. Configure the \`production-site\` GitHub Environment (restricted to \`main\`) and add the missing secret(s) per ${readme_ref}."
-                echo "2. Scope the Cloudflare API token to Account **Workers Scripts: Edit** and Zone **Zone Routes: Edit** for \`ordinality.dev\`."
-                echo "3. Re-run \`.github/workflows/site-deploy.yml\` via **Actions -> Deploy Site Worker** (\`workflow_dispatch\` from \`main\` with \`dry_run: false\`) to deploy and verify live parity."
-              } >> "${GITHUB_STEP_SUMMARY}"
-            fi
-            exit 1
-          fi
           if [ ! -f site/dist/worker.mjs ] || [ ! -d site/dist/public ]; then
             echo "ERROR: site/dist/worker.mjs and site/dist/public/ must be built before deploying." >&2
             exit 1
@@ -140,6 +111,28 @@ jobs:
               }
             }, null, 2) + "\n");
           '
+          # Validates production-site credentials, wrangler whoami auth/scopes,
+          # site/dist/wrangler.json, and route pattern per site/README.md.
+          readiness_args=(
+            --wrangler-bin .github/npm-tools/node_modules/.bin/wrangler
+            --wrangler-config site/dist/wrangler.json
+            --dist-dir site/dist
+            --worker-name "${CLOUDFLARE_WORKER_NAME}"
+            --route-pattern "${CLOUDFLARE_ROUTE_PATTERN}"
+            --step-summary "${GITHUB_STEP_SUMMARY}"
+          )
+          if [ "${DRY_RUN}" = "true" ]; then
+            readiness_args+=(--dry-run)
+          fi
+          node site/deploy_readiness.mjs "${readiness_args[@]}"
+      - name: Deploy Worker with Wrangler
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ROUTE_PATTERN: ${{ vars.CLOUDFLARE_ROUTE_PATTERN || '' }}
+        run: |
+          set -euo pipefail
           deploy_args=(
             --config site/dist/wrangler.json
           )
