@@ -233,6 +233,39 @@
             stat: [
               { status: 'modified', path: 'src/auth/token.rs' },
               { status: 'added', path: 'src/auth/clock.rs' }
+            ],
+            patch: [
+              {
+                code: 'M',
+                path: 'src/auth/token.rs',
+                added: 4,
+                removed: 2,
+                hunk: '@@ -42,8 +42,10 @@ pub fn verify_ttl(claims: &Claims, now: Instant) -> Result<(), AuthError> {',
+                lines: [
+                  { type: 'ctx', text: '     let elapsed = now.duration_since(claims.issued_at);' },
+                  { type: 'del', text: '-    let max_ttl = claims.ttl_secs + 30;' },
+                  { type: 'del', text: '-    if elapsed.as_secs() > max_ttl {' },
+                  { type: 'add', text: '+    let leeway = crate::auth::clock::monotonic_leeway(claims.issuer);' },
+                  { type: 'add', text: '+    let max_ttl = claims.ttl_secs.saturating_add(leeway);' },
+                  { type: 'add', text: '+    if elapsed.as_secs() > max_ttl {' },
+                  { type: 'ctx', text: '         return Err(AuthError::TokenExpired);' },
+                  { type: 'ctx', text: '     }' }
+                ]
+              },
+              {
+                code: 'A',
+                path: 'src/auth/clock.rs',
+                added: 5,
+                removed: 0,
+                hunk: '@@ -0,0 +1,5 @@',
+                lines: [
+                  { type: 'add', text: '+pub const DEFAULT_LEEWAY_SECS: u64 = 15;' },
+                  { type: 'add', text: '+' },
+                  { type: 'add', text: '+pub fn monotonic_leeway(issuer: &str) -> u64 {' },
+                  { type: 'add', text: '+    if issuer.ends_with(".internal") { 5 } else { DEFAULT_LEEWAY_SECS }' },
+                  { type: 'add', text: '+}' }
+                ]
+              }
             ]
           },
           {
@@ -247,6 +280,23 @@
             is_working_copy: false,
             stat: [
               { status: 'modified', path: 'src/auth/token.rs' }
+            ],
+            patch: [
+              {
+                code: 'M',
+                path: 'src/auth/token.rs',
+                added: 2,
+                removed: 1,
+                hunk: '@@ -40,6 +40,7 @@ pub fn verify_ttl(claims: &Claims, now: Instant) -> Result<(), AuthError> {',
+                lines: [
+                  { type: 'ctx', text: '     let elapsed = now.duration_since(claims.issued_at);' },
+                  { type: 'del', text: '-    if elapsed.as_secs() > claims.ttl_secs {' },
+                  { type: 'add', text: '+    let max_ttl = claims.ttl_secs + 30;' },
+                  { type: 'add', text: '+    if elapsed.as_secs() > max_ttl {' },
+                  { type: 'ctx', text: '         return Err(AuthError::TokenExpired);' },
+                  { type: 'ctx', text: '     }' }
+                ]
+              }
             ]
           },
           {
@@ -261,6 +311,23 @@
             is_working_copy: false,
             stat: [
               { status: 'added', path: 'src/auth/token.rs' }
+            ],
+            patch: [
+              {
+                code: 'A',
+                path: 'src/auth/token.rs',
+                added: 6,
+                removed: 0,
+                hunk: '@@ -0,0 +1,6 @@',
+                lines: [
+                  { type: 'add', text: '+pub fn verify_ttl(claims: &Claims, now: Instant) -> Result<(), AuthError> {' },
+                  { type: 'add', text: '+    let elapsed = now.duration_since(claims.issued_at);' },
+                  { type: 'add', text: '+    if elapsed.as_secs() > claims.ttl_secs {' },
+                  { type: 'add', text: '+        return Err(AuthError::TokenExpired);' },
+                  { type: 'add', text: '+    }' },
+                  { type: 'add', text: '+    Ok(())' }
+                ]
+              }
             ]
           }
         ]
@@ -281,6 +348,31 @@
             stat: [
               { status: 'modified', path: 'src/auth/token.rs' },
               { status: 'modified', path: 'src/session/store.rs' }
+            ],
+            patch: [
+              {
+                code: 'M',
+                path: 'src/auth/token.rs',
+                added: 2,
+                removed: 1,
+                hunk: '@@ -40,5 +40,6 @@ pub fn verify_ttl(claims: &Claims, now: Instant) -> Result<(), AuthError> {',
+                lines: [
+                  { type: 'del', text: '-    if elapsed.as_secs() > claims.ttl_secs {' },
+                  { type: 'add', text: '+    let max_ttl = claims.ttl_secs.saturating_add(30);' },
+                  { type: 'add', text: '+    if elapsed.as_secs() > max_ttl {' }
+                ]
+              },
+              {
+                code: 'M',
+                path: 'src/session/store.rs',
+                added: 2,
+                removed: 1,
+                hunk: '@@ -108,4 +108,5 @@ pub fn validate_session(s: &Session, now: u64) -> bool {',
+                lines: [
+                  { type: 'del', text: '-    s.expires_at > now' },
+                  { type: 'add', text: '+    s.expires_at.saturating_add(30) >= now' }
+                ]
+              }
             ]
           },
           {
@@ -295,10 +387,90 @@
             is_working_copy: false,
             stat: [
               { status: 'modified', path: 'src/auth/token.rs' }
+            ],
+            patch: [
+              {
+                code: 'M',
+                path: 'src/auth/token.rs',
+                added: 1,
+                removed: 2,
+                hunk: '@@ -38,5 +38,4 @@ pub fn verify_ttl(claims: &Claims, now: Instant) -> Result<(), AuthError> {',
+                lines: [
+                  { type: 'del', text: '-    let skew = legacy_skew_secs();' },
+                  { type: 'del', text: '-    if elapsed.as_secs() > claims.ttl_secs + skew {' },
+                  { type: 'add', text: '+    if elapsed.as_secs() > claims.ttl_secs {' }
+                ]
+              }
             ]
           }
         ]
       }
+    },
+    interdiffs: {
+      'sha384:88c1e04d71a2..sha384:4091a8c2f3e1': [
+        {
+          code: 'M',
+          path: 'src/auth/token.rs',
+          added: 4,
+          removed: 2,
+          hunk: '@@ -42,8 +42,10 @@ pub fn verify_ttl(claims: &Claims, now: Instant) -> Result<(), AuthError> {',
+          lines: [
+            { type: 'ctx', text: '     let elapsed = now.duration_since(claims.issued_at);' },
+            { type: 'del', text: '-    let max_ttl = claims.ttl_secs + 30;' },
+            { type: 'del', text: '-    if elapsed.as_secs() > max_ttl {' },
+            { type: 'add', text: '+    let leeway = crate::auth::clock::monotonic_leeway(claims.issuer);' },
+            { type: 'add', text: '+    let max_ttl = claims.ttl_secs.saturating_add(leeway);' },
+            { type: 'add', text: '+    if elapsed.as_secs() > max_ttl {' },
+            { type: 'ctx', text: '         return Err(AuthError::TokenExpired);' },
+            { type: 'ctx', text: '     }' }
+          ]
+        },
+        {
+          code: 'A',
+          path: 'src/auth/clock.rs',
+          added: 5,
+          removed: 0,
+          hunk: '@@ -0,0 +1,5 @@',
+          lines: [
+            { type: 'add', text: '+pub const DEFAULT_LEEWAY_SECS: u64 = 15;' },
+            { type: 'add', text: '+' },
+            { type: 'add', text: '+pub fn monotonic_leeway(issuer: &str) -> u64 {' },
+            { type: 'add', text: '+    if issuer.ends_with(".internal") { 5 } else { DEFAULT_LEEWAY_SECS }' },
+            { type: 'add', text: '+}' }
+          ]
+        }
+      ],
+      'sha384:72b09f3e55c0..sha384:4091a8c2f3e1': [
+        {
+          code: 'M',
+          path: 'src/auth/token.rs',
+          added: 3,
+          removed: 1,
+          hunk: '@@ -40,6 +40,8 @@ pub fn verify_ttl(claims: &Claims, now: Instant) -> Result<(), AuthError> {',
+          lines: [
+            { type: 'ctx', text: '     let elapsed = now.duration_since(claims.issued_at);' },
+            { type: 'del', text: '-    if elapsed.as_secs() > claims.ttl_secs {' },
+            { type: 'add', text: '+    let leeway = crate::auth::clock::monotonic_leeway(claims.issuer);' },
+            { type: 'add', text: '+    let max_ttl = claims.ttl_secs.saturating_add(leeway);' },
+            { type: 'add', text: '+    if elapsed.as_secs() > max_ttl {' },
+            { type: 'ctx', text: '         return Err(AuthError::TokenExpired);' }
+          ]
+        },
+        {
+          code: 'A',
+          path: 'src/auth/clock.rs',
+          added: 5,
+          removed: 0,
+          hunk: '@@ -0,0 +1,5 @@',
+          lines: [
+            { type: 'add', text: '+pub const DEFAULT_LEEWAY_SECS: u64 = 15;' },
+            { type: 'add', text: '+' },
+            { type: 'add', text: '+pub fn monotonic_leeway(issuer: &str) -> u64 {' },
+            { type: 'add', text: '+    if issuer.ends_with(".internal") { 5 } else { DEFAULT_LEEWAY_SECS }' },
+            { type: 'add', text: '+}' }
+          ]
+        }
+      ]
     }
   }
   };

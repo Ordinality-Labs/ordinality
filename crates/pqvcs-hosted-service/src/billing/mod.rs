@@ -11,6 +11,8 @@
 
 mod gcs_store;
 mod http;
+mod journal;
+mod portal_token;
 mod service;
 mod store;
 mod stripe;
@@ -41,6 +43,10 @@ pub(crate) const DEFAULT_STRIPE_WEBHOOK_TOLERANCE_SECS: u64 = 300;
 pub(crate) const DEFAULT_PILOT_RATE_LIMIT_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// Default lifetime of a signed customer portal bearer session token (1 hour).
 pub(crate) const DEFAULT_PORTAL_TOKEN_TTL_SECS: u64 = 3600;
+/// Default number of appended journal records before compacting into a snapshot.
+pub(crate) const DEFAULT_JOURNAL_COMPACT_ENTRIES: usize = 1024;
+/// Default appended journal size in bytes (4 MiB) before compacting into a snapshot.
+pub(crate) const DEFAULT_JOURNAL_COMPACT_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Free/consumer email domains rejected for automated Pilot work-email issuance.
 const CONSUMER_EMAIL_DOMAINS: &[&str] = &[
@@ -81,6 +87,10 @@ pub struct BillingConfig {
     pub pilot_rate_limit_ms: u64,
     /// Portal session token TTL in seconds.
     pub portal_token_ttl_secs: u64,
+    /// Compact the sibling journal into an atomic snapshot after this many appended entries (`0` disables entry-count trigger).
+    pub journal_compact_entries: usize,
+    /// Compact the sibling journal into an atomic snapshot after this many appended bytes (`0` disables byte-size trigger).
+    pub journal_compact_bytes: u64,
 }
 
 impl BillingConfig {
@@ -100,6 +110,8 @@ impl BillingConfig {
             webhook_tolerance_secs: DEFAULT_STRIPE_WEBHOOK_TOLERANCE_SECS,
             pilot_rate_limit_ms: DEFAULT_PILOT_RATE_LIMIT_MS,
             portal_token_ttl_secs: DEFAULT_PORTAL_TOKEN_TTL_SECS,
+            journal_compact_entries: DEFAULT_JOURNAL_COMPACT_ENTRIES,
+            journal_compact_bytes: DEFAULT_JOURNAL_COMPACT_BYTES,
         }
     }
 }

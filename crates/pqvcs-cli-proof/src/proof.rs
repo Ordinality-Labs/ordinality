@@ -51,65 +51,14 @@ use crate::repo::Repo;
 use crate::wc::portable::NameFolding;
 use crate::wc::scan::{scan_revision, RevisionScan};
 use crate::wc::tree::{join, TreeBudget};
-use crate::CliError;
 use pqvcs_cli_git::bridge_context::{BridgeContext, BridgeContextGitExt};
 
 const DIGEST_LEN: usize = 48;
 const ZERO_DELEGATION: [u8; DIGEST_LEN] = [0; DIGEST_LEN];
 const GIT_CONVERSION: &[u8] = b"ord-git-sync/v1";
 
-/// A proof snapshot capture failure.
-#[derive(Debug, thiserror::Error)]
-pub enum ProofSnapshotError {
-    /// A repository, object or Git operation failed.
-    #[error(transparent)]
-    Cli(#[from] CliError),
-    /// Canonical PCC record construction failed closed.
-    #[error(transparent)]
-    Pcc(#[from] PccRefusal),
-    /// The scan contained no proposed change.
-    #[error("proof snapshot requires a changed working-copy scan")]
-    UnchangedScan,
-    /// The operation log has no current view.
-    #[error("proof snapshot requires an initialized operation log")]
-    NoCurrentView,
-    /// PCC evidence is fixed to SHA-384 object digests.
-    #[error("proof snapshot requires SHA-384 repository object IDs")]
-    UnsupportedHash,
-    /// A canonical object list repeated an object.
-    #[error("proof snapshot object list is not duplicate-free")]
-    DuplicateObject,
-    /// A canonical object list exceeds the PCC object bound.
-    #[error("proof snapshot object list exceeds the PCC object bound")]
-    TooManyObjects,
-    /// The changed-path list exceeds the PCC path bound.
-    #[error("proof snapshot path list exceeds the PCC path bound")]
-    TooManyPaths,
-    /// A changed path is not canonical repository-relative byte form.
-    #[error("proof snapshot changed path is not canonical repository-relative bytes: {0}")]
-    NonCanonicalChangedPath(&'static str),
-    /// Two distinct changed paths name the same entry under repository name folding.
-    #[error("proof snapshot changed paths collide under repository name normalization")]
-    NormalizationCollision,
-    /// The scan output does not decode to the expected tree.
-    #[error("working-copy scan output is internally inconsistent")]
-    InconsistentScan,
-    /// A colocated Git repository could not be observed.
-    #[error("colocated Git is unavailable: {0}")]
-    GitUnavailable(&'static str),
-    /// Live Git and the bridge disagree about the object format.
-    #[error("colocated Git object format differs from the bridge configuration")]
-    GitFormatMismatch,
-    /// Required post-acceptance Git publication evidence is absent.
-    #[error("colocated Git publication evidence is unavailable: {0}")]
-    GitPublicationUnavailable(&'static str),
-}
-
-impl From<KernelError> for ProofSnapshotError {
-    fn from(error: KernelError) -> Self {
-        Self::Cli(CliError::from(error))
-    }
-}
+mod error;
+pub use self::error::ProofSnapshotError;
 
 /// Authority scope identifiers supplied by the caller.
 ///
