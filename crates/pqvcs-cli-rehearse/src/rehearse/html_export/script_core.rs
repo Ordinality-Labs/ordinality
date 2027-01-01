@@ -154,28 +154,30 @@ pub(super) const JS_CORE: &str = r#"
   };
 
   // Pick a helpful initial selection
-  (function initSelection() {
-    if (CANDIDATES.length === 0) return;
-    if (state.mode === "matrix") {
+  function computeDefaultSelection(mode) {
+    if (CANDIDATES.length === 0) return { selection: null, selectedCandidate: null };
+    if (mode === "matrix") {
       const firstConflict = PAIRS.find(p => p.class === "conflict" || p.class === "error");
       const firstOverlap = PAIRS.find(p => p.class === "clean-overlap");
       const pick = firstConflict || firstOverlap || PAIRS[0];
       if (pick) {
-        state.selection = { type: "pair", a: pick.a, b: pick.b };
-        state.selectedCandidate = pick.a;
-      } else {
-        state.selection = { type: "candidate", idx: 0 };
-        state.selectedCandidate = 0;
+        return { selection: { type: "pair", a: pick.a, b: pick.b }, selectedCandidate: pick.a };
       }
-    } else if (DATA.waves && DATA.waves.waves && DATA.waves.waves.length > 0 && DATA.waves.waves[0].members.length > 0) {
-      const firstIdx = DATA.waves.waves[0].members[0].index;
-      state.selection = { type: "candidate", idx: firstIdx };
-      state.selectedCandidate = firstIdx;
-    } else {
-      state.selection = { type: "candidate", idx: 0 };
-      state.selectedCandidate = 0;
+      return { selection: { type: "candidate", idx: 0 }, selectedCandidate: 0 };
     }
-  })();
+    if (DATA.waves && DATA.waves.waves && DATA.waves.waves.length > 0 && DATA.waves.waves[0].members.length > 0) {
+      const firstIdx = DATA.waves.waves[0].members[0].index;
+      return { selection: { type: "candidate", idx: firstIdx }, selectedCandidate: firstIdx };
+    }
+    return { selection: { type: "candidate", idx: 0 }, selectedCandidate: 0 };
+  }
+
+  function initSelection() {
+    const def = computeDefaultSelection(state.mode);
+    state.selection = def.selection;
+    state.selectedCandidate = def.selectedCandidate;
+  }
+  initSelection();
 
   function candidateMatchesSearch(idx) {
     const q = state.search;
@@ -485,7 +487,7 @@ pub(super) const JS_CORE: &str = r#"
     }
   }
 
-  function switchMode(newMode) {
+  function switchMode(newMode, silent) {
     if (newMode === "waves" && (!IS_PLAN || !DATA.waves)) return;
     state.mode = newMode;
     document.querySelectorAll(".mode-tab").forEach(btn => {
@@ -504,7 +506,7 @@ pub(super) const JS_CORE: &str = r#"
     }
     updateLegend();
     renderAll();
-    announce("Switched to " + newMode + " mode");
+    if (!silent) announce("Switched to " + newMode + " mode");
   }
 
   function setZoom(next) {
@@ -528,12 +530,32 @@ pub(super) const JS_CORE: &str = r#"
     }
   }
 
+  let isHydratingHash = false;
+  function hashCtx() {
+    return {
+      hasWaves: Boolean(IS_PLAN && DATA.waves),
+      hasOverlapFilter: Boolean(document.getElementById("overlap-filter-btn")),
+      candidates: CANDIDATES,
+      graphEdges: GRAPH_EDGES,
+      groups: (DATA.groups && Array.isArray(DATA.groups.simulated)) ? DATA.groups.simulated : []
+    };
+  }
+  function readHashState() {
+    return window.__ordRehearseHash ? window.__ordRehearseHash.readHashState(hashCtx()) : null;
+  }
+  function writeHashState() {
+    if (isHydratingHash || !window.__ordRehearseHash) return;
+    const def = computeDefaultSelection(state.mode);
+    window.__ordRehearseHash.writeHashState(hashCtx(), state, def.selection);
+  }
+
   function renderAll() {
     updateMatchCount();
     if (state.mode === "matrix" && window.__ordRenderMatrix) window.__ordRenderMatrix();
     if (state.mode === "graph" && window.__ordRenderGraph) window.__ordRenderGraph();
     if (state.mode === "waves" && window.__ordRenderWaves) window.__ordRenderWaves();
     renderDetails();
+    writeHashState();
   }
 
   // Expose shared runtime for view renderers
@@ -651,19 +673,23 @@ pub(super) const JS_CORE: &str = r#"
   if (helpBtn) helpBtn.addEventListener("click", () => toggleHelp());
   if (helpClose) helpClose.addEventListener("click", () => toggleHelp(false));
 
+  function copyToClipboard(text, btn, statusMsg) {
+    if (window.__ordRehearseHash) window.__ordRehearseHash.copyToClipboard(text, btn, statusMsg, announce);
+  }
+
   const copyBtn = document.getElementById("copy-cli-btn");
   if (copyBtn) {
     copyBtn.addEventListener("click", () => {
       const cmd = (document.getElementById("cli-command") || {}).textContent || "";
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(cmd).catch(() => {});
-      }
-      copyBtn.textContent = "Copied";
-      copyBtn.classList.add("copied");
-      setTimeout(() => {
-        copyBtn.textContent = "Copy";
-        copyBtn.classList.remove("copied");
-      }, 1500);
+      copyToClipboard(cmd, copyBtn, "Rehearsal command copied to clipboard");
+    });
+  }
+
+  const copyLinkBtn = document.getElementById("copy-link-btn");
+  if (copyLinkBtn) {
+    copyLinkBtn.addEventListener("click", () => {
+      writeHashState();
+      copyToClipboard(window.location.href, copyLinkBtn, "Link copied to clipboard");
     });
   }
 
@@ -733,9 +759,38 @@ pub(super) const JS_CORE: &str = r#"
     }
   });
 
+  function hydrateFromHash() {
+    isHydratingHash = true;
+    try {
+      const h = readHashState();
+      if (h) {
+        state.mode = h.mode;
+        state.sortBy = h.sortBy;
+        state.search = h.search.toLowerCase();
+        state.conflictOnly = h.conflictOnly;
+        state.overlapOnly = h.overlapOnly;
+        if (searchInput) searchInput.value = h.search;
+        if (sortSelect) sortSelect.value = h.sortBy;
+        if (conflictBtn) conflictBtn.setAttribute("aria-pressed", state.conflictOnly ? "true" : "false");
+        if (overlapBtn) overlapBtn.setAttribute("aria-pressed", state.overlapOnly ? "true" : "false");
+        if (h.selection) {
+          state.selection = h.selection;
+          state.selectedCandidate = h.selectedCandidate;
+        } else {
+          initSelection();
+        }
+      }
+      switchMode(state.mode, true);
+    } finally {
+      isHydratingHash = false;
+    }
+  }
+
+  window.addEventListener("hashchange", hydrateFromHash);
+
   // Boot initial view once view scripts are loaded
   window.__ORD_BOOT = function () {
-    switchMode(state.mode);
+    hydrateFromHash();
   };
 })();
 "#;

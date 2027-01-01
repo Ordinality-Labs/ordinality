@@ -528,7 +528,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
   font-size: 11px; font-weight: 600; cursor: pointer; flex-shrink: 0;
 }
 .copy-btn:hover { background: var(--surface-subtle); }
-.copy-btn.copied { border-color: var(--ok); background: var(--ok-bg); color: var(--ok-fg); }
+.copy-btn.copied, .ctrl-btn.copied { border-color: var(--ok); background: var(--ok-bg); color: var(--ok-fg); }
 
 /* Shortcut Dialog & Empty State */
 .shortcut-guide {

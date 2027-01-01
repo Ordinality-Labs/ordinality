@@ -449,3 +449,60 @@ fn html_enforces_flat_cobalt_tokens_a11y_and_keyboard_controls() {
         "stylesheet must not contain CSS transitions"
     );
 }
+
+#[test]
+fn html_syncs_rehearsal_state_with_url_hash_and_exposes_copy_link() {
+    let plan = sample_plan_rehearsal();
+    let html1 = render_html(&plan);
+    let html2 = render_html(&plan);
+    assert_eq!(
+        html1, html2,
+        "rehearsal HTML output must remain deterministic"
+    );
+
+    assert!(
+        html1.contains(
+            "id=\"copy-link-btn\" type=\"button\" class=\"ctrl-btn\" title=\"Copy shareable link to current view\" aria-label=\"Copy link to current view\">Link</button>"
+        ),
+        "topbar must render #copy-link-btn .ctrl-btn"
+    );
+    assert!(
+        html1.contains(".copy-btn.copied, .ctrl-btn.copied"),
+        "stylesheet must style .ctrl-btn.copied without transitions"
+    );
+
+    for needle in [
+        "function readHashState(",
+        "function writeHashState(",
+        "new URLSearchParams(",
+        "window.history.replaceState(",
+        "window.addEventListener(\"hashchange\"",
+        "isHydratingHash",
+        "params.set(\"mode\"",
+        "params.set(\"sort\"",
+        "params.set(\"q\"",
+        "params.set(\"conflicts\"",
+        "params.set(\"overlaps\"",
+        "params.set(\"cand\"",
+        "params.set(\"pair\"",
+        "params.set(\"edge\"",
+        "params.set(\"group\"",
+        "copyToClipboard(window.location.href, copyLinkBtn, \"Link copied to clipboard\")",
+        "hydrateFromHash();",
+    ] {
+        assert!(
+            html1.contains(needle),
+            "missing rehearsal URL hash sync marker: {needle}"
+        );
+    }
+
+    // Offline and flat-token invariants remain intact for pairs and plan exports.
+    let pairs_html = render_html(&sample_pairs_rehearsal());
+    for doc in [&html1, &pairs_html] {
+        assert!(!doc.contains("rgba("));
+        assert!(!doc.contains("box-shadow"));
+        assert!(!doc.contains("transition:"));
+        assert!(!doc.contains("<script src="));
+        assert!(!doc.contains("https://"));
+    }
+}
