@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 from playwright.sync_api import Page, sync_playwright
 
@@ -318,10 +319,20 @@ def _verify_aborted_chunk_recovery(page: Page, base_url: str) -> None:
         "() => (document.getElementById('ord-live-alert')?.textContent || '').includes('pr-workbench')"
     )
 
-    # Allow chunks and click Retry -> PR workbench loads and error disappears
+    # Allow chunks and click Retry -> PR workbench loads and error disappears.
+    # Intentionally delay command-router so pr-workbench finishes downloading first,
+    # verifying insertion-order script execution (OrdCliEnvelope.buildPr / OrdCommandRouter ready).
     page.unroute("**/workbench/chunks/**")
+
+    def _delay_command_router(route) -> None:
+        time.sleep(0.15)
+        route.continue_()
+
+    page.route("**/workbench/chunks/command-router*.js", _delay_command_router)
     page.click('#pr-workbench-root button[data-chunk-retry="pr-workbench"]')
     page.wait_for_selector("#pr-cli-output-copy-btn")
+    page.wait_for_function("() => Boolean(window.OrdCommandRouter && window.OrdPrWorkbench)")
+    page.unroute("**/workbench/chunks/command-router*.js", _delay_command_router)
     assert page.locator('.chunk-load-error[data-chunk-error="pr-workbench"]').count() == 0
 
     # 2. Abort chunks and switch repository to core-sdk
