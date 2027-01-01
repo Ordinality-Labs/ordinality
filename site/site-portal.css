@@ -78,7 +78,13 @@
   color: var(--ink-secondary);
 }
 .pricing-cta { padding-top: var(--space-2) }
-.pricing-cta .button { width: 100%; justify-content: center }
+.pricing-cta .button {
+  width: 100%;
+  max-width: 100%;
+  justify-content: center;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
 
 .configurator-grid,
 .portal-grid {
