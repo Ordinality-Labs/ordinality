@@ -44,7 +44,7 @@ use crate::commands::shelve::{
     ShelveApplyArgs, ShelveCommand, ShelveDropArgs, ShelveListArgs, ShelvePopArgs, ShelvePushArgs,
     ShelveShowArgs,
 };
-use crate::commands::tag::{TagCommand, TagDeleteArgs, TagListArgs, TagSetArgs};
+use crate::commands::tag::{TagCommand, TagDeleteArgs, TagDescribeArgs, TagListArgs, TagSetArgs};
 use crate::commands::workspace::{
     WorkspaceAddArgs, WorkspaceCommand, WorkspaceForgetArgs, WorkspaceListArgs, WorkspacePruneArgs,
     WorkspaceRemoveArgs, WorkspaceRenameArgs, WorkspaceResolveArgs, WorkspaceRootArgs,
@@ -254,6 +254,9 @@ impl NestedChild {
             Self::TagList => {
                 Command::Tag(TagCommand::List(TagListArgs::from_arg_matches(matches)?))
             }
+            Self::TagDescribe => Command::Tag(TagCommand::Describe(
+                TagDescribeArgs::from_arg_matches(matches)?,
+            )),
             Self::TagSet => Command::Tag(TagCommand::Set(TagSetArgs::from_arg_matches(matches)?)),
             Self::TagDelete => Command::Tag(TagCommand::Delete(TagDeleteArgs::from_arg_matches(
                 matches,

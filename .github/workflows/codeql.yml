@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: codeql-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && github.run_id || github.ref }}
-  cancel-in-progress: false
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
 jobs:
   codeql_scope:
@@ -134,11 +134,9 @@ jobs:
         id: restore_mtimes
         if: steps.codeql_rust_target_cache.outputs.cache-matched-key != ''
         shell: bash
-        run: python3 scripts/prune-target-cache.py --restore-mtimes --target "${RUNNER_TEMP}/codeql-rust-target" --repo . --refresh-threshold 40
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target "${RUNNER_TEMP}/codeql-rust-target" --repo . --refresh-threshold 15
       - name: Prepare target cache pruning
-        if: >-
-          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-          (!startsWith(steps.codeql_rust_target_cache.outputs.cache-matched-key, format('codeql-rust-target-{0}-{1}-{2}-{3}-{4}-{5}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), steps.cache_bucket.outputs.date)) || steps.restore_mtimes.outputs.needs_refresh == 'true')
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: bash
         run: python3 scripts/prune-target-cache.py --prepare --target "${RUNNER_TEMP}/codeql-rust-target" --marker "${RUNNER_TEMP}/codeql-target-cache-marker.json"
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
@@ -156,17 +154,22 @@ jobs:
         with:
           category: "/language:rust"
           upload-database: false
+      - name: Check CodeQL build duration
+        id: check_build_duration
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: python3 scripts/prune-target-cache.py --check-duration --marker "${RUNNER_TEMP:-}/codeql-target-cache-marker.json" --min-duration-seconds 90
       - name: Prune stale target artifacts
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-          (!startsWith(steps.codeql_rust_target_cache.outputs.cache-matched-key, format('codeql-rust-target-{0}-{1}-{2}-{3}-{4}-{5}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), steps.cache_bucket.outputs.date)) || steps.restore_mtimes.outputs.needs_refresh == 'true')
+          (!startsWith(steps.codeql_rust_target_cache.outputs.cache-matched-key, format('codeql-rust-target-{0}-{1}-{2}-{3}-{4}-{5}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), steps.cache_bucket.outputs.date)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.check_build_duration.outputs.duration_refresh == 'true')
         shell: bash
         run: python3 scripts/prune-target-cache.py --target "${RUNNER_TEMP}/codeql-rust-target" --marker "${RUNNER_TEMP}/codeql-target-cache-marker.json" --repo .
       - name: Save CodeQL Rust extraction target cache
         id: save_target_cache
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-          (!startsWith(steps.codeql_rust_target_cache.outputs.cache-matched-key, format('codeql-rust-target-{0}-{1}-{2}-{3}-{4}-{5}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), steps.cache_bucket.outputs.date)) || steps.restore_mtimes.outputs.needs_refresh == 'true')
+          (!startsWith(steps.codeql_rust_target_cache.outputs.cache-matched-key, format('codeql-rust-target-{0}-{1}-{2}-{3}-{4}-{5}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), steps.cache_bucket.outputs.date)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.check_build_duration.outputs.duration_refresh == 'true')
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:

@@ -78,8 +78,7 @@ CLI_SINGLE_VERB_EXCLUSIONS: dict[str, str] = {
 
 
 # Explicit, documented exclusion list for non-UI or deferred subcommands within
-# covered CLI families. Covered families with full UI parity (`tag`)
-# intentionally have zero subcommand exclusions.
+# covered CLI families.
 CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "branch rename": "Local branch rename utility; terminal-first pointer maintenance command.",
     "branch track": "Upstream tracking configuration in colocated `.git/config`; terminal-first Git config utility.",
@@ -106,6 +105,7 @@ CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "shelve list": "Named shelf listing; reflected inline via Working Copy stash/shelf drawer.",
     "shelve pop": "Named shelf pop alias; superseded by ord stash pop in Working Copy workbench preview.",
     "stash drop": "Individual stash entry deletion; handled dynamically via prefix in Working Copy workbench preview.",
+    "tag describe": "Read-only nearest-tag distance and version-string lookup; terminal-first release inspection utility.",
     "workspace resolve": "Read-only O(1) workspace path, availability, and staleness lookup for CLI and MCP agents; terminal-first inspection utility.",
 }
 

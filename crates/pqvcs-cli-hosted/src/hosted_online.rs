@@ -729,7 +729,9 @@ fn derive_oidc_exchange_url(endpoint: &str) -> Result<String, CliError> {
 }
 
 fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
         fs::create_dir_all(parent).map_err(|err| {
             hosted_error(&format!(
                 "cannot create directory {}: {err}",
@@ -737,15 +739,12 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
             ))
         })?;
     }
-    fs::write(path, bytes)
-        .map_err(|err| hosted_error(&format!("cannot write {}: {err}", path.display())))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-            .map_err(|err| hosted_error(&format!("cannot chmod {}: {err}", path.display())))?;
-    }
-    Ok(())
+    pqvcs_kernel::atomic_rename::atomic_publish_file(
+        path,
+        bytes,
+        pqvcs_kernel::atomic_rename::AtomicPublishOptions::default().with_private_mode(true),
+    )
+    .map_err(|err| hosted_error(&format!("cannot write {}: {}", path.display(), err.source)))
 }
 
 fn escape_json_str(raw: &str) -> String {

@@ -86,6 +86,7 @@ impl NestedChild {
             Self::FileTrack => "track",
             Self::FileCheckIgnore => "check-ignore",
             Self::TagList => "list",
+            Self::TagDescribe => "describe",
             Self::TagSet => "set",
             Self::TagShow => "show",
             Self::TagVerify => "verify",
@@ -280,6 +281,7 @@ impl NestedChild {
             ],
             TopCommand::Tag => &[
                 Self::TagList,
+                Self::TagDescribe,
                 Self::TagSet,
                 Self::TagShow,
                 Self::TagVerify,

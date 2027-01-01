@@ -51,10 +51,9 @@ impl CliDiagnostic {
         Self::new(summary, Some(hint))
     }
 
-    /// Renders this diagnostic for human terminal stderr output.
-    ///
-    /// Prints `ord: <summary>` and, when a hint is present, a second line
-    /// formatted as `hint: <hint>`.
+    /// Renders this diagnostic for human terminal stderr output: prints
+    /// `ord: <summary>` and, when a hint is present, a second line formatted
+    /// as `hint: <hint>`.
     pub fn render_terminal(&self) -> String {
         match &self.hint {
             Some(hint) => format!("ord: {}\nhint: {hint}", self.summary),
@@ -627,6 +626,7 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         CliError::RehearseExit { .. }
         | CliError::DoctorExit { .. }
         | CliError::ForgeExit { .. }
+        | CliError::AgentExit { .. }
         | CliError::DiffExit { .. } => CliDiagnostic::summary_only(error.to_string()),
     }
 }

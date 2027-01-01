@@ -38,7 +38,7 @@ MAIN_PUSH_COALESCING_ALLOWLIST: frozenset[str] = frozenset(
 # allowlisted to coalesce stale runs (`cancel-in-progress: true` on a shared
 # `refs/heads/main` group) because `scripts/ci-scope.sh` resolves cumulative
 # diffs from the last completed non-cancelled run across all cancelled commits.
-MAIN_PUSH_CUMULATIVE_COALESCING_WORKFLOW_ALLOWLIST: frozenset[str] = frozenset()
+MAIN_PUSH_CUMULATIVE_COALESCING_WORKFLOW_ALLOWLIST: frozenset[str] = frozenset({"codeql.yml"})
 
 # Workflows whose top-level concurrency on `push` to `main` is explicitly
 # allowlisted to share a serialized group (`cancel-in-progress: false`) so
@@ -663,7 +663,7 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
             + "\n".join(missing),
         )
 
-    def test_codeql_isolates_main_pushes_and_serializes_scheduled_runs_without_cancellation(self) -> None:
+    def test_codeql_coalesces_main_pushes_and_serializes_scheduled_runs_without_cancellation(self) -> None:
         codeql_path = WORKFLOWS_DIR / "codeql.yml"
         text = codeql_path.read_text(encoding="utf-8")
         workflow_configs = [
@@ -677,15 +677,14 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
             "github.ref": "refs/heads/main",
             "github.run_id": "3001",
         }
-        push_b = {
-            "github.event_name": "push",
-            "github.ref": "refs/heads/main",
-            "github.run_id": "3002",
-        }
-        self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, push_a))
-        self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, push_b))
-        self.assertEqual(eval_group(config.group, push_a), "codeql-3001")
-        self.assertEqual(eval_group(config.group, push_b), "codeql-3002")
+        push_b = {**push_a, "github.run_id": "3002"}
+        other_branch_push = {**push_a, "github.ref": "refs/heads/release", "github.run_id": "3005"}
+        self.assertTrue(eval_cancel_in_progress(config.cancel_in_progress, push_a))
+        self.assertTrue(eval_cancel_in_progress(config.cancel_in_progress, push_b))
+        self.assertEqual(eval_group(config.group, push_a), "codeql-refs/heads/main")
+        self.assertEqual(eval_group(config.group, push_b), "codeql-refs/heads/main")
+        self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, other_branch_push))
+        self.assertEqual(eval_group(config.group, other_branch_push), "codeql-refs/heads/release")
 
         for event_name in ("schedule", "workflow_dispatch"):
             with self.subTest(event_name=event_name):

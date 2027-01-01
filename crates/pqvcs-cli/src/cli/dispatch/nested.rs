@@ -38,7 +38,7 @@ use crate::commands::rehearse::{InventoryArgs, PackageArgs, PairsArgs, PlanArgs,
 use crate::commands::shelve::{
     ShelveApplyArgs, ShelveDropArgs, ShelveListArgs, ShelvePopArgs, ShelvePushArgs, ShelveShowArgs,
 };
-use crate::commands::tag::{TagDeleteArgs, TagListArgs, TagSetArgs};
+use crate::commands::tag::{TagDeleteArgs, TagDescribeArgs, TagListArgs, TagSetArgs};
 use crate::commands::workspace::{
     WorkspaceAddArgs, WorkspaceForgetArgs, WorkspaceListArgs, WorkspacePruneArgs,
     WorkspaceRemoveArgs, WorkspaceRenameArgs, WorkspaceResolveArgs, WorkspaceRootArgs,
@@ -145,6 +145,7 @@ pub(in crate::cli) enum NestedChild {
     FileTrack,
     FileCheckIgnore,
     TagList,
+    TagDescribe,
     TagSet,
     TagDelete,
     TagShow,
@@ -296,6 +297,7 @@ impl NestedChild {
             (TopCommand::File, "track") => Some(Self::FileTrack),
             (TopCommand::File, "check-ignore") => Some(Self::FileCheckIgnore),
             (TopCommand::Tag, "list") => Some(Self::TagList),
+            (TopCommand::Tag, "describe") => Some(Self::TagDescribe),
             (TopCommand::Tag, "set") => Some(Self::TagSet),
             (TopCommand::Tag, "delete") => Some(Self::TagDelete),
             (TopCommand::Tag, "show") => Some(Self::TagShow),
@@ -458,6 +460,7 @@ impl NestedChild {
                 FileCheckIgnoreArgs::augment_args(ClapCommand::new("check-ignore"))
             }
             Self::TagList => TagListArgs::augment_args(ClapCommand::new("list")),
+            Self::TagDescribe => TagDescribeArgs::augment_args(ClapCommand::new("describe")),
             Self::TagSet => TagSetArgs::augment_args(ClapCommand::new("set")),
             Self::TagDelete => TagDeleteArgs::augment_args(ClapCommand::new("delete")),
             Self::TagShow => ClapCommand::new("show").arg(
@@ -636,6 +639,7 @@ impl NestedChild {
                 "Check which ignore rule matches a path and whether it is tracked (read-only)"
             }
             Self::TagList => "List tags in the current view",
+            Self::TagDescribe => "Describe a revision using the nearest reachable tag",
             Self::TagSet => "Create or move a tag pointing to a saved revision",
             Self::TagShow => "Show metadata and message for a tag",
             Self::TagVerify => "Verify the signature of a signed tag",
