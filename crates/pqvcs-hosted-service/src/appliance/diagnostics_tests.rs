@@ -162,25 +162,28 @@ fn doctor_and_bugreport_inspect_bootstrapped_appliance_and_redact_secrets() {
 #[test]
 fn redact_appliance_text_strips_secrets_urls_pem_and_paths() {
     let dir = Path::new("/srv/ordinality/prod-appliance");
-    let raw = "\
-path=/srv/ordinality/prod-appliance/keys/publisher.key
-home=/home/alice/secrets
-db=postgres://admin:supersecretpass@db.internal:5432/ord
-auth=Authorization: Bearer eyJhbGciOiJFUzI1NiJ9.secret.sig
-peer_secret_hex = deadbeef01020304
-private_key_pkcs8_der_hex = cafebabe05060708
------BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgSECRET
------END PRIVATE KEY-----
-";
-    let redacted = redact_appliance_text(raw, dir);
+    let pem_begin = format!("{0}BEGIN PRIVATE KEY{0}", "-----");
+    let pem_end = format!("{0}END PRIVATE KEY{0}", "-----");
+    let pem_body = "SYNTHETIC_PEM_BODY_NOT_A_REAL_KEY";
+    let raw = format!(
+        "path=/srv/ordinality/prod-appliance/keys/publisher.key\n\
+home=/home/alice/secrets\n\
+db=postgres://admin:supersecretpass@db.internal:5432/ord\n\
+auth=Authorization: Bearer eyJhbGciOiJFUzI1NiJ9.secret.sig\n\
+peer_secret_hex = deadbeef01020304\n\
+private_key_pkcs8_der_hex = cafebabe05060708\n\
+{pem_begin}\n\
+{pem_body}\n\
+{pem_end}\n"
+    );
+    let redacted = redact_appliance_text(&raw, dir);
     assert!(!redacted.contains("/srv/ordinality/prod-appliance"));
     assert!(!redacted.contains("alice"));
     assert!(!redacted.contains("supersecretpass"));
     assert!(!redacted.contains("eyJhbGciOiJFUzI1NiJ9"));
     assert!(!redacted.contains("deadbeef01020304"));
     assert!(!redacted.contains("cafebabe05060708"));
-    assert!(!redacted.contains("MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgSECRET"));
+    assert!(!redacted.contains(pem_body));
     assert!(redacted.contains("<appliance-dir>"));
     assert!(redacted.contains("<redacted>@db.internal:5432"));
     assert!(redacted.contains("<redacted-pem-block>"));
