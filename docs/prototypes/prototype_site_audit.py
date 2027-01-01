@@ -258,12 +258,21 @@ def audit_standalone_prototypes(
                     )
                 )
             elif file_name == "HowItWorks.html":
-                errors.extend(
-                    _validate_cli_v1_json_block(
-                        _extract_element_text_by_id(committed_text, "wf-proof-json"),
-                        "docs/prototypes/HowItWorks.html#wf-proof-json",
+                proof_json_raw = _extract_element_text_by_id(committed_text, "wf-proof-json")
+                if not proof_json_raw:
+                    errors.append(
+                        "docs/prototypes/HowItWorks.html#wf-proof-json: missing pending placeholder"
                     )
-                )
+                else:
+                    if "Pending offline verification" not in proof_json_raw:
+                        errors.append(
+                            "docs/prototypes/HowItWorks.html#wf-proof-json: must show pending offline verification placeholder"
+                        )
+                    compact = re.sub(r"\s+", "", proof_json_raw)
+                    if '"ok":true' in compact or '"accepted":true' in compact:
+                        errors.append(
+                            "docs/prototypes/HowItWorks.html#wf-proof-json: must not pre-render accepted verification JSON"
+                        )
 
     return errors
 
