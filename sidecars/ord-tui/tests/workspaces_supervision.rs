@@ -16,6 +16,24 @@ use common::render::render_to_string;
 use ord_tui::app::{App, PaneFocus, Tab, TabLoadState};
 use ord_tui::client::OrdClient;
 
+#[cfg(windows)]
+#[test]
+#[ignore]
+fn workspaces_supervision_agent_worker_helper() {
+    let Some(live_file) = std::env::var_os("ORD_TUI_LIVE_FILE") else {
+        return;
+    };
+    let ready_file = std::env::var_os("ORD_TUI_READY_FILE").expect("ORD_TUI_READY_FILE");
+    let stop_file = std::env::var_os("ORD_TUI_STOP_FILE").expect("ORD_TUI_STOP_FILE");
+    fs::write(&live_file, b"live-from-tui\n").expect("write live.txt");
+    fs::write(&ready_file, b"ready\n").expect("write ready-agent");
+    let stop_path = std::path::PathBuf::from(stop_file);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !stop_path.exists() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn workspaces_tab_loads_status_streams_watch_events_and_renders_cleanly() {
     let ord = ord_binary();
@@ -75,28 +93,59 @@ fn workspaces_tab_loads_status_streams_watch_events_and_renders_cleanly() {
     common::process::ensure_ci_linux_userns_for_agent();
     let stop_file = base.join("stop-agent");
     let ready_file = base.join("ready-agent");
-    let script = format!(
-        "echo live-from-tui > '{}/live.txt'; echo ready > '{}'; while [ ! -f '{}' ]; do sleep 0.05; done",
-        ws_a.display(),
-        ready_file.display(),
-        stop_file.display(),
-    );
-    let mut agent_child = Command::new(&ord)
-        .current_dir(&ws_a)
-        .env("ORD_KEY_DIR", &key_dir)
-        .args([
-            "agent",
-            "--allow-write",
-            base.to_str().unwrap(),
-            "--",
-            "sh",
-            "-c",
-            &script,
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    #[cfg(windows)]
+    let mut agent_child = {
+        let helper = std::env::current_exe().expect("current test binary");
+        Command::new(&ord)
+            .current_dir(&ws_a)
+            .env("ORD_KEY_DIR", &key_dir)
+            .env("ORD_TUI_LIVE_FILE", ws_a.join("live.txt"))
+            .env("ORD_TUI_READY_FILE", &ready_file)
+            .env("ORD_TUI_STOP_FILE", &stop_file)
+            .args([
+                "agent",
+                "--allow-write",
+                base.to_str().unwrap(),
+                "--allow-env=ORD_TUI_LIVE_FILE",
+                "--allow-env=ORD_TUI_READY_FILE",
+                "--allow-env=ORD_TUI_STOP_FILE",
+                "--",
+                helper.to_str().unwrap(),
+                "workspaces_supervision_agent_worker_helper",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    #[cfg(not(windows))]
+    let mut agent_child = {
+        let script = format!(
+            "echo live-from-tui > '{}/live.txt'; echo ready > '{}'; while [ ! -f '{}' ]; do sleep 0.05; done",
+            ws_a.display(),
+            ready_file.display(),
+            stop_file.display(),
+        );
+        Command::new(&ord)
+            .current_dir(&ws_a)
+            .env("ORD_KEY_DIR", &key_dir)
+            .args([
+                "agent",
+                "--allow-write",
+                base.to_str().unwrap(),
+                "--",
+                "sh",
+                "-c",
+                &script,
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
 
     let deadline = Instant::now() + Duration::from_secs(10);
     while !ready_file.exists() && Instant::now() < deadline {
