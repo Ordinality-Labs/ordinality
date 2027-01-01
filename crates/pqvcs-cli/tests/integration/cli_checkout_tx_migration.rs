@@ -61,8 +61,8 @@ fn write_exec_script(dir: &std::path::Path, name: &str, body: &str) -> PathBuf {
 }
 
 #[test]
-fn fast_forward_pull_attached_detached_same_tree_noop_and_recorded_failure() {
-    // 1. Attached fast-forward: tree-changing commit followed by empty (same-tree) commit.
+fn fast_forward_pull_attached_and_same_tree_noop() {
+    // Attached fast-forward: tree-changing commit followed by empty (same-tree) commit.
     let (ord, _bare, seed) = cloned_bare_remote_with_seed("tx-pull-attached");
     fs::write(seed.join("remote.txt"), b"hello remote\n").unwrap();
     git_in_dir(&seed, &ord, &["add", "remote.txt"]);
@@ -100,8 +100,11 @@ fn fast_forward_pull_attached_detached_same_tree_noop_and_recorded_failure() {
     );
     let verify = run_ord(&ord, &["verify"]);
     assert!(verify.status.success(), "{}", stderr(&verify));
+}
 
-    // 2. Detached fast-forward: tree-changing commit followed by empty (same-tree) commit.
+#[test]
+fn fast_forward_pull_detached_and_same_tree_noop() {
+    // Detached fast-forward: tree-changing commit followed by empty (same-tree) commit.
     let (ord_det, _bare_det, seed_det) = cloned_bare_remote_with_seed("tx-pull-detached");
     let detach = run_ord(&ord_det, &["switch", "--detach", "@-"]);
     assert!(detach.status.success(), "{}", stderr(&detach));
@@ -136,8 +139,11 @@ fn fast_forward_pull_attached_detached_same_tree_noop_and_recorded_failure() {
     assert_eq!(read_local_head(&ord_det), Some(LocalHead::Detached));
     let verify_det = run_ord(&ord_det, &["verify"]);
     assert!(verify_det.status.success(), "{}", stderr(&verify_det));
+}
 
-    // 3. Post-record checkout failure on fast-forward pull wraps in `RecordedThenFailed`.
+#[test]
+fn fast_forward_pull_recorded_then_failed_on_corrupt_blob() {
+    // Post-record checkout failure on fast-forward pull wraps in `RecordedThenFailed`.
     let (ord_err, _bare_err, seed_err) = cloned_bare_remote_with_seed("tx-pull-recorded-fail");
     fs::write(seed_err.join("corrupt.txt"), b"missing blob payload\n").unwrap();
     git_in_dir(&seed_err, &ord_err, &["add", "corrupt.txt"]);
