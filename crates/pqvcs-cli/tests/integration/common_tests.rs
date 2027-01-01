@@ -435,7 +435,7 @@ mod test_dir_tests {
                 mod_max - mod_min <= 1,
                 "module {module} shard counts unbalanced across {shards} shards: {module_counts:?}"
             );
-            if module == "prop_undo_run" {
+            if matches!(module, "prop_undo" | "prop_undo_run") {
                 assert_eq!(shards, 16);
                 assert_eq!(module_counts.iter().filter(|&&c| c == 7).count(), 4);
                 assert_eq!(module_counts.iter().filter(|&&c| c == 6).count(), 12);
