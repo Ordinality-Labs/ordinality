@@ -301,12 +301,11 @@ class RequiredChecksContractTest(unittest.TestCase):
                 for line in job_block
                 if (match := key_re.match(line))
             ]
-            has_cache_miss_save_gate = any(
-                "steps.target_cache.outputs.cache-hit != 'true'" in line
-                or "steps.restore_mtimes.outputs.needs_refresh == 'true'" in line
-                or "steps.static_checks.outputs.duration_refresh == 'true'" in line
-                for line in job_block
+            save_gate_tokens = (
+                "steps.target_cache.outputs.cache-hit != 'true'", "steps.restore_mtimes.outputs.needs_refresh == 'true'",
+                "steps.static_checks.outputs.duration_refresh == 'true'", "steps.build_archive.outputs.duration_refresh == 'true'",
             )
+            has_cache_miss_save_gate = any(any(tok in line for tok in save_gate_tokens) for line in job_block)
             if not primary_keys or not has_cache_miss_save_gate:
                 continue
 
