@@ -138,6 +138,21 @@ _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ..
         re.compile(r"""['"](?:(?:Pcc|Acw)[A-Z][A-Za-z0-9]+|NeedsYes)['"]"""),
         frozenset(),
     ),
+    (
+        "inline_provenance_payload",
+        re.compile(r"cliEnvelope\(\s*['\"]provenance['\"]"),
+        frozenset({"cli-envelope.js"}),
+    ),
+    (
+        "inline_key_mutation_payload",
+        re.compile(r"cliEnvelope\(\s*['\"]key (?:trust|untrust|rotate|revoke|label)['\"]"),
+        frozenset({"cli-envelope.js"}),
+    ),
+    (
+        "drifted_key_rotate_active_key",
+        re.compile(r"\bactive_key\b"),
+        frozenset(),
+    ),
 )
 
 

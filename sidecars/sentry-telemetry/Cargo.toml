@@ -28,10 +28,16 @@ lto = "thin"
 codegen-units = 1
 
 [profile.dev]
-debug = "line-tables-only"
+debug = 0
+strip = "symbols"
 codegen-units = 16
 debug-assertions = true
 overflow-checks = true
+
+[profile.dev-debug]
+inherits = "dev"
+debug = "line-tables-only"
+strip = "none"
 
 [profile.dev.build-override]
 codegen-units = 16
@@ -43,8 +49,14 @@ debug = 0
 opt-level = 3
 
 [profile.test]
-debug = "line-tables-only"
+debug = 0
+strip = "symbols"
 codegen-units = 16
+
+[profile.test-debug]
+inherits = "test"
+debug = "line-tables-only"
+strip = "none"
 
 [profile.test.build-override]
 codegen-units = 16

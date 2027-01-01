@@ -104,5 +104,7 @@ jobs:
             if [ -n "${INPUT_MAX_ATTEMPTS_PER_SHA}" ]; then
               args+=(--max-attempts-per-sha "${INPUT_MAX_ATTEMPTS_PER_SHA}")
             fi
+          elif [ "${EVENT_NAME}" = "schedule" ] || [ "${EVENT_NAME}" = "workflow_run" ]; then
+            args+=(--skip-if-unconfigured)
           fi
           python3 scripts/automation/mergify_requeue_reconciler.py "${args[@]}"
