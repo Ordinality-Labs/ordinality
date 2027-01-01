@@ -8,15 +8,17 @@
 
 pub mod bundle;
 
-use std::fs;
-use std::io;
+use std::collections::VecDeque;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::prefs::LayeredPreferences;
-use pqvcs_cli_core::repo::flush_dir;
+use pqvcs_cli_core::repo::{flush_dir, try_syncfs_dir};
+use pqvcs_cli_core::temp_name::create_prefixed_temp_file;
 use pqvcs_cli_core::wc::state::Entry;
-use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
+use pqvcs_kernel::atomic_rename::{atomic_publish_file, rename_with_retry, AtomicPublishOptions};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{ConflictSide, EntryKind, MultiConflict};
 use pqvcs_kernel::regular_file::{self, BoundedFile};
@@ -134,6 +136,7 @@ impl ResolutionCache {
     /// Writes a validated cache entry atomically under `.ord/resolution-cache/`
     /// preserving `created_at` and `path_hint` without modifying Views, refs,
     /// or the operation log.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn write_entry(
         &self,
         key: &str,
@@ -141,18 +144,7 @@ impl ResolutionCache {
         resolution: &CachedResolution,
         path_hint: Option<&[u8]>,
     ) -> Result<(), CliError> {
-        if !is_valid_cache_key(key) {
-            return Err(CliError::Resolve(format!(
-                "invalid resolution cache key '{key}'"
-            )));
-        }
-        if let CachedResolution::Entry(entry) = resolution
-            && entry.kind == EntryKind::Conflict
-        {
-            return Err(CliError::Resolve(
-                "cannot cache an unresolved conflict entry".to_owned(),
-            ));
-        }
+        validate_entry_for_write(key, resolution)?;
 
         fs::create_dir_all(&self.dir).map_err(|source| CliError::Io {
             path: self.dir.clone(),
@@ -172,6 +164,93 @@ impl ResolutionCache {
             path: err.path,
             source: err.source,
         })?;
+        flush_dir(&self.dir)?;
+        Ok(())
+    }
+
+    /// Writes a batch of validated cache entries atomically under
+    /// `.ord/resolution-cache/` using a single durability barrier (`syncfs(2)`
+    /// when available, falling back to per-file `sync_all`) and a single
+    /// `flush_dir` call after all renames complete.
+    pub(crate) fn write_entries_batch(&self, entries: &[&CachedEntryInfo]) -> Result<(), CliError> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+
+        for entry in entries {
+            validate_entry_for_write(&entry.key, &entry.resolution)?;
+        }
+
+        fs::create_dir_all(&self.dir).map_err(|source| CliError::Io {
+            path: self.dir.clone(),
+            source,
+        })?;
+
+        struct StagedBatchCleanup {
+            entries: VecDeque<(PathBuf, PathBuf)>,
+        }
+
+        impl Drop for StagedBatchCleanup {
+            fn drop(&mut self) {
+                for (temp_path, _) in &self.entries {
+                    let _ = fs::remove_file(temp_path);
+                }
+            }
+        }
+
+        let mut staged = StagedBatchCleanup {
+            entries: VecDeque::with_capacity(entries.len()),
+        };
+
+        for entry in entries {
+            let (temp_path, mut file) = create_prefixed_temp_file(&self.dir, "resolution.tmp-")
+                .map_err(|(path, source)| CliError::Io { path, source })?;
+            let target_path = self.entry_path(&entry.key);
+            staged.entries.push_back((temp_path.clone(), target_path));
+
+            let rendered = render_entry(
+                entry.created_at,
+                &entry.resolution,
+                entry.path_hint.as_deref(),
+            );
+            let write_res = file.write_all(rendered.as_bytes());
+            drop(file);
+            if let Err(source) = write_res {
+                return Err(CliError::Io {
+                    path: temp_path,
+                    source,
+                });
+            }
+        }
+
+        if !try_syncfs_dir(&self.dir)? {
+            for (temp_path, _) in &staged.entries {
+                let file = OpenOptions::new()
+                    .write(true)
+                    .open(temp_path)
+                    .map_err(|source| CliError::Io {
+                        path: temp_path.clone(),
+                        source,
+                    })?;
+                let sync_res = file.sync_all();
+                drop(file);
+                if let Err(source) = sync_res {
+                    return Err(CliError::Io {
+                        path: temp_path.clone(),
+                        source,
+                    });
+                }
+            }
+        }
+
+        while let Some((temp_path, target_path)) = staged.entries.front() {
+            rename_with_retry(temp_path, target_path).map_err(|source| CliError::Io {
+                path: target_path.clone(),
+                source,
+            })?;
+            staged.entries.pop_front();
+        }
+
         flush_dir(&self.dir)?;
         Ok(())
     }
@@ -436,6 +515,22 @@ struct ParsedCacheEntry {
     created_at: u64,
     resolution: CachedResolution,
     path_hint: Option<Vec<u8>>,
+}
+
+fn validate_entry_for_write(key: &str, resolution: &CachedResolution) -> Result<(), CliError> {
+    if !is_valid_cache_key(key) {
+        return Err(CliError::Resolve(format!(
+            "invalid resolution cache key '{key}'"
+        )));
+    }
+    if let CachedResolution::Entry(entry) = resolution
+        && entry.kind == EntryKind::Conflict
+    {
+        return Err(CliError::Resolve(
+            "cannot cache an unresolved conflict entry".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn render_entry(

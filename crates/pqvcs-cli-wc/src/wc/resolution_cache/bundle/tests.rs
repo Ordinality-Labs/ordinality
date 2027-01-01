@@ -743,3 +743,5 @@ fn golden_vectors_reject_tampered_and_malformed_fixtures() {
         assert!(cache.list(GOLDEN_NOW).is_empty());
     }
 }
+
+mod batch;
