@@ -81,8 +81,14 @@ export function runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs 
     after_kind: 'file',
     binary: false,
     insertions: 24,
-    deletions: 0
+    deletions: 0,
+    patch: '+ export function ExportCsvButton() { return <button>Export CSV</button>; }'
   });
+
+  exampleInput.value = 'ord diff --stat --json';
+  runCmdBtn.click();
+  const statDiffEnv = JSON.parse(jsonOutput.textContent);
+  assert.equal(Object.hasOwn(statDiffEnv.data.files[0], 'patch'), false, 'diff --stat --json must omit patch');
 
   // 3. Editing #example to custom save message and pressing Enter mutates state
   exampleInput.value = 'ord save -m "Add billing export"';
@@ -111,6 +117,22 @@ export function runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs 
   assert.equal(logEnv.data.schema, 'pqvcs/log/v1');
   assert.equal(logEnv.data.mode, 'revisions');
   assert.equal(logEnv.data.revisions[0].description, 'Add billing export');
+  for (const rev of logEnv.data.revisions) {
+    assert.ok(Array.isArray(rev.parents), 'log revision must include parents array');
+    assert.ok(Array.isArray(rev.effective_parents), 'log revision must include effective_parents array');
+    assert.equal(typeof rev.time, 'number');
+    assert.equal(typeof rev.trust?.status, 'string');
+    assert.equal(Object.hasOwn(rev.trust, 'revocation_reason'), true);
+    assert.equal(rev.tag, null);
+    assert.equal(rev.has_conflict, false);
+    assert.ok(Array.isArray(rev.remotes));
+    assert.ok(Array.isArray(rev.tags));
+    assert.equal(rev.files, null);
+    assert.equal(rev.stat, null);
+  }
+  const oldestRev = logEnv.data.revisions.at(-1);
+  assert.deepEqual(oldestRev.parents, []);
+  assert.deepEqual(oldestRev.effective_parents, []);
 
   // 5b. ord log --ops --json emits operations array instead of revisions
   exampleInput.value = 'ord log --ops --json';
@@ -203,6 +225,7 @@ export function runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs 
   const SNAKE_CASE_RE = /^[a-z][a-z0-9_]*$/;
   const errorCases = [
     ['ord undo --run deadbeef --json', 'undo', 'unknown_run'],
+    ['ord undo --run 8f2a --json', 'undo', 'confirmation_required'],
     ['ord proof verify missing.ocp --json', 'proof verify', 'path_not_found'],
     ['ord proof bogus --json', 'proof', 'invalid_usage'],
     ['git status', 'cli', 'invalid_usage'],
@@ -220,7 +243,44 @@ export function runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs 
     assert.equal(errEnv.error.kind, expectedKind);
     assert.match(errEnv.error.kind, SNAKE_CASE_RE, `error.kind for "${cmd}" must be lowercase snake_case`);
     assert.ok(typeof errEnv.error.message === 'string' && errEnv.error.message.length > 0);
+    if (expectedKind === 'confirmation_required') {
+      assert.equal(errEnv.error.message, 'refusing to apply without confirmation: pass --yes');
+    }
   }
+
+  // 8c. Non-JSON undo preserves preview fallback; --yes applies with op_id/working_copy/checkout; repeat is noop
+  exampleInput.value = 'ord undo --run 8f2a';
+  runCmdBtn.click();
+  const undoPreviewEnv = JSON.parse(jsonOutput.textContent);
+  assert.equal(undoPreviewEnv.ok, true);
+  assert.equal(undoPreviewEnv.data.dry_run, true);
+  assert.equal(undoPreviewEnv.data.op_id, null);
+
+  exampleInput.value = 'ord undo --run 8f2a --yes --json';
+  runCmdBtn.click();
+  const undoApplyEnv = JSON.parse(jsonOutput.textContent);
+  assert.equal(undoApplyEnv.ok, true);
+  assert.equal(undoApplyEnv.data.dry_run, false);
+  assert.equal(undoApplyEnv.data.noop, false);
+  assert.equal(typeof undoApplyEnv.data.op_id, 'string');
+  assert.equal(typeof undoApplyEnv.data.working_copy, 'string');
+  assert.deepEqual(undoApplyEnv.data.checkout, {
+    written: 1,
+    removed: 0,
+    rescued: 0,
+    unmaterialized: 0,
+    pending: 0
+  });
+
+  exampleInput.value = 'ord undo --run 8f2a --yes --json';
+  runCmdBtn.click();
+  const undoNoopEnv = JSON.parse(jsonOutput.textContent);
+  assert.equal(undoNoopEnv.ok, true);
+  assert.equal(undoNoopEnv.data.noop, true);
+  assert.deepEqual(undoNoopEnv.data.plans, []);
+  assert.equal(undoNoopEnv.data.op_id, null);
+  assert.equal(Object.hasOwn(undoNoopEnv.data, 'working_copy'), false);
+  assert.equal(Object.hasOwn(undoNoopEnv.data, 'checkout'), false);
 
   // 9. Guided quickstart strip advances through ord status -> ord save -> ord verify
   resetSandboxBtn.click();
@@ -263,11 +323,22 @@ export function runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs 
   assert.equal(vfSteps.length, 4, '#verify must expose 4 runnable steps');
   vfSteps[0].click(); // ord init --no-git
   assert.match(repoState.textContent, /standalone \(--no-git\)/);
+  exampleInput.value = 'ord status --json';
+  runCmdBtn.click();
+  const standaloneStatus = JSON.parse(jsonOutput.textContent);
+  assert.equal(standaloneStatus.ok, true);
+  assert.equal(standaloneStatus.data.git, null, 'standalone ord status --json must emit git: null');
   vfSteps[1].click(); // ord proof create -m "signed change" --output change.ocp
   assert.match(statusPill.textContent, /created · change\.ocp/);
   vfSteps[3].click(); // ord proof verify change.ocp --trust-anchors signers --json
   assert.equal(statusPill.textContent, 'accepted · OK');
   assert.equal(vfProgress.textContent, '3 of 4 steps run');
+  exampleInput.value = 'ord proof verify change.ocp --trust-anchors signers --evaluation-time 1768478400000 --json';
+  runCmdBtn.click();
+  assert.equal(statusPill.textContent, 'accepted · OK');
+  const proofEvalEnv = JSON.parse(jsonOutput.textContent);
+  assert.equal(proofEvalEnv.ok, true);
+  assert.equal(proofEvalEnv.data.accepted, true);
 
   // 11. Setup platform picker hides on #tab-source and restores on OS-specific tabs; #quickstart/#verify stay visible
   const tabPrebuilt = doc.getElementById('tab-prebuilt');
