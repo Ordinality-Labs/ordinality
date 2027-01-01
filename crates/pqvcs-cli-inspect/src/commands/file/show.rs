@@ -35,11 +35,17 @@ pub(super) fn run(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError>
         repo.config().name_folding(),
     )?;
     let idx = super::super::open_index_read_only(&repo)?;
-    super::super::warn_if_git_stale(ctx, &repo, &idx);
+    let bridge = super::super::warn_if_git_stale(ctx, &repo, &idx);
     let joined_path = join_names(&names);
     let path_scope = [joined_path.clone()];
-    let resolved =
-        resolve_read_only_revision(&repo, &idx, ctx, args.revision.as_deref(), &path_scope)?;
+    let resolved = resolve_read_only_revision(
+        &repo,
+        &idx,
+        ctx,
+        args.revision.as_deref(),
+        &path_scope,
+        bridge,
+    )?;
     let change = load_change(&resolved.overlay, &resolved.rev_id)?;
 
     let Some((kind, target_id)) = tree_path::lookup_in_store(

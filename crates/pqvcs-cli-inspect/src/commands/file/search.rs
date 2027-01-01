@@ -49,9 +49,9 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     let folding = repo.config().name_folding();
     let filters = normalize_path_filters(repo.root(), ctx.work_dir(), &args.paths, folding)?;
     let idx = open_index_read_only(&repo)?;
-    super::super::warn_if_git_stale(ctx, &repo, &idx);
+    let bridge = super::super::warn_if_git_stale(ctx, &repo, &idx);
     let resolved =
-        resolve_read_only_revision(&repo, &idx, ctx, args.revision.as_deref(), &filters)?;
+        resolve_read_only_revision(&repo, &idx, ctx, args.revision.as_deref(), &filters, bridge)?;
     let rev_id = resolved.rev_id;
     let change = load_change(&resolved.overlay, &rev_id)?;
     let entries = flatten_revision_tree(&resolved.overlay, &change.tree)?;
