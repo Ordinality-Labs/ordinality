@@ -8,6 +8,9 @@ use std::io::{Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(unix)]
+use crate::error::KernelError;
+
+#[cfg(unix)]
 use super::frames_resume::PARALLEL_READ_MIN_BYTES;
 
 /// Read buffer size for disk-backed zero-tail scans (256 KiB).
@@ -97,45 +100,18 @@ fn all_zero_parallel_unix(file: &File, start: u64, end: u64, workers: usize) -> 
         ranges.push((cur, next));
         cur = next;
     }
-    let last_range = ranges.pop();
     let found_non_zero = AtomicBool::new(false);
-    let mut first_err: Option<io::Error> = None;
+    let total_bytes = usize::try_from(total).unwrap_or(usize::MAX);
 
-    std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(ranges.len());
-        let stop_ref = &found_non_zero;
-        for (range_start, range_end) in ranges {
-            handles.push(
-                scope.spawn(move || {
-                    all_zero_range_unix(file, range_start, range_end, Some(stop_ref))
-                }),
-            );
-        }
-        if let Some((range_start, range_end)) = last_range
-            && let Err(err) = all_zero_range_unix(file, range_start, range_end, Some(stop_ref))
-        {
-            first_err = Some(err);
-        }
-        for handle in handles {
-            match handle.join() {
-                Ok(Ok(_)) => {}
-                Ok(Err(err)) => {
-                    if first_err.is_none() {
-                        first_err = Some(err);
-                    }
-                }
-                Err(_) => {
-                    if first_err.is_none() {
-                        first_err = Some(io::Error::other("parallel zero-tail scanner panicked"));
-                    }
-                }
-            }
-        }
-    });
+    crate::store::try_map_parallel_with_bytes(&ranges, total_bytes, |&(range_start, range_end)| {
+        all_zero_range_unix(file, range_start, range_end, Some(&found_non_zero))
+            .map_err(KernelError::Io)
+    })
+    .map_err(|err| match err {
+        KernelError::Io(io_err) => io_err,
+        other => io::Error::other(other.to_string()),
+    })?;
 
-    if let Some(err) = first_err {
-        return Err(err);
-    }
     Ok(!found_non_zero.load(Ordering::Relaxed))
 }
 
