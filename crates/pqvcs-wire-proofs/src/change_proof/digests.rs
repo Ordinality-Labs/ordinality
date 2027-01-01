@@ -617,7 +617,7 @@ pub(super) fn check_protected_v2_evidence(
             MissingDependency::WitnessEvidence,
         ])));
     };
-    check_v2_reconciliation_at(
+    check_protected_v2_witness_time_inner(
         reconciliation,
         evaluation_time,
         descriptor.roster_digest,
@@ -626,7 +626,7 @@ pub(super) fn check_protected_v2_evidence(
     Ok(())
 }
 
-fn check_v2_reconciliation_at(
+fn check_protected_v2_witness_time_inner(
     reconciliation: &[u8],
     evaluation_time: u64,
     roster_digest: Digest384,
@@ -654,7 +654,7 @@ fn check_v2_reconciliation_at(
     check_witness_intake_reconciliation(reconciliation, Some(&evaluation))
 }
 
-pub(crate) fn check_v2_witness_intake_reconciliation_at(
+pub(crate) fn check_protected_v2_witness_time(
     envelope: &ProofEnvelope,
     evaluation_time: u64,
 ) -> Result<(), PccRefusal> {
@@ -686,7 +686,7 @@ pub(crate) fn check_v2_witness_intake_reconciliation_at(
             "publication.witnessIntakeReconciliation",
         ));
     }
-    check_v2_reconciliation_at(
+    check_protected_v2_witness_time_inner(
         reconciliation,
         evaluation_time,
         descriptor.roster_digest,

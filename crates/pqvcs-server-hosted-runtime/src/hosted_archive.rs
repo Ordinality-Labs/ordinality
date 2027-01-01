@@ -22,6 +22,7 @@ use pqvcs_wire::hosted_enrollment::HostedScope;
 
 mod deletion;
 mod delta;
+mod direct_encode;
 mod export_ops;
 mod indexes;
 mod package_codec;

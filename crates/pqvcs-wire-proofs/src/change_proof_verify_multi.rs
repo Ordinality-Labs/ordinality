@@ -1,9 +1,9 @@
 //! Multi-timestamp verified evaluation with borrowed object lookup.
 
 use crate::change_proof::{
-    bool_field, check_v2_witness_intake_reconciliation_at, evaluate_decoded_with_object_lookup,
-    refusal, uint_field, ObjectLookup, PccRefusal, ProofEnvelope, ProofVerdict, ProofVersion,
-    RecordKind, RefusalCode, W_EXPIRY, W_NOT_BEFORE, W_PRESENT,
+    bool_field, check_protected_v2_witness_time, evaluate_decoded_with_object_lookup, refusal,
+    uint_field, ObjectLookup, PccRefusal, ProofEnvelope, ProofVerdict, ProofVersion, RecordKind,
+    RefusalCode, W_EXPIRY, W_NOT_BEFORE, W_PRESENT,
 };
 use crate::change_proof_verify::{
     prepare_envelope_cryptography, verify_deferred_witness_only, DeferredWitnessSignature,
@@ -33,14 +33,35 @@ fn check_warrant_window_at(
     Ok(())
 }
 
+fn check_delegation_window(
+    prepared: &PreparedEnvelopeSignatures<'_>,
+    evaluation_time: u64,
+) -> Result<(), PccRefusal> {
+    if let PreparedEnvelopeSignatures::Warranted {
+        delegation_not_before,
+        delegation_expiry,
+        ..
+    } = prepared
+        && (*delegation_not_before > *delegation_expiry
+            || evaluation_time < *delegation_not_before
+            || evaluation_time > *delegation_expiry)
+    {
+        return Err(refusal(
+            RefusalCode::AcwDelegationRejected,
+            "authorization.delegationBytes",
+        ));
+    }
+    Ok(())
+}
+
 fn check_additional_evaluation_time(
     envelope: &ProofEnvelope,
     caller_time: u64,
     prepared: &PreparedEnvelopeSignatures<'_>,
 ) -> Result<(), PccRefusal> {
     check_warrant_window_at(envelope, caller_time)?;
-    check_v2_witness_intake_reconciliation_at(envelope, caller_time)?;
-    prepared.check_delegation_window(caller_time)
+    check_protected_v2_witness_time(envelope, caller_time)?;
+    check_delegation_window(prepared, caller_time)
 }
 
 /// Evaluates an already-decoded canonical envelope with borrowed object lookup

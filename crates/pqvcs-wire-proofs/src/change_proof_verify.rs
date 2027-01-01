@@ -462,7 +462,8 @@ pub(crate) enum PreparedEnvelopeSignatures<'a> {
         warrant_sig: &'a [u8],
         delegation_payload: &'a [u8],
         delegation_sig: &'a [u8],
-        delegation_window: (u64, u64),
+        delegation_not_before: u64,
+        delegation_expiry: u64,
         agent_key: TrustedProofKey,
         action_payload: &'a [u8],
         action_sig: &'a [u8],
@@ -475,21 +476,6 @@ pub(crate) enum PreparedEnvelopeSignatures<'a> {
 }
 
 impl<'a> PreparedEnvelopeSignatures<'a> {
-    pub(crate) fn check_delegation_window(&self, evaluation_time: u64) -> Result<(), PccRefusal> {
-        if let Self::Warranted {
-            delegation_window: (not_before, expiry),
-            ..
-        } = self
-            && (*not_before > *expiry || evaluation_time < *not_before || evaluation_time > *expiry)
-        {
-            return Err(refusal(
-                RefusalCode::AcwDelegationRejected,
-                "authorization.delegationBytes",
-            ));
-        }
-        Ok(())
-    }
-
     pub(crate) fn push_requests_and_refusals<'b>(
         &'b self,
         requests: &mut Vec<SignatureVerificationRequest<'b>>,
@@ -504,7 +490,8 @@ impl<'a> PreparedEnvelopeSignatures<'a> {
                 warrant_sig,
                 delegation_payload,
                 delegation_sig,
-                delegation_window: _,
+                delegation_not_before: _,
+                delegation_expiry: _,
                 agent_key,
                 action_payload,
                 action_sig,
@@ -816,7 +803,8 @@ pub(crate) fn prepare_envelope_cryptography<'a>(
             warrant_sig: device_signature_bytes,
             delegation_payload: stored.payload,
             delegation_sig: stored.sig_bytes,
-            delegation_window: (delegation.not_before, delegation.expiry),
+            delegation_not_before: delegation.not_before,
+            delegation_expiry: delegation.expiry,
             agent_key,
             action_payload: action.signed_action_bytes,
             action_sig: action.sig_bytes,
@@ -945,8 +933,6 @@ pub fn evaluate_verified_with_objects(
     evaluate_decoded_verified_with_objects(&envelope, evaluation_time, objects, trust_anchors)
 }
 
-pub use crate::change_proof_verify_multi::evaluate_decoded_verified_with_object_lookup_and_times;
-
 /// Evaluates an already-decoded canonical envelope with mandatory logical
 /// evaluation time, exact content-addressed object closure, and trust-anchored
 /// cryptographic signature verification.
@@ -968,3 +954,6 @@ pub fn evaluate_decoded_verified_with_objects(
         trust_anchors,
     )
 }
+mod multi_time;
+pub use crate::change_proof_verify_multi::evaluate_decoded_verified_with_object_lookup_and_times;
+pub use multi_time::evaluate_decoded_verified_with_objects_at_times;

@@ -27,6 +27,7 @@ mod atc13_git_closure_privacy;
 mod atc18_offline_bundle_io;
 mod core_storage;
 mod df02_storage_performance;
+mod fixture_cache;
 mod m6_contracts;
 mod realfs;
 mod retain_borrowed_tests;

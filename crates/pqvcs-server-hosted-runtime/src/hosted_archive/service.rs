@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 
 use crate::hosted_scope::{
     HostOutcome, HostedCaller, HostedOperation, HostedRequestId, HostedScopeService,
@@ -10,10 +11,10 @@ use pqvcs_wire::hosted_enrollment::HostedScope;
 use pqvcs_wire::sha384;
 
 use super::delta::HostedArchiveDelta;
+use super::direct_encode::encode_archive_package_direct;
 use super::package_codec::{
-    decode_archive_package, encode_archive_package_direct, intake_input_digest,
-    prepare_proof_set_metadata, prevalidate_proof_set_intake, validate_archive_request_budgets,
-    validate_target,
+    decode_archive_package_with_cached_closure, intake_input_digest, prepare_proof_set_metadata,
+    prevalidate_proof_set_intake, validate_archive_request_budgets, validate_target,
 };
 use super::types::{
     archive_proof_scope_matches, decode_archive_proof_bundle, u64_len, ArchiveEntry,
@@ -303,6 +304,7 @@ impl HostedArchiveService {
                     expires_at_ms: prepared.expires_at_ms,
                     receipt: receipt.clone(),
                     state: EntryState::Stored,
+                    closure_roots: OnceLock::from(prepared.closure_roots),
                 };
                 self.entries
                     .entry(scope.clone())
@@ -349,6 +351,7 @@ impl HostedArchiveService {
                     expires_at_ms: prepared.expires_at_ms,
                     receipt: receipt.clone(),
                     state: EntryState::Pending,
+                    closure_roots: OnceLock::from(prepared.closure_roots),
                 };
                 let intake_key = request_id.as_bytes().to_vec();
                 self.entries
@@ -514,7 +517,8 @@ impl HostedArchiveService {
         if sha384(&package) != entry.package_digest {
             return HostOutcome::Incomplete;
         }
-        let Ok(proof) = decode_archive_package(&package) else {
+        let Ok(proof) = decode_archive_package_with_cached_closure(&package, &entry.closure_roots)
+        else {
             return HostOutcome::Incomplete;
         };
         if proof.scope != *scope
