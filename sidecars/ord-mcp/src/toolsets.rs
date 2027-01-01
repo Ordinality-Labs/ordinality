@@ -1,9 +1,10 @@
 //! Composable toolset profiles for scoping `ord-mcp`'s `tools/list` and `tools/call` surface.
 
+use clap::builder::PossibleValue;
 use clap::ValueEnum;
 
 /// Named toolset profile selectable via `--toolset`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Toolset {
     /// Focused daily coding-agent workflow (14 tools: core inspect + safe local mutations).
     Core,
@@ -17,6 +18,39 @@ pub enum Toolset {
     Pr,
     /// All registered MCP tools (default when `--toolset` is omitted).
     Full,
+}
+
+impl ValueEnum for Toolset {
+    fn value_variants<'a>() -> &'a [Self] {
+        &[
+            Self::Core,
+            Self::Inspect,
+            Self::Mutate,
+            Self::Agent,
+            Self::Pr,
+            Self::Full,
+        ]
+    }
+
+    fn to_possible_value(&self) -> Option<PossibleValue> {
+        Some(match self {
+            Self::Core => PossibleValue::new("core").help(
+                "Focused daily coding-agent workflow (14 tools: core inspect + safe local mutations).",
+            ),
+            Self::Inspect => PossibleValue::new("inspect").help(
+                "Read-only local repository inspection, file search/show/annotate, and verification tools.",
+            ),
+            Self::Mutate => PossibleValue::new("mutate").help(
+                "Local and remote repository mutation tools (working copy, history, branches, workspaces, bisect).",
+            ),
+            Self::Agent => PossibleValue::new("agent")
+                .help("Delegated agent run lifecycle, checkpoint, rollback, and policy tools."),
+            Self::Pr => PossibleValue::new("pr")
+                .help("Pull-request readiness and forge inspection/creation tools."),
+            Self::Full => PossibleValue::new("full")
+                .help("All registered MCP tools (default when `--toolset` is omitted)."),
+        })
+    }
 }
 
 impl Toolset {
@@ -119,6 +153,7 @@ pub const MUTATE_TOOLS: &[&str] = &[
     "ord_workspace_remove",
     "ord_workspace_prune",
     "ord_workspace_update_stale",
+    "ord_doctor_fix",
     "ord_fetch",
     "ord_pull",
     "ord_push",

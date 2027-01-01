@@ -336,33 +336,39 @@ pub(crate) fn review(
 ) -> Result<(), CliError> {
     target.validate()?;
     validate_pr_number(request.number)?;
-    if let (Some(path), Some(line)) = (request.path.as_deref(), request.line) {
-        validate_review_path(path)?;
-        validate_line_number(line)?;
-        let pr = view(target, auth, request.number)?;
-        let body = request.body.as_deref().unwrap_or("");
-        let payload = format!(
-            r#"{{"body":{},"commit_id":{},"path":{},"line":{line},"side":"RIGHT"}}"#,
-            json_escape(body),
-            json_escape(&pr.head_oid),
-            json_escape(path)
-        );
-        let url = format!(
-            "{}/repos/{}/pulls/{}/comments",
-            api_root(target),
-            target.repo,
-            request.number
-        );
-        let _ = ForgeHttpClient.post_json(&url, Some(auth), &payload, GH_HEADERS, "github")?;
-        return Ok(());
+    let comments = request.resolved_comments();
+    for comment in &comments {
+        validate_review_path(&comment.path)?;
+        validate_line_number(comment.line)?;
     }
     let event = match request.action {
         ReviewAction::Approve => "APPROVE",
         ReviewAction::RequestChanges => "REQUEST_CHANGES",
         ReviewAction::Comment => "COMMENT",
     };
-    let body = request.body.as_deref().unwrap_or("");
-    let payload = format!(r#"{{"event":"{event}","body":{}}}"#, json_escape(body));
+    let body = request.summary_body().unwrap_or("");
+    let payload = if !comments.is_empty() {
+        let pr = view(target, auth, request.number)?;
+        let comments_json: Vec<String> = comments
+            .iter()
+            .map(|c| {
+                format!(
+                    r#"{{"path":{},"line":{},"side":"RIGHT","body":{}}}"#,
+                    json_escape(&c.path),
+                    c.line,
+                    json_escape(&c.body)
+                )
+            })
+            .collect();
+        format!(
+            r#"{{"event":"{event}","body":{},"commit_id":{},"comments":[{}]}}"#,
+            json_escape(body),
+            json_escape(&pr.head_oid),
+            comments_json.join(",")
+        )
+    } else {
+        format!(r#"{{"event":"{event}","body":{}}}"#, json_escape(body))
+    };
     let url = format!(
         "{}/repos/{}/pulls/{}/reviews",
         api_root(target),

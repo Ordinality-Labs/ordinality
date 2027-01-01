@@ -110,6 +110,14 @@ const initFixture = tryFixtures.init;
 if (!initFixture || !initFixture.json) {
   throw new Error('site/try-fixtures.generated.json is missing the required init JSON fixture.');
 }
+const workflowProofFixtures = JSON.parse(read('workflow-proof-fixtures.generated.json'));
+for (const profile of ['composite', 'strict']) {
+  for (const mode of ['valid', 'tamper', 'scope']) {
+    if (!workflowProofFixtures?.[profile]?.[mode]) {
+      throw new Error(`site/workflow-proof-fixtures.generated.json is missing ${profile}.${mode}.`);
+    }
+  }
+}
 function expandDocsLinks(html) {
   if (docsIsRepoBlob) {
     return html.replace(/\{\{docs\}\}\/([^\s"'<>]*)/g, (_, relPath) => {
@@ -523,9 +531,14 @@ const fixturesMarker = '/*__TRY_CLI_FIXTURES__*/ {}';
 if (!siteJsSource.includes(fixturesMarker)) {
   throw new Error('site/site.js is missing the /*__TRY_CLI_FIXTURES__*/ {} placeholder.');
 }
-const siteJsBundled = siteJsSource.replace(fixturesMarker, () => JSON.stringify(tryFixtures));
+const wfFixturesMarker = '/*__WORKFLOW_PROOF_FIXTURES__*/ {}';
+if (!siteJsSource.includes(wfFixturesMarker)) {
+  throw new Error('site/site.js is missing the /*__WORKFLOW_PROOF_FIXTURES__*/ {} placeholder.');
+}
+const siteJsForWorker = siteJsSource.replace(wfFixturesMarker, () => JSON.stringify(workflowProofFixtures));
+const siteJsBundled = siteJsForWorker.replace(fixturesMarker, () => JSON.stringify(tryFixtures));
 const siteCliFixturesJs = `window.__ORD_CLI_FIXTURES__=${JSON.stringify(tryFixtures)};`;
-addStaticText('/assets/site.js', 'text/javascript', minifyJs(siteJsSource, 'site.js'), assetUrls);
+addStaticText('/assets/site.js', 'text/javascript', minifyJs(siteJsForWorker, 'site.js'), assetUrls);
 addStaticText('/assets/site-cli-fixtures.js', 'text/javascript', siteCliFixturesJs, assetUrls);
 addStaticText('/assets/site-billing.js', 'text/javascript', minifyJs(read('site-billing.js'), 'site-billing.js'), assetUrls);
 addStaticText('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'), assetUrls);

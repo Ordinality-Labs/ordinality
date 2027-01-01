@@ -3,7 +3,9 @@
 
 use pqvcs_server_foundation::rec_codec::HashAlg;
 use pqvcs_server_identity::identity_replay::NativeDigest;
-use pqvcs_server_proofs::floor_custody::deny_entry_digest_into;
+use pqvcs_server_proofs::floor_custody::{
+    deny_entry_digest_into, FloorPrefixValidator, FloorQuorum,
+};
 use pqvcs_server_proofs::intake_fence::DenyEntry;
 
 /// Deterministic non-cryptographic `NativeDigest` backed by `crc32c`, scoped to
@@ -66,6 +68,44 @@ pub(super) fn chain_with_digester<D: NativeDigest + ?Sized>(
         entries.push(super::base_entry(fence, prev_hash, index as u8));
     }
     entries
+}
+
+fn advance_entry_in_place(entry: &mut DenyEntry, fence: u64, marker: u8) {
+    let count = fence.saturating_add(1);
+    entry.fence = fence;
+    entry.old_count = count;
+    entry.old_end = 16u64.saturating_add(count.saturating_mul(8));
+    entry.old_root.fill(marker.saturating_add(1));
+    entry.account = [0xa0u8.saturating_add(marker); 16];
+    entry.issuer = [0xc0u8.saturating_add(marker); 16];
+    entry.target = [0xb0u8.saturating_add(marker); 16];
+    entry.stop_payload[1] = marker;
+    entry.packages[0].signer = [marker; 48];
+    entry.packages[0].signature[1] = marker;
+}
+
+pub(super) fn stream_validate_chain<D: NativeDigest + ?Sized>(
+    len: usize,
+    quorum: &FloorQuorum,
+    digester: &D,
+) -> u64 {
+    assert!(len > 0, "chain length must be positive");
+    let mut validator = FloorPrefixValidator::new(quorum).expect("quorum");
+    let mut entry = super::base_entry(0, Vec::with_capacity(quorum.native_hash.width()), 0);
+
+    for index in 0..len {
+        if index > 0 {
+            let prev_digest = validator.last_digest().expect("previous entry digest");
+            entry.prev_hash.clear();
+            entry.prev_hash.extend_from_slice(prev_digest);
+            advance_entry_in_place(&mut entry, index as u64, index as u8);
+        }
+        validator
+            .push(&entry, digester)
+            .expect("long-lived chain stays valid");
+    }
+    validator.finish().expect("long-lived chain stays valid");
+    entry.fence
 }
 
 #[test]

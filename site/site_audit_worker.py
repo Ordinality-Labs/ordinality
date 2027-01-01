@@ -729,8 +729,9 @@ const siteJsPath = resolveFingerprinted('/assets/site.js');
 const siteJs = await check(siteJsPath || '/assets/site.js', 'GET');
 if (siteJs.status !== 200 || siteJs.cc !== IMMUTABLE_CC) errors.push(`GET ${siteJsPath}: expected 200 immutable, got ${siteJs.status} cc=${siteJs.cc}`);
 if (siteJs.text.includes('__TRY_CLI_FIXTURES__')) errors.push(`GET ${siteJsPath}: unexpanded __TRY_CLI_FIXTURES__ placeholder`);
+if (siteJs.text.includes('__WORKFLOW_PROOF_FIXTURES__')) errors.push(`GET ${siteJsPath}: unexpanded __WORKFLOW_PROOF_FIXTURES__ placeholder`);
 if (siteJs.text.includes('schema_version')) errors.push(`GET ${siteJsPath}: contains legacy schema_version`);
-if (siteJs.text.includes('"ordinality.cli.v1"')) errors.push(`GET ${siteJsPath}: must not inline try-fixtures.generated.json payload in global site.js`);
+if (siteJs.text.includes('"git mapping"')) errors.push(`GET ${siteJsPath}: must not inline try-fixtures.generated.json payload in global site.js`);
 for (const [alias, needle] of [['/assets/site-cli-fixtures.js', '"ordinality.cli.v1"'], ['/assets/site-billing.js', 'pricing-configurator']]) {
   const fp = resolveFingerprinted(alias);
   const res = await check(fp || alias, 'GET');

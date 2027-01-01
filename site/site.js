@@ -4,6 +4,8 @@ const byId = id => document.getElementById(id);
 const getCliFixtures = () =>
   (typeof window !== 'undefined' && window.__ORD_CLI_FIXTURES__) ||
   /*__TRY_CLI_FIXTURES__*/ {};
+// Populated at build time by site/build.mjs from site/workflow-proof-fixtures.generated.json.
+const workflowProofFixtures = /*__WORKFLOW_PROOF_FIXTURES__*/ {};
 
 function selector(container, select) {
   const group = document.querySelector(container);
@@ -242,60 +244,18 @@ if (byId('workflow-sandbox')) {
 
   const proofProfiles = {
     composite: {
-      label: 'ML-DSA-87 + ECDSA P-384',
-      id: 'composite-mldsa87-p384'
+      label: 'ML-DSA-87 + ECDSA P-384'
     },
     strict: {
-      label: 'ML-DSA-87 (Strict)',
-      id: 'mldsa87-strict'
+      label: 'ML-DSA-87 (Strict)'
     }
   };
+  const PENDING_PROOF_JSON_TEXT =
+    'Pending offline verification — click "Verify change.ocp" to inspect the ordinality.cli.v1 JSON envelope.';
 
-  function buildProofEnvelope() {
-    const profile = proofProfiles[proofProfile] || proofProfiles.composite;
-    if (proofMode === 'tamper') {
-      return {
-        schema: 'ordinality.cli.v1',
-        command: 'proof verify',
-        ok: false,
-        error: {
-          kind: 'DIGEST_MISMATCH',
-          message: 'The recorded tree digest does not match the signed proof bundle.',
-          bundle: 'change.ocp',
-          signature_profile: profile.id,
-          verified_offline: false
-        }
-      };
-    }
-    if (proofMode === 'scope') {
-      return {
-        schema: 'ordinality.cli.v1',
-        command: 'proof verify',
-        ok: false,
-        error: {
-          kind: 'SCOPE_VIOLATION',
-          message: 'The recorded edit touched toolbar/Export.tsx outside the granted charts/** warrant.',
-          bundle: 'change.ocp',
-          signature_profile: profile.id,
-          expected_scope: 'charts/**',
-          verified_offline: false
-        }
-      };
-    }
-    return {
-      schema: 'ordinality.cli.v1',
-      command: 'proof verify',
-      ok: true,
-      data: {
-        accepted: true,
-        code: 'OK',
-        bundle: 'change.ocp',
-        signature_profile: profile.id,
-        run_id: '8f2a',
-        scope_match: true,
-        verified_offline: true
-      }
-    };
+  function getProofEnvelope() {
+    const profileSet = workflowProofFixtures[proofProfile] || workflowProofFixtures.composite;
+    return profileSet?.[proofMode] || null;
   }
 
   function renderProofCard() {
@@ -339,7 +299,12 @@ if (byId('workflow-sandbox')) {
       }
     }
     if (proofJson) {
-      proofJson.textContent = JSON.stringify(buildProofEnvelope(), null, 2);
+      if (proofMode === 'valid' && !proofVerified) {
+        proofJson.textContent = PENDING_PROOF_JSON_TEXT;
+      } else {
+        const envelope = getProofEnvelope();
+        proofJson.textContent = envelope ? JSON.stringify(envelope, null, 2) : PENDING_PROOF_JSON_TEXT;
+      }
     }
     const verifiedValid = proofVerified && proofMode === 'valid';
     for (const btn of verifyProofBtns) {
