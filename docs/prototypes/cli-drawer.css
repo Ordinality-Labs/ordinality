@@ -48,6 +48,10 @@
   flex-shrink: 0;
 }
 
+.cli-filter-bar.is-hidden {
+  display: none;
+}
+
 .cli-filter-input {
   flex: 1;
   min-width: 0;
