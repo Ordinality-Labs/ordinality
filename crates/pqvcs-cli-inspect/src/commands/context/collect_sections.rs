@@ -6,10 +6,8 @@ use std::path::{Path, PathBuf};
 
 use pqvcs_cli_core::agent_policy::{resolve_agent_policy, CliPolicyOverrides};
 use pqvcs_cli_core::head::{self, LocalHead};
-use pqvcs_cli_core::keys::AGENT_RUN_VAR;
 use pqvcs_cli_core::prefs::{AgentDuration, LayeredPreferences};
 use pqvcs_cli_core::workspace_registry;
-use pqvcs_cli_engine::commands::agent_scope::delegation_scope_patterns;
 use pqvcs_cli_engine::commands::integrate::load_change;
 use pqvcs_cli_engine::commands::run_meta::{probe_active_run_lock, read_run_metadata};
 use pqvcs_cli_git::git::remotes::{
@@ -19,50 +17,29 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitSyncRecord, HeadState};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
-use pqvcs_kernel::record::{op_type, DelegationRecord, StoredRecord};
+use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use super::active_run::collect_active_run;
 use super::collect::{
-    ActiveRunSummary, AgentPolicySummary, AgentSection, BranchEntry, BranchesSection,
-    DeadRunSummary, LogSection, RecentRunSummary, RevisionSummary, StackItem, WorkspaceSummary,
-    WorkspacesSection,
+    AgentPolicySummary, AgentSection, BranchEntry, BranchesSection, DeadRunSummary, LogSection,
+    RecentRunSummary, RevisionSummary, StackItem, WorkspaceSummary, WorkspacesSection,
 };
 use crate::commands::log::{prefix, CHANGE_PREFIX, RUN_PREFIX};
 use crate::commands::status::{revision_full, revision_prefix};
 use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::keys::delegation_path;
 use crate::ops::{IndexedOp, OpIndex};
 use crate::repo::Repo;
 use crate::wc::tree::TreeCache;
 
 const MAX_STACK_DEPTH: usize = 64;
-const MAX_DELEGATION_FILE_LEN: u64 = 64 * 1024;
 const MAX_WC_REV_FILE_LEN: u64 = 4096;
 const MAX_DEAD_RUNS: usize = 10;
 const MAX_RECENT_RUNS: usize = 10;
-
-fn read_delegation_record(repo: &Repo, run: &[u8; 16], named: &[u8]) -> Option<DelegationRecord> {
-    let BoundedFile::Bytes(bytes) = regular_file::read_bounded_following_symlinks(
-        &delegation_path(repo, run),
-        MAX_DELEGATION_FILE_LEN,
-    )
-    .ok()?
-    else {
-        return None;
-    };
-    let signed = StoredRecord::decode(&bytes)
-        .ok()?
-        .to_signed::<DelegationRecord>()
-        .ok()?;
-    if signed.entry_id(repo.config().hash) != named {
-        return None;
-    }
-    signed.decode_record().ok()
-}
 
 pub(super) fn index_branches_by_rev(view: &View) -> HashMap<ObjectId, Vec<String>> {
     let mut map: HashMap<ObjectId, Vec<String>> = HashMap::new();
@@ -74,13 +51,15 @@ pub(super) fn index_branches_by_rev(view: &View) -> HashMap<ObjectId, Vec<String
 
 pub(super) fn collect_agent_section(
     repo: &Repo,
+    store: &dyn ObjectStore,
     idx: &OpIndex,
     ctx: &RunContext,
     profile_opt: Option<&str>,
+    scanned_tree: Option<&ObjectId>,
 ) -> Result<AgentSection, CliError> {
     let layered = ctx.layered_preferences(Some(repo.dir()))?;
     let policy = resolve_policy_summary(&layered, profile_opt)?;
-    let active_run = collect_active_run(repo, idx);
+    let active_run = collect_active_run(repo, store, idx, scanned_tree)?;
     let (dead_runs, recent_runs) = collect_run_health(repo, idx);
     Ok(AgentSection {
         active_run,
@@ -221,51 +200,6 @@ fn collect_run_health(repo: &Repo, idx: &OpIndex) -> (Vec<DeadRunSummary>, Vec<R
     }
 
     (dead_runs, recent_runs)
-}
-
-fn collect_active_run(repo: &Repo, idx: &OpIndex) -> Option<ActiveRunSummary> {
-    // Only inspect ORD_AGENT_RUN (public run ID); NEVER read ORD_AGENT_KEY.
-    let raw = crate::env::var_os(AGENT_RUN_VAR)?.into_string().ok()?;
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let decoded = hex::decode(trimmed).ok()?;
-    let run16: [u8; 16] = decoded.try_into().ok()?;
-    let run_id = hex::encode(run16);
-    let run_id_prefix = prefix(&run_id, RUN_PREFIX).to_owned();
-    let meta = read_run_metadata(repo, &run16);
-    let active = probe_active_run_lock(repo, &run16).unwrap_or(false);
-
-    let mut workload = None;
-    let mut scope = Vec::new();
-    let mut deny_paths = Vec::new();
-    if let Some(start_op) =
-        idx.ops().iter().rev().find(|op| {
-            op.op_type == op_type::RUN_START && op.run.as_deref() == Some(run16.as_slice())
-        })
-        && let Ok(start_record) = idx.operation(start_op.position)
-        && let Some(deleg_id) = start_record.delegation.as_deref()
-        && let Some(deleg) = read_delegation_record(repo, &run16, deleg_id)
-    {
-        if !deleg.workload.is_empty() {
-            workload = Some(escape(&deleg.workload));
-        }
-        let (allow, deny) = delegation_scope_patterns(&deleg, &repo.config().repository);
-        scope = allow.iter().map(|p| escape(p)).collect();
-        deny_paths = deny.iter().map(|p| escape(p)).collect();
-    }
-
-    Some(ActiveRunSummary {
-        run_id,
-        run_id_prefix,
-        workload,
-        scope,
-        deny_paths,
-        description: meta.description.map(|d| escape(d.as_bytes())),
-        workspace: meta.workspace_name.map(|w| escape(w.as_bytes())),
-        active,
-    })
 }
 
 fn resolve_policy_summary(
