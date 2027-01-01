@@ -128,7 +128,7 @@
             '<label class="pr-option-label"><input type="checkbox" id="pr-opt-draft"><span>--draft</span></label>' +
           '</div></div>' +
           '<div class="card-section"><h3 class="section-label">REVIEW &amp; MERGE</h3><div class="mt-2">' +
-            '<button type="button" class="btn btn-primary btn-full" id="pr-approve-btn">Approve (ord pr review 1786 --approve)</button>' +
+            '<button type="button" class="btn btn-primary btn-full" id="pr-approve-btn" title="ord pr review 1786 --approve">Approve PR #1786</button>' +
             '<div class="pr-review-grid">' +
               '<button type="button" class="btn btn-sm" id="pr-request-changes-btn">Request Changes</button>' +
               '<div class="pr-merge-cell"><button type="button" class="btn btn-sm" id="pr-merge-btn">Merge PR</button><span class="pr-merge-refusal-note is-hidden" id="pr-merge-refusal-note"></span></div>' +
@@ -525,7 +525,7 @@
       var trust = global.OrdPrWorkbenchCli && global.OrdPrWorkbenchCli.evaluatePrProofTrust ? global.OrdPrWorkbenchCli.evaluatePrProofTrust(pr) : { refused: false, verified: Boolean(pr.proofVerified) };
       if (global.OrdPrWorkbenchCli && global.OrdPrWorkbenchCli.syncPrProofTrustUi) global.OrdPrWorkbenchCli.syncPrProofTrustUi(pr, trust, escapeHtml);
       setText('pr-attach-proof-label', '--attach-proof (' + (pr.proofFile || getDefaultProof(forge).file) + ')');
-      setText('pr-approve-btn', 'Approve (' + buildReviewCommand('--approve') + ')');
+      var approveBtn = document.getElementById('pr-approve-btn'); if (approveBtn) { approveBtn.textContent = 'Approve ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number; approveBtn.setAttribute('title', buildReviewCommand('--approve')); }
       if (commentsCtrl) commentsCtrl.render();
     }
 

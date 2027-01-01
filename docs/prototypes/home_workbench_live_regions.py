@@ -102,10 +102,16 @@ def verify_other_prototypes_live_regions(browser, port: int) -> None:
 
     page.locator("#wf-proof-tamper").click()
     assert page.locator("#wf-proof-tamper").get_attribute("aria-pressed") == "true"
+    assert "Pending offline verification" in (page.locator("#wf-proof-json").text_content() or "")
+    page.locator("#wf-proof-verify").click()
+    assert page.locator("#wf-proof-tamper").get_attribute("aria-pressed") == "true"
     tamper_json = page.locator("#wf-proof-json").text_content() or ""
     assert '"proof_refused"' in tamper_json and '"ERR_PCC_DIGEST_MISMATCH"' in tamper_json
 
     page.locator("#wf-proof-scope").click()
+    assert page.locator("#wf-proof-scope").get_attribute("aria-pressed") == "true"
+    assert "Pending offline verification" in (page.locator("#wf-proof-json").text_content() or "")
+    page.locator("#wf-proof-verify").click()
     assert page.locator("#wf-proof-scope").get_attribute("aria-pressed") == "true"
     scope_json = page.locator("#wf-proof-json").text_content() or ""
     assert '"proof_refused"' in scope_json and '"ERR_ACW_SCOPE"' in scope_json

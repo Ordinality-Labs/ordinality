@@ -3,6 +3,7 @@
  * Strict flat zero-clutter aesthetic: zero gradients, zero shadows, zero animations.
  */
 
+@layer site-base {
 :root {
   --gutter: var(--space-6);
   --space: calc(var(--space-12) + var(--space-2));
@@ -673,7 +674,7 @@ p + .textlink { margin-top: var(--space-3) }
 .explorer { margin-top: 0; padding: var(--space-6) }
 .try .intro { padding-block: var(--space-7) var(--space-5) }
 .try .intro .micro { margin-bottom: var(--space-2) }
-.try .intro h1 { font-size: var(--text-heading-lg); margin-bottom: var(--space-2) }
+.try .intro h1 { font-size: var(--text-heading-xl); margin-bottom: var(--space-2) }
 .try .intro p { font-size: var(--text-base); line-height: 1.55; max-width: 72ch }
 .try-hero-sandbox { margin-bottom: var(--space-6) }
 .sandbox-head-row {
@@ -760,8 +761,36 @@ p + .textlink { margin-top: var(--space-3) }
   font-weight: 500;
 }
 .example code::before { content: "$ "; color: var(--ink-subtle) }
-.example p { margin-top: var(--space-2); font-size: var(--text-base); max-width: 78ch; min-height: 1.5em }
+.example p { margin-top: var(--space-2); font-size: var(--text-base); max-width: 72ch; min-height: 1.5em }
 .example .copy-status { margin-top: 0; min-height: 0; font-size: var(--text-md); color: var(--ok); font-weight: 500 }
 .example .copy-status.is-error { color: var(--warn) }
 .example .try-run-status { margin-top: 0; min-height: 0; font: 500 var(--text-md)/1.4 var(--font-mono); color: var(--ink-secondary) }
 .example .try-run-status:not(:empty) { padding-top: var(--space-2) }
+}
+
+@layer site-overrides {
+.btn:not(.outline):hover:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--cobalt-hover);
+  border-color: var(--cobalt-hover);
+  color: var(--panel);
+}
+.btn:not(.outline):active:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--control-primary-active-bg);
+  border-color: var(--control-primary-active-bg);
+  color: var(--panel);
+}
+.switch button[aria-pressed="true"],
+.switch button[aria-selected="true"],
+.families button[aria-pressed="true"] {
+  background: var(--cobalt);
+  border-color: var(--cobalt);
+  color: var(--panel);
+  font-weight: 600;
+}
+.commands button[aria-pressed="true"] {
+  background: var(--cobalt-tint);
+  border-color: var(--cobalt);
+  color: var(--cobalt);
+  font-weight: 600;
+}
+}

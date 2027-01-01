@@ -789,10 +789,10 @@
     if (repoSelector && repoSelector.value !== match.id) repoSelector.value = match.id;
     renderDagAndScrubber(); renderFileTree(); renderDiffPane();
     if (controls) controls.renderAll();
+    if (opts.revId) selectRevisionById(opts.revId, { silent: true });
     const activeWs = getActiveWorkspace();
     if (activeWs && !activeWs.workspaceBaselines[activeWs.activeWorkspaceName || 'default']) captureWcBaseline();
-    reportWcDirty();
-    syncProofVerifyVerbButton(); setActiveVerbButton('ord status');
+    reportWcDirty(); syncProofVerifyVerbButton(); setActiveVerbButton('ord status');
     if (paletteInput) paletteInput.value = '$ ord status --json';
     const shouldAnnounce = !opts.silent && isWorkingCopyVisible();
     setCommandOutput(formatStatusJson(), 0, shouldAnnounce ? 'Switched repository to ' + match.repo + ' on ' + match.branch + '. ' + wcChangeCounter.textContent + '.' : false);
