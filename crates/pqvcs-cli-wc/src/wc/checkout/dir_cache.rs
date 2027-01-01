@@ -17,8 +17,6 @@ use std::path::{Path, PathBuf};
 #[cfg(any(unix, windows))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[cfg(target_os = "linux")]
-use rustix::fs::fstat;
 #[cfg(unix)]
 use rustix::fs::{open, openat, FileType, Mode as FsMode, OFlags, Stat as UnixStat};
 #[cfg(all(unix, not(target_os = "linux")))]
@@ -60,6 +58,8 @@ pub(super) const DIR_FD_HEADROOM: u64 = 128;
 #[cfg(unix)]
 pub(super) const TARGET_NOFILE_SOFT_LIMIT: u64 = (MAX_DIR_FD_CACHE_CAP as u64) + DIR_FD_HEADROOM;
 
+#[cfg(target_os = "linux")]
+mod linux;
 pub(super) mod probe;
 
 #[cfg(unix)]
@@ -303,6 +303,16 @@ pub(crate) enum DirLookup<'a> {
 }
 
 #[cfg(unix)]
+enum SlotLookup {
+    Slot(usize),
+    Unnameable,
+    Absent,
+    Blocked(Vec<u8>),
+    #[cfg(not(target_os = "linux"))]
+    SearchOnly,
+}
+
+#[cfg(unix)]
 struct CachedDirFd {
     key: Vec<u8>,
     folded_key: Vec<u8>,
@@ -327,6 +337,8 @@ pub(crate) struct DirFdCache {
     folding: NameFolding,
     #[cfg(test)]
     fold_key_calls: usize,
+    #[cfg(test)]
+    resolve_calls: usize,
     slots: Vec<Option<CachedDirFd>>,
     free_slots: Vec<usize>,
     /// Most-recently-used slot.
@@ -354,6 +366,8 @@ impl DirFdCache {
             folding,
             #[cfg(test)]
             fold_key_calls: 0,
+            #[cfg(test)]
+            resolve_calls: 0,
             slots: Vec::new(),
             free_slots: Vec::new(),
             head: None,
@@ -386,58 +400,14 @@ impl DirFdCache {
         }
     }
 
-    /// Returns the cached `st_dev` for verified directory `dir` (`b""` for the
-    /// working-copy root), populating it via a single `fstat` on the cached
-    /// directory FD on first use. Returns `Ok(None)` if `dir` is not cached.
-    #[cfg(target_os = "linux")]
-    pub(super) fn cached_dev(&mut self, dir: &[u8]) -> io::Result<Option<u64>> {
-        if dir.is_empty() {
-            if let Some(dev) = self.root_dev {
-                return Ok(Some(dev));
-            }
-            let st = fstat(&self.root_fd).map_err(io::Error::from)?;
-            #[allow(clippy::unnecessary_cast)]
-            let dev = st.st_dev as u64;
-            self.root_dev = Some(dev);
-            return Ok(Some(dev));
-        }
-        let Some(&idx) = self.index.get(dir) else {
-            return Ok(None);
-        };
-        let Some(entry) = self.slots.get_mut(idx).and_then(Option::as_mut) else {
-            return Ok(None);
-        };
-        if let Some(dev) = entry.dev {
-            return Ok(Some(dev));
-        }
-        let st = fstat(&entry.fd).map_err(io::Error::from)?;
-        #[allow(clippy::unnecessary_cast)]
-        let dev = st.st_dev as u64;
-        entry.dev = Some(dev);
-        Ok(Some(dev))
-    }
-
-    /// Test-only helper to override the cached `st_dev` of an already-cached
-    /// directory so multi-mount `syncfs` barriers can be tested without root
-    /// privileges.
-    #[cfg(all(test, target_os = "linux"))]
-    pub(super) fn set_cached_dev_for_test(&mut self, dir: &[u8], dev: u64) -> bool {
-        if dir.is_empty() {
-            self.root_dev = Some(dev);
-            return true;
-        }
-        if let Some(&idx) = self.index.get(dir)
-            && let Some(entry) = self.slots.get_mut(idx).and_then(Option::as_mut)
-        {
-            entry.dev = Some(dev);
-            return true;
-        }
-        false
-    }
-
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
         self.index.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn resolve_calls(&self) -> usize {
+        self.resolve_calls
     }
 
     #[cfg(any(target_os = "linux", test))]
@@ -716,159 +686,171 @@ impl DirFdCache {
         }
     }
 
+    /// Resolves non-empty `dir` into its cache slot, opening only components
+    /// not already cached.
+    fn resolve_slot(&mut self, root: &Path, dir: &[u8]) -> Result<SlotLookup, CliError> {
+        if let Some(&idx) = self.index.get(dir) {
+            self.promote(idx);
+            return Ok(SlotLookup::Slot(idx));
+        }
+        // Collect all prefixes of `dir` (shallowest to deepest) and find
+        // the deepest one already present in the cache.
+        let mut prefixes: Vec<&[u8]> = Vec::new();
+        for anc in ancestors(dir) {
+            prefixes.push(anc);
+        }
+        prefixes.push(dir);
+
+        let mut start_idx = 0usize;
+        for (idx, pref) in prefixes.iter().enumerate().rev() {
+            if let Some(&slot_idx) = self.index.get(*pref) {
+                self.promote(slot_idx);
+                start_idx = idx.saturating_add(1);
+                break;
+            }
+        }
+
+        for (pref_idx, cur_rel) in prefixes.iter().enumerate().skip(start_idx) {
+            #[cfg(target_os = "linux")]
+            let _ = pref_idx;
+            let (parent_rel, comp) = split_last(cur_rel);
+            let Some(comp_os) = os_name(comp) else {
+                return Ok(SlotLookup::Unnameable);
+            };
+            note_ancestor_lookup();
+            let Some(opened) = self.open_component_with_retry(
+                parent_rel,
+                comp_os,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            ) else {
+                return Ok(SlotLookup::Absent);
+            };
+            match opened {
+                Ok(fd) => {
+                    self.insert(cur_rel.to_vec(), fd);
+                }
+                Err(Errno::NOENT) => return Ok(SlotLookup::Absent),
+                Err(e) if is_non_dir_errno(e) => {
+                    return Ok(SlotLookup::Blocked(cur_rel.to_vec()));
+                }
+                Err(Errno::ACCESS) => {
+                    #[cfg(target_os = "linux")]
+                    {
+                        let Some(path_opened) = self.open_component_with_retry(
+                            parent_rel,
+                            comp_os,
+                            OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                        ) else {
+                            return Ok(SlotLookup::Absent);
+                        };
+                        match path_opened {
+                            Ok(fd) => {
+                                self.insert(cur_rel.to_vec(), fd);
+                            }
+                            Err(Errno::NOENT) => return Ok(SlotLookup::Absent),
+                            Err(e) if is_non_dir_errno(e) => {
+                                return Ok(SlotLookup::Blocked(cur_rel.to_vec()));
+                            }
+                            Err(e) => {
+                                return Err(CliError::io(
+                                    abs_path_or_root(root, cur_rel),
+                                    io::Error::from(e),
+                                ));
+                            }
+                        }
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        let st = {
+                            let parent_fd = if parent_rel.is_empty() {
+                                self.root_fd.as_fd()
+                            } else {
+                                let Some(&idx) = self.index.get(parent_rel) else {
+                                    return Ok(SlotLookup::Absent);
+                                };
+                                let Some(entry) = self.slots.get(idx).and_then(Option::as_ref)
+                                else {
+                                    return Ok(SlotLookup::Absent);
+                                };
+                                entry.fd.as_fd()
+                            };
+                            statat(parent_fd, comp_os, AtFlags::SYMLINK_NOFOLLOW)
+                        };
+                        match st {
+                            Ok(st)
+                                if FileType::from_raw_mode(st.st_mode as _)
+                                    == FileType::Directory =>
+                            {
+                                // Without O_PATH we cannot open `cur_rel` to step
+                                // into deeper components with openat, so verify every
+                                // remaining prefix via symlink_metadata before
+                                // reporting the requested directory as SearchOnly.
+                                for tail_rel in prefixes.iter().skip(pref_idx.saturating_add(1)) {
+                                    let Some(tail_abs) = abs_path(root, tail_rel) else {
+                                        return Ok(SlotLookup::Unnameable);
+                                    };
+                                    note_ancestor_lookup();
+                                    match std::fs::symlink_metadata(&tail_abs) {
+                                        Ok(m) if m.file_type().is_dir() => {}
+                                        Ok(_) => {
+                                            return Ok(SlotLookup::Blocked(tail_rel.to_vec()));
+                                        }
+                                        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                                            return Ok(SlotLookup::Absent);
+                                        }
+                                        Err(e) => {
+                                            return Err(CliError::io(tail_abs.as_path(), e));
+                                        }
+                                    }
+                                }
+                                return Ok(SlotLookup::SearchOnly);
+                            }
+                            Ok(_) => return Ok(SlotLookup::Blocked(cur_rel.to_vec())),
+                            Err(Errno::NOENT) => return Ok(SlotLookup::Absent),
+                            Err(e) => {
+                                return Err(CliError::io(
+                                    abs_path_or_root(root, cur_rel),
+                                    io::Error::from(e),
+                                ));
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    return Err(CliError::io(
+                        abs_path_or_root(root, cur_rel),
+                        io::Error::from(e),
+                    ));
+                }
+            }
+        }
+
+        match self.index.get(dir) {
+            Some(&idx) => Ok(SlotLookup::Slot(idx)),
+            None => Ok(SlotLookup::Absent),
+        }
+    }
+
     /// Resolves `dir` (`b""` for the working-copy root) to a verified real
     /// directory FD, opening only components not already cached.
     pub(crate) fn resolve(&mut self, root: &Path, dir: &[u8]) -> Result<DirLookup<'_>, CliError> {
+        #[cfg(test)]
+        {
+            self.resolve_calls = self.resolve_calls.saturating_add(1);
+        }
         if dir.is_empty() {
             return Ok(DirLookup::Dir(self.root_fd.as_fd()));
         }
-        if let Some(&idx) = self.index.get(dir) {
-            self.promote(idx);
-        } else {
-            // Collect all prefixes of `dir` (shallowest to deepest) and find
-            // the deepest one already present in the cache.
-            let mut prefixes: Vec<&[u8]> = Vec::new();
-            for anc in ancestors(dir) {
-                prefixes.push(anc);
-            }
-            prefixes.push(dir);
-
-            let mut start_idx = 0usize;
-            for (idx, pref) in prefixes.iter().enumerate().rev() {
-                if let Some(&slot_idx) = self.index.get(*pref) {
-                    self.promote(slot_idx);
-                    start_idx = idx.saturating_add(1);
-                    break;
-                }
-            }
-
-            for (pref_idx, cur_rel) in prefixes.iter().enumerate().skip(start_idx) {
-                #[cfg(target_os = "linux")]
-                let _ = pref_idx;
-                let (parent_rel, comp) = split_last(cur_rel);
-                let Some(comp_os) = os_name(comp) else {
-                    return Ok(DirLookup::Unnameable);
-                };
-                note_ancestor_lookup();
-                let Some(opened) = self.open_component_with_retry(
-                    parent_rel,
-                    comp_os,
-                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                ) else {
-                    return Ok(DirLookup::Absent);
-                };
-                match opened {
-                    Ok(fd) => {
-                        self.insert(cur_rel.to_vec(), fd);
-                    }
-                    Err(Errno::NOENT) => return Ok(DirLookup::Absent),
-                    Err(e) if is_non_dir_errno(e) => {
-                        return Ok(DirLookup::Blocked(cur_rel.to_vec()));
-                    }
-                    Err(Errno::ACCESS) => {
-                        #[cfg(target_os = "linux")]
-                        {
-                            let Some(path_opened) = self.open_component_with_retry(
-                                parent_rel,
-                                comp_os,
-                                OFlags::PATH
-                                    | OFlags::DIRECTORY
-                                    | OFlags::NOFOLLOW
-                                    | OFlags::CLOEXEC,
-                            ) else {
-                                return Ok(DirLookup::Absent);
-                            };
-                            match path_opened {
-                                Ok(fd) => {
-                                    self.insert(cur_rel.to_vec(), fd);
-                                }
-                                Err(Errno::NOENT) => return Ok(DirLookup::Absent),
-                                Err(e) if is_non_dir_errno(e) => {
-                                    return Ok(DirLookup::Blocked(cur_rel.to_vec()));
-                                }
-                                Err(e) => {
-                                    return Err(CliError::io(
-                                        abs_path_or_root(root, cur_rel),
-                                        io::Error::from(e),
-                                    ));
-                                }
-                            }
-                        }
-                        #[cfg(not(target_os = "linux"))]
-                        {
-                            let st = {
-                                let parent_fd = if parent_rel.is_empty() {
-                                    self.root_fd.as_fd()
-                                } else {
-                                    let Some(&idx) = self.index.get(parent_rel) else {
-                                        return Ok(DirLookup::Absent);
-                                    };
-                                    let Some(entry) = self.slots.get(idx).and_then(Option::as_ref)
-                                    else {
-                                        return Ok(DirLookup::Absent);
-                                    };
-                                    entry.fd.as_fd()
-                                };
-                                statat(parent_fd, comp_os, AtFlags::SYMLINK_NOFOLLOW)
-                            };
-                            match st {
-                                Ok(st)
-                                    if FileType::from_raw_mode(st.st_mode as _)
-                                        == FileType::Directory =>
-                                {
-                                    // Without O_PATH we cannot open `cur_rel` to step
-                                    // into deeper components with openat, so verify every
-                                    // remaining prefix via symlink_metadata before
-                                    // reporting the requested directory as SearchOnly.
-                                    for tail_rel in prefixes.iter().skip(pref_idx.saturating_add(1))
-                                    {
-                                        let Some(tail_abs) = abs_path(root, tail_rel) else {
-                                            return Ok(DirLookup::Unnameable);
-                                        };
-                                        note_ancestor_lookup();
-                                        match std::fs::symlink_metadata(&tail_abs) {
-                                            Ok(m) if m.file_type().is_dir() => {}
-                                            Ok(_) => {
-                                                return Ok(DirLookup::Blocked(tail_rel.to_vec()));
-                                            }
-                                            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                                                return Ok(DirLookup::Absent);
-                                            }
-                                            Err(e) => {
-                                                return Err(CliError::io(tail_abs.as_path(), e));
-                                            }
-                                        }
-                                    }
-                                    return Ok(DirLookup::SearchOnly);
-                                }
-                                Ok(_) => return Ok(DirLookup::Blocked(cur_rel.to_vec())),
-                                Err(Errno::NOENT) => return Ok(DirLookup::Absent),
-                                Err(e) => {
-                                    return Err(CliError::io(
-                                        abs_path_or_root(root, cur_rel),
-                                        io::Error::from(e),
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        return Err(CliError::io(
-                            abs_path_or_root(root, cur_rel),
-                            io::Error::from(e),
-                        ));
-                    }
-                }
-            }
-        }
-
-        match self
-            .index
-            .get(dir)
-            .and_then(|&idx| self.slots.get(idx).and_then(Option::as_ref))
-        {
-            Some(entry) => Ok(DirLookup::Dir(entry.fd.as_fd())),
-            None => Ok(DirLookup::Absent),
+        match self.resolve_slot(root, dir)? {
+            SlotLookup::Slot(idx) => match self.slots.get(idx).and_then(Option::as_ref) {
+                Some(entry) => Ok(DirLookup::Dir(entry.fd.as_fd())),
+                None => Ok(DirLookup::Absent),
+            },
+            SlotLookup::Unnameable => Ok(DirLookup::Unnameable),
+            SlotLookup::Absent => Ok(DirLookup::Absent),
+            SlotLookup::Blocked(path) => Ok(DirLookup::Blocked(path)),
+            #[cfg(not(target_os = "linux"))]
+            SlotLookup::SearchOnly => Ok(DirLookup::SearchOnly),
         }
     }
 }
