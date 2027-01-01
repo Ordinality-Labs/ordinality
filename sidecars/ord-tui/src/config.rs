@@ -15,12 +15,52 @@ use crate::keymap::{Action, Keymap};
 use crate::theme::{Theme, ThemePreset};
 use crate::toml_parse::{parse_toml, TomlDocument, TomlValue};
 
+/// Preferred patch layout for `Tab::Diff`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DiffLayout {
+    #[default]
+    Unified,
+    SideBySide,
+}
+
+impl DiffLayout {
+    /// Parses a `[diff]` layout name (`unified`, `side-by-side`, `split`, etc.).
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let norm = raw.trim().to_ascii_lowercase().replace('_', "-");
+        match norm.as_str() {
+            "unified" => Ok(Self::Unified),
+            "side-by-side" | "split" | "sbs" => Ok(Self::SideBySide),
+            other => Err(format!(
+                "unknown diff layout `{other}` (expected `unified` or `side-by-side`)"
+            )),
+        }
+    }
+
+    /// Toggles between unified and side-by-side diff layouts.
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Unified => Self::SideBySide,
+            Self::SideBySide => Self::Unified,
+        }
+    }
+
+    /// Human-readable short label for status messages.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Unified => "unified",
+            Self::SideBySide => "side-by-side",
+        }
+    }
+}
+
 /// Result of loading `ord-tui` configuration from disk or text.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ConfigLoadResult {
     pub theme: Theme,
     pub keymap: Keymap,
     pub custom_commands: Vec<CustomCommand>,
+    pub diff_layout: DiffLayout,
+    pub diff_wrap: Option<bool>,
     pub source_path: Option<PathBuf>,
     pub warnings: Vec<String>,
 }
@@ -103,6 +143,7 @@ pub fn parse_config_str(input: &str) -> ConfigLoadResult {
     let mut result = ConfigLoadResult::default();
     apply_theme_config(&doc, &mut result);
     apply_keymap_config(&doc, &mut result);
+    apply_diff_config(&doc, &mut result);
     result.custom_commands = parse_custom_commands(&doc, &mut result.warnings);
     warn_unknown_sections(&doc, &mut result.warnings);
     result
@@ -197,6 +238,34 @@ fn apply_keymap_config(doc: &TomlDocument, result: &mut ConfigLoadResult) {
     }
 }
 
+fn apply_diff_config(doc: &TomlDocument, result: &mut ConfigLoadResult) {
+    let Some(diff_sec) = doc.tables.get("diff") else {
+        return;
+    };
+    for (key, val) in diff_sec {
+        match key.as_str() {
+            "layout" => match val {
+                TomlValue::String(raw) => match DiffLayout::parse(raw) {
+                    Ok(layout) => result.diff_layout = layout,
+                    Err(err) => result.warnings.push(format!("{err}; using default")),
+                },
+                _ => result.warnings.push(
+                    "diff `layout` must be a string (`unified` or `side-by-side`)".to_owned(),
+                ),
+            },
+            "wrap" => match val {
+                TomlValue::Bool(enabled) => result.diff_wrap = Some(*enabled),
+                _ => result
+                    .warnings
+                    .push("diff `wrap` must be a boolean (`true` or `false`)".to_owned()),
+            },
+            other => result
+                .warnings
+                .push(format!("unknown key `{other}` in [diff]")),
+        }
+    }
+}
+
 fn warn_unknown_sections(doc: &TomlDocument, warnings: &mut Vec<String>) {
     for section in doc.tables.keys() {
         if section.starts_with("commands.") {
@@ -204,7 +273,7 @@ fn warn_unknown_sections(doc: &TomlDocument, warnings: &mut Vec<String>) {
         }
         if !matches!(
             section.as_str(),
-            "" | "theme" | "theme.colors" | "colors" | "keys" | "keymap"
+            "" | "theme" | "theme.colors" | "colors" | "keys" | "keymap" | "diff"
         ) {
             warnings.push(format!("unknown config section `[{section}]`"));
         }
