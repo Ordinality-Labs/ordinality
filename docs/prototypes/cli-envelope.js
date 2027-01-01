@@ -12,9 +12,12 @@
   var MIB_BYTES = 1024 * 1024;
 
   var UNSUPPORTED_JSON_COMMANDS = {
-    'file show': true, completions: true, agent: true, 'git lfs': true, 'git submodule': true,
-    'proof protect': true, 'split -p': true, 'split --patch': true, 'hosted enroll': true,
-    'hosted unenroll': true, 'hosted trust-publisher': true, 'hosted disable-sync': true, 'hosted enable-sync': true
+    'split -p': true,
+    'split --patch': true,
+    completions: true,
+    agent: true,
+    'git lfs': true,
+    'git submodule': true
   };
 
   var HOSTED_INNER_SCHEMAS = {
@@ -38,8 +41,6 @@
     var cmd = normalizeCommand(command);
     if (!cmd) return false;
     if (UNSUPPORTED_JSON_COMMANDS[cmd]) return false;
-    if (cmd.indexOf('key ') === 0 && cmd !== 'key list') return false;
-    if (cmd === 'key') return false;
     return true;
   }
 
@@ -668,7 +669,7 @@
   function buildMerge(input, options) { return cliEnvelope('merge', buildMergeData(input), options); }
 
   var api = {
-    SCHEMA: SCHEMA, HOSTED_INNER_SCHEMAS: HOSTED_INNER_SCHEMAS,
+    SCHEMA: SCHEMA, HOSTED_INNER_SCHEMAS: HOSTED_INNER_SCHEMAS, UNSUPPORTED_JSON_COMMANDS: UNSUPPORTED_JSON_COMMANDS,
     supportsJson: supportsJson, cliEnvelope: cliEnvelope, cliErrorEnvelope: cliErrorEnvelope, prettyEnvelope: prettyEnvelope,
     buildStatusData: buildStatusData, buildStatus: buildStatus,
     buildProofShowData: buildProofShowData, buildProofShow: buildProofShow,
