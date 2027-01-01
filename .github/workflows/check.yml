@@ -5962,6 +5962,36 @@ jobs:
       CARGO_PROFILE_TEST_STRIP: symbols
       ORD_BUILD_COMMIT: ci-build
     steps:
+      - name: Disable Defender real-time scanning
+        shell: powershell
+        run: |
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            Write-Host "Windows Defender real-time monitoring disabled for this ephemeral runner."
+          } catch {
+            Write-Warning "Could not disable Windows Defender real-time monitoring; adding path exclusions instead. $($_.Exception.Message)"
+            $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+            $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+            $sccacheLocal = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "Mozilla\sccache" } else { $null }
+            $paths = @(
+              $env:TEMP,
+              $env:TMP,
+              $env:RUNNER_TEMP,
+              $env:GITHUB_WORKSPACE,
+              $cargoHome,
+              $rustupHome,
+              $env:SCCACHE_DIR,
+              $sccacheLocal
+            ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
+            foreach ($path in $paths) {
+              try {
+                Add-MpPreference -ExclusionPath $path -ErrorAction Stop
+                Write-Host "Defender exclusion added: $path"
+              } catch {
+                Write-Warning "Could not add Windows Defender path exclusion '$path'. $($_.Exception.Message)"
+              }
+            }
+          }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
@@ -6108,6 +6138,36 @@ jobs:
       CARGO_PROFILE_TEST_STRIP: symbols
       ORD_BUILD_COMMIT: ci-build
     steps:
+      - name: Disable Defender real-time scanning
+        shell: powershell
+        run: |
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            Write-Host "Windows Defender real-time monitoring disabled for this ephemeral runner."
+          } catch {
+            Write-Warning "Could not disable Windows Defender real-time monitoring; adding path exclusions instead. $($_.Exception.Message)"
+            $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+            $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+            $sccacheLocal = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "Mozilla\sccache" } else { $null }
+            $paths = @(
+              $env:TEMP,
+              $env:TMP,
+              $env:RUNNER_TEMP,
+              $env:GITHUB_WORKSPACE,
+              $cargoHome,
+              $rustupHome,
+              $env:SCCACHE_DIR,
+              $sccacheLocal
+            ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
+            foreach ($path in $paths) {
+              try {
+                Add-MpPreference -ExclusionPath $path -ErrorAction Stop
+                Write-Host "Defender exclusion added: $path"
+              } catch {
+                Write-Warning "Could not add Windows Defender path exclusion '$path'. $($_.Exception.Message)"
+              }
+            }
+          }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
