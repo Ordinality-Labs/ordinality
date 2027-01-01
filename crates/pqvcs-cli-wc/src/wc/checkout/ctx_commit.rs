@@ -437,6 +437,8 @@ impl<'a> Ctx<'a> {
                         self.set_record_with_metadata(
                             path,
                             st,
+                            #[cfg(unix)]
+                            None,
                             #[cfg(windows)]
                             captured_metadata,
                         );
