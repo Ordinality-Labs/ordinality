@@ -7,8 +7,11 @@ use crate::error::CliError;
 use crate::forge::auth::ForgeAuth;
 use crate::forge::github::parse::parse_pr_review_threads_json;
 use crate::forge::http::{
-    api_base_override, git_checkout_head_branch, json_escape, ForgeHttpClient, JsonExt,
+    api_base_override, fetch_paginated_link_array, fetch_paginated_link_field,
+    git_checkout_head_branch, json_escape, parse_link_next, ForgeHttpClient, JsonExt,
+    MAX_LIST_LIMIT, MAX_PAGINATION_PAGES,
 };
+use crate::forge::http_paginate::resolve_relative_url;
 use crate::forge::{
     derive_decision_from_reviews, validate_branch_name, validate_line_number, validate_list_state,
     validate_pr_number, validate_review_path, validate_thread_id, ChangeRequestSummary,
@@ -75,14 +78,39 @@ pub(crate) fn list(
     if let Some(base) = filters.base.as_deref() {
         url.push_str(&format!("&base={base}"));
     }
-    let val = ForgeHttpClient.get_json(&url, Some(auth), GH_HEADERS, "github")?;
-    let mut items = parse_gh_pr_list(&val);
-    if state == "merged" {
-        items.retain(|i| i.state == "MERGED");
-    } else if state == "closed" {
-        items.retain(|i| i.state == "CLOSED");
+    let mut items = Vec::new();
+    let mut next_url = Some(url);
+    let mut pages = 0usize;
+    while let Some(page_url) = next_url.take() {
+        if pages >= MAX_PAGINATION_PAGES || items.len() >= limit {
+            break;
+        }
+        pages = pages.saturating_add(1);
+        let resp = ForgeHttpClient.request(
+            "GET",
+            &page_url,
+            Some(auth),
+            None,
+            None,
+            Some("application/json"),
+            GH_HEADERS,
+        )?;
+        let val = resp.json("github")?;
+        let mut page_items = parse_gh_pr_list(&val);
+        if state == "merged" {
+            page_items.retain(|i| i.state == "MERGED");
+        } else if state == "closed" {
+            page_items.retain(|i| i.state == "CLOSED");
+        }
+        filters.apply_to_summaries(&mut page_items, SummaryFilterOptions::WITHOUT_BASE);
+        items.extend(page_items);
+        if items.len() >= limit {
+            break;
+        }
+        if let Some(link) = parse_link_next(&resp.headers) {
+            next_url = Some(resolve_relative_url(&page_url, &link)?);
+        }
     }
-    filters.apply_to_summaries(&mut items, SummaryFilterOptions::WITHOUT_BASE);
     items.truncate(limit);
     Ok(items)
 }
@@ -139,13 +167,23 @@ pub(crate) fn checks(
         return Ok(Vec::new());
     }
     let url = format!(
-        "{}/repos/{}/commits/{}/check-runs",
+        "{}/repos/{}/commits/{}/check-runs?per_page=100",
         api_root(target),
         target.repo,
         pr.head_oid
     );
-    let val = ForgeHttpClient.get_json(&url, Some(auth), GH_HEADERS, "github")?;
-    let mut checks = parse_gh_check_runs(&val);
+    let runs = fetch_paginated_link_field(
+        &ForgeHttpClient,
+        &url,
+        "check_runs",
+        Some(auth),
+        GH_HEADERS,
+        "github",
+        MAX_LIST_LIMIT,
+    )?;
+    let mut obj = std::collections::BTreeMap::new();
+    obj.insert("check_runs".to_owned(), Value::Array(runs));
+    let mut checks = parse_gh_check_runs(&Value::Object(obj));
     if required_only {
         checks.retain(|c| c.required == Some(true));
     }
@@ -387,28 +425,33 @@ pub(crate) fn reviews(
 ) -> Result<ReviewFeedback, CliError> {
     target.validate()?;
     validate_pr_number(number)?;
-    let rev_val = ForgeHttpClient.get_json(
+    let rev_items = fetch_paginated_link_array(
+        &ForgeHttpClient,
         &format!(
-            "{}/repos/{}/pulls/{number}/reviews",
+            "{}/repos/{}/pulls/{number}/reviews?per_page=100",
             api_root(target),
             target.repo
         ),
         Some(auth),
         GH_HEADERS,
         "github",
+        MAX_LIST_LIMIT,
     )?;
-    let comments_val = ForgeHttpClient
-        .get_json(
-            &format!(
-                "{}/repos/{}/issues/{number}/comments",
-                api_root(target),
-                target.repo
-            ),
-            Some(auth),
-            GH_HEADERS,
-            "github",
-        )
-        .unwrap_or(Value::Array(Vec::new()));
+    let rev_val = Value::Array(rev_items);
+    let comments_items = fetch_paginated_link_array(
+        &ForgeHttpClient,
+        &format!(
+            "{}/repos/{}/issues/{number}/comments?per_page=100",
+            api_root(target),
+            target.repo
+        ),
+        Some(auth),
+        GH_HEADERS,
+        "github",
+        MAX_LIST_LIMIT,
+    )
+    .unwrap_or_default();
+    let comments_val = Value::Array(comments_items);
     let mut threads = Vec::new();
     if let Some((owner, name)) = target.repo.split_once('/') {
         let vars = format!(
