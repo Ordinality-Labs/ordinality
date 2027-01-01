@@ -17,7 +17,7 @@ use crate::m6_export::{cached_linux_unshare_candidate_with, hex_bytes, ProducedP
 use pqvcs_server_hosted::hosted_archive::ArchiveObjectKind;
 use pqvcs_server_proofs::change_proof::sha384;
 use pqvcs_server_sim_test_support::m6_signed_proof::trust_anchors_from_signer_keys;
-use pqvcs_server_sim_test_support::test_keys::{load_key_pair, TEST_ONLY_STRICT_M6_DEVICE_KEY};
+use pqvcs_server_sim_test_support::test_keys::{cached_key_pair, TEST_ONLY_STRICT_M6_DEVICE_KEY};
 use pqvcs_wire::hosted_enrollment::EvidenceClass;
 
 #[test]
@@ -115,7 +115,7 @@ fn linux_unshare_disk_cache_persists_some_and_none_and_recovers_from_corruption(
 
 fn synthetic_produced_proof_with_signer_keys() -> (ProducedProof, SignerKeyPairs) {
     static DEVICE_SIGNER_KEY: LazyLock<(Vec<u8>, Vec<u8>)> = LazyLock::new(|| {
-        let pair = load_key_pair(TEST_ONLY_STRICT_M6_DEVICE_KEY);
+        let pair = cached_key_pair(TEST_ONLY_STRICT_M6_DEVICE_KEY);
         let public = pair.public();
         (public.alg().id().to_vec(), public.encode())
     });

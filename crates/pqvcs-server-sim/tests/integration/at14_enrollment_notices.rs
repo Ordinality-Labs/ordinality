@@ -28,7 +28,7 @@ const PRIOR_POLICY: [u8; 48] = [0x07; 48];
 
 use pqvcs_server_sim_test_support::encoding::typed_keypair as typed;
 use pqvcs_server_sim_test_support::test_keys::{
-    load_key_pair, TEST_ONLY_STRICT_RECOVERY_NOTICE_KEY, TEST_ONLY_STRICT_RECOVERY_OLD_KEY,
+    cached_key_pair, TEST_ONLY_STRICT_RECOVERY_NOTICE_KEY, TEST_ONLY_STRICT_RECOVERY_OLD_KEY,
     TEST_ONLY_STRICT_RECOVERY_REPLACEMENT_DEVICE_KEY,
 };
 
@@ -49,29 +49,28 @@ fn event() -> EnrollmentEvent {
 }
 
 struct Fixture {
-    notice: KeyPair,
-    device: KeyPair,
+    notice: &'static KeyPair,
+    device: &'static KeyPair,
     input: EnrollmentNoticeInput,
 }
 
 fn fixture(decision: NoticeDecision) -> Fixture {
-    let notice = load_key_pair(TEST_ONLY_STRICT_RECOVERY_NOTICE_KEY);
-    let device = load_key_pair(TEST_ONLY_STRICT_RECOVERY_REPLACEMENT_DEVICE_KEY);
-    let recovery = load_key_pair(TEST_ONLY_STRICT_RECOVERY_OLD_KEY);
+    let notice = cached_key_pair(TEST_ONLY_STRICT_RECOVERY_NOTICE_KEY);
+    let device = cached_key_pair(TEST_ONLY_STRICT_RECOVERY_REPLACEMENT_DEVICE_KEY);
+    let recovery = cached_key_pair(TEST_ONLY_STRICT_RECOVERY_OLD_KEY);
     let input = EnrollmentNoticeInput {
         pins: EnrollmentNoticePins {
             journal: JOURNAL,
             parent: PARENT,
             prior_policy: PRIOR_POLICY,
             wait_enabled: true,
-            notice_typed_pk: typed(&notice),
+            notice_typed_pk: typed(notice),
         },
         event: event(),
         decision,
-        independence_exclusions: vec![typed(&device), typed(&recovery)],
+        independence_exclusions: vec![typed(device), typed(recovery)],
         lost_all_factors: false,
     };
-    let _ = &recovery;
     Fixture {
         notice,
         device,
@@ -82,7 +81,7 @@ fn fixture(decision: NoticeDecision) -> Fixture {
 fn signed_package(fixture: &Fixture, signing_input: &[u8], signer: [u8; 48]) -> Package {
     let signature = fixture.notice.sign(signing_input).unwrap();
     verify_signature(fixture.notice.public(), signing_input, &signature).unwrap();
-    assert_eq!(id(&fixture.notice), signer);
+    assert_eq!(id(fixture.notice), signer);
     Package {
         role: Role::IndependentNotice,
         signer: Digest48::from_array(signer),
@@ -115,7 +114,7 @@ fn at14_positive_delivery_then_explicit_owner_release_releases_exact_wait() {
     assert_eq!(submission.package.role, Role::IndependentNotice);
 
     let delivered = verified_notice(&delivery_fixture, &delivery, 10);
-    assert_eq!(delivered.signer, id(&delivery_fixture.notice));
+    assert_eq!(delivered.signer, id(delivery_fixture.notice));
 
     let wait = EnrollmentWaitInput {
         pins: delivery_fixture.input.pins.clone(),
@@ -191,7 +190,7 @@ fn at15_mutant_wrong_key_or_tampered_input_never_counts_as_exact_notice() {
     .unwrap();
     let wrong_signer = VerifiedNoticeSignature {
         role: challenge.role,
-        signer: id(&delivery_fixture.device),
+        signer: id(delivery_fixture.device),
         scope: &challenge.scope,
         subject_payload: &challenge.subject_payload,
     };
@@ -232,7 +231,7 @@ fn at15_mutant_wrong_key_or_tampered_input_never_counts_as_exact_notice() {
 
     // The independent monitor key must not overlap any owner device/recovery factor.
     let mut overlapping = delivery_fixture.input.clone();
-    overlapping.pins.notice_typed_pk = typed(&delivery_fixture.device);
+    overlapping.pins.notice_typed_pk = typed(delivery_fixture.device);
     assert_eq!(
         build_enrollment_notice(overlapping).unwrap_err(),
         EnrollmentNoticeError::NoticeKeyNotIndependent
