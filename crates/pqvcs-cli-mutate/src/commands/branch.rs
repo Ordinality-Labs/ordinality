@@ -87,6 +87,8 @@ pub struct BranchSetArgs {
     pub revision: Option<String>,
     /// Move an existing branch with the same name.
     pub force: bool,
+    /// Preview the branch update without modifying repository state.
+    pub dry_run: bool,
 }
 
 /// Arguments of `ord branch rename`.
@@ -98,6 +100,8 @@ pub struct BranchRenameArgs {
     pub second: Option<String>,
     /// Overwrite an existing target branch or rename a branch checked out in another workspace.
     pub force: bool,
+    /// Preview the branch rename without modifying repository state.
+    pub dry_run: bool,
 }
 
 /// Arguments of `ord branch track`.
@@ -123,6 +127,8 @@ pub struct BranchDeleteArgs {
     pub name: String,
     /// Allow deleting the currently active branch (detaches local HEAD).
     pub force: bool,
+    /// Preview the branch deletion without modifying repository state.
+    pub dry_run: bool,
 }
 
 /// Dispatches an `ord branch` invocation.
@@ -134,6 +140,7 @@ pub fn branch(args: &BranchArgs, ctx: &RunContext) -> Result<(), CliError> {
             &create_args.name,
             create_args.revision.as_deref(),
             false,
+            false,
             create_args.track.as_deref(),
             "branch create",
             ctx,
@@ -142,6 +149,7 @@ pub fn branch(args: &BranchArgs, ctx: &RunContext) -> Result<(), CliError> {
             &set_args.name,
             set_args.revision.as_deref(),
             set_args.force,
+            set_args.dry_run,
             None,
             "branch set",
             ctx,
@@ -149,7 +157,7 @@ pub fn branch(args: &BranchArgs, ctx: &RunContext) -> Result<(), CliError> {
         Some(BranchCommand::Rename(rename_args)) => manage::rename(rename_args, ctx),
         Some(BranchCommand::Track(track_args)) => manage::track(track_args, ctx),
         Some(BranchCommand::Untrack(untrack_args)) => manage::untrack(untrack_args, ctx),
-        Some(BranchCommand::Delete(del_args)) => delete(del_args, ctx),
+        Some(BranchCommand::Delete(del_args)) => manage::delete(del_args, ctx),
     }
 }
 
@@ -433,11 +441,65 @@ fn set_branch(
     name: &str,
     revision: Option<&str>,
     force: bool,
+    dry_run: bool,
     track: Option<&str>,
     json_cmd: &'static str,
     ctx: &RunContext,
 ) -> Result<(), CliError> {
     validate_branch_name(name)?;
+
+    if dry_run {
+        let repo = ctx.open_repo(LockMode::Read)?;
+        let idx = super::open_index_read_only(&repo)?;
+        let view_id = idx
+            .current_view()
+            .cloned()
+            .ok_or(KernelError::InvalidParams(
+                "branch requires the init operation first",
+            ))?;
+        let view = load_view(repo.store(), &view_id)?;
+
+        let rev_expr = revision.unwrap_or("@-");
+        let target = revset::resolve(&repo, &idx, rev_expr)?;
+        if target == *repo.workspace_working_copy(&view)? {
+            return Err(CliError::Branch(
+                "cannot point a branch at the working-copy change '@'; save it first or target a saved revision such as '@-'"
+                    .to_owned(),
+            ));
+        }
+
+        let name_bytes = name.as_bytes();
+        if let Some(conflict) = find_branch_conflict(view.branches(), name_bytes) {
+            return Err(CliError::Branch(format!(
+                "cannot create branch '{}': conflicts with existing branch '{}'; delete '{}' or choose a different name",
+                escape(name_bytes),
+                escape(conflict),
+                escape(conflict),
+            )));
+        }
+        let previous = view.branch(name_bytes).cloned();
+        if previous.is_some() && !force {
+            return Err(CliError::Branch(format!(
+                "branch '{}' already exists; pass --force to move it",
+                escape(name_bytes)
+            )));
+        }
+
+        let target_change = load_change(repo.store(), &target)?;
+        let created = previous.is_none();
+        return emit_set_branch_output(
+            ctx,
+            json_cmd,
+            name_bytes,
+            &target,
+            &target_change,
+            created,
+            previous.as_ref(),
+            None,
+            None,
+            true,
+        );
+    }
 
     let repo = ctx.open_repo(LockMode::Write)?;
     let resolved_track = match track {
@@ -517,47 +579,18 @@ fn set_branch(
             if let Some((git, resolved)) = &resolved_track {
                 set_and_record_branch_upstream(&repo, &op, git, name, resolved)?;
             }
-            if ctx.is_json() {
-                let prev_str = previous.as_ref().map(format_object_id);
-                json::print_success_stream(ctx, json_cmd, |w| {
-                    w.object(|o| {
-                        o.field_str("name", &escape(name_bytes));
-                        o.field_str("revision", &format_object_id(&target));
-                        o.field_str("change_id", &target_change.id.render());
-                        o.field_bool("created", created);
-                        o.field_opt_str("previous_revision", prev_str.as_deref());
-                        o.field_str("op_id", &format_object_id(&op));
-                        if let Some(up) = tracked_display {
-                            o.field_str("upstream", up);
-                        }
-                    });
-                })
-            } else {
-                let style = ctx.presentation().style();
-                let verb = if created { "created" } else { "moved" };
-                let change_id = target_change.id.render();
-                let rev_hex = hex::encode(target.digest());
-                let suffix = match tracked_display {
-                    Some(up) => format!(", tracking {up}"),
-                    None => String::new(),
-                };
-                let output = format!(
-                    "{} branch {} -> {} {}{suffix}\n",
-                    style.ok(verb),
-                    style.branch_badge(&escape(name_bytes)),
-                    style.format_unique_prefix(
-                        prefix(&change_id, CHANGE_PREFIX),
-                        MIN_UNIQUE_PREFIX,
-                        Style::change_id_unique,
-                    ),
-                    style.format_unique_prefix(
-                        prefix(&rev_hex, HEX_PREFIX),
-                        MIN_UNIQUE_PREFIX,
-                        Style::revision_id_unique,
-                    ),
-                );
-                ctx.print_human(&output)
-            }
+            emit_set_branch_output(
+                ctx,
+                json_cmd,
+                name_bytes,
+                &target,
+                &target_change,
+                created,
+                previous.as_ref(),
+                Some(&op),
+                tracked_display,
+                false,
+            )
         })
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -565,103 +598,67 @@ fn set_branch(
         })
 }
 
-fn delete(args: &BranchDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = ctx.open_repo(LockMode::Write)?;
-    let mut idx = super::open_index_write(&repo)?;
-    let key_store = ctx.key_store()?;
-    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
-    let (report, mut bridge) = super::prepare_for_recovery(&repo, &mut idx, &signer, &signer, &[])?;
-    print_snapshot_warnings(ctx, &report);
-
-    let (previous, was_active, before_head, next_view) = (|| -> Result<_, CliError> {
-        let view_id = idx
-            .current_view()
-            .cloned()
-            .ok_or(KernelError::InvalidParams(
-                "branch requires the init operation first",
-            ))?;
-        let view = load_view(repo.store(), &view_id)?;
-
-        let name_bytes = args.name.as_bytes();
-        let Some(previous) = view.branch(name_bytes).cloned() else {
-            return Err(CliError::entity_not_found(
-                crate::error::EntityKind::Branch,
-                name_bytes,
-                view.branches().iter().map(|(k, _)| k.as_slice()),
-            ));
+#[allow(clippy::too_many_arguments)]
+fn emit_set_branch_output(
+    ctx: &RunContext,
+    json_cmd: &'static str,
+    name_bytes: &[u8],
+    target: &ObjectId,
+    target_change: &Change,
+    created: bool,
+    previous: Option<&ObjectId>,
+    op: Option<&ObjectId>,
+    tracked_display: Option<&str>,
+    dry_run: bool,
+) -> Result<(), CliError> {
+    if ctx.is_json() {
+        let prev_str = previous.map(format_object_id);
+        let op_str = op.map(format_object_id);
+        json::print_success_stream(ctx, json_cmd, |w| {
+            w.object(|o| {
+                o.field_bool("dry_run", dry_run);
+                o.field_str("name", &escape(name_bytes));
+                o.field_str("revision", &format_object_id(target));
+                o.field_str("change_id", &target_change.id.render());
+                o.field_bool("created", created);
+                o.field_opt_str("previous_revision", prev_str.as_deref());
+                o.field_opt_str("op_id", op_str.as_deref());
+                if let Some(up) = tracked_display {
+                    o.field_str("upstream", up);
+                }
+            });
+        })
+    } else {
+        let style = ctx.presentation().style();
+        let verb = match (dry_run, created) {
+            (true, true) => "would create",
+            (true, false) => "would move",
+            (false, true) => "created",
+            (false, false) => "moved",
         };
-
-        let active = effective_active_branch(&repo, repo.store(), &idx, &view)?;
-        let was_active = active.as_deref() == Some(name_bytes);
-        if was_active && !args.force {
-            return Err(CliError::Branch(format!(
-                "cannot delete the currently active branch '{}'; switch to another branch, detach first, or pass --force",
-                escape(name_bytes)
-            )));
-        }
-        let before_head = head::read(&repo)?;
-
-        let mut branches = view.branches().to_vec();
-        branches.retain(|(existing, _)| existing.as_slice() != name_bytes);
-        let next_view = view.with_branches(branches)?;
-        Ok((previous, was_active, before_head, next_view))
-    })()
-    .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
-
-    let op = record(
-        &repo,
-        &mut idx,
-        signer.resolve()?,
-        op_type::BRANCH,
-        &next_view,
-        &[],
-        None,
-    )?;
-
-    let name_bytes = args.name.as_bytes();
-    let detached_head = was_active
-        || matches!(
-            &before_head,
-            Some(LocalHead::Attached(current)) if current.as_slice() == name_bytes
+        let change_id = target_change.id.render();
+        let rev_hex = hex::encode(target.digest());
+        let suffix = match tracked_display {
+            Some(up) => format!(", tracking {up}"),
+            None => String::new(),
+        };
+        let output = format!(
+            "{} branch {} -> {} {}{suffix}\n",
+            style.ok(verb),
+            style.branch_badge(&escape(name_bytes)),
+            style.format_unique_prefix(
+                prefix(&change_id, CHANGE_PREFIX),
+                MIN_UNIQUE_PREFIX,
+                Style::change_id_unique,
+            ),
+            style.format_unique_prefix(
+                prefix(&rev_hex, HEX_PREFIX),
+                MIN_UNIQUE_PREFIX,
+                Style::revision_id_unique,
+            ),
         );
-
-    let post = (|| -> Result<(), CliError> {
-        if detached_head {
-            head::write_transition(&repo, &op, before_head, &LocalHead::Detached)?;
-        }
-        super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
-        if ctx.is_json() {
-            json::print_success_stream(ctx, "branch delete", |w| {
-                w.object(|o| {
-                    o.field_str("name", &escape(name_bytes));
-                    o.field_str("previous_revision", &format_object_id(&previous));
-                    o.field_bool("detached_head", detached_head);
-                    o.field_str("op_id", &format_object_id(&op));
-                });
-            })
-        } else if detached_head {
-            let style = ctx.presentation().style();
-            let output = format!(
-                "{} branch {} ({})\n",
-                style.ok("deleted"),
-                style.branch_badge(&escape(name_bytes)),
-                style.warning("HEAD is now detached"),
-            );
-            ctx.print_human(&output)
-        } else {
-            let style = ctx.presentation().style();
-            let output = format!(
-                "{} branch {}\n",
-                style.ok("deleted"),
-                style.branch_badge(&escape(name_bytes)),
-            );
-            ctx.print_human(&output)
-        }
-    })();
-    post.map_err(|source| CliError::RecordedThenFailed {
-        op: id_prefix(&op),
-        source: Box::new(source),
-    })
+        ctx.print_human(&output)
+    }
 }
 
 fn load_change(store: &dyn ObjectStore, id: &ObjectId) -> Result<Change, CliError> {

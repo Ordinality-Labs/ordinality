@@ -5,6 +5,7 @@ mod client_serde;
 #[cfg(test)]
 mod client_tests;
 pub mod doctor;
+mod policy;
 mod progress;
 pub mod prompts;
 #[cfg(test)]

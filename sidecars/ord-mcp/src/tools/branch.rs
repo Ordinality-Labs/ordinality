@@ -32,7 +32,8 @@ pub(super) fn mutation_tools() -> Vec<ToolDefinition> {
                 "properties": {
                     "name": { "type": "string", "minLength": 1, "description": "Valid Git branch ref name to create or move." },
                     "revision": { "type": "string", "minLength": 1, "description": "Target revision (defaults to `@-`) (`-r`)." },
-                    "force": { "type": "boolean", "description": "Move an existing branch with the same name (`--force`)." }
+                    "force": { "type": "boolean", "description": "Move an existing branch with the same name (`--force`)." },
+                    "dry_run": { "type": "boolean", "description": "Preview the branch update without modifying repository state (`--dry-run`)." }
                 },
                 "additionalProperties": false
             }),
@@ -47,7 +48,8 @@ pub(super) fn mutation_tools() -> Vec<ToolDefinition> {
                 "properties": {
                     "old": { "type": "string", "minLength": 1, "description": "Existing branch name to rename (omit to rename the currently active branch)." },
                     "new": { "type": "string", "minLength": 1, "description": "New branch name." },
-                    "force": { "type": "boolean", "description": "Overwrite an existing target branch or rename a branch checked out in another workspace (`--force`)." }
+                    "force": { "type": "boolean", "description": "Overwrite an existing target branch or rename a branch checked out in another workspace (`--force`)." },
+                    "dry_run": { "type": "boolean", "description": "Preview the branch rename without modifying repository state (`--dry-run`)." }
                 },
                 "additionalProperties": false
             }),
@@ -87,7 +89,8 @@ pub(super) fn mutation_tools() -> Vec<ToolDefinition> {
                 "required": ["name"],
                 "properties": {
                     "name": { "type": "string", "minLength": 1, "description": "Name of the branch to delete." },
-                    "force": { "type": "boolean", "description": "Allow deleting the currently active branch (detaches local HEAD) (`--force`)." }
+                    "force": { "type": "boolean", "description": "Allow deleting the currently active branch (detaches local HEAD) (`--force`)." },
+                    "dry_run": { "type": "boolean", "description": "Preview the branch deletion without modifying repository state (`--dry-run`)." }
                 },
                 "additionalProperties": false
             }),
@@ -127,6 +130,9 @@ pub(super) fn build_branch_set_args(
     if opt_bool(map, "force")? {
         out.push("--force".to_owned());
     }
+    if opt_bool(map, "dry_run")? {
+        out.push("--dry-run".to_owned());
+    }
     out.push("--".to_owned());
     out.push(name.to_owned());
     Ok(out)
@@ -148,6 +154,9 @@ pub(super) fn build_branch_rename_args(
     let mut out = vec!["branch".to_owned(), "rename".to_owned()];
     if opt_bool(map, "force")? {
         out.push("--force".to_owned());
+    }
+    if opt_bool(map, "dry_run")? {
+        out.push("--dry-run".to_owned());
     }
     out.push("--".to_owned());
     if let Some(o) = old {
@@ -205,6 +214,9 @@ pub(super) fn build_branch_delete_args(
     let mut out = vec!["branch".to_owned(), "delete".to_owned()];
     if opt_bool(map, "force")? {
         out.push("--force".to_owned());
+    }
+    if opt_bool(map, "dry_run")? {
+        out.push("--dry-run".to_owned());
     }
     out.push("--".to_owned());
     out.push(name.to_owned());
