@@ -522,6 +522,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_windows_shard_weights",
     ),
     "scripts/automation/release_workflow_test_support.py": ("test_preview_release", "test_release_distribution"),
+    "scripts/automation/vscode_publish_bundle_test_support.py": ("test_preview_release", "test_release_distribution"),
     "scripts/automation/workflow_npm_pins_support.py": (
         "test_preview_release",
         "test_release_distribution",
