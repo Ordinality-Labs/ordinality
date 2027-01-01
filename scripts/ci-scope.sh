@@ -480,7 +480,7 @@ reset_forced_scope_flags() {
     force_rust=false; force_linux_rust=false; force_linux_rust_static=false; force_cli_smoke=false; force_windows_rust=false; force_macos_rust=false; force_macos_specific=false
     force_static_scripts=false; force_conformance_static=false; force_docs_static=false; force_deps=false; force_prototype_browser=false; force_actions=false; force_action_pins=false; force_automation=false; force_m8_lab=false
     force_cache_pruning=false; force_sign_action=false; force_verify_proof_action=false; force_verify_provenance_action=false; force_action_cold=false; force_sentry_sidecar=false; force_ord_tui=false; force_ord_mcp=false; force_vscode_extension=false; force_pulumi=false; force_site=false; force_appliance_container=false
-    force_linux_fault=false; force_linux_no_default=false; force_windows_fault=false; force_windows_no_default=false; force_macos_fault=false; force_macos_no_default=false; force_e5=false; force_doctest=false
+    force_linux_fault=false; force_linux_no_default=false; force_windows_fault=false; force_windows_no_default=false; force_windows_pr_core=false; force_macos_fault=false; force_macos_no_default=false; force_macos_pr_core=false; force_macos_clippy=false; force_e5=false; force_doctest=false
     saw_linux_leaf_failure=false; saw_linux_gate_failure=false; saw_windows_leaf_failure=false; saw_windows_gate_failure=false; saw_macos_leaf_failure=false; saw_macos_gate_failure=false; saw_codeql_leaf_failure=false; saw_codeql_gate_failure=false; saw_mapped_leaf_failure=false
 }
 
@@ -525,14 +525,17 @@ map_failed_job_to_flags() {
         "check (windows E5)"|windows_e5) force_rust=true; force_windows_rust=true; force_e5=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (windows FaultTests build)"|windows_secondary_fault_build|"check (windows FaultTests shard "*|windows_secondary_fault_shard) force_windows_fault=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (windows NoDefaultTests)"|windows_secondary_no_default|"check (windows NoDefaultTests build)"|windows_secondary_no_default_build|"check (windows NoDefaultTests shard "*|windows_secondary_no_default_shard) force_windows_no_default=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
-        "check (windows build)"|windows_build|"check (windows shard "*|windows_shard|"check (windows pr core build)"|windows_pr_core_build|"check (windows pr core shard "*|windows_pr_core_shard|windows_pr_core) force_rust=true; force_windows_rust=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (windows build)"|windows_build|"check (windows shard "*|windows_shard) force_rust=true; force_windows_rust=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (windows pr core build)"|windows_pr_core_build|"check (windows pr core shard "*|windows_pr_core_shard|windows_pr_core) force_rust=true; force_windows_rust=true; force_windows_pr_core=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (windows sentry sidecar)"|windows_sentry_sidecar) force_sentry_sidecar=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (windows ord-tui)"|windows_ord_tui) force_ord_tui=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (windows vscode extension)"|windows_vscode_extension) force_vscode_extension=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (windows)"|windows) saw_windows_gate_failure=true ;;
         "check (macos FaultInjection)") force_macos_fault=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (macos NoDefaultBackend)") force_macos_no_default=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
-        "check (macos build)"|macos_build|"check (macos clippy)"|macos_clippy|"check (macos shard "*|macos_shard|"check (macos pr core build)"|macos_pr_core_build|"check (macos pr core shard "*|macos_pr_core_shard|"check (macos extra checks)"|macos_extra_checks) force_rust=true; force_macos_rust=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (macos clippy)"|macos_clippy) force_rust=true; force_macos_rust=true; force_macos_clippy=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (macos pr core build)"|macos_pr_core_build|"check (macos pr core shard "*|macos_pr_core_shard) force_rust=true; force_macos_rust=true; force_macos_pr_core=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (macos build)"|macos_build|"check (macos shard "*|macos_shard|"check (macos extra checks)"|macos_extra_checks) force_rust=true; force_macos_rust=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (macos ord-tui)"|macos_ord_tui) force_ord_tui=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (macos vscode extension)"|macos_vscode_extension) force_vscode_extension=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (macos apple silicon)"|macos) saw_macos_gate_failure=true ;;
@@ -868,7 +871,7 @@ if [[ "$mode" == "check" ]]; then
     fi
 
     static_clippy_packages="workspace"; no_default_clippy=true; sign_https_clippy=true; firewall_provenance_clippy=true
-    linux_test_packages="workspace"; linux_shard_matrix="[1,2,3,4]"; linux_shard_count="4"
+    windows_pr_core=false; macos_pr_core=false; macos_clippy=false; linux_test_packages="workspace"; linux_shard_matrix="[1,2,3,4]"; linux_shard_count="4"
     if [[ "$gha_rust" != "true" ]]; then
         fault=false; no_default=false; e5=false; doctest=false
         [[ "$linux_rust_static" != "true" ]] && { no_default_clippy=false; sign_https_clippy=false; firewall_provenance_clippy=false; }
@@ -876,29 +879,28 @@ if [[ "$mode" == "check" ]]; then
         fault=false; no_default=false; e5=false; doctest=false
     else
         fault=true; no_default=true; e5=true; doctest=true
-        graph_scoped=false
+        g_win_pr_core=true; g_mac_pr_core=true; g_mac_clippy=true; g_cli_smoke=true; graph_scoped=false
         if [[ "$can_scope_secondary" == true && -f "$PWD/Cargo.toml" ]]; then
             _json_esc "$PWD"; _j_root="$_esc_out"; _json_esc "$changed"; _j_paths="$_esc_out"; _json_esc "${CI_SCOPE_GRAPH_CACHE_FILE:-}"; _j_cache="$_esc_out"; _json_esc "${cargo_lock_crates:-}"; _j_lcrates="$_esc_out"
             _j_scoped=false; [[ "$check_workflow_scoped" == true ]] && _j_scoped=true
             _j_lscoped=false; [[ "${cargo_lock_internal_only:-false}" == true ]] && _j_lscoped=true
             if _helper_call "{\"op\":\"graph_scope\",\"repo_root\":\"${_j_root}\",\"paths_text\":\"${_j_paths}\",\"check_workflow_scoped\":${_j_scoped},\"cargo_lock_internal_only\":${_j_lscoped},\"cargo_lock_crates\":\"${_j_lcrates}\",\"graph_cache_file\":\"${_j_cache}\"}"; then
-                _g_keys="fault no_default e5 doctest sign_action verify_proof_action verify_provenance_action ord_tui ord_mcp vscode_extension appliance_container"
+                _g_keys="fault no_default e5 doctest sign_action verify_proof_action verify_provenance_action ord_tui ord_mcp vscode_extension appliance_container windows_pr_core macos_pr_core macos_clippy cli_smoke"
                 for _gk in $_g_keys; do printf -v "parsed_${_gk}" ''; done
                 parsed_static_clippy_packages=""; parsed_no_default_clippy=""; parsed_sign_https_clippy=""; parsed_firewall_provenance_clippy=""; parsed_linux_test_packages=""; parsed_linux_shard_matrix=""; parsed_linux_shard_count=""
                 while IFS='=' read -r k v; do
-                    case "$k" in fault|no_default|e5|doctest|sign_action|verify_proof_action|verify_provenance_action|ord_tui|ord_mcp|vscode_extension|appliance_container|static_clippy_packages|no_default_clippy|sign_https_clippy|firewall_provenance_clippy|linux_test_packages|linux_shard_matrix|linux_shard_count) printf -v "parsed_${k}" '%s' "$v" ;; esac
+                    case "$k" in fault|no_default|e5|doctest|sign_action|verify_proof_action|verify_provenance_action|ord_tui|ord_mcp|vscode_extension|appliance_container|windows_pr_core|macos_pr_core|macos_clippy|cli_smoke|static_clippy_packages|no_default_clippy|sign_https_clippy|firewall_provenance_clippy|linux_test_packages|linux_shard_matrix|linux_shard_count) printf -v "parsed_${k}" '%s' "$v" ;; esac
                 done <<< "$_helper_kv"
                 _g_ok=true
                 for _gk in $_g_keys; do _gv="parsed_${_gk}"; [[ "${!_gv}" == "true" || "${!_gv}" == "false" ]] || { _g_ok=false; break; }; done
                 if [[ "$_g_ok" == true ]]; then
                     fault="$parsed_fault"; no_default="$parsed_no_default"; e5="$parsed_e5"; doctest="$parsed_doctest"
+                    g_win_pr_core="$parsed_windows_pr_core"; g_mac_pr_core="$parsed_macos_pr_core"; g_mac_clippy="$parsed_macos_clippy"; g_cli_smoke="$parsed_cli_smoke"
                     for _gk in sign_action verify_proof_action verify_provenance_action ord_tui ord_mcp vscode_extension appliance_container; do _gv="parsed_${_gk}"; [[ "${!_gv}" == "true" ]] && printf -v "$_gk" '%s' true; done
                     if [[ ( "$parsed_static_clippy_packages" == "workspace" || ( "$parsed_static_clippy_packages" =~ ^[a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*$ && ${#parsed_static_clippy_packages} -le 4096 ) ) && "$parsed_no_default_clippy" =~ ^(true|false)$ && "$parsed_sign_https_clippy" =~ ^(true|false)$ && "$parsed_firewall_provenance_clippy" =~ ^(true|false)$ ]]; then
                         static_clippy_packages="$parsed_static_clippy_packages"; no_default_clippy="$parsed_no_default_clippy"; sign_https_clippy="$parsed_sign_https_clippy"; firewall_provenance_clippy="$parsed_firewall_provenance_clippy"
                     fi
-                    _expected_matrix=""; case "$parsed_linux_shard_count" in
-                        1) _expected_matrix="[1]" ;; 2) _expected_matrix="[1,2]" ;; 3) _expected_matrix="[1,2,3]" ;; 4) _expected_matrix="[1,2,3,4]" ;;
-                    esac
+                    _expected_matrix=""; case "$parsed_linux_shard_count" in 1) _expected_matrix="[1]" ;; 2) _expected_matrix="[1,2]" ;; 3) _expected_matrix="[1,2,3]" ;; 4) _expected_matrix="[1,2,3,4]" ;; esac
                     if [[ ( "$parsed_linux_test_packages" == "workspace" || ( "$parsed_linux_test_packages" =~ ^[a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*$ && ${#parsed_linux_test_packages} -le 4096 ) ) && -n "$_expected_matrix" && "$parsed_linux_shard_matrix" == "$_expected_matrix" ]]; then
                         linux_test_packages="$parsed_linux_test_packages"; linux_shard_matrix="$parsed_linux_shard_matrix"; linux_shard_count="$parsed_linux_shard_count"
                     fi
@@ -907,32 +909,28 @@ if [[ "$mode" == "check" ]]; then
             fi
         fi
         [[ "$graph_scoped" != true ]] && { sign_action=true; verify_proof_action=true; verify_provenance_action=true; action_cold=true; ord_tui=true; ord_mcp=true; vscode_extension=true; appliance_container=true; }
+        [[ "$graph_scoped" != true || "${EVENT_NAME:-}" != "pull_request" || "${FULL_CI:-false}" == "true" || "$cache_pruning" == "true" || "$macos_specific" == "true" || "$deps" == "true" ]] && { g_win_pr_core=true; g_mac_pr_core=true; g_mac_clippy=true; g_cli_smoke=true; }
+        [[ "$gha_windows_rust" == "true" ]] && windows_pr_core="$g_win_pr_core"
+        [[ "$gha_macos_rust" == "true" ]] && { macos_pr_core="$g_mac_pr_core"; macos_clippy="$g_mac_clippy"; }
+        [[ "$gha_linux_rust" == "true" && "$g_cli_smoke" == "true" ]] && cli_smoke=true
     fi
     [[ "$force_e5" == true || ( "$check_workflow_scoped" == true && "${wf_scope_e5:-}" == true ) ]] && e5=true
     [[ "$force_doctest" == true || ( "$check_workflow_scoped" == true && "${wf_scope_doctest:-}" == true ) ]] && doctest=true
     [[ "$force_linux_no_default" == true || "$force_windows_no_default" == true || ( "$check_workflow_scoped" == true && ( "${wf_scope_linux_no_default:-}" == true || "${wf_scope_windows_no_default:-}" == true ) ) ]] && no_default_clippy=true
     [[ ( "$gha_rust" == "true" || "$linux_rust_static" == "true" ) && ( "${EVENT_NAME:-}" != "pull_request" || "$cache_pruning" == "true" ) ]] && { static_clippy_packages="workspace"; no_default_clippy=true; sign_https_clippy=true; firewall_provenance_clippy=true; }
-    if [[ "${EVENT_NAME:-}" != "pull_request" || "${HEAD_REF:-}" == mergify/merge-queue/* || "${FULL_CI:-}" == "true" || "$cache_pruning" == "true" || "$e5" == "true" || "$binary_replay" == "true" || "$linux_test_packages" == "workspace" || ( ( "$verify_proof_action" == "true" || "$verify_provenance_action" == "true" || "$ord_tui" == "true" || "$ord_mcp" == "true" || "$vscode_extension" == "true" ) && ",${linux_test_packages}," != *",pqvcs-cli,"* ) ]]; then
-        linux_test_packages="workspace"; linux_shard_matrix="[1,2,3,4]"; linux_shard_count="4"
-    fi
+    [[ "${EVENT_NAME:-}" != "pull_request" || "${HEAD_REF:-}" == mergify/merge-queue/* || "${FULL_CI:-}" == "true" || "$cache_pruning" == "true" || "$e5" == "true" || "$binary_replay" == "true" || "$linux_test_packages" == "workspace" || ( ( "$verify_proof_action" == "true" || "$verify_provenance_action" == "true" || "$ord_tui" == "true" || "$ord_mcp" == "true" || "$vscode_extension" == "true" ) && ",${linux_test_packages}," != *",pqvcs-cli,"* ) ]] && { linux_test_packages="workspace"; linux_shard_matrix="[1,2,3,4]"; linux_shard_count="4"; }
 
     linux_fault=false; linux_no_default=false; windows_fault=false; windows_no_default=false; macos_fault=false; macos_no_default=false
     [[ "$gha_linux_rust" == "true" ]] && { linux_fault="$fault"; linux_no_default="$no_default"; }
     [[ "$gha_windows_rust" == "true" ]] && { windows_fault="$fault"; windows_no_default="$no_default"; }
     [[ "$gha_macos_rust" == "true" ]] && { macos_fault="$fault"; macos_no_default="$no_default"; }
-    for _lane in linux_fault linux_no_default windows_fault windows_no_default macos_fault macos_no_default; do
-        _fv="force_${_lane}"; _wv="wf_scope_${_lane}"
-        [[ "${!_fv}" == true || ( "$check_workflow_scoped" == true && "${!_wv:-}" == true ) ]] && printf -v "$_lane" '%s' true
-    done
+    for _lane in linux_fault linux_no_default windows_fault windows_no_default macos_fault macos_no_default windows_pr_core macos_pr_core macos_clippy; do _fv="force_${_lane}"; _wv="wf_scope_${_lane}"; [[ "${!_fv}" == true || ( "$check_workflow_scoped" == true && "${!_wv:-}" == true ) ]] && printf -v "$_lane" '%s' true; done
     [[ "$linux_fault" == "true" || "$windows_fault" == "true" || "$macos_fault" == "true" ]] && fault=true
     [[ "$linux_no_default" == "true" || "$windows_no_default" == "true" || "$macos_no_default" == "true" ]] && no_default=true
 
-    linux_lanes=(); [[ "$linux_no_default" == "true" ]] && linux_lanes+=("NoDefaultBackend"); [[ "$linux_fault" == "true" ]] && linux_lanes+=("FaultInjection")
-    linux_secondary_lanes="$(build_json_array "${linux_lanes[@]}")"
-    macos_lanes=(); [[ "$macos_no_default" == "true" ]] && macos_lanes+=("NoDefaultBackend"); [[ "$macos_fault" == "true" ]] && macos_lanes+=("FaultInjection")
-    macos_secondary_lanes="$(build_json_array "${macos_lanes[@]}")"
-    windows_lanes=(); [[ "$windows_no_default" == "true" ]] && windows_lanes+=("NoDefaultTests"); [[ "$windows_fault" == "true" ]] && windows_lanes+=("FaultTests")
-    windows_secondary_lanes="$(build_json_array "${windows_lanes[@]}")"
+    linux_lanes=(); [[ "$linux_no_default" == "true" ]] && linux_lanes+=("NoDefaultBackend"); [[ "$linux_fault" == "true" ]] && linux_lanes+=("FaultInjection"); linux_secondary_lanes="$(build_json_array "${linux_lanes[@]}")"
+    macos_lanes=(); [[ "$macos_no_default" == "true" ]] && macos_lanes+=("NoDefaultBackend"); [[ "$macos_fault" == "true" ]] && macos_lanes+=("FaultInjection"); macos_secondary_lanes="$(build_json_array "${macos_lanes[@]}")"
+    windows_lanes=(); [[ "$windows_no_default" == "true" ]] && windows_lanes+=("NoDefaultTests"); [[ "$windows_fault" == "true" ]] && windows_lanes+=("FaultTests"); windows_secondary_lanes="$(build_json_array "${windows_lanes[@]}")"
 fi
 
 if [[ "${EVENT_NAME:-}" == "push" && "${REF_NAME:-}" == "main" && -n "$resolved_base" ]]; then
@@ -950,13 +948,13 @@ if [[ "${EVENT_NAME:-}" == "push" && "${REF_NAME:-}" == "main" && -n "$resolved_
 fi
 
 if [[ "$mode" == "check" ]]; then
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust linux_rust_static=$linux_rust_static cli_smoke=$cli_smoke windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation automation_modules=$automation_modules m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action verify_provenance_action=$verify_provenance_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui ord_mcp=$ord_mcp vscode_extension=$vscode_extension pulumi=$pulumi site=$site appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default linux_fault=$linux_fault linux_no_default=$linux_no_default windows_fault=$windows_fault windows_no_default=$windows_no_default macos_fault=$macos_fault macos_no_default=$macos_no_default e5=$e5 doctest=$doctest static_clippy_packages=$static_clippy_packages no_default_clippy=$no_default_clippy sign_https_clippy=$sign_https_clippy firewall_provenance_clippy=$firewall_provenance_clippy linux_test_packages=$linux_test_packages linux_shard_matrix=$linux_shard_matrix linux_shard_count=$linux_shard_count linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust linux_rust_static=$linux_rust_static cli_smoke=$cli_smoke windows_rust=$gha_windows_rust windows_pr_core=$windows_pr_core macos_rust=$gha_macos_rust macos_pr_core=$macos_pr_core macos_clippy=$macos_clippy macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation automation_modules=$automation_modules m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action verify_provenance_action=$verify_provenance_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui ord_mcp=$ord_mcp vscode_extension=$vscode_extension pulumi=$pulumi site=$site appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default linux_fault=$linux_fault linux_no_default=$linux_no_default windows_fault=$windows_fault windows_no_default=$windows_no_default macos_fault=$macos_fault macos_no_default=$macos_no_default e5=$e5 doctest=$doctest static_clippy_packages=$static_clippy_packages no_default_clippy=$no_default_clippy sign_https_clippy=$sign_https_clippy firewall_provenance_clippy=$firewall_provenance_clippy linux_test_packages=$linux_test_packages linux_shard_matrix=$linux_shard_matrix linux_shard_count=$linux_shard_count linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
 else
     echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust linux_rust_static=$linux_rust_static cli_smoke=$cli_smoke windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action verify_provenance_action=$verify_provenance_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui ord_mcp=$ord_mcp vscode_extension=$vscode_extension pulumi=$pulumi site=$site appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates"
 fi
 printf 'rust=%s\nlinux_rust=%s\nlinux_rust_static=%s\ncli_smoke=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nrust_workspace=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\nactions=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\nverify_provenance_action=%s\naction_cold=%s\nsentry_sidecar=%s\nord_tui=%s\nord_mcp=%s\nvscode_extension=%s\npulumi=%s\nsite=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\n' \
     "$gha_rust" "$gha_linux_rust" "$linux_rust_static" "$cli_smoke" "$gha_windows_rust" "$gha_macos_rust" "$macos_specific" "$rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$actions" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$verify_provenance_action" "$action_cold" "$sentry_sidecar" "$ord_tui" "$ord_mcp" "$vscode_extension" "$pulumi" "$site" "$appliance_container" "$tier" "$affected_crates" >> "$GITHUB_OUTPUT"
 if [[ "$mode" == "check" ]]; then
-    printf 'automation_modules=%s\nfault=%s\nno_default=%s\nlinux_fault=%s\nlinux_no_default=%s\nwindows_fault=%s\nwindows_no_default=%s\nmacos_fault=%s\nmacos_no_default=%s\ne5=%s\ndoctest=%s\nstatic_clippy_packages=%s\nno_default_clippy=%s\nsign_https_clippy=%s\nfirewall_provenance_clippy=%s\nlinux_test_packages=%s\nlinux_shard_matrix=%s\nlinux_shard_count=%s\nlinux_secondary_lanes=%s\nmacos_secondary_lanes=%s\nwindows_secondary_lanes=%s\n' \
-        "$automation_modules" "$fault" "$no_default" "$linux_fault" "$linux_no_default" "$windows_fault" "$windows_no_default" "$macos_fault" "$macos_no_default" "$e5" "$doctest" "$static_clippy_packages" "$no_default_clippy" "$sign_https_clippy" "$firewall_provenance_clippy" "$linux_test_packages" "$linux_shard_matrix" "$linux_shard_count" "$linux_secondary_lanes" "$macos_secondary_lanes" "$windows_secondary_lanes" >> "$GITHUB_OUTPUT"
+    printf 'automation_modules=%s\nwindows_pr_core=%s\nmacos_pr_core=%s\nmacos_clippy=%s\nfault=%s\nno_default=%s\nlinux_fault=%s\nlinux_no_default=%s\nwindows_fault=%s\nwindows_no_default=%s\nmacos_fault=%s\nmacos_no_default=%s\ne5=%s\ndoctest=%s\nstatic_clippy_packages=%s\nno_default_clippy=%s\nsign_https_clippy=%s\nfirewall_provenance_clippy=%s\nlinux_test_packages=%s\nlinux_shard_matrix=%s\nlinux_shard_count=%s\nlinux_secondary_lanes=%s\nmacos_secondary_lanes=%s\nwindows_secondary_lanes=%s\n' \
+        "$automation_modules" "$windows_pr_core" "$macos_pr_core" "$macos_clippy" "$fault" "$no_default" "$linux_fault" "$linux_no_default" "$windows_fault" "$windows_no_default" "$macos_fault" "$macos_no_default" "$e5" "$doctest" "$static_clippy_packages" "$no_default_clippy" "$sign_https_clippy" "$firewall_provenance_clippy" "$linux_test_packages" "$linux_shard_matrix" "$linux_shard_count" "$linux_secondary_lanes" "$macos_secondary_lanes" "$windows_secondary_lanes" >> "$GITHUB_OUTPUT"
 fi

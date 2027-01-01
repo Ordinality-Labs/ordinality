@@ -91,7 +91,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         build_body = _job_body(workflow_text, "windows_pr_core_build")
         self.assertIn("needs: [scope]", build_body)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.windows_pr_core == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')",
             build_body,
         )
         self.assertIn("uses: ./actions/setup-rust-toolchain", build_body)
@@ -125,7 +125,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertIn("name: check (windows pr core shard ${{ matrix.shard }}/6)", shard_body)
         self.assertIn("needs: [scope, windows_pr_core_build]", shard_body)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.windows_pr_core == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')",
             shard_body,
         )
         self.assertIn("shard: [1, 2, 3, 4, 5, 6]", shard_body)
