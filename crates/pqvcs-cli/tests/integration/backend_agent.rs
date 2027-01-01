@@ -306,17 +306,12 @@ fn git_probe(work: &Path, args: &[&str]) -> String {
         .args(args)
         .current_dir(work)
         .stdin(pqvcs_cli_core::executable::null_stdin())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap()
-        .wait_with_output()
+        .output()
         .unwrap();
     if out.status.success() {
-        String::from_utf8_lossy(&out.stdout).trim().to_owned()
-    } else {
-        format!("exit:{}", out.status.code().unwrap_or(-1))
+        return String::from_utf8_lossy(&out.stdout).trim().to_owned();
     }
+    format!("exit:{}", out.status.code().unwrap_or(-1))
 }
 
 /// The durable and Git publication state the out-of-scope attempt must leave untouched.
