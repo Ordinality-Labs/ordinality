@@ -23,7 +23,7 @@ use crate::forge::{
     validate_pr_number, validate_review_path, validate_thread_id, ChangeRequestSummary,
     ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest, EditChangeRequest,
     ForgeAdapter, ForgeCapabilities, ForgeKind, ForgeStatus, ForgeTarget, ListChangeRequestFilters,
-    MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest,
+    MergeOutcome, MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest,
     ResolveThreadRequest, ReviewAction, ReviewFeedback, ReviewRequest, ThreadReplyRequest,
 };
 
@@ -608,7 +608,7 @@ impl ForgeAdapter for GitLabAdapter {
         target: &ForgeTarget,
         options: &MergeRequestOptions,
         approval: &pqvcs_cli_runtime::RemoteActionApproval,
-    ) -> Result<(), CliError> {
+    ) -> Result<MergeOutcome, CliError> {
         target.validate()?;
         validate_pr_number(options.number)?;
         if let Some(auth) = Self::native_auth(target) {
@@ -616,7 +616,13 @@ impl ForgeAdapter for GitLabAdapter {
         }
         let args = build_merge_args(target, options);
         let _ = self.run(&args)?;
-        Ok(())
+        if options.queue {
+            Ok(MergeOutcome::Queued)
+        } else if options.auto {
+            Ok(MergeOutcome::AutoMergeScheduled)
+        } else {
+            Ok(MergeOutcome::Merged)
+        }
     }
 
     fn plan_command(
