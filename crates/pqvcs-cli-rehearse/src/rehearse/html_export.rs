@@ -13,6 +13,7 @@ use super::pairs_types::{Completion, PairClass, Rehearsal};
 
 mod payload;
 mod script_core;
+mod script_details;
 mod script_hash;
 mod script_views;
 mod styles;
@@ -21,6 +22,7 @@ mod tests;
 
 use payload::{build_json_payload, is_plan_stage};
 use script_core::JS_CORE;
+use script_details::JS_DETAILS;
 use script_hash::JS_HASH;
 use script_views::JS_VIEWS;
 use styles::CSS;
@@ -114,6 +116,7 @@ pub(crate) fn render_html(result: &Rehearsal) -> String {
         CSS.len()
             .saturating_add(JS_HASH.len())
             .saturating_add(JS_CORE.len())
+            .saturating_add(JS_DETAILS.len())
             .saturating_add(JS_VIEWS.len())
             .saturating_add(json_payload.len())
             .saturating_add(4096),
@@ -261,7 +264,12 @@ pub(crate) fn render_html(result: &Rehearsal) -> String {
     out.push_str("    </div>\n");
     out.push_str("  </section>\n");
 
-    // Persistent 340px right detail sidebar
+    // Resizable vertical splitter between canvas and detail sidebar
+    out.push_str(
+        "  <div id=\"sidebar-splitter\" class=\"splitter\" role=\"separator\" aria-orientation=\"vertical\" aria-label=\"Resize details sidebar\" aria-controls=\"detail-panel\" aria-valuemin=\"280\" aria-valuemax=\"640\" aria-valuenow=\"340\" tabindex=\"0\"></div>\n",
+    );
+
+    // Persistent resizable right detail sidebar
     out.push_str(
         "  <aside id=\"detail-panel\" class=\"sidebar\" aria-label=\"Selection details\">\n",
     );
@@ -289,6 +297,8 @@ pub(crate) fn render_html(result: &Rehearsal) -> String {
     out.push_str(JS_HASH);
     out.push('\n');
     out.push_str(JS_CORE);
+    out.push('\n');
+    out.push_str(JS_DETAILS);
     out.push('\n');
     out.push_str(JS_VIEWS);
     out.push_str("</script>\n</body>\n</html>\n");
