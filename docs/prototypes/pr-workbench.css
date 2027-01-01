@@ -694,25 +694,6 @@
   overflow-y: auto;
 }
 
-.hunk-select-label {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1-5);
-  min-height: var(--target-size-min, 24px);
-  font-family: var(--font-sans);
-  font-size: var(--text-xs);
-  color: var(--ink-secondary);
-  cursor: pointer;
-  margin-right: var(--space-1);
-}
-
-.hunk-select-checkbox {
-  width: var(--target-size-min, 24px);
-  height: var(--target-size-min, 24px);
-  accent-color: var(--cobalt);
-  cursor: pointer;
-}
-
 /* ── Git Bridge Clone / Pull Preview Row ──────────────────────────────── */
 
 .bridge-clone-pull-row {

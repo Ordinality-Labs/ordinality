@@ -39,6 +39,7 @@
   const elJumpWc = document.getElementById("btn-jump-wc");
   const elRefresh = document.getElementById("btn-refresh");
   const elRepoBanner = document.getElementById("repo-banner");
+  const elFilterStatus = document.getElementById("filter-status");
   const elEmptyState = document.getElementById("empty-state");
   const elGraphRows = document.getElementById("graph-rows");
   const elFooterBar = document.getElementById("footer-bar");
@@ -85,6 +86,10 @@
 
   function makeBadge(text, className) {
     return makeEl("span", "badge " + className, text);
+  }
+
+  function makeStaticRefBadge(refName, className) {
+    return makeBadge(refName, className + (state.selectedRef === refName ? " badge-active" : ""));
   }
 
   function applyFilters() {
@@ -476,6 +481,7 @@
 
     if (state.status !== "ready") {
       const isError = state.status === "error";
+      if (elFilterStatus) elFilterStatus.textContent = "";
       elEmptyState.setAttribute("role", isError ? "alert" : "status");
       elEmptyState.setAttribute("aria-live", isError ? "assertive" : "polite");
       elEmptyState.hidden = false;
@@ -492,6 +498,7 @@
     elEmptyState.setAttribute("aria-live", "polite");
 
     if (state.rows.length === 0) {
+      if (elFilterStatus) elFilterStatus.textContent = "";
       elEmptyState.hidden = false;
       elEmptyState.textContent =
         state.totalCount === 0
@@ -500,6 +507,12 @@
     } else {
       elEmptyState.hidden = true;
       elEmptyState.textContent = "";
+      if (elFilterStatus) {
+        const hasFilter = Boolean(state.searchText || state.selectedRef || state.conflictsOnly);
+        elFilterStatus.textContent = hasFilter
+          ? `Showing ${state.rows.length} matching ${state.rows.length === 1 ? "revision" : "revisions"}.`
+          : "";
+      }
 
       let activeTabIndex = 0;
       const matchRev = focusedRev || state.selectedRevision;
@@ -534,9 +547,9 @@
         badgesEl.className = "row-badges";
         if (rev.working_copy) badgesEl.appendChild(makeBadge("@", "badge-wc"));
         if (rev.has_conflict) badgesEl.appendChild(makeBadge("conflict", "badge-conflict"));
-        for (const b of rev.branches || []) badgesEl.appendChild(makeRefBadge(b, "badge-branch"));
-        for (const rm of rev.remotes || []) badgesEl.appendChild(makeRefBadge(rm, "badge-remote"));
-        for (const t of rev.tags || []) badgesEl.appendChild(makeRefBadge(t, "badge-tag"));
+        for (const b of rev.branches || []) badgesEl.appendChild(makeStaticRefBadge(b, "badge-branch"));
+        for (const rm of rev.remotes || []) badgesEl.appendChild(makeStaticRefBadge(rm, "badge-remote"));
+        for (const t of rev.tags || []) badgesEl.appendChild(makeStaticRefBadge(t, "badge-tag"));
         if (badgesEl.childNodes.length > 0) {
           rowEl.appendChild(badgesEl);
         }
@@ -616,24 +629,13 @@
     }
   }
 
-  function isTypingTarget(target) {
-    if (!target || typeof target.tagName !== "string") return false;
-    const tag = target.tagName.toUpperCase();
-    if (tag === "TEXTAREA" || tag === "SELECT") return true;
-    if (tag === "INPUT") {
-      const type = (target.type || "").toLowerCase();
-      return !["checkbox", "radio", "button", "submit", "reset"].includes(type);
-    }
-    return Boolean(target.isContentEditable);
-  }
-
   document.addEventListener("keydown", function (ev) {
     if (
-      ev.key === "/" &&
-      !ev.ctrlKey &&
-      !ev.metaKey &&
+      (ev.ctrlKey || ev.metaKey) &&
       !ev.altKey &&
-      !isTypingTarget(ev.target)
+      !ev.shiftKey &&
+      typeof ev.key === "string" &&
+      ev.key.toLowerCase() === "k"
     ) {
       ev.preventDefault();
       elSearch.focus();

@@ -515,6 +515,13 @@ if [[ "$ci_packages" != "workspace" && "$ci_packages" =~ ^[a-z0-9][a-z0-9_-]*(,[
     for _pkg in "${_raw_archive_pkgs[@]}"; do [[ "$_pkg" == "pqvcs-e5-test-adapter" || "$_pkg" == "pqvcs-feature-qualification-adapter" ]] || _scoped_archive_pkg_args+=(-p "$_pkg"); done
     (( ${#_scoped_archive_pkg_args[@]} > 0 )) && ci_archive_pkg_args=("${_scoped_archive_pkg_args[@]}")
 fi
+ci_archive_build_pkg_args=("${ci_archive_pkg_args[@]}")
+if [[ -n "$ci_build" && "${ci_archive_pkg_args[0]}" != "--workspace" && -f scripts/check-archive-bin-allowlist.py && -d crates ]]; then
+    _provider_pkgs="$("$python" scripts/check-archive-bin-allowlist.py --print-provider-packages "${ci_archive_pkg_args[@]}")"
+    while IFS= read -r _provider_pkg; do
+        [[ -n "$_provider_pkg" ]] && ci_archive_build_pkg_args+=(-p "$_provider_pkg")
+    done <<< "$_provider_pkgs"
+fi
 
 generate_precomputed_test_list() {
     local out_path="$1"

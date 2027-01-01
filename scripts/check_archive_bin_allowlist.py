@@ -494,6 +494,41 @@ def required_bins_for_packages(
     return sorted(required)
 
 
+def provider_packages_for_packages(
+    packages: Iterable[str],
+    crate_bin_deps: Mapping[str, list[str]],
+    package_bins: Mapping[str, set[str]],
+) -> tuple[list[str], list[str]]:
+    """Return `(extra_provider_packages, errors)` needed to supply allowlisted binaries for `packages`."""
+    selected = list(packages)
+    selected_set = set(selected)
+    errors: list[str] = []
+    for pkg in selected:
+        if pkg not in crate_bin_deps:
+            errors.append(f"unknown workspace package `{pkg}` (not declared under crates/*/Cargo.toml)")
+    if errors:
+        return [], errors
+
+    bin_to_pkg: dict[str, str] = {}
+    for pkg, bins in package_bins.items():
+        for bin_name in bins:
+            bin_to_pkg[bin_name] = pkg
+
+    extra_providers: set[str] = set()
+    for bin_name in required_bins_for_packages(selected, crate_bin_deps):
+        provider = bin_to_pkg.get(bin_name)
+        if provider is None:
+            errors.append(
+                f"required allowlisted binary `{bin_name}` is not declared in any crates/*/Cargo.toml"
+            )
+            continue
+        if provider not in selected_set:
+            extra_providers.add(provider)
+    if errors:
+        return [], errors
+    return sorted(extra_providers), []
+
+
 def validate_shard_manifest(
     manifest_path: Path,
     crate_bin_deps: Mapping[str, list[str]],
@@ -584,6 +619,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Print JSON mapping workspace crates to required allowlisted binaries.",
     )
     parser.add_argument(
+        "--print-provider-packages",
+        action="store_true",
+        help="Print extra workspace packages (one per line) providing allowlisted binaries required by -p/--package.",
+    )
+    parser.add_argument(
         "--verify-shard-manifest",
         type=Path,
         default=None,
@@ -634,9 +674,18 @@ def main(argv: list[str] | None = None) -> int:
             print(bin_name)
         return 0
 
-    if args.print_crate_deps or args.verify_shard_manifest is not None:
+    if args.print_crate_deps or args.print_provider_packages or args.verify_shard_manifest is not None:
         crate_bin_deps, dep_violations = discover_crate_binary_dependencies(repo_root, allowlist_set)
         violations.extend(dep_violations)
+        provider_pkgs: list[str] = []
+        if args.print_provider_packages:
+            if not args.packages:
+                violations.append("--print-provider-packages requires at least one -p/--package")
+            else:
+                provider_pkgs, provider_errors = provider_packages_for_packages(
+                    args.packages, crate_bin_deps, package_bins
+                )
+                violations.extend(provider_errors)
         if args.verify_shard_manifest is not None:
             violations.extend(
                 validate_shard_manifest(args.verify_shard_manifest, crate_bin_deps, allowlist_set)
@@ -645,6 +694,10 @@ def main(argv: list[str] | None = None) -> int:
             for item in violations:
                 print(f"ERROR: {item}", file=sys.stderr)
             return 1
+        if args.print_provider_packages:
+            for pkg in provider_pkgs:
+                print(pkg)
+            return 0
         if args.print_crate_deps:
             if args.packages:
                 unknown = [pkg for pkg in args.packages if pkg not in crate_bin_deps]

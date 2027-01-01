@@ -179,7 +179,7 @@ classify_paths() {
                     windows_rust=true; path_rust=true; rust_compile=true ;;
                 .config/macos-shard-weights.json)
                     macos_rust=true; macos_specific=true; path_rust=true; rust_compile=true ;;
-                .config/nextest.toml|scripts/generate-firewall-graph.py|scripts/generate_firewall_graph.py|scripts/partition-nextest-archive.py|scripts/partition_nextest_archive.py|actions/cargo-registry-cache/*|actions/export-gha-cache-env/*|actions/restore-aws-lc-prefix/*|actions/setup-ci-tools/*|actions/setup-rust-toolchain/*)
+                .config/nextest.toml|scripts/generate-firewall-graph.py|scripts/generate_firewall_graph.py|scripts/partition-nextest-archive.py|scripts/partition_nextest_archive.py|actions/batch-upload-artifacts/*|actions/cargo-registry-cache/*|actions/export-gha-cache-env/*|actions/restore-aws-lc-prefix/*|actions/setup-ci-tools/*|actions/setup-rust-toolchain/*)
                     linux_rust=true; windows_rust=true; macos_rust=true; path_rust=true; rust_compile=true ;;
                 sidecars/sentry-telemetry/*)
                     sentry_sidecar=true ;;
