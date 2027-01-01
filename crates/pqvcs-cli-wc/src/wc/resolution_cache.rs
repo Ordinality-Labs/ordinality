@@ -6,6 +6,8 @@
 //! pulls, and PR syncs can be replayed automatically without altering any
 //! `pqvcs-kernel` object or signed-record format.
 
+pub mod bundle;
+
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -119,9 +121,59 @@ impl ResolutionCache {
         &self.dir
     }
 
+    /// Returns `true` if a cache entry recorded at `created_at` is expired at `now`.
+    pub(crate) fn is_expired_at(&self, created_at: u64, now: u64) -> bool {
+        is_expired(created_at, now, self.max_age_secs)
+    }
+
     /// Returns the cache file path for a canonical `key`.
     pub fn entry_path(&self, key: &str) -> PathBuf {
         self.dir.join(format!("{key}{CACHE_FILE_EXT}"))
+    }
+
+    /// Writes a validated cache entry atomically under `.ord/resolution-cache/`
+    /// preserving `created_at` and `path_hint` without modifying Views, refs,
+    /// or the operation log.
+    pub(crate) fn write_entry(
+        &self,
+        key: &str,
+        created_at: u64,
+        resolution: &CachedResolution,
+        path_hint: Option<&[u8]>,
+    ) -> Result<(), CliError> {
+        if !is_valid_cache_key(key) {
+            return Err(CliError::Resolve(format!(
+                "invalid resolution cache key '{key}'"
+            )));
+        }
+        if let CachedResolution::Entry(entry) = resolution
+            && entry.kind == EntryKind::Conflict
+        {
+            return Err(CliError::Resolve(
+                "cannot cache an unresolved conflict entry".to_owned(),
+            ));
+        }
+
+        fs::create_dir_all(&self.dir).map_err(|source| CliError::Io {
+            path: self.dir.clone(),
+            source,
+        })?;
+
+        let rendered = render_entry(created_at, resolution, path_hint);
+        let target_path = self.entry_path(key);
+        atomic_publish_file(
+            &target_path,
+            rendered.as_bytes(),
+            AtomicPublishOptions::default()
+                .with_temp_prefix("resolution.tmp")
+                .with_sync_parent_dir(false),
+        )
+        .map_err(|err| CliError::Io {
+            path: err.path,
+            source: err.source,
+        })?;
+        flush_dir(&self.dir)?;
+        Ok(())
     }
 
     /// Records a committed resolution for `conflict` atomically and prunes
@@ -495,7 +547,7 @@ fn entry_kind_str(kind: EntryKind) -> &'static str {
     }
 }
 
-fn parse_entry_kind(s: &str) -> Option<EntryKind> {
+pub(crate) fn parse_entry_kind(s: &str) -> Option<EntryKind> {
     match s {
         "file" => Some(EntryKind::File),
         "executable" => Some(EntryKind::Executable),
@@ -514,14 +566,18 @@ fn is_cache_file_name(path: &Path) -> bool {
     cache_key_from_path(path).is_some()
 }
 
+/// Returns `true` if `key` is a valid 96-character lowercase hex SHA-384 cache key.
+pub(crate) fn is_valid_cache_key(key: &str) -> bool {
+    key.len() == 96
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 fn cache_key_from_path(path: &Path) -> Option<String> {
     let name = path.file_name()?.to_str()?;
     let key = name.strip_suffix(CACHE_FILE_EXT)?;
-    if key.len() != 96
-        || !key
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
+    if !is_valid_cache_key(key) {
         return None;
     }
     Some(key.to_owned())
