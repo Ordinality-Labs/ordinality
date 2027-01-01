@@ -108,6 +108,8 @@ pub enum BillingError {
     Unauthorized(String),
     /// Resource not found or not owned by caller (HTTP 404).
     NotFound(String),
+    /// Conflicting or already-registered resource (HTTP 409).
+    Conflict(String),
     /// Pilot rate limit exceeded (HTTP 429).
     RateLimited(String),
     /// Upstream Stripe API or internal signing/persistence failure (HTTP 502/500).
@@ -121,6 +123,7 @@ impl BillingError {
             Self::InvalidRequest(_) => (400, "Bad Request"),
             Self::Unauthorized(_) => (401, "Unauthorized"),
             Self::NotFound(_) => (404, "Not Found"),
+            Self::Conflict(_) => (409, "Conflict"),
             Self::RateLimited(_) => (429, "Too Many Requests"),
             Self::Upstream(_) => (502, "Bad Gateway"),
         }
@@ -132,6 +135,7 @@ impl BillingError {
             Self::InvalidRequest(_) => "ERR_BILLING_INVALID_REQUEST",
             Self::Unauthorized(_) => "ERR_BILLING_UNAUTHORIZED",
             Self::NotFound(_) => "ERR_BILLING_NOT_FOUND",
+            Self::Conflict(_) => "ERR_BILLING_CONFLICT",
             Self::RateLimited(_) => "ERR_BILLING_RATE_LIMITED",
             Self::Upstream(_) => "ERR_BILLING_UPSTREAM",
         }
@@ -144,6 +148,7 @@ impl fmt::Display for BillingError {
             Self::InvalidRequest(msg)
             | Self::Unauthorized(msg)
             | Self::NotFound(msg)
+            | Self::Conflict(msg)
             | Self::RateLimited(msg)
             | Self::Upstream(msg) => write!(f, "{}: {msg}", self.code()),
         }
