@@ -12,7 +12,7 @@ use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
 use super::binary::{Git, Unavailable};
 use super::MAX_GIT_CONFIG_BYTES;
-use pqvcs_cli_core::repo::{normalization_probe, Repo};
+use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::portable::Normalization;
 use pqvcs_cli_core::CliError;
 
@@ -33,7 +33,10 @@ use self::path_helpers::{
 
 #[doc(hidden)]
 pub use self::cache_codec::{parse_cache, read_cache, render_cache, write_cache};
-use self::warm_cache::{cache_key_matches, validate_warm_cache, WarmCacheLookup};
+use self::warm_cache::{
+    cache_key_matches, env_bytes, probe_head_state, probe_ref_normalization, validate_warm_cache,
+    WarmCacheLookup,
+};
 pub(crate) use self::warm_cache::{
     cached_version, read_cache_valid_after_dot_git_check, read_cached_config_after_dot_git_check,
     read_cached_config_when_git_unavailable, CacheWritePolicy,
@@ -410,11 +413,13 @@ fn probe_uncached_with_binary(
     config.info_attributes_exists = info_attributes_exists;
     config.normalization = probe_ref_normalization(git.common_dir(), config.ref_storage);
     super::colocate::validate_supported_layout(&config)?;
+    let head_state = probe_head_state(git.git_dir(), config.ref_storage, &entries);
     Ok(ProbedConfig {
         cache: Cache {
             version,
             binary,
             git_dir: git.git_dir().to_path_buf(),
+            head_state,
             files,
             candidates,
             home: env_bytes("HOME"),
@@ -472,13 +477,6 @@ fn read_uncached_for(git: &Git, repo: Option<&Repo>) -> Result<GitConfig, CliErr
     Ok(config)
 }
 
-fn probe_ref_normalization(common_dir: &Path, ref_storage: RefStorage) -> Normalization {
-    if !matches!(ref_storage, RefStorage::Files) {
-        return Normalization::None;
-    }
-    normalization_probe(common_dir).unwrap_or(Normalization::None)
-}
-
 /// One NUL-terminated origin/key/value pair in `git config -z` output.
 #[derive(Debug)]
 #[doc(hidden)]
@@ -526,6 +524,8 @@ pub struct Cache {
     pub binary: FileKey,
     #[doc(hidden)]
     pub git_dir: PathBuf,
+    #[doc(hidden)]
+    pub head_state: Option<Vec<u8>>,
     #[doc(hidden)]
     pub files: Vec<FileKey>,
     #[doc(hidden)]
@@ -849,11 +849,6 @@ fn system_config_paths(exe: &Path) -> Vec<PathBuf> {
         }
     }
     paths
-}
-
-/// An environment variable's raw bytes, keeping unset distinct from empty.
-fn env_bytes(name: &str) -> Option<Vec<u8>> {
-    pqvcs_cli_core::env::var_os(name).map(|value| value.as_encoded_bytes().to_vec())
 }
 
 /// The file's size and modification time in nanoseconds since the Unix epoch.

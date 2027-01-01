@@ -531,14 +531,21 @@ impl App {
                             .and_then(|p| data.conflicts.iter().find(|entry| entry.path == p))
                             .cloned()
                             .or_else(|| data.conflicts.into_iter().next());
-                        let max_hunk = matched
-                            .as_ref()
-                            .map_or(0, |e| e.hunks.len().saturating_sub(1));
-                        if self.conflict_hunk_selected > max_hunk {
-                            self.conflict_hunk_selected = max_hunk;
+                        let path_changed = self.conflict_preview.as_ref().map(|e| e.path.as_str())
+                            != matched.as_ref().map(|e| e.path.as_str());
+                        if path_changed {
+                            self.conflict_hunk_selected = 0;
+                        } else {
+                            let max_hunk = matched
+                                .as_ref()
+                                .map_or(0, |e| e.hunks.len().saturating_sub(1));
+                            if self.conflict_hunk_selected > max_hunk {
+                                self.conflict_hunk_selected = max_hunk;
+                            }
                         }
                         self.conflict_preview = matched;
                         self.conflict_scroll = 0;
+                        self.clear_cached_pane_scroll_bounds();
                         self.refresh_pane_search_on_content_change(Tab::Conflicts);
                     }
                     Err(err) => self.set_error(Tab::Conflicts, &err),

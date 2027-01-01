@@ -28,9 +28,9 @@ use assets::{CSS, JS};
 use payload::build_json_payload;
 
 const LANE_WIDTH: usize = 44;
-const ROW_HEIGHT: usize = 74;
+const ROW_HEIGHT: usize = 90;
 const PAD_X: usize = 44;
-const PAD_Y: usize = 52;
+const PAD_Y: usize = 64;
 const CARD_WIDTH: usize = 560;
 const CARD_HEIGHT: usize = 52;
 const MAX_SVG_DESC_CHARS: usize = 70;
@@ -299,7 +299,7 @@ fn render_svg(
             .saturating_add(20)
             .max(120);
         let pill_x = frame_right.saturating_sub(pill_w).saturating_sub(10);
-        let pill_y = frame_y.saturating_sub(12);
+        let pill_y = frame_y.saturating_sub(26);
         let escaped_pill_text = escape_html(&pill_text);
 
         let _ = writeln!(
@@ -715,7 +715,7 @@ pub(crate) fn render_html_with_mode(nodes: &[ExportNode], mode: ExportMode) -> S
     out.push_str("      <button type=\"button\" class=\"legend-btn\" data-kind=\"conflicted\" aria-pressed=\"false\"><i class=\"dot conflict\"></i>Conflicted (!)</button>\n");
     out.push_str("      <button type=\"button\" class=\"legend-btn\" data-kind=\"regular\" aria-pressed=\"false\"><i class=\"dot regular\"></i>Regular</button>\n");
     out.push_str("    </div>\n");
-    out.push_str("    <div id=\"shortcut-guide\" class=\"shortcut-guide\" role=\"dialog\" aria-label=\"Keyboard shortcuts\" hidden>\n      <div class=\"shortcut-guide-header\">\n        <h2 class=\"shortcut-guide-title\">Keyboard Shortcuts</h2>\n        <button id=\"help-close\" type=\"button\" class=\"copy-btn\" aria-label=\"Close keyboard shortcuts\">Close</button>\n      </div>\n      <dl class=\"shortcut-list\">\n        <div><dt><kbd>/</kbd></dt><dd>Focus search</dd></div>\n        <div><dt><kbd>j</kbd> / <kbd>ArrowDown</kbd></dt><dd>Select next revision</dd></div>\n        <div><dt><kbd>k</kbd> / <kbd>ArrowUp</kbd></dt><dd>Select previous revision</dd></div>\n        <div><dt><kbd>+</kbd> / <kbd>=</kbd></dt><dd>Zoom in</dd></div>\n        <div><dt><kbd>-</kbd> / <kbd>_</kbd></dt><dd>Zoom out</dd></div>\n        <div><dt><kbd>0</kbd></dt><dd>Reset zoom</dd></div>\n        <div><dt><kbd>f</kbd> / <kbd>F</kbd></dt><dd>Fit graph to viewport</dd></div>\n        <div><dt><kbd>?</kbd></dt><dd>Toggle shortcut guide</dd></div>\n        <div><dt><kbd>Escape</kbd></dt><dd>Close guide or clear search</dd></div>\n        <div><dt><kbd>Enter</kbd> / <kbd>Shift+Enter</kbd></dt><dd>Next / previous search match</dd></div>\n        <div><dt><kbd>Shift+Click</kbd> / <kbd>Shift+Enter</kbd></dt><dd>Compare revision range</dd></div>\n        <div><dt><kbd>@</kbd></dt><dd>Jump to working copy</dd></div>\n      </dl>\n    </div>\n");
+    out.push_str("    <div id=\"shortcut-guide\" class=\"shortcut-guide\" role=\"dialog\" aria-modal=\"true\" aria-label=\"Keyboard shortcuts\" hidden>\n      <div class=\"shortcut-guide-header\">\n        <h2 class=\"shortcut-guide-title\">Keyboard Shortcuts</h2>\n        <button id=\"help-close\" type=\"button\" class=\"copy-btn\" aria-label=\"Close keyboard shortcuts\">Close</button>\n      </div>\n      <dl class=\"shortcut-list\">\n        <div><dt><kbd>/</kbd></dt><dd>Focus search</dd></div>\n        <div><dt><kbd>j</kbd> / <kbd>ArrowDown</kbd></dt><dd>Select next revision</dd></div>\n        <div><dt><kbd>k</kbd> / <kbd>ArrowUp</kbd></dt><dd>Select previous revision</dd></div>\n        <div><dt><kbd>+</kbd> / <kbd>=</kbd></dt><dd>Zoom in</dd></div>\n        <div><dt><kbd>-</kbd> / <kbd>_</kbd></dt><dd>Zoom out</dd></div>\n        <div><dt><kbd>0</kbd></dt><dd>Reset zoom</dd></div>\n        <div><dt><kbd>f</kbd> / <kbd>F</kbd></dt><dd>Fit graph to viewport</dd></div>\n        <div><dt><kbd>?</kbd></dt><dd>Toggle shortcut guide</dd></div>\n        <div><dt><kbd>Escape</kbd></dt><dd>Close guide or clear search</dd></div>\n        <div><dt><kbd>Enter</kbd> / <kbd>Shift+Enter</kbd></dt><dd>Next / previous search match</dd></div>\n        <div><dt><kbd>Shift+Click</kbd> / <kbd>Shift+Enter</kbd></dt><dd>Compare revision range</dd></div>\n        <div><dt><kbd>@</kbd></dt><dd>Jump to working copy</dd></div>\n      </dl>\n    </div>\n");
     out.push_str("  </section>\n");
     out.push_str("  <div id=\"sidebar-splitter\" class=\"splitter\" role=\"separator\" aria-orientation=\"vertical\" aria-label=\"Resize revision details sidebar\" aria-controls=\"detail-panel\" aria-valuemin=\"320\" aria-valuemax=\"640\" aria-valuenow=\"360\" tabindex=\"0\"></div>\n");
     out.push_str("  <aside id=\"detail-panel\" class=\"sidebar\">\n");

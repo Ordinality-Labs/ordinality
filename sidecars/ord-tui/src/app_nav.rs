@@ -279,13 +279,32 @@ impl App {
                 }
             }
             Tab::Conflicts => {
+                self.conflict_hunk_selected = 0;
                 self.conflict_scroll = 0;
                 self.schedule_conflict_preview_debounce();
             }
             Tab::Agents => {
                 self.schedule_agent_detail_debounce();
             }
-            Tab::PullRequests => self.pr_scroll = 0,
+            Tab::PullRequests => {
+                self.pr_scroll = 0;
+                let selected_num = self.selected_pr().map(|p| p.number);
+                let mismatched = self
+                    .pr_detail
+                    .as_ref()
+                    .is_some_and(|d| selected_num != Some(d.number))
+                    || self
+                        .pr_checks
+                        .as_ref()
+                        .is_some_and(|c| selected_num != Some(c.number))
+                    || self
+                        .pr_comments
+                        .as_ref()
+                        .is_some_and(|c| selected_num != Some(c.number));
+                if mismatched || selected_num.is_none() {
+                    self.clear_pr_selection_details();
+                }
+            }
             Tab::Oplog => {
                 self.oplog_scroll = 0;
                 self.schedule_oplog_detail_debounce();
@@ -562,6 +581,7 @@ impl App {
             Tab::Conflicts => {
                 if next != self.conflict_selected {
                     self.conflict_selected = next;
+                    self.conflict_hunk_selected = 0;
                     self.conflict_scroll = 0;
                     self.clear_cached_pane_scroll_bounds();
                     self.schedule_conflict_preview_debounce();
@@ -580,6 +600,7 @@ impl App {
                 if next != self.pr_selected {
                     self.pr_selected = next;
                     self.pr_scroll = 0;
+                    self.clear_pr_selection_details();
                     self.clear_cached_pane_scroll_bounds();
                 }
             }

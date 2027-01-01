@@ -106,6 +106,7 @@
       var sub = args[0] && args[0].charAt(0) !== '-' ? String(args[0]).toLowerCase() : 'list';
       var rest = args[0] && args[0].charAt(0) !== '-' ? args.slice(1) : args.slice();
       var localFlag = rest.indexOf('--local') !== -1;
+      var jsonFlag = rest.indexOf('--json') !== -1 || args.indexOf('--json') !== -1;
 
       if (sub === 'list') {
         renderKeyTrustBlame();
@@ -146,7 +147,14 @@
         if (feedbackEl) feedbackEl.textContent = trustMsg;
         renderKeyTrustBlame();
         return {
-          output: 'trusted ' + trustKey.short_id + ' (' + trustKey.label + ', scope: ' + trustKey.scope + ')',
+          output: jsonFlag
+            ? cliEnvelope('key trust', {
+                key_id: trustKey.short_id,
+                scope: trustKey.scope,
+                trusted: true,
+                label: trustKey.label
+              })
+            : 'trusted ' + trustKey.short_id + ' (' + trustKey.label + ', scope: ' + trustKey.scope + ')',
           exitCode: 0,
           announcement: trustMsg
         };
@@ -178,7 +186,13 @@
         if (feedbackEl) feedbackEl.textContent = untrustMsg;
         renderKeyTrustBlame();
         return {
-          output: 'untrusted ' + untrustKey.short_id + ' (' + untrustKey.label + ', scope: none)',
+          output: jsonFlag
+            ? cliEnvelope('key untrust', {
+                key_id: untrustKey.short_id,
+                scope: untrustKey.scope,
+                trusted: false
+              })
+            : 'untrusted ' + untrustKey.short_id + ' (' + untrustKey.label + ', scope: none)',
           exitCode: 0,
           announcement: untrustMsg
         };
