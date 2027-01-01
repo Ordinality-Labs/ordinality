@@ -5,7 +5,8 @@ use pqvcs_server_identity::identity_replay::NativeDigest;
 use pqvcs_server_identity::sign::MAX_SIGNATURE_BYTES;
 use pqvcs_server_ops_core::group_boundary::StorageRole;
 use pqvcs_server_proofs_custody::floor_custody::{
-    deny_entry_digest, validate_exact_prefix, FloorCustodyError, FloorOperatorPin, FloorQuorum,
+    deny_entry_digest, validate_exact_prefix, FloorCustodyError, FloorOperatorPin,
+    FloorPrefixValidator, FloorQuorum,
 };
 use pqvcs_server_proofs_custody::intake_fence::{
     DenyEntry, DenyPackage, VerifyError, MAX_DENY_PACKAGES, MAX_DIGEST_WIDTH,
@@ -387,6 +388,179 @@ fn validate_exact_prefix_rejects_mismatched_digest_into_widths_with_hasher_unava
                 .expect_err("mismatched digest_into width must fail");
             assert_eq!(
                 err,
+                FloorCustodyError::Verify(VerifyError::HasherUnavailable),
+                "alg={alg:?} bad_len={bad_len:?}"
+            );
+        }
+    }
+}
+
+fn run_streaming_validator<D: NativeDigest + ?Sized>(
+    entries: &[DenyEntry],
+    quorum: &FloorQuorum,
+    digester: &D,
+) -> Result<(), FloorCustodyError> {
+    let mut validator = FloorPrefixValidator::new(quorum)?;
+    assert!(validator.is_empty());
+    assert_eq!(validator.len(), 0);
+    assert_eq!(validator.last_digest(), None);
+    for (idx, entry) in entries.iter().enumerate() {
+        validator.push(entry, digester)?;
+        assert_eq!(validator.len(), (idx as u64) + 1);
+        assert!(!validator.is_empty());
+        assert_eq!(
+            validator.last_digest().map(<[u8]>::len),
+            Some(quorum.native_hash.width())
+        );
+    }
+    validator.finish()
+}
+
+#[test]
+fn floor_prefix_validator_matches_validate_exact_prefix_on_valid_and_empty_chains() {
+    for alg in [HashAlg::Sha384, HashAlg::Sha512] {
+        let quorum = floor_quorum(alg);
+
+        // Empty chain
+        assert_eq!(
+            run_streaming_validator(&[], &quorum, &StackOnlyHash),
+            validate_exact_prefix(&[], &quorum, &StackOnlyHash)
+        );
+        assert_eq!(
+            run_streaming_validator(&[], &quorum, &StackOnlyHash),
+            Err(FloorCustodyError::IncompleteChain { fence: 0 })
+        );
+
+        // Valid multi-entry chain (SHA-384 and SHA-512)
+        let e0 = valid_floor_entry(0, Vec::new(), 21, alg);
+        let h0 = deny_entry_digest(&TestHash, alg, &e0).unwrap();
+        let e1 = valid_floor_entry(1, h0, 22, alg);
+        let h1 = deny_entry_digest(&TestHash, alg, &e1).unwrap();
+        let e2 = valid_floor_entry(2, h1, 23, alg);
+        let entries = [e0, e1, e2];
+
+        assert_eq!(
+            run_streaming_validator(&entries, &quorum, &StackOnlyHash),
+            validate_exact_prefix(&entries, &quorum, &StackOnlyHash)
+        );
+        assert!(run_streaming_validator(&entries, &quorum, &StackOnlyHash).is_ok());
+
+        let dyn_digester: &dyn NativeDigest = &StackOnlyHash;
+        assert!(run_streaming_validator(&entries, &quorum, dyn_digester).is_ok());
+    }
+}
+
+#[test]
+fn floor_prefix_validator_matches_validate_exact_prefix_on_invalid_chains() {
+    for alg in [HashAlg::Sha384, HashAlg::Sha512] {
+        let quorum = floor_quorum(alg);
+        let e0 = valid_floor_entry(0, Vec::new(), 21, alg);
+        let h0 = deny_entry_digest(&TestHash, alg, &e0).unwrap();
+        let e1 = valid_floor_entry(1, h0.clone(), 22, alg);
+        let h1 = deny_entry_digest(&TestHash, alg, &e1).unwrap();
+        let e2 = valid_floor_entry(2, h1, 23, alg);
+
+        // Bad fence at genesis and at later entry
+        let mut bad_fence_0 = e0.clone();
+        bad_fence_0.fence = 1;
+        let mut bad_fence_1 = e1.clone();
+        bad_fence_1.fence = 2;
+
+        // Bad domain at genesis and at later entry
+        let mut bad_domain_0 = e0.clone();
+        bad_domain_0.domain = [0xff; 16];
+        let mut bad_domain_1 = e1.clone();
+        bad_domain_1.domain = [0xee; 16];
+
+        // Bad tuple shape (wrong old_root width and wrong old_end)
+        let mut bad_tuple_root = e0.clone();
+        bad_tuple_root.old_root = vec![0xaa; 32];
+        let mut bad_tuple_end = e1.clone();
+        bad_tuple_end.old_end = 0;
+
+        // Broken prev_hash links (non-empty at fence 0, wrong bytes at fence 1 and 2)
+        let bad_prev_0 = valid_floor_entry(0, vec![0x11; alg.width()], 21, alg);
+        let mut bad_prev_1 = e1.clone();
+        bad_prev_1.prev_hash[0] ^= 0xff;
+        let mut bad_prev_2 = e2.clone();
+        bad_prev_2.prev_hash[0] ^= 0xff;
+
+        let cases: Vec<(&str, Vec<DenyEntry>, u64)> = vec![
+            ("bad_fence_0", vec![bad_fence_0], 0),
+            ("bad_fence_1", vec![e0.clone(), bad_fence_1], 1),
+            ("bad_domain_0", vec![bad_domain_0], 0),
+            ("bad_domain_1", vec![e0.clone(), bad_domain_1], 1),
+            ("bad_tuple_root", vec![bad_tuple_root], 0),
+            ("bad_tuple_end", vec![e0.clone(), bad_tuple_end], 1),
+            ("bad_prev_0", vec![bad_prev_0], 0),
+            ("bad_prev_1", vec![e0.clone(), bad_prev_1], 1),
+            ("bad_prev_2", vec![e0.clone(), e1.clone(), bad_prev_2], 2),
+        ];
+
+        for (label, chain, expected_fence) in cases {
+            let slice_res = validate_exact_prefix(&chain, &quorum, &StackOnlyHash);
+            let stream_res = run_streaming_validator(&chain, &quorum, &StackOnlyHash);
+            assert_eq!(
+                stream_res, slice_res,
+                "alg={alg:?} case={label}: streaming vs slice mismatch"
+            );
+            assert_eq!(
+                stream_res,
+                Err(FloorCustodyError::IncompleteChain {
+                    fence: expected_fence
+                }),
+                "alg={alg:?} case={label}: unexpected error"
+            );
+        }
+
+        // Last entry with an unencoded field error: validate_exact_prefix must not hash final entry
+        let mut unencoded_last = e1.clone();
+        unencoded_last.stop_payload.clear();
+        assert!(
+            validate_exact_prefix(&[e0.clone(), unencoded_last], &quorum, &StackOnlyHash).is_ok()
+        );
+    }
+}
+
+#[test]
+fn floor_prefix_validator_rejects_mismatched_digest_widths() {
+    struct FixedLenDigest(Option<usize>);
+
+    impl NativeDigest for FixedLenDigest {
+        fn digest(&self, _algorithm: &[u8], _bytes: &[u8]) -> Option<Vec<u8>> {
+            unreachable!("FloorPrefixValidator must use digest_into")
+        }
+
+        fn digest_into(&self, _algorithm: &[u8], _bytes: &[u8], out: &mut [u8]) -> Option<usize> {
+            let len = self.0?;
+            if let Some(dest) = out.get_mut(..len) {
+                dest.fill(0x55);
+            }
+            Some(len)
+        }
+    }
+
+    for alg in [HashAlg::Sha384, HashAlg::Sha512] {
+        let quorum = floor_quorum(alg);
+        let e0 = valid_floor_entry(0, Vec::new(), 21, alg);
+        let h0 = deny_entry_digest(&TestHash, alg, &e0).unwrap();
+        let e1 = valid_floor_entry(1, h0, 22, alg);
+        let entries = [e0, e1];
+
+        for bad_len in [
+            None,
+            Some(0),
+            Some(alg.width() - 1),
+            Some(alg.width() + 1),
+            Some(65),
+        ] {
+            let slice_err = validate_exact_prefix(&entries, &quorum, &FixedLenDigest(bad_len))
+                .expect_err("slice validation must reject mismatched digest width");
+            let stream_err = run_streaming_validator(&entries, &quorum, &FixedLenDigest(bad_len))
+                .expect_err("streaming validation must reject mismatched digest width");
+            assert_eq!(stream_err, slice_err, "alg={alg:?} bad_len={bad_len:?}");
+            assert_eq!(
+                stream_err,
                 FloorCustodyError::Verify(VerifyError::HasherUnavailable),
                 "alg={alg:?} bad_len={bad_len:?}"
             );
