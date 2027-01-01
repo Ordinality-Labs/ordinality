@@ -247,7 +247,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/debug/aws_lc_primitive_boundary
-          key: aws-lc-primitive-boundary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/pqvcs-primitive-boundary/Cargo.toml', 'crates/pqvcs-primitive-boundary/src/**', 'crates/pqvcs-kernel/Cargo.toml', 'crates/pqvcs-kernel/build.rs', 'crates/pqvcs-kernel/src/**', 'crates/pqvcs-path-guard/Cargo.toml', 'crates/pqvcs-path-guard/src/**', 'crates/pqvcs-server-error/Cargo.toml', 'crates/pqvcs-server-error/src/**', 'crates/pqvcs-server-foundation/Cargo.toml', 'crates/pqvcs-server-foundation/src/**', 'crates/pqvcs-server-identity/Cargo.toml', 'crates/pqvcs-server-identity/src/**', 'crates/pqvcs-wire/Cargo.toml', 'crates/pqvcs-wire/src/**') }}
+          key: aws-lc-primitive-boundary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/pqvcs-primitive-boundary/Cargo.toml', 'crates/pqvcs-primitive-boundary/src/**', 'crates/pqvcs-kernel/Cargo.toml', 'crates/pqvcs-kernel/src/**', 'crates/pqvcs-path-guard/Cargo.toml', 'crates/pqvcs-path-guard/src/**', 'crates/pqvcs-server-error/Cargo.toml', 'crates/pqvcs-server-error/src/**', 'crates/pqvcs-server-foundation/Cargo.toml', 'crates/pqvcs-server-foundation/src/**', 'crates/pqvcs-server-identity/Cargo.toml', 'crates/pqvcs-server-identity/src/**', 'crates/pqvcs-wire/Cargo.toml', 'crates/pqvcs-wire/src/**') }}
       - name: Setup pinned Rust toolchain
         if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true'
         uses: ./actions/setup-rust-toolchain
@@ -1108,13 +1108,6 @@ jobs:
         id: restore_mtimes
         if: (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target --refresh-threshold 15
-      - name: Prepare target cache pruning
-        if: (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        run: |
-          active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
-          rm -f "$active_units"
-          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
-          echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
       - name: Restore cargo-deny advisory-db cache
         id: cargo_deny_advisory_db_cache
         if: (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && runner.environment == 'github-hosted'
@@ -1124,6 +1117,13 @@ jobs:
           key: cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-${{ needs.scope.outputs.cache_bucket }}
           restore-keys: |
             cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-
+      - name: Prepare target cache pruning
+        if: (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        run: |
+          active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
+          rm -f "$active_units"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
       - name: Run Linux static checks
         id: static_checks
         env:
@@ -1135,7 +1135,7 @@ jobs:
           SCOPE_FIREWALL_PROVENANCE: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.firewall_provenance_clippy || 'true' }}
         run: |
           scripts/check.sh --ci-static --scope-linux-rust "${SCOPE_LINUX_RUST}" --scope-fault "${SCOPE_FAULT}" --scope-no-default "${SCOPE_NO_DEFAULT}" --scope-sign-https "${SCOPE_SIGN_HTTPS}" --scope-firewall-provenance "${SCOPE_FIREWALL_PROVENANCE}" --scope-clippy-packages "${SCOPE_CLIPPY_PACKAGES}" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
-          python3 scripts/prune-target-cache.py --check-duration --marker "${RUNNER_TEMP:-}/target-cache-marker.json" --min-duration-seconds 45
+          python3 scripts/prune-target-cache.py --check-duration --marker "${RUNNER_TEMP:-}/target-cache-marker.json" --min-duration-seconds 120
       - name: Run Linux doctests
         if: needs.scope.outputs.linux_rust == 'true' && needs.scope.outputs.doctest == 'true'
         run: scripts/check.sh --ci-doctests
@@ -4655,7 +4655,7 @@ jobs:
         run: |
           ./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT" -ScopeSignHttps "$env:SCOPE_SIGN_HTTPS" -ScopeClippyPackages "$env:SCOPE_CLIPPY_PACKAGES" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python scripts/prune-target-cache.py --check-duration --marker "$env:RUNNER_TEMP\target-cache-marker.json" --min-duration-seconds 45
+          python scripts/prune-target-cache.py --check-duration --marker "$env:RUNNER_TEMP\target-cache-marker.json" --min-duration-seconds 120
       - name: Run Windows doctests
         if: needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.doctest == 'true'
         shell: pwsh
@@ -5590,7 +5590,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-shard-junit-${{ matrix.shard }}
-          path: ${{ runner.temp }}/windows-shard-${{ matrix.shard }}-junit.xml
+          path: |
+            ${{ runner.temp }}/windows-shard-${{ matrix.shard }}-junit.xml
+            ${{ runner.temp }}/windows-shard-${{ matrix.shard }}-m7-probe-timing.json
           retention-days: 14
           if-no-files-found: warn
 
@@ -6885,7 +6887,7 @@ jobs:
           else
             echo "==> cargo clippy (pqvcs-sign https-transport) (skipped; outside sign_https closure)"
           fi
-          python3 scripts/prune-target-cache.py --check-duration --marker "${RUNNER_TEMP:-}/target-cache-marker.json" --min-duration-seconds 30
+          python3 scripts/prune-target-cache.py --check-duration --marker "${RUNNER_TEMP:-}/target-cache-marker.json" --min-duration-seconds 60
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-macosclippy-{0}-{1}-awslc1-{2}-{3}-{4}-{5}-{6}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.static_checks.outputs.duration_refresh == 'true')) || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         env:

@@ -14,6 +14,7 @@ mod app_nav;
 pub mod app_ops;
 mod app_ops_worker;
 mod app_overlays;
+mod app_picker;
 mod app_remote;
 mod app_remote_worker;
 mod app_worker;
@@ -59,6 +60,7 @@ mod ui_diff;
 mod ui_log;
 #[cfg(test)]
 mod ui_log_tests;
+mod ui_modal_picker;
 mod ui_modals;
 mod ui_oplog;
 mod ui_pr;

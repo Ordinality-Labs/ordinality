@@ -250,6 +250,14 @@ pub(super) const JS_CORE: &str = r#"
     if (el) el.textContent = msg;
   }
 
+  function selectCandidate(idx) {
+    if (!Number.isInteger(idx) || idx < 0 || idx >= CANDIDATES.length) return;
+    state.selectedCandidate = idx;
+    state.selection = { type: "candidate", idx: idx };
+    renderAll();
+    announce("Selected candidate " + CANDIDATES[idx].label);
+  }
+
   function setCliCommand(candIdx) {
     const codeEl = document.getElementById("cli-command");
     if (!codeEl) return;
@@ -322,8 +330,8 @@ pub(super) const JS_CORE: &str = r#"
       const shared = (pair && pair.shared_paths) || [];
       let html = '<div class="detail-title">' + escHtml(left.label) + ' &times; ' + escHtml(right.label) + '</div>';
       html += '<div class="detail-kv-list">';
-      html += '<div class="detail-kv-row"><span class="k">' + escHtml(left.label) + '</span><span class="v">' + escHtml(shortId(left.head)) + '</span></div>';
-      html += '<div class="detail-kv-row"><span class="k">' + escHtml(right.label) + '</span><span class="v">' + escHtml(shortId(right.head)) + '</span></div>';
+      html += '<button type="button" class="detail-kv-row cand-jump-btn" data-jump-cand="' + sel.a + '" title="Inspect candidate ' + escHtml(left.label) + '"><span class="k">' + escHtml(left.label) + '</span><span class="v">' + escHtml(shortId(left.head)) + '</span></button>';
+      html += '<button type="button" class="detail-kv-row cand-jump-btn" data-jump-cand="' + sel.b + '" title="Inspect candidate ' + escHtml(right.label) + '"><span class="k">' + escHtml(right.label) + '</span><span class="v">' + escHtml(shortId(right.head)) + '</span></button>';
       html += '</div>';
 
       if (conflicts.length > 0) {
@@ -364,6 +372,10 @@ pub(super) const JS_CORE: &str = r#"
       setCliCommand(edge.a);
 
       let html = '<div class="detail-title">' + escHtml(left.label) + ' &mdash; ' + escHtml(right.label) + '</div>';
+      html += '<div class="detail-kv-list">';
+      html += '<button type="button" class="detail-kv-row cand-jump-btn" data-jump-cand="' + edge.a + '" title="Inspect candidate ' + escHtml(left.label) + '"><span class="k">' + escHtml(left.label) + '</span><span class="v">' + escHtml(shortId(left.head)) + '</span></button>';
+      html += '<button type="button" class="detail-kv-row cand-jump-btn" data-jump-cand="' + edge.b + '" title="Inspect candidate ' + escHtml(right.label) + '"><span class="k">' + escHtml(right.label) + '</span><span class="v">' + escHtml(shortId(right.head)) + '</span></button>';
+      html += '</div>';
       html += '<div class="detail-sec"><div class="detail-sec-hdr"><span>Evidence</span><span class="detail-sec-count">' + edge.evidence.length + '</span></div>';
       for (const ev of edge.evidence) {
         html += '<div class="context-box"><strong>' + escHtml(ev.kind) + '</strong>';
@@ -448,7 +460,7 @@ pub(super) const JS_CORE: &str = r#"
       html += '<div class="detail-sec"><div class="detail-sec-hdr"><span>Connected Neighbors</span><span class="detail-sec-count">' + neighborEdges.length + '</span></div><div class="path-list">';
       for (const e of neighborEdges.slice(0, 12)) {
         const other = e.a === sel.idx ? e.b : e.a;
-        html += '<div class="path-row' + (e.kind.includes("conflict") || e.kind === "error" ? ' conflict-row' : '') + '"><span class="path-name">' + escHtml(CANDIDATES[other].label) + '</span><span class="path-kind">' + escHtml(e.kind) + '</span></div>';
+        html += '<button type="button" class="path-row neighbor-jump-btn' + (e.kind.includes("conflict") || e.kind === "error" ? ' conflict-row' : '') + '" data-jump-cand="' + other + '" title="Inspect candidate ' + escHtml(CANDIDATES[other].label) + '"><span class="path-name">' + escHtml(CANDIDATES[other].label) + '</span><span class="path-kind">' + escHtml(e.kind) + '</span></button>';
       }
       html += '</div></div>';
     }
@@ -541,7 +553,7 @@ pub(super) const JS_CORE: &str = r#"
     DATA, CANDIDATES, PAIRS, GRAPH_EDGES, IS_PLAN,
     state, pairMap, conflictCountByCand, overlapCountByCand, waveByCand, splitsByCand, groupsByCand,
     escHtml, shortId, getPair, candidateMatchesSearch, pairMatchesFilters, candidateMatchesClassFilter,
-    getSortedCandidateIndices, renderAll, renderDetails, setZoom, switchMode, announce
+    getSortedCandidateIndices, renderAll, renderDetails, setZoom, switchMode, announce, selectCandidate
   };
 
   // Wire topbar controls
@@ -620,6 +632,23 @@ pub(super) const JS_CORE: &str = r#"
         }
       } catch (_err) {}
       announce(shortcutsEnabled ? "Single-key shortcuts enabled" : "Single-key shortcuts disabled");
+    });
+  }
+
+  const exportSvgBtn = document.getElementById("export-svg");
+  if (exportSvgBtn) {
+    if (CANDIDATES.length === 0) exportSvgBtn.disabled = true;
+    exportSvgBtn.addEventListener("click", () => {
+      if (window.__ordExportStandaloneSvg) window.__ordExportStandaloneSvg();
+    });
+  }
+
+  const detailBody = document.getElementById("detail-body");
+  if (detailBody) {
+    detailBody.addEventListener("click", e => {
+      const btn = e.target && e.target.closest ? e.target.closest("[data-jump-cand]") : null;
+      if (!btn) return;
+      selectCandidate(Number(btn.getAttribute("data-jump-cand")));
     });
   }
 

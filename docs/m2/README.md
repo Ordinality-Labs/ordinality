@@ -506,10 +506,12 @@ Flags:
 - `-y` / `--yes`: apply a `--selective`, `--run`, or `--revision` undo without asking for interactive confirmation.
 - `-n` / `--dry-run`: preview what `ord undo` would change under a read lock without modifying the repository or working copy.
 - `-f` / `--force`: allow undo while a colocated Git operation is in progress.
-- `--stat`: show per-file diffstat in the undo preview (requires `--run`).
-- `--patch`: show unified diff patches in the undo preview (requires `--run`).
-- `--exclude <path>...`: exclude file or directory paths when undoing with `--run` or `-r`/`--revision` (repeatable).
-- `<path>...`: undo only these file or directory paths when undoing with `--run` or `-r`/`--revision`.
+- `--stat`: show per-file diffstat in the undo preview or summary.
+- `-p` / `--patch`: show unified diff patches in the undo preview or summary.
+- `-i` / `--interactive`: interactively select individual diff hunks to undo when using `--selective`, `--run`, or `-r`/`--revision` (conflicts with `--hunks`, `--dry-run`, and `--json`).
+- `--hunks <path>:<indices>`: non-interactively select hunks to undo (repeatable; requires `--selective`, `--run`, or `-r`/`--revision`).
+- `--exclude <path>...`: exclude file or directory paths when undoing with `--selective`, `--run`, or `-r`/`--revision` (repeatable).
+- `<path>...`: undo only these file or directory paths when undoing with `--selective`, `--run`, or `-r`/`--revision`.
 - `--json`: emit the `ordinality.cli.v1` JSON envelope.
 
 Without `--op`, the target is the most recent snapshot, save, restore or undo-by-agent-run operation that is not already undone. Running `ord undo` again takes back the next earlier one. Init, run start, run end, rescue and run closed operations are not plain undo targets.
@@ -1162,9 +1164,9 @@ Subcommands:
 
 Single-workspace repositories continue encoding views as `pqvcs/view/v1` (or `v2` when tags are present) until a second workspace is added (`pqvcs/view/v3`).
 
-### `ord key <export | export-manifest | import | list | label | trust | untrust | rotate | revoke>`
+### `ord key <export | export-manifest | import | list | label | trust | untrust | rotate | revoke | backup | restore>`
 
-Manages signer public key export, team signer manifests, local device key rotation, revocation, human-readable labels, and local trust decisions backed by a two-tier local-first trust store (user-global `<device_key_dir>/key-trust` honoring `ORD_KEY_DIR` / `PQVCS_KEY_DIR`, with optional repo-local overrides in `<repo_dir>/key-trust`).
+Manages signer public key export, team signer manifests, local device key rotation, revocation, passphrase-encrypted backup and restore, human-readable labels, and local trust decisions backed by a two-tier local-first trust store (user-global `<device_key_dir>/key-trust` honoring `ORD_KEY_DIR` / `PQVCS_KEY_DIR`, with optional repo-local overrides in `<repo_dir>/key-trust`).
 
 Subcommands:
 
@@ -1177,6 +1179,8 @@ Subcommands:
 - `ord key untrust <KEY_ID> [--local]`: clears local trust for a full 96-character hex `Key_ID` or unique hex prefix (at least 4 characters), or records a repo-local untrust override with `--local`, without deleting signer files in `signers/`.
 - `ord key rotate [--local] [--label <NAME>]`: atomically archives the existing active device key under a unique non-overwriting backup entry in the private key directory, generates a fresh device keypair for the active profile, installs the new public key into `.ord/signers/` without removing historical signer files, and carries over or assigns the label.
 - `ord key revoke <KEY_ID> [--local] [--reason <REASON>]`: marks a signer `Key_ID` (full 96-character hex ID or unique hex prefix of at least 4 characters) as revoked in user-global or repo-local (`--local`) scope without deleting signer files in `signers/`, preserving offline history verification.
+- `ord key backup --output <PATH> [--passphrase-env <VAR> | --passphrase-file <PATH> | --passphrase-stdin] [--json]`: encrypts the active device key with a passphrase (PBKDF2-HMAC-SHA256 + AES-256-GCM, `pqvcs/key-backup/v1`) and writes it atomically to `<PATH>` with `0600` permissions on Unix.
+- `ord key restore <BACKUP_FILE> [--passphrase-env <VAR> | --passphrase-file <PATH> | --passphrase-stdin] [--json]`: decrypts and validates an encrypted device key backup file, non-overwritingly archives any existing valid or damaged device key in the private key directory, and atomically installs the restored key with `0600` permissions on Unix.
 
 Use `ord verify --trusted-only` to fail verification (exit status `1`) when any verified device signer or agent delegator is untrusted or revoked, or `ord verify --fail-on-revoked` to fail with exit status `1` when any verified device signer or agent delegator is revoked.
 

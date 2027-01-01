@@ -120,6 +120,26 @@ pub(super) fn format_not_conflicted(path: &str, conflicted: &[String]) -> String
     }
 }
 
+pub(super) fn path_not_changed_diag(
+    kind: &str,
+    path: &[u8],
+    target: &str,
+    show_cmd: Option<&str>,
+) -> CliDiagnostic {
+    let escaped_target = escape(target.as_bytes());
+    let hint = match show_cmd {
+        Some(cmd) => format!("run '{cmd} {escaped_target}' to see paths changed by that {kind}"),
+        None => "run 'ord op log' to see recorded operations and their changed paths".to_owned(),
+    };
+    CliDiagnostic::with_hint(
+        format!(
+            "path {} was not changed by {kind} {escaped_target}",
+            escape(path),
+        ),
+        hint,
+    )
+}
+
 pub(super) fn is_corrupt_shelf_message(msg: &str) -> bool {
     msg.contains("damaged shelf")
         || msg.contains("unsupported shelf manifest")

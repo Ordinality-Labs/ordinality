@@ -45,6 +45,7 @@ mod cli_init;
 mod cli_json;
 mod cli_json_early_errors;
 mod cli_key;
+mod cli_key_backup_and_hosted_diag;
 mod cli_key_manifest;
 mod cli_key_prefix;
 mod cli_local_metadata_unification;
