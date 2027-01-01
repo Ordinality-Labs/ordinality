@@ -369,6 +369,7 @@ affected_crates=""
 staged_files=""
 fail_open=true
 
+hook_cr="$(printf '\r')"
 if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
     if staged_files="$(git diff --cached --name-only --no-renames --diff-filter=ACMRD 2>/dev/null)"; then
         if [ -z "$staged_files" ]; then
@@ -386,7 +387,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
             pulumi=false
             site=false
             fail_open=false
-        elif scope_out="$(printf '%s\n' "$staged_files" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin --staged 2>/dev/null | tr -d '\r')"; then
+        elif scope_out="$(printf '%s\n' "$staged_files" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin --staged 2>/dev/null)"; then
             parsed_rust=""
             parsed_rust_compile=""
             parsed_linux_rust=""
@@ -406,6 +407,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
             parsed_site=""
             parsed_affected_crates=""
             for line in $scope_out; do
+                line="${line%"$hook_cr"}"
                 case "$line" in
                     rust=true|rust=false) parsed_rust="${line#rust=}" ;;
                     rust_compile=true|rust_compile=false) parsed_rust_compile="${line#rust_compile=}" ;;
