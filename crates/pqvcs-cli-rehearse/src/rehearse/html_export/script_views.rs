@@ -357,7 +357,7 @@ pub(super) const JS_VIEWS: &str = r##"
       neighbors.add(GRAPH_EDGES[selEdge].b);
     }
 
-    const parts = ['<svg id="rehearsal-svg" role="img" aria-label="Conflict graph"><g id="graph-world">'];
+    const parts = ['<svg id="rehearsal-svg" role="group" aria-label="Conflict graph"><g id="graph-world">'];
     // Edges first
     GRAPH_EDGES.forEach((e, eIdx) => {
       const pa = pos[e.a];
@@ -371,7 +371,8 @@ pub(super) const JS_VIEWS: &str = r##"
       const inNeighborhood = neighbors.size === 0 || (selEdge != null ? eIdx === selEdge : (e.a === selNode || e.b === selNode));
       const dimmed = !matchesFilter || !matchesSearch || !inNeighborhood;
       const cls = "g-edge kind-" + escHtml(e.kind) + (eIdx === selEdge ? " selected" : "") + (dimmed ? " dimmed" : "");
-      parts.push('<line class="' + cls + '" data-edge="' + eIdx + '" x1="' + pa.x.toFixed(1) + '" y1="' + pa.y.toFixed(1) + '" x2="' + pb.x.toFixed(1) + '" y2="' + pb.y.toFixed(1) + '"><title>' + escHtml(CANDIDATES[e.a].label + " — " + CANDIDATES[e.b].label + " (" + e.kind + ")") + '</title></line>');
+      const edgeLabel = CANDIDATES[e.a].label + " — " + CANDIDATES[e.b].label + " (" + e.kind + ")";
+      parts.push('<line class="' + cls + '" data-edge="' + eIdx + '" tabindex="0" role="button" aria-label="' + escHtml(edgeLabel) + '" x1="' + pa.x.toFixed(1) + '" y1="' + pa.y.toFixed(1) + '" x2="' + pb.x.toFixed(1) + '" y2="' + pb.y.toFixed(1) + '"><title>' + escHtml(edgeLabel) + '</title></line>');
     });
 
     // Nodes
@@ -397,23 +398,44 @@ pub(super) const JS_VIEWS: &str = r##"
     parts.push('</g></svg>');
     vp.innerHTML = parts.join("");
 
+    function activateNode(el) {
+      const idx = Number(el.getAttribute("data-node"));
+      state.selectedCandidate = idx;
+      state.selection = { type: "candidate", idx: idx };
+      renderAll();
+    }
+    function activateEdge(el) {
+      const eIdx = Number(el.getAttribute("data-edge"));
+      const edge = GRAPH_EDGES[eIdx];
+      if (edge) state.selectedCandidate = edge.a;
+      state.selection = { type: "edge", edgeIdx: eIdx };
+      renderAll();
+    }
+
     vp.querySelectorAll(".g-node").forEach(el => {
       el.addEventListener("click", ev => {
         ev.stopPropagation();
-        const idx = Number(el.getAttribute("data-node"));
-        state.selectedCandidate = idx;
-        state.selection = { type: "candidate", idx: idx };
-        renderAll();
+        activateNode(el);
+      });
+      el.addEventListener("keydown", ev => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          activateNode(el);
+        }
       });
     });
     vp.querySelectorAll(".g-edge").forEach(el => {
       el.addEventListener("click", ev => {
         ev.stopPropagation();
-        const eIdx = Number(el.getAttribute("data-edge"));
-        const edge = GRAPH_EDGES[eIdx];
-        if (edge) state.selectedCandidate = edge.a;
-        state.selection = { type: "edge", edgeIdx: eIdx };
-        renderAll();
+        activateEdge(el);
+      });
+      el.addEventListener("keydown", ev => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          activateEdge(el);
+        }
       });
     });
 
