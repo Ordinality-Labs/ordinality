@@ -54,36 +54,43 @@ pub(crate) const fn should_check_git_stale(ctx: &RunContext) -> bool {
 /// Checks whether colocated `.git` `HEAD` or managed refs moved past the last
 /// recorded `GitSyncRecord` without mutating the repo, and emits a warning
 /// through `ctx`. Skips the check completely when `--json` or `-q` is active.
+///
+/// Reuses the O(1) cached sync-point header and ref-state cache via
+/// [`stale_git_warning_with_bridge`](pqvcs_cli_git::git::import::stale_git_warning_with_bridge)
+/// and returns the probed bridge config (`None` when skipped or unreadable,
+/// `Some(None)` for plain repos, `Some(Some(bridge))` for colocated repos).
 pub(crate) fn warn_if_git_stale(
     ctx: &RunContext,
     repo: &crate::repo::Repo,
     idx: &crate::ops::OpIndex,
-) {
+) -> Option<Option<pqvcs_cli_git::git::colocate::BridgeConfig>> {
     if !should_check_git_stale(ctx) {
-        return;
+        return None;
     }
-    if let Some(warning) = pqvcs_cli_git::git::import::stale_git_warning(repo, idx) {
-        ctx.write_warning(warning);
+    match pqvcs_cli_git::git::colocate::read_config(repo) {
+        Ok(Some(bridge)) => {
+            if let Some(warning) =
+                pqvcs_cli_git::git::import::stale_git_warning_with_bridge(repo, idx, None, bridge)
+            {
+                ctx.write_warning(warning);
+            }
+            Some(Some(bridge))
+        }
+        Ok(None) => Some(None),
+        Err(_) => None,
     }
 }
 
 /// Checks whether colocated `.git` has drifted for `ord log`, skipping
-/// completely under `--ops`, `--json`, or `-q`, and reusing the O(1) cached
-/// sync-point header and ref-state cache instead of eagerly decoding the full
-/// mapping.
+/// completely under `--ops`, `--json`, or `-q`.
 pub(crate) fn warn_if_git_stale_for_log(
     ctx: &RunContext,
     repo: &crate::repo::Repo,
     idx: &crate::ops::OpIndex,
     ops_mode: bool,
 ) {
-    if ops_mode || !should_check_git_stale(ctx) {
+    if ops_mode {
         return;
     }
-    if let Ok(Some(bridge)) = pqvcs_cli_git::git::colocate::read_config(repo)
-        && let Some(warning) =
-            pqvcs_cli_git::git::import::stale_git_warning_with_bridge(repo, idx, None, bridge)
-    {
-        ctx.write_warning(warning);
-    }
+    let _ = warn_if_git_stale(ctx, repo, idx);
 }
