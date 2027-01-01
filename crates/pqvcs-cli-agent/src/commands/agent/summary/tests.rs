@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 
-use super::*;
+use super::{render_stderr_summary, RunSummary};
 use crate::commands::agent::RunStatus;
 
 fn sample_summary(status: RunStatus, exit_code: Option<i32>) -> RunSummary {

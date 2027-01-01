@@ -601,6 +601,7 @@ Flags and defaults:
 - `--allow-read <path>`: extra host path allowed for read-only access under `--sandbox strict` (repeatable; merged with `agent.allow_read`).
 - `--allow-write <path>`: extra host path allowed for read-write access under `--sandbox workspace` or `strict` (repeatable; merged with `agent.allow_write`).
 - `--allow-env <VAR>`: host environment variable name to pass through environment scrubbing in sandboxed modes (repeatable; merged with `agent.allow_env`).
+- `--run-id-file <path>`: write the 32-character lowercase hex run ID (followed by a newline) to `<path>` immediately after `RUN_START` succeeds and before spawning the child command.
 
 Example:
 
