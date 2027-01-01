@@ -62,7 +62,7 @@ def _fake_scope_tree_output(scope_name: str, scope_packages: tuple[str, ...]) ->
     lines = [
         "",
         "[build-dependencies]",
-        "syn v2.0.99\tshould-not-match",
+        "rand v0.9.99\tshould-not-match",
     ]
     for pkg in scope_packages:
         if "@" in pkg:
@@ -173,10 +173,9 @@ class GenerateFirewallGraphTest(unittest.TestCase):
             scope = _extract_tree_scope(cmd)
             _, scope_packages = MOD.TREE_SCOPES[scope]
             if scope == "workspace":
-                # Simulate Cargo.lock bumping syn@3.0.10 -> syn@3.0.11.
+                # Simulate Cargo.lock bumping rand@0.10.4 -> rand@0.10.5.
                 lines = [
-                    "syn v3.0.11\tdefault",
-                    "rand v0.10.4\tstd",
+                    "rand v0.10.5\tstd",
                     "pqvcs-wire v0.1.0 (/workspace/crates/pqvcs-wire)\t",
                     "pqvcs-wire-proofs v0.1.0 (/workspace/crates/pqvcs-wire-proofs)\t",
                     "rustix v1.1.6\tstd",
@@ -194,7 +193,33 @@ class GenerateFirewallGraphTest(unittest.TestCase):
                 MOD.generate_bundle(self.repo_root, [])
 
         self.assertIn("workspace", str(ctx.exception))
-        self.assertIn("syn@3.0.10", str(ctx.exception))
+        self.assertIn("rand@0.10.4", str(ctx.exception))
+
+    def test_default_scopes_reject_forbidden_syn_and_thiserror_impl(self) -> None:
+        metadata_payload = json.dumps({"workspace_root": str(self.repo_root)})
+
+        for forbidden in ("syn", "thiserror-impl"):
+            def fake_run(
+                cmd: list[str],
+                *,
+                _forbidden: str = forbidden,
+                **kwargs: object,
+            ) -> subprocess.CompletedProcess[str]:
+                if cmd[1] == "metadata":
+                    return _completed(cmd, stdout=metadata_payload)
+                scope = _extract_tree_scope(cmd)
+                _, scope_packages = MOD.TREE_SCOPES[scope]
+                out = _fake_scope_tree_output(scope, scope_packages)
+                if scope == "workspace":
+                    out += f"{_forbidden} v1.0.0\tdefault\n"
+                return _completed(cmd, stdout=out)
+
+            with mock.patch.object(MOD.subprocess, "run", side_effect=fake_run):
+                with self.assertRaises(ValueError) as ctx:
+                    MOD.generate_bundle(self.repo_root, [])
+
+            self.assertIn("workspace", str(ctx.exception))
+            self.assertIn(forbidden, str(ctx.exception))
 
     def test_pqvcs_sign_scope_rejects_forbidden_zstd_sys_and_cryptoki(self) -> None:
         metadata_payload = json.dumps({"workspace_root": str(self.repo_root)})
@@ -270,10 +295,10 @@ class GenerateFirewallGraphTest(unittest.TestCase):
             MOD.parse_scope_tree_features(
                 "workspace",
                 MOD.TREE_SCOPES["workspace"][1],
-                "rand v0.10.4\tstd\npqvcs-wire v0.1.0\t\npqvcs-wire-proofs v0.1.0\t\n",
+                "pqvcs-wire v0.1.0\t\npqvcs-wire-proofs v0.1.0\t\n",
                 optional_packages=MOD.UNIX_ONLY_PACKAGES,
             )
-        self.assertIn("syn@3.0.10", str(win_ctx.exception))
+        self.assertIn("rand@0.10.4", str(win_ctx.exception))
         self.assertNotIn("rustix@1.1.6", str(win_ctx.exception))
 
         # On Unix, missing rustix@1.1.6 still fails closed.
@@ -569,7 +594,6 @@ class CiBuildOverlapContractTest(unittest.TestCase):
                     sys.stderr.write("stub tree exploded\\n")
                     raise SystemExit(42)
                 for line in [
-                    "syn v3.0.10\\tdefault",
                     "rand v0.10.4\\tstd",
                     "pqvcs-wire v0.1.0 (/workspace/crates/pqvcs-wire)\\t",
                     "pqvcs-wire-proofs v0.1.0 (/workspace/crates/pqvcs-wire-proofs)\\t (*)",
