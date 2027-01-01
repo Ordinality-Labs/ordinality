@@ -12,24 +12,71 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread;
 
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{
+    EcdsaKeyPair, ParsedPublicKey, UnparsedPublicKey, ECDSA_P384_SHA384_ASN1,
+};
 use zeroize::Zeroizing;
 
-use super::keys::{EcdsaPrivate, MlDsaPrivate, MLDSA_SEED_LEN};
+use super::keys::{EcdsaPrivate, MlDsaPrivate, ECDSA_P384_PUBLIC_KEY_LEN, MLDSA_SEED_LEN};
 use super::secret::{generate_exportable_ecdsa, ECDSA_FORM_LEN};
-use crate::error::KernelError;
+use super::sign::{COMPOSITE_MESSAGE_LEN, MAX_ECDSA_P384_DER_LEN};
+use crate::error::{KernelError, SigError};
 
 type ExportableEcdsaResult = Result<(EcdsaPrivate, Zeroizing<[u8; ECDSA_FORM_LEN]>), KernelError>;
+
+/// Bounded stack-allocated ECDSA P-384 DER signature (`<= 104` bytes), avoiding
+/// heap allocations when passing signatures to or from `composite_worker`.
+#[derive(Clone, Copy)]
+pub(super) struct EcdsaDerSig {
+    bytes: [u8; MAX_ECDSA_P384_DER_LEN],
+    len: u8,
+}
+
+impl EcdsaDerSig {
+    pub(super) fn from_slice(slice: &[u8]) -> Option<Self> {
+        let len = u8::try_from(slice.len()).ok()?;
+        if slice.len() > MAX_ECDSA_P384_DER_LEN {
+            return None;
+        }
+        let mut bytes = [0u8; MAX_ECDSA_P384_DER_LEN];
+        let (dst, _) = bytes.split_at_mut(slice.len());
+        dst.copy_from_slice(slice);
+        Some(Self { bytes, len })
+    }
+
+    pub(super) fn as_bytes(&self) -> &[u8] {
+        let len = usize::from(self.len);
+        self.bytes.get(..len).unwrap_or(&[])
+    }
+}
 
 enum WorkerJob {
     ExpandMlDsa(Zeroizing<[u8; MLDSA_SEED_LEN]>),
     GenerateEcdsa,
     GenerateExportableEcdsa,
+    SignEcdsa {
+        key: Arc<EcdsaKeyPair>,
+        msg: [u8; COMPOSITE_MESSAGE_LEN],
+    },
+    VerifyUnparsedEcdsa {
+        pk: [u8; ECDSA_P384_PUBLIC_KEY_LEN],
+        msg: [u8; COMPOSITE_MESSAGE_LEN],
+        sig: EcdsaDerSig,
+    },
+    VerifyParsedEcdsa {
+        pk: Arc<ParsedPublicKey>,
+        msg: [u8; COMPOSITE_MESSAGE_LEN],
+        sig: EcdsaDerSig,
+    },
 }
 
 enum WorkerOutput {
     MlDsa(Result<MlDsaPrivate, KernelError>),
     Ecdsa(Result<EcdsaPrivate, KernelError>),
     ExportableEcdsa(ExportableEcdsaResult),
+    EcdsaSign(Result<EcdsaDerSig, KernelError>),
+    EcdsaVerify(Result<(), SigError>),
     Panicked,
 }
 
@@ -101,6 +148,26 @@ fn execute_job(job: WorkerJob) -> WorkerOutput {
         WorkerJob::GenerateEcdsa => WorkerOutput::Ecdsa(EcdsaPrivate::generate()),
         WorkerJob::GenerateExportableEcdsa => {
             WorkerOutput::ExportableEcdsa(generate_exportable_ecdsa())
+        }
+        WorkerJob::SignEcdsa { key, msg } => {
+            let result = key
+                .sign(&SystemRandom::new(), &msg)
+                .ok()
+                .and_then(|sig| EcdsaDerSig::from_slice(sig.as_ref()))
+                .ok_or(KernelError::InvalidParams("ECDSA P-384 signing failed"));
+            WorkerOutput::EcdsaSign(result)
+        }
+        WorkerJob::VerifyUnparsedEcdsa { pk, msg, sig } => {
+            let result = UnparsedPublicKey::new(&ECDSA_P384_SHA384_ASN1, pk)
+                .verify(&msg, sig.as_bytes())
+                .map_err(|_| SigError::EcdsaFailed);
+            WorkerOutput::EcdsaVerify(result)
+        }
+        WorkerJob::VerifyParsedEcdsa { pk, msg, sig } => {
+            let result = pk
+                .verify_sig(&msg, sig.as_bytes())
+                .map_err(|_| SigError::EcdsaFailed);
+            WorkerOutput::EcdsaVerify(result)
         }
     }
 }
@@ -317,6 +384,64 @@ where
         _ => Err(KernelError::InvalidParams(
             "ECDSA P-384 key generation failed",
         )),
+    };
+    (ecdsa, caller_result)
+}
+
+/// Runs ECDSA P-384 signing on the persistent worker while the calling thread
+/// executes `caller_fn`.
+pub(super) fn sign_ecdsa_and_run<C, R>(
+    key: Arc<EcdsaKeyPair>,
+    msg: [u8; COMPOSITE_MESSAGE_LEN],
+    caller_fn: C,
+) -> (Result<EcdsaDerSig, KernelError>, R)
+where
+    C: FnOnce() -> R,
+{
+    let (output, caller_result) = dispatch_or_inline(WorkerJob::SignEcdsa { key, msg }, caller_fn);
+    let ecdsa = match output {
+        WorkerOutput::EcdsaSign(res) => res,
+        _ => Err(KernelError::InvalidParams("ECDSA P-384 signing failed")),
+    };
+    (ecdsa, caller_result)
+}
+
+/// Runs unparsed ECDSA P-384 verification on the persistent worker while the
+/// calling thread executes `caller_fn`.
+pub(super) fn verify_unparsed_ecdsa_and_run<C, R>(
+    pk: [u8; ECDSA_P384_PUBLIC_KEY_LEN],
+    msg: [u8; COMPOSITE_MESSAGE_LEN],
+    sig: EcdsaDerSig,
+    caller_fn: C,
+) -> (Result<(), SigError>, R)
+where
+    C: FnOnce() -> R,
+{
+    let (output, caller_result) =
+        dispatch_or_inline(WorkerJob::VerifyUnparsedEcdsa { pk, msg, sig }, caller_fn);
+    let ecdsa = match output {
+        WorkerOutput::EcdsaVerify(res) => res,
+        _ => Err(SigError::EcdsaFailed),
+    };
+    (ecdsa, caller_result)
+}
+
+/// Runs cached-key ECDSA P-384 verification on the persistent worker while the
+/// calling thread executes `caller_fn`.
+pub(super) fn verify_parsed_ecdsa_and_run<C, R>(
+    pk: Arc<ParsedPublicKey>,
+    msg: [u8; COMPOSITE_MESSAGE_LEN],
+    sig: EcdsaDerSig,
+    caller_fn: C,
+) -> (Result<(), SigError>, R)
+where
+    C: FnOnce() -> R,
+{
+    let (output, caller_result) =
+        dispatch_or_inline(WorkerJob::VerifyParsedEcdsa { pk, msg, sig }, caller_fn);
+    let ecdsa = match output {
+        WorkerOutput::EcdsaVerify(res) => res,
+        _ => Err(SigError::EcdsaFailed),
     };
     (ecdsa, caller_result)
 }
