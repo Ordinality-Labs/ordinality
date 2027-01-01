@@ -271,7 +271,7 @@ fn agent_self_supervision_arg_builders_validate_and_format() {
             Some(&json!({ "to_start": true, "force": true }))
         )
         .unwrap(),
-        vec!["agent", "rollback", "--to-start", "--force"]
+        vec!["agent", "rollback", "--to-start", "--yes", "--force"]
     );
     assert!(invocation_args("ord_agent_rollback", Some(&json!({}))).is_err());
     assert!(invocation_args(
@@ -482,6 +482,19 @@ fn undo_passes_yes_only_for_confirmable_non_dry_run_modes() {
 
     let run_apply = invocation_args("ord_undo", Some(&json!({"run": "abc"}))).unwrap();
     assert_eq!(run_apply, vec!["undo", "--run", "abc", "--yes"]);
+
+    let op_apply = invocation_args("ord_undo", Some(&json!({"op": "abc"}))).unwrap();
+    assert_eq!(op_apply, vec!["undo", "--op", "abc", "--yes"]);
+
+    let restore_apply = invocation_args("ord_op_restore", Some(&json!({"op": "abc"}))).unwrap();
+    assert_eq!(restore_apply, vec!["op", "restore", "--yes", "--", "abc"]);
+
+    let restore_dry = invocation_args(
+        "ord_op_restore",
+        Some(&json!({"op": "abc", "dry_run": true})),
+    )
+    .unwrap();
+    assert_eq!(restore_dry, vec!["op", "restore", "--dry-run", "--", "abc"]);
 }
 
 #[test]

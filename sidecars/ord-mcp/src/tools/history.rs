@@ -638,7 +638,7 @@ pub(super) fn build_undo_args(map: &Map<String, Value>) -> Result<Vec<String>, T
     }
     if dry_run {
         out.push("--dry-run".to_owned());
-    } else if run.is_some() || revision.is_some() || selective {
+    } else if op.is_some() || run.is_some() || revision.is_some() {
         out.push("--yes".to_owned());
     }
     if force {

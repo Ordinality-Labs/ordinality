@@ -389,6 +389,17 @@ fn lifecycle_client_arg_builders_cover_all_agent_and_workspace_commands() {
         ]
     );
     assert_eq!(
+        build_agent_rollback_args("run-1", None, true, false),
+        vec![
+            "agent",
+            "rollback",
+            "--to-start",
+            "--run",
+            "run-1",
+            "--yes"
+        ]
+    );
+    assert_eq!(
         build_agent_compare_args("run-a", "run-b"),
         vec!["agent", "compare", "--stat", "run-a", "run-b"]
     );
