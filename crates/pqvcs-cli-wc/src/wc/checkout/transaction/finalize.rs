@@ -292,6 +292,7 @@ pub(in crate::wc::checkout) fn finalize_coalesced(
                 return Ok((report, next, cached_trees));
             }
             Err(err) if is_syncfs_unsupported(&err) => {
+                coalesced.hooks.on_final_syncfs_fallback(repo)?;
                 // Fall through to `flush_surviving_dirs_fallback` before
                 // syncing and committing `.ord/wc-state`, `.ord/head`, and
                 // removing `.ord/checkout-pending`.
