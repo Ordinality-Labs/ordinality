@@ -396,6 +396,33 @@ sidecars/ord-tui/"*)
     return 1
 }
 
+run_ord_mcp_checks() {
+    if [ ! -f "sidecars/ord-mcp/Cargo.toml" ]; then
+        return 0
+    fi
+    if [ "$ord_mcp_full" = "true" ]; then
+        step "ord-mcp cargo fmt --check" without_hook_git_environment_command "$python_bin" cargo fmt --manifest-path sidecars/ord-mcp/Cargo.toml -- --check
+        step "ord-mcp cargo clippy" without_hook_git_environment_command "$python_bin" cargo clippy --locked --manifest-path sidecars/ord-mcp/Cargo.toml --all-targets -- -D warnings
+    fi
+    if command -v cargo-nextest >/dev/null 2>&1; then
+        step "ord-mcp cargo nextest run" without_hook_git_environment_command "$python_bin" cargo nextest run --locked --manifest-path sidecars/ord-mcp/Cargo.toml
+    else
+        step "ord-mcp cargo test" without_hook_git_environment_command "$python_bin" cargo test --locked --manifest-path sidecars/ord-mcp/Cargo.toml
+    fi
+}
+
+has_pushed_ord_mcp_files() {
+    printf '%s\n' "$pushed_changed_files" | (
+        while IFS= read -r _path; do
+            case "$_path" in
+                sidecars/ord-mcp/*.md) ;;
+                sidecars/ord-mcp/*) exit 0 ;;
+            esac
+        done
+        exit 1
+    )
+}
+
 has_pushed_scripts_python_files() {
     printf '%s\n' "$pushed_changed_files" | (
         while IFS= read -r _path; do
@@ -493,6 +520,7 @@ fail_open_all() {
     needs_binary_replay=true
     needs_sentry_sidecar=true
     needs_ord_tui=true
+    needs_ord_mcp=true
     needs_vscode_extension=true
     needs_pulumi=true
     needs_site=true
@@ -522,7 +550,7 @@ reset_parsed_scope() {
     parsed_local_rust=""; parsed_local_rust_workspace=""
     parsed_deps=""; parsed_action_pins=""; parsed_automation=""; parsed_m8_lab=""
     parsed_docs_static=""; parsed_binary_replay=""; parsed_sentry_sidecar=""
-    parsed_ord_tui=""; parsed_vscode_extension=""; parsed_pulumi=""; parsed_site=""
+    parsed_ord_tui=""; parsed_ord_mcp=""; parsed_vscode_extension=""; parsed_pulumi=""; parsed_site=""
     parsed_affected_crates=""; parsed_check_workflow_scoped=""
     parsed_cargo_lock_internal_only=""; parsed_cargo_lock_crates=""
     parsed_has_check_workflow=""; parsed_has_cargo_lock=""
@@ -569,6 +597,9 @@ apply_parsed_scope() {
     fi
     if [ "${parsed_ord_tui:-true}" = "true" ]; then
         needs_ord_tui=true
+    fi
+    if [ "${parsed_ord_mcp:-true}" = "true" ]; then
+        needs_ord_mcp=true
     fi
     if [ "${parsed_vscode_extension:-true}" = "true" ]; then
         needs_vscode_extension=true
@@ -619,6 +650,7 @@ parse_scope_line() {
         binary_replay=true|binary_replay=false) parsed_binary_replay="${1#binary_replay=}" ;;
         sentry_sidecar=true|sentry_sidecar=false) parsed_sentry_sidecar="${1#sentry_sidecar=}" ;;
         ord_tui=true|ord_tui=false) parsed_ord_tui="${1#ord_tui=}" ;;
+        ord_mcp=true|ord_mcp=false) parsed_ord_mcp="${1#ord_mcp=}" ;;
         vscode_extension=true|vscode_extension=false) parsed_vscode_extension="${1#vscode_extension=}" ;;
         pulumi=true|pulumi=false) parsed_pulumi="${1#pulumi=}" ;;
         site=true|site=false) parsed_site="${1#site=}" ;;
@@ -808,6 +840,7 @@ needs_docs_static=false
 needs_binary_replay=false
 needs_sentry_sidecar=false
 needs_ord_tui=false
+needs_ord_mcp=false
 needs_vscode_extension=false
 needs_pulumi=false
 needs_site=false
@@ -1439,7 +1472,7 @@ classify_docs_static_modes() {
                     ;;
             esac
             case "$_path" in
-                README.md|docs/README.md|docs/reference/cli-commands.md|docs/m2/README.md|docs/m3/README.md|docs/guides/agent-workflows.md|docs/guides/integration-and-conflicts.md|docs/guides/proofs-and-hosted.md|AGENTS.md|deploy/appliance/README.md|docs/onramp/README.md|actions/*/README.md|actions/*/action.yml|actions/*/action.yaml|crates/pqvcs-cli/src/*|crates/pqvcs-cli-*/src/*|crates/pqvcs-sign/src/*)
+                README.md|docs/README.md|docs/reference/cli-commands.md|docs/m2/README.md|docs/m3/README.md|docs/guides/agent-workflows.md|docs/guides/integration-and-conflicts.md|docs/guides/proofs-and-hosted.md|AGENTS.md|deploy/appliance/README.md|docs/onramp/README.md|actions/*/README.md|actions/*/action.yml|actions/*/action.yaml|crates/pqvcs-cli/src/*|crates/pqvcs-cli-*/src/*|crates/pqvcs-sign/src/*|sidecars/ord-mcp/src/*)
                     run_cli_docs="true"
                     if [ -n "$cli_docs_changed_paths" ]; then
                         cli_docs_changed_paths="${cli_docs_changed_paths}
@@ -1495,6 +1528,7 @@ py_bg_pids=""
 pid_pulumi=""
 pid_sentry_sidecar=""
 pid_ord_tui=""
+pid_ord_mcp=""
 pid_vscode_extension=""
 visual_bg_pids=""
 
@@ -1619,8 +1653,8 @@ elif [ "$has_non_delete_push" = "true" ]; then
     exit 0
 fi
 
-if [ "${ORD_FULL_PREPUSH:-0}" != "1" ] && [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ] && [ "$needs_python_imports" = "false" ] && [ "$needs_docs_static" = "false" ] && [ "$needs_binary_replay" = "false" ] && [ "$needs_sentry_sidecar" = "false" ] && [ "$needs_ord_tui" = "false" ] && [ "$needs_vscode_extension" = "false" ] && [ "$needs_pulumi" = "false" ] && [ "$needs_site" = "false" ]; then
-    printf '==> [pre-push] no Rust, dependency, workflow, automation, M8 lab, scripts Python, docs, binary replay, Sentry sidecar, ord-tui, VS Code extension, Pulumi, or site files changed; skipping remaining checks\n'
+if [ "${ORD_FULL_PREPUSH:-0}" != "1" ] && [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ] && [ "$needs_python_imports" = "false" ] && [ "$needs_docs_static" = "false" ] && [ "$needs_binary_replay" = "false" ] && [ "$needs_sentry_sidecar" = "false" ] && [ "$needs_ord_tui" = "false" ] && [ "$needs_ord_mcp" = "false" ] && [ "$needs_vscode_extension" = "false" ] && [ "$needs_pulumi" = "false" ] && [ "$needs_site" = "false" ]; then
+    printf '==> [pre-push] no Rust, dependency, workflow, automation, M8 lab, scripts Python, docs, binary replay, Sentry sidecar, ord-tui, ord-mcp, VS Code extension, Pulumi, or site files changed; skipping remaining checks\n'
     exit 0
 fi
 
@@ -1683,6 +1717,7 @@ wait_and_flush_visual_bg_pids() {
     rc_pulumi=0; [ -n "$pid_pulumi" ] && { wait "$pid_pulumi" || rc_pulumi=$?; }
     rc_sentry_sidecar=0; [ -n "$pid_sentry_sidecar" ] && { wait "$pid_sentry_sidecar" || rc_sentry_sidecar=$?; }
     rc_ord_tui=0; [ -n "$pid_ord_tui" ] && { wait "$pid_ord_tui" || rc_ord_tui=$?; }
+    rc_ord_mcp=0; [ -n "$pid_ord_mcp" ] && { wait "$pid_ord_mcp" || rc_ord_mcp=$?; }
     rc_vscode_extension=0; [ -n "$pid_vscode_extension" ] && { wait "$pid_vscode_extension" || rc_vscode_extension=$?; }
     visual_bg_pids=""
     pre_push_bg_pids="$py_bg_pids"
@@ -1691,10 +1726,12 @@ wait_and_flush_visual_bg_pids() {
     flush_visual_bg_step "$pid_pulumi" "Pulumi TypeScript checks" "$pre_push_tmp/pulumi" "$rc_pulumi"
     flush_visual_bg_step "$pid_sentry_sidecar" "Sentry sidecar checks" "$pre_push_tmp/sentry_sidecar" "$rc_sentry_sidecar"
     flush_visual_bg_step "$pid_ord_tui" "ord-tui sidecar checks" "$pre_push_tmp/ord_tui" "$rc_ord_tui"
+    flush_visual_bg_step "$pid_ord_mcp" "ord-mcp sidecar checks" "$pre_push_tmp/ord_mcp" "$rc_ord_mcp"
     flush_visual_bg_step "$pid_vscode_extension" "VS Code extension checks" "$pre_push_tmp/vscode_extension" "$rc_vscode_extension"
     pid_pulumi=""
     pid_sentry_sidecar=""
     pid_ord_tui=""
+    pid_ord_mcp=""
     pid_vscode_extension=""
     return "$visual_batch_rc"
 }
@@ -1714,6 +1751,14 @@ if [ "${ORD_FULL_PREPUSH:-0}" = "1" ] \
     || [ "$privacy_fail_open" = "true" ] \
     || has_pushed_ord_tui_files; then
     ord_tui_full=true
+fi
+
+ord_mcp_full=false
+if [ "${ORD_FULL_PREPUSH:-0}" = "1" ] \
+    || [ "$rust_fail_open" = "true" ] \
+    || [ "$privacy_fail_open" = "true" ] \
+    || has_pushed_ord_mcp_files; then
+    ord_mcp_full=true
 fi
 
 vscode_extension_strict=false
@@ -1746,6 +1791,12 @@ if { [ "$needs_ord_tui" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; } \
     will_run_ord_tui=true
 fi
 
+will_run_ord_mcp=false
+if { [ "$needs_ord_mcp" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; } \
+    && [ -f "sidecars/ord-mcp/Cargo.toml" ]; then
+    will_run_ord_mcp=true
+fi
+
 will_run_vscode_extension=false
 if { [ "$needs_vscode_extension" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; } \
     && [ -f "editors/vscode/package.json" ]; then
@@ -1753,7 +1804,7 @@ if { [ "$needs_vscode_extension" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" 
 fi
 
 will_need_ord_cli=false
-if [ "$will_run_ord_tui" = "true" ]; then
+if [ "$will_run_ord_tui" = "true" ] || [ "$will_run_ord_mcp" = "true" ]; then
     will_need_ord_cli=true
 elif [ "$will_run_vscode_extension" = "true" ] \
     && command -v npm >/dev/null 2>&1 \
@@ -1772,7 +1823,7 @@ fi
 
 if [ "$will_run_pulumi" = "true" ] \
     || [ "$will_run_sentry_sidecar" = "true" ] \
-    || { [ "$defer_cli_visual_checks" = "false" ] && { [ "$will_run_ord_tui" = "true" ] || [ "$will_run_vscode_extension" = "true" ]; }; }; then
+    || { [ "$defer_cli_visual_checks" = "false" ] && { [ "$will_run_ord_tui" = "true" ] || [ "$will_run_ord_mcp" = "true" ] || [ "$will_run_vscode_extension" = "true" ]; }; }; then
     ensure_pre_push_tmp
 fi
 
@@ -1793,6 +1844,12 @@ if [ "$defer_cli_visual_checks" = "false" ]; then
         start_bg_step "$pre_push_tmp/ord_tui" run_ord_tui_checks
         pid_ord_tui="$bg_step_pid"
         visual_bg_pids="${visual_bg_pids:+$visual_bg_pids }$pid_ord_tui"
+    fi
+
+    if [ "$will_run_ord_mcp" = "true" ]; then
+        start_bg_step "$pre_push_tmp/ord_mcp" run_ord_mcp_checks
+        pid_ord_mcp="$bg_step_pid"
+        visual_bg_pids="${visual_bg_pids:+$visual_bg_pids }$pid_ord_mcp"
     fi
 
     if [ "$will_run_vscode_extension" = "true" ]; then
@@ -1972,7 +2029,7 @@ if [ "$visual_bg_rc" -ne 0 ]; then
 fi
 
 if [ "$defer_cli_visual_checks" = "true" ] \
-    && { [ "$will_run_ord_tui" = "true" ] || [ "$will_run_vscode_extension" = "true" ]; }; then
+    && { [ "$will_run_ord_tui" = "true" ] || [ "$will_run_ord_mcp" = "true" ] || [ "$will_run_vscode_extension" = "true" ]; }; then
     if [ "$will_need_ord_cli" = "true" ]; then
         ensure_ord_cli_built
     fi
@@ -1981,6 +2038,11 @@ if [ "$defer_cli_visual_checks" = "true" ] \
         start_bg_step "$pre_push_tmp/ord_tui" run_ord_tui_checks
         pid_ord_tui="$bg_step_pid"
         visual_bg_pids="${visual_bg_pids:+$visual_bg_pids }$pid_ord_tui"
+    fi
+    if [ "$will_run_ord_mcp" = "true" ]; then
+        start_bg_step "$pre_push_tmp/ord_mcp" run_ord_mcp_checks
+        pid_ord_mcp="$bg_step_pid"
+        visual_bg_pids="${visual_bg_pids:+$visual_bg_pids }$pid_ord_mcp"
     fi
     if [ "$will_run_vscode_extension" = "true" ]; then
         start_bg_step "$pre_push_tmp/vscode_extension" run_vscode_extension_checks
