@@ -9,12 +9,14 @@
 //! `ScanOverlayStore`, and never mutates `.ord` or blocks behind an active
 //! writer.
 
+mod hosted;
 mod repair;
 
 use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
 
+use pqvcs_cli_core::hosted_state::LocalHostedState;
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::record::op_type;
@@ -98,6 +100,7 @@ pub(crate) struct DoctorSnapshot {
     pub(crate) repo_open_error: Option<String>,
     pub(crate) pack_index_issues: Vec<PackIndexIssue>,
     pub(crate) bridge_config: Option<BridgeConfigInspection>,
+    pub(crate) hosted_state: Option<LocalHostedState>,
 }
 
 /// Collects strictly read-only, non-blocking environment and repository
@@ -175,6 +178,7 @@ pub(crate) fn collect_diagnostics(
     let mut repo_open_error: Option<String> = None;
     let mut pack_index_issues: Vec<PackIndexIssue> = Vec::new();
     let mut bridge_config: Option<BridgeConfigInspection> = None;
+    let mut hosted_state: Option<LocalHostedState> = None;
 
     if let Some(p) = progress.as_deref_mut() {
         p.phase("opening repository...");
@@ -351,6 +355,9 @@ pub(crate) fn collect_diagnostics(
             if bridge_config.is_none() {
                 bridge_config = Some(inspect_bridge_config(&repo, None));
             }
+            let (hosted_checks, state) = hosted::collect_hosted_checks(&repo);
+            checks.extend(hosted_checks);
+            hosted_state = Some(state);
             opened_repo = Some(repo);
         }
         Err(err) => {
@@ -494,6 +501,7 @@ pub(crate) fn collect_diagnostics(
         repo_open_error,
         pack_index_issues,
         bridge_config,
+        hosted_state,
     }
 }
 
@@ -737,66 +745,6 @@ impl OrphanCounts {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{render, OrphanClass, OrphanReport, PathBuf, Style, WorkingCopyMetadataStatus};
-    use crate::commands::orphan::{OrphanItem, RecoveryGuidance};
-    use crate::term::strip_ansi;
-
-    #[test]
-    fn render_clean_and_orphan_reports_preserve_strip_ansi_and_avoid_double_escaping() {
-        let clean = OrphanReport {
-            root: PathBuf::from("/tmp/repo-\x1b[31mclean"),
-            colocated: false,
-            items: Vec::new(),
-            unsaved_paths: Vec::new(),
-            metadata_status: WorkingCopyMetadataStatus::Ok,
-        };
-        let clean_plain = render(&clean, true, 0, Style::plain());
-        let clean_colored = render(&clean, true, 0, Style::colored());
-        assert!(!clean_plain.contains('\x1b'));
-        assert!(clean_colored.contains('\x1b'));
-        assert_eq!(strip_ansi(&clean_colored), clean_plain);
-        assert!(clean_plain.contains("/tmp/repo-\\x1b[31mclean"));
-
-        let dirty = OrphanReport {
-            root: PathBuf::from("/tmp/repo"),
-            colocated: true,
-            items: vec![
-                OrphanItem {
-                    class: OrphanClass::UnsavedFiles,
-                    id: "wc\\x1b[2J".to_owned(),
-                    summary: "command 'save\\x1b[31m--evil'".to_owned(),
-                    reachable_elsewhere: true,
-                    reachability_locations: vec!["refs/heads/\\x1b[1mmain".to_owned()],
-                    recovery: RecoveryGuidance::command("ord save -m 'ok\\x1b[0m'"),
-                    blocks_gc: true,
-                },
-                OrphanItem {
-                    class: OrphanClass::StaleLockOrRoot,
-                    id: ".git/index.lock".to_owned(),
-                    summary: "stale lock".to_owned(),
-                    reachable_elsewhere: false,
-                    reachability_locations: Vec::new(),
-                    recovery: RecoveryGuidance::manual("delete '\\x1b[31m.git/index.lock'"),
-                    blocks_gc: false,
-                },
-            ],
-            unsaved_paths: Vec::new(),
-            metadata_status: WorkingCopyMetadataStatus::Ok,
-        };
-        let plain = render(&dirty, false, 0, Style::plain());
-        let colored = render(&dirty, false, 0, Style::colored());
-        assert!(!plain.contains('\x1b'));
-        assert!(colored.contains('\x1b'));
-        assert_eq!(strip_ansi(&colored), plain);
-        assert!(plain.contains("[blocks gc]"));
-        assert!(plain.contains("wc\\x1b[2J"));
-        assert!(plain.contains("command 'save\\x1b[31m--evil'"));
-        assert!(!plain.contains("\\\\x1b"));
-        assert!(plain.contains("refs/heads/\\x1b[1mmain"));
-        assert!(plain.contains("next: run 'ord save -m 'ok\\x1b[0m''"));
-        assert!(plain.contains("next: delete '\\x1b[31m.git/index.lock'"));
-    }
-}
+mod tests;
 
 mod cli_args;

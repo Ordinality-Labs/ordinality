@@ -158,7 +158,7 @@ impl KeyStore {
         }
     }
 
-    fn archive_existing_entry(
+    pub(super) fn archive_existing_entry(
         &self,
         entry: &str,
         src_path: &Path,
@@ -230,7 +230,7 @@ impl KeyStore {
     }
 }
 
-fn key_id_prefix12(id: KeyId) -> String {
+pub(super) fn key_id_prefix12(id: KeyId) -> String {
     let mut out = String::with_capacity(12);
     for byte in id.as_bytes().iter().take(6) {
         let _ = write!(out, "{byte:02x}");
