@@ -18,7 +18,7 @@ use super::super::undo::{
     active_agent_run_bytes, refuse_git_in_progress, working_copy_tree, write_checkout_notices,
 };
 use super::super::{finish_with_context, prepare_before_snapshot_for_recovery, RunContext};
-use super::checkpoint::{read_run_checkpoints, resolve_target_run};
+use super::checkpoint::{read_run_checkpoints, resolve_target_run, resolve_verified_checkpoint};
 use super::run_end;
 use crate::display::escape;
 use crate::error::CliError;
@@ -307,48 +307,17 @@ fn resolve_rollback_target(
         "specify a checkpoint name or --to-start",
     ))?;
     let checkpoints = read_run_checkpoints(repo, &target_run);
-    let entry = checkpoints
-        .into_iter()
-        .find(|cp| cp.name == name)
-        .ok_or_else(|| {
-            CliError::InvalidUsage(format!(
-                "unknown checkpoint '{}' for agent run {}",
-                escape(name.as_bytes()),
-                run_hex.get(..8).unwrap_or(&run_hex)
-            ))
-        })?;
-
-    let target_op = idx
-        .by_id(&entry.op_id)
-        .ok_or_else(|| CliError::UnknownOperation(entry.op_id.render()))?;
-
-    let in_run_bounds = target_op.position >= start.position
-        && target_op.position <= end.position
-        && target_op.run.as_deref() == Some(target_run.as_slice());
-    if !in_run_bounds {
-        return Err(CliError::AgentRunBoundary(format!(
-            "checkpoint '{}' references operation {} outside agent run {}",
-            escape(name.as_bytes()),
-            id_prefix(&entry.op_id),
-            run_hex.get(..8).unwrap_or(&run_hex)
-        )));
-    }
-    if target_op.output_view != entry.view_id {
-        return Err(CliError::InvalidUsage(format!(
-            "checkpoint '{}' view does not match recorded operation {}",
-            escape(name.as_bytes()),
-            id_prefix(&entry.op_id)
-        )));
-    }
+    let resolved =
+        resolve_verified_checkpoint(&checkpoints, name, idx, start, end, &target_run, &run_hex)?;
     if let Some(active) = active_run {
-        idx.check_agent_op_boundary(active, op_type::OP_RESTORE, &target_op.op_id)?;
+        idx.check_agent_op_boundary(active, op_type::OP_RESTORE, &resolved.op.op_id)?;
     }
 
     Ok(RollbackTarget {
         run_hex,
-        label: entry.name,
+        label: resolved.entry.name,
         to_start: false,
-        target_op: target_op.clone(),
+        target_op: resolved.op.clone(),
     })
 }
 
