@@ -279,16 +279,15 @@ NON_SECONDARY_CI_CONFIG_PATTERNS = (
     "scripts/cargo-tee-active-units.cmd",
     "scripts/cargo_tee_active_units.py",
     "scripts/sccache-probe.ps1",
-    "scripts/aws-lc-prefix.py",
-    "scripts/aws_lc_prefix.py",
+    "scripts/aws-lc-prefix.py", "scripts/aws_lc_prefix.py",
     "scripts/generate-firewall-graph.py", "scripts/generate_firewall_graph.py",
     "scripts/partition-nextest-archive.py", "scripts/partition_nextest_archive.py", "scripts/partition_nextest_archive_io.py",
     "actions/batch-upload-artifacts/*", "actions/cargo-registry-cache/*",
-    "actions/export-gha-cache-env/*",
-    "actions/restore-aws-lc-prefix/*",
-    "actions/setup-ci-tools/*",
-    "actions/setup-rust-toolchain/*",
+    "actions/export-gha-cache-env/*", "actions/restore-aws-lc-prefix/*",
+    "actions/setup-ci-tools/*", "actions/setup-rust-toolchain/*",
 )
+# CI-only paths that trigger CI Rust jobs (rust=true) while skipping local Cargo hooks (local_rust=false).
+LOCAL_CI_ONLY_RUST_PATTERNS = (*NON_SECONDARY_CI_CONFIG_PATTERNS, CHECK_WORKFLOW_PATH)
 
 # Non-Rust lint config paths that change workspace-wide rustfmt or clippy lint
 # rules and therefore must still fail closed in compute_worker_plan.
