@@ -12,7 +12,8 @@
     "../../../site/*.js",
     "../../../site/*.mjs",
     "../../../editors/vscode/media/commitGraph.js",
-    "../../../actions/export-gha-cache-env/index.js"
+    "../../../actions/export-gha-cache-env/index.js",
+    "../../../actions/batch-upload-artifacts/src/*.mjs"
   ],
   "exclude": [
     "../../../site/dist/**",

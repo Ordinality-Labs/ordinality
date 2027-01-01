@@ -69,6 +69,7 @@
 .candidate-label {
   display: inline-flex;
   align-items: center;
+  min-height: var(--target-size-min, 24px);
   gap: var(--space-2);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
@@ -390,5 +391,37 @@
 .blame-code {
   white-space: pre;
   color: var(--ink);
+}
+
+/* Technique C32/C33: Co-located responsive reflow for lazy chunk loading */
+@media (max-width: 960px) {
+  .rehearsal-grid,
+  .agent-grid,
+  .opdiff-grid,
+  .keytrust-grid,
+  .hosted-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rehearsal-grid > *,
+  .agent-grid > *,
+  .opdiff-grid > *,
+  .keytrust-grid > *,
+  .hosted-grid > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .cli-strip-head {
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .matrix-wrap {
+    padding: var(--space-2);
+    overflow-x: auto;
+  }
 }
 
