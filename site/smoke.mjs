@@ -17,6 +17,12 @@ import {
   runNotFoundAndExcludedSmoke,
   runOriginRedirectSmoke
 } from './smoke_redirects.mjs';
+import {
+  assertSocialCardBytes,
+  assertSocialCardMetaTags,
+  buildSocialFingerprintedMap,
+  loadSocialCards
+} from './social_cards.mjs';
 
 let decompressCount = 0;
 const NativeDecompressionStream = globalThis.DecompressionStream;
@@ -78,10 +84,7 @@ function findFingerprintedRoute(unhashedPath) {
   return Object.keys(routes).find(route => pattern.test(route)) ?? null;
 }
 
-const socialCardsManifest = JSON.parse(readFileSync(new URL('./social-cards.json', import.meta.url), 'utf8'));
-const socialCards = socialCardsManifest.cards;
-const socialCardByRoute = new Map(socialCards.map(card => [card.route, card]));
-const socialAssetAliases = socialCards.map(card => card.assetPath);
+const { cards: socialCards, byRoute: socialCardByRoute, assetAliases: socialAssetAliases } = loadSocialCards(import.meta.url);
 
 const expectedAssetAliases = [
   '/assets/tokens.css',
@@ -203,15 +206,7 @@ for (const legacyWorkbenchPath of [
 }
 
 const socialFingerprintedPath = assetRedirects['/assets/social.jpg'];
-const socialFingerprintedByPath = new Map(
-  socialCards.map(card => [
-    assetRedirects[card.assetPath],
-    {
-      card,
-      expectedBytes: readFileSync(new URL(`./${card.file}`, import.meta.url))
-    }
-  ])
-);
+const socialFingerprintedByPath = buildSocialFingerprintedMap(socialCards, assetRedirects, import.meta.url);
 for (const excludedRawPath of ['/workbench/tokens.css', '/workbench/app.js', '/workbench/workbench-core.css', ...expectedAssetAliases, ...removedWorkbenchAliases]) {
   assert.ok(
     !existsSync(resolve(publicDir, routeToPublicPath(excludedRawPath))),
@@ -413,18 +408,7 @@ for (const [path, expectedType] of expectedRoutes) {
   );
   bodiesByRoute.set(path, bytes);
 
-  if (socialFingerprintedByPath.has(path)) {
-    const { card, expectedBytes } = socialFingerprintedByPath.get(path);
-    assert.ok(
-      bytes.equals(expectedBytes),
-      `GET ${path}: response bytes must match site/${card.file}`
-    );
-    assert.equal(
-      decompressCount,
-      0,
-      `GET ${path}: binary asset must not invoke DecompressionStream`
-    );
-  }
+  assertSocialCardBytes({ path, bytes, decompressCount, socialFingerprintedByPath });
 
   if (isHtml) {
     const html = new TextDecoder().decode(bytes);
@@ -442,25 +426,7 @@ for (const [path, expectedType] of expectedRoutes) {
       html.includes(`<meta property="og:url" content="${origin}${path}">`),
       `GET ${path}: missing og:url`
     );
-    const routeSocialCard = socialCardByRoute.get(path);
-    assert.ok(routeSocialCard, `GET ${path}: missing social card entry in site/social-cards.json`);
-    const expectedSocialUrl = `${origin}${assetRedirects[routeSocialCard.assetPath]}`;
-    assert.ok(
-      html.includes(`<meta property="og:image" content="${expectedSocialUrl}">`),
-      `GET ${path}: missing route-matched fingerprinted og:image (${expectedSocialUrl})`
-    );
-    assert.ok(
-      html.includes(`<meta name="twitter:image" content="${expectedSocialUrl}">`),
-      `GET ${path}: missing route-matched fingerprinted twitter:image (${expectedSocialUrl})`
-    );
-    assert.ok(
-      html.includes(`<meta property="og:image:alt" content="${routeSocialCard.alt}">`),
-      `GET ${path}: missing manifest-matched og:image:alt`
-    );
-    assert.ok(
-      html.includes(`<meta name="twitter:image:alt" content="${routeSocialCard.alt}">`),
-      `GET ${path}: missing manifest-matched twitter:image:alt`
-    );
+    assertSocialCardMetaTags({ html, path, origin, assetRedirects, socialCardByRoute });
     assert.ok(
       !html.includes('<meta name="robots" content="noindex">'),
       `GET ${path}: unexpected noindex robots meta tag`

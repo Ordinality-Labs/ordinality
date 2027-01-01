@@ -438,3 +438,92 @@ export function packageWorkbenchIndex({
   }
   return bundledHtml;
 }
+
+export function bundleWorkbench({
+  readProto,
+  read,
+  createHash,
+  addStaticText,
+  addText,
+  workbenchAssetUrls,
+  cspHashes,
+  origin,
+  workbenchSocialCard,
+  renderMasthead,
+  buildWorkbenchJsonLd,
+  escapeHtmlAttr,
+  escapeHtmlText,
+  rewriteAssetRefs,
+  minifyCss,
+  minifyJs,
+  minifyHtml
+}) {
+  const coreCssRaw = [
+    ...workbenchCoreCssFiles.map(name =>
+      readProto(name).replaceAll('@import "./tokens.css";', '').replaceAll('@import "./control-states.css";', '')
+    ),
+    read('workbench-masthead.css')
+  ].join('\n');
+  const coreCssInline = minifyCss(coreCssRaw);
+  cspHashes.workbenchStyleHash = `'sha256-${createHash('sha256').update(coreCssInline).digest('base64')}'`;
+
+  const styleUrlMap = {};
+  for (const [styleName, files] of Object.entries(workbenchLazyCssChunks)) {
+    const styleRaw = files
+      .map(name => readProto(name).replaceAll('@import "./tokens.css";', '').replaceAll('@import "./control-states.css";', ''))
+      .join('\n');
+    styleUrlMap[styleName] = addStaticText(
+      `/workbench/chunks/${styleName}.css`,
+      'text/css',
+      styleRaw,
+      workbenchAssetUrls
+    );
+  }
+
+  const { coreJs: cliEnvelopeCoreJs, buildersJs: cliEnvelopeBuildersJs } = splitCliEnvelope(
+    readProto('cli-envelope.js')
+  );
+
+  const chunkUrlMap = {};
+  for (const [chunkName, files] of Object.entries(workbenchLazyChunks)) {
+    const prefix = chunkName === 'command-router' ? `${cliEnvelopeBuildersJs}\n;\n` : '';
+    const chunkRaw = prefix + files.map(name => `${readProto(name)}\n;`).join('\n');
+    chunkUrlMap[chunkName] = addStaticText(
+      `/workbench/chunks/${chunkName}.js`,
+      'text/javascript',
+      minifyJs(chunkRaw, `chunks/${chunkName}.js`),
+      workbenchAssetUrls
+    );
+  }
+
+  const chunkLoaderSnippet = `(function(global){'use strict';var CHUNKS=${JSON.stringify(chunkUrlMap)};var STYLES=${JSON.stringify(styleUrlMap)};var inflight=Object.create(null);var loaded=Object.create(null);var styleInflight=Object.create(null);var styleLoaded=Object.create(null);function loadChunk(name){if(loaded[name])return Promise.resolve();if(inflight[name])return inflight[name];var url=CHUNKS[name];if(!url)return Promise.resolve();inflight[name]=new Promise(function(resolve,reject){var s=document.createElement('script');s.src=url;s.async=true;s.onload=function(){loaded[name]=true;resolve();};s.onerror=function(){delete inflight[name];reject(new Error('Failed to load workbench chunk: '+name));};document.head.appendChild(s);});return inflight[name];}function loadStyle(name){if(styleLoaded[name])return Promise.resolve();if(styleInflight[name])return styleInflight[name];var url=STYLES[name];if(!url)return Promise.resolve();styleInflight[name]=new Promise(function(resolve,reject){var l=document.createElement('link');l.rel='stylesheet';l.href=url;l.onload=function(){styleLoaded[name]=true;resolve();};l.onerror=function(){delete styleInflight[name];reject(new Error('Failed to load workbench style: '+name));};document.head.appendChild(l);});return styleInflight[name];}global.OrdWorkbenchLoader={chunks:CHUNKS,styles:STYLES,loadChunk:loadChunk,loadStyle:loadStyle,isLoaded:function(name){return Boolean(loaded[name]);},isStyleLoaded:function(name){return Boolean(styleLoaded[name]);}};})(window);\n`;
+
+  const coreJsRaw =
+    chunkLoaderSnippet +
+    `${cliEnvelopeCoreJs}\n;\n` +
+    workbenchCoreJsFiles.map(name => `${readProto(name)}\n;`).join('\n');
+  const coreJsUrl = addStaticText(
+    '/workbench/workbench-core.js',
+    'text/javascript',
+    minifyJs(coreJsRaw, 'workbench-core.js'),
+    workbenchAssetUrls
+  );
+
+  const rawIndexHtml = readProto('index.html');
+  const ssrInit = prerenderInitialWorkingCopy({ readProto, escapeHtmlAttr, escapeHtmlText });
+  addText('/workbench/', 'text/html', packageWorkbenchIndex({
+    rawHtml: rawIndexHtml,
+    coreCssInline,
+    coreJsUrl,
+    ssrInit,
+    origin,
+    socialImagePath: workbenchSocialCard.assetPath,
+    socialImageAlt: workbenchSocialCard.alt,
+    renderMasthead,
+    buildWorkbenchJsonLd,
+    escapeHtmlAttr,
+    escapeHtmlText,
+    rewriteAssetRefs,
+    minifyHtml
+  }));
+}
