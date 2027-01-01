@@ -15,7 +15,6 @@
     'split -p': true,
     'split --patch': true,
     completions: true,
-    agent: true,
     'git lfs': true,
     'git submodule': true
   };
