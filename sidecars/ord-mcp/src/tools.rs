@@ -11,11 +11,13 @@ use crate::protocol::{ToolAnnotations, ToolDefinition};
 mod agent;
 mod bisect;
 mod branch;
+mod evolution;
 mod file;
 mod history;
 mod inspect;
 mod remote;
 mod resolve;
+mod stack;
 mod workspace_mutate;
 mod workspace_pr;
 
@@ -306,6 +308,7 @@ pub fn catalog() -> Vec<ToolDefinition> {
     tools.extend(workspace_pr::read_only_tools());
     tools.extend(file::read_only_tools());
     tools.extend(history::read_only_tools());
+    tools.extend(evolution::read_only_tools());
     tools.extend(branch::mutation_tools());
     tools.extend(bisect::mutation_tools());
     tools.extend(agent::mutation_tools());
@@ -313,6 +316,8 @@ pub fn catalog() -> Vec<ToolDefinition> {
     tools.extend(workspace_mutate::mutation_tools());
     tools.extend(remote::mutation_tools());
     tools.extend(history::mutation_tools());
+    tools.extend(evolution::mutation_tools());
+    tools.extend(stack::mutation_tools());
     tools.extend(workspace_pr::mutation_tools());
     crate::workspace::attach_workspace_schema(&mut tools);
     tools
@@ -410,6 +415,16 @@ pub fn build_tool_invocation(
         "ord_stash_show" => history::build_stash_show_args(args),
         "ord_stash" => history::build_stash_args(args),
         "ord_restore" => history::build_restore_args(args),
+        "ord_evolog" => evolution::build_evolog_args(args),
+        "ord_op_log" => evolution::build_op_log_args(args),
+        "ord_op_show" => evolution::build_op_show_args(args),
+        "ord_op_diff" => evolution::build_op_diff_args(args),
+        "ord_op_restore" => evolution::build_op_restore_args(args),
+        "ord_split" => stack::build_split_args(args),
+        "ord_fix" => stack::build_fix_args(args),
+        "ord_cherry_pick" => stack::build_cherry_pick_args(args),
+        "ord_abandon" => stack::build_abandon_args(args),
+        "ord_revert" => stack::build_revert_args(args),
         "ord_save" => build_save_args(args),
         "ord_describe" => build_describe_args(args),
         "ord_switch" => build_switch_args(args),

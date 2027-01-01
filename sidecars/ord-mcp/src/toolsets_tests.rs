@@ -36,12 +36,38 @@ fn toolset_profiles_cover_full_catalog_without_stale_names() {
         }
     }
 
+    assert_eq!(
+        CORE_TOOLS.len(),
+        14,
+        "core profile should stay at 14 tools, got {}",
+        CORE_TOOLS.len()
+    );
     assert!(
         CORE_TOOLS.len() < 20,
         "core profile should stay focused (< 20 tools), got {}",
         CORE_TOOLS.len()
     );
     assert!(CORE_TOOLS.contains(&"ord_file_show"));
+
+    for inspect_tool in ["ord_evolog", "ord_op_log", "ord_op_show", "ord_op_diff"] {
+        assert!(
+            INSPECT_TOOLS.contains(&inspect_tool),
+            "INSPECT_TOOLS missing `{inspect_tool}`"
+        );
+    }
+    for mutate_tool in [
+        "ord_op_restore",
+        "ord_split",
+        "ord_fix",
+        "ord_cherry_pick",
+        "ord_abandon",
+        "ord_revert",
+    ] {
+        assert!(
+            MUTATE_TOOLS.contains(&mutate_tool),
+            "MUTATE_TOOLS missing `{mutate_tool}`"
+        );
+    }
 
     // Union of focused profiles covers every catalog tool.
     let combined = ToolsetMask::from_toolsets(&[
@@ -92,6 +118,89 @@ fn capability_policy_composes_toolsets_with_read_only_and_local_only() {
         .block_reason(&save_tool.name, &save_tool.annotations)
         .unwrap()
         .contains("--read-only"));
+
+    let new_inspect = ["ord_evolog", "ord_op_log", "ord_op_show", "ord_op_diff"];
+    let new_local_mutate = [
+        "ord_op_restore",
+        "ord_split",
+        "ord_cherry_pick",
+        "ord_abandon",
+        "ord_revert",
+    ];
+    let new_all_mutate = [
+        "ord_op_restore",
+        "ord_split",
+        "ord_fix",
+        "ord_cherry_pick",
+        "ord_abandon",
+        "ord_revert",
+    ];
+
+    let read_only_policy = CapabilityPolicy {
+        read_only: true,
+        local_only: false,
+        toolsets: ToolsetMask::FULL,
+    };
+    for name in new_inspect {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        assert!(read_only_policy.allows(&tool.name, &tool.annotations));
+    }
+    for name in new_all_mutate {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        assert!(!read_only_policy.allows(&tool.name, &tool.annotations));
+        assert!(read_only_policy
+            .block_reason(&tool.name, &tool.annotations)
+            .unwrap()
+            .contains("--read-only"));
+    }
+
+    let local_only_policy = CapabilityPolicy {
+        read_only: false,
+        local_only: true,
+        toolsets: ToolsetMask::FULL,
+    };
+    for name in new_inspect.into_iter().chain(new_local_mutate) {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        assert!(local_only_policy.allows(&tool.name, &tool.annotations));
+    }
+    let fix_tool = tools.iter().find(|t| t.name == "ord_fix").unwrap();
+    assert!(!local_only_policy.allows(&fix_tool.name, &fix_tool.annotations));
+    assert!(local_only_policy
+        .block_reason(&fix_tool.name, &fix_tool.annotations)
+        .unwrap()
+        .contains("--local-only"));
+
+    let inspect_only = CapabilityPolicy {
+        read_only: false,
+        local_only: false,
+        toolsets: ToolsetMask::from_toolsets(&[Toolset::Inspect]),
+    };
+    for name in new_inspect {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        assert!(inspect_only.allows(&tool.name, &tool.annotations));
+    }
+    for name in new_all_mutate {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        assert!(!inspect_only.allows(&tool.name, &tool.annotations));
+        assert!(inspect_only
+            .block_reason(&tool.name, &tool.annotations)
+            .unwrap()
+            .contains("--toolset inspect"));
+    }
+
+    let mutate_only = CapabilityPolicy {
+        read_only: false,
+        local_only: false,
+        toolsets: ToolsetMask::from_toolsets(&[Toolset::Mutate]),
+    };
+    for name in new_all_mutate {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        assert!(mutate_only.allows(&tool.name, &tool.annotations));
+    }
+    for name in new_inspect {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        assert!(!mutate_only.allows(&tool.name, &tool.annotations));
+    }
 }
 
 #[test]
