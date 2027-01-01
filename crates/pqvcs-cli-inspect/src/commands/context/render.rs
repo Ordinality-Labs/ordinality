@@ -2,6 +2,8 @@
 
 use std::fmt::Write as _;
 
+use pqvcs_cli_engine::commands::diff_core::DiffChangeKind;
+
 use super::collect::ContextPacket;
 use crate::commands::status::status_render::{
     render_active_banners, render_conflicts_section, render_git_alerts, render_pending_section,
@@ -13,15 +15,34 @@ use crate::term::{shortest_unique_prefixes, Style, MIN_UNIQUE_PREFIX};
 
 const MAX_CONTEXT_LIST_ITEMS: usize = 20;
 
+fn style_nonzero_count(
+    count: usize,
+    label: &str,
+    style: Style,
+    paint: fn(Style, &str) -> String,
+) -> String {
+    let text = format!("{count} {label}");
+    if count > 0 {
+        paint(style, &text)
+    } else {
+        text
+    }
+}
+
+fn rev_hex(revision: &str) -> &str {
+    revision.split_once(':').map_or(revision, |(_, hex)| hex)
+}
+
 pub(crate) fn render_context_text(packet: &ContextPacket, style: Style) -> String {
     let mut out = String::new();
+    let workspace_escaped = escape(packet.identity.workspace.as_bytes());
     let _ = writeln!(
         out,
         "{} {} (workspace: {}, working copy: {})",
         style.header("context:"),
         packet.identity.repo_root,
-        packet.identity.workspace,
-        packet.identity.working_copy_prefix,
+        style.branch_badge(&workspace_escaped),
+        style.change_id_unique(&packet.identity.working_copy_prefix),
     );
     if !packet.paths.is_empty() {
         let _ = writeln!(
@@ -37,9 +58,10 @@ pub(crate) fn render_context_text(packet: &ContextPacket, style: Style) -> Strin
             let workload = run.workload.as_deref().unwrap_or("agent");
             let _ = writeln!(
                 out,
-                "{} active run {} ({}) scope=[{}] deny=[{}]",
+                "{} {} run {} ({}) scope=[{}] deny=[{}]",
                 style.header("agent:"),
-                run.run_id_prefix,
+                style.ok("active"),
+                style.revision_id_unique(&run.run_id_prefix),
                 workload,
                 run.scope.join(", "),
                 run.deny_paths.join(", "),
@@ -55,7 +77,7 @@ pub(crate) fn render_context_text(packet: &ContextPacket, style: Style) -> Strin
                 agent.policy.on_scope_violation,
             );
             let fmt_limit = |value: Option<u64>| {
-                value.map_or_else(|| "unbounded".to_owned(), |n| n.to_string())
+                value.map_or_else(|| style.dim("unbounded"), |n| n.to_string())
             };
             let _ = writeln!(
                 out,
@@ -94,31 +116,48 @@ pub(crate) fn render_context_text(packet: &ContextPacket, style: Style) -> Strin
             let _ = writeln!(out, "  sandbox_policy: {}", sb_parts.join(" "));
         }
         if !agent.dead_runs.is_empty() {
-            let _ = writeln!(out, "  dead runs: {}", agent.dead_runs.len());
+            let _ = writeln!(
+                out,
+                "  {}",
+                style.warning(&format!("dead runs: {}", agent.dead_runs.len()))
+            );
             for run in &agent.dead_runs {
                 let _ = writeln!(
                     out,
                     "    {} (workspace: {}) -> {}",
-                    run.run_id_prefix, run.workspace, run.recovery,
+                    style.revision_id_unique(&run.run_id_prefix),
+                    run.workspace,
+                    style.hint(&run.recovery),
                 );
             }
         }
         if !agent.recent_runs.is_empty() {
             let _ = writeln!(out, "  recent runs: {}", agent.recent_runs.len());
             for run in &agent.recent_runs {
+                let status = if run.status == "ended" {
+                    style.ok(run.status)
+                } else {
+                    style.warning(run.status)
+                };
                 let exit = match run.exit_code {
-                    Some(code) => format!(" exit={code}"),
+                    Some(0) => " exit=0".to_owned(),
+                    Some(code) => format!(" {}", style.warning(&format!("exit={code}"))),
                     None => String::new(),
                 };
-                let timeout = if run.timed_out { " [timed out]" } else { "" };
+                let timeout = if run.timed_out {
+                    format!(" {}", style.warning("[timed out]"))
+                } else {
+                    String::new()
+                };
                 let desc = match &run.description {
                     Some(d) if !d.is_empty() => format!("  {d}"),
                     _ => String::new(),
                 };
                 let _ = writeln!(
                     out,
-                    "    {} {}{exit}{timeout} (workspace: {}){desc}",
-                    run.run_id_prefix, run.status, run.workspace,
+                    "    {} {status}{exit}{timeout} (workspace: {}){desc}",
+                    style.revision_id_unique(&run.run_id_prefix),
+                    run.workspace,
                 );
             }
         }
@@ -128,12 +167,17 @@ pub(crate) fn render_context_text(packet: &ContextPacket, style: Style) -> Strin
         render_active_banners(&mut out, status, style);
         let _ = writeln!(
             out,
-            "{} {} change(s), {} conflict(s), {} rescue(s), {} warning(s)",
+            "{} {}, {}, {}, {}",
             style.header("status:"),
-            status.changes.len(),
-            status.conflicts.len(),
-            status.rescues.len(),
-            status.warnings.len(),
+            style_nonzero_count(status.changes.len(), "change(s)", style, Style::modified),
+            style_nonzero_count(
+                status.conflicts.len(),
+                "conflict(s)",
+                style,
+                Style::conflict
+            ),
+            style_nonzero_count(status.rescues.len(), "rescue(s)", style, Style::warning),
+            style_nonzero_count(status.warnings.len(), "warning(s)", style, Style::warning),
         );
         let mut visible_changes: Vec<&str> = vec![status.working_copy.as_str()];
         for rescue in &status.rescues {
@@ -212,34 +256,48 @@ pub(crate) fn render_context_text(packet: &ContextPacket, style: Style) -> Strin
     if let Some(diffstat) = &packet.diffstat {
         let _ = writeln!(
             out,
-            "{} {} file(s) changed, +{} -{} ({} binary)",
+            "{} {} file(s) changed, {} {} ({} binary)",
             style.header("diffstat:"),
             diffstat.summary.files_changed,
-            diffstat.summary.insertions,
-            diffstat.summary.deletions,
+            style.added(&format!("+{}", diffstat.summary.insertions)),
+            style.deleted(&format!("-{}", diffstat.summary.deletions)),
             diffstat.summary.binary_files,
         );
         for f in diffstat.files.iter().take(MAX_CONTEXT_LIST_ITEMS) {
+            let code = f.change.code().to_string();
+            let styled_code = match f.change {
+                DiffChangeKind::Added => style.added(&code),
+                DiffChangeKind::Deleted => style.deleted(&code),
+                DiffChangeKind::Modified => style.modified(&code),
+                DiffChangeKind::Renamed | DiffChangeKind::Copied => style.kind_changed(&code),
+            };
             let path = escape(&f.path);
             let counts = if f.binary {
-                "Bin".to_owned()
+                style.dim("Bin")
             } else {
                 format!(
-                    "+{} -{}",
-                    f.insertions.unwrap_or(0),
-                    f.deletions.unwrap_or(0)
+                    "{} {}",
+                    style.added(&format!("+{}", f.insertions.unwrap_or(0))),
+                    style.deleted(&format!("-{}", f.deletions.unwrap_or(0))),
                 )
             };
-            let _ = writeln!(out, "  {} {path} ({counts})", f.change.code());
+            let _ = writeln!(out, "  {styled_code} {path} ({counts})");
         }
         if diffstat.files.len() > MAX_CONTEXT_LIST_ITEMS {
             let omitted = diffstat.files.len().saturating_sub(MAX_CONTEXT_LIST_ITEMS);
-            let _ = writeln!(out, "  ... and {omitted} more file(s)");
+            let _ = writeln!(
+                out,
+                "  {}",
+                style.dim(&format!("... and {omitted} more file(s)"))
+            );
         }
     }
 
     if let Some(branches) = &packet.branches {
-        let head = branches.active_branch.as_deref().unwrap_or("detached");
+        let head = match branches.active_branch.as_deref() {
+            Some(name) => style.branch_badge(name),
+            None => style.dim("detached"),
+        };
         let _ = writeln!(
             out,
             "{} head={} ({} local branch(es), {} stack item(s))",
@@ -257,18 +315,50 @@ pub(crate) fn render_context_text(packet: &ContextPacket, style: Style) -> Strin
             style.header("log:"),
             log.revisions.len(),
         );
+        let change_unique = shortest_unique_prefixes(
+            log.revisions.iter().map(|r| r.change_id.as_str()),
+            MIN_UNIQUE_PREFIX,
+        );
+        let rev_unique = shortest_unique_prefixes(
+            log.revisions.iter().map(|r| rev_hex(&r.revision)),
+            MIN_UNIQUE_PREFIX,
+        );
         for rev in &log.revisions {
-            let marker = if rev.is_working_copy { "@" } else { "o" };
-            let desc = if rev.description.is_empty() {
-                "(no description)"
+            let marker = if rev.is_working_copy {
+                style.working_copy("@")
             } else {
-                &rev.description
+                style.dim("o")
             };
-            let _ = writeln!(
-                out,
-                "  {marker} {} {}  {desc}",
-                rev.change_id_prefix, rev.revision_prefix
+            let change_u = change_unique
+                .get(&rev.change_id)
+                .copied()
+                .unwrap_or(MIN_UNIQUE_PREFIX);
+            let change_styled = style.format_unique_prefix(
+                &rev.change_id_prefix,
+                change_u,
+                Style::change_id_unique,
             );
+            let rev_u = rev_unique
+                .get(rev_hex(&rev.revision))
+                .copied()
+                .unwrap_or(MIN_UNIQUE_PREFIX);
+            let rev_styled = match rev.revision_prefix.split_once(':') {
+                Some((alg, hex_pfx)) => format!(
+                    "{alg}:{}",
+                    style.format_unique_prefix(hex_pfx, rev_u, Style::revision_id_unique)
+                ),
+                None => style.format_unique_prefix(
+                    &rev.revision_prefix,
+                    rev_u,
+                    Style::revision_id_unique,
+                ),
+            };
+            let desc = if rev.description.is_empty() {
+                style.dim("(no description)")
+            } else {
+                rev.description.clone()
+            };
+            let _ = writeln!(out, "  {marker} {change_styled} {rev_styled}  {desc}");
         }
     }
 
@@ -280,15 +370,16 @@ pub(crate) fn render_context_text(packet: &ContextPacket, style: Style) -> Strin
             .iter()
             .filter(|w| !w.active_runs.is_empty())
             .count();
-        let mut summary_parts = vec![format!("current: {}", ws.current)];
+        let current_escaped = escape(ws.current.as_bytes());
+        let mut summary_parts = vec![format!("current: {}", style.branch_badge(&current_escaped))];
         if stale_count > 0 {
-            summary_parts.push(format!("{stale_count} stale"));
+            summary_parts.push(style.warning(&format!("{stale_count} stale")));
         }
         if conflict_count > 0 {
-            summary_parts.push(format!("{conflict_count} conflict(s)"));
+            summary_parts.push(style.conflict(&format!("{conflict_count} conflict(s)")));
         }
         if active_run_count > 0 {
-            summary_parts.push(format!("{active_run_count} active run(s)"));
+            summary_parts.push(style.ok(&format!("{active_run_count} active run(s)")));
         }
         let _ = writeln!(
             out,
@@ -299,16 +390,21 @@ pub(crate) fn render_context_text(packet: &ContextPacket, style: Style) -> Strin
         );
         for item in &ws.workspaces {
             if item.stale || !item.available || item.has_conflict || !item.active_runs.is_empty() {
-                let marker = if item.current { "*" } else { " " };
+                let marker = if item.current {
+                    style.working_copy("*")
+                } else {
+                    " ".to_owned()
+                };
+                let name_escaped = escape(item.name.as_bytes());
                 let mut tags: Vec<String> = Vec::new();
                 if item.stale {
-                    tags.push("stale".to_owned());
+                    tags.push(style.warning("stale"));
                 }
                 if !item.available {
-                    tags.push("unavailable".to_owned());
+                    tags.push(style.conflict("unavailable"));
                 }
                 if item.has_conflict {
-                    tags.push("conflict".to_owned());
+                    tags.push(style.conflict("conflict"));
                 }
                 if !item.active_runs.is_empty() {
                     let count = item.active_runs.len();
@@ -317,9 +413,14 @@ pub(crate) fn render_context_text(packet: &ContextPacket, style: Style) -> Strin
                     } else {
                         format!("{count} active runs")
                     };
-                    tags.push(label);
+                    tags.push(style.ok(&label));
                 }
-                let _ = writeln!(out, "  {marker} {} [{}]", item.name, tags.join(", "));
+                let _ = writeln!(
+                    out,
+                    "  {marker} {} [{}]",
+                    style.branch_badge(&name_escaped),
+                    tags.join(", ")
+                );
             }
         }
     }
