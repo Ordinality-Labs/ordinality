@@ -11,6 +11,15 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+try:
+    from scripts.clap_manual_parser import (
+        extract_manual_args_long_flags as _extract_manual_args_long_flags,
+    )
+except ModuleNotFoundError:
+    from clap_manual_parser import (  # type: ignore[import-not-found,no-redef]
+        extract_manual_args_long_flags as _extract_manual_args_long_flags,
+    )
+
 _NEXT_H3_OR_HIGHER_RE = re.compile(r"^#{1,3}\s+", re.MULTILINE)
 _RUST_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _RUST_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
@@ -434,7 +443,8 @@ def _split_top_level_commas(text: str) -> list[str]:
 
 def extract_ord_tui_cli_flags(cli_rs: Path) -> list[str]:
     """Extract public primary long CLI flags from `sidecars/ord-tui/src/cli.rs`."""
-    stripped = _strip_comments(cli_rs.read_text(encoding="utf-8"))
+    raw_text = cli_rs.read_text(encoding="utf-8")
+    stripped = _strip_comments(raw_text)
     struct_m = re.search(r"\bstruct\s+Args\s*\{", stripped)
     if not struct_m:
         raise ValueError(f"could not locate `struct Args {{` in {cli_rs.as_posix()}")
@@ -482,6 +492,8 @@ def extract_ord_tui_cli_flags(cli_rs: Path) -> list[str]:
             flag = f"--{field_name.replace('_', '-')}"
         if flag and flag not in flags:
             flags.append(flag)
+    if not flags:
+        flags = _extract_manual_args_long_flags(raw_text, "Args", include_hidden=False)
     return flags
 
 
@@ -695,12 +707,15 @@ def check_ord_mcp_guide_parity(
         if not path.is_file():
             return [f"Expected file not found for ord-mcp guide parity check ({label}): {path.as_posix()}"]
 
-    main_stripped = _strip_comments(mcp_main_rs.read_text(encoding="utf-8"))
+    main_raw = mcp_main_rs.read_text(encoding="utf-8")
+    main_stripped = _strip_comments(main_raw)
     args_m = re.search(r"\bstruct\s+Args\s*\{", main_stripped)
     if not args_m:
         return [f"Could not locate `struct Args` in {mcp_main_rs.as_posix()}."]
     args_body = _extract_balanced(main_stripped, args_m.end() - 1)
     flags = [f"--{name}" for name in re.findall(r'\blong\s*=\s*"([a-z0-9-]+)"', args_body)]
+    if not flags:
+        flags = _extract_manual_args_long_flags(main_raw, "Args", include_hidden=False)
 
     res_text = mcp_resources_rs.read_text(encoding="utf-8")
     templates = re.findall(

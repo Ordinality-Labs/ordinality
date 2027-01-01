@@ -59,7 +59,6 @@ impl<S: ObjectStore> Listing<'_, S> {
         self.trust
             .get_or_init(|| TrustStore::load_merged_or_warn(self.repo))
     }
-
     /// Evaluates trust and optional cryptographic signature status for
     /// `creator`, lazily loading the trust store on first call.
     pub(super) fn evaluate_trust_and_sig(

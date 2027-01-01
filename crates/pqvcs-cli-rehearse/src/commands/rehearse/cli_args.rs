@@ -469,6 +469,12 @@ impl clap::Args for PackageArgs {
                 .value_name("PATH")
                 .help("Write the package to PATH instead of standard output"),
         );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::path("resolution_bundle")
+                .long("resolution-bundle")
+                .value_name("PATH")
+                .help("Write matching local resolution cache entries for the package's conflicted paths to a companion bundle at PATH and record its SHA-384 digest"),
+        );
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::string("base").long("base").value_name("REV").help("The base every candidate is integrated onto (used when `--from-rehearsal` is absent)"));
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::string("github").long("github").value_name("OWNER/REPO").help("Also rehearse open pull requests of OWNER/REPO (used when `--from-rehearsal` is absent)"));
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("forge").long("forge").help("Also rehearse open pull/merge requests from the auto-detected Git remote forge (read-only)"));
@@ -553,6 +559,7 @@ impl clap::FromArgMatches for PackageArgs {
             from_rehearsal: pqvcs_cli_runtime::cli_args::take_opt(matches, "from_rehearsal")?,
             checks: pqvcs_cli_runtime::cli_args::take_vec(matches, "checks")?,
             output: pqvcs_cli_runtime::cli_args::take_opt(matches, "output")?,
+            resolution_bundle: pqvcs_cli_runtime::cli_args::take_opt(matches, "resolution_bundle")?,
             base: pqvcs_cli_runtime::cli_args::take_opt(matches, "base")?,
             github: pqvcs_cli_runtime::cli_args::take_opt(matches, "github")?,
             forge: pqvcs_cli_runtime::cli_args::take_flag(matches, "forge"),
