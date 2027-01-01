@@ -10,6 +10,7 @@ use ratatui::Terminal;
 
 use ord_tui::app::{App, PaneFocus, Tab};
 use ord_tui::client::OrdClient;
+use ord_tui::modal::{ActiveModal, ConfirmAction, ConfirmModal};
 use ord_tui::model::{
     AgentFileChange, AgentShowData, BlameData, BlameLine, DiffData, DiffFile, LogData, LogRevision,
     OpCreatedRevision, OpEntry, OpShowData, RehearseCandidate, RehearsePlanData,
@@ -607,5 +608,96 @@ fn state_transitions_clear_cached_pane_bounds() {
             app.status_scroll, 0,
             "stale cached max_scroll must not leak after worker payload update"
         );
+    }
+}
+
+#[test]
+fn confirm_modal_clamps_to_wrapped_visual_rows_and_stops_at_zero_for_short_previews() {
+    // 1. Long wrapped preview: only 3 logical lines, but wraps across many visual rows.
+    let mut app = App::new_offline(dummy_client(), None);
+    app.modal = Some(ActiveModal::Confirm(ConfirmModal {
+        title: " Confirm Resolve Hunk 1 ".to_owned(),
+        header: "Dry-Run Preview: ord resolve --take ours --hunk 1 -- src/lib.rs".to_owned(),
+        lines: vec![
+            long_wrapped_text("+first_change =", "FIRST_END"),
+            long_wrapped_text("-second_change =", "SECOND_END"),
+            long_wrapped_text("+third_change =", "CONFIRM_TAIL_MARKER"),
+        ],
+        confirm_prompt: "Press [y] to resolve, or [n]/[Esc] to cancel.".to_owned(),
+        scroll: 0,
+        action: ConfirmAction::ResolveTake {
+            path: "src/lib.rs".to_owned(),
+            side: "ours".to_owned(),
+            hunk: Some(1),
+        },
+    }));
+
+    let top_screen = buffer_to_string(&draw_buffer(&app, 68, 16));
+    assert!(
+        !top_screen.contains("CONFIRM_TAIL_MARKER"),
+        "tail of long wrapped preview should start below the fold:\n{top_screen}"
+    );
+
+    // Scroll down via PageDown past the bottom: must reach wrapped tail (scroll > 2 logical lines)
+    // and clamp cleanly without overscrolling into blank space.
+    for _ in 0..10 {
+        app.handle_key(key(KeyCode::PageDown));
+    }
+    let max_scroll = match &app.modal {
+        Some(ActiveModal::Confirm(c)) => c.scroll,
+        other => panic!("expected ConfirmModal, got {other:?}"),
+    };
+    assert!(
+        max_scroll > 2,
+        "wrapped max_scroll must exceed logical line count (3 - 1 = 2), got {max_scroll}"
+    );
+    let bottom_screen = buffer_to_string(&draw_buffer(&app, 68, 16));
+    assert!(
+        bottom_screen.contains("CONFIRM_TAIL_MARKER"),
+        "scrolling to bottom must reveal final wrapped line:\n{bottom_screen}"
+    );
+
+    // Extra j and mouse wheel down must stay clamped at max_scroll.
+    app.handle_key(key(KeyCode::Char('j')));
+    assert!(app.handle_mouse(wheel_down(34, 8)));
+    match &app.modal {
+        Some(ActiveModal::Confirm(c)) => assert_eq!(c.scroll, max_scroll),
+        other => panic!("expected ConfirmModal, got {other:?}"),
+    }
+
+    // Widening terminal reduces wrapped rows; rendering clamps oversized scroll and `k` steps down immediately.
+    let wide_screen = buffer_to_string(&draw_buffer(&app, 140, 22));
+    assert!(
+        wide_screen.contains("CONFIRM_TAIL_MARKER"),
+        "widening terminal must clamp rendered scroll so tail stays visible:\n{wide_screen}"
+    );
+    app.handle_key(key(KeyCode::Char('k')));
+    match &app.modal {
+        Some(ActiveModal::Confirm(c)) => assert!(
+            c.scroll < max_scroll,
+            "pressing k after resize must step down from clamped scroll"
+        ),
+        other => panic!("expected ConfirmModal, got {other:?}"),
+    }
+
+    // 2. Short preview that fits in viewport: scroll must stay clamped at 0.
+    app.modal = Some(ActiveModal::Confirm(ConfirmModal {
+        title: " Confirm Resolve ".to_owned(),
+        header: "Dry-Run Preview: short".to_owned(),
+        lines: vec!["line 1".to_owned(), "line 2".to_owned()],
+        confirm_prompt: "Press [y] or [n].".to_owned(),
+        scroll: 0,
+        action: ConfirmAction::Undo,
+    }));
+    let _ = draw_buffer(&app, 80, 20);
+    app.handle_key(key(KeyCode::Char('j')));
+    app.handle_key(key(KeyCode::PageDown));
+    assert!(app.handle_mouse(wheel_down(40, 10)));
+    match &app.modal {
+        Some(ActiveModal::Confirm(c)) => assert_eq!(
+            c.scroll, 0,
+            "short ConfirmModal preview that fits viewport must clamp scroll at 0"
+        ),
+        other => panic!("expected ConfirmModal, got {other:?}"),
     }
 }

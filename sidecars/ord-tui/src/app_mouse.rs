@@ -211,13 +211,14 @@ impl App {
         };
         match modal {
             ActiveModal::Confirm(mut confirm) => {
+                let max_scroll = self.confirm_max_scroll.get();
                 let changed = match kind {
                     MouseEventKind::ScrollDown => {
-                        confirm.scroll_down(MOUSE_WHEEL_LINES);
+                        confirm.scroll_down(MOUSE_WHEEL_LINES, max_scroll);
                         true
                     }
                     MouseEventKind::ScrollUp => {
-                        confirm.scroll_up(MOUSE_WHEEL_LINES);
+                        confirm.scroll_up(MOUSE_WHEEL_LINES, max_scroll);
                         true
                     }
                     _ => false,
