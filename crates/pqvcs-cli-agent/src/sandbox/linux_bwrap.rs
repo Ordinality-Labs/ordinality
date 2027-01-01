@@ -255,6 +255,7 @@ pub(super) fn spawn_bwrap(
     on_scope_violation: ScopeViolationAction,
     child_dir: Option<&Path>,
     config: &SandboxConfig,
+    redirect_stdout_to_stderr: bool,
 ) -> Result<SandboxedChild, CliError> {
     let bwrap = crate::executable::find_on_path(OsStr::new("bwrap")).ok_or_else(|| {
         sandbox_unavailable(
@@ -304,6 +305,9 @@ pub(super) fn spawn_bwrap(
 
     let mut cmd = Command::new(bwrap);
     cmd.args(bwrap_args);
+    if redirect_stdout_to_stderr {
+        cmd.stdout(super::stderr_stdio().map_err(|e| CliError::io(Path::new(program), e))?);
+    }
 
     if let Some(ref sock_path) = bridge_socket_path {
         let current_exe = std::env::current_exe().map_err(|e| {

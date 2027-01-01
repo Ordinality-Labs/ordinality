@@ -382,6 +382,10 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
             supports_body = _extract_rust_brace_block(meta_text, supports_match.end() - 1) or ""
             if re.search(r"Command::Agent\([^)]*\)\s+if\s+[^=]*subcommand\.is_none\(\)\s*=>\s*false", supports_body):
                 non_json_cmds.add("agent")
+            if re.search(r"Command::Completions\(_\)\s*=>\s*false", supports_body):
+                non_json_cmds.add("completions")
+            if re.search(r"Command::Git\([^)]*\)\s*=>\s*false", supports_body):
+                non_json_cmds.add("git-lfs")
             if not non_json_cmds:
                 errors.append(
                     f"{metadata_rs}: could not detect non-JSON commands in `supports_json`"
