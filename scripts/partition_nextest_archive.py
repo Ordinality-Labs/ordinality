@@ -25,6 +25,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+try:
+    from scripts import check_archive_bin_allowlist as allowlist_mod
+except ModuleNotFoundError:
+    import check_archive_bin_allowlist as allowlist_mod
+
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWLIST_SCRIPT_REL = Path("scripts") / "check-archive-bin-allowlist.py"
 DEFAULT_ZSTD_LEVEL = 1
@@ -270,45 +275,38 @@ def write_filtered_archive(
             tmp_path.unlink(missing_ok=True)
 
 
-def load_crate_binary_deps(repo_root: Path) -> dict[str, list[str]]:
-    """Query `scripts/check-archive-bin-allowlist.py --print-crate-deps`."""
-    script_path = repo_root / ALLOWLIST_SCRIPT_REL
-    res = subprocess.run(
-        [sys.executable, str(script_path), "--repo-root", str(repo_root), "--print-crate-deps"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if res.returncode != 0:
+def load_crate_binary_deps(
+    repo_root: Path,
+    *,
+    analysis: allowlist_mod.WorkspaceAllowlistAnalysis | None = None,
+) -> dict[str, list[str]]:
+    """Load per-crate allowlisted binary dependencies in-process."""
+    resolved = analysis if analysis is not None else allowlist_mod.analyze_workspace_allowlist(repo_root)
+    if resolved.violations:
+        details = "\n".join(f"ERROR: {item}" for item in resolved.violations)
         raise PartitionArchiveError(
-            f"failed to load crate binary dependencies via {script_path}: {res.stderr.strip()}"
+            f"failed to load crate binary dependencies for {repo_root}: {details}"
         )
-    data = json.loads(res.stdout)
-    if not isinstance(data, dict):
-        raise PartitionArchiveError("unexpected JSON output from --print-crate-deps")
-    return {str(k): [str(v) for v in vals] for k, vals in data.items()}
+    return {pkg: list(bins) for pkg, bins in resolved.crate_bin_deps.items() if bins}
 
 
-def verify_shard_manifest_file(repo_root: Path, manifest_path: Path) -> None:
-    """Run `scripts/check-archive-bin-allowlist.py --verify-shard-manifest` fail-closed."""
-    script_path = repo_root / ALLOWLIST_SCRIPT_REL
-    res = subprocess.run(
-        [
-            sys.executable,
-            str(script_path),
-            "--repo-root",
-            str(repo_root),
-            "--verify-shard-manifest",
-            str(manifest_path),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if res.returncode != 0:
-        raise PartitionArchiveError(
-            f"shard binary manifest verification failed:\n{res.stderr.strip() or res.stdout.strip()}"
+def verify_shard_manifest_file(
+    repo_root: Path,
+    manifest_path: Path,
+    *,
+    analysis: allowlist_mod.WorkspaceAllowlistAnalysis | None = None,
+) -> None:
+    """Verify a shard manifest against workspace allowlist rules in-process, fail-closed."""
+    resolved = analysis if analysis is not None else allowlist_mod.analyze_workspace_allowlist(repo_root)
+    violations = list(resolved.violations)
+    violations.extend(
+        allowlist_mod.validate_shard_manifest(
+            manifest_path, resolved.crate_bin_deps, resolved.allowlist_set
         )
+    )
+    if violations:
+        details = "\n".join(f"ERROR: {item}" for item in violations)
+        raise PartitionArchiveError(f"shard binary manifest verification failed:\n{details}")
 
 
 def _index_archive_binaries(
@@ -395,12 +393,18 @@ def partition_archive(
     zstd_level: int,
     manifest_output: Path | None = None,
     zstd_bin: str | None = None,
+    allowlist_analysis: allowlist_mod.WorkspaceAllowlistAnalysis | None = None,
 ) -> dict[str, object]:
     """Partition `archive_file` into one archive per entry in `slices` in parallel."""
     if not slices:
         raise PartitionArchiveError("at least one archive slice is required")
 
-    crate_bin_deps = load_crate_binary_deps(repo_root)
+    analysis = (
+        allowlist_analysis
+        if allowlist_analysis is not None
+        else allowlist_mod.analyze_workspace_allowlist(repo_root)
+    )
+    crate_bin_deps = load_crate_binary_deps(repo_root, analysis=analysis)
     output_dir.mkdir(parents=True, exist_ok=True)
     base_size = archive_file.stat().st_size
 
@@ -523,12 +527,12 @@ def partition_archive(
     if manifest_output is not None:
         manifest_output.parent.mkdir(parents=True, exist_ok=True)
         manifest_output.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        verify_shard_manifest_file(repo_root, manifest_output)
+        verify_shard_manifest_file(repo_root, manifest_output, analysis=analysis)
     else:
         with tempfile.TemporaryDirectory(prefix="ord-shard-manifest-") as tmp_m:
             tmp_manifest = Path(tmp_m) / "manifest.json"
             tmp_manifest.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-            verify_shard_manifest_file(repo_root, tmp_manifest)
+            verify_shard_manifest_file(repo_root, tmp_manifest, analysis=analysis)
 
     return manifest
 
@@ -682,7 +686,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    allowlist_analysis: allowlist_mod.WorkspaceAllowlistAnalysis | None = None,
+) -> int:
     args = parse_args(argv)
     try:
         zstd_level = resolve_zstd_level(args.zstd_level)
@@ -718,6 +726,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             repo_root=args.repo_root.resolve(),
             zstd_level=zstd_level,
             manifest_output=args.manifest_output,
+            allowlist_analysis=allowlist_analysis,
         )
     except PartitionArchiveError as exc:
         print(f"error: {exc}", file=sys.stderr)

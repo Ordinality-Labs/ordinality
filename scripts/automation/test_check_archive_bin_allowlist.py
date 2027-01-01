@@ -23,6 +23,13 @@ CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
 
 
 class CheckArchiveBinAllowlistTests(unittest.TestCase):
+    root_analysis: GUARD_MODULE.WorkspaceAllowlistAnalysis
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.root_analysis = GUARD_MODULE.analyze_workspace_allowlist(ROOT)
+
     def _run_guard(self, repo_root: Path, *extra_args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [sys.executable, str(GUARD_SCRIPT), "--repo-root", str(repo_root), *extra_args],
@@ -32,7 +39,21 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
         )
 
     def _run_guard_in_process(self, repo_root: Path, *extra_args: str) -> subprocess.CompletedProcess[str]:
-        return self._run_guard(repo_root, *extra_args)
+        argv = ["--repo-root", str(repo_root), *extra_args]
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+            try:
+                returncode = GUARD_MODULE.main(argv)
+            except SystemExit as exc:
+                code = exc.code
+                returncode = code if isinstance(code, int) else (1 if code else 0)
+        return subprocess.CompletedProcess(
+            args=[str(GUARD_SCRIPT), *argv],
+            returncode=returncode,
+            stdout=stdout_buf.getvalue(),
+            stderr=stderr_buf.getvalue(),
+        )
 
     def _make_fake_repo(
         self,
@@ -246,9 +267,8 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
         )
 
     def test_print_crate_deps_and_verify_shard_manifest_fail_closed(self) -> None:
-        deps_res = self._run_guard(ROOT, "--print-crate-deps")
-        self.assertEqual(deps_res.returncode, 0, deps_res.stderr)
-        deps = json.loads(deps_res.stdout)
+        self.assertEqual(self.root_analysis.violations, ())
+        deps = {pkg: bins for pkg, bins in self.root_analysis.crate_bin_deps.items() if bins}
         self.assertIsInstance(deps, dict)
         # pqvcs-cli invokes ord and test_git_shim shims transitively.
         self.assertIn("ord", deps.get("pqvcs-cli", []))
@@ -276,8 +296,10 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            ok_res = self._run_guard(ROOT, "--verify-shard-manifest", str(ok_manifest))
-            self.assertEqual(ok_res.returncode, 0, ok_res.stderr)
+            ok_violations = GUARD_MODULE.validate_shard_manifest(
+                ok_manifest, self.root_analysis.crate_bin_deps, self.root_analysis.allowlist_set
+            )
+            self.assertEqual(ok_violations, [])
 
             bad_manifest = Path(tmp) / "bad.json"
             bad_manifest.write_text(
@@ -294,9 +316,11 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            bad_res = self._run_guard(ROOT, "--verify-shard-manifest", str(bad_manifest))
-            self.assertEqual(bad_res.returncode, 1)
-            self.assertIn("is missing required binary", bad_res.stderr)
+            bad_violations = GUARD_MODULE.validate_shard_manifest(
+                bad_manifest, self.root_analysis.crate_bin_deps, self.root_analysis.allowlist_set
+            )
+            self.assertTrue(bad_violations)
+            self.assertIn("is missing required binary", "\n".join(bad_violations))
 
     def test_crate_deps_do_not_leak_dependency_tests_or_transitive_dev_deps(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -349,7 +373,7 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
             )
             (app / "src" / "lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
 
-            res = self._run_guard(repo, "--print-crate-deps")
+            res = self._run_guard_in_process(repo, "--print-crate-deps")
             self.assertEqual(res.returncode, 0, res.stderr)
             deps = json.loads(res.stdout)
             # app inherits helper-lib's src/ reference (lib-bin), but NOT helper-lib's tests/ or dev-deps.
@@ -374,15 +398,17 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
                     break
         self.assertTrue(pkg_args, "failed to parse MACOS_TESTED_PACKAGES from check.yml")
 
-        built_res = self._run_guard(ROOT, "--print-bins", *pkg_args)
-        self.assertEqual(built_res.returncode, 0, built_res.stderr)
-        built_bins = set(built_res.stdout.splitlines())
-
-        deps_res = self._run_guard(ROOT, "--print-crate-deps")
-        self.assertEqual(deps_res.returncode, 0, deps_res.stderr)
-        deps = json.loads(deps_res.stdout)
-
         macos_pkg_names = [pkg_args[i + 1] for i in range(0, len(pkg_args) - 1, 2) if pkg_args[i] == "-p"]
+        self.assertEqual(self.root_analysis.violations, ())
+        built_list, pkg_errors = GUARD_MODULE.filter_allowlist_for_packages(
+            list(self.root_analysis.allowlist_bins),
+            self.root_analysis.package_bins,
+            macos_pkg_names,
+        )
+        self.assertEqual(pkg_errors, [])
+        built_bins = set(built_list)
+        deps = self.root_analysis.crate_bin_deps
+
         self.assertIn("pqvcs-hosted-service", macos_pkg_names)
         for pkg in macos_pkg_names:
             missing = sorted(set(deps.get(pkg, [])) - built_bins)

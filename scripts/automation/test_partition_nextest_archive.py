@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from scripts import check_archive_bin_allowlist as allowlist_mod
 from scripts import partition_nextest_archive as pna
 from scripts.automation import macos_weighted_shard as mws
 from scripts.automation.harness_helpers import read_check_ps1_text, read_check_sh_text
@@ -91,6 +92,13 @@ def _read_tar_members(tar_path: Path) -> tuple[set[str], dict[str, object]]:
 
 
 class PartitionNextestArchiveTests(unittest.TestCase):
+    root_analysis: allowlist_mod.WorkspaceAllowlistAnalysis
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.root_analysis = allowlist_mod.analyze_workspace_allowlist(ROOT)
+
     def test_partition_shrinks_shard_archives_filters_metadata_and_verifies_allowlist(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -158,6 +166,7 @@ class PartitionNextestArchiveTests(unittest.TestCase):
                 repo_root=ROOT,
                 zstd_level=1,
                 manifest_output=manifest_path,
+                allowlist_analysis=self.root_analysis,
             )
 
             self.assertTrue(manifest_path.is_file())
@@ -220,6 +229,7 @@ class PartitionNextestArchiveTests(unittest.TestCase):
                     output_dir=tmp_path / "out",
                     repo_root=ROOT,
                     zstd_level=1,
+                    allowlist_analysis=self.root_analysis,
                 )
             self.assertIn("absent from archive", str(ctx.exception))
 
@@ -420,7 +430,8 @@ class PartitionNextestArchiveTests(unittest.TestCase):
                     "1",
                     "--manifest-output",
                     str(manifest_path),
-                ]
+                ],
+                allowlist_analysis=self.root_analysis,
             )
             self.assertEqual(rc, 0)
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
