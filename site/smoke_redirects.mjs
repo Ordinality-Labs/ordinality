@@ -486,6 +486,64 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
     await new Promise(resolve => setImmediate(resolve));
     assert.match(doc.getElementById('portal-auth-status').textContent, /local preview environment/i);
   }
+  {
+    const requests = [];
+    const doc = loadPageIntoVm(portalHtml, siteJs, {
+      window: {
+        getSelection: () => null,
+        location: {
+          origin: 'https://ordinality.dev',
+          hostname: 'ordinality.dev',
+          pathname: '/portal/',
+          search: '',
+          hash: '',
+          href: 'https://ordinality.dev/portal/'
+        },
+        history: { replaceState: () => {} }
+      },
+      fetch: async (url, init = {}) => {
+        requests.push({ url, method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null });
+        if (url.endsWith('/v1/portal/auth/challenge')) {
+          return {
+            ok: true,
+            status: 202,
+            json: async () => ({
+              status: 'accepted',
+              message: 'If the email and tenant ID match a billing account, a verification code has been sent.'
+            })
+          };
+        }
+        if (url.endsWith('/v1/portal/auth')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              access_token: 'tok.sig',
+              email: 'ops@company.com',
+              tenant_id_hex: '00112233445566778899aabbccddeeff'
+            })
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({ licenses: [] }) };
+      }
+    });
+
+    doc.getElementById('portal-email').value = 'ops@company.com';
+    doc.getElementById('portal-tenant').value = '00112233445566778899aabbccddeeff';
+    doc.getElementById('portal-auth-form').dispatchEvent(new MiniEvent('submit'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.length, 1);
+    assert.match(requests[0].url, /\/v1\/portal\/auth\/challenge$/);
+    assert.equal(doc.getElementById('portal-code-field').hidden, false);
+
+    doc.getElementById('portal-code').value = 'deadbeef0123456789abcdef01234567';
+    doc.getElementById('portal-auth-form').dispatchEvent(new MiniEvent('submit'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.length, 3);
+    assert.match(requests[1].url, /\/v1\/portal\/auth$/);
+    assert.equal(requests[1].body.challenge_code, 'deadbeef0123456789abcdef01234567');
+    assert.match(doc.getElementById('portal-auth-status').textContent, /Signed in as ops@company\.com/);
+  }
 }
 
 export async function runDocsSandboxSmoke({ loadPageIntoVm, MiniEvent, docsHtml, siteJs }) {
