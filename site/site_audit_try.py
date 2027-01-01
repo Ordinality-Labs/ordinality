@@ -15,6 +15,15 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
+from site_audit_try_envelope import (
+    _PROOF_VERIFY_CONTRACT,
+    _PROOF_VERIFY_EVIDENCE_KEYS,
+    _PROOF_VERIFY_FABRICATED_KEYS,
+    _PROOF_VERIFY_REFUSAL_CODE_RE,
+    _validate_cli_v1_envelope,
+    _validate_proof_verify_payload,
+)
+
 SITE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SITE_DIR.parent
 
@@ -259,55 +268,6 @@ class _TrySandboxParser(HTMLParser):
                 _, elem_id, chunks = self._active_capture.pop(i)
                 self.elements[elem_id] = "".join(chunks)
                 break
-
-
-def _validate_cli_v1_envelope(payload: Any, label: str) -> list[str]:
-    errors: list[str] = []
-    if not isinstance(payload, dict):
-        return [f"{label}: JSON payload must be an object"]
-
-    if "schema_version" in payload:
-        errors.append(f"{label}: forbidden legacy key 'schema_version' (use 'schema')")
-    if "result" in payload:
-        errors.append(f"{label}: forbidden legacy top-level key 'result' (use 'data' or 'error')")
-
-    if payload.get("schema") != "ordinality.cli.v1":
-        errors.append(
-            f"{label}: expected schema='ordinality.cli.v1', got {payload.get('schema')!r}"
-        )
-
-    command = payload.get("command")
-    if not isinstance(command, str) or not command.strip():
-        errors.append(f"{label}: 'command' must be a non-empty string")
-
-    ok = payload.get("ok")
-    if not isinstance(ok, bool):
-        errors.append(f"{label}: 'ok' must be a boolean")
-        return errors
-
-    expected_keys = {"schema", "command", "ok", "data" if ok else "error"}
-    actual_keys = set(payload.keys())
-    extra = sorted(actual_keys - expected_keys - {"schema_version", "result"})
-    missing = sorted(expected_keys - actual_keys)
-    if missing:
-        errors.append(f"{label}: missing required envelope key(s): {', '.join(missing)}")
-    if extra:
-        errors.append(f"{label}: unexpected top-level envelope key(s): {', '.join(extra)}")
-
-    if ok:
-        if "data" in payload and not isinstance(payload["data"], dict):
-            errors.append(f"{label}: 'data' must be an object when ok is true")
-    else:
-        err_obj = payload.get("error")
-        if not isinstance(err_obj, dict):
-            errors.append(f"{label}: 'error' must be an object when ok is false")
-        else:
-            if not isinstance(err_obj.get("kind"), str) or not err_obj["kind"].strip():
-                errors.append(f"{label}: error.kind must be a non-empty string")
-            if not isinstance(err_obj.get("message"), str) or not err_obj["message"].strip():
-                errors.append(f"{label}: error.message must be a non-empty string")
-
-    return errors
 
 
 def _extract_fixture_diff_commands(diff_text: str) -> list[str]:

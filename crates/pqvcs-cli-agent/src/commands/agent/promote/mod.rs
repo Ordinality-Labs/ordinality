@@ -1,10 +1,16 @@
 //! Non-destructive promotion of a finished winning agent run into the current
 //! workspace (`ord agent promote <run>`).
 //!
-//! Applies the winning run's output tree via a forward Device-signed
-//! `op_type::OP_RESTORE` transaction (`checkout::execute_transaction`),
-//! optionally records a Device-signed `SAVE` revision when `--save` or `-m` is
-//! supplied, records a local-only discarded marker in
+//! When the target workspace still matches the winning run's start base tree
+//! (or when `--force` is passed), applies the winning run's output tree via a
+//! forward Device-signed `op_type::OP_RESTORE` transaction
+//! (`checkout::execute_transaction`). When the target workspace has drifted
+//! since the run started and `--force` is absent, runs a deterministic 3-way
+//! tree merge (`merge_trees`) recording overlaps as `pqvcs/conflict/v1` entries
+//! and writes the merged `Change` revision via frozen `op_type::RESTORE`.
+//! Optionally records a Device-signed `SAVE` revision when `--save` or `-m` is
+//! supplied (refusing `--save` if the merged tree contains unresolved
+//! conflicts), records a local-only discarded marker in
 //! `.ord/runs/<run_id>/metadata` for losing runs via `--discard <run>...`,
 //! and cleans up ephemeral secondary workspaces provisioned by
 //! `ord agent --isolated` unless `--keep-workspaces` is passed (never touching
@@ -23,16 +29,14 @@ use pqvcs_cli_engine::commands::editor::{
 use pqvcs_cli_engine::commands::workspace::{
     refuse_protected_workspace_removal, remove_workspace, RemoveWorkspaceOptions, RemovedWorkspace,
 };
-use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, View};
-use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::history::Change;
 use pqvcs_kernel::store::ObjectStore;
 
-use super::super::dry_run::{
-    compute_wc_diff, render_dry_run_preview, run_dry_run, write_wc_diff_fields,
-};
-use super::super::integrate::{after_snapshot, empty_tree_id};
+mod merge;
+
+use super::super::dry_run::{compute_wc_diff, render_wc_diff, run_dry_run, write_wc_diff_fields};
+use super::super::integrate::after_snapshot;
 use super::super::save::{id_prefix, record_save_commit, write_stdout};
 use super::super::undo::{refuse_git_in_progress, working_copy_tree, write_checkout_notices};
 use super::super::{finish_with_context, prepare_before_snapshot_for_recovery, RunContext};
@@ -41,13 +45,16 @@ use super::workspace_view::{resolve_run_workspace, view_workspace_wc_rev};
 use super::{classify_run_status_with_open, resolve_run, run_end, RunStatus};
 use crate::display::{escape, escape_cow};
 use crate::error::CliError;
-use crate::helpers::{load_change_from_store, load_view};
+use crate::helpers::{corrupt, load_change_from_store, load_view};
 use crate::json;
 use crate::keys::{device_signer_verified, ensure_key_store_outside_repo};
-use crate::ops::{IndexedOp, OpIndex, PendingOp};
+use crate::ops::{IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
-use crate::wc::checkout::{self, CheckoutTx};
 use crate::wc::scan::{record_scan_returning_state, scan_revision_with_store_and_context};
+use merge::{
+    build_save_change, execute_promote_transaction, plan_promote_tree, write_dry_run_merge_notices,
+    write_live_conflict_notices, write_promote_merge_json_fields, PromoteTxInput, PromoteTxOutcome,
+};
 
 /// Arguments of `ord agent promote`.
 #[derive(Debug)]
@@ -64,7 +71,7 @@ pub struct AgentPromoteArgs {
     pub dry_run: bool,
     /// Preserve ephemeral secondary workspaces created by `ord agent --isolated` instead of removing them after promotion.
     pub keep_workspaces: bool,
-    /// Allow promotion during an active Git operation (overrides the Git-operation guard).
+    /// Bypass 3-way drift merge (restore winning snapshot verbatim) and override the active Git-operation guard.
     pub force: bool,
 }
 
@@ -79,6 +86,7 @@ struct ResolvedPromote {
     run_hex: String,
     workspace: Vec<u8>,
     end_op: IndexedOp,
+    base_tree: ObjectId,
     winning_wc_rev: ObjectId,
     winning_change: Change,
     discard_targets: Vec<([u8; 16], String)>,
@@ -145,6 +153,7 @@ pub(super) fn agent_promote(args: &AgentPromoteArgs, ctx: &RunContext) -> Result
         None
     };
 
+    let run_short = resolved.run_hex.get(..8).unwrap_or(&resolved.run_hex);
     let (current_view, pre_promote_change, from) = (|| -> Result<_, CliError> {
         let current = idx.current_view().cloned().ok_or(CliError::NothingToUndo)?;
         let current_view = load_view(repo.store(), &current)?;
@@ -155,57 +164,52 @@ pub(super) fn agent_promote(args: &AgentPromoteArgs, ctx: &RunContext) -> Result
     })()
     .map_err(|error| after_snapshot(snapshot_op.as_ref(), error))?;
 
-    let target_view: View = current_view
-        .with_workspace_revision(
-            repo.workspace_name().as_bytes(),
-            resolved.winning_wc_rev.clone(),
-        )
-        .map_err(|error| after_snapshot(snapshot_op.as_ref(), error.into()))?;
-    let to = resolved.winning_change.tree.clone();
-
-    let pending_op = PendingOp {
-        op_type: op_type::OP_RESTORE,
-        view: &target_view,
-        created: &[],
-        second_input: Some(&resolved.end_op.op_id),
-    };
-    let tx_res = checkout::execute_transaction(
+    let PromoteTxOutcome {
+        merge_outcome,
+        target_view,
+        promoted_wc_rev,
+        precomputed_save_change,
+        restore_op,
+        checkout_report,
+    } = execute_promote_transaction(
         &repo,
         &mut idx,
         &signer,
-        CheckoutTx {
-            from: &from,
-            to: &to,
-            ops: std::slice::from_ref(&pending_op),
-            batch: None,
-            wc_state: bridge.take_wc_state(),
-            cached_trees: bridge.take_cached_trees(),
-            head_transition: None,
-            skip_checkout: false,
+        &mut bridge,
+        &PromoteTxInput {
+            run_short,
+            base_tree: &resolved.base_tree,
+            winning_wc_rev: &resolved.winning_wc_rev,
+            winning_change: &resolved.winning_change,
+            end_op_id: &resolved.end_op.op_id,
+            current_view: &current_view,
+            pre_promote_change: &pre_promote_change,
+            from_tree: &from,
+            force: args.force,
+            wants_save,
+            snapshot_op: snapshot_op.as_ref(),
         },
-    )
-    .map_err(|error| match error {
-        CliError::RecordedThenFailed { .. } => error,
-        other => after_snapshot(snapshot_op.as_ref(), other),
-    })?;
-    if let Some(wc_state) = tx_res.wc_state {
-        bridge.set_wc_state(wc_state);
-    }
-    if let Some(cached_trees) = tx_res.cached_trees {
-        bridge.set_cached_trees(cached_trees);
-    }
-    let restore_op = tx_res.op;
-    let checkout_report = tx_res.report;
+    )?;
 
     // Optional Device-signed SAVE revision.
     let mut save_op: Option<ObjectId> = None;
     let mut bridge_opt = Some(bridge);
     let (repo, mut idx) = if wants_save {
-        let save_change = build_save_change(&repo, &resolved.winning_change, &pre_promote_change)
+        let save_change = match precomputed_save_change {
+            Some(change) => change,
+            None => build_save_change(
+                repo.store(),
+                &resolved.winning_change,
+                &pre_promote_change,
+                &merge_outcome.conflicts,
+                run_short,
+                false,
+            )
             .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&restore_op),
-            source: Box::new(source),
-        })?;
+                op: id_prefix(&restore_op),
+                source: Box::new(source),
+            })?,
+        };
         let (repo, idx, description) = if let Some(msg) = args.message.as_deref() {
             (repo, idx, msg.to_owned())
         } else {
@@ -248,7 +252,7 @@ pub(super) fn agent_promote(args: &AgentPromoteArgs, ctx: &RunContext) -> Result
             &mut idx,
             &signer,
             &target_view,
-            &resolved.winning_wc_rev,
+            &promoted_wc_rev,
             &save_change,
             description.as_bytes(),
         )
@@ -319,6 +323,7 @@ pub(super) fn agent_promote(args: &AgentPromoteArgs, ctx: &RunContext) -> Result
                         obj.field_str("op_id", &restore_op.render());
                         obj.field_str("target_op_id", &resolved.end_op.op_id.render());
                         obj.field_str("view_id", &resolved.end_op.output_view.render());
+                        write_promote_merge_json_fields(obj, &merge_outcome, args.force);
                         let save_op_str = save_op.as_ref().map(ObjectId::render);
                         obj.field_opt_str("save_op_id", save_op_str.as_deref());
                         obj.field_array("discarded_runs", |arr| {
@@ -366,14 +371,31 @@ pub(super) fn agent_promote(args: &AgentPromoteArgs, ctx: &RunContext) -> Result
 
     let style = ctx.presentation().style();
     let mut out = String::new();
-    let run_short = resolved.run_hex.get(..8).unwrap_or(&resolved.run_hex);
-    let _ = writeln!(
-        out,
-        "{} agent run {} (op {})",
-        style.ok("promoted"),
-        style.change_id_unique(run_short),
-        style.revision_id_unique(&id_prefix(&restore_op)),
-    );
+    if merge_outcome.merged {
+        let _ = writeln!(
+            out,
+            "{} agent run {} via 3-way merge onto drifted workspace (op {})",
+            style.ok("promoted"),
+            style.change_id_unique(run_short),
+            style.revision_id_unique(&id_prefix(&restore_op)),
+        );
+    } else if merge_outcome.drifted && args.force {
+        let _ = writeln!(
+            out,
+            "{} agent run {} (--force replaced drifted workspace, op {})",
+            style.ok("promoted"),
+            style.change_id_unique(run_short),
+            style.revision_id_unique(&id_prefix(&restore_op)),
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "{} agent run {} (op {})",
+            style.ok("promoted"),
+            style.change_id_unique(run_short),
+            style.revision_id_unique(&id_prefix(&restore_op)),
+        );
+    }
     let written = checkout_report.written.len();
     let removed = checkout_report.removed.len();
     let total = written.saturating_add(removed);
@@ -386,6 +408,7 @@ pub(super) fn agent_promote(args: &AgentPromoteArgs, ctx: &RunContext) -> Result
             if total == 1 { "path" } else { "paths" },
         );
     }
+    write_live_conflict_notices(&mut out, &merge_outcome.conflicts, style);
     if let Some(save_id) = save_op.as_ref() {
         let _ = writeln!(
             out,
@@ -445,9 +468,19 @@ fn agent_promote_dry_run(
 ) -> Result<(), CliError> {
     run_dry_run(ctx, args.force, "ord agent promote", |state| {
         let resolved = resolve_promote_plan(state.repo, state.overlay, state.idx, args)?;
+        let run_short = resolved.run_hex.get(..8).unwrap_or(&resolved.run_hex);
         let from_view = state.effective_view()?;
         let from = working_copy_tree(state.repo, state.overlay, &from_view)?;
-        let to = resolved.winning_change.tree.clone();
+        let merge_outcome = plan_promote_tree(
+            state.overlay,
+            state.repo.config().hash,
+            &resolved.base_tree,
+            &from,
+            &resolved.winning_change.tree,
+            args.force,
+            run_short,
+        )?;
+        let to = merge_outcome.tree.clone();
         let workspace_str = String::from_utf8_lossy(&resolved.workspace).into_owned();
         let discarded_ids: Vec<&str> = resolved
             .discard_targets
@@ -465,7 +498,12 @@ fn agent_promote_dry_run(
                     obj.field_str("workspace", &ws);
                     obj.field_str("target_op_id", &resolved.end_op.op_id.render());
                     obj.field_str("view_id", &resolved.end_op.output_view.render());
+                    write_promote_merge_json_fields(obj, &merge_outcome, args.force);
                     obj.field_bool("save", wants_save);
+                    obj.field_bool(
+                        "save_blocked_by_conflicts",
+                        wants_save && !merge_outcome.conflicts.is_empty(),
+                    );
                     obj.field_array("discarded_runs", |arr| {
                         for id in &discarded_ids {
                             arr.str(id);
@@ -488,30 +526,36 @@ fn agent_promote_dry_run(
             return write_stdout(ctx, &out);
         }
 
-        let run_short = resolved.run_hex.get(..8).unwrap_or(&resolved.run_hex);
+        let style = ctx.presentation().style();
         let header = format!(
             "would promote agent run {run_short} (workspace {}, op {})",
             escape(workspace_str.as_bytes()),
             id_prefix(&resolved.end_op.op_id)
         );
-        let mut out = render_dry_run_preview(
-            state.overlay,
-            &header,
-            &from,
-            &to,
-            ctx.presentation().style(),
-        )?;
+        let mut out = String::new();
+        let _ = writeln!(out, "{}", style.header(&header));
+        write_dry_run_merge_notices(&mut out, &merge_outcome, args.force, style);
+        out.push_str(&render_wc_diff(state.overlay, &from, &to, style)?);
         if wants_save {
-            match args.message.as_deref() {
-                Some(msg) => {
-                    let _ = writeln!(
-                        out,
-                        "would record Device-signed SAVE revision: {}",
-                        escape(msg.as_bytes())
-                    );
-                }
-                None => {
-                    let _ = writeln!(out, "would record Device-signed SAVE revision");
+            if !merge_outcome.conflicts.is_empty() {
+                let count = merge_outcome.conflicts.len();
+                let plural = if count == 1 { "conflict" } else { "conflicts" };
+                let _ = writeln!(
+                    out,
+                    "would refuse --save because 3-way merge produces {count} unresolved {plural}; promote without --save, resolve with 'ord resolve', then run 'ord save'"
+                );
+            } else {
+                match args.message.as_deref() {
+                    Some(msg) => {
+                        let _ = writeln!(
+                            out,
+                            "would record Device-signed SAVE revision: {}",
+                            escape(msg.as_bytes())
+                        );
+                    }
+                    None => {
+                        let _ = writeln!(out, "would record Device-signed SAVE revision");
+                    }
                 }
             }
         }
@@ -584,6 +628,13 @@ fn resolve_promote_plan(
 
     let metadata = read_run_metadata(repo, &run_bytes);
     let workspace = resolve_run_workspace(store, idx, start, end, &metadata)?;
+    let base_view_id = start
+        .input_view
+        .as_ref()
+        .ok_or_else(|| corrupt(start.position))?;
+    let start_view = load_view(store, base_view_id)?;
+    let base_wc_rev = view_workspace_wc_rev(&start_view, &workspace);
+    let base_tree = load_change_from_store(store, base_wc_rev)?.tree;
     let end_view = load_view(store, &end.output_view)?;
     let winning_wc_rev = view_workspace_wc_rev(&end_view, &workspace).clone();
     let winning_change = load_change_from_store(store, &winning_wc_rev)?;
@@ -654,48 +705,12 @@ fn resolve_promote_plan(
         run_hex,
         workspace,
         end_op: end.clone(),
+        base_tree,
         winning_wc_rev,
         winning_change,
         discard_targets,
         cleanup_workspaces,
     })
-}
-
-/// Prepares the `Change` passed to [`record_save_commit`] for `ord agent promote --save`.
-///
-/// When the winning run did not run `ord save` internally, `winning_change`'s
-/// tree already differs from its parent. When the winning run *did* run
-/// `ord save` internally, `winning_change` is a clean post-save working-copy
-/// change whose tree equals its own parent; in that case we re-parent onto
-/// `pre_promote_change.parents` if the tree differs from the pre-promote
-/// workspace parent so `--save` still records a clean Device-signed `SAVE`.
-fn build_save_change(
-    repo: &Repo,
-    winning_change: &Change,
-    pre_promote_change: &Change,
-) -> Result<Change, CliError> {
-    let winning_parent_tree = match winning_change.parents.first() {
-        Some(parent) => load_change_from_store(repo.store(), parent)?.tree,
-        None => empty_tree_id(repo.store())?,
-    };
-    if winning_change.tree != winning_parent_tree {
-        return Ok(winning_change.clone());
-    }
-    let pre_parent_tree = match pre_promote_change.parents.first() {
-        Some(parent) => load_change_from_store(repo.store(), parent)?.tree,
-        None => empty_tree_id(repo.store())?,
-    };
-    if winning_change.tree != pre_parent_tree {
-        return Ok(Change {
-            id: pre_promote_change.id,
-            parents: pre_promote_change.parents.clone(),
-            predecessors: Vec::new(),
-            tree: winning_change.tree.clone(),
-            description: Vec::new(),
-            time: SystemClock.now(),
-        });
-    }
-    Err(CliError::NothingToSave)
 }
 
 fn promote_save_editor_template(run_hex: &str) -> String {
@@ -729,7 +744,7 @@ impl clap::Args for AgentPromoteArgs {
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::strings("discard").long("discard").value_name("PREFIX").help("Mark one or more losing agent runs as discarded in local metadata (repeatable)"));
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("dry_run").short('n').long("dry-run").help("Preview file writes, removals, discard targets, and ephemeral workspace cleanup without modifying `.ord/` or the working copy"));
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("keep_workspaces").long("keep-workspaces").help("Preserve ephemeral secondary workspaces created by `ord agent --isolated` instead of removing them after promotion"));
-        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("force").short('f').long("force").help("Allow promotion during an active Git operation (overrides the Git-operation guard)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("force").short('f').long("force").help("Bypass 3-way drift merge (restore winning snapshot verbatim) and override the active Git-operation guard"));
         cmd
     }
 

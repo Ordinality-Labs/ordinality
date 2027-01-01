@@ -373,6 +373,16 @@ impl OpIndex {
         }
     }
 
+    /// Returns the position of the first operation that created `revision`
+    /// among already-indexed operations without hydrating deferred
+    /// `GitSyncRecord` entries.
+    pub fn first_indexed_creator_position(&self, revision: &ObjectId) -> Option<usize> {
+        if let Some(hydrated) = self.hydrated.get() {
+            return hydrated.revision_creator.get(revision).copied();
+        }
+        self.index_data().revision_creator.get(revision).copied()
+    }
+
     /// The Operation that created `revision`.
     pub fn creator(&self, revision: &ObjectId) -> Option<&IndexedOp> {
         if let OpIndexState::Lazy(lazy) = &self.state
