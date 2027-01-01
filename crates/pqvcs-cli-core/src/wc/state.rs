@@ -45,6 +45,7 @@ mod staged;
 mod summary;
 
 pub use journal::WcStateDelta;
+pub(crate) use records::Iter as WcRecordsIter;
 pub use records::{FlatEntries, WcRecords};
 #[cfg(any(test, debug_assertions))]
 pub use staged::staged_sync_hook;
@@ -56,7 +57,6 @@ pub use summary::{
 };
 
 use framing::decode_wc_state_bytes;
-
 #[cfg(test)]
 use journal::JOURNAL_MAX_FRAMES;
 use journal::{
