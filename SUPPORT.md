@@ -82,7 +82,7 @@ after commercial license expiration.
    - **Local CLI (with optional `--promote-production` from `--local-evaluation-pilot`):**
      `pqvcs-appliance license-install --license-file /path/to/license.txt --appliance-dir /var/lib/ordinality [--promote-production]`
    - **Remote HTTPS hot reload (`PUT /v1/admin/license`):**
-     `pqvcs-appliance license-install --license-file /path/to/license.txt --admin-endpoint https://127.0.0.1:8448 --ca-cert /var/lib/ordinality/tls/ca.der --admin-token-file /var/lib/ordinality/secrets/operator.secret`
+     `pqvcs-appliance license-install --license-file /path/to/license.txt --admin-endpoint https://127.0.0.1:8448 --server-name appliance.ordinality.local --credentials ./operator-credentials.conf --ca-cert /var/lib/ordinality/tls/ca.der`
    - **Atomic file swap / `SIGHUP`:** Replace `/var/lib/ordinality/license.txt`
      atomically on disk (or send `SIGHUP`)—the appliance's hosted service and all
      three enterprise daemons (`witness-operator`, `backup-custody`, and
