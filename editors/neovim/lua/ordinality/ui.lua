@@ -1605,7 +1605,7 @@ function M.confirm_undo(undo_opts, opts, on_done)
   end
 
   prompt_undo_confirmation(preview, function()
-    local data, apply_err = cli.undo({ op = undo_opts.op }, opts)
+    local data, apply_err = cli.undo({ op = undo_opts.op, yes = true }, opts)
     if apply_err then
       vim.notify(apply_err, vim.log.levels.ERROR)
       if on_done then
@@ -1649,7 +1649,7 @@ function M.confirm_undo_async(undo_opts, opts, on_done)
       return
     end
     prompt_undo_confirmation(preview, function()
-      cli.undo_async({ op = undo_opts.op }, opts, function(data, apply_err)
+      cli.undo_async({ op = undo_opts.op, yes = true }, opts, function(data, apply_err)
         if apply_err then
           vim.notify(apply_err, vim.log.levels.ERROR)
           if on_done then
