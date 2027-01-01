@@ -133,7 +133,7 @@ pub fn resolve_with_metadata(
     expr: &str,
 ) -> Result<ResolvedRevision, CliError> {
     let mut aliases = alias_source::AliasSource::lazy_disk(repo.dir());
-    resolve_with_metadata_using_aliases(repo, store, idx, view, expr, &mut aliases)
+    alias_source::resolve_with_metadata_using_aliases(repo, store, idx, view, expr, &mut aliases)
 }
 
 /// Like [`resolve_with_metadata`], reusing already-loaded [`LayeredPreferences`]
@@ -147,33 +147,21 @@ pub fn resolve_with_metadata_with_prefs(
     prefs: &LayeredPreferences,
 ) -> Result<ResolvedRevision, CliError> {
     let mut aliases = alias_source::AliasSource::from_prefs(prefs);
-    resolve_with_metadata_using_aliases(repo, store, idx, view, expr, &mut aliases)
+    alias_source::resolve_with_metadata_using_aliases(repo, store, idx, view, expr, &mut aliases)
 }
 
-fn resolve_with_metadata_using_aliases(
+/// Like [`resolve_with_metadata`], loading [`LayeredPreferences`] via
+/// `load_prefs` only when revset alias expansion or error suggestions need them.
+pub fn resolve_with_metadata_lazy_prefs(
     repo: &Repo,
     store: &dyn ObjectStore,
     idx: &OpIndex,
     view: Option<&View>,
     expr: &str,
-    aliases: &mut alias_source::AliasSource<'_>,
+    load_prefs: impl FnOnce() -> Result<LayeredPreferences, CliError>,
 ) -> Result<ResolvedRevision, CliError> {
-    let mut remotes = alias_source::RemoteBranchSource::lazy(repo, store, idx);
-    let mut seen = BTreeSet::new();
-    let mut cache = HashMap::new();
-    alias_source::resolve_with_aliases_cached(
-        store,
-        repo.config().hash,
-        repo.workspace_name().as_bytes(),
-        idx,
-        view,
-        &mut remotes,
-        expr,
-        aliases,
-        &mut seen,
-        0,
-        &mut cache,
-    )
+    let mut aliases = alias_source::AliasSource::lazy_loader(load_prefs);
+    alias_source::resolve_with_metadata_using_aliases(repo, store, idx, view, expr, &mut aliases)
 }
 
 mod alias_source;
