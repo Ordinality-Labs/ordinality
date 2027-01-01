@@ -221,6 +221,7 @@ def fetch_spannercg_status(
     sleep_fn: Callable[[float], None] | None = None,
     monotonic_fn: Callable[[], float] | None = None,
     ssl_context: Any = None,
+    allow_ancestor_fn: Callable[[str, str], str | None] | None = None,
 ) -> dict[str, Any]:
     """Load SpannerCG status from a local file or query the live SpannerCG endpoint."""
     import json
@@ -323,6 +324,7 @@ def fetch_spannercg_status(
         cg_errors = stitch_snapshot.validate_spannercg_block(
             data,
             expected_commit_sha=commit_sha or None,
+            allow_ancestor_fn=allow_ancestor_fn,
         )
         if not cg_errors or not _import_support().is_pollable_spannercg_errors(cg_errors, data):
             return data
@@ -360,6 +362,7 @@ def run_sync(
     poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
     initial_poll_interval_seconds: float | None = None,
     skip_doc_drift_check: bool = False,
+    allow_ancestor_commit: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     t_total_start = time.monotonic()
     secrets = collect_secret_values(env)
@@ -411,6 +414,13 @@ def run_sync(
             effective_wait_for_index_seconds = 0.0
 
         poll_stats: dict[str, Any] = {"attempts": 0, "wait_s": 0.0}
+        allow_ancestor_fn: Callable[[str, str], str | None] | None = (
+            (lambda indexed_sha, target_sha: support_mod.check_spannercg_ancestor_parity(
+                repo_root, indexed_sha, target_sha
+            ))
+            if allow_ancestor_commit
+            else None
+        )
 
         def _fetch_cg_branch() -> tuple[dict[str, Any], float]:
             t0 = time.monotonic()
@@ -429,6 +439,7 @@ def run_sync(
                 poll_interval_seconds=poll_interval_seconds,
                 initial_poll_interval_seconds=initial_poll_interval_seconds,
                 poll_stats=poll_stats,
+                allow_ancestor_fn=allow_ancestor_fn,
             )
             return data, round(time.monotonic() - t0, 4)
 
@@ -521,6 +532,7 @@ def run_sync(
         cg_errors = stitch_snapshot.validate_spannercg_block(
             spannercg_data,
             expected_commit_sha=resolved_sha,
+            allow_ancestor_fn=allow_ancestor_fn,
         )
         if cg_errors:
             if effective_wait_for_index_seconds > 0 and support_mod.is_pollable_spannercg_errors(
@@ -631,6 +643,7 @@ def main(argv: list[str] | None = None) -> int:
         poll_interval_seconds=args.poll_interval_seconds,
         initial_poll_interval_seconds=args.initial_poll_interval_seconds,
         skip_doc_drift_check=args.skip_doc_drift_check,
+        allow_ancestor_commit=args.allow_ancestor_commit,
     )
     return rc
 
