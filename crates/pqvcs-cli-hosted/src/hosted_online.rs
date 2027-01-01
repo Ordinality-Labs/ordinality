@@ -561,9 +561,8 @@ pub(crate) fn login(repo: &Repo, args: &LoginArgs, ctx: &RunContext) -> Result<(
         Some(path) => ctx.resolve_external(path),
         None => repo.dir().join(DEFAULT_LOGIN_CREDENTIALS_FILE),
     };
-    write_private_file(&creds_path, credentials_conf.as_bytes())?;
-
-    // Point `.ord/hosted-transport` at the freshly issued per-user credentials.
+    let conf = pqvcs_cli_core::hosted_state::append_expires_at_ms(credentials_conf, expires_at_ms);
+    write_private_file(&creds_path, conf.as_bytes())?;
     let creds_path_str = creds_path.to_string_lossy().into_owned();
     profile.credentials_path = Some(creds_path_str.clone());
     let transport_path = repo.dir().join(TRANSPORT_PROFILE_FILE);
@@ -730,7 +729,9 @@ fn derive_oidc_exchange_url(endpoint: &str) -> Result<String, CliError> {
 }
 
 fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
         fs::create_dir_all(parent).map_err(|err| {
             hosted_error(&format!(
                 "cannot create directory {}: {err}",
@@ -738,15 +739,12 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
             ))
         })?;
     }
-    fs::write(path, bytes)
-        .map_err(|err| hosted_error(&format!("cannot write {}: {err}", path.display())))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-            .map_err(|err| hosted_error(&format!("cannot chmod {}: {err}", path.display())))?;
-    }
-    Ok(())
+    pqvcs_kernel::atomic_rename::atomic_publish_file(
+        path,
+        bytes,
+        pqvcs_kernel::atomic_rename::AtomicPublishOptions::default().with_private_mode(true),
+    )
+    .map_err(|err| hosted_error(&format!("cannot write {}: {}", path.display(), err.source)))
 }
 
 fn escape_json_str(raw: &str) -> String {

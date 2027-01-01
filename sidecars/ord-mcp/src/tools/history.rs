@@ -569,3 +569,94 @@ pub(super) fn build_restore_args(map: &Map<String, Value>) -> Result<Vec<String>
     }
     Ok(out)
 }
+
+pub(super) fn build_undo_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsError> {
+    let op = opt_str(map, "op")?;
+    let selective = opt_bool(map, "selective")?;
+    let run = opt_str(map, "run")?;
+    let revision = opt_str(map, "revision")?;
+    let parent = opt_u64(map, "parent")?;
+    let dry_run = opt_bool(map, "dry_run")?;
+    let force = opt_bool(map, "force")?;
+    let stat = opt_bool(map, "stat")?;
+    let patch = opt_bool(map, "patch")?;
+    let exclude = opt_non_empty_str_list(map, "exclude")?;
+    let paths = opt_non_empty_str_list(map, "paths")?;
+
+    let target_count =
+        usize::from(op.is_some()) + usize::from(run.is_some()) + usize::from(revision.is_some());
+    if target_count > 1 {
+        return Err(ToolArgsError::InvalidParams(
+            "`op`, `run`, and `revision` are mutually exclusive".to_owned(),
+        ));
+    }
+    if selective && op.is_none() {
+        return Err(ToolArgsError::InvalidParams(
+            "`selective` requires `op`".to_owned(),
+        ));
+    }
+    if let Some(p) = parent {
+        if p < 1 {
+            return Err(ToolArgsError::InvalidParams(
+                "`parent` must be at least 1".to_owned(),
+            ));
+        }
+        if revision.is_none() {
+            return Err(ToolArgsError::InvalidParams(
+                "`parent` requires `revision`".to_owned(),
+            ));
+        }
+    }
+    if !exclude.is_empty() && run.is_none() && revision.is_none() {
+        return Err(ToolArgsError::InvalidParams(
+            "`exclude` requires `run` or `revision`".to_owned(),
+        ));
+    }
+    if !paths.is_empty() && run.is_none() && revision.is_none() {
+        return Err(ToolArgsError::InvalidParams(
+            "`paths` requires `run` or `revision`".to_owned(),
+        ));
+    }
+
+    let mut out = vec!["undo".to_owned()];
+    if let Some(op_id) = op {
+        out.push("--op".to_owned());
+        out.push(op_id.to_owned());
+        if selective {
+            out.push("--selective".to_owned());
+        }
+    } else if let Some(run_id) = run {
+        out.push("--run".to_owned());
+        out.push(run_id.to_owned());
+    } else if let Some(rev) = revision {
+        out.push("-r".to_owned());
+        out.push(rev.to_owned());
+        if let Some(p) = parent {
+            out.push("--parent".to_owned());
+            out.push(p.to_string());
+        }
+    }
+    if dry_run {
+        out.push("--dry-run".to_owned());
+    } else if run.is_some() || revision.is_some() || selective {
+        out.push("--yes".to_owned());
+    }
+    if force {
+        out.push("--force".to_owned());
+    }
+    if stat {
+        out.push("--stat".to_owned());
+    }
+    if patch {
+        out.push("--patch".to_owned());
+    }
+    for path in exclude {
+        out.push("--exclude".to_owned());
+        out.push(path);
+    }
+    if !paths.is_empty() {
+        out.push("--".to_owned());
+        out.extend(paths);
+    }
+    Ok(out)
+}

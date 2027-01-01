@@ -9,6 +9,25 @@ use crate::intake_fence::{DenyEntry, VerifyError};
 /// Maximum native digest width supported by `HashAlg` (`Sha384` = 48, `Sha512` = 64).
 pub(super) const MAX_NATIVE_DIGEST_WIDTH: usize = 64;
 
+/// Encodes `entry` into `encode_buf` and writes its native digest into `digest_buf`.
+pub(super) fn deny_entry_digest_into_buf<D: NativeDigest + ?Sized>(
+    digester: &D,
+    algorithm: HashAlg,
+    entry: &DenyEntry,
+    encode_buf: &mut Vec<u8>,
+    digest_buf: &mut [u8; MAX_NATIVE_DIGEST_WIDTH],
+) -> Result<usize, FloorCustodyError> {
+    entry.encode_into(encode_buf)?;
+    let written = digester
+        .digest_into(algorithm.name(), encode_buf, digest_buf)
+        .ok_or(VerifyError::HasherUnavailable)?;
+    if written == algorithm.width() {
+        Ok(written)
+    } else {
+        Err(VerifyError::HasherUnavailable.into())
+    }
+}
+
 /// Encodes `entry` into `encode_buf` and computes its native digest into a stack buffer.
 pub(super) fn deny_entry_digest_stack<D: NativeDigest + ?Sized>(
     digester: &D,
@@ -16,16 +35,10 @@ pub(super) fn deny_entry_digest_stack<D: NativeDigest + ?Sized>(
     entry: &DenyEntry,
     encode_buf: &mut Vec<u8>,
 ) -> Result<([u8; MAX_NATIVE_DIGEST_WIDTH], usize), FloorCustodyError> {
-    entry.encode_into(encode_buf)?;
     let mut digest_buf = [0u8; MAX_NATIVE_DIGEST_WIDTH];
-    let written = digester
-        .digest_into(algorithm.name(), encode_buf, &mut digest_buf)
-        .ok_or(VerifyError::HasherUnavailable)?;
-    if written == algorithm.width() {
-        Ok((digest_buf, written))
-    } else {
-        Err(VerifyError::HasherUnavailable.into())
-    }
+    let written =
+        deny_entry_digest_into_buf(digester, algorithm, entry, encode_buf, &mut digest_buf)?;
+    Ok((digest_buf, written))
 }
 
 /// Native digest of the exact canonical deny-entry bytes, reusing `buf` for encoding.

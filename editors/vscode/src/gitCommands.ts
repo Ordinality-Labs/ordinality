@@ -1,14 +1,21 @@
+import * as path from "node:path";
 import * as vscode from "vscode";
 import { registerAgentCommands } from "./agentCommands";
+import { notifyCommandPreconditionFailure } from "./commandPreconditions";
 import type { RepoClientResolver } from "./extension";
 import { registerHistoryCommands } from "./historyCommands";
 import { OrdClient } from "./ordClient";
 import { withCancellableProgress } from "./progress";
-import { WorkspaceManager } from "./workspaceManager";
+import {
+  findGitRepoRoot,
+  findOrdRepoRoot,
+  WorkspaceManager,
+} from "./workspaceManager";
 
 export interface GitCommandDeps {
   workspaceManager: WorkspaceManager;
   getClient: (repoRoot?: string) => OrdClient | undefined;
+  createClientForDir?: (repoDir: string) => OrdClient | undefined;
   resolveRepoClient: RepoClientResolver;
   refreshAll: (repoRoot?: string) => void;
   showError: (err: unknown) => void;
@@ -24,8 +31,72 @@ export function registerWorkflowParityCommands(
   ];
 }
 
+async function resolveGitOnlyColocateTarget(
+  workspaceManager: WorkspaceManager,
+  target?: string | vscode.SourceControl | vscode.Uri
+): Promise<
+  | { status: "ready"; gitRoot: string }
+  | { status: "cancelled" }
+  | { status: "none" }
+> {
+  const directPath =
+    typeof target === "string" && target.trim().length > 0
+      ? path.resolve(target.trim())
+      : target && typeof target === "object" && "fsPath" in target && target.fsPath
+        ? path.resolve(target.fsPath)
+        : undefined;
+  if (directPath) {
+    if (!findOrdRepoRoot(directPath)) {
+      const gitRoot = findGitRepoRoot(directPath);
+      if (gitRoot) {
+        return { status: "ready", gitRoot };
+      }
+    }
+    return { status: "none" };
+  }
+
+  if (target !== undefined || workspaceManager.getManagedRepos().length > 0) {
+    return { status: "none" };
+  }
+
+  const folders = vscode.workspace.workspaceFolders ?? [];
+  const gitCandidates = new Map<string, string>();
+  for (const folder of folders) {
+    const folderPath = folder.uri?.fsPath;
+    if (!folderPath || findOrdRepoRoot(folderPath)) {
+      continue;
+    }
+    const gitRoot = findGitRepoRoot(folderPath);
+    if (gitRoot && !gitCandidates.has(gitRoot)) {
+      gitCandidates.set(gitRoot, folder.name || path.basename(gitRoot));
+    }
+  }
+
+  const entries = Array.from(gitCandidates.entries());
+  if (entries.length === 0) {
+    return { status: "none" };
+  }
+  if (entries.length === 1) {
+    return { status: "ready", gitRoot: entries[0][0] };
+  }
+  if (typeof vscode.window.showQuickPick === "function") {
+    const picked = await vscode.window.showQuickPick(
+      entries.map(([root, name]) => ({
+        label: name,
+        description: root,
+        root,
+      })),
+      { placeHolder: "Select Git repository to initialize with Ordinality colocation" }
+    );
+    return picked
+      ? { status: "ready", gitRoot: picked.root }
+      : { status: "cancelled" };
+  }
+  return { status: "ready", gitRoot: entries[0][0] };
+}
+
 export function registerGitCommands(deps: GitCommandDeps): vscode.Disposable[] {
-  const { resolveRepoClient, refreshAll, showError } = deps;
+  const { workspaceManager, createClientForDir, resolveRepoClient, refreshAll, showError } = deps;
 
   return [
     vscode.commands.registerCommand(
@@ -88,7 +159,39 @@ export function registerGitCommands(deps: GitCommandDeps): vscode.Disposable[] {
 
     vscode.commands.registerCommand(
       "ordinality.gitColocate",
-      async (target?: string | vscode.SourceControl) => {
+      async (target?: string | vscode.SourceControl | vscode.Uri) => {
+        if (!vscode.workspace.isTrusted) {
+          notifyCommandPreconditionFailure({ status: "untrusted" });
+          return;
+        }
+        const gitOnly = await resolveGitOnlyColocateTarget(workspaceManager, target);
+        if (gitOnly.status === "cancelled") {
+          return;
+        }
+        if (gitOnly.status === "ready") {
+          const client =
+            createClientForDir?.(gitOnly.gitRoot) ??
+            workspaceManager.createClient(gitOnly.gitRoot);
+          if (!client) {
+            notifyCommandPreconditionFailure({ status: "untrusted" });
+            return;
+          }
+          try {
+            const result = await withCancellableProgress(
+              "Ordinality: Initializing colocated repository...",
+              (signal) => client.init({ git: true, signal })
+            );
+            workspaceManager.syncWorkspaceFolders();
+            refreshAll(result.root);
+            void vscode.window.showInformationMessage(
+              `Initialized Ordinality repository with Git colocation in ${result.root}.`
+            );
+          } catch (err) {
+            showError(err);
+          }
+          return;
+        }
+
         const resolved = await resolveRepoClient(target);
         if (!resolved) {
           return;

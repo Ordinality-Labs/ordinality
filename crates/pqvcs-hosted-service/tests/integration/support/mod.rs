@@ -4,3 +4,4 @@ pub(crate) mod ord_harness;
 pub(crate) mod real_proof;
 pub(crate) mod recovery_harness;
 pub(crate) mod test_store;
+pub(crate) mod v2_fixture;

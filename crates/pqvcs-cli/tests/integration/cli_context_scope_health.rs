@@ -1,6 +1,7 @@
 //! Integration tests for `ord context` path scoping, run health (`dead_runs`
 //! and `recent_runs`), budget trimming order, and sibling workspace staleness.
 
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 
 use pqvcs_cli::ops::record;
@@ -495,5 +496,246 @@ fn context_reports_sibling_workspace_staleness_and_handles_missing_workspace() {
     assert_eq!(
         sib_missing.get("stale").and_then(JsonVal::as_bool),
         Some(false)
+    );
+}
+
+#[test]
+fn context_and_policy_surface_live_blast_radius_usage_headroom_and_ttl() {
+    let ord = OrdHarness::shared("context-live-blast-radius");
+    init_repo(&ord);
+
+    let run = [0x9a; 16];
+    let run_hex = hex::encode(run);
+    with_write_repo(&ord, |repo, idx, device| {
+        let signer = agent_signer(repo, device, run, b"local:budget-watcher", true);
+        let v = current_view(repo, idx);
+        record(repo, idx, &signer, op_type::RUN_START, &v, &[], None).unwrap();
+        write_run_metadata(
+            repo,
+            &run,
+            &RunMetadata {
+                description: Some("live budget telemetry".to_owned()),
+                workspace_name: Some("default".to_owned()),
+                max_files: Some(2),
+                max_lines: Some(5),
+                max_bytes: None,
+                ..RunMetadata::default()
+            },
+        )
+        .unwrap();
+    });
+    let _lock = create_active_file(&ord, &run, true);
+
+    let oplog_len_before = fs::metadata(ord.work().join(".ord/oplog")).unwrap().len();
+
+    // Modify one file (within caps: 1/2 files, 3/5 lines, unbounded bytes).
+    fs::write(ord.work().join("alpha.txt"), "one\ntwo\nthree\n").unwrap();
+
+    let env = [
+        ("ORD_AGENT_RUN", Some(OsStr::new(&run_hex))),
+        ("ORD_AGENT_KEY", Some(OsStr::new("dummy-agent-key"))),
+    ];
+
+    // 1. Full `ord context --json` (reuses Status/Diffstat ScanOverlayStore scan).
+    let ctx_full = ord.run_in_process_with_env(&ord.work(), ["context", "--json"], &env);
+    assert_eq!(ctx_full.status.code(), Some(0), "{}", stderr(&ctx_full));
+    let full_raw = stdout(&ctx_full);
+    let full_parsed = JsonParser::parse(&full_raw).expect("valid context json");
+    let full_run = full_parsed
+        .get("data")
+        .and_then(|d| d.get("agent"))
+        .and_then(|a| a.get("active_run"))
+        .expect("agent.active_run");
+    assert_eq!(full_run.get("max_files").and_then(JsonVal::as_i64), Some(2));
+    assert_eq!(full_run.get("max_lines").and_then(JsonVal::as_i64), Some(5));
+    assert!(matches!(full_run.get("max_bytes"), Some(JsonVal::Null)));
+    assert!(
+        full_run
+            .get("remaining_ttl_ms")
+            .and_then(JsonVal::as_i64)
+            .is_some_and(|ms| ms > 0),
+        "expected positive remaining_ttl_ms: {full_raw}"
+    );
+    assert_eq!(
+        full_run.get("expired").and_then(JsonVal::as_bool),
+        Some(false)
+    );
+    assert_eq!(
+        full_run
+            .get("usage")
+            .and_then(|u| u.get("files"))
+            .and_then(JsonVal::as_i64),
+        Some(1)
+    );
+    assert_eq!(
+        full_run
+            .get("usage")
+            .and_then(|u| u.get("lines"))
+            .and_then(JsonVal::as_i64),
+        Some(3)
+    );
+    let ctx_bytes = full_run
+        .get("usage")
+        .and_then(|u| u.get("bytes"))
+        .and_then(JsonVal::as_i64)
+        .expect("usage.bytes");
+    assert!(ctx_bytes > 0, "expected positive diff bytes: {full_raw}");
+    assert_eq!(
+        full_run
+            .get("headroom")
+            .and_then(|h| h.get("files"))
+            .and_then(JsonVal::as_i64),
+        Some(1)
+    );
+    assert_eq!(
+        full_run
+            .get("headroom")
+            .and_then(|h| h.get("lines"))
+            .and_then(JsonVal::as_i64),
+        Some(2)
+    );
+    assert!(matches!(
+        full_run.get("headroom").and_then(|h| h.get("bytes")),
+        Some(JsonVal::Null)
+    ));
+    assert_eq!(
+        full_run.get("exceeded").and_then(JsonVal::as_bool),
+        Some(false)
+    );
+
+    // 2. `ord context --json --section agent` (no Status/Diffstat) still computes identical usage.
+    let ctx_agent_only = ord.run_in_process_with_env(
+        &ord.work(),
+        ["context", "--json", "--section", "agent"],
+        &env,
+    );
+    assert_eq!(
+        ctx_agent_only.status.code(),
+        Some(0),
+        "{}",
+        stderr(&ctx_agent_only)
+    );
+    let agent_only_parsed = JsonParser::parse(&stdout(&ctx_agent_only)).expect("valid json");
+    let agent_only_run = agent_only_parsed
+        .get("data")
+        .and_then(|d| d.get("agent"))
+        .and_then(|a| a.get("active_run"))
+        .expect("agent.active_run");
+    assert_eq!(
+        agent_only_run
+            .get("usage")
+            .and_then(|u| u.get("bytes"))
+            .and_then(JsonVal::as_i64),
+        Some(ctx_bytes)
+    );
+
+    // 3. `ord agent policy --json` reports identical files, lines, and bytes.
+    let pol_within = ord.run_in_process_with_env(&ord.work(), ["agent", "policy", "--json"], &env);
+    assert_eq!(pol_within.status.code(), Some(0), "{}", stderr(&pol_within));
+    let pol_parsed = JsonParser::parse(&stdout(&pol_within)).expect("valid policy json");
+    let pol_data = pol_parsed.get("data").expect("data");
+    assert_eq!(
+        pol_data
+            .get("usage")
+            .and_then(|u| u.get("files"))
+            .and_then(JsonVal::as_i64),
+        Some(1)
+    );
+    assert_eq!(
+        pol_data
+            .get("usage")
+            .and_then(|u| u.get("lines"))
+            .and_then(JsonVal::as_i64),
+        Some(3)
+    );
+    assert_eq!(
+        pol_data
+            .get("usage")
+            .and_then(|u| u.get("bytes"))
+            .and_then(JsonVal::as_i64),
+        Some(ctx_bytes)
+    );
+    assert_eq!(
+        pol_data.get("exceeded").and_then(JsonVal::as_bool),
+        Some(false)
+    );
+
+    // 4. Exceed caps before close: both `ord agent policy` and `ord context` report
+    //    0 remaining headroom and `exceeded: true`, without mutating `.ord/oplog`.
+    fs::write(ord.work().join("beta.txt"), "four\nfive\nsix\n").unwrap();
+    fs::write(ord.work().join("gamma.txt"), "seven\n").unwrap();
+
+    let ctx_over = ord.run_in_process_with_env(&ord.work(), ["context", "--json"], &env);
+    assert_eq!(ctx_over.status.code(), Some(0), "{}", stderr(&ctx_over));
+    let over_parsed = JsonParser::parse(&stdout(&ctx_over)).expect("valid over json");
+    let over_run = over_parsed
+        .get("data")
+        .and_then(|d| d.get("agent"))
+        .and_then(|a| a.get("active_run"))
+        .expect("agent.active_run");
+    assert_eq!(
+        over_run
+            .get("usage")
+            .and_then(|u| u.get("files"))
+            .and_then(JsonVal::as_i64),
+        Some(3)
+    );
+    assert_eq!(
+        over_run
+            .get("usage")
+            .and_then(|u| u.get("lines"))
+            .and_then(JsonVal::as_i64),
+        Some(7)
+    );
+    assert_eq!(
+        over_run
+            .get("headroom")
+            .and_then(|h| h.get("files"))
+            .and_then(JsonVal::as_i64),
+        Some(0)
+    );
+    assert_eq!(
+        over_run
+            .get("headroom")
+            .and_then(|h| h.get("lines"))
+            .and_then(JsonVal::as_i64),
+        Some(0)
+    );
+    assert_eq!(
+        over_run.get("exceeded").and_then(JsonVal::as_bool),
+        Some(true)
+    );
+
+    let ctx_text =
+        ord.run_in_process_with_env(&ord.work(), ["context", "--section", "agent"], &env);
+    assert_eq!(ctx_text.status.code(), Some(0), "{}", stderr(&ctx_text));
+    let text_out = stdout(&ctx_text);
+    assert!(text_out.contains("ttl:"), "{text_out}");
+    assert!(
+        text_out.contains("budget: files=3/2 (rem 0) lines=7/5 (rem 0) bytes="),
+        "{text_out}"
+    );
+    assert!(text_out.contains("[EXCEEDED]"), "{text_out}");
+
+    let pol_over = ord.run_in_process_with_env(&ord.work(), ["agent", "policy", "--json"], &env);
+    assert_eq!(pol_over.status.code(), Some(0), "{}", stderr(&pol_over));
+    let pol_over_parsed = JsonParser::parse(&stdout(&pol_over)).expect("valid policy over json");
+    let pol_over_data = pol_over_parsed.get("data").expect("data");
+    assert_eq!(
+        pol_over_data
+            .get("headroom")
+            .and_then(|h| h.get("files"))
+            .and_then(JsonVal::as_i64),
+        Some(0)
+    );
+    assert_eq!(
+        pol_over_data.get("exceeded").and_then(JsonVal::as_bool),
+        Some(true)
+    );
+
+    // Strictly read-only: .ord/oplog was never mutated.
+    assert_eq!(
+        fs::metadata(ord.work().join(".ord/oplog")).unwrap().len(),
+        oplog_len_before
     );
 }

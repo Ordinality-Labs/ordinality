@@ -117,14 +117,14 @@ fn put_main_elsewhere(ord: &OrdHarness, main: ObjectId) {
     .unwrap();
 }
 
-fn set_size_limit_zero(ord: &OrdHarness) {
+fn set_size_limit(ord: &OrdHarness, bytes: u64) {
     let path = ord.work().join(".ord/config");
     let text = fs::read_to_string(&path).unwrap();
-    fs::write(
-        path,
-        text.replace("max_new_file_size = 1048576", "max_new_file_size = 0"),
-    )
-    .unwrap();
+    let next = text.replace(
+        "max_new_file_size = 1048576",
+        &format!("max_new_file_size = {bytes}"),
+    );
+    fs::write(path, next).unwrap();
 }
 
 fn config_path_exists(ord: &OrdHarness, path: &str) -> bool {
@@ -227,17 +227,19 @@ fn nothing_to_save_and_allow_empty() {
 fn include_adds_a_large_file_and_tracked_growth_needs_no_include() {
     let ord = OrdHarness::shared("save-include-large");
     init_repo(&ord);
-    let big = vec![7u8; 2 * 1024 * 1024];
-    write(&ord, "big.bin", &big);
+    write(&ord, "default_big.bin", &vec![7u8; (1 << 20) + 1]);
+    let def = ord.run_in_process(["save", "-m", "skipped default"]);
+    assert_eq!(def.status.code(), Some(1));
+    assert!(!config_path_exists(&ord, "default_big.bin"));
+    fs::remove_file(ord.work().join("default_big.bin")).unwrap();
+    set_size_limit(&ord, 1024);
+    write(&ord, "big.bin", &vec![7u8; 2 * 1024]);
     let out = ord.run_in_process(["save", "-m", "skipped"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(!config_path_exists(&ord, "big.bin"));
-
     ok(ord.run_in_process(["save", "--include", "big.bin", "-m", "big"]));
     assert!(config_path_exists(&ord, "big.bin"));
-
-    let bigger = vec![8u8; 2 * 1024 * 1024 + 1];
-    write(&ord, "big.bin", &bigger);
+    write(&ord, "big.bin", &vec![8u8; 2 * 1024 + 1]);
     ok(ord.run_in_process(["save", "-m", "bigger"]));
     assert!(config_path_exists(&ord, "big.bin"));
 }
@@ -246,8 +248,8 @@ fn include_adds_a_large_file_and_tracked_growth_needs_no_include() {
 fn zero_size_limit_adds_a_large_file_without_include() {
     let ord = OrdHarness::shared("save-limit-zero");
     init_repo(&ord);
-    set_size_limit_zero(&ord);
-    write(&ord, "big.bin", &vec![9u8; 2 * 1024 * 1024]);
+    set_size_limit(&ord, 0);
+    write(&ord, "big.bin", &vec![9u8; (1 << 20) + 1]);
     ok(ord.run_in_process(["save", "-m", "big"]));
     assert!(config_path_exists(&ord, "big.bin"));
 }
@@ -256,7 +258,8 @@ fn zero_size_limit_adds_a_large_file_without_include() {
 fn include_is_relative_to_the_command_directory() {
     let ord = OrdHarness::shared("save-include-subdir");
     init_repo(&ord);
-    write(&ord, "dir/big.bin", &vec![5u8; 2 * 1024 * 1024]);
+    set_size_limit(&ord, 1024);
+    write(&ord, "dir/big.bin", &vec![5u8; 2 * 1024]);
     let cwd = ord.work().join("dir");
     ok(ord.run_in_process_in(&cwd, ["save", "--include", "big.bin", "-m", "big"]));
     assert!(config_path_exists(&ord, "dir/big.bin"));
@@ -266,34 +269,24 @@ fn include_is_relative_to_the_command_directory() {
 fn include_case_alias_follows_repo_case_sensitivity() {
     let ord = OrdHarness::shared("save-include-case-alias");
     init_repo(&ord);
-    let big = vec![6u8; 2 * 1024 * 1024];
+    set_size_limit(&ord, 1024);
+    let big = vec![6u8; 2 * 1024];
     write(&ord, "Big.bin", &big);
     write(&ord, "Sub/Nested.bin", &big);
 
     set_case_insensitive(&ord, false);
-    let out = ord.run_in_process([
-        "save",
-        "--include",
-        "big.bin",
-        "--include",
-        "sub",
-        "-m",
-        "miss",
-    ]);
-    assert_eq!(out.status.code(), Some(1));
+    let args = ["save", "--include", "big.bin", "--include", "sub", "-m"];
+    assert_eq!(
+        ord.run_in_process([args[0], args[1], args[2], args[3], args[4], args[5], "miss"])
+            .status
+            .code(),
+        Some(1)
+    );
     assert!(!config_path_exists(&ord, "Big.bin"));
     assert!(!config_path_exists(&ord, "Sub/Nested.bin"));
 
     set_case_insensitive(&ord, true);
-    ok(ord.run_in_process([
-        "save",
-        "--include",
-        "big.bin",
-        "--include",
-        "sub",
-        "-m",
-        "hit",
-    ]));
+    ok(ord.run_in_process([args[0], args[1], args[2], args[3], args[4], args[5], "hit"]));
     assert!(config_path_exists(&ord, "Big.bin"));
     assert!(config_path_exists(&ord, "Sub/Nested.bin"));
 }
@@ -303,7 +296,8 @@ fn include_case_alias_follows_repo_case_sensitivity() {
 fn include_case_alias_works_on_ntfs_by_default() {
     let ord = OrdHarness::shared("save-include-ntfs-case-alias");
     init_repo(&ord);
-    let big = vec![4u8; 2 * 1024 * 1024];
+    set_size_limit(&ord, 1024);
+    let big = vec![4u8; 2 * 1024];
     write(&ord, "Big.bin", &big);
     write(&ord, "tracked.txt", b"edit");
 

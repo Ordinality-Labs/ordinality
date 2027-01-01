@@ -646,7 +646,7 @@ fn prepare_hook_command(
 ) {
     command
         .current_dir(repo_root)
-        .stdin(Stdio::null())
+        .stdin(pqvcs_cli_core::executable::null_stdin())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
     pqvcs_cli_core::env::apply_to_command(command);
@@ -674,15 +674,26 @@ fn run_prepared_command(
         command.process_group(0);
     }
 
+    let captured = pqvcs_cli_core::stderr::captured_buffers();
+    if captured.is_some() {
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    }
+
     let mut child =
         spawn_with_retry(command).map_err(|err| hook_failed(stage, label, err.to_string()))?;
+    let capture =
+        captured.map(|sinks| pqvcs_cli_core::stderr::ChildOutputCapture::attach(&mut child, sinks));
 
-    let status = match timeout {
+    let wait_result = match timeout {
         None => child
             .wait()
-            .map_err(|err| hook_failed(stage, label, err.to_string()))?,
-        Some(limit) => wait_with_timeout(&mut child, limit, stage, label)?,
+            .map_err(|err| hook_failed(stage, label, err.to_string())),
+        Some(limit) => wait_with_timeout(&mut child, limit, stage, label),
     };
+    if let Some(capture) = capture {
+        capture.finish();
+    }
+    let status = wait_result?;
 
     if status.success() {
         return Ok(());
@@ -749,9 +760,9 @@ fn terminate_timed_out_child(child: &mut Child) {
     {
         let _ = Command::new("taskkill")
             .args(["/F", "/T", "/PID", &child.id().to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdin(pqvcs_cli_core::executable::null_stdin())
+            .stdout(pqvcs_cli_core::executable::null_output())
+            .stderr(pqvcs_cli_core::executable::null_output())
             .status();
         let _ = child.kill();
         let _ = child.wait();

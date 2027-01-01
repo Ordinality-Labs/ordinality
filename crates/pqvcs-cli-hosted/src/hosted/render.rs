@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 
+use pqvcs_cli_core::hosted_state::{format_utc_ms, HostedCredentialsSummary};
 use pqvcs_wire::hosted_enrollment::{EnrollmentPreview, LocalEnrollmentPin, TransferKind};
 
 use crate::display::escape;
@@ -204,6 +205,38 @@ pub(super) fn write_status_json<S: JsonSink>(w: &mut JsonObject<'_, S>, pin: &Lo
     w.field_str("last_sync", pin.last_sync.name());
 }
 
+pub(super) fn write_status_with_credentials_json<S: JsonSink>(
+    w: &mut JsonObject<'_, S>,
+    pin: &LocalEnrollmentPin,
+    creds: &HostedCredentialsSummary,
+) {
+    write_status_json(w, pin);
+    write_credentials_json_fields(w, creds);
+}
+
+fn write_credentials_json_fields<S: JsonSink>(
+    w: &mut JsonObject<'_, S>,
+    creds: &HostedCredentialsSummary,
+) {
+    w.field_bool("credentials_present", creds.present);
+    w.field_opt_str("identity", creds.identity.as_deref());
+    match creds.expires_at_ms {
+        Some(ms) => {
+            w.field_u64("expires_at_ms", ms);
+            w.field_str("expires_at", &format_utc_ms(ms));
+        }
+        None => {
+            w.field_null("expires_at_ms");
+            w.field_null("expires_at");
+        }
+    }
+    match creds.expired {
+        Some(val) => w.field_bool("expired", val),
+        None => w.field_null("expired"),
+    }
+    w.field_opt_str("credentials_error", creds.error.as_deref());
+}
+
 pub(super) fn write_enroll_json<S: JsonSink>(
     w: &mut JsonObject<'_, S>,
     pin: &LocalEnrollmentPin,
@@ -216,6 +249,8 @@ pub(super) fn write_enroll_json<S: JsonSink>(
 pub(super) fn write_unenroll_json<S: JsonSink>(
     w: &mut JsonObject<'_, S>,
     pin: &LocalEnrollmentPin,
+    removed_credentials: bool,
+    removed_transport_profile: bool,
 ) {
     w.field_bool("enrolled", false);
     w.field_str("preview_digest", &hex::encode(pin.preview_digest));
@@ -225,6 +260,8 @@ pub(super) fn write_unenroll_json<S: JsonSink>(
         &hex::encode(pin.preview.scope.repository.repository_id),
     );
     w.field_bool("sync_enabled", false);
+    w.field_bool("removed_credentials", removed_credentials);
+    w.field_bool("removed_transport_profile", removed_transport_profile);
 }
 
 pub(super) fn write_trust_publisher_json<S: JsonSink>(w: &mut JsonObject<'_, S>, key_id: &str) {
@@ -247,13 +284,47 @@ pub(super) fn emit_enroll(
     }
 }
 
-pub(super) fn emit_unenroll(ctx: &RunContext, pin: &LocalEnrollmentPin) -> Result<(), CliError> {
+pub(super) fn emit_unenroll(
+    ctx: &RunContext,
+    pin: &LocalEnrollmentPin,
+    removed_credentials: bool,
+    removed_transport_profile: bool,
+) -> Result<(), CliError> {
     if ctx.is_json() {
         json::print_success_stream(ctx, "hosted unenroll", |w| {
-            w.object(|obj| write_unenroll_json(obj, pin));
+            w.object(|obj| {
+                write_unenroll_json(obj, pin, removed_credentials, removed_transport_profile);
+            });
         })
+    } else if removed_credentials || removed_transport_profile {
+        ctx.print_human(
+            "hosted enrollment and local hosted credentials removed; local policy and proofs unchanged\n",
+        )
     } else {
         ctx.print_human("hosted enrollment removed; local policy and proofs unchanged\n")
+    }
+}
+
+pub(super) fn emit_logout(
+    ctx: &RunContext,
+    removed_credentials: bool,
+    cleared_transport_credentials_path: bool,
+) -> Result<(), CliError> {
+    if ctx.is_json() {
+        json::print_success_stream(ctx, "hosted logout", |w| {
+            w.object(|obj| {
+                obj.field_bool("logged_out", true);
+                obj.field_bool("removed_credentials", removed_credentials);
+                obj.field_bool(
+                    "cleared_transport_credentials_path",
+                    cleared_transport_credentials_path,
+                );
+            });
+        })
+    } else if removed_credentials || cleared_transport_credentials_path {
+        ctx.print_human("hosted credentials removed\n")
+    } else {
+        ctx.print_human("already logged out (no local hosted credentials found)\n")
     }
 }
 
@@ -288,7 +359,16 @@ pub(super) fn emit_sync(
     }
 }
 
+#[cfg(test)]
 pub(super) fn status_text(pin: &LocalEnrollmentPin, style: Style) -> String {
+    status_text_with_credentials(pin, &HostedCredentialsSummary::absent(), style)
+}
+
+pub(super) fn status_text_with_credentials(
+    pin: &LocalEnrollmentPin,
+    creds: &HostedCredentialsSummary,
+    style: Style,
+) -> String {
     let policy = pin.active_policy.map_or_else(
         || style.dim("none"),
         |policy| {
@@ -335,18 +415,34 @@ pub(super) fn status_text(pin: &LocalEnrollmentPin, style: Style) -> String {
     let _ = writeln!(out, "{} = {sync_enabled}", style.header("sync_enabled"));
     let _ = writeln!(out, "{} = {policy}", style.header("active_policy"));
     let _ = writeln!(out, "{} = {last_sync}", style.header("last_sync"));
+    append_credentials_text(&mut out, creds, style);
     out
 }
 
 pub(super) fn write_status_unenrolled_json<S: JsonSink>(w: &mut JsonObject<'_, S>) {
+    write_status_unenrolled_with_credentials_json(w, &HostedCredentialsSummary::absent());
+}
+
+pub(super) fn write_status_unenrolled_with_credentials_json<S: JsonSink>(
+    w: &mut JsonObject<'_, S>,
+    creds: &HostedCredentialsSummary,
+) {
     w.field_bool("enrolled", false);
     w.field_str(
         "next_step",
         "run `ord hosted preview --help` to see preview options before enrolling",
     );
+    write_credentials_json_fields(w, creds);
 }
 
 pub(super) fn status_unenrolled_text(style: Style) -> String {
+    status_unenrolled_text_with_credentials(&HostedCredentialsSummary::absent(), style)
+}
+
+pub(super) fn status_unenrolled_text_with_credentials(
+    creds: &HostedCredentialsSummary,
+    style: Style,
+) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "{}", style.header("hosted enrollment"));
     let _ = writeln!(out, "{} = {}", style.header("enrolled"), style.dim("false"));
@@ -355,7 +451,56 @@ pub(super) fn status_unenrolled_text(style: Style) -> String {
         "{} = run `ord hosted preview --help` to see preview options, then `ord hosted enroll --from-preview <file> --approve-digest <digest>`",
         style.header("next_step"),
     );
+    if creds.present {
+        append_credentials_text(&mut out, creds, style);
+    }
     out
+}
+
+fn append_credentials_text(out: &mut String, creds: &HostedCredentialsSummary, style: Style) {
+    let present_val = if creds.present {
+        style.ok("present")
+    } else {
+        style.dim("absent")
+    };
+    let _ = writeln!(out, "{} = {present_val}", style.header("credentials"));
+    if let Some(identity) = &creds.identity {
+        let _ = writeln!(
+            out,
+            "{} = {}",
+            style.header("identity"),
+            escape(identity.as_bytes()),
+        );
+    }
+    if let Some(expires_ms) = creds.expires_at_ms {
+        let _ = writeln!(
+            out,
+            "{} = {} {}",
+            style.header("credentials_expires_at"),
+            format_utc_ms(expires_ms),
+            style.dim(&format!("({expires_ms} ms)")),
+        );
+    }
+    if let Some(expired) = creds.expired {
+        let expired_val = if expired {
+            style.warning("true")
+        } else {
+            style.ok("false")
+        };
+        let _ = writeln!(
+            out,
+            "{} = {expired_val}",
+            style.header("credentials_expired")
+        );
+    }
+    if let Some(err) = &creds.error {
+        let _ = writeln!(
+            out,
+            "{} = {}",
+            style.header("credentials_error"),
+            style.warning(&escape(err.as_bytes())),
+        );
+    }
 }
 
 pub(super) fn transfer_names(preview: &EnrollmentPreview) -> Vec<&'static str> {

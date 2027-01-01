@@ -7,10 +7,12 @@ the target git ref (default: `refs/heads/main`) across managed cache families
 `scip-cargo-target-*`, `scip-python-cli-*`, `scip-typescript-cli-*`,
 `spannercg-cli-*`, `action-build`, `cargo-deny-advisory-db-*`, `sentry-sidecar`,
 `ord-tui-target-*`, `ord-mcp-target-*`, `aws-lc-prefix-*`,
-`aws-lc-primitive-boundary-*`, `sccache-gha-*`, `buildkit-index`, `buildkit-gha`
+`aws-lc-primitive-boundary-*`, `appliance-builder-base-*`, `node-cache-*`,
+`rust-toolchain-*`, `playwright-chromium-*`, `playwright-venv-*`, `ci-tools-*`,
+`homebrew-bash-*`, `sccache-gha-*`, `buildkit-index`, `buildkit-gha`
 [purged by default when `--buildkit-max-mib 0`]), keeps `--keep` newest per
-group, expires aged entries, and prunes closed/stale PR caches without modifying
-pinned tool caches on main.
+group, expires aged entries (skipping `--main-max-age-days` for superseded-only
+pinned tool/runtime families), and prunes closed/stale PR caches.
 
 Usage:
     python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--expected-head SHA] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 256] [--sccache-max-entries 150] [--buildkit-max-mib 0] [--pr-max-age-days 3] [--pr-max-mib 512] [--max-workers 2] [--delete-delay-ms 250] [--max-deletes 500] [--dry-run]
@@ -49,7 +51,7 @@ DEFAULT_MAX_DELETES = 500
 DEFAULT_SCCACHE_MAX_MIB = 256
 DEFAULT_SCCACHE_MAX_ENTRIES = 150
 DEFAULT_STALE_HEAD_GRACE_MINUTES = 10
-DEFAULT_STALE_HEAD_HIGH_WATER_MIB = 6144
+DEFAULT_STALE_HEAD_HIGH_WATER_MIB = 8704
 
 LANE_KEY_RE = re.compile(r"^(rust-target-[^-]+-[^-]+-[^-]+)-")
 V0_RUST_KEY_RE = re.compile(
@@ -70,6 +72,10 @@ ORD_MCP_TARGET_KEY_RE = re.compile(r"^(ord-mcp-target-(?:Linux|Windows|macOS)-[^
 ORD_REPLAY_KEY_RE = re.compile(r"^(ord-replay-(?:Linux|Windows|macOS)-[^-]+)-", re.IGNORECASE)
 AWS_LC_PREFIX_KEY_RE = re.compile(r"^aws-lc-prefix-(?:v\d+-)?((?:Linux|Windows|macOS)-[^-]+)-([^-]+)-.+$", re.IGNORECASE)
 AWS_LC_PRIMITIVE_BOUNDARY_KEY_RE = re.compile(r"^(aws-lc-primitive-boundary-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
+SIMPLE_OS_ARCH_FAMILIES = ("appliance-builder-base", "playwright-chromium", "playwright-venv", "ci-tools", "homebrew-bash")
+SIMPLE_OS_ARCH_KEY_RE = re.compile(r"^((?:appliance-builder-base|playwright-chromium|playwright-venv|ci-tools|homebrew-bash)-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
+NODE_CACHE_KEY_RE = re.compile(r"^(node-cache-(?:Linux|Windows|macOS)-[^-]+-[^-]+(?:-[^-]+)*)-[^-]+$", re.IGNORECASE)
+RUST_TOOLCHAIN_KEY_RE = re.compile(r"^rust-toolchain-((?:Linux|Windows|macOS)-[^-]+)-[^-]+(?:-([^-]+(?:-[^-]+)*))?$", re.IGNORECASE)
 SCCACHE_GHA_KEY_RE = re.compile(r"^(sccache-gha-[^-]+-[^-]+)-")
 DEFAULT_BUILDKIT_MAX_MIB = 0
 BUILDKIT_INDEX_KEY_RE = re.compile(r"^index-(.+?)-v?\d+(?:-[^-#]+(?:#\d+)?|#\d+)?$")
@@ -81,6 +87,10 @@ PR_REF_RE = re.compile(r"^refs/pull/(\d+)/merge$")
 # Cache families that store many distinct compilation-unit or layer-blob entries
 # under one prefix and must be expired by inactivity age rather than `--keep N`.
 AGE_ONLY_FAMILIES = frozenset({"sccache-gha", "buildkit-gha"})
+
+# Pinned tool/runtime cache families that retain `--keep` newest entries per
+# group indefinitely (deleting only superseded entries, skipping `--main-max-age-days`).
+SUPERSEDED_ONLY_FAMILIES = frozenset({"rust-toolchain", "playwright-chromium", "playwright-venv", "ci-tools", "homebrew-bash"})
 
 # PR cache key prefixes that are always purged on `refs/pull/*/merge` regardless
 # of whether the pull request is open or closed.
@@ -96,23 +106,12 @@ def _is_immediate_pr_purge_key(key: Any) -> bool:
     return isinstance(key, str) and key.startswith(PR_IMMEDIATE_PURGE_PREFIXES)
 
 FAMILY_ORDER = (
-    "rust-target",
-    "v0-rust",
-    "cargo-registry-packed",
-    "codeql-rust-target",
-    "scip-cargo-target",
-    "scip-cli",
-    "action-build",
-    "cargo-deny-advisory-db",
-    "sentry-sidecar",
-    "ord-tui-target",
-    "ord-mcp-target",
-    "ord-replay",
-    "aws-lc-prefix",
-    "aws-lc-primitive-boundary",
-    "sccache-gha",
-    "buildkit-index",
-    "buildkit-gha",
+    "rust-target", "v0-rust", "cargo-registry-packed", "codeql-rust-target",
+    "scip-cargo-target", "scip-cli", "action-build", "cargo-deny-advisory-db",
+    "sentry-sidecar", "ord-tui-target", "ord-mcp-target", "ord-replay",
+    "aws-lc-prefix", "aws-lc-primitive-boundary", "appliance-builder-base",
+    "node-cache", "rust-toolchain", "playwright-chromium", "playwright-venv",
+    "ci-tools", "homebrew-bash", "sccache-gha", "buildkit-index", "buildkit-gha",
     "stale-pr",
 )
 
@@ -137,71 +136,55 @@ class PrunePlan:
     kept: list[dict[str, Any]]
     to_delete: list[PruneAction]
     family_stats: dict[str, FamilyStats]
+    unclassified_count: int = 0
+    unclassified_bytes: int = 0
+
+
+_PREFIX_KEY_MATCHERS: tuple[tuple[str | tuple[str, ...], str, re.Pattern[str]], ...] = (
+    ("rust-target-", "rust-target", LANE_KEY_RE),
+    ("v0-rust-", "v0-rust", V0_RUST_KEY_RE),
+    ("cargo-registry-packed-", "cargo-registry-packed", CARGO_REGISTRY_PACKED_KEY_RE),
+    ("codeql-rust-target-", "codeql-rust-target", CODEQL_TARGET_KEY_RE),
+    ("scip-cargo-target-", "scip-cargo-target", SCIP_CARGO_TARGET_KEY_RE),
+    (("scip-python-cli-", "scip-typescript-cli-", "spannercg-cli-"), "scip-cli", SCIP_CLI_KEY_RE),
+    ((*PR_ACTION_BUILD_PURGE_PREFIXES, "ord-verify-proof-target-", "ord-verify-provenance-target-", "pqvcs-sign-target-", "pqvcs-build-firewall-"), "action-build", ACTION_BUILD_KEY_RE),
+    ("cargo-deny-advisory-db-", "cargo-deny-advisory-db", ADVISORY_DB_KEY_RE),
+    (("sentry-sidecar-target-", "sentry-sidecar-cargo-registry-"), "sentry-sidecar", SENTRY_SIDECAR_KEY_RE),
+    ("ord-tui-target-", "ord-tui-target", ORD_TUI_TARGET_KEY_RE),
+    ("ord-mcp-target-", "ord-mcp-target", ORD_MCP_TARGET_KEY_RE),
+    ("ord-replay-", "ord-replay", ORD_REPLAY_KEY_RE),
+    ("aws-lc-primitive-boundary-", "aws-lc-primitive-boundary", AWS_LC_PRIMITIVE_BOUNDARY_KEY_RE),
+    ("node-cache-", "node-cache", NODE_CACHE_KEY_RE),
+    ("sccache-gha-", "sccache-gha", SCCACHE_GHA_KEY_RE),
+)
 
 
 def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
     """Classify a managed cache key into `(family, group_key)` or `None`.
 
-    Returns `None` for unmanaged keys such as pinned tool/toolchain caches
-    (`ord-verify-proof-toolchain-*`, `ord-verify-provenance-toolchain-*`,
-    `rust-toolchain-*`, `mold-*`, `cargo-deny-*`, `gitleaks-cache-*`,
+    Returns `None` for excluded/legacy unmanaged keys (`ord-verify-proof-toolchain-*`,
+    `ord-verify-provenance-toolchain-*`, `mold-*`, `cargo-deny-*`, `gitleaks-cache-*`,
     `cargo-nextest-*`).
     """
-    if cache_key.startswith("rust-target-"):
-        match = LANE_KEY_RE.match(cache_key)
-        return ("rust-target", match.group(1)) if match else None
-    if cache_key.startswith("v0-rust-"):
-        match = V0_RUST_KEY_RE.match(cache_key)
-        return ("v0-rust", match.group(1)) if match else None
-    if cache_key.startswith("cargo-registry-packed-"):
-        match = CARGO_REGISTRY_PACKED_KEY_RE.match(cache_key)
-        return ("cargo-registry-packed", match.group(1)) if match else None
-    if cache_key.startswith("codeql-rust-target-"):
-        match = CODEQL_TARGET_KEY_RE.match(cache_key)
-        return ("codeql-rust-target", match.group(1)) if match else None
-    if cache_key.startswith("scip-cargo-target-"):
-        match = SCIP_CARGO_TARGET_KEY_RE.match(cache_key)
-        return ("scip-cargo-target", match.group(1)) if match else None
-    if cache_key.startswith(("scip-python-cli-", "scip-typescript-cli-", "spannercg-cli-")):
-        match = SCIP_CLI_KEY_RE.match(cache_key)
-        return ("scip-cli", match.group(1)) if match else None
-    if cache_key.startswith(
-        (
-            *PR_ACTION_BUILD_PURGE_PREFIXES,
-            "ord-verify-proof-target-",
-            "ord-verify-provenance-target-",
-            "pqvcs-sign-target-",
-            "pqvcs-build-firewall-",
-        )
-    ):
-        match = ACTION_BUILD_KEY_RE.match(cache_key)
-        return ("action-build", match.group(1)) if match else None
-    if cache_key.startswith("cargo-deny-advisory-db-"):
-        match = ADVISORY_DB_KEY_RE.match(cache_key)
-        return ("cargo-deny-advisory-db", match.group(1)) if match else None
-    if cache_key.startswith(("sentry-sidecar-target-", "sentry-sidecar-cargo-registry-")):
-        match = SENTRY_SIDECAR_KEY_RE.match(cache_key)
-        return ("sentry-sidecar", match.group(1)) if match else None
-    if cache_key.startswith("ord-tui-target-"):
-        match = ORD_TUI_TARGET_KEY_RE.match(cache_key)
-        return ("ord-tui-target", match.group(1)) if match else None
-    if cache_key.startswith("ord-mcp-target-"):
-        match = ORD_MCP_TARGET_KEY_RE.match(cache_key)
-        return ("ord-mcp-target", match.group(1)) if match else None
-    if cache_key.startswith("ord-replay-"):
-        match = ORD_REPLAY_KEY_RE.match(cache_key)
-        return ("ord-replay", match.group(1)) if match else None
+    for prefix, family, pattern in _PREFIX_KEY_MATCHERS:
+        if cache_key.startswith(prefix):
+            match = pattern.match(cache_key)
+            return (family, match.group(1)) if match else None
+    for family in SIMPLE_OS_ARCH_FAMILIES:
+        if cache_key.startswith(f"{family}-"):
+            match = SIMPLE_OS_ARCH_KEY_RE.match(cache_key)
+            return (family, match.group(1)) if match else None
+    if cache_key.startswith("rust-toolchain-"):
+        match = RUST_TOOLCHAIN_KEY_RE.match(cache_key)
+        if not match:
+            return None
+        extra = match.group(2)
+        return ("rust-toolchain", f"rust-toolchain-{match.group(1)}-{extra}" if extra else f"rust-toolchain-{match.group(1)}")
     if cache_key.startswith("aws-lc-prefix-"):
         match = AWS_LC_PREFIX_KEY_RE.match(cache_key)
         return ("aws-lc-prefix", f"aws-lc-prefix-{match.group(1)}-{match.group(2)}") if match else None
-    if cache_key.startswith("aws-lc-primitive-boundary-"):
-        match = AWS_LC_PRIMITIVE_BOUNDARY_KEY_RE.match(cache_key)
-        return ("aws-lc-primitive-boundary", match.group(1)) if match else None
     if cache_key.startswith("sccache/"):
         return ("sccache-gha", "sccache/")
-    if cache_key.startswith("sccache-gha-"):
-        match = SCCACHE_GHA_KEY_RE.match(cache_key)
-        return ("sccache-gha", match.group(1)) if match else None
     if cache_key.startswith("index-"):
         match = BUILDKIT_INDEX_KEY_RE.match(cache_key)
         if match:
@@ -315,6 +298,8 @@ def plan_cache_pruning(
 
     by_group: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     pr_entries: list[tuple[int, dict[str, Any]]] = []
+    unclassified_count = 0
+    unclassified_bytes = 0
 
     for entry in _dedupe_caches_by_id(caches):
         key = entry.get("key")
@@ -329,6 +314,8 @@ def plan_cache_pruning(
             continue
         classified = classify_cache_key(key)
         if classified is None:
+            unclassified_count += 1
+            unclassified_bytes += int(entry.get("size_in_bytes") or 0)
             continue
         family, group_key = classified
         by_group[(family, group_key)].append(entry)
@@ -364,7 +351,7 @@ def plan_cache_pruning(
         for entry in group_kept:
             size_bytes = int(entry.get("size_in_bytes") or 0)
             expired_reason: str | None = None
-            if main_max_age is not None:
+            if main_max_age is not None and family not in SUPERSEDED_ONLY_FAMILIES:
                 last_activity = parse_iso_timestamp(entry.get("last_accessed_at")) or parse_iso_timestamp(
                     entry.get("created_at")
                 )
@@ -527,7 +514,7 @@ def plan_cache_pruning(
         for family, vals in stats_accum.items()
         if vals[0] > 0 or vals[2] > 0
     }
-    return PrunePlan(kept=kept, to_delete=to_delete, family_stats=family_stats)
+    return PrunePlan(kept=kept, to_delete=to_delete, family_stats=family_stats, unclassified_count=unclassified_count, unclassified_bytes=unclassified_bytes)
 
 
 def list_caches(
@@ -590,7 +577,8 @@ def filter_stale_head_plan(
         for family, v in stats_accum.items()
         if v[0] > 0 or v[2] > 0
     }
-    return PrunePlan(kept=kept, to_delete=to_delete, family_stats=family_stats), high_water_triggered, protected_recent
+    filtered_plan = PrunePlan(kept=kept, to_delete=to_delete, family_stats=family_stats, unclassified_count=plan.unclassified_count, unclassified_bytes=plan.unclassified_bytes)
+    return filtered_plan, high_water_triggered, protected_recent
 
 
 def select_deletions_for_run(
@@ -618,7 +606,9 @@ def main(argv: list[str]) -> int:
             "scip-cargo-target-*, scip-python-cli-*, scip-typescript-cli-*, spannercg-cli-*, ord-verify-proof-build-*, "
             "ord-verify-provenance-build-*, pqvcs-sign-build-*, pqvcs-build-firewall-*, cargo-deny-advisory-db-*, "
             "sentry-sidecar-target-*, sentry-sidecar-cargo-registry-*, ord-tui-target-*, aws-lc-prefix-*, "
-            "aws-lc-primitive-boundary-*, sccache-gha-*, index-<scope>-*, and buildkit-* "
+            "aws-lc-primitive-boundary-*, appliance-builder-base-*, node-cache-*, rust-toolchain-*, "
+            "playwright-chromium-*, playwright-venv-*, ci-tools-*, homebrew-bash-*, "
+            "sccache-gha-*, index-<scope>-*, and buildkit-* "
             "GitHub Actions caches on main, plus all caches on stale PR refs."
         )
     )
@@ -773,6 +763,10 @@ def main(argv: list[str]) -> int:
             f"  family={family}: keeping {stats.kept_count} ({stats.kept_bytes / (1024 * 1024):.1f} MiB), "
             f"pruning {stats.delete_count} ({stats.delete_bytes / (1024 * 1024):.1f} MiB)"
         )
+    print(
+        f"  unclassified on {args.ref or 'all refs'}: "
+        f"{plan.unclassified_count} ({plan.unclassified_bytes / (1024 * 1024):.1f} MiB)"
+    )
 
     selected_deletes, deferred_deletes = select_deletions_for_run(plan.to_delete, args.max_deletes)
     if deferred_deletes:

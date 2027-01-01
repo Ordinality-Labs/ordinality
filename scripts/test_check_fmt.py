@@ -151,10 +151,7 @@ class CheckFmtUnitTests(unittest.TestCase):
     ) -> None:
         self.assertTrue(
             receipt_path.is_file(),
-            msg=(
-                f"CI parity receipt missing at {receipt_path}; "
-                "refusing to skip full-workspace rustfmt parity verification"
-            ),
+            msg=f"CI parity receipt missing at {receipt_path}; refusing to skip full-workspace rustfmt parity verification",
         )
         try:
             receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
@@ -162,10 +159,7 @@ class CheckFmtUnitTests(unittest.TestCase):
             self.fail(f"failed to parse CI parity receipt {receipt_path}: {exc}")
 
         self.assertIsInstance(receipt, dict, "CI parity receipt must be a JSON object")
-        self.assertEqual(
-            receipt.get("schema_version"),
-            check_fmt.PARITY_RECEIPT_SCHEMA_VERSION,
-        )
+        self.assertEqual(receipt.get("schema_version"), check_fmt.PARITY_RECEIPT_SCHEMA_VERSION)
         self.assertEqual(receipt.get("status"), "ok")
         raw_root = receipt.get("workspace_root")
         self.assertIsInstance(raw_root, str)
@@ -175,15 +169,9 @@ class CheckFmtUnitTests(unittest.TestCase):
         self.assertGreater(int(receipt.get("target_root_count") or 0), 0)
         self.assertEqual(receipt.get("discovered_file_count"), len(discovered))
         self.assertEqual(receipt.get("formatted_file_count"), len(discovered))
-        self.assertEqual(
-            receipt.get("discovered_files_sha256"),
-            check_fmt.compute_discovered_files_sha256(discovered),
-        )
+        self.assertEqual(receipt.get("discovered_files_sha256"), check_fmt.compute_discovered_files_sha256(discovered))
         if metadata_path is not None and receipt.get("metadata_path") is not None:
-            self.assertEqual(
-                Path(str(receipt["metadata_path"])).resolve(),
-                metadata_path.resolve(),
-            )
+            self.assertEqual(Path(str(receipt["metadata_path"])).resolve(), metadata_path.resolve())
 
     def _run_check_fmt_main(self, argv: list[str]) -> tuple[int, str, str]:
         stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
@@ -320,14 +308,8 @@ class CheckFmtUnitTests(unittest.TestCase):
 
     def test_lpt_bucket_balancing(self) -> None:
         files_with_sizes = [
-            ("a.rs", 100),
-            ("b.rs", 90),
-            ("c.rs", 80),
-            ("d.rs", 70),
-            ("e.rs", 60),
-            ("f.rs", 50),
-            ("g.rs", 40),
-            ("h.rs", 30),
+            ("a.rs", 100), ("b.rs", 90), ("c.rs", 80), ("d.rs", 70),
+            ("e.rs", 60), ("f.rs", 50), ("g.rs", 40), ("h.rs", 30),
         ]
         buckets = check_fmt.balance_buckets(files_with_sizes, bucket_count=4)
         self.assertEqual(len(buckets), 4)
@@ -335,35 +317,20 @@ class CheckFmtUnitTests(unittest.TestCase):
         size_lookup = dict(files_with_sizes)
         loads = [sum(size_lookup[p] for p in bucket) for bucket in buckets]
         self.assertEqual(loads, [130, 130, 130, 130])
-        self.assertEqual(
-            sorted(p for bucket in buckets for p in bucket),
-            sorted(size_lookup),
-        )
+        self.assertEqual(sorted(p for bucket in buckets for p in bucket), sorted(size_lookup))
 
     def test_command_line_chunking_respects_24000_char_limit(self) -> None:
-        base_cmd = [
-            "rustfmt",
-            "--edition",
-            "2021",
-            "--check",
-            "--config",
-            "skip_children=true",
-        ]
+        base_cmd = ["rustfmt", "--edition", "2021", "--check", "--config", "skip_children=true"]
         files = [
             f"crates/example-crate/src/module_{idx:04d}/very_long_submodule_filename_{idx:04d}.rs"
             for idx in range(500)
         ]
-        chunks = check_fmt.chunk_bucket(
-            base_cmd, files, max_cmd_chars=check_fmt.DEFAULT_MAX_CMD_CHARS
-        )
+        chunks = check_fmt.chunk_bucket(base_cmd, files, max_cmd_chars=check_fmt.DEFAULT_MAX_CMD_CHARS)
         self.assertGreater(len(chunks), 1)
         self.assertEqual([p for chunk in chunks for p in chunk], files)
         for chunk in chunks:
             cmd = base_cmd + chunk
-            self.assertLessEqual(
-                check_fmt.estimate_command_length(cmd),
-                check_fmt.DEFAULT_MAX_CMD_CHARS,
-            )
+            self.assertLessEqual(check_fmt.estimate_command_length(cmd), check_fmt.DEFAULT_MAX_CMD_CHARS)
 
     def test_multi_edition_grouping_and_target_skip(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -390,15 +357,9 @@ class CheckFmtUnitTests(unittest.TestCase):
             ]
             grouped = check_fmt.discover_rust_files(root, members)
             self.assertEqual(sorted(grouped.keys()), ["2018", "2021", "2024"])
-            self.assertEqual(
-                [p for p, _ in grouped["2018"]], ["crates/alpha/src/lib.rs"]
-            )
-            self.assertEqual(
-                [p for p, _ in grouped["2021"]], ["crates/beta/src/lib.rs"]
-            )
-            self.assertEqual(
-                [p for p, _ in grouped["2024"]], ["crates/gamma/src/lib.rs"]
-            )
+            self.assertEqual([p for p, _ in grouped["2018"]], ["crates/alpha/src/lib.rs"])
+            self.assertEqual([p for p, _ in grouped["2021"]], ["crates/beta/src/lib.rs"])
+            self.assertEqual([p for p, _ in grouped["2024"]], ["crates/gamma/src/lib.rs"])
 
             commands = check_fmt.build_rustfmt_commands(grouped, workers=4)
             editions = [cmd[cmd.index("--edition") + 1] for cmd in commands]
@@ -506,22 +467,14 @@ class CheckFmtUnitTests(unittest.TestCase):
         self.assertEqual([p for p, _ in files_by_edition["2024"]], [target])
 
         rc, stdout, stderr = self._run_check_fmt_main(
-            [
-                "--workspace-root",
-                str(REPO_ROOT),
-                "--metadata-path",
-                str(meta_file),
-                target,
-            ]
+            ["--workspace-root", str(REPO_ROOT), "--metadata-path", str(meta_file), target]
         )
         self.assertEqual(rc, 0, stdout + stderr)
 
     def test_metadata_path_matches_live_workspace_discovery(self) -> None:
         _, _, meta_file = self._get_cached_workspace()
         live_root, live_members = check_fmt.load_workspace_packages(REPO_ROOT)
-        pre_root, pre_members = check_fmt.load_workspace_packages(
-            REPO_ROOT, metadata_path=meta_file
-        )
+        pre_root, pre_members = check_fmt.load_workspace_packages(REPO_ROOT, metadata_path=meta_file)
         self.assertEqual(pre_root, live_root)
         self.assertEqual(
             sorted(pre_members, key=lambda m: (m.name, m.directory.as_posix())),
@@ -529,13 +482,7 @@ class CheckFmtUnitTests(unittest.TestCase):
         )
 
         rc, stdout, stderr = self._run_check_fmt_main(
-            [
-                "--workspace-root",
-                str(REPO_ROOT),
-                "--metadata-path",
-                str(meta_file),
-                "crates/pqvcs-build-firewall/src/lib.rs",
-            ]
+            ["--workspace-root", str(REPO_ROOT), "--metadata-path", str(meta_file), "crates/pqvcs-build-firewall/src/lib.rs"]
         )
         self.assertEqual(rc, 0, stdout + stderr)
 
@@ -608,15 +555,8 @@ class CheckFmtUnitTests(unittest.TestCase):
                 root, Path(tmpdir) / "cargo-metadata.json", include_deps=True
             )
             parity_argv = [
-                "--workspace-root",
-                str(root),
-                "--metadata-path",
-                str(meta_file),
-                "--workers",
-                "2",
-                "--verify-parity",
-                "--parity-receipt",
-                str(receipt_path),
+                "--workspace-root", str(root), "--metadata-path", str(meta_file),
+                "--workers", "2", "--verify-parity", "--parity-receipt", str(receipt_path),
             ]
 
             # 1. Clean workspace passes and writes a valid receipt.
@@ -625,37 +565,22 @@ class CheckFmtUnitTests(unittest.TestCase):
             self.assertEqual(stdout, "")
             self.assertTrue(receipt_path.is_file())
             self._validate_parity_receipt(
-                receipt_path,
-                workspace_root=root,
-                member_names={"crate-a", "crate-b"},
-                local_packages={"crate-a", "crate-b"},
-                discovered={
-                    "crate-a/src/lib.rs",
-                    "crate-a/src/sub.rs",
-                    "crate-b/src/lib.rs",
-                },
+                receipt_path, workspace_root=root,
+                member_names={"crate-a", "crate-b"}, local_packages={"crate-a", "crate-b"},
+                discovered={"crate-a/src/lib.rs", "crate-a/src/sub.rs", "crate-b/src/lib.rs"},
                 metadata_path=meta_file,
             )
 
             # 2. Unformatted file fails closed and does not leave a stale receipt.
-            (root / "crate-b" / "src" / "lib.rs").write_text(
-                "pub fn   other()->u32{7}\n",
-                encoding="utf-8",
-            )
+            (root / "crate-b" / "src" / "lib.rs").write_text("pub fn   other()->u32{7}\n", encoding="utf-8")
             rc_diff, stdout, _ = self._run_check_fmt_main(parity_argv)
             self.assertNotEqual(rc_diff, 0)
             self.assertIn("Diff in", stdout)
             self.assertFalse(receipt_path.exists())
 
             # 3. Orphaned .rs file outside any Cargo target root fails parity and writes no receipt.
-            (root / "crate-b" / "src" / "lib.rs").write_text(
-                "pub fn other() -> u32 {\n    7\n}\n",
-                encoding="utf-8",
-            )
-            (root / "crate-b" / "src" / "orphan.rs").write_text(
-                "pub fn orphan() {}\n",
-                encoding="utf-8",
-            )
+            (root / "crate-b" / "src" / "lib.rs").write_text("pub fn other() -> u32 {\n    7\n}\n", encoding="utf-8")
+            (root / "crate-b" / "src" / "orphan.rs").write_text("pub fn orphan() {}\n", encoding="utf-8")
             rc_orphan, _, stderr = self._run_check_fmt_main(parity_argv)
             self.assertNotEqual(rc_orphan, 0)
             self.assertIn("extra in check_fmt", stderr)
@@ -668,49 +593,27 @@ class CheckFmtUnitTests(unittest.TestCase):
             missing = root / "missing-receipt.json"
             with self.assertRaises(AssertionError):
                 self._validate_parity_receipt(
-                    missing,
-                    workspace_root=root,
-                    member_names={"a"},
-                    local_packages={"a"},
-                    discovered={"a/src/lib.rs"},
-                    metadata_path=None,
+                    missing, workspace_root=root, member_names={"a"},
+                    local_packages={"a"}, discovered={"a/src/lib.rs"}, metadata_path=None,
                 )
 
             bad_hash = root / "bad-hash.json"
             bad_hash.write_text(
-                json.dumps(
-                    {
-                        "schema_version": check_fmt.PARITY_RECEIPT_SCHEMA_VERSION,
-                        "status": "ok",
-                        "workspace_root": str(root.resolve()),
-                        "metadata_path": None,
-                        "member_count": 1,
-                        "local_package_count": 1,
-                        "target_root_count": 1,
-                        "discovered_file_count": 1,
-                        "formatted_file_count": 1,
-                        "discovered_files_sha256": "0" * 64,
-                    }
-                ),
+                json.dumps({
+                    "schema_version": check_fmt.PARITY_RECEIPT_SCHEMA_VERSION,
+                    "status": "ok", "workspace_root": str(root.resolve()), "metadata_path": None,
+                    "member_count": 1, "local_package_count": 1, "target_root_count": 1,
+                    "discovered_file_count": 1, "formatted_file_count": 1, "discovered_files_sha256": "0" * 64,
+                }),
                 encoding="utf-8",
             )
             with self.assertRaises(AssertionError):
                 self._validate_parity_receipt(
-                    bad_hash,
-                    workspace_root=root,
-                    member_names={"a"},
-                    local_packages={"a"},
-                    discovered={"a/src/lib.rs"},
-                    metadata_path=None,
+                    bad_hash, workspace_root=root, member_names={"a"},
+                    local_packages={"a"}, discovered={"a/src/lib.rs"}, metadata_path=None,
                 )
 
-            with mock.patch.dict(
-                os.environ,
-                {
-                    ENV_FMT_PARITY_RECEIPT: str(missing),
-                    ENV_FMT_PARITY_RC_PATH: "",
-                },
-            ):
+            with mock.patch.dict(os.environ, {ENV_FMT_PARITY_RECEIPT: str(missing), ENV_FMT_PARITY_RC_PATH: ""}):
                 with self.assertRaises(AssertionError):
                     self.test_workspace_discovery_matches_cargo_fmt_verbose_1_to_1()
 
@@ -964,6 +867,91 @@ class CheckFmtUnitTests(unittest.TestCase):
         self.assertGreater(weighted[cli_core], weighted[backend])
         self.assertGreater(weighted[backend], (REPO_ROOT / backend).stat().st_size)
         self.assertGreater(weighted[fault], (REPO_ROOT / fault).stat().st_size)
+
+    def test_build_commands_sort_chunks_by_descending_weight_and_edition(self) -> None:
+        files_by_ed = {
+            "2024": [
+                ("crates/pkg/src/heavy_a.rs", 10_000),
+                ("crates/pkg/src/heavy_b.rs", 9_000),
+                ("crates/pkg/src/light_c.rs", 100),
+                ("crates/pkg/src/light_d.rs", 50),
+            ],
+            "2021": [("crates/legacy/src/tie.rs", 100)],
+        }
+        weights = {p: sz for es in files_by_ed.values() for p, sz in es}
+        cmds = check_fmt.build_rustfmt_commands(files_by_ed, workers=2, max_cmd_chars=95, rustfmt_bin="rustfmt")
+        self.assertEqual(len(cmds), 5)
+        chunk_keys = [(sum(weights[p] for p in cmd[6:]), cmd[2], cmd[6]) for cmd in cmds]
+        self.assertEqual(
+            chunk_keys,
+            [
+                (10_000, "2024", "crates/pkg/src/heavy_a.rs"),
+                (9_000, "2024", "crates/pkg/src/heavy_b.rs"),
+                (100, "2021", "crates/legacy/src/tie.rs"),
+                (100, "2024", "crates/pkg/src/light_c.rs"),
+                (50, "2024", "crates/pkg/src/light_d.rs"),
+            ],
+        )
+        parity_cmds = check_fmt.build_parity_rustfmt_commands(files_by_ed, workers=2, max_cmd_chars=80, rustfmt_bin="rustfmt")
+        self.assertEqual(len(parity_cmds), 5)
+        self.assertEqual([(sum(weights[p] for p in cmd[5:]), cmd[2], cmd[5]) for cmd in parity_cmds], chunk_keys)
+
+    def test_default_max_cmd_chars_is_platform_aware(self) -> None:
+        self.assertEqual(check_fmt.DEFAULT_MAX_CMD_CHARS, 24_000)
+        self.assertEqual(check_fmt.POSIX_MAX_CMD_CHARS, 128_000)
+        long_files = [(f"crates/example-crate/src/module_{i:04d}/long_file_{i:04d}.rs", 100) for i in range(450)]
+        with mock.patch.object(check_fmt.os, "name", "nt"):
+            self.assertEqual(check_fmt.default_max_cmd_chars(), 24_000)
+            self.assertGreater(len(check_fmt.build_rustfmt_commands({"2024": long_files}, workers=1, rustfmt_bin="rustfmt")), 1)
+            self.assertGreater(len(check_fmt.build_parity_rustfmt_commands({"2024": long_files}, workers=1, rustfmt_bin="rustfmt")), 1)
+        with mock.patch.object(check_fmt.os, "name", "posix"):
+            self.assertEqual(check_fmt.default_max_cmd_chars(), 128_000)
+            self.assertEqual(len(check_fmt.build_rustfmt_commands({"2024": long_files}, workers=1, rustfmt_bin="rustfmt")), 1)
+            self.assertEqual(len(check_fmt.build_parity_rustfmt_commands({"2024": long_files}, workers=1, rustfmt_bin="rustfmt")), 1)
+        with mock.patch.object(check_fmt, "default_max_cmd_chars", return_value=24_000):
+            self.assertEqual(check_fmt.parse_args([]).max_cmd_chars, 24_000)
+        with mock.patch.object(check_fmt, "default_max_cmd_chars", return_value=128_000):
+            self.assertEqual(check_fmt.parse_args([]).max_cmd_chars, 128_000)
+
+    def test_weight_target_roots_path_attrs_and_balanced_buckets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            base = "crates/multi/tests/integration"
+            fixtures = {
+                f"{base}/alpha.rs": ("mod alpha_only;\n", 10),
+                f"{base}/beta.rs": (
+                    '#[path = "custom/special.rs"] mod special;\n'
+                    '#[path = "alt.rs"]\n#[cfg(unix)]\npub mod alt;\n'
+                    '#[path = "../shared/helper.rs"]\nmod helper;\n'
+                    '#[path = "ignored.rs"]\nfn not_a_mod() {}\nmod plain;\n',
+                    20,
+                ),
+                f"{base}/alpha_only.rs": ("pub fn a() {}\n", 2_000),
+                f"{base}/custom/special.rs": ("mod child;\n", 500),
+                f"{base}/custom/child.rs": ("pub fn c() {}\n", 400),
+                f"{base}/custom/special/sub.rs": ("pub fn s() {}\n", 300),
+                f"{base}/alt.rs": ("pub fn alt() {}\n", 250),
+                f"{base}/alt/sub.rs": ("pub fn alt_sub() {}\n", 150),
+                "crates/multi/tests/shared/helper.rs": ("pub fn h() {}\n", 200),
+                "crates/multi/tests/shared/nested.rs": ("pub fn n() {}\n", 100),
+                f"{base}/plain.rs": ("pub fn p() {}\n", 120),
+                f"{base}/ignored.rs": ("pub fn i() {}\n", 50),
+            }
+            for rel, (content, _sz) in fixtures.items():
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(content, encoding="utf-8")
+
+            roots_by_ed = {"2024": [f"{base}/alpha.rs", f"{base}/beta.rs"]}
+            files_by_ed = {"2024": sorted((rel, sz) for rel, (_c, sz) in fixtures.items())}
+            weighted_entries = check_fmt.weight_target_roots(roots_by_ed, files_by_ed, workspace_root=root)["2024"]
+            weighted = dict(weighted_entries)
+            self.assertEqual(weighted[f"{base}/alpha.rs"], 10 + 2_000 + 50)
+            self.assertEqual(weighted[f"{base}/beta.rs"], 20 + 500 + 400 + 300 + 250 + 150 + 200 + 100 + 120)
+            buckets = check_fmt.balance_buckets(weighted_entries, bucket_count=2)
+            self.assertEqual(sorted(len(b) for b in buckets), [1, 1])
+            fallback = dict(check_fmt.weight_target_roots(roots_by_ed, files_by_ed)["2024"])
+            self.assertEqual(fallback[f"{base}/beta.rs"], 20)
 
 
 if __name__ == "__main__":

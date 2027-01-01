@@ -36,6 +36,9 @@ const ALL_VIEW_IDS = [
 ] as const;
 
 const REPO_DEPENDENT_COMMANDS = [
+  "ordinality.init",
+  "ordinality.clone",
+  "ordinality.checkCli",
   "ordinality.blameActiveFile",
   "ordinality.save",
   "ordinality.describe",
@@ -78,15 +81,43 @@ const REPO_DEPENDENT_COMMANDS = [
   "ordinality.prViewDetails",
 ] as const;
 
-test("package.json contributes viewsWelcome for all eight views in Restricted Mode and missing-repo states", () => {
+test("package.json contributes viewsWelcome for all nine views in Restricted Mode and missing-repo states, plus onboarding commands and walkthrough", () => {
   const pkg = JSON.parse(fs.readFileSync(PACKAGE_JSON_PATH, "utf8")) as {
+    activationEvents?: string[];
     contributes?: {
+      commands?: Array<{ command: string; title: string }>;
       views?: { ordinality?: Array<{ id: string }> };
       viewsWelcome?: Array<{ view: string; contents: string; when?: string }>;
+      walkthroughs?: Array<{
+        id: string;
+        title: string;
+        steps: Array<{
+          id: string;
+          title: string;
+          description: string;
+          completionEvents?: string[];
+        }>;
+      }>;
     };
   };
   const viewIds = (pkg.contributes?.views?.ordinality ?? []).map((v) => v.id);
   assert.deepEqual(viewIds, [...ALL_VIEW_IDS]);
+
+  const activationEvents = new Set(pkg.activationEvents ?? []);
+  const commandIds = new Set(
+    (pkg.contributes?.commands ?? []).map((c) => c.command)
+  );
+  for (const cmd of [
+    "ordinality.init",
+    "ordinality.clone",
+    "ordinality.checkCli",
+  ]) {
+    assert.ok(commandIds.has(cmd), `missing ${cmd} in contributes.commands`);
+    assert.ok(
+      activationEvents.has(`onCommand:${cmd}`),
+      `missing onCommand:${cmd} in activationEvents`
+    );
+  }
 
   const welcome = pkg.contributes?.viewsWelcome ?? [];
   for (const viewId of ALL_VIEW_IDS) {
@@ -113,7 +144,42 @@ test("package.json contributes viewsWelcome for all eight views in Restricted Mo
       `missing isWorkspaceTrusted && !ordinality.hasRepo viewsWelcome entry for ${viewId}`
     );
     assert.match(noRepo.contents, /\.ord/);
+    const lines = noRepo.contents.split("\n");
+    assert.ok(
+      lines.some((line) => /^\[Initialize Repository\]\(command:ordinality\.init\)$/.test(line)),
+      `${viewId} welcome must include standalone Initialize Repository button link`
+    );
+    assert.ok(
+      lines.some((line) => /^\[Clone Repository\]\(command:ordinality\.clone\)$/.test(line)),
+      `${viewId} welcome must include standalone Clone Repository button link`
+    );
+    assert.ok(
+      lines.some((line) =>
+        /^\[Open Getting Started Walkthrough\]\(command:workbench\.action\.openWalkthrough\?/.test(
+          line
+        )
+      ),
+      `${viewId} welcome must include standalone Open Getting Started Walkthrough button link`
+    );
   }
+
+  const walkthrough = (pkg.contributes?.walkthroughs ?? []).find(
+    (w) => w.id === "ordinality.gettingStarted"
+  );
+  assert.ok(walkthrough, "missing ordinality.gettingStarted walkthrough");
+  assert.ok(walkthrough.steps.length >= 3);
+  assert.ok(
+    walkthrough.steps.some((step) =>
+      (step.completionEvents ?? []).includes("onContext:ordinality.hasRepo")
+    ),
+    "walkthrough must mark repository step complete on onContext:ordinality.hasRepo"
+  );
+  assert.ok(
+    walkthrough.steps.some((step) =>
+      (step.completionEvents ?? []).includes("onView:ordinality.status")
+    ),
+    "walkthrough must include working copy inspection step"
+  );
 });
 
 test("untrusted workspace shows Restricted Mode notification with Manage Workspace Trust button and never spawns ord across all repository commands", async () => {

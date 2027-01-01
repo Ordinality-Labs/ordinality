@@ -8,6 +8,7 @@ use std::process::Command;
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use pqvcs_kernel::crypto::Profile;
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::Security::Authorization::SE_FILE_OBJECT;
 use windows_sys::Win32::Security::{
@@ -26,6 +27,7 @@ use super::{
     create_private_file, current_process_sid, LocalBuf, ProcessOwnerSids, Sid,
 };
 use crate::error::KeyStoreError;
+use crate::{Created, KeyStore};
 
 struct TestDir(PathBuf);
 
@@ -317,4 +319,183 @@ fn read_only_check_leaves_advapi32_write_api_uninitialized() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+fn create_dir_junction(link: &Path, target: &Path) {
+    let output = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .expect("spawn cmd mklink /J");
+    assert!(
+        output.status.success(),
+        "mklink /J failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn keystore_load_returns_none_for_missing_dir_and_missing_entry() {
+    let dir = TestDir::new("missing");
+
+    let missing_dir_store = KeyStore::file(dir.0.join("does-not-exist"));
+    assert!(
+        missing_dir_store.load("device-key").unwrap().is_none(),
+        "load on missing directory must return Ok(None)"
+    );
+    assert!(
+        missing_dir_store
+            .load_metadata("device-key")
+            .unwrap()
+            .is_none(),
+        "load_metadata on missing directory must return Ok(None)"
+    );
+
+    let existing_dir_store = KeyStore::file(&dir.0);
+    assert!(
+        existing_dir_store.load("missing-key").unwrap().is_none(),
+        "load on missing entry must return Ok(None)"
+    );
+    assert!(
+        existing_dir_store
+            .load_metadata("missing-key")
+            .unwrap()
+            .is_none(),
+        "load_metadata on missing entry must return Ok(None)"
+    );
+}
+
+#[test]
+fn keystore_load_and_load_metadata_read_valid_key() {
+    let dir = TestDir::new("valid-load");
+    let store = KeyStore::file(&dir.0);
+
+    let (created_key, created) = store
+        .load_or_create("valid-key", Profile::Default)
+        .expect("load_or_create creates a new key");
+    assert_eq!(created, Created::New);
+
+    let loaded = store
+        .load("valid-key")
+        .expect("load succeeds")
+        .expect("valid key exists");
+    assert_eq!(loaded.key_id(), created_key.key_id());
+    assert_eq!(loaded.alg(), created_key.alg());
+
+    let (meta_id, meta_alg) = store
+        .load_metadata("valid-key")
+        .expect("load_metadata succeeds")
+        .expect("valid key metadata exists");
+    assert_eq!(meta_id, created_key.key_id());
+    assert_eq!(meta_alg, created_key.alg());
+}
+
+#[test]
+fn keystore_load_rejects_directory_junction_and_symlink_with_io_error() {
+    let dir = TestDir::new("dir-reparse");
+    let real_dir = dir.0.join("real");
+    fs::create_dir_all(&real_dir).unwrap();
+    let real_store = KeyStore::file(&real_dir);
+    let _ = real_store
+        .load_or_create("device-key", Profile::Default)
+        .expect("create key in real dir");
+
+    // A non-file entry inside `real_dir` exercises the non-NotFound error path
+    // in `read_optional_private_entry`, which must still surface `Io` for the
+    // junctioned directory rather than `Unreadable` for the entry.
+    fs::create_dir_all(real_dir.join("subdir-entry")).unwrap();
+
+    let junction_dir = dir.0.join("junction");
+    create_dir_junction(&junction_dir, &real_dir);
+    let junction_store = KeyStore::file(&junction_dir);
+
+    for entry in ["device-key", "subdir-entry"] {
+        let err = junction_store.load(entry).unwrap_err();
+        assert!(
+            matches!(err, KeyStoreError::Io { path: ref p, .. } if *p == junction_dir),
+            "load({entry}) through directory junction must return Io for junction dir, got {err:?}"
+        );
+        let err = junction_store.load_metadata(entry).unwrap_err();
+        assert!(
+            matches!(err, KeyStoreError::Io { path: ref p, .. } if *p == junction_dir),
+            "load_metadata({entry}) through directory junction must return Io for junction dir, got {err:?}"
+        );
+    }
+
+    let symlink_dir = dir.0.join("symlink-dir");
+    if std::os::windows::fs::symlink_dir(&real_dir, &symlink_dir).is_ok() {
+        let symlink_store = KeyStore::file(&symlink_dir);
+        let err = symlink_store.load("device-key").unwrap_err();
+        assert!(
+            matches!(err, KeyStoreError::Io { path: ref p, .. } if *p == symlink_dir),
+            "load through directory symlink must return Io for symlink dir, got {err:?}"
+        );
+        let err = symlink_store.load_metadata("device-key").unwrap_err();
+        assert!(
+            matches!(err, KeyStoreError::Io { path: ref p, .. } if *p == symlink_dir),
+            "load_metadata through directory symlink must return Io for symlink dir, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn keystore_load_rejects_file_reparse_point_with_unreadable() {
+    let dir = TestDir::new("file-reparse");
+    let target_dir = dir.0.join("target");
+    let store_dir = dir.0.join("store");
+    fs::create_dir_all(&target_dir).unwrap();
+    fs::create_dir_all(&store_dir).unwrap();
+
+    let target_store = KeyStore::file(&target_dir);
+    let _ = target_store
+        .load_or_create("real-key", Profile::Default)
+        .expect("create target key");
+    let store = KeyStore::file(&store_dir);
+
+    // A directory junction placed at the entry path is always creatable
+    // without symlink privilege and must be rejected as Unreadable.
+    let entry_junction = store_dir.join("junction-entry");
+    create_dir_junction(&entry_junction, &target_dir);
+    let err = store.load("junction-entry").unwrap_err();
+    assert!(
+        matches!(err, KeyStoreError::Unreadable { ref entry, .. } if entry == "junction-entry"),
+        "expected Unreadable for junction entry, got {err:?}"
+    );
+    let err = store.load_metadata("junction-entry").unwrap_err();
+    assert!(
+        matches!(err, KeyStoreError::Unreadable { ref entry, .. } if entry == "junction-entry"),
+        "expected Unreadable from load_metadata for junction entry, got {err:?}"
+    );
+
+    // File symlinks (both valid-target and dangling) require SeCreateSymbolicLinkPrivilege
+    // or Developer Mode; when available, verify both are rejected as Unreadable.
+    let file_link = store_dir.join("file-link");
+    if std::os::windows::fs::symlink_file(target_store.path("real-key"), &file_link).is_ok() {
+        let err = store.load("file-link").unwrap_err();
+        assert!(
+            matches!(err, KeyStoreError::Unreadable { ref entry, .. } if entry == "file-link"),
+            "expected Unreadable for file symlink, got {err:?}"
+        );
+        let err = store.load_metadata("file-link").unwrap_err();
+        assert!(
+            matches!(err, KeyStoreError::Unreadable { ref entry, .. } if entry == "file-link"),
+            "expected Unreadable from load_metadata for file symlink, got {err:?}"
+        );
+
+        let dangling_link = store_dir.join("dangling-link");
+        std::os::windows::fs::symlink_file(target_dir.join("missing"), &dangling_link)
+            .expect("create dangling file symlink");
+        let err = store.load("dangling-link").unwrap_err();
+        assert!(
+            matches!(err, KeyStoreError::Unreadable { ref entry, .. } if entry == "dangling-link"),
+            "expected Unreadable for dangling file symlink, got {err:?}"
+        );
+        let err = store.load_metadata("dangling-link").unwrap_err();
+        assert!(
+            matches!(err, KeyStoreError::Unreadable { ref entry, .. } if entry == "dangling-link"),
+            "expected Unreadable from load_metadata for dangling file symlink, got {err:?}"
+        );
+    }
 }

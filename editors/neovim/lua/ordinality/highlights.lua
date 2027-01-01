@@ -21,6 +21,12 @@ M.groups = {
   OrdinalitySigner = { default = true, link = "Type" },
   OrdinalityDim = { default = true, link = "Comment" },
   OrdinalityKey = { default = true, link = "SpecialKey" },
+  OrdinalityProvenanceTrusted = { default = true, link = "DiagnosticOk" },
+  OrdinalityProvenanceAgent = { default = true, link = "DiagnosticInfo" },
+  OrdinalityProvenanceUntrusted = { default = true, link = "DiagnosticWarn" },
+  OrdinalityProvenanceRevoked = { default = true, link = "DiagnosticError" },
+  OrdinalityProvenanceWorkingCopy = { default = true, link = "OrdinalityWorkingCopy" },
+  OrdinalityProvenanceUnknown = { default = true, link = "OrdinalityDim" },
 }
 
 --- Define all default linkable `Ordinality*` highlight groups.

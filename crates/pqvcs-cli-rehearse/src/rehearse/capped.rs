@@ -15,6 +15,27 @@ use crate::wc::overlay::ScanOverlayStore;
 /// Default cap on new object bytes held in memory (1 GiB).
 pub const DEFAULT_CAP_BYTES: u64 = 1 << 30;
 
+/// Returns the effective rehearsal overlay byte cap.
+///
+/// In debug/test builds, `ORD_TEST_OVERLAY_CAP_BYTES` may override the byte cap
+/// (via thread-local `test_env`) so integration tests can exercise overlay-cap
+/// exhaustion without writing multi-megabyte fixture blobs. Release builds
+/// ignore the variable and always return `cap_bytes` unchanged.
+#[cfg(any(test, debug_assertions))]
+pub(crate) fn effective_cap_bytes(cap_bytes: u64) -> u64 {
+    pqvcs_cli_core::env::var("ORD_TEST_OVERLAY_CAP_BYTES")
+        .ok()
+        .and_then(|raw| raw.parse::<u64>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(cap_bytes)
+}
+
+/// Returns `cap_bytes` unchanged in release builds.
+#[cfg(not(any(test, debug_assertions)))]
+pub(crate) const fn effective_cap_bytes(cap_bytes: u64) -> u64 {
+    cap_bytes
+}
+
 const CAP_MESSAGE: &str = "rehearsal overlay cap reached";
 
 /// Counts each distinct new object once and refuses writes past the cap.

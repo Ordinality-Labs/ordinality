@@ -16,14 +16,15 @@ use pqvcs_server_hosted::hosted_archive::{
 use pqvcs_server_hosted::hosted_scope::{
     HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
 };
-use pqvcs_server_proofs::change_proof::{
-    canonical_envelope_prefix, decode, encode, evaluate, publication_digest, sha384, PccValue,
-    ProofEnvelope, ProofVerdict, RecordKind,
-};
+use pqvcs_server_proofs::change_proof::{decode, evaluate, sha384, ProofEnvelope, ProofVerdict};
 use pqvcs_server_sim::{SimArchiveOperation, SimArchiveStore};
 use pqvcs_server_sim_test_support::m6_signed_proof::{
-    forge_zeroed_expired_proof, scope_from_proof, signed_agent_proof_for_scope, SignedM6Proof,
-    POSITIVE_PROOF,
+    forge_zeroed_expired_proof, scope_from_proof, signed_agent_proof_for_scope,
+    signed_agent_proof_with_alpha_beta_scopes, SignedM6Proof, POSITIVE_PROOF,
+};
+use pqvcs_server_sim_test_support::m6_signed_proof_cache::{
+    default_alpha_proof_cache_key, derive_distinct_proof_bytes, load_or_build_distinct_proof_in,
+    m6_cache_dir, CachedSignedM6Proof,
 };
 use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedScope, RetentionTerms, TransferChoices,
@@ -52,14 +53,11 @@ fn proof_scope(team_id: [u8; 16]) -> HostedScope {
 }
 
 fn alpha_scope() -> HostedScope {
-    static ALPHA: LazyLock<HostedScope> = LazyLock::new(|| proof_scope([1; 16]));
-    ALPHA.clone()
+    cached_signed_proof_bundle().alpha_scope.clone()
 }
 
 fn beta_scope() -> HostedScope {
-    static BETA: LazyLock<HostedScope> =
-        LazyLock::new(|| pqvcs_server_sim_test_support::hosted::beta_scope(POSITIVE_PROOF));
-    BETA.clone()
+    cached_signed_proof_bundle().beta_scope.clone()
 }
 
 fn preview(scope: &HostedScope) -> EnrollmentPreview {
@@ -160,12 +158,21 @@ impl Fixture {
     }
 }
 
-fn cached_signed_proof() -> &'static SignedM6Proof {
-    static SIGNED: LazyLock<SignedM6Proof> = LazyLock::new(|| {
-        let alpha = alpha_scope();
-        signed_agent_proof_for_scope(&alpha, 1_000, FIXTURE_RETENTION_MS + 10_000_000)
+fn cached_signed_proof_bundle() -> &'static CachedSignedM6Proof {
+    static BUNDLE: LazyLock<CachedSignedM6Proof> = LazyLock::new(|| {
+        signed_agent_proof_with_alpha_beta_scopes(1_000, FIXTURE_RETENTION_MS + 10_000_000)
     });
-    &SIGNED
+    &BUNDLE
+}
+
+fn cached_signed_proof() -> &'static SignedM6Proof {
+    &cached_signed_proof_bundle().signed
+}
+
+fn cached_signed_proof_key() -> &'static str {
+    static KEY: LazyLock<String> =
+        LazyLock::new(|| default_alpha_proof_cache_key(1_000, FIXTURE_RETENTION_MS + 10_000_000));
+    KEY.as_str()
 }
 
 pub(crate) fn m6_fixture() -> Fixture {
@@ -1355,52 +1362,22 @@ fn distinct_proof_bytes(base: &[u8], seed: u32) -> Vec<u8> {
     static DISTINCT_CACHE: LazyLock<Mutex<BTreeMap<u32, Vec<u8>>>> =
         LazyLock::new(|| Mutex::new(BTreeMap::new()));
     if is_cached_base {
-        let guard = DISTINCT_CACHE.lock().expect("distinct proof cache lock");
-        if let Some(cached) = guard.get(&seed) {
+        if let Some(cached) = DISTINCT_CACHE.lock().expect("distinct lock").get(&seed) {
             return cached.clone();
         }
+        let bytes = load_or_build_distinct_proof_in(
+            &m6_cache_dir(),
+            cached_signed_proof_key(),
+            seed,
+            || derive_distinct_proof_bytes(cached_signed_proof_envelope().clone(), seed),
+        );
+        DISTINCT_CACHE
+            .lock()
+            .expect("distinct lock")
+            .insert(seed, bytes.clone());
+        return bytes;
     }
-
-    let mut envelope = if is_cached_base {
-        cached_signed_proof_envelope().clone()
-    } else {
-        decode(base).expect("signed fixture decodes")
-    };
-    let publication = envelope
-        .records
-        .iter_mut()
-        .find(|record| record.kind == RecordKind::Publication)
-        .expect("publication record");
-    let mut marker = [0x42u8; 32];
-    marker[..4].copy_from_slice(&seed.to_be_bytes());
-    for field in &mut publication.fields {
-        if field.id == 4 {
-            field.value = PccValue::Bytes(marker.to_vec());
-        }
-    }
-    let digest = publication_digest(publication).expect("recomputed publication digest");
-    for field in &mut publication.fields {
-        if field.id == 14 {
-            field.value = PccValue::Bytes(digest.to_vec());
-        }
-    }
-    let transport_digest = sha384(&canonical_envelope_prefix(&envelope).expect("canonical prefix"));
-    let result = envelope
-        .records
-        .iter_mut()
-        .find(|record| record.kind == RecordKind::Result)
-        .expect("result record");
-    for field in &mut result.fields {
-        if field.id == 6 {
-            field.value = PccValue::Bytes(transport_digest.to_vec());
-        }
-    }
-    let bytes = encode(&envelope).expect("distinct fixture encodes");
-    if is_cached_base {
-        let mut guard = DISTINCT_CACHE.lock().expect("distinct proof cache lock");
-        guard.insert(seed, bytes.clone());
-    }
-    bytes
+    derive_distinct_proof_bytes(decode(base).expect("signed fixture decodes"), seed)
 }
 
 fn distinct_proof_input(base: &SignedM6Proof, scope: &HostedScope, seed: u32) -> ProofSetInput {

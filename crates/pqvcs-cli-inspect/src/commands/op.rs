@@ -40,6 +40,12 @@ use crate::wc::tree::TreeCache;
 
 pub use super::op_abandon::OpAbandonArgs;
 
+/// Renders representative blocked `ord op abandon` error, dry-run text, and
+/// dry-run JSON outputs for offline CLI hint-guard tests.
+pub fn op_abandon_blocker_diagnostic_texts() -> [String; 3] {
+    super::op_abandon::blocker_diagnostic_texts()
+}
+
 /// Subcommands of `ord op`.
 #[derive(Debug)]
 pub enum OpCommand {

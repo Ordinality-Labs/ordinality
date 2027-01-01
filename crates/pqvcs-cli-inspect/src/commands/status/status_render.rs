@@ -1,14 +1,323 @@
 //! Human-readable rendering for `ord status`.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
 
-use super::{line, render_git_section, status_json, StatusReport};
+use pqvcs_kernel::history::View;
+
+use super::{
+    line, render_git_section, render_parked_branches, status_json, ConflictItem, GitObservation,
+    PathReason, PortabilityItem, RescueItem, StatusReport, TooLargeItem,
+};
 use crate::commands::log::prefix;
 use crate::commands::RunContext;
 use crate::display::{escape, shell_quote};
 use crate::error::CliError;
 use crate::term::{shortest_unique_prefixes, Style, CHANGE_PREFIX, HEX_PREFIX, MIN_UNIQUE_PREFIX};
+
+pub(crate) fn render_active_banners(out: &mut String, status: &StatusReport, style: Style) {
+    if let Some(bisect) = &status.bisect {
+        super::bisect::render_bisect_banner(out, bisect, style);
+    }
+    if let Some(rebase) = &status.rebase {
+        super::rebase::render_rebase_banner(out, rebase, style);
+    }
+}
+
+pub(crate) fn render_conflicts_section(
+    out: &mut String,
+    conflicts: &[ConflictItem],
+    style: Style,
+    max_items: Option<usize>,
+) {
+    if conflicts.is_empty() {
+        return;
+    }
+    line(out, &style.conflict("conflicts:"));
+    let limit = max_items.unwrap_or(conflicts.len());
+    for item in conflicts.iter().take(limit) {
+        let kind_desc = match item.origin {
+            Some(origin) => format!("{}, {origin}", item.kind),
+            None => item.kind.to_owned(),
+        };
+        if item.is_multi_sided {
+            line(
+                out,
+                &format!(
+                    "  {} ({kind_desc}; {} sides, {} bases)",
+                    style.conflict(&escape(&item.path)),
+                    item.sides_count,
+                    item.bases_count,
+                ),
+            );
+        } else {
+            line(
+                out,
+                &format!(
+                    "  {} ({kind_desc}; {}: {}, {}: {}, {}: {})",
+                    style.conflict(&escape(&item.path)),
+                    item.current_label,
+                    item.current_kind,
+                    item.base_label,
+                    item.base_kind,
+                    item.other_label,
+                    item.other_kind,
+                ),
+            );
+        }
+    }
+    if conflicts.len() > limit {
+        let omitted = conflicts.len().saturating_sub(limit);
+        line(out, &format!("  ... and {omitted} more conflict(s)"));
+    }
+    line(
+        out,
+        &format!(
+            "  {}",
+            style.dim(
+                "hint: run 'ord resolve --list' to inspect or 'ord resolve --take <side> <path>' to resolve"
+            )
+        ),
+    );
+}
+
+pub(crate) fn render_unmaterialized_section(
+    out: &mut String,
+    items: &[PathReason],
+    style: Style,
+    max_items: Option<usize>,
+) {
+    if items.is_empty() {
+        return;
+    }
+    line(out, &style.warning("unmaterialized paths:"));
+    let limit = max_items.unwrap_or(items.len());
+    for item in items.iter().take(limit) {
+        line(
+            out,
+            &format!("  {}: {}", escape(&item.path), escape(&item.reason)),
+        );
+    }
+    if items.len() > limit {
+        let omitted = items.len().saturating_sub(limit);
+        line(
+            out,
+            &format!("  ... and {omitted} more unmaterialized path(s)"),
+        );
+    }
+}
+
+pub(crate) fn render_pending_section(
+    out: &mut String,
+    items: &[PathReason],
+    style: Style,
+    max_items: Option<usize>,
+) {
+    if items.is_empty() {
+        return;
+    }
+    line(out, &style.warning("pending paths:"));
+    let limit = max_items.unwrap_or(items.len());
+    for item in items.iter().take(limit) {
+        line(
+            out,
+            &format!("  {}: {}", escape(&item.path), escape(&item.reason)),
+        );
+    }
+    if items.len() > limit {
+        let omitted = items.len().saturating_sub(limit);
+        line(out, &format!("  ... and {omitted} more pending path(s)"));
+    }
+}
+
+pub(crate) fn render_too_large_section(
+    out: &mut String,
+    items: &[TooLargeItem],
+    style: Style,
+    max_items: Option<usize>,
+) {
+    if items.is_empty() {
+        return;
+    }
+    line(out, &style.warning("too large to add automatically:"));
+    let limit = max_items.unwrap_or(items.len());
+    for item in items.iter().take(limit) {
+        let quoted = shell_quote(&escape(&item.path));
+        line(
+            out,
+            &format!(
+                "  {} ({} bytes); add with: ord save --include {quoted} or ord file track {quoted}",
+                escape(&item.path),
+                item.bytes,
+            ),
+        );
+    }
+    if items.len() > limit {
+        let omitted = items.len().saturating_sub(limit);
+        line(out, &format!("  ... and {omitted} more too-large path(s)"));
+    }
+}
+
+pub(crate) fn render_rescues_section(
+    out: &mut String,
+    rescues: &[RescueItem],
+    change_unique: &HashMap<String, usize>,
+    style: Style,
+    max_items: Option<usize>,
+) {
+    if rescues.is_empty() {
+        return;
+    }
+    line(out, &style.warning("rescues:"));
+    let limit = max_items.unwrap_or(rescues.len());
+    for rescue in rescues.iter().take(limit) {
+        let u = change_unique
+            .get(&rescue.change_id)
+            .copied()
+            .unwrap_or(MIN_UNIQUE_PREFIX);
+        let styled_id = style.format_unique_prefix(
+            prefix(&rescue.change_id, CHANGE_PREFIX),
+            u,
+            Style::change_id_unique,
+        );
+        line(
+            out,
+            &format!("  rescued {} files into {styled_id}", rescue.files_count),
+        );
+    }
+    if rescues.len() > limit {
+        let omitted = rescues.len().saturating_sub(limit);
+        line(out, &format!("  ... and {omitted} more rescue(s)"));
+    }
+}
+
+pub(crate) fn render_portability_section(
+    out: &mut String,
+    items: &[PortabilityItem],
+    style: Style,
+    max_items: Option<usize>,
+) {
+    if items.is_empty() {
+        return;
+    }
+    line(out, &style.warning("portability warnings:"));
+    let limit = max_items.unwrap_or(items.len());
+    for item in items.iter().take(limit) {
+        line(out, &format!("  {}: {}", escape(&item.path), item.reason));
+    }
+    if items.len() > limit {
+        let omitted = items.len().saturating_sub(limit);
+        line(
+            out,
+            &format!("  ... and {omitted} more portability warning(s)"),
+        );
+    }
+}
+
+pub(crate) fn render_warnings_section(
+    out: &mut String,
+    warnings: &[String],
+    style: Style,
+    max_items: Option<usize>,
+) {
+    if warnings.is_empty() {
+        return;
+    }
+    line(out, &style.warning("warnings:"));
+    let limit = max_items.unwrap_or(warnings.len());
+    for warning in warnings.iter().take(limit) {
+        line(out, &format!("  {}", escape(warning.as_bytes())));
+    }
+    if warnings.len() > limit {
+        let omitted = warnings.len().saturating_sub(limit);
+        line(out, &format!("  ... and {omitted} more warning(s)"));
+    }
+}
+
+pub(crate) fn render_git_alerts(
+    out: &mut String,
+    observation: &GitObservation,
+    view: &View,
+    rev_unique: &HashMap<String, usize>,
+    style: Style,
+    max_sparse: Option<usize>,
+) {
+    match observation {
+        GitObservation::Unavailable(reason) => {
+            line(out, &style.header("git:"));
+            line(
+                out,
+                &format!(
+                    "  {} {reason}; install or repair Git 2.34 or newer, then run 'ord git sync'",
+                    style.warning("bridge off:")
+                ),
+            );
+        }
+        GitObservation::OwnershipRefused(message) => {
+            line(out, &style.header("git:"));
+            line(
+                out,
+                &format!(
+                    "  {} Git refused the repository ({}); review safe.directory, then run 'ord git sync'",
+                    style.warning("bridge off:"),
+                    escape(message.trim().as_bytes())
+                ),
+            );
+        }
+        GitObservation::Active {
+            state,
+            operation,
+            sparse,
+            pending_index,
+            ..
+        } => {
+            let has_parked = view
+                .branches()
+                .iter()
+                .any(|(name, _)| name.starts_with(b"parked:"));
+            if !*pending_index && operation.is_none() && sparse.is_empty() && !has_parked {
+                return;
+            }
+            line(out, &style.header("git:"));
+            if has_parked {
+                render_parked_branches(out, state, view, rev_unique, style);
+            }
+            if *pending_index {
+                line(
+                    out,
+                    &format!(
+                        "  {} it will retry at the start of the next command",
+                        style.warning("index update: pending;")
+                    ),
+                );
+            }
+            if let Some(operation) = operation {
+                line(
+                    out,
+                    &format!(
+                        "  {}",
+                        style.warning(&format!("git {operation} in progress"))
+                    ),
+                );
+            }
+            if !sparse.is_empty() {
+                line(
+                    out,
+                    &format!("  {}", style.warning("outside Git's sparse checkout:")),
+                );
+                let limit = max_sparse.unwrap_or(sparse.len());
+                for path in sparse.iter().take(limit) {
+                    line(out, &format!("    {}", escape(path)));
+                }
+                if sparse.len() > limit {
+                    let omitted = sparse.len().saturating_sub(limit);
+                    line(out, &format!("    ... and {omitted} more path(s)"));
+                }
+            }
+        }
+    }
+}
 
 pub(super) fn render_status_text(status: &StatusReport, style: Style) -> String {
     let mut visible_changes: Vec<&str> = vec![status.working_copy.as_str()];
@@ -39,12 +348,7 @@ pub(super) fn render_status_text(status: &StatusReport, style: Style) -> String 
     let rev_unique = shortest_unique_prefixes(visible_revs, MIN_UNIQUE_PREFIX);
 
     let mut out = String::new();
-    if let Some(bisect) = &status.bisect {
-        super::bisect::render_bisect_banner(&mut out, bisect, style);
-    }
-    if let Some(rebase) = &status.rebase {
-        super::rebase::render_rebase_banner(&mut out, rebase, style);
-    }
+    render_active_banners(&mut out, status, style);
     let wc_u = change_unique
         .get(&status.working_copy)
         .copied()
@@ -93,81 +397,10 @@ pub(super) fn render_status_text(status: &StatusReport, style: Style) -> String 
             line(&mut out, &change.render(style));
         }
     }
-    if !status.conflicts.is_empty() {
-        line(&mut out, &style.conflict("conflicts:"));
-        for item in &status.conflicts {
-            let kind_desc = match item.origin {
-                Some(origin) => format!("{}, {origin}", item.kind),
-                None => item.kind.to_owned(),
-            };
-            if item.is_multi_sided {
-                line(
-                    &mut out,
-                    &format!(
-                        "  {} ({kind_desc}; {} sides, {} bases)",
-                        style.conflict(&escape(&item.path)),
-                        item.sides_count,
-                        item.bases_count,
-                    ),
-                );
-            } else {
-                line(
-                    &mut out,
-                    &format!(
-                        "  {} ({kind_desc}; {}: {}, {}: {}, {}: {})",
-                        style.conflict(&escape(&item.path)),
-                        item.current_label,
-                        item.current_kind,
-                        item.base_label,
-                        item.base_kind,
-                        item.other_label,
-                        item.other_kind,
-                    ),
-                );
-            }
-        }
-        line(
-            &mut out,
-            &format!(
-                "  {}",
-                style.dim(
-                    "hint: run 'ord resolve --list' to inspect or 'ord resolve --take <side> <path>' to resolve"
-                )
-            ),
-        );
-    }
-    if !status.unmaterialized.is_empty() {
-        line(&mut out, &style.warning("unmaterialized paths:"));
-        for item in &status.unmaterialized {
-            line(
-                &mut out,
-                &format!("  {}: {}", escape(&item.path), escape(&item.reason)),
-            );
-        }
-    }
-    if !status.pending.is_empty() {
-        line(&mut out, &style.warning("pending paths:"));
-        for item in &status.pending {
-            line(
-                &mut out,
-                &format!("  {}: {}", escape(&item.path), escape(&item.reason)),
-            );
-        }
-    }
-    if !status.too_large.is_empty() {
-        line(&mut out, &style.warning("too large to add automatically:"));
-        for item in &status.too_large {
-            let quoted = shell_quote(&escape(&item.path));
-            line(
-                &mut out,
-                &format!(
-                    "  {} ({} bytes); add with: ord save --include {quoted} or ord file track {quoted}",
-                    escape(&item.path),
-                    item.bytes,
-                ),
-            );
-        }
-    }
+    render_conflicts_section(&mut out, &status.conflicts, style, None);
+    render_unmaterialized_section(&mut out, &status.unmaterialized, style, None);
+    render_pending_section(&mut out, &status.pending, style, None);
+    render_too_large_section(&mut out, &status.too_large, style, None);
     if !status.submodules.is_empty() {
         line(&mut out, "submodules (use 'ord git submodule' to update):");
         for item in &status.submodules {
@@ -191,33 +424,8 @@ pub(super) fn render_status_text(status: &StatusReport, style: Style) -> String 
             );
         }
     }
-    if !status.rescues.is_empty() {
-        line(&mut out, &style.warning("rescues:"));
-        for rescue in &status.rescues {
-            let u = change_unique
-                .get(&rescue.change_id)
-                .copied()
-                .unwrap_or(MIN_UNIQUE_PREFIX);
-            let styled_id = style.format_unique_prefix(
-                prefix(&rescue.change_id, CHANGE_PREFIX),
-                u,
-                Style::change_id_unique,
-            );
-            line(
-                &mut out,
-                &format!("  rescued {} files into {styled_id}", rescue.files_count),
-            );
-        }
-    }
-    if !status.portability.is_empty() {
-        line(&mut out, &style.warning("portability warnings:"));
-        for item in &status.portability {
-            line(
-                &mut out,
-                &format!("  {}: {}", escape(&item.path), item.reason),
-            );
-        }
-    }
+    render_rescues_section(&mut out, &status.rescues, &change_unique, style, None);
+    render_portability_section(&mut out, &status.portability, style, None);
     out
 }
 

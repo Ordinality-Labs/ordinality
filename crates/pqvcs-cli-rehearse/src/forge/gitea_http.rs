@@ -6,14 +6,17 @@ use pqvcs_kernel::json::JsonValue as Value;
 use crate::error::CliError;
 use crate::forge::auth::ForgeAuth;
 use crate::forge::http::{
-    api_base_override, git_checkout_head_branch, json_escape, ForgeHttpClient, JsonExt,
+    api_base_override, fetch_paginated_link_array, git_checkout_head_branch, json_escape,
+    parse_link_next, parse_next_page_header, set_query_param, ForgeHttpClient, JsonExt,
+    MAX_LIST_LIMIT, MAX_PAGINATION_PAGES,
 };
+use crate::forge::http_paginate::resolve_relative_url;
 use crate::forge::{
     derive_decision_from_reviews, validate_branch_name, validate_line_number, validate_list_state,
     validate_pr_number, validate_review_path, validate_thread_id, ChangeRequestSummary,
     ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest, EditChangeRequest,
     ForgeKind, ForgeStatus, ForgeTarget, InlineComment, InlineThread, ListChangeRequestFilters,
-    MergeMethod, MergeRequestOptions, ReadyChangeRequest, ReopenChangeRequest,
+    MergeMethod, MergeOutcome, MergeRequestOptions, ReadyChangeRequest, ReopenChangeRequest,
     ResolveThreadRequest, ReviewAction, ReviewEntry, ReviewFeedback, ReviewRequest,
     SummaryFilterOptions, ThreadReplyRequest, TopLevelComment,
 };
@@ -52,15 +55,43 @@ pub(crate) fn list(
         "closed" | "merged" => "closed",
         _ => "all",
     };
-    let url = format!("{base}/pulls?state={api_state}&limit={limit}");
-    let val = ForgeHttpClient.get_json(&url, Some(auth), &[], kind.as_str())?;
-    let mut items = parse_gitea_pr_list(&val);
-    if state == "merged" {
-        items.retain(|i| i.state == "MERGED");
-    } else if state == "closed" {
-        items.retain(|i| i.state == "CLOSED");
+    let per_page = limit.clamp(1, 50);
+    let url = format!("{base}/pulls?state={api_state}&limit={per_page}&page=1");
+    let mut items = Vec::new();
+    let mut next_url = Some(url);
+    let mut pages = 0usize;
+    while let Some(page_url) = next_url.take() {
+        if pages >= MAX_PAGINATION_PAGES || items.len() >= limit {
+            break;
+        }
+        pages = pages.saturating_add(1);
+        let resp = ForgeHttpClient.request(
+            "GET",
+            &page_url,
+            Some(auth),
+            None,
+            None,
+            Some("application/json"),
+            &[],
+        )?;
+        let val = resp.json(kind.as_str())?;
+        let mut page_items = parse_gitea_pr_list(&val);
+        if state == "merged" {
+            page_items.retain(|i| i.state == "MERGED");
+        } else if state == "closed" {
+            page_items.retain(|i| i.state == "CLOSED");
+        }
+        filters.apply_to_summaries(&mut page_items, SummaryFilterOptions::STANDARD);
+        items.extend(page_items);
+        if items.len() >= limit {
+            break;
+        }
+        if let Some(link) = parse_link_next(&resp.headers) {
+            next_url = Some(resolve_relative_url(&page_url, &link)?);
+        } else if let Some(next_page) = parse_next_page_header(&resp.headers) {
+            next_url = Some(set_query_param(&page_url, "page", &next_page.to_string()));
+        }
     }
-    filters.apply_to_summaries(&mut items, SummaryFilterOptions::STANDARD);
     items.truncate(limit);
     Ok(items)
 }
@@ -119,8 +150,15 @@ pub(crate) fn checks(
         repo_api_base(kind, target),
         pr.head_oid
     );
-    let val = ForgeHttpClient.get_json(&url, Some(auth), &[], kind.as_str())?;
-    let mut checks = parse_gitea_statuses(&val);
+    let statuses = fetch_paginated_link_array(
+        &ForgeHttpClient,
+        &url,
+        Some(auth),
+        &[],
+        kind.as_str(),
+        MAX_LIST_LIMIT,
+    )?;
+    let mut checks = parse_gitea_statuses(&Value::Array(statuses));
     if required_only {
         checks.retain(|c| c.required == Some(true));
     }
@@ -328,15 +366,28 @@ pub(crate) fn review(
         ReviewAction::RequestChanges => "REQUEST_CHANGES",
         ReviewAction::Comment => "COMMENT",
     };
-    let body = request.body.as_deref().unwrap_or("");
-    let payload = if let (Some(path), Some(line)) = (request.path.as_deref(), request.line) {
-        validate_review_path(path)?;
-        validate_line_number(line)?;
+    let comments = request.resolved_comments();
+    for comment in &comments {
+        validate_review_path(&comment.path)?;
+        validate_line_number(comment.line)?;
+    }
+    let body = request.summary_body().unwrap_or("");
+    let payload = if !comments.is_empty() {
+        let comments_json: Vec<String> = comments
+            .iter()
+            .map(|c| {
+                format!(
+                    r#"{{"path":{},"new_position":{},"body":{}}}"#,
+                    json_escape(&c.path),
+                    c.line,
+                    json_escape(&c.body)
+                )
+            })
+            .collect();
         format!(
-            r#"{{"event":"{event}","body":{},"comments":[{{"path":{},"new_position":{line},"body":{}}}]}}"#,
+            r#"{{"event":"{event}","body":{},"comments":[{}]}}"#,
             json_escape(body),
-            json_escape(path),
-            json_escape(body)
+            comments_json.join(",")
         )
     } else {
         format!(r#"{{"event":"{event}","body":{}}}"#, json_escape(body))
@@ -355,21 +406,27 @@ pub(crate) fn reviews(
     target.validate()?;
     validate_pr_number(number)?;
     let base = repo_api_base(kind, target);
-    let rev_val = ForgeHttpClient.get_json(
+    let rev_items = fetch_paginated_link_array(
+        &ForgeHttpClient,
         &format!("{base}/pulls/{number}/reviews"),
         Some(auth),
         &[],
         kind.as_str(),
+        MAX_LIST_LIMIT,
     )?;
-    let comments_val = ForgeHttpClient
-        .get_json(
-            &format!("{base}/issues/{number}/comments"),
-            Some(auth),
-            &[],
-            kind.as_str(),
-        )
-        .unwrap_or(Value::Array(Vec::new()));
-    Ok(parse_gitea_reviews(&rev_val, &comments_val))
+    let comments_items = fetch_paginated_link_array(
+        &ForgeHttpClient,
+        &format!("{base}/issues/{number}/comments"),
+        Some(auth),
+        &[],
+        kind.as_str(),
+        MAX_LIST_LIMIT,
+    )
+    .unwrap_or_default();
+    Ok(parse_gitea_reviews(
+        &Value::Array(rev_items),
+        &Value::Array(comments_items),
+    ))
 }
 
 pub(crate) fn reply_thread(
@@ -432,7 +489,7 @@ pub(crate) fn merge(
     auth: &ForgeAuth,
     options: &MergeRequestOptions,
     _approval: &RemoteActionApproval,
-) -> Result<(), CliError> {
+) -> Result<MergeOutcome, CliError> {
     target.validate()?;
     validate_pr_number(options.number)?;
     let base = repo_api_base(kind, target);
@@ -451,7 +508,7 @@ pub(crate) fn merge(
     );
     let url = format!("{base}/pulls/{}/merge", options.number);
     let _ = ForgeHttpClient.post_json(&url, Some(auth), &payload, &[], kind.as_str())?;
-    Ok(())
+    Ok(MergeOutcome::Merged)
 }
 
 fn parse_gitea_pr_list(val: &Value) -> Vec<ChangeRequestSummary> {

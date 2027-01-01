@@ -23,10 +23,12 @@
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { lookup as dnsLookup } from 'node:dns/promises';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { routeToPublicPath } from './assets_shim.mjs';
+import { SECURITY_HEADERS, createCspResolver } from './handler.mjs';
 
 const DEFAULT_ORIGIN = 'https://ordinality.dev';
 const DEFAULT_RETRIES = 1;
@@ -34,23 +36,29 @@ const DEFAULT_RETRY_DELAY_MS = 5000;
 const DEFAULT_TIMEOUT_MS = 15000;
 const DEFAULT_CONCURRENCY = 6;
 const UNKNOWN_PROBE_PATH = '/__live-parity-nonexistent-route__';
+const WWW_HOST = 'www.ordinality.dev';
 
-const NON_CANONICAL_ORIGINS = [
+const MANDATORY_NON_CANONICAL_ORIGINS = [
   'http://ordinality.dev',
-  'http://www.ordinality.dev',
-  'https://www.ordinality.dev',
 ];
 
-const EXPECTED_HSTS = 'max-age=31536000; includeSubDomains';
-const EXPECTED_CONTENT_TYPE_OPTIONS = 'nosniff';
-const EXPECTED_REFERRER_POLICY = 'no-referrer';
+const WWW_NON_CANONICAL_ORIGINS = [
+  `http://${WWW_HOST}`,
+  `https://${WWW_HOST}`,
+];
+
+const EXPECTED_HSTS = SECURITY_HEADERS.strictTransportSecurity;
+const EXPECTED_PERMISSIONS_POLICY = SECURITY_HEADERS.permissionsPolicy;
+const EXPECTED_X_FRAME_OPTIONS = SECURITY_HEADERS.xFrameOptions;
+const EXPECTED_CONTENT_TYPE_OPTIONS = SECURITY_HEADERS.xContentTypeOptions;
+const EXPECTED_REFERRER_POLICY = SECURITY_HEADERS.referrerPolicy;
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const REVALIDATED_CACHE_CONTROL = 'no-cache';
 const REDIRECT_CACHE_CONTROL = 'public, max-age=3600';
 const NOT_FOUND_CACHE_CONTROL = 'no-store';
 const NOT_FOUND_ROBOTS_TAG = 'noindex';
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const opts = {
     origin: DEFAULT_ORIGIN,
     retries: DEFAULT_RETRIES,
@@ -59,6 +67,7 @@ function parseArgs(argv) {
     concurrency: DEFAULT_CONCURRENCY,
     stepSummary: process.env.GITHUB_STEP_SUMMARY || '',
     skipBuild: false,
+    checkWww: false,
     json: false,
   };
 
@@ -78,11 +87,13 @@ function parseArgs(argv) {
       opts.stepSummary = argv[++i];
     } else if (arg === '--skip-build') {
       opts.skipBuild = true;
+    } else if (arg === '--check-www') {
+      opts.checkWww = true;
     } else if (arg === '--json') {
       opts.json = true;
     } else if (arg === '--help' || arg === '-h') {
       console.log(
-        'Usage: node site/live_parity.mjs [--origin URL] [--retries N] [--retry-delay-ms MS] [--timeout-ms MS] [--step-summary PATH] [--skip-build] [--json]'
+        'Usage: node site/live_parity.mjs [--origin URL] [--retries N] [--retry-delay-ms MS] [--timeout-ms MS] [--step-summary PATH] [--skip-build] [--check-www] [--json]'
       );
       process.exit(0);
     } else {
@@ -91,6 +102,29 @@ function parseArgs(argv) {
   }
 
   return opts;
+}
+
+export async function resolveNonCanonicalOrigins({ checkWww = false, lookup = dnsLookup } = {}) {
+  const origins = [...MANDATORY_NON_CANONICAL_ORIGINS];
+  const warnings = [];
+  if (checkWww) {
+    origins.push(...WWW_NON_CANONICAL_ORIGINS);
+    return { origins, warnings };
+  }
+  try {
+    await lookup(WWW_HOST);
+    origins.push(...WWW_NON_CANONICAL_ORIGINS);
+  } catch (err) {
+    const code = err && typeof err === 'object' ? err.code : '';
+    if (code === 'ENOTFOUND' || code === 'ENODATA') {
+      warnings.push(
+        `Skipping ${WWW_HOST} redirect probes (DNS lookup returned ${code}; pass --check-www to require them).`
+      );
+    } else {
+      origins.push(...WWW_NON_CANONICAL_ORIGINS);
+    }
+  }
+  return { origins, warnings };
 }
 
 function sha256Hex(buffer) {
@@ -117,22 +151,25 @@ function etagMatches(actual, expected) {
   return trimmed === expected || trimmed === `W/${expected}`;
 }
 
-function checkSecurityHeaders(live, expectHsts) {
+function checkSecurityHeaders(live, expectHsts, expectedCsp) {
   const reasons = [];
-  if (normalizeHeader(live.xContentTypeOptions) !== EXPECTED_CONTENT_TYPE_OPTIONS) {
-    reasons.push(
-      `X-Content-Type-Options "${live.xContentTypeOptions || '(none)'}" != "${EXPECTED_CONTENT_TYPE_OPTIONS}"`
-    );
+  if ((live.contentSecurityPolicy || '').trim() !== expectedCsp) {
+    reasons.push(`Content-Security-Policy "${live.contentSecurityPolicy || '(none)'}" != "${expectedCsp}"`);
   }
-  if (normalizeHeader(live.referrerPolicy) !== EXPECTED_REFERRER_POLICY) {
-    reasons.push(
-      `Referrer-Policy "${live.referrerPolicy || '(none)'}" != "${EXPECTED_REFERRER_POLICY}"`
-    );
+  if (normalizeHeader(live.permissionsPolicy) !== normalizeHeader(EXPECTED_PERMISSIONS_POLICY)) {
+    reasons.push(`Permissions-Policy "${live.permissionsPolicy || '(none)'}" != "${EXPECTED_PERMISSIONS_POLICY}"`);
   }
-  if (expectHsts && normalizeHeader(live.strictTransportSecurity) !== EXPECTED_HSTS.toLowerCase()) {
-    reasons.push(
-      `Strict-Transport-Security "${live.strictTransportSecurity || '(none)'}" != "${EXPECTED_HSTS}"`
-    );
+  if (normalizeHeader(live.xFrameOptions) !== normalizeHeader(EXPECTED_X_FRAME_OPTIONS)) {
+    reasons.push(`X-Frame-Options "${live.xFrameOptions || '(none)'}" != "${EXPECTED_X_FRAME_OPTIONS}"`);
+  }
+  if (normalizeHeader(live.xContentTypeOptions) !== normalizeHeader(EXPECTED_CONTENT_TYPE_OPTIONS)) {
+    reasons.push(`X-Content-Type-Options "${live.xContentTypeOptions || '(none)'}" != "${EXPECTED_CONTENT_TYPE_OPTIONS}"`);
+  }
+  if (normalizeHeader(live.referrerPolicy) !== normalizeHeader(EXPECTED_REFERRER_POLICY)) {
+    reasons.push(`Referrer-Policy "${live.referrerPolicy || '(none)'}" != "${EXPECTED_REFERRER_POLICY}"`);
+  }
+  if (expectHsts && normalizeHeader(live.strictTransportSecurity) !== normalizeHeader(EXPECTED_HSTS)) {
+    reasons.push(`Strict-Transport-Security "${live.strictTransportSecurity || '(none)'}" != "${EXPECTED_HSTS}"`);
   }
   return reasons;
 }
@@ -163,19 +200,13 @@ async function loadPackagedWorker(skipBuild) {
     throw new Error('Built site/dist/worker.mjs must export a routes manifest.');
   }
 
-  const source = readFileSync(workerPath, 'utf8');
-  const marker = '\nconst manifest=';
-  const startIdx = source.indexOf(marker);
-  if (startIdx === -1) {
-    throw new Error('Could not locate packaged route manifest (`const manifest=`) in site/dist/worker.mjs');
+  if (!workerMod.manifest || typeof workerMod.manifest !== 'object') {
+    throw new Error('Built site/dist/worker.mjs must export a manifest object.');
   }
-  const jsonStart = startIdx + marker.length;
-  const endMarker = ';\nexport ';
-  const endIdx = source.indexOf(endMarker, jsonStart);
-  if (endIdx === -1) {
-    throw new Error('Could not locate end of packaged route manifest in site/dist/worker.mjs');
-  }
-  const rawManifest = JSON.parse(source.slice(jsonStart, endIdx));
+  const rawManifest = workerMod.manifest;
+  const cspHashes = workerMod.cspHashes && typeof workerMod.cspHashes === 'object' ? workerMod.cspHashes : {};
+  const billingOrigin = typeof workerMod.billingOrigin === 'string' ? workerMod.billingOrigin : '';
+  const resolveCsp = createCspResolver(cspHashes, billingOrigin);
 
   const assets = new Map();
   for (const [route, entry] of Object.entries(rawManifest)) {
@@ -214,7 +245,7 @@ async function loadPackagedWorker(skipBuild) {
     ...directoryRoutes.map(route => [`${route}index.html`, route]),
   ];
 
-  return { assets, sitemapPaths, pathRedirects };
+  return { assets, sitemapPaths, pathRedirects, resolveCsp };
 }
 
 async function fetchManual(url, timeoutMs, extraHeaders = {}) {
@@ -237,6 +268,9 @@ async function fetchManual(url, timeoutMs, extraHeaders = {}) {
       status: res.status,
       contentType: res.headers.get('content-type') || '',
       location: res.headers.get('location') || '',
+      contentSecurityPolicy: res.headers.get('content-security-policy') || '',
+      permissionsPolicy: res.headers.get('permissions-policy') || '',
+      xFrameOptions: res.headers.get('x-frame-options') || '',
       strictTransportSecurity: res.headers.get('strict-transport-security') || '',
       xContentTypeOptions: res.headers.get('x-content-type-options') || '',
       referrerPolicy: res.headers.get('referrer-policy') || '',
@@ -253,6 +287,9 @@ async function fetchManual(url, timeoutMs, extraHeaders = {}) {
       status: null,
       contentType: '',
       location: '',
+      contentSecurityPolicy: '',
+      permissionsPolicy: '',
+      xFrameOptions: '',
       strictTransportSecurity: '',
       xContentTypeOptions: '',
       referrerPolicy: '',
@@ -294,11 +331,12 @@ function extractSitemapLocs(xmlText) {
   return locs;
 }
 
-async function runSingleCheck(origin, packaged, timeoutMs, concurrency) {
-  const { assets, sitemapPaths, pathRedirects } = packaged;
+async function runSingleCheck(origin, packaged, timeoutMs, concurrency, { checkWww = false, lookup = dnsLookup } = {}) {
+  const { assets, sitemapPaths, pathRedirects, resolveCsp } = packaged;
   const non404Routes = [...assets.keys()].filter(route => route !== '/404.html').sort();
   const expectHsts = origin.startsWith('https://');
   const failures = [];
+  const warnings = [];
   let matchedRoutes = 0;
   let conditionalPassed = 0;
   let conditionalTotal = 0;
@@ -324,7 +362,7 @@ async function runSingleCheck(origin, packaged, timeoutMs, concurrency) {
           `sha256 ${live.sha256.slice(0, 12)} (${live.body.byteLength}B) != ${expected.sha256.slice(0, 12)} (${expected.bytes}B)`
         );
       }
-      const secReasons = checkSecurityHeaders(live, expectHsts);
+      const secReasons = checkSecurityHeaders(live, expectHsts, resolveCsp(route));
       if (secReasons.length > 0) {
         routeHeadersFailed = true;
         reasons.push(...secReasons);
@@ -355,7 +393,7 @@ async function runSingleCheck(origin, packaged, timeoutMs, concurrency) {
         if (cond.body.byteLength !== 0) {
           condReasons.push(`304 response body not empty (${cond.body.byteLength}B)`);
         }
-        const condSecReasons = checkSecurityHeaders(cond, expectHsts);
+        const condSecReasons = checkSecurityHeaders(cond, expectHsts, resolveCsp(route));
         if (condSecReasons.length > 0) {
           routeHeadersFailed = true;
           condReasons.push(...condSecReasons);
@@ -446,7 +484,7 @@ async function runSingleCheck(origin, packaged, timeoutMs, concurrency) {
       if (live.location !== expectedLocation) {
         reasons.push(`Location "${live.location}" != "${expectedLocation}"`);
       }
-      const secReasons = checkSecurityHeaders(live, expectHsts);
+      const secReasons = checkSecurityHeaders(live, expectHsts, resolveCsp(fromPath));
       if (secReasons.length > 0) {
         redirectHeadersFailed = true;
         reasons.push(...secReasons);
@@ -480,8 +518,13 @@ async function runSingleCheck(origin, packaged, timeoutMs, concurrency) {
   // Cross-origin canonical redirect probes (only when targeting https://ordinality.dev).
   let originRedirectResults = [];
   if (origin === DEFAULT_ORIGIN) {
+    const { origins: nonCanonicalOrigins, warnings: originWarnings } = await resolveNonCanonicalOrigins({
+      checkWww,
+      lookup,
+    });
+    warnings.push(...originWarnings);
     const originProbes = [];
-    for (const probeOrigin of NON_CANONICAL_ORIGINS) {
+    for (const probeOrigin of nonCanonicalOrigins) {
       originProbes.push([probeOrigin, '/', `${DEFAULT_ORIGIN}/`]);
       for (const [fromPath, toPath] of pathRedirects) {
         originProbes.push([probeOrigin, fromPath, `${DEFAULT_ORIGIN}${toPath}`]);
@@ -505,7 +548,7 @@ async function runSingleCheck(origin, packaged, timeoutMs, concurrency) {
           if (live.location !== expectedLocation) {
             reasons.push(`Location "${live.location}" != "${expectedLocation}"`);
           }
-          const secReasons = checkSecurityHeaders(live, probeExpectHsts);
+          const secReasons = checkSecurityHeaders(live, probeExpectHsts, resolveCsp(fromPath));
           if (secReasons.length > 0) {
             originHeadersFailed = true;
             reasons.push(...secReasons);
@@ -568,7 +611,7 @@ async function runSingleCheck(origin, packaged, timeoutMs, concurrency) {
         `sha256 ${live404.sha256.slice(0, 12)} (${live404.body.byteLength}B) != ${expected404.sha256.slice(0, 12)} (${expected404.bytes}B)`
       );
     }
-    const secReasons404 = checkSecurityHeaders(live404, expectHsts);
+    const secReasons404 = checkSecurityHeaders(live404, expectHsts, resolveCsp(UNKNOWN_PROBE_PATH));
     if (secReasons404.length > 0) {
       headersOk = false;
       notFoundReasons.push(...secReasons404);
@@ -617,6 +660,7 @@ async function runSingleCheck(origin, packaged, timeoutMs, concurrency) {
     conditionalTotal,
     headersOk,
     notFoundPassed,
+    warnings,
     failures,
   };
 }
@@ -646,6 +690,11 @@ function formatMarkdownSummary(report, attempt, maxAttempts) {
     `- **Styled HTML 404 probe**: ${report.notFoundPassed ? 'PASS' : 'FAIL'}`,
     `- **Attempts**: ${attempt}/${maxAttempts}`
   );
+  if (Array.isArray(report.warnings) && report.warnings.length > 0) {
+    for (const warning of report.warnings) {
+      lines.push(`- **Warning**: ${warning}`);
+    }
+  }
 
   if (report.failures.length > 0) {
     lines.push(
@@ -678,7 +727,9 @@ async function main() {
 
   for (let attempt = 1; attempt <= opts.retries; attempt += 1) {
     attemptsUsed = attempt;
-    report = await runSingleCheck(opts.origin, packaged, opts.timeoutMs, opts.concurrency);
+    report = await runSingleCheck(opts.origin, packaged, opts.timeoutMs, opts.concurrency, {
+      checkWww: opts.checkWww,
+    });
     if (report.passed) {
       break;
     }
@@ -688,6 +739,10 @@ async function main() {
       );
       await sleep(opts.retryDelayMs);
     }
+  }
+
+  for (const warning of report.warnings || []) {
+    console.warn(`Warning: ${warning}`);
   }
 
   const summaryMarkdown = formatMarkdownSummary(report, attemptsUsed, opts.retries);
@@ -721,7 +776,14 @@ async function main() {
   process.exit(report.passed ? 0 : 1);
 }
 
-main().catch(err => {
-  console.error(err instanceof Error ? err.message : String(err));
-  process.exit(2);
-});
+const isMain =
+  !process.execArgv.includes('-e') &&
+  !process.execArgv.includes('--eval') &&
+  Boolean(process.argv[1]) &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  main().catch(err => {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(2);
+  });
+}

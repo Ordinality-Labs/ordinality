@@ -43,7 +43,7 @@ retained because Cargo models them as normal dependencies and their
 expansions are compiled into the artifacts. This is intentionally
 conservative while release packaging is still being decided.
 
-The resulting list has 83 packages.
+The resulting list has 81 packages.
 
 THIRD-PARTY PACKAGES
 
@@ -262,14 +262,6 @@ subtle 2.6.1
 syn 3.0.10
   License: MIT OR Apache-2.0
   Repository: https://github.com/dtolnay/syn
-
-thiserror 2.0.21
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/dtolnay/thiserror
-
-thiserror-impl 2.0.21
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/dtolnay/thiserror
 
 time 0.3.55
   License: MIT OR Apache-2.0

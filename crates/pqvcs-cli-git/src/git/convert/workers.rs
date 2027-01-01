@@ -148,7 +148,7 @@ fn work_tree_file_matches_bytes(
     Some(StatFields::from_metadata(&meta))
 }
 
-/// Isolated per-worker scratch directory under `.ord/git/attributes/w<id>-<seq>/`,
+/// Isolated per-worker scratch dir under `<base_dir>/w<id>-<pid>-<seq>/`,
 /// removed unconditionally on drop (success, error, or panic).
 struct WorkerScratchDir {
     dir: PathBuf,
@@ -157,7 +157,7 @@ struct WorkerScratchDir {
 impl WorkerScratchDir {
     fn create(base_dir: &Path, worker_id: usize, attrs: &Attributes) -> Result<Self, CliError> {
         let seq = WORKER_SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = base_dir.join(format!("w{worker_id}-{seq}"));
+        let dir = base_dir.join(format!("w{worker_id}-{}-{seq}", std::process::id()));
         let guard = Self { dir };
         let work_tree = guard.work_tree();
         fs::create_dir_all(&work_tree)
@@ -244,7 +244,7 @@ fn run_hash_object_stdin_paths(
 /// target tree's `.gitattributes` and file contents match the real working
 /// tree, workers run directly in the working tree without scratch staging or
 /// shell wrappers; otherwise each worker uses an isolated scratch tree under
-/// `.ord/git/attributes/`. Paths that are unsafe for the host filesystem, name
+/// `<workspace_dir>/git/attributes/`. Paths that are unsafe for the host filesystem, name
 /// `.gitattributes` (case-insensitively), or cannot be staged cleanly fall
 /// back to per-file [`clean_with_git`].
 #[doc(hidden)]

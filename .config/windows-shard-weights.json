@@ -1,6 +1,6 @@
 {
   "default_weight_secs": 0.25,
-  "m7_probe_overhead_secs": 5.0,
+  "m7_probe_overhead_secs": 9.0,
   "module_weights_secs": {
     "pqvcs-bench::integration::harness_integration": 3.14,
     "pqvcs-cli-core::ops": 0.625,

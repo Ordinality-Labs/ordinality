@@ -1,18 +1,21 @@
 //! Subprocess-free line-level parsing helpers for Git INI configuration files.
 
-/// Returns the file's logical lines, joining any line ending in `\` to the next
-/// line.
+/// Returns the file's logical lines, joining a line to the next only when it
+/// ends with an odd number of trailing backslashes (after stripping a trailing
+/// `\r`).
 pub(crate) fn logical_lines(text: &str) -> Vec<String> {
     let mut lines = Vec::new();
     let mut joined = String::new();
     for raw in text.lines() {
-        let line = raw.trim_end();
-        match line.strip_suffix('\\') {
-            Some(head) => joined.push_str(head),
-            None => {
-                joined.push_str(line);
-                lines.push(std::mem::take(&mut joined));
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        let trailing_backslashes = line.bytes().rev().take_while(|&b| b == b'\\').count();
+        if trailing_backslashes & 1 == 1 {
+            if let Some(head) = line.strip_suffix('\\') {
+                joined.push_str(head);
             }
+        } else {
+            joined.push_str(line);
+            lines.push(std::mem::take(&mut joined));
         }
     }
     if !joined.is_empty() {
@@ -35,36 +38,31 @@ pub(crate) fn split_key_value(line: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// Drops a trailing comment: a `#` or `;` that starts the value or follows
-/// whitespace, outside double quotes.
+/// Drops a trailing comment: any unquoted, unescaped `#` or `;`.
 pub(crate) fn strip_comment(value: &str) -> &str {
     let mut quoted = false;
     let mut escaped = false;
-    let mut after_space = true;
     for (i, c) in value.char_indices() {
         if escaped {
             escaped = false;
-        } else if quoted && c == '\\' {
+        } else if c == '\\' {
             escaped = true;
         } else if c == '"' {
             quoted = !quoted;
-        } else if !quoted && after_space && (c == '#' || c == ';') {
+        } else if !quoted && (c == '#' || c == ';') {
             return value.get(..i).unwrap_or(value);
         }
-        after_space = c.is_whitespace();
     }
     value
 }
 
-/// Removes Git's double quotes around a value and unescapes sequences inside
-/// them.
+/// Unquotes a Git configuration value by toggling quoted spans on unescaped `"`
+/// and unescaping `\\`, `\"`, `\n`, `\t`, and `\b` both inside and outside
+/// double quotes.
 pub(crate) fn unquote(value: &str) -> String {
-    let Some(inner) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) else {
-        return value.to_owned();
-    };
-    let mut out = String::with_capacity(inner.len());
+    let mut out = String::with_capacity(value.len());
     let mut escaped = false;
-    for c in inner.chars() {
+    for c in value.chars() {
         if escaped {
             out.push(match c {
                 'n' => '\n',
@@ -75,11 +73,67 @@ pub(crate) fn unquote(value: &str) -> String {
             escaped = false;
         } else if c == '\\' {
             escaped = true;
+        } else if c == '"' {
+            // Unescaped double quotes toggle Git's quoted spans and are not
+            // emitted into the parsed value.
         } else {
             out.push(c);
         }
     }
     out
+}
+
+/// Returns `true` when `contents` (from `common_dir/config`) enables
+/// `extensions.worktreeConfig` with a Git-truthy boolean value.
+pub(crate) fn worktree_config_enabled(contents: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(contents);
+    let mut in_extensions = false;
+    let mut enabled = false;
+    for line in logical_lines(&text) {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('[') {
+            let name = rest.split(']').next().unwrap_or_default().trim();
+            in_extensions = !name.is_empty()
+                && !name.contains(char::is_whitespace)
+                && name.eq_ignore_ascii_case("extensions");
+            continue;
+        }
+        if !in_extensions {
+            continue;
+        }
+        let (key, value) = split_key_value(line);
+        if !key.eq_ignore_ascii_case("worktreeConfig") {
+            continue;
+        }
+        enabled = match value {
+            None => true,
+            Some(raw) => {
+                let cleaned = unquote(strip_comment(raw).trim());
+                parse_git_bool(&cleaned).unwrap_or(false)
+            }
+        };
+    }
+    enabled
+}
+
+fn parse_git_bool(value: &str) -> Option<bool> {
+    if value.eq_ignore_ascii_case("true")
+        || value.eq_ignore_ascii_case("yes")
+        || value.eq_ignore_ascii_case("on")
+    {
+        return Some(true);
+    }
+    if value.is_empty()
+        || value.eq_ignore_ascii_case("false")
+        || value.eq_ignore_ascii_case("no")
+        || value.eq_ignore_ascii_case("off")
+    {
+        return Some(false);
+    }
+    value.parse::<i64>().ok().map(|n| n != 0)
 }
 
 #[cfg(test)]

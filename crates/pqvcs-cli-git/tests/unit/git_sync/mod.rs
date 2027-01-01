@@ -370,6 +370,8 @@ fn make_marker_legacy(scratch: &Scratch) {
             !line.starts_with("before-head = ")
                 && !line.starts_with("before-head-commit = ")
                 && !line.starts_with("before-ref = ")
+                && !line.starts_with("before-raw-tag = ")
+                && !line.starts_with("planned-raw-tag = ")
         })
         .map(|line| format!("{line}\n"))
         .collect();
@@ -378,6 +380,8 @@ fn make_marker_legacy(scratch: &Scratch) {
     assert_eq!(marker.before_head, None);
     assert_eq!(marker.before_head_commit, None);
     assert_eq!(marker.before_refs, None);
+    assert_eq!(marker.before_raw_tags, None);
+    assert_eq!(marker.planned_raw_tags, None);
 }
 
 fn restage_changing_file(root: &Path, generation: usize) {
@@ -432,6 +436,8 @@ fn empty_marker(sync: ObjectId) -> Marker {
         before_head: None,
         before_head_commit: None,
         before_refs: None,
+        before_raw_tags: None,
+        planned_raw_tags: None,
         index: None,
         rescue: None,
         exported: None,
@@ -550,6 +556,7 @@ fn git_write_tree(scratch: &Scratch) -> GitId {
 }
 
 mod annotated_tag_recovery_tests;
+mod annotated_tag_rollback_tests;
 mod case_fold_tests;
 mod context_tests;
 mod marker_retry_tests;

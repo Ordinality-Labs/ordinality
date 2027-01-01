@@ -227,6 +227,7 @@ pub(crate) fn build_scrubbed_env_windows(
 /// Clears `cmd`'s inherited environment and applies the scrubbed environment
 /// together with `ORD_AGENT_RUN`, `ORD_AGENT_KEY`, and
 /// `ORD_AGENT_ON_SCOPE_VIOLATION`.
+#[cfg_attr(windows, allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_sandboxed_env(
     cmd: &mut Command,
@@ -245,4 +246,224 @@ pub(crate) fn apply_sandboxed_env(
         cmd.env(name, val);
     }
     apply_unconfined_run_env(cmd, run, secret, on_scope_violation, budget)
+}
+
+/// Computes the complete Windows sandboxed environment key/value pairs,
+/// combining [`build_scrubbed_env_windows`] with `ORD_AGENT_RUN`,
+/// `ORD_AGENT_KEY`, `ORD_AGENT_ON_SCOPE_VIOLATION`, and `ORD_AGENT_MAX_*`.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_sandboxed_env_pairs_windows(
+    mode: SandboxMode,
+    allow_env: &[String],
+    temp_dir: &Path,
+    workspace_root: &Path,
+    proxy_addr: Option<&str>,
+    run: &[u8; 16],
+    secret: &SecretKey,
+    on_scope_violation: ScopeViolationAction,
+    budget: BlastRadiusBudget,
+) -> Result<Vec<(String, OsString)>, CliError> {
+    let mut pairs =
+        build_scrubbed_env_windows(mode, allow_env, temp_dir, workspace_root, proxy_addr);
+    let set_var = |pairs: &mut Vec<(String, OsString)>, name: &str, value: OsString| {
+        if let Some((_, existing)) = pairs.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(name)) {
+            *existing = value;
+        } else {
+            pairs.push((name.to_owned(), value));
+        }
+    };
+    let remove_var = |pairs: &mut Vec<(String, OsString)>, name: &str| {
+        pairs.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
+    };
+
+    set_var(&mut pairs, AGENT_RUN_VAR, OsString::from(hex::encode(run)));
+    set_var(
+        &mut pairs,
+        AGENT_KEY_VAR,
+        OsString::from(secret.to_text()?.as_str()),
+    );
+    set_var(
+        &mut pairs,
+        AGENT_ON_SCOPE_VIOLATION_VAR,
+        OsString::from(on_scope_violation.as_str()),
+    );
+    for (var, limit) in [
+        (AGENT_MAX_FILES_VAR, budget.max_files),
+        (AGENT_MAX_LINES_VAR, budget.max_lines),
+        (AGENT_MAX_BYTES_VAR, budget.max_bytes),
+    ] {
+        match limit {
+            Some(value) => set_var(&mut pairs, var, OsString::from(value.to_string())),
+            None => remove_var(&mut pairs, var),
+        }
+    }
+    Ok(pairs)
+}
+
+/// Appends a single Windows `CreateProcessW` argument to `out` using standard
+/// MSVC CRT `CommandLineToArgvW` quoting rules.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn append_windows_arg_utf16(arg: &[u16], out: &mut Vec<u16>) -> Result<(), CliError> {
+    const SPACE: u16 = b' ' as u16;
+    const TAB: u16 = b'\t' as u16;
+    const QUOTE: u16 = b'"' as u16;
+    const BACKSLASH: u16 = b'\\' as u16;
+
+    if arg.contains(&0) {
+        return Err(CliError::BadAgentArgs(
+            "Windows child argument must not contain NUL",
+        ));
+    }
+    let needs_quotes = arg.is_empty() || arg.iter().any(|&c| c == SPACE || c == TAB || c == QUOTE);
+    if !needs_quotes {
+        out.extend_from_slice(arg);
+        return Ok(());
+    }
+    out.push(QUOTE);
+    let mut backslashes: usize = 0;
+    for &c in arg {
+        if c == BACKSLASH {
+            backslashes = backslashes.saturating_add(1);
+        } else if c == QUOTE {
+            for _ in 0..backslashes.saturating_mul(2).saturating_add(1) {
+                out.push(BACKSLASH);
+            }
+            backslashes = 0;
+            out.push(QUOTE);
+        } else {
+            for _ in 0..backslashes {
+                out.push(BACKSLASH);
+            }
+            backslashes = 0;
+            out.push(c);
+        }
+    }
+    for _ in 0..backslashes.saturating_mul(2) {
+        out.push(BACKSLASH);
+    }
+    out.push(QUOTE);
+    Ok(())
+}
+
+/// Builds a NUL-terminated UTF-16 command line for Windows `CreateProcessW`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn build_windows_command_line_utf16(
+    program: &[u16],
+    args: &[Vec<u16>],
+) -> Result<Vec<u16>, CliError> {
+    let mut cmdline = Vec::new();
+    append_windows_arg_utf16(program, &mut cmdline)?;
+    for arg in args {
+        cmdline.push(b' ' as u16);
+        append_windows_arg_utf16(arg, &mut cmdline)?;
+    }
+    cmdline.push(0);
+    Ok(cmdline)
+}
+
+/// Builds a NUL-terminated UTF-16 `cmd.exe /D /S /C ""batch" <args...>"`
+/// command line for launching `.bat`/`.cmd` shims under `CreateProcessW`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn build_windows_batch_command_line_utf16(
+    comspec: &[u16],
+    batch: &[u16],
+    args: &[Vec<u16>],
+) -> Result<Vec<u16>, CliError> {
+    if batch.is_empty() || batch.contains(&0) || batch.contains(&(b'"' as u16)) {
+        return Err(CliError::BadAgentArgs(
+            "Windows batch script path must be non-empty and must not contain NUL or quotes",
+        ));
+    }
+    let mut inner = Vec::with_capacity(batch.len().saturating_add(2));
+    inner.push(b'"' as u16);
+    inner.extend_from_slice(batch);
+    inner.push(b'"' as u16);
+    for arg in args {
+        inner.push(b' ' as u16);
+        append_windows_arg_utf16(arg, &mut inner)?;
+    }
+    let d_flag: Vec<u16> = "/D".encode_utf16().collect();
+    let s_flag: Vec<u16> = "/S".encode_utf16().collect();
+    let c_flag: Vec<u16> = "/C".encode_utf16().collect();
+    let mut cmdline = build_windows_command_line_utf16(comspec, &[d_flag, s_flag, c_flag])?;
+    if cmdline.last() == Some(&0) {
+        cmdline.pop();
+    }
+    cmdline.push(b' ' as u16);
+    cmdline.push(b'"' as u16);
+    cmdline.extend_from_slice(&inner);
+    cmdline.push(b'"' as u16);
+    cmdline.push(0);
+    Ok(cmdline)
+}
+
+/// Encodes `KEY=VALUE` pairs as a sorted, double-NUL-terminated UTF-16
+/// environment block for `CreateProcessW` with `CREATE_UNICODE_ENVIRONMENT`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn build_windows_env_block_utf16(
+    pairs: &[(Vec<u16>, Vec<u16>)],
+) -> Result<Vec<u16>, CliError> {
+    const EQUALS: u16 = b'=' as u16;
+    let mut sorted: Vec<(&[u16], &[u16])> = Vec::with_capacity(pairs.len());
+    for (k, v) in pairs {
+        if k.is_empty() || k.contains(&0) || k.contains(&EQUALS) || v.contains(&0) {
+            return Err(CliError::BadAgentArgs(
+                "Windows environment variable contains invalid NUL or '=' character",
+            ));
+        }
+        sorted.push((k.as_slice(), v.as_slice()));
+    }
+    sorted.sort_by(|(ka, _), (kb, _)| {
+        ka.iter()
+            .map(|&c| u8::try_from(c).map_or(c, |b| u16::from(b.to_ascii_uppercase())))
+            .cmp(
+                kb.iter()
+                    .map(|&c| u8::try_from(c).map_or(c, |b| u16::from(b.to_ascii_uppercase()))),
+            )
+    });
+    let mut block = Vec::new();
+    for (k, v) in sorted {
+        block.extend_from_slice(k);
+        block.push(EQUALS);
+        block.extend_from_slice(v);
+        block.push(0);
+    }
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    Ok(block)
+}
+
+/// Normalizes a Windows path string for case-insensitive containment checks,
+/// stripping any `\\?\` verbatim prefix and trailing separators.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn normalize_windows_path_str(raw: &str) -> String {
+    let stripped = raw
+        .strip_prefix(r"\\?\")
+        .or_else(|| raw.strip_prefix("//?/"))
+        .unwrap_or(raw);
+    let mut normalized = stripped.replace('/', "\\").to_ascii_lowercase();
+    while normalized.len() > 3 && normalized.ends_with('\\') {
+        normalized.pop();
+    }
+    normalized
+}
+
+/// Returns `true` when `candidate` is equal to or strictly inside `ancestor`
+/// under Windows case-insensitive path semantics.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn windows_path_is_within(candidate: &str, ancestor: &str) -> bool {
+    let cand = normalize_windows_path_str(candidate);
+    let anc = normalize_windows_path_str(ancestor);
+    if cand == anc {
+        return true;
+    }
+    if anc.ends_with('\\') {
+        cand.starts_with(&anc)
+    } else {
+        cand.strip_prefix(&anc)
+            .is_some_and(|rest| rest.starts_with('\\'))
+    }
 }

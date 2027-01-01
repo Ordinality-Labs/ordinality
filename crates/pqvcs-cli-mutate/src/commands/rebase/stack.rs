@@ -10,7 +10,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use super::super::integrate::{
-    descendants_of, ensure_no_existing_conflicts, load_change, reachable_children, rev_prefix,
+    descendants_of_any_in_repo_cached, ensure_no_existing_conflicts, load_change, rev_prefix,
     topo_sort,
 };
 use super::{replay_set, RebasePlan};
@@ -64,7 +64,6 @@ fn compute_stack_rebase(
         "rebase onto",
     )?;
 
-    let children = reachable_children(store, view)?;
     let now = SystemClock.now();
     let res_cache = open_resolution_cache_if_enabled(repo.dir(), no_reuse_resolutions);
     let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
@@ -88,7 +87,9 @@ fn compute_stack_rebase(
                     roots.insert(rev_id.clone());
                 }
             }
-            let mut to_rebase = descendants_of(roots.iter().cloned(), &children);
+            let mut changes: HashMap<ObjectId, Change> = HashMap::new();
+            let mut to_rebase =
+                descendants_of_any_in_repo_cached(repo, store, view, &roots, &mut changes)?;
             to_rebase.extend(stack_only);
 
             if to_rebase.contains(destination) {
@@ -104,7 +105,6 @@ fn compute_stack_rebase(
                 ensure_no_existing_conflicts(&mut cache, rev_id, &change, active_wc, "rebase")?;
             }
 
-            let mut changes: HashMap<ObjectId, Change> = HashMap::new();
             replay_set(
                 &mut cache,
                 &mut changes,

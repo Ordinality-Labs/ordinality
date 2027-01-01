@@ -208,6 +208,7 @@ The vector files under `crates/pqvcs-kernel/vectors/` share one text format:
 | `history/view.txt`, `history/view-v2.txt`, `history/view-v3.txt`, `history/view-v4.txt` | View v1, tagged View v2, workspace View v3, and tag-object View v4 encodings |
 | `history/tag.txt` | Native Tag object (`pqvcs/tag/v1`) and Tag signing payload (`pqvcs/tag-sig/v1`) encodings |
 | `history/stored-record.txt`, `history/public-key.txt`, `history/operations.txt` | M2 Stored_Record, Public_Key_File and local operation chains |
+| `history/op-checkpoint.txt` | M2 `OpCheckpointState` v1 payloads (`ord/op-checkpoint/v1\0` inside `pqvcs/blob/v1`) for compacted `.ord/oplog` checkpoints |
 | `history/wc-state.txt` | WC_State local working-copy cache encodings (`pqvcs/wcstate/v1`) and optional on-disk Zstd framing (`\0ORDWC\x01`) |
 | `pack/pack-v1.txt`, `pack/pack-v2.txt`, `pack/pack-v3.txt`, `pack/delta.txt` | Draft M2 packfile v1, packfile v2, Zstd packfile v3 (`ORDPACK\x03`), and LEB128 delta frames |
 | `git/*.txt` | M3 Git object IDs, commit/sync records, links, submodule trees and operations |

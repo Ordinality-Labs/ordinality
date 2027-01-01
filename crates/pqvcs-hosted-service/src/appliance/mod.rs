@@ -2,11 +2,18 @@
 //! recording, and offline-verifiable evidence export workflows.
 
 mod admin_api;
+mod admin_audit;
+#[cfg(test)]
+mod admin_audit_tests;
 mod admin_client;
 #[cfg(test)]
 mod admin_client_tests;
 mod admin_pool;
 mod bootstrap;
+mod diagnostics;
+mod diagnostics_cli;
+#[cfg(test)]
+mod diagnostics_tests;
 mod http_keepalive;
 mod http_safety;
 mod iam;
@@ -25,6 +32,8 @@ mod oidc_server;
 #[cfg(test)]
 mod oidc_server_tests;
 mod ops;
+#[cfg(test)]
+mod private_fs_tests;
 mod saml;
 mod saml_cli;
 #[cfg(test)]
@@ -38,6 +47,8 @@ mod scim_api;
 mod scim_api_tests;
 mod scim_discovery;
 mod scim_groups;
+#[cfg(test)]
+mod scim_groups_tests;
 mod siem_forwarder;
 mod siem_transport;
 
@@ -47,6 +58,7 @@ pub use admin_client::{
     remote_register_repository, remote_revoke_user, RemoteAdminClientConfig,
 };
 pub use bootstrap::bootstrap_appliance;
+pub use diagnostics_cli::{run_bugreport_cli, run_doctor_cli};
 pub use iam::{
     configure_oidc, configure_saml, exchange_oidc_token, export_audit_jsonl, load_iam_state,
     register_repository, revoke_user_credential, RegisterRepoOptions,
@@ -428,12 +440,25 @@ pub(super) fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
 }
 
 pub(super) fn create_dir(path: &Path, private: bool) -> Result<(), String> {
-    fs::create_dir_all(path).map_err(|err| format!("mkdir {}: {err}", path.display()))?;
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(path)
+        .map_err(|err| format!("mkdir {}: {err}", path.display()))?;
     #[cfg(unix)]
     if private {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-            .map_err(|err| format!("chmod {}: {err}", path.display()))?;
+        let metadata =
+            fs::metadata(path).map_err(|err| format!("stat {}: {err}", path.display()))?;
+        if metadata.permissions().mode() & 0o777 != 0o700 {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+                .map_err(|err| format!("chmod {}: {err}", path.display()))?;
+        }
     }
     #[cfg(not(unix))]
     let _ = private;
@@ -441,18 +466,15 @@ pub(super) fn create_dir(path: &Path, private: bool) -> Result<(), String> {
 }
 
 pub(super) fn write_file(path: &Path, bytes: &[u8], private: bool) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
+    if private {
+        return write_file_atomic(path, bytes, true);
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
         create_dir(parent, false)?;
     }
     fs::write(path, bytes).map_err(|err| format!("write {}: {err}", path.display()))?;
-    #[cfg(unix)]
-    if private {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-            .map_err(|err| format!("chmod {}: {err}", path.display()))?;
-    }
-    #[cfg(not(unix))]
-    let _ = private;
     Ok(())
 }
 
@@ -462,8 +484,9 @@ pub(super) fn write_file(path: &Path, bytes: &[u8], private: bool) -> Result<(),
 pub(crate) fn write_file_atomic(path: &Path, bytes: &[u8], private: bool) -> Result<(), String> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
+        && !parent.exists()
     {
-        create_dir(parent, false)?;
+        create_dir(parent, private)?;
     }
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("state");
     let prefix = format!(".{file_name}.tmp");

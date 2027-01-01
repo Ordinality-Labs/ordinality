@@ -59,6 +59,7 @@ pub(super) fn preflight_check_args(args: &PrCreateArgs) -> PrCheckArgs {
         require_trusted: false,
         fail_on_revoked: false,
         local_trust_only: args.local_trust_only,
+        require_owners: false,
     }
 }
 

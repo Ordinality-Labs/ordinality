@@ -12,8 +12,9 @@ Verifies that:
      - `cliEnvelope` emits `{ schema: "ordinality.cli.v1", command, ok: true, data }`
      - `cliErrorEnvelope` emits `{ schema: "ordinality.cli.v1", command, ok: false, error: { kind, message, ... } }`
      - Commands with `supports_json == false` in `crates/pqvcs-cli/src/cli/metadata.rs`
-       (e.g. `key trust`, `key untrust`, `proof protect`, `split -p`, `hosted enroll`)
-       return `ok: false` with `error.kind === "json_unsupported"`
+       (parsed dynamically: e.g. `split -p`, `split --patch`, `completions`, `agent`,
+       `git lfs`, `git submodule`) return `ok: false` with
+       `error.kind === "json_unsupported"`, while supported commands return `ok: true`
      - Every typed builder (`status`, `proof show`, `proof verify`, `proof create`,
        `rehearse pairs`, `rehearse plan`, `doctor`, `verify`, `who`, `version`, `init`,
        `git colocate`, `git mapping`, `sparse`, `bisect`, `absorb`, `rebase`,
@@ -29,7 +30,24 @@ import re
 import shutil
 import subprocess
 
-PROTOTYPE_DIR = Path(__file__).resolve().parent
+try:
+    from docs.prototypes.prototype_json_envelope_helpers import (
+        PROTOTYPE_DIR,
+        REPO_ROOT,
+        RUST_CLI_METADATA_RS,
+        _extract_brace_block,
+        _validate_html_proof_verify_blocks,
+        parse_rust_unsupported_json_commands,
+    )
+except ModuleNotFoundError:
+    from prototype_json_envelope_helpers import (
+        PROTOTYPE_DIR,
+        REPO_ROOT,
+        RUST_CLI_METADATA_RS,
+        _extract_brace_block,
+        _validate_html_proof_verify_blocks,
+        parse_rust_unsupported_json_commands,
+    )
 
 _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ...] = (
     (
@@ -94,11 +112,38 @@ _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ..
         re.compile(r"\bmax_envelope_bytes\b"),
         frozenset(),
     ),
+    (
+        "fabricated_proof_verify_error_kind",
+        re.compile(r"""\bkind\s*:\s*['"](?:DIGEST_MISMATCH|SCOPE_VIOLATION)['"]"""),
+        frozenset(),
+    ),
+    (
+        "pascal_case_refusal_code",
+        re.compile(r"""['"](?:(?:Pcc|Acw)[A-Z][A-Za-z0-9]+|NeedsYes)['"]"""),
+        frozenset(),
+    ),
+    (
+        "inline_provenance_payload",
+        re.compile(r"cliEnvelope\(\s*['\"]provenance['\"]"),
+        frozenset({"cli-envelope.js"}),
+    ),
+    (
+        "inline_key_mutation_payload",
+        re.compile(r"cliEnvelope\(\s*['\"]key (?:trust|untrust|rotate|revoke|label)['\"]"),
+        frozenset({"cli-envelope.js"}),
+    ),
+    (
+        "drifted_key_rotate_active_key",
+        re.compile(r"\bactive_key\b"),
+        frozenset(),
+    ),
 )
 
 _NODE_CONTRACT_SCRIPT = r"""
 const path = require('path');
 const env = require(process.argv[1]);
+const expectedUnsupported = JSON.parse(process.argv[2]);
+const expectedUnsupportedSet = new Set(expectedUnsupported);
 
 const errors = [];
 function assert(cond, msg) {
@@ -123,13 +168,49 @@ function parseEnv(raw, expectedCmd, expectOk = true) {
   return obj;
 }
 
-// 1. Unsupported --json commands must return json_unsupported error envelope
-for (const cmd of ['key trust', 'key untrust', 'key revoke', 'proof protect', 'split -p', 'hosted enroll', 'hosted unenroll', 'hosted disable-sync', 'hosted enable-sync', 'file show', 'completions']) {
+// 1. Dynamically derived unsupported --json commands from crates/pqvcs-cli/src/cli/metadata.rs
+assert(env.supportsJson('') === false, 'supportsJson("") must be false');
+for (const cmd of expectedUnsupported) {
   assert(env.supportsJson(cmd) === false, `supportsJson(${cmd}) must be false`);
   const errObj = parseEnv(env.cliEnvelope(cmd, { dummy: 1 }), cmd, false);
-  if (errObj) {
+  if (errObj && errObj.error) {
     assert(errObj.error.kind === 'json_unsupported', `${cmd}: expected error.kind=json_unsupported, got ${errObj.error.kind}`);
   }
+}
+
+if (env.UNSUPPORTED_JSON_COMMANDS && typeof env.UNSUPPORTED_JSON_COMMANDS === 'object') {
+  for (const [cmd, isUnsupported] of Object.entries(env.UNSUPPORTED_JSON_COMMANDS)) {
+    if (isUnsupported && !expectedUnsupportedSet.has(cmd)) {
+      assert(false, `UNSUPPORTED_JSON_COMMANDS contains '${cmd}' which supports --json in metadata.rs`);
+    }
+  }
+}
+
+// 1b. Previously blocked commands that support --json in metadata.rs must return ok: true
+const SUPPORTED_JSON_COMMANDS = [
+  'file show',
+  'proof protect',
+  'hosted enroll',
+  'hosted unenroll',
+  'hosted trust-publisher',
+  'hosted disable-sync',
+  'hosted enable-sync',
+  'key export',
+  'key export-manifest',
+  'key import',
+  'key label',
+  'key trust',
+  'key untrust',
+  'key rotate',
+  'key revoke',
+  'key list',
+  'split',
+  'agent list'
+];
+for (const cmd of SUPPORTED_JSON_COMMANDS) {
+  if (expectedUnsupportedSet.has(cmd)) continue;
+  assert(env.supportsJson(cmd) === true, `supportsJson(${cmd}) must be true`);
+  parseEnv(env.cliEnvelope(cmd, { ok_probe: true }), cmd, true);
 }
 
 // 2. Typed builders
@@ -209,6 +290,71 @@ if (pvr) {
   assertProofInput(pvr.error.input, 'proof verify refused');
   assert('offset' in pvr.error, 'proof verify refusal missing offset');
   assert('cause' in pvr.error, 'proof verify refusal missing cause');
+}
+
+const pvs = parseEnv(
+  env.buildProofVerify({
+    accepted: false,
+    code: 'ERR_ACW_SCOPE',
+    field: 'warrant.scope',
+    path: 'toolbar/Export.tsx',
+    expected_scope: ['charts/**'],
+    next_action: 'narrow-change-or-reissue',
+  }),
+  'proof verify',
+  false
+);
+if (pvs) {
+  assert(pvs.error.kind === 'proof_refused', `scope refusal error.kind must be proof_refused, got ${pvs.error.kind}`);
+  assert(pvs.error.code === 'ERR_ACW_SCOPE', `scope refusal code mismatch (${pvs.error.code})`);
+  assert(pvs.error.rule === 'canonical-path-coverage', `scope refusal rule mismatch (${pvs.error.rule})`);
+  assert(Array.isArray(pvs.error.expected_scope) && pvs.error.expected_scope[0] === 'charts/**', 'scope refusal expected_scope must be an array');
+  assert(pvs.error.next_action === 'narrow-change-or-reissue', `scope refusal next_action mismatch (${pvs.error.next_action})`);
+}
+
+const fs = require('fs');
+const vm = require('vm');
+const buildersPath = path.join(path.dirname(process.argv[1]), 'ord-cli-builders.js');
+if (fs.existsSync(buildersPath)) {
+  const ctx = { window: {} };
+  vm.runInNewContext(fs.readFileSync(buildersPath, 'utf8'), ctx);
+  const b = ctx.window.OrdCliBuilders;
+  assert(b && typeof b.validateProofVerifyInvocation === 'function', 'ord-cli-builders.js missing OrdCliBuilders');
+  assert(b.DEFAULT_EVALUATION_TIME === 1797868330000, `expected ms DEFAULT_EVALUATION_TIME, got ${b.DEFAULT_EVALUATION_TIME}`);
+  assert(b.resolveEvaluationTime({ recordedAt: '2026-12-21T15:52:10Z' }) === '1797868330000', 'resolveEvaluationTime must return Unix ms');
+  const autoRepoOk = b.validateProofVerifyInvocation('ord proof verify .ord/proofs/p.ocp', { warranted: true });
+  assert(autoRepoOk.ok === true && autoRepoOk.exitCode === 0 && autoRepoOk.autoDiscoveredRepo === true, `expected auto-repo verify ok, got ${JSON.stringify(autoRepoOk)}`);
+  assert(typeof autoRepoOk.evaluationTime === 'number' && autoRepoOk.evaluationTime > 1e12, `expected Unix ms evaluationTime, got ${autoRepoOk.evaluationTime}`);
+  const noAutoRepo = b.validateProofVerifyInvocation('ord proof verify --no-auto-repo .ord/proofs/p.ocp', { warranted: true });
+  assert(noAutoRepo.exitCode === 1 && noAutoRepo.code === 'ERR_PCC_ACTION_SIGNATURE_INVALID', `expected ERR_PCC_ACTION_SIGNATURE_INVALID for --no-auto-repo, got ${noAutoRepo.code}`);
+  assert(noAutoRepo.field === 'authorization.signature', `expected authorization.signature, got ${noAutoRepo.field}`);
+  const explicitOk = b.validateProofVerifyInvocation('ord proof verify --trust-anchors .ord/signers .ord/proofs/p.ocp', { warranted: true });
+  assert(explicitOk.ok === true && typeof explicitOk.evaluationTime === 'number' && explicitOk.evaluationTime > 1e12, `expected explicit trust-anchors warranted ok, got ${JSON.stringify(explicitOk)}`);
+  const earlyWindow = b.validateProofVerifyInvocation(
+    'ord proof verify --evaluation-time 1797868300000 .ord/proofs/p.ocp',
+    { warranted: true, warrantNotBefore: 1797868330000, warrantExpiry: 1797871930000 }
+  );
+  assert(earlyWindow.code === 'ERR_ACW_NOT_YET_VALID' && earlyWindow.hint.includes('[1797868330000, 1797871930000] ms'), `expected ms warrant window hint, got ${earlyWindow.hint}`);
+  const expiredWindow = b.validateProofVerifyInvocation(
+    'ord proof verify --evaluation-time 1797872000000 .ord/proofs/p.ocp',
+    { warranted: true, warrantNotBefore: 1797868330000, warrantExpiry: 1797871930000 }
+  );
+  assert(expiredWindow.code === 'ERR_ACW_EXPIRED' && expiredWindow.hint.includes('[1797868330000, 1797871930000] ms'), `expected ms expired window hint, got ${expiredWindow.hint}`);
+  const showRes = b.dispatchProofCommand('ord proof show .ord/proofs/p.ocp --json', { envelope: env });
+  const showEnv = JSON.parse(showRes.output);
+  assert(showRes.exitCode === 0 && showEnv.command === 'proof show' && showEnv.data.diagnostic_only === true, 'proof show --json must emit diagnostic_only envelope');
+  const createRes = b.dispatchProofCommand('ord proof create --json', { envelope: env });
+  assert(createRes.exitCode === 0 && JSON.parse(createRes.output).command === 'proof create', 'proof create --json mismatch');
+  const warrantRes = b.dispatchProofCommand('ord proof warrant --json', { envelope: env });
+  assert(warrantRes.exitCode === 0 && JSON.parse(warrantRes.output).command === 'proof warrant', 'proof warrant --json mismatch');
+  const protectRes = b.dispatchProofCommand('ord proof protect --json', { envelope: env });
+  assert(protectRes.exitCode === 0 && JSON.parse(protectRes.output).command === 'proof protect', 'proof protect --json mismatch');
+  const missingSub = b.dispatchProofCommand('ord proof', { envelope: env });
+  assert(missingSub.exitCode === 2 && missingSub.output.includes('create|warrant|verify|protect|show'), `expected exit 2 usage for missing subcommand, got ${JSON.stringify(missingSub)}`);
+  const unknownSub = b.dispatchProofCommand('ord proof unknown', { envelope: env });
+  assert(unknownSub.exitCode === 2 && unknownSub.output.includes('create|warrant|verify|protect|show'), `expected exit 2 usage for unknown subcommand, got ${JSON.stringify(unknownSub)}`);
+  const noYes = b.evaluateUndoRunInvocation('ord undo --run 8f2a --json');
+  assert(noYes.code === 'confirmation_required', `expected confirmation_required, got ${noYes.code}`);
 }
 
 const pc = parseEnv(env.buildProofCreate({ proof_path: '.ord/proofs/p.ocp' }), 'proof create');
@@ -302,6 +448,59 @@ if (rb) assert(rb.data.schema === 'pqvcs/rebase/v1' && rb.data.dry_run === true,
 
 const kl = parseEnv(env.buildKeyList([{ id: 'k1' }]), 'key list');
 if (kl) assert(Array.isArray(kl.data.keys) && kl.data.keys.length === 1, 'key list must wrap keys in { keys: [...] }');
+
+const prov = parseEnv(
+  env.buildProvenance({
+    revset: 'main..@',
+    verified_offline: true,
+    keys: [{ key_id: '4a91e0c8f2a1d3b0917e44c2', short_id: '4a91e0c8f2a1', label: 'workstation-primary', trusted: true, active_device: true, revoked: false, revocation_reason: null }],
+    human_signers: [{ key_short: '4a91e0c8f2a1', label: 'workstation-primary', revisions: 2, files: ['src/auth/token.rs'] }],
+    agent_runs: [{ run_prefix: 'dc1b867b', workload: 'local:coder', revisions: 1, files: ['tests/auth/ttl.rs'] }]
+  }),
+  'provenance'
+);
+if (prov) {
+  const pd = prov.data;
+  assert(typeof pd.revset === 'string' && pd.revset === 'main..@', 'provenance missing revset');
+  assert(!('provenance' in pd) && !('verified_offline' in pd) && !('signer_filter' in pd), 'provenance must not emit invented wrapper/filter keys');
+  assert(pd.verification && pd.verification.status === 'verified' && typeof pd.verification.operations === 'number' && typeof pd.verification.signers === 'number' && typeof pd.verification.objects === 'number' && typeof pd.verification.unknown_kind_objects === 'number' && typeof pd.verification.unrecovered_tail_bytes === 'number', 'provenance missing canonical verification fields');
+  assert(Array.isArray(pd.warnings) && typeof pd.advisory_note === 'string' && pd.advisory_note.length > 0, 'provenance missing warnings/advisory_note');
+  assert(pd.summary && pd.summary.total_revisions === 3 && pd.summary.human_revisions === 2 && pd.summary.agent_revisions === 1 && pd.summary.human_signers === 1 && pd.summary.agent_runs === 1, 'provenance summary counts mismatch');
+  assert(Array.isArray(pd.human_signers) && pd.human_signers.length === 1, 'provenance missing human_signers');
+  const hs0 = pd.human_signers[0];
+  assert(typeof hs0.key_id === 'string' && typeof hs0.key_id_prefix === 'string' && typeof hs0.is_local_device === 'boolean' && 'label' in hs0 && typeof hs0.trusted === 'boolean' && typeof hs0.revoked === 'boolean' && 'revocation_reason' in hs0 && typeof hs0.trust_status === 'string' && hs0.revision_count === 2 && Array.isArray(hs0.changed_files) && Array.isArray(hs0.revisions) && hs0.revisions.length === 2, 'provenance human_signers entry missing canonical fields');
+  assert(hs0.revisions[0] && typeof hs0.revisions[0].change_id_prefix === 'string' && typeof hs0.revisions[0].revision_prefix === 'string' && typeof hs0.revisions[0].revision_id === 'string' && typeof hs0.revisions[0].description === 'string', 'provenance human_signers revision entry missing canonical fields');
+  assert(Array.isArray(pd.agent_runs) && pd.agent_runs.length === 1, 'provenance missing agent_runs');
+  const ar0 = pd.agent_runs[0];
+  assert(typeof ar0.run_id === 'string' && typeof ar0.run_id_prefix === 'string' && typeof ar0.key_id === 'string' && typeof ar0.key_id_prefix === 'string' && 'workload' in ar0 && ar0.delegator && 'key_id' in ar0.delegator && 'key_id_prefix' in ar0.delegator && 'label' in ar0.delegator && typeof ar0.delegator.trusted === 'boolean' && typeof ar0.delegator.revoked === 'boolean' && 'revocation_reason' in ar0.delegator && typeof ar0.delegator.trust_status === 'string' && ar0.revision_count === 1 && Array.isArray(ar0.changed_files) && Array.isArray(ar0.revisions) && ar0.revisions.length === 1, 'provenance agent_runs entry missing canonical fields');
+}
+
+const kt = parseEnv(env.buildKeyTrust({ key_id: '9c3f11d05a62', scope: 'local', label: 'teammate', installed_in_repository: true }), 'key trust');
+if (kt) {
+  assert(kt.data.key_id === '9c3f11d05a62' && kt.data.scope === 'local' && kt.data.trusted === true && kt.data.label === 'teammate' && kt.data.installed_in_repository === true, 'key trust missing canonical fields');
+}
+
+const ku = parseEnv(env.buildKeyUntrust({ key_id: '9c3f11d05a62', scope: 'local' }), 'key untrust');
+if (ku) {
+  assert(ku.data.key_id === '9c3f11d05a62' && ku.data.scope === 'local' && ku.data.trusted === false, 'key untrust missing canonical fields');
+}
+
+const kr = parseEnv(env.buildKeyRotate({ key_id: 'f4a111e9c2a8', previous_key_id: '4a91e0c8f2a1', archive_entry: 'archive-4a91e0c8f2a1', label: 'dev-next', scope: 'global', installed_in_repository: true, key_store_dir: '~/.config/ordinality/keys' }), 'key rotate');
+if (kr) {
+  assert(kr.data.key_id === 'f4a111e9c2a8' && kr.data.previous_key_id === '4a91e0c8f2a1' && kr.data.archive_entry === 'archive-4a91e0c8f2a1' && kr.data.label === 'dev-next' && kr.data.scope === 'global' && kr.data.installed_in_repository === true && typeof kr.data.key_store_dir === 'string', 'key rotate missing canonical fields');
+  assert(!('active_key' in kr.data), 'key rotate must not emit active_key');
+}
+
+const kv = parseEnv(env.buildKeyRevoke({ key_id: '9c3f11d05a62', scope: 'global', revoked: true, reason: 'lost-device', label: 'should-not-emit' }), 'key revoke');
+if (kv) {
+  assert(kv.data.key_id === '9c3f11d05a62' && kv.data.scope === 'global' && kv.data.revoked === true && kv.data.reason === 'lost-device', 'key revoke missing canonical fields');
+  assert(!('label' in kv.data), 'key revoke must not emit label');
+}
+
+const klb = parseEnv(env.buildKeyLabel({ key_id: '9c3f11d05a62', label: 'ci-v2', scope: 'local' }), 'key label');
+if (klb) {
+  assert(klb.data.key_id === '9c3f11d05a62' && klb.data.label === 'ci-v2' && klb.data.scope === 'local', 'key label missing canonical fields');
+}
 
 const pr = parseEnv(env.buildPr('list', { prs: [] }), 'pr list');
 if (pr) assert(Array.isArray(pr.data.prs), 'pr list data mismatch');
@@ -448,20 +647,6 @@ _UNWRAPPED_CLI_PAYLOAD_FIELD_RE = re.compile(r"\bcommand\s*:\s*['\"]ord\b|\bok\s
 _CLI_ENVELOPE_SCHEMA_RE = re.compile(r"ordinality\.cli\.v1")
 
 
-def _extract_brace_block(text: str, open_brace_idx: int, max_chars: int = 2000) -> str:
-    depth = 0
-    end_limit = min(len(text), open_brace_idx + max_chars)
-    for idx in range(open_brace_idx, end_limit):
-        ch = text[idx]
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return text[open_brace_idx : idx + 1]
-    return text[open_brace_idx:end_limit]
-
-
 def _find_unwrapped_var_json_stringify(text: str) -> list[tuple[int, str]]:
     """Find variable-bound CLI payload objects serialized via JSON.stringify(var) without ordinality.cli.v1."""
     flagged_vars: set[str] = set()
@@ -480,10 +665,25 @@ def _find_unwrapped_var_json_stringify(text: str) -> list[tuple[int, str]]:
     return findings
 
 
-def audit_json_envelopes(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, object]:
+def audit_json_envelopes(
+    prototype_dir: Path = PROTOTYPE_DIR,
+    metadata_rs: Path | None = None,
+) -> dict[str, object]:
     """Audit prototype JS/HTML files and `cli-envelope.js` against `ordinality.cli.v1`."""
     errors: list[dict[str, object]] = []
     checked_files = 0
+    resolved_metadata_rs = metadata_rs if metadata_rs is not None else RUST_CLI_METADATA_RS
+
+    expected_unsupported: list[str] | None = None
+    try:
+        expected_unsupported = parse_rust_unsupported_json_commands(resolved_metadata_rs)
+    except (OSError, ValueError) as exc:
+        errors.append({
+            "file": str(resolved_metadata_rs),
+            "line": 1,
+            "rule": "rust_metadata_parse",
+            "error": f"failed to parse Rust supports_json metadata: {exc}",
+        })
 
     envelope_js = prototype_dir / "cli-envelope.js"
     if not envelope_js.exists():
@@ -493,7 +693,7 @@ def audit_json_envelopes(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, objec
             "error": "missing shared CLI envelope builder module docs/prototypes/cli-envelope.js",
         })
 
-    for html_name in ("index.html",):
+    for html_name in ("index.html", "HowItWorks.html"):
         html_path = prototype_dir / html_name
         if html_path.exists():
             html_text = html_path.read_text(encoding="utf-8")
@@ -529,12 +729,14 @@ def audit_json_envelopes(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, objec
                     "rule": "unwrapped_cli_json_var_missing_schema",
                     "error": f"JSON envelope/schema drift (unwrapped_cli_json_var_missing_schema): {snippet[:80]}",
                 })
+        if path.suffix == ".html":
+            errors.extend(_validate_html_proof_verify_blocks(rel, text))
 
     node_checked = False
-    if envelope_js.exists() and shutil.which("node"):
+    if envelope_js.exists() and expected_unsupported is not None and shutil.which("node"):
         node_checked = True
         proc = subprocess.run(
-            ["node", "-e", _NODE_CONTRACT_SCRIPT, str(envelope_js)],
+            ["node", "-e", _NODE_CONTRACT_SCRIPT, str(envelope_js), json.dumps(expected_unsupported)],
             capture_output=True,
             text=True,
             check=False,

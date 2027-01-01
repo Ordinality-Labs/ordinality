@@ -16,8 +16,9 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Child;
+use std::process::{Child, ExitStatus};
 
 use pqvcs_cli_core::prefs::{NetworkPolicy, SandboxMode};
 use pqvcs_kernel::crypto::SecretKey;
@@ -30,11 +31,17 @@ pub(crate) mod env;
 mod linux;
 #[cfg(target_os = "linux")]
 mod linux_bwrap;
+#[cfg(target_os = "linux")]
+mod linux_landlock;
+#[cfg(target_os = "linux")]
+pub(crate) mod linux_net;
 pub(crate) mod macos;
 pub(crate) mod proxy;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(all(test, target_os = "linux"))]
+mod linux_bwrap_tests;
 #[cfg(test)]
 mod tests;
 
@@ -137,10 +144,13 @@ pub(crate) enum PlatformGuard {
     None,
     /// Temporary directories/files to clean up after the child exits.
     TempDirs(Vec<PathBuf>),
-    /// Local HTTP CONNECT allowlist proxy plus optional temp dirs.
+    /// Local HTTP CONNECT allowlist proxy plus optional Linux netns bridge and temp dirs.
     Proxy {
         /// Running allowlist proxy (stopped on drop).
-        _proxy: proxy::AllowlistProxy,
+        proxy: Option<proxy::AllowlistProxy>,
+        /// Optional Linux TCP-to-Unix forwarder across the isolated network namespace.
+        #[cfg(target_os = "linux")]
+        net_bridge: Option<linux_net::TcpToUnixBridge>,
         /// Temporary directories to remove on drop.
         temp_dirs: Vec<PathBuf>,
     },
@@ -171,10 +181,22 @@ impl Drop for PlatformGuard {
     fn drop(&mut self) {
         match self {
             Self::None => {}
-            Self::TempDirs(dirs)
-            | Self::Proxy {
-                temp_dirs: dirs, ..
+            Self::TempDirs(dirs) => {
+                for dir in dirs.drain(..) {
+                    let _ = fs::remove_dir_all(dir);
+                }
+            }
+            Self::Proxy {
+                proxy,
+                #[cfg(target_os = "linux")]
+                net_bridge,
+                temp_dirs: dirs,
             } => {
+                #[cfg(target_os = "linux")]
+                {
+                    let _ = net_bridge.take();
+                }
+                let _ = proxy.take();
                 for dir in dirs.drain(..) {
                     let _ = fs::remove_dir_all(dir);
                 }
@@ -185,11 +207,21 @@ impl Drop for PlatformGuard {
     }
 }
 
+/// Underlying process handle for a supervised child.
+#[derive(Debug)]
+pub(crate) enum ChildHandle {
+    /// Standard library child process handle.
+    Std(Child),
+    /// Native Win32 process handle launched via `CreateProcessW` inside AppContainer.
+    #[cfg(windows)]
+    Windows(windows::WindowsChild),
+}
+
 /// Supervised child process paired with its sandbox backend and process-tree guard.
 #[derive(Debug)]
 pub(crate) struct SandboxedChild {
     /// The spawned child process handle.
-    pub(crate) child: Child,
+    child: ChildHandle,
     /// Backend that launched this child.
     #[allow(dead_code)]
     pub(crate) backend: SandboxBackend,
@@ -198,19 +230,60 @@ pub(crate) struct SandboxedChild {
 }
 
 impl SandboxedChild {
+    /// Wraps a [`Child`] with its sandbox backend and platform guard.
+    pub(crate) fn from_std(child: Child, backend: SandboxBackend, guard: PlatformGuard) -> Self {
+        Self {
+            child: ChildHandle::Std(child),
+            backend,
+            guard,
+        }
+    }
+
+    /// Wraps a Win32 [`windows::WindowsChild`] with its sandbox backend and platform guard.
+    #[cfg(windows)]
+    pub(crate) fn from_windows(
+        child: windows::WindowsChild,
+        backend: SandboxBackend,
+        guard: PlatformGuard,
+    ) -> Self {
+        Self {
+            child: ChildHandle::Windows(child),
+            backend,
+            guard,
+        }
+    }
+
     /// Wraps a plain [`Child`] with no extra sandbox guard.
     #[cfg(not(windows))]
     pub(crate) fn unconfined(child: Child) -> Self {
-        Self {
-            child,
-            backend: SandboxBackend::None,
-            guard: PlatformGuard::None,
-        }
+        Self::from_std(child, SandboxBackend::None, PlatformGuard::None)
     }
 
     /// Returns the OS process identifier of the spawned child.
     pub(crate) fn id(&self) -> u32 {
-        self.child.id()
+        match &self.child {
+            ChildHandle::Std(child) => child.id(),
+            #[cfg(windows)]
+            ChildHandle::Windows(child) => child.id(),
+        }
+    }
+
+    /// Non-blocking poll for child exit status.
+    pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        match &mut self.child {
+            ChildHandle::Std(child) => child.try_wait(),
+            #[cfg(windows)]
+            ChildHandle::Windows(child) => child.try_wait(),
+        }
+    }
+
+    /// Blocks until the child process exits and returns its exit status.
+    pub(crate) fn wait(&mut self) -> io::Result<ExitStatus> {
+        match &mut self.child {
+            ChildHandle::Std(child) => child.wait(),
+            #[cfg(windows)]
+            ChildHandle::Windows(child) => child.wait(),
+        }
     }
 
     /// Terminates the entire process tree (Unix process group or Windows Job
@@ -222,20 +295,36 @@ impl SandboxedChild {
                 guard.terminate_job();
             }
             let _ = force;
-            let _ = self.child.kill();
+            match &mut self.child {
+                ChildHandle::Std(child) => {
+                    let _ = child.kill();
+                }
+                ChildHandle::Windows(child) => {
+                    let _ = child.kill();
+                }
+            }
         }
         #[cfg(unix)]
         {
             let _ = &self.guard;
-            crate::signal::terminate_unix_process_group(self.child.id(), force);
+            let pid = self.id();
+            crate::signal::terminate_unix_process_group(pid, force);
             if force {
-                let _ = self.child.kill();
+                match &mut self.child {
+                    ChildHandle::Std(child) => {
+                        let _ = child.kill();
+                    }
+                }
             }
         }
         #[cfg(not(any(unix, windows)))]
         {
             let _ = (force, &self.guard);
-            let _ = self.child.kill();
+            match &mut self.child {
+                ChildHandle::Std(child) => {
+                    let _ = child.kill();
+                }
+            }
         }
     }
 }
@@ -381,9 +470,34 @@ pub(crate) fn create_sandbox_temp_dir(run: &[u8; 16]) -> Result<PathBuf, CliErro
     Ok(fs::canonicalize(&dir).unwrap_or(dir))
 }
 
+/// Duplicates the current process's standard error handle as a child [`Stdio`]
+/// so child standard output can be redirected to stderr in `--json` mode.
+pub(super) fn stderr_stdio() -> io::Result<std::process::Stdio> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd as _;
+        io::stderr()
+            .as_fd()
+            .try_clone_to_owned()
+            .map(std::process::Stdio::from)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle as _;
+        io::stderr()
+            .as_handle()
+            .try_clone_to_owned()
+            .map(std::process::Stdio::from)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        Ok(std::process::Stdio::inherit())
+    }
+}
+
 /// Spawns `program` with `operands` under the resolved [`SandboxConfig`] and
 /// probed [`SandboxBackend`].
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)]
 pub(crate) fn spawn_sandboxed(
     program: &OsStr,
     operands: &[OsString],
@@ -394,10 +508,41 @@ pub(crate) fn spawn_sandboxed(
     config: &SandboxConfig,
     backend: SandboxBackend,
 ) -> Result<SandboxedChild, CliError> {
+    spawn_sandboxed_with_stdio(
+        program,
+        operands,
+        run,
+        secret,
+        on_scope_violation,
+        child_dir,
+        config,
+        backend,
+        false,
+    )
+}
+
+/// Spawns `program` with `operands` under the resolved [`SandboxConfig`] and
+/// probed [`SandboxBackend`], optionally redirecting child stdout to stderr
+/// (used when `--json` is active so child output cannot corrupt the JSON envelope).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_sandboxed_with_stdio(
+    program: &OsStr,
+    operands: &[OsString],
+    run: &[u8; 16],
+    secret: SecretKey,
+    on_scope_violation: ScopeViolationAction,
+    child_dir: Option<&Path>,
+    config: &SandboxConfig,
+    backend: SandboxBackend,
+    redirect_stdout_to_stderr: bool,
+) -> Result<SandboxedChild, CliError> {
     if !config.mode.is_enabled() || backend == SandboxBackend::None {
         let mut cmd = crate::executable::command_for_script(program, child_dir)
             .map_err(|e| CliError::io(Path::new(program), e))?;
         cmd.args(operands);
+        if redirect_stdout_to_stderr {
+            cmd.stdout(stderr_stdio().map_err(|e| CliError::io(Path::new(program), e))?);
+        }
         env::apply_unconfined_run_env(&mut cmd, run, &secret, on_scope_violation, config.budget)?;
         #[cfg(unix)]
         {
@@ -417,6 +562,7 @@ pub(crate) fn spawn_sandboxed(
         }
     }
 
+    #[cfg(not(target_os = "linux"))]
     let allowlist_proxy = if config.network == NetworkPolicy::Allowlist {
         Some(proxy::AllowlistProxy::start(
             config.network_allowlist.clone(),
@@ -436,7 +582,7 @@ pub(crate) fn spawn_sandboxed(
             child_dir,
             config,
             backend,
-            allowlist_proxy,
+            redirect_stdout_to_stderr,
         )
     }
     #[cfg(target_os = "macos")]
@@ -451,6 +597,7 @@ pub(crate) fn spawn_sandboxed(
             config,
             backend,
             allowlist_proxy,
+            redirect_stdout_to_stderr,
         )
     }
     #[cfg(windows)]
@@ -465,6 +612,7 @@ pub(crate) fn spawn_sandboxed(
             config,
             backend,
             allowlist_proxy,
+            redirect_stdout_to_stderr,
         )
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]

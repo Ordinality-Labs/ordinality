@@ -23,7 +23,7 @@ use pqvcs_server_proofs::change_proof::{
     canonical_policy_digest, decode as decode_proof, encode as encode_proof, evaluate, PccValue,
     ProofVerdict, RecordKind, RefusalCode,
 };
-use pqvcs_server_sim_test_support::test_keys::{load_key_pair, TEST_ONLY_DEFAULT_PUBLISHER_KEY};
+use pqvcs_server_sim_test_support::test_keys::{cached_key_pair, TEST_ONLY_DEFAULT_PUBLISHER_KEY};
 use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedPolicyPin, HostedRepositoryIdentity,
     HostedScope, LocalEnrollmentPin, RetentionTerms, SyncHealth, TransferChoices, TransferKind,
@@ -314,7 +314,7 @@ fn publish_genesis_and_update(fx: &mut Fixture) -> (ScopedPolicyRelease, ScopedP
 #[test]
 fn m6_policy_signed_publish_sync_import_activates_both_clients_through_adapter() {
     let scope = scope();
-    let key = load_key_pair(TEST_ONLY_DEFAULT_PUBLISHER_KEY);
+    let key = cached_key_pair(TEST_ONLY_DEFAULT_PUBLISHER_KEY);
     let publisher_key_id = *key.key_id().as_bytes();
     let mut service = HostedScopeService::new();
     let enrolled = service
@@ -351,7 +351,7 @@ fn m6_policy_signed_publish_sync_import_activates_both_clients_through_adapter()
                 .map_or_else(Vec::new, |value: [u8; 48]| value.to_vec()),
             policy_bytes: policy_bytes.clone(),
         };
-        let release_bytes = signed_stored(&record, &key);
+        let release_bytes = signed_stored(&record, key);
         let release = ScopedPolicyRelease {
             scope: scope.clone(),
             team_id: scope.team_id,
@@ -399,7 +399,7 @@ fn m6_policy_signed_publish_sync_import_activates_both_clients_through_adapter()
             proposal_digest: digest(55).to_vec(),
             decision_frames: vec![decision_frame()],
         };
-        let decision_bytes = signed_stored(&decision, &key);
+        let decision_bytes = signed_stored(&decision, key);
         let response = adapter_response(&fetched_a.bytes, &decision_bytes);
         let mut imported_pins = Vec::new();
         for local in [&mut local_a, &mut local_b] {

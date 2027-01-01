@@ -56,6 +56,12 @@ pub(super) enum AliasSource<'a> {
         repo_dir: &'a Path,
         loaded: Option<BTreeMap<String, String>>,
     },
+    /// Load via a caller-supplied loader (for example `RunContext::layered_preferences`)
+    /// on first access.
+    LazyLoader {
+        loader: Option<Box<dyn FnOnce() -> Result<LayeredPreferences, CliError> + 'a>>,
+        loaded: Option<BTreeMap<String, String>>,
+    },
     /// Extract from already-loaded preferences on first access without disk I/O.
     PreloadedPrefs {
         prefs: &'a LayeredPreferences,
@@ -69,6 +75,15 @@ impl<'a> AliasSource<'a> {
     pub(super) fn lazy_disk(repo_dir: &'a Path) -> Self {
         Self::LazyDisk {
             repo_dir,
+            loaded: None,
+        }
+    }
+
+    pub(super) fn lazy_loader(
+        loader: impl FnOnce() -> Result<LayeredPreferences, CliError> + 'a,
+    ) -> Self {
+        Self::LazyLoader {
+            loader: Some(Box::new(loader)),
             loaded: None,
         }
     }
@@ -93,6 +108,16 @@ impl<'a> AliasSource<'a> {
                 }
                 Ok(loaded.as_ref().unwrap_or_else(|| unreachable!()))
             }
+            Self::LazyLoader { loader, loaded } => {
+                if loaded.is_none() {
+                    let aliases = match loader.take() {
+                        Some(load) => load()?.revset_aliases(),
+                        None => BTreeMap::new(),
+                    };
+                    *loaded = Some(aliases);
+                }
+                Ok(loaded.as_ref().unwrap_or_else(|| unreachable!()))
+            }
             Self::PreloadedPrefs { prefs, extracted } => {
                 if extracted.is_none() {
                     *extracted = Some(prefs.revset_aliases());
@@ -102,6 +127,32 @@ impl<'a> AliasSource<'a> {
             Self::PreloadedMap(map) => Ok(map),
         }
     }
+}
+
+pub(super) fn resolve_with_metadata_using_aliases(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    view: Option<&View>,
+    expr: &str,
+    aliases: &mut AliasSource<'_>,
+) -> Result<ResolvedRevision, CliError> {
+    let mut remotes = RemoteBranchSource::lazy(repo, store, idx);
+    let mut seen = BTreeSet::new();
+    let mut cache = HashMap::new();
+    resolve_with_aliases_cached(
+        store,
+        repo.config().hash,
+        repo.workspace_name().as_bytes(),
+        idx,
+        view,
+        &mut remotes,
+        expr,
+        aliases,
+        &mut seen,
+        0,
+        &mut cache,
+    )
 }
 
 /// Returns `true` when `expr` resolves directly as a built-in revset token

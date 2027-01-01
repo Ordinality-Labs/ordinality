@@ -120,13 +120,12 @@ impl Repo {
             return Err(CliError::RepositoryExists(target));
         }
         let temp = make_init_dir(root)?;
-        let built = build_layout(&temp, hash, profile).and_then(|()| {
-            set_init_metadata_owner(&temp)?;
+        let built = build_layout(&temp, hash, profile).and_then(|config| {
             before_rename();
-            validate_repo_owner(&temp)?;
+            normalize_and_validate_init_dir(&temp)?;
             claim(&target)?;
             match rename_with_retry(&temp, &target) {
-                Ok(()) => flush_dir(root),
+                Ok(()) => flush_dir(root).map(|()| config),
                 Err(source) => {
                     unclaim(&target);
                     if exists(&target)? {
@@ -137,12 +136,30 @@ impl Repo {
                 }
             }
         });
-        if let Err(e) = built {
-            // Best effort: the temporary directory is ours and useless now.
-            let _ = crate::helpers::remove_dir_tree_no_follow(&temp);
-            return Err(e);
-        }
-        Self::open_dir(root, &target, LockMode::Write, None, Some("init"))
+        let config = match built {
+            Ok(config) => config,
+            Err(e) => {
+                // Best effort: the temporary directory is ours and useless now.
+                let _ = crate::helpers::remove_dir_tree_no_follow(&temp);
+                return Err(e);
+            }
+        };
+        let lock_path = target.join("lock");
+        let (lock_file, _) = open_file_nofollow(&lock_path, FileAccess::ReadWrite)
+            .map_err(|e| CliError::io(lock_path.as_path(), e))?;
+        Self::finish_open_with_config(
+            root,
+            &target,
+            &target,
+            DEFAULT_WORKSPACE_NAME.to_owned(),
+            config,
+            &lock_path,
+            lock_file,
+            LockMode::Write,
+            None,
+            Some("init"),
+            true,
+        )
     }
 
     /// Opens the repository nearest to `cwd`, walking up through its parents,
@@ -163,7 +180,7 @@ impl Repo {
     ) -> Result<Self, CliError> {
         Self::open_with_options_and_oplog_check(
             cwd,
-            |_| mode,
+            |_, _| mode,
             lock_timeout,
             command,
             OplogCheck::Verify,
@@ -172,7 +189,7 @@ impl Repo {
 
     pub(crate) fn open_with_options_and_oplog_check(
         cwd: &Path,
-        select_mode: impl FnOnce(&Path) -> LockMode,
+        select_mode: impl FnOnce(&Path, &Path) -> LockMode,
         lock_timeout: Option<Duration>,
         command: Option<&str>,
         oplog_check: OplogCheck,
@@ -210,7 +227,7 @@ impl Repo {
     ) -> Result<Self, CliError> {
         Self::open_checked_with(
             cwd,
-            |_| mode,
+            |_, _| mode,
             lock_timeout,
             command,
             OplogCheck::Verify,
@@ -220,7 +237,7 @@ impl Repo {
 
     fn open_checked_with(
         cwd: &Path,
-        select_mode: impl FnOnce(&Path) -> LockMode,
+        select_mode: impl FnOnce(&Path, &Path) -> LockMode,
         lock_timeout: Option<Duration>,
         command: Option<&str>,
         oplog_check: OplogCheck,
@@ -228,10 +245,10 @@ impl Repo {
     ) -> Result<Self, CliError> {
         let cwd = normalize_cwd(cwd)?;
         let mut select_mode = Some(select_mode);
-        let mut select_mode_once = |shared_dir: &Path| {
+        let mut select_mode_once = |primary_dir: &Path, workspace_dir: &Path| {
             select_mode
                 .take()
-                .map_or(LockMode::Read, |select| select(shared_dir))
+                .map_or(LockMode::Read, |select| select(primary_dir, workspace_dir))
         };
         for root in cwd.ancestors() {
             if let Some(repo) = Self::try_open_at_root(
@@ -248,6 +265,7 @@ impl Repo {
         Err(CliError::NoRepository)
     }
 
+    #[cfg(test)]
     fn open_dir(
         root: &Path,
         dir: &Path,
@@ -697,28 +715,6 @@ pub(crate) fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
 }
 
 /// Checks the ownership trust rule for the metadata a repository open relies on.
-#[cfg(windows)]
-pub(crate) fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
-    let (dir_handle, dir_meta) = open_dir_handle(dir).map_err(|e| CliError::io(dir, e))?;
-    if !is_real_dir(&dir_meta) {
-        return Err(not_repo_dir_error(dir));
-    }
-    let checker = WindowsOwnerChecker::current_process();
-    checker.check_handle(dir, &dir_handle)?;
-    for name in ["config", "lock", "oplog"] {
-        let path = dir.join(name);
-        match open_file_nofollow(&path, FileAccess::SecurityOnly) {
-            Ok((file, _)) => checker.check_handle(&path, &file)?,
-            // Log readers and writers already distinguish a missing oplog; leave
-            // that decision to them.
-            Err(e) if name == "oplog" && e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(CliError::io(path.as_path(), e)),
-        }
-    }
-    Ok(())
-}
-
-/// Checks the ownership trust rule for the metadata a repository open relies on.
 #[cfg(not(any(unix, windows)))]
 pub(crate) fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
     let metadata = fs::symlink_metadata(dir).map_err(|e| CliError::io(dir, e))?;
@@ -738,13 +734,15 @@ pub(crate) fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
 }
 
 mod owner;
+use self::owner::normalize_and_validate_init_dir;
 #[cfg(unix)]
 pub(crate) use self::owner::require_owner;
-use self::owner::set_init_metadata_owner;
+#[cfg(all(windows, test))]
+pub(crate) use self::owner::set_metadata_entries_owner;
 #[cfg(windows)]
 pub(crate) use self::owner::WindowsOwnerChecker;
 pub(crate) use self::owner::{
-    create_new_file_with_owner, set_metadata_entries_owner, set_metadata_entry_owner,
+    create_new_file_with_owner, set_metadata_entry_owner, validate_repo_owner_and_read_config,
 };
 #[cfg(test)]
 use self::owner::{
@@ -753,42 +751,24 @@ use self::owner::{
 #[cfg(all(windows, test))]
 use self::owner::{security_handle, set_owner};
 
-/// Performs the OS directory `sync_all` without recording in `dir_flush_log`.
-#[cfg(unix)]
-pub fn flush_dir_raw(dir: &Path) -> Result<(), CliError> {
-    File::open(dir)
-        .and_then(|d| d.sync_all())
-        .map_err(|e| CliError::io(dir, e))
-}
-
-/// See the Unix version: Windows has no portable directory fsync.
-#[cfg(not(unix))]
-pub fn flush_dir_raw(dir: &Path) -> Result<(), CliError> {
-    let _ = dir;
-    Ok(())
-}
-
-/// Makes a new file or directory entry in `dir` durable (Requirement 5.9).
-///
-/// Call it after creating `config`, `oplog`, a file in `signers/` or `runs/`,
-/// or a `runs/<id>` directory, with the directory that holds the new entry,
-/// after the file itself was flushed with `sync_all`. Does nothing on Windows,
-/// which has no portable directory fsync.
-pub fn flush_dir(dir: &Path) -> Result<(), CliError> {
-    #[cfg(any(test, debug_assertions))]
-    dir_flush_log::record(dir);
-    flush_dir_raw(dir)
-}
+mod flush;
+pub use self::flush::{flush_dir, flush_dir_raw, try_syncfs_dir};
 
 /// Test-only record of directory barriers, thread-local because unit tests
 /// run in parallel. Production builds do not carry the counter.
 #[cfg(any(test, debug_assertions))]
 pub mod dir_flush_log;
 
+/// Debug-only test hook tracking and injecting `syncfs(2)` errors in
+/// [`try_syncfs_dir`].
+#[cfg(all(debug_assertions, target_os = "linux"))]
+#[doc(hidden)]
+pub mod syncfs_hook;
+
 mod init_layout;
 use init_layout::build_layout;
 pub use init_layout::{case_probe, normalization_probe};
-pub(crate) use init_layout::{claim, create_flushed, make_init_dir, unclaim};
+pub(crate) use init_layout::{claim, create_flushed_with_owner, make_init_dir, unclaim};
 
 /// Reads and parses an already-opened config file, refusing one over
 /// [`MAX_CONFIG_LEN`].

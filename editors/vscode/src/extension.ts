@@ -22,6 +22,7 @@ import { OrdinalityFileDecorationProvider } from "./fileDecorationProvider";
 import { registerWorkflowParityCommands } from "./gitCommands";
 import { registerHistoryUiProviders } from "./historyUiRegistration";
 import { InlineBlameController } from "./inlineBlame";
+import { registerOnboardingCommands } from "./onboardingCommands";
 import { OrdClient } from "./ordClient";
 import { pickRevision } from "./pickers";
 import {
@@ -38,7 +39,7 @@ import {
   EvologTreeProvider,
   LogTreeItem,
   LogTreeProvider,
-  OpLogTreeProvider,
+  OP_SHOW_SCHEME, OpLogTreeProvider,
   OrdinalityContentProvider,
   ProofTreeProvider,
   REV_SCHEME,
@@ -48,10 +49,7 @@ import { PrTreeProvider } from "./prProvider";
 import { registerRecoveryCommands } from "./recoveryCommands";
 import { registerRemoteCommands } from "./remoteCommands";
 import {
-  copyChangeId,
-  copyRevisionId,
-  createEvologResetTargetHandler,
-  createInspectRevisionHandler,
+  registerRevisionCommands,
   resolveTreeItemSwitchTarget,
 } from "./revisionCommands";
 import { registerScmCommands } from "./scmCommands";
@@ -161,7 +159,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const logProvider = new LogTreeProvider(getClient);
   const evologProvider = new EvologTreeProvider(getClient, getActiveRoot);
   removeRepoEvolog = (repoRoot: string): void => evologProvider.removeRepo(repoRoot);
-  const opLogProvider = new OpLogTreeProvider(() => getClient(), getActiveRoot);
+  const opLogProvider = new OpLogTreeProvider(getClient, getActiveRoot);
   const conflictsProvider = new ConflictsTreeProvider(() => getClient(), getActiveRoot);
   const agentsProvider = new AgentsTreeProvider(() => getClient());
   const proofProvider = new ProofTreeProvider(() => getClient(), getActiveRoot);
@@ -222,6 +220,7 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const refreshManual = (): void => {
+    workspaceManager.syncWorkspaceFolders();
     refreshWorkingCopyViews();
     refreshHistoryViews();
     contentProvider.refresh();
@@ -240,38 +239,26 @@ export function activate(context: vscode.ExtensionContext): void {
     ...(typeof vscode.workspace.onDidChangeConfiguration === "function"
       ? [
           vscode.workspace.onDidChangeConfiguration((event) => {
-            if (
-              event.affectsConfiguration("ordinality.fileDecorations.enabled")
-            ) {
-              const enabled =
-                vscode.workspace
-                  .getConfiguration?.("ordinality")
-                  ?.get<boolean>("fileDecorations.enabled", true) ?? true;
+            if (event.affectsConfiguration("ordinality.fileDecorations.enabled")) {
+              const enabled = vscode.workspace.getConfiguration?.("ordinality")?.get<boolean>("fileDecorations.enabled", true) ?? true;
               fileDecorationProvider.setEnabled(enabled);
+            }
+            const exeChanged = event.affectsConfiguration("ordinality.executablePath");
+            if (exeChanged) {
+              warnedWorkspaceExecutablePath = false;
+            }
+            if (exeChanged || event.affectsConfiguration("ordinality.lockTimeout")) {
+              refreshManual();
             }
           }),
         ]
       : []),
     conflictCodeLensProvider,
     ...(typeof vscode.languages?.registerCodeLensProvider === "function"
-      ? [
-          vscode.languages.registerCodeLensProvider(
-            { scheme: "file" },
-            conflictCodeLensProvider
-          ),
-        ]
+      ? [vscode.languages.registerCodeLensProvider({ scheme: "file" }, conflictCodeLensProvider)]
       : []),
-    vscode.workspace.registerTextDocumentContentProvider(
-      REV_SCHEME,
-      contentProvider
-    ),
-    vscode.workspace.registerTextDocumentContentProvider(
-      BLAME_SCHEME,
-      contentProvider
-    ),
-    vscode.workspace.registerTextDocumentContentProvider(
-      CONFLICT_SCHEME,
-      contentProvider
+    ...[REV_SCHEME, BLAME_SCHEME, CONFLICT_SCHEME, OP_SHOW_SCHEME].map((s) =>
+      vscode.workspace.registerTextDocumentContentProvider(s, contentProvider)
     ),
     ...registerScmCommands({
       workspaceManager,
@@ -293,10 +280,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.window.registerTreeDataProvider("ordinality.log", logProvider),
     vscode.window.registerTreeDataProvider("ordinality.evolog", evologProvider),
     vscode.window.registerTreeDataProvider("ordinality.oplog", opLogProvider),
-    vscode.window.registerTreeDataProvider(
-      "ordinality.conflicts",
-      conflictsProvider
-    ),
+    vscode.window.registerTreeDataProvider("ordinality.conflicts", conflictsProvider),
     vscode.window.registerTreeDataProvider("ordinality.agents", agentsProvider),
     vscode.window.registerTreeDataProvider("ordinality.proof", proofProvider),
     vscode.window.registerTreeDataProvider("ordinality.prs", prProvider),
@@ -366,16 +350,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     ),
 
-    vscode.commands.registerCommand(
-      "ordinality.inspectRevision",
-      createInspectRevisionHandler(evologProvider, getActiveRoot)
-    ),
-    vscode.commands.registerCommand(
-      "ordinality.evologResetTarget",
-      createEvologResetTargetHandler(evologProvider, getActiveRoot)
-    ),
-    vscode.commands.registerCommand("ordinality.copyChangeId", copyChangeId),
-    vscode.commands.registerCommand("ordinality.copyRevisionId", copyRevisionId),
+    ...registerRevisionCommands({ evologProvider, getClient, getActiveRoot }),
 
     vscode.commands.registerCommand("ordinality.blameActiveFile", async () => {
       if (!vscode.workspace.isTrusted) {
@@ -764,7 +739,8 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
 
     ...registerRecoveryCommands({ workspaceManager, getClient, getActiveRoot, resolveRepoClient, refreshAll: refreshRepositoryMutation, showError }),
-    ...registerWorkflowParityCommands({ workspaceManager, getClient, resolveRepoClient, refreshAll: refreshRepositoryMutation, showError }),
+    ...registerWorkflowParityCommands({ workspaceManager, getClient, createClientForDir, resolveRepoClient, refreshAll: refreshRepositoryMutation, showError }),
+    ...registerOnboardingCommands({ workspaceManager, createClientForDir, refreshAll: refreshRepositoryMutation, showError }),
 
     vscode.commands.registerCommand(
       "ordinality.undoAgentRun",

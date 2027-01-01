@@ -6,7 +6,6 @@
 
 use std::fs;
 use std::process::Output;
-use std::sync::OnceLock;
 
 use pqvcs_cli::keys::current_signer;
 use pqvcs_cli::ops::{record, OpIndex};
@@ -20,48 +19,13 @@ use pqvcs_kernel::tag::Tag;
 use pqvcs_keystore::KeyStore;
 
 use pqvcs_cli_test_support::git::{
-    append_git_config, copy_cached_ssh_signing_fixture, git_ok, git_text as git_stdout,
-    ok_ord_in_process, run_ord_in_process, RepoTemplate,
+    colocated_with_backend, copy_cached_ssh_signing_fixture, git_ok, git_text as git_stdout,
+    ok_ord_in_process, run_ord_in_process,
 };
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
     run_ord_in_process(ord, args)
-}
-
-fn colocated_with_backend(name: &str, ref_format: &str) -> OrdHarness {
-    static FILES_TEMPLATE: OnceLock<RepoTemplate> = OnceLock::new();
-    static REFTABLE_TEMPLATE: OnceLock<RepoTemplate> = OnceLock::new();
-    let cell = match ref_format {
-        "files" => &FILES_TEMPLATE,
-        "reftable" => &REFTABLE_TEMPLATE,
-        other => panic!("unexpected ref_format: {other}"),
-    };
-    cell.get_or_init(|| {
-        RepoTemplate::cached(&format!("cli-tag-objects-{ref_format}"), |ord| {
-            git_ok(
-                ord,
-                &[
-                    "init",
-                    "--quiet",
-                    "--template=",
-                    &format!("--ref-format={ref_format}"),
-                    "-b",
-                    "main",
-                ],
-            );
-            append_git_config(
-                ord,
-                "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
-            );
-            fs::write(ord.work().join("app.txt"), b"one\n").unwrap();
-            git_ok(ord, &["add", "app.txt"]);
-            git_ok(ord, &["commit", "-q", "-m", "commit one"]);
-            ok_ord_in_process(ord, &["init"]);
-            ok_ord_in_process(ord, &["git", "sync"]);
-        })
-    })
-    .instantiate(name)
 }
 
 #[test]

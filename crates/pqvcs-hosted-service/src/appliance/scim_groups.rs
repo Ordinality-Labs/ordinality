@@ -1,5 +1,6 @@
 //! SCIM 2.0 `/scim/v2/Groups` and `/scim/v2/Groups/{id}` CRUD handlers.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use serde_json::{json, Value};
@@ -48,7 +49,7 @@ fn group_to_scim_json(group: &ScimGroupRecord) -> Value {
     Value::Object(obj)
 }
 
-fn extract_member_ids(val: Option<&Value>) -> Result<Vec<String>, String> {
+pub(super) fn extract_member_ids(val: Option<&Value>) -> Result<Vec<String>, String> {
     let Some(v) = val else {
         return Ok(Vec::new());
     };
@@ -68,7 +69,8 @@ fn extract_member_ids(val: Option<&Value>) -> Result<Vec<String>, String> {
         Value::String(s) if !s.trim().is_empty() => return Ok(vec![s.trim().to_owned()]),
         _ => return Err("SCIM group `members` must be an array of member objects".to_owned()),
     };
-    let mut out = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::with_capacity(arr.len());
+    let mut out = Vec::with_capacity(arr.len());
     for item in arr {
         let id = match item {
             Value::Object(obj) => obj
@@ -80,7 +82,7 @@ fn extract_member_ids(val: Option<&Value>) -> Result<Vec<String>, String> {
             Value::String(s) if !s.trim().is_empty() => s.trim(),
             _ => return Err("SCIM group member entry must be an object with `value`".to_owned()),
         };
-        if !out.iter().any(|existing| existing == id) {
+        if seen.insert(id) {
             out.push(id.to_owned());
         }
     }
@@ -387,12 +389,15 @@ pub(super) fn handle_patch_group(
             "SCIM PatchOp Operations must not be empty",
         );
     }
+    let parsed_ops = match parse_group_patch_ops(ops) {
+        Ok(parsed_ops) => parsed_ops,
+        Err(err) => return scim_error(400, "Bad Request", &err),
+    };
     let now_ms = crate::license::current_time_ms();
 
     enum PatchOutcome {
         Updated(ScimGroupRecord),
         NotFound,
-        BadRequest(String),
     }
 
     let result = with_iam_state_lock(appliance_dir, || {
@@ -405,23 +410,8 @@ pub(super) fn handle_patch_group(
             return Ok(PatchOutcome::NotFound);
         };
         let mut group = state.scim_groups[idx].clone();
-        for op in ops {
-            let Some(op_obj) = op.as_object() else {
-                return Ok(PatchOutcome::BadRequest(
-                    "SCIM operation must be a JSON object".to_owned(),
-                ));
-            };
-            let op_name = op_obj
-                .get("op")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let path = op_obj.get("path").and_then(Value::as_str).map(str::trim);
-            let value = op_obj.get("value");
-
-            if let Err(err) = apply_group_patch_op(&mut group, &op_name, path, value) {
-                return Ok(PatchOutcome::BadRequest(err));
-            }
+        for op in parsed_ops {
+            apply_parsed_group_patch_op(&mut group, op);
         }
         group.updated_at_ms = now_ms;
         state.scim_groups[idx] = group.clone();
@@ -442,26 +432,56 @@ pub(super) fn handle_patch_group(
             HttpResponse::scim_json(200, "OK", &group_to_scim_json(&updated))
         }
         Ok(PatchOutcome::NotFound) => scim_error(404, "Not Found", "group not found"),
-        Ok(PatchOutcome::BadRequest(msg)) => scim_error(400, "Bad Request", &msg),
         Err(err) => scim_error(500, "Internal Server Error", &err),
     }
 }
 
-fn apply_group_patch_op(
-    group: &mut ScimGroupRecord,
+pub(super) enum ParsedGroupPatchOp {
+    AddMembers(Vec<String>),
+    AddPathless {
+        members: Vec<String>,
+        display_name: Option<String>,
+    },
+    ReplaceMembers(Vec<String>),
+    ReplacePathless {
+        display_name: Option<String>,
+        external_id: Option<Option<String>>,
+        members: Option<Vec<String>>,
+    },
+    SetDisplayName(String),
+    SetExternalId(Option<String>),
+    RemoveMembers(Vec<String>),
+    ClearMembers,
+    RemoveFilteredMember(String),
+}
+
+pub(super) fn parse_group_patch_ops(ops: &[Value]) -> Result<Vec<ParsedGroupPatchOp>, String> {
+    let mut parsed = Vec::with_capacity(ops.len());
+    for op in ops {
+        let Some(op_obj) = op.as_object() else {
+            return Err("SCIM operation must be a JSON object".to_owned());
+        };
+        let op_name = op_obj
+            .get("op")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let path = op_obj.get("path").and_then(Value::as_str).map(str::trim);
+        let value = op_obj.get("value");
+        parsed.push(parse_group_patch_op_parts(&op_name, path, value)?);
+    }
+    Ok(parsed)
+}
+
+fn parse_group_patch_op_parts(
     op_name: &str,
     path: Option<&str>,
     value: Option<&Value>,
-) -> Result<(), String> {
+) -> Result<ParsedGroupPatchOp, String> {
     match op_name {
         "add" => match path {
             Some(p) if p.eq_ignore_ascii_case("members") => {
-                for m in extract_member_ids(value)? {
-                    if !group.members.iter().any(|existing| existing == &m) {
-                        group.members.push(m);
-                    }
-                }
-                Ok(())
+                Ok(ParsedGroupPatchOp::AddMembers(extract_member_ids(value)?))
             }
             Some(p) if p.eq_ignore_ascii_case("displayname") => {
                 let s = value
@@ -469,111 +489,199 @@ fn apply_group_patch_op(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| "displayName must be a non-empty string".to_owned())?;
-                group.display_name = s.to_owned();
-                Ok(())
+                Ok(ParsedGroupPatchOp::SetDisplayName(s.to_owned()))
             }
             Some(p) if p.eq_ignore_ascii_case("externalid") => {
-                group.external_id = value
+                let external_id = value
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(ToOwned::to_owned);
-                Ok(())
+                Ok(ParsedGroupPatchOp::SetExternalId(external_id))
             }
             None => {
                 let Some(obj) = value.and_then(Value::as_object) else {
                     return Err("pathless SCIM group PatchOp requires an object value".to_owned());
                 };
-                if let Some(m_val) = obj.get("members") {
-                    for m in extract_member_ids(Some(m_val))? {
-                        if !group.members.iter().any(|existing| existing == &m) {
-                            group.members.push(m);
-                        }
-                    }
-                }
-                if let Some(dn) = obj
+                let members = if let Some(m_val) = obj.get("members") {
+                    extract_member_ids(Some(m_val))?
+                } else {
+                    Vec::new()
+                };
+                let display_name = obj
                     .get("displayName")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                {
-                    group.display_name = dn.to_owned();
-                }
-                Ok(())
+                    .map(ToOwned::to_owned);
+                Ok(ParsedGroupPatchOp::AddPathless {
+                    members,
+                    display_name,
+                })
             }
             Some(other) => Err(format!("unsupported SCIM group PATCH path `{other}`")),
         },
         "replace" => match path {
-            Some(p) if p.eq_ignore_ascii_case("members") => {
-                group.members = extract_member_ids(value)?;
-                Ok(())
-            }
+            Some(p) if p.eq_ignore_ascii_case("members") => Ok(ParsedGroupPatchOp::ReplaceMembers(
+                extract_member_ids(value)?,
+            )),
             Some(p) if p.eq_ignore_ascii_case("displayname") => {
                 let s = value
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| "displayName must be a non-empty string".to_owned())?;
-                group.display_name = s.to_owned();
-                Ok(())
+                Ok(ParsedGroupPatchOp::SetDisplayName(s.to_owned()))
             }
             Some(p) if p.eq_ignore_ascii_case("externalid") => {
-                group.external_id = value
+                let external_id = value
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(ToOwned::to_owned);
-                Ok(())
+                Ok(ParsedGroupPatchOp::SetExternalId(external_id))
             }
             None => {
                 let Some(obj) = value.and_then(Value::as_object) else {
                     return Err("pathless SCIM group PatchOp requires an object value".to_owned());
                 };
-                if let Some(dn) = obj
+                let display_name = obj
                     .get("displayName")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                {
-                    group.display_name = dn.to_owned();
-                }
-                if let Some(ext) = obj.get("externalId").and_then(Value::as_str) {
-                    group.external_id = if ext.trim().is_empty() {
+                    .map(ToOwned::to_owned);
+                let external_id = obj.get("externalId").and_then(Value::as_str).map(|ext| {
+                    let trimmed = ext.trim();
+                    if trimmed.is_empty() {
                         None
                     } else {
-                        Some(ext.trim().to_owned())
-                    };
-                }
-                if let Some(m_val) = obj.get("members") {
-                    group.members = extract_member_ids(Some(m_val))?;
-                }
-                Ok(())
+                        Some(trimmed.to_owned())
+                    }
+                });
+                let members = if let Some(m_val) = obj.get("members") {
+                    Some(extract_member_ids(Some(m_val))?)
+                } else {
+                    None
+                };
+                Ok(ParsedGroupPatchOp::ReplacePathless {
+                    display_name,
+                    external_id,
+                    members,
+                })
             }
             Some(other) => Err(format!("unsupported SCIM group PATCH path `{other}`")),
         },
         "remove" => match path {
             Some(p) if p.eq_ignore_ascii_case("members") => {
                 if let Some(v) = value {
-                    let to_remove = extract_member_ids(Some(v))?;
-                    group.members.retain(|m| !to_remove.iter().any(|r| r == m));
+                    Ok(ParsedGroupPatchOp::RemoveMembers(extract_member_ids(
+                        Some(v),
+                    )?))
                 } else {
-                    group.members.clear();
+                    Ok(ParsedGroupPatchOp::ClearMembers)
                 }
-                Ok(())
             }
             Some(p) if let Some(target_member) = parse_members_filter_path(p) => {
-                group.members.retain(|m| m != &target_member);
-                Ok(())
+                Ok(ParsedGroupPatchOp::RemoveFilteredMember(target_member))
             }
             Some(p) if p.eq_ignore_ascii_case("externalid") => {
-                group.external_id = None;
-                Ok(())
+                Ok(ParsedGroupPatchOp::SetExternalId(None))
             }
             Some(other) => Err(format!("unsupported SCIM group remove path `{other}`")),
             None => Err("SCIM group remove operation requires a `path`".to_owned()),
         },
         other => Err(format!("unsupported SCIM PatchOp `{other}`")),
     }
+}
+
+fn append_unique_members(target: &mut Vec<String>, additions: Vec<String>) {
+    if additions.is_empty() {
+        return;
+    }
+    if target.is_empty() {
+        *target = additions;
+        return;
+    }
+    let existing: HashSet<&str> = target.iter().map(String::as_str).collect();
+    let mut to_append = Vec::new();
+    for member in additions {
+        if !existing.contains(member.as_str()) {
+            to_append.push(member);
+        }
+    }
+    drop(existing);
+    target.extend(to_append);
+}
+
+fn remove_members(target: &mut Vec<String>, to_remove: &[String]) {
+    if target.is_empty() || to_remove.is_empty() {
+        return;
+    }
+    let remove_set: HashSet<&str> = to_remove.iter().map(String::as_str).collect();
+    target.retain(|member| !remove_set.contains(member.as_str()));
+}
+
+fn apply_parsed_group_patch_op(group: &mut ScimGroupRecord, op: ParsedGroupPatchOp) {
+    match op {
+        ParsedGroupPatchOp::AddMembers(members) => {
+            append_unique_members(&mut group.members, members);
+        }
+        ParsedGroupPatchOp::AddPathless {
+            members,
+            display_name,
+        } => {
+            append_unique_members(&mut group.members, members);
+            if let Some(dn) = display_name {
+                group.display_name = dn;
+            }
+        }
+        ParsedGroupPatchOp::ReplaceMembers(members) => {
+            group.members = members;
+        }
+        ParsedGroupPatchOp::ReplacePathless {
+            display_name,
+            external_id,
+            members,
+        } => {
+            if let Some(dn) = display_name {
+                group.display_name = dn;
+            }
+            if let Some(ext) = external_id {
+                group.external_id = ext;
+            }
+            if let Some(m) = members {
+                group.members = m;
+            }
+        }
+        ParsedGroupPatchOp::SetDisplayName(dn) => {
+            group.display_name = dn;
+        }
+        ParsedGroupPatchOp::SetExternalId(ext) => {
+            group.external_id = ext;
+        }
+        ParsedGroupPatchOp::RemoveMembers(to_remove) => {
+            remove_members(&mut group.members, &to_remove);
+        }
+        ParsedGroupPatchOp::ClearMembers => {
+            group.members.clear();
+        }
+        ParsedGroupPatchOp::RemoveFilteredMember(target_member) => {
+            group.members.retain(|m| m != &target_member);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn apply_group_patch_op(
+    group: &mut ScimGroupRecord,
+    op_name: &str,
+    path: Option<&str>,
+    value: Option<&Value>,
+) -> Result<(), String> {
+    let parsed = parse_group_patch_op_parts(op_name, path, value)?;
+    apply_parsed_group_patch_op(group, parsed);
+    Ok(())
 }
 
 /// Parses `members[value eq "<id>"]` filter paths emitted by Okta and Microsoft Entra ID.

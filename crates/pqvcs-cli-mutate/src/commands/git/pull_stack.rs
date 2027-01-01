@@ -39,7 +39,7 @@ use crate::revset;
 use crate::term::Style;
 use crate::wc::checkout::{self, CheckoutTx};
 use crate::CliError;
-use pqvcs_cli_engine::commands::integrate::discover_stack_branches;
+use pqvcs_cli_engine::commands::integrate::discover_stack_branches_in_repo;
 
 pub(super) fn resolve_trunk_branch(
     git: &Git,
@@ -334,7 +334,8 @@ pub(super) fn pull_stack(
         trunk_revs.push(upstream_rev.clone());
     }
 
-    let stack_entries = discover_stack_branches(
+    let stack_entries = discover_stack_branches_in_repo(
+        repo,
         repo.store(),
         view,
         active_wc,

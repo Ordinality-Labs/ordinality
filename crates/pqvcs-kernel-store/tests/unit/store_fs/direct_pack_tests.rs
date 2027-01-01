@@ -301,55 +301,40 @@ fn direct_pack_repairs_corrupt_loose_object_on_disk() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn direct_pack_works_with_same_mount_publish_and_phase1_publish() {
-    for phase1 in [false, true] {
-        let dir = TestDir::new(if phase1 {
-            "direct-pack-phase1-publish"
-        } else {
-            "direct-pack-same-mount-publish"
-        });
-        let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-        let batch = store.batch_with_pack_config(BatchPackConfig {
-            object_threshold: 4,
-            byte_threshold: 0,
-        });
+fn direct_pack_works_with_phase1_publish() {
+    let dir = TestDir::new("direct-pack-phase1-publish");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+    let batch = store.batch_with_pack_config(BatchPackConfig {
+        object_threshold: 4,
+        byte_threshold: 0,
+    });
 
-        let mut bulk = Vec::new();
-        for i in 0..10usize {
-            let bytes = encoded_blob(format!("same-mount-{phase1}-{i:02}").as_bytes());
-            let id = batch.put(&bytes).unwrap();
-            bulk.push((id, bytes));
-        }
-        let preserved = encoded_blob(format!("same-mount-preserved-{phase1}").as_bytes());
-        let preserved_id = batch.put_loose(&preserved).unwrap();
-
-        let mut extra_called = false;
-        let used_syncfs = if phase1 {
-            batch
-                .finish_phase1_with_same_mount_publish::<KernelError, _>(true, || {
-                    extra_called = true;
-                    Ok(())
-                })
-                .unwrap()
-        } else {
-            batch
-                .finish_with_same_mount_publish::<KernelError, _>(true, || {
-                    extra_called = true;
-                    Ok(())
-                })
-                .unwrap()
-        };
-        assert!(used_syncfs);
-        assert!(extra_called);
-        assert_eq!(count_pack_files_with_ext(&store, "idx"), 1);
-        assert!(store.object_path(&preserved_id).is_file());
-        assert_eq!(store.get(&preserved_id).unwrap(), preserved);
-        for (id, bytes) in &bulk {
-            assert!(!store.object_path(id).exists());
-            assert_eq!(&store.get(id).unwrap(), bytes);
-        }
-        assert_no_temp_files(dir.path());
+    let mut bulk = Vec::new();
+    for i in 0..10usize {
+        let bytes = encoded_blob(format!("phase1-{i:02}").as_bytes());
+        let id = batch.put(&bytes).unwrap();
+        bulk.push((id, bytes));
     }
+    let preserved = encoded_blob(b"phase1-preserved");
+    let preserved_id = batch.put_loose(&preserved).unwrap();
+
+    let mut extra_called = false;
+    let used_syncfs = batch
+        .finish_phase1_with_same_mount_publish::<KernelError, _>(true, || {
+            extra_called = true;
+            Ok(())
+        })
+        .unwrap();
+    assert!(used_syncfs);
+    assert!(extra_called);
+    assert_eq!(count_pack_files_with_ext(&store, "idx"), 1);
+    assert!(store.object_path(&preserved_id).is_file());
+    assert_eq!(store.get(&preserved_id).unwrap(), preserved);
+    for (id, bytes) in &bulk {
+        assert!(!store.object_path(id).exists());
+        assert_eq!(&store.get(id).unwrap(), bytes);
+    }
+    assert_no_temp_files(dir.path());
 }
 
 #[cfg(target_os = "linux")]

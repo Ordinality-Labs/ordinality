@@ -17,9 +17,10 @@ try:
     from scripts.automation.githooks_workflow_diff_test import PrePushWorkflowDiffHooksMixin
     from scripts.automation.githooks_test_support import (
         BAD_EMAIL, BAD_LINUX_HOME, GitHooksTestBase, NOOP_UNITTEST_FAIL_STUB, NOOP_UNITTEST_STUB,
-        NOREPLY_EMAIL, PINNED_SHA, ROOT, ZERO_OID, git, make_standalone_minimal_path,
-        posix_arg_log_stub, posix_exit_stub, setup_standalone_packages, shell_path,
-        with_hook_git_env, write_executable, write_npm_stub, write_sidecar_cargo_stub, write_text,
+        NOREPLY_EMAIL, PINNED_SHA, ROOT, ZERO_OID, commit_files, fast_import_branches, git,
+        make_standalone_minimal_path, posix_arg_log_stub, posix_exit_stub, read_ref_sha,
+        setup_standalone_packages, shell_path, with_hook_git_env, write_executable,
+        write_npm_stub, write_sidecar_cargo_stub, write_text,
     )
 except ModuleNotFoundError:
     from githooks_binary_replay_test import PrePushBinaryReplayHooksMixin
@@ -29,9 +30,10 @@ except ModuleNotFoundError:
     from githooks_workflow_diff_test import PrePushWorkflowDiffHooksMixin
     from githooks_test_support import (
         BAD_EMAIL, BAD_LINUX_HOME, GitHooksTestBase, NOOP_UNITTEST_FAIL_STUB, NOOP_UNITTEST_STUB,
-        NOREPLY_EMAIL, PINNED_SHA, ROOT, ZERO_OID, git, make_standalone_minimal_path,
-        posix_arg_log_stub, posix_exit_stub, setup_standalone_packages, shell_path,
-        with_hook_git_env, write_executable, write_npm_stub, write_sidecar_cargo_stub, write_text,
+        NOREPLY_EMAIL, PINNED_SHA, ROOT, ZERO_OID, commit_files, fast_import_branches, git,
+        make_standalone_minimal_path, posix_arg_log_stub, posix_exit_stub, read_ref_sha,
+        setup_standalone_packages, shell_path, with_hook_git_env, write_executable,
+        write_npm_stub, write_sidecar_cargo_stub, write_text,
     )
 
 
@@ -73,10 +75,7 @@ class PrePushHooksTest(
         env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
 
         def commit(rel, content, msg):
-            write_text(self.repo / rel, content)
-            git(self.repo, "add", rel)
-            git(self.repo, "commit", "-m", msg)
-            return git(self.repo, "rev-parse", "HEAD")
+            return commit_files(self.repo, {rel: content}, msg)
 
         def push(head_sha, prev_sha, **extra_env):
             run_env = {**env, **extra_env} if extra_env else env
@@ -156,7 +155,7 @@ class PrePushHooksTest(
         write_text(self.repo / "scripts" / "ci-runner" / "runner_staleness.py", "# runner staleness push\n")
         git(self.repo, "add", "scripts/ci-runner/runner_staleness.py")
         git(self.repo, "commit", "-m", "update ci-runner script")
-        runner_sha = git(self.repo, "rev-parse", "HEAD")
+        runner_sha = read_ref_sha(self.repo)
 
         res = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {runner_sha} refs/heads/main {base_sha}\n", "origin")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -180,20 +179,15 @@ class PrePushHooksTest(
         check_log = self.tmp_root / "check.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
 
-        # Branch 1: Rust-only change.
-        git(self.repo, "checkout", "-b", "rust-branch")
-        write_text(self.repo / "src" / "lib.rs", "pub fn ok() {}\n")
-        git(self.repo, "add", "src/lib.rs")
-        git(self.repo, "commit", "-m", "rust change")
-        rust_sha = git(self.repo, "rev-parse", "HEAD")
-
-        # Branch 2: Workflow + automation change (initially unpinned).
-        git(self.repo, "checkout", "-b", "ops-branch", base_sha)
-        write_text(self.repo / ".github" / "workflows" / "sample.yml", "name: bad\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@v4\n")
-        write_text(self.repo / "scripts" / "automation" / "test_sample.py", f"{NOOP_UNITTEST_STUB}\n")
-        git(self.repo, "add", ".github/workflows/sample.yml", "scripts/automation/test_sample.py")
-        git(self.repo, "commit", "-m", "unpinned workflow and automation")
-        bad_ops_sha = git(self.repo, "rev-parse", "HEAD")
+        # Branch 1: Rust-only change; Branch 2: Workflow + automation change (initially unpinned and fixed).
+        branches = fast_import_branches(self.repo, [
+            ("rust-branch", base_sha, {"src/lib.rs": "pub fn ok() {}\n"}, "rust change"),
+            ("ops-branch", base_sha, {
+                ".github/workflows/sample.yml": "name: bad\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@v4\n",
+                "scripts/automation/test_sample.py": f"{NOOP_UNITTEST_STUB}\n",
+            }, "unpinned workflow and automation"),
+        ])
+        rust_sha, bad_ops_sha = branches["rust-branch"], branches["ops-branch"]
 
         # Multi-ref push with Rust ref first and broken workflow ref second overlaps worker mode
         # with background Python checks and still fails with the action-pin diagnostic.
@@ -209,10 +203,11 @@ class PrePushHooksTest(
             check_log.unlink()
 
         # Fix the workflow pin; now all three checks (action pins, automation tests, check.sh) run.
-        write_text(self.repo / ".github" / "workflows" / "sample.yml", f"name: good\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n")
-        git(self.repo, "add", ".github/workflows/sample.yml")
-        git(self.repo, "commit", "-m", "pin workflow")
-        good_ops_sha = git(self.repo, "rev-parse", "HEAD")
+        good_ops_sha = fast_import_branches(self.repo, [(
+            "ops-branch", bad_ops_sha,
+            {".github/workflows/sample.yml": f"name: good\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n"},
+            "pin workflow",
+        )])["ops-branch"]
 
         multi_pass = self.run_hook(
             ".githooks/pre-push",
@@ -277,14 +272,7 @@ class PrePushHooksTest(
             "scripts/automation/test_other.py",
         )
         git(self.repo, "commit", "-m", "add targeted and failing stubs")
-        stubs_sha = git(self.repo, "rev-parse", "HEAD")
-
-        def commit_branch(branch, rel, body, msg):
-            git(self.repo, "checkout", "-b", branch, stubs_sha)
-            write_text(self.repo / rel, body)
-            git(self.repo, "add", rel)
-            git(self.repo, "commit", "-m", msg)
-            return git(self.repo, "rev-parse", "HEAD")
+        stubs_sha = read_ref_sha(self.repo)
 
         def assert_targeted(stdin_text, expected_tests, check_no_m8=False):
             res = self.run_hook(".githooks/pre-push", env, stdin_text, "origin")
@@ -311,22 +299,21 @@ class PrePushHooksTest(
             elif check_log.exists():
                 check_log.unlink()
 
+        branches = fast_import_branches(self.repo, [
+            ("workflow-branch", stubs_sha, {".github/workflows/privacy-guard.yml": f"name: privacy-guard\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n"}, "update privacy-guard workflow"),
+            ("scope-branch", stubs_sha, {".github/codeql/codeql-config.yml": "name: test-codeql\n"}, "update codeql-config"),
+            ("unknown-branch", stubs_sha, {"scripts/automation/unknown_helper.py": "VALUE = 1\n"}, "add unknown automation helper"),
+        ])
+        workflow_sha, scope_sha, unknown_sha = branches["workflow-branch"], branches["scope-branch"], branches["unknown-branch"]
+
         # Targeted workflow push runs only owning modules (not test_other) and passes (real run_tests.py).
-        workflow_sha = commit_branch(
-            "workflow-branch",
-            ".github/workflows/privacy-guard.yml",
-            f"name: privacy-guard\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
-            "update privacy-guard workflow",
-        )
         wf_ref = f"refs/heads/workflow-branch {workflow_sha} refs/heads/workflow-branch {stubs_sha}\n"
         assert_targeted(wf_ref, 2, check_no_m8=True)
 
         # Multi-ref push accumulates paths across pushed refs and runs all owning modules (real run_tests.py).
-        scope_sha = commit_branch("scope-branch", ".github/codeql/codeql-config.yml", "name: test-codeql\n", "update codeql-config")
         assert_targeted(f"{wf_ref}refs/heads/scope-branch {scope_sha} refs/heads/scope-branch {stubs_sha}\n", 3)
 
         # Unmapped automation file fails open to the full suite (real run_tests.py).
-        unknown_sha = commit_branch("unknown-branch", "scripts/automation/unknown_helper.py", "VALUE = 1\n", "add unknown automation helper")
         assert_fail_open(f"refs/heads/unknown-branch {unknown_sha} refs/heads/unknown-branch {stubs_sha}\n")
 
         # Remaining routing cases (ORD_FULL_PREPUSH=1, empty stdin, detached HEAD)
@@ -379,14 +366,14 @@ class PrePushHooksTest(
         write_text(self.repo / "crates" / "pqvcs-kernel" / "src" / "lib.rs", "pub fn base() {}\n")
         git(self.repo, "add", ".")
         git(self.repo, "commit", "-m", "setup crate and privacy arg stub")
-        fork_sha = git(self.repo, "rev-parse", "HEAD")
+        fork_sha = read_ref_sha(self.repo)
 
         # Create docs-only feature branch and simulate an existing remote push.
         git(self.repo, "checkout", "-b", "docs-sync", fork_sha)
         write_text(self.repo / "docs" / "sync-probe.md", "docs branch change\n")
         git(self.repo, "add", "docs/sync-probe.md")
         git(self.repo, "commit", "-m", "docs sync probe")
-        remote_sha = git(self.repo, "rev-parse", "HEAD")
+        remote_sha = read_ref_sha(self.repo)
 
         # Advance main with Rust, workflow, automation, and dependency changes,
         # plus a non-noreply author email commit that must not be rescanned on branch sync.
@@ -411,13 +398,13 @@ class PrePushHooksTest(
             capture_output=True,
             env=bad_author_env,
         )
-        main_tip = git(self.repo, "rev-parse", "HEAD")
+        main_tip = read_ref_sha(self.repo)
         git(self.repo, "update-ref", "refs/remotes/origin/main", main_tip)
 
         # 1. Rebase docs-sync onto origin/main.
         git(self.repo, "checkout", "docs-sync")
         git(self.repo, "rebase", "origin/main")
-        rebased_sha = git(self.repo, "rev-parse", "HEAD")
+        rebased_sha = read_ref_sha(self.repo)
 
         rebase_res = self.run_hook(
             ".githooks/pre-push",
@@ -440,7 +427,7 @@ class PrePushHooksTest(
         # 2. Merge origin/main into an existing docs-only branch.
         git(self.repo, "checkout", "-b", "docs-merge", remote_sha)
         git(self.repo, "merge", "--no-edit", "origin/main")
-        merged_sha = git(self.repo, "rev-parse", "HEAD")
+        merged_sha = read_ref_sha(self.repo)
 
         merge_res = self.run_hook(
             ".githooks/pre-push",
@@ -474,7 +461,7 @@ class PrePushHooksTest(
         write_text(self.repo / "docs" / "sync-probe.md", f"leaked path: {BAD_LINUX_HOME}\n")
         git(self.repo, "add", "docs/sync-probe.md")
         git(self.repo, "commit", "-m", "leak on synced branch")
-        leaked_sha = git(self.repo, "rev-parse", "HEAD")
+        leaked_sha = read_ref_sha(self.repo)
         leak_res = self.run_hook(
             ".githooks/pre-push",
             env,
@@ -507,7 +494,7 @@ class PrePushHooksTest(
             write_text(self.repo / "crates" / crate / "src" / "lib.rs", "pub fn val() -> u32 { 1 }\n")
         git(self.repo, "add", "crates", "scripts/check.sh")
         git(self.repo, "commit", "-m", "add two crates")
-        fork_sha = git(self.repo, "rev-parse", "HEAD")
+        fork_sha = read_ref_sha(self.repo)
 
         # Feature branch modifies crate-a and docs.
         git(self.repo, "checkout", "-b", "conflict-branch", fork_sha)
@@ -515,7 +502,7 @@ class PrePushHooksTest(
         write_text(self.repo / "docs" / "branch.md", "branch doc\n")
         git(self.repo, "add", "crates/crate-a/src/lib.rs", "docs/branch.md")
         git(self.repo, "commit", "-m", "branch edit crate-a")
-        remote_sha = git(self.repo, "rev-parse", "HEAD")
+        remote_sha = read_ref_sha(self.repo)
 
         # Main modifies crate-a (conflicting) and crate-b (unrelated).
         git(self.repo, "checkout", "main")
@@ -523,7 +510,7 @@ class PrePushHooksTest(
         write_text(self.repo / "crates" / "crate-b" / "src" / "lib.rs", "pub fn val() -> u32 { 99 }\n")
         git(self.repo, "add", "crates/crate-a/src/lib.rs", "crates/crate-b/src/lib.rs")
         git(self.repo, "commit", "-m", "main edits crate-a and crate-b")
-        main_tip = git(self.repo, "rev-parse", "HEAD")
+        main_tip = read_ref_sha(self.repo)
         git(self.repo, "update-ref", "refs/remotes/origin/main", main_tip)
 
         # Merge origin/main into conflict-branch, resolve conflict in crate-a,
@@ -542,7 +529,7 @@ class PrePushHooksTest(
         )
         git(self.repo, "add", "crates/crate-a/src/lib.rs", ".github/workflows/sample.yml")
         git(self.repo, "commit", "--no-edit")
-        merged_sha = git(self.repo, "rev-parse", "HEAD")
+        merged_sha = read_ref_sha(self.repo)
 
         res = self.run_hook(
             ".githooks/pre-push",
@@ -566,21 +553,21 @@ class PrePushHooksTest(
         cargo_log = self.tmp_root / "cargo.log"
         check_log = self.tmp_root / "check.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log, HOOK_TEST_CHECK_LOG=check_log)
-        fork_sha = git(self.repo, "rev-parse", "HEAD")
+        fork_sha = read_ref_sha(self.repo)
 
         # Feature branch had a commit pushed previously.
         git(self.repo, "checkout", "-b", "reset-branch", fork_sha)
         write_text(self.repo / "docs" / "temp.md", "temporary branch doc\n")
         git(self.repo, "add", "docs/temp.md")
         git(self.repo, "commit", "-m", "temp branch commit")
-        remote_sha = git(self.repo, "rev-parse", "HEAD")
+        remote_sha = read_ref_sha(self.repo)
 
         # Main advances with a Rust change.
         git(self.repo, "checkout", "main")
         write_text(self.repo / "src" / "lib.rs", "pub fn main_only() {}\n")
         git(self.repo, "add", "src/lib.rs")
         git(self.repo, "commit", "-m", "main rust change")
-        main_tip = git(self.repo, "rev-parse", "HEAD")
+        main_tip = read_ref_sha(self.repo)
         git(self.repo, "update-ref", "refs/remotes/origin/main", main_tip)
 
         # Reset reset-branch directly to origin/main (effective_base == local_sha).
@@ -619,13 +606,13 @@ class PrePushHooksTest(
         write_text(self.repo / "scripts" / "privacy-guard.py", privacy_stub)
         git(self.repo, "add", "scripts/privacy-guard.py")
         git(self.repo, "commit", "-m", "install privacy arg stub")
-        fork_sha = git(self.repo, "rev-parse", "HEAD")
+        fork_sha = read_ref_sha(self.repo)
 
         # Advance main with a Rust change.
         write_text(self.repo / "src" / "lib.rs", "pub fn on_main() {}\n")
         git(self.repo, "add", "src/lib.rs")
         git(self.repo, "commit", "-m", "rust on main")
-        main_tip = git(self.repo, "rev-parse", "HEAD")
+        main_tip = read_ref_sha(self.repo)
         git(self.repo, "update-ref", "refs/remotes/origin/main", main_tip)
 
         # 1. Direct push to refs/heads/main keeps remote_sha..local_sha and runs check.sh.
@@ -683,12 +670,12 @@ class PrePushHooksTest(
         write_text(self.repo / "docs" / "note.md", "v1\n")
         git(self.repo, "add", "docs/note.md")
         git(self.repo, "commit", "-m", "v1")
-        old_branch_sha = git(self.repo, "rev-parse", "HEAD")
+        old_branch_sha = read_ref_sha(self.repo)
 
         write_text(self.repo / "docs" / "note.md", "v2\n")
         git(self.repo, "add", "docs/note.md")
         git(self.repo, "commit", "--amend", "-m", "v2")
-        amended_sha = git(self.repo, "rev-parse", "HEAD")
+        amended_sha = read_ref_sha(self.repo)
 
         non_sync_res = self.run_hook(
             ".githooks/pre-push",
@@ -707,7 +694,7 @@ class PrePushHooksTest(
 
         # 5. Missing remote tracking refs keep remote_sha...local_sha even for a rebased branch.
         git(self.repo, "rebase", "origin/main")
-        rebased_without_tracking_sha = git(self.repo, "rev-parse", "HEAD")
+        rebased_without_tracking_sha = read_ref_sha(self.repo)
         git(self.repo, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
         git(self.repo, "update-ref", "-d", "refs/remotes/origin/main")
         git(self.repo, "update-ref", "-d", "refs/remotes/origin/trunk")
@@ -728,12 +715,12 @@ class PrePushHooksTest(
     def test_pre_push_sentry_sidecar_only_runs_all_four_checks_with_nextest_and_test_fallback(self):
         self.init_hook_repo()
         setup_standalone_packages(self.repo, include_check_sh=True)
-        base_sha = git(self.repo, "rev-parse", "HEAD")
+        base_sha = read_ref_sha(self.repo)
 
         write_text(self.repo / "sidecars" / "sentry-telemetry" / "src" / "main.rs", "fn main() { let _ = 42; }\n")
         git(self.repo, "add", "sidecars/sentry-telemetry/src/main.rs")
         git(self.repo, "commit", "-m", "edit sentry sidecar")
-        head_sha = git(self.repo, "rev-parse", "HEAD")
+        head_sha = read_ref_sha(self.repo)
 
         bin_dir = self.make_cargo_stubs()
         write_sidecar_cargo_stub(bin_dir)
@@ -791,12 +778,12 @@ class PrePushHooksTest(
     def test_pre_push_pulumi_only_runs_both_packages_and_fails_closed_on_missing_deps(self):
         self.init_hook_repo(cargo_env_fails=True)
         setup_standalone_packages(self.repo, include_check_sh=True)
-        base_sha = git(self.repo, "rev-parse", "HEAD")
+        base_sha = read_ref_sha(self.repo)
 
         write_text(self.repo / "infra" / "pulumi" / "index.ts", "export const ok = 99;\n")
         git(self.repo, "add", "infra/pulumi/index.ts")
         git(self.repo, "commit", "-m", "edit pulumi infra")
-        head_sha = git(self.repo, "rev-parse", "HEAD")
+        head_sha = read_ref_sha(self.repo)
 
         bin_dir = self.make_cargo_stubs()
         write_npm_stub(bin_dir)
@@ -844,7 +831,7 @@ class PrePushHooksTest(
     def test_pre_push_full_prepush_mixed_fail_open_and_core_only_standalone_packages(self):
         self.init_hook_repo()
         setup_standalone_packages(self.repo, include_workspace=True, include_check_sh=True)
-        base_sha = git(self.repo, "rev-parse", "HEAD")
+        base_sha = read_ref_sha(self.repo)
 
         bin_dir = self.make_cargo_stubs()
         write_sidecar_cargo_stub(bin_dir)
@@ -861,7 +848,7 @@ class PrePushHooksTest(
         write_text(self.repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() { let _ = 1; }\n")
         git(self.repo, "add", "crates/pqvcs-cli/src/main.rs")
         git(self.repo, "commit", "-m", "core crate edit")
-        core_sha = git(self.repo, "rev-parse", "HEAD")
+        core_sha = read_ref_sha(self.repo)
 
         res_core = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {core_sha} refs/heads/main {base_sha}\n", "origin")
         self.assertEqual(res_core.returncode, 0, res_core.stdout + res_core.stderr)
@@ -885,7 +872,7 @@ class PrePushHooksTest(
         write_text(self.repo / "sidecars" / "sentry-telemetry" / "src" / "main.rs", "fn main() { let _ = 7; }\n")
         git(self.repo, "add", "sidecars/sentry-telemetry/src/main.rs")
         git(self.repo, "commit", "-m", "sidecar edit for full prepush")
-        sidecar_sha = git(self.repo, "rev-parse", "HEAD")
+        sidecar_sha = read_ref_sha(self.repo)
 
         res_sidecar_full = self.run_hook(".githooks/pre-push", dict(env, ORD_FULL_PREPUSH="1"), f"refs/heads/main {sidecar_sha} refs/heads/main {core_sha}\n", "origin")
         self.assertEqual(res_sidecar_full.returncode, 0, res_sidecar_full.stdout + res_sidecar_full.stderr)
@@ -899,7 +886,7 @@ class PrePushHooksTest(
         write_text(self.repo / "infra" / "pulumi" / "index.ts", "export const mixed = 1;\n")
         git(self.repo, "add", "infra/pulumi/index.ts")
         git(self.repo, "commit", "-m", "pulumi edit for mixed push")
-        mixed_sha = git(self.repo, "rev-parse", "HEAD")
+        mixed_sha = read_ref_sha(self.repo)
 
         res_mixed = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {mixed_sha} refs/heads/main {base_sha}\n", "origin")
         self.assertEqual(res_mixed.returncode, 0, res_mixed.stdout + res_mixed.stderr)
@@ -925,7 +912,7 @@ class PrePushHooksTest(
         write_executable(self.repo / "scripts" / "check.sh", '#!/bin/sh\nprintf \'sh:%s\\n\' "$*" >> "$HOOK_TEST_CHECK_LOG"\nexit 0\n')
         git(self.repo, "add", "crates", "scripts/check.sh")
         git(self.repo, "commit", "-m", "add stub crates and check.sh")
-        base_sha = git(self.repo, "rev-parse", "HEAD")
+        base_sha = read_ref_sha(self.repo)
 
         bin_dir = self.tmp_root / "mixed_push_bin"
         bin_dir.mkdir()
@@ -938,7 +925,7 @@ class PrePushHooksTest(
         write_text(self.repo / "docs" / "m4" / "approved-wire-table.json", "{}\n")
         git(self.repo, "add", "crates/pqvcs-cli/src/main.rs", "docs/m4/approved-wire-table.json")
         git(self.repo, "commit", "-m", "mixed crate and fixture")
-        fixture_sha = git(self.repo, "rev-parse", "HEAD")
+        fixture_sha = read_ref_sha(self.repo)
         res_fixture = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {fixture_sha} refs/heads/main {base_sha}\n", "origin")
         self.assertEqual(res_fixture.returncode, 0, res_fixture.stdout + res_fixture.stderr)
         fixture_out = check_log.read_text(encoding="utf-8")
@@ -950,7 +937,7 @@ class PrePushHooksTest(
         write_text(self.repo / "scripts" / "check.sh", '#!/bin/sh\nprintf \'sh:%s\\n\' "$*" >> "$HOOK_TEST_CHECK_LOG"\n# touched\nexit 0\n')
         git(self.repo, "add", "scripts/check.sh")
         git(self.repo, "commit", "-m", "touch scripts/check.sh")
-        global_sha = git(self.repo, "rev-parse", "HEAD")
+        global_sha = read_ref_sha(self.repo)
         res_global = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {global_sha} refs/heads/main {base_sha}\n", "origin")
         self.assertEqual(res_global.returncode, 0, res_global.stdout + res_global.stderr)
         global_out = check_log.read_text(encoding="utf-8")

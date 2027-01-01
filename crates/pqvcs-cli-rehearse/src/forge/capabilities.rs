@@ -63,7 +63,7 @@ pub(crate) fn require_planned_op_capability(
         PlannedForgeOp::Ready(_) => require_capability(kind, caps.draft_toggle, "pr ready"),
         PlannedForgeOp::Review(req) => {
             require_capability(kind, caps.reviews, "pr review")?;
-            if req.path.is_some() || req.line.is_some() {
+            if req.has_inline_comments() {
                 require_capability(kind, caps.inline_comments, "inline review comments")?;
             }
             if req.reply_to.is_some() || req.resolve.is_some() || req.unresolve.is_some() {

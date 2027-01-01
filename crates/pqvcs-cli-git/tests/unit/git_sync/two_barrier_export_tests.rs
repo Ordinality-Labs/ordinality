@@ -476,3 +476,91 @@ fn staged_export_marker_cleans_up_temp_on_barrier1_failure_and_fallback() {
         }
     }
 }
+
+#[test]
+fn staged_save_barrier1_hooks_fallback_distinguishes_phase1_and_phase2_enosys_eperm() {
+    let errnos = [
+        rustix::io::Errno::NOSYS.raw_os_error(),
+        rustix::io::Errno::PERM.raw_os_error(),
+    ];
+
+    for errno in errnos {
+        for (phase_label, fail_call) in [("phase1", 0usize), ("phase2", 1usize)] {
+            let mut scratch = Scratch::new();
+            scratch.save_file(1, b"a.txt", b"v1\n");
+            run_export(&mut scratch).unwrap();
+
+            let cursor = scratch.fixture.idx.ops().len();
+            let batch = scratch.fixture.repo.store().batch();
+            let mut staged = prepare_staged_save_export(&scratch, &batch, 2, b"b.txt", b"v2\n");
+            staged.set_operation_cursor(cursor);
+            let marker = marker_path(&scratch.fixture.repo);
+            let git_objects = scratch.fixture.repo.root().join(".git").join("objects");
+            let initial_git_objects = count_loose_objects(&git_objects);
+
+            pqvcs_kernel_store::fs::syncfs_hook::reset();
+            pqvcs_kernel_store::fs::syncfs_hook::fail_on_call_errno(fail_call, errno);
+            pqvcs_cli_git::git::objects::loose::syncfs_hook::reset();
+            pqvcs_cli_git::git::objects::loose::syncfs_hook::fail_with_errno(errno);
+            git_sync_data_hook::reset();
+            file_sync_log::take();
+
+            staged
+                .stage_barrier1_marker_linux(&scratch.fixture.repo)
+                .unwrap();
+            assert!(staged.has_barrier1_objects_linux());
+            assert!(staged.has_barrier1_marker_linux());
+
+            let used_syncfs = {
+                let staged_cell = RefCell::new(&mut staged);
+                batch
+                    .finish_two_phase_with_same_mount_publish::<CliError, _, _>(
+                        true,
+                        || staged_cell.borrow_mut().publish_barrier1_objects_linux(),
+                        true,
+                        || staged_cell.borrow_mut().publish_barrier1_marker_linux(),
+                    )
+                    .unwrap()
+            };
+            assert!(!used_syncfs, "{phase_label} errno={errno}");
+
+            staged
+                .after_barrier1_linux(&scratch.fixture.repo, used_syncfs)
+                .unwrap();
+
+            assert_eq!(
+                pqvcs_kernel_store::fs::syncfs_hook::take_count(),
+                fail_call + 1,
+                "{phase_label} errno={errno}"
+            );
+            let loose_syncfs_calls = pqvcs_cli_git::git::objects::loose::syncfs_hook::take_count();
+            if fail_call == 0 {
+                assert_eq!(
+                    loose_syncfs_calls, 1,
+                    "{phase_label} errno={errno}: Phase 1 fallback must call writer.flush()"
+                );
+            } else {
+                assert_eq!(
+                    loose_syncfs_calls, 0,
+                    "{phase_label} errno={errno}: Phase 2 fallback must call writer.sync_published_fallback()"
+                );
+            }
+            assert!(
+                count_loose_objects(&git_objects) > initial_git_objects,
+                "{phase_label} errno={errno}: Git loose objects must be published and durable"
+            );
+            assert!(
+                git_sync_data_hook::take_count() > 0,
+                "{phase_label} errno={errno}: Git loose objects must be synced via targeted fallback"
+            );
+            assert!(marker.is_file());
+            assert!(parse_marker(&scratch.fixture.repo, ObjectFormat::Sha1).is_ok());
+            assert!(list_marker_temps(&scratch.fixture.repo).is_empty());
+            let synced_files = file_sync_log::take();
+            assert!(
+                synced_files.contains(&marker),
+                "{phase_label} errno={errno}: export marker must be synced on fallback: {synced_files:?}"
+            );
+        }
+    }
+}

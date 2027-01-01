@@ -1,5 +1,7 @@
 //! Deterministic `TEST_ONLY_*` seed fixtures for independent monitor/F3 tests.
 
+use std::sync::LazyLock;
+
 use aws_lc_rs::digest;
 use aws_lc_rs::signature::{
     KeyPair as _, PqdsaKeyPair, UnparsedPublicKey, ML_DSA_87, ML_DSA_87_SIGNING,
@@ -84,6 +86,7 @@ pub const TEST_ONLY_F3_ACK_SEED: [u8; 32] = [0x62; 32];
 /// Zero security value — never use outside tests.
 pub const TEST_ONLY_F3_OTHER_SEED: [u8; 32] = [0x63; 32];
 
+#[derive(Clone)]
 pub struct F3Fixture {
     pub monitor_pair: PqdsaKeyPair,
     pub monitor_public: Vec<u8>,
@@ -95,35 +98,39 @@ pub struct F3Fixture {
     pub profiles: ProfileSet,
 }
 
+static DEFAULT_F3_FIXTURE: LazyLock<F3Fixture> = LazyLock::new(|| {
+    let monitor_pair = PqdsaKeyPair::from_seed(&ML_DSA_87_SIGNING, &TEST_ONLY_F3_MONITOR_SEED)
+        .expect("load monitor key from static seed");
+    let monitor_public = monitor_pair.public_key().as_ref().to_vec();
+    let ack_pair = PqdsaKeyPair::from_seed(&ML_DSA_87_SIGNING, &TEST_ONLY_F3_ACK_SEED)
+        .expect("load ack key from static seed");
+    let ack_public = ack_pair.public_key().as_ref().to_vec();
+    let other_pair = PqdsaKeyPair::from_seed(&ML_DSA_87_SIGNING, &TEST_ONLY_F3_OTHER_SEED)
+        .expect("load other key from static seed");
+    let other_public = other_pair.public_key().as_ref().to_vec();
+    let pin = MonitorF3Pin {
+        domain: DOMAIN,
+        operator: OPERATOR,
+        roster_epoch: 0,
+        native_hash: HashAlg::Sha384,
+        monitor_header: header_for(&monitor_public),
+        trusted_ack_headers: vec![header_for(&ack_public)],
+    };
+    F3Fixture {
+        monitor_pair,
+        monitor_public,
+        ack_pair,
+        ack_public,
+        other_pair,
+        other_public,
+        pin,
+        profiles: ProfileSet::all(),
+    }
+});
+
 impl F3Fixture {
     pub fn new() -> Self {
-        let monitor_pair = PqdsaKeyPair::from_seed(&ML_DSA_87_SIGNING, &TEST_ONLY_F3_MONITOR_SEED)
-            .expect("load monitor key from static seed");
-        let monitor_public = monitor_pair.public_key().as_ref().to_vec();
-        let ack_pair = PqdsaKeyPair::from_seed(&ML_DSA_87_SIGNING, &TEST_ONLY_F3_ACK_SEED)
-            .expect("load ack key from static seed");
-        let ack_public = ack_pair.public_key().as_ref().to_vec();
-        let other_pair = PqdsaKeyPair::from_seed(&ML_DSA_87_SIGNING, &TEST_ONLY_F3_OTHER_SEED)
-            .expect("load other key from static seed");
-        let other_public = other_pair.public_key().as_ref().to_vec();
-        let pin = MonitorF3Pin {
-            domain: DOMAIN,
-            operator: OPERATOR,
-            roster_epoch: 0,
-            native_hash: HashAlg::Sha384,
-            monitor_header: header_for(&monitor_public),
-            trusted_ack_headers: vec![header_for(&ack_public)],
-        };
-        Self {
-            monitor_pair,
-            monitor_public,
-            ack_pair,
-            ack_public,
-            other_pair,
-            other_public,
-            pin,
-            profiles: ProfileSet::all(),
-        }
+        DEFAULT_F3_FIXTURE.clone()
     }
 
     pub fn ack_verifier(&self) -> impl Fn(&[u8], &[u8], &[u8]) -> bool + '_ {

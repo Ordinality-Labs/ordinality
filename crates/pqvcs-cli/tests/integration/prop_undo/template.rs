@@ -1,4 +1,4 @@
-use pqvcs_cli::keys::{device_signer, Signer};
+use pqvcs_cli::keys::{device_signer, ensure_signer_file, Signer};
 use pqvcs_cli::ops::{OpIndex, PendingOp};
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::checkout::{execute_transaction, CheckoutTx};
@@ -109,15 +109,7 @@ pub(super) fn build_shard_template() -> ShardTemplate {
             let init_view = idx.by_id(&init_op).unwrap().output_view.clone();
 
             let mut state = CaseState::new(init_op.clone(), init_view.clone());
-            verify_model(
-                ord,
-                &repo,
-                &idx,
-                &mut state,
-                &[],
-                false,
-                "initial repository",
-            );
+            verify_model(ord, &repo, &idx, &mut state, false, "initial repository");
 
             let agent = agent_signer_with_key(
                 &repo,
@@ -127,9 +119,13 @@ pub(super) fn build_shard_template() -> ShardTemplate {
                 b"local:undo-property",
                 false,
             );
-            let Signer::Agent { delegation, .. } = agent else {
+            let Signer::Agent {
+                key, delegation, ..
+            } = agent
+            else {
                 panic!("expected agent signer");
             };
+            ensure_signer_file(&repo, key.public()).unwrap();
             let delegation_bytes = StoredRecord::from_signed(&delegation).encode().unwrap();
             (
                 InitFixture {

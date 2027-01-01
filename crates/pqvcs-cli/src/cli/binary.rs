@@ -20,6 +20,10 @@ use crate::term::{Presentation, Verbosity};
 /// returning the process exit code (0 success, 1 failure, 2 usage error,
 /// 3 incomplete proof evidence).
 pub fn run_binary() -> ExitCode {
+    #[cfg(target_os = "linux")]
+    if let Some(code) = pqvcs_cli_agent::try_run_linux_proxy_bridge() {
+        return code;
+    }
     if complete::try_handle_env_completion() {
         return ExitCode::SUCCESS;
     }

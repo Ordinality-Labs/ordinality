@@ -53,13 +53,33 @@ export function findOrdRepoRoot(startDir: string): string | undefined {
   }
 }
 
+export function findGitRepoRoot(startDir: string): string | undefined {
+  let current = path.resolve(startDir);
+  while (true) {
+    try {
+      if (fs.existsSync(path.join(current, ".git"))) {
+        return current;
+      }
+    } catch {
+      return undefined;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      return undefined;
+    }
+    current = parent;
+  }
+}
+
 export class WorkspaceManager implements vscode.Disposable {
   private readonly vscodeApi: typeof vscode;
   private readonly createClientImpl: (repoDir: string) => OrdClient | undefined;
   private readonly refreshCallbacks: WorkspaceRefreshCallbacks;
   private readonly repos = new Map<string, ManagedOrdRepo>();
+  private readonly ordWatchers = new Map<string, vscode.Disposable[]>();
   private readonly disposables: vscode.Disposable[] = [];
   private activeRepoRoot?: string;
+  private lastHasRepo?: boolean;
 
   constructor(
     vscodeApi: typeof vscode,
@@ -105,7 +125,7 @@ export class WorkspaceManager implements vscode.Disposable {
     }
   }
 
-  public syncWorkspaceFolders(): void {
+  public syncWorkspaceFolders(): boolean {
     const folders = this.vscodeApi.workspace.workspaceFolders ?? [];
     const discovered = new Map<string, string>();
     for (const folder of folders) {
@@ -116,11 +136,14 @@ export class WorkspaceManager implements vscode.Disposable {
       }
     }
 
+    let changed = false;
+
     // Dispose providers for removed workspace folders.
     for (const [root, managed] of this.repos.entries()) {
       if (!discovered.has(root)) {
         managed.scm?.dispose();
         this.repos.delete(root);
+        changed = true;
         this.refreshCallbacks.onRepoRemoved?.(root);
       }
     }
@@ -153,6 +176,7 @@ export class WorkspaceManager implements vscode.Disposable {
             )
           : undefined;
         this.repos.set(root, { root, name, scm });
+        changed = true;
         void scm?.refresh();
       }
     }
@@ -167,12 +191,67 @@ export class WorkspaceManager implements vscode.Disposable {
       }
     }
 
-    if (typeof this.vscodeApi.commands?.executeCommand === "function") {
+    const hasRepo = this.repos.size > 0;
+    if (
+      hasRepo !== this.lastHasRepo &&
+      typeof this.vscodeApi.commands?.executeCommand === "function"
+    ) {
+      this.lastHasRepo = hasRepo;
       void this.vscodeApi.commands.executeCommand(
         "setContext",
         "ordinality.hasRepo",
-        this.repos.size > 0
+        hasRepo
       );
+    }
+
+    this.syncOrdDiscoveryWatchers(folders);
+    return changed;
+  }
+
+  private syncOrdDiscoveryWatchers(
+    folders: readonly vscode.WorkspaceFolder[]
+  ): void {
+    const uninitializedPaths = new Set<string>();
+    for (const folder of folders) {
+      const folderPath = folder.uri?.fsPath;
+      if (folderPath && !findOrdRepoRoot(folderPath)) {
+        uninitializedPaths.add(path.resolve(folderPath));
+      }
+    }
+
+    for (const [watchedPath, subs] of this.ordWatchers.entries()) {
+      if (!uninitializedPaths.has(watchedPath)) {
+        for (const sub of subs) {
+          sub.dispose();
+        }
+        this.ordWatchers.delete(watchedPath);
+      }
+    }
+
+    if (typeof this.vscodeApi.workspace.createFileSystemWatcher !== "function") {
+      return;
+    }
+
+    for (const folderPath of uninitializedPaths) {
+      if (this.ordWatchers.has(folderPath)) {
+        continue;
+      }
+      const pattern =
+        typeof this.vscodeApi.RelativePattern === "function"
+          ? new this.vscodeApi.RelativePattern(folderPath, ".ord")
+          : ".ord";
+      const watcher = this.vscodeApi.workspace.createFileSystemWatcher(pattern);
+      const handleChange = (): void => {
+        if (this.syncWorkspaceFolders()) {
+          this.refreshCallbacks.onWorkspaceFoldersChanged?.();
+        }
+      };
+      this.ordWatchers.set(folderPath, [
+        watcher,
+        watcher.onDidCreate(handleChange),
+        watcher.onDidDelete(handleChange),
+        watcher.onDidChange(handleChange),
+      ]);
     }
   }
 
@@ -330,6 +409,12 @@ export class WorkspaceManager implements vscode.Disposable {
       managed.scm?.dispose();
     }
     this.repos.clear();
+    for (const subs of this.ordWatchers.values()) {
+      for (const sub of subs) {
+        sub.dispose();
+      }
+    }
+    this.ordWatchers.clear();
     for (const d of this.disposables) {
       d.dispose();
     }

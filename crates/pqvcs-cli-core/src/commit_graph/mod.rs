@@ -15,6 +15,9 @@
 //! [`Change`] objects.
 
 mod codec;
+mod descendants;
+#[cfg(test)]
+mod descendants_tests;
 mod lca;
 mod reachability;
 #[cfg(test)]
@@ -187,11 +190,11 @@ impl CommitGraphCache {
         Some(out)
     }
 
-    fn node(&self, idx: u32) -> Option<&CommitGraphNode> {
+    pub(super) fn node(&self, idx: u32) -> Option<&CommitGraphNode> {
         self.nodes.get(usize::try_from(idx).ok()?)
     }
 
-    fn parent_indices(&self, idx: u32) -> Option<&[u32]> {
+    pub(super) fn parent_indices(&self, idx: u32) -> Option<&[u32]> {
         let node = self.node(idx)?;
         let start = usize::try_from(node.parents_start).ok()?;
         let len = usize::try_from(node.parents_len).ok()?;
@@ -347,99 +350,7 @@ impl CommitGraphCache {
         target: &ObjectId,
         changes: Option<&mut HashMap<ObjectId, Change>>,
     ) -> Result<HashSet<ObjectId>, CliError> {
-        if all_view_roots_equal(view, target) {
-            return Ok(HashSet::new());
-        }
-
-        let roots = collect_view_roots(view);
-        self.ingest_revisions(
-            store,
-            std::iter::once(target).chain(roots.iter().copied()),
-            changes,
-        )?;
-
-        let &target_idx = self
-            .index
-            .get(target)
-            .ok_or_else(|| KernelError::NotFound(target.clone()))?;
-        let target_gen = self
-            .node(target_idx)
-            .ok_or_else(|| KernelError::NotFound(target.clone()))?
-            .generation;
-
-        let mut queue: VecDeque<u32> = VecDeque::new();
-        let mut visited: HashSet<u32> = HashSet::new();
-        for root in roots {
-            let Some(&root_idx) = self.index.get(root) else {
-                continue;
-            };
-            if root_idx == target_idx {
-                continue;
-            }
-            let Some(root_node) = self.node(root_idx) else {
-                continue;
-            };
-            if root_node.generation <= target_gen {
-                continue;
-            }
-            if visited.insert(root_idx) {
-                queue.push_back(root_idx);
-            }
-        }
-
-        if queue.is_empty() {
-            return Ok(HashSet::new());
-        }
-
-        let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-        let mut reached_target = false;
-
-        while let Some(cur_idx) = queue.pop_front() {
-            let Some(parents) = self.parent_indices(cur_idx) else {
-                continue;
-            };
-            for &parent_idx in parents {
-                if parent_idx == target_idx {
-                    reached_target = true;
-                    children.entry(parent_idx).or_default().push(cur_idx);
-                    continue;
-                }
-                let Some(parent_node) = self.node(parent_idx) else {
-                    continue;
-                };
-                if parent_node.generation <= target_gen {
-                    continue;
-                }
-                children.entry(parent_idx).or_default().push(cur_idx);
-                if visited.insert(parent_idx) {
-                    queue.push_back(parent_idx);
-                }
-            }
-        }
-
-        if !reached_target {
-            return Ok(HashSet::new());
-        }
-
-        let mut out_indices: HashSet<u32> = HashSet::new();
-        let mut desc_queue: VecDeque<u32> = VecDeque::from([target_idx]);
-        while let Some(cur_idx) = desc_queue.pop_front() {
-            if let Some(kids) = children.get(&cur_idx) {
-                for &kid_idx in kids {
-                    if out_indices.insert(kid_idx) {
-                        desc_queue.push_back(kid_idx);
-                    }
-                }
-            }
-        }
-
-        let mut out = HashSet::with_capacity(out_indices.len());
-        for idx in out_indices {
-            if let Some(node) = self.node(idx) {
-                out.insert(node.id.clone());
-            }
-        }
-        Ok(out)
+        self.strict_descendants_of_any(store, view, std::iter::once(target), changes)
     }
 
     /// Returns `true` if `target` has at least one strict descendant reachable
@@ -513,7 +424,7 @@ impl CommitGraphCache {
     }
 }
 
-fn collect_view_roots(view: &View) -> Vec<&ObjectId> {
+pub(super) fn collect_view_roots(view: &View) -> Vec<&ObjectId> {
     let mut roots = Vec::new();
     for (_, root) in view.all_working_copies() {
         roots.push(root);

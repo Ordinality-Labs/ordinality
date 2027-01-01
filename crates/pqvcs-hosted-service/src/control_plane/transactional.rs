@@ -7,14 +7,15 @@ use pqvcs_server_foundation::storage::FenceToken;
 use pqvcs_server_hosted_ops::hosted_operations::{
     commit_scoped_mutation, AuditChain, AuditEventFact, HostedOperationsError, ScopedMutationFact,
 };
+use pqvcs_server_hosted_runtime::hosted_review::VerifiedProofDelta;
 use pqvcs_server_proofs_change::change_proof::sha384;
 
 use crate::control_plane::plane::Plane;
 use crate::control_plane::service::ControlPlaneService;
 use crate::control_plane::{
-    decode_stored_result, encode_stored_result, event, journal_head, next_journal_chain_hash, rej,
-    retry_outcome, review_delta_for, Evaluation, FencedOperationExecutor, IndexedEvent,
-    ReadStateDelta, EV_REVIEW, MAX_EVENTS, SUBJECT,
+    decode_stored_result, encode_stored_result, event, journal_head, next_journal_chain_hash,
+    read_delta_for, rej, retry_outcome, Evaluation, FencedOperationExecutor, IndexedEvent,
+    MAX_EVENTS, SUBJECT,
 };
 use crate::control_plane_audit::{
     control_plane_effect_digest, hosted_scope_digest, operations_actor_alias,
@@ -27,6 +28,7 @@ struct PreparedMutation {
     outcome: String,
     result: Vec<u8>,
     evaluation_time_ms: Option<u64>,
+    proof_delta: Option<VerifiedProofDelta>,
     next_count: usize,
     raw_event: Vec<u8>,
     next_chain_hash: [u8; 48],
@@ -273,11 +275,13 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
                         plane.event_count = prepared.next_count;
                         plane.journal_chain_hash = prepared.next_chain_hash;
                         plane.legacy_snapshot = false;
-                        plane.pending_read_delta = if prepared.kind == EV_REVIEW {
-                            review_delta_for(actor, &request.payload, prepared.evaluation_time_ms)
-                        } else {
-                            ReadStateDelta::ScopesOnly
-                        };
+                        plane.pending_read_delta = read_delta_for(
+                            prepared.kind,
+                            actor,
+                            &request.payload,
+                            prepared.evaluation_time_ms,
+                            prepared.proof_delta,
+                        );
                         plane
                             .request_index
                             .entry((prepared.kind, request.request_id.clone()))
@@ -336,7 +340,7 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
                 return Err(err);
             }
         };
-        let (kind, outcome, result, evaluation_time_ms) = match evaluation {
+        let (kind, outcome, result, evaluation_time_ms, proof_delta) = match evaluation {
             Evaluation::Direct(response) => return Ok(PrepareOutcome::AbortAndReturn(response)),
             Evaluation::Mutation {
                 kind: evaluated_kind,
@@ -355,6 +359,7 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
                     applied.outcome.to_owned(),
                     applied.result,
                     evaluation_time_ms,
+                    applied.proof_delta,
                 )
             }
         };
@@ -435,6 +440,7 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
             outcome,
             result,
             evaluation_time_ms,
+            proof_delta,
             next_count,
             raw_event,
             next_chain_hash,

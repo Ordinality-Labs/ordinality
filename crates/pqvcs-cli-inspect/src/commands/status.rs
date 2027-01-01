@@ -8,7 +8,6 @@ use std::io::Write;
 use pqvcs_cli_engine::wc::scan::{self, Warning};
 use pqvcs_cli_git::git::remotes::{observe_branch_upstream, BranchUpstream};
 use pqvcs_cli_git::BridgeContextGitExt;
-use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::git::{GitId, HeadState};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, View};
@@ -17,10 +16,9 @@ use pqvcs_kernel::store::ObjectStore;
 #[cfg(test)]
 use pqvcs_kernel::KernelError;
 
-use super::bisect::BisectState;
 use super::integrate::load_change;
 use super::log::prefix;
-use super::{open_index_read_only, BridgeContext, RunContext};
+use super::{BridgeContext, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::binary::Git;
@@ -30,6 +28,7 @@ use crate::git::{index, MAX_EXPORT_MARKER_BYTES};
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::term::{Style, CHANGE_PREFIX, HEX_PREFIX, MIN_UNIQUE_PREFIX};
+#[cfg(test)]
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::state::{Entry, WcState};
 use crate::wc::tree::{TreeCache, TreeDiffEntry};
@@ -63,107 +62,28 @@ pub fn status_to_writer(
 fn status_with_output(
     args: &StatusArgs,
     ctx: &RunContext,
-    mut emit: impl FnMut(&StatusReport) -> Result<(), CliError>,
-) -> Result<(), CliError> {
-    let _git_guard = ctx.scope_git_executable();
-    if args.no_snapshot {
-        return status_read_only(ctx, emit);
-    }
-    let repo = ctx.open_repo_with_mode_selector(BisectState::status_lock_mode)?;
-    if repo.lock_mode() == LockMode::Read || BisectState::exists(&repo) {
-        return status_read_only_with_repo(&repo, ctx, emit);
-    }
-    let is_json = ctx.is_json();
-    let (mut idx, open_report) = OpIndex::open(&repo)?;
-    let mut warnings = Vec::new();
-    if open_report.discarded_tail_bytes != 0 {
-        let warning = format!(
-            "discarded {} bytes of an unacknowledged operation log tail into a sidecar file",
-            open_report.discarded_tail_bytes
-        );
-        if is_json {
-            warnings.push(warning);
-        } else {
-            ctx.presentation().warn(&warning);
-        }
-    }
-    let key_store = ctx.key_store()?;
-    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
-    let ops_before = idx.ops().len();
-    let snapshot = super::prepare_for_status(&repo, &mut idx, &signer, &signer);
-    let snapshot_op = if idx.ops().len() == ops_before {
-        None
-    } else {
-        idx.ops().last().map(|op| op.op_id.clone())
-    };
-    let (report, mut bridge) = match snapshot {
-        Ok(prepared) => prepared,
-        Err(source) => {
-            return Err(match snapshot_op {
-                Some(op) => CliError::RecordedThenFailed {
-                    op: revision_prefix(&op),
-                    source: Box::new(source),
-                },
-                None => source,
-            });
-        }
-    };
-    let result = (|| {
-        emit_scan_warnings(&report, is_json, ctx, &mut warnings);
-        if bridge.wc_state().is_none() {
-            bridge.set_wc_state(WcState::load(&repo)?);
-        }
-        let status_report = collect_status(&repo, &idx, &report, &mut bridge, warnings)?;
-        emit(&status_report)?;
-        super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
-    })();
-    if let Err(source) = result {
-        return Err(match snapshot_op {
-            Some(op) => CliError::RecordedThenFailed {
-                op: revision_prefix(&op),
-                source: Box::new(source),
-            },
-            None => source,
-        });
-    }
-    Ok(())
-}
-
-/// Inspects the working copy read-only without recording a snapshot, touching keys, or writing `.ord/`/`.git/`.
-fn status_read_only(
-    ctx: &RunContext,
     emit: impl FnMut(&StatusReport) -> Result<(), CliError>,
 ) -> Result<(), CliError> {
-    let repo = ctx.open_repo(LockMode::Read)?;
-    status_read_only_with_repo(&repo, ctx, emit)
+    snapshot::status_with_output_and_hook(args, ctx, emit, || {})
 }
 
-fn status_read_only_with_repo(
-    repo: &Repo,
+#[cfg(test)]
+pub(crate) fn status_to_writer_with_escalation_hook(
+    args: &StatusArgs,
     ctx: &RunContext,
-    mut emit: impl FnMut(&StatusReport) -> Result<(), CliError>,
+    out: &mut impl Write,
+    between_locks: impl FnOnce(),
 ) -> Result<(), CliError> {
-    let is_json = ctx.is_json();
-    let idx = open_index_read_only(repo)?;
-    let bisect = BisectState::load(repo)?
-        .as_ref()
-        .map(bisect::BisectStatus::from_state);
-    let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-    let mut scan = snapshot::scan_read_only(repo, &idx, &overlay, bisect.as_ref())?;
-    let mut warnings = Vec::new();
-    emit_scan_warnings(&scan.report, is_json, ctx, &mut warnings);
-    let status_report = collect_status_with_store_and_view(
-        repo,
-        &overlay,
-        &idx,
-        scan.view_override,
-        bisect,
-        &scan.report,
-        &mut scan.bridge,
-        warnings,
-    )?;
-    emit(&status_report)
+    snapshot::status_with_output_and_hook(
+        args,
+        ctx,
+        |report| status_render::write_status(report, ctx.is_json(), ctx, out),
+        between_locks,
+    )
 }
+
+#[cfg(test)]
+use self::snapshot::status_read_only_with_repo;
 
 pub(crate) fn emit_scan_warnings(
     report: &scan::SnapshotReport,
@@ -948,6 +868,8 @@ fn line(out: &mut String, text: &str) {
 pub(crate) mod bisect;
 mod crlf;
 #[cfg(test)]
+mod fast_path_tests;
+#[cfg(test)]
 mod lfs_tests;
 pub(crate) mod rebase;
 #[cfg(test)]
@@ -956,7 +878,7 @@ pub(crate) mod snapshot;
 #[cfg(test)]
 mod snapshot_reuse_tests;
 pub(crate) mod status_json;
-mod status_render;
+pub(crate) mod status_render;
 #[cfg(test)]
 mod tests;
 

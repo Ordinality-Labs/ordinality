@@ -145,6 +145,10 @@ pub struct DiffArgs {
     pub find_copies: Option<u8>,
     /// Launch an external 2-way diff tool (`vimdiff`, `meld`, `kdiff3`, `code`, `smerge`, `opendiff`, `custom`, or `env`).
     pub tool: Option<String>,
+    /// Exit with status 1 if effective differences exist, 0 otherwise.
+    pub exit_code: bool,
+    /// Check added lines for trailing whitespace, space-before-tab indentation, and conflict markers.
+    pub check: bool,
     /// Whitespace-ignoring diff flags.
     pub(crate) whitespace: DiffWhitespaceArgs,
     /// Limit diff output to these file or directory paths.
@@ -198,6 +202,8 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         || args.word_diff
         || args.side_by_side
         || args.unified
+        || args.check
+        || args.exit_code
     {
         None
     } else {
@@ -227,16 +233,14 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         };
         if args.width.is_some() && resolved_layout != DiffLayoutMode::SideBySide {
-            return Err(KernelError::InvalidParams(
-                "--width requires --side-by-side or diff.layout=side-by-side",
-            )
-            .into());
+            return Err(CliError::InvalidUsage(
+                "--width requires --side-by-side or diff.layout=side-by-side".to_owned(),
+            ));
         }
         if args.overflow.is_some() && resolved_layout != DiffLayoutMode::SideBySide {
-            return Err(KernelError::InvalidParams(
-                "--overflow requires --side-by-side or diff.layout=side-by-side",
-            )
-            .into());
+            return Err(CliError::InvalidUsage(
+                "--overflow requires --side-by-side or diff.layout=side-by-side".to_owned(),
+            ));
         }
     }
 
@@ -310,7 +314,24 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         DiffDetail::FullPatch
     };
     let include_patch = detail == DiffDetail::FullPatch;
-    let context = if include_patch {
+    let mut planned = plan_tree_diffs(
+        &overlay,
+        from_tree.as_ref(),
+        &to_change.tree,
+        &include,
+        repo.config().name_folding(),
+        args.find_renames,
+        args.find_copies,
+    )?;
+    super::promisor_hydrate::filter_and_hydrate_planned_diffs(
+        &repo,
+        &overlay,
+        from_tree.as_ref(),
+        &to_change.tree,
+        &mut planned,
+        detail != DiffDetail::MetadataOnly,
+    )?;
+    let context = if include_patch && !planned.is_empty() {
         match args.context {
             Some(lines) => lines,
             None => resolve_diff_context(None, prefs.get()?)?,
@@ -327,53 +348,17 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         whitespace: ws.mode,
         ignore_blank_lines: ws.ignore_blank_lines,
     };
-    let mut planned = plan_tree_diffs(
-        &overlay,
-        from_tree.as_ref(),
-        &to_change.tree,
-        &include,
-        repo.config().name_folding(),
-        options.find_renames,
-        options.find_copies,
-    )?;
-    if !planned.is_empty() {
-        let mut equiv = pqvcs_cli_git::git::promisor::PromisorEquivalence::new(
-            &repo,
-            &overlay,
-            from_tree.clone(),
-            Some(to_change.tree.clone()),
-        );
-        let mut filtered = Vec::with_capacity(planned.len());
-        for item in planned {
-            if item.old_path.is_none()
-                && let (Some(before), Some(after)) = (&item.before, &item.after)
-                && equiv.entries_equivalent(&item.path, before, after)?
-            {
-                continue;
-            }
-            filtered.push(item);
-        }
-        planned = filtered;
-    }
-    if detail != DiffDetail::MetadataOnly {
-        super::promisor_hydrate::hydrate_planned_diffs(
-            &repo,
-            &overlay,
-            from_tree.as_ref(),
-            &to_change.tree,
-            &mut planned,
-        )?;
-    }
 
     if ctx.is_json() {
         if include_patch {
             let mut stream_err: Option<CliError> = None;
+            let mut total_files = 0usize;
+            let mut check_issues = Vec::new();
             json::print_success_stream(ctx, "diff", |w| {
                 w.object(|obj| {
                     obj.field_opt_str("from", from_id.as_ref().map(ObjectId::render).as_deref());
                     obj.field_str("to", &to_id.render());
                     obj.field_str("to_tree", &to_change.tree.render());
-                    let mut total_files = 0usize;
                     let mut total_ins = 0usize;
                     let mut total_del = 0usize;
                     obj.field_array("files", |arr| {
@@ -392,6 +377,12 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
                                     if let Some(del) = entry.deletions {
                                         total_del = total_del.saturating_add(del);
                                     }
+                                    if args.check {
+                                        check::scan_file_diff_check_issues(
+                                            &entry,
+                                            &mut check_issues,
+                                        );
+                                    }
                                     write_diff_files(arr, std::slice::from_ref(&entry), true);
                                 }
                                 Err(err) => {
@@ -404,12 +395,15 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
                     obj.field_object("summary", |summary| {
                         write_diff_summary_counts(summary, total_files, total_ins, total_del);
                     });
+                    if args.check {
+                        check::write_check_issues_json(obj, &check_issues);
+                    }
                 });
             })?;
             if let Some(err) = stream_err {
                 return Err(err);
             }
-            return Ok(());
+            return diff_exit_result(args, total_files > 0, !check_issues.is_empty());
         }
         let mut diffs = Vec::with_capacity(planned.len());
         for item in &planned {
@@ -419,7 +413,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
             diffs.push(entry);
         }
-        return json::print_success_stream(ctx, "diff", |w| {
+        json::print_success_stream(ctx, "diff", |w| {
             w.object(|obj| {
                 obj.field_opt_str("from", from_id.as_ref().map(ObjectId::render).as_deref());
                 obj.field_str("to", &to_id.render());
@@ -427,11 +421,37 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
                 obj.field_array("files", |arr| write_diff_files(arr, &diffs, false));
                 obj.field_object("summary", |summary| write_diff_summary(summary, &diffs));
             });
-        });
+        })?;
+        return diff_exit_result(args, !diffs.is_empty(), false);
     }
 
     let style = ctx.presentation().style();
     let mut writer = ctx.paged_writer();
+    if args.check {
+        let mut has_effective_changes = false;
+        let mut has_check_issues = false;
+        let mut issues = Vec::new();
+        let mut buf = String::new();
+        for item in &planned {
+            let entry = diff_planned_entry(&overlay, item, options)?;
+            if options.ignores_whitespace() && entry.is_empty_text_modification() {
+                continue;
+            }
+            has_effective_changes = true;
+            issues.clear();
+            check::scan_file_diff_check_issues(&entry, &mut issues);
+            if !issues.is_empty() {
+                has_check_issues = true;
+                if !writer.is_closed() {
+                    buf.clear();
+                    check::render_check_issues(&mut buf, &issues);
+                    writer.write_str(&buf)?;
+                }
+            }
+        }
+        writer.finish()?;
+        return diff_exit_result(args, has_effective_changes, has_check_issues);
+    }
     if args.stat {
         let mut out = String::new();
         let mut diffs = Vec::with_capacity(planned.len());
@@ -449,31 +469,33 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
             render_stat_summary_styled(&mut out, &diffs, style);
         }
         writer.write_str(&out)?;
-        return writer.finish();
+        writer.finish()?;
+        return diff_exit_result(args, !diffs.is_empty(), false);
     }
 
     let render_mode = PatchRenderMode::from_context(ctx);
-    let (layout_pref, overflow_pref, syntax_mode) = if args.name_only || args.name_status {
-        (
-            DiffLayoutMode::Unified,
-            DiffSideBySideOverflowMode::Wrap,
-            DiffSyntaxMode::Auto,
-        )
-    } else {
-        let layout_pref = match layout_pref {
-            Some(mode) => mode,
-            None => resolve_diff_layout(None, prefs.get()?)?,
+    let (layout_pref, overflow_pref, syntax_mode) =
+        if args.name_only || args.name_status || planned.is_empty() {
+            (
+                DiffLayoutMode::Unified,
+                DiffSideBySideOverflowMode::Wrap,
+                DiffSyntaxMode::Auto,
+            )
+        } else {
+            let layout_pref = match layout_pref {
+                Some(mode) => mode,
+                None => resolve_diff_layout(None, prefs.get()?)?,
+            };
+            let overflow_pref = match args.overflow {
+                Some(choice) => choice.into_mode(),
+                None => resolve_diff_side_by_side_overflow(None, prefs.get()?)?,
+            };
+            let syntax_mode = match args.syntax {
+                Some(choice) => choice.into_mode(),
+                None => resolve_diff_syntax(None, prefs.get()?)?,
+            };
+            (layout_pref, overflow_pref, syntax_mode)
         };
-        let overflow_pref = match args.overflow {
-            Some(choice) => choice.into_mode(),
-            None => resolve_diff_side_by_side_overflow(None, prefs.get()?)?,
-        };
-        let syntax_mode = match args.syntax {
-            Some(choice) => choice.into_mode(),
-            None => resolve_diff_syntax(None, prefs.get()?)?,
-        };
-        (layout_pref, overflow_pref, syntax_mode)
-    };
     let use_side_by_side = args.side_by_side
         || (layout_pref == DiffLayoutMode::SideBySide
             && !args.word_diff
@@ -494,6 +516,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     } else {
         PatchLayout::Unified
     };
+    let mut has_effective_changes = false;
     let mut buf = String::new();
     for item in &planned {
         if writer.is_closed() {
@@ -503,6 +526,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         if options.ignores_whitespace() && entry.is_empty_text_modification() {
             continue;
         }
+        has_effective_changes = true;
         if args.name_only {
             buf.clear();
             render_name_only(&mut buf, std::slice::from_ref(&entry));
@@ -528,7 +552,22 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
             writer.write_str(&buf)?;
         }
     }
-    writer.finish()
+    writer.finish()?;
+    diff_exit_result(args, has_effective_changes, false)
+}
+
+fn diff_exit_result(
+    args: &DiffArgs,
+    has_effective_changes: bool,
+    has_check_issues: bool,
+) -> Result<(), CliError> {
+    if args.check && has_check_issues {
+        Err(CliError::DiffExit { exit_code: 2 })
+    } else if args.exit_code && has_effective_changes {
+        Err(CliError::DiffExit { exit_code: 1 })
+    } else {
+        Ok(())
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -553,7 +592,14 @@ fn launch_external_difftool(
         find_renames,
         find_copies,
     )?;
-    super::promisor_hydrate::hydrate_planned_diffs(repo, store, from_tree, to_tree, &mut planned)?;
+    super::promisor_hydrate::filter_and_hydrate_planned_diffs(
+        repo,
+        store,
+        from_tree,
+        to_tree,
+        &mut planned,
+        true,
+    )?;
     for item in &planned {
         let left_bytes = match &item.before {
             Some(entry) if is_regular_file(entry.kind) => read_file(store, &entry.target)?,
@@ -650,4 +696,5 @@ fn resolve_endpoints(
     })
 }
 
+mod check;
 mod cli_args;

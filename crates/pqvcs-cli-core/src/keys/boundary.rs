@@ -317,6 +317,15 @@ where
                 };
                 tail.push(comp);
             }
+            #[cfg(windows)]
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                // Inside a Windows AppContainer, `fs::canonicalize` calls
+                // `GetFinalPathNameByHandleW(..., VOLUME_NAME_DOS)`, which can
+                // fail with `ERROR_ACCESS_DENIED (5)` even on directories the
+                // AppContainer can read and write. Fall back to lexical
+                // normalization so boundary checks still enforce containment.
+                return Ok(normalize_lexical(&abs));
+            }
             Err(source) => return Err(CliError::io(cur, source)),
         }
     };

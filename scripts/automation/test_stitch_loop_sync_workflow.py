@@ -79,6 +79,15 @@ class StitchLoopSyncWorkflowTest(unittest.TestCase):
         self.assertTrue(scip_paths, "expected non-empty push.paths in spannercg-scip-index.yml")
         self.assertEqual(sync_paths_ignore, scip_paths)
 
+        # Fallback and workflow-loaded indexed code paths in stitch_loop_sync_support must match push.paths.
+        support_mod = SYNC._import_support()
+        self.assertEqual(list(support_mod.DEFAULT_INDEXED_CODE_PATHS), scip_paths)
+        self.assertEqual(list(support_mod.load_indexed_code_paths(ROOT)), scip_paths)
+
+        # Ancestor parity flag must only be enabled on push events (never unconditionally or on workflow_run).
+        self.assertIn('if [[ "$EVENT_NAME" == "push" ]]; then\n            extra_args+=(--allow-ancestor-commit)\n          fi', text)
+        self.assertEqual(text.count("--allow-ancestor-commit"), 1)
+
         # Must pass repository main-push concurrency safety contract.
         self.assertEqual(
             wf_concurrency.check_workflow_main_push_safety(WORKFLOW_PATH.name, text),

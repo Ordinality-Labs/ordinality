@@ -235,12 +235,25 @@ not block M9a.
   `prop_undo_run.rs` and the reference models in
   `crates/pqvcs-cli-test-support/src/reference/`.
 
-- [ ] Undo of one revision keeps every later independent edit in the
-      supported corpus.
-- [ ] Undo of one run keeps interleaved device-signed operations.
-- [ ] Overlap becomes a `pqvcs/conflict/v1` conflict, never a lost edit.
-- [ ] Dry run output equals the applied effect.
-- [ ] No new op code (`FROZEN`).
+- [x] Undo of one revision keeps every later independent edit in the
+      supported corpus. (`undo_revision.rs`
+      `undo_revision_reverses_earlier_commit_and_keeps_later_independent_and_same_file_edits`,
+      `prop_undo_revision.rs` shards 0 to 3.)
+- [x] Undo of one run keeps interleaved device-signed operations.
+      (`undo_run.rs` `undo_run_reverts_removes_conflicts_and_keeps_device_work`,
+      `undo_run_path_scoped_and_exclude_preserve_unselected_changes_and_three_way_merge`,
+      `prop_undo_run.rs` shards.)
+- [x] Overlap becomes a `pqvcs/conflict/v1` conflict, never a lost edit.
+      (`undo_revision.rs`
+      `undo_revision_records_first_class_conflicts_for_text_binary_and_shape_collisions`;
+      `undo_run.rs` `overlapping_multiline_edit_writes_hunk_markers_and_status_detects_untouched_conflict`
+      and the collision tests.)
+- [x] Dry run output equals the applied effect. (`undo_revision.rs`
+      basic and colocated dry-run tests assert `applied.starts_with(dry)`;
+      `undo_run.rs` `undo_run_dry_run_*`; `prop_undo_revision.rs`.)
+- [x] No new op code (`FROZEN`). Revision undo records the existing
+      `RESTORE` (5), run undo `UNDO_RUN` (8), selective `UNDO_SELECTIVE`
+      (18); `cli_reshape.rs` `assert_all_ops_frozen` bounds the codes.
 - [ ] `RUST-WORKER` passes.
 - [ ] **Done** on native Linux and native Windows.
 

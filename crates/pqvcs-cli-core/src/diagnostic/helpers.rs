@@ -9,10 +9,61 @@ use pqvcs_kernel::identity::KeyState;
 
 use super::CliDiagnostic;
 use crate::display::{escape, escape_controls};
-use crate::error::ScopeViolationDisposition;
+use crate::error::{EntityKind, ScopeViolationDisposition};
 
 /// Maximum number of untrusted bytes shown in a diagnostic message.
 const SHOW_LIMIT: usize = 64;
+
+/// Formats a [`crate::error::CliError::EntityNotFound`] diagnostic with an
+/// optional typo suggestion prefix before the entity's standard recovery hint.
+pub(super) fn format_entity_not_found_diagnostic(
+    kind: EntityKind,
+    name: &str,
+    suggestion: Option<&str>,
+) -> CliDiagnostic {
+    let (summary, hint) = match kind {
+        EntityKind::Branch => {
+            let hint = match suggestion {
+                Some(s) => format!(
+                    "did you mean '{s}'? Run 'ord branch list' to inspect existing local branches"
+                ),
+                None => "run 'ord branch list' to inspect existing local branches".to_owned(),
+            };
+            (format!("branch '{name}' does not exist"), hint)
+        }
+        EntityKind::SwitchBranch => {
+            let hint = match suggestion {
+                Some(s) => format!(
+                    "did you mean '{s}'? You can also pass --create (-c) to create it or --detach to switch to a revision, or run 'ord branch list' to inspect existing local branches"
+                ),
+                None => "pass --create (-c) to create it or --detach to switch to a revision, or run 'ord branch list' to inspect existing local branches".to_owned(),
+            };
+            (format!("branch '{name}' does not exist"), hint)
+        }
+        EntityKind::Tag => {
+            let hint = match suggestion {
+                Some(s) => {
+                    format!("did you mean '{s}'? Run 'ord tag list' to inspect existing tags")
+                }
+                None => "run 'ord tag list' to inspect existing tags".to_owned(),
+            };
+            (format!("tag '{name}' does not exist"), hint)
+        }
+        EntityKind::Workspace => {
+            let hint = match suggestion {
+                Some(s) => format!(
+                    "did you mean '{s}'? Run 'ord workspace list' to inspect workspaces tracked in this repository"
+                ),
+                None => {
+                    "run 'ord workspace list' to inspect workspaces tracked in this repository"
+                        .to_owned()
+                }
+            };
+            (format!("workspace '{name}' does not exist"), hint)
+        }
+    };
+    CliDiagnostic::with_hint(summary, hint)
+}
 
 pub(super) fn profile_label(profile: Profile) -> &'static str {
     match profile {
@@ -67,6 +118,26 @@ pub(super) fn format_not_conflicted(path: &str, conflicted: &[String]) -> String
             conflicted.join(", ")
         )
     }
+}
+
+pub(super) fn path_not_changed_diag(
+    kind: &str,
+    path: &[u8],
+    target: &str,
+    show_cmd: Option<&str>,
+) -> CliDiagnostic {
+    let escaped_target = escape(target.as_bytes());
+    let hint = match show_cmd {
+        Some(cmd) => format!("run '{cmd} {escaped_target}' to see paths changed by that {kind}"),
+        None => "run 'ord op log' to see recorded operations and their changed paths".to_owned(),
+    };
+    CliDiagnostic::with_hint(
+        format!(
+            "path {} was not changed by {kind} {escaped_target}",
+            escape(path),
+        ),
+        hint,
+    )
 }
 
 pub(super) fn is_corrupt_shelf_message(msg: &str) -> bool {

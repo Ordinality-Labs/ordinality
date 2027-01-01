@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Ordinality — Unified Desktop Workbench (1280px)</title>
   <link rel="stylesheet" href="./tokens.css"><link rel="stylesheet" href="./control-states.css">
-  <link rel="stylesheet" href="./styles.css"><link rel="stylesheet" href="./view-conflict-resolver.css"><link rel="stylesheet" href="./view-bridge-proofs.css"><link rel="stylesheet" href="./view-offline-proofs.css"><link rel="stylesheet" href="./view-more-secondary.css">
+  <link rel="stylesheet" href="./styles.css"><link rel="stylesheet" href="./view-conflict-resolver.css"><link rel="stylesheet" href="./view-bridge-proofs.css"><link rel="stylesheet" href="./view-offline-proofs.css"><link rel="stylesheet" href="./view-more-secondary.css"><link rel="stylesheet" href="./view-agent-evolog.css">
   <link rel="stylesheet" href="./workbench-views.css">
   <link rel="stylesheet" href="./workbench-layout.css">
   <link rel="stylesheet" href="./walkthrough-chrome.css">
@@ -164,7 +164,7 @@
                   <button class="ord-verb-btn" data-ord-cmd="ord save" aria-pressed="false" type="button">ord save</button>
                   <button class="ord-verb-btn" data-ord-cmd="ord undo" aria-pressed="false" type="button">ord undo</button>
                   <button class="ord-verb-btn" data-ord-cmd="ord log" aria-pressed="false" type="button">ord log</button>
-                  <button class="ord-verb-btn" data-ord-cmd="ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers" aria-pressed="false" type="button">ord proof verify</button>
+                  <button class="ord-verb-btn" data-ord-cmd="ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --evaluation-time 1797868330" aria-pressed="false" type="button">ord proof verify</button>
                 </div>
                 <span class="active-file-label" id="active-file-label">src/auth/token.rs</span>
               </div>
@@ -191,7 +191,7 @@
           </div>
           <!-- Bottom Interactive Action Graph & Timeline (1280px) -->
           <section class="action-graph-timeline" data-purpose="action-graph-timeline" aria-label="Action Graph and Timeline">
-            <div class="graph-header"><div class="graph-header-left"><h2 class="section-heading">Action Graph &amp; Timeline</h2><button type="button" class="wb-ctrl-btn" id="bisect-mode-toggle" aria-pressed="false" aria-controls="bisect-controls">Bisect Mode: OFF</button><div class="bisect-controls" id="bisect-controls" role="group" aria-label="Bisect controls" hidden></div></div><div class="graph-header-controls"><span class="selected-revision-summary" id="selected-revision-summary">Selected: <strong class="summary-highlight">#4091 Agent Run #8f2a</strong> (2 changed files)</span><div class="graph-header-actions" role="group" aria-label="Revision history actions"><button type="button" class="btn-graph-cmd" id="btn-graph-rebase" data-graph-action="rebase" aria-label="Preview ord rebase for selected revision">ord rebase</button><button type="button" class="btn-graph-cmd" id="btn-graph-range-diff" data-graph-action="range-diff" aria-label="Run ord range-diff for selected revision">ord range-diff</button></div></div></div>
+            <div class="graph-header"><div class="graph-header-left"><h2 class="section-heading">Action Graph &amp; Timeline</h2><button type="button" class="wb-ctrl-btn" id="bisect-mode-toggle" aria-pressed="false" aria-controls="bisect-controls">Bisect Mode: OFF</button><div class="bisect-controls" id="bisect-controls" role="group" aria-label="Bisect controls" hidden></div></div><div class="graph-header-controls"><span class="selected-revision-summary" id="selected-revision-summary">Selected: <strong class="summary-highlight">#4091 Agent Run #8f2a</strong> (2 changed files)</span><div class="graph-header-actions" role="group" aria-label="Revision history actions"><button type="button" class="btn-graph-cmd" id="btn-graph-rebase" data-graph-action="rebase" aria-label="Preview ord rebase for selected revision">ord rebase</button><button type="button" class="btn-graph-cmd" id="btn-graph-range-diff" data-graph-action="range-diff" aria-label="Run ord range-diff for selected revision">ord range-diff</button></div></div></div><div class="dag-pan-cue" aria-hidden="true">Swipe or scroll horizontally to pan timeline &#8596;</div>
             <div class="svg-dag-container wb-2d-scroll" data-purpose="svg-dag-container" tabindex="0" role="region" aria-label="Revision Action Graph timeline">
               <svg aria-label="Revision Action Graph" class="dag-svg" id="dag-svg" role="group" viewBox="0 0 1200 130">
                 <!-- Connector Edges -->
@@ -314,7 +314,7 @@
                 <button type="button" class="btn btn-sm" id="collapse-proof-rail-btn" aria-controls="resolver-proof-rail" aria-expanded="true" title="Hide Proof Rail">Collapse</button>
               </div>
               <div class="proof-cmd-strip">
-                <span class="code-chip" id="resolver-proof-cmd">ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp</span>
+                <div class="proof-cmd-row"><span class="code-chip" id="resolver-proof-cmd" title="ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp">ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp</span><button type="button" class="btn btn-sm receipt-copy-btn" id="resolver-copy-cmd-btn" aria-label="Copy verification command">Copy</button></div>
                 <div class="proof-rail-actions">
                   <button type="button" class="btn btn-sm" id="resolver-reverify-proof-btn">Re-verify Offline</button>
                   <button type="button" class="btn btn-sm" id="resolver-open-proofs-btn">Open in Offline Proofs</button>
@@ -529,7 +529,7 @@
               <div class="card-header">
                 <div class="file-header-left">
                   <h2 class="panel-heading" id="proof-detail-title">pcc_8f2a9c41</h2>
-                  <span class="code-chip" id="proof-detail-cmd">ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp --json</span>
+                  <div class="proof-cmd-row"><span class="code-chip" id="proof-detail-cmd" title="ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp --json">ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp --json</span><button type="button" class="btn btn-sm receipt-copy-btn" id="proof-copy-cmd-btn" aria-label="Copy verification command">Copy</button></div>
                 </div>
                 <span class="badge badge-ok badge-mono" id="proof-detail-verdict">ACCEPTED (EXIT 0)</span>
               </div>
@@ -1086,49 +1086,36 @@
               </div>
             </aside>
 
-            <!-- Center Cross-Operation Diff & Redo Pane -->
-            <section class="card" aria-label="Cross-Operation State Diff">
-              <div class="card-header">
+            <!-- Center Cross-Operation Diff & Snapshot Diff Pane -->
+            <section class="card" id="opdiff-center-card" aria-label="Cross-Operation State Diff">
+              <div class="card-header opdiff-center-header">
                 <div class="file-header-left">
                   <h2 class="panel-heading">Op State Diff</h2>
-                  <span class="code-chip" id="opdiff-range-cmd">ord op diff --from op_91f1d0 --to op_91f4c2 --stat</span>
+                  <span class="code-chip opdiff-cmd-line" id="opdiff-range-cmd">ord op diff --from op_91f1d0 --to op_91f4c2 --stat</span>
                 </div>
-                <div class="inline-controls">
-                  <select id="opdiff-range-select" class="compact-select" aria-label="Operation diff range">
-                    <option value="op_91f1d0..op_91f4c2">op_91f1d0 .. op_91f4c2</option>
-                    <option value="op_91e902..op_91f3a8">op_91e902 .. op_91f3a8</option>
-                  </select>
+                <div class="inline-controls" id="opdiff-state-controls">
+                  <select id="opdiff-range-select" class="compact-select" aria-label="Operation diff range"><option value="op_91f1d0..op_91f4c2">op_91f1d0 .. op_91f4c2</option><option value="op_91e902..op_91f3a8">op_91e902 .. op_91f3a8</option></select>
                   <button type="button" class="btn btn-sm btn-primary" id="opdiff-redo-btn">Run ord redo</button>
                 </div>
               </div>
-              <div class="kv-table" id="opdiff-summary-meta"></div>
-              <div class="card-section">
-                <h3 class="section-label mb-2">BRANCH REF DELTAS</h3>
-                <div id="opdiff-branch-deltas"></div>
+              <div id="opdiff-state-pane">
+                <div class="kv-table" id="opdiff-summary-meta"></div>
+                <div class="card-section"><h3 class="section-label mb-2">BRANCH REF DELTAS</h3><div id="opdiff-branch-deltas"></div></div>
+                <div class="card-section"><h3 class="section-label mb-2">WORKING-COPY PATH STAT (--stat)</h3><div id="opdiff-path-stats"></div></div>
               </div>
-              <div class="card-section">
-                <h3 class="section-label mb-2">WORKING-COPY PATH STAT (--stat)</h3>
-                <div id="opdiff-path-stats"></div>
-                <div class="save-feedback" id="opdiff-feedback"></div>
-              </div>
+              <div class="save-feedback opdiff-feedback" id="opdiff-feedback" role="status" aria-live="polite"></div>
             </section>
 
             <!-- Right Change Evolution (ord evolog) Pane -->
             <aside class="card" aria-label="Change Evolution Timeline">
               <div class="card-header">
-                <div>
-                  <h2 class="panel-heading">Change Evolution</h2>
-                  <span class="mono text-muted text-xs">ord evolog --stat --json</span>
-                </div>
-                <select id="evolog-rev-select" class="compact-select" aria-label="Evolution revision">
-                  <option value="@">@ (working copy)</option>
-                  <option value="ord-change-4092">ord-change-4092</option>
-                </select>
+                <div><h2 class="panel-heading">Change Evolution</h2><span class="mono text-muted text-xs">ord evolog --stat --json</span></div>
+                <select id="evolog-rev-select" class="compact-select" aria-label="Evolution revision"><option value="@">@ (working copy)</option><option value="ord-change-4092">ord-change-4092</option></select>
               </div>
               <div id="evolog-timeline-list"></div>
               <div class="card-footer">
                 <span id="evolog-count-label">3 predecessor snapshots</span>
-                <span class="mono">read-only</span>
+                <span class="mono evolog-footer-status" id="evolog-status-label" aria-live="polite">Select a snapshot</span>
               </div>
             </aside>
           </div>
@@ -1297,9 +1284,8 @@
           <span>Interactive browser walkthrough using simulated local fixtures — no live backend, daemon, or server is connected.</span>
         </p>
         <div class="shell-footer-links">
-          <a href="#working-copy">Unified Shell</a>
-          <a href="#action-log">Action Log</a>
           <a href="#working-copy">Working Copy</a>
+          <a href="#action-log">Action Log</a>
           <a href="HowItWorks.html">How It Works</a>
           <a href="TryIt.html">Try It</a>
           <a href="https://github.com/Ordinality-Labs/ordinality">GitHub: Ordinality-Labs/ordinality</a>
@@ -1315,8 +1301,8 @@
   <script src="./pr-fixtures.js"></script>
   <script src="./fixtures.js"></script>
   <script src="./repo-fixtures.js"></script><script src="./fixtures-conflict-resolver.js"></script><script src="./fixtures-git-bridge.js"></script><script src="./fixtures-offline-proofs.js"></script><script src="./fixtures-action-log.js"></script><script src="./fixtures-rehearsal.js"></script><script src="./fixtures-agent-ops.js"></script><script src="./fixtures-trust-hosted.js"></script><script src="./repo-fixtures-auth-v2.js"></script><script src="./repo-fixtures-core-sdk.js"></script><script src="./shell-bus.js"></script><script src="./shell-state-cache.js"></script>
-  <script src="./view-agent-controls.js"></script><script src="./view-agent-cli.js"></script><script src="./view-agent-events.js"></script><script src="./view-agent-ops.js"></script><script src="./view-trust-hosted-controls.js"></script><script src="./view-trust-hosted-cli.js"></script><script src="./view-trust-hosted-events.js"></script><script src="./view-trust-hosted.js"></script><script src="./view-offline-proofs-eval.js"></script><script src="./view-offline-proofs.js"></script><script src="./view-conflict-resolver.js"></script><script src="./view-git-bridge.js"></script><script src="./view-action-log.js"></script><script src="./view-rehearsal-matrix.js"></script>
-  <script src="./cli-drawer-autocomplete.js"></script><script src="./cli-drawer.js"></script><script src="./resolver-receipt.js"></script><script src="./action-log-controls.js"></script><script src="./app-view-adapters.js"></script><script src="./app.js"></script>
+  <script src="./view-agent-controls.js"></script><script src="./view-agent-cli.js"></script><script src="./view-agent-events.js"></script><script src="./view-agent-evolog.js"></script><script src="./view-agent-ops.js"></script><script src="./view-trust-hosted-controls.js"></script><script src="./view-trust-hosted-cli.js"></script><script src="./view-trust-hosted-events.js"></script><script src="./view-trust-hosted.js"></script><script src="./view-offline-proofs-eval.js"></script><script src="./view-offline-proofs.js"></script><script src="./view-conflict-resolver.js"></script><script src="./view-git-bridge.js"></script><script src="./view-action-log.js"></script><script src="./view-rehearsal-matrix.js"></script>
+  <script src="./cli-drawer-autocomplete.js"></script><script src="./cli-drawer.js"></script><script src="./resolver-receipt.js"></script><script src="./action-log-controls.js"></script><script src="./app-view-adapters.js"></script><script src="./workbench-mobile-chrome.js"></script><script src="./app.js"></script>
   <script src="./pr-workbench-comments.js"></script><script src="./pr-workbench-cli.js"></script><script src="./pr-workbench.js"></script><script src="./workbench-extensions.js"></script>
 </body>
 </html>

@@ -4,8 +4,9 @@
 //! interim-backend qualification lane.
 
 mod backend_agent;
-mod backend_agent_sandbox_helpers;
 mod backend_agent_scope;
+#[cfg(unix)]
+mod backend_agent_signals;
 mod backend_agent_timeout_revert;
 mod backend_agent_watch_and_gates;
 mod backend_multi_workspace_supervision;

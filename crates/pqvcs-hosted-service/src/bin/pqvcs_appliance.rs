@@ -16,9 +16,10 @@ use pqvcs_hosted_service::appliance::{
     bootstrap_appliance, configure_oidc, export_audit_jsonl, export_evidence, next_arg,
     parse_group_binding_spec, publish_policy, record_witness, register_repository,
     remote_configure_oidc, remote_export_audit, remote_register_repository, remote_revoke_user,
-    revoke_user_credential, run_license_install_cli, run_saml_configure_cli, AdminAuthConfig,
-    BootstrapOptions, BootstrapOutput, JwkKey, OidcConfig, OidcExchangeServer, OidcGroupBinding,
-    RegisterRepoOptions, RemoteFlags, SiemPayloadFormat, SiemPushConfig,
+    revoke_user_credential, run_bugreport_cli, run_doctor_cli, run_license_install_cli,
+    run_saml_configure_cli, AdminAuthConfig, BootstrapOptions, BootstrapOutput, JwkKey, OidcConfig,
+    OidcExchangeServer, OidcGroupBinding, RegisterRepoOptions, RemoteFlags, SiemPayloadFormat,
+    SiemPushConfig,
 };
 use pqvcs_hosted_service::license::{
     current_time_ms, inspect_license_file_with_usage, DeploymentMode,
@@ -46,7 +47,9 @@ Subcommands:\n\
   witness-record   Submit a witness challenge to a witness_operator daemon over mTLS\n\
   export           Export archived .ocp proofs and audit manifest for offline verification\n\
   license-status   Inspect offline ML-DSA-87 license status, expiry, entitlements, and renewal instructions\n\
-  license-install  Validate and install/hot-reload an offline ML-DSA-87 license locally or remotely"
+  license-install  Validate and install/hot-reload an offline ML-DSA-87 license locally or remotely\n\
+  doctor           Run permanently unlocked read-only diagnostics on appliance config, IAM, license, TLS, and readiness\n\
+  bugreport        Generate a redacted read-only Markdown or JSON support bundle for an appliance directory"
     );
 }
 
@@ -77,6 +80,8 @@ fn run() -> Result<(), String> {
         "export" => run_export(&args[1..]),
         "license-status" => run_license_status(&args[1..]),
         "license-install" => run_license_install_cli(&args[1..]),
+        "doctor" => run_doctor_cli(&args[1..]),
+        "bugreport" => run_bugreport_cli(&args[1..]),
         other => Err(format!("unknown subcommand `{other}` (use --help)")),
     }
 }
@@ -813,29 +818,24 @@ fn run_audit_export(args: &[String]) -> Result<(), String> {
 }
 
 fn run_license_status(args: &[String]) -> Result<(), String> {
-    let mut appliance_dir: Option<PathBuf> = None;
-    let mut license_path: Option<PathBuf> = None;
-    let mut issuer_key_path: Option<PathBuf> = None;
-    let mut now_ms: Option<u64> = None;
+    let mut appliance_dir = None::<PathBuf>;
+    let mut license_path = None::<PathBuf>;
+    let mut issuer_key_path = None::<PathBuf>;
+    let mut now_ms = None::<u64>;
     let mut json_output = false;
-
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--help" | "-h" => {
-                println!(
-                    "pqvcs-appliance license-status [--appliance-dir <DIR>] [--license <FILE>] [--issuer-key <PUBKEY_FILE>] [--now-ms <EPOCH_MS>] [--json]"
-                );
+                println!("pqvcs-appliance license-status [--appliance-dir <DIR>] [--license <FILE>] [--issuer-key <PUBKEY_FILE>] [--now-ms <EPOCH_MS>] [--json]");
                 return Ok(());
             }
             "--appliance-dir" => {
-                appliance_dir = Some(PathBuf::from(next_arg(args, &mut i, "--appliance-dir")?));
+                appliance_dir = Some(PathBuf::from(next_arg(args, &mut i, "--appliance-dir")?))
             }
-            "--license" => {
-                license_path = Some(PathBuf::from(next_arg(args, &mut i, "--license")?));
-            }
+            "--license" => license_path = Some(PathBuf::from(next_arg(args, &mut i, "--license")?)),
             "--issuer-key" => {
-                issuer_key_path = Some(PathBuf::from(next_arg(args, &mut i, "--issuer-key")?));
+                issuer_key_path = Some(PathBuf::from(next_arg(args, &mut i, "--issuer-key")?))
             }
             "--now-ms" => {
                 let raw = next_arg(args, &mut i, "--now-ms")?;
@@ -849,17 +849,16 @@ fn run_license_status(args: &[String]) -> Result<(), String> {
         }
         i += 1;
     }
-
-    let license_path = match (license_path, &appliance_dir) {
-        (Some(p), _) => p,
-        (None, Some(dir)) => dir.join("license.txt"),
-        (None, None) => return Err("--license or --appliance-dir is required".to_owned()),
-    };
-    let issuer_key_path = match (issuer_key_path, &appliance_dir) {
-        (Some(p), _) => p,
-        (None, Some(dir)) => dir.join("keys").join("license-issuer.pub"),
-        (None, None) => return Err("--issuer-key or --appliance-dir is required".to_owned()),
-    };
+    let license_path = license_path
+        .or_else(|| appliance_dir.as_ref().map(|d| d.join("license.txt")))
+        .ok_or("--license or --appliance-dir is required")?;
+    let issuer_key_path = issuer_key_path
+        .or_else(|| {
+            appliance_dir
+                .as_ref()
+                .map(|d| d.join("keys/license-issuer.pub"))
+        })
+        .ok_or("--issuer-key or --appliance-dir is required")?;
     let usage_dir = appliance_dir.as_deref().or_else(|| license_path.parent());
     let report = inspect_license_file_with_usage(
         &license_path,

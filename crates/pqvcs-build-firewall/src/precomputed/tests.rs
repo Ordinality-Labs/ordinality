@@ -12,11 +12,11 @@ fn sample_bundle_json(lock_sha256: &str) -> String {
   "metadata_json": "{{\"packages\":[],\"workspace_members\":[],\"resolve\":{{\"nodes\":[]}}}}",
   "tree_features": {{
 "workspace": {{
-  "syn@3.0.10": ["clone-impls,default"],
+  "rand@0.10.4": ["default,std"],
   "pqvcs-wire": []
 }},
 "interim": {{
-  "syn@3.0.10": ["clone-impls,default"],
+  "rand@0.10.4": ["default,std"],
   "pqvcs-wire": []
 }}
   }}
@@ -50,9 +50,9 @@ fn parse_and_verify_accepts_matching_digest_and_rejects_mismatch() {
     assert_eq!(parsed.cargo_lock_sha256(), digest);
     assert_eq!(
         parsed
-            .tree_features("workspace", "syn@3.0.10")
-            .expect("syn features"),
-        vec!["clone-impls,default".to_owned()]
+            .tree_features("workspace", "rand@0.10.4")
+            .expect("rand features"),
+        vec!["default,std".to_owned()]
     );
     assert!(parsed
         .tree_features("workspace", "pqvcs-wire")

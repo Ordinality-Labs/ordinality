@@ -1,5 +1,7 @@
 //! Shared deterministic `TEST_ONLY_*` seed fixtures for independent stop-observation tests.
 
+use std::sync::LazyLock;
+
 use aws_lc_rs::digest;
 use aws_lc_rs::signature::{
     KeyPair as _, PqdsaKeyPair, UnparsedPublicKey, ML_DSA_87, ML_DSA_87_SIGNING,
@@ -61,6 +63,7 @@ pub const TEST_ONLY_STOP_OTHER_MONITOR_SEED: [u8; 32] = [0x53; 32];
 /// unpinned signer rejection tests. Zero security value — never use outside tests.
 pub const TEST_ONLY_STOP_OTHER_STRICT_SEED: [u8; 32] = [0x54; 32];
 
+#[derive(Clone)]
 pub struct MonitorFixture {
     pub pair: PqdsaKeyPair,
     pub public: Vec<u8>,
@@ -68,6 +71,17 @@ pub struct MonitorFixture {
     pub pin: StopObservationPin,
     pub profiles: ProfileSet,
 }
+
+static DEFAULT_MONITOR_FIXTURE: LazyLock<MonitorFixture> = LazyLock::new(|| {
+    MonitorFixture::from_seeds(&TEST_ONLY_STOP_MONITOR_SEED, &TEST_ONLY_STOP_STRICT_SEED)
+});
+
+static OTHER_MONITOR_FIXTURE: LazyLock<MonitorFixture> = LazyLock::new(|| {
+    MonitorFixture::from_seeds(
+        &TEST_ONLY_STOP_OTHER_MONITOR_SEED,
+        &TEST_ONLY_STOP_OTHER_STRICT_SEED,
+    )
+});
 
 impl MonitorFixture {
     pub fn from_seeds(monitor_seed: &[u8; 32], strict_seed: &[u8; 32]) -> Self {
@@ -115,14 +129,11 @@ impl MonitorFixture {
     }
 
     pub fn new() -> Self {
-        Self::from_seeds(&TEST_ONLY_STOP_MONITOR_SEED, &TEST_ONLY_STOP_STRICT_SEED)
+        DEFAULT_MONITOR_FIXTURE.clone()
     }
 
     pub fn other() -> Self {
-        Self::from_seeds(
-            &TEST_ONLY_STOP_OTHER_MONITOR_SEED,
-            &TEST_ONLY_STOP_OTHER_STRICT_SEED,
-        )
+        OTHER_MONITOR_FIXTURE.clone()
     }
 
     pub fn signer(&self) -> impl StopObservationSigner + '_ {

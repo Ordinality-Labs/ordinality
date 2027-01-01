@@ -335,8 +335,11 @@ Remove-Item Env:ORD_KEY_DIR
 - **Complements existing Git workflows:** Ordinality does not replace GitHub,
   GitLab, CI, code review, or human judgment.
 - **Scoped enforcement:** The demo proves and enforces the exact authorization
-  path covered by the warrant and proof bundle; local agent attribution is
-  cooperative within the same OS user account and is not OS-level sandboxing.
+  path covered by the warrant and proof bundle. By default, `ord agent` enforces
+  native OS sandboxing on Linux (Landlock, namespaces, or `bwrap`) and macOS
+  (Seatbelt); Windows AppContainer containment remains in preview, and passing
+  `--sandbox off` opts out to cooperative-only attribution and path scoping
+  (not OS-level sandboxing).
 - **Disposable inputs only:** Always run the demo against its fresh temporary
   repository and disposable keys rather than production repositories or real
   signing keys.

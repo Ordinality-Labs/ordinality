@@ -4,7 +4,10 @@
 //! The command name is a proposal pending decision D5.
 
 use std::fs;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
 
 use super::pr::{resolve_target_releasing_lock, ForgeOverrideArgs, PrViewArgs};
 use super::RunContext;
@@ -52,7 +55,7 @@ pub struct PrArgs {
     pub number: u64,
     /// GitHub repository (`OWNER/REPO`). Optional: inferred from the colocated Git remote when omitted.
     pub github: Option<String>,
-    /// Optional overrides for GitHub, GitLab, Gitea, Forgejo, Azure DevOps, or self-hosted remotes.
+    /// Optional overrides for GitHub, GitLab, Gitea, Forgejo, Azure DevOps, Bitbucket Cloud, Bitbucket Data Center, or self-hosted remotes.
     pub overrides: ForgeOverrideArgs,
     /// Show only pull request metadata without fetching the unified diff.
     pub no_diff: bool,
@@ -67,8 +70,9 @@ pub struct InventoryArgs {
     /// opt-in read-only network call; it fetches nothing.
     pub github: Option<String>,
     /// Also list open pull/merge requests from the auto-detected Git remote
-    /// forge (`gh`, `glab`, `tea`, or `az` for GitHub, GitLab, Gitea, Forgejo,
-    /// or Azure DevOps; read-only, fetches nothing).
+    /// forge (`gh`, `glab`, `tea`, or `az`, or native HTTPS for GitHub, GitLab,
+    /// Gitea, Forgejo, Azure DevOps, Bitbucket Cloud, or Bitbucket Data Center;
+    /// read-only, fetches nothing).
     pub forge: bool,
     /// Override the Git remote used with `--forge`.
     pub remote: Option<String>,
@@ -127,6 +131,8 @@ pub struct PairsArgs {
     pub overlay_cap_mib: u64,
     /// Output format (`text`, `matrix`, `dot`, `mermaid`, or `html`).
     pub format: PairsFormat,
+    /// Atomically write the `ordinality.cli.v1` JSON envelope to PATH while still emitting stdout (requires `--json`).
+    pub out: Option<PathBuf>,
 }
 
 /// Arguments of `ord rehearse plan`.
@@ -158,6 +164,8 @@ pub struct PlanArgs {
     pub max_groups: usize,
     /// Output format (`text` or `html`).
     pub(crate) format: PlanFormat,
+    /// Atomically write the `ordinality.cli.v1` JSON envelope to PATH while still emitting stdout (requires `--json`).
+    pub out: Option<PathBuf>,
 }
 
 /// Arguments of `ord rehearse package`.
@@ -173,6 +181,8 @@ pub struct PackageArgs {
     pub checks: Vec<String>,
     /// Write the package to PATH instead of standard output.
     pub output: Option<PathBuf>,
+    /// Export matching local resolution cache entries for the package's conflicted paths to a companion bundle file and record its SHA-384 digest.
+    pub resolution_bundle: Option<PathBuf>,
     /// The base every candidate is integrated onto (used when `--from-rehearsal` is absent).
     pub base: Option<String>,
     /// Also rehearse open pull requests of OWNER/REPO (used when `--from-rehearsal` is absent).
@@ -335,6 +345,11 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
     )?;
     progress.phase("opening repository...");
     let repo = ctx.open_repo(LockMode::Read)?;
+    let out_path = args
+        .out
+        .as_deref()
+        .map(|raw| validate_and_resolve_out_path(raw, ctx, repo.dir()))
+        .transpose()?;
     let request = PairsRequest {
         candidates: Request {
             explicit: args.candidates.clone(),
@@ -343,15 +358,25 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
             limit: args.limit.clamp(1, MAX_LIMIT),
         },
         base: args.base.clone(),
-        cap_bytes: args.overlay_cap_mib.saturating_mul(1 << 20),
+        cap_bytes: crate::rehearse::capped::effective_cap_bytes(
+            args.overlay_cap_mib.saturating_mul(1 << 20),
+        ),
     };
     progress.phase("rehearsing pairwise merges...");
     let result = pairs::rehearse(&repo, &request)?;
     progress.finish();
     if ctx.is_json() {
-        crate::json::print_success_stream(ctx, "rehearse pairs", |w| {
-            w.object(|obj| pairs_render::write_json(obj, &result));
-        })?;
+        if let Some(path) = out_path.as_deref() {
+            let body = json::success_stream("rehearse pairs", 4096, |w| {
+                w.object(|obj| pairs_render::write_json(obj, &result));
+            });
+            write_rehearsal_out(path, &body)?;
+            write_json_stdout(ctx, &body)?;
+        } else {
+            crate::json::print_success_stream(ctx, "rehearse pairs", |w| {
+                w.object(|obj| pairs_render::write_json(obj, &result));
+            })?;
+        }
     } else {
         let style = ctx.presentation().style();
         match args.format {
@@ -395,6 +420,11 @@ fn plan(args: &PlanArgs, ctx: &RunContext) -> Result<(), CliError> {
     )?;
     progress.phase("opening repository...");
     let repo = ctx.open_repo(LockMode::Read)?;
+    let out_path = args
+        .out
+        .as_deref()
+        .map(|raw| validate_and_resolve_out_path(raw, ctx, repo.dir()))
+        .transpose()?;
     let request = PlanRequest {
         pairs: PairsRequest {
             candidates: Request {
@@ -404,7 +434,9 @@ fn plan(args: &PlanArgs, ctx: &RunContext) -> Result<(), CliError> {
                 limit: args.limit.clamp(1, MAX_LIMIT),
             },
             base: args.base.clone(),
-            cap_bytes: args.overlay_cap_mib.saturating_mul(1 << 20),
+            cap_bytes: crate::rehearse::capped::effective_cap_bytes(
+                args.overlay_cap_mib.saturating_mul(1 << 20),
+            ),
         },
         group_budget: GroupBudget {
             group_size: args.group_size,
@@ -416,9 +448,17 @@ fn plan(args: &PlanArgs, ctx: &RunContext) -> Result<(), CliError> {
     let result = plan::rehearse(&repo, &request)?;
     progress.finish();
     if ctx.is_json() {
-        json::print_success_stream(ctx, "rehearse plan", |w| {
-            plan_render::write_json(w, &result);
-        })?;
+        if let Some(path) = out_path.as_deref() {
+            let body = json::success_stream("rehearse plan", 4096, |w| {
+                plan_render::write_json(w, &result);
+            });
+            write_rehearsal_out(path, &body)?;
+            write_json_stdout(ctx, &body)?;
+        } else {
+            json::print_success_stream(ctx, "rehearse plan", |w| {
+                plan_render::write_json(w, &result);
+            })?;
+        }
     } else {
         match args.format {
             PlanFormat::Text => ctx.print_human(&plan_render::text(&result))?,
@@ -443,6 +483,112 @@ fn rehearsal_exit(result: &crate::rehearse::pairs_types::Rehearsal) -> Result<()
     Ok(())
 }
 
+fn path_contains_ord_component(path: &Path) -> bool {
+    path.components().any(|comp| {
+        if let Component::Normal(seg) = comp {
+            if cfg!(windows) {
+                seg.to_string_lossy().eq_ignore_ascii_case(".ord")
+            } else {
+                seg == ".ord"
+            }
+        } else {
+            false
+        }
+    })
+}
+
+fn validate_and_resolve_out_path(
+    raw: &Path,
+    ctx: &RunContext,
+    repo_dir: &Path,
+) -> Result<PathBuf, CliError> {
+    if !ctx.is_json() {
+        return Err(CliError::Rehearse("`--out` requires `--json`".to_owned()));
+    }
+    if raw.as_os_str().is_empty() {
+        return Err(CliError::Rehearse(
+            "`--out` path must not be empty".to_owned(),
+        ));
+    }
+    let resolved = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        ctx.external_dir().join(raw)
+    };
+    if path_contains_ord_component(raw) || path_contains_ord_component(&resolved) {
+        return Err(CliError::Rehearse(format!(
+            "refusing to write rehearsal output inside `.ord/` metadata directory: '{}'",
+            resolved.display()
+        )));
+    }
+    if resolved.is_dir() {
+        return Err(CliError::Rehearse(format!(
+            "`--out` path '{}' is a directory",
+            resolved.display()
+        )));
+    }
+    let parent = resolved
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let canon_repo_dir = fs::canonicalize(repo_dir).map_err(|source| CliError::Io {
+        path: repo_dir.to_path_buf(),
+        source,
+    })?;
+    let mut existing_ancestor = parent;
+    while !existing_ancestor.exists() {
+        let Some(next) = existing_ancestor.parent() else {
+            break;
+        };
+        if next == existing_ancestor || next.as_os_str().is_empty() {
+            break;
+        }
+        existing_ancestor = next;
+    }
+    let canon_ancestor = fs::canonicalize(existing_ancestor).map_err(|source| CliError::Io {
+        path: existing_ancestor.to_path_buf(),
+        source,
+    })?;
+    if canon_ancestor.starts_with(&canon_repo_dir) {
+        return Err(CliError::Rehearse(format!(
+            "refusing to write rehearsal output inside `.ord/` metadata directory: '{}'",
+            resolved.display()
+        )));
+    }
+    if resolved.exists()
+        && let Ok(canon_target) = fs::canonicalize(&resolved)
+        && canon_target.starts_with(&canon_repo_dir)
+    {
+        return Err(CliError::Rehearse(format!(
+            "refusing to write rehearsal output inside `.ord/` metadata directory: '{}'",
+            resolved.display()
+        )));
+    }
+    Ok(resolved)
+}
+
+fn write_rehearsal_out(path: &Path, body: &str) -> Result<(), CliError> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|source| CliError::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+    atomic_publish_file(path, body.as_bytes(), AtomicPublishOptions::default()).map_err(|source| {
+        CliError::Io {
+            path: path.to_path_buf(),
+            source: source.into(),
+        }
+    })
+}
+
+fn write_json_stdout(ctx: &RunContext, body: &str) -> Result<(), CliError> {
+    match ctx.write_stdout(body) {
+        Err(CliError::Io { source, .. }) if source.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        other => other,
+    }
+}
+
 fn package(args: &PackageArgs, ctx: &RunContext) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
     let forge_candidates = if args.from_rehearsal.is_some() {
@@ -457,10 +603,18 @@ fn package(args: &PackageArgs, ctx: &RunContext) -> Result<(), CliError> {
         )?
     };
     let repo = ctx.open_repo(LockMode::Read)?;
+    let resolution_bundle = args.resolution_bundle.as_ref().map(|path| {
+        if path.is_absolute() {
+            path.clone()
+        } else {
+            ctx.external_dir().join(path)
+        }
+    });
     let request = PackageRequest {
         candidate: args.candidate.clone(),
         from_rehearsal: args.from_rehearsal.clone(),
         checks: args.checks.clone(),
+        resolution_bundle,
         plan: PlanRequest {
             pairs: PairsRequest {
                 candidates: Request {
@@ -470,7 +624,9 @@ fn package(args: &PackageArgs, ctx: &RunContext) -> Result<(), CliError> {
                     limit: args.limit.clamp(1, MAX_LIMIT),
                 },
                 base: args.base.clone(),
-                cap_bytes: args.overlay_cap_mib.saturating_mul(1 << 20),
+                cap_bytes: crate::rehearse::capped::effective_cap_bytes(
+                    args.overlay_cap_mib.saturating_mul(1 << 20),
+                ),
             },
             group_budget: GroupBudget {
                 group_size: args.group_size,

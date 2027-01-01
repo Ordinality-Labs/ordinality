@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use pqvcs_kernel::crypto::SecretKey;
 use pqvcs_server_governance::local_agent_environment::{
     construct_agent_environment, AgentEnvironment, AgentRunMaterial, EnvironmentError,
@@ -87,10 +89,19 @@ fn request<'a>(platform: Platform, essentials: LaunchEssentials) -> LaunchReques
     }
 }
 
-fn construct(request: &LaunchRequest<'_>) -> Result<AgentEnvironment, EnvironmentError> {
-    construct_agent_environment(request, &material(), |text| {
+static STRICT_AGENT_ENV_KEY_VALID: LazyLock<bool> =
+    LazyLock::new(|| SecretKey::from_text(TEST_ONLY_STRICT_AGENT_ENV_KEY).is_ok());
+
+fn is_valid_agent_key(text: &str) -> bool {
+    if text == TEST_ONLY_STRICT_AGENT_ENV_KEY {
+        *STRICT_AGENT_ENV_KEY_VALID
+    } else {
         SecretKey::from_text(text).is_ok()
-    })
+    }
+}
+
+fn construct(request: &LaunchRequest<'_>) -> Result<AgentEnvironment, EnvironmentError> {
+    construct_agent_environment(request, &material(), is_valid_agent_key)
 }
 
 fn entries(environment: &AgentEnvironment) -> Vec<(String, Vec<u8>, bool)> {
@@ -226,7 +237,7 @@ fn short_lived_grant_window_is_enforced() {
         let error = construct_agent_environment(
             &request(Platform::Posix, posix_essentials()),
             &material,
-            |text| SecretKey::from_text(text).is_ok(),
+            is_valid_agent_key,
         )
         .unwrap_err();
         assert_eq!(error.kind, kind);

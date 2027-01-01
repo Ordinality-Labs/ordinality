@@ -125,6 +125,49 @@ def _extract_status_limitations_pairs(status_path: Path) -> list[tuple[str, str]
     return pairs
 
 
+def _resolve_existing_worker_bundle(site_dir: Path) -> tuple[Path | None, list[str]]:
+    worker_path = site_dir / "dist" / "worker.mjs"
+    if not worker_path.is_file():
+        return None, [
+            "site/dist/worker.mjs is missing (run `node site/build.mjs` before passing --reuse-build)"
+        ]
+    public_dir = site_dir / "dist" / "public"
+    if not public_dir.is_dir():
+        return None, [
+            "site/dist/public/ is missing (run `node site/build.mjs` before passing --reuse-build)"
+        ]
+    return worker_path, []
+
+
+def _extract_worker_manifest_keys(worker_path: Path) -> tuple[set[str], list[str]]:
+    probe = (
+        "import { pathToFileURL } from 'node:url';\n"
+        "const mod = await import(pathToFileURL(process.argv[1]).href);\n"
+        "if (!mod.manifest || typeof mod.manifest !== 'object' || Array.isArray(mod.manifest)) {\n"
+        "  console.error('site/dist/worker.mjs: missing exported manifest object');\n"
+        "  process.exit(1);\n"
+        "}\n"
+        "console.log(JSON.stringify(Object.keys(mod.manifest)));\n"
+    )
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", probe, str(worker_path)],
+        cwd=str(worker_path.parent.parent.parent),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        return set(), [detail or "site/dist/worker.mjs: failed to load exported manifest"]
+    try:
+        keys = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        return set(), [f"site/dist/worker.mjs: invalid manifest keys JSON ({exc})"]
+    if not isinstance(keys, list):
+        return set(), ["site/dist/worker.mjs: manifest keys must be a JSON array"]
+    return {str(key) for key in keys}, []
+
+
 def _build_worker_bundle(site_dir: Path) -> tuple[Path | None, str, list[str]]:
     build_script = site_dir / "build.mjs"
     if not build_script.is_file():
@@ -277,4 +320,136 @@ def audit_external_links(
             errors.append(
                 f"external link check: {url} returned {reason} (referenced on {routes})"
             )
+    return errors
+
+
+SUPPORTED_WORKBENCH_HASH_KEYS = frozenset({"repo", "rev", "cli"})
+_VALID_CLI_VALUES = frozenset({"1", "0", "true", "false"})
+
+
+def _extract_workbench_views(repo_root: Path) -> tuple[set[str], list[str]]:
+    """Extract canonical ALL_VIEWS view IDs from docs/prototypes/app.js."""
+    app_js = repo_root / "docs" / "prototypes" / "app.js"
+    if not app_js.is_file():
+        return set(), [f"missing {app_js.relative_to(repo_root).as_posix()}"]
+    text = app_js.read_text(encoding="utf-8")
+    match = re.search(r"\bvar\s+ALL_VIEWS\s*=\s*\[(.*?)\]\s*;", text, flags=re.DOTALL)
+    if not match:
+        return set(), ["docs/prototypes/app.js: could not locate var ALL_VIEWS array"]
+    views = set(re.findall(r"""['"]([^'"]+)['"]""", match.group(1)))
+    if not views:
+        return set(), ["docs/prototypes/app.js: ALL_VIEWS array is empty"]
+    return views, []
+
+
+class _WorkbenchAnchorParser(HTMLParser):
+    """Extract anchor href, CSS classes, and normalized text from HTML."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.anchors: list[dict[str, Any]] = []
+        self._in_anchor = False
+        self._href = ""
+        self._classes: frozenset[str] = frozenset()
+        self._text_parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() != "a":
+            return
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        self._in_anchor = True
+        self._href = attr_map.get("href", "").strip()
+        self._classes = frozenset(attr_map.get("class", "").split())
+        self._text_parts = []
+
+    def handle_data(self, data: str) -> None:
+        if self._in_anchor:
+            self._text_parts.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == "a" and self._in_anchor:
+            label = re.sub(r"\s+", " ", "".join(self._text_parts)).strip()
+            self.anchors.append(
+                {"href": self._href, "classes": self._classes, "text": label}
+            )
+            self._in_anchor = False
+            self._href = ""
+            self._classes = frozenset()
+            self._text_parts = []
+
+
+def audit_workbench_handoff_links(
+    site_dir: Path,
+    repo_root: Path | None = None,
+) -> list[str]:
+    """Verify internal /workbench/ anchors in site/*.html match valid views, query keys, and CTA labels."""
+    if repo_root is None:
+        candidate = site_dir.parent
+        repo_root = (
+            candidate
+            if (candidate / "docs" / "prototypes" / "app.js").is_file()
+            else Path(__file__).resolve().parent.parent
+        )
+    valid_views, errors = _extract_workbench_views(repo_root)
+    if errors:
+        return errors
+
+    for html_path in sorted(site_dir.glob("*.html")):
+        raw_html = html_path.read_text(encoding="utf-8")
+        parser = _WorkbenchAnchorParser()
+        parser.feed(raw_html)
+        parser.close()
+
+        for anchor in parser.anchors:
+            href = anchor["href"].replace("{{walkthrough}}", "/workbench/")
+            if href != "/workbench/" and not href.startswith("/workbench/#"):
+                continue
+
+            label = anchor["text"]
+            label_lower = label.lower()
+            view_part = ""
+            query_pairs: list[tuple[str, str]] = []
+
+            if href.startswith("/workbench/#"):
+                fragment = href[len("/workbench/#") :]
+                if "?" in fragment:
+                    view_part, query_part = fragment.split("?", 1)
+                else:
+                    view_part, query_part = fragment, ""
+
+                if not view_part or view_part not in valid_views:
+                    errors.append(
+                        f"site/{html_path.name}: workbench link {href!r} ({label!r}) "
+                        f"references unknown view {view_part!r}"
+                    )
+
+                if query_part:
+                    query_pairs = urllib.parse.parse_qsl(query_part, keep_blank_values=True)
+                    for key, val in query_pairs:
+                        if key not in SUPPORTED_WORKBENCH_HASH_KEYS:
+                            errors.append(
+                                f"site/{html_path.name}: workbench link {href!r} ({label!r}) "
+                                f"uses unsupported hash query key {key!r}"
+                            )
+                        elif key == "cli" and val.lower() not in _VALID_CLI_VALUES:
+                            errors.append(
+                                f"site/{html_path.name}: workbench link {href!r} ({label!r}) "
+                                f"uses invalid cli query value {val!r}"
+                            )
+            elif html_path.name == "docs.html" and "wb-view-card" in anchor["classes"]:
+                errors.append(
+                    f"site/docs.html: workbench view card {label!r} must not use bare '/workbench/' href"
+                )
+
+            if "cli drawer" in label_lower or "cli command drawer" in label_lower:
+                if not any(key == "cli" and val == "1" for key, val in query_pairs):
+                    errors.append(
+                        f"site/{html_path.name}: CLI drawer link {label!r} ({href!r}) must include cli=1"
+                    )
+
+            if "selective undo" in label_lower and view_part != "action-log":
+                errors.append(
+                    f"site/{html_path.name}: selective undo link {label!r} ({href!r}) must target #action-log"
+                )
+
     return errors

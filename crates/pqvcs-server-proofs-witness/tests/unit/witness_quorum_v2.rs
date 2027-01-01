@@ -1,4 +1,5 @@
-mod support;
+mod cache_tests;
+pub(crate) mod support;
 
 use std::collections::BTreeSet;
 
@@ -18,7 +19,7 @@ use support::{
 fn fresh_publish_signed_note_4_artifacts_uses_4_immutable_ops_and_zero_readbacks() {
     let profiles = ProfileSet::all();
     let epoch0 = genesis_epoch(profiles.clone());
-    let frame = build_frame(&profiles, 1, 0);
+    let frame = build_frame(&mut RecordingFloorFs::new(), &profiles, 1, 0);
     let note = signed_note(
         frame.head.tree_size,
         &frame.head.tree_root,
@@ -104,7 +105,7 @@ fn fresh_publish_signed_note_4_artifacts_uses_4_immutable_ops_and_zero_readbacks
 fn fresh_publish_signed_note_3_artifacts_without_strict_uses_4_immutable_ops() {
     let profiles = ProfileSet::singleton(Profile::Default);
     let epoch0 = genesis_epoch(profiles.clone());
-    let frame = build_frame(&profiles, 1, 0);
+    let frame = build_frame(&mut RecordingFloorFs::new(), &profiles, 1, 0);
     let note = signed_note(
         frame.head.tree_size,
         &frame.head.tree_root,
@@ -159,7 +160,7 @@ fn fresh_publish_signed_note_3_artifacts_without_strict_uses_4_immutable_ops() {
 fn fresh_activate_successor_uses_2_immutable_ops_and_deduplicates_transitions_dir() {
     let profiles = ProfileSet::all();
     let epoch0 = genesis_epoch(profiles.clone());
-    let frame = build_frame(&profiles, 1, 0);
+    let frame = build_frame(&mut RecordingFloorFs::new(), &profiles, 1, 0);
     let note = signed_note(
         frame.head.tree_size,
         &frame.head.tree_root,
@@ -244,7 +245,7 @@ fn fresh_activate_successor_uses_2_immutable_ops_and_deduplicates_transitions_di
 fn retry_reads_back_only_already_exists_paths_and_halts_on_conflict() {
     let profiles = ProfileSet::all();
     let epoch0 = genesis_epoch(profiles.clone());
-    let frame = build_frame(&profiles, 1, 0);
+    let frame = build_frame(&mut RecordingFloorFs::new(), &profiles, 1, 0);
     let note = signed_note(
         frame.head.tree_size,
         &frame.head.tree_root,
@@ -317,7 +318,7 @@ fn retry_reads_back_only_already_exists_paths_and_halts_on_conflict() {
 fn cutover_retry_reads_back_only_already_exists_and_halts_on_conflict() {
     let profiles = ProfileSet::all();
     let epoch0 = genesis_epoch(profiles.clone());
-    let frame = build_frame(&profiles, 1, 0);
+    let frame = build_frame(&mut RecordingFloorFs::new(), &profiles, 1, 0);
     let note = signed_note(
         frame.head.tree_size,
         &frame.head.tree_root,
@@ -411,7 +412,7 @@ fn cutover_retry_reads_back_only_already_exists_and_halts_on_conflict() {
 fn truncated_batch_outcomes_fail_closed_with_protocol_violation() {
     let profiles = ProfileSet::all();
     let epoch0 = genesis_epoch(profiles.clone());
-    let frame = build_frame(&profiles, 1, 0);
+    let frame = build_frame(&mut RecordingFloorFs::new(), &profiles, 1, 0);
     let note = signed_note(
         frame.head.tree_size,
         &frame.head.tree_root,

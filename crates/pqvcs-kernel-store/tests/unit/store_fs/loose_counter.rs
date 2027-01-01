@@ -95,8 +95,8 @@ fn loose_counter_tracks_put_batch_finish_and_remove_without_extra_syncs() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn loose_counter_updates_on_finish_with_same_mount_publish() {
-    let dir = TestDir::new("loose-counter-same-mount");
+fn loose_counter_updates_on_finish_two_phase_with_same_mount_publish() {
+    let dir = TestDir::new("loose-counter-two-phase");
     let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
     store.write_loose_counter(LooseObjectStats::default());
 
@@ -108,7 +108,12 @@ fn loose_counter_updates_on_finish_with_same_mount_publish() {
     batch.put(&b1).unwrap();
     batch.put(&b2).unwrap();
     let _ = batch
-        .finish_with_same_mount_publish::<KernelError, _>(false, || Ok(()))
+        .finish_two_phase_with_same_mount_publish::<KernelError, _, _>(
+            false,
+            || Ok(()),
+            false,
+            || Ok(()),
+        )
         .unwrap();
 
     assert_eq!(

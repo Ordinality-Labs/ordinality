@@ -23,9 +23,9 @@ use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, EntryKind, View};
 use pqvcs_kernel::store::ObjectStore;
 
 use super::integrate::{
-    dedup_preserving_order, descendants_of, ensure_no_existing_conflicts, load_change,
-    parents_tree, reachable_children, replay_revision_with_cache, resolve_revisions,
-    resolve_single, rev_prefix, topo_sort,
+    dedup_preserving_order, descendants_of_any_in_repo_cached, ensure_no_existing_conflicts,
+    load_change, parents_tree, replay_revision_with_cache, resolve_revisions, resolve_single,
+    rev_prefix, topo_sort,
 };
 use super::reshape::{
     run_reshape_dry_run_with_output, run_reshape_with_output, ReshapePlan, ReshapeSummary,
@@ -222,11 +222,16 @@ fn compute_absorb(
 
     // Determine all targeted revisions and affected descendants.
     let targeted: HashSet<ObjectId> = routing.target_hunks.keys().cloned().collect();
-    let children = reachable_children(store, view)?;
-    let mut affected = descendants_of(targeted.iter().cloned(), &children);
+    let mut desc_changes: HashMap<ObjectId, Change> = HashMap::new();
+    let mut affected = descendants_of_any_in_repo_cached(
+        repo,
+        store,
+        view,
+        targeted.iter().chain(std::iter::once(&source_id)),
+        &mut desc_changes,
+    )?;
     affected.extend(targeted.iter().cloned());
     affected.insert(source_id.clone());
-    affected.extend(descendants_of([source_id.clone()], &children));
 
     let mut sorted_affected: Vec<ObjectId> = affected.iter().cloned().collect();
     sorted_affected.sort_by(|a, b| a.digest().cmp(b.digest()));

@@ -8,10 +8,11 @@ mod transactional;
 pub use plane::Plane;
 pub use service::ControlPlaneService;
 pub(crate) use service::{
-    decode_wire_key, encode_ingest, encode_item, proof_matches_active_release, read_opt,
-    read_u64_opt, report_input, service_projection, verify_release,
+    decode_wire_key, encode_ingest, encode_item, envelope_matches_active_release,
+    policy_pin_matches_active_release, read_opt, read_u64_opt, report_input, service_projection,
+    verify_release,
 };
-use snapshot::{review_delta_for, ControlPlaneReadState, ReadStateDelta};
+use snapshot::{read_delta_for, ControlPlaneReadState, ReadStateDelta};
 
 use std::sync::Arc;
 
@@ -23,6 +24,7 @@ use pqvcs_hosted_store::transaction::{
 use pqvcs_hosted_store::HostedAuditReplay;
 use pqvcs_server_error::StorageFailure;
 use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader};
+use pqvcs_server_hosted_runtime::hosted_review::VerifiedProofDelta;
 use pqvcs_server_hosted_runtime::hosted_scope::HostOutcome;
 use pqvcs_server_proofs_change::change_proof::{sha384, ProofSignatureVerifier};
 use pqvcs_wire::hosted_enrollment::HostedScope as CoreScope;
@@ -264,6 +266,7 @@ pub(crate) struct Applied {
     outcome: &'static str,
     result: Vec<u8>,
     journal: bool,
+    proof_delta: Option<VerifiedProofDelta>,
 }
 impl Applied {
     fn new(outcome: &'static str, result: Vec<u8>, journal: bool) -> Self {
@@ -271,6 +274,21 @@ impl Applied {
             outcome,
             result,
             journal,
+            proof_delta: None,
+        }
+    }
+
+    fn with_proof_delta(
+        outcome: &'static str,
+        result: Vec<u8>,
+        journal: bool,
+        proof_delta: VerifiedProofDelta,
+    ) -> Self {
+        Self {
+            outcome,
+            result,
+            journal,
+            proof_delta: Some(proof_delta),
         }
     }
 }

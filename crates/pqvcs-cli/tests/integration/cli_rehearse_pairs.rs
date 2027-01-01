@@ -368,10 +368,11 @@ fn m9_rehearse_pairs_changes_nothing_outside_memory() {
     assert_eq!(git_ok(&ord, &["for-each-ref"]), refs_before);
 }
 
-/// Branch contents big enough that a cap of one MiB is reached.
+/// Branch contents big enough that a 16 KiB test overlay cap is reached across
+/// three distinct candidates without writing multi-megabyte fixture blobs.
 fn noise(seed: u8) -> Vec<u8> {
     let mut state = u32::from(seed).wrapping_mul(2_654_435_761).wrapping_add(1);
-    (0..700_000)
+    (0..10_240)
         .map(|_| {
             state ^= state << 13;
             state ^= state >> 17;
@@ -393,7 +394,21 @@ fn m9_rehearse_pairs_stops_at_the_overlay_cap_and_says_incomplete() {
             &[(file.as_str(), noise(u8::try_from(i).unwrap()))],
         );
     }
-    let json = stdout(&pairs(&ord, &base, &["--overlay-cap-mib", "1"]));
+    let capped_out = run_ord_in_process_with_env(
+        &ord,
+        &ord.work(),
+        [
+            "rehearse",
+            "pairs",
+            "--json",
+            "--base",
+            &base,
+            "--overlay-cap-mib",
+            "1",
+        ],
+        &[("ORD_TEST_OVERLAY_CAP_BYTES", Some(OsStr::new("16384")))],
+    );
+    let json = stdout(&capped_out);
     assert!(json.contains("\"complete\":false"), "{json}");
     assert!(json.contains("overlay reached its cap"), "{json}");
     let states: Vec<&str> = items(&json, "candidates")

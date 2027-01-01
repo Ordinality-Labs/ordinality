@@ -23,7 +23,7 @@ use crate::forge::{
     validate_pr_number, validate_review_path, validate_thread_id, ChangeRequestSummary,
     ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest, EditChangeRequest,
     ForgeAdapter, ForgeCapabilities, ForgeKind, ForgeStatus, ForgeTarget, ListChangeRequestFilters,
-    MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest,
+    MergeOutcome, MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest,
     ResolveThreadRequest, ReviewAction, ReviewFeedback, ReviewRequest, ThreadReplyRequest,
 };
 
@@ -442,6 +442,10 @@ impl ForgeAdapter for GitLabAdapter {
         if let Some(line) = request.line {
             validate_line_number(line)?;
         }
+        for comment in &request.comments {
+            validate_review_path(&comment.path)?;
+            validate_line_number(comment.line)?;
+        }
         if let Some(id) = request.reply_to.as_deref() {
             validate_thread_id(id)?;
         }
@@ -474,21 +478,50 @@ impl ForgeAdapter for GitLabAdapter {
             }
             return Ok(());
         }
-        if let (Some(path), Some(line)) = (request.path.as_deref(), request.line) {
-            let discussion_args = build_inline_discussion_args(
-                target,
-                request.number,
-                path,
-                line,
-                request.body.as_deref().unwrap_or_default(),
-            );
-            let _ = self.run(&discussion_args)?;
+        let comments = request.resolved_comments();
+        if !comments.is_empty() {
+            let total = comments.len();
+            for (idx, comment) in comments.iter().enumerate() {
+                let discussion_args = build_inline_discussion_args(
+                    target,
+                    request.number,
+                    &comment.path,
+                    comment.line,
+                    &comment.body,
+                );
+                self.run(&discussion_args).map_err(|err| {
+                    super::with_partial_review_context(
+                        err,
+                        idx,
+                        total,
+                        &format!("posting inline comment {}", idx.saturating_add(1)),
+                    )
+                })?;
+            }
+            if let Some(body) = request.summary_body() {
+                let note_args = build_note_args(target, request.number, body);
+                self.run(&note_args).map_err(|err| {
+                    super::with_partial_review_context(
+                        err,
+                        total,
+                        total,
+                        "posting review summary comment",
+                    )
+                })?;
+            }
             if matches!(
                 request.action,
                 ReviewAction::Approve | ReviewAction::RequestChanges
             ) {
                 let action_args = build_review_action_args(target, request.number, request.action);
-                let _ = self.run(&action_args)?;
+                self.run(&action_args).map_err(|err| {
+                    super::with_partial_review_context(
+                        err,
+                        total,
+                        total,
+                        "submitting review verdict",
+                    )
+                })?;
             }
             return Ok(());
         }
@@ -575,7 +608,7 @@ impl ForgeAdapter for GitLabAdapter {
         target: &ForgeTarget,
         options: &MergeRequestOptions,
         approval: &pqvcs_cli_runtime::RemoteActionApproval,
-    ) -> Result<(), CliError> {
+    ) -> Result<MergeOutcome, CliError> {
         target.validate()?;
         validate_pr_number(options.number)?;
         if let Some(auth) = Self::native_auth(target) {
@@ -583,7 +616,13 @@ impl ForgeAdapter for GitLabAdapter {
         }
         let args = build_merge_args(target, options);
         let _ = self.run(&args)?;
-        Ok(())
+        if options.queue {
+            Ok(MergeOutcome::Queued)
+        } else if options.auto {
+            Ok(MergeOutcome::AutoMergeScheduled)
+        } else {
+            Ok(MergeOutcome::Merged)
+        }
     }
 
     fn plan_command(

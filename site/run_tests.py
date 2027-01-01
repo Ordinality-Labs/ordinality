@@ -31,6 +31,7 @@ SITE_DIR = Path(__file__).resolve().parent
 # must execute in one sequential batch so parallel workers never race on `site/dist/`.
 ISOLATED_LIVE_BUILD_PREFIXES: tuple[str, ...] = (
     "test_live_parity.LiveParityTests.",
+    "test_live_parity_worker.LiveParityRealWorkerTests.",
 )
 ISOLATED_LIVE_BUILD_SUFFIXES: tuple[str, ...] = (
     ".test_repo_site_passes_full_audit",

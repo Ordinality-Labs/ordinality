@@ -15,6 +15,17 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
+from site_audit_fixture_specs import COMPANION_FIXTURE_SCHEMAS, audit_try_fixtures
+from site_audit_try_envelope import (
+    _PROOF_VERIFY_CONTRACT,
+    _PROOF_VERIFY_EVIDENCE_KEYS,
+    _PROOF_VERIFY_FABRICATED_KEYS,
+    _PROOF_VERIFY_REFUSAL_CODE_RE,
+    _validate_cli_v1_envelope,
+    _validate_proof_verify_payload,
+)
+from site_audit_try_simulator import _SIMULATOR_PROBE_JS, audit_try_simulator_engine
+
 SITE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SITE_DIR.parent
 
@@ -156,19 +167,16 @@ def audit_standalone_prototypes(site_dir: Path, repo_root: Path = REPO_ROOT) -> 
                         )
                 proof_json_raw = _extract_element_text_by_id(committed_text, "wf-proof-json")
                 if not proof_json_raw:
-                    errors.append("docs/prototypes/HowItWorks.html: missing initial #wf-proof-json payload")
+                    errors.append("docs/prototypes/HowItWorks.html: missing initial #wf-proof-json placeholder")
                 else:
-                    try:
-                        proof_payload = json.loads(proof_json_raw)
-                    except json.JSONDecodeError as exc:
+                    if "Pending offline verification" not in proof_json_raw:
                         errors.append(
-                            f"docs/prototypes/HowItWorks.html: invalid JSON in #wf-proof-json: {exc}"
+                            "docs/prototypes/HowItWorks.html: initial #wf-proof-json must show pending placeholder"
                         )
-                    else:
-                        errors.extend(
-                            _validate_cli_v1_envelope(
-                                proof_payload, "docs/prototypes/HowItWorks.html#wf-proof-json"
-                            )
+                    compact = re.sub(r"\s+", "", proof_json_raw)
+                    if '"ok":true' in compact or '"accepted":true' in compact:
+                        errors.append(
+                            "docs/prototypes/HowItWorks.html: initial #wf-proof-json must not pre-render accepted verification JSON"
                         )
     return errors
 
@@ -264,55 +272,6 @@ class _TrySandboxParser(HTMLParser):
                 break
 
 
-def _validate_cli_v1_envelope(payload: Any, label: str) -> list[str]:
-    errors: list[str] = []
-    if not isinstance(payload, dict):
-        return [f"{label}: JSON payload must be an object"]
-
-    if "schema_version" in payload:
-        errors.append(f"{label}: forbidden legacy key 'schema_version' (use 'schema')")
-    if "result" in payload:
-        errors.append(f"{label}: forbidden legacy top-level key 'result' (use 'data' or 'error')")
-
-    if payload.get("schema") != "ordinality.cli.v1":
-        errors.append(
-            f"{label}: expected schema='ordinality.cli.v1', got {payload.get('schema')!r}"
-        )
-
-    command = payload.get("command")
-    if not isinstance(command, str) or not command.strip():
-        errors.append(f"{label}: 'command' must be a non-empty string")
-
-    ok = payload.get("ok")
-    if not isinstance(ok, bool):
-        errors.append(f"{label}: 'ok' must be a boolean")
-        return errors
-
-    expected_keys = {"schema", "command", "ok", "data" if ok else "error"}
-    actual_keys = set(payload.keys())
-    extra = sorted(actual_keys - expected_keys - {"schema_version", "result"})
-    missing = sorted(expected_keys - actual_keys)
-    if missing:
-        errors.append(f"{label}: missing required envelope key(s): {', '.join(missing)}")
-    if extra:
-        errors.append(f"{label}: unexpected top-level envelope key(s): {', '.join(extra)}")
-
-    if ok:
-        if "data" in payload and not isinstance(payload["data"], dict):
-            errors.append(f"{label}: 'data' must be an object when ok is true")
-    else:
-        err_obj = payload.get("error")
-        if not isinstance(err_obj, dict):
-            errors.append(f"{label}: 'error' must be an object when ok is false")
-        else:
-            if not isinstance(err_obj.get("kind"), str) or not err_obj["kind"].strip():
-                errors.append(f"{label}: error.kind must be a non-empty string")
-            if not isinstance(err_obj.get("message"), str) or not err_obj["message"].strip():
-                errors.append(f"{label}: error.message must be a non-empty string")
-
-    return errors
-
-
 def _extract_fixture_diff_commands(diff_text: str) -> list[str]:
     commands: list[str] = []
     for raw_line in diff_text.splitlines():
@@ -383,9 +342,10 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
     button_cmds = [b["cmd"] for b in parser.buttons if b["cmd"]]
     button_cmd_set = set(button_cmds)
     fixture_keys = set(fixtures.keys())
+    allowed_keys = button_cmd_set | set(COMPANION_FIXTURE_SCHEMAS.keys())
 
     missing_fixtures = sorted(button_cmd_set - fixture_keys)
-    extra_fixtures = sorted(fixture_keys - button_cmd_set)
+    extra_fixtures = sorted(fixture_keys - allowed_keys)
     if missing_fixtures:
         errors.append(
             f"site/try-fixtures.generated.json: missing fixture(s) for try.html buttons: {', '.join(missing_fixtures)}"
@@ -438,7 +398,13 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
             if not isinstance(notice, str) or not notice.strip():
                 errors.append(f"{label}: json is null without non-empty 'json_text' or 'jsonNotice'")
         else:
-            errors.extend(_validate_cli_v1_envelope(payload, label))
+            errors.extend(
+                _validate_cli_v1_envelope(
+                    payload,
+                    label,
+                    expected_schema=COMPANION_FIXTURE_SCHEMAS.get(key, "ordinality.cli.v1"),
+                )
+            )
 
         if isinstance(fx.get("diff"), str):
             for raw_cmd in _extract_fixture_diff_commands(fx["diff"]):
@@ -461,25 +427,28 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
                         f"{label}: restore from must be '@-', got {restore_from!r}"
                     )
             elif key == "agent":
+                if not isinstance(data.get("run_id"), str) or not data["run_id"].strip():
+                    errors.append(f"{label}: agent ok:true fixture must include non-empty data.run_id")
                 scopes = data.get("scope")
                 touched = data.get("touched_paths")
-                if not isinstance(scopes, list) or not scopes or not all(isinstance(s, str) for s in scopes):
-                    errors.append(f"{label}: agent ok:true fixture must include non-empty data.scope list")
-                if not isinstance(touched, list) or not touched or not all(isinstance(p, str) for p in touched):
-                    errors.append(
-                        f"{label}: agent ok:true fixture must include non-empty data.touched_paths list"
-                    )
-                if isinstance(scopes, list) and isinstance(touched, list):
-                    for expected_scope in agent_example_scopes:
-                        if expected_scope not in scopes:
-                            errors.append(
-                                f"{label}: data.scope {scopes!r} missing scope {expected_scope!r} from site/try.html"
-                            )
-                    for path in touched:
-                        if not any(_path_matches_scope_glob(path, glob) for glob in scopes):
-                            errors.append(
-                                f"{label}: ok:true reports out-of-scope path {path!r} outside {scopes!r}"
-                            )
+                if scopes is not None or touched is not None:
+                    if not isinstance(scopes, list) or not scopes or not all(isinstance(s, str) for s in scopes):
+                        errors.append(f"{label}: agent ok:true fixture must include non-empty data.scope list")
+                    if not isinstance(touched, list) or not touched or not all(isinstance(p, str) for p in touched):
+                        errors.append(
+                            f"{label}: agent ok:true fixture must include non-empty data.touched_paths list"
+                        )
+                    if isinstance(scopes, list) and isinstance(touched, list):
+                        for expected_scope in agent_example_scopes:
+                            if expected_scope not in scopes:
+                                errors.append(
+                                    f"{label}: data.scope {scopes!r} missing scope {expected_scope!r} from site/try.html"
+                                )
+                        for path in touched:
+                            if not any(_path_matches_scope_glob(path, glob) for glob in scopes):
+                                errors.append(
+                                    f"{label}: ok:true reports out-of-scope path {path!r} outside {scopes!r}"
+                                )
 
     init_fx = fixtures.get("init")
     if isinstance(init_fx, dict):
@@ -519,6 +488,8 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
             errors.append(
                 "site/build.mjs: must read try-fixtures.generated.json to populate try.html placeholders"
             )
+
+    errors.extend(audit_try_simulator_engine(site_dir, repo_root))
 
     return errors
 
@@ -596,6 +567,50 @@ def audit_copy_and_snippets(site_dir: Path) -> list[str]:
         errors.append("site/site.js: selectSystem does not support comma-separated data-system values")
     if "copyTarget" not in js_text:
         errors.append("site/site.js: clipboard controller missing data-copy-target support")
+    if "code.step-code, pre > code" not in js_text:
+        errors.append("site/site.js: clipboard controller missing hardened 'code.step-code, pre > code' fallback lookup")
+
+    copy_containers = {"snippet", "fixture-card", "probe-readout", "reference-example", "try-output-pane", "example", "step-row"}
+
+    class _CopyBlockParser(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.stack: list[tuple[str, set[str], list[bool], list[dict[str, str]]]] = []
+            self.containers: list[tuple[list[bool], list[dict[str, str]]]] = []
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            tag_l = tag.lower()
+            attr_map = {k.lower(): (v or "") for k, v in attrs}
+            classes = set(attr_map.get("class", "").split())
+            if tag_l == "code":
+                is_cmd = ("step-code" in classes) or (bool(self.stack) and self.stack[-1][0] == "pre")
+                for _, anc_cls, codes, _ in self.stack:
+                    if anc_cls & copy_containers:
+                        codes.append(is_cmd)
+            if "copy" in classes:
+                for _, anc_cls, _, copies in reversed(self.stack):
+                    if anc_cls & copy_containers:
+                        copies.append(attr_map)
+                        break
+            if tag_l not in _HTML_VOID_ELEMENTS:
+                self.stack.append((tag_l, classes, [], []))
+        def handle_endtag(self, tag: str) -> None:
+            tag_l = tag.lower()
+            for idx in range(len(self.stack) - 1, -1, -1):
+                if self.stack[idx][0] == tag_l:
+                    for _, cls, codes, copies in self.stack[idx:]:
+                        if (cls & copy_containers) and copies:
+                            self.containers.append((codes, copies))
+                    del self.stack[idx:]
+                    break
+    for html_path in sorted(site_dir.glob("*.html")):
+        parser = _CopyBlockParser()
+        parser.feed(html_path.read_text(encoding="utf-8"))
+        for codes, copies in parser.containers:
+            if any(codes) and not codes[0]:
+                for copy_attrs in copies:
+                    if not copy_attrs.get("data-copy-target", "").strip():
+                        label = copy_attrs.get("aria-label") or "(unlabeled .copy)"
+                        errors.append(f"site/{html_path.name}: fallback .copy button {label!r} places inline <code> ahead of command target without data-copy-target")
 
     return errors
 
@@ -640,104 +655,4 @@ def audit_proof_refusal_codes(site_dir: Path, repo_root: Path = REPO_ROOT) -> li
                 f"site/site.js: unknown proof refusal code {code!r} "
                 f"(must be 'OK' or a canonical code from crates/pqvcs-wire-proofs/src/change_proof/refusal.rs)"
             )
-    return errors
-
-
-def audit_try_fixtures(site_dir: Path) -> list[str]:
-    """Verify generated /try/ CLI fixtures cover all 23 buttons and use ordinality.cli.v1."""
-    errors: list[str] = []
-    try_html_path = site_dir / "try.html"
-    fixtures_path = site_dir / "try-fixtures.generated.json"
-    if not try_html_path.is_file():
-        return ["missing site/try.html"]
-    if not fixtures_path.is_file():
-        return ["missing site/try-fixtures.generated.json"]
-
-    try_html = try_html_path.read_text(encoding="utf-8")
-    button_cmds = re.findall(r'data-cmd="([^"]+)"', try_html)
-    if not button_cmds:
-        return ["site/try.html: no data-cmd buttons found"]
-
-    try:
-        fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        return [f"site/try-fixtures.generated.json: invalid JSON ({exc})"]
-    if not isinstance(fixtures, dict):
-        return ["site/try-fixtures.generated.json: top-level value must be a JSON object"]
-
-    expected_keys = set(button_cmds)
-    actual_keys = set(fixtures.keys())
-    missing = sorted(expected_keys - actual_keys)
-    extra = sorted(actual_keys - expected_keys)
-    if missing:
-        errors.append(f"site/try-fixtures.generated.json: missing button keys {missing}")
-    if extra:
-        errors.append(f"site/try-fixtures.generated.json: unexpected extra keys {extra}")
-
-    non_json_cmds = {"agent", "restore", "proof-warrant", "proof-protect"}
-
-    def _has_forbidden_key(obj: Any, forbidden: str) -> bool:
-        if isinstance(obj, dict):
-            if forbidden in obj:
-                return True
-            return any(_has_forbidden_key(v, forbidden) for v in obj.values())
-        if isinstance(obj, list):
-            return any(_has_forbidden_key(v, forbidden) for v in obj)
-        return False
-
-    for key in button_cmds:
-        entry = fixtures.get(key)
-        if not isinstance(entry, dict):
-            continue
-        for req_field in ("status", "diff", "json_pill"):
-            if not isinstance(entry.get(req_field), str) or not entry[req_field].strip():
-                errors.append(f"site/try-fixtures.generated.json[{key!r}]: missing non-empty {req_field}")
-        payload = entry.get("json")
-        if key in non_json_cmds:
-            if payload is not None:
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: non-JSON command must have json: null"
-                )
-            if "ok: true" in str(entry.get("json_pill", "")).lower():
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: non-JSON command must not show 'ok: true' pill"
-                )
-            if not isinstance(entry.get("json_text"), str) or not entry["json_text"].strip():
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: non-JSON command missing json_text"
-                )
-        else:
-            if not isinstance(payload, dict):
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: expected JSON envelope object"
-                )
-                continue
-            expected_env_keys = {"schema", "command", "ok", "data"}
-            if set(payload.keys()) != expected_env_keys:
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: expected envelope keys "
-                    f"{sorted(expected_env_keys)}, got {sorted(payload.keys())}"
-                )
-            if payload.get("schema") != "ordinality.cli.v1":
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: expected schema 'ordinality.cli.v1', "
-                    f"got {payload.get('schema')!r}"
-                )
-            if payload.get("ok") is not True:
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: expected ok: true"
-                )
-            if not isinstance(payload.get("data"), dict):
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: expected data object"
-                )
-            for forbidden in ("schema_version", "result"):
-                if _has_forbidden_key(payload, forbidden):
-                    errors.append(
-                        f"site/try-fixtures.generated.json[{key!r}]: contains forbidden key {forbidden!r}"
-                    )
-
-    if '"schema_version"' in try_html or '"result"' in try_html:
-        errors.append("site/try.html: contains drifted 'schema_version' or 'result' JSON keys")
-
     return errors

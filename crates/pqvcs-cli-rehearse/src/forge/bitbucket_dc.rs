@@ -9,16 +9,18 @@ use super::bitbucket_dc_parse::{
 use crate::error::CliError;
 use crate::forge::auth::require_auth;
 use crate::forge::http::{
-    api_base_override, git_checkout_head_branch, json_escape, url_encode, ForgeHttpClient, JsonExt,
+    api_base_override, fetch_paginated_dc_values, git_checkout_head_branch, json_escape,
+    set_query_param, url_encode, ForgeHttpClient, JsonExt, MAX_LIST_LIMIT, MAX_PAGINATION_PAGES,
 };
+use crate::forge::http_paginate::extract_bitbucket_dc_next_start;
 use crate::forge::{
     require_capability, require_planned_op_capability, validate_branch_name, validate_line_number,
     validate_list_state, validate_pr_number, validate_review_path, validate_thread_id,
     ChangeRequestSummary, ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest,
     EditChangeRequest, ForgeAdapter, ForgeCapabilities, ForgeKind, ForgeStatus, ForgeTarget,
-    ListChangeRequestFilters, MergeMethod, MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest,
-    ReopenChangeRequest, ResolveThreadRequest, ReviewAction, ReviewFeedback, ReviewRequest,
-    SummaryFilterOptions, ThreadReplyRequest,
+    ListChangeRequestFilters, MergeMethod, MergeOutcome, MergeRequestOptions, PlannedForgeOp,
+    ReadyChangeRequest, ReopenChangeRequest, ResolveThreadRequest, ReviewAction, ReviewFeedback,
+    ReviewRequest, SummaryFilterOptions, ThreadReplyRequest,
 };
 
 /// Native HTTP adapter for Bitbucket Data Center REST API 1.0.
@@ -109,10 +111,27 @@ impl ForgeAdapter for BitbucketDataCenterAdapter {
             "merged" => "MERGED",
             _ => "ALL",
         };
-        let url = format!("{base}/pull-requests?state={dc_state}&limit={limit}");
-        let val = Self::client().get_json(&url, Some(&auth), &[], "bitbucket-dc")?;
-        let mut items = parse_dc_pr_list(&val);
-        filters.apply_to_summaries(&mut items, SummaryFilterOptions::STANDARD);
+        let page_limit = limit.clamp(1, 100);
+        let url = format!("{base}/pull-requests?state={dc_state}&limit={page_limit}");
+        let mut items = Vec::new();
+        let mut next_url = Some(url);
+        let mut pages = 0usize;
+        while let Some(page_url) = next_url.take() {
+            if pages >= MAX_PAGINATION_PAGES || items.len() >= limit {
+                break;
+            }
+            pages = pages.saturating_add(1);
+            let val = Self::client().get_json(&page_url, Some(&auth), &[], "bitbucket-dc")?;
+            let mut page_items = parse_dc_pr_list(&val);
+            filters.apply_to_summaries(&mut page_items, SummaryFilterOptions::STANDARD);
+            items.extend(page_items);
+            if items.len() >= limit {
+                break;
+            }
+            if let Some(next_start) = extract_bitbucket_dc_next_start(&val) {
+                next_url = Some(set_query_param(&page_url, "start", &next_start.to_string()));
+            }
+        }
         items.truncate(limit);
         Ok(items)
     }
@@ -180,8 +199,17 @@ impl ForgeAdapter for BitbucketDataCenterAdapter {
         }
         let root = Self::root_base_url(target)?;
         let url = format!("{root}/rest/build-status/1.0/commits/{}", view.head_oid);
-        let val = Self::client().get_json(&url, Some(&auth), &[], "bitbucket-dc")?;
-        let mut checks = parse_dc_statuses(&val);
+        let vals = fetch_paginated_dc_values(
+            &Self::client(),
+            &url,
+            Some(&auth),
+            &[],
+            "bitbucket-dc",
+            MAX_LIST_LIMIT,
+        )?;
+        let mut obj = std::collections::BTreeMap::new();
+        obj.insert("values".to_owned(), Value::Array(vals));
+        let mut checks = parse_dc_statuses(&Value::Object(obj));
         if required_only {
             checks.retain(|c| c.required == Some(true));
         }
@@ -366,43 +394,80 @@ impl ForgeAdapter for BitbucketDataCenterAdapter {
     ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
+        let comments = request.resolved_comments();
+        for comment in &comments {
+            validate_review_path(&comment.path)?;
+            validate_line_number(comment.line)?;
+        }
         let host = Self::host(target)?;
         let auth = require_auth(ForgeKind::BitbucketDataCenter, host)?;
         let base = Self::repo_base_url(target)?;
-        if let (Some(path), Some(line)) = (request.path.as_deref(), request.line) {
-            validate_review_path(path)?;
-            validate_line_number(line)?;
-            let body = request.body.as_deref().unwrap_or("");
+        let total = comments.len();
+        for (idx, comment) in comments.iter().enumerate() {
             let url = format!("{base}/pull-requests/{}/comments", request.number);
             let payload = format!(
-                r#"{{"text":{},"anchor":{{"path":{},"line":{line},"lineType":"ADDED","fileType":"TO"}}}}"#,
-                json_escape(body),
-                json_escape(path)
+                r#"{{"text":{},"anchor":{{"path":{},"line":{},"lineType":"ADDED","fileType":"TO"}}}}"#,
+                json_escape(&comment.body),
+                json_escape(&comment.path),
+                comment.line
             );
-            let _ = Self::client().post_json(&url, Some(&auth), &payload, &[], "bitbucket-dc")?;
-            return Ok(());
+            Self::client()
+                .post_json(&url, Some(&auth), &payload, &[], "bitbucket-dc")
+                .map_err(|err| {
+                    super::with_partial_review_context(
+                        err,
+                        idx,
+                        total,
+                        &format!("posting inline comment {}", idx.saturating_add(1)),
+                    )
+                })?;
         }
-        if let Some(body) = request.body.as_deref()
-            && !body.is_empty()
-        {
+        if let Some(body) = request.summary_body() {
             let url = format!("{base}/pull-requests/{}/comments", request.number);
             let payload = format!(r#"{{"text":{}}}"#, json_escape(body));
-            let _ = Self::client().post_json(&url, Some(&auth), &payload, &[], "bitbucket-dc")?;
+            Self::client()
+                .post_json(&url, Some(&auth), &payload, &[], "bitbucket-dc")
+                .map_err(|err| {
+                    super::with_partial_review_context(
+                        err,
+                        total,
+                        total,
+                        "posting review summary comment",
+                    )
+                })?;
         }
         match request.action {
             ReviewAction::Approve => {
                 let url = format!("{base}/pull-requests/{}/approve", request.number);
-                let _ = Self::client().post_json(&url, Some(&auth), "{}", &[], "bitbucket-dc")?;
+                Self::client()
+                    .post_json(&url, Some(&auth), "{}", &[], "bitbucket-dc")
+                    .map_err(|err| {
+                        super::with_partial_review_context(
+                            err,
+                            total,
+                            total,
+                            "submitting review verdict",
+                        )
+                    })?;
             }
             ReviewAction::RequestChanges => {
                 let url = format!("{base}/pull-requests/{}/participants/me", request.number);
-                let _ = Self::client().put_json(
-                    &url,
-                    Some(&auth),
-                    r#"{"status":"NEEDS_WORK"}"#,
-                    &[],
-                    "bitbucket-dc",
-                )?;
+                Self::client()
+                    .put_json(
+                        &url,
+                        Some(&auth),
+                        r#"{"status":"NEEDS_WORK"}"#,
+                        &[],
+                        "bitbucket-dc",
+                    )
+                    .map_err(|err| {
+                        super::with_partial_review_context(
+                            err,
+                            total,
+                            total,
+                            "submitting review verdict",
+                        )
+                    })?;
             }
             ReviewAction::Comment => {}
         }
@@ -416,13 +481,17 @@ impl ForgeAdapter for BitbucketDataCenterAdapter {
         let auth = require_auth(ForgeKind::BitbucketDataCenter, host)?;
         let base = Self::repo_base_url(target)?;
         let pr_val = self.fetch_pr_raw(target, number)?;
-        let act_val = Self::client().get_json(
+        let act_vals = fetch_paginated_dc_values(
+            &Self::client(),
             &format!("{base}/pull-requests/{number}/activities"),
             Some(&auth),
             &[],
             "bitbucket-dc",
+            MAX_LIST_LIMIT,
         )?;
-        Ok(parse_dc_reviews(&pr_val, &act_val))
+        let mut act_obj = std::collections::BTreeMap::new();
+        act_obj.insert("values".to_owned(), Value::Array(act_vals));
+        Ok(parse_dc_reviews(&pr_val, &Value::Object(act_obj)))
     }
 
     fn reply_thread(
@@ -492,7 +561,7 @@ impl ForgeAdapter for BitbucketDataCenterAdapter {
         target: &ForgeTarget,
         options: &MergeRequestOptions,
         _approval: &RemoteActionApproval,
-    ) -> Result<(), CliError> {
+    ) -> Result<MergeOutcome, CliError> {
         target.validate()?;
         validate_pr_number(options.number)?;
         if options.queue {
@@ -521,7 +590,7 @@ impl ForgeAdapter for BitbucketDataCenterAdapter {
             }
         );
         let _ = Self::client().post_json(&url, Some(&auth), &payload, &[], "bitbucket-dc")?;
-        Ok(())
+        Ok(MergeOutcome::Merged)
     }
 
     fn plan_command(

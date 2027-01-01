@@ -17,9 +17,11 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
 use pqvcs_keystore::{device_entry_name, KeyStore, RotatedKey};
 
+mod backup;
 mod json_out;
 mod manifest;
 
+pub use backup::{KeyBackupArgs, KeyRestoreArgs};
 pub use manifest::{KeyExportManifestArgs, KeyImportArgs};
 
 use super::log::{device_algorithm, device_key, prefix, HEX_PREFIX};
@@ -60,6 +62,10 @@ pub enum KeyCommand {
     Trust(KeyTrustArgs),
     /// Clear local trust for a signer Key_ID without deleting repository signer files.
     Untrust(KeyUntrustArgs),
+    /// Write a passphrase-encrypted backup of the active device signing key.
+    Backup(KeyBackupArgs),
+    /// Restore a device signing key from a passphrase-encrypted backup after verifying its Key_ID.
+    Restore(KeyRestoreArgs),
 }
 
 /// Arguments of `ord key export`.
@@ -141,6 +147,8 @@ pub fn key(command: &KeyCommand, ctx: &RunContext) -> Result<(), CliError> {
         KeyCommand::Label(args) => label(args, ctx),
         KeyCommand::Trust(args) => trust(args, ctx),
         KeyCommand::Untrust(args) => untrust(args, ctx),
+        KeyCommand::Backup(args) => backup::backup(args, ctx),
+        KeyCommand::Restore(args) => backup::restore(args, ctx),
     }
 }
 

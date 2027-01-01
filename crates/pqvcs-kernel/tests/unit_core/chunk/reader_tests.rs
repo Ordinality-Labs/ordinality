@@ -185,6 +185,104 @@ fn file_reader_prefetches_bounded_batch_windows_while_prefix_reads_stay_lazy() {
 }
 
 #[test]
+fn open_file_from_encoded_handles_blob_manifest_and_invalid_objects() {
+    struct CountingMemoryStore {
+        inner: MemoryStore,
+        gets: Cell<usize>,
+    }
+
+    impl ObjectStore for CountingMemoryStore {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(encoded)
+        }
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.gets.set(self.gets.get().saturating_add(1));
+            self.inner.get(id)
+        }
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+    }
+
+    let store = CountingMemoryStore {
+        inner: MemoryStore::new(HashAlgorithm::Sha384),
+        gets: Cell::new(0),
+    };
+    let params = ChunkerParams::default();
+
+    // 1. Blob: open_file_from_encoded issues zero additional store.get() calls.
+    let blob_payload = b"single-pass blob content";
+    let blob_id = store_file(&store, HashAlgorithm::Sha384, blob_payload, &params).unwrap();
+    let encoded_blob = store.get(&blob_id).unwrap();
+    store.gets.set(0);
+    let mut blob_reader =
+        pqvcs_kernel::chunk::open_file_from_encoded(&store, &blob_id, encoded_blob).unwrap();
+    assert_eq!(
+        blob_reader.total_length(),
+        u64::try_from(blob_payload.len()).unwrap()
+    );
+    let mut out = Vec::new();
+    blob_reader.read_to_end(&mut out).unwrap();
+    assert_eq!(out, blob_payload);
+    assert_eq!(
+        store.gets.get(),
+        0,
+        "open_file_from_encoded must not re-fetch a Blob from the store"
+    );
+
+    // 2. FileManifest: validates manifest and streams chunks without re-fetching manifest.
+    let large_payload = filler(2 * MIB);
+    let manifest_id = store_file(&store, HashAlgorithm::Sha384, &large_payload, &params).unwrap();
+    let manifest = manifest_of(&store.inner, &manifest_id);
+    let encoded_manifest = store.get(&manifest_id).unwrap();
+    store.gets.set(0);
+    let mut manifest_reader =
+        pqvcs_kernel::chunk::open_file_from_encoded(&store, &manifest_id, encoded_manifest)
+            .unwrap();
+    assert_eq!(
+        manifest_reader.total_length(),
+        u64::try_from(large_payload.len()).unwrap()
+    );
+    let mut streamed = Vec::new();
+    manifest_reader.read_to_end(&mut streamed).unwrap();
+    assert_eq!(streamed, large_payload);
+    assert_eq!(
+        store.gets.get(),
+        manifest.chunks.len(),
+        "open_file_from_encoded must fetch only chunks, not re-fetch the manifest"
+    );
+
+    // 3. Non-file object (Tree) is rejected.
+    let tree_bytes = pqvcs_kernel::history::Tree::new(Vec::new())
+        .unwrap()
+        .encode()
+        .unwrap();
+    let tree_id = store.put(&tree_bytes).unwrap();
+    let err = match pqvcs_kernel::chunk::open_file_from_encoded(&store, &tree_id, tree_bytes) {
+        Ok(_) => panic!("Tree must not open as a file"),
+        Err(err) => err,
+    };
+    assert!(
+        matches!(err, KernelError::InvalidParams(_)),
+        "expected InvalidParams for Tree, got {err:?}"
+    );
+
+    // 4. Corrupt / invalid object bytes are rejected.
+    let err = match pqvcs_kernel::chunk::open_file_from_encoded(
+        &store,
+        &blob_id,
+        b"not a valid canonical object".to_vec(),
+    ) {
+        Ok(_) => panic!("invalid bytes must be rejected"),
+        Err(err) => err,
+    };
+    assert!(
+        matches!(err, KernelError::Decode(_)),
+        "expected Decode error for invalid bytes, got {err:?}"
+    );
+}
+
+#[test]
 fn open_file_from_encoded_prefix_then_drain_preserves_exact_bytes_without_rereads() {
     struct CountingStore {
         inner: MemoryStore,

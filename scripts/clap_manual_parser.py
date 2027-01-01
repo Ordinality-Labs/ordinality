@@ -11,7 +11,7 @@ _BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", flags=re.DOTALL)
 _LINE_COMMENT_OR_STRING_RE = re.compile(r'("(?:\\[\s\S]|[^"\\])*(?:"|$))|//[^\n]*')
 _BRACE_RE = re.compile(r"[{}]")
 
-_IMPL_ARGS_RE = re.compile(r"\bimpl\s+(?:clap::)?Args\s+for\s+([A-Z][A-Za-z0-9_]*)\s*\{")
+_IMPL_ARGS_RE = re.compile(r"\bimpl\s+(?:clap::)?(?:Clap)?Args\s+for\s+([A-Z][A-Za-z0-9_]*)\s*\{")
 _IMPL_SUBCMD_RE = re.compile(r"\bimpl\s+(?:clap::)?Subcommand\s+for\s+([A-Z][A-Za-z0-9_]*)\s*\{")
 _AUGMENT_ARGS_FN_RE = re.compile(r"\bfn\s+augment_args\s*\([^)]*\)[^{]*\{")
 _AUGMENT_SUBCMDS_FN_RE = re.compile(r"\bfn\s+augment_subcommands\s*\([^)]*\)[^{]*\{")
@@ -203,6 +203,30 @@ def parse_augment_args_fields(
             flags[flag] = takes_value
 
     return flags, subcommand_enum, flattened, primary_longs, primary_shorts
+
+
+def extract_manual_args_long_flags(
+    text: str,
+    struct_name: str = "Args",
+    *,
+    include_hidden: bool = False,
+) -> list[str]:
+    """Extract primary `--long` flags from manual `impl [clap::][Clap]Args for <struct_name>`."""
+    stripped = strip_rust_comments(text)
+    args_impls, _ = extract_manual_trait_impls(stripped)
+    flags: list[str] = []
+    for impl_type, body in args_impls:
+        if impl_type != struct_name:
+            continue
+        for _, _, arg_expr in iter_method_call_args(body, "arg"):
+            if not include_hidden and _MANUAL_HIDE_TRUE_RE.search(arg_expr):
+                continue
+            long_m = _MANUAL_LONG_RE.search(arg_expr)
+            if long_m:
+                flag = f"--{long_m.group(1)}"
+                if flag not in flags:
+                    flags.append(flag)
+    return flags
 
 
 def parse_augment_subcommands_variants(

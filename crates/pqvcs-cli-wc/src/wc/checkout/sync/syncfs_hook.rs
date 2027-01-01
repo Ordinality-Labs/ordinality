@@ -16,10 +16,12 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
 }
 
-pub(crate) fn reset() {
+#[doc(hidden)]
+pub fn reset() {
     STATE.with(|s| *s.borrow_mut() = State::default());
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn set_on_call<F>(callback: F)
 where
     F: FnMut(usize) + 'static,
@@ -29,6 +31,7 @@ where
     });
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn set_wave_limits(limits: Option<(usize, usize)>) {
     STATE.with(|s| {
         s.borrow_mut().wave_limits = limits;
@@ -39,6 +42,7 @@ pub(super) fn wave_limits() -> Option<(usize, usize)> {
     STATE.with(|s| s.borrow().wave_limits)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn fail_on_call(call_index: usize) {
     STATE.with(|s| {
         let mut state = s.borrow_mut();
@@ -47,7 +51,8 @@ pub(crate) fn fail_on_call(call_index: usize) {
     });
 }
 
-pub(crate) fn fail_on_call_errno(call_index: usize, errno: i32) {
+#[doc(hidden)]
+pub fn fail_on_call_errno(call_index: usize, errno: i32) {
     STATE.with(|s| {
         let mut state = s.borrow_mut();
         state.calls = 0;
@@ -55,7 +60,8 @@ pub(crate) fn fail_on_call_errno(call_index: usize, errno: i32) {
     });
 }
 
-pub(crate) fn take_count() -> usize {
+#[doc(hidden)]
+pub fn take_count() -> usize {
     STATE.with(|s| {
         let mut state = s.borrow_mut();
         let calls = state.calls;

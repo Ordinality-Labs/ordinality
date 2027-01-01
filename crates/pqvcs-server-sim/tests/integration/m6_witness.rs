@@ -34,7 +34,7 @@ use pqvcs_server_sim_test_support as common;
 use pqvcs_wire::signer_roster::Roster;
 use serde_json::json;
 use std::collections::BTreeSet;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, OnceLock};
 
 use pqvcs_server_foundation::rec_codec::TypedId;
 use pqvcs_server_foundation::time::TimeIntervalMs;
@@ -246,7 +246,7 @@ fn strict_statement_preimage(statement: &StrictWitnessV1) -> Vec<u8> {
 
 fn strict_signature(operator: u8, statement: &StrictWitnessV1, payload: &[u8]) -> Vec<u8> {
     let mut material = b"m6-test-strict-signature/v1\0".to_vec();
-    material.extend(b(&strict_public(operator)));
+    material.extend(b(&operator_key(operator)));
     material.extend(b(&strict_statement_preimage(statement)));
     material.extend(b(payload));
     sha256(&material)
@@ -280,17 +280,19 @@ impl StrictWitnessSignatureVerifier for StrictSignatures {
     }
 }
 
+pub(crate) static OPERATOR_KEYS: OnceLock<[[u8; 48]; 4]> = OnceLock::new();
 fn strict_public(fill: u8) -> Vec<u8> {
     vec![fill; 2_592]
 }
+pub(crate) fn compute_operator_key(operator: u8) -> [u8; 48] {
+    sha384_array(&[b(ALG_STRICT), b(&strict_public(operator))].concat())
+}
 fn operator_key(operator: u8) -> [u8; 48] {
-    static OPERATOR_KEYS: LazyLock<[[u8; 48]; 4]> = LazyLock::new(|| {
-        [1u8, 2, 3, 4].map(|op| sha384_array(&[b(ALG_STRICT), b(&strict_public(op))].concat()))
-    });
+    let keys = OPERATOR_KEYS.get_or_init(|| [1u8, 2, 3, 4].map(compute_operator_key));
     operator
         .checked_sub(1)
-        .and_then(|index| OPERATOR_KEYS.get(usize::from(index)).copied())
-        .unwrap_or_else(|| sha384_array(&[b(ALG_STRICT), b(&strict_public(operator))].concat()))
+        .and_then(|index| keys.get(usize::from(index)).copied())
+        .unwrap_or_else(|| compute_operator_key(operator))
 }
 
 fn quorum_publisher(fs: &mut SimFs) -> WitnessQuorumPublisher<&mut SimFs> {
@@ -463,23 +465,19 @@ fn policy_pin() -> WitnessPolicyPin {
     }
 }
 
+pub(crate) static ROSTER_PIN: OnceLock<WitnessRosterPin> = OnceLock::new();
+pub(crate) fn compute_roster_pin() -> WitnessRosterPin {
+    let roster = roster();
+    WitnessRosterPin {
+        digest: sha384_array(&roster.encode().expect("roster encodes")),
+        epoch: roster.epoch,
+        q: roster.q,
+        f: roster.f,
+        operators: roster.operators.iter().map(|op| op.id).collect(),
+    }
+}
 fn roster_pin() -> WitnessRosterPin {
-    static ROSTER_PIN: LazyLock<WitnessRosterPin> = LazyLock::new(|| {
-        let roster = roster();
-        let encoded = roster.encode().expect("roster encodes");
-        WitnessRosterPin {
-            digest: sha384_array(&encoded),
-            epoch: roster.epoch,
-            q: roster.q,
-            f: roster.f,
-            operators: roster
-                .operators
-                .iter()
-                .map(|operator| operator.id)
-                .collect(),
-        }
-    });
-    ROSTER_PIN.clone()
+    ROSTER_PIN.get_or_init(compute_roster_pin).clone()
 }
 
 fn hosted_paths() -> HostedWitnessPaths {
@@ -554,16 +552,37 @@ fn publish_report(fixture: &mut Fixture) -> WitnessQuorumReport {
     *report
 }
 
+pub(crate) fn build_fresh_published() -> (Fixture, WitnessQuorumReport) {
+    let mut fixture = fixture();
+    let report = publish_report(&mut fixture);
+    (fixture, report)
+}
+pub(crate) fn build_fresh_completed(
+    published: &(Fixture, WitnessQuorumReport),
+) -> CompletedBaseline {
+    let (mut fixture, report) = published.clone();
+    let request = witness_request(b"wit-req-1", &report);
+    let accepted = coordinator(&mut fixture.fs)
+        .open_request(&request)
+        .expect("open");
+    assert!(matches!(
+        accepted,
+        HostedWitnessOutcome::AcceptedPending { .. }
+    ));
+    let outcome = coordinator(&mut fixture.fs)
+        .complete_request(&HostedWitnessCompletion {
+            request: &request,
+            report: &report,
+            chain_links: &[],
+        })
+        .expect("complete");
+    let HostedWitnessOutcome::AcceptedReceipt(receipt) = outcome else {
+        panic!("valid completion must issue receipt")
+    };
+    (fixture, request, report, *receipt)
+}
 fn published_baseline() -> (Fixture, WitnessQuorumReport) {
-    static BASELINE: LazyLock<Mutex<(Fixture, WitnessQuorumReport)>> = LazyLock::new(|| {
-        let mut fixture = fixture();
-        let report = publish_report(&mut fixture);
-        Mutex::new((fixture, report))
-    });
-    BASELINE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
+    crate::m6_witness_cache::cached_published_baseline()
 }
 
 fn second_pair() -> (Vec<u8>, Vec<u8>) {
@@ -663,36 +682,7 @@ type CompletedBaseline = (
 );
 
 fn completed_baseline() -> CompletedBaseline {
-    static BASELINE: LazyLock<Mutex<CompletedBaseline>> = LazyLock::new(|| {
-        let (mut fixture, report) = published_baseline();
-        let request = witness_request(b"wit-req-1", &report);
-        let accepted = {
-            let mut service = coordinator(&mut fixture.fs);
-            service.open_request(&request).expect("open")
-        };
-        assert!(matches!(
-            accepted,
-            HostedWitnessOutcome::AcceptedPending { .. }
-        ));
-        let outcome = {
-            let mut service = coordinator(&mut fixture.fs);
-            service
-                .complete_request(&HostedWitnessCompletion {
-                    request: &request,
-                    report: &report,
-                    chain_links: &[],
-                })
-                .expect("complete")
-        };
-        let HostedWitnessOutcome::AcceptedReceipt(receipt) = outcome else {
-            panic!("valid completion must issue receipt")
-        };
-        Mutex::new((fixture, request, report, *receipt))
-    });
-    BASELINE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
+    crate::m6_witness_cache::cached_completed_baseline()
 }
 
 pub(crate) fn positive_receipt_for_journey() -> (

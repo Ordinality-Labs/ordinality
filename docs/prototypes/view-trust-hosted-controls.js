@@ -228,7 +228,7 @@
         barEl.innerHTML =
           '<div class="card-header">' +
           '<h2 class="panel-heading">Key Lifecycle &amp; Trust Manifest</h2>' +
-          '<span class="mono text-muted" style="font-size: var(--text-xs);">rotate \u00b7 revoke \u00b7 label \u00b7 export \u00b7 export-manifest \u00b7 import</span>' +
+          '<span class="mono text-muted text-xs">rotate \u00b7 revoke \u00b7 label \u00b7 export \u00b7 export-manifest \u00b7 import</span>' +
           '</div>' +
           '<div class="lifecycle-split">' +
           '<div class="lifecycle-pane">' +

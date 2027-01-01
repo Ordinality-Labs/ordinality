@@ -8,7 +8,6 @@ use pqvcs_kernel::chunk::open_file;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::KernelError;
 
 use super::super::file_search::{
     is_binary_content, PatternMatcher, PatternScratch, BINARY_SNIFF_LEN,
@@ -31,16 +30,14 @@ use crate::term::Style;
 pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     if ctx.is_json() {
         if args.context.is_some() || args.before_context.is_some() || args.after_context.is_some() {
-            return Err(KernelError::InvalidParams(
-                "--json cannot be combined with context flags (-C, -A, -B)",
-            )
-            .into());
+            return Err(CliError::InvalidUsage(
+                "--json cannot be combined with context flags (-C, -A, -B)".to_owned(),
+            ));
         }
         if args.files_with_matches || args.count {
-            return Err(KernelError::InvalidParams(
-                "--json cannot be combined with -l/--files-with-matches or -c/--count",
-            )
-            .into());
+            return Err(CliError::InvalidUsage(
+                "--json cannot be combined with -l/--files-with-matches or -c/--count".to_owned(),
+            ));
         }
     }
     let matcher = PatternMatcher::compile(&args.pattern, args.fixed_strings, args.ignore_case)?;
@@ -49,9 +46,9 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     let folding = repo.config().name_folding();
     let filters = normalize_path_filters(repo.root(), ctx.work_dir(), &args.paths, folding)?;
     let idx = open_index_read_only(&repo)?;
-    super::super::warn_if_git_stale(ctx, &repo, &idx);
+    let bridge = super::super::warn_if_git_stale(ctx, &repo, &idx);
     let resolved =
-        resolve_read_only_revision(&repo, &idx, ctx, args.revision.as_deref(), &filters)?;
+        resolve_read_only_revision(&repo, &idx, ctx, args.revision.as_deref(), &filters, bridge)?;
     let rev_id = resolved.rev_id;
     let change = load_change(&resolved.overlay, &rev_id)?;
     let entries = flatten_revision_tree(&resolved.overlay, &change.tree)?;

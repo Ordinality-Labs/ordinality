@@ -2,34 +2,33 @@
 //!
 //! Requirements 8.2, 8.3, 8.4, 8.6, 8.7, 9.1, 9.9.
 
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{self, Metadata};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pqvcs_cli::keys::Signer;
-use pqvcs_cli::ops::{OpIndex, PendingOp};
-use pqvcs_cli::repo::{LockMode, Repo};
-use pqvcs_cli::wc::checkout::{execute_transaction, marker_path, CheckoutReport, CheckoutTx};
+use pqvcs_cli::repo::Repo;
+use pqvcs_cli::wc::checkout::CheckoutReport;
 use pqvcs_cli::wc::portable::windows_name_problem;
 use pqvcs_cli::wc::scan::snapshot_with;
 use pqvcs_cli::wc::state;
 use pqvcs_kernel::chunk::{read_file, CHUNK_THRESHOLD};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
+use pqvcs_kernel::history::{EntryKind, Tree};
 use pqvcs_kernel::object::{check_object, ObjectKind};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
-use proptest::test_runner::RngSeed;
 
-use pqvcs_cli_test_support::{fixture::copy_dir_linking_objects, git::RepoTemplate, TestDir};
+use pqvcs_cli_test_support::{git::RepoTemplate, run_property_shard};
 
 mod template;
+use template::{commit_tx, current_tree, fixture, snapshot_cached};
 
 /// A file entry without directories: its kind and bytes (a symlink's bytes are
 /// its target). Paths are `/`-separated bytes, as in the Tree format.
@@ -281,11 +280,15 @@ fn backdate_file(file: &fs::File) {
     file.set_times(times).unwrap();
 }
 
-/// Backdates regular files written by Checkout and updates WC_State metadata so
-/// subsequent scans exercise the WC_State fast path instead of rehashing.
-fn backdate_checked_out_files(repo: &Repo, wc_state: Option<state::WcState>, written: &[Vec<u8>]) {
+/// Backdates regular files written by Checkout and updates in-memory WC_State
+/// metadata so subsequent scans exercise the WC_State fast path without rehashing.
+fn backdate_checked_out_files(
+    repo: &Repo,
+    wc_state: Option<state::WcState>,
+    written: &[Vec<u8>],
+) -> Option<state::WcState> {
     if written.is_empty() {
-        return;
+        return wc_state;
     }
     let mut wc = wc_state.unwrap_or_else(|| state::WcState::load(repo).unwrap());
     let mut min_written_ns = 0u64;
@@ -326,8 +329,8 @@ fn backdate_checked_out_files(repo: &Repo, wc_state: Option<state::WcState>, wri
     }
     if updated {
         wc.written_ms = wc.written_ms.max(min_written_ns.div_ceil(1_000_000));
-        wc.save(repo).unwrap();
     }
+    Some(wc)
 }
 
 /// Writes the generated working copy and returns the logical tree the scan
@@ -389,85 +392,6 @@ fn clear_working_copy(root: &Path) {
             fs::remove_file(&path).unwrap();
         }
     }
-}
-
-struct Fixture<'a> {
-    _dir: Option<TestDir>,
-    repo: Repo,
-    idx: OpIndex,
-    device: &'a Signer,
-}
-
-fn commit_tx(
-    f: &mut Fixture<'_>,
-    (from, to): (&ObjectId, &ObjectId),
-    init: Option<&[u8]>,
-    skip_checkout: bool,
-) -> (CheckoutReport, Option<state::WcState>) {
-    let batch = f.repo.store().batch();
-    let (op_type, predecessors) = if let Some(bytes) = init {
-        batch.put(bytes).unwrap();
-        (op_type::INIT, vec![])
-    } else {
-        let id = f.idx.current_view().unwrap();
-        let wc = View::decode(&f.repo.store().get(id).unwrap()).unwrap();
-        (op_type::RESTORE, vec![wc.working_copy])
-    };
-    let change = Change {
-        id: ChangeId::random().unwrap(),
-        parents: vec![],
-        predecessors,
-        tree: to.clone(),
-        description: b"round-trip fixture".to_vec(),
-        time: 0,
-    };
-    let rev = batch.put(&change.encode().unwrap()).unwrap();
-    let view = View::new(rev.clone(), vec![]).unwrap();
-    batch.put(&view.encode().unwrap()).unwrap();
-    let op = PendingOp {
-        op_type,
-        view: &view,
-        created: std::slice::from_ref(&rev),
-        second_input: None,
-    };
-    let tx = CheckoutTx {
-        from,
-        to,
-        ops: std::slice::from_ref(&op),
-        batch: Some(batch),
-        wc_state: None,
-        cached_trees: None,
-        head_transition: None,
-        skip_checkout,
-    };
-    let result = execute_transaction(&f.repo, &mut f.idx, f.device, tx).unwrap();
-    assert!(skip_checkout || !marker_path(&f.repo).exists());
-    (result.report, result.wc_state)
-}
-
-fn open_fixture<'a>(_dir: Option<TestDir>, repo: Repo, device: &'a Signer) -> Fixture<'a> {
-    let (idx, _) = OpIndex::open(&repo).unwrap();
-    Fixture {
-        _dir,
-        repo,
-        idx,
-        device,
-    }
-}
-
-fn fixture<'a>(name: &str, template: &RepoTemplate, device: &'a Signer) -> Fixture<'a> {
-    let dir = TestDir::new(name);
-    copy_dir_linking_objects(&template.work().join(".ord"), &dir.path().join(".ord"));
-    let repo = Repo::open(dir.path(), LockMode::Write).unwrap();
-    open_fixture(Some(dir), repo, device)
-}
-
-fn current_tree(f: &Fixture<'_>) -> ObjectId {
-    let id = f.idx.current_view().unwrap();
-    let view = View::decode(&f.repo.store().get(id).unwrap()).unwrap();
-    Change::decode(&f.repo.store().get(&view.working_copy).unwrap())
-        .unwrap()
-        .tree
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -733,18 +657,18 @@ fn apply_mutation(root: &Path, expected: &mut LogicalTree, spec: MutationSpec) -
 
 #[derive(Default)]
 struct Coverage {
-    large: Cell<usize>,
-    empty_file: Cell<usize>,
-    executable: Cell<usize>,
-    symlink: Cell<usize>,
-    nested: Cell<usize>,
+    large: AtomicUsize,
+    empty_file: AtomicUsize,
+    executable: AtomicUsize,
+    symlink: AtomicUsize,
+    nested: AtomicUsize,
 }
 
 impl Coverage {
     fn note(&self, expected: &LogicalTree, large_count: usize) {
-        let bump = |c: &Cell<usize>, hit| {
+        let bump = |c: &AtomicUsize, hit| {
             if hit {
-                c.set(c.get() + 1);
+                c.fetch_add(1, Ordering::Relaxed);
             }
         };
         let has_kind = |kind| expected.values().any(|(k, _)| *k == kind);
@@ -762,28 +686,40 @@ impl Coverage {
         let check = |n: usize, min: usize, what: &str| {
             assert!(n >= min, "shard {shard}: too few cases with {what} ({n})");
         };
-        check(self.large.get(), 2, "a manifest file");
-        check(self.empty_file.get(), 1, "an empty file");
-        check(self.nested.get(), 2, "nested directories");
+        check(self.large.load(Ordering::Relaxed), 2, "a manifest file");
+        check(self.empty_file.load(Ordering::Relaxed), 1, "an empty file");
+        check(self.nested.load(Ordering::Relaxed), 2, "nested directories");
         #[cfg(unix)]
         {
-            check(self.executable.get(), 1, "an executable file");
-            check(self.symlink.get(), 1, "a symlink");
+            check(
+                self.executable.load(Ordering::Relaxed),
+                1,
+                "an executable file",
+            );
+            check(self.symlink.load(Ordering::Relaxed), 1, "a symlink");
         }
     }
 }
 
 /// The full case count; the coverage checks below assume it.
 const ROUNDTRIP_CASES: u32 = 100;
-const ROUNDTRIP_SHARD_SEEDS: [u64; 8] = [
+const ROUNDTRIP_SHARD_SEEDS: [u64; 16] = [
     0x61c8_8647_e5b3_a209,
     0x9f4d_20a8_7c15_e36b,
     0x37a2_c951_0e84_d6bf,
     0xc4e9_1730_8b26_5fa4,
     0x5a73_d21e_49c0_8b37,
     0xe128_64b9_f305_a7cd,
-    0x0d94_f862_51be_3c71,
+    0x3c71_0d94_f862_51be,
     0x83b6_4a0d_c7e2_9158,
+    0x2b7e_1516_28ae_d2a6,
+    0xb7e1_5162_8aed_2a6a,
+    0x4f1b_bcdc_bfa5_3e0b,
+    0xd134_2543_de82_ef95,
+    0x7c31_96a4_05e8_f123,
+    0xa958_3f12_6c47_8b0d,
+    0x1e60_c49a_73d5_2f84,
+    0xf4a7_0d3e_9261_5c8b,
 ];
 
 fn shard_case_count(shard: usize) -> u32 {
@@ -795,17 +731,10 @@ fn shard_case_count(shard: usize) -> u32 {
     )
 }
 
-fn roundtrip_config(shard: usize) -> ProptestConfig {
-    let mut config = ProptestConfig::with_cases(shard_case_count(shard));
-    config.rng_seed = RngSeed::Fixed(ROUNDTRIP_SHARD_SEEDS[shard]);
-    config.source_file = Some(file!());
-    config
-}
-
-fn run_roundtrip_case(case: RoundtripCase, tpl: &RepoTemplate, device: &Signer, cov: &Coverage) {
+fn run_roundtrip_case(case: &RoundtripCase, tpl: &RepoTemplate, device: &Signer, cov: &Coverage) {
     let mut f = fixture(&format!("roundtrip-{:x}", case.seed), tpl, device);
     let root = f.repo.root().to_path_buf();
-    let mut expected = write_working_copy(&root, &case);
+    let mut expected = write_working_copy(&root, case);
     let empty_dirs: Vec<Vec<u8>> = case
         .empty_dirs
         .iter()
@@ -855,10 +784,10 @@ fn run_roundtrip_case(case: RoundtripCase, tpl: &RepoTemplate, device: &Signer, 
         Err(e) => panic!("remove wc-state: {e}"),
     }
     let empty_tree = ObjectId::of_encoded(HashAlgorithm::Sha384, &Tree::empty().encode().unwrap());
-    commit_tx(&mut f, (&target_tree, &empty_tree), None, true);
+    commit_tx(&mut f, (&target_tree, &empty_tree), None, true, None);
 
-    let (report, wc_state) = commit_tx(&mut f, (&empty_tree, &target_tree), None, false);
-    backdate_checked_out_files(&f.repo, wc_state, &report.written);
+    let (report, wc_state) = commit_tx(&mut f, (&empty_tree, &target_tree), None, false, None);
+    let wc_state = backdate_checked_out_files(&f.repo, wc_state, &report.written);
     assert_no_checkout_problems(&report);
     assert!(report.removed.is_empty(), "removed: {:?}", report.removed);
     let written: BTreeSet<Vec<u8>> = report.written.into_iter().collect();
@@ -875,23 +804,19 @@ fn run_roundtrip_case(case: RoundtripCase, tpl: &RepoTemplate, device: &Signer, 
 
     // Taking a Snapshot of the checked-out Tree records no Operation.
     let ops_before = f.idx.ops().len();
-    let second = snapshot_with(&f.repo, &mut f.idx, f.device, &[]).unwrap();
+    let (second, wc_state) = snapshot_cached(&mut f, wc_state);
     assert_eq!(second.op, None, "round-trip snapshot recorded an Operation");
     assert_eq!(f.idx.ops().len(), ops_before);
     no_warnings(&second.warnings);
     assert_eq!(current_tree(&f), target_tree);
 
-    // A no-op Checkout touches no path at all.
-    let (report, _) = commit_tx(&mut f, (&target_tree, &target_tree), None, false);
-    assert_no_checkout_problems(&report);
-    assert!(report.written.is_empty(), "written: {:?}", report.written);
-    assert!(report.removed.is_empty(), "removed: {:?}", report.removed);
-
+    // No-op checkout (target_tree -> target_tree) is skipped here to avoid
+    // per-case .ord flushes; see `noop_checkout_touches_no_paths`.
     // Change, add or remove exactly one file. The Snapshot is exactly one
     // Operation and the logical Tree differs only at that path.
     let mutation_path = apply_mutation(&root, &mut expected, case.mutation);
     let ops_before = f.idx.ops().len();
-    let changed = snapshot_with(&f.repo, &mut f.idx, f.device, &[]).unwrap();
+    let (changed, wc_state) = snapshot_cached(&mut f, Some(wc_state));
     assert!(changed.op.is_some(), "one-file change recorded no Snapshot");
     no_warnings(&changed.warnings);
     assert_eq!(
@@ -910,7 +835,13 @@ fn run_roundtrip_case(case: RoundtripCase, tpl: &RepoTemplate, device: &Signer, 
     );
 
     // Checking the original Tree back out changes only that same path.
-    let (report, _) = commit_tx(&mut f, (&mutated_tree, &target_tree), None, false);
+    let (report, wc_state) = commit_tx(
+        &mut f,
+        (&mutated_tree, &target_tree),
+        None,
+        false,
+        Some(wc_state),
+    );
     assert_no_checkout_problems(&report);
     let touched: BTreeSet<Vec<u8>> = report.written.into_iter().chain(report.removed).collect();
     assert_eq!(
@@ -918,9 +849,30 @@ fn run_roundtrip_case(case: RoundtripCase, tpl: &RepoTemplate, device: &Signer, 
         BTreeSet::from([mutation_path]),
         "checkout changed more than the differing path"
     );
-    let final_scan = snapshot_with(&f.repo, &mut f.idx, f.device, &[]).unwrap();
+    let (final_scan, _) = snapshot_cached(&mut f, wc_state);
     assert_eq!(final_scan.op, None);
     assert_eq!(current_tree(&f), target_tree);
+}
+
+#[test]
+fn noop_checkout_touches_no_paths() {
+    let (tpl, device) = template::cached_template();
+    let mut f = fixture("roundtrip-noop-checkout", &tpl, &device);
+    let root = f.repo.root().to_path_buf();
+    fs::create_dir_all(root.join("nested")).unwrap();
+    fs::write(root.join("nested/file.txt"), b"hello").unwrap();
+    let (_, wc_state) = snapshot_cached(&mut f, None);
+    let target_tree = current_tree(&f);
+    let (report, _) = commit_tx(
+        &mut f,
+        (&target_tree, &target_tree),
+        None,
+        false,
+        Some(wc_state),
+    );
+    assert_no_checkout_problems(&report);
+    assert!(report.written.is_empty(), "written: {:?}", report.written);
+    assert!(report.removed.is_empty(), "removed: {:?}", report.removed);
 }
 
 #[test]
@@ -948,23 +900,30 @@ fn generated_paths_reject_windows_device_names() {
 }
 
 fn snapshot_and_checkout_round_trip_shard(shard: usize) {
-    if shard_case_count(shard) == 0 {
+    let count = shard_case_count(shard);
+    if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
     let (template, device) = template::cached_template();
     let coverage = Coverage::default();
-    prop::test_runner::TestRunner::new(roundtrip_config(shard))
-        .run(&roundtrip_case(), |case| {
+    run_property_shard(
+        count,
+        ROUNDTRIP_SHARD_SEEDS[shard],
+        roundtrip_case,
+        |case| {
             run_roundtrip_case(case, &template, &device, &coverage);
             Ok(())
-        })
-        .unwrap();
+        },
+    )
+    .unwrap_or_else(|failure| panic!("{failure}"));
 
     // The generator really reaches the important input classes, rather than
     // passing because they vanished from the distribution. The thresholds
-    // assume the full count, so a quick run (PROPTEST_CASES below it) skips
-    // them; CI and checkpoint runs use the full count.
-    if pqvcs_cli_test_support::cases(ROUNDTRIP_CASES) == ROUNDTRIP_CASES {
+    // assume the full count, so a quick run (PROPTEST_CASES below it) or an
+    // explicit ORD_TEST_SEEDS replay skips them; CI uses the full count.
+    if std::env::var_os("ORD_TEST_SEEDS").is_none()
+        && pqvcs_cli_test_support::cases(ROUNDTRIP_CASES) == ROUNDTRIP_CASES
+    {
         coverage.assert_shard_thresholds(shard);
     }
 }
@@ -990,4 +949,12 @@ roundtrip_shards!(
     snapshot_and_checkout_round_trip_shard_5 => 5,
     snapshot_and_checkout_round_trip_shard_6 => 6,
     snapshot_and_checkout_round_trip_shard_7 => 7,
+    snapshot_and_checkout_round_trip_shard_8 => 8,
+    snapshot_and_checkout_round_trip_shard_9 => 9,
+    snapshot_and_checkout_round_trip_shard_10 => 10,
+    snapshot_and_checkout_round_trip_shard_11 => 11,
+    snapshot_and_checkout_round_trip_shard_12 => 12,
+    snapshot_and_checkout_round_trip_shard_13 => 13,
+    snapshot_and_checkout_round_trip_shard_14 => 14,
+    snapshot_and_checkout_round_trip_shard_15 => 15,
 );

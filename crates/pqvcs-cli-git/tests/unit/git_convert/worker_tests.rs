@@ -1,14 +1,25 @@
+use std::fs;
+use std::path::PathBuf;
+
 #[cfg(unix)]
 use super::{
-    clean_batch_with_git, clean_with_git, fixture, fs, smudge_with_attributes, stored_tree,
-    AttributeScratch, Attributes, EntryKind, Git, GitId, ObjectFormat, TreeEntry,
+    clean_batch_with_git, clean_with_git, smudge_with_attributes, stored_tree, Attributes,
+    EntryKind, Git, GitId, ObjectFormat, TreeEntry,
 };
+use crate::git_attributes::config;
+use pqvcs_cli_core::ops::test_support::{fixture, TestDir};
+use pqvcs_cli_core::repo::Repo;
+#[cfg(unix)]
+use pqvcs_cli_git::git::config::GitConfig;
+use pqvcs_cli_git::git::config::{AutoCrlf, Eol};
+use pqvcs_cli_git::git::convert::AttributeScratch;
 #[cfg(unix)]
 use pqvcs_cli_git::git::convert::{
     clean_batch_with_git_with_budget, smudge_batch_with_attributes,
     smudge_batch_with_attributes_with_budget, work_tree_matches_attributes,
 };
 use pqvcs_cli_git::git::convert::{filter_worker_count_with_budget, MarkerSearcher};
+use pqvcs_kernel::hash::ObjectId;
 
 #[test]
 fn filter_worker_count_with_budget_respects_thresholds_and_caps() {
@@ -249,4 +260,284 @@ fn parallel_clean_and_smudge_match_serial_and_clean_up_worker_scratch() {
     )
     .is_err());
     assert_no_worker_dirs();
+}
+
+#[test]
+fn attribute_scratch_isolates_per_workspace_and_instance_and_cleans_parent_on_last_drop() {
+    let f = fixture();
+    let primary = &f.repo;
+    let ws_dir = TestDir::new();
+    let dummy_rev = ObjectId::of_encoded(primary.config().hash, b"secondary-scratch-init");
+    let secondary =
+        Repo::init_secondary_workspace(&ws_dir.0, "secondary", primary.dir(), &dummy_rev).unwrap();
+
+    assert_eq!(primary.dir(), primary.workspace_dir());
+    assert_eq!(secondary.dir(), primary.dir());
+    assert_ne!(secondary.workspace_dir(), primary.workspace_dir());
+
+    let cfg = config(AutoCrlf::False, Eol::Lf);
+    let primary_a = AttributeScratch::new(primary, &cfg);
+    let primary_b = AttributeScratch::new(primary, &cfg);
+    let secondary_a = AttributeScratch::new(&secondary, &cfg);
+
+    let instance_dir = |scratch: &AttributeScratch| -> PathBuf {
+        scratch.work_tree().parent().unwrap().to_path_buf()
+    };
+    let primary_a_dir = instance_dir(&primary_a);
+    let primary_b_dir = instance_dir(&primary_b);
+    let secondary_a_dir = instance_dir(&secondary_a);
+
+    let primary_attrs_dir = primary.workspace_dir().join("git").join("attributes");
+    let secondary_attrs_dir = secondary.workspace_dir().join("git").join("attributes");
+    let expected_prefix = format!("s-{}-", std::process::id());
+
+    for (dir, expected_parent) in [
+        (&primary_a_dir, &primary_attrs_dir),
+        (&primary_b_dir, &primary_attrs_dir),
+        (&secondary_a_dir, &secondary_attrs_dir),
+    ] {
+        assert_eq!(dir.parent().unwrap(), expected_parent.as_path());
+        let name = dir.file_name().unwrap().to_string_lossy();
+        assert!(
+            name.starts_with(&expected_prefix),
+            "expected instance dir {name:?} to start with {expected_prefix:?}"
+        );
+    }
+    assert_ne!(primary_a_dir, primary_b_dir);
+    assert_ne!(primary_a_dir, secondary_a_dir);
+    assert_ne!(primary_b_dir, secondary_a_dir);
+
+    // Simulate parallel-worker-only usage where `sync_attributes` was never called
+    // (`created == false`) and subdirectories were created directly under `scratch.dir`.
+    let primary_a_sentinel = primary_a_dir.join("w0-sentinel");
+    let primary_b_sentinel = primary_b_dir.join("w0-sentinel");
+    let secondary_a_sentinel = secondary_a_dir.join("w0-sentinel");
+    for sentinel in [
+        &primary_a_sentinel,
+        &primary_b_sentinel,
+        &secondary_a_sentinel,
+    ] {
+        fs::create_dir_all(sentinel.parent().unwrap()).unwrap();
+        fs::write(sentinel, b"active").unwrap();
+    }
+
+    // Dropping one instance must remove only its own directory without touching siblings.
+    drop(primary_a);
+    assert!(!primary_a_dir.exists());
+    assert!(primary_b_sentinel.exists());
+    assert!(primary_attrs_dir.exists());
+    assert!(secondary_a_sentinel.exists());
+
+    // Dropping the last instance in primary removes the empty parent `attributes` dir.
+    drop(primary_b);
+    assert!(!primary_b_dir.exists());
+    assert!(!primary_attrs_dir.exists());
+    assert!(secondary_a_sentinel.exists());
+
+    // Dropping the secondary instance removes its directory and empty parent dir.
+    drop(secondary_a);
+    assert!(!secondary_a_dir.exists());
+    assert!(!secondary_attrs_dir.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn concurrent_multi_workspace_parallel_clean_and_smudge_are_isolated() {
+    let f = fixture();
+    let primary = &f.repo;
+    let home = primary.dir().join("test-home");
+    fs::create_dir(&home).unwrap();
+    let mut env = pqvcs_cli_git::git::binary::test_support::EnvGuard::new();
+    pqvcs_cli_git::git::binary::test_support::isolate_git_env(&mut env, &home);
+
+    let primary_root = primary.root().to_owned();
+    let git_output = |cwd: &std::path::Path, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {:?} in {} failed: {}",
+            args,
+            cwd.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+
+    git_output(&primary_root, &["init", "--template=", "-qb", "main"]);
+    git_output(&primary_root, &["config", "user.name", "Test"]);
+    git_output(&primary_root, &["config", "user.email", "test@example.com"]);
+    git_output(&primary_root, &["config", "filter.rev.clean", "tr a-z A-Z"]);
+    git_output(
+        &primary_root,
+        &["config", "filter.rev.smudge", "tr A-Z a-z"],
+    );
+    git_output(&primary_root, &["config", "filter.rev.required", "true"]);
+    fs::write(primary_root.join("seed.txt"), b"seed\n").unwrap();
+    git_output(&primary_root, &["add", "seed.txt"]);
+    git_output(&primary_root, &["commit", "-qm", "initial"]);
+
+    let ws_dir = TestDir::new();
+    let secondary_root = ws_dir.0.join("wt");
+    git_output(
+        &primary_root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "secondary",
+            secondary_root.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    let dummy_rev = ObjectId::of_encoded(primary.config().hash, b"secondary-concurrent-init");
+    let secondary =
+        Repo::init_secondary_workspace(&secondary_root, "secondary", primary.dir(), &dummy_rev)
+            .unwrap();
+
+    // Write differing working-tree `.gitattributes` in both workspaces so neither
+    // can take the direct work-tree bypass and both must use scratch + parallel workers.
+    fs::write(primary_root.join(".gitattributes"), b"*.txt -filter\n").unwrap();
+    fs::write(secondary_root.join(".gitattributes"), b"*.txt -filter\n").unwrap();
+
+    let primary_git = Git::find(&primary_root).unwrap();
+    let secondary_git = Git::find(&secondary_root).unwrap();
+    let primary_cfg = pqvcs_cli_git::git::config::read(&primary_git, primary).unwrap();
+    let secondary_cfg = pqvcs_cli_git::git::config::read(&secondary_git, &secondary).unwrap();
+
+    let attr_blob = pqvcs_kernel::chunk::store_file(
+        primary.store(),
+        primary.config().hash,
+        b"*.txt filter=rev\n",
+        &pqvcs_kernel::chunk::ChunkerParams::default(),
+    )
+    .unwrap();
+    let tree_with_attrs = stored_tree(
+        primary,
+        vec![TreeEntry {
+            name: b".gitattributes".to_vec(),
+            kind: EntryKind::File,
+            target: attr_blob,
+        }],
+    );
+    let primary_attrs = Attributes::from_tree(primary, &tree_with_attrs, &primary_cfg).unwrap();
+    let secondary_attrs =
+        Attributes::from_tree(&secondary, &tree_with_attrs, &secondary_cfg).unwrap();
+
+    let make_payloads = |label: &str| -> Vec<(Vec<u8>, Vec<u8>)> {
+        (0..48_usize)
+            .map(|i| {
+                let rel = format!("dir_{}/file_{i:02}.txt", i % 4);
+                let content = format!("{label} payload line {i}\nsecond line\n").into_bytes();
+                (rel.into_bytes(), content)
+            })
+            .collect()
+    };
+    let primary_payloads = make_payloads("primary");
+    let secondary_payloads = make_payloads("secondary");
+
+    let run_workspace = |repo: &Repo,
+                         git: &Git,
+                         cfg: &GitConfig,
+                         attrs: &Attributes,
+                         payloads: &[(Vec<u8>, Vec<u8>)]| {
+        let items: Vec<(&[u8], &[u8])> = payloads
+            .iter()
+            .map(|(p, b)| (p.as_slice(), b.as_slice()))
+            .collect();
+        assert!(!work_tree_matches_attributes(
+            git.work_tree(),
+            attrs,
+            items.iter().map(|(p, _)| *p),
+        ));
+
+        let mut scratch = AttributeScratch::new(repo, cfg);
+        let scratch_dir = scratch.work_tree().parent().unwrap().to_path_buf();
+        assert_eq!(
+            scratch_dir.parent().unwrap(),
+            repo.workspace_dir().join("git").join("attributes")
+        );
+
+        for _round in 0..3 {
+            // Overlap a second scratch instance in the same workspace to verify
+            // dropping it never removes the active sibling's files or parent dir.
+            let mut overlapping = AttributeScratch::new(repo, cfg);
+            assert_ne!(
+                overlapping.work_tree().parent().unwrap(),
+                scratch_dir.as_path()
+            );
+
+            let cleaned = clean_batch_with_git_with_budget(
+                git,
+                &mut scratch,
+                attrs,
+                ObjectFormat::Sha1,
+                &items,
+                4,
+            )
+            .unwrap();
+            let smudge_items: Vec<(&[u8], &GitId)> = payloads
+                .iter()
+                .zip(cleaned.iter())
+                .map(|((p, _), id)| (p.as_slice(), id))
+                .collect();
+            let smudged = smudge_batch_with_attributes_with_budget(
+                git,
+                &mut overlapping,
+                attrs,
+                &smudge_items,
+                4,
+            )
+            .unwrap();
+            drop(overlapping);
+
+            for ((_, original), actual) in payloads.iter().zip(smudged.iter()) {
+                assert_eq!(actual, original);
+            }
+        }
+        drop(scratch);
+    };
+
+    let env_snapshot = pqvcs_cli_core::env::snapshot_overrides();
+    std::thread::scope(|scope| {
+        let t1 = scope.spawn(|| {
+            env_snapshot.apply_scoped(|| {
+                run_workspace(
+                    primary,
+                    &primary_git,
+                    &primary_cfg,
+                    &primary_attrs,
+                    &primary_payloads,
+                );
+            });
+        });
+        let t2 = scope.spawn(|| {
+            env_snapshot.apply_scoped(|| {
+                run_workspace(
+                    &secondary,
+                    &secondary_git,
+                    &secondary_cfg,
+                    &secondary_attrs,
+                    &secondary_payloads,
+                );
+            });
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+    });
+
+    assert!(!primary
+        .workspace_dir()
+        .join("git")
+        .join("attributes")
+        .exists());
+    assert!(!secondary
+        .workspace_dir()
+        .join("git")
+        .join("attributes")
+        .exists());
 }

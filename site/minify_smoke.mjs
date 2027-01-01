@@ -32,6 +32,15 @@ export function runMinifySmoke({ coreCss, coreJs } = {}) {
     '@media (max-width:768px){.a>.b,.c{margin:0 auto;}}',
     'minifyCss: must preserve media query spacing and strip comments'
   );
+  assert.equal(
+    minifyCss(
+      '@layer site-base, control-states, site-overrides;\n' +
+      '@layer site-base { .pill { color: var(--ink); } @media (max-width: 36rem) { .pill { padding: 0; } } }\n' +
+      '@layer site-overrides { .btn:hover { background: var(--cobalt-hover); } }'
+    ),
+    '@layer site-base,control-states,site-overrides;@layer site-base{.pill{color:var(--ink);}@media (max-width:36rem){.pill{padding:0;}}}@layer site-overrides{.btn:hover{background:var(--cobalt-hover);}}',
+    'minifyCss: must preserve @layer order declarations and nested layer/media blocks'
+  );
 
   // 4. minifyJs: empty and comment/whitespace-only inputs.
   assert.equal(minifyJs('', 'empty.js'), '', 'minifyJs: empty input should return empty string');

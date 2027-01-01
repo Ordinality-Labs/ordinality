@@ -26,7 +26,7 @@ use pqvcs_server_proofs::change_proof::{
     canonical_policy_digest, decode, sha384, ProofEnvelope, RecordKind,
 };
 use pqvcs_server_sim::SimArchiveStore;
-use pqvcs_server_sim_test_support::test_keys::{load_key_pair, TEST_ONLY_DEFAULT_PUBLISHER_KEY};
+use pqvcs_server_sim_test_support::test_keys::{cached_key_pair, TEST_ONLY_DEFAULT_PUBLISHER_KEY};
 use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
     LocalEnrollmentPin, RetentionTerms, SyncHealth, TransferChoices, TransferKind,
@@ -472,7 +472,7 @@ fn m6_journey_complete_exit_path_rehearsal() {
     let alpha = scope_from_proof(&unenrolled.proof_bytes, 1);
     let mut beta = alpha.clone();
     beta.team_id = [2; 16];
-    let publisher_key = load_key_pair(TEST_ONLY_DEFAULT_PUBLISHER_KEY);
+    let publisher_key = cached_key_pair(TEST_ONLY_DEFAULT_PUBLISHER_KEY);
     let trusted_publisher = *publisher_key.key_id().as_bytes();
     let mut scopes = enroll_alpha_beta(&alpha, &beta, trusted_publisher);
     let alpha_admin = HostedCaller::enrolled(alpha.team_id, ADMIN_A);
@@ -480,7 +480,7 @@ fn m6_journey_complete_exit_path_rehearsal() {
     let alpha_a2 = HostedCaller::enrolled(alpha.team_id, CLIENT_A2);
     let beta_b1 = HostedCaller::enrolled(beta.team_id, CLIENT_B1);
 
-    let release = signed_policy_release(&alpha, &unenrolled.proof_bytes, &publisher_key);
+    let release = signed_policy_release(&alpha, &unenrolled.proof_bytes, publisher_key);
     let published = scopes
         .publish_policy(
             alpha_a1,

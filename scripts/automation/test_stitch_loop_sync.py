@@ -17,6 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 from scripts import stitch_loop_sync as SYNC
+from scripts.automation.stitch_loop_sync_test_support import _init_mini_git_repo, _sample_spannercg
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = ROOT / "scripts" / "stitch_loop_sync.py"
@@ -24,56 +25,6 @@ SCRIPT_PATH = ROOT / "scripts" / "stitch_loop_sync.py"
 
 def _load_sync_module():
     return SYNC
-
-
-def _sample_spannercg() -> dict[str, object]:
-    return {
-        "repo": "Ordinality-Labs/ordinality",
-        "project": "ordinality-spannercg",
-        "instance": "spannercg-free",
-        "status": "ready",
-        "files": 741,
-        "nodes": 39700,
-        "edges": 195000,
-        "references_resolved_pct": 99.2,
-    }
-
-
-def _init_mini_git_repo(base: Path) -> Path:
-    base.mkdir(parents=True, exist_ok=True)
-    (base / "Cargo.toml").write_text(
-        '[workspace]\nresolver = "2"\nmembers = ["crates/pqvcs-kernel"]\n',
-        encoding="utf-8",
-    )
-    (base / "crates" / "pqvcs-kernel").mkdir(parents=True, exist_ok=True)
-    (base / "AGENTS.md").write_text("# Agents\n", encoding="utf-8")
-    (base / "spannercg.json").write_text('{"exclude": ["Cargo.lock"]}\n', encoding="utf-8")
-    ctx_dir = base / "docs" / "agent-context"
-    ctx_dir.mkdir(parents=True, exist_ok=True)
-    (ctx_dir / "architecture.md").write_text(
-        "# Workspace architecture\n\n## Crates\n\n- `crates/pqvcs-kernel/` - kernel.\n\n## Entry points\n",
-        encoding="utf-8",
-    )
-    (ctx_dir / "conventions.md").write_text("# Conventions\n", encoding="utf-8")
-
-    git_env = {
-        **os.environ,
-        "GIT_AUTHOR_NAME": "Test Bot",
-        "GIT_AUTHOR_EMAIL": "test-bot@users.noreply.github.com",
-        "GIT_COMMITTER_NAME": "Test Bot",
-        "GIT_COMMITTER_EMAIL": "test-bot@users.noreply.github.com",
-    }
-    subprocess.run(["git", "init", "-b", "main"], cwd=str(base), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    subprocess.run(["git", "add", "."], cwd=str(base), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    subprocess.run(
-        ["git", "commit", "-m", "initial"],
-        cwd=str(base),
-        env=git_env,
-        check=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    return base
 
 
 class _FakeHttpResponse:
@@ -922,12 +873,10 @@ class StitchLoopSyncTest(unittest.TestCase):
         self.assertGreaterEqual(len(stitch_modules), 9)
         for path in [SCRIPT_PATH, *stitch_modules]:
             line_count = len(path.read_text(encoding="utf-8").splitlines())
-            self.assertLessEqual(
-                line_count,
-                800,
-                f"{path.relative_to(ROOT)} has {line_count} lines (ceiling: 800)",
-            )
+            self.assertLessEqual(line_count, 800, f"{path.relative_to(ROOT)} has {line_count} lines (ceiling: 800)")
 
+
+from scripts.automation.stitch_loop_sync_ancestor_test import StitchLoopSyncAncestorParityTest  # noqa: E402,F401
 
 if __name__ == "__main__":
     unittest.main()

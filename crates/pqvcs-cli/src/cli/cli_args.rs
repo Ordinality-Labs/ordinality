@@ -355,7 +355,7 @@ impl clap::Subcommand for Command {
                 .subcommand_required(true)
                 .arg_required_else_help(true),
         ));
-        cmd = cmd.subcommand(<PrCommand as clap::Subcommand>::augment_subcommands(clap::Command::new("pr").about("Check readiness and manage pull/merge requests across GitHub, GitLab, Gitea, Forgejo, and Azure DevOps (gh, glab, tea, az)").subcommand_required(true).arg_required_else_help(true)));
+        cmd = cmd.subcommand(<PrCommand as clap::Subcommand>::augment_subcommands(clap::Command::new("pr").about("Check readiness and manage pull/merge requests across GitHub, GitLab, Gitea, Forgejo, Azure DevOps, Bitbucket Cloud, and Bitbucket Data Center (gh, glab, tea, az)").subcommand_required(true).arg_required_else_help(true)));
         cmd = cmd.subcommand(<FileCommand as clap::Subcommand>::augment_subcommands(
             clap::Command::new("file")
                 .about("Inspect files at any revision without modifying the working copy")
@@ -624,9 +624,9 @@ impl clap::FromArgMatches for Command {
             "version" => Ok(Self::Version(
                 <VersionArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
             )),
-            "agent" => Ok(Self::Agent(
+            "agent" => Ok(Self::Agent(Box::new(
                 <AgentArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
-            )),
+            ))),
             "hosted" => Ok(Self::Hosted(Box::new(
                 <HostedCommand as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
             ))),

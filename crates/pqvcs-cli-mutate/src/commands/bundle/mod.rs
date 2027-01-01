@@ -16,6 +16,8 @@ mod import;
 mod import_tests;
 mod list_refs;
 mod refs;
+#[cfg(test)]
+mod refs_tests;
 mod stage;
 #[cfg(test)]
 mod vector_tests;

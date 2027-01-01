@@ -7,7 +7,6 @@ use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
 use pqvcs_kernel::{encoding::Canonical, object::Blob, record::op_type, store::ObjectStore};
 use pqvcs_kernel_test_support::CountingStore;
 
-use super::super::super::{diff::PatchRenderMode, log_graph::RenderOptions};
 use super::super::{empty_revisions_output, Listing, LogFormat, RevisionQuery};
 use crate::ops::{record, test_support};
 use test_support::{fixture, init, Fixture};
@@ -88,30 +87,7 @@ fn base_query<'a>(limit: usize, revision: Option<&'a str>) -> RevisionQuery<'a> 
     RevisionQuery {
         limit,
         revision,
-        revset_aliases: None,
-        all: false,
-        no_graph: false,
-        format: LogFormat::Text,
-        render_options: RenderOptions::ascii_plain(),
-        grep: None,
-        diff_filter: None,
-        author: None,
-        template: None,
-        since_ms: None,
-        until_ms: None,
-        stat: false,
-        name_status: false,
-        patch: false,
-        no_patch: false,
-        patch_mode: PatchRenderMode::Raw,
-        whitespace: pqvcs_cli_engine::commands::diff_core::WhitespaceOptions::default(),
-        reverse: false,
-        follow: false,
-        find_renames: None,
-        show_signature: false,
-        json: false,
-        paths: &[],
-        line_ranges: &[],
+        ..RevisionQuery::default()
     }
 }
 

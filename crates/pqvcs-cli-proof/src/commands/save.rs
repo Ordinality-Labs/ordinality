@@ -127,9 +127,7 @@ fn save_with_terminal_and_input(
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
-    if args.no_rebase && !args.amend {
-        return Err(KernelError::InvalidParams("--no-rebase requires --amend").into());
-    }
+    dry_run::validate_no_rebase(args)?;
     let fixup_target = fixup::validate_fixup_args(args)?;
     args.message.validate(args.patch, "ord save -p/--patch")?;
     if args.dry_run {
@@ -514,7 +512,7 @@ fn save_with_terminal_and_input(
                 Some(&mut bridge),
             )?;
         if can_reuse {
-            pre.overlay.persist_into(&batch)?;
+            pre.overlay.into_persist_into(&batch)?;
             pre.scan
         } else if args.patch {
             patch::verify_and_rescan_patch_tree(
@@ -732,32 +730,20 @@ fn save_with_terminal_and_input(
             signer: resolved,
             intent,
         };
-        let snapshot = if !args.amend && save_paths.is_empty() && scan.changed.is_some() {
-            proof::capture_scan_with_store(
-                &repo,
-                &idx,
-                &scan,
-                capture_input,
-                &batch,
-                Some(&mut bridge),
-            )
-        } else {
-            let saved_changed = scan.changed.replace((next_view.clone(), described.clone()));
-            let res = proof::capture_scan_with_store(
-                &repo,
-                &idx,
-                &scan,
-                capture_input,
-                &batch,
-                Some(&mut bridge),
-            );
-            scan.changed = saved_changed;
-            res
-        }
+        let saved_changed = scan.changed.replace((next_view.clone(), described.clone()));
+        let snapshot = proof::capture_scan_with_store(
+            &repo,
+            &idx,
+            &scan,
+            capture_input,
+            &batch,
+            Some(&mut bridge),
+        )
         .map_err(|error| match error {
             proof::ProofSnapshotError::Cli(error) => error,
             error => CliError::Proof(error.to_string()),
         })?;
+        scan.changed = saved_changed;
         agent_proof::create_agent_proof(
             &repo,
             &batch,

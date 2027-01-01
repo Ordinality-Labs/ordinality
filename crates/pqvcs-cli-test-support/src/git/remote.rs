@@ -9,19 +9,24 @@ use crate::git::disk_cache::cached_repo_template;
 use crate::git::{
     append_git_config, append_git_config_at, disable_git_maintenance_at, git_executable, git_ok,
     init_colocated_in_process, init_git_on_branch, isolate_git, ok_ord_in_process,
-    ok_ord_in_process_in, rebase_config_cache, RepoTemplate,
+    ok_ord_in_process_in, rebase_config_cache, rebase_config_cache_paths, RepoTemplate,
 };
 use crate::OrdHarness;
 
 static COLOCATED_WITH_README_REPO: OnceLock<RepoTemplate> = OnceLock::new();
 static COLOCATED_WITH_BARE_ORIGIN: OnceLock<RepoTemplate> = OnceLock::new();
+static COLOCATED_WITH_UNTRACKED_BARE_ORIGIN: OnceLock<RepoTemplate> = OnceLock::new();
+static COLOCATED_WITH_UNTRACKED_BARE_ORIGIN_ALPHA_BETA: OnceLock<RepoTemplate> = OnceLock::new();
 static COLOCATED_WITH_TWO_BRANCH_STACK_BARE_ORIGIN: OnceLock<RepoTemplate> = OnceLock::new();
 static COLOCATED_WITH_THREE_BRANCH_STACK_BARE_ORIGIN: OnceLock<RepoTemplate> = OnceLock::new();
 static COLOCATED_WITH_BARE_REMOTE: OnceLock<RepoTemplate> = OnceLock::new();
 static BARE_REMOTE_WITH_SEED: OnceLock<RepoTemplate> = OnceLock::new();
 static CLONED_BARE_REMOTE_WITH_SEED: OnceLock<RepoTemplate> = OnceLock::new();
+static DIVERGED_CLONED_BARE_REMOTE_WITH_SEED: OnceLock<RepoTemplate> = OnceLock::new();
 static PROMISOR_SPARSE_REMOTE: OnceLock<RepoTemplate> = OnceLock::new();
 static SSH_SIGNING_FIXTURE: OnceLock<RepoTemplate> = OnceLock::new();
+static TAG_FILES_BACKEND: OnceLock<RepoTemplate> = OnceLock::new();
+static TAG_REFTABLE_BACKEND: OnceLock<RepoTemplate> = OnceLock::new();
 
 /// Runs Git in `dir` with `ord`'s isolated environment and asserts success.
 pub fn git_in_dir(dir: &Path, ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
@@ -178,6 +183,59 @@ fn instantiate_bare_origin_template(template: &RepoTemplate, name: &str) -> (Ord
     rewrite_origin_url(&ord.work(), &bare);
     rebase_config_cache(template.ord(), &ord);
     (ord, bare)
+}
+
+/// Instantiates a fresh colocated repository (`README.md = "hello\n"`, message
+/// `"initial"`) paired with a bare `origin.git` remote with `main` pushed and
+/// fetched (`origin/main` present) but **without** upstream tracking configured
+/// on `main`, copied from a process-wide [`RepoTemplate`].
+///
+/// Automatic Git maintenance and GC are disabled on both repositories,
+/// `remote.origin.url` is rewritten to the per-test `origin.git` path, and
+/// `.ord/git/config-cache` is rebased.
+pub fn colocated_with_untracked_bare_origin(name: &str) -> (OrdHarness, PathBuf) {
+    let template = COLOCATED_WITH_UNTRACKED_BARE_ORIGIN.get_or_init(|| {
+        cached_repo_template("coloc-untracked", |ord| {
+            init_colocated_in_process(ord);
+            fs::write(ord.work().join("README.md"), "hello\n").unwrap();
+            ok_ord_in_process(ord, &["save", "-m", "initial"]);
+
+            let bare = ord.dir().join("origin.git");
+            init_bare_remote_at(&bare, ord);
+            git_ok(ord, &["remote", "add", "origin", bare.to_str().unwrap()]);
+            git_ok(ord, &["push", "-q", "origin", "main"]);
+            git_ok(ord, &["fetch", "-q", "origin"]);
+        })
+    });
+    instantiate_bare_origin_template(template, name)
+}
+
+/// Instantiates a fresh colocated repository (`README.md = "hello\n"`, message
+/// `"initial"`) paired with a bare `origin.git` remote with `main`, `alpha`,
+/// and `beta` pushed and fetched (`origin/main`, `origin/alpha`, `origin/beta`
+/// present) but **without** upstream tracking configured on `main`, copied from
+/// a process-wide [`RepoTemplate`].
+pub fn colocated_with_untracked_bare_origin_alpha_beta(name: &str) -> (OrdHarness, PathBuf) {
+    let template = COLOCATED_WITH_UNTRACKED_BARE_ORIGIN_ALPHA_BETA.get_or_init(|| {
+        cached_repo_template("coloc-untracked-ab", |ord| {
+            init_colocated_in_process(ord);
+            fs::write(ord.work().join("README.md"), "hello\n").unwrap();
+            ok_ord_in_process(ord, &["save", "-m", "initial"]);
+
+            let bare = ord.dir().join("origin.git");
+            init_bare_remote_at(&bare, ord);
+            git_ok(ord, &["remote", "add", "origin", bare.to_str().unwrap()]);
+            git_ok(ord, &["push", "-q", "origin", "main"]);
+            for branch in ["alpha", "beta"] {
+                git_ok(
+                    ord,
+                    &["push", "-q", "origin", &format!("main:refs/heads/{branch}")],
+                );
+            }
+            git_ok(ord, &["fetch", "-q", "origin"]);
+        })
+    });
+    instantiate_bare_origin_template(template, name)
 }
 
 /// Instantiates a fresh colocated repository with a 2-branch pushed stack
@@ -567,4 +625,102 @@ pub fn copy_cached_ssh_signing_fixture(dest_dir: &Path) -> (PathBuf, PathBuf) {
         dest_dir.join("id_ed25519"),
         dest_dir.join("allowed_signers"),
     )
+}
+
+/// Instantiates a fresh colocated repository initialized with Git
+/// `--ref-format=<ref_format>` (`"files"` or `"reftable"`) and one initial
+/// commit (`app.txt = "one\n"`) from a run-scoped cached [`RepoTemplate`].
+pub fn colocated_with_backend(name: &str, ref_format: &str) -> OrdHarness {
+    let cell = match ref_format {
+        "files" => &TAG_FILES_BACKEND,
+        "reftable" => &TAG_REFTABLE_BACKEND,
+        other => panic!("unexpected ref_format: {other}"),
+    };
+    cell.get_or_init(|| {
+        RepoTemplate::cached(&format!("shared-colocated-backend-{ref_format}"), |ord| {
+            git_ok(
+                ord,
+                &[
+                    "init",
+                    "--quiet",
+                    "--template=",
+                    &format!("--ref-format={ref_format}"),
+                    "-b",
+                    "main",
+                ],
+            );
+            append_git_config(
+                ord,
+                "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
+            );
+            fs::write(ord.work().join("app.txt"), b"one\n").unwrap();
+            git_ok(ord, &["add", "app.txt"]);
+            git_ok(ord, &["commit", "-q", "-m", "commit one"]);
+            ok_ord_in_process(ord, &["init"]);
+            ok_ord_in_process(ord, &["git", "sync"]);
+        })
+    })
+    .instantiate(name)
+}
+
+/// Instantiates a fresh pre-cloned colocated repository (`ord.work()`) paired
+/// with a bare remote (`origin.git`) and a seeded clone (`seed`) that have
+/// already diverged (`seed` pushed `remote2.txt = "remote 2\n"` to `origin/main`
+/// while `ord.work()` saved `local.txt = "local work\n"` locally), copied from
+/// a run-scoped cached [`RepoTemplate`].
+pub fn diverged_cloned_bare_remote_with_seed(name: &str) -> (OrdHarness, PathBuf, PathBuf) {
+    let template = DIVERGED_CLONED_BARE_REMOTE_WITH_SEED.get_or_init(|| {
+        RepoTemplate::cached("shared-diverged-cloned-bare-remote-seed", |ord| {
+            let bare = ord.dir().join("origin.git");
+            let seed = ord.dir().join("seed");
+            init_bare_remote_at(&bare, ord);
+
+            fs::create_dir_all(&seed).unwrap();
+            git_in_dir(
+                &seed,
+                ord,
+                &["init", "--quiet", "--template=", "-b", "main"],
+            );
+            disable_git_maintenance_at(&seed);
+            append_git_config_at(
+                &seed,
+                "\n[core]\n\tautocrlf = false\n[user]\n\tname = Remote Author\n\temail = remote@example.com\n",
+            );
+            fs::write(seed.join("readme.txt"), b"hello remote\n").unwrap();
+            git_in_dir(&seed, ord, &["add", "readme.txt"]);
+            git_in_dir(&seed, ord, &["commit", "-q", "-m", "initial remote commit"]);
+            git_in_dir(
+                &seed,
+                ord,
+                &["remote", "add", "origin", bare.to_str().unwrap()],
+            );
+            git_in_dir(&seed, ord, &["push", "-q", "-u", "origin", "main"]);
+
+            let work = ord.work();
+            fs::remove_dir(&work).unwrap();
+            ok_ord_in_process_in(
+                ord,
+                ord.dir(),
+                &["clone", bare.to_str().unwrap(), work.to_str().unwrap()],
+            );
+            disable_git_maintenance_at(&work);
+
+            fs::write(seed.join("remote2.txt"), b"remote 2\n").unwrap();
+            git_in_dir(&seed, ord, &["add", "remote2.txt"]);
+            git_in_dir(&seed, ord, &["commit", "-q", "-m", "remote commit 2"]);
+            git_in_dir(&seed, ord, &["push", "-q", "origin", "main"]);
+
+            fs::write(work.join("local.txt"), b"local work\n").unwrap();
+            ok_ord_in_process(ord, &["save", "-m", "local commit"]);
+        })
+    });
+    let ord = template.instantiate_raw(name);
+    let bare = ord.dir().join("origin.git");
+    let seed = ord.dir().join("seed");
+    template.copy_dir(&template.dir().join("origin.git"), &bare);
+    template.copy_dir(&template.dir().join("seed"), &seed);
+    rewrite_origin_url(&ord.work(), &bare);
+    rewrite_origin_url(&seed, &bare);
+    rebase_config_cache_paths(&template.work(), &ord.work(), template.dir(), ord.dir());
+    (ord, bare, seed)
 }

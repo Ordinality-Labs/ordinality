@@ -206,3 +206,51 @@ fn open_repo_read_only_nonblocking_consumes_handoff_and_reports_lock_status() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn resolve_from_sets_child_dir_for_default_repository_and_change_dir() {
+    let root = std::env::temp_dir().join(format!(
+        "run-ctx-child-dir-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let caller = root.join("caller");
+    let sub = caller.join("sub");
+    let other_repo = root.join("other-repo");
+    for dir in [&sub, &other_repo] {
+        fs::create_dir_all(dir).unwrap();
+    }
+
+    let caller_abs = std::path::absolute(&caller).unwrap();
+    let sub_abs = std::path::absolute(&sub).unwrap();
+    let other_repo_abs = std::path::absolute(&other_repo).unwrap();
+
+    // Default (no -C, no -R): child_dir tracks caller_cwd so in-process child
+    // spawns never inherit the test runner's process CWD.
+    let ctx_default = RunContext::resolve_from(&caller, &[], None).unwrap();
+    assert_eq!(ctx_default.repo_dir(), caller_abs.as_path());
+    assert_eq!(ctx_default.external_dir(), caller_abs.as_path());
+    assert_eq!(ctx_default.child_dir(), Some(caller_abs.as_path()));
+
+    // -R <repo>: repo_dir is the target repo while child_dir remains caller_cwd.
+    let ctx_repo = RunContext::resolve_from(&caller, &[], Some(&other_repo)).unwrap();
+    assert_eq!(ctx_repo.repo_dir(), other_repo_abs.as_path());
+    assert_eq!(ctx_repo.external_dir(), caller_abs.as_path());
+    assert_eq!(ctx_repo.child_dir(), Some(caller_abs.as_path()));
+
+    // -C <sub_dir>: repo_dir, external_dir, and child_dir all advance to sub_dir.
+    let ctx_chdir = RunContext::resolve_from(&caller, std::slice::from_ref(&sub), None).unwrap();
+    assert_eq!(ctx_chdir.repo_dir(), sub_abs.as_path());
+    assert_eq!(ctx_chdir.external_dir(), sub_abs.as_path());
+    assert_eq!(ctx_chdir.child_dir(), Some(sub_abs.as_path()));
+
+    // without_directory has no child_dir.
+    let ctx_none = RunContext::without_directory(Presentation::plain());
+    assert_eq!(ctx_none.child_dir(), None);
+
+    let _ = fs::remove_dir_all(&root);
+}

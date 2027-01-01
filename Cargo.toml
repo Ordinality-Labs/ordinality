@@ -112,7 +112,6 @@ wildcard_imports = "deny"
 aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys", "alloc", "prebuilt-nasm"] }
 aws-lc-sys = { version = "=0.47.0", default-features = false, features = ["prebuilt-nasm"] }
 fastcdc = { version = "=5.0.0", default-features = false }
-thiserror = "=2.0.21"
 hex = "=0.4.3"
 serde = { version = "=1.0.230", default-features = false, features = ["std"] }
 serde_json = "=1.0.157"
@@ -120,7 +119,6 @@ crc32c = "=0.6.9"
 lz4_flex = { version = "=0.14.2", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
 zstd = { version = "=0.14.6", default-features = false }
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
-syn = { version = "=3.0.10", features = ["full"] }
 getrandom = { version = "=0.4.3", features = ["std", "sys_rng"] }
 clap = { version = "=4.6.10", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions", "color", "unstable-ext"] }
 clap_complete = { version = "=4.6.10", features = ["unstable-dynamic"] }
@@ -306,9 +304,13 @@ opt-level = 3
 # property tests stay fast (set e.g.
 # CARGO_PROFILE_DEV_PACKAGE_PQVCS_KERNEL_OPT_LEVEL=1 for one-off optimized dev
 # builds).
-# Line-tables-only keeps file/line info for panic backtraces while skipping full
-# DWARF variable info; set CARGO_PROFILE_DEV_DEBUG=2 when attaching a debugger
-# to inspect locals.
+# Default dev builds disable debuginfo and strip symbols so incremental links
+# and local target directories stay fast and compact across bare Cargo, IDEs,
+# and check scripts. Opt into line-table panic backtraces with
+# `--profile dev-debug` (or `--profile test-debug` for tests, or
+# `scripts/check.sh --with-debuginfo` / `scripts/check.ps1 -WithDebugInfo`), or
+# set `CARGO_PROFILE_DEV_DEBUG=2` and `CARGO_PROFILE_DEV_STRIP=none` when
+# attaching a debugger to inspect locals.
 # On Linux, .cargo/config.toml sets `-C split-debuginfo=unpacked` via
 # `[target.'cfg(target_os = "linux")']` so bare Cargo, scripts/check.sh, and
 # git hooks share the same debuginfo setting; pass
@@ -319,10 +321,16 @@ opt-level = 3
 # caching; override with CARGO_PROFILE_DEV_CODEGEN_UNITS or
 # CARGO_PROFILE_TEST_CODEGEN_UNITS if higher intra-crate parallelism is needed.
 [profile.dev]
-debug = "line-tables-only"
+debug = 0
+strip = "symbols"
 codegen-units = 16
 debug-assertions = true
 overflow-checks = true
+
+[profile.dev-debug]
+inherits = "dev"
+debug = "line-tables-only"
+strip = "none"
 
 # Align host build-dependencies with [profile.dev] so shared crates such as
 # `libc` and `shlex` compile once on native builds; override with
@@ -382,12 +390,19 @@ opt-level = 2
 [profile.dev.package.clap_mangen]
 opt-level = 2
 
-# Test binaries keep file/line tables for panic backtraces while skipping full
-# DWARF variable info, and pin codegen-units = 16 so test links stay fast even
-# if [profile.dev] changes later.
+# Test binaries disable debuginfo and strip symbols by default so local test
+# links stay fast and compact, and pin codegen-units = 16 even if [profile.dev]
+# changes later. Use `--profile test-debug` (or `--with-debuginfo`) for
+# file/line panic backtraces.
 [profile.test]
-debug = "line-tables-only"
+debug = 0
+strip = "symbols"
 codegen-units = 16
+
+[profile.test-debug]
+inherits = "test"
+debug = "line-tables-only"
+strip = "none"
 
 # Pin host build-dependencies to codegen-units = 16 so test builds stay aligned
 # even if [profile.dev] changes later; override with

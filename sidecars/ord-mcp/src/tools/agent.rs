@@ -47,7 +47,7 @@ pub(super) fn read_only_tools() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "ord_agent_policy".to_owned(),
-            description: "Show effective layered agent guardrails and their source layers (`ord agent policy --json`).".to_owned(),
+            description: "Show effective layered agent guardrails and their source layers, plus live blast-radius usage (`files`, `lines`, `bytes`), per-cap remaining headroom, and `exceeded` status during an active run (`ord agent policy --json`).".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -73,6 +73,43 @@ pub(super) fn read_only_tools() -> Vec<ToolDefinition> {
                 "additionalProperties": false
             }),
             annotations: read_only_annotations("List Agent Checkpoints"),
+        },
+        ToolDefinition {
+            name: "ord_agent_checkpoint_show".to_owned(),
+            description: "Inspect metadata and optional diff for a single recorded checkpoint (`ord agent checkpoint show --json`).".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": { "type": "string", "minLength": 1, "description": "Name of the checkpoint to inspect." },
+                    "run": { "type": "string", "description": "Agent Run_ID hex prefix (defaults to the active agent run)." },
+                    "stat": { "type": "boolean", "description": "Include per-file change kinds and line counts from the previous checkpoint or run start." },
+                    "patch": { "type": "boolean", "description": "Include unified patch diffs from the previous checkpoint or run start." }
+                },
+                "additionalProperties": false
+            }),
+            annotations: read_only_annotations("Show Agent Checkpoint"),
+        },
+        ToolDefinition {
+            name: "ord_agent_checkpoint_diff".to_owned(),
+            description: "Show unified diffs or file stats between two checkpoints or from a checkpoint to current run state (`ord agent checkpoint diff --json`).".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["from"],
+                "properties": {
+                    "from": { "type": "string", "minLength": 1, "description": "Starting checkpoint name." },
+                    "to": { "type": "string", "minLength": 1, "description": "Optional ending checkpoint name (defaults to live working copy for active runs or run end for finished runs)." },
+                    "run": { "type": "string", "description": "Agent Run_ID hex prefix (defaults to the active agent run)." },
+                    "stat": { "type": "boolean", "description": "Show per-file change kinds and line counts instead of unified hunks." },
+                    "paths": {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 },
+                        "description": "Optional repository paths to restrict the diff."
+                    }
+                },
+                "additionalProperties": false
+            }),
+            annotations: read_only_annotations("Diff Agent Checkpoints"),
         },
         ToolDefinition {
             name: "ord_agent_diff".to_owned(),
@@ -156,22 +193,22 @@ pub(super) fn mutation_tools() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "ord_agent_promote".to_owned(),
-            description: "Promote a finished winning agent run into the current workspace (`ord agent promote --json`).".to_owned(),
+            description: "Promote a finished winning agent run into the current workspace, automatically 3-way merging if the target workspace has drifted (`ord agent promote --json`).".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "required": ["run"],
                 "properties": {
                     "run": { "type": "string", "minLength": 1, "description": "Finished winning agent Run_ID hex prefix to promote." },
-                    "save": { "type": "boolean", "description": "Record a Device-signed SAVE revision after restoring the winning tree (requires `message` unless `dry_run` is true)." },
+                    "save": { "type": "boolean", "description": "Record a Device-signed SAVE revision after restoring or merging the winning tree (requires `message` unless `dry_run` is true)." },
                     "message": { "type": "string", "minLength": 1, "description": "Save message for the promoted revision (implies `--save`)." },
                     "discard": {
                         "type": "array",
                         "items": { "type": "string", "minLength": 1 },
                         "description": "Losing agent Run_ID prefixes to mark as discarded in local metadata (`--discard`)."
                     },
-                    "dry_run": { "type": "boolean", "description": "Preview promotion changes without modifying `.ord/` or the working copy." },
+                    "dry_run": { "type": "boolean", "description": "Preview promotion changes, drift status, and predicted conflicts without modifying `.ord/` or the working copy." },
                     "keep_workspaces": { "type": "boolean", "description": "Preserve ephemeral secondary workspaces created by `ord agent --isolated` instead of removing them after promotion (`--keep-workspaces`)." },
-                    "force": { "type": "boolean", "description": "Allow promotion during an active Git operation." }
+                    "force": { "type": "boolean", "description": "Bypass 3-way drift merge to restore the winning snapshot verbatim, and allow promotion during an active Git operation (`--force`)." }
                 },
                 "additionalProperties": false
             }),
@@ -293,6 +330,82 @@ pub(super) fn build_agent_checkpoint_list_args(
         }
         out.push("--run".to_owned());
         out.push(run.to_owned());
+    }
+    Ok(out)
+}
+
+pub(super) fn build_agent_checkpoint_show_args(
+    map: &Map<String, Value>,
+) -> Result<Vec<String>, ToolArgsError> {
+    let name = req_non_empty_str(map, "name")?;
+    let mut out = vec![
+        "agent".to_owned(),
+        "checkpoint".to_owned(),
+        "show".to_owned(),
+    ];
+    if let Some(run) = opt_str(map, "run")? {
+        if run.is_empty() {
+            return Err(ToolArgsError::InvalidParams(
+                "`run` must be a non-empty string".to_owned(),
+            ));
+        }
+        out.push("--run".to_owned());
+        out.push(run.to_owned());
+    }
+    if opt_bool(map, "stat")? {
+        out.push("--stat".to_owned());
+    }
+    if opt_bool(map, "patch")? {
+        out.push("--patch".to_owned());
+    }
+    out.push("--".to_owned());
+    out.push(name.to_owned());
+    Ok(out)
+}
+
+pub(super) fn build_agent_checkpoint_diff_args(
+    map: &Map<String, Value>,
+) -> Result<Vec<String>, ToolArgsError> {
+    let from = req_non_empty_str(map, "from")?;
+    let to = opt_str(map, "to")?;
+    if let Some(t) = to
+        && t.is_empty()
+    {
+        return Err(ToolArgsError::InvalidParams(
+            "`to` must be a non-empty string".to_owned(),
+        ));
+    }
+    let paths = opt_str_list(map, "paths")?;
+    if paths.iter().any(String::is_empty) {
+        return Err(ToolArgsError::InvalidParams(
+            "`paths` elements must be non-empty strings".to_owned(),
+        ));
+    }
+
+    let mut out = vec![
+        "agent".to_owned(),
+        "checkpoint".to_owned(),
+        "diff".to_owned(),
+    ];
+    if let Some(run) = opt_str(map, "run")? {
+        if run.is_empty() {
+            return Err(ToolArgsError::InvalidParams(
+                "`run` must be a non-empty string".to_owned(),
+            ));
+        }
+        out.push("--run".to_owned());
+        out.push(run.to_owned());
+    }
+    if opt_bool(map, "stat")? {
+        out.push("--stat".to_owned());
+    }
+    out.push(from.to_owned());
+    if let Some(t) = to {
+        out.push(t.to_owned());
+    }
+    if !paths.is_empty() {
+        out.push("--".to_owned());
+        out.extend(paths);
     }
     Ok(out)
 }

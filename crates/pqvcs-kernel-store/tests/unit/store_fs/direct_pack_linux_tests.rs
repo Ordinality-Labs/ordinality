@@ -37,9 +37,9 @@ fn direct_pack_coalesces_syncfs_barriers_across_all_linux_completion_methods() {
         assert_no_temp_files(dir.path());
     }
 
-    // 2. finish_with_same_mount_publish() on a 300-object promoted batch: 2 syncfs, 0 sync_data, 0 sync_dir.
+    // 2. finish_two_phase_with_same_mount_publish() on a 300-object promoted batch: 2 syncfs, 0 sync_data, 0 sync_dir.
     {
-        let dir = TestDir::new("direct-pack-coalesce-same-mount");
+        let dir = TestDir::new("direct-pack-coalesce-two-phase");
         let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
         syncfs_hook::reset();
         sync_data_hook::reset();
@@ -48,19 +48,29 @@ fn direct_pack_coalesces_syncfs_barriers_across_all_linux_completion_methods() {
         let batch = store.batch_with_pack_config(BatchPackConfig::DEFAULT);
         let mut ids = Vec::with_capacity(300);
         for i in 0..300usize {
-            let bytes = encoded_blob(format!("same-mount-300-{i:04}").as_bytes());
+            let bytes = encoded_blob(format!("two-phase-300-{i:04}").as_bytes());
             ids.push((batch.put(&bytes).unwrap(), bytes));
         }
-        let mut extra_called = false;
+        let mut phase1_called = false;
+        let mut phase2_called = false;
         let used_syncfs = batch
-            .finish_with_same_mount_publish::<KernelError, _>(true, || {
-                extra_called = true;
-                Ok(())
-            })
+            .finish_two_phase_with_same_mount_publish::<KernelError, _, _>(
+                true,
+                || {
+                    phase1_called = true;
+                    Ok(())
+                },
+                true,
+                || {
+                    phase2_called = true;
+                    Ok(())
+                },
+            )
             .unwrap();
 
         assert!(used_syncfs);
-        assert!(extra_called);
+        assert!(phase1_called);
+        assert!(phase2_called);
         assert_eq!(syncfs_hook::take_count(), 2);
         assert_eq!(sync_data_hook::take_count(), 0);
         assert!(synced::take().is_empty());
@@ -203,19 +213,19 @@ fn direct_pack_syncfs_enosys_and_eperm_fallback_across_all_linux_completion_meth
             assert_no_temp_files(dir.path());
         }
 
-        // 2. finish_with_same_mount_publish() fallback on Phase 1 ENOSYS/EPERM
+        // 2. finish_two_phase_with_same_mount_publish() fallback on Phase 1 ENOSYS/EPERM
         {
-            let dir = TestDir::new(&format!("direct-pack-fallback-same-mount-{errno}"));
+            let dir = TestDir::new(&format!("direct-pack-fallback-two-phase-{errno}"));
             let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
             let batch = store.batch_with_pack_config(BatchPackConfig {
                 object_threshold: 4,
                 byte_threshold: 0,
             });
-            let loose = encoded_blob(format!("fallback-sm-loose-{errno}").as_bytes());
+            let loose = encoded_blob(format!("fallback-tp-loose-{errno}").as_bytes());
             let loose_id = batch.put_loose(&loose).unwrap();
             let mut bulk = Vec::new();
             for i in 0..8usize {
-                let bytes = encoded_blob(format!("fallback-sm-{errno}-{i:02}").as_bytes());
+                let bytes = encoded_blob(format!("fallback-tp-{errno}-{i:02}").as_bytes());
                 bulk.push((batch.put(&bytes).unwrap(), bytes));
             }
 
@@ -223,16 +233,26 @@ fn direct_pack_syncfs_enosys_and_eperm_fallback_across_all_linux_completion_meth
             sync_data_hook::reset();
             let _ = synced::take();
 
-            let mut extra_called = false;
+            let mut phase1_called = false;
+            let mut phase2_called = false;
             let used_syncfs = batch
-                .finish_with_same_mount_publish::<KernelError, _>(true, || {
-                    extra_called = true;
-                    Ok(())
-                })
+                .finish_two_phase_with_same_mount_publish::<KernelError, _, _>(
+                    true,
+                    || {
+                        phase1_called = true;
+                        Ok(())
+                    },
+                    true,
+                    || {
+                        phase2_called = true;
+                        Ok(())
+                    },
+                )
                 .unwrap();
 
             assert!(!used_syncfs, "errno={errno}");
-            assert!(extra_called, "errno={errno}");
+            assert!(!phase1_called, "errno={errno}");
+            assert!(!phase2_called, "errno={errno}");
             assert_eq!(syncfs_hook::take_count(), 1, "errno={errno}");
             assert!(sync_data_hook::take_count() >= 2, "errno={errno}");
             assert!(synced::take().contains(&store.packs_dir()));
@@ -361,7 +381,7 @@ fn direct_pack_syncfs_enosys_and_eperm_fallback_across_all_linux_completion_meth
 
 #[test]
 fn direct_pack_fail_before_idx_across_all_linux_completion_methods() {
-    for mode in ["publish_without_sync", "same_mount", "phase1"] {
+    for mode in ["publish_without_sync", "two_phase", "phase1"] {
         let dir = TestDir::new(&format!("direct-pack-fail-before-idx-{mode}"));
         let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
         let batch = store.batch_with_pack_config(BatchPackConfig {
@@ -377,18 +397,27 @@ fn direct_pack_fail_before_idx_across_all_linux_completion_methods() {
         }
 
         pack::publish_hook::fail_before_idx();
-        let mut extra_called = false;
+        let mut phase1_called = false;
+        let mut phase2_called = false;
         let err: KernelError = match mode {
             "publish_without_sync" => batch.publish_without_sync().unwrap_err(),
-            "same_mount" => batch
-                .finish_with_same_mount_publish::<KernelError, _>(true, || {
-                    extra_called = true;
-                    Ok(())
-                })
+            "two_phase" => batch
+                .finish_two_phase_with_same_mount_publish::<KernelError, _, _>(
+                    true,
+                    || {
+                        phase1_called = true;
+                        Ok(())
+                    },
+                    true,
+                    || {
+                        phase2_called = true;
+                        Ok(())
+                    },
+                )
                 .unwrap_err(),
             "phase1" => batch
                 .finish_phase1_with_same_mount_publish::<KernelError, _>(true, || {
-                    extra_called = true;
+                    phase1_called = true;
                     Ok(())
                 })
                 .unwrap_err(),
@@ -396,7 +425,10 @@ fn direct_pack_fail_before_idx_across_all_linux_completion_methods() {
         };
 
         assert!(matches!(err, KernelError::Io(_)), "mode={mode}");
-        assert!(!extra_called, "publish_extra must not run, mode={mode}");
+        assert!(
+            !phase1_called && !phase2_called,
+            "publish_extra must not run, mode={mode}"
+        );
         assert_eq!(count_pack_files_with_ext(&store, "idx"), 0, "mode={mode}");
         assert!(!store.contains(&warrant_id).unwrap(), "mode={mode}");
         for id in &bulk_ids {

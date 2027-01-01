@@ -29,6 +29,7 @@ _INTERACTIVE_CONTROL_SELECTOR_RE = re.compile(
     r"|proof-sync-banner-link|mobile-nav-toggle"
     r")"
     r"|button\.badge(?:[a-z0-9_-]*)?"
+    r"|input\[type=[\"']?(?:text|email|number)[\"']?\]"
     r")(?:\.[a-z0-9_-]+)*(?:\[[^\]]*\])*(?::[a-z-]+(?:\([^)]*\))?)*$",
     re.IGNORECASE,
 )

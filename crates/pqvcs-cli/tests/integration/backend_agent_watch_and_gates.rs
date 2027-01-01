@@ -2,61 +2,38 @@
 //! `agent.remote_actions` policy reporting, and remote-action approval gates on
 //! `ord git push`, `ord pr create`, and `ord pr merge`.
 
+use std::ffi::OsStr;
 use std::fs;
-use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::path::Path;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
+use pqvcs_cli::test_env::EnvGuard;
+use pqvcs_cli::test_forge::{ForgeCommandGuard, ForgeCommandOutput};
+use pqvcs_cli_agent::commands::agent::test_hook::{AgentChildGuard, AgentChildOutcome};
+use pqvcs_cli_git::git::binary::test_hook::{GitCommandGuard, GitCommandOutput};
+use pqvcs_cli_test_support::{stderr, stdout};
 use pqvcs_kernel::record::op_type;
 
 use crate::backend_agent::{indexed_ops, init_repository, ord_with_private_key_dir};
 
-fn watch_child_command(ord: &OrdHarness, mode: &str, extra_args: &[&str]) -> Command {
-    let test_exe = std::env::current_exe().unwrap();
-    let mut cmd = crate::backend_agent_sandbox_helpers::watch_agent_command(ord);
-    cmd.args(extra_args);
-    cmd.args([
-        "--",
-        test_exe.to_str().unwrap(),
-        "--exact",
-        "backend_agent_watch_and_gates::watch_child_helper",
-        "--ignored",
-        "--nocapture",
-        "--test-threads=1",
-    ])
-    .env("ORD_WATCH_TEST_MODE", mode)
-    .env("ORD_WATCH_TEST_WORK", ord.work());
-    cmd
+fn bind_ord_env(key_dir: &Path, sign_key_dir: &Path, config_home: &Path) -> EnvGuard {
+    let mut env = EnvGuard::new();
+    env.remove("ORD_DEVICE_KEY_DIR");
+    env.set("PQVCS_KEY_DIR", key_dir);
+    env.set("PQVCS_SIGN_KEY_DIR", sign_key_dir);
+    env.set("ORD_CONFIG_HOME", config_home);
+    env.remove("ORD_AGENT_RUN");
+    env.remove("ORD_AGENT_KEY");
+    env
 }
 
-#[test]
-#[ignore]
-fn watch_child_helper() {
-    let Ok(mode) = std::env::var("ORD_WATCH_TEST_MODE") else {
-        return;
-    };
-    let work = PathBuf::from(std::env::var("ORD_WATCH_TEST_WORK").unwrap());
-    match mode.as_str() {
-        "edit-then-wait" => {
-            let ready = PathBuf::from(std::env::var("ORD_WATCH_READY_FILE").unwrap());
-            let stop = PathBuf::from(std::env::var("ORD_WATCH_STOP_FILE").unwrap());
-            fs::write(work.join("allowed/ok.txt"), b"live allowed edit\n").unwrap();
-            fs::write(work.join("denied.txt"), b"live denied edit\n").unwrap();
-            fs::write(&ready, b"ready").unwrap();
-            let deadline = Instant::now() + Duration::from_secs(15);
-            while !stop.exists() && Instant::now() < deadline {
-                thread::sleep(Duration::from_millis(25));
-            }
-        }
-        "modify-denied-only" => {
-            fs::write(work.join("denied.txt"), b"leaked\n").unwrap();
-        }
-        other => panic!("unknown watch child mode {other}"),
-    }
+fn snapshot_buffer(buf: &Arc<Mutex<Vec<u8>>>) -> String {
+    String::from_utf8_lossy(&buf.lock().unwrap_or_else(|e| e.into_inner())).into_owned()
 }
 
 #[test]
@@ -69,135 +46,96 @@ fn agent_watch_streams_live_deltas_and_flags_out_of_scope_before_run_end() {
     let save = ord.run_in_process(["save", "-m", "baseline"]);
     assert!(save.status.success(), "{save:?}");
 
-    let signal_dir = ord.work().join(".ord-test-signals");
-    fs::create_dir_all(&signal_dir).unwrap();
-    let ready_file = signal_dir.join("ready");
-    let stop_file = signal_dir.join("stop");
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (stop_tx, stop_rx) = mpsc::channel();
+    let key_dir = ord.key_dir().to_path_buf();
+    let sign_key_dir = ord.sign_key_dir().to_path_buf();
+    let config_home = ord.dir().join("config-home");
+    let work_dir = ord.work().to_path_buf();
 
-    let mut agent_child = watch_child_command(
-        &ord,
-        "edit-then-wait",
-        &["--scope", "allowed/**", "--on-scope-violation", "keep"],
-    )
-    .env("ORD_WATCH_READY_FILE", &ready_file)
-    .env("ORD_WATCH_STOP_FILE", &stop_file)
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .spawn()
-    .unwrap();
-
-    // Wait for the child to write its uncommitted files while the run is still active.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !ready_file.exists() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(20));
-    }
-    assert!(ready_file.exists(), "agent child did not become ready");
-
-    // Start `ord agent watch --interval 25ms --stat --json` while the run is active.
-    let mut watch_child = ord
-        .command(["agent", "watch", "--interval", "25ms", "--stat", "--json"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    let watch_stdout = watch_child.stdout.take().unwrap();
-    let (tx, rx) = mpsc::channel();
-    let reader_handle = thread::spawn(move || {
-        let mut reader = BufReader::new(watch_stdout);
-        let mut line = String::new();
-        while reader.read_line(&mut line).unwrap_or(0) > 0 {
-            if tx.send(std::mem::take(&mut line)).is_err() {
-                break;
-            }
-        }
+    let agent_thread = thread::spawn(move || {
+        let _env = bind_ord_env(&key_dir, &sign_key_dir, &config_home);
+        let _guard = AgentChildGuard::install(move |ctx| {
+            fs::write(ctx.work_dir.join("allowed/ok.txt"), b"live allowed edit\n").unwrap();
+            fs::write(ctx.work_dir.join("denied.txt"), b"live denied edit\n").unwrap();
+            let _ = ready_tx.send(());
+            let _ = stop_rx.recv_timeout(Duration::from_secs(15));
+            AgentChildOutcome::exit(0)
+        });
+        pqvcs_cli::run_in_process(
+            &work_dir,
+            [
+                "agent",
+                "--scope",
+                "allowed/**",
+                "--on-scope-violation",
+                "keep",
+                "--",
+                "in-process-watch-child",
+            ],
+        )
     });
 
-    // Stream NDJSON lines until both live change events arrive, then release the agent child.
+    // Wait for the child to write its uncommitted files while the run is still active.
+    ready_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("agent child did not become ready");
+
+    // Start `ord agent watch --interval 25ms --stat --json` in-process while the run is active.
+    let watch_out_shared = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let watch_err_shared = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let watch_out_buf = Arc::clone(&watch_out_shared);
+    let watch_err_buf = Arc::clone(&watch_err_shared);
+    let watch_key_dir = ord.key_dir().to_path_buf();
+    let watch_sign_key_dir = ord.sign_key_dir().to_path_buf();
+    let watch_config_home = ord.dir().join("config-home");
+    let watch_work_dir = ord.work().to_path_buf();
+    let watch_thread = thread::spawn(move || {
+        let _env = bind_ord_env(&watch_key_dir, &watch_sign_key_dir, &watch_config_home);
+        pqvcs_cli::run_in_process_with_buffers(
+            &watch_work_dir,
+            ["agent", "watch", "--interval", "25ms", "--stat", "--json"],
+            watch_out_buf,
+            watch_err_buf,
+        )
+    });
+
+    // Poll the shared NDJSON buffer until both live change events arrive, then release the agent child.
     let watch_deadline = Instant::now() + Duration::from_secs(10);
-    let mut streamed_lines = Vec::new();
-    let mut saw_allowed = false;
-    let mut saw_denied = false;
-    while !(saw_allowed && saw_denied) {
-        let remaining = watch_deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            let _ = fs::write(&stop_file, b"stop");
-            let _ = watch_child.kill();
-            let _ = watch_child.wait();
-            let _ = agent_child.wait();
-            panic!(
-                "timed out waiting for live change events from `ord agent watch`; observed:\n{}",
-                streamed_lines.concat()
-            );
-        }
-        match rx.recv_timeout(remaining) {
-            Ok(line) => {
-                if line.contains("\"event\":\"change\"")
-                    && line.contains("\"path\":\"allowed/ok.txt\"")
-                {
-                    saw_allowed = true;
-                }
-                if line.contains("\"event\":\"change\"") && line.contains("\"path\":\"denied.txt\"")
-                {
-                    saw_denied = true;
-                }
-                streamed_lines.push(line);
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                let _ = fs::write(&stop_file, b"stop");
-                let _ = watch_child.kill();
-                let _ = watch_child.wait();
-                let _ = agent_child.wait();
-                panic!(
-                    "timed out waiting for live change events from `ord agent watch`; observed:\n{}",
-                    streamed_lines.concat()
-                );
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        }
-    }
-
-    fs::write(&stop_file, b"stop").unwrap();
-
-    // Drain remaining lines (including the final `ended` event) within the bounded deadline.
     loop {
-        let remaining = watch_deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            let _ = watch_child.kill();
-            let _ = watch_child.wait();
-            let _ = agent_child.wait();
+        let observed = snapshot_buffer(&watch_out_shared);
+        let saw_allowed = observed.lines().any(|line| {
+            line.contains("\"event\":\"change\"") && line.contains("\"path\":\"allowed/ok.txt\"")
+        });
+        let saw_denied = observed.lines().any(|line| {
+            line.contains("\"event\":\"change\"") && line.contains("\"path\":\"denied.txt\"")
+        });
+        if saw_allowed && saw_denied {
+            break;
+        }
+        if Instant::now() >= watch_deadline {
+            let _ = stop_tx.send(());
             panic!(
-                "timed out waiting for `ord agent watch` to exit after stop; observed:\n{}",
-                streamed_lines.concat()
+                "timed out waiting for live change events from `ord agent watch`; observed:\n{observed}"
             );
         }
-        match rx.recv_timeout(remaining) {
-            Ok(line) => streamed_lines.push(line),
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                let _ = watch_child.kill();
-                let _ = watch_child.wait();
-                let _ = agent_child.wait();
-                panic!(
-                    "timed out waiting for `ord agent watch` to exit after stop; observed:\n{}",
-                    streamed_lines.concat()
-                );
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        }
+        thread::sleep(Duration::from_millis(10));
     }
-    reader_handle.join().unwrap();
 
-    let watch_out = watch_child.wait_with_output().unwrap();
-    let agent_out = agent_child.wait_with_output().unwrap();
-    assert!(
-        watch_out.status.success(),
+    let _ = stop_tx.send(());
+
+    let watch_code = watch_thread.join().unwrap();
+    let agent_out = agent_thread.join().unwrap();
+    assert_eq!(
+        watch_code,
+        0,
         "ord agent watch failed: {}",
-        stderr(&watch_out)
+        snapshot_buffer(&watch_err_shared)
     );
     // Agent exits non-zero because denied.txt is out of scope.
-    assert!(!agent_out.status.success());
+    assert_ne!(agent_out.exit_code, 0);
 
-    let out_text = streamed_lines.concat();
+    let out_text = snapshot_buffer(&watch_out_shared);
     let lines: Vec<&str> = out_text.lines().collect();
     assert!(
         lines.len() >= 2,
@@ -231,14 +169,23 @@ fn agent_on_scope_violation_prompt_falls_back_to_revert_in_non_interactive_mode(
     let save = ord.run_in_process(["save", "-m", "baseline"]);
     assert!(save.status.success(), "{save:?}");
 
-    let out = watch_child_command(
-        &ord,
-        "modify-denied-only",
-        &["--scope", "allowed/**", "--on-scope-violation", "prompt"],
-    )
-    .env("ORD_NON_INTERACTIVE", "1")
-    .output()
-    .unwrap();
+    let _guard = AgentChildGuard::install(|ctx| {
+        fs::write(ctx.work_dir.join("denied.txt"), b"leaked\n").unwrap();
+        AgentChildOutcome::exit(0)
+    });
+    let out = ord.run_in_process_with_env(
+        &ord.work(),
+        [
+            "agent",
+            "--scope",
+            "allowed/**",
+            "--on-scope-violation",
+            "prompt",
+            "--",
+            "in-process-prompt-child",
+        ],
+        &[("ORD_NON_INTERACTIVE", Some(OsStr::new("1")))],
+    );
     assert!(!out.status.success(), "expected scope violation failure");
     assert_eq!(
         fs::read_to_string(ord.work().join("denied.txt")).unwrap(),
@@ -317,13 +264,10 @@ fn agent_policy_reports_on_scope_violation_and_remote_actions_with_source_layers
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_no_verify() {
     use pqvcs_cli_test_support::git::{git_ok, init_git};
     use pqvcs_cli_test_support::TestDir;
-    use std::ffi::OsStr;
-    use std::os::unix::fs::PermissionsExt;
 
     let ord = ord_with_private_key_dir("agent-remote-gates");
     init_git(&ord, "false");
@@ -351,52 +295,42 @@ fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_n
         ],
     );
 
-    // Also add a fake `gh` executable to verify it is NOT called when blocked.
-    let tools = TestDir::new_executable("agent-remote-gh");
-    let gh_log = tools.path().join("gh.log");
-    let gh = tools.path().join("fake-gh.sh");
-    fs::write(
-        &gh,
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nexit 0\n",
-            gh_log.display()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    // Intercept `gh` in-process to verify it is NOT called when blocked.
+    let gh_calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let gh_calls_hook = Arc::clone(&gh_calls);
+    let _forge_guard = ForgeCommandGuard::install(move |_tool, args| {
+        gh_calls_hook.lock().unwrap().push(args.join(" "));
+        ForgeCommandOutput::ok("")
+    });
 
-    // Helper: real `ord` binary for the 2 end-to-end `ord agent -- <ord_bin>` smoke assertions,
-    // plus an in-process agent-env helper for the repeated remote-action gate matrix checks.
-    let ord_bin = pqvcs_cli_test_support::binary();
-    let run_in_agent_env = |args: &[&str], with_gh: bool| {
-        let mut env: Vec<(&str, Option<&OsStr>)> = vec![
-            (
-                "ORD_AGENT_RUN",
-                Some(OsStr::new("0123456789abcdef0123456789abcdef")),
-            ),
-            ("ORD_AGENT_KEY", Some(OsStr::new("in-process-agent-key"))),
-            ("ORD_NON_INTERACTIVE", Some(OsStr::new("1"))),
-        ];
-        if with_gh {
-            env.push(("ORD_GH", Some(gh.as_os_str())));
-        }
-        ord.run_in_process_with_env(&ord.work(), args, &env)
+    let run_in_agent_env = |args: &[&str]| {
+        ord.run_in_process_with_env(
+            &ord.work(),
+            args,
+            &[
+                (
+                    "ORD_AGENT_RUN",
+                    Some(OsStr::new("0123456789abcdef0123456789abcdef")),
+                ),
+                ("ORD_AGENT_KEY", Some(OsStr::new("in-process-agent-key"))),
+                ("ORD_NON_INTERACTIVE", Some(OsStr::new("1"))),
+            ],
+        )
     };
 
-    // 1. Default (`prompt`) in non-interactive mode blocks `ord git push` (real subprocess smoke #1)
+    // 1. Default (`prompt`) in non-interactive mode blocks `ord git push` (through `ord agent`)
     //    and `ord pr merge`.
-    let push_blocked = ord
-        .command([
-            "agent",
-            "--",
-            ord_bin.to_str().unwrap(),
-            "git",
-            "push",
-            "--json",
-        ])
-        .env("ORD_NON_INTERACTIVE", "1")
-        .output()
-        .unwrap();
+    let push_blocked = {
+        let _guard = AgentChildGuard::install(|ctx| {
+            let out = pqvcs_cli::run_in_process(&ctx.work_dir, ["git", "push", "--json"]);
+            AgentChildOutcome::with_output(out.exit_code, out.stdout, out.stderr)
+        });
+        ord.run_in_process_with_env(
+            &ord.work(),
+            ["agent", "--", "in-process-git-push"],
+            &[("ORD_NON_INTERACTIVE", Some(OsStr::new("1")))],
+        )
+    };
     assert!(!push_blocked.status.success());
     let push_err = format!("{}{}", stdout(&push_blocked), stderr(&push_blocked));
     assert!(
@@ -420,19 +354,16 @@ fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_n
     };
     assert_run_op_counts(1);
 
-    let merge_blocked = run_in_agent_env(
-        &[
-            "pr",
-            "merge",
-            "42",
-            "--forge",
-            "github",
-            "--repo",
-            "acme/widgets",
-            "--json",
-        ],
-        true,
-    );
+    let merge_blocked = run_in_agent_env(&[
+        "pr",
+        "merge",
+        "42",
+        "--forge",
+        "github",
+        "--repo",
+        "acme/widgets",
+        "--json",
+    ]);
     assert!(!merge_blocked.status.success());
     let merge_err = format!("{}{}", stdout(&merge_blocked), stderr(&merge_blocked));
     assert!(
@@ -440,34 +371,31 @@ fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_n
         "expected agent_remote_action_blocked for pr merge, got: {merge_err}"
     );
     assert!(
-        !gh_log.exists(),
-        "fake gh must not be invoked when pr merge is blocked"
+        gh_calls.lock().unwrap().is_empty(),
+        "forge CLI must not be invoked when pr merge is blocked"
     );
 
     // 2. `--dry-run` on `ord git push` and `ord pr merge` succeeds even when `remote_actions = deny`.
     let set_deny = ord.run_in_process(["config", "set", "--local", "agent.remote_actions", "deny"]);
     assert!(set_deny.status.success(), "{set_deny:?}");
 
-    let push_dry = run_in_agent_env(&["git", "push", "--dry-run"], false);
+    let push_dry = run_in_agent_env(&["git", "push", "--dry-run"]);
     assert!(
         push_dry.status.success(),
         "git push --dry-run should succeed under deny: {}",
         stderr(&push_dry)
     );
 
-    let merge_dry = run_in_agent_env(
-        &[
-            "pr",
-            "merge",
-            "42",
-            "--forge",
-            "github",
-            "--repo",
-            "acme/widgets",
-            "--dry-run",
-        ],
-        true,
-    );
+    let merge_dry = run_in_agent_env(&[
+        "pr",
+        "merge",
+        "42",
+        "--forge",
+        "github",
+        "--repo",
+        "acme/widgets",
+        "--dry-run",
+    ]);
     assert!(
         merge_dry.status.success(),
         "pr merge --dry-run should succeed under deny: {}",
@@ -475,24 +403,21 @@ fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_n
     );
 
     // 3. `ord pr create` is blocked under `deny` before invoking gh.
-    let create_blocked = run_in_agent_env(
-        &[
-            "pr",
-            "create",
-            "--forge",
-            "github",
-            "--repo",
-            "acme/widgets",
-            "--head",
-            "feat/test",
-            "--base",
-            "main",
-            "--title",
-            "Test",
-            "--json",
-        ],
-        true,
-    );
+    let create_blocked = run_in_agent_env(&[
+        "pr",
+        "create",
+        "--forge",
+        "github",
+        "--repo",
+        "acme/widgets",
+        "--head",
+        "feat/test",
+        "--base",
+        "main",
+        "--title",
+        "Test",
+        "--json",
+    ]);
     assert!(!create_blocked.status.success());
     let create_err = format!("{}{}", stdout(&create_blocked), stderr(&create_blocked));
     assert!(
@@ -500,17 +425,17 @@ fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_n
         "expected agent_remote_action_blocked for pr create, got: {create_err}"
     );
     assert!(
-        !gh_log.exists(),
-        "fake gh must not be invoked when pr create is blocked"
+        gh_calls.lock().unwrap().is_empty(),
+        "forge CLI must not be invoked when pr create is blocked"
     );
 
-    // 4. Setting `agent.remote_actions = allow` permits push (real subprocess smoke #2) and pr merge,
+    // 4. Setting `agent.remote_actions = allow` permits push (through `ord agent`) and pr merge,
     //    while `ord git push --no-verify` remains unconditionally blocked.
     let set_allow =
         ord.run_in_process(["config", "set", "--local", "agent.remote_actions", "allow"]);
     assert!(set_allow.status.success(), "{set_allow:?}");
 
-    let push_no_verify = run_in_agent_env(&["git", "push", "--no-verify", "--json"], false);
+    let push_no_verify = run_in_agent_env(&["git", "push", "--no-verify", "--json"]);
     assert!(!push_no_verify.status.success());
     let nv_err = format!("{}{}", stdout(&push_no_verify), stderr(&push_no_verify));
     assert!(
@@ -518,10 +443,13 @@ fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_n
         "expected agent_no_verify even when remote_actions = allow, got: {nv_err}"
     );
 
-    let push_allowed =
-        crate::backend_agent_sandbox_helpers::remote_push_cmd(&ord, remote_dir.path(), &ord_bin)
-            .output()
-            .unwrap();
+    let push_allowed = {
+        let _guard = AgentChildGuard::install(|ctx| {
+            let out = pqvcs_cli::run_in_process(&ctx.work_dir, ["git", "push", "origin", "main"]);
+            AgentChildOutcome::with_output(out.exit_code, out.stdout, out.stderr)
+        });
+        ord.run_in_process(["agent", "--", "in-process-git-push-allowed"])
+    };
     assert!(
         push_allowed.status.success(),
         "git push should succeed when remote_actions = allow: {}",
@@ -529,36 +457,35 @@ fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_n
     );
     assert_run_op_counts(2);
 
-    let merge_allowed = run_in_agent_env(
-        &[
-            "pr",
-            "merge",
-            "42",
-            "--forge",
-            "github",
-            "--repo",
-            "acme/widgets",
-        ],
-        true,
-    );
+    let merge_allowed = run_in_agent_env(&[
+        "pr",
+        "merge",
+        "42",
+        "--forge",
+        "github",
+        "--repo",
+        "acme/widgets",
+    ]);
     assert!(
         merge_allowed.status.success(),
         "pr merge should succeed when remote_actions = allow: {}",
         stderr(&merge_allowed)
     );
     assert!(
-        fs::read_to_string(&gh_log).unwrap().contains("pr merge 42"),
-        "expected fake gh to be called once allowed"
+        gh_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|call| call.contains("pr merge 42")),
+        "expected forge CLI to be called once allowed: {:?}",
+        gh_calls.lock().unwrap()
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn remote_action_gates_block_all_pr_lifecycle_stack_sync_and_lfs_push() {
     use pqvcs_cli_test_support::git::{git_ok, init_git};
     use pqvcs_cli_test_support::TestDir;
-    use std::ffi::OsStr;
-    use std::os::unix::fs::PermissionsExt;
 
     let ord = ord_with_private_key_dir("agent-remote-gates-all");
     init_git(&ord, "false");
@@ -601,75 +528,72 @@ fn remote_action_gates_block_all_pr_lifecycle_stack_sync_and_lfs_push() {
 
     git_ok(&ord, &["push", "origin", "feat/s1", "feat/s2"]);
 
-    let tools = TestDir::new_executable("agent-remote-gates-all-tools");
-    let gh_log = tools.path().join("gh.log");
-    let gh_mut_log = tools.path().join("gh-mut.log");
-    let gh = tools.path().join("fake-gh.sh");
-    fs::write(
-        &gh,
-        format!(
-            r#"#!/bin/sh
-printf '%s\n' "$*" >> "{gh_log}"
-case "$1 $2" in
-  "pr list")
-    case "$*" in
-      *"--head feat/s1"*)
-        printf '20\tLayer 1\tMERGED\talice\tmain\tfeat/s1\taaaa\thttps://github.com/acme/widgets/pull/20\tbody1\n'
-        ;;
-      *"--head feat/s2"*)
-        printf '21\tLayer 2\tOPEN\talice\tfeat/s1\tfeat/s2\tbbbb\thttps://github.com/acme/widgets/pull/21\tbody2\n'
-        ;;
-    esac
-    exit 0
-    ;;
-  "pr edit"|"pr close"|"pr reopen"|"pr ready"|"pr review"|"pr merge"|"pr create")
-    printf '%s\n' "$*" >> "{gh_mut_log}"
-    printf 'https://github.com/acme/widgets/pull/42\n'
-    exit 0
-    ;;
-esac
-exit 0
-"#,
-            gh_log = gh_log.display(),
-            gh_mut_log = gh_mut_log.display(),
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    let gh_log = Arc::new(Mutex::new(Vec::<String>::new()));
+    let gh_mut_log = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sync_s2_targets_main = Arc::new(AtomicBool::new(false));
+    let gh_log_hook = Arc::clone(&gh_log);
+    let gh_mut_log_hook = Arc::clone(&gh_mut_log);
+    let sync_s2_targets_main_hook = Arc::clone(&sync_s2_targets_main);
+    let _forge_guard = ForgeCommandGuard::install(move |_tool, args| {
+        let joined = args.join(" ");
+        gh_log_hook.lock().unwrap().push(joined.clone());
+        let cmd = (
+            args.first().map(String::as_str),
+            args.get(1).map(String::as_str),
+        );
+        if sync_s2_targets_main_hook.load(Ordering::SeqCst) {
+            return match cmd {
+                (Some("pr"), Some("list")) => ForgeCommandOutput::ok(
+                    "21\tLayer 2\tOPEN\talice\tmain\tfeat/s2\tbbbb\thttps://github.com/acme/widgets/pull/21\tbody2\n",
+                ),
+                (Some("pr"), Some("edit")) => {
+                    gh_mut_log_hook.lock().unwrap().push(joined);
+                    ForgeCommandOutput::err(1, "")
+                }
+                _ => ForgeCommandOutput::ok(""),
+            };
+        }
+        match cmd {
+            (Some("pr"), Some("list")) => {
+                if joined.contains("--head feat/s1") {
+                    ForgeCommandOutput::ok(
+                        "20\tLayer 1\tMERGED\talice\tmain\tfeat/s1\taaaa\thttps://github.com/acme/widgets/pull/20\tbody1\n",
+                    )
+                } else if joined.contains("--head feat/s2") {
+                    ForgeCommandOutput::ok(
+                        "21\tLayer 2\tOPEN\talice\tfeat/s1\tfeat/s2\tbbbb\thttps://github.com/acme/widgets/pull/21\tbody2\n",
+                    )
+                } else {
+                    ForgeCommandOutput::ok("")
+                }
+            }
+            (
+                Some("pr"),
+                Some("edit" | "close" | "reopen" | "ready" | "review" | "merge" | "create"),
+            ) => {
+                gh_mut_log_hook.lock().unwrap().push(joined);
+                ForgeCommandOutput::ok("https://github.com/acme/widgets/pull/42\n")
+            }
+            _ => ForgeCommandOutput::ok(""),
+        }
+    });
 
-    // Fake `git` wrapper that logs `push` and `lfs push`, handles `lfs status`/`lfs push`
-    // without requiring git-lfs to be installed, and delegates everything else to real git.
-    let real_git = Command::new("which")
-        .arg("git")
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .unwrap();
-    let git_push_log = tools.path().join("git-push.log");
-    let git_lfs_log = tools.path().join("git-lfs.log");
-    let fake_git = tools.path().join("fake-git.sh");
-    fs::write(
-        &fake_git,
-        format!(
-            r#"#!/bin/sh
-case " $* " in
-  *" lfs "*)
-    printf '%s\n' "$*" >> "{git_lfs_log}"
-    exit 0
-    ;;
-  *" push "*)
-    printf '%s\n' "$*" >> "{git_push_log}"
-    exec "{real_git}" "$@"
-    ;;
-esac
-exec "{real_git}" "$@"
-"#,
-            git_push_log = git_push_log.display(),
-            git_lfs_log = git_lfs_log.display(),
-            real_git = real_git,
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&fake_git, fs::Permissions::from_mode(0o755)).unwrap();
+    // In-process Git interceptor: handles `git lfs ...` without requiring git-lfs,
+    // logs `git push`, and delegates all other git invocations to real git.
+    let git_push_log = Arc::new(Mutex::new(Vec::<String>::new()));
+    let git_lfs_log = Arc::new(Mutex::new(Vec::<String>::new()));
+    let git_push_log_hook = Arc::clone(&git_push_log);
+    let git_lfs_log_hook = Arc::clone(&git_lfs_log);
+    let _git_guard = GitCommandGuard::install(move |args| {
+        if args.iter().any(|arg| arg == "lfs") {
+            git_lfs_log_hook.lock().unwrap().push(args.join(" "));
+            return Some(GitCommandOutput::ok(""));
+        }
+        if args.iter().any(|arg| arg == "push") {
+            git_push_log_hook.lock().unwrap().push(args.join(" "));
+        }
+        None
+    });
 
     let agent_run = [0x42u8; 16];
     let agent_run_hex = hex::encode(agent_run);
@@ -707,8 +631,6 @@ exec "{real_git}" "$@"
             &[
                 ("ORD_AGENT_RUN", Some(OsStr::new(&agent_run_hex))),
                 ("ORD_AGENT_KEY", Some(OsStr::new(agent_key_text.as_str()))),
-                ("ORD_GH", Some(gh.as_os_str())),
-                ("ORD_GIT", Some(fake_git.as_os_str())),
                 ("ORD_NON_INTERACTIVE", Some(OsStr::new("1"))),
             ],
         )
@@ -719,7 +641,7 @@ exec "{real_git}" "$@"
     assert!(set_deny.status.success(), "{set_deny:?}");
 
     // 1. All mutating PR lifecycle, review, stack merge, and git lfs push commands block
-    //    with `agent_remote_action_blocked` and zero calls to fake `gh` or `git lfs push`.
+    //    with `agent_remote_action_blocked` and zero calls to forge `gh` or `git lfs push`.
     let blocked_cases: &[(&str, &[&str], bool)] = &[
         (
             "pr review",
@@ -785,13 +707,13 @@ exec "{real_git}" "$@"
         );
     }
     assert!(
-        !gh_log.exists(),
-        "fake gh must receive zero calls when PR commands are blocked: {:?}",
-        fs::read_to_string(&gh_log)
+        gh_log.lock().unwrap().is_empty(),
+        "forge gh must receive zero calls when PR commands are blocked: {:?}",
+        gh_log.lock().unwrap()
     );
     assert!(
-        !git_lfs_log.exists(),
-        "fake git lfs must receive zero calls when git lfs push is blocked"
+        git_lfs_log.lock().unwrap().is_empty(),
+        "git lfs must receive zero calls when git lfs push is blocked"
     );
 
     // 2. `--dry-run` on PR commands and read-only `git lfs status` succeed under `deny`.
@@ -833,9 +755,11 @@ exec "{real_git}" "$@"
         );
     }
     assert!(
-        fs::read_to_string(&git_lfs_log)
-            .unwrap_or_default()
-            .contains("lfs status"),
+        git_lfs_log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|call| call.contains("lfs status")),
         "expected git lfs status to run without blocking"
     );
 
@@ -851,11 +775,11 @@ exec "{real_git}" "$@"
         "expected agent_remote_action_blocked for pr sync, got: {sync_err}"
     );
     assert!(
-        !git_push_log.exists(),
+        git_push_log.lock().unwrap().is_empty(),
         "git push must not run when pr sync is blocked"
     );
     assert!(
-        !gh_mut_log.exists(),
+        gh_mut_log.lock().unwrap().is_empty(),
         "gh pr edit must not run when pr sync is blocked"
     );
 
@@ -884,7 +808,7 @@ exec "{real_git}" "$@"
             stderr(&out)
         );
     }
-    let gh_mut_contents = fs::read_to_string(&gh_mut_log).unwrap_or_default();
+    let gh_mut_contents = gh_mut_log.lock().unwrap().join("\n");
     for needle in [
         "pr review 42",
         "pr edit 42",
@@ -894,14 +818,16 @@ exec "{real_git}" "$@"
     ] {
         assert!(
             gh_mut_contents.contains(needle),
-            "expected fake gh to record '{needle}', got:\n{gh_mut_contents}"
+            "expected forge gh to record '{needle}', got:\n{gh_mut_contents}"
         );
     }
     assert!(
-        fs::read_to_string(&git_lfs_log)
-            .unwrap_or_default()
-            .contains("lfs push origin main"),
-        "expected fake git lfs push to run once allowed"
+        git_lfs_log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|call| call.contains("lfs push origin main")),
+        "expected git lfs push to run once allowed"
     );
 
     // 5. Local-only `ord pr sync --no-push` with no pending PR edits succeeds even under `deny`.
@@ -909,30 +835,8 @@ exec "{real_git}" "$@"
         ord.run_in_process(["config", "set", "--local", "agent.remote_actions", "deny"]);
     assert!(set_deny_again.status.success(), "{set_deny_again:?}");
 
-    // Update fake gh so `feat/s2` already targets `main` with no body edits needed.
-    fs::write(
-        &gh,
-        format!(
-            r#"#!/bin/sh
-printf '%s\n' "$*" >> "{gh_log}"
-case "$1 $2" in
-  "pr list")
-    printf '21\tLayer 2\tOPEN\talice\tmain\tfeat/s2\tbbbb\thttps://github.com/acme/widgets/pull/21\tbody2\n'
-    exit 0
-    ;;
-  "pr edit")
-    printf '%s\n' "$*" >> "{gh_mut_log}"
-    exit 1
-    ;;
-esac
-exit 0
-"#,
-            gh_log = gh_log.display(),
-            gh_mut_log = gh_mut_log.display(),
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    // Update forge hook so `feat/s2` already targets `main` with no body edits needed.
+    sync_s2_targets_main.store(true, Ordering::SeqCst);
 
     let local_only_sync = run_agent(&["pr", "sync", "--no-push"], true);
     assert!(

@@ -14,9 +14,9 @@ use pqvcs_server_foundation::storage::{
 };
 use pqvcs_server_ops::group_boundary::StorageRole;
 use pqvcs_server_proofs::floor_custody::{
-    deny_entry_digest, validate_exact_prefix, verify_signed_floor, verify_signed_floor_read,
-    FloorCustodian, FloorCustodyError, FloorOperatorPin, FloorQuorum, FloorRecovery,
-    FloorRecoveryInput, FloorRecoveryOutcome, FloorStorageFs, MAX_FLOOR_CHAIN_ENTRIES,
+    deny_entry_digest, verify_signed_floor, verify_signed_floor_read, FloorCustodian,
+    FloorCustodyError, FloorOperatorPin, FloorQuorum, FloorRecovery, FloorRecoveryInput,
+    FloorRecoveryOutcome, FloorStorageFs, MAX_FLOOR_CHAIN_ENTRIES,
 };
 use pqvcs_server_proofs::intake_fence::{
     DenyEntry, DenyPackage, FloorChallenge, FloorReadResponse, FloorStatement, Signed,
@@ -147,7 +147,7 @@ impl FloorStorageFs for FailOneSync {
 
 mod fast_digest;
 
-use fast_digest::{chain_with_digester, FastBoundaryNativeDigest};
+use fast_digest::{chain_with_digester, stream_validate_chain, FastBoundaryNativeDigest};
 use pqvcs_server_sim_test_support::encoding::{native_digest, AwsLcNativeDigest};
 use pqvcs_server_sim_test_support::operations::floor_operator as operator;
 
@@ -1476,13 +1476,9 @@ fn at15_mutant_bounded_metadata_rejects_root_and_long_path_before_backend() {
 #[test]
 fn at15_positive_floor_chain_can_advance_beyond_wire_list_limit() {
     let q = quorum();
-    let entries = chain_with_digester(MAX_FLOOR_CHAIN_ENTRIES + 1, &FastBoundaryNativeDigest);
-    assert_eq!(
-        entries.last().expect("long chain").fence,
-        MAX_FLOOR_CHAIN_ENTRIES as u64
-    );
-    validate_exact_prefix(&entries, &q, &FastBoundaryNativeDigest)
-        .expect("long-lived chain stays valid");
+    let last_fence =
+        stream_validate_chain(MAX_FLOOR_CHAIN_ENTRIES + 1, &q, &FastBoundaryNativeDigest);
+    assert_eq!(last_fence, MAX_FLOOR_CHAIN_ENTRIES as u64);
 }
 
 #[test]

@@ -18,10 +18,16 @@ use paths::{discovery_path_from_bytes, hooks_path_from_bytes, prefixed_os};
 #[doc(hidden)]
 pub use version_cache::clear_process_caches;
 #[doc(hidden)]
+pub use version_cache::selected_executable;
+#[doc(hidden)]
 pub use version_cache::user_version_cache_path;
 use version_cache::{
     cache_process_version, cache_selected_executable_for_key, cached_process_git,
-    cached_process_version, cached_selected_executable, ExecutableEnvKey,
+    cached_process_version, select_executable_for_key_without_user_cache, ExecutableEnvKey,
+};
+pub(crate) use version_cache::{
+    cache_selected_executable, selected_executable_with_source,
+    store_verified_executable_best_effort,
 };
 
 /// The oldest Git version the bridge supports.
@@ -139,10 +145,11 @@ impl Git {
         if let Some((exe, version)) = version_cache::lookup_verbatim(&env_key)
             && let Some(git) = Self::from_cached_version(root.clone(), exe.clone(), version)
         {
-            cache_selected_executable_for_key(env_key, exe);
+            cache_selected_executable_for_key(env_key, exe, true);
             return Ok(git);
         }
-        let exe = selected_executable_for_key(&env_key).ok_or(Unavailable("git not found"))?;
+        let exe = select_executable_for_key_without_user_cache(&env_key)
+            .ok_or(Unavailable("git not found"))?;
         let mut from_user_resolved = false;
         let cached_version = cached_process_version(&exe)
             .or_else(|| {
@@ -282,6 +289,10 @@ impl Git {
         allow_prompts: bool,
         allow_hooks: bool,
     ) -> Result<(), CliError> {
+        #[cfg(any(test, debug_assertions))]
+        if let Some(res) = test_hook::try_intercept_unit(args) {
+            return res;
+        }
         let mut command = Command::new(&self.exe);
         command
             .arg(prefixed_os("--git-dir=", &self.git_dir))
@@ -350,7 +361,7 @@ impl Git {
             .args(["-c", HOOKS_OVERRIDE])
             .args(args)
             .current_dir(cwd)
-            .stdin(Stdio::null())
+            .stdin(pqvcs_cli_core::executable::null_stdin())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         pqvcs_cli_core::env::apply_to_command(&mut command);
@@ -361,6 +372,10 @@ impl Git {
 
     /// Runs one Git command, writing `stdin` and returning its standard output.
     pub fn run(&self, args: &[&OsStr], stdin: &[u8]) -> Result<Vec<u8>, CliError> {
+        #[cfg(any(test, debug_assertions))]
+        if let Some(res) = test_hook::try_intercept_output(args) {
+            return res;
+        }
         execute_configured(self.command(args), args, stdin)
     }
 
@@ -444,7 +459,7 @@ impl Git {
         command
             .args(args)
             .current_dir(&self.work_tree)
-            .stdin(Stdio::null())
+            .stdin(pqvcs_cli_core::executable::null_stdin())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         pqvcs_cli_core::env::apply_to_command(&mut command);
@@ -466,17 +481,7 @@ impl Git {
             ));
         }
         let discovered = discovery_path_from_bytes(trimmed)?;
-        let expected = fs::canonicalize(&self.git_dir).map_err(|_| {
-            CliError::NotColocatable("expected local .git directory could not be resolved")
-        })?;
-        let actual = fs::canonicalize(&discovered)
-            .map_err(|_| CliError::GitData("discovered Git directory could not be resolved"))?;
-        if actual != expected {
-            return Err(CliError::NotColocatable(
-                "Git discovered a repository outside the local .git directory",
-            ));
-        }
-        Ok(())
+        discovery::check_discovered_git_dir(&self.git_dir, &discovered)
     }
 
     /// Reads effective `core.hooksPath` for this repository without applying
@@ -497,7 +502,7 @@ impl Git {
             .arg(prefixed_os("--work-tree=", &self.work_tree))
             .args(["config", "--path", "-z", "--get", "core.hooksPath"])
             .current_dir(&self.work_tree)
-            .stdin(Stdio::null())
+            .stdin(pqvcs_cli_core::executable::null_stdin())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         pqvcs_cli_core::env::apply_to_command(&mut command);
@@ -544,7 +549,7 @@ impl Git {
             .args(args)
             .arg(dir.as_ref())
             .current_dir(&self.work_tree)
-            .stdin(Stdio::null())
+            .stdin(pqvcs_cli_core::executable::null_stdin())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         pqvcs_cli_core::env::apply_to_command(&mut command);
@@ -582,7 +587,7 @@ impl Git {
             .arg(ws_root.as_ref())
             .arg(commit_hex)
             .current_dir(work_tree.as_ref())
-            .stdin(Stdio::null())
+            .stdin(pqvcs_cli_core::executable::null_stdin())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         pqvcs_cli_core::env::apply_to_command(&mut command);
@@ -604,7 +609,7 @@ impl Git {
             .args(["worktree", "remove", "--force"])
             .arg(ws_root.as_ref())
             .current_dir(work_tree.as_ref())
-            .stdin(Stdio::null())
+            .stdin(pqvcs_cli_core::executable::null_stdin())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         pqvcs_cli_core::env::apply_to_command(&mut command);
@@ -624,7 +629,7 @@ impl Git {
             .args(["-c", HOOKS_OVERRIDE])
             .args(["worktree", "prune"])
             .current_dir(work_tree.as_ref())
-            .stdin(Stdio::null())
+            .stdin(pqvcs_cli_core::executable::null_stdin())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         pqvcs_cli_core::env::apply_to_command(&mut command);
@@ -651,30 +656,6 @@ impl Git {
         scrub_environment(&mut command);
         command
     }
-}
-
-/// Seeds the in-process selected-executable cache for the current environment
-/// selection key when warm `config-cache` validation confirms `exe`.
-pub(crate) fn cache_selected_executable(exe: PathBuf) {
-    cache_selected_executable_for_key(ExecutableEnvKey::current(), exe);
-}
-
-/// The Git executable the next lookup would use, resolved like [`Git::find`]
-/// resolves it, without starting the executable. Positive results are cached
-/// per environment selection key for this process.
-#[doc(hidden)]
-pub fn selected_executable() -> Option<PathBuf> {
-    let key = ExecutableEnvKey::current();
-    selected_executable_for_key(&key)
-}
-
-fn selected_executable_for_key(key: &ExecutableEnvKey) -> Option<PathBuf> {
-    if let Some(cached) = cached_selected_executable(key) {
-        return Some(cached);
-    }
-    let resolved = select_executable().map(|path| resolved_path(&path))?;
-    cache_selected_executable_for_key(key.clone(), resolved.clone());
-    Some(resolved)
 }
 
 /// Parses the first three dot-separated numbers after `git version `.
@@ -715,7 +696,7 @@ fn spawn_batch(mut command: Command, name: &str) -> Result<Batch, CliError> {
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(pqvcs_cli_core::executable::null_output());
     let mut child =
         spawn_command(&mut command).map_err(|e| git_error(name, None, e.to_string()))?;
     let Some(stdin) = child.stdin.take() else {
@@ -912,22 +893,7 @@ pub fn resolved_path(path: &Path) -> PathBuf {
         .unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn execute_configured(
-    mut command: Command,
-    args: &[&OsStr],
-    stdin: &[u8],
-) -> Result<Vec<u8>, CliError> {
-    command
-        .stdin(if stdin.is_empty() {
-            Stdio::null()
-        } else {
-            Stdio::piped()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let name = command_name(args);
-    execute(command, &name, stdin)
-}
+mod discovery;
 
 fn digits_only(text: &str) -> Option<u32> {
     (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
@@ -945,8 +911,11 @@ fn digits_prefix(text: &str) -> Option<u32> {
         .flatten()
 }
 
+use self::hooks::execute_configured;
 mod config;
 mod hooks;
+#[cfg(any(test, debug_assertions))]
+pub mod test_hook;
 #[cfg(debug_assertions)]
 #[allow(
     missing_docs,

@@ -67,7 +67,7 @@ fn run_log(dir: &std::path::Path, show_signature: bool, json: bool) -> String {
         follow: false,
         find_renames: None,
         show_signature,
-        paths: vec![],
+        ..LogArgs::default()
     };
     log(&args, &ctx).expect("ord log");
     String::from_utf8(stdout.take_bytes()).expect("utf8")

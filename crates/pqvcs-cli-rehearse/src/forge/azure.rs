@@ -23,9 +23,9 @@ use crate::forge::{
     validate_line_number, validate_list_state, validate_numeric_id, validate_pr_number,
     validate_review_path, validate_thread_id, ChangeRequestSummary, ChangeRequestView, CheckStatus,
     CloseChangeRequest, CreateChangeRequest, EditChangeRequest, ForgeAdapter, ForgeCapabilities,
-    ForgeKind, ForgeStatus, ForgeTarget, ListChangeRequestFilters, MergeRequestOptions,
-    PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest, ResolveThreadRequest, ReviewAction,
-    ReviewFeedback, ReviewRequest, ThreadReplyRequest,
+    ForgeKind, ForgeStatus, ForgeTarget, ListChangeRequestFilters, MergeOutcome,
+    MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest,
+    ResolveThreadRequest, ReviewAction, ReviewFeedback, ReviewRequest, ThreadReplyRequest,
 };
 
 /// Environment variable overriding the `az` executable (used in tests and custom installs).
@@ -324,6 +324,10 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         if let Some(line) = request.line {
             validate_line_number(line)?;
         }
+        for comment in &request.comments {
+            validate_review_path(&comment.path)?;
+            validate_line_number(comment.line)?;
+        }
         if let Some(id) = request.reply_to.as_deref() {
             validate_thread_id(id)?;
         }
@@ -363,16 +367,52 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         if let Some(auth) = Self::native_auth(target) {
             return azure_http::review(target, &auth, request, approval);
         }
-        if let (Some(path), Some(line)) = (request.path.as_deref(), request.line) {
-            let body = request.body.as_deref().unwrap_or_default();
-            let args = build_create_thread_args(target, request.number, Some("-"))?;
-            let _ = self.run_with_stdin(&args, Some(&inline_thread_payload(path, line, body)))?;
+        let comments = request.resolved_comments();
+        if !comments.is_empty() {
+            let total = comments.len();
+            let thread_args = build_create_thread_args(target, request.number, Some("-"))?;
+            for (idx, comment) in comments.iter().enumerate() {
+                self.run_with_stdin(
+                    &thread_args,
+                    Some(&inline_thread_payload(
+                        &comment.path,
+                        comment.line,
+                        &comment.body,
+                    )),
+                )
+                .map_err(|err| {
+                    super::with_partial_review_context(
+                        err,
+                        idx,
+                        total,
+                        &format!("posting inline comment {}", idx.saturating_add(1)),
+                    )
+                })?;
+            }
+            if let Some(body) = request.summary_body().filter(|b| !b.trim().is_empty()) {
+                self.run_with_stdin(&thread_args, Some(&top_level_thread_payload(body)))
+                    .map_err(|err| {
+                        super::with_partial_review_context(
+                            err,
+                            total,
+                            total,
+                            "posting review summary comment",
+                        )
+                    })?;
+            }
             if matches!(
                 request.action,
                 ReviewAction::Approve | ReviewAction::RequestChanges
             ) {
                 let vote_args = build_review_args(target, request)?;
-                let _ = self.run(&vote_args)?;
+                self.run(&vote_args).map_err(|err| {
+                    super::with_partial_review_context(
+                        err,
+                        total,
+                        total,
+                        "submitting review verdict",
+                    )
+                })?;
             }
             return Ok(());
         }
@@ -479,7 +519,7 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         target: &ForgeTarget,
         options: &MergeRequestOptions,
         approval: &pqvcs_cli_runtime::RemoteActionApproval,
-    ) -> Result<(), CliError> {
+    ) -> Result<MergeOutcome, CliError> {
         if let Some(auth) = Self::native_auth(target) {
             return azure_http::merge(target, &auth, options, approval);
         }
@@ -494,7 +534,11 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         }
         let args = build_merge_args(target, options)?;
         let _ = self.run(&args)?;
-        Ok(())
+        if options.auto {
+            Ok(MergeOutcome::AutoMergeScheduled)
+        } else {
+            Ok(MergeOutcome::Merged)
+        }
     }
 
     fn plan_command(

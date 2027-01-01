@@ -19,7 +19,7 @@ use pqvcs_server_proofs::regional_status_proof::{
     RegionalStatusEvent, RegionalStatusProofError, RegionalStatusProofInput,
     VerifiedRegionalStatusProof,
 };
-use pqvcs_server_sim_test_support::test_keys::{load_key_pair, TEST_ONLY_STRICT_UNRELATED_KEY};
+use pqvcs_server_sim_test_support::test_keys::{cached_key_pair, TEST_ONLY_STRICT_UNRELATED_KEY};
 use pqvcs_wire_test_support::rec_codec as e;
 
 const DOMAIN: [u8; 16] = [0x11; 16];
@@ -61,7 +61,7 @@ fn typed(bytes: &[u8]) -> TypedId {
 }
 
 fn generated_header() -> SignedHeader {
-    let pair = load_key_pair(TEST_ONLY_STRICT_UNRELATED_KEY);
+    let pair = cached_key_pair(TEST_ONLY_STRICT_UNRELATED_KEY);
     SignedHeader {
         profile: Profile::Strict,
         algorithm: SIG_ALG.to_vec(),

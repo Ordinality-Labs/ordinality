@@ -28,17 +28,52 @@ pub struct ExtraPendingOp {
 /// colocated Git export) into [`super::execute_transaction_with_hooks`] barriers.
 pub trait CheckoutTxHooks {
     /// Returns `true` if this hook has Barrier 1 work to coalesce into
-    /// `batch.finish_with_same_mount_publish` on Linux same-mount.
+    /// `batch.finish_two_phase_with_same_mount_publish` on Linux same-mount.
     fn has_barrier1_work(&self) -> bool {
         false
     }
 
-    /// Publishes staged Barrier 1 artifacts without an individual fsync,
-    /// immediately before the single Barrier 1 `syncfs(2)` on Linux same-mount.
+    /// Pre-stages any Barrier 1 recovery marker temporary file (such as
+    /// `.ord/git/export-pending.tmp-*`) before Phase 1 `syncfs(2)` on Linux
+    /// same-mount so its payload is durable prior to rename.
     #[cfg(target_os = "linux")]
-    fn publish_barrier1_nosync(&mut self, _repo: &Repo) -> Result<(), CliError> {
+    fn stage_barrier1_marker_linux(&mut self, _repo: &Repo) -> Result<(), CliError> {
         Ok(())
     }
+
+    /// Returns `true` if this hook has staged loose objects to publish after
+    /// Phase 1 `syncfs(2)` and before Phase 2 `syncfs(2)` on Linux same-mount.
+    #[cfg(target_os = "linux")]
+    fn has_barrier1_objects_linux(&self) -> bool {
+        self.has_barrier1_work()
+    }
+
+    /// Returns `true` if this hook has a pre-staged recovery marker to publish
+    /// after Phase 2 `syncfs(2)` on Linux same-mount.
+    #[cfg(target_os = "linux")]
+    fn has_barrier1_marker_linux(&self) -> bool {
+        self.has_barrier1_work()
+    }
+
+    /// Publishes staged Barrier 1 loose objects without an individual fsync,
+    /// after Phase 1 `syncfs(2)` and before Phase 2 `syncfs(2)` on Linux
+    /// same-mount.
+    #[cfg(target_os = "linux")]
+    fn publish_barrier1_objects_linux(&mut self, _repo: &Repo) -> Result<(), CliError> {
+        Ok(())
+    }
+
+    /// Publishes the pre-staged Barrier 1 recovery marker and flushes its
+    /// parent directory, after Phase 2 `syncfs(2)` on Linux same-mount.
+    #[cfg(target_os = "linux")]
+    fn publish_barrier1_marker_linux(&mut self, _repo: &Repo) -> Result<(), CliError> {
+        Ok(())
+    }
+
+    /// Discards any pre-staged Barrier 1 recovery marker temporary file if
+    /// Barrier 1 aborts with an error before publication completes.
+    #[cfg(target_os = "linux")]
+    fn discard_barrier1_marker_linux(&mut self) {}
 
     /// Invoked after Barrier 1's `syncfs(2)` attempt on Linux same-mount.
     /// `used_syncfs` is `true` if `syncfs(2)` succeeded and `false` if it
@@ -83,8 +118,62 @@ pub trait CheckoutTxHooks {
     ) -> Result<(), CliError> {
         Ok(())
     }
+
+    /// Invoked in Step 5 (`finalize_coalesced`) when Barrier 3's
+    /// `syncfs(&ws_dir)` returns `ENOSYS` or `EPERM`, so hooks can flush any
+    /// deferred durability artifacts written during `before_final_syncfs`.
+    #[cfg(target_os = "linux")]
+    fn on_final_syncfs_fallback(&mut self, _repo: &Repo) -> Result<(), CliError> {
+        Ok(())
+    }
 }
 
 pub(super) struct NoopCheckoutTxHooks;
 
 impl CheckoutTxHooks for NoopCheckoutTxHooks {}
+
+/// Runs two-phase Barrier 1 on Linux same-mount when `hooks.has_barrier1_work()`
+/// is true, coordinating pre-staged marker cleanup on error and `ENOSYS`/`EPERM`
+/// fallback.
+#[cfg(target_os = "linux")]
+pub(super) fn finish_hooked_barrier1_linux(
+    repo: &Repo,
+    batch: pqvcs_kernel_store::FsStoreBatch<'_>,
+    mut staged_marker: Option<super::StagedMarker>,
+    hooks: &mut dyn CheckoutTxHooks,
+) -> Result<bool, CliError> {
+    hooks.stage_barrier1_marker_linux(repo)?;
+    let has_phase1_objects = hooks.has_barrier1_objects_linux();
+    let has_phase2_marker = staged_marker.is_some() || hooks.has_barrier1_marker_linux();
+    let finish_result = {
+        let hooks_cell = std::cell::RefCell::new(&mut *hooks);
+        batch.finish_two_phase_with_same_mount_publish::<CliError, _, _>(
+            has_phase1_objects,
+            || hooks_cell.borrow_mut().publish_barrier1_objects_linux(repo),
+            has_phase2_marker,
+            || {
+                if let Some(marker) = staged_marker.as_mut() {
+                    marker.publish_nosync()?;
+                    pqvcs_cli_core::repo::flush_dir(repo.workspace_dir())?;
+                }
+                hooks_cell.borrow_mut().publish_barrier1_marker_linux(repo)
+            },
+        )
+    };
+    let used_syncfs = match finish_result {
+        Ok(used) => used,
+        Err(err) => {
+            hooks.discard_barrier1_marker_linux();
+            return Err(err);
+        }
+    };
+    if !used_syncfs
+        && let Some(marker) = staged_marker
+        && let Err(err) = marker.sync_and_publish(repo)
+    {
+        hooks.discard_barrier1_marker_linux();
+        return Err(err);
+    }
+    hooks.after_barrier1_linux(repo, used_syncfs)?;
+    Ok(used_syncfs)
+}

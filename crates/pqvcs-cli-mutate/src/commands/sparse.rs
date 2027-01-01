@@ -84,10 +84,9 @@ pub struct SparseDisableArgs {}
 fn validate_sparse_paths(paths: &[String]) -> Result<(), CliError> {
     for p in paths {
         if p.is_empty() || p.bytes().any(|b| b == 0) {
-            return Err(KernelError::InvalidParams(
-                "sparse path must be non-empty and contain no NUL bytes",
-            )
-            .into());
+            return Err(CliError::InvalidUsage(
+                "sparse path must be non-empty and contain no NUL bytes".to_owned(),
+            ));
         }
     }
     Ok(())

@@ -15,10 +15,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 #[cfg(test)]
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::fs;
 #[cfg(test)]
 use std::fs::{File, OpenOptions};
-use std::io;
+use std::{fs, io};
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::KeyId;
@@ -45,6 +44,9 @@ mod policy;
 mod promote;
 mod review;
 mod rollback;
+mod summary;
+#[cfg(any(test, debug_assertions))]
+pub mod test_hook;
 mod watch;
 mod workspace_view;
 pub use args::{AgentArgs, AgentListArgs, AgentShowArgs, RunStatus};
@@ -62,10 +64,10 @@ use close::{end_run, finalize_after_child_exit};
 use compare::agent_compare;
 use list::{format_duration, style_run_status};
 use metadata::{
-    exit_code_for_metadata, format_run_status_label, read_run_metadata, write_metadata_json,
-    write_metadata_lines, write_run_metadata, write_sandbox_metadata_lines, RunMetadata,
+    exit_code_for_metadata, format_run_status_label, read_run_metadata, write_metadata_lines,
+    write_run_metadata, write_sandbox_metadata_lines, RunMetadata,
 };
-use policy::{agent_policy, check_args, resolve_agent_policy, CliPolicyOverrides};
+use policy::{agent_policy, check_args, cli_policy_overrides, resolve_agent_policy};
 pub(crate) use pqvcs_cli_engine::commands::agent_scope as scope;
 use promote::agent_promote;
 use review::agent_review;
@@ -80,7 +82,8 @@ pub(crate) use workspace_view::changed_by_run_with_cache;
 use workspace_view::view_root_tree_cached;
 pub use {
     checkpoint::{
-        read_run_checkpoints, AgentCheckpointArgs, AgentCheckpointCommand, CheckpointEntry,
+        encode_checkpoints, read_run_checkpoints, AgentCheckpointArgs, AgentCheckpointCommand,
+        CheckpointEntry,
     },
     close::AgentCloseArgs,
     compare::AgentCompareArgs,
@@ -97,8 +100,8 @@ use super::save::paths_for_repo;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::helpers::{corrupt, write_warning};
-use crate::json::{self, JsonObject, JsonSink};
+use crate::helpers::corrupt;
+use crate::json;
 use crate::keys::{
     device_signer_verified, ensure_key_store_outside_repo, publish_delegation, Signer,
     VerifiedKeyStore,
@@ -163,8 +166,11 @@ pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
         Ok(())
     } else {
         // Every key-holding value and the active lock were dropped when
-        // `run_agent` returned. Exit directly so the exact child status is
-        // preserved; `main` would otherwise map every error to 1.
+        // `run_agent` returned. Flush standard streams and exit directly so
+        // the exact child status is preserved; `main` would otherwise map
+        // every error to 1.
+        let _ = io::Write::flush(&mut io::stdout());
+        let _ = io::Write::flush(&mut io::stderr());
         std::process::exit(status)
     }
 }
@@ -191,7 +197,7 @@ fn run_agent(
     }
     let caller_repo = ctx.open_repo(LockMode::Write)?;
     let layered = LayeredPreferences::load(Some(caller_repo.dir()))?;
-    let policy = resolve_agent_policy(&layered, &CliPolicyOverrides::from_args(args))?;
+    let policy = resolve_agent_policy(&layered, &cli_policy_overrides(args))?;
     let sb_policy = &policy.sandbox_policy;
     let sandbox_backend =
         crate::sandbox::probe_sandbox_backend(sb_policy.sandbox, sb_policy.network)?;
@@ -317,6 +323,22 @@ fn run_agent(
         None,
     )?;
 
+    if let Some(run_id_file) = args.run_id_file.as_deref()
+        && let Err(err) = summary::write_run_id_file(ctx, run_id_file, &run)
+    {
+        summary::cleanup_after_run_id_file_error(
+            ctx,
+            repo,
+            idx,
+            device,
+            &agent,
+            active,
+            expiry,
+            isolated_workspace.as_ref(),
+        );
+        return Err(err);
+    }
+
     // Step 5. The repository lock is held through the spawn attempt, so a
     // command that never started can end its run before any other writer
     // sees it open, and is dropped while the child runs; `active` and the
@@ -327,7 +349,14 @@ fn run_agent(
         .as_ref()
         .map(|(_, root)| root.as_path())
         .or_else(|| ctx.child_dir());
-    let mut child = match isolated::spawn_child(
+    let mut active = Some(active);
+    let (wait_outcome, signal_guard) = isolated::run_child_and_wait(
+        ctx,
+        repo,
+        idx,
+        device,
+        &agent,
+        &mut active,
         &resolved,
         operands,
         &run,
@@ -336,52 +365,13 @@ fn run_agent(
         dir,
         &sandbox_config,
         sandbox_backend,
-    ) {
-        Ok(child) => {
-            drop(device);
-            child
-        }
-        Err(launch) => {
-            if SystemClock.now() < expiry {
-                match end_unlaunched_run(&repo, &mut idx, &agent) {
-                    Ok(()) => {}
-                    Err(CliError::AgentWindow) => delegation_expired(None),
-                    Err(e) => write_warning(&format!("could not end the agent run: {e}")),
-                }
-            } else {
-                delegation_expired(None);
-            }
-            drop(agent);
-            drop(active);
-            drop(idx);
-            drop(repo);
-            isolated::cleanup_isolated_workspace_on_launch_error(
-                ctx,
-                &device,
-                isolated_workspace.as_ref(),
-            );
-            drop(device);
-            return Err(launch);
-        }
-    };
-    drop(idx);
-    drop(repo);
-    let signal_guard = if install_signal_guard {
-        match crate::signal::SignalGuard::install(child.id()) {
-            Ok(guard) => Some(guard),
-            Err(err) => {
-                write_warning(&format!("could not install signal handler: {err}"));
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let wait_outcome =
-        crate::signal::wait_for_agent_child(&mut child, budget, policy.timeout, program)?;
-    if let Some(guard) = &signal_guard {
-        guard.clear_child();
-    }
+        expiry,
+        isolated_workspace.as_ref(),
+        install_signal_guard,
+        budget,
+        policy.timeout,
+        program,
+    )?;
     if wait_outcome.timed_out {
         run_metadata.timed_out = true;
         run_metadata.timeout_ms = wait_outcome.limit_ms;
@@ -410,16 +400,22 @@ fn run_agent(
 
     drop(agent);
     drop(active);
-    drop(repo);
-    drop(signal_guard);
 
-    resolve_child_exit_after_end(
+    let exit_result = resolve_child_exit_after_end(
         end_result,
         child_exit_code,
         exit_status,
         args.allow_expired_exit,
         wait_outcome.timeout_error(),
-    )
+    );
+    if exit_result.is_ok() {
+        summary::emit_run_completion(ctx, &repo, &run, isolated_workspace.as_ref())?;
+    }
+
+    drop(repo);
+    drop(signal_guard);
+
+    exit_result
 }
 
 /// The writing-command preparation needed at `ord agent` start. Pending and
@@ -469,26 +465,7 @@ fn current_view(repo: &Repo, idx: &OpIndex) -> Result<View, CliError> {
 /// Maximum file size (in bytes) for computing line-level diffstats in `agent show`.
 const MAX_DIFFSTAT_BYTES: u64 = 1 << 20;
 
-/// Metadata summary for one recorded agent run.
-#[derive(Debug, PartialEq, Eq)]
-struct RunSummary {
-    run_id: String,
-    workload: Option<Vec<u8>>,
-    status: RunStatus,
-    started_at: u64,
-    ended_at: Option<u64>,
-    duration_secs: Option<u64>,
-    start_op: ObjectId,
-    end_op: Option<ObjectId>,
-    operations: u64,
-    undone: bool,
-    description: Option<String>,
-    command: Option<Vec<String>>,
-    exit_code: Option<i32>,
-    sandbox_mode: Option<String>,
-    sandbox_backend: Option<String>,
-    network_policy: Option<String>,
-}
+use summary::RunSummary;
 
 /// Net file-level action for a path touched during an agent run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1057,30 +1034,7 @@ fn style_file_action(action: FileAction, style: crate::term::Style) -> String {
     }
 }
 
-fn write_run_summary_fields<S: JsonSink>(obj: &mut JsonObject<'_, S>, summary: &RunSummary) {
-    let workload = summary.workload.as_deref().map(crate::display::escape_cow);
-    let ended_at = summary.ended_at.map(super::log::format_time);
-    let end_op = summary.end_op.as_ref().map(ObjectId::render);
-    obj.field_str("run_id", &summary.run_id);
-    obj.field_opt_str("workload", workload.as_deref());
-    obj.field_str("status", summary.status.as_str());
-    obj.field_str("started_at", &super::log::format_time(summary.started_at));
-    obj.field_opt_str("ended_at", ended_at.as_deref());
-    obj.field_str("start_op", &summary.start_op.render());
-    obj.field_opt_str("end_op", end_op.as_deref());
-    obj.field_u64("operations", summary.operations);
-    obj.field_bool("undone", summary.undone);
-    obj.field_opt_u64("duration_secs", summary.duration_secs);
-    write_metadata_json(
-        obj,
-        summary.description.as_deref(),
-        summary.command.as_deref(),
-        summary.exit_code,
-    );
-    obj.field_opt_str("sandbox", summary.sandbox_mode.as_deref());
-    obj.field_opt_str("sandbox_backend", summary.sandbox_backend.as_deref());
-    obj.field_opt_str("network", summary.network_policy.as_deref());
-}
+use summary::write_run_summary_fields;
 
 fn run_is_undone(idx: &OpIndex, start_op: &ObjectId) -> bool {
     idx.ops().iter().any(|op| {

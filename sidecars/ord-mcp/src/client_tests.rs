@@ -1,6 +1,10 @@
 use std::path::PathBuf;
 
-use crate::client::{parse_envelope, OrdClient, ENVELOPE_SCHEMA};
+use serde_json::json;
+
+use crate::client::{
+    parse_envelope, CliEnvelope, EnvelopeError, OrdClient, OrdSuccess, ENVELOPE_SCHEMA,
+};
 
 #[test]
 fn parses_success_envelope() {
@@ -59,4 +63,62 @@ fn with_repo_dir_overrides_directory_and_preserves_client_settings() {
     assert!(debug_str.contains("[REDACTED]"));
     assert!(debug_str.contains("4096"));
     assert!(!debug_str.contains("secret-key"));
+}
+
+#[test]
+fn envelope_error_round_trips_with_and_without_hint() {
+    let without_hint = EnvelopeError {
+        kind: "not_found".to_owned(),
+        message: "revision not found".to_owned(),
+        hint: None,
+    };
+    let val = serde_json::to_value(&without_hint).expect("serialize without hint");
+    assert!(val.get("hint").is_none());
+    let parsed: EnvelopeError = serde_json::from_value(val).expect("deserialize without hint");
+    assert_eq!(parsed, without_hint);
+
+    let with_hint = EnvelopeError {
+        kind: "lock_busy".to_owned(),
+        message: "lock held".to_owned(),
+        hint: Some("retry later".to_owned()),
+    };
+    let val_hint = serde_json::to_value(&with_hint).expect("serialize with hint");
+    assert_eq!(val_hint["hint"], "retry later");
+    let parsed_hint: EnvelopeError =
+        serde_json::from_value(val_hint).expect("deserialize with hint");
+    assert_eq!(parsed_hint, with_hint);
+}
+
+#[test]
+fn cli_envelope_and_ord_success_round_trip() {
+    let success = OrdSuccess {
+        schema: ENVELOPE_SCHEMA,
+        command: "log".to_owned(),
+        ok: true,
+        data: json!({"entries": [1, 2]}),
+    };
+    let serialized = serde_json::to_string(&success).expect("serialize OrdSuccess");
+    let env: CliEnvelope = serde_json::from_str(&serialized).expect("deserialize CliEnvelope");
+    assert_eq!(env.schema, ENVELOPE_SCHEMA);
+    assert_eq!(env.command, "log");
+    assert!(env.ok);
+    assert_eq!(env.data, Some(json!({"entries": [1, 2]})));
+    assert_eq!(env.error, None);
+
+    let err_env: CliEnvelope = serde_json::from_str(
+        r#"{"schema":"ordinality.cli.v1","command":"diff","ok":false,"error":{"kind":"bad_rev","message":"unknown rev"},"extra":true}"#,
+    )
+    .expect("deserialize error CliEnvelope");
+    assert_eq!(err_env.schema, ENVELOPE_SCHEMA);
+    assert_eq!(err_env.command, "diff");
+    assert!(!err_env.ok);
+    assert_eq!(err_env.data, None);
+    assert_eq!(
+        err_env.error,
+        Some(EnvelopeError {
+            kind: "bad_rev".to_owned(),
+            message: "unknown rev".to_owned(),
+            hint: None,
+        })
+    );
 }

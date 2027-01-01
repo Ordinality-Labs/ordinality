@@ -469,3 +469,33 @@ fn format_save_confirmation_with_replay_renders_descendants_branches_and_conflic
     assert!(colored.contains("moved branch feat-b"));
     assert!(colored.contains("shared.txt (in aabbccddeeff)"));
 }
+
+#[test]
+fn save_and_dry_run_reject_no_rebase_without_amend_as_invalid_usage() {
+    use std::io::Cursor;
+
+    let f = crate::ops::test_support::fixture();
+    let ctx = RunContext::resolve_from(f.repo.root(), &[], None).unwrap();
+    let key_store = KeyStore::file(f.repo.root().join(".test-keys"));
+    let args = SaveArgs {
+        no_rebase: true,
+        amend: false,
+        ..SaveArgs::default()
+    };
+
+    let mut input = Cursor::new(Vec::<u8>::new());
+    let err = save_with_terminal_and_input(&args, &ctx, &key_store, false, &mut input).unwrap_err();
+    assert!(
+        matches!(err, CliError::InvalidUsage(ref msg) if msg == "--no-rebase requires --amend"),
+        "expected InvalidUsage from save, got {err:?}"
+    );
+    assert_eq!(err.stable_kind(), "invalid_usage");
+
+    let mut dry_input = Cursor::new(Vec::<u8>::new());
+    let dry_err = dry_run::save_dry_run(&args, &ctx, &mut dry_input).unwrap_err();
+    assert!(
+        matches!(dry_err, CliError::InvalidUsage(ref msg) if msg == "--no-rebase requires --amend"),
+        "expected InvalidUsage from save_dry_run, got {dry_err:?}"
+    );
+    assert_eq!(dry_err.stable_kind(), "invalid_usage");
+}

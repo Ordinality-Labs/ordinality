@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import shutil
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 try:
@@ -17,6 +19,9 @@ try:
         NOOP_UNITTEST_FAIL_STUB,
         NOOP_UNITTEST_STUB,
         POSIX_SHIM_STUB_MARKER,
+        ROOT,
+        copy_hook_support_into,
+        git,
         posix_arg_log_stub,
         posix_exit_stub,
         python3_noop_shim_script,
@@ -24,12 +29,16 @@ try:
         write_executable,
         write_text,
     )
+    from scripts.automation.githooks_warm_python import get_warm_python_dispatcher
 except ModuleNotFoundError:
     from githooks_test_support import (
         NOOP_STUB_MARKER,
         NOOP_UNITTEST_FAIL_STUB,
         NOOP_UNITTEST_STUB,
         POSIX_SHIM_STUB_MARKER,
+        ROOT,
+        copy_hook_support_into,
+        git,
         posix_arg_log_stub,
         posix_exit_stub,
         python3_noop_shim_script,
@@ -37,6 +46,7 @@ except ModuleNotFoundError:
         write_executable,
         write_text,
     )
+    from githooks_warm_python import get_warm_python_dispatcher
 
 
 class PosixShimLauncherMixin:
@@ -181,3 +191,133 @@ class PosixShimLauncherMixin:
                 self.assertEqual(res_c.stderr.strip(), "combo-err")
                 self.assertEqual(json.loads(c_args.read_text(encoding="utf-8").strip()), ["--flag", 'a "b"'])
                 self.assertEqual(c_vars.read_text(encoding="utf-8").strip(), "idx:val/with space")
+
+    @unittest.skipIf(os.name == "nt", "warm python prefork dispatcher is POSIX-only")
+    def test_warm_python_dispatcher_routes_canonical_scripts_and_falls_back_on_edits(self):
+        bash_bin = shutil.which("bash")
+        self.assertIsNotNone(bash_bin, "bash is required to test warm python dispatch")
+        warm_info = get_warm_python_dispatcher()
+        self.assertIsNotNone(warm_info)
+        addr, token, tmpdir = warm_info
+
+        with tempfile.TemporaryDirectory() as temp:
+            tmp_root = Path(temp)
+            fake_python = tmp_root / "fake_python"
+            write_executable(fake_python, "#!/bin/sh\nprintf 'FELL_THROUGH:%s\\n' \"$*\"\nexit 99\n")
+            shim = tmp_root / "python3"
+            shim_content = python3_noop_shim_script().replace(
+                shell_path(sys.executable),
+                shell_path(fake_python),
+            )
+            write_executable(shim, shim_content)
+
+            repo = tmp_root / "repo"
+            repo.mkdir()
+            git(repo, "init")
+            git(repo, "config", "user.name", "Warm Test")
+            git(repo, "config", "user.email", "12345+warm-test@users.noreply.github.com")
+            copy_hook_support_into(repo, real_naming_guard=True)
+            write_text(repo / "docs" / "clean.md", "clean .ord doc\n")
+            git(repo, "add", "docs/clean.md")
+
+            warm_env = dict(
+                os.environ,
+                ORD_WARM_PYTHON_ADDR=addr,
+                ORD_WARM_PYTHON_TOKEN=token,
+                ORD_WARM_PYTHON_TMPDIR=tmpdir,
+            )
+
+            def run_warm(*args: str, cwd: Path = repo, env: dict[str, str] = warm_env) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    [bash_bin, str(shim), *args],
+                    cwd=cwd,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+
+            # 1. Canonical naming-guard.py dispatches warm without hitting fake_python.
+            ok_res = run_warm("scripts/naming-guard.py", "--staged")
+            self.assertEqual(ok_res.returncode, 0, ok_res.stdout + ok_res.stderr)
+            self.assertIn("Naming guard passed", ok_res.stdout)
+            self.assertNotIn("FELL_THROUGH", ok_res.stdout)
+
+            # 2. Invalid auth token returns FALLBACK and hits fake_python.
+            bad_tok_env = dict(warm_env, ORD_WARM_PYTHON_TOKEN="wrong-token")
+            bad_tok = run_warm("scripts/naming-guard.py", "--staged", env=bad_tok_env)
+            self.assertEqual(bad_tok.returncode, 99)
+            self.assertIn("FELL_THROUGH:scripts/naming-guard.py --staged", bad_tok.stdout)
+
+            # 3. -m py_compile and -m zipfile dispatch warm with separated stdout/stderr and exit codes.
+            good_py = repo / "ok_mod.py"
+            bad_py = repo / "bad_mod.py"
+            write_text(good_py, "X = 1\n")
+            write_text(bad_py, "def broken(:\n")
+            self.assertEqual(run_warm("-m", "py_compile", str(good_py)).returncode, 0)
+            bad_compile = run_warm("-m", "py_compile", str(bad_py))
+            self.assertEqual(bad_compile.returncode, 1)
+            self.assertNotIn("FELL_THROUGH", bad_compile.stdout)
+            self.assertTrue(bad_compile.stderr.strip())
+
+            sample_zip = repo / "sample.zip"
+            with zipfile.ZipFile(sample_zip, "w") as zf:
+                zf.writestr("hello.txt", "world\n")
+            zip_res = run_warm("-m", "zipfile", "-t", str(sample_zip))
+            self.assertEqual(zip_res.returncode, 0, zip_res.stdout + zip_res.stderr)
+            self.assertNotIn("FELL_THROUGH", zip_res.stdout)
+
+            # 4. Concurrent warm requests preserve separated stdout/stderr and exact exit codes.
+            def run_concurrent(idx: int) -> tuple[int, str, str]:
+                if idx % 2 == 0:
+                    proc = run_warm("scripts/naming-guard.py", "--staged")
+                else:
+                    proc = run_warm("-m", "py_compile", str(bad_py))
+                return proc.returncode, proc.stdout, proc.stderr
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                results = list(pool.map(run_concurrent, range(4)))
+            for idx, (rc, out, err) in enumerate(results):
+                if idx % 2 == 0:
+                    self.assertEqual(rc, 0, out + err)
+                    self.assertIn("Naming guard passed", out)
+                    self.assertEqual(err, "")
+                else:
+                    self.assertEqual(rc, 1, out + err)
+                    self.assertEqual(out, "")
+                    self.assertTrue(err.strip())
+
+            # 5. Modifying companion module triggers SHA-256 mismatch and falls back to cold python3.
+            impl_path = repo / "scripts" / "naming_guard.py"
+            impl_orig = impl_path.read_text(encoding="utf-8")
+            write_text(impl_path, impl_orig + "\n# modified companion\n")
+            comp_fb = run_warm("scripts/naming-guard.py", "--staged")
+            self.assertEqual(comp_fb.returncode, 99)
+            self.assertIn("FELL_THROUGH:scripts/naming-guard.py --staged", comp_fb.stdout)
+
+            # 6. Modifying wrapper script triggers SHA-256 mismatch and falls back to cold python3.
+            write_text(impl_path, impl_orig)
+            write_text(repo / "scripts" / "naming-guard.py", "# edited wrapper\nraise SystemExit(0)\n")
+            wrap_fb = run_warm("scripts/naming-guard.py", "--staged")
+            self.assertEqual(wrap_fb.returncode, 99)
+            self.assertIn("FELL_THROUGH:scripts/naming-guard.py --staged", wrap_fb.stdout)
+
+    def test_hook_env_injects_ci_scope_helper_by_default_and_respects_override(self):
+        try:
+            from scripts.automation.githooks_test_support import GitHooksTestBase
+        except ModuleNotFoundError:
+            from githooks_test_support import GitHooksTestBase
+
+        with tempfile.TemporaryDirectory() as temp:
+            tmp_root = Path(temp)
+            bin_dir = tmp_root / "helper_env_bin"
+            bin_dir.mkdir(exist_ok=True)
+            dummy = GitHooksTestBase()
+            dummy.tmp_root = tmp_root
+            default_env = dummy.hook_env(bin_dir)
+            self.assertTrue(default_env.get("CI_SCOPE_HELPER_ADDR", "").startswith("127.0.0.1:"))
+            self.assertTrue(default_env.get("CI_SCOPE_HELPER_TOKEN", ""))
+
+            override_env = dummy.hook_env(bin_dir, CI_SCOPE_HELPER_ADDR="", CI_SCOPE_HELPER_TOKEN="")
+            self.assertEqual(override_env["CI_SCOPE_HELPER_ADDR"], "")
+            self.assertEqual(override_env["CI_SCOPE_HELPER_TOKEN"], "")
+        _ = ROOT

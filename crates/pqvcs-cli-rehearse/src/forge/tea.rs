@@ -13,9 +13,9 @@ use crate::forge::{
     validate_label_name, validate_list_state, validate_milestone, validate_pr_number,
     ChangeRequestSummary, ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest,
     EditChangeRequest, ForgeAdapter, ForgeCapabilities, ForgeKind, ForgeStatus, ForgeTarget,
-    ListChangeRequestFilters, MergeMethod, MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest,
-    ReopenChangeRequest, ResolveThreadRequest, ReviewAction, ReviewFeedback, ReviewRequest,
-    SummaryFilterOptions, ThreadReplyRequest,
+    ListChangeRequestFilters, MergeMethod, MergeOutcome, MergeRequestOptions, PlannedForgeOp,
+    ReadyChangeRequest, ReopenChangeRequest, ResolveThreadRequest, ReviewAction, ReviewFeedback,
+    ReviewRequest, SummaryFilterOptions, ThreadReplyRequest,
 };
 
 /// Environment variable overriding the `tea` executable (used in tests and custom installs).
@@ -304,7 +304,7 @@ impl ForgeAdapter for TeaAdapter {
         }
         target.validate()?;
         validate_pr_number(request.number)?;
-        if request.path.is_some() || request.line.is_some() {
+        if request.has_inline_comments() {
             return Err(self.cli_fallback_unsupported("inline review comments"));
         }
         if request.reply_to.is_some() || request.resolve.is_some() || request.unresolve.is_some() {
@@ -370,7 +370,7 @@ impl ForgeAdapter for TeaAdapter {
         target: &ForgeTarget,
         options: &MergeRequestOptions,
         approval: &pqvcs_cli_runtime::RemoteActionApproval,
-    ) -> Result<(), CliError> {
+    ) -> Result<MergeOutcome, CliError> {
         if let Some(auth) = self.native_auth(target) {
             return gitea_http::merge(self.kind, target, &auth, options, approval);
         }
@@ -385,7 +385,7 @@ impl ForgeAdapter for TeaAdapter {
         }
         let args = build_merge_args(target, options);
         let _ = self.run(&args)?;
-        Ok(())
+        Ok(MergeOutcome::Merged)
     }
 
     fn plan_command(
@@ -416,8 +416,7 @@ impl ForgeAdapter for TeaAdapter {
                 ]);
             }
             PlannedForgeOp::Review(req) => {
-                if req.path.is_some()
-                    || req.line.is_some()
+                if req.has_inline_comments()
                     || req.reply_to.is_some()
                     || req.resolve.is_some()
                     || req.unresolve.is_some()

@@ -1,6 +1,6 @@
 import * as path from "node:path";
 import type * as vscode from "vscode";
-import { OrdClient } from "./ordClient";
+import { OrdClient, OrdClientError } from "./ordClient";
 import { REV_SCHEME } from "./providers";
 import {
   OrdinalityScmHistoryProvider,
@@ -22,6 +22,30 @@ function toPosixRelPath(repoRoot: string, fsPath: string): string {
   return path.relative(repoRoot, fsPath).split(path.sep).join("/");
 }
 
+function isAbortError(err: unknown): boolean {
+  if (err instanceof OrdClientError && err.kind === "cancelled") {
+    return true;
+  }
+  if (err && typeof err === "object") {
+    const candidate = err as { name?: unknown; code?: unknown };
+    if (candidate.name === "AbortError" || candidate.code === "ABORT_ERR") {
+      return true;
+    }
+  }
+  return false;
+}
+
+function formatStatusErrorSummary(err: unknown): string {
+  const raw =
+    err instanceof OrdClientError
+      ? err.formatForUser()
+      : err instanceof Error
+        ? err.message
+        : String(err);
+  const singleLine = raw.replace(/\s+/g, " ").trim();
+  return singleLine || "Unknown error";
+}
+
 export class OrdinalityScmProvider
   implements vscode.QuickDiffProvider, vscode.Disposable
 {
@@ -39,6 +63,7 @@ export class OrdinalityScmProvider
   ) => void;
   private readonly disposables: vscode.Disposable[] = [];
   private readonly inflightControllers = new Set<AbortController>();
+  private refreshSeq = 0;
   private refreshTimer?: NodeJS.Timeout;
   private pendingRepoStateChange = false;
   private disposed = false;
@@ -176,6 +201,9 @@ export class OrdinalityScmProvider
     if (this.disposed) {
       return;
     }
+    const seq = ++this.refreshSeq;
+    this.abortInflightRefreshes();
+
     const client = this.getClient();
     if (!client) {
       this.changesGroup.resourceStates = [];
@@ -189,7 +217,11 @@ export class OrdinalityScmProvider
     this.inflightControllers.add(controller);
     try {
       const status = await client.status({ signal: controller.signal });
-      if (this.disposed || controller.signal.aborted) {
+      if (
+        this.disposed ||
+        controller.signal.aborted ||
+        seq !== this.refreshSeq
+      ) {
         return;
       }
       this.changesGroup.resourceStates = status.changes.map((c) =>
@@ -232,11 +264,41 @@ export class OrdinalityScmProvider
       this.sourceControl.statusBarCommands = statusBarCommands;
       this.historyProvider.refresh();
       this.onStatusUpdated?.(this.repoRoot, status);
-    } catch {
-      // Errors are surfaced via the Ordinality Status view and command notifications.
+    } catch (err: unknown) {
+      if (
+        this.disposed ||
+        controller.signal.aborted ||
+        seq !== this.refreshSeq ||
+        isAbortError(err)
+      ) {
+        return;
+      }
+      this.changesGroup.resourceStates = [];
+      this.conflictsGroup.resourceStates = [];
+      this.sourceControl.count = 0;
+      this.sourceControl.statusBarCommands = [
+        this.buildStatusErrorCommand(err),
+      ];
+      this.onStatusUpdated?.(this.repoRoot, undefined);
     } finally {
       this.inflightControllers.delete(controller);
     }
+  }
+
+  private abortInflightRefreshes(): void {
+    for (const controller of this.inflightControllers) {
+      controller.abort();
+    }
+    this.inflightControllers.clear();
+  }
+
+  private buildStatusErrorCommand(err: unknown): vscode.Command {
+    const summary = formatStatusErrorSummary(err);
+    return {
+      command: "ordinality.refresh",
+      title: "$(error) Ordinality: Error",
+      tooltip: `Ordinality status failed: ${summary} — click to retry refresh`,
+    };
   }
 
   private toChangeState(change: StatusChange): vscode.SourceControlResourceState {
@@ -276,11 +338,9 @@ export class OrdinalityScmProvider
 
   public dispose(): void {
     this.disposed = true;
+    this.refreshSeq += 1;
     this.pendingRepoStateChange = false;
-    for (const controller of this.inflightControllers) {
-      controller.abort();
-    }
-    this.inflightControllers.clear();
+    this.abortInflightRefreshes();
     if (this.refreshTimer) {
       clearTimeout(this.refreshTimer);
       this.refreshTimer = undefined;

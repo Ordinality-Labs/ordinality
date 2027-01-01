@@ -237,8 +237,24 @@ mod unix_pr_multi_forge_stack_tests {
         );
         assert!(stdout(&diff).contains("src/lib.rs"), "{}", stdout(&diff));
 
-        // 3. Stack merge executes bottom-to-top, retargets child PR #51, and completes both.
-        let merge = run_ord_with_env(&ord, &["pr", "merge", "--stack", "--squash", "--json"], &[]);
+        // 3. Stack merge executes bottom-to-top, restacks against local bare origin, retargets
+        //    child PR #51, and completes both.
+        rewrite_origin_url(&ord.work(), _bare.as_path());
+        let merge = run_ord_with_env(
+            &ord,
+            &[
+                "pr",
+                "merge",
+                "--forge",
+                "azure-devops",
+                "--repo",
+                "acme/proj/widgets",
+                "--stack",
+                "--squash",
+                "--json",
+            ],
+            &[],
+        );
         assert!(
             merge.status.success(),
             "stderr={}",

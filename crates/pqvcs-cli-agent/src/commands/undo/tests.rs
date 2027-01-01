@@ -320,7 +320,11 @@ fn undo_and_redo_args_accept_stat_and_patch_across_modes() {
 
     impl clap::Args for UndoCli {
         fn augment_args(cmd: clap::Command) -> clap::Command {
-            <UndoArgs as clap::Args>::augment_args(cmd)
+            <UndoArgs as clap::Args>::augment_args(cmd).arg(
+                pqvcs_cli_runtime::cli_args::flag("json")
+                    .long("json")
+                    .global(true),
+            )
         }
 
         fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
@@ -418,6 +422,79 @@ fn undo_and_redo_args_accept_stat_and_patch_across_modes() {
             .unwrap_or_else(|e| panic!("failed to parse {argv:?}: {e}"));
         assert_eq!(parsed.args.stat, *expect_stat, "argv={argv:?}");
         assert_eq!(parsed.args.patch, *expect_patch, "argv={argv:?}");
+    }
+
+    // Selective modes accept -i/--interactive, repeatable --hunks, and path/exclude filters.
+    let valid_selective: &[&[&str]] = &[
+        &["undo", "--revision", "@-", "-i"],
+        &["undo", "--run", "deadbeef", "--interactive"],
+        &["undo", "--op", "abcd", "--selective", "-i"],
+        &[
+            "undo",
+            "--revision",
+            "@-",
+            "--hunks",
+            "src/lib.rs:1,3",
+            "--hunks",
+            "README.md:1",
+            "--dry-run",
+            "-p",
+        ],
+        &[
+            "undo", "--run", "deadbeef", "--hunks", "a.txt:2", "--yes", "--json",
+        ],
+        &[
+            "undo",
+            "--op",
+            "abcd",
+            "--selective",
+            "--hunks",
+            "src/lib.rs:1,3",
+            "--yes",
+            "--json",
+        ],
+        &[
+            "undo",
+            "--op",
+            "abcd",
+            "--selective",
+            "--exclude",
+            "keep.txt",
+            "src/",
+        ],
+    ];
+    for argv in valid_selective {
+        let parsed = UndoCli::try_parse_from(*argv)
+            .unwrap_or_else(|e| panic!("expected valid selective argv {argv:?}: {e}"));
+        if argv.contains(&"-i") || argv.contains(&"--interactive") {
+            assert!(parsed.args.interactive, "argv={argv:?}");
+        }
+        if argv.contains(&"--hunks") {
+            assert!(!parsed.args.hunks.is_empty(), "argv={argv:?}");
+        }
+    }
+
+    // Invalid flag combinations must be rejected by clap.
+    let invalid: &[&[&str]] = &[
+        &["undo", "-i"],
+        &["undo", "--op", "abcd", "-i"],
+        &["undo", "--hunks", "a.txt:1"],
+        &["undo", "--op", "abcd", "--hunks", "a.txt:1"],
+        &["undo", "a.txt"],
+        &["undo", "--exclude", "a.txt"],
+        &["undo", "--op", "abcd", "a.txt"],
+        &["undo", "--op", "abcd", "--exclude", "a.txt"],
+        &["undo", "--revision", "@-", "-i", "--hunks", "a.txt:1"],
+        &["undo", "--revision", "@-", "-i", "--dry-run"],
+        &["undo", "--revision", "@-", "-i", "--json"],
+        &["undo", "--run", "deadbeef", "-i", "--dry-run"],
+        &["undo", "--op", "abcd", "--selective", "-i", "--json"],
+    ];
+    for argv in invalid {
+        assert!(
+            UndoCli::try_parse_from(*argv).is_err(),
+            "expected clap to reject {argv:?}"
+        );
     }
 
     let redo_cases: &[(&[&str], bool, bool)] = &[

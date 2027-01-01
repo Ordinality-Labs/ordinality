@@ -91,7 +91,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         build_body = _job_body(workflow_text, "windows_pr_core_build")
         self.assertIn("needs: [scope]", build_body)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.windows_pr_core == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')",
             build_body,
         )
         self.assertIn("uses: ./actions/setup-rust-toolchain", build_body)
@@ -125,7 +125,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertIn("name: check (windows pr core shard ${{ matrix.shard }}/6)", shard_body)
         self.assertIn("needs: [scope, windows_pr_core_build]", shard_body)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.windows_pr_core == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')",
             shard_body,
         )
         self.assertIn("shard: [1, 2, 3, 4, 5, 6]", shard_body)
@@ -279,9 +279,9 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             matching_overrides("pqvcs-cli", "prop_undo_revision::case", "test-group"),
             ["windows-ord-property"],
         )
-        # Slow Git property suites prop_git_agent and prop_git_drift are promoted to
-        # priority 100 while staying bounded in windows-subprocess-heavy.
-        for mod in ("prop_git_agent", "prop_git_drift"):
+        # Slow Git property suites prop_git_agent, prop_git_drift, and prop_git_smudge are promoted
+        # to priority 100 while staying bounded in windows-subprocess-heavy.
+        for mod in ("prop_git_agent", "prop_git_drift", "prop_git_smudge"):
             self.assertEqual(
                 matching_overrides("pqvcs-cli", f"{mod}::case", "priority"),
                 [100],
@@ -291,6 +291,21 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
                 matching_overrides("pqvcs-cli", f"{mod}::case", "test-group"),
                 ["windows-subprocess-heavy"],
                 f"expected windows-subprocess-heavy test-group for pqvcs-cli::{mod}",
+            )
+
+        # prop_git_agent is promoted to priority 100 in both [profile.default] and [profile.ci].
+        for profile_name in ("default", "ci"):
+            profile_priorities: list[object] = []
+            for ov in parsed["profile"][profile_name]["overrides"]:
+                if "priority" not in ov:
+                    continue
+                m = filter_re.match(ov["filter"])
+                if m is not None and m.group(1) == "pqvcs-cli" and re.search(m.group(2), "prop_git_agent::case"):
+                    profile_priorities.append(ov["priority"])
+            self.assertEqual(
+                profile_priorities,
+                [100],
+                f"expected priority 100 override for pqvcs-cli::prop_git_agent in [profile.{profile_name}]",
             )
         self.assertEqual(
             matching_overrides("pqvcs-cli", "backend_prop_no_panic::case", "test-group"),
@@ -371,15 +386,20 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             ("pqvcs-cli", "cli_git_stale_gating::case"),
             ("pqvcs-cli", "cli_rehearse_workspace_merge::case"),
             ("pqvcs-cli", "m8_protected::case"),
-            ("pqvcs-cli-wc", "wc::scan::replay::tests::case"),
+            ("pqvcs-cli-wc", "wc::scan::tests::replay::case"),
             ("pqvcs-cli-wc", "wc::scan::tests::parallel::case"),
             ("pqvcs-cli-mutate", "commands::edit::tests::case"),
+            ("pqvcs-cli-mutate", "commands::sparse::tests::case"),
             ("pqvcs-cli-inspect", "commands::log::git_tests::case"),
             ("pqvcs-cli-inspect", "commands::log::git_tests::v3_cache_tests::case"),
+            ("pqvcs-cli-inspect", "commands::log::template::immutable_tests::case"),
             ("pqvcs-cli-core", "wc::tree::diff_budget_tests::case"),
             ("pqvcs-cli", "cli_monorepo_auto_sync::case"),
             ("pqvcs-cli", "cli_promisor_sparse::case"),
             ("pqvcs-cli", "cli_bundle_v2::case"),
+            ("pqvcs-cli", "cli_checkout_tx_migration::case"),
+            ("pqvcs-cli", "cli_revert::case"),
+            ("pqvcs-cli", "cli_shelve::case"),
             ("pqvcs-cli", "cli::complete_resolve_fix_pr_tests::case"),
             ("pqvcs-cli-git", "git_objects_pack::case"),
             ("pqvcs-hosted-service", "m7_protected_journey::case"),
@@ -396,9 +416,10 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
 
         # Priority-80 overrides for the slowest non-property tail tests win first-match evaluation.
         for pkg, test_name in (
-            ("pqvcs-cli-wc", "wc::scan::replay::tests::case"),
+            ("pqvcs-cli-wc", "wc::scan::tests::replay::case"),
             ("pqvcs-cli-mutate", "commands::edit::tests::case"),
             ("pqvcs-cli-inspect", "commands::log::git_tests::case"),
+            ("pqvcs-cli-inspect", "commands::log::template::immutable_tests::case"),
             ("pqvcs-cli", "cli_monorepo_auto_sync::case"),
             ("pqvcs-cli", "cli_promisor_sparse::case"),
         ):

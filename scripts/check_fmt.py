@@ -18,6 +18,7 @@ import functools
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -26,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_MAX_CMD_CHARS = 24_000
+POSIX_MAX_CMD_CHARS = 128_000
 PARITY_RECEIPT_SCHEMA_VERSION = 1
 _RUSTFMT_TIMING_RE = re.compile(
     r"^Spent [0-9.]+ secs in the parsing phase, and [0-9.]+ secs in the formatting phase$"
@@ -33,6 +35,14 @@ _RUSTFMT_TIMING_RE = re.compile(
 _TOP_LEVEL_MOD_RE = re.compile(
     r"^\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\s*;"
 )
+_ATTR_ONLY_LINE_RE = re.compile(r"^\s*(?:#\[[^\]]*\]\s*)+$")
+_PATH_ATTR_RE = re.compile(r'#\[\s*path\s*=\s*(?:r#*)?"([^"]+)"#*\s*\]')
+
+
+def default_max_cmd_chars(os_name: str | None = None) -> int:
+    """Return platform-appropriate command-line character limit."""
+    platform_name = os.name if os_name is None else os_name
+    return DEFAULT_MAX_CMD_CHARS if platform_name == "nt" else POSIX_MAX_CMD_CHARS
 
 
 @dataclass(frozen=True)
@@ -254,6 +264,20 @@ def discover_rust_files(
     seen_paths: set[str] = set()
     files_by_edition: dict[str, list[tuple[str, int]]] = {}
 
+    def _record_resolved_explicit(path_obj: Path) -> None:
+        resolved_file = path_obj.resolve()
+        resolved_posix = resolved_file.as_posix()
+        member = _find_owning_member(resolved_posix, ordered_member_prefixes)
+        if member is None or not resolved_posix.startswith(resolved_root_prefix):
+            return
+        rel_path = resolved_posix[len(resolved_root_prefix) :]
+        if rel_path in seen_paths:
+            return
+        seen_paths.add(rel_path)
+        files_by_edition.setdefault(member.edition, []).append(
+            (rel_path, resolved_file.stat().st_size)
+        )
+
     if paths:
         for raw in paths:
             candidate = Path(raw)
@@ -263,79 +287,35 @@ def discover_rust_files(
                 raise FileNotFoundError(f"path not found: {raw}")
 
             if candidate.is_file():
-                if candidate.suffix != ".rs":
-                    continue
-                resolved_file = candidate.resolve()
-                resolved_posix = resolved_file.as_posix()
-                member = _find_owning_member(resolved_posix, ordered_member_prefixes)
-                if member is None:
-                    continue
-                if not resolved_posix.startswith(resolved_root_prefix):
-                    continue
-                rel_path = resolved_posix[len(resolved_root_prefix) :]
-                if rel_path in seen_paths:
-                    continue
-                seen_paths.add(rel_path)
-                size_bytes = resolved_file.stat().st_size
-                files_by_edition.setdefault(member.edition, []).append(
-                    (rel_path, size_bytes)
-                )
+                if candidate.suffix == ".rs":
+                    _record_resolved_explicit(candidate)
             elif candidate.is_dir():
-                resolved_dir = candidate.resolve()
-                stack: list[str] = [str(resolved_dir)]
+                stack: list[str] = [str(candidate.resolve())]
                 while stack:
-                    current_dir = stack.pop()
-                    with os.scandir(current_dir) as entries:
+                    with os.scandir(stack.pop()) as entries:
                         for entry in entries:
                             name = entry.name
                             if entry.is_symlink():
-                                # Match os.walk(followlinks=False): skip symlinked dirs,
-                                # resolve symlinked .rs files.
                                 if entry.is_dir(follow_symlinks=True):
                                     continue
-                                if not name.endswith(".rs") or not entry.is_file(
-                                    follow_symlinks=True
-                                ):
-                                    continue
-                                resolved_file = Path(entry.path).resolve()
-                                resolved_posix = resolved_file.as_posix()
-                                member = _find_owning_member(
-                                    resolved_posix, ordered_member_prefixes
-                                )
-                                if member is None:
-                                    continue
-                                if not resolved_posix.startswith(resolved_root_prefix):
-                                    continue
-                                rel_path = resolved_posix[len(resolved_root_prefix) :]
-                                if rel_path in seen_paths:
-                                    continue
-                                seen_paths.add(rel_path)
-                                size_bytes = resolved_file.stat().st_size
-                                files_by_edition.setdefault(member.edition, []).append(
-                                    (rel_path, size_bytes)
-                                )
+                                if name.endswith(".rs") and entry.is_file(follow_symlinks=True):
+                                    _record_resolved_explicit(Path(entry.path))
                             elif entry.is_dir(follow_symlinks=False):
-                                if name == "target":
-                                    continue
-                                stack.append(entry.path)
-                            elif entry.is_file(follow_symlinks=False):
-                                if not name.endswith(".rs"):
-                                    continue
+                                if name != "target":
+                                    stack.append(entry.path)
+                            elif entry.is_file(follow_symlinks=False) and name.endswith(".rs"):
                                 entry_posix = entry.path.replace("\\", "/")
                                 if not entry_posix.startswith(resolved_root_prefix):
                                     continue
                                 rel_path = entry_posix[len(resolved_root_prefix) :]
                                 if rel_path in seen_paths:
                                     continue
-                                member = _find_owning_member(
-                                    entry_posix, ordered_member_prefixes
-                                )
+                                member = _find_owning_member(entry_posix, ordered_member_prefixes)
                                 if member is None:
                                     continue
                                 seen_paths.add(rel_path)
-                                size_bytes = entry.stat(follow_symlinks=False).st_size
                                 files_by_edition.setdefault(member.edition, []).append(
-                                    (rel_path, size_bytes)
+                                    (rel_path, entry.stat(follow_symlinks=False).st_size)
                                 )
     else:
         for member, pkg_dir in ordered_members:
@@ -353,42 +333,31 @@ def discover_rust_files(
                     for entry in entries:
                         name = entry.name
                         if entry.is_symlink():
-                            # Match os.walk(followlinks=False): skip symlinked dirs,
-                            # resolve symlinked .rs files.
                             if entry.is_dir(follow_symlinks=True):
                                 continue
-                            if not name.endswith(".rs") or not entry.is_file(
-                                follow_symlinks=True
-                            ):
+                            if not name.endswith(".rs") or not entry.is_file(follow_symlinks=True):
                                 continue
                             resolved_entry = Path(entry.path).resolve()
                             try:
-                                rel_path = resolved_entry.relative_to(
-                                    resolved_root
-                                ).as_posix()
+                                rel_path = resolved_entry.relative_to(resolved_root).as_posix()
                             except ValueError:
                                 continue
                             if rel_path in seen_paths:
                                 continue
                             seen_paths.add(rel_path)
-                            size_bytes = resolved_entry.stat().st_size
                             files_by_edition.setdefault(member.edition, []).append(
-                                (rel_path, size_bytes)
+                                (rel_path, resolved_entry.stat().st_size)
                             )
                         elif entry.is_dir(follow_symlinks=False):
-                            if name == "target":
-                                continue
-                            member_stack.append((entry.path, f"{rel_prefix}{name}/"))
-                        elif entry.is_file(follow_symlinks=False):
-                            if not name.endswith(".rs"):
-                                continue
+                            if name != "target":
+                                member_stack.append((entry.path, f"{rel_prefix}{name}/"))
+                        elif entry.is_file(follow_symlinks=False) and name.endswith(".rs"):
                             rel_path = f"{rel_prefix}{name}"
                             if rel_path in seen_paths:
                                 continue
                             seen_paths.add(rel_path)
-                            size_bytes = entry.stat(follow_symlinks=False).st_size
                             files_by_edition.setdefault(member.edition, []).append(
-                                (rel_path, size_bytes)
+                                (rel_path, entry.stat(follow_symlinks=False).st_size)
                             )
 
     for edition in files_by_edition:
@@ -444,11 +413,12 @@ def estimate_command_length(cmd: list[str]) -> int:
 def chunk_bucket(
     base_cmd: list[str],
     files: list[str],
-    max_cmd_chars: int = DEFAULT_MAX_CMD_CHARS,
+    max_cmd_chars: int | None = None,
 ) -> list[list[str]]:
     """Split a bucket's file list so each command stays within `max_cmd_chars`."""
     if not files:
         return []
+    limit = default_max_cmd_chars() if max_cmd_chars is None else max_cmd_chars
     base_len = estimate_command_length(base_cmd)
     chunks: list[list[str]] = []
     current_chunk: list[str] = []
@@ -456,7 +426,7 @@ def chunk_bucket(
 
     for rel_path in files:
         arg_len = _arg_cmd_len(rel_path)
-        if current_chunk and current_len + arg_len > max_cmd_chars:
+        if current_chunk and current_len + arg_len > limit:
             chunks.append(current_chunk)
             current_chunk = [rel_path]
             current_len = base_len + arg_len
@@ -469,29 +439,43 @@ def chunk_bucket(
     return chunks
 
 
+def _build_weighted_commands(
+    weighted_by_edition: dict[str, list[tuple[str, int]]],
+    workers: int,
+    extra_flags: list[str],
+    max_cmd_chars: int | None = None,
+    rustfmt_bin: str | None = None,
+) -> list[list[str]]:
+    """Build deterministic `rustfmt` commands sorted by descending chunk weight."""
+    resolved_bin = rustfmt_bin or resolve_rustfmt_binary()
+    limit = default_max_cmd_chars() if max_cmd_chars is None else max_cmd_chars
+    weighted_commands: list[tuple[int, str, str, list[str]]] = []
+    for edition in sorted(weighted_by_edition):
+        base_cmd = [resolved_bin, "--edition", edition, *extra_flags]
+        entries = weighted_by_edition[edition]
+        weight_by_path = dict(entries)
+        for bucket in balance_buckets(entries, workers):
+            for chunk in chunk_bucket(base_cmd, bucket, max_cmd_chars=limit):
+                chunk_weight = sum(weight_by_path.get(p, 0) for p in chunk)
+                weighted_commands.append((-chunk_weight, edition, chunk[0], base_cmd + chunk))
+    weighted_commands.sort(key=lambda item: (item[0], item[1], item[2]))
+    return [cmd for _neg_weight, _edition, _first, cmd in weighted_commands]
+
+
 def build_rustfmt_commands(
     files_by_edition: dict[str, list[tuple[str, int]]],
     workers: int,
-    max_cmd_chars: int = DEFAULT_MAX_CMD_CHARS,
+    max_cmd_chars: int | None = None,
     rustfmt_bin: str | None = None,
 ) -> list[list[str]]:
     """Build deterministic `rustfmt` commands across editions, LPT buckets, and chunks."""
-    resolved_bin = rustfmt_bin or resolve_rustfmt_binary()
-    commands: list[list[str]] = []
-    for edition in sorted(files_by_edition):
-        base_cmd = [
-            resolved_bin,
-            "--edition",
-            edition,
-            "--check",
-            "--config",
-            "skip_children=true",
-        ]
-        buckets = balance_buckets(files_by_edition[edition], workers)
-        for bucket in buckets:
-            for chunk in chunk_bucket(base_cmd, bucket, max_cmd_chars=max_cmd_chars):
-                commands.append(base_cmd + chunk)
-    return commands
+    return _build_weighted_commands(
+        files_by_edition,
+        workers,
+        ["--check", "--config", "skip_children=true"],
+        max_cmd_chars=max_cmd_chars,
+        rustfmt_bin=rustfmt_bin,
+    )
 
 
 def normalize_rustfmt_verbose_path(raw_path: str, workspace_root: Path) -> str:
@@ -519,23 +503,54 @@ def _target_root_priority(rel_path: str) -> tuple[int, str]:
     return (3, rel_path)
 
 
-def _extract_top_level_mod_names(root_file: Path) -> set[str]:
-    """Return external `mod <name>;` declarations at top level of a Rust target root."""
+def _extract_top_level_mod_decls(root_file: Path) -> set[tuple[str, str | None]]:
+    """Return top-level external `mod <name>;` declarations with optional `#[path = "..."]`."""
     try:
         source = root_file.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return set()
     cleaned = re.sub(r"/\*.*?\*/", "", source, flags=re.DOTALL)
-    mods: set[str] = set()
+    decls: set[tuple[str, str | None]] = set()
     brace_depth = 0
+    pending_path: str | None = None
     for raw_line in cleaned.splitlines():
         line = raw_line.split("//", 1)[0]
         if brace_depth == 0:
-            match = _TOP_LEVEL_MOD_RE.match(line)
-            if match is not None:
-                mods.add(match.group(1))
+            if line.strip():
+                path_matches = _PATH_ATTR_RE.findall(line)
+                if path_matches:
+                    pending_path = path_matches[-1]
+                match = _TOP_LEVEL_MOD_RE.match(line)
+                if match is not None:
+                    decls.add((match.group(1), pending_path))
+                    pending_path = None
+                elif not _ATTR_ONLY_LINE_RE.match(line):
+                    pending_path = None
+        else:
+            pending_path = None
         brace_depth = max(0, brace_depth + line.count("{") - line.count("}"))
-    return mods
+    return decls
+
+
+def _extract_top_level_mod_names(root_file: Path) -> set[str]:
+    """Return external `mod <name>;` names at top level of a Rust target root."""
+    return {name for name, _path in _extract_top_level_mod_decls(root_file)}
+
+
+def _add_unique_owner(owners_map: dict[str, list[str]], key: str, root_rel: str) -> None:
+    owners = owners_map.setdefault(key, [])
+    if root_rel not in owners:
+        owners.append(root_rel)
+
+
+def _lookup_dir_owners(rel_path: str, dir_owners: dict[str, list[str]]) -> list[str] | None:
+    idx = rel_path.rfind("/")
+    while idx != -1:
+        owners = dir_owners.get(rel_path[: idx + 1])
+        if owners:
+            return owners
+        idx = rel_path.rfind("/", 0, idx)
+    return None
 
 
 def weight_target_roots(
@@ -550,9 +565,7 @@ def weight_target_roots(
         for rel_path, size_bytes in entries
     }
     all_roots: set[str] = {
-        rel_path
-        for roots in target_roots_by_edition.values()
-        for rel_path in roots
+        rel_path for roots in target_roots_by_edition.values() for rel_path in roots
     }
     weights: dict[str, int] = {
         rel_path: size_by_rel.get(rel_path, 0) for rel_path in all_roots
@@ -564,24 +577,44 @@ def weight_target_roots(
         parent = rel_path.rsplit("/", 1)[0] if "/" in rel_path else ""
         roots_by_dir.setdefault(parent, []).append(rel_path)
 
-    # For multi-root directories, inspect top-level `mod` declarations so each
-    # declared module file and its matching subdirectory subtree are attributed
-    # to every root that declares it (mirroring rustfmt traversal).
-    multi_root_mod_owners: dict[str, dict[str, list[str]]] = {}
+    # For multi-root directories, inspect top-level `mod` and `#[path = "..."]`
+    # declarations so resolved module files and matching subdirectories are
+    # attributed to every root that declares them (mirroring rustfmt traversal).
+    file_owners: dict[str, list[str]] = {}
+    dir_owners: dict[str, list[str]] = {}
     if workspace_root is not None:
         for parent, dir_roots in roots_by_dir.items():
             if len(dir_roots) <= 1:
                 continue
-            mod_owners: dict[str, list[str]] = {}
+            prefix = "" if parent == "" else f"{parent}/"
             for root_rel in dir_roots:
-                for mod_name in _extract_top_level_mod_names(workspace_root / root_rel):
-                    mod_owners.setdefault(mod_name, []).append(root_rel)
-            if mod_owners:
-                multi_root_mod_owners[parent] = mod_owners
+                for mod_name, path_attr in _extract_top_level_mod_decls(workspace_root / root_rel):
+                    if path_attr is None:
+                        _add_unique_owner(file_owners, f"{prefix}{mod_name}.rs", root_rel)
+                        _add_unique_owner(dir_owners, f"{prefix}{mod_name}/", root_rel)
+                        continue
+                    raw_path = path_attr.replace("\\", "/")
+                    joined = f"{parent}/{raw_path}" if parent else raw_path
+                    resolved_rel = posixpath.normpath(joined)
+                    if resolved_rel in ("", ".", "..") or resolved_rel.startswith(("../", "/")):
+                        continue
+                    _add_unique_owner(file_owners, resolved_rel, root_rel)
+                    resolved_parent, _, resolved_name = resolved_rel.rpartition("/")
+                    if (
+                        resolved_parent
+                        and resolved_parent != parent
+                        and not parent.startswith(f"{resolved_parent}/")
+                    ):
+                        _add_unique_owner(dir_owners, f"{resolved_parent}/", root_rel)
+                    if resolved_rel.endswith(".rs") and resolved_name != "mod.rs":
+                        _add_unique_owner(dir_owners, f"{resolved_rel[:-3]}/", root_rel)
+                    elif not resolved_rel.endswith(".rs"):
+                        if resolved_rel != parent and not parent.startswith(f"{resolved_rel}/"):
+                            _add_unique_owner(dir_owners, f"{resolved_rel}/", root_rel)
 
     ordered_dir_prefixes = sorted(
         (
-            ("" if parent == "" else f"{parent}/", parent, dir_roots[0])
+            ("" if parent == "" else f"{parent}/", dir_roots[0])
             for parent, dir_roots in roots_by_dir.items()
         ),
         key=lambda item: (-len(item[0]), item[0]),
@@ -590,22 +623,13 @@ def weight_target_roots(
     for rel_path, size_bytes in size_by_rel.items():
         if rel_path in all_roots:
             continue
-        for prefix, parent, primary_root in ordered_dir_prefixes:
+        owners = file_owners.get(rel_path) or _lookup_dir_owners(rel_path, dir_owners)
+        if owners:
+            for owner_root in owners:
+                weights[owner_root] += size_bytes
+            continue
+        for prefix, primary_root in ordered_dir_prefixes:
             if prefix == "" or rel_path.startswith(prefix):
-                mod_owners = multi_root_mod_owners.get(parent)
-                if mod_owners is not None:
-                    remainder = rel_path[len(prefix) :]
-                    if "/" in remainder:
-                        top_mod = remainder.split("/", 1)[0]
-                    elif remainder.endswith(".rs"):
-                        top_mod = remainder[:-3]
-                    else:
-                        top_mod = remainder
-                    owners = mod_owners.get(top_mod)
-                    if owners:
-                        for owner_root in owners:
-                            weights[owner_root] += size_bytes
-                        break
                 weights[primary_root] += size_bytes
                 break
 
@@ -618,25 +642,17 @@ def weight_target_roots(
 def build_parity_rustfmt_commands(
     weighted_target_roots_by_edition: dict[str, list[tuple[str, int]]],
     workers: int,
-    max_cmd_chars: int = DEFAULT_MAX_CMD_CHARS,
+    max_cmd_chars: int | None = None,
     rustfmt_bin: str | None = None,
 ) -> list[list[str]]:
     """Build parallel `rustfmt --edition <ed> --check -v` commands over Cargo target roots."""
-    resolved_bin = rustfmt_bin or resolve_rustfmt_binary()
-    commands: list[list[str]] = []
-    for edition in sorted(weighted_target_roots_by_edition):
-        base_cmd = [
-            resolved_bin,
-            "--edition",
-            edition,
-            "--check",
-            "-v",
-        ]
-        buckets = balance_buckets(weighted_target_roots_by_edition[edition], workers)
-        for bucket in buckets:
-            for chunk in chunk_bucket(base_cmd, bucket, max_cmd_chars=max_cmd_chars):
-                commands.append(base_cmd + chunk)
-    return commands
+    return _build_weighted_commands(
+        weighted_target_roots_by_edition,
+        workers,
+        ["--check", "-v"],
+        max_cmd_chars=max_cmd_chars,
+        rustfmt_bin=rustfmt_bin,
+    )
 
 
 def _write_parity_receipt(receipt_path: Path, payload: dict[str, object]) -> None:
@@ -654,7 +670,7 @@ def run_unified_parity_check(
     *,
     metadata_path: Path | None = None,
     workers: int = 1,
-    max_cmd_chars: int = DEFAULT_MAX_CMD_CHARS,
+    max_cmd_chars: int | None = None,
     parity_receipt: Path | None = None,
 ) -> int:
     """Run one parallel `rustfmt --check -v` pass over Cargo target roots and verify 1-to-1 discovery parity."""
@@ -841,50 +857,15 @@ def run_rustfmt_checks(
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Run parallel rustfmt --check across workspace .rs files."
-    )
-    parser.add_argument(
-        "--workspace-root",
-        type=Path,
-        default=Path.cwd(),
-        help="Workspace directory to inspect with cargo metadata (default: cwd).",
-    )
-    parser.add_argument(
-        "--metadata-path",
-        type=Path,
-        default=None,
-        help="Optional precomputed cargo metadata JSON file (skips invoking cargo metadata).",
-    )
-    parser.add_argument(
-        "--workers",
-        type=int,
-        default=os.cpu_count() or 1,
-        help="Maximum parallel rustfmt worker processes (default: os.cpu_count()).",
-    )
-    parser.add_argument(
-        "--max-cmd-chars",
-        type=int,
-        default=DEFAULT_MAX_CMD_CHARS,
-        help=f"Maximum command-line length per rustfmt call (default: {DEFAULT_MAX_CMD_CHARS}).",
-    )
-    parser.add_argument(
-        "--verify-parity",
-        action="store_true",
-        help="Run direct rustfmt --check -v over Cargo target roots and verify 1-to-1 discovery parity.",
-    )
-    parser.add_argument(
-        "--parity-receipt",
-        type=Path,
-        default=None,
-        help="Write a JSON parity receipt to this path when --verify-parity succeeds (implies --verify-parity).",
-    )
-    parser.add_argument(
-        "paths",
-        nargs="*",
-        metavar="path",
-        help="Optional .rs files or crate directories to check (default: all workspace members).",
-    )
+    parser = argparse.ArgumentParser(description="Run parallel rustfmt --check across workspace .rs files.")
+    parser.add_argument("--workspace-root", type=Path, default=Path.cwd(), help="Workspace directory to inspect with cargo metadata (default: cwd).")
+    parser.add_argument("--metadata-path", type=Path, default=None, help="Optional precomputed cargo metadata JSON file (skips invoking cargo metadata).")
+    parser.add_argument("--workers", type=int, default=os.cpu_count() or 1, help="Maximum parallel rustfmt worker processes (default: os.cpu_count()).")
+    default_cmd_chars = default_max_cmd_chars()
+    parser.add_argument("--max-cmd-chars", type=int, default=default_cmd_chars, help=f"Maximum command-line length per rustfmt call (default: {default_cmd_chars}).")
+    parser.add_argument("--verify-parity", action="store_true", help="Run direct rustfmt --check -v over Cargo target roots and verify 1-to-1 discovery parity.")
+    parser.add_argument("--parity-receipt", type=Path, default=None, help="Write a JSON parity receipt to this path when --verify-parity succeeds (implies --verify-parity).")
+    parser.add_argument("paths", nargs="*", metavar="path", help="Optional .rs files or crate directories to check (default: all workspace members).")
     return parser.parse_args(argv)
 
 

@@ -328,6 +328,11 @@ M1 checks a chain against one key. It does not check the delegation and agent
 run fields of local operations, or key state; local operations are checked
 against key state when they land, which M2 and M4 define.
 
+For compacted `.ord/oplog` files starting with an `op_type::CHECKPOINT` (25)
+record, position-0 exclusivity, `OpCheckpointState` decoding, `boundary_op_id`
+matching, and per-signer chain anchoring (`LocalOpChainAnchor`) are defined in
+[docs/m2/format.md](../m2/format.md#compacted-operation_log-verification).
+
 ## 6.10 Files and chunks
 
 Reading a file and checking one chunk of a manifest are in

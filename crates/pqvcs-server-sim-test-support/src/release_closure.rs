@@ -1,5 +1,7 @@
 //! Shared release-closure and artifact-signing fixtures for `pqvcs-server-sim` tests.
 
+use std::sync::LazyLock;
+
 use aws_lc_rs::digest::{digest, SHA384};
 use aws_lc_rs::signature::{
     KeyPair as _, PqdsaKeyPair, UnparsedPublicKey, ML_DSA_87, ML_DSA_87_SIGNING,
@@ -31,12 +33,16 @@ pub const SIG_LEN: usize = 4_627;
 /// Zero security value — never use outside tests.
 pub const TEST_ONLY_RELEASE_KEY_SEED: [u8; 32] = [0x41; 32];
 
+#[derive(Clone)]
 pub struct ReleaseKey {
     pub pair: PqdsaKeyPair,
     pub public: Vec<u8>,
     pub typed_id: [u8; 48],
     pub signer: [u8; 48],
 }
+
+static DEFAULT_RELEASE_KEY: LazyLock<ReleaseKey> =
+    LazyLock::new(|| ReleaseKey::from_seed(&TEST_ONLY_RELEASE_KEY_SEED));
 
 impl ReleaseKey {
     pub fn from_seed(seed: &[u8; 32]) -> Self {
@@ -53,7 +59,7 @@ impl ReleaseKey {
     }
 
     pub fn new() -> Self {
-        Self::from_seed(&TEST_ONLY_RELEASE_KEY_SEED)
+        DEFAULT_RELEASE_KEY.clone()
     }
 
     pub fn sign(&self, input: &[u8]) -> Vec<u8> {

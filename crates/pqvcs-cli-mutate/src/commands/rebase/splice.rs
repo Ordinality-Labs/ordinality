@@ -10,14 +10,16 @@
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
+use pqvcs_cli_engine::commands::integrate::{
+    children_above_min_generation_in_repo_cached, descendants_of,
+};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::View;
+use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::store::ObjectStore;
 
 use super::super::integrate::{
-    dedup_preserving_order, descendants_of, ensure_no_existing_conflicts, load_change,
-    reachable_children, resolve_single, rev_prefix,
+    dedup_preserving_order, ensure_no_existing_conflicts, load_change, resolve_single, rev_prefix,
 };
 use super::{build_rebase_plan, replay_revision_with_cache, RebaseArgs, RebasePlan};
 use crate::error::CliError;
@@ -92,11 +94,26 @@ pub(super) fn compute_splice_rebase(
         }
     }
 
-    let children = reachable_children(store, view)?;
+    let mut changes: HashMap<ObjectId, Change> = HashMap::new();
     let (affected, new_parents) = if let Some(rev_expr) = args.revision.as_deref() {
-        plan_single_rev_splice(repo, store, idx, view, &children, rev_expr, &placement)?
+        let target = resolve_single(repo, store, idx, view, rev_expr)?;
+        let children = children_above_min_generation_in_repo_cached(
+            repo,
+            store,
+            view,
+            [&target, &anchor],
+            &mut changes,
+        )?;
+        plan_single_rev_splice(store, &children, target, &placement)?
     } else if let Some(src_expr) = args.source.as_deref() {
         let source = resolve_single(repo, store, idx, view, src_expr)?;
+        let children = children_above_min_generation_in_repo_cached(
+            repo,
+            store,
+            view,
+            [&source, &anchor],
+            &mut changes,
+        )?;
         let mut moved = descendants_of([source.clone()], &children);
         moved.insert(source.clone());
         let mut roots = HashSet::new();
@@ -130,6 +147,13 @@ pub(super) fn compute_splice_rebase(
                 roots.insert(rev_id.clone());
             }
         }
+        let children = children_above_min_generation_in_repo_cached(
+            repo,
+            store,
+            view,
+            roots.iter().chain(std::iter::once(&anchor)),
+            &mut changes,
+        )?;
         let mut moved = descendants_of(roots.iter().cloned(), &children);
         moved.extend(branch_only);
         plan_subtree_splice(store, &children, &branch_rev, moved, roots, &placement)?
@@ -201,15 +225,11 @@ pub(super) fn compute_splice_rebase(
 }
 
 fn plan_single_rev_splice(
-    repo: &Repo,
     store: &dyn ObjectStore,
-    idx: &OpIndex,
-    view: &View,
     children: &HashMap<ObjectId, Vec<ObjectId>>,
-    rev_expr: &str,
+    target: ObjectId,
     placement: &SplicePlacement,
 ) -> Result<SpliceGraph, CliError> {
-    let target = resolve_single(repo, store, idx, view, rev_expr)?;
     let anchor = placement.anchor();
     if target == *anchor {
         return Err(CliError::Integrate(format!(

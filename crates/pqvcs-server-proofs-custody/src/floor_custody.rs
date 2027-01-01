@@ -313,10 +313,12 @@ fn native(hash: HashAlg) -> NativeHash {
 }
 
 mod digest;
+mod prefix_validator;
 mod validated_chain;
 
 use self::digest::deny_entry_digest_stack;
 pub use self::digest::{deny_entry_digest, deny_entry_digest_into};
+pub use self::prefix_validator::FloorPrefixValidator;
 pub use self::validated_chain::ValidatedDenyChain;
 use self::validated_chain::{
     indexed_entry, indexed_previous, verify_signed_floor_on_validated_slice,
@@ -342,35 +344,15 @@ pub fn validate_exact_prefix<D: NativeDigest + ?Sized>(
     quorum: &FloorQuorum,
     digester: &D,
 ) -> Result<(), FloorCustodyError> {
-    quorum.check()?;
-    if entries.is_empty() {
-        return Err(FloorCustodyError::IncompleteChain { fence: 0 });
+    let mut validator = FloorPrefixValidator::new(quorum)?;
+    let Some((last, prefix)) = entries.split_last() else {
+        return validator.finish();
+    };
+    for entry in prefix {
+        validator.push(entry, digester)?;
     }
-    let mut previous: Option<&DenyEntry> = None;
-    let mut encode_buf = Vec::with_capacity(256);
-    for (index, entry) in entries.iter().enumerate() {
-        let expected = u64::try_from(index).map_err(|_| FloorCustodyError::Internal)?;
-        if entry.fence != expected || entry.domain != quorum.domain || !tuple_shape(entry, quorum) {
-            return Err(FloorCustodyError::IncompleteChain { fence: expected });
-        }
-        if expected == 0 {
-            if !entry.prev_hash.is_empty() {
-                return Err(FloorCustodyError::IncompleteChain { fence: 0 });
-            }
-        } else {
-            let previous = previous.ok_or(FloorCustodyError::Internal)?;
-            let (digest_buf, width) =
-                deny_entry_digest_stack(digester, quorum.native_hash, previous, &mut encode_buf)?;
-            let expected_hash = digest_buf
-                .get(..width)
-                .ok_or(crate::intake_fence::VerifyError::HasherUnavailable)?;
-            if entry.prev_hash.as_slice() != expected_hash {
-                return Err(FloorCustodyError::IncompleteChain { fence: expected });
-            }
-        }
-        previous = Some(entry);
-    }
-    Ok(())
+    validator.push_final(last)?;
+    validator.finish()
 }
 
 fn validate_next_entry<D: NativeDigest + ?Sized>(

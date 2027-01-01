@@ -78,4 +78,4 @@ The action also writes a Markdown summary table with per-file verification statu
 
 ## Tested on
 
-Linux (`ubuntu-latest`) and Apple Silicon macOS (`macos-15`) runners in CI. Windows runners are untested.
+The composite action is tested end-to-end on Linux (`ubuntu-latest`) runners in CI. On Apple Silicon macOS (`macos-15`) runners, CI smoke-tests `actions/verify-proof/run.sh` with a prebuilt `ord` binary (`ORD_BIN`, requiring Bash 4+ and `jq`), not the full composite action. Windows runners are untested.

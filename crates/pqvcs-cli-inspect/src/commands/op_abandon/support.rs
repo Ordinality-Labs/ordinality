@@ -15,8 +15,9 @@ use pqvcs_kernel::record::{op_type, OpCheckpointState};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::OpAbandonSummary;
+use super::{format_blockers, OpAbandonBlockers, OpAbandonSummary};
 use crate::commands::log::hex_prefix;
+use crate::commands::orphan::{OrphanClass, OrphanItem, RecoveryGuidance};
 use crate::error::CliError;
 use crate::json;
 use crate::term::Style;
@@ -161,6 +162,33 @@ fn collect_surviving_changes(
     Ok(seen_changes)
 }
 
+pub(super) fn write_blocker_lines(out: &mut String, blockers: &OpAbandonBlockers) {
+    for run_id in &blockers.open_runs {
+        let short = hex_prefix(run_id, 12);
+        let _ = writeln!(
+            out,
+            "  - [open agent run] run {short}: still open in the pruned range (close with 'ord agent close {short}')"
+        );
+    }
+    for stash_op in &blockers.active_stashes {
+        let short = hex_prefix(stash_op.digest(), 12);
+        let _ = writeln!(
+            out,
+            "  - [active stash] stash op {short}: pushed in the pruned range (pop or drop with 'ord stash pop' / 'ord stash drop')"
+        );
+    }
+    for item in &blockers.orphans {
+        let _ = writeln!(
+            out,
+            "  - [{}] {}: {}",
+            item.class.label(),
+            item.id,
+            item.summary
+        );
+        let _ = writeln!(out, "    next: {}", item.recovery.next_line());
+    }
+}
+
 pub(super) fn render_summary(summary: &OpAbandonSummary, style: Style) -> String {
     let mut out = String::new();
     if summary.dry_run {
@@ -174,8 +202,13 @@ pub(super) fn render_summary(summary: &OpAbandonSummary, style: Style) -> String
         if summary.guard_blocked {
             let _ = writeln!(
                 out,
-                "{} would block a real 'ord op abandon' without '--force'",
+                "{} would block a real 'ord op abandon <RANGE>' (or '--before <DATE>' / '--keep <COUNT>') without '--force'",
                 style.warning("safety guard:"),
+            );
+            write_blocker_lines(&mut out, &summary.blockers);
+            let _ = writeln!(
+                out,
+                "next: resolve the item(s) above, or re-run 'ord op abandon <RANGE> --force' (or '--before <DATE>' / '--keep <COUNT>') outside an agent run"
             );
         }
         return out;
@@ -240,5 +273,84 @@ pub(super) fn write_summary_json<S: json::JsonSink>(
                 .saturating_sub(summary.oplog_bytes_after),
         );
         obj.field_bool("guard_blocked", summary.guard_blocked);
+        obj.field_array("blocking_agent_runs", |arr| {
+            for run_id in &summary.blockers.open_runs {
+                let short = hex_prefix(run_id, 12);
+                let full_id = hex::encode(run_id);
+                let recovery_cmd = format!("ord agent close {short}");
+                arr.object(|o| {
+                    o.field_str("class", "open_agent_run");
+                    o.field_str("id", &short);
+                    o.field_str("run_id", &full_id);
+                    o.field_str(
+                        "summary",
+                        &format!("agent run {short} is still open in the pruned range"),
+                    );
+                    o.field_str("recovery_command", &recovery_cmd);
+                    o.field_str("recovery_guidance", &format!("run '{recovery_cmd}'"));
+                });
+            }
+        });
+        obj.field_array("blocking_stashes", |arr| {
+            for stash_op in &summary.blockers.active_stashes {
+                let short = hex_prefix(stash_op.digest(), 12);
+                let full_id = hex::encode(stash_op.digest());
+                arr.object(|o| {
+                    o.field_str("class", "active_stash");
+                    o.field_str("id", &short);
+                    o.field_str("push_op_id", &full_id);
+                    o.field_str(
+                        "summary",
+                        &format!("stash op {short} was pushed in the pruned range"),
+                    );
+                    o.field_str("recovery_command", "ord stash drop");
+                    o.field_str(
+                        "recovery_guidance",
+                        "pop or drop with 'ord stash pop' / 'ord stash drop'",
+                    );
+                });
+            }
+        });
+        obj.field_array("blocking_orphans", |arr| {
+            for item in &summary.blockers.orphans {
+                arr.object(|o| item.write_json(o));
+            }
+        });
     });
+}
+
+/// Renders representative blocked `ord op abandon` error, dry-run text, and
+/// dry-run JSON outputs for offline CLI hint-guard tests.
+pub(crate) fn blocker_diagnostic_texts() -> [String; 3] {
+    let blockers = OpAbandonBlockers {
+        open_runs: vec![vec![0xab; 16]],
+        active_stashes: vec![ObjectId::of_encoded(
+            pqvcs_kernel::hash::HashAlgorithm::Sha384,
+            b"op-abandon-hint-guard-stash",
+        )],
+        orphans: vec![OrphanItem {
+            class: OrphanClass::UnsavedFiles,
+            id: "working-copy".to_owned(),
+            summary: "1 unsaved working-copy file(s)".to_owned(),
+            reachable_elsewhere: false,
+            reachability_locations: Vec::new(),
+            recovery: RecoveryGuidance::command("ord save"),
+            blocks_gc: true,
+        }],
+    };
+    let blocked_text = format_blockers(&blockers);
+    let summary = OpAbandonSummary {
+        dry_run: true,
+        ops_pruned: 3,
+        ops_kept: 2,
+        checkpoint_op_id: None,
+        oplog_bytes_before: 1024,
+        oplog_bytes_after: 1024,
+        guard_blocked: true,
+        blockers,
+    };
+    let dry_run_text = render_summary(&summary, Style::plain());
+    let mut writer = json::JsonWriter::new();
+    write_summary_json(&mut writer, &summary);
+    [blocked_text, dry_run_text, writer.into_string()]
 }

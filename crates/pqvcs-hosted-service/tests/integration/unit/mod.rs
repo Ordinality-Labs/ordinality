@@ -16,6 +16,8 @@ mod appliance_scim_directory;
 mod appliance_scim_directory_perf;
 mod appliance_siem_forwarder;
 mod appliance_siem_forwarder_perf;
+mod control_plane_proof_delta;
+mod control_plane_proof_delta_fixture;
 mod daemon_backup;
 mod daemon_config;
 mod daemon_telemetry;

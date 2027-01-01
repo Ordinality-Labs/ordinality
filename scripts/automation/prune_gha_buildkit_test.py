@@ -45,7 +45,7 @@ class PruneGhaBuildkitMixin:
             "blob-",
             "sha256:short",
             "appliance-container",
-            "rust-toolchain-Linux-X64-1.100.1",
+            "ord-verify-proof-toolchain-Linux-X64-tc1",
         ):
             self.assertIsNone(mod.classify_cache_key(unmanaged), unmanaged)
 

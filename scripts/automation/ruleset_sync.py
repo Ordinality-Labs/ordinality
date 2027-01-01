@@ -39,6 +39,7 @@ EXPECTED_REQUIRED_CHECKS: tuple[str, ...] = (
     "check (macos apple silicon)",
     "Gitleaks secret scan",
     "Privacy & hygiene guard",
+    "Trunk integrity guard",
 )
 
 EXPECTED_TARGET = "branch"

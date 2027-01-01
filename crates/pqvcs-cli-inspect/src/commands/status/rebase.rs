@@ -8,12 +8,12 @@ use crate::term::Style;
 
 /// Active paused interactive rebase metadata included in [`super::StatusReport`].
 pub(crate) struct RebaseStatus {
-    pub(super) state: &'static str,
-    pub(super) current_head: String,
-    pub(super) current_head_prefix: String,
-    pub(super) original_view: String,
-    pub(super) original_view_prefix: String,
-    pub(super) remaining_steps: usize,
+    pub(crate) state: &'static str,
+    pub(crate) current_head: String,
+    pub(crate) current_head_prefix: String,
+    pub(crate) original_view: String,
+    pub(crate) original_view_prefix: String,
+    pub(crate) remaining_steps: usize,
 }
 
 impl RebaseStatus {

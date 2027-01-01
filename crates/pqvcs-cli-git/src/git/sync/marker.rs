@@ -64,6 +64,16 @@ pub struct Marker {
     /// in a marker written before the observed values were recorded.
     #[doc(hidden)]
     pub before_refs: Option<BTreeMap<Vec<u8>, Option<GitId>>>,
+    /// Raw Git tag object OIDs observed before the export's transaction,
+    /// recorded only for annotated tags. Missing in legacy markers or when no
+    /// annotated tags existed before the export.
+    #[doc(hidden)]
+    pub before_raw_tags: Option<BTreeMap<Vec<u8>, GitId>>,
+    /// Raw Git tag object OIDs planned after the export's transaction,
+    /// recorded only for annotated tags. Missing in legacy markers or when no
+    /// annotated tags are planned.
+    #[doc(hidden)]
+    pub planned_raw_tags: Option<BTreeMap<Vec<u8>, GitId>>,
     #[doc(hidden)]
     pub index: Option<PendingIndex>,
     #[doc(hidden)]
@@ -111,6 +121,24 @@ fn format_marker(repo: &Repo, marker: &Marker) -> String {
                 .as_ref()
                 .map_or_else(|| "none".to_owned(), |id| hex::encode(id.bytes()));
             text.push_str(&format!("before-ref = {} {value}\n", hex::encode(name)));
+        }
+    }
+    if let Some(before_raw_tags) = &marker.before_raw_tags {
+        for (name, value) in before_raw_tags {
+            text.push_str(&format!(
+                "before-raw-tag = {} {}\n",
+                hex::encode(name),
+                hex::encode(value.bytes())
+            ));
+        }
+    }
+    if let Some(planned_raw_tags) = &marker.planned_raw_tags {
+        for (name, value) in planned_raw_tags {
+            text.push_str(&format!(
+                "planned-raw-tag = {} {}\n",
+                hex::encode(name),
+                hex::encode(value.bytes())
+            ));
         }
     }
     if let Some(rescue) = &marker.rescue {
@@ -304,6 +332,9 @@ pub fn parse_marker(repo: &Repo, format: ObjectFormat) -> Result<Marker, CliErro
     let mut before_head_commit = None;
     let mut before_refs = BTreeMap::new();
     let mut before_refs_seen = false;
+    let mut before_raw_tags = BTreeMap::new();
+    let mut before_raw_tags_seen = false;
+    let mut planned_raw_tags = BTreeMap::new();
     let mut rescue = None;
     let mut rescue_tree = None;
     let mut exported = None;
@@ -364,6 +395,25 @@ pub fn parse_marker(repo: &Repo, format: ObjectFormat) -> Result<Marker, CliErro
                     return Err(CliError::GitData("repeated export marker ref"));
                 }
             }
+            "before-raw-tag" => {
+                before_raw_tags_seen = true;
+                let (name, id) = value
+                    .split_once(' ')
+                    .ok_or(CliError::GitData("malformed export marker raw tag"))?;
+                let id = parse_git_id(format, id)?;
+                if before_raw_tags.insert(parse_ref_name(name)?, id).is_some() {
+                    return Err(CliError::GitData("repeated export marker raw tag"));
+                }
+            }
+            "planned-raw-tag" => {
+                let (name, id) = value
+                    .split_once(' ')
+                    .ok_or(CliError::GitData("malformed export marker raw tag"))?;
+                let id = parse_git_id(format, id)?;
+                if planned_raw_tags.insert(parse_ref_name(name)?, id).is_some() {
+                    return Err(CliError::GitData("repeated export marker raw tag"));
+                }
+            }
             "rescue" if rescue.is_none() => rescue = Some(parse_object_id(value)?),
             "rescue-tree" if rescue_tree.is_none() => {
                 rescue_tree = Some(parse_git_id(format, value)?);
@@ -405,10 +455,15 @@ pub fn parse_marker(repo: &Repo, format: ObjectFormat) -> Result<Marker, CliErro
     if before_head.is_none() && before_refs_seen {
         return Err(err("export marker has before-ref without before-head"));
     }
+    if before_head.is_none() && before_raw_tags_seen {
+        return Err(err("export marker has before-raw-tag without before-head"));
+    }
     if rescue.is_none() && rescue_tree.is_some() {
         return Err(err("export marker has rescue-tree without rescue"));
     }
     let before_refs = before_head.as_ref().map(|_| before_refs);
+    let before_raw_tags = (!before_raw_tags.is_empty()).then_some(before_raw_tags);
+    let planned_raw_tags = (!planned_raw_tags.is_empty()).then_some(planned_raw_tags);
     let rescue = rescue.map(|revision| MarkerRescue {
         revision,
         staged_tree: rescue_tree,
@@ -437,6 +492,8 @@ pub fn parse_marker(repo: &Repo, format: ObjectFormat) -> Result<Marker, CliErro
         before_head,
         before_head_commit,
         before_refs,
+        before_raw_tags,
+        planned_raw_tags,
         index,
         rescue,
         exported,

@@ -22,6 +22,15 @@ _RE_PATTERNS: dict[str, str] = {
     "brace_group": r"\{([^{}]+,[^{}]+)\}",
     "crate_token": r"^pqvcs-[A-Za-z0-9_*?-]+/?$",
     "at_include": r"(?<![A-Za-z0-9_./-])@(\.?[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.[A-Za-z0-9]+)",
+    "conventions_default_members": r"\b(\d+)\s+`default-members`",
+    "conventions_routes": (
+        r"\ball\s+(\d+)\s+routes"
+        r"(?:\s*\((\d+)\s+non-static\s+(?:plus|\+)\s+(\d+)\s+(?:fingerprinted\s+)?static(?:\s+assets?)?\))?"
+    ),
+    "smoke_routes": (
+        r"assert\.equal\(\s*Object\.keys\(routes\)\.length\s*,\s*(\d+)\s*,"
+        r"\s*['\"][^'\"]*?\((\d+)\s+non-static\s*\+\s*(\d+)\s+[^)]*static[^)]*\)"
+    ),
 }
 _RE_CACHE: dict[str, Any] = {}
 
@@ -363,6 +372,173 @@ def _check_duplicate_agent_includes(
     return errors
 
 
+def _parse_workspace_default_members(repo_root: str) -> list[str] | None:
+    """Parse `[workspace].default-members` from root `Cargo.toml`, or `None` if absent."""
+    cargo_toml = os.path.join(repo_root, "Cargo.toml")
+    if not os.path.isfile(cargo_toml):
+        return None
+    with open(cargo_toml, encoding="utf-8") as fh:
+        raw = fh.read()
+    in_ws, buf = False, None
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if buf is None:
+            if s.startswith("["):
+                in_ws = s == "[workspace]" or s.startswith(("[workspace] ", "[workspace]#"))
+            elif in_ws and s.startswith("default-members") and "=" in s:
+                key, rhs = s.split("=", 1)
+                if key.strip() == "default-members":
+                    rhs = rhs.strip()
+                    if not rhs.startswith("["):
+                        break
+                    buf = [rhs[1:]]
+                    if "]" in rhs:
+                        break
+        else:
+            buf.append(s)
+            if "]" in s:
+                break
+    if buf is None:
+        return None
+    body = " ".join(buf)
+    if "]" in body and "\\" not in body and "'" not in body:
+        members: list[str] = []
+        valid = True
+        for item in body.split("]", 1)[0].split(","):
+            tok = item.strip()
+            if not tok or tok.startswith("#"):
+                continue
+            if not (len(tok) >= 2 and tok[0] == '"' and tok[-1] == '"' and '"' not in tok[1:-1]):
+                valid = False
+                break
+            members.append(tok[1:-1])
+        if valid:
+            return members
+    import tomllib
+
+    workspace = tomllib.loads(raw).get("workspace")
+    if not isinstance(workspace, dict) or not isinstance(workspace.get("default-members"), list):
+        return None
+    return [str(m) for m in workspace["default-members"]]
+
+
+def _parse_site_smoke_route_counts(
+    repo_root: str, *, rx_fn: Callable[[str], Any] = _rx
+) -> tuple[int, int, int] | None:
+    """Extract `(total, non_static, static)` route counts from `site/smoke.mjs`, or `None`."""
+    smoke_path = os.path.join(repo_root, "site", "smoke.mjs")
+    if not os.path.isfile(smoke_path):
+        return None
+    with open(smoke_path, encoding="utf-8") as fh:
+        text = fh.read()
+    match = rx_fn("smoke_routes").search(text)
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2)), int(match.group(3))
+
+
+def _check_conventions_counts(
+    repo_root: str, *, rx_fn: Callable[[str], Any] = _rx, doc_texts: dict[str, str] | None = None
+) -> list[str]:
+    """Verify `docs/agent-context/conventions.md` crate and route counts match `Cargo.toml` and `site/smoke.mjs`."""
+    errors: list[str] = []
+    conv_rel = "docs/agent-context/conventions.md"
+    conv_path = os.path.join(repo_root, "docs", "agent-context", "conventions.md")
+    conv_text = doc_texts.get(conv_rel) if doc_texts is not None else None
+    if conv_text is None:
+        if not os.path.isfile(conv_path):
+            return errors
+        with open(conv_path, encoding="utf-8") as fh:
+            conv_text = fh.read()
+
+    default_members = _parse_workspace_default_members(repo_root)
+    if default_members is not None:
+        expected_dm = len(default_members)
+        for match in rx_fn("conventions_default_members").finditer(conv_text):
+            reported = int(match.group(1))
+            if reported != expected_dm:
+                errors.append(
+                    f"{conv_rel} reports {reported} `default-members`, "
+                    f"but Cargo.toml defines {expected_dm}"
+                )
+
+    smoke_counts = _parse_site_smoke_route_counts(repo_root, rx_fn=rx_fn)
+    if smoke_counts is not None:
+        exp_total, exp_non_static, exp_static = smoke_counts
+        for match in rx_fn("conventions_routes").finditer(conv_text):
+            rep_total = int(match.group(1))
+            rep_non_static = int(match.group(2)) if match.group(2) is not None else None
+            rep_static = int(match.group(3)) if match.group(3) is not None else None
+            if (
+                rep_total != exp_total
+                or rep_non_static != exp_non_static
+                or rep_static != exp_static
+            ):
+                reported_desc = (
+                    f"{rep_total} routes ({rep_non_static} non-static + {rep_static} static)"
+                    if rep_non_static is not None and rep_static is not None
+                    else f"{rep_total} routes"
+                )
+                errors.append(
+                    f"{conv_rel} reports {reported_desc}, but site/smoke.mjs asserts "
+                    f"{exp_total} routes ({exp_non_static} non-static + {exp_static} static)"
+                )
+    return errors
+
+
+def _check_format_spec_index(
+    repo_root: str, *, rx_fn: Callable[[str], Any] = _rx
+) -> list[str]:
+    """Verify every markdown spec file in `docs/format-spec/` appears in `docs/format-spec/README.md` `## Contents`."""
+    errors: list[str] = []
+    spec_dir = os.path.join(repo_root, "docs", "format-spec")
+    if not os.path.isdir(spec_dir):
+        return errors
+    with os.scandir(spec_dir) as entries:
+        spec_files = sorted(
+            e.name for e in entries if e.is_file() and e.name.endswith(".md") and e.name != "README.md"
+        )
+    if not spec_files:
+        return errors
+    readme_path = os.path.join(spec_dir, "README.md")
+    if not os.path.isfile(readme_path):
+        return ["missing docs/format-spec/README.md"]
+    with open(readme_path, encoding="utf-8") as fh:
+        readme_text = fh.read()
+    in_contents = False
+    indexed: set[str] = set()
+    md_link_re = rx_fn("md_link")
+    for line in readme_text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("## "):
+            if in_contents:
+                break
+            in_contents = stripped == "## Contents"
+            continue
+        if in_contents and "](" in line:
+            for match in md_link_re.finditer(line):
+                target = match.group(1).strip().split()[0].strip("<>")
+                target = target.split("#", 1)[0].split("?", 1)[0]
+                if target.startswith("./"):
+                    target = target[2:]
+                if target.endswith(".md") and "/" not in target:
+                    indexed.add(target)
+    spec_set = set(spec_files)
+    missing = sorted(spec_set - indexed)
+    extra = sorted(indexed - spec_set)
+    if missing:
+        errors.append(
+            "docs/format-spec/README.md ## Contents is missing spec file(s): " + ", ".join(missing)
+        )
+    if extra:
+        errors.append(
+            "docs/format-spec/README.md ## Contents links missing spec file(s): " + ", ".join(extra)
+        )
+    return errors
+
+
 def check_context_doc_drift(
     repo_root: str | os.PathLike[str],
     expected_hashes: dict[str, dict[str, Any]] | None = None,
@@ -408,6 +584,8 @@ def check_context_doc_drift(
     effective_texts = doc_texts if doc_texts is not None else ({arch_rel: arch_text} if arch_text is not None else None)
     errors.extend(_check_context_doc_paths(root, workspace_crates=workspace_crates, rx_fn=rx_fn, repo_path_roots=repo_path_roots, doc_texts=effective_texts))
     errors.extend(_check_duplicate_agent_includes(root, rx_fn=rx_fn, doc_texts=effective_texts))
+    errors.extend(_check_conventions_counts(root, rx_fn=rx_fn, doc_texts=effective_texts))
+    errors.extend(_check_format_spec_index(root, rx_fn=rx_fn))
     if actual_hashes is None:
         actual_hashes = collect_doc_hashes_fn(root)
     if "AGENTS.md" not in actual_hashes:

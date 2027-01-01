@@ -26,7 +26,7 @@ use super::super::rev_order::{
 use super::super::tree_path::TreeEntry;
 use super::follow::FollowState;
 use super::line_range::LineRangeState;
-use super::{empty_revisions_output, matches_paths, Listing, RevisionQuery};
+use super::{empty_revisions_output, matches_paths, Listing, LogFormat, RevisionQuery};
 use crate::display::{escape, utf8_or_escape};
 use crate::error::CliError;
 use crate::wc::tree::TreeCache;
@@ -57,7 +57,7 @@ impl<S: ObjectStore> Listing<'_, S> {
         emit: &mut impl FnMut(&str) -> Result<bool, CliError>,
     ) -> Result<(), CliError> {
         let view = self.view()?;
-        let is_text_stream = !query.json && query.format == super::LogFormat::Text;
+        let is_text_stream = !query.json && !query.shortlog && query.format == LogFormat::Text;
         let empty_aliases = BTreeMap::new();
         let revset_aliases = query.revset_aliases.unwrap_or(&empty_aliases);
         let mut changes: HashMap<ObjectId, Change> = HashMap::new();

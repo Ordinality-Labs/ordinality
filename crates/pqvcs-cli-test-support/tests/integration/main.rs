@@ -2,4 +2,5 @@
 
 mod copy_dir;
 mod disk_cache;
+mod git_config;
 mod template_cache;

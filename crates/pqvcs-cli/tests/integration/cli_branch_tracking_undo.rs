@@ -4,51 +4,15 @@
 //! `switch -c --track`.
 
 use std::fs;
-use std::path::Path;
-use std::process::Command;
 
 use pqvcs_cli::head::{self, LocalHead};
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli_git::git::remotes::{has_configured_branch_upstream, tracking_history_path};
-use pqvcs_cli_test_support::git::{colocated_repo, git_ok, git_text, ok_ord_in_process};
+use pqvcs_cli_test_support::git::{
+    colocated_with_untracked_bare_origin, colocated_with_untracked_bare_origin_alpha_beta,
+    git_text, ok_ord_in_process, read_git_local_config as git_config_get,
+};
 use pqvcs_cli_test_support::OrdHarness;
-
-fn add_origin_with_branches(ord: &OrdHarness, extra_branches: &[&str]) -> std::path::PathBuf {
-    fs::write(ord.work().join("README.md"), b"hello\n").unwrap();
-    ok_ord_in_process(ord, &["save", "-m", "initial"]);
-
-    let bare = ord.work().parent().unwrap().join("origin.git");
-    fs::create_dir_all(&bare).unwrap();
-    let status = Command::new("git")
-        .args(["init", "--bare", "-b", "main"])
-        .current_dir(&bare)
-        .status()
-        .unwrap();
-    assert!(status.success());
-    git_ok(ord, &["remote", "add", "origin", bare.to_str().unwrap()]);
-    git_ok(ord, &["push", "origin", "main"]);
-    for &branch in extra_branches {
-        git_ok(
-            ord,
-            &["push", "origin", &format!("main:refs/heads/{branch}")],
-        );
-    }
-    git_ok(ord, &["fetch", "origin"]);
-    bare
-}
-
-fn git_config_get(work: &Path, key: &str) -> Option<String> {
-    let out = Command::new("git")
-        .args(["config", "--local", "--get", key])
-        .current_dir(work)
-        .output()
-        .unwrap();
-    if out.status.success() {
-        Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())
-    } else {
-        None
-    }
-}
 
 fn read_local_head(ord: &OrdHarness) -> Option<LocalHead> {
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
@@ -56,13 +20,12 @@ fn read_local_head(ord: &OrdHarness) -> Option<LocalHead> {
 }
 
 #[test]
-fn undo_and_redo_restore_tracking_for_track_untrack_and_rename() {
-    let ord = colocated_repo("tracking-undo-basic");
-    let _bare = add_origin_with_branches(&ord, &[]);
+fn undo_and_redo_restore_tracking_for_track() {
+    let (ord, _bare) = colocated_with_untracked_bare_origin("tracking-undo-track");
 
     assert!(!has_configured_branch_upstream(&ord.work().join(".git")));
 
-    // 1. `ord branch track origin/main` -> undo clears it -> redo restores it.
+    // `ord branch track origin/main` -> undo clears it -> redo restores it.
     ok_ord_in_process(&ord, &["branch", "track", "origin/main"]);
     assert_eq!(
         git_config_get(&ord.work(), "branch.main.remote").as_deref(),
@@ -88,7 +51,15 @@ fn undo_and_redo_restore_tracking_for_track_untrack_and_rename() {
         Some("refs/heads/main")
     );
 
-    // 2. `ord branch rename feat/main` -> undo restores `main` tracking -> redo restores `feat/main`.
+    ok_ord_in_process(&ord, &["verify"]);
+}
+
+#[test]
+fn undo_and_redo_restore_tracking_for_rename() {
+    let (ord, _bare) = colocated_with_untracked_bare_origin("tracking-undo-rename");
+    ok_ord_in_process(&ord, &["branch", "track", "origin/main"]);
+
+    // `ord branch rename feat/main` -> undo restores `main` tracking -> redo restores `feat/main`.
     ok_ord_in_process(&ord, &["branch", "rename", "feat/main"]);
     assert_eq!(
         read_local_head(&ord),
@@ -135,7 +106,16 @@ fn undo_and_redo_restore_tracking_for_track_untrack_and_rename() {
     );
     assert!(git_config_get(&ord.work(), "branch.main.remote").is_none());
 
-    // 3. `ord branch untrack` -> undo restores tracking -> redo clears tracking.
+    ok_ord_in_process(&ord, &["verify"]);
+}
+
+#[test]
+fn undo_and_redo_restore_tracking_for_untrack() {
+    let (ord, _bare) = colocated_with_untracked_bare_origin("tracking-undo-untrack");
+    ok_ord_in_process(&ord, &["branch", "track", "origin/main"]);
+    ok_ord_in_process(&ord, &["branch", "rename", "feat/main"]);
+
+    // `ord branch untrack` -> undo restores tracking -> redo clears tracking.
     ok_ord_in_process(&ord, &["branch", "untrack"]);
     assert!(git_config_get(&ord.work(), "branch.feat/main.remote").is_none());
     assert!(git_config_get(&ord.work(), "branch.feat/main.merge").is_none());
@@ -158,11 +138,11 @@ fn undo_and_redo_restore_tracking_for_track_untrack_and_rename() {
 }
 
 #[test]
-fn undo_and_redo_restore_tracking_for_force_rename_and_create_switch_track() {
-    let ord = colocated_repo("tracking-undo-force-and-create");
-    let _bare = add_origin_with_branches(&ord, &["alpha", "beta"]);
+fn undo_and_redo_restore_tracking_for_branch_create_track() {
+    let (ord, _bare) =
+        colocated_with_untracked_bare_origin_alpha_beta("tracking-undo-branch-create");
 
-    // 1. `ord branch create alpha --track origin/alpha` -> undo removes tracking -> redo restores.
+    // `ord branch create alpha --track origin/alpha` -> undo removes tracking -> redo restores.
     ok_ord_in_process(
         &ord,
         &["branch", "create", "alpha", "--track", "origin/alpha"],
@@ -180,7 +160,15 @@ fn undo_and_redo_restore_tracking_for_force_rename_and_create_switch_track() {
         Some("refs/heads/alpha")
     );
 
-    // 2. `ord switch -c beta --track origin/beta` -> undo removes tracking -> redo restores.
+    ok_ord_in_process(&ord, &["verify"]);
+}
+
+#[test]
+fn undo_and_redo_restore_tracking_for_switch_create_track() {
+    let (ord, _bare) =
+        colocated_with_untracked_bare_origin_alpha_beta("tracking-undo-switch-create");
+
+    // `ord switch -c beta --track origin/beta` -> undo removes tracking -> redo restores.
     ok_ord_in_process(&ord, &["switch", "-c", "beta", "--track", "origin/beta"]);
     assert_eq!(
         git_config_get(&ord.work(), "branch.beta.merge").as_deref(),
@@ -195,9 +183,23 @@ fn undo_and_redo_restore_tracking_for_force_rename_and_create_switch_track() {
         Some("refs/heads/beta")
     );
 
-    // 3. `ord branch rename --force alpha beta` overwrites `beta`'s tracking with `alpha`'s.
-    //    `ord undo` must restore BOTH `alpha -> origin/alpha` AND `beta -> origin/beta`.
-    //    `ord redo` must restore `alpha -> None` AND `beta -> origin/alpha`.
+    ok_ord_in_process(&ord, &["verify"]);
+}
+
+#[test]
+fn undo_and_redo_restore_tracking_for_force_rename() {
+    let (ord, _bare) =
+        colocated_with_untracked_bare_origin_alpha_beta("tracking-undo-force-rename");
+
+    ok_ord_in_process(
+        &ord,
+        &["branch", "create", "alpha", "--track", "origin/alpha"],
+    );
+    ok_ord_in_process(&ord, &["switch", "-c", "beta", "--track", "origin/beta"]);
+
+    // `ord branch rename --force alpha beta` overwrites `beta`'s tracking with `alpha`'s.
+    // `ord undo` must restore BOTH `alpha -> origin/alpha` AND `beta -> origin/beta`.
+    // `ord redo` must restore `alpha -> None` AND `beta -> origin/alpha`.
     ok_ord_in_process(&ord, &["branch", "rename", "alpha", "beta", "--force"]);
     assert!(git_config_get(&ord.work(), "branch.alpha.remote").is_none());
     assert_eq!(
@@ -243,8 +245,7 @@ fn undo_and_redo_restore_tracking_for_force_rename_and_create_switch_track() {
 
 #[test]
 fn undo_skips_tracking_gracefully_when_history_missing_or_truncated() {
-    let ord = colocated_repo("tracking-undo-missing-history");
-    let _bare = add_origin_with_branches(&ord, &[]);
+    let (ord, _bare) = colocated_with_untracked_bare_origin("tracking-undo-missing-history");
 
     ok_ord_in_process(&ord, &["branch", "track", "origin/main"]);
     let hist = {

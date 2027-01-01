@@ -52,7 +52,6 @@ use super::RunContext;
 use super::{agent::uncovered_paths, verify_output::write_summary_json};
 use crate::display::escape;
 use crate::error::CliError;
-use crate::git::colocate;
 use crate::git::mapping::Mapping;
 use crate::git::validate;
 use crate::helpers::read_bounded;
@@ -227,7 +226,14 @@ fn build_summary(
 /// Runs the seven checks on `repo`. [`CliError::Verify`] names the first
 /// failing Operation and reason; other errors are I/O failures that stopped the check.
 pub fn verify_repo(repo: &Repo) -> Result<Summary, CliError> {
-    verify_repo_with_progress(repo, false, &mut |_, _| {})
+    verify_repo_inner(repo, false, None, &mut |_, _| {})
+}
+
+pub(crate) fn verify_repo_with_bridge_format(
+    repo: &Repo,
+    known_bridge_format: Option<Option<pqvcs_kernel::git::ObjectFormat>>,
+) -> Result<Summary, CliError> {
+    verify_repo_inner(repo, false, known_bridge_format, &mut |_, _| {})
 }
 
 /// Runs the seven checks on `repo`, reporting phase labels and item counts to `progress`.
@@ -236,7 +242,17 @@ pub fn verify_repo_with_progress(
     local_trust_only: bool,
     progress: &mut dyn FnMut(&str, Option<u64>),
 ) -> Result<Summary, CliError> {
+    verify_repo_inner(repo, local_trust_only, None, progress)
+}
+
+fn verify_repo_inner(
+    repo: &Repo,
+    local_trust_only: bool,
+    known_bridge_format: Option<Option<pqvcs_kernel::git::ObjectFormat>>,
+    progress: &mut dyn FnMut(&str, Option<u64>),
+) -> Result<Summary, CliError> {
     let mut v = Verify::new(repo);
+    v.known_bridge_format = known_bridge_format;
     // Step 1.
     progress("verifying operation log...", None);
     let (ops, report, corrupted) = v.open_log()?;
@@ -299,15 +315,24 @@ struct Verify<'a> {
     repo: &'a Repo,
     /// The first failing Operation found so far, and why.
     first: Option<(usize, String)>,
+    known_bridge_format: Option<Option<pqvcs_kernel::git::ObjectFormat>>,
 }
 
 impl<'a> Verify<'a> {
     fn new(repo: &'a Repo) -> Self {
-        Self { repo, first: None }
+        Self {
+            repo,
+            first: None,
+            known_bridge_format: None,
+        }
     }
 
     fn with_first(repo: &'a Repo, first: Option<(usize, String)>) -> Self {
-        Self { repo, first }
+        Self {
+            repo,
+            first,
+            known_bridge_format: None,
+        }
     }
 
     /// Notes a failure at `position` if it is earlier than any so far.
@@ -794,7 +819,7 @@ impl<'a> Verify<'a> {
         let ckpt_seed = checkpoint::CheckpointChainSeed::from_state(ckpt_state.as_ref(), &mut runs);
         let mut previous: Option<&Op> = None;
         for (k, op) in ops.iter().enumerate().take(self.limit(ops.len())) {
-            if let Err(reason) = shape(op, k) {
+            if let Err(reason) = checkpoint::shape(op, k) {
                 self.fail(k, reason);
                 return;
             }
@@ -887,15 +912,10 @@ impl<'a> Verify<'a> {
     /// The M3 bridge checks (Requirement 15), replaying the mapping in
     /// Operation_Log order with each sync record's commits checked parents first.
     fn check_bridge(&mut self, ops: &[Op], walk: &Walk, repair_mode: bool) -> Result<(), CliError> {
-        let mut expected_format = match colocate::read_config(self.repo) {
-            Ok(Some(bridge)) => Some(bridge.object_format),
-            Ok(None) => None,
-            Err(CliError::GitData(_)) if repair_mode => None,
-            Err(CliError::GitData(msg)) => {
-                self.fail(0, format!("bridge config is invalid: {msg}"));
-                return Ok(());
-            }
-            Err(err) => return Err(err),
+        let Some(mut expected_format) =
+            checkpoint::resolve_bridge_expected_format(self, repair_mode)?
+        else {
+            return Ok(());
         };
         let mut mapping = Mapping::empty();
         let mut claims: HashMap<GitId, ObjectId> = HashMap::new();
@@ -907,17 +927,7 @@ impl<'a> Verify<'a> {
             &mut mapping,
             &mut claims,
         )?;
-        let mut reachable_commits: HashMap<usize, Vec<&ObjectId>> = HashMap::new();
-        for (position, commit_id) in &walk.git_commits {
-            reachable_commits
-                .entry(*position)
-                .or_default()
-                .push(commit_id);
-        }
-        let mut reachable_links: HashMap<usize, Vec<&ObjectId>> = HashMap::new();
-        for (position, link_id) in &walk.git_links {
-            reachable_links.entry(*position).or_default().push(link_id);
-        }
+        let (reachable_commits, reachable_links) = checkpoint::index_walk_bridge_refs(walk);
         for (k, op) in ops.iter().enumerate().take(self.limit(ops.len())) {
             let mut in_sync: HashSet<&ObjectId> = HashSet::new();
             if matches!(
@@ -1059,67 +1069,11 @@ fn load_cached_view(
     cache.insert(view_id.clone(), view.clone());
     Ok(Some(view))
 }
-/// The type's inputs, outputs and signer kind (design.md, Data Models,
-/// "Operation"). Init is first and only first.
-fn shape(op: &Op, position: usize) -> Result<(), String> {
-    let rec = &op.rec;
-    let t = rec.operation_type;
-    // (inputs, (min_created, max_created), signer: Some(true) agent only, Some(false) device only)
-    let (inputs, (min_created, max_created), agent) = match t {
-        op_type::INIT | op_type::CHECKPOINT => (0, (1, Some(1)), Some(false)),
-        op_type::RESTORE | op_type::RESCUE | op_type::GIT_IMPORT | op_type::GIT_EXPORT => {
-            (1, (1, Some(1)), None)
-        }
-        op_type::SNAPSHOT => (1, (1, None), None),
-        op_type::SWITCH => (1, (0, None), None),
-        op_type::SAVE => (1, (2, None), None),
-        op_type::STASH_PUSH => (1, (2, Some(2)), None),
-        op_type::UNDO | op_type::OP_RESTORE | op_type::STASH_DROP => (2, (0, Some(0)), None),
-        op_type::RUN_START | op_type::RUN_END => (1, (0, Some(0)), Some(true)),
-        op_type::UNDO_RUN | op_type::UNDO_SELECTIVE | op_type::STASH_POP => (2, (1, Some(1)), None),
-        op_type::RUN_CLOSED => (2, (0, Some(1)), Some(false)),
-        op_type::REBASE | op_type::MERGE | op_type::DUPLICATE => (1, (1, None), None),
-        op_type::TAG | op_type::BRANCH => (1, (0, Some(0)), None),
-        op_type::WORKSPACE => (1, (0, Some(1)), None),
-        _ => return Err(format!("unknown operation type {t}")),
-    };
-    if (position == 0) != matches!(t, op_type::INIT | op_type::CHECKPOINT) {
-        return Err(checkpoint::root_position_error(t, position).into());
-    }
-    if rec.inputs.len() != inputs {
-        return Err(format!("operation type {t} has the wrong number of inputs"));
-    }
-    let n_created = rec.outputs.len().checked_sub(1);
-    if !n_created.is_some_and(|n| n >= min_created && max_created.is_none_or(|m| n <= m)) {
-        return Err(format!(
-            "operation type {t} has the wrong number of outputs"
-        ));
-    }
-    if op.rec.delegation.is_some() != op.rec.agent_run.is_some() {
-        return Err("an operation names a delegation or an agent run, but not both".into());
-    }
-    if agent.is_some_and(|a| a != op.is_agent()) {
-        return Err(format!(
-            "operation type {t} can't be signed by this kind of key"
-        ));
-    }
-    let same_view = matches!(
-        t,
-        op_type::RUN_START
-            | op_type::RUN_END
-            | op_type::RESCUE
-            | op_type::GIT_EXPORT
-            | op_type::STASH_DROP
-    );
-    if same_view && rec.inputs.first() != rec.outputs.first() {
-        return Err(format!("operation type {t} must keep the view unchanged"));
-    }
-    Ok(())
-}
-
 mod checkpoint;
 mod signatures;
 mod walk;
+#[cfg(test)]
+use checkpoint::shape;
 use walk::Walk;
 
 fn to_u64(n: usize) -> u64 {

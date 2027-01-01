@@ -153,6 +153,7 @@ fn plans_az_commands_and_enforces_capabilities() {
         body: Some("Nit".to_owned()),
         path: Some("src/lib.rs".to_owned()),
         line: Some(12),
+        comments: Vec::new(),
         reply_to: None,
         resolve: None,
         unresolve: None,

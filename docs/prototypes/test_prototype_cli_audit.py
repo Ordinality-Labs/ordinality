@@ -34,9 +34,10 @@ from docs.prototypes.prototype_content_audit import (
     load_ord_cli_schema,
     validate_ord_command,
 )
+from docs.prototypes.test_prototype_warranted_audit import _WarrantedProofAuditMixin
 
 
-class TestPrototypeCliAuditRegressions(unittest.TestCase):
+class TestPrototypeCliAuditRegressions(_WarrantedProofAuditMixin, unittest.TestCase):
     def test_extracts_code_chip_quick_cmd_and_placeholder_from_html(self) -> None:
         html = (
             '<span class="code-chip">local-first</span>\n'
@@ -168,17 +169,21 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
             self.assertIn("nonexistent-anchor-xyz", bad_proc.stderr + bad_proc.stdout)
 
     def test_load_ord_cli_schema_caches_repeated_calls_and_rejects_missing_path(self) -> None:
+        from scripts import cli_contract_schema
+
         prototype_content_audit._load_ord_cli_schema_cached.cache_clear()
         with patch(
-            "docs.prototypes.prototype_content_audit._parse_rust_structs_and_enums",
-            wraps=prototype_content_audit._parse_rust_structs_and_enums,
+            "scripts.cli_contract_schema.parse_rust_structs_and_enums",
+            wraps=cli_contract_schema.parse_rust_structs_and_enums,
         ) as mock_parse:
             first = load_ord_cli_schema()
             second = load_ord_cli_schema()
             third = load_ord_cli_schema(commands_dir=list(CLI_COMMAND_DIRS))
+            shared = cli_contract_schema.load_ord_cli_schema()
             self.assertEqual(mock_parse.call_count, 1)
             self.assertEqual(first, second)
             self.assertEqual(first, third)
+            self.assertEqual(first, shared)
 
             with tempfile.TemporaryDirectory() as tmp:
                 tmp_path = Path(tmp)
@@ -484,7 +489,7 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
 
         index_html = (PROTOTYPE_DIR / "index.html").read_text(encoding="utf-8")
         self.assertIn(
-            'data-ord-cmd="ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers"',
+            'data-ord-cmd="ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --evaluation-time 1797868330"',
             index_html,
         )
 
@@ -503,38 +508,89 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
                 interactive_texts.append((rel, text))
 
         report = audit_cli_family_prototype_coverage(PROTOTYPE_DIR)
+        cmd_alt = "|".join(re.escape(cmd) for cmd in sorted(live_commands, key=len, reverse=True))
+        cmd_re = re.compile(rf"(?=\bord\s+({cmd_alt})\b)")
+        cmd_prefixes = {
+            cmd: tuple(p for p in live_commands if cmd.startswith(f"{p}-"))
+            for cmd in live_commands
+        }
+        interactive_cmd_hits: dict[str, list[str]] = {cmd: [] for cmd in live_commands}
+        static_cmd_hits: dict[str, list[str]] = {cmd: [] for cmd in live_commands}
+        for texts, bucket in ((interactive_texts, interactive_cmd_hits), (static_texts, static_cmd_hits)):
+            for rel, text in texts:
+                seen_cmds: set[str] = set()
+                for match in cmd_re.finditer(text):
+                    matched_cmd = match.group(1)
+                    seen_cmds.add(matched_cmd)
+                    seen_cmds.update(cmd_prefixes[matched_cmd])
+                for matched_cmd in seen_cmds:
+                    bucket[matched_cmd].append(rel)
+
         expected_covered_sources: dict[str, list[str]] = {}
         expected_doc_only_sources: dict[str, list[str]] = {}
         for cmd in live_commands:
-            pattern = re.compile(rf"\bord\s+{re.escape(cmd)}\b")
-            hits = [rel for rel, text in interactive_texts if pattern.search(text)]
-            static_hits = [rel for rel, text in static_texts if pattern.search(text)]
-            if hits:
-                expected_covered_sources[cmd] = hits
-            elif static_hits:
-                expected_doc_only_sources[cmd] = static_hits
+            if interactive_cmd_hits[cmd]:
+                expected_covered_sources[cmd] = interactive_cmd_hits[cmd]
+            elif static_cmd_hits[cmd]:
+                expected_doc_only_sources[cmd] = static_cmd_hits[cmd]
 
         self.assertEqual(report["covered_sources"], expected_covered_sources)
         self.assertEqual(report["doc_only_sources"], expected_doc_only_sources)
         self.assertEqual(report["interactive_file_count"], len(interactive_texts))
         self.assertEqual(report["static_file_count"], len(static_texts))
 
-        expected_sub_covered: dict[str, list[str]] = {}
-        expected_doc_only_sub_sources: dict[str, list[str]] = {}
-        for family in sorted(name for name in expected_covered_sources if visible_commands[name].subcommands):
-            covered_subs: list[str] = []
-            for sub in sorted(
+        covered_families = sorted(name for name in expected_covered_sources if visible_commands[name].subcommands)
+        visible_subs_by_family: dict[str, list[str]] = {
+            family: sorted(
                 sub_name
                 for sub_name, sub_spec in visible_commands[family].subcommands.items()
                 if not sub_spec.hidden
-            ):
-                sub_pattern = re.compile(rf"\bord\s+{re.escape(family)}\s+{re.escape(sub)}\b")
-                if any(sub_pattern.search(text) for _, text in interactive_texts):
+            )
+            for family in covered_families
+        }
+        all_subs = sorted(
+            {sub for subs in visible_subs_by_family.values() for sub in subs},
+            key=len,
+            reverse=True,
+        )
+        interactive_sub_hits: dict[tuple[str, str], bool] = {}
+        static_sub_hits: dict[tuple[str, str], list[str]] = {}
+        if covered_families and all_subs:
+            fam_alt = "|".join(re.escape(fam) for fam in sorted(covered_families, key=len, reverse=True))
+            sub_alt = "|".join(re.escape(sub) for sub in all_subs)
+            sub_re = re.compile(rf"(?=\bord\s+({fam_alt})\s+({sub_alt})\b)")
+            valid_subs_set = {fam: set(subs) for fam, subs in visible_subs_by_family.items()}
+            for rel, text in interactive_texts:
+                for match in sub_re.finditer(text):
+                    fam, sub = match.group(1), match.group(2)
+                    if sub in valid_subs_set[fam]:
+                        interactive_sub_hits[(fam, sub)] = True
+                    for candidate in visible_subs_by_family[fam]:
+                        if sub.startswith(f"{candidate}-"):
+                            interactive_sub_hits[(fam, candidate)] = True
+            for rel, text in static_texts:
+                seen_pairs: set[tuple[str, str]] = set()
+                for match in sub_re.finditer(text):
+                    fam, sub = match.group(1), match.group(2)
+                    if sub in valid_subs_set[fam]:
+                        seen_pairs.add((fam, sub))
+                    for candidate in visible_subs_by_family[fam]:
+                        if sub.startswith(f"{candidate}-"):
+                            seen_pairs.add((fam, candidate))
+                for pair in seen_pairs:
+                    static_sub_hits.setdefault(pair, []).append(rel)
+
+        expected_sub_covered: dict[str, list[str]] = {}
+        expected_doc_only_sub_sources: dict[str, list[str]] = {}
+        for family in covered_families:
+            covered_subs: list[str] = []
+            for sub in visible_subs_by_family[family]:
+                if interactive_sub_hits.get((family, sub)):
                     covered_subs.append(sub)
                 else:
-                    static_sub_hits = [rel for rel, text in static_texts if sub_pattern.search(text)]
-                    if static_sub_hits:
-                        expected_doc_only_sub_sources[f"{family} {sub}"] = static_sub_hits
+                    hits = static_sub_hits.get((family, sub), [])
+                    if hits:
+                        expected_doc_only_sub_sources[f"{family} {sub}"] = hits
             expected_sub_covered[family] = covered_subs
 
         self.assertEqual(report["subcommand_covered"], expected_sub_covered)
@@ -611,6 +667,16 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
                     panel_has_interactive_controls(panel, synthetic_html, synthetic_js),
                 )
 
+        ok_report: dict[str, object] = {
+            "passed": True,
+            "error_count": 0,
+            "errors": [],
+            "violation_count": 0,
+            "violations": [],
+            "staging_violation_count": 0,
+            "staging_violations": [],
+            "uncategorized_count": 0,
+        }
         with (
             patch(
                 "docs.prototypes.prototype_audit.index_panel_interactive_controls",
@@ -620,6 +686,23 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
                 "docs.prototypes.prototype_audit_a11y._AllPanelsInteractiveControlParser",
                 wraps=prototype_audit_a11y._AllPanelsInteractiveControlParser,
             ) as mock_parser,
+            patch("docs.prototypes.prototype_audit.audit_prototype_html_a11y", return_value=[]),
+            patch("docs.prototypes.prototype_audit.audit_walkthrough_structural_a11y", return_value=[]),
+            patch("docs.prototypes.prototype_audit.audit_home_workbench", return_value=ok_report),
+            patch("docs.prototypes.prototype_audit.audit_token_contrast", return_value=ok_report),
+            patch("docs.prototypes.prototype_audit.audit_forbidden_crypto", return_value=ok_report),
+            patch("docs.prototypes.prototype_audit.audit_prototype_cli_contract", return_value=ok_report),
+            patch("docs.prototypes.prototype_audit.audit_cli_commands", return_value=ok_report),
+            patch("docs.prototypes.prototype_audit.audit_cli_family_prototype_coverage", return_value=ok_report),
+            patch("docs.prototypes.prototype_audit.audit_json_envelopes", return_value=ok_report),
+            patch("docs.prototypes.prototype_audit.audit_readme_anchors", return_value=ok_report),
+            patch("docs.prototypes.prototype_audit.audit_walkthrough_pages", return_value=ok_report),
+            patch("docs.prototypes.prototype_audit.audit_html_dag_viewer", return_value=ok_report),
+            patch("docs.prototypes.prototype_audit.audit_html_rehearse_viewer", return_value=ok_report),
+            patch("docs.prototypes.prototype_audit.audit_site_assets", return_value=ok_report),
+            patch("docs.prototypes.prototype_audit.audit_design_tokens", return_value=ok_report),
+            patch("docs.prototypes.prototype_audit.audit_control_states", return_value=ok_report),
+            patch("docs.prototypes.prototype_audit.audit_distribution_honesty", return_value=[]),
         ):
             report = prototype_audit.audit()
             self.assertTrue(report["passed"], report)

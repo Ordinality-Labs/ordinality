@@ -33,11 +33,48 @@ impl<S: SignerProvider + ?Sized> CheckoutTxHooks for SwitchExportHooks<'_, S> {
     }
 
     #[cfg(target_os = "linux")]
-    fn publish_barrier1_nosync(&mut self, repo: &Repo) -> Result<(), CliError> {
+    fn stage_barrier1_marker_linux(&mut self, repo: &Repo) -> Result<(), CliError> {
         if let Some(staged) = self.staged_export.as_mut() {
-            staged.publish_barrier1_nosync(repo)?;
+            staged.stage_barrier1_marker_linux(repo)?;
         }
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn has_barrier1_objects_linux(&self) -> bool {
+        self.staged_export
+            .as_deref()
+            .is_some_and(StagedSaveExport::has_barrier1_objects_linux)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn has_barrier1_marker_linux(&self) -> bool {
+        self.staged_export
+            .as_deref()
+            .is_some_and(StagedSaveExport::has_barrier1_marker_linux)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn publish_barrier1_objects_linux(&mut self, _repo: &Repo) -> Result<(), CliError> {
+        if let Some(staged) = self.staged_export.as_mut() {
+            staged.publish_barrier1_objects_linux()?;
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn publish_barrier1_marker_linux(&mut self, _repo: &Repo) -> Result<(), CliError> {
+        if let Some(staged) = self.staged_export.as_mut() {
+            staged.publish_barrier1_marker_linux()?;
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn discard_barrier1_marker_linux(&mut self) {
+        if let Some(staged) = self.staged_export.as_mut() {
+            staged.discard_barrier1_marker_linux();
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -121,6 +158,14 @@ impl<S: SignerProvider + ?Sized> CheckoutTxHooks for SwitchExportHooks<'_, S> {
                 self.deferred_export_error = Some(err);
                 self.staged_export = None;
             }
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn on_final_syncfs_fallback(&mut self, _repo: &Repo) -> Result<(), CliError> {
+        if let Some(staged) = self.staged_export.as_mut() {
+            staged.flush_deferred_barrier_fallback()?;
         }
         Ok(())
     }

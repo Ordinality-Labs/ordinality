@@ -116,69 +116,82 @@ pub struct VerifiedWarrantContext<'a> {
 }
 
 /// Stable semantic refusals from pure warrant enforcement.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WarrantEnforcementError {
     /// Invalid device signature or profile.
-    #[error("warrant device signature verification failed: {0}")]
     DeviceSignature(String),
     /// Invalid agent action signature or profile.
-    #[error("agent action signature verification failed: {0}")]
     ActionSignature(String),
     /// Warrant belongs to another repository.
-    #[error("warrant repository mismatch")]
     RepositoryMismatch,
     /// Warrant names another target.
-    #[error("warrant branch or target mismatch")]
     BranchMismatch,
     /// Warrant does not name the signed action's run.
-    #[error("warrant run mismatch")]
     RunMismatch,
     /// Warrant and action do not name the same delegation.
-    #[error("warrant delegation mismatch")]
     DelegationMismatch,
     /// Warrant, delegation, action, or supplied key identities differ.
-    #[error("warrant key binding mismatch")]
     KeyMismatch,
     /// M5 accepts Land warrants only.
-    #[error("warrant action is not Land")]
     ActionMismatch,
     /// The first byte-wise proposed path missing from warrant scope.
-    #[error("proposed path is outside warrant scope: {path:?}")]
     Scope {
         /// First uncovered path in byte-wise order.
         path: Vec<u8>,
     },
     /// Warrant contains extra paths beyond the exact proposal.
-    #[error("warrant path set differs from the proposal")]
     PathSetMismatch,
     /// Previous authoritative state differs.
-    #[error("warrant previous state mismatch")]
     PreviousMismatch,
     /// Policy digest or epoch differs.
-    #[error("warrant policy mismatch")]
     PolicyMismatch,
     /// Proposal/result digest differs.
-    #[error("warrant result mismatch")]
     ResultMismatch,
     /// The one-use key is not bound to this repository, warrant, and proposal.
-    #[error("warrant one-use key mismatch")]
     UseKeyMismatch,
     /// Warrant or one-use window is invalid.
-    #[error("warrant validity window is invalid")]
     WindowInvalid,
     /// Evaluation time precedes not-before.
-    #[error("warrant is not yet valid")]
     NotYetValid,
     /// Evaluation time exceeds expiry.
-    #[error("warrant has expired")]
     Expired,
     /// Delegation rejects the action or time.
-    #[error("delegation rejected the action: {0}")]
     DelegationRejected(DelegationError),
     /// Warrant was consumed by a different payload.
-    #[error("warrant was already used for a different payload")]
     AlreadyUsed,
 }
+
+impl std::fmt::Display for WarrantEnforcementError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DeviceSignature(msg) => {
+                write!(f, "warrant device signature verification failed: {msg}")
+            }
+            Self::ActionSignature(msg) => {
+                write!(f, "agent action signature verification failed: {msg}")
+            }
+            Self::RepositoryMismatch => f.write_str("warrant repository mismatch"),
+            Self::BranchMismatch => f.write_str("warrant branch or target mismatch"),
+            Self::RunMismatch => f.write_str("warrant run mismatch"),
+            Self::DelegationMismatch => f.write_str("warrant delegation mismatch"),
+            Self::KeyMismatch => f.write_str("warrant key binding mismatch"),
+            Self::ActionMismatch => f.write_str("warrant action is not Land"),
+            Self::Scope { path } => write!(f, "proposed path is outside warrant scope: {path:?}"),
+            Self::PathSetMismatch => f.write_str("warrant path set differs from the proposal"),
+            Self::PreviousMismatch => f.write_str("warrant previous state mismatch"),
+            Self::PolicyMismatch => f.write_str("warrant policy mismatch"),
+            Self::ResultMismatch => f.write_str("warrant result mismatch"),
+            Self::UseKeyMismatch => f.write_str("warrant one-use key mismatch"),
+            Self::WindowInvalid => f.write_str("warrant validity window is invalid"),
+            Self::NotYetValid => f.write_str("warrant is not yet valid"),
+            Self::Expired => f.write_str("warrant has expired"),
+            Self::DelegationRejected(err) => write!(f, "delegation rejected the action: {err}"),
+            Self::AlreadyUsed => f.write_str("warrant was already used for a different payload"),
+        }
+    }
+}
+
+impl std::error::Error for WarrantEnforcementError {}
 
 /// Successful pure decision. Exact retries carry the original durable receipt.
 #[derive(Debug, Clone, PartialEq, Eq)]

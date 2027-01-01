@@ -16,6 +16,7 @@
 //! under any other algorithm fails with [`SigError::AlgorithmMismatch`].
 
 use std::fmt;
+use std::sync::Arc;
 
 use aws_lc_rs::digest;
 use aws_lc_rs::signature::{
@@ -463,7 +464,7 @@ impl MlDsaPrivate {
 /// by [`KeyPair::generate_exportable`] keep their scalar, and only inside a
 /// [`SecretKey`](super::secret::SecretKey).
 pub struct EcdsaPrivate {
-    key: EcdsaKeyPair,
+    key: Arc<EcdsaKeyPair>,
     key_id: KeyId,
 }
 
@@ -485,7 +486,10 @@ impl EcdsaPrivate {
             ));
         }
         let key_id = component_key_id(SigAlgorithmComponent::EcdsaP384, public);
-        Ok(Self { key, key_id })
+        Ok(Self {
+            key: Arc::new(key),
+            key_id,
+        })
     }
 
     #[doc(hidden)]
@@ -511,9 +515,10 @@ impl EcdsaPrivate {
         self.key.public_key().as_ref()
     }
 
-    /// The `aws-lc-rs` key, for signing.
-    pub(crate) fn key(&self) -> &EcdsaKeyPair {
-        &self.key
+    /// Shared `aws-lc-rs` key handle, for signing on the calling thread or
+    /// `composite_worker` without copying private key material.
+    pub(crate) fn key_arc(&self) -> Arc<EcdsaKeyPair> {
+        Arc::clone(&self.key)
     }
 }
 

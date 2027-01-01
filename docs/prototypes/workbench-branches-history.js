@@ -520,8 +520,8 @@
   function mountOpDiffRevisionActions() {
     var pathStats = document.getElementById('opdiff-path-stats');
     if (!pathStats || document.getElementById('opdiff-rev-actions-section')) return;
-    var parentSection = pathStats.closest('.card-section');
-    if (!parentSection) return;
+    var anchor = document.getElementById('opdiff-state-pane') || pathStats.closest('.card-section');
+    if (!anchor || !anchor.parentNode) return;
 
     var sec = document.createElement('div');
     sec.className = 'card-section';
@@ -535,13 +535,17 @@
         '<button type="button" class="btn btn-sm" data-opdiff-rev-cmd="describe">Describe</button>' +
         '<button type="button" class="btn btn-sm" data-opdiff-rev-cmd="restore">Restore</button>' +
       '</div>';
-    parentSection.parentNode.insertBefore(sec, parentSection.nextSibling);
+    anchor.parentNode.insertBefore(sec, anchor.nextSibling);
 
     sec.querySelectorAll('[data-opdiff-rev-cmd]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         var verb = btn.getAttribute('data-opdiff-rev-cmd');
+        var activeSnap =
+          global.OrdAgentEvolog && typeof global.OrdAgentEvolog.getActiveSnapshotRev === 'function'
+            ? global.OrdAgentEvolog.getActiveSnapshotRev()
+            : '';
         var revSel = document.getElementById('evolog-rev-select');
-        var rev = (revSel && revSel.value) || '@';
+        var rev = activeSnap || (revSel && revSel.value) || '@';
         var cmd = '';
         if (verb === 'cherry-pick') cmd = '$ ord cherry-pick ' + rev + ' --dry-run --json';
         else if (verb === 'revert') cmd = '$ ord revert ' + rev + ' --dry-run --json';

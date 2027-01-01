@@ -22,6 +22,16 @@ DAG_VIEWER_ASSETS_RS = (
 DAG_VIEWER_HTML_RS = (
     REPO_ROOT / "crates" / "pqvcs-cli-inspect" / "src" / "commands" / "log_export_html.rs"
 )
+REHEARSE_VIEWER_DIR = (
+    REPO_ROOT / "crates" / "pqvcs-cli-rehearse" / "src" / "rehearse" / "html_export"
+)
+REHEARSE_VIEWER_STYLES_RS = REHEARSE_VIEWER_DIR / "styles.rs"
+REHEARSE_VIEWER_VIEWS_RS = REHEARSE_VIEWER_DIR / "script_views.rs"
+REHEARSE_VIEWER_CORE_RS = REHEARSE_VIEWER_DIR / "script_core.rs"
+REHEARSE_VIEWER_HTML_RS = (
+    REPO_ROOT / "crates" / "pqvcs-cli-rehearse" / "src" / "rehearse" / "html_export.rs"
+)
+_TRANSITION_RE = re.compile(r"\btransition\s*:", re.IGNORECASE)
 
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _LIGHT_ROOT_RE = re.compile(r"(?<![a-zA-Z0-9_\]])(?<!:not\()\:root\s*\{([^}]*)\}", re.DOTALL)
@@ -119,6 +129,16 @@ DAG_VIEWER_CONTRAST_PAIRS: tuple[tuple[str, str, float], ...] = (
     ("--compare-accent", "--bg", _WCAG_NON_TEXT),
     ("--compare-accent", "--compare-bg", _WCAG_NON_TEXT),
     ("--text", "--compare-bg", _WCAG_TEXT),
+    ("--text", "--range-path-bg", _WCAG_TEXT),
+    ("--text", "--range-lca-bg", _WCAG_TEXT),
+    ("--muted", "--range-path-bg", _WCAG_TEXT),
+    ("--muted", "--range-lca-bg", _WCAG_TEXT),
+    ("--range-path", "--bg", _WCAG_NON_TEXT),
+    ("--range-path", "--card-bg", _WCAG_NON_TEXT),
+    ("--range-path", "--range-path-bg", _WCAG_NON_TEXT),
+    ("--range-lca", "--bg", _WCAG_NON_TEXT),
+    ("--range-lca", "--card-bg", _WCAG_NON_TEXT),
+    ("--range-lca", "--range-lca-bg", _WCAG_NON_TEXT),
     ("--card-dimmed-text", "--card-dimmed-bg", _WCAG_TEXT),
     ("--card-dimmed-muted", "--card-dimmed-bg", _WCAG_TEXT),
     ("--card-dimmed-border", "--bg", _WCAG_NON_TEXT),
@@ -439,6 +459,253 @@ def audit_html_dag_viewer(
         aria_errors.append(
             'log_export_html.rs: <svg role="img"> hides interactive descendants (<g role="button">); '
             'use role="group" on the interactive SVG container'
+        )
+
+    passed = (
+        len(clutter_hits) == 0
+        and len(rgba_hits) == 0
+        and len(focus_errors) == 0
+        and len(contrast_errors) == 0
+        and len(token_errors) == 0
+        and len(aria_errors) == 0
+        and len(a11y_errors) == 0
+    )
+    return {
+        "passed": passed,
+        "clutter_count": len(clutter_hits),
+        "clutter_hits": clutter_hits,
+        "rgba_count": len(rgba_hits),
+        "rgba_hits": rgba_hits,
+        "focus_error_count": len(focus_errors),
+        "focus_errors": focus_errors,
+        "contrast_error_count": len(contrast_errors),
+        "contrast_errors": contrast_errors,
+        "token_error_count": len(token_errors),
+        "token_errors": token_errors,
+        "aria_error_count": len(aria_errors),
+        "aria_errors": aria_errors,
+        "a11y_error_count": len(a11y_errors),
+        "a11y_errors": a11y_errors,
+    }
+
+
+REHEARSE_VIEWER_CONTRAST_PAIRS: tuple[tuple[str, str, float], ...] = (
+    ("--text", "--bg", _WCAG_TEXT),
+    ("--text", "--surface", _WCAG_TEXT),
+    ("--text", "--surface-subtle", _WCAG_TEXT),
+    ("--text", "--accent-soft", _WCAG_TEXT),
+    ("--muted", "--bg", _WCAG_TEXT),
+    ("--muted", "--surface", _WCAG_TEXT),
+    ("--muted", "--surface-subtle", _WCAG_TEXT),
+    ("--subtle-text", "--surface", _WCAG_TEXT),
+    ("--accent", "--surface", _WCAG_TEXT),
+    ("--accent", "--accent-soft", _WCAG_TEXT),
+    ("--accent", "--accent-bg", _WCAG_TEXT),
+    ("--conflict-fg", "--conflict-bg", _WCAG_TEXT),
+    ("--conflict-fg", "--conflict-soft", _WCAG_TEXT),
+    ("--overlap-fg", "--overlap-bg", _WCAG_TEXT),
+    ("--overlap-fg", "--overlap-soft", _WCAG_TEXT),
+    ("--ok-fg", "--ok-bg", _WCAG_TEXT),
+    ("--order-effect", "--order-effect-bg", _WCAG_TEXT),
+    ("--dimmed-text", "--dimmed-bg", _WCAG_TEXT),
+    ("--dimmed-muted", "--dimmed-bg", _WCAG_TEXT),
+    ("--dimmed-muted", "--surface", _WCAG_TEXT),
+    ("--border", "--surface", _WCAG_NON_TEXT),
+    ("--border", "--bg", _WCAG_NON_TEXT),
+    ("--border", "--surface-subtle", _WCAG_NON_TEXT),
+    ("--control-border", "--surface", _WCAG_NON_TEXT),
+    ("--control-border", "--bg", _WCAG_NON_TEXT),
+    ("--dimmed-border", "--bg", _WCAG_NON_TEXT),
+    ("--dimmed-border", "--dimmed-bg", _WCAG_NON_TEXT),
+    ("--dimmed-stroke", "--bg", _WCAG_NON_TEXT),
+    ("--accent", "--bg", _WCAG_NON_TEXT),
+    ("--conflict", "--bg", _WCAG_NON_TEXT),
+    ("--overlap", "--bg", _WCAG_NON_TEXT),
+    ("--ok", "--bg", _WCAG_NON_TEXT),
+)
+
+
+def _extract_rust_raw_const(source: str, name: str) -> str:
+    pattern = re.compile(rf'const\s+{name}\s*:\s*&str\s*=\s*r(#+)"(.*?)"\1;', re.DOTALL)
+    match = pattern.search(source)
+    return match.group(2) if match else ""
+
+
+def audit_html_rehearse_viewer(
+    clutter_patterns: tuple[tuple[str, re.Pattern[str]], ...],
+    styles_rs: Path = REHEARSE_VIEWER_STYLES_RS,
+    views_rs: Path = REHEARSE_VIEWER_VIEWS_RS,
+    core_rs: Path = REHEARSE_VIEWER_CORE_RS,
+    html_rs: Path = REHEARSE_VIEWER_HTML_RS,
+) -> dict[str, object]:
+    """Audit shipped HTML rehearsal viewer sources for flat tokens, contrast, ARIA, and reflow."""
+    clutter_hits: list[dict[str, object]] = []
+    rgba_hits: list[dict[str, object]] = []
+    focus_errors: list[str] = []
+    contrast_errors: list[str] = []
+    token_errors: list[str] = []
+    aria_errors: list[str] = []
+    a11y_errors: list[str] = []
+
+    sources = (
+        ("rehearse/html_export/styles.rs", styles_rs),
+        ("rehearse/html_export/script_views.rs", views_rs),
+        ("rehearse/html_export/script_core.rs", core_rs),
+        ("rehearse/html_export.rs", html_rs),
+    )
+    for label, path in sources:
+        if not path.exists():
+            token_errors.append(f"missing HTML rehearsal viewer file: {label} ({path})")
+    if token_errors:
+        return {
+            "passed": False,
+            "clutter_count": 0,
+            "clutter_hits": clutter_hits,
+            "rgba_count": 0,
+            "rgba_hits": rgba_hits,
+            "focus_error_count": 0,
+            "focus_errors": focus_errors,
+            "contrast_error_count": 0,
+            "contrast_errors": contrast_errors,
+            "token_error_count": len(token_errors),
+            "token_errors": token_errors,
+            "aria_error_count": 0,
+            "aria_errors": aria_errors,
+            "a11y_error_count": 0,
+            "a11y_errors": a11y_errors,
+        }
+
+    styles_text = styles_rs.read_text(encoding="utf-8")
+    views_text = views_rs.read_text(encoding="utf-8")
+    core_text = core_rs.read_text(encoding="utf-8")
+    html_text = html_rs.read_text(encoding="utf-8")
+
+    for label, text in (
+        ("rehearse/html_export/styles.rs", styles_text),
+        ("rehearse/html_export/script_views.rs", views_text),
+        ("rehearse/html_export/script_core.rs", core_text),
+        ("rehearse/html_export.rs", html_text),
+    ):
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            for rule, pattern in clutter_patterns:
+                if pattern.search(line):
+                    clutter_hits.append({"file": label, "line": line_no, "rule": rule})
+            if _OFFBRAND_INDIGO_RE.search(line):
+                token_errors.append(f"{label}:{line_no}: off-brand indigo #4f46e5 found")
+
+    css_text = _extract_rust_raw_const(styles_text, "CSS")
+    views_js = _extract_rust_raw_const(views_text, "JS_VIEWS")
+    core_js = _extract_rust_raw_const(core_text, "JS_CORE")
+
+    if not css_text:
+        token_errors.append("rehearse/html_export/styles.rs: missing CSS constant")
+    if not views_js:
+        token_errors.append("rehearse/html_export/script_views.rs: missing JS_VIEWS constant")
+    if not core_js:
+        token_errors.append("rehearse/html_export/script_core.rs: missing JS_CORE constant")
+
+    for line_no, line in enumerate(css_text.splitlines(), start=1):
+        if _RGBA_RE.search(line):
+            rgba_hits.append({"file": "rehearse/html_export/styles.rs", "line": line_no, "rule": "css_rgba"})
+        if _TRANSITION_RE.search(line):
+            clutter_hits.append({"file": "rehearse/html_export/styles.rs", "line": line_no, "rule": "css_transition"})
+        if _OUTLINE_NONE_RE.search(line):
+            focus_errors.append(f"rehearse/html_export/styles.rs:CSS:{line_no}: outline suppression found")
+
+    if ":focus-visible" not in css_text:
+        focus_errors.append("rehearse/html_export/styles.rs: missing :focus-visible focus ring rule")
+    if "--target-size-min: 24px" not in css_text:
+        token_errors.append("rehearse/html_export/styles.rs: missing '--target-size-min: 24px'")
+
+    light_tokens = _parse_tokens(css_text, _LIGHT_ROOT_RE)
+    dark_tokens = {**light_tokens, **_parse_tokens(css_text, _DARK_ROOT_RE)}
+
+    for tok_name in ("--accent", "--accent-container"):
+        val = _resolve_hex(tok_name, light_tokens)
+        if val != "#2151DA":
+            token_errors.append(
+                f"rehearse/html_export/styles.rs: light {tok_name} must resolve to #2151DA, got {val}"
+            )
+
+    for theme_name, theme_tokens in (("light", light_tokens), ("dark", dark_tokens)):
+        for fg_tok, bg_tok, min_ratio in REHEARSE_VIEWER_CONTRAST_PAIRS:
+            fg_hex = _resolve_hex(fg_tok, theme_tokens)
+            bg_hex = _resolve_hex(bg_tok, theme_tokens)
+            if fg_hex is None or bg_hex is None:
+                contrast_errors.append(
+                    f"rehearse/html_export/styles.rs ({theme_name}): unresolved token in ({fg_tok}, {bg_tok})"
+                )
+                continue
+            ratio = _contrast_ratio(fg_hex, bg_hex)
+            if ratio < min_ratio:
+                contrast_errors.append(
+                    f"rehearse/html_export/styles.rs ({theme_name}): contrast {ratio:.2f}:1 < {min_ratio:.1f}:1 "
+                    f"for {fg_tok} ({fg_hex}) on {bg_tok} ({bg_hex})"
+                )
+
+    cleaned_css = _CSS_COMMENT_RE.sub("", css_text)
+    for selector_raw, body in re.findall(r"([^{}@]+)\{([^{}]*)\}", cleaned_css):
+        if ".dimmed" in selector_raw:
+            for op_val in re.findall(r"\bopacity\s*:\s*([0-9]*\.?[0-9]+)", body):
+                if float(op_val) < 1.0:
+                    a11y_errors.append(
+                        f"rehearse/html_export/styles.rs: dimmed selector must not use opacity < 1 (found opacity: {op_val})"
+                    )
+
+    if not re.search(r"(?<![a-zA-Z0-9_-])\.topbar\s*\{[^}]*flex-wrap\s*:\s*wrap", cleaned_css, re.DOTALL):
+        a11y_errors.append("rehearse/html_export/styles.rs: .topbar must declare flex-wrap: wrap")
+    if re.search(r"(?<![a-zA-Z0-9_-])\.topbar\s*\{[^}]*overflow\s*:\s*hidden", cleaned_css, re.DOTALL):
+        a11y_errors.append("rehearse/html_export/styles.rs: .topbar must not clip controls with overflow: hidden")
+    if "min(140px, 100%)" not in css_text:
+        a11y_errors.append("rehearse/html_export/styles.rs: .search-input must use width: min(140px, 100%)")
+
+    shortcut_guide_blocks = re.findall(r"(?<![a-zA-Z0-9_-])\.shortcut-guide\s*\{([^}]*)\}", cleaned_css)
+    shortcut_guide_css = "\n".join(shortcut_guide_blocks)
+    if not re.search(r"\bmax-height\s*:", shortcut_guide_css) or not re.search(
+        r"\boverflow-y\s*:\s*auto\b", shortcut_guide_css
+    ):
+        a11y_errors.append(
+            "rehearse/html_export/styles.rs: .shortcut-guide must declare max-height and overflow-y: auto"
+        )
+
+    narrow_media_match = re.search(
+        r"@media\s*\(\s*max-width\s*:\s*960px\s*\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}",
+        cleaned_css,
+        re.DOTALL,
+    )
+    if not narrow_media_match:
+        a11y_errors.append("rehearse/html_export/styles.rs: missing @media (max-width: 960px) reflow block")
+    else:
+        narrow_css = narrow_media_match.group(1)
+        if not re.search(r"\.workspace\s*\{[^}]*overflow\s*:\s*visible\b", narrow_css, re.DOTALL):
+            a11y_errors.append(
+                "rehearse/html_export/styles.rs: @media (max-width: 960px) .workspace must set overflow: visible"
+            )
+
+    if '<svg id="rehearsal-svg" role="group"' not in views_js:
+        aria_errors.append(
+            'rehearse/html_export/script_views.rs: #rehearsal-svg must use role="group" around interactive children'
+        )
+    if _SVG_ROLE_IMG_RE.search(views_js):
+        aria_errors.append(
+            'rehearse/html_export/script_views.rs: #rehearsal-svg must not use role="img" around interactive buttons'
+        )
+    if 'tabindex="0" role="button" aria-label=' not in views_js:
+        a11y_errors.append(
+            'rehearse/html_export/script_views.rs: .g-edge elements must set tabindex="0" role="button" aria-label'
+        )
+    if views_js.count('addEventListener("keydown"') < 2:
+        a11y_errors.append(
+            "rehearse/html_export/script_views.rs: both .g-node and .g-edge must bind keydown handlers"
+        )
+
+    if 'id=\\"shortcuts-toggle\\"' not in html_text or 'aria-pressed=\\"true\\"' not in html_text or ">Keys</button>" not in html_text:
+        a11y_errors.append(
+            'rehearse/html_export.rs: missing #shortcuts-toggle button labeled Keys with aria-pressed="true"'
+        )
+    if "if (!shortcutsEnabled) return;" not in core_js:
+        a11y_errors.append(
+            "rehearse/html_export/script_core.rs: single-key shortcuts must be gated by shortcutsEnabled"
         )
 
     passed = (

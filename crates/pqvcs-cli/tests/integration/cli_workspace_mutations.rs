@@ -5,7 +5,6 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
@@ -13,9 +12,9 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::store::ObjectStore;
 
 use pqvcs_cli_test_support::git::{
-    colocated_repo, git_ok, ok_ord_in_process, ok_ord_in_process_in,
+    colocated_with_bare_origin, git_in_dir, ok_ord_in_process, ok_ord_in_process_in,
 };
-use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
+use pqvcs_cli_test_support::{stdout, OrdHarness};
 
 fn current_view(ord: &OrdHarness) -> pqvcs_kernel::history::View {
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
@@ -332,36 +331,10 @@ fn secondary_workspace_merge_and_resolve_isolate_default() {
     assert_eq!(v.default_working_copy(), &default_rev_before);
 }
 
-fn git_in(dir: &Path, args: &[&str]) {
-    let out = Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {:?} in {} failed:\nstdout: {}\nstderr: {}",
-        args,
-        dir.display(),
-        stdout(&out),
-        stderr(&out)
-    );
-}
-
 #[test]
 fn secondary_workspace_pull_isolates_default_and_checks_worker_dirty_state() {
-    let ord = colocated_repo("ws-pull-isolated");
-    let root = ord.work().parent().unwrap().to_path_buf();
-    let remote = root.join("remote.git");
-    git_in(
-        &root,
-        &["init", "--bare", "-b", "main", remote.to_str().unwrap()],
-    );
-
-    fs::write(ord.work().join("README.md"), b"v1\n").unwrap();
-    ok_ord_in_process(&ord, &["save", "-m", "v1"]);
-    git_ok(&ord, &["remote", "add", "origin", remote.to_str().unwrap()]);
-    git_ok(&ord, &["push", "-u", "origin", "main"]);
+    let (ord, remote) = colocated_with_bare_origin("ws-pull-isolated");
+    let root = ord.dir().to_path_buf();
 
     let ws_worker = root.join("ws-worker");
     let ws_observer = root.join("ws-observer");
@@ -388,26 +361,27 @@ fn secondary_workspace_pull_isolates_default_and_checks_worker_dirty_state() {
 
     // Attach worker to its own branch `feature` tracking `origin/feature`.
     ok_ord_in_process_in(&ord, &ws_worker, &["switch", "-c", "feature"]);
-    git_in(&ws_worker, &["push", "-u", "origin", "feature"]);
+    git_in_dir(&ws_worker, &ord, &["push", "-q", "-u", "origin", "feature"]);
 
     // Push a new upstream commit on `feature` from a separate clone.
     let other = root.join("other-clone");
-    git_in(
+    git_in_dir(
         &root,
+        &ord,
         &[
             "clone",
+            "--quiet",
+            "--template=",
             "-b",
             "feature",
             remote.to_str().unwrap(),
             other.to_str().unwrap(),
         ],
     );
-    git_in(&other, &["config", "user.name", "Upstream"]);
-    git_in(&other, &["config", "user.email", "up@example.test"]);
     fs::write(other.join("README.md"), b"v2-upstream\n").unwrap();
-    git_in(&other, &["add", "README.md"]);
-    git_in(&other, &["commit", "-m", "upstream v2"]);
-    git_in(&other, &["push", "origin", "feature"]);
+    git_in_dir(&other, &ord, &["add", "README.md"]);
+    git_in_dir(&other, &ord, &["commit", "-q", "-m", "upstream v2"]);
+    git_in_dir(&other, &ord, &["push", "-q", "origin", "feature"]);
 
     // Make default dirty! If `ord pull` in worker wrongly checked `view.working_copy`,
     // it would refuse to pull due to default's unsaved changes.
@@ -422,7 +396,7 @@ fn secondary_workspace_pull_isolates_default_and_checks_worker_dirty_state() {
     );
     assert_eq!(
         fs::read_to_string(ord.work().join("README.md")).unwrap(),
-        "v1\n"
+        "hello\n"
     );
     assert_eq!(
         fs::read_to_string(ord.work().join("default_dirty.txt")).unwrap(),
@@ -537,8 +511,11 @@ fn mutation_commands_do_not_access_view_working_copy_field_directly() {
                 visit(&path, hits);
             } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
                 let text = fs::read_to_string(&path).unwrap();
+                if !text.contains(".working_copy") {
+                    continue;
+                }
                 for (i, line) in text.lines().enumerate() {
-                    if line.trim_start().starts_with("//") {
+                    if line.trim_start().starts_with("//") || !line.contains(".working_copy") {
                         continue;
                     }
                     let has_view_field_access =

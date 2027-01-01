@@ -11,7 +11,6 @@ use pqvcs_cli_git::git::sparse_match::SparseCheckoutMatcher;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::KernelError;
 
 use super::{find_checked_git, open_write, run_git_interactive};
 use crate::commands::RunContext;
@@ -24,10 +23,10 @@ pub(super) fn validate_filter_spec(spec: &str) -> Result<(), CliError> {
         || spec.starts_with('-')
         || spec.bytes().any(|b| b.is_ascii_whitespace() || b == 0)
     {
-        return Err(KernelError::InvalidParams(
-            "filter spec must be non-empty, not start with '-', and contain no whitespace",
-        )
-        .into());
+        return Err(CliError::InvalidUsage(
+            "filter spec must be non-empty, not start with '-', and contain no whitespace"
+                .to_owned(),
+        ));
     }
     Ok(())
 }

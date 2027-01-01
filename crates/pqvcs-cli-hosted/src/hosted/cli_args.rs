@@ -2,9 +2,9 @@
 
 use super::{
     parse_evidence, parse_grant, parse_hex16, parse_hex48, parse_transfer, EnrollArgs,
-    EnrollmentArgs, HostedCommand, OptionalEnrollmentArgs, OptionalPreviewEnrollmentArgs,
-    PolicyImportArgs, PreviewArgs, StatusArgs, TrustPublisherArgs, UnenrollArgs, FROM_BUNDLE_HELP,
-    HOSTED_COMMAND_ABOUT, HOSTED_COMMAND_LONG_ABOUT,
+    EnrollmentArgs, HostedCommand, LogoutArgs, OptionalEnrollmentArgs,
+    OptionalPreviewEnrollmentArgs, PolicyImportArgs, PreviewArgs, StatusArgs, TrustPublisherArgs,
+    UnenrollArgs, FROM_BUNDLE_HELP, HOSTED_COMMAND_ABOUT, HOSTED_COMMAND_LONG_ABOUT,
 };
 #[cfg(feature = "hosted-client")]
 use super::{LoginArgs, PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
@@ -42,6 +42,11 @@ impl clap::Subcommand for HostedCommand {
         ));
         cmd = cmd.subcommand(clap::Command::new("disable-sync").about("Disable the offline local transfer gate without contacting a host or changing policy or local proofs"));
         cmd = cmd.subcommand(clap::Command::new("enable-sync").about("Re-enable the offline local transfer gate for the pinned enrollment without contacting a host"));
+        cmd = cmd.subcommand(<LogoutArgs as clap::Args>::augment_args(
+            clap::Command::new("logout").about(
+                "Remove local hosted credentials and clear credentials_path from `.ord/hosted-transport`",
+            ),
+        ));
         #[cfg(feature = "hosted-client")]
         {
             cmd = cmd.subcommand(<LoginArgs as clap::Args>::augment_args(clap::Command::new("login").about("Authenticate via OIDC and obtain short-lived per-user mTLS credentials from the pinned appliance")));
@@ -78,6 +83,7 @@ impl clap::Subcommand for HostedCommand {
                 | "policy-import"
                 | "disable-sync"
                 | "enable-sync"
+                | "logout"
         )
     }
 }
@@ -115,6 +121,9 @@ impl clap::FromArgMatches for HostedCommand {
             )),
             "disable-sync" => Ok(Self::DisableSync),
             "enable-sync" => Ok(Self::EnableSync),
+            "logout" => Ok(Self::Logout(
+                <LogoutArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
+            )),
             #[cfg(feature = "hosted-client")]
             "login" => Ok(Self::Login(
                 <LoginArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
@@ -284,6 +293,11 @@ impl clap::Args for UnenrollArgs {
                 .required_unless_present("yes")
                 .help("Confirm removal by repeating the pinned preview digest (hexadecimal)"),
         );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("keep_credentials")
+                .long("keep-credentials")
+                .help("Keep local `.ord/hosted-credentials.conf` and `.ord/hosted-transport` files on disk"),
+        );
         cmd
     }
 
@@ -301,7 +315,33 @@ impl clap::FromArgMatches for UnenrollArgs {
         Ok(Self {
             yes: pqvcs_cli_runtime::cli_args::take_flag(matches, "yes"),
             confirm_digest: pqvcs_cli_runtime::cli_args::take_opt(matches, "confirm_digest")?,
+            keep_credentials: pqvcs_cli_runtime::cli_args::take_flag(matches, "keep_credentials"),
         })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for LogoutArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for LogoutArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(_matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {})
     }
 
     fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {

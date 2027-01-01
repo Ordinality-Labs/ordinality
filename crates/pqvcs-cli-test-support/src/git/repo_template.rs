@@ -1,8 +1,10 @@
 //! Pre-initialized repository templates for fast per-case instantiation.
 
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-use super::{rebase_config_cache_paths, SharedTemplateCache};
+use super::{ok_ord_in_process, rebase_config_cache_paths, SharedTemplateCache};
 use crate::OrdHarness;
 
 pub(crate) enum TemplateBacking {
@@ -171,6 +173,13 @@ impl RepoTemplate {
         }
     }
 
+    /// Copies a sibling directory stored inside the template root (`self.dir()`)
+    /// into `to`, normalizing copied non-linked files to be writable when the
+    /// template itself is stored read-only on disk.
+    pub fn copy_sibling_dir(&self, name: &str, to: &Path) {
+        self.copy_dir(&self.dir().join(name), to);
+    }
+
     /// Instantiates a fresh case environment by copying the template worktree
     /// without rebasing `.ord/git/config-cache`.
     pub(crate) fn instantiate_raw(&self, name: &str) -> OrdHarness {
@@ -188,4 +197,77 @@ impl RepoTemplate {
         rebase_config_cache_paths(&self.work(), &ord.work(), self.dir(), ord.dir());
         ord
     }
+
+    /// Instantiates a fresh case environment with its own writable copies of
+    /// the template's device and signing key directories (never hardlinked),
+    /// copying the template worktree and rebasing `.ord/git/config-cache`.
+    pub fn instantiate_with_copied_keys(&self, name: &str) -> OrdHarness {
+        let ord = OrdHarness::new(name);
+        copy_private_key_dir(&self.key_dir(), &ord.key_dir());
+        copy_private_key_dir(&self.sign_key_dir(), &ord.sign_key_dir());
+        self.copy_dir(&self.work(), &ord.work());
+        rebase_config_cache_paths(&self.work(), &ord.work(), self.dir(), ord.dir());
+        ord
+    }
+
+    /// Instantiates a fresh case environment with independent empty device and
+    /// signing key directories, copying the template worktree and rebasing
+    /// `.ord/git/config-cache`.
+    pub fn instantiate_with_fresh_keys(&self, name: &str) -> OrdHarness {
+        let ord = OrdHarness::new(name);
+        self.copy_dir(&self.work(), &ord.work());
+        rebase_config_cache_paths(&self.work(), &ord.work(), self.dir(), ord.dir());
+        ord
+    }
+}
+
+fn copy_private_key_dir(from: &Path, to: &Path) {
+    if !from.is_dir() {
+        return;
+    }
+    fs::create_dir_all(to).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(to, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let src = entry.path();
+        let dst = to.join(entry.file_name());
+        let ft = entry.file_type().unwrap();
+        if ft.is_dir() {
+            copy_private_key_dir(&src, &dst);
+        } else if ft.is_file() {
+            fs::copy(&src, &dst).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&dst, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+        }
+    }
+}
+
+static AIRGAPPED_BUNDLE_BASE: OnceLock<RepoTemplate> = OnceLock::new();
+
+/// Instantiates an air-gapped `(alice, bob)` repository pair sharing a baseline
+/// non-Git repository (`base.txt = "base content\n"`, message `"base"`) from a
+/// run-scoped cached [`RepoTemplate`].
+///
+/// `alice` receives an isolated writable copy of the template's device key
+/// directory (so key rotation never mutates the shared cache), while `bob`
+/// receives an independent empty device key directory so trust-store checks
+/// remain valid.
+pub fn airgapped_bundle_pair(prefix: &str) -> (OrdHarness, OrdHarness) {
+    let template = AIRGAPPED_BUNDLE_BASE.get_or_init(|| {
+        RepoTemplate::cached("shared-airgapped-bundle-base", |ord| {
+            ok_ord_in_process(ord, &["init", "--no-git"]);
+            fs::write(ord.work().join("base.txt"), "base content\n").unwrap();
+            ok_ord_in_process(ord, &["save", "-m", "base"]);
+        })
+    });
+    let alice = template.instantiate_with_copied_keys(&format!("{prefix}-alice"));
+    let bob = template.instantiate_with_fresh_keys(&format!("{prefix}-bob"));
+    (alice, bob)
 }

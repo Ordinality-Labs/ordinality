@@ -161,6 +161,33 @@ impl clap::Args for LogArgs {
                 .help("Detect renamed files (optional similarity percentage 0..=100, default 50)"),
         );
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("show_signature").long("show-signature").conflicts_with("ops").help("Cryptographically verify each revision's creator operation signature and agent delegation chain"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("shortlog")
+                .long("shortlog")
+                .conflicts_with_all([
+                    "ops",
+                    "patch",
+                    "stat",
+                    "name_status",
+                    "template",
+                    "line_ranges",
+                ])
+                .help(
+                    "Group matched revisions by contributor (human signer or delegated agent run)",
+                ),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("summary")
+                .long("summary")
+                .requires("shortlog")
+                .help("With `--shortlog`, show only revision counts per contributor"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("numbered")
+                .long("numbered")
+                .requires("shortlog")
+                .help("With `--shortlog`, sort contributors by revision count descending"),
+        );
         cmd = <DiffWhitespaceArgs as clap::Args>::augment_args(cmd);
         cmd = cmd.arg(
             pqvcs_cli_runtime::cli_args::paths("paths")
@@ -208,6 +235,9 @@ impl clap::FromArgMatches for LogArgs {
             follow: pqvcs_cli_runtime::cli_args::take_flag(matches, "follow"),
             find_renames: pqvcs_cli_runtime::cli_args::take_opt(matches, "find_renames")?,
             show_signature: pqvcs_cli_runtime::cli_args::take_flag(matches, "show_signature"),
+            shortlog: pqvcs_cli_runtime::cli_args::take_flag(matches, "shortlog"),
+            summary: pqvcs_cli_runtime::cli_args::take_flag(matches, "summary"),
+            numbered: pqvcs_cli_runtime::cli_args::take_flag(matches, "numbered"),
             whitespace: <DiffWhitespaceArgs as clap::FromArgMatches>::from_arg_matches_mut(
                 matches,
             )?,
@@ -218,5 +248,70 @@ impl clap::FromArgMatches for LogArgs {
     fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
         *self = Self::from_arg_matches(matches)?;
         Ok(())
+    }
+}
+
+pub(super) fn validate_log_args(args: &LogArgs, json: bool) -> Result<(), crate::error::CliError> {
+    if json && args.format != LogFormat::Text {
+        return Err(crate::error::CliError::InvalidUsage(
+            "--json cannot be combined with non-text --format".to_owned(),
+        ));
+    }
+    if args.ops && args.whitespace.is_active() {
+        return Err(crate::error::CliError::InvalidUsage(
+            "whitespace-ignore flags cannot be combined with --ops".to_owned(),
+        ));
+    }
+    super::line_range::validate_line_range_args(args)?;
+    super::shortlog::validate_shortlog_args(args)?;
+    if args.follow {
+        if args.ops {
+            return Err(crate::error::CliError::InvalidUsage(
+                "--follow cannot be combined with --ops".to_owned(),
+            ));
+        }
+        if args.paths.len() != 1 {
+            return Err(crate::error::CliError::InvalidUsage(
+                "--follow requires exactly one PATH".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+impl Default for super::RevisionQuery<'_> {
+    fn default() -> Self {
+        Self {
+            limit: usize::MAX,
+            revision: None,
+            revset_aliases: None,
+            all: false,
+            no_graph: false,
+            format: LogFormat::Text,
+            render_options: super::RenderOptions::ascii_plain(),
+            grep: None,
+            diff_filter: None,
+            author: None,
+            template: None,
+            since_ms: None,
+            until_ms: None,
+            stat: false,
+            name_status: false,
+            patch: false,
+            no_patch: false,
+            patch_mode: super::PatchRenderMode::Raw,
+            whitespace: super::WhitespaceOptions::default(),
+            reverse: false,
+            follow: false,
+            find_renames: None,
+            show_signature: false,
+            shortlog: false,
+            summary: false,
+            numbered: false,
+            json: false,
+            paths: &[],
+            line_ranges: &[],
+        }
     }
 }

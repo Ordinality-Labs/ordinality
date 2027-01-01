@@ -98,6 +98,9 @@ fn follow_query<'a>(
         follow: true,
         find_renames: None,
         show_signature: false,
+        shortlog: false,
+        summary: false,
+        numbered: false,
         json,
         paths,
         line_ranges: &[],
@@ -344,7 +347,7 @@ fn log_follow_rejects_zero_paths_multiple_paths_and_ops() {
         follow: true,
         find_renames: None,
         show_signature: false,
-        paths: vec![],
+        ..LogArgs::default()
     };
 
     // Zero paths -> InvalidUsage

@@ -44,11 +44,12 @@ use crate::repo::{flush_dir, LockMode, Repo};
 use crate::temp_name;
 use crate::RunContext;
 
+mod logout;
 mod render;
 
 use render::{
-    emit_enroll, emit_sync, emit_trust_publisher, emit_unenroll, names, preview_text, status_text,
-    status_unenrolled_text, write_preview_json, write_status_json, write_status_unenrolled_json,
+    emit_enroll, emit_sync, emit_trust_publisher, emit_unenroll, names, preview_text,
+    status_unenrolled_text, write_preview_json, write_status_unenrolled_json,
 };
 
 /// Renders the plain-text and JSON unenrolled `ord hosted status` outputs so
@@ -141,6 +142,8 @@ pub enum HostedCommand {
     DisableSync,
     /// Re-enable the offline local transfer gate for the pinned enrollment without contacting a host.
     EnableSync,
+    /// Remove local hosted mTLS credentials (`.ord/hosted-credentials.conf`) and clear `credentials_path` in `.ord/hosted-transport`.
+    Logout(LogoutArgs),
     /// Authenticate via OIDC and obtain short-lived per-user mTLS credentials from the pinned appliance.
     #[cfg(feature = "hosted-client")]
     Login(LoginArgs),
@@ -196,11 +199,17 @@ pub struct UnenrollArgs {
     pub yes: bool,
     /// Confirm removal by repeating the pinned preview digest (hexadecimal).
     pub confirm_digest: Option<[u8; 48]>,
+    /// Keep `.ord/hosted-credentials.conf` and `.ord/hosted-transport` on disk instead of removing them.
+    pub keep_credentials: bool,
 }
 
 /// Arguments for `ord hosted status`.
 #[derive(Debug)]
 pub struct StatusArgs {}
+
+/// Arguments for `ord hosted logout`.
+#[derive(Debug, Default)]
+pub struct LogoutArgs {}
 
 /// Arguments for `ord hosted trust-publisher`.
 #[derive(Debug)]
@@ -260,7 +269,8 @@ pub fn hosted(command: &HostedCommand, ctx: &RunContext) -> Result<(), CliError>
         | HostedCommand::TrustPublisher(_)
         | HostedCommand::PolicyImport(_)
         | HostedCommand::DisableSync
-        | HostedCommand::EnableSync => LockMode::Write,
+        | HostedCommand::EnableSync
+        | HostedCommand::Logout(_) => LockMode::Write,
         #[cfg(feature = "hosted-client")]
         HostedCommand::Login(_) | HostedCommand::PolicyPull(_) => LockMode::Write,
     };
@@ -274,6 +284,7 @@ pub fn hosted(command: &HostedCommand, ctx: &RunContext) -> Result<(), CliError>
         HostedCommand::PolicyImport(args) => policy_import(&repo, args, ctx),
         HostedCommand::DisableSync => set_sync(&repo, false, ctx),
         HostedCommand::EnableSync => set_sync(&repo, true, ctx),
+        HostedCommand::Logout(args) => logout(&repo, args, ctx),
         #[cfg(feature = "hosted-client")]
         HostedCommand::Login(args) => super::hosted_online::login(&repo, args, ctx),
         #[cfg(feature = "hosted-client")]
@@ -428,36 +439,25 @@ fn unenroll(repo: &Repo, args: &UnenrollArgs, ctx: &RunContext) -> Result<(), Cl
     }
     let path = pin_path(repo);
     fs::remove_file(&path).map_err(|source| CliError::io(path.as_path(), source))?;
+    let (removed_credentials, removed_transport_profile) = if args.keep_credentials {
+        (false, false)
+    } else {
+        logout::remove_local_credentials_and_transport(repo)?
+    };
     let parent = match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
     };
     flush_dir(parent)?;
-    emit_unenroll(ctx, &pin)
+    emit_unenroll(ctx, &pin, removed_credentials, removed_transport_profile)
 }
 
-fn status(repo: &Repo, _args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
-    match read_pin_optional(repo)? {
-        Some(pin) => {
-            if ctx.is_json() {
-                json::print_success_stream(ctx, "hosted status", |w| {
-                    w.object(|obj| write_status_json(obj, &pin));
-                })?;
-            } else {
-                ctx.print_human(&status_text(&pin, ctx.presentation().style()))?;
-            }
-        }
-        None => {
-            if ctx.is_json() {
-                json::print_success_stream(ctx, "hosted status", |w| {
-                    w.object(write_status_unenrolled_json);
-                })?;
-            } else {
-                ctx.print_human(&status_unenrolled_text(ctx.presentation().style()))?;
-            }
-        }
-    }
-    Ok(())
+fn logout(repo: &Repo, args: &LogoutArgs, ctx: &RunContext) -> Result<(), CliError> {
+    logout::logout(repo, args, ctx)
+}
+
+fn status(repo: &Repo, args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
+    logout::status(repo, args, ctx)
 }
 
 fn trust_publisher(

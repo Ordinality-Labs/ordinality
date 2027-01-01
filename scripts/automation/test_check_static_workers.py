@@ -416,12 +416,12 @@ class CheckShCiStaticBehaviorTest(
                 text=True,
             )
 
-        for label, extra_args, expect_fault, expect_no_default, expect_sign_https, expect_adapters in (
-            ("omitted_runs_all", [], True, True, True, True),
-            ("all_false_skips_all", ["-ScopeFault", "false", "-ScopeNoDefault", "false", "-ScopeSignHttps", "false", "-ScopeClippyPackages", "pqvcs-cli,pqvcs-cli-test-support"], False, False, False, False),
-            ("adapter_in_scope_runs_adapters", ["-ScopeFault", "false", "-ScopeNoDefault", "false", "-ScopeSignHttps", "false", "-ScopeClippyPackages", "pqvcs-e5-test-adapter"], False, False, False, True),
-            ("workspace_runs_all", ["-ScopeClippyPackages", "workspace"], True, True, True, True),
-            ("invalid_and_empty_fail_closed", ["-ScopeFault", "bogus", "-ScopeNoDefault", "", "-ScopeSignHttps", "bogus", "-ScopeClippyPackages", "bad,pkg,"], True, True, True, True),
+        for label, extra_args, expect_fault, expect_no_default, expect_sign_https, expect_adapters, expect_provenance in (
+            ("omitted_runs_all", [], True, True, True, True, True),
+            ("all_false_skips_all", ["-ScopeFault", "false", "-ScopeNoDefault", "false", "-ScopeSignHttps", "false", "-ScopeFirewallProvenance", "false", "-ScopeClippyPackages", "pqvcs-cli,pqvcs-cli-test-support"], False, False, False, False, False),
+            ("adapter_in_scope_runs_adapters", ["-ScopeFault", "false", "-ScopeNoDefault", "false", "-ScopeSignHttps", "false", "-ScopeFirewallProvenance", "false", "-ScopeClippyPackages", "pqvcs-e5-test-adapter"], False, False, False, True, False),
+            ("workspace_runs_all", ["-ScopeClippyPackages", "workspace"], True, True, True, True, True),
+            ("invalid_and_empty_fail_closed", ["-ScopeFault", "bogus", "-ScopeNoDefault", "", "-ScopeSignHttps", "bogus", "-ScopeFirewallProvenance", "bogus", "-ScopeClippyPackages", "bad,pkg,"], True, True, True, True, True),
         ):
             with self.subTest(case=label):
                 proc = run_ps1(extra_args)
@@ -432,7 +432,7 @@ class CheckShCiStaticBehaviorTest(
                     (expect_fault, "cargo clippy (fault-injection)", "fault"),
                     (expect_no_default, "cargo clippy (no default features)", "no_default"),
                     (expect_sign_https, "cargo clippy (pqvcs-sign https-transport)", "sign_https"),
-                    (expect_adapters, "cargo test (adapter crates)", "clippy"),
+                    (expect_adapters, "cargo test (adapter crates)", "clippy"), (expect_provenance, "cargo clippy (pqvcs-build-firewall provenance)", "firewall_provenance"), (expect_provenance, "cargo test (pqvcs-build-firewall provenance)", "firewall_provenance"),
                 ):
                     expected = f"==> {step_label}\n" if flag else f"==> {step_label} (skipped; outside {closure} closure)"
                     self.assertIn(expected, proc.stdout)

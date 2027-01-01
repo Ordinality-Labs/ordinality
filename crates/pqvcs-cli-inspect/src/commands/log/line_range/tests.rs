@@ -100,7 +100,7 @@ fn base_log_args() -> LogArgs {
         follow: false,
         find_renames: None,
         show_signature: false,
-        paths: vec![],
+        ..LogArgs::default()
     }
 }
 

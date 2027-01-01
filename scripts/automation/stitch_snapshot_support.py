@@ -150,6 +150,7 @@ def validate_spannercg_block(
     spannercg: Any,
     *,
     expected_commit_sha: str | None = None,
+    allow_ancestor_fn: Callable[[str, str], str | None] | None = None,
     forbidden_keys: frozenset[str] = FORBIDDEN_SPANNERCG_KEYS,
     canonical_repo: str = CANONICAL_SPANNERCG_REPO,
     retired_repos: frozenset[str] = RETIRED_SPANNERCG_REPOS,
@@ -182,15 +183,28 @@ def validate_spannercg_block(
             errors.append(
                 f"spannercg.status reports non-ready indexing state {status!r}; expected a ready state such as 'ready'"
             )
+    ancestor_cache: dict[str, str | None] = {}
     for sha_field in ("commit_sha", "indexed_commit_sha"):
         if sha_field in spannercg:
             actual_sha = spannercg[sha_field]
             if not isinstance(actual_sha, str) or not actual_sha.strip():
                 errors.append(f"spannercg.{sha_field} must be a non-empty string when present")
             elif expected_commit_sha and actual_sha.strip().lower() != expected_commit_sha.strip().lower():
-                errors.append(
-                    f"spannercg.{sha_field} mismatch (stale index): expected {expected_commit_sha.strip()!r}, got {actual_sha.strip()!r}"
-                )
+                actual_clean = actual_sha.strip()
+                expected_clean = expected_commit_sha.strip()
+                if allow_ancestor_fn is not None:
+                    cache_key = actual_clean.lower()
+                    if cache_key not in ancestor_cache:
+                        ancestor_cache[cache_key] = allow_ancestor_fn(actual_clean, expected_clean)
+                    reason = ancestor_cache[cache_key]
+                    if reason is not None:
+                        errors.append(
+                            f"spannercg.{sha_field} mismatch (stale index): expected {expected_clean!r}, got {actual_clean!r} ({reason})"
+                        )
+                else:
+                    errors.append(
+                        f"spannercg.{sha_field} mismatch (stale index): expected {expected_clean!r}, got {actual_clean!r}"
+                    )
     stats = spannercg.get("stats")
     sources = (spannercg, stats) if isinstance(stats, dict) else (spannercg,)
     has_metric = any(

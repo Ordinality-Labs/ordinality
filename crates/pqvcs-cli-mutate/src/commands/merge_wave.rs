@@ -73,19 +73,27 @@ where
         ctx.stdin_is_interactive(),
         &mut input,
         verify,
+        None,
     )
 }
 
 /// Test-only entrypoint allowing integration tests to exercise interactive TTY
 /// prompting for rehearsal wave merges deterministically without allocating a
 /// platform PTY.
+///
+/// When `on_editor` is `Some`, the callback is invoked in-process with the
+/// generated prompt template right after the repository read lock is released,
+/// and its returned raw text is parsed via [`editor::parse_edited_message`]
+/// instead of spawning `$EDITOR`.
 #[cfg(any(test, debug_assertions))]
+#[allow(clippy::type_complexity)]
 pub fn merge_rehearsal_wave_with_terminal_for_test<F>(
     args: &MergeArgs,
     ctx: &RunContext,
     key_store: &KeyStore,
     is_terminal: bool,
     verify: F,
+    on_editor: Option<&mut dyn FnMut(&str) -> Result<String, CliError>>,
 ) -> Result<(), CliError>
 where
     F: Fn(&Repo, &OpIndex) -> Result<RehearsalWaveMerge, CliError>,
@@ -98,6 +106,7 @@ where
         is_terminal,
         &mut empty,
         verify,
+        on_editor,
     )
 }
 
@@ -131,6 +140,7 @@ where
     })
 }
 
+#[allow(clippy::type_complexity)]
 fn merge_rehearsal_wave_with_terminal_and_input<F>(
     args: &MergeArgs,
     ctx: &RunContext,
@@ -138,6 +148,7 @@ fn merge_rehearsal_wave_with_terminal_and_input<F>(
     is_terminal: bool,
     input: &mut dyn BufRead,
     verify: F,
+    on_editor: Option<&mut dyn FnMut(&str) -> Result<String, CliError>>,
 ) -> Result<(), CliError>
 where
     F: Fn(&Repo, &OpIndex) -> Result<RehearsalWaveMerge, CliError>,
@@ -160,19 +171,33 @@ where
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
             let view = verify_active_base_with_scan(&repo, &overlay, &idx, &wave.base_rev)?;
             let template = prepare_wave_merge_prompt(&repo, &overlay, &view, &wave)?;
-            (
-                editor::resolve_interactive_editor_for_repo(
+            let editor_spec = if on_editor.is_some() {
+                None
+            } else {
+                Some(editor::resolve_interactive_editor_for_repo(
                     &repo,
                     ctx,
                     is_terminal,
                     "ord merge",
                     "pass '-m <MESSAGE>' or '-F <PATH>' to provide a merge message without launching an editor",
-                )?,
-                template,
-            )
+                )?)
+            };
+            (editor_spec, template)
         };
-        // `repo` and its read lock are dropped before spawning the editor.
-        Some(editor::prompt_message_with(&editor_spec, &template)?)
+        // `repo` and its read lock are dropped before prompting or invoking the callback.
+        let edited = if let Some(callback) = on_editor {
+            let raw = callback(&template)?;
+            editor::parse_edited_message(&raw)?
+        } else {
+            let Some(spec) = editor_spec else {
+                return Err(CliError::Io {
+                    path: ctx.external_dir().to_path_buf(),
+                    source: io::Error::other("missing resolved editor specification"),
+                });
+            };
+            editor::prompt_message_with(&spec, &template)?
+        };
+        Some(edited)
     } else {
         explicit_message
     };

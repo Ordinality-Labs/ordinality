@@ -287,12 +287,12 @@ fn apply_enforces_agent_delegation_scope_before_any_mutation() {
     .unwrap();
 
     let ord_bin = binary();
+    let allow_read = format!("--allow-read={}", ord.dir().display());
     let out = ord.run([
         "agent",
-        "--name",
-        "patch-bot",
-        "--scope",
-        "docs/**",
+        "--name=patch-bot",
+        "--scope=docs/**",
+        &allow_read,
         "--",
         ord_bin.to_str().unwrap(),
         "apply",
@@ -322,10 +322,9 @@ fn apply_enforces_agent_delegation_scope_before_any_mutation() {
 
     ok(ord.run([
         "agent",
-        "--name",
-        "patch-bot",
-        "--scope",
-        "docs/**",
+        "--name=patch-bot",
+        "--scope=docs/**",
+        &allow_read,
         "--",
         ord_bin.to_str().unwrap(),
         "apply",
@@ -420,10 +419,11 @@ fn apply_preserves_global_r_flag_and_refuses_agent_no_verify() {
 
     // Agent session refuses `--save --no-verify`.
     let ord_bin = binary();
+    let allow_read = format!("--allow-read={}", ord.dir().display());
     let out = ord.run([
         "agent",
-        "--name",
-        "patch-bot",
+        "--name=patch-bot",
+        &allow_read,
         "--",
         ord_bin.to_str().unwrap(),
         "apply",
@@ -860,15 +860,14 @@ fn apply_case_insensitive_canonicalizes_paths_blocks_clashes_and_enforces_agent_
     )
     .unwrap();
     let ord_bin = binary();
+    let allow_read = format!("--allow-read={}", ord.dir().display());
     for extra in [&[][..], &["--check"][..]] {
         let mut cmd_args = vec![
             "agent",
-            "--name",
-            "case-bot",
-            "--scope",
-            "src/**",
-            "--deny-path",
-            "src/secrets/**",
+            "--name=case-bot",
+            "--scope=src/**",
+            "--deny-path=src/secrets/**",
+            &allow_read,
             "--",
             ord_bin.to_str().unwrap(),
             "apply",

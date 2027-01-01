@@ -398,7 +398,7 @@ pub(crate) fn plan_review_args(
         };
         return build_resolve_thread_args(target, &unresolve_req, Some("-"));
     }
-    if (request.path.is_some() && request.line.is_some())
+    if request.has_inline_comments()
         || (request.action == ReviewAction::Comment
             && request
                 .body

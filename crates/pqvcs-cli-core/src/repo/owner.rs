@@ -22,7 +22,7 @@ pub(crate) fn set_metadata_entry_owner(_path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 pub(crate) fn set_metadata_entries_owner(temp: &Path, entries: &[&str]) -> Result<(), CliError> {
     let user = crate::windows_owner::current_process_sid().map_err(|e| CliError::io(temp, e))?;
     set_owner(temp, user)?;
@@ -32,16 +32,136 @@ pub(crate) fn set_metadata_entries_owner(temp: &Path, entries: &[&str]) -> Resul
     Ok(())
 }
 
-#[cfg(not(windows))]
-pub(crate) fn set_metadata_entries_owner(_temp: &Path, _entries: &[&str]) -> Result<(), CliError> {
+#[cfg(windows)]
+fn is_real_file(metadata: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+    metadata.is_file() && (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+}
+
+#[cfg(windows)]
+fn security_handle_real_dir(path: &Path, access: u32) -> io::Result<File> {
+    let handle = security_handle(path, access)?;
+    let meta = handle.metadata()?;
+    if !super::is_real_dir(&meta) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a repository directory",
+        ));
+    }
+    Ok(handle)
+}
+
+#[cfg(windows)]
+fn security_handle_real_file(path: &Path, access: u32) -> io::Result<File> {
+    let handle = security_handle(path, access)?;
+    let meta = handle.metadata()?;
+    if !is_real_file(&meta) {
+        return Err(super::not_regular_file_error());
+    }
+    Ok(handle)
+}
+
+#[cfg(windows)]
+fn normalize_and_validate_dir(
+    path: &Path,
+    user: &crate::windows_owner::Sid,
+) -> Result<(), CliError> {
+    use windows_sys::Win32::Storage::FileSystem::{READ_CONTROL, WRITE_OWNER};
+
+    set_owner_with(
+        path,
+        user,
+        |p| security_handle_real_dir(p, READ_CONTROL | WRITE_OWNER),
+        |p| security_handle_real_dir(p, READ_CONTROL),
+        crate::windows_owner::file_owner_sid,
+        crate::windows_owner::set_file_owner_sid,
+    )
+}
+
+#[cfg(windows)]
+fn normalize_and_validate_file(
+    path: &Path,
+    user: &crate::windows_owner::Sid,
+) -> Result<(), CliError> {
+    use windows_sys::Win32::Storage::FileSystem::{READ_CONTROL, WRITE_OWNER};
+
+    set_owner_with(
+        path,
+        user,
+        |p| security_handle_real_file(p, READ_CONTROL | WRITE_OWNER),
+        |p| security_handle_real_file(p, READ_CONTROL),
+        crate::windows_owner::file_owner_sid,
+        crate::windows_owner::set_file_owner_sid,
+    )
+}
+
+/// Normalizes ownership and validates entry types and reparse-point safety for
+/// all staged `Repo::init` entries in a single pass before publication.
+#[cfg(windows)]
+pub(super) fn normalize_and_validate_init_dir(temp: &Path) -> Result<(), CliError> {
+    let user = crate::windows_owner::current_process_sid().map_err(|e| CliError::io(temp, e))?;
+    normalize_and_validate_dir(temp, user)?;
+    for name in ["config", "lock", "oplog"] {
+        normalize_and_validate_file(&temp.join(name), user)?;
+    }
+    for name in ["objects", "signers", "runs"] {
+        normalize_and_validate_dir(&temp.join(name), user)?;
+    }
     Ok(())
 }
 
-pub(super) fn set_init_metadata_owner(temp: &Path) -> Result<(), CliError> {
-    set_metadata_entries_owner(
-        temp,
-        &["config", "lock", "oplog", "objects", "signers", "runs"],
-    )
+/// Normalizes ownership and validates entry types and symlink safety for all
+/// staged `Repo::init` entries in a single pass before publication.
+#[cfg(not(windows))]
+pub(super) fn normalize_and_validate_init_dir(temp: &Path) -> Result<(), CliError> {
+    super::validate_repo_owner(temp)
+}
+
+/// Checks the ownership trust rule for a primary repository directory and reads
+/// its `.ord/config` in a single pass so secondary workspace initialization can
+/// hand off the parsed [`super::Config`] directly to
+/// [`super::Repo::finish_open_with_config`].
+pub(crate) fn validate_repo_owner_and_read_config(dir: &Path) -> Result<super::Config, CliError> {
+    #[cfg(unix)]
+    let uid = rustix::process::geteuid().as_raw();
+    #[cfg(unix)]
+    let mut check_owner = |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
+    #[cfg(windows)]
+    let checker = WindowsOwnerChecker::current_process();
+    #[cfg(windows)]
+    let mut check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
+    #[cfg(not(any(unix, windows)))]
+    let mut check_owner = |_: &Path, _: &std::fs::Metadata| Ok(());
+
+    #[cfg(not(windows))]
+    {
+        let metadata = std::fs::symlink_metadata(dir).map_err(|e| CliError::io(dir, e))?;
+        if !metadata.is_dir() {
+            return Err(super::not_repo_dir_error(dir));
+        }
+        check_owner(dir, &metadata)?;
+    }
+    #[cfg(windows)]
+    {
+        let (dir_handle, dir_meta) =
+            super::open_dir_handle(dir).map_err(|e| CliError::io(dir, e))?;
+        if !super::is_real_dir(&dir_meta) {
+            return Err(super::not_repo_dir_error(dir));
+        }
+        check_owner(dir, &dir_handle)?;
+    }
+
+    let config_path = dir.join("config");
+    let (config_file, config_meta) =
+        super::open_file_nofollow(&config_path, super::FileAccess::Read)
+            .map_err(|e| CliError::io(config_path.as_path(), e))?;
+    super::check_file_owner(&config_path, &config_file, &config_meta, &mut check_owner)?;
+    let config = super::read_config_from_file(&config_path, config_file)?;
+    super::check_entry_owner(&dir.join("lock"), false, &mut check_owner)?;
+    super::check_oplog_owner(&dir.join("oplog"), &mut check_owner)?;
+    Ok(config)
 }
 
 #[cfg(unix)]

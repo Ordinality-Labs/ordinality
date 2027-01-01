@@ -131,6 +131,49 @@ class TestPrototypeCssAudit(unittest.TestCase):
         self.assertTrue(all(".history-item" in err for err in errors), errors)
         self.assertFalse(any(".badge-ok" in err for err in errors), errors)
 
+    def test_low_contrast_portal_form_inputs_fail_border_contrast_audit(self) -> None:
+        tokens_text, _ = _load_style_sources()
+        bad_portal_css = {
+            "site/site-portal.css": (
+                '.form-field input[type="text"],\n'
+                '.form-field input[type="email"],\n'
+                '.form-field input[type="number"] {\n'
+                "  border: 1px solid var(--hairline);\n"
+                "}\n"
+                '.form-field input[type="text"]:hover:not(:disabled) {\n'
+                "  border-color: var(--hairline);\n"
+                "}\n"
+            )
+        }
+        errors = audit_control_border_contrast(tokens_text, bad_portal_css, required_selectors=())
+        for sel in (
+            '.form-field input[type="text"]',
+            '.form-field input[type="email"]',
+            '.form-field input[type="number"]',
+            '.form-field input[type="text"]:hover:not(:disabled)',
+        ):
+            self.assertTrue(any(sel in err for err in errors), (sel, errors))
+
+        good_portal_css = {
+            "site/site-portal.css": (
+                '.form-field input[type="text"],\n'
+                '.form-field input[type="email"],\n'
+                '.form-field input[type="number"] {\n'
+                "  border: 1px solid var(--control-border);\n"
+                "}\n"
+                '.form-field input[type="text"]:hover:not(:disabled) {\n'
+                "  border-color: var(--control-border-hover);\n"
+                "}\n"
+                '.form-field input[type="text"]:disabled {\n'
+                "  border-color: var(--control-disabled-border);\n"
+                "}\n"
+            )
+        }
+        self.assertEqual(
+            audit_control_border_contrast(tokens_text, good_portal_css, required_selectors=()),
+            [],
+        )
+
     def test_base_rule_overriding_earlier_media_block_fails_cascade_audit(self) -> None:
         bad_css = {
             "styles.css": (

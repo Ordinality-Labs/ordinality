@@ -2,8 +2,10 @@
 //! `--check-path` evaluation for `ord agent policy`.
 
 use std::fmt::Write as _;
-use std::time::Duration;
 
+use pqvcs_cli_engine::blast_radius::{
+    format_remaining_ttl, measure_live_blast_radius, BlastRadiusHeadroom, BlastRadiusMeasurement,
+};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::identity::scope_covers_path;
 use pqvcs_kernel::record::{ActionType, DelegationRecord, DelegationScope};
@@ -14,14 +16,14 @@ use crate::commands::agent::scope::{
     build_delegation_patterns, delegation_scope_patterns, normalize_scope_pattern, uncovered_paths,
 };
 use crate::commands::undo::active_agent_run_bytes;
-use crate::commands::RunContext;
+use crate::commands::{open_index_read_only, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json::{self, JsonObject, JsonSink};
 use crate::keys::{read_delegation, AGENT_ON_SCOPE_VIOLATION_VAR, LOCAL_WORKLOAD_PREFIX};
 use crate::prefs::{
-    AgentDuration, BlastRadiusBudget, ScopeViolationAction, AGENT_MAX_BYTES_VAR,
-    AGENT_MAX_FILES_VAR, AGENT_MAX_LINES_VAR,
+    BlastRadiusBudget, ScopeViolationAction, AGENT_MAX_BYTES_VAR, AGENT_MAX_FILES_VAR,
+    AGENT_MAX_LINES_VAR,
 };
 use crate::repo::LockMode;
 use crate::term::Style;
@@ -57,6 +59,9 @@ pub(super) struct ActiveRunPolicy {
     pub(super) max_lines_source: &'static str,
     pub(super) max_bytes: Option<u64>,
     pub(super) max_bytes_source: &'static str,
+    pub(super) usage: BlastRadiusMeasurement,
+    pub(super) headroom: BlastRadiusHeadroom,
+    pub(super) exceeded: bool,
     pub(super) scope: Vec<Vec<u8>>,
     pub(super) deny_paths: Vec<Vec<u8>>,
 }
@@ -68,6 +73,7 @@ pub(super) fn resolve_active_run_policy_from_record(
     now_ms: u64,
     on_scope_violation_env: Option<&str>,
     budget: BlastRadiusBudget,
+    usage: BlastRadiusMeasurement,
 ) -> ActiveRunPolicy {
     let (scope, deny_paths) = delegation_scope_patterns(record, repository);
     let expired = now_ms > record.expiry;
@@ -89,6 +95,8 @@ pub(super) fn resolve_active_run_policy_from_record(
         .strip_prefix(LOCAL_WORKLOAD_PREFIX)
         .unwrap_or(&record.workload)
         .to_vec();
+    let headroom = usage.headroom(budget);
+    let exceeded = usage.exceeds(budget);
     ActiveRunPolicy {
         run_id: hex::encode(run),
         workload: record.workload.clone(),
@@ -108,6 +116,9 @@ pub(super) fn resolve_active_run_policy_from_record(
         max_lines_source: source_for(budget.max_lines),
         max_bytes: budget.max_bytes,
         max_bytes_source: source_for(budget.max_bytes),
+        usage,
+        headroom,
+        exceeded,
         scope,
         deny_paths,
     }
@@ -189,18 +200,6 @@ pub(super) fn evaluate_static_paths(
         .collect())
 }
 
-fn format_remaining_ttl(remaining_ms: u64) -> String {
-    if remaining_ms == 0 {
-        return "0s".to_owned();
-    }
-    if remaining_ms < 1_000 {
-        return AgentDuration::format(Duration::from_millis(remaining_ms));
-    }
-    AgentDuration::format(Duration::from_secs(
-        remaining_ms.checked_div(1_000).unwrap_or(0),
-    ))
-}
-
 pub(super) fn write_path_checks_json<S: JsonSink>(
     obj: &mut JsonObject<'_, S>,
     path_checks: &[PathCheckVerdict],
@@ -267,6 +266,8 @@ pub(super) fn run_active_agent_policy(
         max_lines: parse_env_u64(AGENT_MAX_LINES_VAR).or(meta.max_lines),
         max_bytes: parse_env_u64(AGENT_MAX_BYTES_VAR).or(meta.max_bytes),
     };
+    let idx = open_index_read_only(&repo)?;
+    let usage = measure_live_blast_radius(&repo, &idx)?;
     let mut active = resolve_active_run_policy_from_record(
         &run,
         &record,
@@ -274,6 +275,7 @@ pub(super) fn run_active_agent_policy(
         now_ms,
         on_scope_violation_env.as_deref(),
         budget,
+        usage,
     );
     active.sandbox_mode = meta.sandbox_mode;
     active.sandbox_backend = meta.sandbox_backend;
@@ -317,6 +319,17 @@ fn print_active_run_policy(
                 obj.field_str("max_lines_source", active.max_lines_source);
                 obj.field_opt_u64("max_bytes", active.max_bytes);
                 obj.field_str("max_bytes_source", active.max_bytes_source);
+                obj.field_object("usage", |u| {
+                    u.field_u64("files", active.usage.files);
+                    u.field_u64("lines", active.usage.lines);
+                    u.field_u64("bytes", active.usage.bytes);
+                });
+                obj.field_object("headroom", |h| {
+                    h.field_opt_u64("files", active.headroom.files);
+                    h.field_opt_u64("lines", active.headroom.lines);
+                    h.field_opt_u64("bytes", active.headroom.bytes);
+                });
+                obj.field_bool("exceeded", active.exceeded);
                 obj.field_array("scope", |arr| {
                     for p in &active.scope {
                         let p_esc = crate::display::escape_cow(p);
@@ -427,6 +440,35 @@ fn print_active_run_policy(
         "{}  {max_bytes_text}  {}",
         style.header("max_bytes:"),
         style.dim(&format!("({})", active.max_bytes_source)),
+    );
+    let usage_suffix = if active.exceeded {
+        format!("  {}", style.deleted("(EXCEEDED)"))
+    } else {
+        String::new()
+    };
+    let _ = writeln!(
+        out,
+        "{}      {} files, {} lines, {} bytes{usage_suffix}",
+        style.header("usage:"),
+        active.usage.files,
+        active.usage.lines,
+        active.usage.bytes,
+    );
+    let fmt_headroom =
+        |opt: Option<u64>| opt.map_or_else(|| style.dim("(unbounded)"), |n| n.to_string());
+    let _ = writeln!(
+        out,
+        "{}   files={}, lines={}, bytes={}",
+        style.header("headroom:"),
+        fmt_headroom(active.headroom.files),
+        fmt_headroom(active.headroom.lines),
+        fmt_headroom(active.headroom.bytes),
+    );
+    let _ = writeln!(
+        out,
+        "{}   {}",
+        style.header("exceeded:"),
+        if active.exceeded { "true" } else { "false" },
     );
     let scope_text = if active.scope.is_empty() {
         style.dim("(none)")

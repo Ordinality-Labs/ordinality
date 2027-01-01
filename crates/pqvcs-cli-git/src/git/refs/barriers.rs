@@ -546,24 +546,14 @@ where
     flush_barriers_with_snapshot(cfg, git, ref_names, flush_head, None)
 }
 
-fn flush_barriers_with_snapshot<I, N>(
+fn collect_barrier_paths(
     cfg: &GitConfig,
     git: &Git,
-    ref_names: I,
+    names: &[Vec<u8>],
     flush_head: bool,
+    flush_index: bool,
     snapshot: Option<&BarrierSnapshot>,
-) -> Result<(), CliError>
-where
-    I: IntoIterator<Item = N>,
-    N: AsRef<[u8]>,
-{
-    let names: Vec<Vec<u8>> = ref_names
-        .into_iter()
-        .map(|name| name.as_ref().to_vec())
-        .collect();
-    if names.is_empty() && !flush_head {
-        return Ok(());
-    }
+) -> Result<(BTreeSet<PathBuf>, BTreeSet<PathBuf>), CliError> {
     if names.iter().any(|name| !valid_update_name(name)) {
         return Err(CliError::GitData("ref update is not a Managed_Ref"));
     }
@@ -585,7 +575,7 @@ where
                 if sync_packed {
                     files.insert(packed_path);
                 }
-                for name in &names {
+                for name in names {
                     let path = loose_ref_path(common_dir, name)?;
                     if let Some(parent) = path.parent() {
                         add_dir_chain(&mut dirs, common_dir, parent.to_path_buf());
@@ -629,10 +619,66 @@ where
             }
         }
     }
+    if flush_index {
+        let index_path = git.index_path();
+        if let Some(parent) = index_path.parent() {
+            dirs.insert(parent.to_path_buf());
+        }
+        files.insert(index_path);
+        dirs.insert(git_dir.to_path_buf());
+    }
+    Ok((files, dirs))
+}
+
+/// Flushes deferred Git refs, `HEAD`, `.git/index`, and their parent
+/// directories using targeted two-phase file-then-directory barriers without
+/// re-attempting `syncfs(2)` (used on Linux `ENOSYS`/`EPERM` fallback).
+#[cfg(target_os = "linux")]
+pub(crate) fn flush_barriers_targeted<I, N>(
+    cfg: &GitConfig,
+    git: &Git,
+    ref_names: I,
+    flush_head: bool,
+    flush_index: bool,
+) -> Result<(), CliError>
+where
+    I: IntoIterator<Item = N>,
+    N: AsRef<[u8]>,
+{
+    let names: Vec<Vec<u8>> = ref_names
+        .into_iter()
+        .map(|name| name.as_ref().to_vec())
+        .collect();
+    if names.is_empty() && !flush_head && !flush_index {
+        return Ok(());
+    }
+    let (files, dirs) = collect_barrier_paths(cfg, git, &names, flush_head, flush_index, None)?;
+    flush_barriers_two_phase(files, dirs)
+}
+
+fn flush_barriers_with_snapshot<I, N>(
+    cfg: &GitConfig,
+    git: &Git,
+    ref_names: I,
+    flush_head: bool,
+    snapshot: Option<&BarrierSnapshot>,
+) -> Result<(), CliError>
+where
+    I: IntoIterator<Item = N>,
+    N: AsRef<[u8]>,
+{
+    let names: Vec<Vec<u8>> = ref_names
+        .into_iter()
+        .map(|name| name.as_ref().to_vec())
+        .collect();
+    if names.is_empty() && !flush_head {
+        return Ok(());
+    }
+    let (files, dirs) = collect_barrier_paths(cfg, git, &names, flush_head, false, snapshot)?;
 
     #[cfg(target_os = "linux")]
     if files.len().saturating_add(dirs.len()) > SYNC_INLINE_THRESHOLD {
-        match try_syncfs_barriers(git_dir, &dirs)? {
+        match try_syncfs_barriers(git.git_dir(), &dirs)? {
             SyncFsOutcome::Synced => {
                 #[cfg(debug_assertions)]
                 {

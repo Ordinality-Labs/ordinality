@@ -20,12 +20,11 @@ mldsa-context = ["pqvcs-kernel?/mldsa-context"]
 # Opt-in native PKCS#11 HSM / smart-card module loading via cryptoki.
 # Off by default so CLI crates that never load native PKCS#11 modules skip
 # compiling cryptoki, libloading, and the serial pqvcs-kernel dependency.
-pkcs11 = ["dep:cryptoki", "dep:pqvcs-kernel", "dep:thiserror"]
+pkcs11 = ["dep:cryptoki", "dep:pqvcs-kernel"]
 
 [dependencies]
 pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false, optional = true }
 cryptoki = { workspace = true, optional = true }
-thiserror = { workspace = true, optional = true }
 zeroize.workspace = true
 
 [target.'cfg(windows)'.dependencies]

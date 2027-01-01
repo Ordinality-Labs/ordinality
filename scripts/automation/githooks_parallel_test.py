@@ -845,63 +845,51 @@ class ParallelPrePushHooksMixin:
 
     def test_pre_push_overlaps_visual_suites_with_worker_and_propagates_failures(self):
         self.init_hook_repo()
-        write_text(self.repo / "Cargo.toml", '[workspace]\nmembers = ["crates/pqvcs-cli"]\n[workspace.package]\nedition = "2021"\n')
-        write_text(self.repo / "crates" / "pqvcs-cli" / "Cargo.toml", '[package]\nname = "pqvcs-cli"\nversion = "0.1.0"\nedition.workspace = true\n')
-        write_text(self.repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() {}\n")
-        write_text(self.repo / "sidecars" / "ord-tui" / "Cargo.toml", '[package]\nname = "ord-tui"\nversion = "0.1.0"\nedition = "2024"\n[workspace]\n')
-        write_text(self.repo / "sidecars" / "ord-tui" / "src" / "main.rs", "fn main() {}\n")
-        write_text(self.repo / "editors" / "vscode" / "package.json", '{"name": "ordinality-vscode", "scripts": {"test": "node --test"}}\n')
-        write_text(self.repo / "editors" / "vscode" / "node_modules" / ".keep", "")
+        for rel, body in (
+            ("Cargo.toml", '[workspace]\nmembers = ["crates/pqvcs-cli"]\n[workspace.package]\nedition = "2021"\n'),
+            ("crates/pqvcs-cli/Cargo.toml", '[package]\nname = "pqvcs-cli"\nversion = "0.1.0"\nedition.workspace = true\n'),
+            ("crates/pqvcs-cli/src/main.rs", "fn main() {}\n"),
+            ("sidecars/sentry-telemetry/Cargo.toml", '[package]\nname = "sentry-telemetry"\nversion = "0.1.0"\nedition = "2021"\n[workspace]\n'),
+            ("sidecars/sentry-telemetry/src/lib.rs", "pub fn telemetry() {}\n"),
+            ("sidecars/ord-tui/Cargo.toml", '[package]\nname = "ord-tui"\nversion = "0.1.0"\nedition = "2024"\n[workspace]\n'),
+            ("sidecars/ord-tui/src/main.rs", "fn main() {}\n"),
+            ("editors/vscode/package.json", '{"name": "ordinality-vscode", "scripts": {"test": "node --test"}}\n'),
+            ("editors/vscode/node_modules/.keep", ""),
+        ):
+            write_text(self.repo / rel, body)
         worker_stub = '#!/usr/bin/env bash\nprintf "started\\n" > "$HOOK_TEST_WORKER_MARKER"\nprintf "worker-ran:%s\\n" "$*"\nexit "${HOOK_TEST_WORKER_RC:-0}"\n'
         write_executable(self.repo / "scripts" / "check.sh", worker_stub)
-        git(self.repo, "add", "Cargo.toml", "crates/pqvcs-cli", "sidecars/ord-tui", "editors/vscode/package.json", "scripts/check.sh")
+        git(self.repo, "add", "Cargo.toml", "crates/pqvcs-cli", "sidecars/sentry-telemetry", "sidecars/ord-tui", "editors/vscode/package.json", "scripts/check.sh")
         git(self.repo, "commit", "-m", "setup visual overlap packages")
         base_sha = git(self.repo, "rev-parse", "HEAD")
-
-        write_text(self.repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() { let _ = 7; }\n")
-        git(self.repo, "add", "crates/pqvcs-cli/src/main.rs")
-        git(self.repo, "commit", "-m", "edit pqvcs-cli main")
+        write_text(self.repo / "crates/pqvcs-cli/src/main.rs", "fn main() { let _ = 7; }\n")
+        write_text(self.repo / "sidecars/sentry-telemetry/src/lib.rs", "pub fn telemetry() -> u8 { 1 }\n")
+        git(self.repo, "add", "crates/pqvcs-cli/src/main.rs", "sidecars/sentry-telemetry/src/lib.rs")
+        git(self.repo, "commit", "-m", "edit pqvcs-cli main and sentry sidecar")
         head_sha = git(self.repo, "rev-parse", "HEAD")
-
         bin_dir = self.make_cargo_stubs()
         write_executable(bin_dir / "cargo-nextest", "#!/bin/sh\nexit 0\n")
         write_executable(bin_dir / "pwsh", worker_stub)
-        wait_snippet = (
-            'if [ "${HOOK_TEST_REQUIRE_OVERLAP:-0}" = "1" ]; then _t=0; '
-            'while [ ! -f "$HOOK_TEST_WORKER_MARKER" ] && [ "$_t" -lt 250 ]; do sleep 0.02; _t=$((_t + 1)); done; '
-            '[ -f "$HOOK_TEST_WORKER_MARKER" ] || { printf \'worker did not overlap\\n\' >&2; exit 91; }; fi\n'
-        )
-        write_executable(
-            bin_dir / "cargo",
-            '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$HOOK_TEST_CARGO_LOG"\n'
-            'if [ "${1:-}" = "nextest" ]; then\n' + wait_snippet
-            + '  [ "${HOOK_TEST_FAIL_TUI:-0}" = "1" ] && { printf \'tui-fail\\n\' >&2; exit 1; }\nfi\nexit 0\n',
-        )
-        write_executable(
-            bin_dir / "npm",
-            '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$HOOK_TEST_NPM_LOG"\n' + wait_snippet
-            + '[ "${HOOK_TEST_FAIL_VSCODE:-0}" = "1" ] && { printf \'vscode-fail\\n\' >&2; exit 1; }\nexit 0\n',
-        )
-
+        wait_for = lambda mv, rc: f'if [ "${{HOOK_TEST_REQUIRE_OVERLAP:-0}}" = "1" ]; then _t=0; while [ ! -f "${mv}" ] && [ "$_t" -lt 250 ]; do sleep 0.02; _t=$((_t + 1)); done; [ -f "${mv}" ] || {{ printf "overlap failed ({mv})\\n" >&2; exit {rc}; }}; fi\n'
+        write_executable(bin_dir / "cargo", '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$HOOK_TEST_CARGO_LOG"\n[ "${1:-}" = "build" ] && [ ! -f "$HOOK_TEST_WORKER_MARKER" ] && { printf "ord build ran before worker\\n" >&2; exit 94; }\nif [ "${1:-}" = "nextest" ]; then case "$*" in\n' + f'  *sentry-telemetry*) {wait_for("HOOK_TEST_WORKER_MARKER", 91)} ;;\n  *ord-tui*) printf "s\\n" > "$HOOK_TEST_TUI_MARKER"; {wait_for("HOOK_TEST_VSCODE_MARKER", 92)} [ "${{HOOK_TEST_FAIL_TUI:-0}}" = "1" ] && {{ printf "tui-fail\\n" >&2; exit 1; }} ;;\nesac; fi\nexit 0\n')
+        write_executable(bin_dir / "npm", '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$HOOK_TEST_NPM_LOG"\nprintf "s\\n" > "$HOOK_TEST_VSCODE_MARKER"\n' + wait_for("HOOK_TEST_TUI_MARKER", 93) + '[ "${HOOK_TEST_FAIL_VSCODE:-0}" = "1" ] && { printf "vscode-fail\\n" >&2; exit 1; }\nexit 0\n')
         custom_tmp = self.tmp_root / "visual_overlap_tmp"
         custom_tmp.mkdir()
-        cargo_log, npm_log, worker_marker = self.tmp_root / "vo_cargo.log", self.tmp_root / "vo_npm.log", self.tmp_root / "vo_worker.marker"
+        cargo_log, npm_log = self.tmp_root / "vo_cargo.log", self.tmp_root / "vo_npm.log"
+        worker_marker, tui_marker, vscode_marker = self.tmp_root / "vo_w.m", self.tmp_root / "vo_t.m", self.tmp_root / "vo_v.m"
         stdin_text = f"refs/heads/main {head_sha} refs/heads/main {base_sha}\n"
-
         def run_case(**extra):
-            for p in (cargo_log, npm_log, worker_marker):
+            for p in (cargo_log, npm_log, worker_marker, tui_marker, vscode_marker):
                 p.unlink(missing_ok=True)
-            env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log, HOOK_TEST_NPM_LOG=npm_log, HOOK_TEST_WORKER_MARKER=worker_marker, TMPDIR=custom_tmp, RUNNER_TEMP=custom_tmp)
+            env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log, HOOK_TEST_NPM_LOG=npm_log, HOOK_TEST_WORKER_MARKER=worker_marker, HOOK_TEST_TUI_MARKER=tui_marker, HOOK_TEST_VSCODE_MARKER=vscode_marker, TMPDIR=custom_tmp, RUNNER_TEMP=custom_tmp)
             env.update(extra)
             return self.run_hook(".githooks/pre-push", env, stdin_text, "origin")
-
         ok = run_case(HOOK_TEST_REQUIRE_OVERLAP="1")
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
         self.assertEqual(cargo_log.read_text(encoding="utf-8").splitlines().count("build --locked -p pqvcs-cli --bin ord"), 1)
         self.assertEqual(npm_log.read_text(encoding="utf-8").splitlines(), ["test"])
-        self.assertLess(ok.stdout.index("==> [pre-push] build ord CLI binary"), ok.stdout.index("worker-ran:"))
-        self.assertLess(ok.stdout.index("worker-ran:"), ok.stdout.index("==> [pre-push] ord-tui sidecar checks"))
-        self.assertLess(ok.stdout.index("==> [pre-push] ord-tui sidecar checks"), ok.stdout.index("==> [pre-push] VS Code extension checks"))
+        markers = ["worker-ran:", "==> [pre-push] Sentry sidecar checks", "==> [pre-push] build ord CLI binary", "==> [pre-push] ord-tui sidecar checks", "==> [pre-push] VS Code extension checks"]
+        self.assertEqual([ok.stdout.index(m) for m in markers], sorted(ok.stdout.index(m) for m in markers))
         self.assertEqual(list(custom_tmp.glob("ord-pre-push-*")), [])
 
         tui_fail = run_case(HOOK_TEST_FAIL_TUI="1")
@@ -912,6 +900,7 @@ class ParallelPrePushHooksMixin:
 
         worker_fail = run_case(HOOK_TEST_WORKER_RC="7")
         self.assertEqual(worker_fail.returncode, 7, worker_fail.stdout + worker_fail.stderr)
-        self.assertIn("==> [pre-push] ord-tui sidecar checks", worker_fail.stdout)
-        self.assertIn("==> [pre-push] VS Code extension checks", worker_fail.stdout)
+        self.assertIn("==> [pre-push] Sentry sidecar checks", worker_fail.stdout)
+        for skipped in ("build ord CLI binary", "ord-tui sidecar checks", "VS Code extension checks"):
+            self.assertNotIn(f"==> [pre-push] {skipped}", worker_fail.stdout)
         self.assertEqual(list(custom_tmp.glob("ord-pre-push-*")), [])

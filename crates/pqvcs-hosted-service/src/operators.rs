@@ -199,40 +199,6 @@ impl WitnessOperatorComponentPaths {
     }
 }
 
-fn read_exact_object<S: pqvcs_server_proofs_custody::floor_custody::FloorStorageFs>(
-    storage: &mut S,
-    path: &StoragePath,
-    expected: &[u8],
-) -> Result<bool, OperatorExchangeError> {
-    let mut bytes = vec![0u8; expected.len().saturating_add(1)];
-    let read = match storage.read_at(path, 0, &mut bytes) {
-        Ok(read) => read,
-        Err(StorageFailure::NotFound) => return Ok(false),
-        Err(error) => return Err(OperatorExchangeError::Storage(error)),
-    };
-    if read != expected.len() || bytes.get(..read) != Some(expected) {
-        return Err(OperatorExchangeError::ComponentConflict("storedComponent"));
-    }
-    Ok(true)
-}
-
-fn put_immutable_component<S: pqvcs_server_proofs_custody::floor_custody::FloorStorageFs>(
-    storage: &mut S,
-    path: &StoragePath,
-    bytes: &[u8],
-) -> Result<(), OperatorExchangeError> {
-    match storage.create_exclusive(path, bytes) {
-        Ok(()) | Err(StorageFailure::AlreadyExists) => {}
-        Err(error) => return Err(OperatorExchangeError::Storage(error)),
-    }
-    if !read_exact_object(storage, path, bytes)? {
-        return Err(OperatorExchangeError::Storage(StorageFailure::Corrupted));
-    }
-    storage
-        .sync_dir(&path.parent())
-        .map_err(OperatorExchangeError::Storage)
-}
-
 /// Independent operational facts bound to one roster operator ID.
 ///
 /// Process identity, key custody and failure domain must each be distinct
@@ -862,6 +828,7 @@ impl<S: pqvcs_server_proofs_custody::floor_custody::FloorStorageFs> WitnessRotat
         let signed_note = artifacts.exchange.assemble_signed_note();
         let strict_items = artifacts.exchange.assembled_strict_items();
         let strict_refs: Vec<&[u8]> = strict_items.iter().map(Vec::as_slice).collect();
+        let mut encoded_components = Vec::with_capacity(artifacts.exchange.components.len());
         for component in &artifacts.exchange.components {
             let bytes = component.encode_vec()?;
             let path = self.component_paths.component_path(
@@ -869,8 +836,24 @@ impl<S: pqvcs_server_proofs_custody::floor_custody::FloorStorageFs> WitnessRotat
                 artifacts.head.tree_size,
                 component.operator,
             )?;
-            put_immutable_component(self.publisher.storage_mut(), &path, &bytes)?;
+            encoded_components.push((path, bytes));
         }
+        let component_refs: Vec<(&StoragePath, &[u8])> = encoded_components
+            .iter()
+            .map(|(path, bytes)| (path, bytes.as_slice()))
+            .collect();
+        self.publisher
+            .put_disjoint_immutable_batch(&component_refs)
+            .map_err(|error| match error {
+                WitnessQuorumV2Error::ForkHaltEvidence => {
+                    OperatorExchangeError::ComponentConflict("storedComponent")
+                }
+                WitnessQuorumV2Error::Storage(storage) => OperatorExchangeError::Storage(storage),
+                WitnessQuorumV2Error::InvalidConfig(_) => {
+                    OperatorExchangeError::InvalidConfig("componentPaths")
+                }
+                other => OperatorExchangeError::Publisher(other),
+            })?;
         let input = WitnessQuorumInput {
             head: &artifacts.head,
             anchor_payload: &artifacts.anchor_payload,

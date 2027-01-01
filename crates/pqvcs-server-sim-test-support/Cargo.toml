@@ -19,6 +19,7 @@ mldsa-context = ["pqvcs-kernel/mldsa-context"]
 
 [dependencies]
 aws-lc-rs.workspace = true
+crc32c.workspace = true
 # Keep default-features = false so --no-default-features builds never
 # re-enable mldsa-context through this dev-only support crate.
 pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }

@@ -569,45 +569,7 @@ impl<'a> Verify<'a> {
 
     pub(super) fn check_tags(&mut self, walk: &Walk<'_>, keys: &super::SignerKeys) {
         let limit = self.limit(usize::MAX);
-        for &(pos, ref tag_id) in &walk.tags {
-            if pos >= limit {
-                continue;
-            }
-            let Some(tag) = walk.tag_records.get(tag_id) else {
-                continue;
-            };
-            let Some(sig) = &tag.signature else {
-                continue;
-            };
-            if let Some(reason) = keys.rejected.get(&sig.signer) {
-                self.fail(
-                    pos,
-                    format!(
-                        "tag {} signed by rejected key {}: {reason}",
-                        tag_id.render(),
-                        hex::encode(sig.signer.as_bytes())
-                    ),
-                );
-                continue;
-            }
-            let Some(pk) = keys.keys.get(&sig.signer) else {
-                self.fail(
-                    pos,
-                    format!(
-                        "tag {} signed by unknown key {}",
-                        tag_id.render(),
-                        hex::encode(sig.signer.as_bytes())
-                    ),
-                );
-                continue;
-            };
-            if let Err(err) = tag.verify_signature(pk) {
-                self.fail(
-                    pos,
-                    format!("tag {} has invalid signature: {err}", tag_id.render()),
-                );
-            }
-        }
+        self.check_tag_signatures(walk, keys, limit);
         for (pos, checks) in &walk.view_tag_checks {
             if *pos >= limit {
                 continue;

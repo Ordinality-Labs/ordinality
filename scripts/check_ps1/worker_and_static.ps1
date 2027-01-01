@@ -4,6 +4,7 @@ if ($CiStatic) {
     $ciStaticClippyFault = ($ScopeFault -ne "false")
     $ciStaticClippyNoDefault = ($ScopeNoDefault -ne "false")
     $ciStaticClippySignHttps = ($ScopeSignHttps -ne "false")
+    $ciStaticClippyFirewallProvenance = ($ScopeFirewallProvenance -ne "false")
     $ciStaticClippyPkgArgs = @("--workspace"); $ciStaticAdapterPackages = @("pqvcs-e5-test-adapter", "pqvcs-feature-qualification-adapter")
     if ($ScopeClippyPackages -ne "workspace" -and $ScopeClippyPackages -cmatch '^[a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*$') {
         $scopedPkgs = $ScopeClippyPackages.Split(","); $ciStaticClippyPkgArgs = @(); foreach ($pkg in $scopedPkgs) { $ciStaticClippyPkgArgs += @("-p", $pkg) }
@@ -25,7 +26,17 @@ if ($CiStatic) {
     } else {
         Write-Host "==> cargo clippy (pqvcs-sign https-transport) (skipped; outside sign_https closure)" -ForegroundColor Cyan
     }
+    if ($ciStaticClippyFirewallProvenance) {
+        Record-CargoJsonUnits "cargo clippy (pqvcs-build-firewall provenance)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-build-firewall --all-targets --features provenance @clippyMessageFormatArgs -- -D warnings } }
+    } else {
+        Write-Host "==> cargo clippy (pqvcs-build-firewall provenance) (skipped; outside firewall_provenance closure)" -ForegroundColor Cyan
+    }
     if ($ciStaticAdapterPackages.Count -gt 0) { Invoke-AdapterLibTests -Packages $ciStaticAdapterPackages } else { Write-Host "==> cargo test (adapter crates) (skipped; outside clippy closure)" -ForegroundColor Cyan }
+    if ($ciStaticClippyFirewallProvenance) {
+        Invoke-FirewallProvenanceTests
+    } else {
+        Write-Host "==> cargo test (pqvcs-build-firewall provenance) (skipped; outside firewall_provenance closure)" -ForegroundColor Cyan
+    }
     Write-Host "Windows CI static checks passed." -ForegroundColor Green
     exit 0
 }
@@ -189,6 +200,10 @@ if ($Worker) {
             $workerOrderedSteps.Add(@{ Name = "archive binary allowlist"; Prefix = $prefix })
             $workerExecSpecs.Add(@{ Weight = 2; Prefix = $prefix; Exe = $pythonCommand; Args = (@("scripts/check-archive-bin-allowlist.py") + $existingArgs) })
 
+            $prefix = Join-Path $staticTmpDir "test_target_hygiene"
+            $workerOrderedSteps.Add(@{ Name = "test-target hygiene guard"; Prefix = $prefix; Skipped = $false })
+            $workerExecSpecs.Add(@{ Weight = 2; Prefix = $prefix; Exe = $pythonCommand; Args = (@("scripts/check-test-target-hygiene.py") + $existingArgs) })
+
             $prefix = Join-Path $staticTmpDir "file_size_ratchet"
             $workerOrderedSteps.Add(@{ Name = "file-size ratchet"; Prefix = $prefix; Skipped = $false })
             $workerExecSpecs.Add(@{ Weight = 3; Prefix = $prefix; Exe = $pythonCommand; Args = (@("scripts/check-file-size-ratchet.py") + $existingArgs) })
@@ -343,12 +358,13 @@ $runWildcardReexports = Test-StepEnabled "WildcardReexports"
 $runPythonImports = Test-StepEnabled "PythonImports"
 $runCliMldsaCfg = Test-StepEnabled "CliMldsaCfg"
 $runArchiveBinAllowlist = Test-StepEnabled "ArchiveBinAllowlist"
+$runTestTargetHygiene = Test-StepEnabled "TestTargetHygiene"
 $runFileSizeRatchet = Test-StepEnabled "FileSizeRatchet"
 $runVisibilityRatchet = Test-StepEnabled "VisibilityRatchet"
 $runBuildFirewall = Test-StepEnabled "BuildFirewall"; $runFeatureParity = Test-StepEnabled "FeatureParity"; $runThirdPartyNotice = Test-StepEnabled "ThirdPartyNotice"
 $runCargoDeny = Test-StepEnabled "CargoDeny"
 $needsLocalSharedMetadata = $runFormat -or $runBuildFirewall -or $runFeatureParity -or $runCargoDeny
-$hasLocalPreClippyBgSteps = $runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runBuildFirewall -or $runFeatureParity -or $runThirdPartyNotice -or $runCargoDeny
+$hasLocalPreClippyBgSteps = $runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runTestTargetHygiene -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runBuildFirewall -or $runFeatureParity -or $runThirdPartyNotice -or $runCargoDeny
 
 $localWorkspaceRoot = (Get-Location).Path
 $localPreClippyOrderedSteps = [System.Collections.Generic.List[object]]::new()
@@ -428,7 +444,7 @@ if ($hasLocalPreClippyBgSteps) {
     }
 
     $localPreClippyPython = $null
-    if ($runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runFeatureParity -or $runThirdPartyNotice) {
+    if ($runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runTestTargetHygiene -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runFeatureParity -or $runThirdPartyNotice) {
         $localPreClippyPython = Resolve-PythonCommand "the static Python guard and formatting checks"
     }
 
@@ -466,6 +482,10 @@ if ($hasLocalPreClippyBgSteps) {
     if ($runArchiveBinAllowlist) {
         $prefix = Join-Path $localPreClippyTmpDir "archive_bin_allowlist"; $localPreClippyOrderedSteps.Add(@{ Name = "archive binary allowlist"; Prefix = $prefix })
         $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-archive-bin-allowlist.py") })
+    }
+    if ($runTestTargetHygiene) {
+        $prefix = Join-Path $localPreClippyTmpDir "test_target_hygiene"; $localPreClippyOrderedSteps.Add(@{ Name = "test-target hygiene guard"; Prefix = $prefix })
+        $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-test-target-hygiene.py") })
     }
     if ($runFileSizeRatchet) {
         $prefix = Join-Path $localPreClippyTmpDir "file_size_ratchet"

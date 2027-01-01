@@ -24,7 +24,7 @@ use super::drift::{branch_for_ref, tag_for_ref};
 use super::export::{ExportReport, ExportStatHints};
 use super::index::{self, CaptureOutcome, MarkOutcome, PendingReset, ResetOutcome, ResetTarget};
 use super::mapping::Mapping;
-use super::objects::{check_object_type, loose_object_exists, CatFile, CatFileCheck};
+use super::objects::CatFile;
 use super::refs::{self, GitState, HeadUpdate, RefUpdate};
 use super::{import::ref_state_cache, GitUnavailablePolicy};
 use crate::bridge_context::{BridgeContext, BridgeContextGitExt, DesiredHead};
@@ -996,13 +996,13 @@ impl Interference {
 #[doc(hidden)]
 pub mod state;
 use state::{
-    build_sync_record, copy_state, copy_updates, deletion_names, derive_post_export_state,
-    detect_interference_for_workspace, export_operation_sync, first_sync_has_unreconciled_commit,
-    head_matches_before_during_recovery, import_interference_if_needed, marker_observed_state,
-    planned_interference, planned_refs, record_export_operation,
-    record_export_operation_with_barrier, render_head, resolve_git_and_config, same_git_state,
-    state_from_sync, sync_for_state, working_copy_matches_first_parent, ApplyRefsError,
-    IndexUpdateOutcome,
+    before_raw_ref, build_marker_refs, build_sync_record, copy_state, copy_updates, deletion_names,
+    derive_post_export_state, detect_interference_for_workspace, export_operation_sync,
+    first_sync_has_unreconciled_commit, head_matches_before_during_recovery,
+    import_interference_if_needed, marker_observed_state, planned_interference, planned_raw_ref,
+    planned_refs, record_export_operation, record_export_operation_with_barrier, render_head,
+    resolve_git_and_config, same_git_state, state_from_sync, sync_for_state,
+    working_copy_matches_first_parent, ApplyRefsError, IndexUpdateOutcome,
 };
 #[doc(hidden)]
 pub use state::{detect_interference, head_commit, sync_ref_map};
@@ -1308,165 +1308,6 @@ fn restore_sync_point(
     Ok(())
 }
 
-fn commit_exists(
-    git: &Git,
-    cfg: &GitConfig,
-    reader: &mut Option<CatFile>,
-    checker: &mut Option<CatFileCheck>,
-    id: &GitId,
-) -> Result<bool, CliError> {
-    if loose_object_exists(git, id) {
-        return Ok(true);
-    }
-    Ok(check_object_type(git, cfg, reader, checker, id)? == Some(GitObjectType::Commit))
-}
-
-/// Finishes the interrupted export's transaction under the compare-and-swap
-/// it started with: a ref or `HEAD` is set to its planned value only while it
-/// still holds the value the export observed, including absence, and only if
-/// the target commit exists in Git.
-fn finish_interrupted_refs(
-    ws_name: &[u8],
-    cfg: &GitConfig,
-    git: &Git,
-    current: &GitState,
-    previous: Option<&GitSyncRecord>,
-    marker: &Marker,
-    planned: &GitSyncRecord,
-) -> Result<Interference, CliError> {
-    let interference =
-        detect_interference_for_workspace(ws_name, current, previous, marker, planned);
-    for name in &interference.refs {
-        print_warning(&format!(
-            "left {} unchanged during export recovery: it changed in Git; finish the Git-side work, then run 'ord git sync'",
-            escape(name)
-        ));
-    }
-    if interference.head {
-        print_warning(
-            "left HEAD unchanged during export recovery: it changed in Git; finish the Git-side work, then run 'ord git sync'",
-        );
-    }
-    let planned_refs = sync_ref_map(planned);
-    let (mut reader, mut checker) = (None, None);
-    let mut updates = Vec::new();
-    let mut barrier_refs: BTreeSet<Vec<u8>> = BTreeSet::new();
-    if let Some(before_refs) = &marker.before_refs {
-        for (name, before) in before_refs {
-            let target = planned_refs.get(name).cloned();
-            let now = current.refs.get(name).cloned();
-            if now == target {
-                if *before != target {
-                    barrier_refs.insert(name.clone());
-                }
-                continue;
-            }
-            if now == *before {
-                if let Some(target_id) = &target
-                    && !commit_exists(git, cfg, &mut reader, &mut checker, target_id)?
-                {
-                    print_warning(&format!(
-                            "left {} unchanged during export recovery: target commit {} is missing from Git; run 'ord git sync'",
-                            escape(name),
-                            hex::encode(target_id.bytes())
-                        ));
-                    continue;
-                }
-                updates.push(RefUpdate {
-                    name: name.clone(),
-                    old: current.raw_ref_oid(name).cloned(),
-                    new: target,
-                });
-            }
-        }
-        for (name, target_id) in &planned_refs {
-            if !before_refs.contains_key(name) && current.refs.get(name) == Some(target_id) {
-                barrier_refs.insert(name.clone());
-            }
-        }
-    } else {
-        // Legacy markers carry no observed refs; use the previous Sync_Point.
-        let previous_refs = previous.map(sync_ref_map).unwrap_or_default();
-        let mut names: BTreeSet<_> = previous_refs.keys().cloned().collect();
-        names.extend(planned_refs.keys().cloned());
-        for name in names {
-            let before = previous_refs.get(&name).cloned();
-            let target = planned_refs.get(&name).cloned();
-            let now = current.refs.get(&name).cloned();
-            if now == target {
-                if before != target || (previous.is_none() && target.is_some()) {
-                    barrier_refs.insert(name);
-                }
-                continue;
-            }
-            if previous.is_none() || now == before || now == target {
-                if let Some(target_id) = &target
-                    && !commit_exists(git, cfg, &mut reader, &mut checker, target_id)?
-                {
-                    print_warning(&format!(
-                        "left {} unchanged during export recovery: target commit {} is missing from Git; run 'ord git sync'",
-                        escape(&name),
-                        hex::encode(target_id.bytes())
-                    ));
-                    continue;
-                }
-                updates.push(RefUpdate {
-                    old: current.raw_ref_oid(&name).cloned(),
-                    name,
-                    new: target,
-                });
-            }
-        }
-    }
-
-    // An attached HEAD moves only onto a ref that holds its planned commit,
-    // never onto one Git moved while the export was interrupted. A detached
-    // HEAD moves only to a commit present in Git.
-    let planned_head = planned.head_for_workspace(ws_name).unwrap_or(&planned.head);
-    let head_ref_ready = match planned_head {
-        HeadState::Attached(name) => {
-            updates.iter().any(|update| update.name == *name)
-                || current.refs.get(name) == planned_refs.get(name)
-        }
-        HeadState::Detached(id) => commit_exists(git, cfg, &mut reader, &mut checker, id)?,
-        HeadState::Unborn(_) => true,
-    };
-    drop((reader, checker));
-    let mut head_update = None;
-    let mut barrier_head = false;
-    if current.head != *planned_head {
-        let before_head = marker
-            .before_head
-            .as_ref()
-            .or_else(|| previous.and_then(|sync| sync.head_for_workspace(ws_name)));
-        let can_replay = head_ref_ready
-            && before_head.is_none_or(|before| {
-                head_matches_before_during_recovery(&current.head, before, &planned_refs)
-            });
-        if can_replay {
-            head_update = Some(HeadUpdate {
-                new: planned_head.clone(),
-                old: current.head.clone(),
-            });
-        }
-    } else {
-        let head_was_planned = marker.before_head.as_ref().map_or_else(
-            || {
-                previous.is_none()
-                    || previous
-                        .is_some_and(|sync| sync.head_for_workspace(ws_name) != Some(planned_head))
-            },
-            |before_head| before_head != planned_head,
-        );
-        if head_was_planned {
-            barrier_head = true;
-        }
-    }
-    refs::flush_barriers(cfg, git, &barrier_refs, barrier_head)?;
-    apply_refs_and_head(cfg, git, &updates, head_update).map_err(|error| error.into_cli())?;
-    Ok(interference)
-}
-
 /// Imports Git-side changes after export recovery and before the Snapshot,
 /// populating `ctx` with any Git state read during import.
 pub fn import_before_snapshot_with_context(
@@ -1497,6 +1338,8 @@ pub fn import_before_snapshot_with_context_and_policy(
     super::import::import_with_context_and_policy(repo, idx, signer, ctx, policy)
 }
 
+mod interrupted_refs;
+use interrupted_refs::finish_interrupted_refs;
 mod resume;
 pub use resume::{
     has_pending_export, marker_exists, resume_export, resume_export_for_recovery,

@@ -14,12 +14,11 @@ use aws_lc_rs::digest;
 use aws_lc_rs::signature::{ParsedPublicKey, UnparsedPublicKey, ECDSA_P384_SHA384_ASN1, ML_DSA_87};
 
 use crate::change_proof::{
-    bool_field, bytes_field, decode, evaluate_decoded_with_witness, explicit_human_warrant_absence,
-    list_field, refusal, sha384, uint_field, Digest384, PccRefusal, ProofEnvelope, ProofVerdict,
-    ProofVersion, RecordKind, RefusalCode, A_DELEGATION_BYTES, A_DELEGATION_ID, H_REPOSITORY_ID,
-    P_AGENT_RUN_ID, W_DELEGATION_ID, W_EXPIRY, W_ID, W_NOT_BEFORE, W_PATHS, W_POLICY_DIGEST,
-    W_POLICY_EPOCH, W_PRESENT, W_PREVIOUS_REVISION, W_PREVIOUS_TREE, W_PROPOSAL_DIGEST,
-    W_REPOSITORY_ID, W_RUN_ID, W_USE_KEY,
+    bool_field, bytes_field, decode, explicit_human_warrant_absence, list_field, refusal, sha384,
+    uint_field, Digest384, PccRefusal, ProofEnvelope, ProofVerdict, RecordKind, RefusalCode,
+    A_DELEGATION_BYTES, A_DELEGATION_ID, H_REPOSITORY_ID, P_AGENT_RUN_ID, W_DELEGATION_ID,
+    W_EXPIRY, W_ID, W_NOT_BEFORE, W_PATHS, W_POLICY_DIGEST, W_POLICY_EPOCH, W_PRESENT,
+    W_PREVIOUS_REVISION, W_PREVIOUS_TREE, W_PROPOSAL_DIGEST, W_REPOSITORY_ID, W_RUN_ID, W_USE_KEY,
 };
 use crate::change_proof_decode::{
     copy_key_id48, decode_action_v1_payload, decode_delegation_v1_payload, decode_stored_record,
@@ -456,13 +455,15 @@ fn prepare_action_signature_and_bindings<'a>(
     })
 }
 
-enum PreparedEnvelopeSignatures<'a> {
+pub(crate) enum PreparedEnvelopeSignatures<'a> {
     Warranted {
         delegator_key: &'a TrustedProofKey,
         warrant_payload: &'a [u8],
         warrant_sig: &'a [u8],
         delegation_payload: &'a [u8],
         delegation_sig: &'a [u8],
+        delegation_not_before: u64,
+        delegation_expiry: u64,
         agent_key: TrustedProofKey,
         action_payload: &'a [u8],
         action_sig: &'a [u8],
@@ -475,7 +476,7 @@ enum PreparedEnvelopeSignatures<'a> {
 }
 
 impl<'a> PreparedEnvelopeSignatures<'a> {
-    fn push_requests_and_refusals<'b>(
+    pub(crate) fn push_requests_and_refusals<'b>(
         &'b self,
         requests: &mut Vec<SignatureVerificationRequest<'b>>,
         refusals: &mut Vec<PccRefusal>,
@@ -489,6 +490,8 @@ impl<'a> PreparedEnvelopeSignatures<'a> {
                 warrant_sig,
                 delegation_payload,
                 delegation_sig,
+                delegation_not_before: _,
+                delegation_expiry: _,
                 agent_key,
                 action_payload,
                 action_sig,
@@ -547,7 +550,7 @@ impl<'a> PreparedEnvelopeSignatures<'a> {
     }
 }
 
-fn prepare_envelope_cryptography<'a>(
+pub(crate) fn prepare_envelope_cryptography<'a>(
     envelope: &'a ProofEnvelope,
     evaluation_time: u64,
     trust_anchors: &'a ProofTrustAnchors,
@@ -800,6 +803,8 @@ fn prepare_envelope_cryptography<'a>(
             warrant_sig: device_signature_bytes,
             delegation_payload: stored.payload,
             delegation_sig: stored.sig_bytes,
+            delegation_not_before: delegation.not_before,
+            delegation_expiry: delegation.expiry,
             agent_key,
             action_payload: action.signed_action_bytes,
             action_sig: action.sig_bytes,
@@ -858,15 +863,15 @@ pub fn verify_envelope_cryptography(
     Ok(())
 }
 
-struct DeferredWitnessSignature {
-    error: crate::protected_proof::ProtectedEvidenceError,
-    algorithm: Vec<u8>,
-    public_key: Vec<u8>,
-    payload: Vec<u8>,
-    signature: Vec<u8>,
+pub(crate) struct DeferredWitnessSignature {
+    pub(crate) error: crate::protected_proof::ProtectedEvidenceError,
+    pub(crate) algorithm: Vec<u8>,
+    pub(crate) public_key: Vec<u8>,
+    pub(crate) payload: Vec<u8>,
+    pub(crate) signature: Vec<u8>,
 }
 
-fn verify_deferred_witness_only(
+pub(crate) fn verify_deferred_witness_only(
     deferred: &[DeferredWitnessSignature],
     trust_anchors: &ProofTrustAnchors,
 ) -> Result<(), PccRefusal> {
@@ -941,91 +946,14 @@ pub fn evaluate_decoded_verified_with_objects(
     objects: &BTreeMap<Vec<u8>, Vec<u8>>,
     trust_anchors: &ProofTrustAnchors,
 ) -> ProofVerdict {
-    let deferred_witness_cell = std::sync::Mutex::new(Vec::<DeferredWitnessSignature>::new());
-    let verdict = match envelope.version {
-        ProofVersion::V1 => {
-            evaluate_decoded_with_witness(envelope, Some(evaluation_time), Some(objects), None)
-        }
-        ProofVersion::V2 => {
-            let Some(witness_anchors) = trust_anchors.witness_anchors() else {
-                return ProofVerdict::Refused(refusal(
-                    RefusalCode::PccWitnessMismatch,
-                    "publication.evidenceDescriptor.trustAnchors",
-                ));
-            };
-            let collect_cb = |error: crate::protected_proof::ProtectedEvidenceError,
-                              alg: &[u8],
-                              pk: &[u8],
-                              payload: &[u8],
-                              sig: &[u8]| {
-                let mut guard = match deferred_witness_cell.lock() {
-                    Ok(g) => g,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-                guard.push(DeferredWitnessSignature {
-                    error,
-                    algorithm: alg.to_vec(),
-                    public_key: pk.to_vec(),
-                    payload: payload.to_vec(),
-                    signature: sig.to_vec(),
-                });
-            };
-            let witness_verifiers =
-                crate::protected_proof::AwsLcWitnessVerifiers::new(witness_anchors)
-                    .with_deferred_signature_collector(&collect_cb);
-            let witness_context = witness_verifiers.context();
-            evaluate_decoded_with_witness(
-                envelope,
-                Some(evaluation_time),
-                Some(objects),
-                Some(&witness_context),
-            )
-        }
-    };
-    let deferred_witness = match deferred_witness_cell.into_inner() {
-        Ok(vec) => vec,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-
-    if let ProofVerdict::Refused(error) = verdict {
-        // Preserve exact precedence: any deferred witness signature collected
-        // before `error` was reached would have failed first sequentially.
-        if let Err(sig_error) = verify_deferred_witness_only(&deferred_witness, trust_anchors) {
-            return ProofVerdict::Refused(sig_error);
-        }
-        return ProofVerdict::Refused(error);
-    }
-
-    let prepared = match prepare_envelope_cryptography(envelope, evaluation_time, trust_anchors) {
-        Ok(prepared) => prepared,
-        Err(env_error) => {
-            if let Err(sig_error) = verify_deferred_witness_only(&deferred_witness, trust_anchors) {
-                return ProofVerdict::Refused(sig_error);
-            }
-            return ProofVerdict::Refused(env_error);
-        }
-    };
-    let mut requests = Vec::with_capacity(deferred_witness.len().saturating_add(3));
-    let mut refusals = Vec::with_capacity(deferred_witness.len().saturating_add(3));
-    // Witness signatures precede envelope signatures in refusal order.
-    for entry in &deferred_witness {
-        requests.push(SignatureVerificationRequest {
-            algorithm: &entry.algorithm,
-            public_key: &entry.public_key,
-            payload: &entry.payload,
-            signature: &entry.signature,
-        });
-        refusals.push(refusal(
-            RefusalCode::PccWitnessMismatch,
-            entry.error.field(),
-        ));
-    }
-    prepared.push_requests_and_refusals(&mut requests, &mut refusals);
-    let outcomes = trust_anchors.verify_signatures_batch(&requests);
-    for (index, refusal_err) in refusals.into_iter().enumerate() {
-        if !matches!(outcomes.get(index), Some(Ok(()))) {
-            return ProofVerdict::Refused(refusal_err);
-        }
-    }
-    verdict
+    evaluate_decoded_verified_with_object_lookup_and_times(
+        envelope,
+        evaluation_time,
+        None,
+        objects,
+        trust_anchors,
+    )
 }
+mod multi_time;
+pub use crate::change_proof_verify_multi::evaluate_decoded_verified_with_object_lookup_and_times;
+pub use multi_time::evaluate_decoded_verified_with_objects_at_times;

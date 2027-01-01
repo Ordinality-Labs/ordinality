@@ -10,7 +10,9 @@ use std::path::{Component, Path, PathBuf};
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
 use crate::error::CliError;
-use crate::git_config_parse::{logical_lines, split_key_value, strip_comment, unquote};
+use crate::git_config_parse::{
+    logical_lines, split_key_value, strip_comment, unquote, worktree_config_enabled,
+};
 use crate::repo::bad;
 use crate::wc::MAX_GIT_CONFIG_BYTES;
 
@@ -381,7 +383,18 @@ pub(super) fn read_repo_remote_urls(repo_root: &Path) -> Vec<String> {
     let Ok(BoundedFile::Bytes(contents)) = read_bounded(&config_path, MAX_GIT_CONFIG_BYTES) else {
         return Vec::new();
     };
-    parse_git_remote_urls(&contents)
+    let mut urls = parse_git_remote_urls(&contents);
+    if worktree_config_enabled(&contents)
+        && let Ok(BoundedFile::Bytes(wt_contents)) =
+            read_bounded(&git_dirs.worktree_config_path(), MAX_GIT_CONFIG_BYTES)
+    {
+        for url in parse_git_remote_urls(&wt_contents) {
+            if !urls.contains(&url) {
+                urls.push(url);
+            }
+        }
+    }
+    urls
 }
 
 /// Extracts all `[remote "<name>"]` `url = ...` values from Git INI config bytes.

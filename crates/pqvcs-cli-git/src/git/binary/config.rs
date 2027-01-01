@@ -41,7 +41,7 @@ impl Git {
         }
         command
             .args(["--get", key])
-            .stdin(Stdio::null())
+            .stdin(pqvcs_cli_core::executable::null_stdin())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         pqvcs_cli_core::env::apply_to_command(&mut command);
@@ -88,7 +88,7 @@ impl Git {
         }
         command
             .args([key, value])
-            .stdin(Stdio::null())
+            .stdin(pqvcs_cli_core::executable::null_stdin())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         pqvcs_cli_core::env::apply_to_command(&mut command);

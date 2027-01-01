@@ -4,7 +4,6 @@
 
 use std::fs;
 use std::process::{Command, Output};
-use std::sync::OnceLock;
 
 use pqvcs_cli::keys::current_signer;
 use pqvcs_cli::ops::{record, OpIndex};
@@ -18,7 +17,8 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 use pqvcs_cli_test_support::git::{
-    append_git_config, colocated_repo, git_executable, git_ok, git_text as git_stdout, RepoTemplate,
+    append_git_config, colocated_repo, colocated_with_backend, git_executable, git_ok,
+    git_text as git_stdout,
 };
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
@@ -301,42 +301,6 @@ fn git_supports_reftable() -> bool {
     (major, minor) >= (2, 45)
 }
 
-static TAG_FILES_BACKEND: OnceLock<RepoTemplate> = OnceLock::new();
-static TAG_REFTABLE_BACKEND: OnceLock<RepoTemplate> = OnceLock::new();
-
-fn colocated_with_backend(name: &str, ref_format: &str) -> OrdHarness {
-    let cell = match ref_format {
-        "files" => &TAG_FILES_BACKEND,
-        "reftable" => &TAG_REFTABLE_BACKEND,
-        other => panic!("unexpected ref_format: {other}"),
-    };
-    cell.get_or_init(|| {
-        RepoTemplate::cached(&format!("cli-tag-{ref_format}"), |ord| {
-            git_ok(
-                ord,
-                &[
-                    "init",
-                    "--quiet",
-                    "--template=",
-                    &format!("--ref-format={ref_format}"),
-                    "-b",
-                    "main",
-                ],
-            );
-            append_git_config(
-                ord,
-                "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
-            );
-            fs::write(ord.work().join("app.txt"), b"one\n").unwrap();
-            git_ok(ord, &["add", "app.txt"]);
-            git_ok(ord, &["commit", "-q", "-m", "commit one"]);
-            pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["init"]);
-            pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["git", "sync"]);
-        })
-    })
-    .instantiate(name)
-}
-
 fn op_count(ord: &OrdHarness) -> usize {
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
@@ -563,18 +527,19 @@ fn assert_recovery_from_wedged_export_pending_via_delete_parent_tag(name: &str, 
     pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["verify"]);
 }
 
-fn assert_recovery_from_wedged_export_pending(name: &str, ref_format: &str) {
-    // 1. Recovery via `ord undo`.
-    assert_recovery_from_wedged_export_pending_via_undo(name, ref_format);
-    // 2. Recovery via `ord tag delete <colliding>`.
-    assert_recovery_from_wedged_export_pending_via_delete_child_tag(name, ref_format);
-    // 3. Recovery via `ord tag delete <existing>` (parent tag D/F swap).
-    assert_recovery_from_wedged_export_pending_via_delete_parent_tag(name, ref_format);
+#[test]
+fn recovery_from_wedged_export_pending_via_undo_on_files_backend() {
+    assert_recovery_from_wedged_export_pending_via_undo("tag-recover-files", "files");
 }
 
 #[test]
-fn recovery_from_wedged_export_pending_on_files_backend() {
-    assert_recovery_from_wedged_export_pending("tag-recover-files", "files");
+fn recovery_from_wedged_export_pending_via_delete_child_tag_on_files_backend() {
+    assert_recovery_from_wedged_export_pending_via_delete_child_tag("tag-recover-files", "files");
+}
+
+#[test]
+fn recovery_from_wedged_export_pending_via_delete_parent_tag_on_files_backend() {
+    assert_recovery_from_wedged_export_pending_via_delete_parent_tag("tag-recover-files", "files");
 }
 
 #[test]

@@ -2,80 +2,56 @@
 //! timeouts, automatic out-of-scope revert, and layered policy reporting.
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::thread;
+use std::path::Path;
+use std::process::Output;
 use std::time::{Duration, Instant};
 
 use pqvcs_cli::prefs::{AGENT_FINALIZATION_RESERVE_ENV, AGENT_MIN_DURATION_ENV};
+use pqvcs_cli_agent::commands::agent::test_hook::{AgentChildGuard, AgentChildOutcome};
 use pqvcs_cli_engine::commands::run_meta::decode_run_metadata;
-use pqvcs_cli_test_support::{binary, OrdHarness};
+use pqvcs_cli_test_support::OrdHarness;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{op_type, DelegationRecord, StoredRecord};
 
 use crate::backend_agent::{indexed_ops, init_repository, ord_with_private_key_dir};
 use crate::backend_agent_scope::agent_list_statuses;
 
-fn child_command(ord: &OrdHarness, mode: &str, extra_args: &[&str]) -> Command {
-    let test_exe = std::env::current_exe().unwrap();
-    let mut cmd = ord.command([
-        "agent",
-        "--allow-env",
-        "ORD_AGENT_TR_MODE",
-        "--allow-env",
-        "ORD_AGENT_TR_WORK",
-        "--allow-env",
-        "CARGO_BIN_EXE_ord",
-        "--allow-env",
-        "NEXTEST_BIN_EXE_ord",
-    ]);
-    cmd.args(extra_args);
-    cmd.args([
-        "--",
-        test_exe.to_str().unwrap(),
-        "--exact",
-        "backend_agent_timeout_revert::child_helper",
-        "--ignored",
-        "--nocapture",
-        "--test-threads=1",
-    ])
-    .env("ORD_AGENT_TR_MODE", mode)
-    .env("ORD_AGENT_TR_WORK", ord.work());
-    cmd
-}
-
-#[test]
-#[ignore]
-fn child_helper() {
-    let Ok(mode) = std::env::var("ORD_AGENT_TR_MODE") else {
-        return;
-    };
-    let work = PathBuf::from(std::env::var("ORD_AGENT_TR_WORK").unwrap());
-    match mode.as_str() {
-        "noop" => {}
-        "sleep-30s" => thread::sleep(Duration::from_secs(30)),
+fn run_agent_with_mode(
+    ord: &OrdHarness,
+    mode: &str,
+    extra_args: &[&str],
+    extra_env: &[(&str, &str)],
+) -> Output {
+    let mode = mode.to_owned();
+    let _guard = AgentChildGuard::install(move |ctx| match mode.as_str() {
+        "noop" => AgentChildOutcome::exit(0),
+        "timeout-simulated" => AgentChildOutcome::timed_out(false),
         "modify-denied-only" => {
-            fs::write(work.join("denied.txt"), b"leaked\n").unwrap();
-            fs::write(work.join("extra_denied.txt"), b"untracked leak\n").unwrap();
+            fs::write(ctx.work_dir.join("denied.txt"), b"leaked\n").unwrap();
+            fs::write(ctx.work_dir.join("extra_denied.txt"), b"untracked leak\n").unwrap();
+            AgentChildOutcome::exit(0)
         }
         "modify-allowed-and-denied" => {
-            fs::write(work.join("allowed/ok.txt"), b"agent edit\n").unwrap();
-            fs::write(work.join("denied.txt"), b"leaked\n").unwrap();
+            fs::write(ctx.work_dir.join("allowed/ok.txt"), b"agent edit\n").unwrap();
+            fs::write(ctx.work_dir.join("denied.txt"), b"leaked\n").unwrap();
+            AgentChildOutcome::exit(0)
         }
         "save-denied-only" => {
-            fs::create_dir_all(work.join("src/secrets")).unwrap();
-            fs::write(work.join("src/secrets/key.txt"), b"top-secret\n").unwrap();
-            let status = Command::new(binary())
-                .args(["save", "-m", "leak secret"])
-                .current_dir(&work)
-                .status()
-                .unwrap();
-            if !status.success() {
-                std::process::exit(status.code().unwrap_or(1));
-            }
+            fs::create_dir_all(ctx.work_dir.join("src/secrets")).unwrap();
+            fs::write(ctx.work_dir.join("src/secrets/key.txt"), b"top-secret\n").unwrap();
+            let out = pqvcs_cli::run_in_process(&ctx.work_dir, ["save", "-m", "leak secret"]);
+            AgentChildOutcome::with_output(out.exit_code, out.stdout, out.stderr)
         }
         other => panic!("unknown child mode {other}"),
-    }
+    });
+    let mut args = vec!["agent"];
+    args.extend_from_slice(extra_args);
+    args.extend_from_slice(&["--", "in-process-child"]);
+    let env_pairs: Vec<(&str, Option<&std::ffi::OsStr>)> = extra_env
+        .iter()
+        .map(|(k, v)| (*k, Some(std::ffi::OsStr::new(*v))))
+        .collect();
+    ord.run_in_process_with_env(&ord.work(), args, &env_pairs)
 }
 
 fn delegation_records(work: &Path) -> Vec<DelegationRecord> {
@@ -120,14 +96,12 @@ fn agent_timeout_terminates_child_records_run_end_persists_metadata_and_verifies
     init_repository(&ord);
 
     let start = Instant::now();
-    let out = child_command(
+    let out = run_agent_with_mode(
         &ord,
-        "sleep-30s",
+        "timeout-simulated",
         &["--name", "timeout-tester", "--timeout", "200ms"],
-    )
-    .env(AGENT_MIN_DURATION_ENV, "100")
-    .output()
-    .unwrap();
+        &[(AGENT_MIN_DURATION_ENV, "100")],
+    );
     let elapsed = start.elapsed();
 
     assert!(
@@ -189,9 +163,7 @@ fn agent_ttl_sub_hour_issues_exact_millisecond_delegation_expiry_and_verifies() 
     let ord = ord_with_private_key_dir("agent-sub-hour-ttl");
     init_repository(&ord);
 
-    let out = child_command(&ord, "noop", &["--name", "ttl-tester", "--ttl", "5m"])
-        .output()
-        .unwrap();
+    let out = run_agent_with_mode(&ord, "noop", &["--name", "ttl-tester", "--ttl", "5m"], &[]);
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -213,9 +185,7 @@ fn agent_ttl_sub_hour_issues_exact_millisecond_delegation_expiry_and_verifies() 
     );
 
     // `--hours` and `--ttl` must conflict cleanly.
-    let conflict = child_command(&ord, "noop", &["--hours", "1", "--ttl", "5m"])
-        .output()
-        .unwrap();
+    let conflict = run_agent_with_mode(&ord, "noop", &["--hours", "1", "--ttl", "5m"], &[]);
     assert_ne!(conflict.status.code(), Some(0));
     let conflict_err = String::from_utf8_lossy(&conflict.stderr);
     assert!(
@@ -230,10 +200,12 @@ fn agent_ttl_short_budget_terminates_before_delegation_expiry_and_records_run_en
     init_repository(&ord);
 
     let start = Instant::now();
-    let out = child_command(&ord, "sleep-30s", &["--name", "ttl-budget", "--ttl", "2s"])
-        .env(AGENT_FINALIZATION_RESERVE_ENV, "1800")
-        .output()
-        .unwrap();
+    let out = run_agent_with_mode(
+        &ord,
+        "timeout-simulated",
+        &["--name", "ttl-budget", "--ttl", "2s"],
+        &[(AGENT_FINALIZATION_RESERVE_ENV, "1800")],
+    );
     let elapsed = start.elapsed();
 
     assert!(
@@ -286,13 +258,12 @@ fn agent_scope_violation_auto_reverts_only_rejected_paths_and_prevents_device_le
     );
 
     // 1. Out-of-scope-only edits are automatically reverted; unrelated tracked files stay intact.
-    let out = child_command(
+    let out = run_agent_with_mode(
         &ord,
         "modify-denied-only",
         &["--name", "revert-tester", "--scope", "allowed/**"],
-    )
-    .output()
-    .unwrap();
+        &[],
+    );
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("automatically reverted"), "{stderr}");
@@ -332,13 +303,12 @@ fn agent_scope_violation_auto_reverts_only_rejected_paths_and_prevents_device_le
     assert!(!ord.work().join("extra_denied.txt").exists());
 
     // 2. Mixed in-scope and out-of-scope edits: ONLY rejected paths are reverted.
-    let mixed = child_command(
+    let mixed = run_agent_with_mode(
         &ord,
         "modify-allowed-and-denied",
         &["--name", "revert-mixed", "--scope", "allowed/**"],
-    )
-    .output()
-    .unwrap();
+        &[],
+    );
     assert_eq!(mixed.status.code(), Some(1));
     assert_eq!(
         fs::read(ord.work().join("denied.txt")).unwrap(),
@@ -372,7 +342,7 @@ fn agent_scope_violation_keep_preserves_rejected_paths_and_prints_restore_hint()
         Some(0)
     );
 
-    let out = child_command(
+    let out = run_agent_with_mode(
         &ord,
         "modify-denied-only",
         &[
@@ -383,9 +353,8 @@ fn agent_scope_violation_keep_preserves_rejected_paths_and_prints_restore_hint()
             "--on-scope-violation",
             "keep",
         ],
-    )
-    .output()
-    .unwrap();
+        &[],
+    );
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("kept on disk"), "{stderr}");
@@ -570,7 +539,7 @@ fn agent_nested_save_scope_violation_reverts_and_emits_revert_notice_without_kep
     let ord = ord_with_private_key_dir("agent-nested-save-revert");
     init_repository(&ord);
 
-    let out = child_command(
+    let out = run_agent_with_mode(
         &ord,
         "save-denied-only",
         &[
@@ -583,9 +552,8 @@ fn agent_nested_save_scope_violation_reverts_and_emits_revert_notice_without_kep
             "--deny-path",
             "src/secrets/**",
         ],
-    )
-    .output()
-    .unwrap();
+        &[],
+    );
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -635,7 +603,7 @@ fn agent_nested_save_scope_violation_keep_preserves_file_and_prints_restore_hint
     let ord = ord_with_private_key_dir("agent-nested-save-keep");
     init_repository(&ord);
 
-    let out = child_command(
+    let out = run_agent_with_mode(
         &ord,
         "save-denied-only",
         &[
@@ -650,9 +618,8 @@ fn agent_nested_save_scope_violation_keep_preserves_file_and_prints_restore_hint
             "--on-scope-violation",
             "keep",
         ],
-    )
-    .output()
-    .unwrap();
+        &[],
+    );
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(

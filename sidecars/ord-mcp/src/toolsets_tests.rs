@@ -36,12 +36,38 @@ fn toolset_profiles_cover_full_catalog_without_stale_names() {
         }
     }
 
+    assert_eq!(
+        CORE_TOOLS.len(),
+        14,
+        "core profile should stay at 14 tools, got {}",
+        CORE_TOOLS.len()
+    );
     assert!(
         CORE_TOOLS.len() < 20,
         "core profile should stay focused (< 20 tools), got {}",
         CORE_TOOLS.len()
     );
     assert!(CORE_TOOLS.contains(&"ord_file_show"));
+
+    for inspect_tool in ["ord_evolog", "ord_op_log", "ord_op_show", "ord_op_diff"] {
+        assert!(
+            INSPECT_TOOLS.contains(&inspect_tool),
+            "INSPECT_TOOLS missing `{inspect_tool}`"
+        );
+    }
+    for mutate_tool in [
+        "ord_op_restore",
+        "ord_split",
+        "ord_fix",
+        "ord_cherry_pick",
+        "ord_abandon",
+        "ord_revert",
+    ] {
+        assert!(
+            MUTATE_TOOLS.contains(&mutate_tool),
+            "MUTATE_TOOLS missing `{mutate_tool}`"
+        );
+    }
 
     // Union of focused profiles covers every catalog tool.
     let combined = ToolsetMask::from_toolsets(&[
@@ -92,6 +118,113 @@ fn capability_policy_composes_toolsets_with_read_only_and_local_only() {
         .block_reason(&save_tool.name, &save_tool.annotations)
         .unwrap()
         .contains("--read-only"));
+
+    let new_inspect = ["ord_evolog", "ord_op_log", "ord_op_show", "ord_op_diff"];
+    let new_local_mutate = [
+        "ord_op_restore",
+        "ord_split",
+        "ord_cherry_pick",
+        "ord_abandon",
+        "ord_revert",
+    ];
+    let new_all_mutate = [
+        "ord_op_restore",
+        "ord_split",
+        "ord_fix",
+        "ord_cherry_pick",
+        "ord_abandon",
+        "ord_revert",
+    ];
+
+    let read_only_policy = CapabilityPolicy {
+        read_only: true,
+        local_only: false,
+        toolsets: ToolsetMask::FULL,
+    };
+    for name in new_inspect {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        assert!(read_only_policy.allows(&tool.name, &tool.annotations));
+    }
+    for name in new_all_mutate {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        assert!(!read_only_policy.allows(&tool.name, &tool.annotations));
+        assert!(read_only_policy
+            .block_reason(&tool.name, &tool.annotations)
+            .unwrap()
+            .contains("--read-only"));
+    }
+
+    let local_only_policy = CapabilityPolicy {
+        read_only: false,
+        local_only: true,
+        toolsets: ToolsetMask::FULL,
+    };
+    for name in new_inspect.into_iter().chain(new_local_mutate) {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        assert!(local_only_policy.allows(&tool.name, &tool.annotations));
+    }
+    let fix_tool = tools.iter().find(|t| t.name == "ord_fix").unwrap();
+    assert!(!local_only_policy.allows(&fix_tool.name, &fix_tool.annotations));
+    assert!(local_only_policy
+        .block_reason(&fix_tool.name, &fix_tool.annotations)
+        .unwrap()
+        .contains("--local-only"));
+
+    let inspect_only = CapabilityPolicy {
+        read_only: false,
+        local_only: false,
+        toolsets: ToolsetMask::from_toolsets(&[Toolset::Inspect]),
+    };
+    for name in new_inspect {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        assert!(inspect_only.allows(&tool.name, &tool.annotations));
+    }
+    for name in new_all_mutate {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        assert!(!inspect_only.allows(&tool.name, &tool.annotations));
+        assert!(inspect_only
+            .block_reason(&tool.name, &tool.annotations)
+            .unwrap()
+            .contains("--toolset inspect"));
+    }
+
+    let mutate_only = CapabilityPolicy {
+        read_only: false,
+        local_only: false,
+        toolsets: ToolsetMask::from_toolsets(&[Toolset::Mutate]),
+    };
+    for name in new_all_mutate {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        assert!(mutate_only.allows(&tool.name, &tool.annotations));
+    }
+    for name in new_inspect {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        assert!(!mutate_only.allows(&tool.name, &tool.annotations));
+    }
+
+    let doctor = tools.iter().find(|t| t.name == "ord_doctor").unwrap();
+    let doctor_fix = tools.iter().find(|t| t.name == "ord_doctor_fix").unwrap();
+
+    assert!(inspect_only.allows(&doctor.name, &doctor.annotations));
+    assert!(!inspect_only.allows(&doctor_fix.name, &doctor_fix.annotations));
+    assert!(inspect_only
+        .block_reason(&doctor_fix.name, &doctor_fix.annotations)
+        .unwrap()
+        .contains("--toolset inspect"));
+
+    assert!(read_only_policy.allows(&doctor.name, &doctor.annotations));
+    assert!(!read_only_policy.allows(&doctor_fix.name, &doctor_fix.annotations));
+    assert!(read_only_policy
+        .block_reason(&doctor_fix.name, &doctor_fix.annotations)
+        .unwrap()
+        .contains("--read-only"));
+
+    let mutate_local_policy = CapabilityPolicy {
+        read_only: false,
+        local_only: true,
+        toolsets: ToolsetMask::from_toolsets(&[Toolset::Mutate]),
+    };
+    assert!(mutate_local_policy.allows(&doctor_fix.name, &doctor_fix.annotations));
 }
 
 #[test]
@@ -122,6 +255,111 @@ fn ord_file_show_builds_expected_cli_args_and_validates_inputs() {
         build_tool_invocation(
             "ord_file_show",
             Some(&json!({ "path": "a.txt", "max_bytes": 0 }))
+        ),
+        Err(ToolArgsError::InvalidParams(_))
+    ));
+}
+
+#[test]
+fn ord_agent_checkpoint_show_and_diff_build_args_and_are_read_only_agent_tools() {
+    assert!(AGENT_TOOLS.contains(&"ord_agent_checkpoint_show"));
+    assert!(AGENT_TOOLS.contains(&"ord_agent_checkpoint_diff"));
+
+    let tools = catalog();
+    let agent_ro = CapabilityPolicy {
+        read_only: true,
+        local_only: true,
+        toolsets: ToolsetMask::from_toolsets(&[Toolset::Agent]),
+    };
+    for name in ["ord_agent_checkpoint_show", "ord_agent_checkpoint_diff"] {
+        let def = tools.iter().find(|t| t.name == name).unwrap();
+        assert!(
+            agent_ro.allows(&def.name, &def.annotations),
+            "{name} should be allowed under read-only agent toolset"
+        );
+    }
+
+    assert_eq!(
+        build_tool_invocation(
+            "ord_agent_checkpoint_show",
+            Some(&json!({
+                "name": "step-1",
+                "run": "abcd1234",
+                "stat": true,
+                "patch": true
+            }))
+        )
+        .map(|inv| inv.args),
+        Ok(vec![
+            "agent".to_owned(),
+            "checkpoint".to_owned(),
+            "show".to_owned(),
+            "--run".to_owned(),
+            "abcd1234".to_owned(),
+            "--stat".to_owned(),
+            "--patch".to_owned(),
+            "--".to_owned(),
+            "step-1".to_owned(),
+        ])
+    );
+
+    assert_eq!(
+        build_tool_invocation(
+            "ord_agent_checkpoint_diff",
+            Some(&json!({
+                "from": "step-1",
+                "to": "step-2",
+                "run": "abcd1234",
+                "stat": true,
+                "paths": ["src/lib.rs"]
+            }))
+        )
+        .map(|inv| inv.args),
+        Ok(vec![
+            "agent".to_owned(),
+            "checkpoint".to_owned(),
+            "diff".to_owned(),
+            "--run".to_owned(),
+            "abcd1234".to_owned(),
+            "--stat".to_owned(),
+            "step-1".to_owned(),
+            "step-2".to_owned(),
+            "--".to_owned(),
+            "src/lib.rs".to_owned(),
+        ])
+    );
+
+    assert_eq!(
+        build_tool_invocation(
+            "ord_agent_checkpoint_diff",
+            Some(&json!({ "from": "step-1", "paths": ["a.txt"] }))
+        )
+        .map(|inv| inv.args),
+        Ok(vec![
+            "agent".to_owned(),
+            "checkpoint".to_owned(),
+            "diff".to_owned(),
+            "step-1".to_owned(),
+            "--".to_owned(),
+            "a.txt".to_owned(),
+        ])
+    );
+
+    assert!(matches!(
+        build_tool_invocation("ord_agent_checkpoint_show", Some(&json!({}))),
+        Err(ToolArgsError::InvalidParams(_))
+    ));
+    assert!(matches!(
+        build_tool_invocation(
+            "ord_agent_checkpoint_diff",
+            Some(&json!({ "from": "step-1", "to": "" }))
+        ),
+        Err(ToolArgsError::InvalidParams(_))
+    ));
+    assert!(matches!(
+        build_tool_invocation(
+            "ord_agent_checkpoint_diff",
+            Some(&json!({ "from": "step-1", "paths": [""] }))
         ),
         Err(ToolArgsError::InvalidParams(_))
     ));

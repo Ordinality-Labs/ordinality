@@ -14,6 +14,64 @@ const LOOSE_ZSTD_LEVEL: i32 = 1;
 /// Balanced Zstandard level for packfile v3 (`ORDPACK\x03`) base objects and deltas.
 const PACK_ZSTD_LEVEL: i32 = 3;
 
+/// Canonical `Blob` domain tag prefix (`pqvcs/blob/v1\0`), followed by a 4-byte BE length.
+const BLOB_HEADER_PREFIX: &[u8] = b"pqvcs/blob/v1\0";
+/// Total canonical `Blob` header length (`14 + 4 = 18`).
+const BLOB_HEADER_LEN: usize = 18;
+
+/// Canonical `Chunk` domain tag prefix (`pqvcs/chunk/v1\0`), followed by a 4-byte BE length.
+const CHUNK_HEADER_PREFIX: &[u8] = b"pqvcs/chunk/v1\0";
+/// Total canonical `Chunk` header length (`15 + 4 = 19`).
+const CHUNK_HEADER_LEN: usize = pqvcs_kernel::object::CHUNK_HEADER_LEN;
+
+/// Payload size threshold above which a bounded prefix sample is probed before
+/// attempting full Zstd compression (16 KiB).
+pub(crate) const PREFIX_PROBE_THRESHOLD: usize = 16_384;
+
+/// Number of leading payload bytes sampled by the prefix probe (8 KiB).
+pub(crate) const PREFIX_PROBE_LEN: usize = 8_192;
+
+/// Maximum compressed sample size that satisfies at least 5% shrinkage on
+/// `PREFIX_PROBE_LEN` bytes (`8192 * 95 / 100 = 7782`).
+pub(crate) const PREFIX_PROBE_MAX_COMPRESSED: usize = 7_782;
+
+/// Leading magic signatures of common already-compressed binary formats.
+pub(crate) const COMPRESSED_MAGIC_PREFIXES: &[&[u8]] = &[
+    &[0x28, 0xB5, 0x2F, 0xFD],                         // Zstd
+    &[0x1F, 0x8B, 0x08],                               // Gzip
+    &[0x50, 0x4B, 0x03, 0x04],                         // ZIP
+    &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], // PNG
+    &[0xFF, 0xD8, 0xFF],                               // JPEG
+    &[0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00],             // XZ
+    b"wOF2",                                           // WOFF2
+    &[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C],             // 7z
+    b"BZh",                                            // bzip2
+    &[0x04, 0x22, 0x4D, 0x18],                         // LZ4 frame
+];
+
+/// Returns the inner payload slice of a canonical `Blob` or `Chunk` object,
+/// falling back to `canonical` itself for other object types or short slices.
+pub(crate) fn canonical_payload(canonical: &[u8]) -> &[u8] {
+    if canonical.starts_with(BLOB_HEADER_PREFIX) {
+        if let Some(payload) = canonical.get(BLOB_HEADER_LEN..) {
+            return payload;
+        }
+    } else if canonical.starts_with(CHUNK_HEADER_PREFIX)
+        && let Some(payload) = canonical.get(CHUNK_HEADER_LEN..)
+    {
+        return payload;
+    }
+    canonical
+}
+
+/// Returns whether `payload` starts with a known already-compressed binary
+/// format magic signature.
+pub(crate) fn has_compressed_magic(payload: &[u8]) -> bool {
+    COMPRESSED_MAGIC_PREFIXES
+        .iter()
+        .any(|magic| payload.starts_with(magic))
+}
+
 thread_local! {
     static LOOSE_COMPRESSOR: RefCell<Option<zstd::bulk::Compressor<'static>>> =
         const { RefCell::new(None) };
@@ -116,10 +174,40 @@ pub(super) fn compress_fast_checksummed(data: &[u8]) -> io::Result<Vec<u8>> {
     compress_with_tls(&CHECKSUMMED_FAST_COMPRESSOR, LOOSE_ZSTD_LEVEL, true, data)
 }
 
-/// Compresses packfile v3 base or delta bytes using a thread-local level-3 Zstd
+/// Compresses packfile v3 delta bytes using a thread-local level-3 Zstd
 /// compressor so parallel pack workers run without global mutex contention.
 pub(super) fn compress_pack(data: &[u8]) -> io::Result<Vec<u8>> {
     compress_with_tls(&PACK_COMPRESSOR, PACK_ZSTD_LEVEL, false, data)
+}
+
+/// Compresses packfile v3 base object bytes using a thread-local level-3 Zstd
+/// compressor, guarded by known compressed-format magic checks and a
+/// size-gated 8 KiB level-1 prefix compressibility probe.
+///
+/// Returns `None` when the input is trivially small, matches a known
+/// compressed magic prefix, fails the prefix probe (for payloads larger than
+/// `PREFIX_PROBE_THRESHOLD`), or does not strictly shrink below `raw.len()`.
+pub(crate) fn compress_pack_base(raw: &[u8]) -> Option<Vec<u8>> {
+    if raw.len() <= 1 {
+        return None;
+    }
+
+    let payload = canonical_payload(raw);
+    if has_compressed_magic(payload) {
+        return None;
+    }
+    if payload.len() > PREFIX_PROBE_THRESHOLD
+        && let Some(sample) = payload.get(..PREFIX_PROBE_LEN)
+        && !probe_loose_compressible(sample, PREFIX_PROBE_MAX_COMPRESSED)
+    {
+        return None;
+    }
+
+    let compressed = compress_pack(raw).ok()?;
+    if compressed.is_empty() || compressed.len() >= raw.len() {
+        return None;
+    }
+    Some(compressed)
 }
 
 /// Decompresses a Zstandard frame into an exact-size output buffer bounded by

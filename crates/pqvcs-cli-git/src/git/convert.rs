@@ -8,6 +8,7 @@ use std::io::ErrorKind;
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::LazyLock;
 
 use pqvcs_kernel::git::{GitId, ObjectFormat};
@@ -335,14 +336,17 @@ fn path_arg(path: &OsStr) -> OsString {
     arg
 }
 
+static ATTRIBUTE_SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
+
 /// A scratch work tree holding a Tree's `.gitattributes` files, so that
 /// [`clean_with_git`], [`clean_batch_with_git`], and [`smudge_with_attributes`]
 /// make Git read that Tree's attributes instead of the checkout's. Git still
 /// reads `$GIT_DIR/info/attributes` and `core.attributesFile`; its index is an
 /// empty scratch one, so the live index's `.gitattributes` are not read either.
-/// Configured clean/smudge filters still run from the real work tree. The
-/// directory is created on first use, reused across commits with incremental
-/// `.gitattributes` synchronization, and removed on drop.
+/// Configured clean/smudge filters still run from the real work tree. Each
+/// instance uses an isolated `<workspace_dir>/git/attributes/s-<pid>-<seq>/`
+/// directory that is created on first use, reused across commits with
+/// incremental `.gitattributes` synchronization, and removed on drop.
 #[derive(Debug)]
 #[doc(hidden)]
 pub struct AttributeScratch {
@@ -359,10 +363,16 @@ pub struct AttributeScratch {
 }
 
 impl AttributeScratch {
-    /// An unused scratch context in the Repo_Dir.
+    /// An unused scratch context isolated per workspace and instance.
     pub fn new(repo: &Repo, cfg: &GitConfig) -> Self {
+        let seq = ATTRIBUTE_SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = repo
+            .workspace_dir()
+            .join("git")
+            .join("attributes")
+            .join(format!("s-{}-{seq}", std::process::id()));
         Self {
-            dir: repo.dir().join("git").join("attributes"),
+            dir,
             // Git resolves a relative path from its work tree, which is the
             // scratch directory here, not the root `Attributes` read it from.
             attributes_file: cfg
@@ -491,8 +501,10 @@ impl AttributeScratch {
 impl Drop for AttributeScratch {
     fn drop(&mut self) {
         self.batch_smudge = None;
-        if self.created {
-            let _ = fs::remove_dir_all(&self.dir);
+        if fs::remove_dir_all(&self.dir).is_ok()
+            && let Some(parent) = self.dir.parent()
+        {
+            let _ = fs::remove_dir(parent);
         }
     }
 }

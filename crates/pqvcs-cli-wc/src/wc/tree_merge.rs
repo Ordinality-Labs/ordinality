@@ -35,7 +35,9 @@ use pqvcs_cli_core::error::CliError;
 mod conflicts;
 mod leaf;
 
-pub use conflicts::{conflict_paths, first_conflict_path, first_conflict_path_with_cache};
+pub use conflicts::{
+    conflict_paths, conflict_paths_with_cache, first_conflict_path, first_conflict_path_with_cache,
+};
 use conflicts::{finish_dir_entry, record_merge_summary, store_tree_cached, MergeSubtreeSummary};
 #[cfg(test)]
 use leaf::{compose_exprs, resolve_expr, ConflictExpr, MergedPath};
@@ -768,6 +770,8 @@ fn dir_has_surviving_entries(
 
 #[cfg(test)]
 mod conflict_memo_tests;
+#[cfg(test)]
+mod conflict_propagation_tests;
 #[cfg(test)]
 mod prefetch_tests;
 #[cfg(test)]
