@@ -816,7 +816,7 @@ pub(super) fn help_topic_text(args: &[OsString]) -> Option<&'static str> {
 }
 
 mod git_migration;
-mod top_level;
+pub(super) mod top_level;
 
 #[cfg(test)]
 pub(super) use top_level::{
