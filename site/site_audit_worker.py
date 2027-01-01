@@ -48,6 +48,9 @@ def audit_build_and_worker(
         "/workbench/TryIt.html",
         "/workbench/workbench-core.css",
         "/workbench/workbench-core.js",
+        "/workbench/chunks/command-router.js",
+        "/workbench/chunks/shell-state-cache.js",
+        "/workbench/chunks/focus-manager.js",
         "/workbench/chunks/pr-workbench.js",
         "/workbench/chunks/view-agent-ops.js",
         "/workbench/chunks/view-trust-hosted.js",
@@ -124,8 +127,8 @@ function resolveFingerprinted(unhashedPath) {
 
 const routeKeys = Object.keys(routes);
 const fingerprintedRouteKeys = routeKeys.filter(r => FINGERPRINTED_RE.test(r));
-if (routeKeys.length !== 49 || fingerprintedRouteKeys.length !== 36) {
-  errors.push(`routes manifest: expected 49 total routes (36 fingerprinted static), got ${routeKeys.length} total (${fingerprintedRouteKeys.length} fingerprinted)`);
+if (routeKeys.length !== 51 || fingerprintedRouteKeys.length !== 38) {
+  errors.push(`routes manifest: expected 51 total routes (38 fingerprinted static), got ${routeKeys.length} total (${fingerprintedRouteKeys.length} fingerprinted)`);
 }
 
 const EXPECTED_HSTS = 'max-age=31536000; includeSubDomains';
@@ -548,8 +551,12 @@ if (assetsCss.status !== 200 || assetsCss.ct !== 'text/css; charset=utf-8' || as
 checkSecurityHeaders(assetsCss, 'GET /assets/tokens.css', false);
 
 const wbStylesheets = wbRoot.text.match(/<link\\b[^>]*rel="stylesheet"[^>]*>/gi) || [];
-if (wbStylesheets.length !== 1 || !/href="\\/workbench\\/workbench-core\\.[0-9a-f]{16}\\.css"/.test(wbStylesheets[0])) {
-  errors.push(`GET /workbench/: expected single bundled stylesheet /workbench/workbench-core.<hash>.css, got ${wbStylesheets.length}`);
+if (wbStylesheets.length !== 0) {
+  errors.push(`GET /workbench/: expected 0 external render-blocking stylesheets (core CSS must be inlined), got ${wbStylesheets.length}`);
+}
+const wbInlineStyle = wbRoot.text.match(/<style>([\\s\\S]*?)<\\/style>/i);
+if (!wbInlineStyle || !wbInlineStyle[1] || /@import\\b/i.test(wbInlineStyle[1])) {
+  errors.push('GET /workbench/: expected non-empty inline <style> block without @import rules');
 }
 const wbScripts = wbRoot.text.match(/<script\\b[^>]*src="[^"]+"[^>]*>/gi) || [];
 if (wbScripts.length !== 1 || !/src="\\/workbench\\/workbench-core\\.[0-9a-f]{16}\\.js"/.test(wbScripts[0]) || !/\\bdefer\\b/.test(wbScripts[0])) {
@@ -560,11 +567,9 @@ if (wbRoot.text.includes('./tokens.css') || wbRoot.text.includes('./app.js')) {
 }
 
 const wbCssPath = resolveFingerprinted('/workbench/workbench-core.css');
-const wbCss = await check(wbCssPath || '/workbench/workbench-core.css', 'GET');
-if (wbCss.status !== 200 || wbCss.ct !== 'text/css; charset=utf-8' || wbCss.cc !== IMMUTABLE_CC) {
-  errors.push(`GET ${wbCssPath}: unexpected response ${wbCss.status} ${wbCss.ct} cc=${wbCss.cc}`);
+if (wbCssPath) {
+  errors.push(`GET /workbench/: unexpected emitted fingerprinted stylesheet ${wbCssPath} (must be inlined)`);
 }
-checkSecurityHeaders(wbCss, `GET ${wbCssPath}`, true);
 
 const wbJsPath = resolveFingerprinted('/workbench/workbench-core.js');
 const wbJs = await check(wbJsPath || '/workbench/workbench-core.js', 'GET');
@@ -575,6 +580,9 @@ checkSecurityHeaders(wbJs, `GET ${wbJsPath}`, true);
 const wbJsText = wbJs.text;
 
 const workbenchChunkAliases = [
+  '/workbench/chunks/command-router.js',
+  '/workbench/chunks/shell-state-cache.js',
+  '/workbench/chunks/focus-manager.js',
   '/workbench/chunks/pr-workbench.js',
   '/workbench/chunks/view-agent-ops.js',
   '/workbench/chunks/view-trust-hosted.js',

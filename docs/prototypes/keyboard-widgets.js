@@ -510,7 +510,10 @@
       }
       if (toggleDoctorBtn.getAttribute('data-doctor-loading') === 'true') return;
       toggleDoctorBtn.setAttribute('data-doctor-loading', 'true');
-      var tasks = [global.OrdWorkbenchLoader.loadChunk('workbench-controls-cmds')];
+      var tasks = [
+        global.OrdWorkbenchLoader.loadChunk('command-router'),
+        global.OrdWorkbenchLoader.loadChunk('workbench-controls-cmds')
+      ];
       if (typeof global.OrdWorkbenchLoader.loadStyle === 'function') {
         tasks.push(global.OrdWorkbenchLoader.loadStyle('pr-workbench'));
       }
@@ -554,6 +557,26 @@
     toggleDoctorBtn.addEventListener('click', handleDoctorBootstrapClick);
   }
 
+  var pendingCommandAdapters = [];
+  function registerCommandAdapter(name, adapter) {
+    if (!name || !adapter) return;
+    if (global.OrdCommandRouter && typeof global.OrdCommandRouter.registerAdapter === 'function') {
+      var resolved = typeof adapter === 'function' ? adapter(global.OrdCommandRouter) : adapter;
+      if (resolved) global.OrdCommandRouter.registerAdapter(name, resolved);
+      return;
+    }
+    pendingCommandAdapters.push({ name: name, adapter: adapter });
+  }
+  function flushCommandAdapters(router) {
+    var target = router || global.OrdCommandRouter;
+    if (!target || typeof target.registerAdapter !== 'function') return;
+    while (pendingCommandAdapters.length > 0) {
+      var item = pendingCommandAdapters.shift();
+      var resolved = typeof item.adapter === 'function' ? item.adapter(target) : item.adapter;
+      if (resolved) target.registerAdapter(item.name, resolved);
+    }
+  }
+
   function matchesAuthorFilter(entry, actor, node, rawFilter) {
     if (global.OrdCliDrawer && typeof global.OrdCliDrawer.matchesAuthorFilter === 'function') {
       return global.OrdCliDrawer.matchesAuthorFilter(entry, actor, node, rawFilter);
@@ -586,6 +609,8 @@
     showChunkLoadError: showChunkLoadError,
     getCliChunkErrorContainer: getCliChunkErrorContainer,
     loadChunkWithRecovery: loadChunkWithRecovery,
-    wireDoctorBootstrap: wireDoctorBootstrap
+    wireDoctorBootstrap: wireDoctorBootstrap,
+    registerCommandAdapter: registerCommandAdapter,
+    flushCommandAdapters: flushCommandAdapters
   };
 })(window);

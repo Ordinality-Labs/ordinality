@@ -92,13 +92,15 @@ const expectedAssetAliases = [
 ];
 
 const removedWorkbenchAliases = [
-  '/workbench/workbench-core.css',
   '/workbench/workbench-core.js',
   '/workbench/chunks/cli-drawer.css',
   '/workbench/chunks/pr-workbench.css',
   '/workbench/chunks/workbench-views.css',
   '/workbench/chunks/workbench-agent-rehearsal.css',
   '/workbench/chunks/walkthrough-chrome.css',
+  '/workbench/chunks/command-router.js',
+  '/workbench/chunks/shell-state-cache.js',
+  '/workbench/chunks/focus-manager.js',
   '/workbench/chunks/app-view-adapters.js',
   '/workbench/chunks/hunk-patch-engine.js',
   '/workbench/chunks/proof-eval.js',
@@ -117,7 +119,7 @@ const removedWorkbenchAliases = [
   '/workbench/chunks/repo-fixtures-core-sdk.js',
 ];
 
-assert.equal(Object.keys(routes).length, 49, 'Worker routes manifest must contain 49 routes (13 non-static + 36 fingerprinted static).');
+assert.equal(Object.keys(routes).length, 51, 'Worker routes manifest must contain 51 routes (13 non-static + 38 fingerprinted static).');
 assert.ok(Object.hasOwn(routes, '/'), 'Worker routes manifest must include /.');
 assert.ok(Object.hasOwn(routes, '/workbench/'), 'Worker routes manifest must include /workbench/.');
 assert.ok(Object.hasOwn(routes, '/404.html'), 'Worker routes manifest must include /404.html.');
@@ -167,6 +169,12 @@ for (const bundledWorkbenchPath of removedWorkbenchAliases) {
   workbenchRouteByAlias.set(bundledWorkbenchPath, fingerprintedPath);
 }
 
+assert.equal(
+  findFingerprintedRoute('/workbench/workbench-core.css'),
+  null,
+  'Worker routes manifest must not emit /workbench/workbench-core.<hash>.css (inlined into /workbench/ HTML).'
+);
+
 for (const legacyWorkbenchPath of [
   '/workbench/Home.html',
   '/workbench/HowItWorks.html',
@@ -187,7 +195,7 @@ for (const legacyWorkbenchPath of [
 }
 
 const socialFingerprintedPath = assetRedirects['/assets/social.jpg'];
-for (const excludedRawPath of ['/workbench/tokens.css', '/workbench/app.js', ...expectedAssetAliases, ...removedWorkbenchAliases]) {
+for (const excludedRawPath of ['/workbench/tokens.css', '/workbench/app.js', '/workbench/workbench-core.css', ...expectedAssetAliases, ...removedWorkbenchAliases]) {
   assert.ok(
     !existsSync(resolve(publicDir, routeToPublicPath(excludedRawPath))),
     `Excluded or unhashed static file must not be emitted to site/dist/public/: ${excludedRawPath}`
@@ -205,7 +213,7 @@ const fingerprintedRoutes = allRoutes
   .sort(([a], [b]) => (a === socialFingerprintedPath ? -1 : b === socialFingerprintedPath ? 1 : 0));
 const expectedRoutes = [...fingerprintedRoutes, ...nonStaticRoutes];
 assert.equal(nonStaticRoutes.length, 12, 'Worker routes manifest must include 12 non-404 non-static routes.');
-assert.equal(fingerprintedRoutes.length, 36, 'Worker routes manifest must include 36 fingerprinted static routes.');
+assert.equal(fingerprintedRoutes.length, 38, 'Worker routes manifest must include 38 fingerprinted static routes.');
 for (const [path] of nonStaticRoutes) {
   assert.ok(
     !path.startsWith('/assets/') && !path.startsWith('/workbench/workbench-core') && !path.startsWith('/workbench/chunks/'),
@@ -388,23 +396,6 @@ for (const [path, expectedType] of expectedRoutes) {
     `GET ${path}: expected exact Content-Length`
   );
   bodiesByRoute.set(path, bytes);
-  if (isFingerprinted) {
-    if (path.startsWith('/workbench/workbench-core.') && path.endsWith('.css')) {
-      const cssText = new TextDecoder().decode(bytes);
-      assert.ok(
-        !/@import\b/i.test(cssText),
-        `GET ${path}: unexpected @import rule in bundled core CSS`
-      );
-      assert.ok(
-        cssText.includes('cursor:not-allowed'),
-        `GET ${path}: missing disabled cursor:not-allowed rule from control-states.css`
-      );
-      assert.ok(
-        cssText.includes('var(--control-disabled-bg)'),
-        `GET ${path}: missing --control-disabled-bg rule from control-states.css`
-      );
-    }
-  }
 
   if (path === socialFingerprintedPath) {
     assert.ok(
@@ -591,7 +582,6 @@ for (const [path, expectedType] of expectedRoutes) {
 }
 
 const workbenchCoreJsPath = workbenchRouteByAlias.get('/workbench/workbench-core.js');
-const workbenchCoreCssPath = workbenchRouteByAlias.get('/workbench/workbench-core.css');
 const workbenchCoreJs = new TextDecoder().decode(bodiesByRoute.get(workbenchCoreJsPath));
 const fingerprintedRefs = new Set([
   ...[...homeHtml.matchAll(/\/assets\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:css|js|svg|jpg|png)/g)].map(m => m[0]),
@@ -714,11 +704,21 @@ assert.deepEqual(
 );
 
 const wbStylesheets = workbenchHtml.match(/<link\b[^>]*rel="stylesheet"[^>]*>/gi) || [];
-assert.equal(wbStylesheets.length, 1, 'GET /workbench/: expected exactly 1 stylesheet link');
-assert.match(
-  wbStylesheets[0],
-  /href="\/workbench\/workbench-core\.[0-9a-f]{16}\.css"/,
-  'GET /workbench/: expected fingerprinted core CSS bundle'
+assert.equal(wbStylesheets.length, 0, 'GET /workbench/: expected 0 external render-blocking stylesheet links');
+const wbInlineStyleMatch = workbenchHtml.match(/<style>([\s\S]*?)<\/style>/i);
+assert.ok(wbInlineStyleMatch && wbInlineStyleMatch[1].length > 0, 'GET /workbench/: expected inlined core <style> block');
+const workbenchCoreCss = wbInlineStyleMatch[1];
+assert.ok(
+  !/@import\b/i.test(workbenchCoreCss),
+  'GET /workbench/: unexpected @import rule in inlined core CSS'
+);
+assert.ok(
+  workbenchCoreCss.includes('cursor:not-allowed'),
+  'GET /workbench/: missing disabled cursor:not-allowed rule from control-states.css in inlined <style>'
+);
+assert.ok(
+  workbenchCoreCss.includes('var(--control-disabled-bg)'),
+  'GET /workbench/: missing --control-disabled-bg rule from control-states.css in inlined <style>'
 );
 const wbScripts = workbenchHtml.match(/<script\b[^>]*src="[^"]+"[^>]*>/gi) || [];
 assert.equal(wbScripts.length, 1, 'GET /workbench/: expected exactly 1 script tag');
@@ -737,7 +737,7 @@ await runNotFoundAndExcludedSmoke({
   worker,
   origin,
   assetsEnv,
-  removedWorkbenchAliases,
+  removedWorkbenchAliases: ['/workbench/workbench-core.css', ...removedWorkbenchAliases],
   assertSecurityHeaders,
   extractJsonLdBlocks
 });
@@ -770,12 +770,10 @@ const {
   budgetBytes: WORKBENCH_COLD_LOAD_GZIP_BUDGET,
   breakdownStr: workbenchColdLoadBreakdownStr
 } = assertWorkbenchColdLoadBudget({
-  bodiesByRoute,
-  workbenchCoreCssPath,
-  workbenchCoreJsPath
+  workbenchHtml,
+  bodiesByRoute
 });
 
-const workbenchCoreCss = new TextDecoder().decode(bodiesByRoute.get(workbenchCoreCssPath));
 runMinifySmoke({ coreCss: workbenchCoreCss, coreJs: workbenchCoreJs });
 await runSandboxSmoke(worker, origin, assetsEnv, routes);
 

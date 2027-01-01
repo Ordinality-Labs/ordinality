@@ -463,6 +463,51 @@
         els.shelfToggle.setAttribute('aria-expanded', String(uiState.shelfExpanded));
       }
       if (!els.shelfList) return;
+      if (els.shelfList.dataset.ssrShelf === String(items.length) && expandedShelfId === null) {
+        var ssrItems = els.shelfList.querySelectorAll('.patch-shelf-item[data-shelf-id]');
+        var ssrMatch = ssrItems.length === items.length && items.every(function (entry, idx) {
+          return ssrItems[idx] && ssrItems[idx].getAttribute('data-shelf-id') === entry.id;
+        });
+        if (ssrMatch) {
+          delete els.shelfList.dataset.ssrShelf;
+          items.forEach(function (entry, idx) {
+            var li = ssrItems[idx];
+            var labelBtn = li.querySelector('[data-shelf-control="toggle"]');
+            if (labelBtn) {
+              labelBtn.addEventListener('click', function () {
+                expandedShelfId = expandedShelfId === entry.id ? null : entry.id;
+                renderPatchShelf();
+                var showCmd = entry.kind === 'stash' ? 'ord stash show ' + entry.ref : 'ord shelve show ' + entry.name;
+                host.executeCommand(showCmd);
+              });
+            }
+            if (entry.kind === 'stash') {
+              var applyBtn = li.querySelector('[data-shelf-control="quick-apply"]');
+              if (applyBtn) {
+                applyBtn.addEventListener('click', function () {
+                  host.executeCommand('ord stash apply ' + entry.ref);
+                });
+              }
+              var popBtn = li.querySelector('[data-shelf-control="quick-pop"]');
+              if (popBtn) {
+                popBtn.addEventListener('click', function () {
+                  host.executeCommand('ord stash pop ' + entry.ref);
+                });
+              }
+            } else {
+              var showBtn = li.querySelector('[data-shelf-control="quick-show"]');
+              if (showBtn) {
+                showBtn.addEventListener('click', function () {
+                  expandedShelfId = entry.id;
+                  renderPatchShelf();
+                  host.executeCommand('ord shelve show ' + entry.name);
+                });
+              }
+            }
+          });
+          return;
+        }
+      }
       var activeEl = document.activeElement;
       var focusedIndex = -1;
       if (activeEl && els.shelfList.contains(activeEl)) {
@@ -778,11 +823,19 @@
     }
 
     function reportWcDirty(repoId, ws) {
-      if (!global.OrdShellBus || typeof global.OrdShellBus.setWorkingCopyDirty !== 'function' || !ws) return;
+      if (!ws) return;
       var wsName = ws.activeWorkspaceName || 'default';
       if (!ws.workspaceBaselines || !ws.workspaceBaselines[wsName]) return;
       var dirty = computeWcFingerprint(ws) !== ws.workspaceBaselines[wsName] ? 1 : 0;
-      global.OrdShellBus.setWorkingCopyDirty(repoId, wsName, dirty);
+      if (global.OrdShellBus && typeof global.OrdShellBus.setWorkingCopyDirty === 'function') {
+        global.OrdShellBus.setWorkingCopyDirty(repoId, wsName, dirty);
+      } else if (dirty > 0 && global.OrdWorkbenchLoader) {
+        global.OrdWorkbenchLoader.loadChunk('shell-state-cache').then(function () {
+          if (global.OrdShellBus && typeof global.OrdShellBus.setWorkingCopyDirty === 'function') {
+            global.OrdShellBus.setWorkingCopyDirty(repoId, wsName, dirty);
+          }
+        }).catch(function () {});
+      }
     }
 
     function switchRepoWorkspace(ws, targetName, buildFreshFn) {

@@ -399,21 +399,26 @@ export function runStatusSandboxSmoke(doc) {
 }
 
 export function assertWorkbenchColdLoadBudget({
+  workbenchHtml,
   bodiesByRoute,
-  workbenchCoreCssPath,
-  workbenchCoreJsPath,
   budgetBytes = 102_400
 }) {
-  const entries = [
-    ['/workbench/', '/workbench/'],
-    ['/workbench/workbench-core.css', workbenchCoreCssPath],
-    ['/workbench/workbench-core.js', workbenchCoreJsPath]
-  ];
-  const breakdown = entries.map(([label, routePath]) => {
+  assert.ok(typeof workbenchHtml === 'string' && workbenchHtml.length > 0, 'Missing /workbench/ HTML for cold-load budget check');
+  const discoveredRefs = new Set([
+    ...[...workbenchHtml.matchAll(/<script\b[^>]*\bsrc="(\/(?:assets|workbench)\/[^"]+)"/gi)].map(m => m[1]),
+    ...[...workbenchHtml.matchAll(/<link\b[^>]*\brel="stylesheet"[^>]*\bhref="(\/(?:assets|workbench)\/[^"]+)"/gi)].map(m => m[1]),
+    ...[...workbenchHtml.matchAll(/<(?:img|link\b[^>]*rel="icon")[^>]*\b(?:src|href)="(\/(?:assets|workbench)\/[^"]+)"/gi)].map(m => m[1])
+  ]);
+  assert.ok(
+    [...discoveredRefs].some(ref => /^\/assets\/ordinality-icon\.[0-9a-f]{16}\.svg$/.test(ref)),
+    `Expected /workbench/ cold-load assets to include fingerprinted /assets/ordinality-icon.<hash>.svg (found: ${[...discoveredRefs].join(', ')})`
+  );
+  const entries = ['/workbench/', ...[...discoveredRefs].sort()];
+  const breakdown = entries.map(routePath => {
     const bytes = bodiesByRoute.get(routePath);
     assert.ok(bytes, `Missing response body for ${routePath}`);
     const gzipBytes = gzipSync(bytes, { level: 6 }).byteLength;
-    return { routePath: label, gzipBytes };
+    return { routePath, gzipBytes };
   });
   const totalBytes = breakdown.reduce((sum, item) => sum + item.gzipBytes, 0);
   const breakdownStr = breakdown.map(({ routePath, gzipBytes }) => `${routePath}=${gzipBytes}B`).join(', ');

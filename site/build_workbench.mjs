@@ -27,13 +27,9 @@ export const workbenchLazyCssChunks = {
 };
 
 export const workbenchCoreJsFiles = [
-  'cli-envelope.js',
-  'ord-cli-builders.js',
   'live-announcer.js',
-  'focus-manager.js',
   'aria-state.js',
   'keyboard-widgets.js',
-  'command-router.js',
   'home-fixtures.js',
   'hunk-selection.js',
   'workbench-controls.js',
@@ -41,11 +37,20 @@ export const workbenchCoreJsFiles = [
   'fixtures.js',
   'repo-fixtures.js',
   'shell-bus.js',
-  'shell-state-cache.js',
   'app.js'
 ];
 
 export const workbenchLazyChunks = {
+  'command-router': [
+    'ord-cli-builders.js',
+    'command-router.js'
+  ],
+  'shell-state-cache': [
+    'shell-state-cache.js'
+  ],
+  'focus-manager': [
+    'focus-manager.js'
+  ],
   'app-view-adapters': [
     'app-view-adapters.js'
   ],
@@ -121,6 +126,74 @@ export const workbenchLazyChunks = {
   ]
 };
 
+export function splitCliEnvelope(rawSource) {
+  const buildersRe = /\/\* @cli-envelope-builders-start \*\/([\s\S]*?)\/\* @cli-envelope-builders-end \*\//;
+  const exportsRe = /,?\s*\/\* @cli-envelope-builders-exports-start \*\/([\s\S]*?)\/\* @cli-envelope-builders-exports-end \*\//;
+  const buildersMatch = rawSource.match(buildersRe);
+  const exportsMatch = rawSource.match(exportsRe);
+  if (!buildersMatch || !exportsMatch) {
+    throw new Error('Missing @cli-envelope-builders markers in docs/prototypes/cli-envelope.js');
+  }
+  const coreJs = rawSource
+    .replace(buildersRe, '')
+    .replace(exportsRe, '');
+  const buildersJs = `(function (root) {
+  'use strict';
+  var api = root && root.OrdCliEnvelope;
+  if (!api) return;
+  var SCHEMA = api.SCHEMA;
+  var MIB_BYTES = 1024 * 1024;
+  var HOSTED_INNER_SCHEMAS = api.HOSTED_INNER_SCHEMAS;
+  var supportsJson = api.supportsJson;
+  var cliEnvelope = api.cliEnvelope;
+  function serialize(obj, options) {
+    var pretty = options && (options === true || options.pretty);
+    return pretty ? JSON.stringify(obj, null, 2) : JSON.stringify(obj);
+  }
+  function shortPrefix(value, len) {
+    if (value === null || value === undefined) return null;
+    var s = String(value);
+    return s.length <= len ? s : s.slice(0, len);
+  }
+  function arrVal(v) { return Array.isArray(v) ? v : []; }
+  function strArr(v) { return Array.isArray(v) ? v.map(String) : []; }
+  function optVal(v) { return v !== undefined ? v : null; }
+  function buildCheckout(c) {
+    var o = c || {};
+    return { written: Number(o.written) || 0, removed: Number(o.removed) || 0, rescued: Number(o.rescued) || 0, unmaterialized: Number(o.unmaterialized) || 0, pending: Number(o.pending) || 0 };
+  }
+${buildersMatch[1]}
+  Object.assign(api, {
+${exportsMatch[1]}
+  });
+})(typeof window !== 'undefined' ? window : globalThis);
+`;
+  return { coreJs, buildersJs };
+}
+
+function escapeRegex(str) {
+  return String(str).replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesSparse(sparse, filePath) {
+  if (!sparse || !sparse.enabled || !Array.isArray(sparse.patterns) || sparse.patterns.length === 0) {
+    return true;
+  }
+  return sparse.patterns.some(pat => {
+    const normalized = String(pat || '').trim().replace(/^\/+/, '');
+    if (!normalized) return true;
+    if (normalized.indexOf('*') === -1) {
+      const trimmed = normalized.replace(/\/+$/, '');
+      return new RegExp(`^${escapeRegex(trimmed)}(?:/|$)`).test(filePath);
+    }
+    const reStr = normalized
+      .split('**')
+      .map(part => part.split('*').map(escapeRegex).join('[^/]*'))
+      .join('.*');
+    return new RegExp(`^${reStr}$`).test(filePath);
+  });
+}
+
 export function prerenderInitialWorkingCopy({ readProto, escapeHtmlAttr, escapeHtmlText }) {
   const sandbox = { window: null };
   sandbox.window = sandbox;
@@ -165,6 +238,59 @@ export function prerenderInitialWorkingCopy({ readProto, escapeHtmlAttr, escapeH
       );
     })
     .join('');
+  const fileTreeHtml = fileOrder
+    .map(filePath => {
+      const f = rev.files[filePath];
+      if (!f) return '';
+      const status =
+        !f.hunks || f.hunks.length === 0
+          ? 'CLEAN'
+          : f.hunks.every(h => h.status === 'reverted')
+            ? 'REVERTED'
+            : 'M';
+      const isSelected = filePath === selectedFile;
+      const isSparseFiltered = !matchesSparse(repoData.sparse, filePath);
+      const liClass = `file-row${isSelected ? ' is-selected' : ''}${isSparseFiltered ? ' is-sparse-filtered' : ''}`;
+      const sparseAttr = isSparseFiltered ? ' data-sparse-filtered="true"' : '';
+      let badgeClass = 'file-badge';
+      if (status === 'M') badgeClass += ' is-modified';
+      else if (status === 'REVERTED') badgeClass += ' is-reverted';
+      return (
+        `<li class="${liClass}" data-file="${escapeHtmlAttr(filePath)}"${sparseAttr}>` +
+        `<button type="button" class="file-select-btn" data-file="${escapeHtmlAttr(filePath)}" aria-pressed="${isSelected ? 'true' : 'false'}">` +
+        `<span class="file-name">${escapeHtmlText(filePath)}</span>` +
+        `<span class="${badgeClass}">${escapeHtmlText(status)}</span>` +
+        `</button></li>`
+      );
+    })
+    .join('');
+  const shelfItems = repoData.patchShelf || [];
+  const shelfItemsHtml =
+    shelfItems.length === 0
+      ? '<li class="patch-shelf-empty">No stashed or shelved patches.</li>'
+      : shelfItems
+          .map(item => {
+            const label = item.kind === 'stash' ? `${item.ref} ${item.name}` : item.ref;
+            const quickHtml =
+              item.kind === 'stash'
+                ? `<button type="button" class="wb-link-btn" data-shelf-id="${escapeHtmlAttr(item.id)}" data-shelf-control="quick-apply">Apply</button>` +
+                  `<button type="button" class="wb-link-btn" data-shelf-id="${escapeHtmlAttr(item.id)}" data-shelf-control="quick-pop">Pop</button>`
+                : `<button type="button" class="wb-link-btn" data-shelf-id="${escapeHtmlAttr(item.id)}" data-shelf-control="quick-show">Show</button>`;
+            return (
+              `<li class="patch-shelf-item" data-shelf-id="${escapeHtmlAttr(item.id)}" data-shelf-kind="${escapeHtmlAttr(item.kind)}">` +
+              `<div class="patch-shelf-row">` +
+              `<button type="button" class="patch-shelf-name-btn" data-shelf-id="${escapeHtmlAttr(item.id)}" data-shelf-control="toggle" aria-expanded="false">${escapeHtmlText(label)}</button>` +
+              `<div class="patch-shelf-quick-actions">${quickHtml}</div>` +
+              `</div></li>`
+            );
+          })
+          .join('');
+  const patchShelfHtml =
+    `<div class="patch-shelf-header">` +
+    `<button type="button" class="patch-shelf-toggle" id="patch-shelf-toggle" aria-expanded="true" aria-controls="patch-shelf-body"><span id="patch-shelf-title">PATCH SHELF (${shelfItems.length})</span></button>` +
+    `<div class="patch-shelf-header-actions"><button type="button" class="wb-link-btn" id="patch-shelf-list-btn" title="List stashes and shelves">List</button><button type="button" class="wb-link-btn" id="patch-shelf-clear-btn" title="Clear signed stashes">Clear</button></div>` +
+    `</div>` +
+    `<div class="patch-shelf-body" id="patch-shelf-body"><ul class="patch-shelf-list" id="patch-shelf-list" data-ssr-shelf="${shelfItems.length}" aria-label="Patch shelf entries">${shelfItemsHtml}</ul></div>`;
   const repoMeta = (fixtures.repositories || []).find(r => r.id === repoId) || {};
   const changes = [];
   const conflicts = [];
@@ -181,12 +307,12 @@ export function prerenderInitialWorkingCopy({ readProto, escapeHtmlAttr, escapeH
     changes,
     conflicts
   });
-  return { revId: rev.id, filePath: selectedFile, diffHtml: hunksHtml, statusOutput };
+  return { revId: rev.id, filePath: selectedFile, diffHtml: hunksHtml, fileTreeHtml, patchShelfHtml, statusOutput };
 }
 
 export function packageWorkbenchIndex({
   rawHtml,
-  coreCssUrl,
+  coreCssInline,
   coreJsUrl,
   ssrInit,
   origin,
@@ -242,12 +368,21 @@ export function packageWorkbenchIndex({
     '  <meta name="twitter:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">'
   ].join('\n');
 
+  const fileTreeTarget = '<ul class="file-tree-list" data-purpose="file-tree-list" id="file-tree-list" aria-label="Working copy files"></ul>';
+  const fileTreePrerendered = `<ul class="file-tree-list" data-purpose="file-tree-list" id="file-tree-list" data-ssr-rev="${escapeHtmlAttr(ssrInit.revId)}" data-ssr-file="${escapeHtmlAttr(ssrInit.filePath)}" aria-label="Working copy files">${ssrInit.fileTreeHtml}</ul>`;
+  const patchShelfTarget = '<div class="patch-shelf-section" id="patch-shelf-section" data-purpose="patch-shelf"></div>';
+  const patchShelfPrerendered = `<div class="patch-shelf-section" id="patch-shelf-section" data-purpose="patch-shelf">${ssrInit.patchShelfHtml}</div>`;
   const diffContainerTarget = '<div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container" tabindex="0" role="region" aria-label="File diff code"></div>';
   const diffContainerPrerendered = `<div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container" data-ssr-rev="${escapeHtmlAttr(ssrInit.revId)}" data-ssr-file="${escapeHtmlAttr(ssrInit.filePath)}" tabindex="0" role="region" aria-label="File diff for ${escapeHtmlAttr(ssrInit.filePath)} at ${escapeHtmlAttr(ssrInit.revId)}">${ssrInit.diffHtml}</div>`;
   const cmdPreTarget = '<pre class="command-output-pre" id="command-output-pre" tabindex="0" role="region" aria-label="Command output"></pre>';
   const cmdPrePrerendered = `<pre class="command-output-pre" id="command-output-pre" tabindex="0" role="region" aria-label="Command output">${escapeHtmlText(ssrInit.statusOutput)}</pre>`;
-  if (!rawHtml.includes(diffContainerTarget) || !rawHtml.includes(cmdPreTarget)) {
-    throw new Error('Failed to locate #diff-container or #command-output-pre in docs/prototypes/index.html for pre-rendering');
+  if (
+    !rawHtml.includes(fileTreeTarget) ||
+    !rawHtml.includes(patchShelfTarget) ||
+    !rawHtml.includes(diffContainerTarget) ||
+    !rawHtml.includes(cmdPreTarget)
+  ) {
+    throw new Error('Failed to locate #file-tree-list, #patch-shelf-section, #diff-container, or #command-output-pre in docs/prototypes/index.html for pre-rendering');
   }
 
   const bundledHtml = minifyHtml(
@@ -268,12 +403,14 @@ export function packageWorkbenchIndex({
           '<div class="shell-footer-links">',
           '<div class="shell-footer-links">\n          <a href="/">Home</a>\n          <a href="/docs/">Docs</a>\n          <a href="/status/">Project status</a>'
         )
+        .replace(fileTreeTarget, () => fileTreePrerendered)
+        .replace(patchShelfTarget, () => patchShelfPrerendered)
         .replace(diffContainerTarget, () => diffContainerPrerendered)
         .replace(cmdPreTarget, () => cmdPrePrerendered)
         .replace(stylesheetRe, () => {
           if (coreCssInserted) return '';
           coreCssInserted = true;
-          return `\n  <link rel="stylesheet" href="${coreCssUrl}">`;
+          return `\n  <style>${coreCssInline}</style>`;
         })
         .replace(scriptRe, () => {
           if (coreJsInserted) return '';

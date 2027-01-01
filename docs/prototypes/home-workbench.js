@@ -246,6 +246,41 @@
     const rev = getCurrentRevision();
     let modifiedCount = 0;
 
+    if (fileTreeList && fileTreeList.dataset.ssrRev === rev.id && fileTreeList.dataset.ssrFile === ws.selectedFile) {
+      const ssrRows = fileTreeList.querySelectorAll('li.file-row[data-file]');
+      if (ssrRows.length === ws.fileOrder.length) {
+        delete fileTreeList.dataset.ssrRev;
+        delete fileTreeList.dataset.ssrFile;
+        ws.fileOrder.forEach(function (filePath, idx) {
+          const entry = rev.files[filePath];
+          if (!entry) return;
+          recomputeFileStatusFromHunks(entry);
+          if (entry.status === 'M') {
+            modifiedCount += 1;
+          }
+          const li = ssrRows[idx];
+          const selectBtn = li && li.querySelector('.file-select-btn');
+          if (selectBtn) {
+            selectBtn.addEventListener('click', function () {
+              selectFile(filePath);
+            });
+          }
+          if (li) {
+            li.addEventListener('click', function (e) {
+              if (e.target && e.target.closest('button')) return;
+              selectFile(filePath);
+            });
+          }
+        });
+        if (wcChangeCounter.textContent !== modifiedCount + ' modified') wcChangeCounter.textContent = modifiedCount + ' modified';
+        if (wcHeadLabel.textContent !== 'HEAD: ' + rev.id) wcHeadLabel.textContent = 'HEAD: ' + rev.id;
+        const syncText = rev.reverted ? 'run reverted' : '.git synced';
+        if (wcSyncLabel.textContent !== syncText) wcSyncLabel.textContent = syncText;
+        reportWcDirty();
+        return;
+      }
+    }
+
     preserveFocus(fileTreeList, function () {
       fileTreeList.innerHTML = '';
 
@@ -1063,6 +1098,26 @@
     if (global.OrdCommandRouter && typeof global.OrdCommandRouter.dispatch === 'function') {
       return global.OrdCommandRouter.dispatch(rawCmd, { surface: 'toolbar', activeView: 'working-copy' });
     }
+    if (global.OrdWorkbenchLoader) {
+      var onCmdLoaded = function () {
+        if (global.OrdCommandRouter && typeof global.OrdCommandRouter.dispatch === 'function') {
+          global.OrdCommandRouter.dispatch(rawCmd, { surface: 'toolbar', activeView: 'working-copy' });
+        }
+      };
+      if (global.OrdWorkbenchCoreHelpers && typeof global.OrdWorkbenchCoreHelpers.loadChunkWithRecovery === 'function') {
+        global.OrdWorkbenchCoreHelpers.loadChunkWithRecovery('command-router', {
+          errorKey: 'command-router',
+          container: global.OrdWorkbenchCoreHelpers.getCliChunkErrorContainer,
+          label: 'CLI command router',
+          onLoaded: onCmdLoaded,
+          onRetry: function () { executeCommand(rawCmd); },
+          announceAlert: announceAlert
+        });
+      } else {
+        global.OrdWorkbenchLoader.loadChunk('command-router').then(onCmdLoaded);
+      }
+      return null;
+    }
     const cleaned = String(rawCmd || '').replace(/^\$\s*/, '').trim();
     if (!cleaned) { setCommandOutput('Usage: ord <status|diff|save|undo --run 8f2a|log|proof verify ' + getActiveProofBundlePath() + ' --trust-anchors .ord/signers|help>', 1); return null; }
     emitCommandEvent('$ ' + cleaned, state.lastOutput, state.lastExitCode);
@@ -1106,11 +1161,16 @@
   renderDagAndScrubber(); renderFileTree(); renderDiffPane();
   if (controls) controls.renderAll();
   captureWcBaseline(); syncProofVerifyVerbButton(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false);
-  if (global.OrdCommandRouter && typeof global.OrdCommandRouter.registerAdapter === 'function') {
-    const wcMeta = (global.OrdCommandRouterHelp && global.OrdCommandRouterHelp.WORKING_COPY_META) || (global.OrdCommandRouter.getWorkingCopyMeta && global.OrdCommandRouter.getWorkingCopyMeta()) || {};
-    global.OrdCommandRouter.registerAdapter('working-copy', Object.assign({}, wcMeta, {
+  var buildWcCommandAdapter = function (router) {
+    const wcMeta = (global.OrdCommandRouterHelp && global.OrdCommandRouterHelp.WORKING_COPY_META) || (router && router.getWorkingCopyMeta && router.getWorkingCopyMeta()) || {};
+    return Object.assign({}, wcMeta, {
       execute: executeWorkingCopyAdapter, executeUndo: executeWorkingCopyUndo, syncOutput: syncWorkingCopyOutput
-    }));
+    });
+  };
+  if (global.OrdCommandRouter && typeof global.OrdCommandRouter.registerAdapter === 'function') {
+    global.OrdCommandRouter.registerAdapter('working-copy', buildWcCommandAdapter(global.OrdCommandRouter));
+  } else if (global.OrdWorkbenchCoreHelpers && typeof global.OrdWorkbenchCoreHelpers.registerCommandAdapter === 'function') {
+    global.OrdWorkbenchCoreHelpers.registerCommandAdapter('working-copy', buildWcCommandAdapter);
   }
   global.OrdWorkingCopy = {
     getState: function () { const ws = getActiveWorkspace(); const rev = getCurrentRevision(); return { repoId: state.repoId, revId: rev.id.replace(/^#/, ''), revIndex: ws.selectedRevIndex, workspaceName: ws.activeWorkspaceName || 'default' }; },
