@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -270,6 +271,7 @@ def run_verification() -> None:
 
             _verify_workbench_cli_flags_hunk_sparse_and_proof_args(browser, port)
             _verify_pr_commands_on_working_copy(browser, port)
+            _verify_router_undo_json_envelopes(browser, port)
             browser.close()
 
 
@@ -403,6 +405,60 @@ def _verify_pr_commands_on_working_copy(browser: object, port: int) -> None:
     assert page.locator("#cmd-status-code").text_content() == "exit 0"
     assert not page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')")
     assert page.locator("#view-working-copy").evaluate("el => el.classList.contains('is-active')")
+
+    assert not page_errors, f"Page errors: {page_errors}"
+    assert not console_errors, f"Console errors: {console_errors}"
+    page.close()
+
+
+def _verify_router_undo_json_envelopes(browser: object, port: int) -> None:
+    """Verify Working Copy undo emits canonical ordinality.cli.v1 envelopes when --json is passed."""
+    page = browser.new_page(viewport={"width": 1280, "height": 800})  # type: ignore[attr-defined]
+    page_errors: list[str] = []
+    console_errors: list[str] = []
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+    page.on(
+        "console",
+        lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+    )
+
+    page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+    page.wait_for_selector("#view-working-copy.is-active")
+
+    def run_palette(cmd: str) -> tuple[str, str]:
+        page.locator("#command-palette-input").fill(cmd)
+        page.locator("#command-run-btn").click()
+        out = (page.locator("#command-output-pre").text_content() or "").strip()
+        status = (page.locator("#cmd-status-code").text_content() or "").strip()
+        return out, status
+
+    def parse_undo_env(cmd: str, expected_ok: bool) -> dict:
+        out, status = run_palette(cmd)
+        payload = json.loads(out)
+        assert payload["schema"] == "ordinality.cli.v1", payload
+        assert payload["command"] == "undo", payload
+        assert payload["ok"] is expected_ok, payload
+        assert status == ("exit 0" if expected_ok else "exit 1"), (cmd, status, payload)
+        return payload
+
+    dry_env = parse_undo_env("ord undo --dry-run --json", True)
+    assert dry_env["data"]["schema"] == "pqvcs/undo/v1" and dry_env["data"]["dry_run"] is True
+
+    missing_env = parse_undo_env("ord undo --op nonexistent --json", False)
+    assert missing_env["error"]["kind"] == "target_not_found", missing_env
+
+    refused_env = parse_undo_env("ord undo --run 8f2a --json", False)
+    assert refused_env["error"]["kind"], refused_env
+
+    arg_err_env = parse_undo_env("ord undo --bogus-flag --json", False)
+    assert arg_err_env["error"]["kind"] == "invalid_argument", arg_err_env
+
+    applied_env = parse_undo_env("ord undo --json", True)
+    assert applied_env["data"]["schema"] == "pqvcs/undo/v1" and applied_env["data"]["dry_run"] is False
+
+    # Plain text preserved when --json is omitted
+    plain_out, plain_status = run_palette("ord undo --dry-run")
+    assert plain_status == "exit 0" and not plain_out.startswith("{") and "Dry-run ready for" in plain_out
 
     assert not page_errors, f"Page errors: {page_errors}"
     assert not console_errors, f"Console errors: {console_errors}"

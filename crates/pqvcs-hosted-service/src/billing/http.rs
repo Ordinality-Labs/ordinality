@@ -1,13 +1,15 @@
 //! Standalone HTTP/1.1 server for the isolated billing and ML-DSA-87
 //! license-signing service.
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use pqvcs_hosted_net::{
+    serve_accept_loop_with_reactor, CancellationToken, ParkedSession, WorkItem, WorkerOutcome,
+};
 use serde_json::{json, Value};
 
 use crate::license::current_time_ms;
@@ -18,18 +20,53 @@ use super::{
 };
 
 const MAX_BILLING_REQUEST_BYTES: usize = 256 * 1024;
+const TOTAL_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const READ_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const MIN_BILLING_WORKERS: usize = 4;
+const MAX_BILLING_WORKERS: usize = 8;
+const MIN_BILLING_QUEUE_CAPACITY: usize = 16;
+const MAX_BILLING_QUEUE_CAPACITY: usize = 32;
+
+fn default_billing_worker_count() -> usize {
+    thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(MIN_BILLING_WORKERS)
+        .clamp(MIN_BILLING_WORKERS, MAX_BILLING_WORKERS)
+}
+
+fn default_billing_queue_capacity(worker_count: usize) -> usize {
+    worker_count
+        .saturating_mul(4)
+        .clamp(MIN_BILLING_QUEUE_CAPACITY, MAX_BILLING_QUEUE_CAPACITY)
+}
+
+/// Billing HTTP uses `Connection: close` and never parks idle connections.
+enum NoParkedSession {}
+
+impl ParkedSession for NoParkedSession {
+    fn tcp_stream(&self) -> &TcpStream {
+        match *self {}
+    }
+
+    fn close_clean(self) {
+        match self {}
+    }
+}
 
 /// Isolated HTTP server exposing `/v1/billing/*` endpoints.
 pub struct BillingHttpServer<S: StripeClient + 'static> {
     listener: TcpListener,
     service: Arc<BillingService<S>>,
-    allowed_origin: String,
+    allowed_origin: Arc<str>,
+    worker_count: usize,
+    queue_capacity: usize,
+    request_timeout: Duration,
 }
 
 /// Handle to a running background [`BillingHttpServer`].
 pub struct BillingHttpServerHandle {
     addr: SocketAddr,
-    stop: Arc<AtomicBool>,
+    cancel: CancellationToken,
     join: Option<JoinHandle<()>>,
 }
 
@@ -39,10 +76,9 @@ impl BillingHttpServerHandle {
         self.addr
     }
 
-    /// Stops the server and joins its listener thread.
+    /// Stops the server and joins its listener and worker threads.
     pub fn shutdown(mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect(self.addr);
+        self.cancel.cancel();
         if let Some(handle) = self.join.take() {
             let _ = handle.join();
         }
@@ -51,8 +87,7 @@ impl BillingHttpServerHandle {
 
 impl Drop for BillingHttpServerHandle {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect(self.addr);
+        self.cancel.cancel();
         if let Some(handle) = self.join.take() {
             let _ = handle.join();
         }
@@ -68,14 +103,33 @@ impl<S: StripeClient + 'static> BillingHttpServer<S> {
     ) -> Result<Self, String> {
         let listener = TcpListener::bind(bind_addr)
             .map_err(|err| format!("bind billing server on {bind_addr}: {err}"))?;
-        listener
-            .set_nonblocking(false)
-            .map_err(|err| format!("configure billing listener: {err}"))?;
+        let worker_count = default_billing_worker_count();
+        let queue_capacity = default_billing_queue_capacity(worker_count);
         Ok(Self {
             listener,
             service: Arc::new(service),
-            allowed_origin: allowed_origin.into(),
+            allowed_origin: Arc::from(allowed_origin.into()),
+            worker_count,
+            queue_capacity,
+            request_timeout: TOTAL_REQUEST_TIMEOUT,
         })
+    }
+
+    /// Configures a custom worker thread count and bounded pending-connection
+    /// queue capacity.
+    #[must_use]
+    pub fn with_worker_pool(mut self, worker_count: usize, queue_capacity: usize) -> Self {
+        self.worker_count = worker_count.max(1);
+        self.queue_capacity = queue_capacity.max(1);
+        self
+    }
+
+    /// Configures the wall-clock deadline enforced while reading a single HTTP
+    /// request.
+    #[must_use]
+    pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
+        self.request_timeout = timeout.max(Duration::from_millis(1));
+        self
     }
 
     /// Spawns the server on a background thread and returns its handle.
@@ -84,34 +138,49 @@ impl<S: StripeClient + 'static> BillingHttpServer<S> {
             .listener
             .local_addr()
             .map_err(|err| format!("billing local_addr: {err}"))?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_flag = Arc::clone(&stop);
-        let service = self.service;
-        let allowed_origin = self.allowed_origin;
-        let listener = self.listener;
+        let cancel = CancellationToken::new();
+        let worker_cancel = cancel.clone();
         let join = thread::spawn(move || {
-            for stream in listener.incoming() {
-                if stop_flag.load(Ordering::SeqCst) {
-                    break;
-                }
-                if let Ok(mut conn) = stream {
-                    let _ = handle_connection(&mut conn, &service, &allowed_origin);
-                }
-            }
+            let _ = self.serve_loop(&worker_cancel);
         });
         Ok(BillingHttpServerHandle {
             addr,
-            stop,
+            cancel,
             join: Some(join),
         })
     }
 
     /// Runs the server in the foreground until process termination.
     pub fn serve_forever(self) -> Result<(), String> {
-        for mut conn in self.listener.incoming().flatten() {
-            let _ = handle_connection(&mut conn, &self.service, &self.allowed_origin);
-        }
-        Ok(())
+        let cancel = CancellationToken::new();
+        self.serve_loop(&cancel)
+    }
+
+    fn serve_loop(self, cancel: &CancellationToken) -> Result<(), String> {
+        let service = self.service;
+        let allowed_origin = self.allowed_origin;
+        let request_timeout = self.request_timeout;
+        serve_accept_loop_with_reactor::<NoParkedSession, _>(
+            &self.listener,
+            cancel,
+            self.worker_count.max(1),
+            self.queue_capacity.max(1),
+            0,
+            move |work: WorkItem<NoParkedSession>, worker_cancel: &CancellationToken| match work {
+                WorkItem::New(mut stream) => {
+                    let _ = handle_connection(
+                        &mut stream,
+                        &service,
+                        &allowed_origin,
+                        request_timeout,
+                        worker_cancel,
+                    );
+                    WorkerOutcome::Done
+                }
+                WorkItem::Parked { session, .. } => match session {},
+            },
+        )
+        .map_err(|err| format!("billing accept loop: {err}"))
     }
 }
 
@@ -119,19 +188,50 @@ fn handle_connection<S: StripeClient>(
     stream: &mut TcpStream,
     service: &BillingService<S>,
     allowed_origin: &str,
+    request_timeout: Duration,
+    cancel: &CancellationToken,
 ) -> std::io::Result<()> {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    if stream.set_nonblocking(false).is_err() {
+        return Ok(());
+    }
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_write_timeout(Some(request_timeout.max(Duration::from_millis(100))));
+
+    let deadline = Instant::now() + request_timeout;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     let mut header_end = None;
     let mut content_length = 0usize;
+    let mut timed_out = false;
 
     while buf.len() < MAX_BILLING_REQUEST_BYTES {
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            timed_out = true;
+            break;
+        };
+        if remaining.is_zero() {
+            timed_out = true;
+            break;
+        }
+        let _ = stream.set_read_timeout(Some(remaining.min(READ_POLL_INTERVAL)));
         let n = match stream.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => n,
-            Err(_) => break,
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                if cancel.is_cancelled() {
+                    return Ok(());
+                }
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    break;
+                }
+                continue;
+            }
+            Err(_) => return Ok(()),
         };
         buf.extend_from_slice(&chunk[..n]);
         if header_end.is_none()
@@ -145,6 +245,19 @@ fn handle_connection<S: StripeClient>(
         {
             break;
         }
+    }
+
+    if cancel.is_cancelled() {
+        return Ok(());
+    }
+    if timed_out {
+        return write_json(
+            stream,
+            408,
+            "Request Timeout",
+            &json!({"error": "request timeout"}),
+            allowed_origin,
+        );
     }
 
     let Some(end) = header_end else {
@@ -262,10 +375,26 @@ fn handle_connection<S: StripeClient>(
                     &json!({"status": "ignored", "event_type": event_type}),
                     allowed_origin,
                 ),
+                Ok(WebhookOutcome::StatusUpdated {
+                    event_type,
+                    tenant_id_hex,
+                    subscription_status,
+                }) => write_json(
+                    stream,
+                    200,
+                    "OK",
+                    &json!({
+                        "status": "status_updated",
+                        "event_type": event_type,
+                        "tenant_id_hex": tenant_id_hex,
+                        "subscription_status": subscription_status,
+                    }),
+                    allowed_origin,
+                ),
                 Err(err) => write_billing_error(stream, &err, allowed_origin),
             }
         }
-        ("POST", "/v1/billing/portal/auth") => {
+        ("POST", "/v1/billing/portal/auth" | "/v1/portal/auth") => {
             match parse_portal_auth_req(body)
                 .and_then(|req| service.authenticate_portal_owner(req, now_secs))
             {
@@ -284,7 +413,7 @@ fn handle_connection<S: StripeClient>(
                 Err(err) => write_billing_error(stream, &err, allowed_origin),
             }
         }
-        ("POST", "/v1/billing/portal/session") => {
+        ("POST", "/v1/billing/portal/session" | "/v1/portal/session") => {
             let tok = auth_header.as_deref().unwrap_or("");
             let return_url = serde_json::from_slice::<Value>(body).ok().and_then(|v| {
                 v.get("return_url")
@@ -302,10 +431,14 @@ fn handle_connection<S: StripeClient>(
                 Err(err) => write_billing_error(stream, &err, allowed_origin),
             }
         }
-        ("GET", "/v1/billing/portal/licenses") => {
+        ("GET", "/v1/billing/portal/licenses" | "/v1/portal/licenses") => {
             let tok = auth_header.as_deref().unwrap_or("");
             match service.list_portal_licenses(tok, now_secs) {
                 Ok(items) => {
+                    let subscription_status = service
+                        .portal_subscription_status(tok, now_secs)
+                        .ok()
+                        .flatten();
                     let list: Vec<Value> = items
                         .iter()
                         .map(|r| license_record_json(r, false))
@@ -314,17 +447,26 @@ fn handle_connection<S: StripeClient>(
                         stream,
                         200,
                         "OK",
-                        &json!({"licenses": list}),
+                        &json!({
+                            "licenses": list,
+                            "subscription_status": subscription_status,
+                        }),
                         allowed_origin,
                     )
                 }
                 Err(err) => write_billing_error(stream, &err, allowed_origin),
             }
         }
-        ("GET", p) if p.starts_with("/v1/billing/portal/licenses/") && p.ends_with("/download") => {
+        ("GET", p)
+            if (p.starts_with("/v1/billing/portal/licenses/")
+                || p.starts_with("/v1/portal/licenses/"))
+                && p.ends_with("/download") =>
+        {
             let tok = auth_header.as_deref().unwrap_or("");
             let id = p
-                .trim_start_matches("/v1/billing/portal/licenses/")
+                .strip_prefix("/v1/billing/portal/licenses/")
+                .or_else(|| p.strip_prefix("/v1/portal/licenses/"))
+                .unwrap_or("")
                 .trim_end_matches("/download");
             match service.download_portal_license(tok, id, now_secs) {
                 Ok(rec) => write_text(

@@ -30,11 +30,17 @@ pub(crate) mod env;
 mod linux;
 #[cfg(target_os = "linux")]
 mod linux_bwrap;
+#[cfg(target_os = "linux")]
+mod linux_landlock;
+#[cfg(target_os = "linux")]
+pub(crate) mod linux_net;
 pub(crate) mod macos;
 pub(crate) mod proxy;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(all(test, target_os = "linux"))]
+mod linux_bwrap_tests;
 #[cfg(test)]
 mod tests;
 
@@ -137,10 +143,13 @@ pub(crate) enum PlatformGuard {
     None,
     /// Temporary directories/files to clean up after the child exits.
     TempDirs(Vec<PathBuf>),
-    /// Local HTTP CONNECT allowlist proxy plus optional temp dirs.
+    /// Local HTTP CONNECT allowlist proxy plus optional Linux netns bridge and temp dirs.
     Proxy {
         /// Running allowlist proxy (stopped on drop).
-        _proxy: proxy::AllowlistProxy,
+        proxy: Option<proxy::AllowlistProxy>,
+        /// Optional Linux TCP-to-Unix forwarder across the isolated network namespace.
+        #[cfg(target_os = "linux")]
+        net_bridge: Option<linux_net::TcpToUnixBridge>,
         /// Temporary directories to remove on drop.
         temp_dirs: Vec<PathBuf>,
     },
@@ -171,10 +180,22 @@ impl Drop for PlatformGuard {
     fn drop(&mut self) {
         match self {
             Self::None => {}
-            Self::TempDirs(dirs)
-            | Self::Proxy {
-                temp_dirs: dirs, ..
+            Self::TempDirs(dirs) => {
+                for dir in dirs.drain(..) {
+                    let _ = fs::remove_dir_all(dir);
+                }
+            }
+            Self::Proxy {
+                proxy,
+                #[cfg(target_os = "linux")]
+                net_bridge,
+                temp_dirs: dirs,
             } => {
+                #[cfg(target_os = "linux")]
+                {
+                    let _ = net_bridge.take();
+                }
+                let _ = proxy.take();
                 for dir in dirs.drain(..) {
                     let _ = fs::remove_dir_all(dir);
                 }
@@ -417,6 +438,7 @@ pub(crate) fn spawn_sandboxed(
         }
     }
 
+    #[cfg(not(target_os = "linux"))]
     let allowlist_proxy = if config.network == NetworkPolicy::Allowlist {
         Some(proxy::AllowlistProxy::start(
             config.network_allowlist.clone(),
@@ -436,7 +458,6 @@ pub(crate) fn spawn_sandboxed(
             child_dir,
             config,
             backend,
-            allowlist_proxy,
         )
     }
     #[cfg(target_os = "macos")]

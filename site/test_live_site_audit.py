@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 import unittest
 
 import live_audit
@@ -14,6 +15,8 @@ class LiveSiteAuditTests(unittest.TestCase):
         stale_pages = {
             "https://ordinality.dev/": (200, "text/html; charset=utf-8", "<!doctype html><p>Home</p>"),
             "https://ordinality.dev/how-it-works/": (200, "text/html; charset=utf-8", "<!doctype html><p>How it works</p>"),
+            "https://ordinality.dev/pricing/": (404, "text/plain", "Not found"),
+            "https://ordinality.dev/portal/": (404, "text/plain", "Not found"),
             "https://ordinality.dev/status/": (
                 200,
                 "text/html; charset=utf-8",
@@ -44,6 +47,8 @@ class LiveSiteAuditTests(unittest.TestCase):
         self.assertIn("1.0 format approved", joined)
         self.assertIn("65a673b8", joined)
         self.assertIn("--trust-anchors", joined)
+        self.assertIn("/pricing/", joined)
+        self.assertIn("/portal/", joined)
         self.assertIn("/workbench/", joined)
         self.assertIn("styled text/html 404", joined)
         self.assertIn("ordinality-labs.github.io", joined)
@@ -59,6 +64,18 @@ class LiveSiteAuditTests(unittest.TestCase):
                 200,
                 "text/html; charset=utf-8",
                 "<!doctype html><p>How Ordinality works</p>",
+            ),
+            "https://ordinality.dev/pricing/": (
+                200,
+                "text/html; charset=utf-8",
+                '<!doctype html><p>Pricing</p>'
+                '<a href="https://github.com/Ordinality-Labs/ordinality/blob/main/LICENSE">License</a>',
+            ),
+            "https://ordinality.dev/portal/": (
+                200,
+                "text/html; charset=utf-8",
+                '<!doctype html><p>License portal</p>'
+                '<a href="https://github.com/Ordinality-Labs/ordinality/blob/main/SUPPORT.md">Support</a>',
             ),
             "https://ordinality.dev/status/": (
                 200,
@@ -100,15 +117,19 @@ class LiveSiteAuditTests(unittest.TestCase):
             probed,
             [
                 "https://github.com/Ordinality-Labs/ordinality",
-                "https://github.com/Ordinality-Labs/ordinality/blob/main/docs/README.md",
+                "https://github.com/Ordinality-Labs/ordinality/blob/main/LICENSE",
+                "https://github.com/Ordinality-Labs/ordinality/blob/main/SUPPORT.md",
                 "https://github.com/Ordinality-Labs/ordinality/blob/main/docs/guides/tutorial.md",
+                "https://github.com/Ordinality-Labs/ordinality/blob/main/docs/README.md",
             ],
         )
 
-    def test_live_audit_fails_on_broken_how_it_works_route(self) -> None:
+    def test_live_audit_fails_on_broken_how_it_works_pricing_and_portal_routes(self) -> None:
         base_pages = {
             "https://ordinality.dev/": (200, "text/html; charset=utf-8", "<!doctype html><p>Home</p>"),
             "https://ordinality.dev/how-it-works/": (200, "text/html; charset=utf-8", "<!doctype html><p>How</p>"),
+            "https://ordinality.dev/pricing/": (200, "text/html; charset=utf-8", "<!doctype html><p>Pricing</p>"),
+            "https://ordinality.dev/portal/": (200, "text/html; charset=utf-8", "<!doctype html><p>Portal</p>"),
             "https://ordinality.dev/status/": (200, "text/html; charset=utf-8", "<!doctype html><p>Status</p>"),
             "https://ordinality.dev/try/": (
                 200,
@@ -120,28 +141,42 @@ class LiveSiteAuditTests(unittest.TestCase):
             "https://ordinality.dev/security/": (404, "text/html; charset=utf-8", "<!doctype html><h1>404</h1>"),
         }
 
-        missing_pages = {**base_pages, "https://ordinality.dev/how-it-works/": (404, "text/html; charset=utf-8", "404")}
-        missing_findings = live_audit.audit_live_site(
-            fetcher=lambda url, method="GET", timeout=15.0: missing_pages[url],
-            check_external_links=False,
-        )
-        self.assertTrue(
-            any("/how-it-works/: expected HTTP 200, got HTTP 404" in f for f in missing_findings),
-            missing_findings,
-        )
+        for broken_route in ("/how-it-works/", "/pricing/", "/portal/"):
+            broken_url = f"https://ordinality.dev{broken_route}"
+            missing_pages = {**base_pages, broken_url: (404, "text/html; charset=utf-8", "404")}
+            missing_findings = live_audit.audit_live_site(
+                fetcher=lambda url, method="GET", timeout=15.0, pages=missing_pages: pages[url],
+                check_external_links=False,
+            )
+            self.assertTrue(
+                any(f"{broken_route}: expected HTTP 200, got HTTP 404" in f for f in missing_findings),
+                missing_findings,
+            )
 
-        wrong_ct_pages = {
-            **base_pages,
-            "https://ordinality.dev/how-it-works/": (200, "text/plain; charset=utf-8", "plain text"),
-        }
-        wrong_ct_findings = live_audit.audit_live_site(
-            fetcher=lambda url, method="GET", timeout=15.0: wrong_ct_pages[url],
-            check_external_links=False,
+            wrong_ct_pages = {
+                **base_pages,
+                broken_url: (200, "text/plain; charset=utf-8", "plain text"),
+            }
+            wrong_ct_findings = live_audit.audit_live_site(
+                fetcher=lambda url, method="GET", timeout=15.0, pages=wrong_ct_pages: pages[url],
+                check_external_links=False,
+            )
+            self.assertTrue(
+                any(f"{broken_route}: expected text/html Content-Type" in f for f in wrong_ct_findings),
+                wrong_ct_findings,
+            )
+
+    def test_live_audit_routes_cover_all_sitemap_html_routes(self) -> None:
+        sitemap_path = site_audit.SITE_DIR / "dist" / "public" / "sitemap.xml"
+        self.assertTrue(sitemap_path.is_file(), "missing site/dist/public/sitemap.xml")
+        sitemap_xml = sitemap_path.read_text(encoding="utf-8")
+        sitemap_routes = tuple(
+            re.findall(r"<loc>https://ordinality\.dev([^<]+)</loc>", sitemap_xml)
         )
-        self.assertTrue(
-            any("/how-it-works/: expected text/html Content-Type" in f for f in wrong_ct_findings),
-            wrong_ct_findings,
-        )
+        self.assertEqual(len(sitemap_routes), 8, sitemap_routes)
+        self.assertEqual(set(live_audit.LIVE_HTML_ROUTES), set(sitemap_routes))
+        self.assertEqual(set(live_audit.PREDEPLOY_LINK_ROUTES), set(sitemap_routes))
+        self.assertEqual(set(live_audit.LIVE_LINK_ROUTES), set(sitemap_routes))
 
     def test_rendered_external_links_reports_non_2xx_and_passes_on_200(self) -> None:
         ok_findings = live_audit.audit_rendered_external_links(

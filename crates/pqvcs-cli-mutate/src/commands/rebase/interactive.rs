@@ -23,9 +23,10 @@ use pqvcs_kernel::store::ObjectStore;
 
 use super::super::editor::{self, InteractiveEditor};
 use super::super::integrate::{
-    after_snapshot, dedup_preserving_order, descendants_of, ensure_no_existing_conflicts,
-    load_change, load_current_view, parents_tree, reachable_children, resolve_single, rev_prefix,
-    topo_sort,
+    after_snapshot, children_above_min_generation_in_repo_cached as pruned_children,
+    dedup_preserving_order, descendants_of_any_in_repo_cached as strict_descendants,
+    ensure_no_existing_conflicts, load_change, load_current_view, parents_tree, resolve_single,
+    rev_prefix, topo_sort,
 };
 use super::super::save::print_snapshot_warnings;
 use super::super::undo::refuse_git_in_progress;
@@ -308,7 +309,6 @@ fn discover_linear_stack(
     args: &RebaseArgs,
 ) -> Result<DiscoveredStack, CliError> {
     let active_wc = repo.workspace_working_copy(view)?.clone();
-    let children = reachable_children(store, view)?;
     let mut cache = TreeCache::new(store);
     cache.load_local_stats(repo);
 
@@ -347,7 +347,7 @@ fn discover_linear_stack(
         }
         let orig_base = start_change.parents.first().cloned();
         let tgt_base = explicit_dest.or_else(|| orig_base.clone());
-
+        let children = pruned_children(repo, store, view, [&start], &mut HashMap::new())?;
         let mut chain = vec![start.clone()];
         let mut cur = start;
         while let Some(kids) = children.get(&cur) {
@@ -727,8 +727,7 @@ fn execute_interactive_plan(
     }
 
     // Replay any external descendants of stack revisions (e.g., side branches).
-    let children = reachable_children(store, view)?;
-    let all_descendants = descendants_of(stack_ids.iter().cloned(), &children);
+    let all_descendants = strict_descendants(repo, store, view, &stack_ids, &mut HashMap::new())?;
     let mut external: HashSet<ObjectId> = all_descendants
         .into_iter()
         .filter(|id| !stack_set.contains(id) && trailing_wc.as_ref() != Some(id))

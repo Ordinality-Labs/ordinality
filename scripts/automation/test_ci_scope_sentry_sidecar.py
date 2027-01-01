@@ -189,7 +189,12 @@ class SentrySidecarCiScopeTest(CiScopeTestBase):
                 self.assertIn("hashFiles('.cargo/config.toml')", body)
                 self.assertIn("hashFiles('sidecars/sentry-telemetry/Cargo.lock')", body)
                 self.assertIn("uses: ./actions/restore-aws-lc-prefix", lines)
-                self.assertIn("prefix-path: ~/.cache/aws-lc-prefix-sidecar", lines)
+                self.assertIn("prefix-path: ~/.cache/aws-lc-prefix", lines)
+                self.assertIn(
+                    "retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
+                    lines,
+                )
+                self.assertNotIn("aws-lc-prefix-sidecar", body)
                 self.assertIn("cargo-config: .cargo/config.toml", lines)
                 self.assertIn("run: sccache --show-stats", lines)
                 self.assertNotIn("SENTRY_DSN", body)

@@ -19,6 +19,9 @@
 #![warn(missing_docs, missing_debug_implementations)]
 
 pub mod agent_policy;
+pub mod codeowners;
+#[cfg(test)]
+mod codeowners_tests;
 pub mod command_tokens;
 pub mod commit_graph;
 pub mod diag;
@@ -66,7 +69,7 @@ pub mod workspace_registry;
 pub mod test_env {
     //! Thread-local environment overrides for isolated tests.
 
-    pub use crate::env::{apply_to_command, EnvGuard};
+    pub use crate::env::{apply_to_command, var, var_os, EnvGuard};
 }
 #[cfg(any(test, debug_assertions))]
 pub mod test_tmp;

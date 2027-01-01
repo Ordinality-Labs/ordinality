@@ -15,6 +15,7 @@ use std::{fmt, io};
 
 use self::handle_pool::{PackHandlePool, PackHandleSlot};
 use self::merged_index::MergedPackSnapshot;
+pub(crate) use self::probe::CachedContains;
 use self::stamp::{read_metadata_stamp, MetadataStamp};
 use super::pack::{
     self, DeltaBaseCache, LoadedPackIndex, LookupHit, VerifiedPackFile, DEFAULT_DELTA_CACHE_BYTES,
@@ -194,6 +195,8 @@ pub struct PackCache {
     index_stats: AtomicUsize,
     #[cfg(debug_assertions)]
     dir_rescans: AtomicUsize,
+    #[cfg(debug_assertions)]
+    merged_probes: Arc<AtomicUsize>,
 }
 
 impl fmt::Debug for PackCache {
@@ -238,6 +241,8 @@ impl PackCache {
             index_stats: AtomicUsize::new(0),
             #[cfg(debug_assertions)]
             dir_rescans: AtomicUsize::new(0),
+            #[cfg(debug_assertions)]
+            merged_probes: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -337,27 +342,18 @@ impl PackCache {
     pub fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
         let current_gen = self.generation.load(Ordering::Acquire);
         let index_state = self.current_index_state();
-        if index_state.initialized
-            && index_state.cached_generation == current_gen
-            && index_state.merged.contains(id)
-        {
-            return Ok(true);
-        }
-        Ok(self.lookup_hit(id, false)?.is_some())
-    }
-
-    /// Checks whether `id` exists in fresh cached pack indexes without calling
-    /// `read_dir_stamp` or forcing a directory rescan on a miss.
-    pub(super) fn contains_cached(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        let current_gen = self.generation.load(Ordering::Acquire);
-        let index_state = self.current_index_state();
-        if index_state.initialized && index_state.cached_generation == current_gen {
-            return Ok(index_state.merged.contains(id));
-        }
-        if current_gen == 0 {
-            return Ok(false);
-        }
-        Ok(self.lookup_hit(id, false)?.is_some())
+        let checked_merged =
+            if index_state.initialized && index_state.cached_generation == current_gen {
+                if index_state.merged.contains(id) {
+                    return Ok(true);
+                }
+                Some(Arc::clone(&index_state.merged))
+            } else {
+                None
+            };
+        Ok(self
+            .lookup_hit_after_miss(id, checked_merged.as_ref(), false)?
+            .is_some())
     }
 
     /// Reads and verifies `id` from fresh cached pack indexes without calling
@@ -532,65 +528,21 @@ impl PackCache {
 
         // Fast path: when initialized and in-process generation matches, probe the
         // merged index directly with zero `stat(2)` calls.
-        if index_state.initialized
-            && index_state.cached_generation == current_gen
-            && let Some((slot, hit)) = index_state.lookup(id)
-        {
-            return Ok(Some(LookupMatch {
-                state: index_state,
-                slot,
-                hit,
-            }));
-        }
+        let checked_merged =
+            if index_state.initialized && index_state.cached_generation == current_gen {
+                if let Some((slot, hit)) = index_state.lookup(id) {
+                    return Ok(Some(LookupMatch {
+                        state: index_state,
+                        slot,
+                        hit,
+                    }));
+                }
+                Some(Arc::clone(&index_state.merged))
+            } else {
+                None
+            };
 
-        // Slow path: miss, cold cache, or in-process generation change.
-        let Some(current_stamp) = self.read_dir_stamp()? else {
-            self.clear_if_nonempty();
-            return Ok(None);
-        };
-        let current_gen = self.generation.load(Ordering::Acquire);
-        let observed_epoch = self.rescan_epoch.load(Ordering::Acquire);
-        let index_state = self.current_index_state();
-
-        if index_state.is_fresh(current_stamp, current_gen) {
-            if let Some((slot, hit)) = index_state.lookup(id) {
-                return Ok(Some(LookupMatch {
-                    state: index_state,
-                    slot,
-                    hit,
-                }));
-            }
-            if !rescan_on_miss || index_state.last_rescanned == Some((current_stamp, current_gen)) {
-                return Ok(None);
-            }
-            // On a `get` miss when directory metadata appears unchanged, rescan once per
-            // timestamp tick in case an external writer published a pack within the same tick.
-            let changed = self.refresh_incremental(
-                current_stamp,
-                current_gen,
-                RefreshMode::ForceRescan {
-                    observed_epoch,
-                    observed_state: &index_state,
-                },
-            )?;
-            if changed {
-                let updated = self.current_index_state();
-                return Ok(updated.lookup(id).map(|(slot, hit)| LookupMatch {
-                    state: updated,
-                    slot,
-                    hit,
-                }));
-            }
-            return Ok(None);
-        }
-
-        self.refresh_incremental(current_stamp, current_gen, RefreshMode::Incremental)?;
-        let updated = self.current_index_state();
-        Ok(updated.lookup(id).map(|(slot, hit)| LookupMatch {
-            state: updated,
-            slot,
-            hit,
-        }))
+        self.lookup_hit_after_miss(id, checked_merged.as_ref(), rescan_on_miss)
     }
 
     /// Incrementally loads newly published (or, during `Revalidate`, modified) `.idx` files
@@ -791,10 +743,10 @@ impl PackCache {
                     .map(|entry| entry.index.pack_path())
                     .collect();
                 let slots = self.handle_pool.get_or_create_slots(&pack_paths);
-                (
-                    next_indexes,
-                    Arc::new(MergedPackSnapshot::build(index_arc, slots)?),
-                )
+                let merged = MergedPackSnapshot::build(index_arc, slots)?;
+                #[cfg(debug_assertions)]
+                let merged = merged.with_probe_counter(Arc::clone(&self.merged_probes));
+                (next_indexes, Arc::new(merged))
             }
         } else {
             (kept_indexes, Arc::clone(&current_state.merged))

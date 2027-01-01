@@ -101,7 +101,7 @@ Read-only commands take a shared read lock, do not snapshot the working copy, an
 - `ord agent list`, `ord agent show`, `ord agent diff`, `ord agent policy`, `ord agent watch`, `ord agent checkpoint list`, and `ord agent compare`;
 - `ord config list`, `ord config get`, and `ord config path`;
 - `ord branch list`, `ord stash list`, and `ord stash show`;
-- `ord tag list`;
+- `ord tag list` and `ord tag describe`;
 - `ord key list` and `ord key export`;
 - `ord git mapping`;
 - `ord resolve --list`, `ord resolve --show`, `ord resolve --extract`, and `ord resolve --cache-list`;
@@ -1129,13 +1129,14 @@ Subcommands:
 
 Deprecated hidden compatibility shim for `ord git sparse <init | set | add | list | disable>`. Invoking `ord sparse ...` emits a deprecation notice on stderr and delegates to the same sparse-checkout handler (without polluting `--json` stdout).
 
-### `ord tag <list | set | show | verify | delete>`
+### `ord tag <list | describe | set | show | verify | delete>`
 
-Creates, lists, inspects, verifies, or deletes lightweight, annotated, and signed tags stored in the repository view (`pqvcs/tag/v1` + `pqvcs/view/v4` for annotated/signed tags) and synced with colocated Git `refs/tags/*`.
+Creates, lists, describes, inspects, verifies, or deletes lightweight, annotated, and signed tags stored in the repository view (`pqvcs/tag/v1` + `pqvcs/view/v4` for annotated/signed tags) and synced with colocated Git `refs/tags/*`.
 
 Subcommands:
 
-- `ord tag list [--json]`: opens the repository with a shared read lock, takes no snapshot, and lists all tags in the current view (`<name> [annotated|signed]  <Change_ID prefix> <Revision prefix>  <description>`). With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"tag list"`) with `data.tags` (including `tag_type` and `signed`).
+- `ord tag list [PATTERN]... [--contains <rev>] [--points-at <rev>] [--sort <key>] [--json]`: opens the repository with a shared read lock, takes no snapshot, and lists tags in the current view (`<name> [annotated|signed]  <Change_ID prefix> <Revision prefix>  <description>`). Supports glob pattern filtering (`*` and `?`), `--contains <rev>`, `--points-at <rev>`, and `--sort` (`name`, `-name`, `version`, `-version`, `creatordate`, `-creatordate`). With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"tag list"`) with `data.tags` (including `tag_type` and `signed`).
+- `ord tag describe [rev] [--tags] [--match <glob>]... [--exclude <glob>]... [--exact-match] [--always] [--first-parent] [--abbrev <n>] [--json]`: opens the repository with a shared read lock and describes `rev` (defaults to `@`) using the nearest reachable annotated or signed tag (or lightweight tags as well with `--tags`), emitting `<tag>` on an exact match or `--abbrev 0`, `<tag>-<distance>-g<rev_prefix>` otherwise, or `<rev_prefix>` with `--always`. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"tag describe"`).
 - `ord tag set <name> [-r <revision> | --revision <revision>] [-a | --annotate] [-m <msg> | --message <msg> | -F <path> | --file <path>] [-s | --sign | --no-sign] [-f | --force] [--dry-run]`: opens with an exclusive write lock and creates a lightweight, annotated, or signed tag pointing to a saved revision (defaults to `@-`; tagging the working-copy change `@` is refused). `<name>` must be a valid Git ref name under `refs/tags/` and cannot begin with `-`. Passing `-a`/`--annotate`, `-m`/`--message`, `-F`/`--file`, or `-s`/`--sign` creates a native `Tag` object (opening the configured editor when no message is supplied). In colocated repos with `tag.gpgsign = true`, annotated tags are automatically signed unless `--no-sign` is passed. Pass `-f` / `--force` to move an existing tag, or `--dry-run` to preview tag type and signing mode without writing. Records a signed `tag` operation and syncs with colocated Git `refs/tags/*`.
 - `ord tag show <name> [--json]`: opens with a shared read lock and displays the tag's target revision, tag type (`lightweight`, `annotated`, `signed`), tagger, timestamp, message, and signature summary.
 - `ord tag verify <name> [--json]`: opens with a shared read lock and verifies the tag's native post-quantum signature (and colocated Git signature when present); exits 0 on valid signatures and non-zero on invalid, unsigned, or lightweight tags.
@@ -1221,12 +1222,13 @@ Runs the full local, read-only rehearsal pipeline in one in-memory session: inve
 
 Emits an advisory-only, digest-bound repair package for one conflicted candidate. Never modifies any branch, working copy, `.ord`, `.git`, ref, or remote.
 
-`ord rehearse package --candidate <rev> [--base <rev>] [--github <owner/repo>] [--forge [--remote <remote>] [--repo <repo>]] [--limit <n>] [--overlay-cap-mib <n>] [--group-size <n>] [--orders <n>] [--max-groups <n>] [--from-rehearsal <path>] [--check <cmd>]... [--output <path>] [--json]`
+`ord rehearse package --candidate <rev> [--base <rev>] [--github <owner/repo>] [--forge [--remote <remote>] [--repo <repo>]] [--limit <n>] [--overlay-cap-mib <n>] [--group-size <n>] [--orders <n>] [--max-groups <n>] [--from-rehearsal <path>] [--check <cmd>]... [--output <path>] [--resolution-bundle <path>] [--json]`
 
 - `--candidate <rev>` selects one conflicted candidate by exact name, `source:name`, short branch name (`refs/heads/<name>`), or pinned head. Refuses unavailable or conflict-free candidates.
 - When `--from-rehearsal <path>` is given, parses the saved `ord rehearse plan --json` (or `pairs --json`) output and re-verifies every pinned base head, base tree, and candidate head against the local repository before emitting; mismatched or stale inputs are refused.
 - `--check <cmd>` (repeatable) records caller-provided verification commands verbatim; no checks are invented or executed.
 - `--output <path>` writes the package to a file instead of stdout.
+- `--resolution-bundle <path>` reads matching local entries from `.ord/resolution-cache/` for the package's conflicted paths without mutating the repository, writes a companion `pqvcs/resolution-cache-bundle/v1` file to `<path>`, and records its SHA-384 digest as the optional `digests.resolution_bundle_sha384` field in `pqvcs/repair-package/v1`.
 - With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse package"`) whose `data.schema` is `pqvcs/repair-package/v1`.
 
 ### `ord rehearse pr` (deprecated)

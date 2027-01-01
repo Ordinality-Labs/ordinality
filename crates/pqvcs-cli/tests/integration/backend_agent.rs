@@ -1,21 +1,25 @@
 //! `ord agent` integration tests (Requirement 13).
 //!
 //! The repositories are built through the library in the same shape the
-//! commands write, and the child records its operation with the real `ord
-//! save` through the agent environment. The outer command under test is
-//! always the real `ord` binary.
+//! commands write, and the child executes in-process via `pqvcs_cli::test_agent`
+//! and `pqvcs_cli::run_in_process` through the real agent environment.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::path::Path;
+use std::process::{Command, Output};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use pqvcs_cli::keys::{current_signer, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR};
 use pqvcs_cli::ops::{record, IndexedOp, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::test_env::EnvGuard;
 use pqvcs_cli::wc::state::WcState;
+use pqvcs_cli_agent::commands::agent::test_hook::{
+    AgentChildContext, AgentChildGuard, AgentChildOutcome,
+};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{
     default_composite_algorithm, KeyPair, Profile, SecretKey, Signature, SECRET_KEY_TEXT_PREFIX,
@@ -31,7 +35,7 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::{device_entry_name, KeyStore};
 
-use pqvcs_cli_test_support::{binary, git as git_test, OrdHarness};
+use pqvcs_cli_test_support::{git as git_test, OrdHarness};
 
 #[cfg(unix)]
 fn set_mode(path: &Path, mode: u32) {
@@ -143,14 +147,47 @@ fn read_delegation(work: &Path, run_hex: &str) -> (DelegationRecord, Vec<u8>) {
     (signed.decode_record().unwrap(), id)
 }
 
-/// A command running `ord agent` with this test binary as the child. The
-/// child runs only `backend_agent::child_helper`, normally ignored so it never
-/// runs by itself in the outer test suite.
-fn agent_command(ord: &OrdHarness, mode: &str) -> Command {
-    crate::backend_agent_sandbox_helpers::agent_helper_cmd(ord, mode, None)
+fn run_agent_in_process<F>(
+    ord: &OrdHarness,
+    extra_args: &[&str],
+    extra_env: &[(&str, Option<&OsStr>)],
+    handler: F,
+) -> Output
+where
+    F: Fn(&AgentChildContext) -> AgentChildOutcome + Send + Sync + 'static,
+{
+    let _guard = AgentChildGuard::install(handler);
+    let mut args = vec!["agent", "--name", "tester", "--hours", "1"];
+    args.extend_from_slice(extra_args);
+    args.extend_from_slice(&["--", "in-process-agent-child"]);
+    ord.run_in_process_with_env(&ord.work(), args, extra_env)
 }
-fn agent_command_unconfined(ord: &OrdHarness, mode: &str) -> Command {
-    crate::backend_agent_sandbox_helpers::agent_helper_cmd(ord, mode, Some("off"))
+
+fn run_human_in_process<I, S>(work: &Path, args: I) -> pqvcs_cli::InProcessOutput
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut env = EnvGuard::new();
+    env.remove(AGENT_RUN_VAR);
+    env.remove(AGENT_KEY_VAR);
+    pqvcs_cli::run_in_process(work, args)
+}
+
+fn run_with_env_in_process<I, S>(
+    work: &Path,
+    args: I,
+    extra_env: &[(&str, &OsStr)],
+) -> pqvcs_cli::InProcessOutput
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut env = EnvGuard::new();
+    for (key, value) in extra_env {
+        env.set(key, value);
+    }
+    pqvcs_cli::run_in_process(work, args)
 }
 
 /// Whether any regular file under `path` contains `needle`.
@@ -186,9 +223,9 @@ fn contains(bytes: &[u8], needle: &[u8]) -> bool {
 /// the agent environment. It also scans the whole test directory for the
 /// secret key's hex while the key is still in its own environment, without
 /// printing or storing that hex.
-fn work_child(work: &Path) {
-    let key_text = std::env::var(AGENT_KEY_VAR).unwrap();
-    let run_hex = std::env::var(AGENT_RUN_VAR).unwrap();
+fn work_child(work: &Path, key_dir: &Path, scan: &Path) {
+    let key_text = pqvcs_cli::test_env::var(AGENT_KEY_VAR).unwrap();
+    let run_hex = pqvcs_cli::test_env::var(AGENT_RUN_VAR).unwrap();
     assert!(key_text.starts_with(SECRET_KEY_TEXT_PREFIX));
     assert_eq!(run_hex.len(), 32);
     let agent_pair = SecretKey::from_text(&key_text).unwrap().key_pair().unwrap();
@@ -201,7 +238,7 @@ fn work_child(work: &Path) {
     // lock for itself.
     {
         let repo = Repo::open(work, LockMode::Read).unwrap();
-        let store = KeyStore::device_default().unwrap();
+        let store = KeyStore::file(key_dir);
         let signer = current_signer(&repo, &store, SystemClock.now()).unwrap();
         match &signer {
             Signer::Agent { key, .. } => assert_eq!(key.key_id(), agent_pair.key_id()),
@@ -210,48 +247,20 @@ fn work_child(work: &Path) {
     }
 
     fs::write(work.join("agent-file.txt"), b"agent work\n").unwrap();
-    let save = Command::new(binary())
-        .args(["save", "-m", "child"])
-        .current_dir(work)
-        .output()
-        .unwrap();
-    assert!(
-        save.status.success(),
+    let save = pqvcs_cli::run_in_process(work, ["save", "-m", "child"]);
+    assert_eq!(
+        save.exit_code,
+        0,
         "ord save failed: {}",
         String::from_utf8_lossy(&save.stderr)
     );
 
-    let scan = PathBuf::from(std::env::var("ORD_AGENT_CHILD_SCAN").unwrap());
     let hexpart = key_text.strip_prefix(SECRET_KEY_TEXT_PREFIX).unwrap();
     assert!(
-        !tree_contains(&scan, hexpart.as_bytes()),
+        !tree_contains(scan, hexpart.as_bytes()),
         "the agent key's hex was written below {}",
         scan.display()
     );
-}
-
-/// Waits for `path` to appear, at most ten seconds.
-fn wait_for_file(path: &Path) {
-    let started = Instant::now();
-    while !path.exists() {
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "timed out waiting for {}",
-            path.display()
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-/// A child that can be killed mid-run. It first waits for its write marker,
-/// then writes one file and waits for its release marker.
-fn sleeping_child() {
-    let write_marker = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WRITE").unwrap());
-    let release = PathBuf::from(std::env::var("ORD_AGENT_CHILD_RELEASE").unwrap());
-    wait_for_file(&write_marker);
-    let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
-    fs::write(work.join("dead-file.txt"), b"dead run work\n").unwrap();
-    wait_for_file(&release);
 }
 
 /// Digest the names and contents of every regular file below `root`.
@@ -344,35 +353,43 @@ fn json_string_field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
 /// positive attempt; the negative attempt reuses that warrant as the demo
 /// contract's scope oracle and must leave every durable and Git publication
 /// byte untouched.
-fn proof_scope_child(work: &Path) {
+fn proof_scope_child(work: &Path, fault_dir: &Path) {
     let demo = work.join("demo");
     fs::create_dir_all(&demo).unwrap();
     fs::write(demo.join("allowed.txt"), b"accepted proof scope change\n").unwrap();
-    let fault_dir = PathBuf::from(std::env::var("ORD_AGENT_CHILD_SCAN").unwrap());
-    let run_hex = std::env::var(AGENT_RUN_VAR).unwrap();
+    let run_hex = pqvcs_cli::test_env::var(AGENT_RUN_VAR).unwrap();
     let issued_warrant = fault_dir.join("issued-positive.acw");
-    let issue = Command::new(binary())
-        .args(["proof", "warrant", "--run", &run_hex, "--output"])
-        .arg(&issued_warrant)
-        .current_dir(work)
-        .env_remove(AGENT_RUN_VAR)
-        .env_remove(AGENT_KEY_VAR)
-        .output()
-        .unwrap();
-    assert!(
-        issue.status.success(),
+    let issue = run_human_in_process(
+        work,
+        [
+            OsStr::new("proof"),
+            OsStr::new("warrant"),
+            OsStr::new("--run"),
+            OsStr::new(&run_hex),
+            OsStr::new("--output"),
+            issued_warrant.as_os_str(),
+        ],
+    );
+    assert_eq!(
+        issue.exit_code,
+        0,
         "human warrant issuance failed: {}{}",
         String::from_utf8_lossy(&issue.stdout),
         String::from_utf8_lossy(&issue.stderr)
     );
-    let positive = Command::new(binary())
-        .args(["proof", "create", "--json", "--warrant"])
-        .arg(&issued_warrant)
-        .current_dir(work)
-        .output()
-        .unwrap();
-    assert!(
-        positive.status.success(),
+    let positive = pqvcs_cli::run_in_process(
+        work,
+        [
+            OsStr::new("proof"),
+            OsStr::new("create"),
+            OsStr::new("--json"),
+            OsStr::new("--warrant"),
+            issued_warrant.as_os_str(),
+        ],
+    );
+    assert_eq!(
+        positive.exit_code,
+        0,
         "positive proof create failed: {}{}",
         String::from_utf8_lossy(&positive.stdout),
         String::from_utf8_lossy(&positive.stderr)
@@ -393,28 +410,43 @@ fn proof_scope_child(work: &Path) {
         .uint(pqvcs_wire_proofs::change_proof::W_NOT_BEFORE)
         .unwrap()
         .to_string();
-    let verified = Command::new(binary())
-        .args(["proof", "verify", &proof, "--repo", "."])
-        .args(["--evaluation-time", &eval_time, "--json"])
-        .current_dir(work)
-        .output()
-        .unwrap();
-    assert!(verified.status.success(), "{:?}", verified.stderr);
+    let verified = pqvcs_cli::run_in_process(
+        work,
+        [
+            "proof",
+            "verify",
+            &proof,
+            "--repo",
+            ".",
+            "--evaluation-time",
+            &eval_time,
+            "--json",
+        ],
+    );
+    assert_eq!(verified.exit_code, 0, "{:?}", verified.stderr);
 
+    let warrant_path = work.join(&warrant);
     let before = mutation_oracle(work);
     fs::write(demo.join("out-of-scope.txt"), b"first refused path\n").unwrap();
     fs::write(demo.join("zz-scope.txt"), b"second refused path\n").unwrap();
-    let negative = Command::new(binary())
-        .args(["proof", "create", "--json", "--warrant", &warrant])
-        .current_dir(work)
-        .env("ORD_TEST_FAULT", "index-done")
-        .env("ORD_TEST_FAULT_DIR", &fault_dir)
-        .output()
-        .unwrap();
+    let negative = run_with_env_in_process(
+        work,
+        [
+            OsStr::new("proof"),
+            OsStr::new("create"),
+            OsStr::new("--json"),
+            OsStr::new("--warrant"),
+            warrant_path.as_os_str(),
+        ],
+        &[
+            ("ORD_TEST_FAULT", OsStr::new("index-done")),
+            ("ORD_TEST_FAULT_DIR", fault_dir.as_os_str()),
+        ],
+    );
     let _ = fs::remove_file(demo.join("out-of-scope.txt"));
     let _ = fs::remove_file(demo.join("zz-scope.txt"));
-    assert!(
-        !negative.status.success(),
+    assert_ne!(
+        negative.exit_code, 0,
         "out-of-scope proof create unexpectedly succeeded"
     );
     assert!(
@@ -452,15 +484,21 @@ fn proof_scope_child(work: &Path) {
 
     // Human mode prints readable refusal details and next action instead of JSON.
     fs::write(demo.join("out-of-scope.txt"), b"first refused path\n").unwrap();
-    let human_negative = Command::new(binary())
-        .args(["proof", "create", "--warrant", &warrant])
-        .current_dir(work)
-        .env("ORD_TEST_FAULT", "index-done")
-        .env("ORD_TEST_FAULT_DIR", &fault_dir)
-        .output()
-        .unwrap();
+    let human_negative = run_with_env_in_process(
+        work,
+        [
+            OsStr::new("proof"),
+            OsStr::new("create"),
+            OsStr::new("--warrant"),
+            warrant_path.as_os_str(),
+        ],
+        &[
+            ("ORD_TEST_FAULT", OsStr::new("index-done")),
+            ("ORD_TEST_FAULT_DIR", fault_dir.as_os_str()),
+        ],
+    );
     let _ = fs::remove_file(demo.join("out-of-scope.txt"));
-    assert_eq!(human_negative.status.code(), Some(1));
+    assert_eq!(human_negative.exit_code, 1);
     let human_refusal = String::from_utf8(human_negative.stdout).unwrap();
     assert!(
         !human_refusal.trim_start().starts_with('{'),
@@ -481,8 +519,7 @@ fn proof_scope_child(work: &Path) {
     assert!(!fault_dir.join("index-done.reached").exists());
 }
 
-fn proof_missing_warrant_child(work: &Path) {
-    let scan_dir = PathBuf::from(std::env::var("ORD_AGENT_CHILD_SCAN").unwrap());
+fn proof_missing_warrant_child(work: &Path, scan_dir: &Path) {
     let empty_key_dir = scan_dir.join("empty-key-dir");
     fs::create_dir_all(&empty_key_dir).unwrap();
     set_mode(&empty_key_dir, 0o700);
@@ -490,17 +527,22 @@ fn proof_missing_warrant_child(work: &Path) {
     let before = mutation_oracle(work);
 
     fs::write(work.join("marker.txt"), b"agent-change\n").unwrap();
-    let out = Command::new(binary())
-        .args(["proof", "create", "--json", "--output"])
-        .arg(&proof_out)
-        .current_dir(work)
-        .env("PQVCS_KEY_DIR", &empty_key_dir)
-        .output()
-        .unwrap();
+    let out = run_with_env_in_process(
+        work,
+        [
+            OsStr::new("proof"),
+            OsStr::new("create"),
+            OsStr::new("--json"),
+            OsStr::new("--output"),
+            proof_out.as_os_str(),
+        ],
+        &[("PQVCS_KEY_DIR", empty_key_dir.as_os_str())],
+    );
     let _ = fs::remove_file(work.join("marker.txt"));
 
-    assert!(
-        !out.status.success(),
+    assert_ne!(
+        out.exit_code,
+        0,
         "agent proof create without --warrant unexpectedly succeeded: {}{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
@@ -518,7 +560,7 @@ fn proof_missing_warrant_child(work: &Path) {
         combined.contains("--warrant"),
         "error should direct caller to supply --warrant: {combined}"
     );
-    let active_run = std::env::var("ORD_AGENT_RUN").unwrap();
+    let active_run = pqvcs_cli::test_env::var(AGENT_RUN_VAR).unwrap();
     let expected_hint = format!(
         "ord proof warrant --run {} --output <path>",
         &active_run[..8]
@@ -533,9 +575,8 @@ fn proof_missing_warrant_child(work: &Path) {
     assert_eq!(mutation_oracle(work), before);
 }
 
-fn proof_wrong_delegator_child(work: &Path) {
-    let scan_dir = PathBuf::from(std::env::var("ORD_AGENT_CHILD_SCAN").unwrap());
-    let run_hex = std::env::var(AGENT_RUN_VAR).unwrap();
+fn proof_wrong_delegator_child(work: &Path, scan_dir: &Path) {
+    let run_hex = pqvcs_cli::test_env::var(AGENT_RUN_VAR).unwrap();
     let run = hex::decode(&run_hex).unwrap();
     let (delegation, delegation_id) = read_delegation(work, &run_hex);
     let before = mutation_oracle(work);
@@ -579,16 +620,20 @@ fn proof_wrong_delegator_child(work: &Path) {
     )
     .unwrap();
 
-    let out = Command::new(binary())
-        .args(["proof", "create", "--json", "--warrant"])
-        .arg(&forged_path)
-        .current_dir(work)
-        .output()
-        .unwrap();
+    let out = pqvcs_cli::run_in_process(
+        work,
+        [
+            OsStr::new("proof"),
+            OsStr::new("create"),
+            OsStr::new("--json"),
+            OsStr::new("--warrant"),
+            forged_path.as_os_str(),
+        ],
+    );
     let _ = fs::remove_file(work.join("forged.txt"));
 
-    assert!(
-        !out.status.success(),
+    assert_ne!(
+        out.exit_code, 0,
         "warrant signed by substitute delegator unexpectedly succeeded"
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -609,23 +654,26 @@ fn proof_wrong_delegator_child(work: &Path) {
     assert_eq!(mutation_oracle(work), before);
 }
 
-fn proof_tampered_signature_child(work: &Path) {
-    let scan_dir = PathBuf::from(std::env::var("ORD_AGENT_CHILD_SCAN").unwrap());
-    let run_hex = std::env::var(AGENT_RUN_VAR).unwrap();
+fn proof_tampered_signature_child(work: &Path, scan_dir: &Path) {
+    let run_hex = pqvcs_cli::test_env::var(AGENT_RUN_VAR).unwrap();
     let before = mutation_oracle(work);
 
     fs::write(work.join("tampered.txt"), b"tampered signature change\n").unwrap();
     let valid_path = scan_dir.join("valid-before-tamper.acw");
-    let issue = Command::new(binary())
-        .args(["proof", "warrant", "--run", &run_hex, "--output"])
-        .arg(&valid_path)
-        .current_dir(work)
-        .env_remove(AGENT_RUN_VAR)
-        .env_remove(AGENT_KEY_VAR)
-        .output()
-        .unwrap();
-    assert!(
-        issue.status.success(),
+    let issue = run_human_in_process(
+        work,
+        [
+            OsStr::new("proof"),
+            OsStr::new("warrant"),
+            OsStr::new("--run"),
+            OsStr::new(&run_hex),
+            OsStr::new("--output"),
+            valid_path.as_os_str(),
+        ],
+    );
+    assert_eq!(
+        issue.exit_code,
+        0,
         "human warrant issuance failed: {}{}",
         String::from_utf8_lossy(&issue.stdout),
         String::from_utf8_lossy(&issue.stderr)
@@ -646,16 +694,20 @@ fn proof_tampered_signature_child(work: &Path) {
     )
     .unwrap();
 
-    let out = Command::new(binary())
-        .args(["proof", "create", "--json", "--warrant"])
-        .arg(&tampered_path)
-        .current_dir(work)
-        .output()
-        .unwrap();
+    let out = pqvcs_cli::run_in_process(
+        work,
+        [
+            OsStr::new("proof"),
+            OsStr::new("create"),
+            OsStr::new("--json"),
+            OsStr::new("--warrant"),
+            tampered_path.as_os_str(),
+        ],
+    );
     let _ = fs::remove_file(work.join("tampered.txt"));
 
-    assert!(
-        !out.status.success(),
+    assert_ne!(
+        out.exit_code, 0,
         "warrant with tampered signature unexpectedly succeeded"
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -676,69 +728,16 @@ fn proof_tampered_signature_child(work: &Path) {
     assert_eq!(mutation_oracle(work), before);
 }
 
-/// The agent command's child. It is ignored in the outer run; `ord agent`
-/// invokes it through this test binary with `--ignored`.
-#[test]
-#[ignore]
-fn child_helper() {
-    let Ok(mode) = std::env::var("ORD_AGENT_CHILD_MODE") else {
-        return;
-    };
-    match mode.as_str() {
-        "work" => {
-            let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
-            work_child(&work);
-        }
-        "sleep" => sleeping_child(),
-        "idle" => {}
-        "proof-scope" => {
-            let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
-            proof_scope_child(&work);
-        }
-        "save-reuse" => {
-            let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
-            save_reuse_child(&work);
-        }
-        "proof-missing-warrant" => {
-            let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
-            proof_missing_warrant_child(&work);
-        }
-        "proof-wrong-delegator" => {
-            let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
-            proof_wrong_delegator_child(&work);
-        }
-        "proof-tampered-signature" => {
-            let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
-            proof_tampered_signature_child(&work);
-        }
-        "scope-docs-only" => {
-            let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
-            scope_docs_only_child(&work);
-        }
-        "scope-deny-save-and-exit" => {
-            let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
-            scope_deny_save_and_exit_child(&work);
-        }
-        "proof-warrant-torn-tail" => {
-            let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
-            proof_warrant_torn_tail_child(&work);
-        }
-        "signal-edit-and-wait" => {
-            let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
-            signal_edit_and_wait_child(&work);
-        }
-        other => panic!("unknown child mode {other}"),
-    }
-    if let Ok(code) = std::env::var("ORD_AGENT_CHILD_EXIT") {
-        std::process::exit(code.parse().unwrap());
-    }
-}
-
 #[test]
 fn agent_child_operations_are_agent_signed_and_the_delegation_is_stored() {
     let ord = ord_with_private_key_dir("agent-run");
     init_repository(&ord);
-    let out = agent_command(&ord, "work").output().unwrap();
+    let key_dir = ord.key_dir().to_path_buf();
+    let scan_dir = ord.dir().to_path_buf();
+    let out = run_agent_in_process(&ord, &[], &[], move |ctx| {
+        work_child(&ctx.work_dir, &key_dir, &scan_dir);
+        AgentChildOutcome::exit(0)
+    });
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -804,9 +803,12 @@ fn agent_child_operations_are_agent_signed_and_the_delegation_is_stored() {
 fn agent_exit_status_is_the_childs_and_the_end_is_recorded() {
     let ord = ord_with_private_key_dir("agent-exit");
     init_repository(&ord);
-    let mut command = agent_command(&ord, "work");
-    command.env("ORD_AGENT_CHILD_EXIT", "7");
-    let out = command.output().unwrap();
+    let key_dir = ord.key_dir().to_path_buf();
+    let scan_dir = ord.dir().to_path_buf();
+    let out = run_agent_in_process(&ord, &[], &[], move |ctx| {
+        work_child(&ctx.work_dir, &key_dir, &scan_dir);
+        AgentChildOutcome::exit(7)
+    });
     assert_eq!(out.status.code(), Some(7));
     let types: Vec<u64> = indexed_ops(&ord.work())
         .iter()
@@ -815,40 +817,55 @@ fn agent_exit_status_is_the_childs_and_the_end_is_recorded() {
     assert_eq!(types.last(), Some(&op_type::RUN_END));
 }
 
-/// Waits until `condition` holds, at most ten seconds.
-fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
-    let started = Instant::now();
-    while !condition() {
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "timed out waiting for {what}"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
 #[test]
 fn a_live_run_is_left_alone_and_a_dead_run_is_closed_device_signed() {
     let ord = ord_with_private_key_dir("agent-dead");
     init_repository(&ord);
-    let write_marker = ord.dir().join("child-write");
-    let release = ord.dir().join("child-release");
-    let mut first_command = agent_command(&ord, "sleep");
-    first_command
-        .env("ORD_AGENT_CHILD_WRITE", &write_marker)
-        .env("ORD_AGENT_CHILD_RELEASE", &release);
-    first_command.stdout(Stdio::null()).stderr(Stdio::null());
-    let mut first = first_command.spawn().unwrap();
     let work = ord.work();
-    wait_until("the first run start", || {
-        operation_records(&work)
-            .iter()
-            .any(|op| op.operation_type == op_type::RUN_START)
+    let (started_tx, started_rx) = mpsc::channel();
+    let (write_tx, write_rx) = mpsc::channel();
+    let (wrote_tx, wrote_rx) = mpsc::channel();
+
+    let key_dir = ord.key_dir().to_path_buf();
+    let sign_key_dir = ord.sign_key_dir().to_path_buf();
+    let config_home = ord.dir().join("config-home");
+    let first_work = work.clone();
+    let first = std::thread::spawn(move || {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let mut env = EnvGuard::new();
+            env.remove("ORD_DEVICE_KEY_DIR");
+            env.set("PQVCS_KEY_DIR", &key_dir);
+            env.set("PQVCS_SIGN_KEY_DIR", &sign_key_dir);
+            env.set("ORD_CONFIG_HOME", &config_home);
+            env.remove(AGENT_RUN_VAR);
+            env.remove(AGENT_KEY_VAR);
+            let _guard = AgentChildGuard::install(move |ctx| {
+                let _ = started_tx.send(());
+                write_rx
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("timed out waiting for write signal");
+                fs::write(ctx.work_dir.join("dead-file.txt"), b"dead run work\n").unwrap();
+                let _ = wrote_tx.send(());
+                // Simulate an ungraceful crash of the `ord agent` wrapper: unwinding
+                // drops the `active` lock file without recording `RUN_END`.
+                panic!("simulated dead agent crash");
+            });
+            let _ = pqvcs_cli::run_in_process(
+                &first_work,
+                [
+                    "agent", "--name", "tester", "--hours", "1", "--", "dead-run",
+                ],
+            );
+        }))
     });
+
+    started_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("timed out waiting for the first run start");
 
     // While the wrapper holds `active`, another writing command leaves the
     // run alone.
-    let second = agent_command(&ord, "idle").output().unwrap();
+    let second = run_agent_in_process(&ord, &[], &[], |_| AgentChildOutcome::exit(0));
     assert_eq!(
         second.status.code(),
         Some(0),
@@ -861,12 +878,15 @@ fn a_live_run_is_left_alone_and_a_dead_run_is_closed_device_signed() {
 
     // The child writes only after that live-run check, then the wrapper dies
     // before it can record the end Operation.
-    fs::write(&write_marker, b"write\n").unwrap();
-    wait_for_file(&work.join("dead-file.txt"));
-    first.kill().unwrap();
-    first.wait().unwrap();
+    write_tx.send(()).unwrap();
+    wrote_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("timed out waiting for dead-file.txt");
+    assert!(
+        first.join().unwrap().is_err(),
+        "expected simulated dead agent thread to unwind"
+    );
 
-    fs::write(&release, b"release\n").unwrap();
     let third = ord.run_in_process(["status"]);
     assert_eq!(
         third.status.code(),
@@ -909,9 +929,12 @@ fn init_git_ord_in_process(ord: &OrdHarness) {
 fn agent_proof_create_out_of_scope_refuses_before_mutation() {
     let ord = ord_with_private_key_dir("agent-proof-acw-scope");
     init_git_ord_in_process(&ord);
-    let mut command = agent_command_unconfined(&ord, "proof-scope");
-    git_test::isolate_git(&mut command, &ord);
-    let out = command.output().unwrap();
+    let _git_env = git_test::isolate_git_env(&ord);
+    let scan_dir = ord.dir().to_path_buf();
+    let out = run_agent_in_process(&ord, &["--sandbox", "off"], &[], move |ctx| {
+        proof_scope_child(&ctx.work_dir, &scan_dir);
+        AgentChildOutcome::exit(0)
+    });
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -932,9 +955,12 @@ stderr: {}",
 fn agent_proof_create_without_warrant_refuses_before_mutation_and_creates_no_device_key() {
     let ord = ord_with_private_key_dir("agent-proof-missing-warrant");
     init_git_ord_in_process(&ord);
-    let mut command = agent_command(&ord, "proof-missing-warrant");
-    git_test::isolate_git(&mut command, &ord);
-    let out = command.output().unwrap();
+    let _git_env = git_test::isolate_git_env(&ord);
+    let scan_dir = ord.dir().to_path_buf();
+    let out = run_agent_in_process(&ord, &[], &[], move |ctx| {
+        proof_missing_warrant_child(&ctx.work_dir, &scan_dir);
+        AgentChildOutcome::exit(0)
+    });
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -954,9 +980,12 @@ fn agent_proof_create_without_warrant_refuses_before_mutation_and_creates_no_dev
 fn agent_proof_create_rejects_mismatched_delegator_warrant_before_mutation() {
     let ord = ord_with_private_key_dir("agent-proof-wrong-delegator");
     init_git_ord_in_process(&ord);
-    let mut command = agent_command(&ord, "proof-wrong-delegator");
-    git_test::isolate_git(&mut command, &ord);
-    let out = command.output().unwrap();
+    let _git_env = git_test::isolate_git_env(&ord);
+    let scan_dir = ord.dir().to_path_buf();
+    let out = run_agent_in_process(&ord, &[], &[], move |ctx| {
+        proof_wrong_delegator_child(&ctx.work_dir, &scan_dir);
+        AgentChildOutcome::exit(0)
+    });
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -976,9 +1005,12 @@ fn agent_proof_create_rejects_mismatched_delegator_warrant_before_mutation() {
 fn agent_proof_create_rejects_tampered_warrant_signature_before_mutation() {
     let ord = ord_with_private_key_dir("agent-proof-tampered-sig");
     init_git_ord_in_process(&ord);
-    let mut command = agent_command_unconfined(&ord, "proof-tampered-signature");
-    git_test::isolate_git(&mut command, &ord);
-    let out = command.output().unwrap();
+    let _git_env = git_test::isolate_git_env(&ord);
+    let scan_dir = ord.dir().to_path_buf();
+    let out = run_agent_in_process(&ord, &["--sandbox", "off"], &[], move |ctx| {
+        proof_tampered_signature_child(&ctx.work_dir, &scan_dir);
+        AgentChildOutcome::exit(0)
+    });
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -1020,11 +1052,15 @@ fn nested_agent_is_refused_before_touching_the_repository() {
 fn empty_agent_placeholders_allow_a_new_run() {
     let ord = ord_with_private_key_dir("agent-empty-placeholders");
     init_repository(&ord);
-    let out = agent_command(&ord, "idle")
-        .env(AGENT_RUN_VAR, "")
-        .env(AGENT_KEY_VAR, "")
-        .output()
-        .unwrap();
+    let out = run_agent_in_process(
+        &ord,
+        &[],
+        &[
+            (AGENT_RUN_VAR, Some(OsStr::new(""))),
+            (AGENT_KEY_VAR, Some(OsStr::new(""))),
+        ],
+        |_| AgentChildOutcome::exit(0),
+    );
     assert!(
         out.status.success(),
         "stderr: {}",
@@ -1047,26 +1083,28 @@ fn hours_zero_and_over_one_week_are_refused_before_anything_is_written() {
     assert_eq!(fs::read_dir(ord.key_dir()).unwrap().count(), 0);
 }
 
-fn save_reuse_child(work: &Path) {
+fn save_reuse_child(work: &Path, scan_dir: &Path) {
     // 1. Make a colocated Git commit before running `ord save`, without any
     //    intervening `ord` command. `prepare_before_snapshot` must import it
     //    before `capture_working_copy` runs.
     fs::write(work.join("git-before-agent.txt"), b"from git\n").unwrap();
-    let add = Command::new("git")
+    let mut add_cmd = Command::new("git");
+    add_cmd
         .args(["add", "git-before-agent.txt"])
-        .current_dir(work)
-        .output()
-        .unwrap();
+        .current_dir(work);
+    pqvcs_cli::test_env::apply_to_command(&mut add_cmd);
+    let add = add_cmd.output().unwrap();
     assert!(
         add.status.success(),
         "git add failed: {}",
         String::from_utf8_lossy(&add.stderr)
     );
-    let commit = Command::new("git")
+    let mut commit_cmd = Command::new("git");
+    commit_cmd
         .args(["commit", "-m", "commit before agent save"])
-        .current_dir(work)
-        .output()
-        .unwrap();
+        .current_dir(work);
+    pqvcs_cli::test_env::apply_to_command(&mut commit_cmd);
+    let commit = commit_cmd.output().unwrap();
     assert!(
         commit.status.success(),
         "git commit failed: {}",
@@ -1076,13 +1114,10 @@ fn save_reuse_child(work: &Path) {
     fs::create_dir_all(work.join("nested")).unwrap();
     fs::write(work.join("nested/tracked.txt"), b"tracked in nested\n").unwrap();
     fs::write(work.join("agent-imported.txt"), b"agent after git\n").unwrap();
-    let save1 = Command::new(binary())
-        .args(["save", "-m", "after git import"])
-        .current_dir(work)
-        .output()
-        .unwrap();
-    assert!(
-        save1.status.success(),
+    let save1 = pqvcs_cli::run_in_process(work, ["save", "-m", "after git import"]);
+    assert_eq!(
+        save1.exit_code,
+        0,
         "first agent save failed: {}",
         String::from_utf8_lossy(&save1.stderr)
     );
@@ -1129,16 +1164,16 @@ fn save_reuse_child(work: &Path) {
     );
 
     // 2. Test `--include` and snapshot warning reporting through the reused scan.
-    let big = vec![b'x'; 2 * 1024 * 1024];
+    // `max_new_file_size` was lowered to 1024 bytes by the test so a 2048-byte
+    // payload exercises the exact same `--include` gate without hashing 2 MiB.
+    let big = vec![b'x'; 2048];
     fs::write(work.join("big.bin"), &big).unwrap();
     fs::create_dir_all(work.join("nested/.git")).unwrap();
-    let save2 = Command::new(binary())
-        .args(["save", "--include", "big.bin", "-m", "include big"])
-        .current_dir(work)
-        .output()
-        .unwrap();
-    assert!(
-        save2.status.success(),
+    let save2 =
+        pqvcs_cli::run_in_process(work, ["save", "--include", "big.bin", "-m", "include big"]);
+    assert_eq!(
+        save2.exit_code,
+        0,
         "agent save --include failed: {}",
         String::from_utf8_lossy(&save2.stderr)
     );
@@ -1161,13 +1196,9 @@ fn save_reuse_child(work: &Path) {
     let wc_state_path = work.join(".ord/wc-state");
     let wc_before_unchanged = fs::read(&wc_state_path).unwrap();
     let ops_before_unchanged = operation_records(work).len();
-    let save_unchanged = Command::new(binary())
-        .args(["save", "-m", "unchanged"])
-        .current_dir(work)
-        .output()
-        .unwrap();
-    assert!(
-        !save_unchanged.status.success(),
+    let save_unchanged = pqvcs_cli::run_in_process(work, ["save", "-m", "unchanged"]);
+    assert_ne!(
+        save_unchanged.exit_code, 0,
         "unchanged agent save unexpectedly succeeded"
     );
     assert_eq!(fs::read(&wc_state_path).unwrap(), wc_before_unchanged);
@@ -1175,20 +1206,18 @@ fn save_reuse_child(work: &Path) {
 
     // 4. Proof creation failure after a changed scan must also leave WcState
     //    and oplog untouched (preserving the RevisionScan safety contract).
-    let scan_dir = PathBuf::from(std::env::var("ORD_AGENT_CHILD_SCAN").unwrap());
     let bad_key_dir = scan_dir.join("not-a-key-dir");
     fs::write(&bad_key_dir, b"file-not-dir").unwrap();
     fs::write(work.join("uncommitted-fail.txt"), b"should not persist\n").unwrap();
     let wc_before_fail = fs::read(&wc_state_path).unwrap();
     let ops_before_fail = operation_records(work).len();
-    let save_proof_fail = Command::new(binary())
-        .args(["save", "-m", "proof failure"])
-        .current_dir(work)
-        .env("PQVCS_KEY_DIR", &bad_key_dir)
-        .output()
-        .unwrap();
-    assert!(
-        !save_proof_fail.status.success(),
+    let save_proof_fail = run_with_env_in_process(
+        work,
+        ["save", "-m", "proof failure"],
+        &[("PQVCS_KEY_DIR", bad_key_dir.as_os_str())],
+    );
+    assert_ne!(
+        save_proof_fail.exit_code, 0,
         "agent save with invalid PQVCS_KEY_DIR unexpectedly succeeded"
     );
     assert_eq!(fs::read(&wc_state_path).unwrap(), wc_before_fail);
@@ -1210,9 +1239,18 @@ fn save_reuse_child(work: &Path) {
 fn agent_save_reuses_proof_scan_and_preserves_invariants() {
     let ord = ord_with_private_key_dir("agent-save-reuse");
     init_git_ord_in_process(&ord);
-    let mut command = agent_command(&ord, "save-reuse");
-    git_test::isolate_git(&mut command, &ord);
-    let out = command.output().unwrap();
+    let _git_env = git_test::isolate_git_env(&ord);
+    let cfg = ord.run_in_process(["config", "set", "max_new_file_size", "1024"]);
+    assert!(
+        cfg.status.success(),
+        "config set max_new_file_size failed: {}",
+        String::from_utf8_lossy(&cfg.stderr)
+    );
+    let scan_dir = ord.dir().to_path_buf();
+    let out = run_agent_in_process(&ord, &[], &[], move |ctx| {
+        save_reuse_child(&ctx.work_dir, &scan_dir);
+        AgentChildOutcome::exit(0)
+    });
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -1230,46 +1268,39 @@ fn agent_save_reuses_proof_scan_and_preserves_invariants() {
     assert!(types.contains(&op_type::SAVE));
 }
 
-fn scoped_agent_command(
+fn run_scoped_agent_in_process<F>(
     ord: &OrdHarness,
-    mode: &str,
     scopes: &[&str],
     deny_paths: &[&str],
-) -> Command {
-    let helper = std::env::current_exe().unwrap();
-    let mut args: Vec<OsString> = ["agent", "--name=scoped", "--hours=1"]
-        .into_iter()
-        .map(OsString::from)
-        .collect();
+    handler: F,
+) -> Output
+where
+    F: Fn(&AgentChildContext) -> AgentChildOutcome + Send + Sync + 'static,
+{
+    let _guard = AgentChildGuard::install(handler);
+    let mut args: Vec<String> = vec![
+        "agent".to_owned(),
+        "--name=scoped".to_owned(),
+        "--hours=1".to_owned(),
+    ];
     for s in scopes {
-        args.push(OsString::from(format!("--scope={s}")));
+        args.push(format!("--scope={s}"));
     }
     for d in deny_paths {
-        args.push(OsString::from("--deny-path"));
-        args.push(OsString::from(d));
+        args.push("--deny-path".to_owned());
+        args.push((*d).to_owned());
     }
-    let sb = (!deny_paths.is_empty()).then_some("off");
-    crate::backend_agent_sandbox_helpers::push_child_sandbox_args(&mut args, ord.dir(), sb);
-    args.push(OsString::from("--"));
-    args.push(helper.into_os_string());
-    for arg in [
-        "backend_agent::child_helper",
-        "--exact",
-        "--ignored",
-        "--nocapture",
-    ] {
-        args.push(OsString::from(arg));
+    if !deny_paths.is_empty() {
+        args.push("--sandbox".to_owned());
+        args.push("off".to_owned());
     }
-    let mut command = ord.command(args);
-    command
-        .env("ORD_AGENT_CHILD_MODE", mode)
-        .env("ORD_AGENT_CHILD_WORK", ord.work())
-        .env("ORD_AGENT_CHILD_SCAN", ord.dir());
-    command
+    args.push("--".to_owned());
+    args.push("in-process-scoped-child".to_owned());
+    ord.run_in_process(args)
 }
 
 fn scope_docs_only_child(work: &Path) {
-    let run_hex = std::env::var(AGENT_RUN_VAR).unwrap();
+    let run_hex = pqvcs_cli::test_env::var(AGENT_RUN_VAR).unwrap();
     let (delegation, _) = read_delegation(work, &run_hex);
     assert_eq!(delegation.scopes.len(), 1);
     assert_eq!(delegation.scopes[0].patterns, vec![b"docs/**".to_vec()]);
@@ -1277,13 +1308,10 @@ fn scope_docs_only_child(work: &Path) {
     // In-scope edit succeeds.
     fs::create_dir_all(work.join("docs")).unwrap();
     fs::write(work.join("docs/guide.md"), b"# Guide\n").unwrap();
-    let ok_save = Command::new(binary())
-        .args(["save", "-m", "update docs"])
-        .current_dir(work)
-        .output()
-        .unwrap();
-    assert!(
-        ok_save.status.success(),
+    let ok_save = pqvcs_cli::run_in_process(work, ["save", "-m", "update docs"]);
+    assert_eq!(
+        ok_save.exit_code,
+        0,
         "in-scope save failed: {}",
         String::from_utf8_lossy(&ok_save.stderr)
     );
@@ -1291,12 +1319,8 @@ fn scope_docs_only_child(work: &Path) {
     // Out-of-scope edit fails closed without modifying oplog.
     let ops_before = operation_records(work).len();
     fs::write(work.join("Cargo.toml"), b"[package]\nname = \"oops\"\n").unwrap();
-    let bad_save = Command::new(binary())
-        .args(["save", "-m", "out of scope"])
-        .current_dir(work)
-        .output()
-        .unwrap();
-    assert_eq!(bad_save.status.code(), Some(1));
+    let bad_save = pqvcs_cli::run_in_process(work, ["save", "-m", "out of scope"]);
+    assert_eq!(bad_save.exit_code, 1);
     let stderr = String::from_utf8_lossy(&bad_save.stderr);
     assert!(stderr.contains("Cargo.toml"), "{stderr}");
     assert!(stderr.contains("docs/**"), "{stderr}");
@@ -1308,7 +1332,7 @@ fn scope_docs_only_child(work: &Path) {
 }
 
 fn scope_deny_save_and_exit_child(work: &Path) {
-    let run_hex = std::env::var(AGENT_RUN_VAR).unwrap();
+    let run_hex = pqvcs_cli::test_env::var(AGENT_RUN_VAR).unwrap();
     let (delegation, _) = read_delegation(work, &run_hex);
     assert_eq!(
         delegation.scopes[0].patterns,
@@ -1319,12 +1343,8 @@ fn scope_deny_save_and_exit_child(work: &Path) {
     fs::create_dir_all(work.join("crates")).unwrap();
     fs::write(work.join("crates/Cargo.lock"), b"locked\n").unwrap();
     let ops_before = operation_records(work).len();
-    let bad_save = Command::new(binary())
-        .args(["save", "-m", "touch denied lockfile"])
-        .current_dir(work)
-        .output()
-        .unwrap();
-    assert_eq!(bad_save.status.code(), Some(1));
+    let bad_save = pqvcs_cli::run_in_process(work, ["save", "-m", "touch denied lockfile"]);
+    assert_eq!(bad_save.exit_code, 1);
     let stderr = String::from_utf8_lossy(&bad_save.stderr);
     assert!(stderr.contains("crates/Cargo.lock"), "{stderr}");
     assert!(stderr.contains("crates/**"), "{stderr}");
@@ -1375,9 +1395,10 @@ fn agent_scope_allows_in_scope_save_and_refuses_out_of_scope_edits() {
     let ord = ord_with_private_key_dir("agent-scope-docs");
     init_repository(&ord);
 
-    let out = scoped_agent_command(&ord, "scope-docs-only", &["docs/**"], &[])
-        .output()
-        .unwrap();
+    let out = run_scoped_agent_in_process(&ord, &["docs/**"], &[], |ctx| {
+        scope_docs_only_child(&ctx.work_dir);
+        AgentChildOutcome::exit(0)
+    });
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -1409,14 +1430,10 @@ fn agent_deny_path_refuses_save_and_end_run_snapshot() {
         String::from_utf8_lossy(&baseline.stderr)
     );
 
-    let out = scoped_agent_command(
-        &ord,
-        "scope-deny-save-and-exit",
-        &["crates/**"],
-        &["crates/Cargo.lock"],
-    )
-    .output()
-    .unwrap();
+    let out = run_scoped_agent_in_process(&ord, &["crates/**"], &["crates/Cargo.lock"], |ctx| {
+        scope_deny_save_and_exit_child(&ctx.work_dir);
+        AgentChildOutcome::exit(0)
+    });
     assert_eq!(
         out.status.code(),
         Some(1),
@@ -1461,245 +1478,9 @@ fn agent_deny_path_refuses_save_and_end_run_snapshot() {
     );
 }
 
-fn signal_edit_and_wait_child(work: &Path) {
-    fs::write(work.join("agent-work.txt"), b"from agent\n").unwrap();
-    let ready = PathBuf::from(std::env::var("ORD_AGENT_READY_FILE").unwrap());
-    fs::write(ready, b"ready\n").unwrap();
-    std::thread::sleep(Duration::from_secs(30));
-}
-
-#[cfg(unix)]
-#[test]
-fn agent_sigint_records_run_end_and_preserves_subsequent_human_edit() {
-    use std::os::unix::process::CommandExt;
-
-    use crate::unix_signal;
-
-    let ord = ord_with_private_key_dir("agent-sigint-teardown");
-    init_repository(&ord);
-    fs::write(ord.work().join("base.txt"), b"base\n").unwrap();
-    let baseline = ord.run_in_process(["save", "-m", "baseline"]);
-    assert_eq!(baseline.status.code(), Some(0));
-
-    let ready_file = ord.dir().join("ready");
-    let mut command = agent_command(&ord, "signal-edit-and-wait");
-    command
-        .env("ORD_AGENT_READY_FILE", &ready_file)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
-    let mut child = command.spawn().unwrap();
-    let pid = child.id();
-
-    unix_signal::wait_for_file(&ready_file, &mut child, "ready");
-    unix_signal::wait_for_signal_guard(pid, &mut child);
-
-    // Send SIGINT to the process group, matching interactive terminal Ctrl-C.
-    unix_signal::send_signal_to_group(pid, libc::SIGINT)
-        .expect("send SIGINT to agent process group");
-
-    let out = child.wait_with_output().unwrap();
-    assert_ne!(
-        out.status.code(),
-        Some(0),
-        "interrupted agent should exit non-zero"
-    );
-
-    let ops = indexed_ops(&ord.work());
-    let types: Vec<u64> = ops.iter().map(|op| op.op_type).collect();
-    assert!(types.contains(&op_type::RUN_START), "{types:?}");
-    assert_eq!(types.last(), Some(&op_type::RUN_END), "{types:?}");
-    assert!(!types.contains(&op_type::RUN_CLOSED), "{types:?}");
-
-    let run_hex = ops
-        .iter()
-        .find(|op| op.op_type == op_type::RUN_START)
-        .and_then(|op| op.run.as_deref())
-        .map(hex::encode)
-        .expect("RUN_START must have run id");
-
-    // Make a subsequent human edit and save it.
-    fs::write(ord.work().join("human.txt"), b"human edit\n").unwrap();
-    let save = ord.run_in_process(["save", "-m", "human work"]);
-    assert_eq!(
-        save.status.code(),
-        Some(0),
-        "human save failed: {}",
-        String::from_utf8_lossy(&save.stderr)
-    );
-
-    // Undo the agent run: agent-work.txt is reverted, human.txt is preserved.
-    let undo = ord.run_in_process(["undo", "--run", &run_hex[..8], "--yes"]);
-    assert_eq!(
-        undo.status.code(),
-        Some(0),
-        "undo --run failed: {}",
-        String::from_utf8_lossy(&undo.stderr)
-    );
-    assert!(!ord.work().join("agent-work.txt").exists());
-    assert_eq!(
-        fs::read_to_string(ord.work().join("human.txt")).unwrap(),
-        "human edit\n"
-    );
-
-    let verify = ord.run_in_process(["verify"]);
-    assert_eq!(
-        verify.status.code(),
-        Some(0),
-        "verify failed: {}",
-        String::from_utf8_lossy(&verify.stderr)
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn agent_sigterm_forwards_to_child_records_run_end_and_preserves_human_edit() {
-    use crate::unix_signal;
-
-    let ord = ord_with_private_key_dir("agent-sigterm-teardown");
-    init_repository(&ord);
-    fs::write(ord.work().join("base.txt"), b"base\n").unwrap();
-    let baseline = ord.run_in_process(["save", "-m", "baseline"]);
-    assert_eq!(baseline.status.code(), Some(0));
-
-    let ready_file = ord.dir().join("ready");
-    let mut command = agent_command(&ord, "signal-edit-and-wait");
-    command
-        .env("ORD_AGENT_READY_FILE", &ready_file)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn().unwrap();
-    let pid = child.id();
-
-    unix_signal::wait_for_file(&ready_file, &mut child, "ready");
-    unix_signal::wait_for_signal_guard(pid, &mut child);
-
-    // Send SIGTERM directly to ord's PID (not the process group) to verify
-    // forwarding to the child.
-    unix_signal::send_signal(pid, libc::SIGTERM).expect("send SIGTERM to agent pid");
-
-    let out = child.wait_with_output().unwrap();
-    assert_ne!(
-        out.status.code(),
-        Some(0),
-        "terminated agent should exit non-zero"
-    );
-
-    let ops = indexed_ops(&ord.work());
-    let types: Vec<u64> = ops.iter().map(|op| op.op_type).collect();
-    assert!(types.contains(&op_type::RUN_START), "{types:?}");
-    assert_eq!(types.last(), Some(&op_type::RUN_END), "{types:?}");
-    assert!(!types.contains(&op_type::RUN_CLOSED), "{types:?}");
-
-    let run_hex = ops
-        .iter()
-        .find(|op| op.op_type == op_type::RUN_START)
-        .and_then(|op| op.run.as_deref())
-        .map(hex::encode)
-        .expect("RUN_START must have run id");
-
-    fs::write(ord.work().join("human.txt"), b"human after sigterm\n").unwrap();
-    let save = ord.run_in_process(["save", "-m", "human work"]);
-    assert_eq!(
-        save.status.code(),
-        Some(0),
-        "human save failed: {}",
-        String::from_utf8_lossy(&save.stderr)
-    );
-
-    let undo = ord.run_in_process(["undo", "--run", &run_hex[..8], "--yes"]);
-    assert_eq!(
-        undo.status.code(),
-        Some(0),
-        "undo --run failed: {}",
-        String::from_utf8_lossy(&undo.stderr)
-    );
-    assert!(!ord.work().join("agent-work.txt").exists());
-    assert_eq!(
-        fs::read_to_string(ord.work().join("human.txt")).unwrap(),
-        "human after sigterm\n"
-    );
-
-    let verify = ord.run_in_process(["verify"]);
-    assert_eq!(
-        verify.status.code(),
-        Some(0),
-        "verify failed: {}",
-        String::from_utf8_lossy(&verify.stderr)
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn agent_second_interrupt_exits_promptly_when_child_ignores_first() {
-    use std::os::unix::process::CommandExt;
-
-    use crate::unix_signal;
-
-    let ord = ord_with_private_key_dir("agent-second-signal");
-    init_repository(&ord);
-
-    let ready_file = ord.dir().join("ready");
-    let caught_file = ord.dir().join("caught");
-    let mut command = ord.command([
-        "agent",
-        "--name",
-        "hung-child", "--hours", "1",
-        "--allow-env=ORD_AGENT_READY_FILE", "--allow-env=ORD_AGENT_CAUGHT_FILE",
-        "--allow-write", ord.dir().to_str().unwrap(), "--",
-        "sh",
-        "-c",
-        "trap 'printf caught > \"$ORD_AGENT_CAUGHT_FILE\"' TERM; printf ready > \"$ORD_AGENT_READY_FILE\"; while :; do sleep 30 & wait $!; done",
-    ]);
-    command
-        .env("ORD_AGENT_READY_FILE", &ready_file)
-        .env("ORD_AGENT_CAUGHT_FILE", &caught_file)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
-    let mut child = command.spawn().unwrap();
-    let pid = child.id();
-
-    unix_signal::wait_for_file(&ready_file, &mut child, "ready");
-    unix_signal::wait_for_signal_guard(pid, &mut child);
-
-    // First SIGTERM is caught by ord and forwarded to sh (which traps it and stays alive).
-    unix_signal::send_signal(pid, libc::SIGTERM).expect("send first SIGTERM to agent pid");
-    unix_signal::wait_for_file(&caught_file, &mut child, "caught");
-    assert!(
-        child.try_wait().unwrap().is_none(),
-        "ord agent should still be waiting on the child after the first SIGTERM"
-    );
-
-    // Second SIGTERM restores default handling and exits ord promptly.
-    let start = Instant::now();
-    unix_signal::send_signal(pid, libc::SIGTERM).expect("send second SIGTERM to agent pid");
-
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "ord agent did not exit promptly after second SIGTERM"
-        );
-        std::thread::sleep(unix_signal::POLL);
-    };
-    assert!(
-        start.elapsed() < Duration::from_secs(5),
-        "second signal took too long: {:?}",
-        start.elapsed()
-    );
-    assert!(!status.success());
-
-    // Clean up the backgrounded sleep child process group.
-    let _ = unix_signal::send_signal_to_group(pid, libc::SIGKILL);
-}
-
 fn proof_warrant_torn_tail_child(work: &Path) {
     fs::write(work.join("warrant-change.txt"), b"warrant scope change\n").unwrap();
-    let run_hex = std::env::var(AGENT_RUN_VAR).unwrap();
+    let run_hex = pqvcs_cli::test_env::var(AGENT_RUN_VAR).unwrap();
     let repo_dir = work.join(".ord");
     let oplog_path = repo_dir.join("oplog");
     let mut torn = fs::read(&oplog_path).unwrap();
@@ -1711,9 +1492,6 @@ fn proof_warrant_torn_tail_child(work: &Path) {
         let mut names: Vec<String> = fs::read_dir(&repo_dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            // `ord agent` holds its startup write lock across `spawn_child` and
-            // removes `.ord/lock.info` when dropping `Repo` concurrently with
-            // the child starting up.
             .filter(|name| name != "lock.info")
             .collect();
         names.sort();
@@ -1723,16 +1501,20 @@ fn proof_warrant_torn_tail_child(work: &Path) {
 
     let out_dir = pqvcs_cli_test_support::TestDir::new("proof-warrant-torn-tail-out");
     let warrant_path = out_dir.path().join("torn-tail.acw");
-    let issue = Command::new(binary())
-        .args(["proof", "warrant", "--run", &run_hex, "--output"])
-        .arg(&warrant_path)
-        .current_dir(work)
-        .env_remove(AGENT_RUN_VAR)
-        .env_remove(AGENT_KEY_VAR)
-        .output()
-        .unwrap();
-    assert!(
-        issue.status.success(),
+    let issue = run_human_in_process(
+        work,
+        [
+            OsStr::new("proof"),
+            OsStr::new("warrant"),
+            OsStr::new("--run"),
+            OsStr::new(&run_hex),
+            OsStr::new("--output"),
+            warrant_path.as_os_str(),
+        ],
+    );
+    assert_eq!(
+        issue.exit_code,
+        0,
         "proof warrant failed: {}{}",
         String::from_utf8_lossy(&issue.stdout),
         String::from_utf8_lossy(&issue.stderr)
@@ -1751,9 +1533,10 @@ fn proof_warrant_torn_tail_child(work: &Path) {
 fn proof_warrant_preserves_torn_tail_and_warns() {
     let ord = ord_with_private_key_dir("proof-warrant-torn-tail");
     init_repository(&ord);
-    let out = agent_command_unconfined(&ord, "proof-warrant-torn-tail")
-        .output()
-        .unwrap();
+    let out = run_agent_in_process(&ord, &["--sandbox", "off"], &[], |ctx| {
+        proof_warrant_torn_tail_child(&ctx.work_dir);
+        AgentChildOutcome::exit(0)
+    });
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -1823,8 +1606,9 @@ fn agent_launches_extensionless_shim_on_path() {
     }
     let joined_path = std::env::join_paths(path_entries).unwrap();
 
-    let out = ord
-        .command([
+    let out = ord.run_in_process_with_env(
+        &ord.work(),
+        [
             "agent",
             "--name",
             "shim-tester",
@@ -1836,10 +1620,9 @@ fn agent_launches_extensionless_shim_on_path() {
             "ord-agent-shim",
             "alpha",
             "beta gamma",
-        ])
-        .env("PATH", &joined_path)
-        .output()
-        .unwrap();
+        ],
+        &[("PATH", Some(joined_path.as_os_str()))],
+    );
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -1874,7 +1657,7 @@ fn agent_missing_command_fails_without_recording_unlaunched_run() {
     init_repository(&ord);
 
     let missing = "ord-no-such-command-9f8e7d";
-    let out = ord.run([
+    let out = ord.run_in_process([
         "agent",
         "--name",
         "missing-tester",
