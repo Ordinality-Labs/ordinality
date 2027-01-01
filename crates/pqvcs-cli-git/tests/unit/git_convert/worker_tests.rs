@@ -9,7 +9,9 @@ use super::{
 use crate::git_attributes::config;
 use pqvcs_cli_core::ops::test_support::{fixture, TestDir};
 use pqvcs_cli_core::repo::Repo;
-use pqvcs_cli_git::git::config::{AutoCrlf, Eol, GitConfig};
+#[cfg(unix)]
+use pqvcs_cli_git::git::config::GitConfig;
+use pqvcs_cli_git::git::config::{AutoCrlf, Eol};
 use pqvcs_cli_git::git::convert::AttributeScratch;
 #[cfg(unix)]
 use pqvcs_cli_git::git::convert::{
