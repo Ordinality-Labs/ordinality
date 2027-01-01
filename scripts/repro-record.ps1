@@ -19,6 +19,7 @@ param(
   [string]$PeSummaryOut,
   [string]$SignPeSummaryOut,
   [ValidateSet('release', 'release-dist')][string]$Profile = 'release-dist',
+  [ValidateSet('', 'x86_64-pc-windows-msvc', 'aarch64-pc-windows-msvc')][string]$Target = '',
   [string]$BinOutDir = '',
   [string]$Features = ''
 )
@@ -269,9 +270,12 @@ if ($Profile -eq 'release') {
 } else {
   $env:CARGO_PROFILE_RELEASE_DIST_CODEGEN_UNITS = '1'
 }
-# Pin MSVC link.exe so /Brepro builds and recorded vswhere linker_version stay
-# aligned despite the lld-link default in .cargo/config.toml.
-$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = 'link.exe'
+$hostTarget = (rustc -vV | Select-String '^host: (.+)$').Matches[0].Groups[1].Value
+$resolvedTarget = if ([string]::IsNullOrWhiteSpace($Target)) { $hostTarget } else { $Target }
+# Pin MSVC link.exe for the active Windows target so /Brepro builds and recorded
+# vswhere linker_version stay aligned despite the lld-link default in .cargo/config.toml.
+$linkerEnvVar = "CARGO_TARGET_$($resolvedTarget.ToUpperInvariant().Replace('-', '_'))_LINKER"
+Set-Item -Path "Env:$linkerEnvVar" -Value 'link.exe'
 $env:RUSTFLAGS = $flags
 $env:CFLAGS = $cFlags
 $env:CXXFLAGS = $cFlags
@@ -282,14 +286,20 @@ $env:CARGO_TARGET_DIR = Join-Path $Work 'target'
 
 Push-Location $Work
 try {
+  $targetArgs = @()
+  if (-not [string]::IsNullOrWhiteSpace($Target)) {
+    rustup target add $Target
+    if ($LASTEXITCODE -ne 0) { throw "rustup target add $Target failed" }
+    $targetArgs = @('--target', $Target)
+  }
   $featureArgs = @()
   if (-not [string]::IsNullOrWhiteSpace($Features)) {
     $featureArgs = @('--features', $Features)
   }
   if ($Profile -eq 'release') {
-    cargo build --release --locked -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign @featureArgs
+    cargo build --release --locked @targetArgs -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign @featureArgs
   } else {
-    cargo build --profile $Profile --locked -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign @featureArgs
+    cargo build --profile $Profile --locked @targetArgs -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign @featureArgs
   }
   if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
   $sha = { param($p) (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLowerInvariant() }
@@ -298,8 +308,13 @@ try {
   $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Include'
   $sdk = (Get-ChildItem $kits -Directory | Where-Object Name -Match '^10\.' | Sort-Object { [version]$_.Name } | Select-Object -Last 1).Name
   if (-not $linker -or -not $sdk) { throw 'could not determine MSVC or Windows SDK version' }
-  $ordExe = Join-Path $Work "target\$Profile\ord.exe"
-  $signExe = Join-Path $Work "target\$Profile\pqvcs-sign.exe"
+  $binDir = if ([string]::IsNullOrWhiteSpace($Target)) {
+    Join-Path $Work "target\$Profile"
+  } else {
+    Join-Path $Work "target\$Target\$Profile"
+  }
+  $ordExe = Join-Path $binDir 'ord.exe'
+  $signExe = Join-Path $binDir 'pqvcs-sign.exe'
   if (-not [string]::IsNullOrWhiteSpace($BinOutDir)) {
     $resolvedBinOutDir = [IO.Path]::GetFullPath($BinOutDir)
     New-Item -ItemType Directory -Force -Path $resolvedBinOutDir | Out-Null
@@ -312,7 +327,7 @@ try {
     "cargo_lock_sha256=$(& $sha 'Cargo.lock')",
     "rustc_version=$((rustc -Vv) -join ' ; ')",
     "cargo_version=$(cargo -V)",
-    "target=$((rustc -vV | Select-String '^host: (.+)$').Matches[0].Groups[1].Value)",
+    "target=$resolvedTarget",
     "linker_version=$linker",
     "sdk_version=$sdk",
     "source_date_epoch=$epoch",
