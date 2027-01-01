@@ -21,11 +21,11 @@ store-failure-output = true
 # never occupy the last runner slots alone.
 # Overrides are evaluated in order (first match wins).
 [[profile.default.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(export|import|index)|prop_roundtrip|prop_undo_run)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(agent|export|import|index)|prop_roundtrip|prop_undo_run)::/)'
 priority = 100
 
 [[profile.default.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(prop_git_(agent|drift|smudge|undo)|prop_verify)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(prop_git_(drift|smudge|undo)|prop_verify)::/)'
 priority = 95
 
 [[profile.default.overrides]]
@@ -83,11 +83,11 @@ slow-timeout = { period = "30s", terminate-after = 10, grace-period = "10s" }
 leak-timeout = "500ms"
 
 [[profile.ci.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(export|import|index)|prop_roundtrip|prop_undo_run)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(agent|export|import|index)|prop_roundtrip|prop_undo_run)::/)'
 priority = 100
 
 [[profile.ci.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(prop_git_(agent|drift|smudge|undo)|prop_verify)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(prop_git_(drift|smudge|undo)|prop_verify)::/)'
 priority = 95
 
 # Schedule M6 offline integration tests, slow pqvcs-server-sim tail modules,
@@ -167,7 +167,7 @@ inherits = "ci"
 # Promote late-finishing heavy property modules to top priority on Windows
 # shards so they start immediately instead of queueing behind shorter tests.
 [[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(prop_git_(agent|drift)|prop_no_escape|prop_roundtrip|prop_undo|prop_undo_run|prop_unmaterialized|prop_verify)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(prop_git_(agent|drift|smudge)|prop_no_escape|prop_roundtrip|prop_undo|prop_undo_run|prop_unmaterialized|prop_verify)::/)'
 priority = 100
 
 # Start heavy non-sharded Git import tests early in their assigned shard so
@@ -203,11 +203,11 @@ filter = 'package(=pqvcs-cli-rehearse) & test(/^rehearse::saved_tests::/)'
 priority = 80
 
 [[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli-inspect) & test(/^commands::(status::lfs_tests|log::git_tests)::/)'
+filter = 'package(=pqvcs-cli-inspect) & test(/^commands::(status::lfs_tests|log::git_tests|log::template::immutable_tests)::/)'
 priority = 80
 
 [[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli-wc) & test(/^wc::scan::replay::tests::/)'
+filter = 'package(=pqvcs-cli-wc) & test(/^wc::scan::tests::replay::/)'
 priority = 80
 
 [[profile.ci-windows-shard.overrides]]
@@ -227,7 +227,7 @@ filter = 'package(=pqvcs-cli) & test(/^(cli_daily_vcs|cli_gc(_[a-z0-9_]+)?|cli_g
 priority = 75
 
 [[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli-wc) & test(/^(wc::scan::tests::(parallel|syncfs_coalesce|dirfd_and_lookup)|wc::checkout::tests::windows_fast_path_tests)::/)'
+filter = 'package(=pqvcs-cli-wc) & test(/^(wc::scan::tests::(parallel|replay|syncfs_coalesce|dirfd_and_lookup)|wc::checkout::tests::windows_fast_path_tests)::/)'
 priority = 75
 
 [[profile.ci-windows-shard.overrides]]
@@ -277,7 +277,7 @@ filter = 'package(=pqvcs-hosted-service) & test(/^(unit::appliance_jwks_rotation
 priority = 75
 
 [[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(cli_bisect|cli_apply|cli_branch_tracking_undo|cli_fix|cli_bundle|cli_bundle_v2|cli::complete_resolve_fix_pr_tests)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(cli_bisect|cli_apply|cli_branch_tracking_undo|cli_checkout_tx_migration|cli_fix|cli_bundle|cli_bundle_v2|cli_revert|cli_shelve|cli::complete_resolve_fix_pr_tests)::/)'
 priority = 75
 
 [[profile.ci-windows-shard.overrides]]
@@ -294,6 +294,10 @@ priority = 75
 
 [[profile.ci-windows-shard.overrides]]
 filter = 'package(=pqvcs-bench) & test(/^output::tests::/)'
+priority = 75
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-cli-mutate) & test(/^commands::sparse::tests::/)'
 priority = 75
 
 # Bound concurrent subprocess-heavy non-property Git integration tests to three

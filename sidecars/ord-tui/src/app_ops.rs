@@ -465,9 +465,22 @@ impl App {
                 }
             }),
             Tab::Diff => self.selected_diff_file().map(|f| ("path", f.path.clone())),
-            Tab::Blame => self
-                .selected_blame_file()
-                .map(|path| ("path", path.to_owned())),
+            Tab::Blame => {
+                if self.focused_pane == crate::app::PaneFocus::Right {
+                    self.selected_blame_line().and_then(|line| {
+                        if !line.change_id.is_empty() {
+                            Some(("change ID", line.change_id.clone()))
+                        } else if !line.revision.is_empty() {
+                            Some(("revision", line.revision.clone()))
+                        } else {
+                            None
+                        }
+                    })
+                } else {
+                    self.selected_blame_file()
+                        .map(|path| ("path", path.to_owned()))
+                }
+            }
             Tab::Evolog => self.selected_evolog_entry().map(|e| {
                 if !e.change_id.is_empty() {
                     ("change ID", e.change_id.clone())
