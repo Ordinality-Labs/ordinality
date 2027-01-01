@@ -10,6 +10,8 @@ mod m7_protected_journey;
 mod m8_admission;
 mod m8_audit_cursor_reload;
 mod m8_billing_http_concurrency;
+mod m8_billing_http_pool;
+mod m8_billing_journal;
 mod m8_collaboration;
 mod m8_daemon_tls;
 mod m8_functional_acceptance;
