@@ -7,7 +7,7 @@ from pathlib import Path
 
 from scripts.ci_scope_graph import load_workspace_closures
 from scripts.automation.workflow_linker_hash_support import (
-    DRIFT_REFRESH_JOBS, STATIC_DRIFT_REFRESH_JOBS,
+    DRIFT_REFRESH_JOBS,
     assert_static_drift_refresh_duration_step, drift_refresh_threshold_suffix,
     static_drift_refresh_cache_clause, static_drift_refresh_prepare_clause,
 )
@@ -314,7 +314,7 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
                 main_prune_clause = f"github.event_name == 'push' && github.ref == 'refs/heads/main' && {AWS_LC_PREFIX_VALID_GUARD} && {cache_gate}"
                 if job_id in ("linux_static", "windows_static"):
                     main_prune_clause += f" && {static_full_scope_guard}"
-                main_prepare_clause = static_drift_refresh_prepare_clause(job_id, AWS_LC_PREFIX_VALID_GUARD) if job_id in STATIC_DRIFT_REFRESH_JOBS else main_prune_clause
+                main_prepare_clause = static_drift_refresh_prepare_clause(job_id, AWS_LC_PREFIX_VALID_GUARD) if job_id in DRIFT_REFRESH_JOBS else main_prune_clause
                 pr_prune_clause = (
                     "(github.event_name == 'pull_request' && "
                     "needs.scope.outputs.cache_pruning == 'true')"

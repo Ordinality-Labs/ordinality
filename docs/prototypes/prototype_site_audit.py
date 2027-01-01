@@ -176,6 +176,9 @@ def _validate_cli_v1_json_block(raw_text: str | None, label: str) -> list[str]:
     elif ok:
         if not isinstance(payload.get("data"), dict):
             errors.append(f"{label}: 'data' must be an object when ok is true")
+    elif payload.get("status") == "pending":
+        if payload.get("verified_offline") is not False:
+            errors.append(f"{label}: 'verified_offline' must be false when status is 'pending'")
     else:
         if not isinstance(payload.get("error"), dict):
             errors.append(f"{label}: 'error' must be an object when ok is false")
@@ -258,12 +261,21 @@ def audit_standalone_prototypes(
                     )
                 )
             elif file_name == "HowItWorks.html":
-                errors.extend(
-                    _validate_cli_v1_json_block(
-                        _extract_element_text_by_id(committed_text, "wf-proof-json"),
-                        "docs/prototypes/HowItWorks.html#wf-proof-json",
+                proof_json_raw = _extract_element_text_by_id(committed_text, "wf-proof-json")
+                if not proof_json_raw:
+                    errors.append(
+                        "docs/prototypes/HowItWorks.html#wf-proof-json: missing pending placeholder"
                     )
-                )
+                else:
+                    if "Pending offline verification" not in proof_json_raw:
+                        errors.append(
+                            "docs/prototypes/HowItWorks.html#wf-proof-json: must show pending offline verification placeholder"
+                        )
+                    compact = re.sub(r"\s+", "", proof_json_raw)
+                    if '"ok":true' in compact or '"accepted":true' in compact:
+                        errors.append(
+                            "docs/prototypes/HowItWorks.html#wf-proof-json: must not pre-render accepted verification JSON"
+                        )
 
     return errors
 

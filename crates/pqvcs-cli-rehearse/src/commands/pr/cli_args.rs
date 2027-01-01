@@ -221,6 +221,7 @@ impl clap::Args for PrCheckArgs {
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("require_trusted").long("require-trusted").help("Fail readiness (`blocked`) if any human signer or agent delegator in `base..head` is untrusted or revoked"));
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("fail_on_revoked").long("fail-on-revoked").help("Fail readiness (`blocked`) if any human signer or agent delegator in `base..head` is revoked"));
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("local_trust_only").long("local-trust-only").help("Evaluate only the repository-local trust store without loading the user-global key store"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("require_owners").long("require-owners").help("Fail readiness (`blocked`) if any changed path in `base..head` has no declared CODEOWNERS"));
         cmd
     }
 
@@ -249,6 +250,7 @@ impl clap::FromArgMatches for PrCheckArgs {
             require_trusted: pqvcs_cli_runtime::cli_args::take_flag(matches, "require_trusted"),
             fail_on_revoked: pqvcs_cli_runtime::cli_args::take_flag(matches, "fail_on_revoked"),
             local_trust_only: pqvcs_cli_runtime::cli_args::take_flag(matches, "local_trust_only"),
+            require_owners: pqvcs_cli_runtime::cli_args::take_flag(matches, "require_owners"),
         })
     }
 
@@ -480,6 +482,11 @@ impl clap::Args for PrCreateArgs {
                 .help("Request review from user(s) or team(s) (may be repeated)"),
         );
         cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("auto_reviewers")
+                .long("auto-reviewers")
+                .help("Automatically resolve per-branch reviewers from repository CODEOWNERS"),
+        );
+        cmd = cmd.arg(
             pqvcs_cli_runtime::cli_args::strings("assignees")
                 .short('a')
                 .long("assignee")
@@ -556,6 +563,7 @@ impl clap::FromArgMatches for PrCreateArgs {
             push: pqvcs_cli_runtime::cli_args::take_flag(matches, "push"),
             draft: pqvcs_cli_runtime::cli_args::take_flag(matches, "draft"),
             reviewers: pqvcs_cli_runtime::cli_args::take_vec(matches, "reviewers")?,
+            auto_reviewers: pqvcs_cli_runtime::cli_args::take_flag(matches, "auto_reviewers"),
             assignees: pqvcs_cli_runtime::cli_args::take_vec(matches, "assignees")?,
             labels: pqvcs_cli_runtime::cli_args::take_vec(matches, "labels")?,
             milestone: pqvcs_cli_runtime::cli_args::take_opt(matches, "milestone")?,
@@ -594,10 +602,18 @@ impl clap::Args for PrReviewArgs {
                 .help("Request changes on the request"),
         );
         cmd = cmd.arg(
-            pqvcs_cli_runtime::cli_args::flag("comment")
+            pqvcs_cli_runtime::cli_args::strings("comment")
                 .long("comment")
-                .conflicts_with_all(["approve", "request_changes"])
-                .help("Leave a review comment without approving or requesting changes"),
+                .value_name("PATH:LINE:BODY")
+                .num_args(0..=1)
+                .default_missing_value("")
+                .help("Add an inline review comment (`PATH:LINE:BODY`, repeatable) or leave a comment-only review when passed without a value"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("comments_file")
+                .long("comments-file")
+                .value_name("PATH")
+                .help("Read inline review comments from a JSON file (or `-` for stdin)"),
         );
         cmd = cmd.arg(
             pqvcs_cli_runtime::cli_args::string("body")
@@ -643,11 +659,23 @@ impl clap::FromArgMatches for PrReviewArgs {
     }
 
     fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        let raw_comments: Vec<String> = pqvcs_cli_runtime::cli_args::take_vec(matches, "comment")?;
+        let mut comment = false;
+        let mut comments = Vec::new();
+        for entry in raw_comments {
+            if entry.is_empty() {
+                comment = true;
+            } else {
+                comments.push(entry);
+            }
+        }
         Ok(Self {
             number: pqvcs_cli_runtime::cli_args::take_opt(matches, "number")?,
             approve: pqvcs_cli_runtime::cli_args::take_flag(matches, "approve"),
             request_changes: pqvcs_cli_runtime::cli_args::take_flag(matches, "request_changes"),
-            comment: pqvcs_cli_runtime::cli_args::take_flag(matches, "comment"),
+            comment,
+            comments,
+            comments_file: pqvcs_cli_runtime::cli_args::take_opt(matches, "comments_file")?,
             body: pqvcs_cli_runtime::cli_args::take_opt(matches, "body")?,
             path: pqvcs_cli_runtime::cli_args::take_opt(matches, "path")?,
             line: pqvcs_cli_runtime::cli_args::take_opt(matches, "line")?,

@@ -9,10 +9,10 @@ import unittest
 
 try:
     from scripts.automation.ci_scope_toolchain_contracts_test import CiScopeToolchainContractsMixin
-    from scripts.automation.workflow_linker_hash_support import DRIFT_REFRESH_JOBS, STATIC_DRIFT_REFRESH_JOBS, static_drift_refresh_cache_clause, static_drift_refresh_prepare_clause
+    from scripts.automation.workflow_linker_hash_support import DRIFT_REFRESH_JOBS, static_drift_refresh_cache_clause, static_drift_refresh_prepare_clause
 except ModuleNotFoundError:
     from ci_scope_toolchain_contracts_test import CiScopeToolchainContractsMixin
-    from workflow_linker_hash_support import DRIFT_REFRESH_JOBS, STATIC_DRIFT_REFRESH_JOBS, static_drift_refresh_cache_clause, static_drift_refresh_prepare_clause
+    from workflow_linker_hash_support import DRIFT_REFRESH_JOBS, static_drift_refresh_cache_clause, static_drift_refresh_prepare_clause
 
 from ci_scope_test_support import (
     BASH,
@@ -111,7 +111,7 @@ class CiScopeWorkflowContractsTest(
                 self.assertIsNotNone(prep_match, f"{job_name} missing Prepare target cache pruning")
                 assert prep_match is not None
                 self.assertIn(pr_clause, prep_match.group(1))
-                if job_name in STATIC_DRIFT_REFRESH_JOBS:
+                if job_name in DRIFT_REFRESH_JOBS:
                     self.assertIn(f"({static_drift_refresh_prepare_clause(job_name)}) || {pr_clause}", prep_match.group(1))
                 self.assertIn("--prepare", prep_match.group(1))
                 self.assertIn("CARGO_ACTIVE_UNITS_FILE=", prep_match.group(1))
