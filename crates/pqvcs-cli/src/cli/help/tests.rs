@@ -459,13 +459,13 @@ fn top_level_help_fast_path_honors_color_env_tty_and_run_in_process_parity() {
 
     use pqvcs_cli_core::env::EnvGuard;
 
-    #[cfg(not(windows))]
-    use super::TOP_LEVEL_SHORT_HELP_ANSI;
+    use super::top_level::resolve_top_level_help_with_vt;
     use super::{
         resolve_top_level_help, TopLevelHelpStream, TOP_LEVEL_ALL_HELP_ANSI,
         TOP_LEVEL_ALL_HELP_PLAIN, TOP_LEVEL_LONG_HELP_ANSI, TOP_LEVEL_LONG_HELP_PLAIN,
-        TOP_LEVEL_SHORT_HELP_PLAIN,
+        TOP_LEVEL_SHORT_HELP_ANSI, TOP_LEVEL_SHORT_HELP_PLAIN,
     };
+    use pqvcs_cli_runtime::VtEnableResult;
 
     let os = |items: &[&str]| -> Vec<OsString> { items.iter().map(OsString::from).collect() };
 
@@ -505,15 +505,26 @@ fn top_level_help_fast_path_honors_color_env_tty_and_run_in_process_parity() {
     .unwrap();
     assert_eq!(json_plain.text, TOP_LEVEL_SHORT_HELP_PLAIN);
 
-    // TTY enables ANSI on Unix unless suppressed by NO_COLOR, TERM=dumb, or --color=never.
-    #[cfg(not(windows))]
-    {
-        let tty_stdout = resolve_top_level_help(&os(&["ord", "-h"]), || true, || false).unwrap();
-        assert_eq!(tty_stdout.text, TOP_LEVEL_SHORT_HELP_ANSI);
+    // TTY enables ANSI when VT processing succeeds unless suppressed by env or flags.
+    let tty_stdout = resolve_top_level_help_with_vt(
+        &os(&["ord", "-h"]),
+        || true,
+        || false,
+        || VtEnableResult::Enabled,
+        || VtEnableResult::Failed,
+    )
+    .unwrap();
+    assert_eq!(tty_stdout.text, TOP_LEVEL_SHORT_HELP_ANSI);
 
-        let tty_stderr = resolve_top_level_help(&os(&["ord"]), || false, || true).unwrap();
-        assert_eq!(tty_stderr.text, TOP_LEVEL_SHORT_HELP_ANSI);
-    }
+    let tty_stderr = resolve_top_level_help_with_vt(
+        &os(&["ord"]),
+        || false,
+        || true,
+        || VtEnableResult::Failed,
+        || VtEnableResult::Enabled,
+    )
+    .unwrap();
+    assert_eq!(tty_stderr.text, TOP_LEVEL_SHORT_HELP_ANSI);
 
     env.set("NO_COLOR", "1");
     let no_color = resolve_top_level_help(&os(&["ord", "--help"]), || true, || true).unwrap();
@@ -654,3 +665,4 @@ pub(in crate::cli) fn assert_prerendered_top_level_help_parity() {
 }
 
 mod forge_parity;
+mod vt_parity;
