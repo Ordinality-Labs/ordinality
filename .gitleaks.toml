@@ -237,6 +237,13 @@ regexes = [
   '''^Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==$''',
 ]
 
+[[rules.allowlists]]
+description = "Allowlist historical synthetic prototype test key short_id literal in commit f241beaa"
+condition = "AND"
+commits = ["f241beaa1f8da8098bfa2b7db4fac83bc2cf1b16"]
+paths = ['''^docs/prototypes/test_prototype_json_envelope_audit\.py$''']
+regexes = ['''^8a1e4d90c3f2$''']
+
 [[rules]]
 id = "private-key"
 
