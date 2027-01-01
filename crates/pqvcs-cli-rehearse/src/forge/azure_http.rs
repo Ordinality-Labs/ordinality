@@ -401,32 +401,50 @@ pub(crate) fn review(
 ) -> Result<(), CliError> {
     target.validate()?;
     validate_pr_number(request.number)?;
-    let base = repo_api_base(target)?;
-    if let (Some(path), Some(line)) = (request.path.as_deref(), request.line) {
-        validate_review_path(path)?;
-        validate_line_number(line)?;
-        let body = request.body.as_deref().unwrap_or("");
-        let payload = inline_thread_payload(path, line, body);
-        let _ = ForgeHttpClient.post_json(
-            &format!("{base}/pullrequests/{}/threads?{API_VER}", request.number),
-            Some(auth),
-            &payload,
-            &[],
-            "azure-devops",
-        )?;
-        return Ok(());
+    let comments = request.resolved_comments();
+    for comment in &comments {
+        validate_review_path(&comment.path)?;
+        validate_line_number(comment.line)?;
     }
-    if let Some(body) = request.body.as_deref()
-        && !body.is_empty()
-    {
+    let base = repo_api_base(target)?;
+    let total = comments.len();
+    for (idx, comment) in comments.iter().enumerate() {
+        let payload = inline_thread_payload(&comment.path, comment.line, &comment.body);
+        ForgeHttpClient
+            .post_json(
+                &format!("{base}/pullrequests/{}/threads?{API_VER}", request.number),
+                Some(auth),
+                &payload,
+                &[],
+                "azure-devops",
+            )
+            .map_err(|err| {
+                super::with_partial_review_context(
+                    err,
+                    idx,
+                    total,
+                    &format!("posting inline comment {}", idx.saturating_add(1)),
+                )
+            })?;
+    }
+    if let Some(body) = request.summary_body() {
         let payload = top_level_thread_payload(body);
-        let _ = ForgeHttpClient.post_json(
-            &format!("{base}/pullrequests/{}/threads?{API_VER}", request.number),
-            Some(auth),
-            &payload,
-            &[],
-            "azure-devops",
-        )?;
+        ForgeHttpClient
+            .post_json(
+                &format!("{base}/pullrequests/{}/threads?{API_VER}", request.number),
+                Some(auth),
+                &payload,
+                &[],
+                "azure-devops",
+            )
+            .map_err(|err| {
+                super::with_partial_review_context(
+                    err,
+                    total,
+                    total,
+                    "posting review summary comment",
+                )
+            })?;
     }
     let vote = match request.action {
         ReviewAction::Approve => Some(10),
@@ -434,16 +452,20 @@ pub(crate) fn review(
         ReviewAction::Comment => None,
     };
     if let Some(v) = vote {
-        let _ = ForgeHttpClient.put_json(
-            &format!(
-                "{base}/pullrequests/{}/reviewers/me?{API_VER}",
-                request.number
-            ),
-            Some(auth),
-            &format!(r#"{{"vote":{v}}}"#),
-            &[],
-            "azure-devops",
-        )?;
+        ForgeHttpClient
+            .put_json(
+                &format!(
+                    "{base}/pullrequests/{}/reviewers/me?{API_VER}",
+                    request.number
+                ),
+                Some(auth),
+                &format!(r#"{{"vote":{v}}}"#),
+                &[],
+                "azure-devops",
+            )
+            .map_err(|err| {
+                super::with_partial_review_context(err, total, total, "submitting review verdict")
+            })?;
     }
     Ok(())
 }

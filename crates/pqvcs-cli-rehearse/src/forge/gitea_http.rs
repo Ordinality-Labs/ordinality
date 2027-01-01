@@ -366,15 +366,28 @@ pub(crate) fn review(
         ReviewAction::RequestChanges => "REQUEST_CHANGES",
         ReviewAction::Comment => "COMMENT",
     };
-    let body = request.body.as_deref().unwrap_or("");
-    let payload = if let (Some(path), Some(line)) = (request.path.as_deref(), request.line) {
-        validate_review_path(path)?;
-        validate_line_number(line)?;
+    let comments = request.resolved_comments();
+    for comment in &comments {
+        validate_review_path(&comment.path)?;
+        validate_line_number(comment.line)?;
+    }
+    let body = request.summary_body().unwrap_or("");
+    let payload = if !comments.is_empty() {
+        let comments_json: Vec<String> = comments
+            .iter()
+            .map(|c| {
+                format!(
+                    r#"{{"path":{},"new_position":{},"body":{}}}"#,
+                    json_escape(&c.path),
+                    c.line,
+                    json_escape(&c.body)
+                )
+            })
+            .collect();
         format!(
-            r#"{{"event":"{event}","body":{},"comments":[{{"path":{},"new_position":{line},"body":{}}}]}}"#,
+            r#"{{"event":"{event}","body":{},"comments":[{}]}}"#,
             json_escape(body),
-            json_escape(path),
-            json_escape(body)
+            comments_json.join(",")
         )
     } else {
         format!(r#"{{"event":"{event}","body":{}}}"#, json_escape(body))

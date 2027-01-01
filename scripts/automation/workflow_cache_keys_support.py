@@ -7,7 +7,7 @@ from pathlib import Path
 
 from scripts.ci_scope_graph import load_workspace_closures
 from scripts.automation.workflow_linker_hash_support import (
-    DRIFT_REFRESH_JOBS, STATIC_DRIFT_REFRESH_JOBS,
+    DRIFT_REFRESH_JOBS,
     assert_static_drift_refresh_duration_step, drift_refresh_threshold_suffix,
     static_drift_refresh_cache_clause, static_drift_refresh_prepare_clause,
 )
@@ -196,7 +196,7 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
         {"linux_e5", "linux_cli_smoke", "windows_pr_core_build", "windows_e5", "macos_pr_core_build", "linux_ord_mcp"} | visual_tools_jobs
     )
     expected_cache_key_prefix_jobs = {
-        "linux_build", "windows_build",
+        "linux_build", "windows_build", "macos_build",
         "windows_secondary_fault_build",
         "windows_secondary_no_default_build",
     }
@@ -300,8 +300,8 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
                 )
 
                 static_full_scope_guard = (
-                    "needs.scope.outputs.fault == 'true' && "
-                    "needs.scope.outputs.no_default == 'true'"
+                    "needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true'"
+                    + (" && needs.scope.outputs.doctest == 'true'" if job_id == "windows_static" else "")
                 )
                 if job_id in ("linux_static", "windows_static"):
                     test_case.assertIn(
@@ -314,7 +314,7 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
                 main_prune_clause = f"github.event_name == 'push' && github.ref == 'refs/heads/main' && {AWS_LC_PREFIX_VALID_GUARD} && {cache_gate}"
                 if job_id in ("linux_static", "windows_static"):
                     main_prune_clause += f" && {static_full_scope_guard}"
-                main_prepare_clause = static_drift_refresh_prepare_clause(job_id, AWS_LC_PREFIX_VALID_GUARD) if job_id in STATIC_DRIFT_REFRESH_JOBS else main_prune_clause
+                main_prepare_clause = static_drift_refresh_prepare_clause(job_id, AWS_LC_PREFIX_VALID_GUARD) if job_id in DRIFT_REFRESH_JOBS else main_prune_clause
                 pr_prune_clause = (
                     "(github.event_name == 'pull_request' && "
                     "needs.scope.outputs.cache_pruning == 'true')"

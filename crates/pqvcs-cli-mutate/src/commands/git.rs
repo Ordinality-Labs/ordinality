@@ -16,11 +16,13 @@ use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::CliError;
 
+mod checked;
 mod clone_pull;
 pub(crate) mod monorepo_sync;
 mod pull_stack;
 mod remote;
 mod setup_signing;
+use checked::{find_checked_git, find_checked_git_with_config};
 use clone_pull::validate_git_arg;
 pub use clone_pull::{CloneArgs, PullArgs};
 use format::{format_fetch_summary, format_push_dry_run, format_push_summary, format_sync_summary};
@@ -270,26 +272,6 @@ fn sync(args: &SyncArgs, ctx: &RunContext) -> Result<(), CliError> {
     super::save::write_stdout(ctx, &output)
 }
 
-fn find_checked_git(repo: &Repo, command: &str) -> Result<Git, CliError> {
-    if repo.lock_mode() == LockMode::Read {
-        return match crate::git::config::find_and_read_read_only(repo)? {
-            crate::git::config::FoundGitConfig::Ready(git, _cfg) => Ok(git),
-            crate::git::config::FoundGitConfig::Unavailable(reason) => Err(CliError::Git {
-                command: command.to_owned(),
-                status: None,
-                stderr: reason.0.to_owned(),
-            }),
-        };
-    }
-    let git = Git::find(repo.root()).map_err(|reason| CliError::Git {
-        command: command.to_owned(),
-        status: None,
-        stderr: reason.0.to_owned(),
-    })?;
-    let _ = crate::git::config::read(&git, repo)?;
-    Ok(git)
-}
-
 fn fetch(args: &FetchArgs, ctx: &RunContext, json_cmd: &str) -> Result<(), CliError> {
     if let Some(remote) = &args.remote {
         validate_git_arg(
@@ -398,23 +380,22 @@ fn collect_bidirectional_stack_branches(
         remote,
         remote_trunk.as_deref(),
     );
-    let ordered = super::integrate::discover_stack_branches(
+    let ordered = super::integrate::discover_stack_branches_in_repo(
+        repo,
         repo.store(),
         &view,
         active_wc,
         &trunk_revs,
         include_trunk,
         |name_bytes| {
-            if crate::git::drift::base_for_parked_branch(name_bytes).is_some() {
-                return true;
-            }
-            if !include_trunk
-                && let Ok(branch) = std::str::from_utf8(name_bytes)
-                && pqvcs_cli_git::git::remotes::is_excluded_trunk(branch, remote_trunk.as_deref())
-            {
-                return true;
-            }
-            false
+            crate::git::drift::base_for_parked_branch(name_bytes).is_some()
+                || (!include_trunk
+                    && std::str::from_utf8(name_bytes).is_ok_and(|branch| {
+                        pqvcs_cli_git::git::remotes::is_excluded_trunk(
+                            branch,
+                            remote_trunk.as_deref(),
+                        )
+                    }))
         },
     )?;
     pqvcs_cli_git::git::remotes::filter_pushable_stack_branches(repo, idx, git, remote, &ordered)

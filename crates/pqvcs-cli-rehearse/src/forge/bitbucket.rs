@@ -337,36 +337,73 @@ impl ForgeAdapter for BitbucketCloudAdapter {
     ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
+        let comments = request.resolved_comments();
+        for comment in &comments {
+            validate_review_path(&comment.path)?;
+            validate_line_number(comment.line)?;
+        }
         let auth = require_auth(ForgeKind::Bitbucket, Self::host(target))?;
         let base = Self::repo_base_url(target)?;
-        if let (Some(path), Some(line)) = (request.path.as_deref(), request.line) {
-            validate_review_path(path)?;
-            validate_line_number(line)?;
-            let body = request.body.as_deref().unwrap_or("");
+        let total = comments.len();
+        for (idx, comment) in comments.iter().enumerate() {
             let url = format!("{base}/pullrequests/{}/comments", request.number);
             let payload = format!(
-                r#"{{"content":{{"raw":{}}},"inline":{{"path":{},"to":{line}}}}}"#,
-                json_escape(body),
-                json_escape(path)
+                r#"{{"content":{{"raw":{}}},"inline":{{"path":{},"to":{}}}}}"#,
+                json_escape(&comment.body),
+                json_escape(&comment.path),
+                comment.line
             );
-            let _ = Self::client().post_json(&url, Some(&auth), &payload, &[], "bitbucket")?;
-            return Ok(());
+            Self::client()
+                .post_json(&url, Some(&auth), &payload, &[], "bitbucket")
+                .map_err(|err| {
+                    super::with_partial_review_context(
+                        err,
+                        idx,
+                        total,
+                        &format!("posting inline comment {}", idx.saturating_add(1)),
+                    )
+                })?;
         }
-        if let Some(body) = request.body.as_deref()
-            && !body.is_empty()
-        {
+        if let Some(body) = request.summary_body() {
             let url = format!("{base}/pullrequests/{}/comments", request.number);
             let payload = format!(r#"{{"content":{{"raw":{}}}}}"#, json_escape(body));
-            let _ = Self::client().post_json(&url, Some(&auth), &payload, &[], "bitbucket")?;
+            Self::client()
+                .post_json(&url, Some(&auth), &payload, &[], "bitbucket")
+                .map_err(|err| {
+                    super::with_partial_review_context(
+                        err,
+                        total,
+                        total,
+                        "posting review summary comment",
+                    )
+                })?;
         }
         match request.action {
             ReviewAction::Approve => {
                 let url = format!("{base}/pullrequests/{}/approve", request.number);
-                let _ = Self::client().post_json(&url, Some(&auth), "{}", &[], "bitbucket")?;
+                Self::client()
+                    .post_json(&url, Some(&auth), "{}", &[], "bitbucket")
+                    .map_err(|err| {
+                        super::with_partial_review_context(
+                            err,
+                            total,
+                            total,
+                            "submitting review verdict",
+                        )
+                    })?;
             }
             ReviewAction::RequestChanges => {
                 let url = format!("{base}/pullrequests/{}/request-changes", request.number);
-                let _ = Self::client().post_json(&url, Some(&auth), "{}", &[], "bitbucket")?;
+                Self::client()
+                    .post_json(&url, Some(&auth), "{}", &[], "bitbucket")
+                    .map_err(|err| {
+                        super::with_partial_review_context(
+                            err,
+                            total,
+                            total,
+                            "submitting review verdict",
+                        )
+                    })?;
             }
             ReviewAction::Comment => {}
         }

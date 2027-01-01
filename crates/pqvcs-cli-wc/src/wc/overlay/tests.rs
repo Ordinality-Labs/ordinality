@@ -14,10 +14,10 @@ use super::{
     ScanOverlayStore, StagedObject, READ_CACHE_MAX_OBJECT_BYTES, READ_CACHE_MAX_TOTAL_BYTES,
 };
 
-struct TempStoreDir(PathBuf);
+pub(super) struct TempStoreDir(pub(super) PathBuf);
 
 impl TempStoreDir {
-    fn new(label: &str) -> Self {
+    pub(super) fn new(label: &str) -> Self {
         let dir = pqvcs_cli_core::test_tmp::temp_root().join(format!(
             "pqvcs-overlay-{label}-{}",
             hex::encode(ChangeId::random().unwrap().0)
@@ -33,26 +33,32 @@ impl Drop for TempStoreDir {
     }
 }
 
-struct BatchSpyStore {
+pub(super) struct BatchSpyStore {
     inner: MemoryStore,
-    gets: Cell<usize>,
-    batch_gets: Cell<usize>,
-    batch_get_items: Cell<usize>,
-    single_puts: Cell<usize>,
-    batch_puts: Cell<usize>,
-    batch_items: Cell<usize>,
-    prepared_batch_puts: Cell<usize>,
-    prepared_batch_items: Cell<usize>,
-    hints: RefCell<Vec<(u64, u64)>>,
+    pub(super) gets: Cell<usize>,
+    pub(super) batch_gets: Cell<usize>,
+    pub(super) batch_get_items: Cell<usize>,
+    pub(super) single_contains: Cell<usize>,
+    pub(super) batch_contains: Cell<usize>,
+    pub(super) batch_contains_items: Cell<usize>,
+    pub(super) single_puts: Cell<usize>,
+    pub(super) batch_puts: Cell<usize>,
+    pub(super) batch_items: Cell<usize>,
+    pub(super) prepared_batch_puts: Cell<usize>,
+    pub(super) prepared_batch_items: Cell<usize>,
+    pub(super) hints: RefCell<Vec<(u64, u64)>>,
 }
 
 impl BatchSpyStore {
-    fn new(alg: HashAlgorithm) -> Self {
+    pub(super) fn new(alg: HashAlgorithm) -> Self {
         Self {
             inner: MemoryStore::new(alg),
             gets: Cell::new(0),
             batch_gets: Cell::new(0),
             batch_get_items: Cell::new(0),
+            single_contains: Cell::new(0),
+            batch_contains: Cell::new(0),
+            batch_contains_items: Cell::new(0),
             single_puts: Cell::new(0),
             batch_puts: Cell::new(0),
             batch_items: Cell::new(0),
@@ -82,7 +88,15 @@ impl ObjectStore for BatchSpyStore {
     }
 
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+        self.single_contains.set(self.single_contains.get() + 1);
         self.inner.contains(id)
+    }
+
+    fn contains_batch(&self, ids: &[&ObjectId]) -> Result<Vec<bool>, KernelError> {
+        self.batch_contains.set(self.batch_contains.get() + 1);
+        self.batch_contains_items
+            .set(self.batch_contains_items.get() + ids.len());
+        self.inner.contains_batch(ids)
     }
 
     fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
@@ -109,7 +123,7 @@ impl ObjectStore for BatchSpyStore {
     }
 }
 
-fn encoded_blob(data: &[u8]) -> Vec<u8> {
+pub(super) fn encoded_blob(data: &[u8]) -> Vec<u8> {
     Blob {
         content: data.to_vec(),
     }
@@ -117,7 +131,7 @@ fn encoded_blob(data: &[u8]) -> Vec<u8> {
     .unwrap()
 }
 
-fn encoded_chunk(data: &[u8]) -> Vec<u8> {
+pub(super) fn encoded_chunk(data: &[u8]) -> Vec<u8> {
     Chunk {
         content: data.to_vec(),
     }
@@ -447,9 +461,11 @@ fn read_cache_enforces_total_byte_cap() {
     assert!(cache.entries.len() < ids.len());
     drop(cache);
 
-    // The last object did not fit in the read cache, so reading it again hits backing.
+    // LRU eviction drops the oldest entry while keeping the newest entry cached.
     let gets_before = backing.gets.get();
     let _ = overlay.get(ids.last().unwrap()).unwrap();
+    assert_eq!(backing.gets.get(), gets_before);
+    let _ = overlay.get(&ids[0]).unwrap();
     assert_eq!(backing.gets.get(), gets_before + 1);
 }
 

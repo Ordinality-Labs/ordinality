@@ -75,7 +75,7 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
             assert "REFUSED" in warrant_check.text_content(), "Warrant check badge should say REFUSED"
 
             json_refused = page.locator("#proof-json-viewer").text_content()
-            assert '"WARRANT_SCOPE_VIOLATION"' in json_refused, "first_refusal missing WARRANT_SCOPE_VIOLATION"
+            assert '"ERR_ACW_SCOPE"' in json_refused, "first_refusal missing ERR_ACW_SCOPE"
             assert '"producer_status_claim": "refused"' in json_refused, "producer_status_claim should be refused"
 
             cli_text = page.locator("#cli-log-entries").text_content()
@@ -95,14 +95,15 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
             page.click('#proof-fault-simulator .fault-chip[data-fault="digest"]')
             page.click("#rerun-proof-verify-btn")
             assert page.locator("#proof-detail-verdict").text_content().strip() == "REFUSED (EXIT 1)"
-            assert '"SHA384_TREE_HASH_MISMATCH"' in page.locator("#proof-json-viewer").text_content()
+            assert '"ERR_PCC_DIGEST_MISMATCH"' in page.locator("#proof-json-viewer").text_content()
 
-            # 3. Fault Simulator: Missing parent object -> INCOMPLETE (EXIT 2)
+            # 3. Fault Simulator: Missing parent object -> INCOMPLETE (EXIT 3)
             page.click("#reset-faults-btn")
             page.click('#proof-fault-simulator .fault-chip[data-fault="parent"]')
             page.click("#rerun-proof-verify-btn")
             verdict_inc = page.locator("#proof-detail-verdict").text_content().strip()
-            assert verdict_inc == "INCOMPLETE (EXIT 2)", f"Expected INCOMPLETE (EXIT 2), got {verdict_inc}"
+            assert verdict_inc == "INCOMPLETE (EXIT 3)", f"Expected INCOMPLETE (EXIT 3), got {verdict_inc}"
+            assert "INCOMPLETE (exit 3)" in (page.locator("#cli-log-entries").text_content() or "")
             json_inc = page.locator("#proof-json-viewer").text_content()
             assert '"missing_dependencies"' in json_inc and '"obj_parent_4a91e0c"' in json_inc
             assert '"producer_status_claim": "incomplete"' in json_inc
@@ -117,7 +118,9 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
 
             scope_input.fill("src/billing/charge.rs")
             scope_res_out = page.locator("#scope-test-result").text_content().strip()
-            assert "OUT OF SCOPE" in scope_res_out, f"Expected OUT OF SCOPE, got: {scope_res_out}"
+            assert "OUT OF SCOPE" in scope_res_out and "ERR_ACW_SCOPE" in scope_res_out, (
+                f"Expected OUT OF SCOPE with ERR_ACW_SCOPE, got: {scope_res_out}"
+            )
             warrant_json_cls = (
                 page.locator('#proof-json-viewer .json-field-btn[data-json-key="warrant_scope"]').get_attribute("class")
                 or ""
@@ -143,14 +146,14 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
 
             page.click("#rerun-proof-verify-btn")
             assert page.locator("#proof-detail-verdict").text_content().strip() == "REFUSED (EXIT 1)"
-            assert '"UNTRUSTED_SIGNER_KEY"' in page.locator("#proof-json-viewer").text_content()
+            assert '"ERR_PCC_ACTION_SIGNATURE_INVALID"' in page.locator("#proof-json-viewer").text_content()
 
             # Switch to pcc_7c1b02e8 (also signed by agent-runner-04)
             page.click('#proof-bundles-list button[data-proof-id="pcc_7c1b02e8"]')
             assert page.locator("#proof-signer-trust-badge").text_content().strip() == "Untrusted"
             page.click("#rerun-proof-verify-btn")
             assert page.locator("#proof-detail-verdict").text_content().strip() == "REFUSED (EXIT 1)"
-            assert '"UNTRUSTED_SIGNER_KEY"' in page.locator("#proof-json-viewer").text_content()
+            assert '"ERR_PCC_ACTION_SIGNATURE_INVALID"' in page.locator("#proof-json-viewer").text_content()
 
             # Switch to pcc_1b049a12 (signed by human-local-4092, still trusted)
             page.click('#proof-bundles-list button[data-proof-id="pcc_1b049a12"]')
@@ -199,7 +202,7 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
             assert interactive_counts["checkButtons"] == 5, interactive_counts
             assert interactive_counts["jsonButtons"] >= 8, interactive_counts
 
-            # 9. Verify shared OrdCliBuilders preconditions (missing trust anchors, AcwNotYetValid, undo confirmation/NeedsYes)
+            # 9. Verify shared OrdCliBuilders preconditions (missing trust anchors, ERR_ACW_NOT_YET_VALID, undo confirmation_required)
             precondition_checks = page.evaluate(
                 """() => ({
                     pccMaxBytes: window.OrdCliBuilders.PCC_MAX_BYTES,
@@ -212,12 +215,15 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
             )
             assert precondition_checks["pccMaxBytes"] == 268435456, precondition_checks
             assert precondition_checks["missingAnchors"]["exitCode"] == 1
+            assert precondition_checks["missingAnchors"]["code"] == "ERR_PCC_ACTION_SIGNATURE_INVALID"
+            assert precondition_checks["missingAnchors"]["field"] == "authorization.signature"
             assert "trust anchors are required" in precondition_checks["missingAnchors"]["hint"]
             assert precondition_checks["missingEvalTime"]["exitCode"] == 1
-            assert precondition_checks["missingEvalTime"]["code"] == "AcwNotYetValid"
+            assert precondition_checks["missingEvalTime"]["code"] == "ERR_ACW_NOT_YET_VALID"
+            assert precondition_checks["missingEvalTime"]["field"] == "warrant.not_before"
             assert precondition_checks["undoHuman"]["requiresConfirmation"] is True
             assert precondition_checks["undoJsonNoYes"]["exitCode"] == 1
-            assert precondition_checks["undoJsonNoYes"]["code"] == "NeedsYes"
+            assert precondition_checks["undoJsonNoYes"]["code"] == "confirmation_required"
             assert precondition_checks["undoJsonWithYes"]["status"] == "execute"
 
             browser.close()

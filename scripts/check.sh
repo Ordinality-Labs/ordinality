@@ -4,14 +4,14 @@
 # in step. Usage (from anywhere):
 #   scripts/check.sh [--with-debuginfo] [--compile-only] [features]
 #   scripts/check.sh [--with-debuginfo] --worker <nextest args...>
-#   scripts/check.sh --ci-build --archive-file <path> [--packages <csv|workspace>] [--scope-e5 <true|false>] [--test-list-json <path>] [--firewall-graph-json <path>] [--active-units-file <path>] [features]
+#   scripts/check.sh --ci-build (--archive-file <path> | --binaries-metadata-json <path> --cargo-metadata-json <path>) [--packages <csv|workspace>] [--scope-e5 <true|false>] [--test-list-json <path>] [--firewall-graph-json <path>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-static [--scope-linux-rust <true|false>] [--scope-fault <true|false>] [--scope-no-default <true|false>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-doctests [features]
 #   scripts/check.sh --ci-lane <NoDefaultBackend|FaultInjection|ProductionRefusals|E5> [--archive-file <path>] [--test-list-json <path>] [--evidence-dir <dir>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-shard <1-N> [--ci-shard-count <N>] [--packages <csv|workspace>] [--archive-file <path>] [--test-list-json <path>] [--firewall-graph-json <path>] [--evidence-dir <dir>] [features]
 #
 #   features         extra Cargo features for pqvcs-kernel (for example "mldsa-context")
-#   --with-debuginfo opt back into line-tables-only debuginfo (overrides CI default debug=0; local runs inherit Cargo.toml)
+#   --with-debuginfo opt back into line-tables-only debuginfo and unstripped symbols (overrides default debug=0/strip=symbols)
 #   --worker         local static checks plus targeted tests, not full CI
 #   --ci-build       build the full workspace nextest archive at --archive-file, optional precomputed list at --test-list-json, optional precomputed firewall graph at --firewall-graph-json, and build the qualification and E5 adapters
 #   --ci-static      run Linux CI static checks, hosted-client unit tests, experiment-2 selftest, signing action tests, and cargo-deny
@@ -19,6 +19,8 @@
 #   --ci-lane        run a single Linux CI secondary lane (NoDefaultBackend, FaultInjection, ProductionRefusals, or E5)
 #   --ci-shard       run a Linux CI shard (1-N) of DefaultWorkspace using duration-weighted sharding (--ci-shard-count / ORD_LINUX_SHARD_COUNT, default 4)
 #   --archive-file   path to the nextest .tar.zst archive for --ci-build, --ci-shard, --ci-lane ProductionRefusals, or --ci-lane E5
+#   --binaries-metadata-json path to write `cargo nextest list --list-type binaries-only --message-format json` in --ci-build (direct-from-target packaging)
+#   --cargo-metadata-json    path to write `cargo metadata --format-version 1` in --ci-build (direct-from-target packaging)
 #   --test-list-json path to the precomputed nextest list JSON for --ci-build, --ci-shard, or --ci-lane ProductionRefusals
 #   --firewall-graph-json path to the precomputed Cargo.lock-bound firewall graph JSON for --ci-build or --ci-shard
 #   --evidence-dir   directory for serialized qualification lane evidence JSON files
@@ -48,6 +50,8 @@ ci_doctests=
 ci_lane=
 ci_shard=; ci_shard_count="${ORD_LINUX_SHARD_COUNT:-4}"; ci_shard_count_set=0
 archive_file=
+binaries_metadata_json=
+cargo_metadata_json=
 test_list_json=
 firewall_graph_json=
 evidence_dir=
@@ -126,6 +130,10 @@ else
                 val="${1#--archive-file=}"
                 if [[ -z "$val" ]]; then echo "--archive-file requires a path." >&2; exit 2; fi
                 archive_file="$(resolve_path "$val")"; shift ;;
+            --binaries-metadata-json) [[ $# -lt 2 || -z "${2:-}" ]] && { echo "--binaries-metadata-json requires a path." >&2; exit 2; }; binaries_metadata_json="$(resolve_path "$2")"; shift 2 ;;
+            --binaries-metadata-json=*) val="${1#--binaries-metadata-json=}"; [[ -z "$val" ]] && { echo "--binaries-metadata-json requires a path." >&2; exit 2; }; binaries_metadata_json="$(resolve_path "$val")"; shift ;;
+            --cargo-metadata-json) [[ $# -lt 2 || -z "${2:-}" ]] && { echo "--cargo-metadata-json requires a path." >&2; exit 2; }; cargo_metadata_json="$(resolve_path "$2")"; shift 2 ;;
+            --cargo-metadata-json=*) val="${1#--cargo-metadata-json=}"; [[ -z "$val" ]] && { echo "--cargo-metadata-json requires a path." >&2; exit 2; }; cargo_metadata_json="$(resolve_path "$val")"; shift ;;
             --refusals-archive-file) [[ $# -lt 2 || -z "${2:-}" ]] && { echo "--refusals-archive-file requires a path." >&2; exit 2; }; refusals_archive_file="$(resolve_path "$2")"; shift 2 ;;
             --refusals-archive-file=*) val="${1#--refusals-archive-file=}"; [[ -z "$val" ]] && { echo "--refusals-archive-file requires a path." >&2; exit 2; }; refusals_archive_file="$(resolve_path "$val")"; shift ;;
             --test-list-json) [[ $# -lt 2 || -z "${2:-}" ]] && { echo "--test-list-json requires a path." >&2; exit 2; }; test_list_json="$(resolve_path "$2")"; shift 2 ;;
@@ -259,8 +267,13 @@ if [[ -n "$firewall_graph_json" && -z "$ci_build" && -z "$ci_shard" ]]; then
     echo "--firewall-graph-json requires --ci-build or --ci-shard <1-N>." >&2
     exit 2
 fi
-if [[ -n "$ci_build" && -z "$archive_file" ]]; then
-    echo "--ci-build requires --archive-file <path>." >&2
+if [[ -n "$binaries_metadata_json" || -n "$cargo_metadata_json" ]]; then
+    if [[ -z "$ci_build" ]]; then echo "--binaries-metadata-json and --cargo-metadata-json require --ci-build." >&2; exit 2; fi
+    if [[ -z "$binaries_metadata_json" || -z "$cargo_metadata_json" ]]; then echo "--binaries-metadata-json and --cargo-metadata-json must be specified together." >&2; exit 2; fi
+    if [[ -n "$archive_file" ]]; then echo "--archive-file cannot be combined with --binaries-metadata-json / --cargo-metadata-json." >&2; exit 2; fi
+fi
+if [[ -n "$ci_build" && -z "$archive_file" && -z "$binaries_metadata_json" ]]; then
+    echo "--ci-build requires --archive-file <path> or --binaries-metadata-json <path> --cargo-metadata-json <path>." >&2
     exit 2
 fi
 if [[ "$ci_build_scope_e5_set" -eq 1 && -z "$ci_build" ]]; then echo "--scope-e5 requires --ci-build." >&2; exit 2; fi
@@ -309,6 +322,8 @@ fi
 if [[ -n "$with_debuginfo" ]]; then
     export CARGO_PROFILE_DEV_DEBUG="line-tables-only"
     export CARGO_PROFILE_TEST_DEBUG="line-tables-only"
+    export CARGO_PROFILE_DEV_STRIP="none"
+    export CARGO_PROFILE_TEST_STRIP="none"
 elif [[ -n "${CI:-}" ]]; then
     if [[ -z "${CARGO_PROFILE_DEV_DEBUG:-}" ]]; then
         export CARGO_PROFILE_DEV_DEBUG=0
@@ -329,7 +344,14 @@ fi
 check_sh_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check_sh"
 # shellcheck source=scripts/check_sh/helpers.sh
 . "$check_sh_dir/helpers.sh"
+if [[ ( "$ci_mode_count" -gt 0 || -n "${CI:-}" ) && ( -z "$ci_shard" || -z "$archive_file" ) ]]; then
+    restore_sparse_registry_config
+fi
+if [[ "$ci_mode_count" -gt 0 ]]; then
 # shellcheck source=scripts/check_sh/ci_modes.sh
 . "$check_sh_dir/ci_modes.sh"
+fi
+# shellcheck source=scripts/check_sh/worker.sh
+. "$check_sh_dir/worker.sh"
 # shellcheck source=scripts/check_sh/local_run.sh
 . "$check_sh_dir/local_run.sh"

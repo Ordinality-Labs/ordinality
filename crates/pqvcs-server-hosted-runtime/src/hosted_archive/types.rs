@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::OnceLock;
 
 use crate::hosted_scope::{
     validate_proof_scope as validate_hosted_proof_scope, ProofScopeValidationError,
@@ -171,6 +172,14 @@ pub struct ArchivePreview {
 
 /// Builds the deterministic pre-upload disclosure without mutating state.
 pub fn preview_proof_set(input: &ProofSetInput) -> Result<ArchivePreview, HostedArchiveError> {
+    preview_proof_set_and_bundle(input).map(|(preview, _)| preview)
+}
+
+/// Builds the deterministic pre-upload disclosure and returns the decoded
+/// change-proof bundle so callers can reuse it without re-decoding.
+pub fn preview_proof_set_and_bundle(
+    input: &ProofSetInput,
+) -> Result<(ArchivePreview, ChangeProofBundleIndex), HostedArchiveError> {
     validate_target(&input.target)?;
     validate_names_sorted(input)?;
     let mut source = SliceBundleBytes::new(&input.proof_bytes);
@@ -202,10 +211,13 @@ pub fn preview_proof_set(input: &ProofSetInput) -> Result<ArchivePreview, Hosted
     let aggregate_bytes = items.iter().try_fold(0_u64, |total, item| {
         checked_u64_add(total, item.byte_len, "archive request bytes")
     })?;
-    Ok(ArchivePreview {
-        items,
-        aggregate_bytes,
-    })
+    Ok((
+        ArchivePreview {
+            items,
+            aggregate_bytes,
+        },
+        bundle,
+    ))
 }
 
 /// Successful archive retention receipt.
@@ -434,6 +446,11 @@ pub struct ArchiveEntry {
     pub receipt: ArchiveReceipt,
     #[doc(hidden)]
     pub state: EntryState,
+    /// Verified SHA-384 object closure roots pinned at intake or lazily
+    /// populated on first verified read after snapshot restore. Never
+    /// serialized into snapshots or package wire encodings.
+    #[doc(hidden)]
+    pub closure_roots: OnceLock<BTreeSet<[u8; 48]>>,
 }
 
 #[derive(Debug, Clone)]

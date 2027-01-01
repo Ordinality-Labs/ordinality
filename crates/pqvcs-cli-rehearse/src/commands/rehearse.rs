@@ -52,7 +52,7 @@ pub struct PrArgs {
     pub number: u64,
     /// GitHub repository (`OWNER/REPO`). Optional: inferred from the colocated Git remote when omitted.
     pub github: Option<String>,
-    /// Optional overrides for GitHub, GitLab, Gitea, Forgejo, Azure DevOps, or self-hosted remotes.
+    /// Optional overrides for GitHub, GitLab, Gitea, Forgejo, Azure DevOps, Bitbucket Cloud, Bitbucket Data Center, or self-hosted remotes.
     pub overrides: ForgeOverrideArgs,
     /// Show only pull request metadata without fetching the unified diff.
     pub no_diff: bool,
@@ -67,8 +67,9 @@ pub struct InventoryArgs {
     /// opt-in read-only network call; it fetches nothing.
     pub github: Option<String>,
     /// Also list open pull/merge requests from the auto-detected Git remote
-    /// forge (`gh`, `glab`, `tea`, or `az` for GitHub, GitLab, Gitea, Forgejo,
-    /// or Azure DevOps; read-only, fetches nothing).
+    /// forge (`gh`, `glab`, `tea`, or `az`, or native HTTPS for GitHub, GitLab,
+    /// Gitea, Forgejo, Azure DevOps, Bitbucket Cloud, or Bitbucket Data Center;
+    /// read-only, fetches nothing).
     pub forge: bool,
     /// Override the Git remote used with `--forge`.
     pub remote: Option<String>,
@@ -345,7 +346,9 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
             limit: args.limit.clamp(1, MAX_LIMIT),
         },
         base: args.base.clone(),
-        cap_bytes: args.overlay_cap_mib.saturating_mul(1 << 20),
+        cap_bytes: crate::rehearse::capped::effective_cap_bytes(
+            args.overlay_cap_mib.saturating_mul(1 << 20),
+        ),
     };
     progress.phase("rehearsing pairwise merges...");
     let result = pairs::rehearse(&repo, &request)?;
@@ -406,7 +409,9 @@ fn plan(args: &PlanArgs, ctx: &RunContext) -> Result<(), CliError> {
                 limit: args.limit.clamp(1, MAX_LIMIT),
             },
             base: args.base.clone(),
-            cap_bytes: args.overlay_cap_mib.saturating_mul(1 << 20),
+            cap_bytes: crate::rehearse::capped::effective_cap_bytes(
+                args.overlay_cap_mib.saturating_mul(1 << 20),
+            ),
         },
         group_budget: GroupBudget {
             group_size: args.group_size,
@@ -480,7 +485,9 @@ fn package(args: &PackageArgs, ctx: &RunContext) -> Result<(), CliError> {
                     limit: args.limit.clamp(1, MAX_LIMIT),
                 },
                 base: args.base.clone(),
-                cap_bytes: args.overlay_cap_mib.saturating_mul(1 << 20),
+                cap_bytes: crate::rehearse::capped::effective_cap_bytes(
+                    args.overlay_cap_mib.saturating_mul(1 << 20),
+                ),
             },
             group_budget: GroupBudget {
                 group_size: args.group_size,

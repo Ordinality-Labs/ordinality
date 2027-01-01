@@ -132,15 +132,16 @@ pub struct DeviceKeyDirEnvStatus {
     /// Whether [`LEGACY_DEVICE_KEY_DIR_VAR`] (`PQVCS_KEY_DIR`) is set to a non-empty value.
     pub pqvcs_key_dir_set: bool,
 }
-/// Largest key file accepted. The longest current Secret_Key_Text is an
-/// interim composite key: 448 text bytes, or 450 with `\r\n`; the RFC-bound
-/// composite vector is 428 bytes with `\r\n`. The 512-byte cap accepts both
-/// with headroom while refusing arbitrary large reads.
+/// Largest key file accepted (512-byte cap with headroom over 450-byte Secret_Key_Text).
 pub const MAX_KEY_FILE_LEN: usize = 512;
+mod backup;
+#[cfg(test)]
+mod backup_tests;
 mod durability;
 mod platform;
 mod private_io;
 mod rotate;
+pub use backup::{RestoredKey, KEY_BACKUP_SCHEMA};
 pub use durability::durability_marker_name;
 pub use platform::{check_private, create_private};
 use private_io::check_private_dir;
@@ -153,7 +154,6 @@ use private_io::{
 };
 pub use private_io::{read_key_file, read_private_key_file};
 pub use rotate::RotatedKey;
-
 /// The Device_Key entry name for an algorithm binding (Requirement 7.5).
 pub fn device_entry_name(alg: SigAlgorithm) -> &'static str {
     match alg {
@@ -748,29 +748,28 @@ fn unsupported_rename_error(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::Unsupported
 }
 
-/// Test hook (unit tests only, never in a production build): exposes the
-/// unsupported-rename classifier so tests can pin the mapping.
 #[cfg(test)]
 pub(crate) fn unsupported_rename_error_for_test(error: &io::Error) -> bool {
     unsupported_rename_error(error)
 }
 
-/// Renames `from` to `to`, failing with `AlreadyExists` if `to` exists, in
-/// one atomic step.
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
 fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     use rustix::fs::{renameat_with, RenameFlags, CWD};
     renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE).map_err(io::Error::from)
 }
 
-/// No rename that refuses to replace is reachable without `unsafe` here:
-/// std's rename replaces on every platform, so this fails and changes
-/// nothing.
-// shortcut: on Windows `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`
-// would do, but calling it needs `unsafe` FFI; NTFS and ReFS have hard
-// links, so only FAT and exFAT volumes reach this. Upgrade if std gains a
-// no-replace rename.
-#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+#[cfg(windows)]
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    crate::windows_acl::rename_no_replace(from, to)
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    windows
+)))]
 fn rename_no_replace(_from: &Path, _to: &Path) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,

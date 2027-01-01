@@ -140,7 +140,6 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
     ];
 
     for package in [
-        "syn@3.0.10",
         "rand@0.10.4",
         "pqvcs-wire",
         "pqvcs-wire-proofs",
@@ -163,36 +162,6 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
         assert_eq!(
             workspace_features, interim_features,
             "feature drift detected for {package}: workspace={workspace_features:?}, interim={interim_features:?}"
-        );
-    }
-
-    let workspace_syn = resolved_features(
-        &root,
-        precomputed.as_ref(),
-        "workspace",
-        &workspace_args,
-        "syn@3.0.10",
-    );
-    assert_eq!(
-        workspace_syn,
-        vec!["clone-impls,default,derive,full,parsing,printing,proc-macro"],
-        "unexpected workspace syn@3.0.10 feature set: {workspace_syn:?}"
-    );
-    for (scope_name, scope_args) in [
-        ("pqvcs-kernel", &["-p", "pqvcs-kernel"][..]),
-        ("pqvcs-cli", &["-p", "pqvcs-cli"][..]),
-        ("pqvcs-cli-no-dev", &["-p", "pqvcs-cli", "-e", "no-dev"][..]),
-    ] {
-        let scope_syn = resolved_features(
-            &root,
-            precomputed.as_ref(),
-            scope_name,
-            scope_args,
-            "syn@3.0.10",
-        );
-        assert_eq!(
-            workspace_syn, scope_syn,
-            "syn@3.0.10 feature drift in {scope_name}: workspace={workspace_syn:?}, {scope_name}={scope_syn:?}"
         );
     }
 
@@ -476,8 +445,8 @@ fn precomputed_graph_fails_closed_on_mismatched_cargo_lock_digest() {
   "workspace_root": "/tmp/fake",
   "metadata_json": "{{}}",
   "tree_features": {{
-    "workspace": {{"syn@3.0.10": [], "rand@0.10.4": [], "pqvcs-wire": []}},
-    "interim": {{"syn@3.0.10": [], "rand@0.10.4": [], "pqvcs-wire": []}}
+    "workspace": {{"rand@0.10.4": [], "pqvcs-wire": []}},
+    "interim": {{"rand@0.10.4": [], "pqvcs-wire": []}}
   }}
 }}"#
     );

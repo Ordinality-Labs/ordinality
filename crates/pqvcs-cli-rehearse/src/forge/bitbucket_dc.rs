@@ -394,43 +394,80 @@ impl ForgeAdapter for BitbucketDataCenterAdapter {
     ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
+        let comments = request.resolved_comments();
+        for comment in &comments {
+            validate_review_path(&comment.path)?;
+            validate_line_number(comment.line)?;
+        }
         let host = Self::host(target)?;
         let auth = require_auth(ForgeKind::BitbucketDataCenter, host)?;
         let base = Self::repo_base_url(target)?;
-        if let (Some(path), Some(line)) = (request.path.as_deref(), request.line) {
-            validate_review_path(path)?;
-            validate_line_number(line)?;
-            let body = request.body.as_deref().unwrap_or("");
+        let total = comments.len();
+        for (idx, comment) in comments.iter().enumerate() {
             let url = format!("{base}/pull-requests/{}/comments", request.number);
             let payload = format!(
-                r#"{{"text":{},"anchor":{{"path":{},"line":{line},"lineType":"ADDED","fileType":"TO"}}}}"#,
-                json_escape(body),
-                json_escape(path)
+                r#"{{"text":{},"anchor":{{"path":{},"line":{},"lineType":"ADDED","fileType":"TO"}}}}"#,
+                json_escape(&comment.body),
+                json_escape(&comment.path),
+                comment.line
             );
-            let _ = Self::client().post_json(&url, Some(&auth), &payload, &[], "bitbucket-dc")?;
-            return Ok(());
+            Self::client()
+                .post_json(&url, Some(&auth), &payload, &[], "bitbucket-dc")
+                .map_err(|err| {
+                    super::with_partial_review_context(
+                        err,
+                        idx,
+                        total,
+                        &format!("posting inline comment {}", idx.saturating_add(1)),
+                    )
+                })?;
         }
-        if let Some(body) = request.body.as_deref()
-            && !body.is_empty()
-        {
+        if let Some(body) = request.summary_body() {
             let url = format!("{base}/pull-requests/{}/comments", request.number);
             let payload = format!(r#"{{"text":{}}}"#, json_escape(body));
-            let _ = Self::client().post_json(&url, Some(&auth), &payload, &[], "bitbucket-dc")?;
+            Self::client()
+                .post_json(&url, Some(&auth), &payload, &[], "bitbucket-dc")
+                .map_err(|err| {
+                    super::with_partial_review_context(
+                        err,
+                        total,
+                        total,
+                        "posting review summary comment",
+                    )
+                })?;
         }
         match request.action {
             ReviewAction::Approve => {
                 let url = format!("{base}/pull-requests/{}/approve", request.number);
-                let _ = Self::client().post_json(&url, Some(&auth), "{}", &[], "bitbucket-dc")?;
+                Self::client()
+                    .post_json(&url, Some(&auth), "{}", &[], "bitbucket-dc")
+                    .map_err(|err| {
+                        super::with_partial_review_context(
+                            err,
+                            total,
+                            total,
+                            "submitting review verdict",
+                        )
+                    })?;
             }
             ReviewAction::RequestChanges => {
                 let url = format!("{base}/pull-requests/{}/participants/me", request.number);
-                let _ = Self::client().put_json(
-                    &url,
-                    Some(&auth),
-                    r#"{"status":"NEEDS_WORK"}"#,
-                    &[],
-                    "bitbucket-dc",
-                )?;
+                Self::client()
+                    .put_json(
+                        &url,
+                        Some(&auth),
+                        r#"{"status":"NEEDS_WORK"}"#,
+                        &[],
+                        "bitbucket-dc",
+                    )
+                    .map_err(|err| {
+                        super::with_partial_review_context(
+                            err,
+                            total,
+                            total,
+                            "submitting review verdict",
+                        )
+                    })?;
             }
             ReviewAction::Comment => {}
         }

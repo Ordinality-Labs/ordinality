@@ -65,7 +65,7 @@ pre,
   display: flex;
   flex-direction: column;
   width: 100%;
-  overflow-x: hidden;
+  overflow-x: clip;
   container-type: inline-size;
 }
 
@@ -242,7 +242,7 @@ h3.section-label { font-size: var(--text-h3); line-height: 16px; font-weight: 50
   padding: var(--space-px) var(--space-1-5);
   background: var(--surface-low); border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm); color: var(--ink-muted);
-  max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  max-width: 100%; white-space: normal; overflow-wrap: anywhere;
 }
 
 .badge {
@@ -442,7 +442,7 @@ button.badge.badge-danger { border-color: var(--danger-border); }
 }
 
 .compact-select {
-  height: 26px;
+  height: 26px; min-width: 0; max-width: 100%;
   padding: var(--space-0-5) var(--space-2);
   font-family: var(--font-mono);
   font-size: var(--text-xs);

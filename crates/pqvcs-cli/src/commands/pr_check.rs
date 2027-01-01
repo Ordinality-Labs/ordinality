@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 
+use pqvcs_cli_core::codeowners::Codeowners;
 use pqvcs_cli_inspect::commands::provenance::{self, ProvenanceReport, TrustPolicy, ADVISORY_NOTE};
 use pqvcs_cli_inspect::commands::range_diff::{self, RangeDiffSummary};
 use pqvcs_cli_inspect::commands::verify::{self, Summary as VerifySummary};
@@ -26,6 +27,10 @@ use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use super::pr_check_owners::{
+    blocking_reason as ownership_blocking_reason, evaluate_branch_ownership,
+    render_branch_ownership_text, write_branch_ownership_json, BranchOwnershipReport,
+};
 use super::pr_check_refs::{resolve_default_trunk, resolve_head_branch};
 use super::RunContext;
 use crate::display::escape;
@@ -94,6 +99,7 @@ struct BranchCheckReport {
     range_diff_note: Option<String>,
     proof: ProofCheckOutcome,
     require_proof: bool,
+    ownership: BranchOwnershipReport,
 }
 
 #[derive(Debug)]
@@ -284,6 +290,7 @@ fn run_readiness_check(args: &PrCheckArgs, ctx: &RunContext) -> Result<CheckRepo
     }
 
     // 5. Evaluate each target branch.
+    let codeowners = Codeowners::load_from_repo(&repo_root, false)?;
     let mut branches = Vec::with_capacity(targets.len());
     let branch_total = u64::try_from(targets.len()).unwrap_or(u64::MAX);
     if branch_total > 0 {
@@ -461,6 +468,21 @@ fn run_readiness_check(args: &PrCheckArgs, ctx: &RunContext) -> Result<CheckRepo
             }
         }
 
+        // 6f. Offline CODEOWNERS coverage check.
+        let ownership = evaluate_branch_ownership(
+            &repo,
+            &idx,
+            git.as_ref(),
+            &base_ref,
+            &head_ref,
+            codeowners.as_ref(),
+            args.require_owners,
+        )?;
+        if let Some(reason) = ownership_blocking_reason(&ownership) {
+            branch_status = branch_status.combine(ReadinessStatus::Blocked);
+            branch_reasons.push(reason);
+        }
+
         overall_status = overall_status.combine(branch_status);
         for reason in &branch_reasons {
             overall_reasons.push(format!("{head_ref}: {reason}"));
@@ -479,6 +501,7 @@ fn run_readiness_check(args: &PrCheckArgs, ctx: &RunContext) -> Result<CheckRepo
             range_diff_note,
             proof,
             require_proof: args.require_proof,
+            ownership,
         });
         progress.set_count(
             u64::try_from(branches.len()).unwrap_or(u64::MAX),
@@ -756,6 +779,9 @@ fn render_check_report_text(report: &CheckReport, style: Style) -> String {
             }
         }
 
+        // Owners section
+        render_branch_ownership_text(&mut out, &branch.ownership, style);
+
         if !branch.reasons.is_empty() {
             let _ = writeln!(out, "  {}", style.header("Reasons:"));
             for reason in &branch.reasons {
@@ -837,61 +863,7 @@ fn write_check_report_json<S: JsonSink>(obj: &mut JsonObject<'_, S>, report: &Ch
                     None => b.field_null("provenance"),
                 }
                 b.field_object("rehearsal", |r| {
-                    match &branch.rehearsal.base {
-                        Some(pin) => r.field_object("base", |base_obj| {
-                            base_obj.field_str("head", &pin.head);
-                            base_obj.field_str("tree", &pin.tree);
-                        }),
-                        None => r.field_null("base"),
-                    }
-                    r.field_opt_str("head", branch.rehearsal.head.as_deref());
-                    r.field_str("head_state", branch.rehearsal.head_state.label());
-                    r.field_opt_str("head_reason", branch.rehearsal.head_reason.as_deref());
-                    match &branch.rehearsal.completion {
-                        Completion::Complete => {
-                            r.field_str("completion", "complete");
-                            r.field_null("incomplete_reason");
-                        }
-                        Completion::Incomplete(msg) => {
-                            r.field_str("completion", "incomplete");
-                            r.field_str("incomplete_reason", msg);
-                        }
-                    }
-                    r.field_array("base_conflicts", |c_arr| {
-                        for c in &branch.rehearsal.base_conflicts {
-                            c_arr.object(|co| {
-                                co.field_str("path", &c.path);
-                                co.field_str("kind", c.kind);
-                            });
-                        }
-                    });
-                    r.field_array("siblings", |s_arr| {
-                        for sib in &branch.rehearsal.siblings {
-                            s_arr.object(|so| {
-                                so.field_str("spec", &sib.spec);
-                                so.field_opt_str("head", sib.head.as_deref());
-                                so.field_str("state", sib.state.label());
-                                so.field_opt_str(
-                                    "pair_class",
-                                    sib.pair_class.map(PairClass::label),
-                                );
-                                so.field_array("shared_paths", |sp| {
-                                    for p in &sib.shared_paths {
-                                        sp.str(p);
-                                    }
-                                });
-                                so.field_array("conflicts", |c_arr| {
-                                    for c in &sib.conflicts {
-                                        c_arr.object(|co| {
-                                            co.field_str("path", &c.path);
-                                            co.field_str("kind", c.kind);
-                                        });
-                                    }
-                                });
-                                so.field_opt_str("reason", sib.reason.as_deref());
-                            });
-                        }
-                    });
+                    super::pr_check_json::write_rehearsal_json(r, &branch.rehearsal);
                 });
                 match &branch.range_diff {
                     Some(summary) => b.field_object("range_diff", |rd| {
@@ -934,6 +906,9 @@ fn write_check_report_json<S: JsonSink>(obj: &mut JsonObject<'_, S>, report: &Ch
                             p.field_str("message", message);
                         }
                     }
+                });
+                b.field_object("ownership", |o| {
+                    write_branch_ownership_json(o, &branch.ownership);
                 });
             });
         }

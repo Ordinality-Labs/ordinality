@@ -151,7 +151,7 @@ fn read_http_request(stream: &mut std::net::TcpStream) -> Option<RecordedRequest
     })
 }
 
-fn test_approval() -> pqvcs_cli_runtime::RemoteActionApproval {
+pub(super) fn test_approval() -> pqvcs_cli_runtime::RemoteActionApproval {
     pqvcs_cli_runtime::RunContext::without_directory(crate::term::Presentation::plain())
         .without_agent_credentials()
         .authorize_remote_action(None, "ord pr test", "unit test")
@@ -236,6 +236,7 @@ pub(super) fn exercise_full_lifecycle(target: &ForgeTarget, thread_id: &str) {
                 body: Some("LGTM".to_owned()),
                 path: None,
                 line: None,
+                comments: Vec::new(),
                 reply_to: None,
                 resolve: None,
                 unresolve: None,

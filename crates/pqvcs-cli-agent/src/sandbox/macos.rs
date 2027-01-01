@@ -248,14 +248,10 @@ pub(crate) fn spawn(
         .map_err(|e| crate::error::CliError::io(Path::new(program), e))?;
     let guard = match allowlist_proxy {
         Some(proxy) => super::PlatformGuard::Proxy {
-            _proxy: proxy,
+            proxy: Some(proxy),
             temp_dirs: vec![config.temp_dir.clone()],
         },
         None => super::PlatformGuard::TempDirs(vec![config.temp_dir.clone()]),
     };
-    Ok(super::SandboxedChild {
-        child,
-        backend,
-        guard,
-    })
+    Ok(super::SandboxedChild::from_std(child, backend, guard))
 }

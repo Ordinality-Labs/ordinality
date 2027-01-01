@@ -1,3 +1,4 @@
+/* @docs-only-start */
 if (byId('docs-quick-filter')) {
   const filterInput = byId('docs-filter-input');
   const catButtons = [...document.querySelectorAll('#docs-quick-filter [data-docs-cat]')];
@@ -5,17 +6,80 @@ if (byId('docs-quick-filter')) {
   const filterMeta = byId('docs-filter-meta');
   const filterStatus = byId('docs-filter-status');
   const resetBtn = byId('docs-filter-reset');
+  const wbSection = byId('workbench-views');
+  const wbJumpLink = document.querySelector('.docs-workbench-jump');
+  const wbCatBtns = [...document.querySelectorAll('#wb-views-filter [data-wb-cat]')];
+  const wbStatus = byId('wb-views-status');
+  const wbItems = wbSection ? [...wbSection.querySelectorAll('.wb-view-grid li[data-wb-category]')] : [];
+  const totalViews = wbItems.length;
   let activeCat = 'all';
+  let activeWbCat = 'all';
+
+  function matchesItemQuery(item, query) {
+    if (!query) return true;
+    const href = (item.querySelector('a')?.getAttribute('href') || '').toLowerCase();
+    const text = (item.textContent || '').toLowerCase();
+    return text.includes(query) || href.includes(query);
+  }
+
+  function matchesWbCat(item) {
+    return activeWbCat === 'all' || item.dataset.wbCategory === activeWbCat;
+  }
 
   function applyDocsFilter() {
-    const query = (filterInput?.value || '').trim().toLowerCase();
+    const rawQuery = (filterInput?.value || '').trim();
+    const query = rawQuery.toLowerCase();
     let visibleLinks = 0;
     let visibleSections = 0;
+    let visibleWbViews = 0;
+
+    for (const btn of catButtons) {
+      btn.setAttribute('aria-pressed', String((btn.dataset.docsCat || 'all') === activeCat));
+    }
+    for (const btn of wbCatBtns) {
+      btn.setAttribute('aria-pressed', String((btn.dataset.wbCat || 'all') === activeWbCat));
+    }
 
     for (const section of sections) {
       const cat = section.dataset.docsCategory || '';
       const matchesCat = activeCat === 'all' || cat === activeCat;
-      const items = [...section.querySelectorAll('ul li')];
+      const isWbSection = section === wbSection;
+      const items = isWbSection ? wbItems : [...section.querySelectorAll('ul li')];
+
+      if (isWbSection) {
+        const introText = (section.querySelector('div')?.textContent || '').toLowerCase();
+        const sectionMatches = Boolean(query) && introText.includes(query);
+        let matchedInSection = 0;
+        let anyQueryMatchInWb = false;
+
+        for (const item of items) {
+          const queryMatch = matchesItemQuery(item, query);
+          if (query && queryMatch) anyQueryMatchInWb = true;
+          const match = matchesWbCat(item) && queryMatch;
+          item.hidden = !match;
+          if (match) matchedInSection += 1;
+        }
+        if (query && matchedInSection === 0 && !anyQueryMatchInWb && sectionMatches) {
+          for (const item of items) {
+            const match = matchesWbCat(item);
+            item.hidden = !match;
+            if (match) matchedInSection += 1;
+          }
+        }
+        visibleWbViews = matchedInSection;
+        if (!matchesCat) {
+          section.hidden = true;
+          continue;
+        }
+        const showSection = !query || matchedInSection > 0 || anyQueryMatchInWb;
+        section.hidden = !showSection;
+        if (matchedInSection > 0) {
+          visibleLinks += matchedInSection;
+          visibleSections += 1;
+        }
+        continue;
+      }
+
       if (!matchesCat) {
         section.hidden = true;
         continue;
@@ -32,9 +96,7 @@ if (byId('docs-quick-filter')) {
       const sectionMatches = introText.includes(query);
       let matchedInSection = 0;
       for (const item of items) {
-        const href = (item.querySelector('a')?.getAttribute('href') || '').toLowerCase();
-        const text = (item.textContent || '').toLowerCase();
-        const match = text.includes(query) || href.includes(query);
+        const match = matchesItemQuery(item, query);
         item.hidden = !match;
         if (match) matchedInSection += 1;
       }
@@ -50,14 +112,22 @@ if (byId('docs-quick-filter')) {
       }
     }
 
-    const isFiltered = activeCat !== 'all' || Boolean(query);
+    if (wbStatus) {
+      wbStatus.textContent = activeWbCat === 'all' && !query
+        ? `${totalViews} views`
+        : `Showing ${visibleWbViews} of ${totalViews} views`;
+    }
+
+    const isFiltered = activeCat !== 'all' || activeWbCat !== 'all' || Boolean(query);
     if (filterMeta) filterMeta.hidden = !isFiltered;
     if (resetBtn) resetBtn.hidden = !isFiltered;
     if (filterStatus) {
       if (!isFiltered) {
         filterStatus.textContent = '';
       } else if (visibleLinks === 0) {
-        filterStatus.textContent = `No matching links for "${(filterInput?.value || '').trim()}".`;
+        filterStatus.textContent = rawQuery
+          ? `No matching links for "${rawQuery}".`
+          : 'No matching links.';
       } else {
         filterStatus.textContent = `Showing ${visibleLinks} link${visibleLinks === 1 ? '' : 's'} across ${visibleSections} section${visibleSections === 1 ? '' : 's'}.`;
       }
@@ -67,9 +137,13 @@ if (byId('docs-quick-filter')) {
   for (const btn of catButtons) {
     btn.addEventListener('click', () => {
       activeCat = btn.dataset.docsCat || 'all';
-      for (const b of catButtons) {
-        b.setAttribute('aria-pressed', String(b === btn));
-      }
+      applyDocsFilter();
+    });
+  }
+
+  for (const btn of wbCatBtns) {
+    btn.addEventListener('click', () => {
+      activeWbCat = btn.dataset.wbCat || 'all';
       applyDocsFilter();
     });
   }
@@ -81,16 +155,39 @@ if (byId('docs-quick-filter')) {
   if (resetBtn) {
     resetBtn.addEventListener('click', () => {
       activeCat = 'all';
+      activeWbCat = 'all';
       if (filterInput) filterInput.value = '';
-      for (const b of catButtons) {
-        b.setAttribute('aria-pressed', String(b.dataset.docsCat === 'all'));
-      }
       applyDocsFilter();
       filterInput?.focus();
     });
   }
+
+  if (wbJumpLink && wbSection) {
+    wbJumpLink.addEventListener('click', () => {
+      if (!wbSection.hidden) return;
+      if (activeCat !== 'all' && activeCat !== 'workbench') {
+        activeCat = 'all';
+        applyDocsFilter();
+      }
+      if (wbSection.hidden && filterInput && filterInput.value) {
+        filterInput.value = '';
+        applyDocsFilter();
+      }
+      if (typeof wbSection.scrollIntoView === 'function') {
+        wbSection.scrollIntoView({ behavior: 'auto', block: 'start' });
+      }
+    });
+  }
+}
+/* @docs-only-end */
+
+function resolveDefaultFormat(el, cmdText) {
+  const explicit = (el?.dataset?.defaultFormat || '').trim().toLowerCase();
+  if (explicit === 'json' || explicit === 'text') return explicit;
+  return /(?:^|\s)--json(?:\s|$)/.test(String(cmdText || '')) ? 'json' : 'text';
 }
 
+/* @docs-only-start */
 for (const card of document.querySelectorAll('.fixture-card[data-fixture-cmd]')) {
   const cmdId = card.dataset.fixtureCmd;
   const runBtn = card.querySelector('[data-fixture-run]');
@@ -99,13 +196,17 @@ for (const card of document.querySelectorAll('.fixture-card[data-fixture-cmd]'))
   const textPre = card.querySelector('[data-fixture-text]');
   const jsonPre = card.querySelector('[data-fixture-json]');
   const statusBadge = card.querySelector('[data-fixture-status]');
-  let activeFormat = 'text';
-  let hasRun = false;
+  const liveEl = card.querySelector('.fixture-live');
+  const cmdText = (card.querySelector('.fixture-cmd')?.textContent || cmdId || '').trim();
+  let activeFormat = resolveDefaultFormat(card, cmdText);
+
+  for (const btn of formatBtns) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.format === activeFormat));
+  }
 
   function renderFixtureCard() {
-    const fx = cliFixtures[cmdId];
+    const fx = getCliFixtures()[cmdId];
     if (!fx) return;
-    hasRun = true;
     if (outputBox) outputBox.hidden = false;
     if (textPre) {
       textPre.textContent = fx.diff;
@@ -128,6 +229,10 @@ for (const card of document.querySelectorAll('.fixture-card[data-fixture-cmd]'))
     for (const btn of formatBtns) {
       btn.setAttribute('aria-pressed', String(btn.dataset.format === activeFormat));
     }
+    if (liveEl) {
+      liveEl.classList.remove('is-error');
+      liveEl.textContent = `Loaded ${activeFormat.toUpperCase()} output for ${cmdText}.`;
+    }
   }
 
   if (runBtn) {
@@ -136,18 +241,14 @@ for (const card of document.querySelectorAll('.fixture-card[data-fixture-cmd]'))
   for (const btn of formatBtns) {
     btn.addEventListener('click', () => {
       activeFormat = btn.dataset.format || 'text';
-      for (const b of formatBtns) {
-        b.setAttribute('aria-pressed', String(b === btn));
-      }
-      if (hasRun) {
-        renderFixtureCard();
-      } else {
-        renderFixtureCard();
-      }
+      renderFixtureCard();
     });
   }
 }
 
+/* @docs-only-end */
+
+/* @status-only-start */
 for (const probeBtn of document.querySelectorAll('.capability-probe[data-probe-cmd]')) {
   const cmdId = probeBtn.dataset.probeCmd;
   const panelId = probeBtn.getAttribute('aria-controls');
@@ -156,12 +257,18 @@ for (const probeBtn of document.querySelectorAll('.capability-probe[data-probe-c
   const statusEl = panel.querySelector('[data-probe-status]');
   const textPre = panel.querySelector('[data-probe-text]');
   const jsonPre = panel.querySelector('[data-probe-json]');
+  const liveEl = panel.querySelector('.probe-live');
   const formatBtns = [...panel.querySelectorAll('[data-format]')];
-  let activeFormat = 'text';
+  const cmdText = (probeBtn.dataset.probeCli || panel.querySelector('.probe-cmd')?.textContent || cmdId || '').trim();
+  let activeFormat = resolveDefaultFormat(probeBtn, cmdText);
   let open = false;
 
+  for (const btn of formatBtns) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.format === activeFormat));
+  }
+
   function renderProbe() {
-    const fx = cliFixtures[cmdId];
+    const fx = getCliFixtures()[cmdId];
     if (!fx) return;
     if (statusEl) {
       statusEl.textContent = fx.status;
@@ -179,6 +286,10 @@ for (const probeBtn of document.querySelectorAll('.capability-probe[data-probe-c
     }
     for (const btn of formatBtns) {
       btn.setAttribute('aria-pressed', String(btn.dataset.format === activeFormat));
+    }
+    if (liveEl) {
+      liveEl.classList.remove('is-error');
+      liveEl.textContent = `Loaded ${activeFormat.toUpperCase()} output for ${cmdText}.`;
     }
   }
 
@@ -199,7 +310,36 @@ for (const probeBtn of document.querySelectorAll('.capability-probe[data-probe-c
   }
 }
 
-/* @status-only-start */
+if (byId('status-capability-filter')) {
+  const statusCatBtns = [...document.querySelectorAll('#status-capability-filter [data-status-cat]')];
+  const capabilityRows = [...document.querySelectorAll('.availability tbody tr[data-status-category]')];
+  const countEl = byId('status-capability-count');
+  const totalRows = capabilityRows.length;
+  let activeStatusCat = 'all';
+
+  function applyStatusCategoryFilter() {
+    let visible = 0;
+    for (const row of capabilityRows) {
+      const match = activeStatusCat === 'all' || row.dataset.statusCategory === activeStatusCat;
+      row.hidden = !match;
+      if (match) visible += 1;
+    }
+    for (const btn of statusCatBtns) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.statusCat === activeStatusCat));
+    }
+    if (countEl) {
+      countEl.textContent = `Showing ${visible} of ${totalRows} local capabilit${totalRows === 1 ? 'y' : 'ies'}`;
+    }
+  }
+
+  for (const btn of statusCatBtns) {
+    btn.addEventListener('click', () => {
+      activeStatusCat = btn.dataset.statusCat || 'all';
+      applyStatusCategoryFilter();
+    });
+  }
+}
+
 if (byId('status-profile-controls')) {
   const platformBtns = [...document.querySelectorAll('[data-status-platform]')];
   const profileBtns = [...document.querySelectorAll('[data-status-profile]')];
@@ -261,416 +401,3 @@ if (byId('status-profile-controls')) {
   renderStatusProfile();
 }
 /* @status-only-end */
-
-function triggerLicenseDownload(filename, text) {
-  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-function normalizeTenantHex(raw) {
-  const hex = String(raw || '').trim().toLowerCase();
-  if (!/^[0-9a-f]{32}$/.test(hex) || /^0{32}$/.test(hex)) return null;
-  return hex;
-}
-
-function parseClampedInt(raw, min, max, fallback) {
-  const trimmed = String(raw ?? '').trim();
-  const parsed = Number.parseInt(trimmed, 10);
-  if (Number.isNaN(parsed)) return fallback;
-  return Math.min(max, Math.max(min, parsed));
-}
-
-function parseStrictIntInRange(raw, min, max) {
-  const trimmed = String(raw ?? '').trim();
-  if (!/^\d+$/.test(trimmed)) return null;
-  const value = Number(trimmed);
-  if (!Number.isSafeInteger(value) || value < min || value > max) return null;
-  return value;
-}
-
-function isLocalPreviewHost() {
-  const host = String(window.location?.hostname || '').toLowerCase();
-  return !host || host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host.endsWith('.local');
-}
-
-function billingUnreachableMessage(action) {
-  if (isLocalPreviewHost()) {
-    return `Unable to reach the billing service (${action}) from this local preview environment. Run pqvcs-billing-service locally or contact enterprise@ordinality.dev.`;
-  }
-  return `Unable to reach the billing service (${action}). Check your network connection and try again, or contact enterprise@ordinality.dev.`;
-}
-
-function consumeCheckoutParam() {
-  const search = window.location?.search || '';
-  if (!search) return null;
-  const params = new URLSearchParams(search);
-  const state = params.get('checkout');
-  if (!state) return null;
-  params.delete('checkout');
-  const nextSearch = params.toString();
-  const nextUrl = `${window.location.pathname || ''}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash || ''}`;
-  if (typeof window.history?.replaceState === 'function') {
-    window.history.replaceState(null, '', nextUrl);
-  }
-  return state;
-}
-
-function showCheckoutBanner(bannerId, message, modifierClass) {
-  const banner = byId(bannerId);
-  if (!banner) return;
-  banner.textContent = message;
-  banner.classList.remove('is-success', 'is-cancelled');
-  if (modifierClass) banner.classList.add(modifierClass);
-  banner.hidden = false;
-}
-
-if (byId('pricing-configurator')) {
-  const root = byId('pricing-configurator');
-  const apiBase = (root.dataset.billingApi || '').replace(/\/+$/, '');
-  const seatsRange = byId('team-seats-range');
-  const seatsInput = byId('team-seats');
-  const reposInput = byId('team-repos');
-  const totalEl = byId('team-annual-total');
-  const breakdownEl = byId('team-summary-breakdown');
-  const checkoutForm = byId('team-checkout-form');
-  const checkoutStatus = byId('team-checkout-status');
-
-  const checkoutReturn = consumeCheckoutParam();
-  if (checkoutReturn === 'cancelled') {
-    showCheckoutBanner(
-      'pricing-checkout-banner',
-      'Stripe Checkout was cancelled. No charge was made\u2014adjust your seats or repositories below to try again.',
-      'is-cancelled'
-    );
-  }
-
-  function updateTeamEstimate(commit = false) {
-    const seats = parseClampedInt(seatsInput?.value, 1, 50, 10);
-    const repos = parseClampedInt(reposInput?.value, 1, 50, 10);
-    if (seatsRange) seatsRange.value = String(seats);
-    if (commit) {
-      if (seatsInput) seatsInput.value = String(seats);
-      if (reposInput) reposInput.value = String(repos);
-    }
-    const annual = seats * 49 * 12;
-    if (totalEl) totalEl.textContent = `$${annual.toLocaleString('en-US')} / year`;
-    if (breakdownEl) {
-      breakdownEl.textContent = `${seats} seat${seats === 1 ? '' : 's'} \u00d7 $49/mo \u00d7 12 months \u00b7 ${repos} repo${repos === 1 ? '' : 's'}`;
-    }
-  }
-
-  seatsRange?.addEventListener('input', () => {
-    if (seatsInput) seatsInput.value = seatsRange.value;
-    updateTeamEstimate(false);
-  });
-  seatsInput?.addEventListener('input', () => updateTeamEstimate(false));
-  reposInput?.addEventListener('input', () => updateTeamEstimate(false));
-  seatsInput?.addEventListener('blur', () => updateTeamEstimate(true));
-  seatsInput?.addEventListener('change', () => updateTeamEstimate(true));
-  reposInput?.addEventListener('blur', () => updateTeamEstimate(true));
-  reposInput?.addEventListener('change', () => updateTeamEstimate(true));
-  updateTeamEstimate(true);
-
-  checkoutForm?.addEventListener('submit', async event => {
-    event.preventDefault();
-    if (seatsInput && !String(seatsInput.value || '').trim()) {
-      seatsInput.value = '10';
-    }
-    if (reposInput && !String(reposInput.value || '').trim()) {
-      reposInput.value = '10';
-    }
-    const email = String(byId('team-email')?.value || '').trim();
-    const tenant = normalizeTenantHex(byId('team-tenant')?.value);
-    const maxSeats = parseStrictIntInRange(seatsInput?.value, 1, 50);
-    const maxRepos = parseStrictIntInRange(reposInput?.value, 1, 50);
-    if (maxSeats === null) {
-      checkoutStatus.textContent = 'Enter a whole number of seats between 1 and 50.';
-      return;
-    }
-    if (maxRepos === null) {
-      checkoutStatus.textContent = 'Enter a whole number of repositories between 1 and 50.';
-      return;
-    }
-    updateTeamEstimate(true);
-    if (!email || !email.includes('@')) {
-      checkoutStatus.textContent = 'Enter a valid billing owner email address.';
-      return;
-    }
-    if (!tenant) {
-      checkoutStatus.textContent = 'Enter a valid 32-character non-zero hex Tenant ID.';
-      return;
-    }
-    checkoutStatus.textContent = 'Creating Stripe Checkout session...';
-    try {
-      const res = await fetch(`${apiBase}/v1/billing/checkout`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email,
-          tenant_id_hex: tenant,
-          max_seats: maxSeats,
-          max_repos: maxRepos,
-          success_url: `${window.location.origin}/portal/?checkout=success`,
-          cancel_url: `${window.location.origin}/pricing/?checkout=cancelled`
-        })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.checkout_url) {
-        checkoutStatus.textContent = data.error || `Checkout request failed (HTTP ${res.status}).`;
-        return;
-      }
-      checkoutStatus.textContent = 'Redirecting to Stripe Checkout...';
-      window.location.assign(data.checkout_url);
-    } catch {
-      checkoutStatus.textContent = billingUnreachableMessage('checkout');
-    }
-  });
-
-  const pilotForm = byId('pilot-trial-form');
-  const pilotStatus = byId('pilot-trial-status');
-  const pilotResult = byId('pilot-result');
-  const pilotDownloadBtn = byId('pilot-download-btn');
-  let issuedPilotText = '';
-
-  pilotDownloadBtn?.addEventListener('click', () => {
-    if (issuedPilotText) triggerLicenseDownload('license.txt', issuedPilotText);
-  });
-
-  pilotForm?.addEventListener('submit', async event => {
-    event.preventDefault();
-    const workEmail = String(byId('pilot-email')?.value || '').trim();
-    const organization = String(byId('pilot-org')?.value || '').trim();
-    const tenant = normalizeTenantHex(byId('pilot-tenant')?.value);
-    const maxSeats = parseStrictIntInRange(byId('pilot-seats')?.value, 1, 25);
-    const maxRepos = parseStrictIntInRange(byId('pilot-repos')?.value, 1, 25);
-    if (!workEmail || !workEmail.includes('@')) {
-      pilotStatus.textContent = 'Enter a valid work email address.';
-      return;
-    }
-    if (!organization) {
-      pilotStatus.textContent = 'Enter your organization name.';
-      return;
-    }
-    if (!tenant) {
-      pilotStatus.textContent = 'Enter a valid 32-character non-zero hex Tenant ID.';
-      return;
-    }
-    if (maxSeats === null) {
-      pilotStatus.textContent = 'Enter a whole number of seats between 1 and 25.';
-      return;
-    }
-    if (maxRepos === null) {
-      pilotStatus.textContent = 'Enter a whole number of repositories between 1 and 25.';
-      return;
-    }
-    pilotStatus.textContent = 'Issuing 30-day ML-DSA-87 Pilot license...';
-    if (pilotResult) pilotResult.hidden = true;
-    try {
-      const res = await fetch(`${apiBase}/v1/billing/pilot`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          work_email: workEmail,
-          organization,
-          tenant_id_hex: tenant,
-          max_seats: maxSeats,
-          max_repos: maxRepos
-        })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.license_text) {
-        pilotStatus.textContent = data.error || `Pilot issuance failed (HTTP ${res.status}).`;
-        return;
-      }
-      issuedPilotText = data.license_text;
-      pilotStatus.textContent = `Issued 30-day Pilot license ${data.license_id || ''} (${data.max_seats} seats, ${data.max_repos} repos).`;
-      if (pilotResult) pilotResult.hidden = false;
-    } catch {
-      pilotStatus.textContent = billingUnreachableMessage('pilot issuance');
-    }
-  });
-}
-
-if (byId('license-portal')) {
-  const root = byId('license-portal');
-  const apiBase = (root.dataset.billingApi || '').replace(/\/+$/, '');
-  const authForm = byId('portal-auth-form');
-  const authStatus = byId('portal-auth-status');
-  const logoutBtn = byId('portal-logout-btn');
-  const stripeBtn = byId('portal-stripe-btn');
-  const refreshBtn = byId('portal-refresh-btn');
-  const sessionStatus = byId('portal-session-status');
-  const countPill = byId('portal-license-count');
-  const tbody = byId('portal-licenses-tbody');
-  let portalToken = '';
-
-  const checkoutReturn = consumeCheckoutParam();
-  if (checkoutReturn === 'success') {
-    showCheckoutBanner(
-      'portal-checkout-banner',
-      'Payment received. Sign in below with your billing owner email and appliance Tenant ID to download your ML-DSA-87 signed license.txt.',
-      'is-success'
-    );
-  }
-
-  function setSignedIn(signedIn) {
-    if (stripeBtn) stripeBtn.disabled = !signedIn;
-    if (refreshBtn) refreshBtn.disabled = !signedIn;
-    if (logoutBtn) logoutBtn.hidden = !signedIn;
-  }
-
-  function renderEmptyRow(message) {
-    if (!tbody) return;
-    tbody.textContent = '';
-    const tr = document.createElement('tr');
-    const td = document.createElement('td');
-    td.colSpan = 6;
-    td.className = 'fine';
-    td.textContent = message;
-    tr.appendChild(td);
-    tbody.appendChild(tr);
-  }
-
-  async function downloadLicense(licenseId) {
-    if (!portalToken) return;
-    try {
-      const res = await fetch(`${apiBase}/v1/portal/licenses/${encodeURIComponent(licenseId)}/download`, {
-        headers: { Authorization: `Bearer ${portalToken}` }
-      });
-      if (!res.ok) {
-        sessionStatus.textContent = `Download failed (HTTP ${res.status}).`;
-        return;
-      }
-      const text = await res.text();
-      triggerLicenseDownload(`license-${licenseId}.txt`, text);
-    } catch {
-      sessionStatus.textContent = billingUnreachableMessage('license download');
-    }
-  }
-
-  async function loadPortalLicenses() {
-    if (!portalToken) return;
-    if (countPill) countPill.textContent = 'Loading...';
-    try {
-      const res = await fetch(`${apiBase}/v1/portal/licenses`, {
-        headers: { Authorization: `Bearer ${portalToken}` }
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !Array.isArray(data.licenses)) {
-        if (countPill) countPill.textContent = 'Error';
-        renderEmptyRow(data.error || `Failed to load licenses (HTTP ${res.status}).`);
-        return;
-      }
-      const list = data.licenses;
-      if (countPill) {
-        countPill.textContent = `${list.length} license${list.length === 1 ? '' : 's'}`;
-        countPill.classList.toggle('is-ok', list.length > 0);
-      }
-      if (!list.length) {
-        renderEmptyRow('No signed licenses issued yet for this tenant.');
-        return;
-      }
-      tbody.textContent = '';
-      for (const rec of list) {
-        const tr = document.createElement('tr');
-        const cells = [
-          rec.license_id || '',
-          rec.tier || '',
-          `${rec.max_seats || 0} seats / ${rec.max_repos || 0} repos`,
-          rec.expires_at_ms ? new Date(rec.expires_at_ms).toISOString().slice(0, 10) : '',
-          rec.source_event || ''
-        ];
-        for (const text of cells) {
-          const td = document.createElement('td');
-          td.textContent = text;
-          tr.appendChild(td);
-        }
-        const actionTd = document.createElement('td');
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'button outline portal-dl-btn';
-        btn.textContent = 'Download license.txt';
-        btn.addEventListener('click', () => downloadLicense(rec.license_id));
-        actionTd.appendChild(btn);
-        tr.appendChild(actionTd);
-        tbody.appendChild(tr);
-      }
-    } catch {
-      if (countPill) countPill.textContent = 'Offline';
-      renderEmptyRow(billingUnreachableMessage('license list'));
-    }
-  }
-
-  authForm?.addEventListener('submit', async event => {
-    event.preventDefault();
-    const email = String(byId('portal-email')?.value || '').trim();
-    const tenant = normalizeTenantHex(byId('portal-tenant')?.value);
-    if (!email || !email.includes('@') || !tenant) {
-      authStatus.textContent = 'Enter a valid billing owner email and 32-character hex Tenant ID.';
-      return;
-    }
-    authStatus.textContent = 'Authenticating billing owner...';
-    try {
-      const res = await fetch(`${apiBase}/v1/portal/auth`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, tenant_id_hex: tenant })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.access_token) {
-        authStatus.textContent = data.error || `Authentication failed (HTTP ${res.status}).`;
-        return;
-      }
-      portalToken = data.access_token;
-      setSignedIn(true);
-      authStatus.textContent = `Signed in as ${data.email} for tenant ${data.tenant_id_hex}.`;
-      await loadPortalLicenses();
-    } catch {
-      authStatus.textContent = billingUnreachableMessage('authentication');
-    }
-  });
-
-  logoutBtn?.addEventListener('click', () => {
-    portalToken = '';
-    setSignedIn(false);
-    authStatus.textContent = 'Signed out.';
-    if (sessionStatus) sessionStatus.textContent = '';
-    if (countPill) {
-      countPill.textContent = 'Sign in to view';
-      countPill.classList.remove('is-ok');
-    }
-    renderEmptyRow('Authenticate above to list and download ML-DSA-87 signed licenses for your tenant.');
-  });
-
-  refreshBtn?.addEventListener('click', loadPortalLicenses);
-
-  stripeBtn?.addEventListener('click', async () => {
-    if (!portalToken) return;
-    sessionStatus.textContent = 'Opening Stripe Customer Portal...';
-    try {
-      const res = await fetch(`${apiBase}/v1/portal/session`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${portalToken}`
-        },
-        body: JSON.stringify({ return_url: window.location.href })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.portal_url) {
-        sessionStatus.textContent = data.error || `Unable to open Stripe Customer Portal (HTTP ${res.status}).`;
-        return;
-      }
-      window.location.assign(data.portal_url);
-    } catch {
-      sessionStatus.textContent = billingUnreachableMessage('Stripe Customer Portal');
-    }
-  });
-}

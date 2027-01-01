@@ -51,7 +51,10 @@ def _check_reverse_tab_obscuration(
     )
 
     assert meta["hasClass"], f"{rel_path}: expected html.has-sticky-header class"
-    expected_scroll_padding = ("120px" if width <= 864 else "80px") if expect_sticky else "0px"
+    if expect_sticky:
+        expected_scroll_padding = f"{meta['headerHeight'] + 15}px"
+    else:
+        expected_scroll_padding = "0px"
     assert meta["scrollPaddingTop"] == expected_scroll_padding, (
         f"{rel_path} @ {width}x{height}: expected scroll-padding-top {expected_scroll_padding}, got {meta['scrollPaddingTop']}"
     )
@@ -479,7 +482,7 @@ def _serve_site_try_page():
     control_states_css = (prototypes_dir / "control-states.css").read_text(encoding="utf-8")
     site_css = "\n".join(
         (site_dir / name).read_text(encoding="utf-8")
-        for name in ("site.css", "site-sandbox.css", "site-portal.css")
+        for name in ("site.css", "site-sandbox.css", "site-pages.css", "site-chart.css", "site-portal.css")
     ).replace('@import "./control-states.css";', "")
     try_html = (
         layout_html.replace("{{id}}", "try")
@@ -503,7 +506,13 @@ def _serve_site_try_page():
             (prototypes_dir / "control-states.css").read_bytes(),
         ),
         "/assets/site.css": ("text/css; charset=utf-8", site_css.encode("utf-8")),
-        "/assets/site.js": ("text/javascript; charset=utf-8", (site_dir / "site.js").read_bytes()),
+        "/assets/site.js": (
+            "text/javascript; charset=utf-8",
+            "\n".join(
+                (site_dir / name).read_text(encoding="utf-8")
+                for name in ("site.js", "site-widgets.js", "site-pages.js")
+            ).encode("utf-8"),
+        ),
         "/assets/ordinality-icon.svg": ("image/svg+xml", (site_dir / "ordinality-icon.svg").read_bytes()),
     }
 
@@ -596,14 +605,16 @@ def _check_site_masthead_scroll_padding_and_unstick(
                     hasClass: html.classList.contains('has-sticky-header'),
                     scrollPaddingTop: window.getComputedStyle(html).scrollPaddingTop,
                     headerPosition: window.getComputedStyle(hdr).position,
+                    headerHeight: Math.ceil(hr.height),
                     headerBottom: hr.bottom,
                     targetTop: tr.top,
                 };
             }"""
         )
         assert mobile_info["hasClass"], "/try/#commands @ 375x812: expected has-sticky-header"
-        assert mobile_info["scrollPaddingTop"] == "120px", (
-            f"/try/#commands @ 375x812: expected scroll-padding-top 120px, got {mobile_info}"
+        expected_mobile_padding = f"{mobile_info['headerHeight'] + 15}px"
+        assert mobile_info["scrollPaddingTop"] == expected_mobile_padding, (
+            f"/try/#commands @ 375x812: expected scroll-padding-top {expected_mobile_padding}, got {mobile_info}"
         )
         assert mobile_info["headerPosition"] == "sticky", (
             f"/try/#commands @ 375x812: expected sticky .masthead, got {mobile_info}"

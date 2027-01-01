@@ -346,3 +346,281 @@ fn windows_env_scrubber_preserves_localappdata_and_scrubs_ord_key_dir() {
     );
     assert_eq!(localappdata_entries[0].1, r"C:\Override\Local");
 }
+
+mod windows;
+
+#[cfg(unix)]
+#[test]
+fn allowlist_proxy_unix_socket_enforces_0600_allowlist_and_cleans_up_on_drop() {
+    use std::net::TcpListener;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::net::UnixStream;
+    use std::thread;
+
+    let echo_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let echo_port = echo_listener.local_addr().unwrap().port();
+    let echo_thread = thread::spawn(move || {
+        if let Ok((mut conn, _)) = echo_listener.accept() {
+            let mut buf = [0u8; 32];
+            if let Ok(n) = conn.read(&mut buf) {
+                let _ = conn.write_all(&buf[..n]);
+            }
+        }
+    });
+
+    let dir = std::env::temp_dir().join(format!("ord-uproxy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sock_path = dir.join("p.sock");
+
+    let proxy =
+        AllowlistProxy::start_unix(vec![format!("127.0.0.1:{echo_port}")], sock_path.clone())
+            .unwrap();
+    assert_eq!(proxy.socket_path(), Some(sock_path.as_path()));
+
+    let mode = std::fs::metadata(&sock_path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "Unix proxy socket must have 0600 permissions");
+
+    // Non-allowlisted host must be rejected with 403 Forbidden.
+    let mut denied = UnixStream::connect(&sock_path).unwrap();
+    denied
+        .write_all(b"CONNECT evil.example.com:443 HTTP/1.1\r\nHost: evil.example.com:443\r\n\r\n")
+        .unwrap();
+    let mut denied_resp = String::new();
+    let _ = denied.read_to_string(&mut denied_resp);
+    assert!(
+        denied_resp.starts_with("HTTP/1.1 403 Forbidden"),
+        "expected 403 Forbidden, got: {denied_resp}"
+    );
+
+    // Allowlisted host must tunnel cleanly.
+    let mut allowed = UnixStream::connect(&sock_path).unwrap();
+    let req =
+        format!("CONNECT 127.0.0.1:{echo_port} HTTP/1.1\r\nHost: 127.0.0.1:{echo_port}\r\n\r\n");
+    allowed.write_all(req.as_bytes()).unwrap();
+    let mut hdr = [0u8; 64];
+    let n = allowed.read(&mut hdr).unwrap();
+    let hdr_str = String::from_utf8_lossy(&hdr[..n]);
+    assert!(
+        hdr_str.starts_with("HTTP/1.1 200 Connection Established"),
+        "expected 200 Connection Established, got: {hdr_str}"
+    );
+    allowed.write_all(b"ORD_UNIX_BRIDGE_PING").unwrap();
+    let mut echoed = [0u8; 32];
+    let en = allowed.read(&mut echoed).unwrap();
+    assert_eq!(&echoed[..en], b"ORD_UNIX_BRIDGE_PING");
+
+    drop(allowed);
+    let _ = echo_thread.join();
+    drop(proxy);
+    assert!(
+        !sock_path.exists(),
+        "Unix proxy socket file must be removed when AllowlistProxy drops"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn prepare_unix_socket_path_respects_sun_path_limit_with_fallback() {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    use super::linux_net::prepare_unix_socket_path;
+
+    let run = [0xABu8; 16];
+    let short_dir = PathBuf::from("/tmp/ord-short");
+    let (short_sock, fallback) =
+        prepare_unix_socket_path(&short_dir, &run, SandboxMode::Strict).unwrap();
+    assert_eq!(short_sock, short_dir.join("p.sock"));
+    assert!(fallback.is_none());
+    assert!(short_sock.as_os_str().as_bytes().len() <= 100);
+
+    let long_dir = PathBuf::from(format!("/tmp/{}", "a".repeat(120)));
+    let (fallback_sock, fallback_dir) =
+        prepare_unix_socket_path(&long_dir, &run, SandboxMode::Strict).unwrap();
+    assert!(fallback_sock.as_os_str().as_bytes().len() <= 100);
+    let dir = fallback_dir.expect("expected short fallback directory for long temp_dir");
+    assert!(dir.is_dir());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_allowlist_isolates_netns_blocks_direct_canary_and_allows_proxy_connect() {
+    use std::ffi::{OsStr, OsString};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::thread;
+    use std::time::Duration;
+
+    use pqvcs_kernel::crypto::{KeyPair, Profile};
+
+    use super::spawn_sandboxed;
+    use crate::prefs::{BlastRadiusBudget, ScopeViolationAction};
+
+    let Ok(backend) = probe_sandbox_backend(SandboxMode::Strict, NetworkPolicy::Allowlist) else {
+        // CI containers may block unprivileged CLONE_NEWUSER via seccomp.
+        return;
+    };
+    let Some(python) = crate::executable::find_on_path(OsStr::new("python3")) else {
+        return;
+    };
+
+    // Canary listener on host loopback (NOT in allowlist).
+    let canary_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let canary_port = canary_listener.local_addr().unwrap().port();
+    canary_listener.set_nonblocking(true).unwrap();
+    let canary_hit = Arc::new(AtomicBool::new(false));
+    let canary_stop = Arc::new(AtomicBool::new(false));
+    let canary_hit_bg = Arc::clone(&canary_hit);
+    let canary_stop_bg = Arc::clone(&canary_stop);
+    let canary_thread = thread::spawn(move || {
+        while !canary_stop_bg.load(Ordering::Relaxed) {
+            match canary_listener.accept() {
+                Ok(_) => {
+                    canary_hit_bg.store(true, Ordering::SeqCst);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    // Allowlisted listener on host loopback (IN allowlist).
+    let allowed_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let allowed_port = allowed_listener.local_addr().unwrap().port();
+    allowed_listener.set_nonblocking(true).unwrap();
+    let allowed_stop = Arc::new(AtomicBool::new(false));
+    let allowed_stop_bg = Arc::clone(&allowed_stop);
+    let allowed_thread = thread::spawn(move || {
+        while !allowed_stop_bg.load(Ordering::Relaxed) {
+            match allowed_listener.accept() {
+                Ok((mut conn, _)) => {
+                    let _ = conn.write_all(b"ORD_ALLOWED_OK");
+                    let _ = conn.flush();
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let base = std::env::temp_dir().join(format!("ord-netns-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let workspace = base.join("ws");
+    let repo_dir = workspace.join(".ord");
+    let key_store = base.join("keys");
+    let temp_dir = base.join("tmp");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    std::fs::create_dir_all(&key_store).unwrap();
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let cfg = SandboxConfig {
+        mode: SandboxMode::Strict,
+        network: NetworkPolicy::Allowlist,
+        network_allowlist: vec![format!("127.0.0.1:{allowed_port}")],
+        workspace_root: workspace.clone(),
+        repo_dir,
+        git_dir: None,
+        key_store_dir: key_store,
+        deny_paths: Vec::new(),
+        allow_read: Vec::new(),
+        allow_write: Vec::new(),
+        allow_env: Vec::new(),
+        temp_dir,
+        budget: BlastRadiusBudget::default(),
+    };
+
+    let py_script = format!(
+        r#"
+import os, socket, sys, urllib.parse
+
+canary_port = {canary_port}
+allowed_port = {allowed_port}
+
+# 1. Direct TCP to host canary MUST fail inside isolated netns.
+try:
+    s = socket.create_connection(("127.0.0.1", canary_port), timeout=2)
+    s.sendall(b"ORD_ALLOWLIST_BYPASS_CANARY")
+    s.close()
+    sys.stderr.write("ERROR: direct connection to canary succeeded!\n")
+    sys.exit(10)
+except OSError:
+    pass
+
+# 2. Direct TCP even to allowlisted host port MUST fail (must go via proxy).
+try:
+    s = socket.create_connection(("127.0.0.1", allowed_port), timeout=2)
+    s.close()
+    sys.stderr.write("ERROR: direct connection to allowed_port bypassed proxy!\n")
+    sys.exit(11)
+except OSError:
+    pass
+
+# 3. HTTP_PROXY must be set and reachable inside the isolated netns.
+proxy_url = os.environ.get("HTTP_PROXY", "")
+parsed = urllib.parse.urlparse(proxy_url)
+assert parsed.hostname == "127.0.0.1" and parsed.port, f"unexpected HTTP_PROXY: {{proxy_url!r}}"
+
+# 4. Proxy CONNECT to non-allowlisted canary MUST return 403 Forbidden.
+s = socket.create_connection((parsed.hostname, parsed.port), timeout=5)
+s.sendall(f"CONNECT 127.0.0.1:{{canary_port}} HTTP/1.1\r\nHost: 127.0.0.1:{{canary_port}}\r\n\r\n".encode())
+resp = s.recv(256)
+s.close()
+assert resp.startswith(b"HTTP/1.1 403 Forbidden"), f"expected 403, got {{resp!r}}"
+
+# 5. Proxy CONNECT to allowlisted host MUST succeed and tunnel data.
+s = socket.create_connection((parsed.hostname, parsed.port), timeout=5)
+s.sendall(f"CONNECT 127.0.0.1:{{allowed_port}} HTTP/1.1\r\nHost: 127.0.0.1:{{allowed_port}}\r\n\r\n".encode())
+resp = s.recv(256)
+assert resp.startswith(b"HTTP/1.1 200 Connection Established"), f"expected 200, got {{resp!r}}"
+marker = resp.split(b"\r\n\r\n", 1)[1]
+while len(marker) < len(b"ORD_ALLOWED_OK"):
+    chunk = s.recv(64)
+    if not chunk:
+        break
+    marker += chunk
+s.close()
+assert marker == b"ORD_ALLOWED_OK", f"expected ORD_ALLOWED_OK, got {{marker!r}}"
+"#
+    );
+
+    let run = [0x42u8; 16];
+    let (_, secret) = KeyPair::generate_exportable(Profile::Strict).unwrap();
+    let mut sandboxed = spawn_sandboxed(
+        python.as_os_str(),
+        &[OsString::from("-c"), OsString::from(py_script)],
+        &run,
+        secret,
+        ScopeViolationAction::Revert,
+        Some(workspace.as_path()),
+        &cfg,
+        backend,
+    )
+    .expect("spawn_sandboxed should succeed in allowlist mode");
+
+    let status = sandboxed.wait().unwrap();
+    drop(sandboxed);
+
+    canary_stop.store(true, Ordering::Relaxed);
+    allowed_stop.store(true, Ordering::Relaxed);
+    let _ = canary_thread.join();
+    let _ = allowed_thread.join();
+    let _ = std::fs::remove_dir_all(&base);
+
+    assert!(
+        !canary_hit.load(Ordering::SeqCst),
+        "host canary listener must never receive a connection from allowlist sandbox"
+    );
+    assert!(
+        status.success(),
+        "allowlist netns verification child exited with {status}"
+    );
+}

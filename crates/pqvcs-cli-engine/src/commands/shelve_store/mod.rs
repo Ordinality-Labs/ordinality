@@ -237,6 +237,11 @@ impl ShelfManifest {
                             "damaged shelf manifest {shown}: field 'paths' entries must be strings"
                         ))
                     })?;
+                    if s.is_empty() {
+                        return Err(CliError::Shelve(format!(
+                            "damaged shelf manifest {shown}: field 'paths' entries must be non-empty strings"
+                        )));
+                    }
                     out.push(s.to_owned());
                 }
                 Some(out)

@@ -54,6 +54,8 @@ mod version_tests;
 
 pub use binary::run_binary;
 use in_process::finish_exit_code;
+#[cfg(any(test, debug_assertions))]
+pub use in_process::run_in_process_with_buffers;
 pub use in_process::{run_in_process, run_in_process_with_stdin, InProcessOutput};
 
 use alias::expand_cli_aliases_with_state;
@@ -266,7 +268,7 @@ enum Command {
     Git(GitCommand),
     /// Manage Git sparse-checkout patterns in a colocated repository.
     Sparse(SparseCommand),
-    /// Check readiness and manage pull/merge requests across GitHub, GitLab, Gitea, Forgejo, and Azure DevOps (gh, glab, tea, az).
+    /// Check readiness and manage pull/merge requests across GitHub, GitLab, Gitea, Forgejo, Azure DevOps, Bitbucket Cloud, and Bitbucket Data Center (gh, glab, tea, az).
     Pr(PrCommand),
     /// Inspect files at any revision without modifying the working copy.
     File(FileCommand),
@@ -317,6 +319,7 @@ fn startup_prefs_mode(command: &Command) -> StartupPrefsMode {
     match command {
         Command::Version(_)
         | Command::Completions(_)
+        | Command::File(FileCommand::Show(_))
         | Command::Config(
             ConfigCommand::Get(_)
             | ConfigCommand::Set(_)
@@ -527,6 +530,16 @@ fn run_with_sinks(
         Command::Proof(command) => proof_show::proof(command, &ctx),
         Command::Bundle(command) => bundle::bundle(command, &ctx),
         Command::Version(a) => version::version(a, &ctx),
+        Command::Agent(a) if ctx.has_output_buffers() && a.subcommand.is_none() => {
+            let status = agent::run_agent_in_process(a, &ctx)?;
+            if status == 0 {
+                Ok(())
+            } else {
+                Err(CliError::AgentExit {
+                    exit_code: u8::try_from(status).unwrap_or(1),
+                })
+            }
+        }
         Command::Agent(a) => agent::agent(a, &ctx),
         Command::Hosted(command) => hosted::hosted(command, &ctx),
         Command::Git(command) => git::git(command, &ctx),

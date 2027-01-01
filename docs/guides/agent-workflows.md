@@ -304,8 +304,7 @@ $ ord agent --profile backend --no-default-deny --deny-path "src/secrets/**" -- 
 
 When running parallel or repeated agent attempts on the same task, compare two
 or more runs side by side without modifying `.ord/` or the working copy, then
-promote the winning attempt with a forward Device-signed `OP_RESTORE` (and
-optional Device-signed `SAVE` revision):
+promote the winning attempt (with an optional Device-signed `SAVE` revision):
 
 ```console
 $ ord agent compare <run-a> <run-b>
@@ -324,6 +323,21 @@ operation log (recording `--discard` only in local `.ord/runs/<run_id>/metadata`
 automatically removes ephemeral workspaces created by `ord agent --isolated`
 for the promoted and `--discard` runs (unless `--keep-workspaces` is passed),
 and never deletes user-managed workspaces created with `ord workspace add`.
+
+When the target workspace still matches the winning run's start `base_tree`,
+`ord agent promote` applies the winning tree directly via a forward
+Device-signed `OP_RESTORE`. When the target workspace has drifted since the run
+started (`current_tree` differs from `base_tree`), `ord agent promote` runs a
+deterministic 3-way tree merge by default: non-overlapping workspace edits are
+preserved, and overlapping edits are recorded as first-class `pqvcs/conflict/v1`
+entries that you can inspect and resolve with `ord resolve` (for example,
+`ord resolve --list` followed by `ord resolve`). If `--save` (or `-m`/`--message`)
+is supplied and the 3-way merge produces unresolved conflicts, `ord agent promote`
+refuses `--save` and leaves the working copy and history unchanged; re-run
+without `--save`, resolve the conflicts with `ord resolve`, and then run
+`ord save`. Pass `-f`/`--force` only when you want to bypass the 3-way drift
+merge and overwrite the drifted workspace with the winning run snapshot verbatim
+(in addition to overriding the active Git-operation guard).
 
 ---
 
@@ -528,23 +542,75 @@ registered workspaces:
 - `ord://workspace/{workspace}/agent/policy`
 - `ord://workspace/{workspace}/log/recent`
 
+### One-command client setup and diagnostics
+
+Use `ord-mcp setup <client>` to generate, preview, or merge MCP configuration
+for Claude Code, Codex, Cursor, VS Code, Windsurf, or Claude Desktop without
+hand-editing JSON or TOML syntax:
+
+```console
+$ ord-mcp setup claude-code --dry-run --json
+$ ord-mcp setup cursor
+$ ord-mcp setup vscode --scope project
+$ ord-mcp setup codex --scope user
+$ ord-mcp setup windsurf --print
+$ ord-mcp setup claude-desktop --dry-run
+```
+
+Useful `ord-mcp setup` options:
+
+- `--scope <project|user>`: select project-local or user-global configuration
+  (defaults to `project` for `claude-code`, `cursor`, and `vscode`, and `user`
+  for `codex`, `windsurf`, and `claude-desktop`).
+- `--dry-run`: preview the unified config diff without writing to disk.
+- `--print`: print the standalone configuration snippet to stdout.
+- `--json`: emit a machine-readable `ordinality.mcp.v1` JSON envelope
+  including the config path, snippet, and unified diff.
+- `--repo <path>`, `--ord-bin <path>`, `--lock-timeout <duration>`,
+  `--read-only`, `--local-only`, `--toolset <profile>`: embed optional server
+  flags into the generated client entry. Omit `--repo` for global or multi-root
+  IDE installs so `ord-mcp` resolves repositories dynamically from MCP roots.
+
+Verify your `ord` binary, repository access, and MCP handshake at any time with:
+
+```console
+$ ord-mcp doctor
+$ ord-mcp doctor --json
+```
+
+### MCP roots, resource subscriptions, and live progress
+
+`ord-mcp` implements the MCP `2025-06-18` Roots, Resources subscription, and
+Progress protocols while delegating all repository access to `ord --json`:
+
+- **Dynamic repository roots**: When a client advertises `capabilities.roots`,
+  `ord-mcp` queries `roots/list` after `notifications/initialized` and refreshes
+  cached roots on `notifications/roots/list_changed`. Target repositories
+  resolve per call in order of explicit `--repo` flag, explicit per-call `root`
+  argument (`file://` URI), single discovered MCP root, and current working
+  directory fallback. Multi-root sessions that omit `root` receive a structured
+  error listing all discovered root URIs.
+- **Resource subscriptions**: `ord-mcp` advertises `resources.subscribe: true`,
+  handles `resources/subscribe` and `resources/unsubscribe`, and emits
+  `notifications/resources/updated` immediately after mutating tool calls
+  succeed as well as on external repository changes via bounded background
+  polling of `ord --json`.
+- **Progress notifications**: Passing `_meta.progressToken` on `tools/call`
+  (for example on `ord_verify`, `ord_bisect_run`, `ord_fetch`, `ord_pull`,
+  `ord_push`, or `ord_rehearse_plan`) streams `notifications/progress` frames
+  on start, incremental stderr updates or heartbeats, and completion.
+
 ### Claude Code
 
-Register `ord-mcp` in a project `.mcp.json` file (or via `claude mcp add`):
+Run `ord-mcp setup claude-code` to update `.mcp.json` (or `--scope user` for
+`~/.claude.json`), or add the snippet manually:
 
 ```json
 {
   "mcpServers": {
     "ordinality": {
       "command": "ord-mcp",
-      "args": [
-        "--repo",
-        ".",
-        "--ord-bin",
-        "ord",
-        "--lock-timeout",
-        "5s"
-      ]
+      "args": []
     }
   }
 }
@@ -559,18 +625,84 @@ $ claude mcp add --transport stdio ordinality -- \
 
 ### Codex
 
-Add an `[mcp_servers.ordinality]` entry to `~/.codex/config.toml`:
+Run `ord-mcp setup codex` to update `~/.codex/config.toml` (or `--scope project`
+for `.codex/config.toml`), or add an `[mcp_servers.ordinality]` entry manually:
 
 ```toml
 [mcp_servers.ordinality]
 command = "ord-mcp"
-args = ["--repo", ".", "--ord-bin", "ord", "--lock-timeout", "5s"]
+args = []
 ```
 
-When launching Claude Code or Codex inside `ord agent ... -- <client>`,
-`ord-mcp` inherits `ORD_AGENT_RUN` and `ORD_AGENT_KEY` from the environment so
-`ord_save` and other write tools sign under the active delegated run without
-interactive prompts.
+### Cursor
+
+Run `ord-mcp setup cursor` to update `.cursor/mcp.json` (or `--scope user` for
+`~/.cursor/mcp.json`), or add the snippet manually:
+
+```json
+{
+  "mcpServers": {
+    "ordinality": {
+      "command": "ord-mcp",
+      "args": []
+    }
+  }
+}
+```
+
+### VS Code
+
+Run `ord-mcp setup vscode` to update `.vscode/mcp.json` (or `--scope user` for
+your user VS Code `mcp.json`), or add the snippet manually:
+
+```json
+{
+  "servers": {
+    "ordinality": {
+      "type": "stdio",
+      "command": "ord-mcp",
+      "args": []
+    }
+  }
+}
+```
+
+### Windsurf
+
+Run `ord-mcp setup windsurf` to update `~/.codeium/windsurf/mcp_config.json`,
+or add the snippet manually:
+
+```json
+{
+  "mcpServers": {
+    "ordinality": {
+      "command": "ord-mcp",
+      "args": []
+    }
+  }
+}
+```
+
+### Claude Desktop
+
+Run `ord-mcp setup claude-desktop` to update `claude_desktop_config.json`, or
+add the snippet manually:
+
+```json
+{
+  "mcpServers": {
+    "ordinality": {
+      "command": "ord-mcp",
+      "args": []
+    }
+  }
+}
+```
+
+When launching Claude Code, Codex, or another MCP client inside
+`ord agent ... -- <client>`, `ord-mcp` inherits `ORD_AGENT_RUN` and
+`ORD_AGENT_KEY` from the environment so `ord_save` and other write tools sign
+under the active delegated run without interactive prompts.
 
 For full low-level command syntax and lock/recovery details, see the
 [Local CLI user guide](../m2/README.md) (`ord agent` and `ord workspace`

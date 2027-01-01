@@ -18,7 +18,7 @@ use crate::lifecycle::transport::{canonical_export_input, canonical_scope_input}
 use crate::lifecycle::{
     canonical_input_bytes, decode_archive_receipt, decode_cancel_receipt, decode_deletion_report,
     decode_export_receipt, encode_archive_receipt, encode_cancel_receipt, encode_deletion_report,
-    encode_export_receipt, inventory_matches, malformed, proof_matches_scope, trusted_interval,
+    encode_export_receipt, malformed, proof_matches_scope, trusted_interval,
     ExpectedArchiveInventory, LifecycleError, LifecycleTransactionContext, LifecycleWorker,
 };
 
@@ -55,16 +55,10 @@ where
         ) {
             return Ok(HostOutcome::DenyScope);
         }
-        if !inventory_matches(input, expected)? {
+        let (matched, bundle) = super::inventory_matches_and_bundle(input, expected)?;
+        if !matched {
             return Err(malformed("archive inventory mismatch"));
         }
-        let mut source =
-            pqvcs_server_proofs_change::offline_bundle::SliceBundleBytes::new(&input.proof_bytes);
-        let bundle = pqvcs_server_proofs_change::offline_bundle::read_change_proof_bundle(
-            &mut source,
-            &pqvcs_server_proofs_change::offline_bundle::OfflineBundleBudget::default(),
-        )
-        .map_err(|_| malformed("canonical change proof"))?;
         if !proof_matches_scope(&bundle.envelope, &input.scope)? {
             let logical = canonical_input_bytes(input)?;
             return self.mutation_shared(
@@ -86,10 +80,11 @@ where
             request_id,
             &logical,
             &|service, store| {
-                let first = service.retain_proof_set(
+                let first = service.retain_proof_set_with_bundle(
                     caller,
                     request_id,
                     input,
+                    &bundle,
                     now_ms,
                     scope_service,
                     store,

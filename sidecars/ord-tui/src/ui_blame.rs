@@ -1,27 +1,33 @@
 //! Color-coded signer-kind and trust indicators for the `Tab::Blame` pane.
 
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::app::App;
+use crate::app::{App, PaneFocus};
 use crate::model::{short_id, BlameData, BlameLine, BlameProvenance};
 use crate::sanitize::{sanitize_code_line, sanitize_display};
 use crate::theme::Theme;
 use crate::ui_syntax::{detect_language, highlight_code_spans, Language};
 
 /// Renders all blamed lines for a file, detecting syntax language once from
-/// `blame.path`.
-pub(crate) fn render_blame_lines(blame: &BlameData, theme: &Theme) -> Vec<Line<'static>> {
+/// `blame.path` and optionally highlighting `selected_line`.
+pub(crate) fn render_blame_lines(
+    blame: &BlameData,
+    selected_line: Option<usize>,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
     let language = detect_language(blame.path.as_bytes());
     blame
         .lines
         .iter()
-        .map(|l| {
+        .enumerate()
+        .map(|(idx, l)| {
             render_blame_line(
                 l,
                 short_id(&l.change_id, 8),
                 short_id(&l.signer, 16),
                 language,
+                selected_line == Some(idx),
                 theme,
             )
         })
@@ -38,7 +44,11 @@ pub(crate) fn build_blame_lines<'a>(app: &'a App, theme: &Theme) -> Vec<Line<'a>
         };
         vec![Line::from(msg)]
     } else {
-        render_blame_lines(&app.blame, theme)
+        let selected_line = (app.focused_pane == PaneFocus::Right).then_some(
+            app.blame_line_selected
+                .min(app.blame.lines.len().saturating_sub(1)),
+        );
+        render_blame_lines(&app.blame, selected_line, theme)
     }
 }
 
@@ -49,6 +59,7 @@ pub(crate) fn render_blame_line(
     short_change: &str,
     short_signer: &str,
     language: Option<Language>,
+    is_selected: bool,
     theme: &Theme,
 ) -> Line<'static> {
     let (badge, badge_style, signer_style) = blame_provenance_badge(l.provenance.as_ref(), theme);
@@ -69,7 +80,20 @@ pub(crate) fn render_blame_line(
         ),
     ];
     spans.extend(highlight_code_spans(&sanitized, language, theme));
-    Line::from(spans)
+    if is_selected {
+        let selected_style = Style::default()
+            .bg(theme.highlight_bg)
+            .fg(theme.highlight_fg);
+        for span in &mut spans {
+            span.style = span.style.bg(theme.highlight_bg);
+            if theme.highlight_fg != Color::Reset {
+                span.style = span.style.fg(theme.highlight_fg);
+            }
+        }
+        Line::from(spans).style(selected_style)
+    } else {
+        Line::from(spans)
+    }
 }
 
 /// Returns `(compact_badge, badge_style, signer_style)` for one blamed line.

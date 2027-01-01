@@ -47,7 +47,7 @@ MAIN_PUSH_CUMULATIVE_COALESCING_WORKFLOW_ALLOWLIST: frozenset[str] = frozenset()
 MAIN_PUSH_SERIALIZED_WORKFLOW_ALLOWLIST: frozenset[str] = frozenset(
     {
         "bencher.yml",
-        "check.yml",
+        "check.yml", "codeql.yml",
         "gitleaks.yml",
         "privacy-guard.yml",
         "pages.yml", "site-deploy.yml",
@@ -663,7 +663,7 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
             + "\n".join(missing),
         )
 
-    def test_codeql_isolates_main_pushes_and_serializes_scheduled_runs_without_cancellation(self) -> None:
+    def test_codeql_serializes_main_pushes_and_non_pr_runs_without_cancellation(self) -> None:
         codeql_path = WORKFLOWS_DIR / "codeql.yml"
         text = codeql_path.read_text(encoding="utf-8")
         workflow_configs = [
@@ -677,15 +677,14 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
             "github.ref": "refs/heads/main",
             "github.run_id": "3001",
         }
-        push_b = {
-            "github.event_name": "push",
-            "github.ref": "refs/heads/main",
-            "github.run_id": "3002",
-        }
+        push_b = {**push_a, "github.run_id": "3002"}
+        other_branch_push = {**push_a, "github.ref": "refs/heads/release", "github.run_id": "3005"}
         self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, push_a))
         self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, push_b))
-        self.assertEqual(eval_group(config.group, push_a), "codeql-3001")
-        self.assertEqual(eval_group(config.group, push_b), "codeql-3002")
+        self.assertEqual(eval_group(config.group, push_a), "codeql-refs/heads/main")
+        self.assertEqual(eval_group(config.group, push_b), "codeql-refs/heads/main")
+        self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, other_branch_push))
+        self.assertEqual(eval_group(config.group, other_branch_push), "codeql-refs/heads/release")
 
         for event_name in ("schedule", "workflow_dispatch"):
             with self.subTest(event_name=event_name):

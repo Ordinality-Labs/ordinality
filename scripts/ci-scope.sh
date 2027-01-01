@@ -60,48 +60,29 @@ set_fail_closed_scope_defaults() {
 }
 
 join_sorted_unique_crates() {
-    local LC_ALL=C
+    local LC_ALL=C _item _j _n _dup IFS=,
     local -a sorted_crates=()
-    local _item _j _n _dup
     for _item in "$@"; do
-        _n="${#sorted_crates[@]}"
-        _dup=false
-        _j=0
+        _n="${#sorted_crates[@]}"; _dup=false; _j=0
         while (( _j < _n )); do
-            if [[ "${sorted_crates[$_j]}" == "$_item" ]]; then
-                _dup=true
-                break
-            elif [[ "$_item" < "${sorted_crates[$_j]}" ]]; then
-                break
-            fi
+            if [[ "${sorted_crates[$_j]}" == "$_item" ]]; then _dup=true; break
+            elif [[ "$_item" < "${sorted_crates[$_j]}" ]]; then break; fi
             _j=$(( _j + 1 ))
         done
         if [[ "$_dup" == false ]]; then
-            if (( _j == _n )); then
-                sorted_crates+=("$_item")
-            elif (( _j == 0 )); then
-                sorted_crates=("$_item" "${sorted_crates[@]}")
-            else
-                sorted_crates=("${sorted_crates[@]:0:$_j}" "$_item" "${sorted_crates[@]:$_j}")
-            fi
+            if (( _j == _n )); then sorted_crates+=("$_item")
+            elif (( _j == 0 )); then sorted_crates=("$_item" "${sorted_crates[@]}")
+            else sorted_crates=("${sorted_crates[@]:0:$_j}" "$_item" "${sorted_crates[@]:$_j}"); fi
         fi
     done
-    local IFS=,
     affected_crates="${sorted_crates[*]}"
 }
 
 classify_paths() {
-    local changed="$1"
-    set_fail_closed_scope_defaults
-
-    if [[ -z "$changed" ]]; then
-        return 0
-    fi
-
-    local saw_path=false
+    local changed="$1" saw_path=false first_crate="" multi_crates=false
     local -a crates_arr=()
-    local first_crate=""
-    local multi_crates=false
+    set_fail_closed_scope_defaults
+    [[ -z "$changed" ]] && return 0
     reset_scope_flags
     while IFS= read -r path; do
         path="${path%$'\r'}"
@@ -112,7 +93,7 @@ classify_paths() {
         case "$path" in .github/workflows/*|.github/actions/*|actions/*/action.yml|actions/*/action.yaml|scripts/check-action-pins.py|scripts/check_action_pins.py) action_pins=true ;; esac
         case "$path" in
             scripts/automation/*.md) ;;
-            scripts/automation/*|site/*|scripts/ci-runner/*|scripts/ci_runner_staleness.py|Dockerfile|deploy/appliance/*|deploy/helm/*|scripts/build-appliance-binaries.sh|rust-toolchain.toml|.githooks/*|scripts/check.sh|scripts/check_sh/*|scripts/check.ps1|scripts/check_ps1/*|.config/linux-shard-weights.json|.config/macos-shard-weights.json|.config/windows-shard-weights.json|.config/nextest.toml|.config/nextest-archive-bins.txt|scripts/update-windows-shard-weights.py|scripts/update_windows_shard_weights.py|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/ci_scope_graph.py|scripts/ci_scope_graph_cache.py|scripts/ci_scope_fixture_patterns.py|scripts/ci_scope_helper.py|scripts/ci_scope_lock_diff.py|scripts/ci_scope_workflow_diff.py|scripts/ci_scope_workflow_subjob.py|scripts/sccache-probe.sh|scripts/sccache-probe.ps1|scripts/aws-lc-prefix.py|scripts/aws_lc_prefix.py|scripts/guard_git.py|scripts/privacy-guard.py|scripts/privacy_guard.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py|scripts/prune_gha_api.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/diff-pe-summary.py|scripts/diff_pe_summary.py|scripts/check-pe-imports.py|scripts/check_pe_imports.py|scripts/cargo-env.sh|scripts/cargo-tee-active-units.sh|scripts/cargo-tee-active-units.cmd|scripts/cargo_tee_active_units.py|scripts/check-action-pins.py|scripts/check_action_pins.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/clap_manual_parser.py|scripts/cli_docs_drift.py|scripts/cli_docs_guide_checks.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check_archive_bin_allowlist.py|scripts/partition-nextest-archive.py|scripts/partition_nextest_archive.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/rust_lexer.py|scripts/install-ord.sh|scripts/install-ord.ps1|scripts/fetch-release-binary.sh|scripts/repro-record.ps1|scripts/render-homebrew-formula.py|scripts/render_homebrew_formula.py|packaging/homebrew/*|scripts/generate-firewall-graph.py|scripts/generate_firewall_graph.py|scripts/stitch_loop_sync.py|.mergify.yml|.github/workflows/*|.github/npm-tools/*|.github/scip/*|.github/ISSUE_TEMPLATE.md|.github/codeql/codeql-config.yml|.github/hooks/entire.json|.agents/hooks.json|.claude/settings.json|.factory/settings.json|.cursor/hooks.json|.ignore|crates/.ignore|docs/.ignore|scripts/.ignore|.github/badges/.ignore|crates/pqvcs-kernel/vectors/.ignore|.spannercgignore|spannercg.json|.gitignore|infra/pulumi/esc/ordinality-dev.yaml|infra/pulumi/esc/ordinality-dev.example.yaml|actions/fetch-preview-binary.sh|actions/resolve-source-build-cache-keys.sh|actions/verify-common.sh|actions/push-and-attest-ghcr/action.yml|actions/sign/action.yml|actions/sign/README.md|actions/verify-proof/action.yml|actions/verify-proof/README.md|actions/verify-provenance/*|docs/onramp/README.md|examples/ci/sign-release.yml|examples/ci/verify-proofs.yml|examples/ci/verify-provenance.yml|actions/setup-rust-toolchain/action.yml|actions/setup-ci-tools/action.yml|actions/cargo-registry-cache/action.yml|actions/restore-aws-lc-prefix/action.yml|actions/configure-windows-lld-link/action.yml|actions/export-gha-cache-env/*|.cargo/*|Cargo.toml|sidecars/ord-mcp/Cargo.toml|sidecars/ord-tui/Cargo.toml|sidecars/sentry-telemetry/Cargo.toml|book.toml|docs/SUMMARY.md|AGENTS.md|CLAUDE.md|CODE_OF_CONDUCT.md|CONTRIBUTING.md|.entire/stream-guide.md|.entire/agent-guide.md|docs/agent-context/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/*|crates/pqvcs-cli/src/commands/*|crates/pqvcs-cli-*/src/*|sidecars/ord-tui/README.md|scripts/site_try_smoke.py|scripts/generate_try_fixtures.py|scripts/generate_cli_fixtures.py|scripts/staged_rustfmt.py|scripts/update-third-party-notice.py|scripts/update_third_party_notice.py)
+            scripts/automation/*|site/*|scripts/ci-runner/*|scripts/ci_runner_staleness.py|Dockerfile|deploy/appliance/*|deploy/helm/*|scripts/build-appliance-binaries.sh|rust-toolchain.toml|.githooks/*|scripts/check.sh|scripts/check_sh/*|scripts/check.ps1|scripts/check_ps1/*|.config/linux-shard-weights.json|.config/macos-shard-weights.json|.config/windows-shard-weights.json|.config/nextest.toml|.config/nextest-archive-bins.txt|scripts/update-windows-shard-weights.py|scripts/update_windows_shard_weights.py|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/ci_scope_graph.py|scripts/ci_scope_graph_cache.py|scripts/ci_scope_fixture_patterns.py|scripts/ci_scope_helper.py|scripts/ci_scope_lock_diff.py|scripts/ci_scope_workflow_diff.py|scripts/ci_scope_workflow_subjob.py|scripts/sccache-probe.sh|scripts/sccache-probe.ps1|scripts/aws-lc-prefix.py|scripts/aws_lc_prefix.py|scripts/guard_git.py|scripts/privacy-guard.py|scripts/privacy_guard.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py|scripts/prune_gha_api.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/diff-pe-summary.py|scripts/diff_pe_summary.py|scripts/check-pe-imports.py|scripts/check_pe_imports.py|scripts/cargo-env.sh|scripts/cargo-tee-active-units.sh|scripts/cargo-tee-active-units.cmd|scripts/cargo_tee_active_units.py|scripts/check-action-pins.py|scripts/check_action_pins.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/clap_manual_parser.py|scripts/cli_docs_drift.py|scripts/cli_docs_guide_checks.py|scripts/cli_docs_hosted_checks.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check_archive_bin_allowlist.py|scripts/check-test-target-hygiene.py|scripts/check_test_target_hygiene.py|scripts/partition-nextest-archive.py|scripts/partition_nextest_archive.py|scripts/partition_nextest_archive_io.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/rust_lexer.py|scripts/install-ord.sh|scripts/install-ord.ps1|scripts/fetch-release-binary.sh|scripts/repro-record.ps1|scripts/repro-record.sh|scripts/render-homebrew-formula.py|scripts/render_homebrew_formula.py|packaging/homebrew/*|scripts/generate-firewall-graph.py|scripts/generate_firewall_graph.py|scripts/stitch_loop_sync.py|.mergify.yml|.github/workflows/*|.github/npm-tools/*|.github/scip/*|.github/ISSUE_TEMPLATE.md|.github/codeql/codeql-config.yml|.github/hooks/entire.json|.agents/hooks.json|.claude/settings.json|.factory/settings.json|.cursor/hooks.json|.ignore|crates/.ignore|docs/.ignore|scripts/.ignore|.github/badges/.ignore|crates/pqvcs-kernel/vectors/.ignore|.spannercgignore|spannercg.json|.gitignore|infra/pulumi/esc/ordinality-dev.yaml|infra/pulumi/esc/ordinality-dev.example.yaml|actions/fetch-preview-binary.sh|actions/resolve-source-build-cache-keys.sh|actions/verify-common.sh|actions/push-and-attest-ghcr/action.yml|actions/sign/action.yml|actions/sign/README.md|actions/verify-proof/action.yml|actions/verify-proof/README.md|actions/verify-provenance/*|docs/onramp/README.md|examples/ci/sign-release.yml|examples/ci/verify-proofs.yml|examples/ci/verify-provenance.yml|actions/setup-rust-toolchain/action.yml|actions/setup-ci-tools/action.yml|actions/cargo-registry-cache/action.yml|actions/restore-aws-lc-prefix/action.yml|actions/configure-windows-lld-link/action.yml|actions/batch-upload-artifacts/*|actions/export-gha-cache-env/*|.cargo/*|Cargo.toml|sidecars/ord-mcp/Cargo.toml|sidecars/ord-tui/Cargo.toml|sidecars/sentry-telemetry/Cargo.toml|book.toml|docs/SUMMARY.md|AGENTS.md|CLAUDE.md|CODE_OF_CONDUCT.md|CONTRIBUTING.md|.entire/stream-guide.md|.entire/agent-guide.md|docs/agent-context/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/*|crates/pqvcs-cli/src/commands/*|crates/pqvcs-cli-*/src/*|sidecars/ord-tui/README.md|scripts/site_try_smoke.py|scripts/generate_try_fixtures.py|scripts/try_fixtures_workflow.py|scripts/try_companion_fixtures.py|scripts/staged_rustfmt.py|scripts/update-third-party-notice.py|scripts/update_third_party_notice.py)
                 automation=true
                 path_automation=true
                 ;;
@@ -120,14 +101,14 @@ classify_paths() {
         case "$path" in scripts/m8_lab/*) m8_lab=true ;; esac
         case "$path" in scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py|scripts/prune_gha_api.py) cache_pruning=true ;; esac
         case "$path" in
-            scripts/check_fmt.py|scripts/test_check_fmt.py|scripts/check-feature-parity.py|scripts/check_feature_parity.py|scripts/test_check_feature_parity.py|scripts/update-third-party-notice.py|scripts/update_third_party_notice.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/test_check_wildcard_reexports.py|scripts/wildcard-ratchet-baseline.json|scripts/rust_lexer.py|scripts/check-python-imports.py|scripts/check_python_imports.py|scripts/test_check_python_imports.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check_archive_bin_allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/clap_manual_parser.py|scripts/cli_docs_drift.py|scripts/cli_docs_guide_checks.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/artifact_schema_fixtures.py|scripts/onramp_schema_fixtures.py|scripts/test_artifact_schemas.py|scripts/test_artifact_schemas_batch.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py|scripts/doc_honesty_homebrew.py|scripts/doc_honesty_onboarding.py) static_scripts=true; path_static_script=true ;;
+            scripts/check_fmt.py|scripts/test_check_fmt.py|scripts/check-feature-parity.py|scripts/check_feature_parity.py|scripts/test_check_feature_parity.py|scripts/update-third-party-notice.py|scripts/update_third_party_notice.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/test_check_wildcard_reexports.py|scripts/wildcard-ratchet-baseline.json|scripts/rust_lexer.py|scripts/check-python-imports.py|scripts/check_python_imports.py|scripts/test_check_python_imports.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check_archive_bin_allowlist.py|scripts/check-test-target-hygiene.py|scripts/check_test_target_hygiene.py|scripts/test_check_test_target_hygiene.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/clap_manual_parser.py|scripts/cli_docs_drift.py|scripts/cli_docs_guide_checks.py|scripts/cli_docs_hosted_checks.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/artifact_schema_fixtures.py|scripts/onramp_schema_fixtures.py|scripts/test_artifact_schemas.py|scripts/test_artifact_schemas_batch.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py|scripts/doc_honesty_appliance_cli.py|scripts/doc_honesty_appliance_flags.py|scripts/doc_honesty_homebrew.py|scripts/doc_honesty_onboarding.py) static_scripts=true; path_static_script=true ;;
         esac
         case "$path" in
             docs/m8/test_qualification_cases.py|docs/m7/protected_journey_evidence.py|scripts/m8-check.py|scripts/m8_check.py|scripts/m8_replay.py) ;;
             docs/wire_cursor_common.py|docs/harness_common.py|docs/m4/*|docs/m5/*|docs/m6/*|docs/m7/*|docs/m8/*|docs/m9/*|docs/prototypes/*|scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py) conformance_static=true ;;
         esac
         case "$path" in
-            *.md|LICENSE-COMMERCIAL|book.toml|docs/*|site/*|sidecars/*|.github/ISSUE_TEMPLATE/*|.github/workflows/release.yml|.github/workflows/preview-release.yml|packaging/homebrew/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/help.rs|crates/pqvcs-cli/src/cli/dispatch.rs|crates/pqvcs-cli/src/commands/*|crates/pqvcs-cli-*/src/*|crates/pqvcs-sign/src/*|crates/pqvcs-sign-cli-schema/src/*|actions/*/action.yml|actions/*/action.yaml|deploy/*|infra/*|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py|scripts/doc_honesty_homebrew.py|scripts/doc_honesty_onboarding.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/clap_manual_parser.py|scripts/cli_docs_drift.py|scripts/cli_docs_guide_checks.py|scripts/cli_contract_*.py|docs/prototypes/prototype_audit.py) docs_static=true ;;
+            *.md|LICENSE-COMMERCIAL|book.toml|docs/*|site/*|sidecars/*|.github/ISSUE_TEMPLATE/*|.github/workflows/release.yml|.github/workflows/preview-release.yml|packaging/homebrew/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/help.rs|crates/pqvcs-cli/src/cli/dispatch.rs|crates/pqvcs-cli/src/commands/*|crates/pqvcs-cli-*/src/*|crates/pqvcs-sign/src/*|crates/pqvcs-sign-cli-schema/src/*|actions/*/action.yml|actions/*/action.yaml|deploy/*|infra/*|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py|scripts/doc_honesty_appliance_cli.py|scripts/doc_honesty_appliance_flags.py|scripts/doc_honesty_homebrew.py|scripts/doc_honesty_onboarding.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/clap_manual_parser.py|scripts/cli_docs_drift.py|scripts/cli_docs_guide_checks.py|scripts/cli_docs_hosted_checks.py|scripts/cli_contract_*.py|docs/prototypes/prototype_audit.py) docs_static=true ;;
         esac
         case "$path" in docs/prototypes/*|.github/workflows/check.yml) prototype_browser=true ;; esac
         if [[ "$mode" == "codeql" ]]; then
@@ -138,7 +119,7 @@ classify_paths() {
                     linux_rust=true; windows_rust=true; macos_rust=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
                 scripts/*.rs|scripts/Cargo.toml|scripts/*/Cargo.toml|scripts/Cargo.lock|scripts/*/Cargo.lock)
                     linux_rust=true; windows_rust=true; macos_rust=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
-                .github/workflows/*|.github/actions/*|.github/ISSUE_TEMPLATE/*|.github/badges/*|.github/npm-tools/*|.github/scip/*|actions/*|book.toml|docs/*|site/*|examples/ci/*|examples/parallel-agents-demo/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|infra/pulumi/*|deploy/appliance/*|deploy/helm/*|editors/vscode/*|editors/neovim/*|rustfmt.toml|clippy.toml|packaging/homebrew/*|pyproject.toml|Dockerfile|.dockerignore|.devcontainer/*|scripts/*|LICENSE*|NOTICE|.gitignore|.gitattributes|.ignore|.spannercgignore|spannercg.json|.mergify.yml) ;;
+                .github/workflows/*|.github/actions/*|.github/ISSUE_TEMPLATE/*|.github/badges/*|.github/npm-tools/*|.github/scip/*|actions/*|book.toml|docs/*|site/*|examples/ci/*|examples/parallel-agents-demo/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|infra/pulumi/*|deploy/appliance/*|deploy/billing/*|deploy/helm/*|editors/vscode/*|editors/neovim/*|rustfmt.toml|clippy.toml|packaging/homebrew/*|pyproject.toml|Dockerfile|.dockerignore|.devcontainer/*|scripts/*|LICENSE*|NOTICE|.gitignore|.gitattributes|.ignore|.spannercgignore|spannercg.json|.mergify.yml) ;;
                 crates/pqvcs-server-sim/*|crates/pqvcs-bench/*|crates/pqvcs-e5-test-adapter/*|crates/pqvcs-feature-qualification-adapter/*|crates/pqvcs-nextest-adapter-common/*|crates/pqvcs-evidence-gate-adapter/*) ;;
                 *)
                     if [[ ! "$path" =~ ^crates/[^/]+/tests/ ]]; then
@@ -148,7 +129,7 @@ classify_paths() {
             esac
         else
             case "$path" in
-                .github/workflows/check.yml|artifacts/contract-vector-checkpoint/contract-vector-checkpoint.schema.json|artifacts/final-unresolved-items-register/final-unresolved-items-packet.schema.json|artifacts/public-release-gate/public-release-packet.schema.json|artifacts/verifier-admission-checkpoint/verifier-admission-packet.schema.json)
+                artifacts/contract-vector-checkpoint/contract-vector-checkpoint.schema.json|artifacts/final-unresolved-items-register/final-unresolved-items-packet.schema.json|artifacts/public-release-gate/public-release-packet.schema.json|artifacts/verifier-admission-checkpoint/verifier-admission-packet.schema.json)
                     linux_rust=true; windows_rust=true; macos_rust=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
                 artifacts/*/*.schema.json)
                     linux_rust=true; windows_rust=true; macos_rust=true; path_rust=true; path_local_rust=true ;;
@@ -158,36 +139,36 @@ classify_paths() {
                     linux_rust_static=true; path_local_rust=true; rust_compile=true ;;
                 NOTICE|scripts/check_fmt.py|scripts/test_check_fmt.py|scripts/check-feature-parity.py|scripts/check_feature_parity.py|scripts/test_check_feature_parity.py|scripts/update-third-party-notice.py|scripts/update_third_party_notice.py)
                     linux_rust_static=true ;;
-                scripts/agent-workflows-doc-smoke.sh|scripts/tutorial-doc-smoke.sh|docs/guides/tutorial.md|examples/parallel-agents-demo/run.sh|scripts/site_try_smoke.py|scripts/generate_try_fixtures.py|scripts/generate_cli_fixtures.py|site/try.html|site/try-fixtures.generated.json|site/cli-fixtures.json|site/docs.html)
+                scripts/agent-workflows-doc-smoke.sh|scripts/tutorial-doc-smoke.sh|docs/guides/tutorial.md|examples/parallel-agents-demo/run.sh|scripts/site_try_smoke.py|scripts/generate_try_fixtures.py|scripts/try_fixtures_workflow.py|scripts/try_companion_fixtures.py|site/try.html|site/try-fixtures.generated.json|site/workflow-proof-fixtures.generated.json|site/docs.html)
                     cli_smoke=true ;;
                 docs/m7/wire-vectors/README.md|docs/format-spec/README.md) ;;
                 docs/m4/operations-guide.md)
                     linux_rust=true; windows_rust=true; macos_rust=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
+                scripts/check_sh/ci_modes.sh|scripts/cargo-env.sh|scripts/cargo-tee-active-units.sh|.config/linux-shard-weights.json|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py)
+                    linux_rust=true; path_rust=true; rust_compile=true ;;
                 .cargo/linux-x86_64-linker.sh|scripts/check.sh|scripts/check_sh/*)
                     linux_rust=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
                 docs/onramp/format.md|docs/onramp/schemas/*|docs/format-spec/*|docs/m2/format.md|docs/m3/format.md|docs/m4/approved-wire-table.json|docs/m4/standalone-format/*.json|docs/m5/demo_contract.py|docs/harness_common.py|docs/m6/local_baseline.py|docs/m7/wire-tables.json|docs/m7/wire-vectors/*|docs/m7/roster-transition-vectors/*|docs/m9/schemas/*)
                     linux_rust=true; path_rust=true; path_local_rust=true ;;
-                scripts/cargo-env.sh|scripts/cargo-tee-active-units.sh|.config/linux-shard-weights.json|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py)
-                    linux_rust=true; path_rust=true; rust_compile=true ;;
                 scripts/aws-lc-prefix.py|scripts/aws_lc_prefix.py|.config/nextest-archive-bins.txt)
                     linux_rust=true; windows_rust=true; macos_rust=true; macos_specific=true; path_rust=true; rust_compile=true ;;
-                crates/pqvcs-build-firewall/src/regular_file.rs|crates/pqvcs-cli-agent/src/sandbox/macos.rs|crates/pqvcs-cli-agent/src/sandbox/mod.rs|crates/pqvcs-cli-git/src/hooks/exec.rs|crates/pqvcs-cli-mutate/src/commands/resolve/extract.rs|crates/pqvcs-cli-mutate/src/commands/resolve/tests/hfs_alias.rs|crates/pqvcs-cli-wc/src/wc/checkout.rs|crates/pqvcs-cli-wc/src/wc/checkout/path_helpers.rs|crates/pqvcs-cli-wc/src/wc/checkout/plan.rs|crates/pqvcs-cli-wc/src/wc/checkout/tests.rs|crates/pqvcs-cli-wc/src/wc/materialize.rs|crates/pqvcs-cli-wc/src/wc/materialize/tests.rs|crates/pqvcs-cli/tests/integration/cli_bisect.rs|crates/pqvcs-cli/tests/integration/prop_unmaterialized.rs|crates/pqvcs-cli/tests/integration/unit_repo.rs|crates/pqvcs-keystore/src/signer.rs|crates/pqvcs-sign/src/oidc_pkce.rs)
+                crates/pqvcs-build-firewall/src/regular_file.rs|crates/pqvcs-cli-agent/src/sandbox/macos.rs|crates/pqvcs-cli-agent/src/sandbox/mod.rs|crates/pqvcs-cli-git/src/hooks/exec.rs|crates/pqvcs-cli-mutate/src/commands/resolve/extract.rs|crates/pqvcs-cli-mutate/src/commands/resolve/tests/hfs_alias.rs|crates/pqvcs-cli-wc/src/wc/checkout.rs|crates/pqvcs-cli-wc/src/wc/checkout/path_helpers.rs|crates/pqvcs-cli-wc/src/wc/checkout/plan.rs|crates/pqvcs-cli-wc/src/wc/checkout/tests.rs|crates/pqvcs-cli-wc/src/wc/materialize.rs|crates/pqvcs-cli-wc/src/wc/materialize/tests.rs|crates/pqvcs-cli/tests/integration/cli_bisect.rs|crates/pqvcs-cli/tests/integration/cli_sparse_partial/matcher_hydration.rs|crates/pqvcs-cli/tests/integration/prop_unmaterialized.rs|crates/pqvcs-cli/tests/integration/unit_repo.rs|crates/pqvcs-keystore/src/signer.rs|crates/pqvcs-sign/src/oidc_pkce.rs)
                     linux_rust=true; windows_rust=true; macos_rust=true; macos_specific=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
+                scripts/check_ps1/sharding.ps1|scripts/cargo-tee-active-units.cmd|scripts/cargo_tee_active_units.py|scripts/sccache-probe.ps1|.config/windows-shard-weights.json|actions/configure-windows-lld-link/action.yml)
+                    windows_rust=true; path_rust=true; rust_compile=true ;;
                 scripts/check.ps1|scripts/check_ps1/*)
                     windows_rust=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
-                scripts/cargo-tee-active-units.cmd|scripts/cargo_tee_active_units.py|scripts/sccache-probe.ps1|.config/windows-shard-weights.json|actions/configure-windows-lld-link/action.yml)
-                    windows_rust=true; path_rust=true; rust_compile=true ;;
                 .config/macos-shard-weights.json)
                     macos_rust=true; macos_specific=true; path_rust=true; rust_compile=true ;;
-                .config/nextest.toml|scripts/generate-firewall-graph.py|scripts/generate_firewall_graph.py|scripts/partition-nextest-archive.py|scripts/partition_nextest_archive.py|actions/batch-upload-artifacts/*|actions/cargo-registry-cache/*|actions/export-gha-cache-env/*|actions/restore-aws-lc-prefix/*|actions/setup-ci-tools/*|actions/setup-rust-toolchain/*)
+                .github/workflows/check.yml|.config/nextest.toml|scripts/generate-firewall-graph.py|scripts/generate_firewall_graph.py|scripts/partition-nextest-archive.py|scripts/partition_nextest_archive.py|scripts/partition_nextest_archive_io.py|actions/batch-upload-artifacts/*|actions/cargo-registry-cache/*|actions/export-gha-cache-env/*|actions/restore-aws-lc-prefix/*|actions/setup-ci-tools/*|actions/setup-rust-toolchain/*)
                     linux_rust=true; windows_rust=true; macos_rust=true; path_rust=true; rust_compile=true ;;
-                sidecars/sentry-telemetry/*)
-                    sentry_sidecar=true ;;
-                scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/test_check_wildcard_reexports.py|scripts/wildcard-ratchet-baseline.json|scripts/rust_lexer.py|scripts/check-python-imports.py|scripts/check_python_imports.py|scripts/test_check_python_imports.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check_archive_bin_allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/clap_manual_parser.py|scripts/cli_docs_drift.py|scripts/cli_docs_guide_checks.py|scripts/cli_contract_*.py|scripts/artifact_schema_fixtures.py|scripts/onramp_schema_fixtures.py|scripts/test_artifact_schemas.py|scripts/test_artifact_schemas_batch.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py|scripts/doc_honesty_homebrew.py|scripts/doc_honesty_onboarding.py) ;;
-                .github/workflows/*|.github/dependabot.yml|.github/hooks/*|.github/codeql/*|.github/ISSUE_TEMPLATE/*|.github/badges/*|.github/npm-tools/*|.github/scip/*|.githooks/*|.gitleaks.toml|book.toml|docs/*|site/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|infra/pulumi/*|deploy/appliance/*|deploy/helm/*|editors/vscode/*|editors/neovim/*|sidecars/ord-mcp/*|sidecars/ord-tui/*|packaging/homebrew/*|pyproject.toml|Dockerfile|.dockerignore|.devcontainer/*|scripts/automation/*|scripts/ci-runner/*|scripts/ci_runner_staleness.py|scripts/m8_lab/*|LICENSE*|.gitignore|.gitattributes|.ignore|crates/.ignore|scripts/.ignore|.spannercgignore|spannercg.json|.mergify.yml|\
+                sidecars/sentry-telemetry/*.md) ;;
+                sidecars/sentry-telemetry/*) sentry_sidecar=true ;;
+                scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/test_check_wildcard_reexports.py|scripts/wildcard-ratchet-baseline.json|scripts/rust_lexer.py|scripts/check-python-imports.py|scripts/check_python_imports.py|scripts/test_check_python_imports.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check_archive_bin_allowlist.py|scripts/check-test-target-hygiene.py|scripts/check_test_target_hygiene.py|scripts/test_check_test_target_hygiene.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/clap_manual_parser.py|scripts/cli_docs_drift.py|scripts/cli_docs_guide_checks.py|scripts/cli_docs_hosted_checks.py|scripts/cli_contract_*.py|scripts/artifact_schema_fixtures.py|scripts/onramp_schema_fixtures.py|scripts/test_artifact_schemas.py|scripts/test_artifact_schemas_batch.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py|scripts/doc_honesty_appliance_cli.py|scripts/doc_honesty_appliance_flags.py|scripts/doc_honesty_homebrew.py|scripts/doc_honesty_onboarding.py) ;;
+                .github/workflows/*|.github/dependabot.yml|.github/hooks/*|.github/codeql/*|.github/ISSUE_TEMPLATE/*|.github/badges/*|.github/npm-tools/*|.github/scip/*|.githooks/*|.gitleaks.toml|book.toml|docs/*|site/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|infra/pulumi/*|deploy/appliance/*|deploy/billing/*|deploy/helm/*|editors/vscode/*|editors/neovim/*|sidecars/ord-mcp/*|sidecars/ord-tui/*|packaging/homebrew/*|pyproject.toml|Dockerfile|.dockerignore|.devcontainer/*|scripts/automation/*|scripts/ci-runner/*|scripts/ci_runner_staleness.py|scripts/m8_lab/*|LICENSE*|.gitignore|.gitattributes|.ignore|crates/.ignore|scripts/.ignore|.spannercgignore|spannercg.json|.mergify.yml|\
                 scripts/__init__.py|scripts/build-appliance-binaries.sh|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/ci_scope_graph.py|scripts/ci_scope_graph_cache.py|scripts/ci_scope_fixture_patterns.py|scripts/ci_scope_helper.py|scripts/ci_scope_lock_diff.py|scripts/ci_scope_workflow_diff.py|scripts/ci_scope_workflow_subjob.py|scripts/guard_git.py|scripts/privacy-guard.py|scripts/privacy_guard.py|scripts/check-action-pins.py|scripts/check_action_pins.py|scripts/diff-pe-summary.py|scripts/diff_pe_summary.py|scripts/check-pe-imports.py|scripts/check_pe_imports.py|scripts/fetch-release-binary.sh|scripts/install-hooks.*|scripts/install-ord.sh|scripts/install-ord.ps1|scripts/onramp-action-test.sh|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py|scripts/prune_gha_api.py|scripts/render-homebrew-formula.py|scripts/render_homebrew_formula.py|scripts/sccache-probe.sh|scripts/staged_rustfmt.py|scripts/stitch_loop_sync.py|scripts/update-windows-shard-weights.py|scripts/update_windows_shard_weights.py|\
                 scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py|\
-                scripts/experiment-2*|scripts/evidence-gate.*|scripts/final-unresolved-items-register.*|scripts/independent-acceptance.*|scripts/public-release-gate.*|scripts/repro-record.ps1|scripts/verifier-admission-checkpoint.*|\
+                scripts/experiment-2*|scripts/evidence-gate.*|scripts/final-unresolved-items-register.*|scripts/independent-acceptance.*|scripts/public-release-gate.*|scripts/repro-record.ps1|scripts/repro-record.sh|scripts/verifier-admission-checkpoint.*|\
                 examples/ci/*|examples/parallel-agents-demo/*|actions/compare-repro-records/*|actions/fetch-preview-binary.sh|actions/resolve-source-build-cache-keys.sh|actions/verify-common.sh|actions/push-and-attest-ghcr/*|actions/sign/*|actions/verify-proof/*|actions/verify-provenance/*|deny.toml|supply-chain/*) ;;
                 crates/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*|.github/actions/*|actions/*/action.yml|actions/*/action.yaml)
                     linux_rust=true; windows_rust=true; macos_rust=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
@@ -205,18 +186,18 @@ classify_paths() {
         case "$path" in actions/verify-proof/*.md|crates/pqvcs-cli-test-support/*) ;; actions/verify-proof/*|actions/fetch-preview-binary.sh|actions/resolve-source-build-cache-keys.sh|actions/verify-common.sh|scripts/fetch-release-binary.sh|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*) verify_proof_action=true ;; crates/pqvcs-cli/*|crates/pqvcs-cli-*/*) [[ ! "$path" =~ ^crates/pqvcs-cli(-[^/]+)?/(tests|benches|examples)/ ]] && verify_proof_action=true ;; esac
         case "$path" in actions/verify-provenance/*.md|crates/pqvcs-cli-test-support/*) ;; actions/verify-provenance/*|actions/fetch-preview-binary.sh|actions/resolve-source-build-cache-keys.sh|actions/verify-common.sh|scripts/fetch-release-binary.sh|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*) verify_provenance_action=true ;; crates/pqvcs-cli/*|crates/pqvcs-cli-*/*) [[ ! "$path" =~ ^crates/pqvcs-cli(-[^/]+)?/(tests|benches|examples)/ ]] && verify_provenance_action=true ;; esac
         case "$path" in actions/sign/*.md|actions/verify-proof/*.md|actions/verify-provenance/*.md) ;; actions/sign/*|actions/verify-proof/*|actions/verify-provenance/*|actions/fetch-preview-binary.sh|actions/resolve-source-build-cache-keys.sh|actions/verify-common.sh|scripts/fetch-release-binary.sh|Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*|.github/workflows/check.yml) action_cold=true ;; esac
-        case "$path" in sidecars/sentry-telemetry/*|rust-toolchain.toml|.github/workflows/check.yml) sentry_sidecar=true ;; esac
+        case "$path" in sidecars/sentry-telemetry/*.md) ;; sidecars/sentry-telemetry/*|rust-toolchain.toml|.github/workflows/check.yml) sentry_sidecar=true ;; esac
         case "$path" in
-            crates/pqvcs-cli-test-support/*) ;;
+            crates/pqvcs-cli-test-support/*|sidecars/ord-tui/*.md|sidecars/ord-mcp/*.md|editors/vscode/*.md) ;;
             sidecars/ord-tui/*) ord_tui=true ;;
             sidecars/ord-mcp/*) ord_mcp=true ;;
             editors/vscode/*) vscode_extension=true ;;
             Cargo.toml|Cargo.lock|rust-toolchain.toml|.github/workflows/check.yml) ord_tui=true; ord_mcp=true; vscode_extension=true ;;
             crates/pqvcs-cli/*|crates/pqvcs-cli-*/*) if [[ ! "$path" =~ ^crates/pqvcs-cli(-[^/]+)?/(tests|benches|examples)/ ]]; then ord_tui=true; ord_mcp=true; vscode_extension=true; fi ;;
         esac
-        case "$path" in infra/pulumi/*|.github/workflows/check.yml) pulumi=true ;; esac
+        case "$path" in infra/pulumi/*.md) ;; infra/pulumi/*|.github/workflows/check.yml) pulumi=true ;; esac
         case "$path" in site/*|docs/prototypes/tokens.css|README.md|docs/format-spec/README.md|docs/index.md|docs/SUMMARY.md|docs/prototypes/prototype_audit.py|docs/prototypes/test_prototype_site_audit.py|scripts/cli_contract_*.py|.github/workflows/check.yml|crates/pqvcs-cli-runtime/src/json.rs|crates/pqvcs-cli/src/cli/metadata.rs|crates/pqvcs-cli-proof/src/commands/proof_create.rs|crates/pqvcs-cli-proof/src/commands/proof_protect.rs|crates/pqvcs-cli-mutate/src/commands/restore.rs|crates/pqvcs-cli-inspect/src/commands/config.rs|crates/pqvcs-cli-inspect/src/commands/config/*|crates/pqvcs-cli-inspect/src/commands/version.rs|crates/pqvcs-kernel/src/git.rs|crates/pqvcs-cli-git/src/git/drift.rs) site=true ;; esac
-        case "$path" in deploy/appliance/*|deploy/helm/*|.dockerignore|rust-toolchain.toml|Cargo.toml|Cargo.lock|.cargo/*|.github/workflows/check.yml|scripts/build-appliance-binaries.sh|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|crates/pqvcs-m8-production-service/*|crates/pqvcs-hosted-service/*) appliance_container=true ;; esac
+        case "$path" in deploy/appliance/*.md|deploy/helm/*.md) ;; deploy/appliance/*|deploy/helm/*|.dockerignore|rust-toolchain.toml|Cargo.toml|Cargo.lock|.cargo/*|.github/workflows/check.yml|scripts/build-appliance-binaries.sh|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|crates/pqvcs-m8-production-service/*|crates/pqvcs-hosted-service/*) appliance_container=true ;; esac
 
         local crate_names="" _crate
         if [[ "$path" =~ ^crates/([^/]+)/ ]]; then
@@ -296,19 +277,17 @@ if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
 fi
 
 mode="${SCOPE_MODE:-check}"
-classify_stdin=false
-stdin_staged=false
-stdin_base_sha=""
-stdin_head_sha=""
-stdin_diff_mode=""
+classify_stdin=false; classify_stdin_batch=false
+stdin_staged=false; stdin_base_sha=""; stdin_head_sha=""; stdin_diff_mode=""
 
 usage() {
-    printf 'Usage: %s [--mode check|codeql] [--classify-stdin [--staged | --base-sha <sha> --head-sha <sha> --diff-mode <two-dot|three-dot>]]\n' "$0" >&2
+    printf 'Usage: %s [--mode check|codeql] [--classify-stdin [--staged | --base-sha <sha> --head-sha <sha> --diff-mode <two-dot|three-dot>] | --classify-stdin-batch]\n' "$0" >&2
 }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --classify-stdin) classify_stdin=true; shift ;;
+        --classify-stdin-batch) classify_stdin=true; classify_stdin_batch=true; shift ;;
         --staged) stdin_staged=true; shift ;;
         --mode) [[ $# -ge 2 ]] || { usage; exit 2; }; mode="$2"; shift 2 ;;
         --mode=*) mode="${1#--mode=}"; shift ;;
@@ -324,7 +303,7 @@ done
 
 case "$mode" in check|codeql) ;; *) usage; exit 2 ;; esac
 if [[ "$stdin_staged" == true || -n "$stdin_base_sha" || -n "$stdin_head_sha" || -n "$stdin_diff_mode" ]]; then
-    [[ "$classify_stdin" == true ]] || { usage; exit 2; }
+    [[ "$classify_stdin" == true && "$classify_stdin_batch" == false ]] || { usage; exit 2; }
     if [[ "$stdin_staged" == true ]]; then
         [[ -z "$stdin_base_sha" && -z "$stdin_head_sha" && -z "$stdin_diff_mode" ]] || { usage; exit 2; }
     else
@@ -429,53 +408,69 @@ _stdin_diff_call() {
         fi
     fi
 }
-if [[ "$classify_stdin" == true ]]; then
+_classify_stdin_block() {
+    local input="$1" _norm_input has_check_wf=false has_cargo_lock=false
+    stdin_base_sha="${2:-}"; stdin_head_sha="${3:-}"; stdin_diff_mode="${4:-}"
     check_workflow_scoped=false; cargo_lock_internal_only=false; cargo_lock_crates=""
-    if input="$(cat)"; then
-        classify_input="$input"; _norm_input="${input//$'\r'/}"; wf_linux_rust=false; wf_windows_rust=false; wf_macos_rust=false; wf_flags=()
-        if [[ "$mode" == "check" && ( "$stdin_staged" == true || ( -n "$stdin_base_sha" && -n "$stdin_head_sha" ) ) ]]; then
-            if [[ $'\n'"${_norm_input}"$'\n' == *$'\n'".github/workflows/check.yml"$'\n'* ]]; then
-                _stdin_diff_call "workflow_diff" "ci_scope_workflow_diff.py"
-                if [[ -n "$_stdin_diff_out" ]]; then
-                    wf_fail_closed=true
-                    while IFS='=' read -r k v; do
-                        v="${v%$'\r'}"; if [[ "$k" == "fail_closed" ]]; then wf_fail_closed="$v"; elif [[ "$v" == "true" && "$k" =~ ^[a-z0-9_]+$ ]]; then wf_flags+=("$k"); fi
-                    done <<< "$_stdin_diff_out"
-                    if [[ "$wf_fail_closed" == "false" ]]; then check_workflow_scoped=true; classify_input="$(_drop_exact_line "$classify_input" ".github/workflows/check.yml")"; fi
-                fi
-            fi
-            if [[ $'\n'"${_norm_input}"$'\n' == *$'\n'"Cargo.lock"$'\n'* ]]; then
-                _stdin_diff_call "lock_diff" "ci_scope_lock_diff.py"
-                [[ -n "$_stdin_diff_out" ]] && _apply_lock_diff_out "$_stdin_diff_out"
+    classify_input="$input"; _norm_input="${input//$'\r'/}"; wf_linux_rust=false; wf_windows_rust=false; wf_macos_rust=false; wf_flags=()
+    [[ $'\n'"${_norm_input}"$'\n' == *$'\n'".github/workflows/check.yml"$'\n'* ]] && has_check_wf=true
+    [[ $'\n'"${_norm_input}"$'\n' == *$'\n'"Cargo.lock"$'\n'* ]] && has_cargo_lock=true
+    if [[ "$mode" == "check" && ( "$stdin_staged" == true || ( -n "$stdin_base_sha" && -n "$stdin_head_sha" ) ) ]]; then
+        if [[ "$has_check_wf" == true ]]; then
+            _stdin_diff_call "workflow_diff" "ci_scope_workflow_diff.py"
+            if [[ -n "$_stdin_diff_out" ]]; then
+                wf_fail_closed=true
+                while IFS='=' read -r k v; do
+                    v="${v%$'\r'}"; if [[ "$k" == "fail_closed" ]]; then wf_fail_closed="$v"; elif [[ "$v" == "true" && "$k" =~ ^[a-z0-9_]+$ ]]; then wf_flags+=("$k"); fi
+                done <<< "$_stdin_diff_out"
+                if [[ "$wf_fail_closed" == "false" ]]; then check_workflow_scoped=true; classify_input="$(_drop_exact_line "$classify_input" ".github/workflows/check.yml")"; fi
             fi
         fi
-        if [[ ( "$check_workflow_scoped" == true || "$cargo_lock_internal_only" == true ) && -z "${classify_input//[[:space:]]/}" ]]; then
-            reset_scope_flags; [[ "$check_workflow_scoped" == true ]] && promote_tier "automation"
-        else
-            classify_paths "$classify_input"
-            [[ "$check_workflow_scoped" == true ]] && promote_tier "automation"
+        if [[ "$has_cargo_lock" == true ]]; then
+            _stdin_diff_call "lock_diff" "ci_scope_lock_diff.py"
+            [[ -n "$_stdin_diff_out" ]] && _apply_lock_diff_out "$_stdin_diff_out"
         fi
-        if [[ "$cargo_lock_internal_only" == true ]]; then
-            rust=true; rust_compile=true; linux_rust=true; windows_rust=true; macos_rust=true; local_rust=true
-            _merge_lock_crates "$cargo_lock_crates"; promote_tier "crate-local"
-        fi
-        if [[ "$check_workflow_scoped" == true ]]; then
-            for _flag in ${wf_flags[@]+"${wf_flags[@]}"}; do
-                case "$_flag" in
-                    rust|linux_rust|linux_rust_static|cli_smoke|windows_rust|macos_rust|macos_specific|deps|static_scripts|conformance_static|docs_static|prototype_browser|actions|action_pins|automation|m8_lab|cache_pruning|sign_action|verify_proof_action|verify_provenance_action|action_cold|sentry_sidecar|ord_tui|ord_mcp|vscode_extension|pulumi|site|appliance_container)
-                        printf -v "$_flag" '%s' true
-                        case "$_flag" in linux_rust) wf_linux_rust=true ;; windows_rust) wf_windows_rust=true ;; macos_rust) wf_macos_rust=true ;; esac ;;
-                esac
-            done
-            if [[ "$wf_linux_rust" == true || "$wf_windows_rust" == true || "$wf_macos_rust" == true ]]; then
-                rust=true; rust_compile=true; local_rust=true; rust_workspace=true; local_rust_workspace=true
-            fi
-        fi
+    fi
+    if [[ ( "$check_workflow_scoped" == true || "$cargo_lock_internal_only" == true ) && -z "${classify_input//[[:space:]]/}" ]]; then
+        reset_scope_flags; [[ "$check_workflow_scoped" == true ]] && promote_tier "automation"
     else
-        set_fail_closed_scope_defaults
+        classify_paths "$classify_input"; [[ "$check_workflow_scoped" == true ]] && promote_tier "automation"
+    fi
+    if [[ "$cargo_lock_internal_only" == true ]]; then
+        rust=true; rust_compile=true; linux_rust=true; windows_rust=true; macos_rust=true; local_rust=true
+        _merge_lock_crates "$cargo_lock_crates"; promote_tier "crate-local"
+    fi
+    if [[ "$check_workflow_scoped" == true ]]; then
+        for _flag in ${wf_flags[@]+"${wf_flags[@]}"}; do
+            case "$_flag" in
+                rust|linux_rust|linux_rust_static|cli_smoke|windows_rust|macos_rust|macos_specific|deps|static_scripts|conformance_static|docs_static|prototype_browser|actions|action_pins|automation|m8_lab|cache_pruning|sign_action|verify_proof_action|verify_provenance_action|action_cold|sentry_sidecar|ord_tui|ord_mcp|vscode_extension|pulumi|site|appliance_container)
+                    printf -v "$_flag" '%s' true
+                    case "$_flag" in linux_rust) wf_linux_rust=true ;; windows_rust) wf_windows_rust=true ;; macos_rust) wf_macos_rust=true ;; esac ;;
+            esac
+        done
+        [[ "$wf_linux_rust" == true || "$wf_windows_rust" == true || "$wf_macos_rust" == true ]] && { rust=true; rust_compile=true; rust_workspace=true; }
     fi
     printf 'rust=%s\nrust_compile=%s\nlinux_rust=%s\nlinux_rust_static=%s\ncli_smoke=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nrust_workspace=%s\nlocal_rust=%s\nlocal_rust_workspace=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\nverify_provenance_action=%s\naction_cold=%s\nsentry_sidecar=%s\nord_tui=%s\nord_mcp=%s\nvscode_extension=%s\npulumi=%s\nsite=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\ncheck_workflow_scoped=%s\ncargo_lock_internal_only=%s\ncargo_lock_crates=%s\n' \
         "$rust" "$rust_compile" "$linux_rust" "$linux_rust_static" "$cli_smoke" "$windows_rust" "$macos_rust" "$macos_specific" "$rust_workspace" "$local_rust" "$local_rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$verify_provenance_action" "$action_cold" "$sentry_sidecar" "$ord_tui" "$ord_mcp" "$vscode_extension" "$pulumi" "$site" "$appliance_container" "$tier" "$affected_crates" "$check_workflow_scoped" "$cargo_lock_internal_only" "$cargo_lock_crates"
+    if [[ "$classify_stdin_batch" == true ]]; then printf 'has_check_workflow=%s\nhas_cargo_lock=%s\n:::ORD_REF_END:::\n' "$has_check_wf" "$has_cargo_lock"; fi
+}
+if [[ "$classify_stdin" == true ]]; then
+    if [[ "$classify_stdin_batch" == true ]]; then
+        _in_blk=false; _blk_cnt=0; _blk_in=""; _blk_b=""; _blk_h=""; _blk_m=""
+        while IFS= read -r _bl || [[ -n "$_bl" ]]; do
+            _bl="${_bl%$'\r'}"
+            if [[ "$_bl" == ":::ORD_REF:::"$'\t'* ]]; then
+                [[ "$_in_blk" == true ]] && _classify_stdin_block "$_blk_in" "$_blk_b" "$_blk_h" "$_blk_m"
+                IFS=$'\t' read -r _ _blk_b _blk_h _blk_m <<< "$_bl"
+                _blk_in=""; _in_blk=true; _blk_cnt=$(( _blk_cnt + 1 ))
+            elif [[ "$_in_blk" == true ]]; then _blk_in+="${_bl}"$'\n'; fi
+        done
+        [[ "$_in_blk" == true ]] && _classify_stdin_block "$_blk_in" "$_blk_b" "$_blk_h" "$_blk_m"
+        (( _blk_cnt > 0 )) || exit 1
+    else
+        input=""; IFS= read -r -d '' input || true
+        _classify_stdin_block "$input" "$stdin_base_sha" "$stdin_head_sha" "$stdin_diff_mode"
+    fi
     exit 0
 fi
 
@@ -485,7 +480,7 @@ reset_forced_scope_flags() {
     force_rust=false; force_linux_rust=false; force_linux_rust_static=false; force_cli_smoke=false; force_windows_rust=false; force_macos_rust=false; force_macos_specific=false
     force_static_scripts=false; force_conformance_static=false; force_docs_static=false; force_deps=false; force_prototype_browser=false; force_actions=false; force_action_pins=false; force_automation=false; force_m8_lab=false
     force_cache_pruning=false; force_sign_action=false; force_verify_proof_action=false; force_verify_provenance_action=false; force_action_cold=false; force_sentry_sidecar=false; force_ord_tui=false; force_ord_mcp=false; force_vscode_extension=false; force_pulumi=false; force_site=false; force_appliance_container=false
-    force_linux_fault=false; force_linux_no_default=false; force_windows_fault=false; force_windows_no_default=false; force_macos_fault=false; force_macos_no_default=false; force_e5=false; force_doctest=false
+    force_linux_fault=false; force_linux_no_default=false; force_windows_fault=false; force_windows_no_default=false; force_windows_pr_core=false; force_macos_fault=false; force_macos_no_default=false; force_macos_pr_core=false; force_macos_clippy=false; force_e5=false; force_doctest=false
     saw_linux_leaf_failure=false; saw_linux_gate_failure=false; saw_windows_leaf_failure=false; saw_windows_gate_failure=false; saw_macos_leaf_failure=false; saw_macos_gate_failure=false; saw_codeql_leaf_failure=false; saw_codeql_gate_failure=false; saw_mapped_leaf_failure=false
 }
 
@@ -530,14 +525,17 @@ map_failed_job_to_flags() {
         "check (windows E5)"|windows_e5) force_rust=true; force_windows_rust=true; force_e5=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (windows FaultTests build)"|windows_secondary_fault_build|"check (windows FaultTests shard "*|windows_secondary_fault_shard) force_windows_fault=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (windows NoDefaultTests)"|windows_secondary_no_default|"check (windows NoDefaultTests build)"|windows_secondary_no_default_build|"check (windows NoDefaultTests shard "*|windows_secondary_no_default_shard) force_windows_no_default=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
-        "check (windows build)"|windows_build|"check (windows shard "*|windows_shard|"check (windows pr core build)"|windows_pr_core_build|"check (windows pr core shard "*|windows_pr_core_shard|windows_pr_core) force_rust=true; force_windows_rust=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (windows build)"|windows_build|"check (windows shard "*|windows_shard) force_rust=true; force_windows_rust=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (windows pr core build)"|windows_pr_core_build|"check (windows pr core shard "*|windows_pr_core_shard|windows_pr_core) force_rust=true; force_windows_rust=true; force_windows_pr_core=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (windows sentry sidecar)"|windows_sentry_sidecar) force_sentry_sidecar=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (windows ord-tui)"|windows_ord_tui) force_ord_tui=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (windows vscode extension)"|windows_vscode_extension) force_vscode_extension=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (windows)"|windows) saw_windows_gate_failure=true ;;
         "check (macos FaultInjection)") force_macos_fault=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (macos NoDefaultBackend)") force_macos_no_default=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
-        "check (macos build)"|macos_build|"check (macos clippy)"|macos_clippy|"check (macos shard "*|macos_shard|"check (macos pr core build)"|macos_pr_core_build|"check (macos pr core shard "*|macos_pr_core_shard|"check (macos extra checks)"|macos_extra_checks) force_rust=true; force_macos_rust=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (macos clippy)"|macos_clippy) force_rust=true; force_macos_rust=true; force_macos_clippy=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (macos pr core build)"|macos_pr_core_build|"check (macos pr core shard "*|macos_pr_core_shard) force_rust=true; force_macos_rust=true; force_macos_pr_core=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (macos build)"|macos_build|"check (macos shard "*|macos_shard|"check (macos extra checks)"|macos_extra_checks) force_rust=true; force_macos_rust=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (macos ord-tui)"|macos_ord_tui) force_ord_tui=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (macos vscode extension)"|macos_vscode_extension) force_vscode_extension=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (macos apple silicon)"|macos) saw_macos_gate_failure=true ;;
@@ -873,7 +871,7 @@ if [[ "$mode" == "check" ]]; then
     fi
 
     static_clippy_packages="workspace"; no_default_clippy=true; sign_https_clippy=true; firewall_provenance_clippy=true
-    linux_test_packages="workspace"; linux_shard_matrix="[1,2,3,4]"; linux_shard_count="4"
+    windows_pr_core=false; macos_pr_core=false; macos_clippy=false; linux_test_packages="workspace"; linux_shard_matrix="[1,2,3,4]"; linux_shard_count="4"
     if [[ "$gha_rust" != "true" ]]; then
         fault=false; no_default=false; e5=false; doctest=false
         [[ "$linux_rust_static" != "true" ]] && { no_default_clippy=false; sign_https_clippy=false; firewall_provenance_clippy=false; }
@@ -881,29 +879,28 @@ if [[ "$mode" == "check" ]]; then
         fault=false; no_default=false; e5=false; doctest=false
     else
         fault=true; no_default=true; e5=true; doctest=true
-        graph_scoped=false
+        g_win_pr_core=true; g_mac_pr_core=true; g_mac_clippy=true; g_cli_smoke=true; graph_scoped=false
         if [[ "$can_scope_secondary" == true && -f "$PWD/Cargo.toml" ]]; then
             _json_esc "$PWD"; _j_root="$_esc_out"; _json_esc "$changed"; _j_paths="$_esc_out"; _json_esc "${CI_SCOPE_GRAPH_CACHE_FILE:-}"; _j_cache="$_esc_out"; _json_esc "${cargo_lock_crates:-}"; _j_lcrates="$_esc_out"
             _j_scoped=false; [[ "$check_workflow_scoped" == true ]] && _j_scoped=true
             _j_lscoped=false; [[ "${cargo_lock_internal_only:-false}" == true ]] && _j_lscoped=true
             if _helper_call "{\"op\":\"graph_scope\",\"repo_root\":\"${_j_root}\",\"paths_text\":\"${_j_paths}\",\"check_workflow_scoped\":${_j_scoped},\"cargo_lock_internal_only\":${_j_lscoped},\"cargo_lock_crates\":\"${_j_lcrates}\",\"graph_cache_file\":\"${_j_cache}\"}"; then
-                _g_keys="fault no_default e5 doctest sign_action verify_proof_action verify_provenance_action ord_tui ord_mcp vscode_extension appliance_container"
+                _g_keys="fault no_default e5 doctest sign_action verify_proof_action verify_provenance_action ord_tui ord_mcp vscode_extension appliance_container windows_pr_core macos_pr_core macos_clippy cli_smoke"
                 for _gk in $_g_keys; do printf -v "parsed_${_gk}" ''; done
                 parsed_static_clippy_packages=""; parsed_no_default_clippy=""; parsed_sign_https_clippy=""; parsed_firewall_provenance_clippy=""; parsed_linux_test_packages=""; parsed_linux_shard_matrix=""; parsed_linux_shard_count=""
                 while IFS='=' read -r k v; do
-                    case "$k" in fault|no_default|e5|doctest|sign_action|verify_proof_action|verify_provenance_action|ord_tui|ord_mcp|vscode_extension|appliance_container|static_clippy_packages|no_default_clippy|sign_https_clippy|firewall_provenance_clippy|linux_test_packages|linux_shard_matrix|linux_shard_count) printf -v "parsed_${k}" '%s' "$v" ;; esac
+                    case "$k" in fault|no_default|e5|doctest|sign_action|verify_proof_action|verify_provenance_action|ord_tui|ord_mcp|vscode_extension|appliance_container|windows_pr_core|macos_pr_core|macos_clippy|cli_smoke|static_clippy_packages|no_default_clippy|sign_https_clippy|firewall_provenance_clippy|linux_test_packages|linux_shard_matrix|linux_shard_count) printf -v "parsed_${k}" '%s' "$v" ;; esac
                 done <<< "$_helper_kv"
                 _g_ok=true
                 for _gk in $_g_keys; do _gv="parsed_${_gk}"; [[ "${!_gv}" == "true" || "${!_gv}" == "false" ]] || { _g_ok=false; break; }; done
                 if [[ "$_g_ok" == true ]]; then
                     fault="$parsed_fault"; no_default="$parsed_no_default"; e5="$parsed_e5"; doctest="$parsed_doctest"
+                    g_win_pr_core="$parsed_windows_pr_core"; g_mac_pr_core="$parsed_macos_pr_core"; g_mac_clippy="$parsed_macos_clippy"; g_cli_smoke="$parsed_cli_smoke"
                     for _gk in sign_action verify_proof_action verify_provenance_action ord_tui ord_mcp vscode_extension appliance_container; do _gv="parsed_${_gk}"; [[ "${!_gv}" == "true" ]] && printf -v "$_gk" '%s' true; done
                     if [[ ( "$parsed_static_clippy_packages" == "workspace" || ( "$parsed_static_clippy_packages" =~ ^[a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*$ && ${#parsed_static_clippy_packages} -le 4096 ) ) && "$parsed_no_default_clippy" =~ ^(true|false)$ && "$parsed_sign_https_clippy" =~ ^(true|false)$ && "$parsed_firewall_provenance_clippy" =~ ^(true|false)$ ]]; then
                         static_clippy_packages="$parsed_static_clippy_packages"; no_default_clippy="$parsed_no_default_clippy"; sign_https_clippy="$parsed_sign_https_clippy"; firewall_provenance_clippy="$parsed_firewall_provenance_clippy"
                     fi
-                    _expected_matrix=""; case "$parsed_linux_shard_count" in
-                        1) _expected_matrix="[1]" ;; 2) _expected_matrix="[1,2]" ;; 3) _expected_matrix="[1,2,3]" ;; 4) _expected_matrix="[1,2,3,4]" ;;
-                    esac
+                    _expected_matrix=""; case "$parsed_linux_shard_count" in 1) _expected_matrix="[1]" ;; 2) _expected_matrix="[1,2]" ;; 3) _expected_matrix="[1,2,3]" ;; 4) _expected_matrix="[1,2,3,4]" ;; esac
                     if [[ ( "$parsed_linux_test_packages" == "workspace" || ( "$parsed_linux_test_packages" =~ ^[a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*$ && ${#parsed_linux_test_packages} -le 4096 ) ) && -n "$_expected_matrix" && "$parsed_linux_shard_matrix" == "$_expected_matrix" ]]; then
                         linux_test_packages="$parsed_linux_test_packages"; linux_shard_matrix="$parsed_linux_shard_matrix"; linux_shard_count="$parsed_linux_shard_count"
                     fi
@@ -912,32 +909,28 @@ if [[ "$mode" == "check" ]]; then
             fi
         fi
         [[ "$graph_scoped" != true ]] && { sign_action=true; verify_proof_action=true; verify_provenance_action=true; action_cold=true; ord_tui=true; ord_mcp=true; vscode_extension=true; appliance_container=true; }
+        [[ "$graph_scoped" != true || "${EVENT_NAME:-}" != "pull_request" || "${FULL_CI:-false}" == "true" || "$cache_pruning" == "true" || "$macos_specific" == "true" || "$deps" == "true" ]] && { g_win_pr_core=true; g_mac_pr_core=true; g_mac_clippy=true; g_cli_smoke=true; }
+        [[ "$gha_windows_rust" == "true" ]] && windows_pr_core="$g_win_pr_core"
+        [[ "$gha_macos_rust" == "true" ]] && { macos_pr_core="$g_mac_pr_core"; macos_clippy="$g_mac_clippy"; }
+        [[ "$gha_linux_rust" == "true" && "$g_cli_smoke" == "true" ]] && cli_smoke=true
     fi
     [[ "$force_e5" == true || ( "$check_workflow_scoped" == true && "${wf_scope_e5:-}" == true ) ]] && e5=true
     [[ "$force_doctest" == true || ( "$check_workflow_scoped" == true && "${wf_scope_doctest:-}" == true ) ]] && doctest=true
     [[ "$force_linux_no_default" == true || "$force_windows_no_default" == true || ( "$check_workflow_scoped" == true && ( "${wf_scope_linux_no_default:-}" == true || "${wf_scope_windows_no_default:-}" == true ) ) ]] && no_default_clippy=true
     [[ ( "$gha_rust" == "true" || "$linux_rust_static" == "true" ) && ( "${EVENT_NAME:-}" != "pull_request" || "$cache_pruning" == "true" ) ]] && { static_clippy_packages="workspace"; no_default_clippy=true; sign_https_clippy=true; firewall_provenance_clippy=true; }
-    if [[ "${EVENT_NAME:-}" != "pull_request" || "${HEAD_REF:-}" == mergify/merge-queue/* || "${FULL_CI:-}" == "true" || "$cache_pruning" == "true" || "$e5" == "true" || "$binary_replay" == "true" || "$linux_test_packages" == "workspace" || ( ( "$verify_proof_action" == "true" || "$verify_provenance_action" == "true" || "$ord_tui" == "true" || "$ord_mcp" == "true" || "$vscode_extension" == "true" ) && ",${linux_test_packages}," != *",pqvcs-cli,"* ) ]]; then
-        linux_test_packages="workspace"; linux_shard_matrix="[1,2,3,4]"; linux_shard_count="4"
-    fi
+    [[ "${EVENT_NAME:-}" != "pull_request" || "${HEAD_REF:-}" == mergify/merge-queue/* || "${FULL_CI:-}" == "true" || "$cache_pruning" == "true" || "$e5" == "true" || "$binary_replay" == "true" || "$linux_test_packages" == "workspace" || ( ( "$verify_proof_action" == "true" || "$verify_provenance_action" == "true" || "$ord_tui" == "true" || "$ord_mcp" == "true" || "$vscode_extension" == "true" ) && ",${linux_test_packages}," != *",pqvcs-cli,"* ) ]] && { linux_test_packages="workspace"; linux_shard_matrix="[1,2,3,4]"; linux_shard_count="4"; }
 
     linux_fault=false; linux_no_default=false; windows_fault=false; windows_no_default=false; macos_fault=false; macos_no_default=false
     [[ "$gha_linux_rust" == "true" ]] && { linux_fault="$fault"; linux_no_default="$no_default"; }
     [[ "$gha_windows_rust" == "true" ]] && { windows_fault="$fault"; windows_no_default="$no_default"; }
     [[ "$gha_macos_rust" == "true" ]] && { macos_fault="$fault"; macos_no_default="$no_default"; }
-    for _lane in linux_fault linux_no_default windows_fault windows_no_default macos_fault macos_no_default; do
-        _fv="force_${_lane}"; _wv="wf_scope_${_lane}"
-        [[ "${!_fv}" == true || ( "$check_workflow_scoped" == true && "${!_wv:-}" == true ) ]] && printf -v "$_lane" '%s' true
-    done
+    for _lane in linux_fault linux_no_default windows_fault windows_no_default macos_fault macos_no_default windows_pr_core macos_pr_core macos_clippy; do _fv="force_${_lane}"; _wv="wf_scope_${_lane}"; [[ "${!_fv}" == true || ( "$check_workflow_scoped" == true && "${!_wv:-}" == true ) ]] && printf -v "$_lane" '%s' true; done
     [[ "$linux_fault" == "true" || "$windows_fault" == "true" || "$macos_fault" == "true" ]] && fault=true
     [[ "$linux_no_default" == "true" || "$windows_no_default" == "true" || "$macos_no_default" == "true" ]] && no_default=true
 
-    linux_lanes=(); [[ "$linux_no_default" == "true" ]] && linux_lanes+=("NoDefaultBackend"); [[ "$linux_fault" == "true" ]] && linux_lanes+=("FaultInjection")
-    linux_secondary_lanes="$(build_json_array "${linux_lanes[@]}")"
-    macos_lanes=(); [[ "$macos_no_default" == "true" ]] && macos_lanes+=("NoDefaultBackend"); [[ "$macos_fault" == "true" ]] && macos_lanes+=("FaultInjection")
-    macos_secondary_lanes="$(build_json_array "${macos_lanes[@]}")"
-    windows_lanes=(); [[ "$windows_no_default" == "true" ]] && windows_lanes+=("NoDefaultTests"); [[ "$windows_fault" == "true" ]] && windows_lanes+=("FaultTests")
-    windows_secondary_lanes="$(build_json_array "${windows_lanes[@]}")"
+    linux_lanes=(); [[ "$linux_no_default" == "true" ]] && linux_lanes+=("NoDefaultBackend"); [[ "$linux_fault" == "true" ]] && linux_lanes+=("FaultInjection"); linux_secondary_lanes="$(build_json_array "${linux_lanes[@]}")"
+    macos_lanes=(); [[ "$macos_no_default" == "true" ]] && macos_lanes+=("NoDefaultBackend"); [[ "$macos_fault" == "true" ]] && macos_lanes+=("FaultInjection"); macos_secondary_lanes="$(build_json_array "${macos_lanes[@]}")"
+    windows_lanes=(); [[ "$windows_no_default" == "true" ]] && windows_lanes+=("NoDefaultTests"); [[ "$windows_fault" == "true" ]] && windows_lanes+=("FaultTests"); windows_secondary_lanes="$(build_json_array "${windows_lanes[@]}")"
 fi
 
 if [[ "${EVENT_NAME:-}" == "push" && "${REF_NAME:-}" == "main" && -n "$resolved_base" ]]; then
@@ -955,13 +948,13 @@ if [[ "${EVENT_NAME:-}" == "push" && "${REF_NAME:-}" == "main" && -n "$resolved_
 fi
 
 if [[ "$mode" == "check" ]]; then
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust linux_rust_static=$linux_rust_static cli_smoke=$cli_smoke windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation automation_modules=$automation_modules m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action verify_provenance_action=$verify_provenance_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui ord_mcp=$ord_mcp vscode_extension=$vscode_extension pulumi=$pulumi site=$site appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default linux_fault=$linux_fault linux_no_default=$linux_no_default windows_fault=$windows_fault windows_no_default=$windows_no_default macos_fault=$macos_fault macos_no_default=$macos_no_default e5=$e5 doctest=$doctest static_clippy_packages=$static_clippy_packages no_default_clippy=$no_default_clippy sign_https_clippy=$sign_https_clippy firewall_provenance_clippy=$firewall_provenance_clippy linux_test_packages=$linux_test_packages linux_shard_matrix=$linux_shard_matrix linux_shard_count=$linux_shard_count linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust linux_rust_static=$linux_rust_static cli_smoke=$cli_smoke windows_rust=$gha_windows_rust windows_pr_core=$windows_pr_core macos_rust=$gha_macos_rust macos_pr_core=$macos_pr_core macos_clippy=$macos_clippy macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation automation_modules=$automation_modules m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action verify_provenance_action=$verify_provenance_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui ord_mcp=$ord_mcp vscode_extension=$vscode_extension pulumi=$pulumi site=$site appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default linux_fault=$linux_fault linux_no_default=$linux_no_default windows_fault=$windows_fault windows_no_default=$windows_no_default macos_fault=$macos_fault macos_no_default=$macos_no_default e5=$e5 doctest=$doctest static_clippy_packages=$static_clippy_packages no_default_clippy=$no_default_clippy sign_https_clippy=$sign_https_clippy firewall_provenance_clippy=$firewall_provenance_clippy linux_test_packages=$linux_test_packages linux_shard_matrix=$linux_shard_matrix linux_shard_count=$linux_shard_count linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
 else
     echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust linux_rust_static=$linux_rust_static cli_smoke=$cli_smoke windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action verify_provenance_action=$verify_provenance_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui ord_mcp=$ord_mcp vscode_extension=$vscode_extension pulumi=$pulumi site=$site appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates"
 fi
 printf 'rust=%s\nlinux_rust=%s\nlinux_rust_static=%s\ncli_smoke=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nrust_workspace=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\nactions=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\nverify_provenance_action=%s\naction_cold=%s\nsentry_sidecar=%s\nord_tui=%s\nord_mcp=%s\nvscode_extension=%s\npulumi=%s\nsite=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\n' \
     "$gha_rust" "$gha_linux_rust" "$linux_rust_static" "$cli_smoke" "$gha_windows_rust" "$gha_macos_rust" "$macos_specific" "$rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$actions" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$verify_provenance_action" "$action_cold" "$sentry_sidecar" "$ord_tui" "$ord_mcp" "$vscode_extension" "$pulumi" "$site" "$appliance_container" "$tier" "$affected_crates" >> "$GITHUB_OUTPUT"
 if [[ "$mode" == "check" ]]; then
-    printf 'automation_modules=%s\nfault=%s\nno_default=%s\nlinux_fault=%s\nlinux_no_default=%s\nwindows_fault=%s\nwindows_no_default=%s\nmacos_fault=%s\nmacos_no_default=%s\ne5=%s\ndoctest=%s\nstatic_clippy_packages=%s\nno_default_clippy=%s\nsign_https_clippy=%s\nfirewall_provenance_clippy=%s\nlinux_test_packages=%s\nlinux_shard_matrix=%s\nlinux_shard_count=%s\nlinux_secondary_lanes=%s\nmacos_secondary_lanes=%s\nwindows_secondary_lanes=%s\n' \
-        "$automation_modules" "$fault" "$no_default" "$linux_fault" "$linux_no_default" "$windows_fault" "$windows_no_default" "$macos_fault" "$macos_no_default" "$e5" "$doctest" "$static_clippy_packages" "$no_default_clippy" "$sign_https_clippy" "$firewall_provenance_clippy" "$linux_test_packages" "$linux_shard_matrix" "$linux_shard_count" "$linux_secondary_lanes" "$macos_secondary_lanes" "$windows_secondary_lanes" >> "$GITHUB_OUTPUT"
+    printf 'automation_modules=%s\nwindows_pr_core=%s\nmacos_pr_core=%s\nmacos_clippy=%s\nfault=%s\nno_default=%s\nlinux_fault=%s\nlinux_no_default=%s\nwindows_fault=%s\nwindows_no_default=%s\nmacos_fault=%s\nmacos_no_default=%s\ne5=%s\ndoctest=%s\nstatic_clippy_packages=%s\nno_default_clippy=%s\nsign_https_clippy=%s\nfirewall_provenance_clippy=%s\nlinux_test_packages=%s\nlinux_shard_matrix=%s\nlinux_shard_count=%s\nlinux_secondary_lanes=%s\nmacos_secondary_lanes=%s\nwindows_secondary_lanes=%s\n' \
+        "$automation_modules" "$windows_pr_core" "$macos_pr_core" "$macos_clippy" "$fault" "$no_default" "$linux_fault" "$linux_no_default" "$windows_fault" "$windows_no_default" "$macos_fault" "$macos_no_default" "$e5" "$doctest" "$static_clippy_packages" "$no_default_clippy" "$sign_https_clippy" "$firewall_provenance_clippy" "$linux_test_packages" "$linux_shard_matrix" "$linux_shard_count" "$linux_secondary_lanes" "$macos_secondary_lanes" "$windows_secondary_lanes" >> "$GITHUB_OUTPUT"
 fi

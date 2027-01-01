@@ -1,9 +1,10 @@
 //! Composable toolset profiles for scoping `ord-mcp`'s `tools/list` and `tools/call` surface.
 
+use clap::builder::PossibleValue;
 use clap::ValueEnum;
 
 /// Named toolset profile selectable via `--toolset`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Toolset {
     /// Focused daily coding-agent workflow (14 tools: core inspect + safe local mutations).
     Core,
@@ -17,6 +18,39 @@ pub enum Toolset {
     Pr,
     /// All registered MCP tools (default when `--toolset` is omitted).
     Full,
+}
+
+impl ValueEnum for Toolset {
+    fn value_variants<'a>() -> &'a [Self] {
+        &[
+            Self::Core,
+            Self::Inspect,
+            Self::Mutate,
+            Self::Agent,
+            Self::Pr,
+            Self::Full,
+        ]
+    }
+
+    fn to_possible_value(&self) -> Option<PossibleValue> {
+        Some(match self {
+            Self::Core => PossibleValue::new("core").help(
+                "Focused daily coding-agent workflow (14 tools: core inspect + safe local mutations).",
+            ),
+            Self::Inspect => PossibleValue::new("inspect").help(
+                "Read-only local repository inspection, file search/show/annotate, and verification tools.",
+            ),
+            Self::Mutate => PossibleValue::new("mutate").help(
+                "Local and remote repository mutation tools (working copy, history, branches, workspaces, bisect).",
+            ),
+            Self::Agent => PossibleValue::new("agent")
+                .help("Delegated agent run lifecycle, checkpoint, rollback, and policy tools."),
+            Self::Pr => PossibleValue::new("pr")
+                .help("Pull-request readiness and forge inspection/creation tools."),
+            Self::Full => PossibleValue::new("full")
+                .help("All registered MCP tools (default when `--toolset` is omitted)."),
+        })
+    }
 }
 
 impl Toolset {
@@ -87,6 +121,10 @@ pub const INSPECT_TOOLS: &[&str] = &[
     "ord_stash_show",
     "ord_bisect_status",
     "ord_workspace_list",
+    "ord_evolog",
+    "ord_op_log",
+    "ord_op_show",
+    "ord_op_diff",
 ];
 
 /// Working-copy, history, branch, conflict, bisect, workspace, and remote mutation tools.
@@ -100,6 +138,12 @@ pub const MUTATE_TOOLS: &[&str] = &[
     "ord_squash",
     "ord_absorb",
     "ord_merge",
+    "ord_split",
+    "ord_fix",
+    "ord_cherry_pick",
+    "ord_abandon",
+    "ord_revert",
+    "ord_op_restore",
     "ord_stash",
     "ord_restore",
     "ord_resolve_apply",
@@ -119,6 +163,7 @@ pub const MUTATE_TOOLS: &[&str] = &[
     "ord_workspace_remove",
     "ord_workspace_prune",
     "ord_workspace_update_stale",
+    "ord_doctor_fix",
     "ord_fetch",
     "ord_pull",
     "ord_push",
@@ -131,6 +176,8 @@ pub const AGENT_TOOLS: &[&str] = &[
     "ord_agent_policy",
     "ord_agent_checkpoint",
     "ord_agent_checkpoint_list",
+    "ord_agent_checkpoint_show",
+    "ord_agent_checkpoint_diff",
     "ord_agent_rollback",
     "ord_agent_diff",
     "ord_agent_compare",

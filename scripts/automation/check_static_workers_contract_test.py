@@ -57,6 +57,9 @@ class CheckStaticWorkersContractMixin:
             'export ORD_WILDCARD_REEXPORTS_RC_PATH="$static_tmp/wildcard_reexports.rc"',
             'export ORD_PYTHON_IMPORTS_RECEIPT="$static_python_imports_receipt"',
             'export ORD_PYTHON_IMPORTS_RC_PATH="$static_tmp/python_imports.rc"',
+            'BG_POOL_CAP_UNTIL_FILE="$clippy_pass1_done"',
+            'BG_POOL_CAP_JOBS="${ORD_WORKER_B_CLIPPY_JOBS:-1}"',
+            '[[ -n "$clippy_pass1_done" ]] && : > "$clippy_pass1_done"',
             'scripts/check-wildcard-reexports.py --receipt-path "$static_wildcard_receipt"',
             'scripts/check-python-imports.py --receipt-path "$static_python_imports_receipt"',
         ):
@@ -153,11 +156,11 @@ class CheckStaticWorkersContractMixin:
             "    if ($Worker) {\n",
         )
 
-        # OS-independent formatting, cargo-deny, firewall, and Python suites are owned by linux_static.
+        # OS-independent formatting, cargo-deny, firewall graph check, and Python suites are owned by linux_static.
         for removed_token in (
             "check_fmt.py",
             "cargo deny",
-            "pqvcs-build-firewall",
+            "--metadata-path",
             "CreateRunspacePool",
             "Start-Job",
             "scripts/m8_lab",
@@ -169,19 +172,24 @@ class CheckStaticWorkersContractMixin:
         self.assertIn('$ciStaticClippyFault = ($ScopeFault -ne "false")', ci_static_block)
         self.assertIn('$ciStaticClippyNoDefault = ($ScopeNoDefault -ne "false")', ci_static_block)
         self.assertIn('$ciStaticClippySignHttps = ($ScopeSignHttps -ne "false")', ci_static_block)
+        self.assertIn('$ciStaticClippyFirewallProvenance = ($ScopeFirewallProvenance -ne "false")', ci_static_block)
         self.assertIn('$ciStaticClippyPkgArgs = @("--workspace")', ci_static_block)
         self.assertIn('$ciStaticAdapterPackages = @("pqvcs-e5-test-adapter", "pqvcs-feature-qualification-adapter")', ci_static_block)
         self.assertIn("@ciStaticClippyPkgArgs", ci_static_block)
         self.assertIn("Invoke-AdapterLibTests -Packages $ciStaticAdapterPackages", ci_static_block)
+        self.assertIn("Invoke-FirewallProvenanceTests", ci_static_block)
         self.assertIn("(skipped; outside clippy closure)", ci_static_block)
         self.assertIn('Record-CargoJsonUnits "cargo clippy"', ci_static_block)
         self.assertIn('Record-CargoJsonUnits "cargo clippy (fault-injection)"', ci_static_block)
         self.assertIn('Record-CargoJsonUnits "cargo clippy (no default features)"', ci_static_block)
         self.assertIn('Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)"', ci_static_block)
+        self.assertIn('Record-CargoJsonUnits "cargo clippy (pqvcs-build-firewall provenance)"', ci_static_block)
         self.assertIn("(skipped; outside sign_https closure)", ci_static_block)
+        self.assertIn("(skipped; outside firewall_provenance closure)", ci_static_block)
         self.assertIn('[string]$ScopeSignHttps = "true"', text)
+        self.assertIn('[string]$ScopeFirewallProvenance = "true"', text)
         self.assertIn('[string]$ScopeClippyPackages = "workspace"', text)
-        self.assertIn('-ScopeFault, -ScopeNoDefault, -ScopeSignHttps, and -ScopeClippyPackages require -CiStatic.', text)
+        self.assertIn('-ScopeFault, -ScopeNoDefault, -ScopeSignHttps, -ScopeFirewallProvenance, and -ScopeClippyPackages require -CiStatic.', text)
 
     def test_check_scripts_omit_hosted_client_and_reuse_default_workspace_e5_evidence(self) -> None:
         sh_text = read_check_sh_text(CHECK_SH)

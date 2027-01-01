@@ -396,3 +396,183 @@ fn cli_parses_pairs_and_plan_html_format_and_rejects_json_conflict() {
     assert!(TestCli::try_parse_from(["ord", "pairs", "--format", "html", "--json"]).is_err());
     assert!(TestCli::try_parse_from(["ord", "plan", "--format", "html", "--json"]).is_err());
 }
+
+#[test]
+fn html_includes_direct_manipulation_controls_and_print_rules() {
+    let html = render_html(&sample_plan_rehearsal());
+    assert!(html.contains("id=\"sidebar-splitter\""));
+    assert!(html.contains("role=\"separator\""));
+    assert!(html.contains("aria-orientation=\"vertical\""));
+    assert!(html.contains("id=\"export-svg\""));
+    assert!(html.contains("class=\"legend-btn\""));
+    assert!(html.contains("class=\"neighbor-btn"));
+    assert!(html.contains("data-filter-path="));
+    assert!(html.contains("__ordZoomVirtualMatrix"));
+    assert!(html.contains("__ordExportGraphSvg"));
+    assert!(html.contains("__ordFocusCandidate"));
+    assert!(html.contains("ord rehearse pairs --candidate "));
+    assert!(html.contains("ord rehearse plan --group-size "));
+    assert!(html.contains("ord rehearse inventory --candidate "));
+    assert!(html.contains("@media (max-width: 960px)"));
+    assert!(html.contains("@media print"));
+    assert!(!html.contains("https://"));
+    assert!(!html.contains("http://"));
+}
+
+#[test]
+fn html_enforces_flat_cobalt_tokens_a11y_and_keyboard_controls() {
+    let html = render_html(&sample_plan_rehearsal());
+    assert!(
+        html.contains("id=\"shortcuts-toggle\""),
+        "topbar must render #shortcuts-toggle"
+    );
+    assert!(
+        html.contains("aria-pressed=\"true\""),
+        "#shortcuts-toggle must initialize aria-pressed=true"
+    );
+    assert!(
+        html.contains("if (!shortcutsEnabled) return;"),
+        "single-key shortcuts must be gated behind shortcutsEnabled"
+    );
+    assert!(
+        html.contains("<svg id=\"rehearsal-svg\" role=\"group\""),
+        "#rehearsal-svg must use role=group so interactive children remain accessible"
+    );
+    assert!(
+        !html.contains("<svg id=\"rehearsal-svg\" role=\"img\""),
+        "#rehearsal-svg must not use role=img"
+    );
+    assert!(
+        html.contains("activateNode(el)") && html.contains("activateEdge(el)"),
+        "graph nodes and edges must share click and keydown activation helpers"
+    );
+    assert!(
+        html.contains("ev.key === \"Enter\" || ev.key === \" \""),
+        "graph nodes and edges must handle Enter and Space keydown"
+    );
+    assert!(
+        html.contains("tabindex=\"0\" role=\"button\" aria-label="),
+        "graph edges must be keyboard focusable buttons with aria-label"
+    );
+    assert!(
+        html.contains("--accent: #2151da;") && html.contains("--target-size-min: 24px;"),
+        "stylesheet must use Flat Cobalt #2151da and --target-size-min: 24px"
+    );
+    assert!(
+        !html.contains("box-shadow"),
+        "stylesheet must not contain box-shadow"
+    );
+    assert!(
+        !html.contains("rgba("),
+        "stylesheet must not contain rgba() values"
+    );
+    assert!(
+        !html.contains("transition:"),
+        "stylesheet must not contain CSS transitions"
+    );
+}
+
+#[test]
+fn html_syncs_rehearsal_state_with_url_hash_and_exposes_copy_link() {
+    let plan = sample_plan_rehearsal();
+    let html1 = render_html(&plan);
+    let html2 = render_html(&plan);
+    assert_eq!(
+        html1, html2,
+        "rehearsal HTML output must remain deterministic"
+    );
+
+    assert!(
+        html1.contains(
+            "id=\"copy-link-btn\" type=\"button\" class=\"ctrl-btn\" title=\"Copy shareable link to current view\" aria-label=\"Copy link to current view\">Link</button>"
+        ),
+        "topbar must render #copy-link-btn .ctrl-btn"
+    );
+    assert!(
+        html1.contains(".copy-btn.copied, .ctrl-btn.copied"),
+        "stylesheet must style .ctrl-btn.copied without transitions"
+    );
+
+    for needle in [
+        "function readHashState(",
+        "function writeHashState(",
+        "new URLSearchParams(",
+        "window.history.replaceState(",
+        "window.addEventListener(\"hashchange\"",
+        "isHydratingHash",
+        "params.set(\"mode\"",
+        "params.set(\"sort\"",
+        "params.set(\"q\"",
+        "params.set(\"conflicts\"",
+        "params.set(\"overlaps\"",
+        "params.set(\"cand\"",
+        "params.set(\"pair\"",
+        "params.set(\"edge\"",
+        "params.set(\"group\"",
+        "copyToClipboard(window.location.href, copyLinkBtn, \"Link copied to clipboard\")",
+        "hydrateFromHash();",
+    ] {
+        assert!(
+            html1.contains(needle),
+            "missing rehearsal URL hash sync marker: {needle}"
+        );
+    }
+
+    // Offline and flat-token invariants remain intact for pairs and plan exports.
+    let pairs_html = render_html(&sample_pairs_rehearsal());
+    for doc in [&html1, &pairs_html] {
+        assert!(!doc.contains("rgba("));
+        assert!(!doc.contains("box-shadow"));
+        assert!(!doc.contains("transition:"));
+        assert!(!doc.contains("<script src="));
+        assert!(!doc.contains("https://"));
+    }
+}
+
+#[test]
+fn html_includes_svg_export_and_sidebar_candidate_jump_controls() {
+    let html = render_html(&sample_plan_rehearsal());
+    assert!(
+        html.contains(
+            "<button id=\"export-svg\" type=\"button\" class=\"ctrl-btn\" title=\"Download standalone SVG\" aria-label=\"Download standalone SVG\">SVG</button>"
+        ),
+        "topbar must render enabled #export-svg button"
+    );
+    assert!(
+        html.contains("function buildStandaloneSvgCss(tok)")
+            && html.contains("function exportStandaloneSvg()"),
+        "script_views must define standalone SVG export helpers"
+    );
+    assert!(
+        html.contains("ordinality-rehearsal-graph.svg"),
+        "standalone SVG export must download ordinality-rehearsal-graph.svg"
+    );
+    assert!(
+        html.contains("function selectCandidate(idx)")
+            && html.contains("data-jump-cand=")
+            && html.contains("cand-jump-btn")
+            && html.contains("neighbor-jump-btn")
+            && html.contains("e.target.closest(\"[data-jump-cand]\")"),
+        "sidebar must render data-jump-cand buttons with delegated #detail-body navigation"
+    );
+
+    let empty = Rehearsal {
+        base: BasePin {
+            head: "sha384:0000".to_owned(),
+            tree: "sha384:1111".to_owned(),
+        },
+        completion: Completion::Complete,
+        cap_bytes: 1 << 20,
+        candidates: vec![],
+        pairs: vec![],
+        groups: None,
+        graph: None,
+        waves: None,
+    };
+    let empty_html = render_html(&empty);
+    assert!(
+        empty_html.contains("id=\"export-svg\"")
+            && empty_html.contains("Download standalone SVG\" disabled>SVG</button>"),
+        "#export-svg must be disabled when no candidates exist"
+    );
+}

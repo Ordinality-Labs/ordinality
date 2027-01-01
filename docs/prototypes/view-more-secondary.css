@@ -97,7 +97,18 @@
   font-size: var(--text-xs);
   color: var(--ink);
   cursor: pointer;
+  flex: 1 1 auto;
   min-width: 0;
+}
+
+.candidate-label span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.candidate-row .code-chip {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .candidate-row.is-disabled .candidate-label {
@@ -282,6 +293,12 @@
   flex-shrink: 0;
 }
 
+.kv-row-control .compact-select {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .kv-control-group {
   display: inline-flex;
   align-items: center;
@@ -338,7 +355,9 @@
 }
 
 .udiff-line {
-  padding: var(--space-px) var(--space-2-5); white-space: pre;
+  padding: var(--space-px) var(--space-2-5);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .unified-diff-box .udiff-sign { width: auto; text-align: left; }
 
@@ -363,24 +382,7 @@
   color: var(--del-fg);
 }
 
-/* ── View 7–9: Evolog, Blame, Hosted Lists ─────────────────────────────── */
-
-.evolog-item {
-  padding: var(--space-2-5) var(--space-3);
-  border-bottom: 1px solid var(--border);
-}
-
-.evolog-item:last-child {
-  border-bottom: none;
-}
-
-.evolog-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-1-5);
-  margin-bottom: var(--space-1);
-}
+/* ── View 8–9: Blame & Hosted Lists ────────────────────────────────────── */
 
 .tag-list {
   display: flex;
@@ -411,7 +413,8 @@
 }
 
 .blame-code {
-  white-space: pre;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   color: var(--ink);
 }
 

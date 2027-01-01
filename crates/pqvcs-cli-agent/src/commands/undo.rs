@@ -46,7 +46,7 @@ pub use pqvcs_cli_engine::commands::undo_helpers::{
 
 /// Arguments of `ord undo`, shared with `ord undo --run`, `ord undo --revision`,
 /// and `ord undo --op <OP> --selective`.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct UndoArgs {
     /// Undo this Operation (an Op_ID prefix) instead of the latest one.
     pub op: Option<String>,
@@ -68,9 +68,13 @@ pub struct UndoArgs {
     pub stat: bool,
     /// Show unified patches for the undo preview or summary.
     pub patch: bool,
-    /// Exclude these file or directory paths when undoing an agent run or revision.
+    /// Interactively select individual diff hunks to undo.
+    pub interactive: bool,
+    /// Non-interactively select hunks to undo (`<path>:<indices>`, e.g. `src/lib.rs:1,3`).
+    pub hunks: Vec<String>,
+    /// Exclude these file or directory paths when undoing an agent run, revision, or selective operation.
     pub exclude: Vec<PathBuf>,
-    /// Undo only these file or directory paths from the agent run or revision.
+    /// Undo only these file or directory paths from the agent run, revision, or selective operation.
     pub paths: Vec<PathBuf>,
 }
 
@@ -130,6 +134,38 @@ pub fn undo(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         None => UndoTargetKind::LatestUndo,
     };
     apply_undo_operation(kind, args.force, args.stat, args.patch, ctx.is_json(), ctx)
+}
+
+/// Test-only entrypoint allowing integration tests to drive interactive
+/// `ord undo -i` deterministically across `--revision`, `--run`, and
+/// `--op --selective` without allocating a platform PTY.
+#[cfg(any(test, debug_assertions))]
+pub fn undo_with_terminal_and_input_for_test<R: std::io::BufRead>(
+    args: &UndoArgs,
+    ctx: &RunContext,
+    is_terminal: bool,
+    input: &mut R,
+) -> Result<(), CliError> {
+    if args.run.is_some() {
+        return super::undo_run::undo_run_with_terminal_and_input(args, ctx, is_terminal, input);
+    }
+    if args.revision.is_some() {
+        return super::undo_revision::undo_revision_with_terminal_and_input(
+            args,
+            ctx,
+            is_terminal,
+            input,
+        );
+    }
+    if args.selective {
+        return super::undo_selective::undo_selective_with_terminal_and_input(
+            args,
+            ctx,
+            is_terminal,
+            input,
+        );
+    }
+    undo(args, ctx)
 }
 
 /// Shared execution path for `ord undo`, `ord undo --op`, and `ord redo`.
@@ -584,7 +620,6 @@ impl clap::Args for UndoArgs {
             "run",
             "revision",
         ]));
-        cmd = cmd.group(clap::ArgGroup::new("path_scoped_undo").args(["run", "revision"]));
         cmd = cmd.arg(
             pqvcs_cli_runtime::cli_args::string("op")
                 .long("op")
@@ -644,22 +679,36 @@ impl clap::Args for UndoArgs {
                 .help("Show unified patches for the undo preview or summary"),
         );
         cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("interactive")
+                .short('i')
+                .long("interactive")
+                .requires("confirmable_undo")
+                .conflicts_with_all(["hunks", "dry_run", "json"])
+                .help("Interactively select individual diff hunks to undo"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::strings("hunks")
+                .long("hunks")
+                .action(clap::ArgAction::Append)
+                .value_name("SPEC")
+                .requires("confirmable_undo")
+                .help("Non-interactively select hunks to undo (`<path>:<indices>`, e.g. `src/lib.rs:1,3`)"),
+        );
+        cmd = cmd.arg(
             pqvcs_cli_runtime::cli_args::paths("exclude")
                 .long("exclude")
                 .value_name("PATH")
-                .conflicts_with("op")
-                .requires("path_scoped_undo")
+                .requires("confirmable_undo")
                 .help(
-                    "Exclude these file or directory paths when undoing an agent run or revision",
+                    "Exclude these file or directory paths when undoing an agent run, revision, or selective operation",
                 ),
         );
         cmd = cmd.arg(
             pqvcs_cli_runtime::cli_args::paths("paths")
                 .num_args(0..)
                 .value_name("PATH")
-                .conflicts_with("op")
-                .requires("path_scoped_undo")
-                .help("Undo only these file or directory paths from the agent run or revision"),
+                .requires("confirmable_undo")
+                .help("Undo only these file or directory paths from the agent run, revision, or selective operation"),
         );
         cmd
     }
@@ -686,6 +735,8 @@ impl clap::FromArgMatches for UndoArgs {
             dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
             stat: pqvcs_cli_runtime::cli_args::take_flag(matches, "stat"),
             patch: pqvcs_cli_runtime::cli_args::take_flag(matches, "patch"),
+            interactive: pqvcs_cli_runtime::cli_args::take_flag(matches, "interactive"),
+            hunks: pqvcs_cli_runtime::cli_args::take_vec(matches, "hunks")?,
             exclude: pqvcs_cli_runtime::cli_args::take_vec(matches, "exclude")?,
             paths: pqvcs_cli_runtime::cli_args::take_vec(matches, "paths")?,
         })

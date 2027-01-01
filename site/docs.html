@@ -88,7 +88,7 @@
           <a class="fixture-wb-link" href="/workbench/#offline-proofs">Open in Workbench <span aria-hidden="true">&#8599;</span></a>
         </div>
         <div class="fixture-cmd-row">
-          <code class="fixture-cmd" id="docs-cmd-proof-verify">ord proof verify change.ocp --trust-anchors signers</code>
+          <code class="fixture-cmd" id="docs-cmd-proof-verify">ord proof verify change.ocp --trust-anchors signers --evaluation-time 1768478400000</code>
           <span class="fixture-status" data-fixture-status>offline-ready</span>
         </div>
         <div class="fixture-output" data-fixture-output hidden>
@@ -112,7 +112,29 @@
       <div class="micro kicker">03 / Release files</div>
       <h2>Artifact <em>signing.</em></h2>
       <p>Use <code>pqvcs-sign</code> to sign a build before sharing it. Anyone with the trusted key ID can check that the download matches the file you signed.</p>
-      <figure class="reference-example"><b>Build + signature + trusted key ID</b><figcaption>Get the key ID separately from the publisher.</figcaption></figure>
+      <figure class="reference-example fixture-card" data-fixture-cmd="pqvcs-sign" data-default-format="json">
+        <div class="fixture-toolbar">
+          <div class="fixture-controls">
+            <button type="button" class="copy pill-control fixture-action" data-copy-target="docs-cmd-pqvcs-sign" hidden aria-label="Copy pqvcs-sign verify command">Copy</button>
+            <button type="button" class="sandbox-btn primary fixture-run" data-fixture-run aria-expanded="false">Run fixture</button>
+            <div class="fixture-format-group" role="group" aria-label="Output format for pqvcs-sign verify">
+              <button type="button" class="pill-control fixture-format" data-format="text" aria-pressed="false">Text</button>
+              <button type="button" class="pill-control fixture-format" data-format="json" aria-pressed="true">JSON</button>
+            </div>
+          </div>
+          <a class="fixture-wb-link" href="/workbench/#key-trust-blame">Open in Workbench <span aria-hidden="true">&#8599;</span></a>
+        </div>
+        <div class="fixture-cmd-row">
+          <code class="fixture-cmd" id="docs-cmd-pqvcs-sign">pqvcs-sign verify ord-v0.1.0-preview.1-x86_64-unknown-linux-gnu.tar.gz --key a1b2c3d40090 --json</code>
+          <span class="fixture-status" data-fixture-status>ready</span>
+        </div>
+        <div class="fixture-output" data-fixture-output hidden>
+          <pre class="fixture-pre" data-fixture-text hidden></pre>
+          <pre class="fixture-pre" data-fixture-json></pre>
+        </div>
+        <figcaption>Checks the release archive against its detached signature and publisher key ID.</figcaption>
+        <p class="fixture-live" role="status" aria-live="polite"></p>
+      </figure>
     </div>
     <ul>
       <li><a href="{{docs}}/onramp/README.md">Signing and verification guide <span aria-hidden="true">&#8599;</span></a></li>
@@ -125,9 +147,28 @@
       <div class="micro kicker">04 / Reference (Draft)</div>
       <h2>File <em>formats.</em></h2>
       <p>See how Ordinality stores files, revisions and signed operations on your machine. All file formats are <strong>unfrozen drafts</strong> whose byte layouts may still change before 1.0.</p>
-      <figure class="reference-example">
-        <b>Preview &amp; compliance notice</b>
+      <figure class="reference-example fixture-card" data-fixture-cmd="config" data-default-format="json">
+        <div class="fixture-toolbar">
+          <div class="fixture-controls">
+            <button type="button" class="copy pill-control fixture-action" data-copy-target="docs-cmd-config" hidden aria-label="Copy ord config list --json command">Copy</button>
+            <button type="button" class="sandbox-btn primary fixture-run" data-fixture-run aria-expanded="false">Run fixture</button>
+            <div class="fixture-format-group" role="group" aria-label="Output format for ord config list">
+              <button type="button" class="pill-control fixture-format" data-format="text" aria-pressed="false">Text</button>
+              <button type="button" class="pill-control fixture-format" data-format="json" aria-pressed="true">JSON</button>
+            </div>
+          </div>
+          <a class="fixture-wb-link" href="/workbench/#working-copy">Open in Workbench <span aria-hidden="true">&#8599;</span></a>
+        </div>
+        <div class="fixture-cmd-row">
+          <code class="fixture-cmd" id="docs-cmd-config">ord config list --json</code>
+          <span class="fixture-status" data-fixture-status>draft v1</span>
+        </div>
+        <div class="fixture-output" data-fixture-output hidden>
+          <pre class="fixture-pre" data-fixture-text hidden></pre>
+          <pre class="fixture-pre" data-fixture-json></pre>
+        </div>
         <figcaption>Device keys are software-only (not hardware-backed). Neither the default composite profile (ML-DSA-87 + ECDSA P-384) nor the strict ML-DSA-87 profile is CNSA 2.0 compliant, and no FIPS-validated build or cryptographic certification is offered.</figcaption>
+        <p class="fixture-live" role="status" aria-live="polite"></p>
       </figure>
     </div>
     <ul>
@@ -141,14 +182,14 @@
       <div class="micro kicker">05 / Git colocation</div>
       <h2>Working with <em>Git.</em></h2>
       <p><code>ord init</code> colocates alongside an existing <code>.git</code> repository by default so your team keeps GitHub, GitLab, and CI unchanged. Pass <code>--no-git</code> when you want a standalone repository.</p>
-      <figure class="reference-example fixture-card" data-fixture-cmd="git-mapping">
+      <figure class="reference-example fixture-card" data-fixture-cmd="git-mapping" data-default-format="json">
         <div class="fixture-toolbar">
           <div class="fixture-controls">
             <button type="button" class="copy pill-control fixture-action" data-copy-target="docs-cmd-git-mapping" hidden aria-label="Copy ord git mapping --json command">Copy</button>
             <button type="button" class="sandbox-btn primary fixture-run" data-fixture-run aria-expanded="false">Run fixture</button>
             <div class="fixture-format-group" role="group" aria-label="Output format for ord git mapping">
-              <button type="button" class="pill-control fixture-format" data-format="text" aria-pressed="true">Text</button>
-              <button type="button" class="pill-control fixture-format" data-format="json" aria-pressed="false">JSON</button>
+              <button type="button" class="pill-control fixture-format" data-format="text" aria-pressed="false">Text</button>
+              <button type="button" class="pill-control fixture-format" data-format="json" aria-pressed="true">JSON</button>
             </div>
           </div>
           <a class="fixture-wb-link" href="/workbench/#git-bridge">Open in Workbench <span aria-hidden="true">&#8599;</span></a>
@@ -158,8 +199,8 @@
           <span class="fixture-status" data-fixture-status>ready</span>
         </div>
         <div class="fixture-output" data-fixture-output hidden>
-          <pre class="fixture-pre" data-fixture-text></pre>
-          <pre class="fixture-pre" data-fixture-json hidden></pre>
+          <pre class="fixture-pre" data-fixture-text hidden></pre>
+          <pre class="fixture-pre" data-fixture-json></pre>
         </div>
         <figcaption>Lists the matching revision and commit IDs.</figcaption>
         <p class="fixture-live" role="status" aria-live="polite"></p>
@@ -174,17 +215,40 @@
     <div>
       <div class="micro kicker">06 / Companion tools &amp; prototypes</div>
       <h2>TUI, MCP, editor &amp; <em>walkthrough.</em></h2>
-      <p>Inspect agent runs and proofs in the terminal with <code>ord-tui</code>, expose <code>ord --json</code> workflows to MCP clients over <code>stdio</code> with <code>ord-mcp</code>, integrate Source Control in VS Code with <code>editors/vscode</code>, or explore the zero-install browser walkthrough built from <code>docs/prototypes/</code>.</p>
-      <figure class="reference-example"><b>No install required</b><figcaption>The built-in browser walkthrough runs completely client-side on simulated fixtures with zero backend requests.</figcaption></figure>
+      <p>Inspect agent runs and proofs in the terminal with <code>ord-tui</code>, expose <code>ord --json</code> workflows to MCP clients over <code>stdio</code> with <code>ord-mcp</code>, integrate Source Control in VS Code (<code>editors/vscode</code>) or Neovim (<code>editors/neovim</code> / <code>ordinality.nvim</code>), or explore the zero-install browser walkthrough built from <code>docs/prototypes/</code>.</p>
+      <figure class="reference-example fixture-card" data-fixture-cmd="ord-mcp" data-default-format="json">
+        <div class="fixture-toolbar">
+          <div class="fixture-controls">
+            <button type="button" class="copy pill-control fixture-action" data-copy-target="docs-cmd-ord-mcp" hidden aria-label="Copy ord-mcp --version --json command">Copy</button>
+            <button type="button" class="sandbox-btn primary fixture-run" data-fixture-run aria-expanded="false">Run fixture</button>
+            <div class="fixture-format-group" role="group" aria-label="Output format for ord-mcp">
+              <button type="button" class="pill-control fixture-format" data-format="text" aria-pressed="false">Text</button>
+              <button type="button" class="pill-control fixture-format" data-format="json" aria-pressed="true">JSON</button>
+            </div>
+          </div>
+          <a class="fixture-wb-link" href="/workbench/#agent-guardrails">Open in Workbench <span aria-hidden="true">&#8599;</span></a>
+        </div>
+        <div class="fixture-cmd-row">
+          <code class="fixture-cmd" id="docs-cmd-ord-mcp">ord-mcp --version --json</code>
+          <span class="fixture-status" data-fixture-status>stdio</span>
+        </div>
+        <div class="fixture-output" data-fixture-output hidden>
+          <pre class="fixture-pre" data-fixture-text hidden></pre>
+          <pre class="fixture-pre" data-fixture-json></pre>
+        </div>
+        <figcaption>Companion tools wrap local <code>ord --json</code>; the built-in browser walkthrough runs client-side on static fixtures with zero backend requests.</figcaption>
+        <p class="fixture-live" role="status" aria-live="polite"></p>
+      </figure>
     </div>
     <ul>
       <li><a href="{{walkthrough}}"><span class="dir-label">Interactive 12-view browser workbench (<code>docs/prototypes/</code>)</span> <span aria-hidden="true">&#8594;</span></a></li>
       <li><a href="{{repo}}/blob/main/sidecars/ord-tui/README.md"><span class="dir-label">Interactive TUI (<code>ord-tui</code>)</span> <span aria-hidden="true">&#8599;</span></a></li>
       <li><a href="{{repo}}/blob/main/sidecars/ord-mcp/README.md"><span class="dir-label">MCP stdio server (<code>ord-mcp</code>)</span> <span aria-hidden="true">&#8599;</span></a></li>
       <li><a href="{{repo}}/blob/main/editors/vscode/README.md"><span class="dir-label">VS Code extension (<code>editors/vscode</code> / <code>ordinality-vscode</code>)</span> <span aria-hidden="true">&#8599;</span></a></li>
+      <li><a href="{{repo}}/blob/main/editors/neovim/README.md"><span class="dir-label">Neovim plugin (<code>editors/neovim</code> / <code>ordinality.nvim</code>)</span> <span aria-hidden="true">&#8599;</span></a></li>
     </ul>
   </section>
-  <section class="wrap split ruled" id="workbench-views" data-docs-category="workbench">
+  <section class="wrap split ruled workbench-views-section" id="workbench-views" data-docs-category="workbench">
     <div>
       <div class="micro kicker">07 / Interactive workbench</div>
       <h2>Explore all <em>12 views.</em></h2>
@@ -198,19 +262,30 @@
         <p class="copy-status" role="status"></p>
       </figure>
     </div>
-    <ul>
-      <li><a href="/workbench/#working-copy">Working Copy &amp; inline hunk diff <span aria-hidden="true">&#8594;</span></a></li>
-      <li><a href="/workbench/#action-log">Action Log &amp; selective undo preview <span aria-hidden="true">&#8594;</span></a></li>
-      <li><a href="/workbench/#conflict-resolver">3-Way Conflict Resolver <span aria-hidden="true">&#8594;</span></a></li>
-      <li><a href="/workbench/#offline-proofs">Offline Proofs inspector (.ocp) <span aria-hidden="true">&#8594;</span></a></li>
-      <li><a href="/workbench/#git-bridge">Git Bridge &amp; drift inspector <span aria-hidden="true">&#8594;</span></a></li>
-      <li><a href="/workbench/#pr-workbench">Pull Requests stacked PR/MR workbench <span aria-hidden="true">&#8594;</span></a></li>
-      <li><a href="/workbench/#rehearsal-matrix">Rehearsal Matrix pairwise merge check <span aria-hidden="true">&#8594;</span></a></li>
-      <li><a href="/workbench/#agent-guardrails">Agent Guardrails &amp; scope audit <span aria-hidden="true">&#8594;</span></a></li>
-      <li><a href="/workbench/#op-diff-evolog">Op Diff &amp; Evolog timeline <span aria-hidden="true">&#8594;</span></a></li>
-      <li><a href="/workbench/#key-trust-blame">Key Trust, Blame &amp; provenance <span aria-hidden="true">&#8594;</span></a></li>
-      <li><a href="/workbench/#hosted-policy-gates">Hosted Policy Gates (local preview) <span aria-hidden="true">&#8594;</span></a></li>
-      <li><a href="/workbench/">Interactive CLI Command Drawer (all views) <span aria-hidden="true">&#8594;</span></a></li>
-    </ul>
+    <div class="wb-views-panel">
+      <div class="wb-views-filter" id="wb-views-filter" role="region" aria-label="Filter workbench views">
+        <div class="wb-views-cats" role="group" aria-label="Workbench view categories">
+          <button type="button" class="pill-control filter-btn" data-wb-cat="all" aria-pressed="true">All (12)</button>
+          <button type="button" class="pill-control filter-btn" data-wb-cat="changes" aria-pressed="false">Changes &amp; Diffs</button>
+          <button type="button" class="pill-control filter-btn" data-wb-cat="proofs" aria-pressed="false">Proofs &amp; Trust</button>
+          <button type="button" class="pill-control filter-btn" data-wb-cat="agents" aria-pressed="false">Agents &amp; Git</button>
+        </div>
+        <span class="wb-views-count" id="wb-views-status" role="status" aria-live="polite">12 views</span>
+      </div>
+      <ul class="wb-view-grid">
+        <li data-wb-category="changes"><a class="wb-view-card" href="/workbench/#working-copy"><span class="wb-view-body"><span class="wb-view-tag">Changes &amp; Diffs</span><span class="dir-label">Working Copy</span><span class="wb-view-desc">Inline hunk diff and staged save preview</span></span><span aria-hidden="true">&#8594;</span></a></li>
+        <li data-wb-category="agents"><a class="wb-view-card" href="/workbench/#action-log"><span class="wb-view-body"><span class="wb-view-tag">Agents &amp; Git</span><span class="dir-label">Action Log</span><span class="wb-view-desc">Signed run ledger and selective undo dry-run</span></span><span aria-hidden="true">&#8594;</span></a></li>
+        <li data-wb-category="changes"><a class="wb-view-card" href="/workbench/#conflict-resolver"><span class="wb-view-body"><span class="wb-view-tag">Changes &amp; Diffs</span><span class="dir-label">3-Way Conflict Resolver</span><span class="wb-view-desc">Side-by-side merge hunk resolution</span></span><span aria-hidden="true">&#8594;</span></a></li>
+        <li data-wb-category="proofs"><a class="wb-view-card" href="/workbench/#offline-proofs"><span class="wb-view-body"><span class="wb-view-tag">Proofs &amp; Trust</span><span class="dir-label">Offline Proofs (.ocp)</span><span class="wb-view-desc">Portable change proof bundle verification</span></span><span aria-hidden="true">&#8594;</span></a></li>
+        <li data-wb-category="agents"><a class="wb-view-card" href="/workbench/#git-bridge"><span class="wb-view-body"><span class="wb-view-tag">Agents &amp; Git</span><span class="dir-label">Git Bridge</span><span class="wb-view-desc">Colocated commit mapping and drift inspector</span></span><span aria-hidden="true">&#8594;</span></a></li>
+        <li data-wb-category="changes"><a class="wb-view-card" href="/workbench/#pr-workbench"><span class="wb-view-body"><span class="wb-view-tag">Changes &amp; Diffs</span><span class="dir-label">Pull Requests</span><span class="wb-view-desc">Stacked PR/MR review workbench</span></span><span aria-hidden="true">&#8594;</span></a></li>
+        <li data-wb-category="agents"><a class="wb-view-card" href="/workbench/#rehearsal-matrix"><span class="wb-view-body"><span class="wb-view-tag">Agents &amp; Git</span><span class="dir-label">Rehearsal Matrix</span><span class="wb-view-desc">Pairwise merge check across parallel runs</span></span><span aria-hidden="true">&#8594;</span></a></li>
+        <li data-wb-category="agents"><a class="wb-view-card" href="/workbench/#agent-guardrails"><span class="wb-view-body"><span class="wb-view-tag">Agents &amp; Git</span><span class="dir-label">Agent Guardrails</span><span class="wb-view-desc">Scope globs, deny paths, and sandbox audit</span></span><span aria-hidden="true">&#8594;</span></a></li>
+        <li data-wb-category="changes"><a class="wb-view-card" href="/workbench/#op-diff-evolog"><span class="wb-view-body"><span class="wb-view-tag">Changes &amp; Diffs</span><span class="dir-label">Op Diff &amp; Evolog</span><span class="wb-view-desc">Operation-level evolution timeline</span></span><span aria-hidden="true">&#8594;</span></a></li>
+        <li data-wb-category="proofs"><a class="wb-view-card" href="/workbench/#key-trust-blame"><span class="wb-view-body"><span class="wb-view-tag">Proofs &amp; Trust</span><span class="dir-label">Key Trust &amp; Blame</span><span class="wb-view-desc">Signer key attribution and provenance</span></span><span aria-hidden="true">&#8594;</span></a></li>
+        <li data-wb-category="proofs"><a class="wb-view-card" href="/workbench/#hosted-policy-gates"><span class="wb-view-body"><span class="wb-view-tag">Proofs &amp; Trust</span><span class="dir-label">Hosted Policy Gates</span><span class="wb-view-desc">Local preview of signature policy checks</span></span><span aria-hidden="true">&#8594;</span></a></li>
+        <li data-wb-category="changes"><a class="wb-view-card" href="/workbench/#working-copy?cli=1"><span class="wb-view-body"><span class="wb-view-tag">Changes &amp; Diffs</span><span class="dir-label">CLI Command Drawer</span><span class="wb-view-desc">Persistent interactive command runner across all views</span></span><span aria-hidden="true">&#8594;</span></a></li>
+      </ul>
+    </div>
   </section>
 </div>

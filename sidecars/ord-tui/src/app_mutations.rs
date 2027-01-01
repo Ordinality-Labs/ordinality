@@ -111,52 +111,18 @@ impl App {
                     }
                 }
             }
-            ActiveModal::Picker(mut picker) => match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => {
-                    self.set_info("canceled (no repository changes made)");
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    picker.move_down();
-                    self.modal = Some(ActiveModal::Picker(picker));
-                }
-                KeyCode::Up | KeyCode::Char('k') => {
-                    picker.move_up();
-                    self.modal = Some(ActiveModal::Picker(picker));
-                }
-                KeyCode::Enter => self.submit_picker(picker),
-                _ => {
-                    self.modal = Some(ActiveModal::Picker(picker));
-                }
-            },
-            ActiveModal::Confirm(mut confirm) => match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') => {
-                    self.confirm_max_scroll.set(None);
-                    self.execute_confirm_modal(confirm);
-                }
-                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
-                    self.confirm_max_scroll.set(None);
-                    self.set_info("canceled (no repository changes made)");
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    confirm.scroll_down(1, self.confirm_max_scroll.get());
-                    self.modal = Some(ActiveModal::Confirm(confirm));
-                }
-                KeyCode::Up | KeyCode::Char('k') => {
-                    confirm.scroll_up(1, self.confirm_max_scroll.get());
-                    self.modal = Some(ActiveModal::Confirm(confirm));
-                }
-                KeyCode::PageDown => {
-                    confirm.scroll_down(10, self.confirm_max_scroll.get());
-                    self.modal = Some(ActiveModal::Confirm(confirm));
-                }
-                KeyCode::PageUp => {
-                    confirm.scroll_up(10, self.confirm_max_scroll.get());
-                    self.modal = Some(ActiveModal::Confirm(confirm));
-                }
-                _ => {
-                    self.modal = Some(ActiveModal::Confirm(confirm));
-                }
-            },
+            ActiveModal::Picker(picker) => {
+                self.handle_picker_key(picker, key);
+            }
+            ActiveModal::Confirm(confirm) => {
+                self.handle_confirm_key(confirm, key);
+            }
+            ActiveModal::CommandPalette(palette) => {
+                self.handle_command_palette_key(palette, key);
+            }
+            ActiveModal::Output(output) => {
+                self.handle_output_modal_key(output, key);
+            }
         }
     }
 
@@ -361,12 +327,10 @@ impl App {
 
     pub(crate) fn continue_switch_branch_after_status(&mut self, target: String) {
         if !self.status.changes.is_empty() {
-            self.modal = Some(ActiveModal::Picker(PickerModal {
-                title: " Working Copy Has Changes ".to_owned(),
-                subtitle: format!(
-                    "Choose how to handle uncommitted edits when switching to `{target}`:"
-                ),
-                items: vec![
+            self.modal = Some(ActiveModal::Picker(PickerModal::new(
+                " Working Copy Has Changes ",
+                format!("Choose how to handle uncommitted edits when switching to `{target}`:"),
+                vec![
                     PickerItem {
                         label: "Carry edits (--carry)".to_owned(),
                         detail: "Keep working-copy changes on the target branch".to_owned(),
@@ -378,9 +342,8 @@ impl App {
                         value: "discard".to_owned(),
                     },
                 ],
-                selected: 0,
-                action: PickerAction::SwitchDirtyStrategy { target },
-            }));
+                PickerAction::SwitchDirtyStrategy { target },
+            )));
         } else {
             self.preview_switch(target, false, false);
         }
@@ -399,7 +362,7 @@ impl App {
         );
     }
 
-    fn preview_squash(
+    pub(crate) fn preview_squash(
         &mut self,
         source: String,
         into: String,
@@ -430,7 +393,7 @@ impl App {
         );
     }
 
-    fn preview_rebase(&mut self, revision: String, destination: String) {
+    pub(crate) fn preview_rebase(&mut self, revision: String, destination: String) {
         let message = format!(
             "Running `ord rebase -r {} -d {destination} --dry-run`...",
             short_id(&revision, 12)
@@ -529,7 +492,7 @@ impl App {
             PromptAction::PrCreateTitle { stack, draft } => {
                 self.handle_pr_create_title_submit(trimmed, stack, draft);
             }
-            _ => self.submit_ops_prompt(prompt),
+            _ => self.submit_lifecycle_or_ops_prompt(prompt),
         }
     }
 
@@ -590,11 +553,17 @@ impl App {
             | PickerAction::PrCreateMode) => {
                 self.handle_remote_picker_submit(action, item.value);
             }
-            other => self.submit_ops_picker(other, item),
+            PickerAction::SelectTheme => {
+                self.apply_theme_picker_selection(&item.value);
+            }
+            PickerAction::RunCommand => {
+                self.execute_picker_command(&item.value);
+            }
+            other => self.submit_lifecycle_or_ops_picker(other, item),
         }
     }
 
-    fn execute_confirm_modal(&mut self, modal: ConfirmModal) {
+    pub(crate) fn execute_confirm_modal(&mut self, modal: ConfirmModal) {
         match modal.action {
             ConfirmAction::AgentUndo { run_id, plan } => {
                 if plan.noop {
@@ -733,7 +702,7 @@ impl App {
             | ConfirmAction::PrReady { .. }) => {
                 self.execute_remote_confirm(action);
             }
-            other => self.execute_ops_confirm(other),
+            other => self.execute_lifecycle_or_ops_confirm(other),
         }
     }
 

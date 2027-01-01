@@ -6,14 +6,29 @@ import { fileURLToPath } from 'node:url';
 import { createLocalAssetsEnv, routeToPublicPath } from './assets_shim.mjs';
 import { runMinifySmoke } from './minify_smoke.mjs';
 import { runSandboxSmoke } from './sandbox_smoke.mjs';
+import { assertLlmsDiscovery } from './smoke_llms.mjs';
 import {
+  assertRouteJsonLd,
+  expectedJsonLdTypes,
+  extractJsonLdBlocks
+} from './smoke_jsonld.mjs';
+import {
+  assertMarketingHtmlAssets,
+  assertMarketingPageWeightBudget,
   assertWorkbenchColdLoadBudget,
   createSecurityHeaderAssertions,
   isBillingPath,
   isWorkbenchPath,
+  runHandlerHardeningSmoke,
   runNotFoundAndExcludedSmoke,
   runOriginRedirectSmoke
 } from './smoke_redirects.mjs';
+import {
+  assertSocialCardBytes,
+  assertSocialCardMetaTags,
+  buildSocialFingerprintedMap,
+  loadSocialCards
+} from './social_cards.mjs';
 
 let decompressCount = 0;
 const NativeDecompressionStream = globalThis.DecompressionStream;
@@ -41,21 +56,27 @@ const assetsEnv = {
   }
 };
 
-const { default: worker, routes, redirects, assetRedirects, cspHashes } = await import(workerUrl.href);
+const { default: worker, routes, redirects, assetRedirects, cspHashes, billingOrigin = '' } = await import(workerUrl.href);
 assert.equal(typeof worker?.fetch, 'function', 'Worker bundle must export default { fetch }.');
 assert.ok(routes && typeof routes === 'object', 'Worker bundle must export routes manifest.');
 assert.ok(redirects && typeof redirects === 'object', 'Worker bundle must export redirects map.');
 assert.ok(assetRedirects && typeof assetRedirects === 'object', 'Worker bundle must export assetRedirects map.');
 assert.ok(cspHashes && typeof cspHashes === 'object', 'Worker bundle must export cspHashes.');
 assert.match(cspHashes.styleHash ?? '', /^'sha256-[A-Za-z0-9+/=]+'$/, 'Expected valid CSP styleHash.');
+assert.match(cspHashes.billingStyleHash ?? '', /^'sha256-[A-Za-z0-9+/=]+'$/, 'Expected valid CSP billingStyleHash.');
+assert.notEqual(cspHashes.billingStyleHash, cspHashes.styleHash, 'Expected distinct CSP billingStyleHash for billing routes.');
+for (const route of ['/how-it-works/', '/try/', '/docs/', '/status/']) {
+  assert.match(cspHashes.routeStyleHashes?.[route] ?? '', /^'sha256-[A-Za-z0-9+/=]+'$/, `Expected valid CSP routeStyleHash for ${route}.`);
+}
 assert.match(cspHashes.scriptHash ?? '', /^'sha256-[A-Za-z0-9+/=]+'$/, 'Expected valid CSP scriptHash.');
+assert.match(cspHashes.workbenchStyleHash ?? '', /^'sha256-[A-Za-z0-9+/=]+'$/, 'Expected valid CSP workbenchStyleHash.');
 
 const origin = 'https://ordinality.dev';
 const IMMUTABLE_CC = 'public, max-age=31536000, immutable';
 const STRONG_ETAG_RE = /^"[0-9a-f]{16}"$/;
 const FINGERPRINTED_ASSET_RE = /\.[0-9a-f]{16}\.(?:css|js|svg|jpg|png)$/;
 const ISO_LASTMOD_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/;
-const assertSecurityHeaders = createSecurityHeaderAssertions(cspHashes);
+const assertSecurityHeaders = createSecurityHeaderAssertions(cspHashes, billingOrigin);
 
 function escapeRegex(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -69,24 +90,34 @@ function findFingerprintedRoute(unhashedPath) {
   return Object.keys(routes).find(route => pattern.test(route)) ?? null;
 }
 
+const { cards: socialCards, byRoute: socialCardByRoute, assetAliases: socialAssetAliases } = loadSocialCards(import.meta.url);
+
 const expectedAssetAliases = [
   '/assets/tokens.css',
   '/assets/control-states.css',
   '/assets/site.css',
   '/assets/site.js',
+  '/assets/site-workflow.js',
+  '/assets/site-try.js',
+  '/assets/site-docs.js',
+  '/assets/site-status.js',
+  '/assets/site-cli-fixtures.js',
+  '/assets/site-billing.js',
   '/assets/ordinality-icon.svg',
   '/assets/ordinality-logo.png',
-  '/assets/social.jpg',
+  ...socialAssetAliases,
 ];
 
 const removedWorkbenchAliases = [
-  '/workbench/workbench-core.css',
   '/workbench/workbench-core.js',
   '/workbench/chunks/cli-drawer.css',
   '/workbench/chunks/pr-workbench.css',
   '/workbench/chunks/workbench-views.css',
   '/workbench/chunks/workbench-agent-rehearsal.css',
   '/workbench/chunks/walkthrough-chrome.css',
+  '/workbench/chunks/command-router.js',
+  '/workbench/chunks/shell-state-cache.js',
+  '/workbench/chunks/focus-manager.js',
   '/workbench/chunks/app-view-adapters.js',
   '/workbench/chunks/hunk-patch-engine.js',
   '/workbench/chunks/proof-eval.js',
@@ -105,7 +136,7 @@ const removedWorkbenchAliases = [
   '/workbench/chunks/repo-fixtures-core-sdk.js',
 ];
 
-assert.equal(Object.keys(routes).length, 43, 'Worker routes manifest must contain 43 routes (13 non-static + 30 fingerprinted static).');
+assert.equal(Object.keys(routes).length, 58, 'Worker routes manifest must contain 58 routes (13 non-static + 45 fingerprinted static).');
 assert.ok(Object.hasOwn(routes, '/'), 'Worker routes manifest must include /.');
 assert.ok(Object.hasOwn(routes, '/workbench/'), 'Worker routes manifest must include /workbench/.');
 assert.ok(Object.hasOwn(routes, '/404.html'), 'Worker routes manifest must include /404.html.');
@@ -155,6 +186,12 @@ for (const bundledWorkbenchPath of removedWorkbenchAliases) {
   workbenchRouteByAlias.set(bundledWorkbenchPath, fingerprintedPath);
 }
 
+assert.equal(
+  findFingerprintedRoute('/workbench/workbench-core.css'),
+  null,
+  'Worker routes manifest must not emit /workbench/workbench-core.<hash>.css (inlined into /workbench/ HTML).'
+);
+
 for (const legacyWorkbenchPath of [
   '/workbench/Home.html',
   '/workbench/HowItWorks.html',
@@ -175,7 +212,8 @@ for (const legacyWorkbenchPath of [
 }
 
 const socialFingerprintedPath = assetRedirects['/assets/social.jpg'];
-for (const excludedRawPath of ['/workbench/tokens.css', '/workbench/app.js', ...expectedAssetAliases, ...removedWorkbenchAliases]) {
+const socialFingerprintedByPath = buildSocialFingerprintedMap(socialCards, assetRedirects, import.meta.url);
+for (const excludedRawPath of ['/workbench/tokens.css', '/workbench/app.js', '/workbench/workbench-core.css', ...expectedAssetAliases, ...removedWorkbenchAliases]) {
   assert.ok(
     !existsSync(resolve(publicDir, routeToPublicPath(excludedRawPath))),
     `Excluded or unhashed static file must not be emitted to site/dist/public/: ${excludedRawPath}`
@@ -193,7 +231,7 @@ const fingerprintedRoutes = allRoutes
   .sort(([a], [b]) => (a === socialFingerprintedPath ? -1 : b === socialFingerprintedPath ? 1 : 0));
 const expectedRoutes = [...fingerprintedRoutes, ...nonStaticRoutes];
 assert.equal(nonStaticRoutes.length, 12, 'Worker routes manifest must include 12 non-404 non-static routes.');
-assert.equal(fingerprintedRoutes.length, 30, 'Worker routes manifest must include 30 fingerprinted static routes.');
+assert.equal(fingerprintedRoutes.length, 45, 'Worker routes manifest must include 45 fingerprinted static routes.');
 for (const [path] of nonStaticRoutes) {
   assert.ok(
     !path.startsWith('/assets/') && !path.startsWith('/workbench/workbench-core') && !path.startsWith('/workbench/chunks/'),
@@ -210,59 +248,8 @@ const interactiveMarketingRoutes = new Set([
   '/docs/',
   '/status/',
 ]);
-
-const expectedJsonLdTypes = {
-  '/': ['Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
-  '/how-it-works/': ['HowTo', 'BreadcrumbList'],
-  '/try/': ['HowTo', 'BreadcrumbList'],
-  '/pricing/': ['OfferCatalog', 'BreadcrumbList'],
-  '/portal/': ['WebPage', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
-  '/docs/': ['TechArticle', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
-  '/status/': ['FAQPage', 'BreadcrumbList'],
-  '/workbench/': ['WebApplication', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
-};
-
-function jsonLdNodeTypes(node) {
-  if (!node || typeof node !== 'object') return [];
-  const raw = node['@type'];
-  if (typeof raw === 'string') return [raw];
-  if (Array.isArray(raw)) return raw.filter(t => typeof t === 'string');
-  return [];
-}
-
-function hasJsonLdType(node, typeName) {
-  return jsonLdNodeTypes(node).includes(typeName);
-}
-
-function extractJsonLdLogoUrl(logo) {
-  if (typeof logo === 'string') return logo;
-  if (logo && typeof logo === 'object' && typeof logo.url === 'string') return logo.url;
-  return '';
-}
-
-function collectJsonLdIdRefs(value, out) {
-  if (Array.isArray(value)) {
-    for (const item of value) collectJsonLdIdRefs(item, out);
-    return;
-  }
-  if (!value || typeof value !== 'object') return;
-  const keys = Object.keys(value);
-  if (keys.length === 1 && keys[0] === '@id' && typeof value['@id'] === 'string') {
-    out.push(value['@id']);
-    return;
-  }
-  for (const val of Object.values(value)) {
-    collectJsonLdIdRefs(val, out);
-  }
-}
-
+const cliFixtureRoutes = new Set(['/try/', '/docs/', '/status/']);
 const indexableHtmlPaths = Object.keys(expectedJsonLdTypes);
-
-function extractJsonLdBlocks(html) {
-  return [...html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)].map(
-    match => match[1]
-  );
-}
 
 function assertNoLegacyInternalLinks(html, pagePath) {
   const hrefPattern = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
@@ -309,7 +296,7 @@ async function assert304Variants(path, etag, expectedCacheControl, isWorkbench =
         assetsEnv
       );
       assert.equal(res.status, 304, `${method} ${path} (If-None-Match: ${ifNoneMatch}): expected 304`);
-      assertSecurityHeaders(res, `${method} ${path} 304`, { workbench: isWorkbench, billing: isBilling });
+      assertSecurityHeaders(res, `${method} ${path} 304`, { workbench: isWorkbench, billing: isBilling, route: path });
       assert.equal(res.headers.get('ETag'), etag, `${method} ${path} 304: expected matching ETag`);
       assert.equal(
         res.headers.get('Cache-Control'),
@@ -336,7 +323,6 @@ const bodiesByRoute = new Map();
 const etagsByRoute = new Map();
 let homeHtml = '';
 let workbenchHtml = '';
-const expectedSocialBytes = readFileSync(new URL('./social.jpg', import.meta.url));
 
 for (const [path, expectedType] of expectedRoutes) {
   const isHtml = expectedType.startsWith('text/html');
@@ -347,7 +333,7 @@ for (const [path, expectedType] of expectedRoutes) {
   const expectedCacheControl = isFingerprinted ? IMMUTABLE_CC : 'no-cache';
   const getRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'GET' }), assetsEnv);
   assert.equal(getRes.status, 200, `GET ${path}: expected 200`);
-  assertSecurityHeaders(getRes, `GET ${path}`, { workbench: isWorkbench, billing: isBilling });
+  assertSecurityHeaders(getRes, `GET ${path}`, { workbench: isWorkbench, billing: isBilling, route: path });
   assert.equal(
     getRes.headers.get('Content-Type'),
     expectedType,
@@ -375,35 +361,8 @@ for (const [path, expectedType] of expectedRoutes) {
     `GET ${path}: expected exact Content-Length`
   );
   bodiesByRoute.set(path, bytes);
-  if (isFingerprinted) {
-    if (path.startsWith('/workbench/workbench-core.') && path.endsWith('.css')) {
-      const cssText = new TextDecoder().decode(bytes);
-      assert.ok(
-        !/@import\b/i.test(cssText),
-        `GET ${path}: unexpected @import rule in bundled core CSS`
-      );
-      assert.ok(
-        cssText.includes('cursor:not-allowed'),
-        `GET ${path}: missing disabled cursor:not-allowed rule from control-states.css`
-      );
-      assert.ok(
-        cssText.includes('var(--control-disabled-bg)'),
-        `GET ${path}: missing --control-disabled-bg rule from control-states.css`
-      );
-    }
-  }
 
-  if (path === socialFingerprintedPath) {
-    assert.ok(
-      bytes.equals(expectedSocialBytes),
-      `GET ${path}: response bytes must match site/social.jpg`
-    );
-    assert.equal(
-      decompressCount,
-      0,
-      `GET ${path}: binary asset must not invoke DecompressionStream`
-    );
-  }
+  assertSocialCardBytes({ path, bytes, decompressCount, socialFingerprintedByPath });
 
   if (isHtml) {
     const html = new TextDecoder().decode(bytes);
@@ -421,68 +380,13 @@ for (const [path, expectedType] of expectedRoutes) {
       html.includes(`<meta property="og:url" content="${origin}${path}">`),
       `GET ${path}: missing og:url`
     );
+    assertSocialCardMetaTags({ html, path, origin, assetRedirects, socialCardByRoute });
     assert.ok(
       !html.includes('<meta name="robots" content="noindex">'),
       `GET ${path}: unexpected noindex robots meta tag`
     );
 
-    const blocks = extractJsonLdBlocks(html);
-    assert.equal(blocks.length, 1, `GET ${path}: expected exactly 1 JSON-LD script block, got ${blocks.length}`);
-    assert.ok(!blocks[0].includes('<'), `GET ${path}: JSON-LD payload must escape '<' characters`);
-    const doc = JSON.parse(blocks[0]);
-    assert.equal(doc['@context'], 'https://schema.org', `GET ${path}: unexpected JSON-LD @context`);
-    assert.ok(Array.isArray(doc['@graph']), `GET ${path}: JSON-LD @graph must be an array`);
-    const types = new Set(doc['@graph'].flatMap(node => jsonLdNodeTypes(node)));
-    for (const expectedNodeType of expectedJsonLdTypes[path]) {
-      assert.ok(
-        types.has(expectedNodeType),
-        `GET ${path}: missing expected JSON-LD @type ${expectedNodeType}`
-      );
-    }
-    const definedIds = new Set(
-      doc['@graph']
-        .map(node => (node && typeof node['@id'] === 'string' ? node['@id'] : ''))
-        .filter(Boolean)
-    );
-    const idRefs = [];
-    collectJsonLdIdRefs(doc['@graph'], idRefs);
-    for (const refId of idRefs) {
-      assert.ok(
-        definedIds.has(refId),
-        `GET ${path}: unresolved JSON-LD @id reference ${refId}`
-      );
-    }
-    for (const node of doc['@graph']) {
-      if (node && Object.hasOwn(node, 'codeRepository')) {
-        assert.ok(
-          hasJsonLdType(node, 'SoftwareSourceCode'),
-          `GET ${path}: JSON-LD node with codeRepository must include SoftwareSourceCode in @type`
-        );
-      }
-      if (hasJsonLdType(node, 'Organization')) {
-        const logoUrl = extractJsonLdLogoUrl(node.logo);
-        assert.ok(logoUrl, `GET ${path}: Organization missing logo URL`);
-        assert.ok(
-          !/\.svg(?:$|[?#])/i.test(logoUrl),
-          `GET ${path}: Organization.logo must not use SVG URL (${logoUrl})`
-        );
-        assert.match(
-          logoUrl,
-          new RegExp(`^${origin}/assets/ordinality-logo\\.[0-9a-f]{16}\\.png$`),
-          `GET ${path}: Organization.logo must use fingerprinted PNG URL`
-        );
-      }
-      if (hasJsonLdType(node, 'WebApplication')) {
-        assert.ok(
-          node.offers &&
-            typeof node.offers === 'object' &&
-            node.offers['@type'] === 'Offer' &&
-            node.offers.price !== undefined &&
-            Boolean(node.offers.priceCurrency),
-          `GET ${path}: WebApplication missing valid Offer in offers`
-        );
-      }
-    }
+    assertRouteJsonLd(path, html, origin);
     if (path === '/workbench/') {
       assert.ok(
         !/<title>[^<]*\(1280px\)[^<]*<\/title>/i.test(html),
@@ -507,51 +411,25 @@ for (const [path, expectedType] of expectedRoutes) {
       assert.match(html, /<meta property="og:title" content="[^"]+">/, 'GET /workbench/: missing og:title');
       assert.match(
         html,
-        new RegExp(`<meta property="og:image" content="${origin}/assets/social\\.[0-9a-f]{16}\\.jpg">`),
+        new RegExp(`<meta property="og:image" content="${origin}/assets/social-workbench\\.[0-9a-f]{16}\\.jpg">`),
         'GET /workbench/: missing fingerprinted og:image'
       );
       assert.match(
         html,
-        new RegExp(`<meta name="twitter:image" content="${origin}/assets/social\\.[0-9a-f]{16}\\.jpg">`),
+        new RegExp(`<meta name="twitter:image" content="${origin}/assets/social-workbench\\.[0-9a-f]{16}\\.jpg">`),
         'GET /workbench/: missing fingerprinted twitter:image'
       );
       assert.ok(!html.includes('href="index.html"'), 'GET /workbench/: unrewritten href="index.html" found');
       assert.ok(!html.includes('href="index.html#'), 'GET /workbench/: unrewritten href="index.html# found');
     } else {
-      const inlineStyleMatch = html.match(/<style>([\s\S]+?)<\/style>/);
-      assert.ok(inlineStyleMatch, `GET ${path}: missing inline <style> block`);
-      assert.equal(
-        `'sha256-${createHash('sha256').update(inlineStyleMatch[1]).digest('base64')}'`,
-        cspHashes.styleHash,
-        `GET ${path}: inline <style> SHA-256 hash must match CSP styleHash`
-      );
-      const inlineScriptMatch = html.match(/<script>([\s\S]+?)<\/script>/);
-      assert.ok(inlineScriptMatch, `GET ${path}: missing inline <script> block`);
-      assert.equal(
-        `'sha256-${createHash('sha256').update(inlineScriptMatch[1]).digest('base64')}'`,
-        cspHashes.scriptHash,
-        `GET ${path}: inline <script> SHA-256 hash must match CSP scriptHash`
-      );
-      assert.ok(
-        !/href="\/assets\/(?:tokens|control-states|site)(?:\.[0-9a-f]{16})?\.css"/.test(html),
-        `GET ${path}: unexpected external stylesheet link`
-      );
-      assert.ok(
-        !html.includes('@import "./control-states.css"'),
-        `GET ${path}: unexpected @import "./control-states.css" in inline <style>`
-      );
-      if (hasSiteJs) {
-        assert.match(
-          html,
-          /<script defer src="\/assets\/site\.[0-9a-f]{16}\.js"><\/script>/,
-          `GET ${path}: expected fingerprinted /assets/site.<hash>.js script tag`
-        );
-      } else {
-        assert.ok(
-          !/\/assets\/site(?:\.[0-9a-f]{16})?\.js/.test(html),
-          `GET ${path}: unexpected /assets/site.js reference on static route`
-        );
-      }
+      assertMarketingHtmlAssets({
+        html,
+        path,
+        isBilling,
+        hasSiteJs,
+        hasCliFixtures: cliFixtureRoutes.has(path),
+        cspHashes
+      });
     }
   } else if (path === '/sitemap.xml') {
     const xml = new TextDecoder().decode(bytes);
@@ -575,15 +453,12 @@ for (const [path, expectedType] of expectedRoutes) {
     }
   } else if (path === '/llms.txt' || path === '/llms-full.txt') {
     const text = new TextDecoder().decode(bytes);
-    assert.match(text, /^# Ordinality\b/, `GET ${path}: missing # Ordinality heading`);
-    assert.ok(!text.includes('/404.html'), `GET ${path}: must not include /404.html`);
-    assert.ok(!/\{\{\w+\}\}/.test(text), `GET ${path}: unresolved template placeholder found`);
-    assert.ok(text.includes(`${origin}/try/`), `GET ${path}: missing /try/ link`);
+    assertLlmsDiscovery(path, text, { origin, billingMode: billingOrigin ? 'live' : 'preview' });
   }
 
   const headRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'HEAD' }), assetsEnv);
   assert.equal(headRes.status, 200, `HEAD ${path}: expected 200`);
-  assertSecurityHeaders(headRes, `HEAD ${path}`, { workbench: isWorkbench, billing: isBilling });
+  assertSecurityHeaders(headRes, `HEAD ${path}`, { workbench: isWorkbench, billing: isBilling, route: path });
   assert.equal(headRes.headers.get('Content-Type'), expectedType, `HEAD ${path}: unexpected Content-Type`);
   assert.equal(
     headRes.headers.get('Cache-Control'),
@@ -604,7 +479,6 @@ for (const [path, expectedType] of expectedRoutes) {
 }
 
 const workbenchCoreJsPath = workbenchRouteByAlias.get('/workbench/workbench-core.js');
-const workbenchCoreCssPath = workbenchRouteByAlias.get('/workbench/workbench-core.css');
 const workbenchCoreJs = new TextDecoder().decode(bodiesByRoute.get(workbenchCoreJsPath));
 const fingerprintedRefs = new Set([
   ...[...homeHtml.matchAll(/\/assets\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:css|js|svg|jpg|png)/g)].map(m => m[0]),
@@ -612,6 +486,13 @@ const fingerprintedRefs = new Set([
   ...[...workbenchCoreJs.matchAll(/\/workbench\/chunks\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:js|css)/g)].map(m => m[0]),
 ]);
 assert.ok(fingerprintedRefs.size >= 12, `Expected fingerprinted static URLs in HTML and chunk loader, found ${fingerprintedRefs.size}`);
+const workbenchInlineStyleMatch = workbenchHtml.match(/<style>([\s\S]+?)<\/style>/);
+assert.ok(workbenchInlineStyleMatch, 'GET /workbench/: missing inline <style> block');
+assert.equal(
+  `'sha256-${createHash('sha256').update(workbenchInlineStyleMatch[1]).digest('base64')}'`,
+  cspHashes.workbenchStyleHash,
+  'GET /workbench/: inline <style> SHA-256 hash must match CSP workbenchStyleHash'
+);
 assert.ok(
   !/(?:href|src)="\.\/[^"]+\.(?:css|js)"/.test(workbenchHtml),
   'Found unhashed CSS/JS asset reference in /workbench/ HTML'
@@ -727,11 +608,21 @@ assert.deepEqual(
 );
 
 const wbStylesheets = workbenchHtml.match(/<link\b[^>]*rel="stylesheet"[^>]*>/gi) || [];
-assert.equal(wbStylesheets.length, 1, 'GET /workbench/: expected exactly 1 stylesheet link');
-assert.match(
-  wbStylesheets[0],
-  /href="\/workbench\/workbench-core\.[0-9a-f]{16}\.css"/,
-  'GET /workbench/: expected fingerprinted core CSS bundle'
+assert.equal(wbStylesheets.length, 0, 'GET /workbench/: expected 0 external render-blocking stylesheet links');
+const wbInlineStyleMatch = workbenchHtml.match(/<style>([\s\S]*?)<\/style>/i);
+assert.ok(wbInlineStyleMatch && wbInlineStyleMatch[1].length > 0, 'GET /workbench/: expected inlined core <style> block');
+const workbenchCoreCss = wbInlineStyleMatch[1];
+assert.ok(
+  !/@import\b/i.test(workbenchCoreCss),
+  'GET /workbench/: unexpected @import rule in inlined core CSS'
+);
+assert.ok(
+  workbenchCoreCss.includes('cursor:not-allowed'),
+  'GET /workbench/: missing disabled cursor:not-allowed rule from control-states.css in inlined <style>'
+);
+assert.ok(
+  workbenchCoreCss.includes('var(--control-disabled-bg)'),
+  'GET /workbench/: missing --control-disabled-bg rule from control-states.css in inlined <style>'
 );
 const wbScripts = workbenchHtml.match(/<script\b[^>]*src="[^"]+"[^>]*>/gi) || [];
 assert.equal(wbScripts.length, 1, 'GET /workbench/: expected exactly 1 script tag');
@@ -750,10 +641,11 @@ await runNotFoundAndExcludedSmoke({
   worker,
   origin,
   assetsEnv,
-  removedWorkbenchAliases,
+  removedWorkbenchAliases: ['/workbench/workbench-core.css', ...removedWorkbenchAliases],
   assertSecurityHeaders,
   extractJsonLdBlocks
 });
+await runHandlerHardeningSmoke({ worker, origin, cspHashes, assertSecurityHeaders });
 
 const {
   httpRedirectCount,
@@ -773,16 +665,20 @@ const {
 });
 
 const {
+  medianBytes: marketingMedianBytes,
+  budgetBytes: MARKETING_WEIGHT_BUDGET,
+  breakdownStr: marketingWeightBreakdownStr
+} = assertMarketingPageWeightBudget({ htmlByRoute, bodiesByRoute });
+
+const {
   totalBytes: workbenchColdLoadGzipTotal,
   budgetBytes: WORKBENCH_COLD_LOAD_GZIP_BUDGET,
   breakdownStr: workbenchColdLoadBreakdownStr
 } = assertWorkbenchColdLoadBudget({
-  bodiesByRoute,
-  workbenchCoreCssPath,
-  workbenchCoreJsPath
+  workbenchHtml,
+  bodiesByRoute
 });
 
-const workbenchCoreCss = new TextDecoder().decode(bodiesByRoute.get(workbenchCoreCssPath));
 runMinifySmoke({ coreCss: workbenchCoreCss, coreJs: workbenchCoreJs });
 await runSandboxSmoke(worker, origin, assetsEnv, routes);
 
@@ -793,5 +689,5 @@ assert.equal(
 );
 
 console.log(
-  `Verified ${nonStaticRoutes.length} non-static routes, ${fingerprintedRoutes.length} fingerprinted immutable assets, ETag/304, Static Assets env.ASSETS binding, /workbench/ cold-load gzip ${workbenchColdLoadGzipTotal}B/${WORKBENCH_COLD_LOAD_GZIP_BUDGET}B (${workbenchColdLoadBreakdownStr}), ${expectedRedirects.length} path redirects (GET/HEAD), ${packagedHtmlRoutes.length}/${sitemapRoutes.length} sitemap-parity HTML routes, ${httpRedirectCount} HTTP redirects, ${wwwHttpsRedirectCount} HTTPS www redirects, ${collapsedOriginPathRedirects} single-hop origin+path redirects, ${localDevCount} local dev hosts, 404/405 responses, link hygiene, security headers, and interactive sandbox state machines.`
+  `Verified ${nonStaticRoutes.length} non-static routes, ${fingerprintedRoutes.length} fingerprinted immutable assets, ETag/304, Static Assets env.ASSETS binding, marketing median ${(marketingMedianBytes / 1024).toFixed(1)}KiB/${(MARKETING_WEIGHT_BUDGET / 1024).toFixed(0)}KiB (${marketingWeightBreakdownStr}), /workbench/ cold-load gzip ${workbenchColdLoadGzipTotal}B/${WORKBENCH_COLD_LOAD_GZIP_BUDGET}B (${workbenchColdLoadBreakdownStr}), ${expectedRedirects.length} path redirects (GET/HEAD), ${packagedHtmlRoutes.length}/${sitemapRoutes.length} sitemap-parity HTML routes, ${httpRedirectCount} HTTP redirects, ${wwwHttpsRedirectCount} HTTPS www redirects, ${collapsedOriginPathRedirects} single-hop origin+path redirects, ${localDevCount} local dev hosts, 404/405 responses, link hygiene, security headers, and interactive sandbox state machines.`
 );

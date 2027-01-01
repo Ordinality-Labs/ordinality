@@ -10,6 +10,23 @@ use super::{
     scrub_environment_interactive, spawn_command, Git, HOOKS_OVERRIDE,
 };
 
+pub(super) fn execute_configured(
+    mut command: Command,
+    args: &[&OsStr],
+    stdin: &[u8],
+) -> Result<Vec<u8>, CliError> {
+    command
+        .stdin(if stdin.is_empty() {
+            pqvcs_cli_core::executable::null_stdin()
+        } else {
+            Stdio::piped()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let name = command_name(args);
+    execute(command, &name, stdin)
+}
+
 impl Git {
     /// Runs one interactive Git command (specifically `ord git push` when push
     /// hooks are enabled) with inherited stdio and [`super::REMOVED_ENVIRONMENT`]
@@ -38,6 +55,26 @@ impl Git {
         stdout: &mut dyn std::io::Write,
         stderr: &mut dyn std::io::Write,
     ) -> Result<(), CliError> {
+        #[cfg(any(test, debug_assertions))]
+        if let Some(output) = super::test_hook::try_intercept(args) {
+            if !output.stdout.is_empty() {
+                let _ = stdout.write_all(&output.stdout);
+                let _ = stdout.flush();
+            }
+            if !output.stderr.is_empty() {
+                let _ = stderr.write_all(&output.stderr);
+                let _ = stderr.flush();
+            }
+            if output.exit_code != 0 {
+                let name = command_name(args);
+                return Err(git_error(
+                    &name,
+                    Some(output.exit_code),
+                    "see Git output above",
+                ));
+            }
+            return Ok(());
+        }
         let mut command = Command::new(&self.exe);
         command
             .arg(prefixed_os("--git-dir=", &self.git_dir))
@@ -48,7 +85,7 @@ impl Git {
         command
             .args(args)
             .current_dir(&self.work_tree)
-            .stdin(Stdio::null())
+            .stdin(pqvcs_cli_core::executable::null_stdin())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         pqvcs_cli_core::env::apply_to_command(&mut command);
@@ -93,7 +130,7 @@ impl Git {
             .args(["-c", HOOKS_OVERRIDE])
             .args(args)
             .current_dir(cwd)
-            .stdin(Stdio::null())
+            .stdin(pqvcs_cli_core::executable::null_stdin())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         pqvcs_cli_core::env::apply_to_command(&mut command);
@@ -127,6 +164,18 @@ impl Git {
     /// Used by `ord git push --json` when opt-in `pre-push` hooks are active so
     /// Git output cannot pollute stdout.
     pub fn run_with_hooks(&self, args: &[&OsStr], stdin: &[u8]) -> Result<Vec<u8>, CliError> {
+        #[cfg(any(test, debug_assertions))]
+        if let Some(output) = super::test_hook::try_intercept(args) {
+            if output.exit_code != 0 {
+                let name = command_name(args);
+                return Err(git_error(
+                    &name,
+                    Some(output.exit_code),
+                    String::from_utf8_lossy(super::cut_stderr(&output.stderr)).into_owned(),
+                ));
+            }
+            return Ok(output.stdout);
+        }
         let mut command = Command::new(&self.exe);
         command
             .arg(prefixed_os("--git-dir=", &self.git_dir))
@@ -134,7 +183,7 @@ impl Git {
             .args(args)
             .current_dir(&self.work_tree)
             .stdin(if stdin.is_empty() {
-                Stdio::null()
+                pqvcs_cli_core::executable::null_stdin()
             } else {
                 Stdio::piped()
             })

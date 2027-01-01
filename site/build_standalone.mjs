@@ -94,7 +94,8 @@ export function writeStandalonePrototypes({
     mainHtml = rewriteStandaloneLinks(mainHtml, { origin, docs, repo });
 
     const standaloneStyles =
-      `<link rel="stylesheet" href="./tokens.css">\n` +
+      `<style>@layer site-base,control-states,site-overrides;</style>\n` +
+      `  <link rel="stylesheet" href="./tokens.css">\n` +
       `  <link rel="stylesheet" href="./control-states.css">\n` +
       `  <style>\n${standaloneSiteCss}\n  </style>`;
     const parts = {
@@ -130,7 +131,7 @@ export function writeStandalonePrototypes({
       .replace('href="/pricing/"', `href="${origin}/pricing/"`)
       .replace('href="/portal/"', `href="${origin}/portal/"`)
       .replace('href="/status/"', `href="${repo}#important-limitations"`)
-      .replace('</body>', `  <script>\n${standaloneSiteJs}\n  </script>\n</body>`)
+      .replace('</body>', `  <script src="./cli-envelope.js"></script>\n  <script>\n${standaloneSiteJs}\n  </script>\n</body>`)
       .replace(/^[ \t]+$/gm, '');
 
     return `${minifyHtml(html)}\n`;
