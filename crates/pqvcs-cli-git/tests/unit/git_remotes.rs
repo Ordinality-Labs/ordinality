@@ -244,7 +244,7 @@ fn stack_ref_checks_use_single_for_each_ref_and_skip_merge_base_when_oids_match(
     // Clear discovery invocations from `Git::find`.
     let _ = fs::remove_file(&log_file);
 
-    // 1. `branches_needing_export` across 3 branches -> 1 `for-each-ref`, 0 `rev-parse`.
+    // 1. `branches_needing_export` across 3 branches -> 0 `for-each-ref` (fast path), 0 `rev-parse`.
     let stale = branches_needing_export(
         &f.repo,
         &f.idx,
@@ -263,8 +263,8 @@ fn stack_ref_checks_use_single_for_each_ref_and_skip_merge_base_when_oids_match(
             .lines()
             .filter(|l| l.contains("for-each-ref"))
             .count(),
-        1,
-        "expected 1 for-each-ref in branches_needing_export, log={export_log}"
+        0,
+        "expected 0 for-each-ref in branches_needing_export on Files fast path, log={export_log}"
     );
     assert_eq!(
         export_log
@@ -275,7 +275,7 @@ fn stack_ref_checks_use_single_for_each_ref_and_skip_merge_base_when_oids_match(
         "expected 0 rev-parse in branches_needing_export, log={export_log}"
     );
 
-    // 2. `filter_pushable_stack_branches` with only matching-OID branch -> 1 `for-each-ref`,
+    // 2. `filter_pushable_stack_branches` with only matching-OID branch -> 0 `for-each-ref`,
     //    0 `rev-parse`, 0 `merge-base`.
     let _ = fs::remove_file(&log_file);
     let pushable_synced_only = filter_pushable_stack_branches(
@@ -293,7 +293,7 @@ fn stack_ref_checks_use_single_for_each_ref_and_skip_merge_base_when_oids_match(
             .lines()
             .filter(|l| l.contains("for-each-ref"))
             .count(),
-        1,
+        0,
         "log={synced_log}"
     );
     assert_eq!(
@@ -313,7 +313,7 @@ fn stack_ref_checks_use_single_for_each_ref_and_skip_merge_base_when_oids_match(
         "merge-base must be skipped when local and remote OIDs match, log={synced_log}"
     );
 
-    // 3. `filter_pushable_stack_branches` across all 3 branches -> 1 `for-each-ref`,
+    // 3. `filter_pushable_stack_branches` across all 3 branches -> 0 `for-each-ref`,
     //    0 `rev-parse`, and 1 `merge-base` (only for `feat/ahead` whose local != remote OID).
     let _ = fs::remove_file(&log_file);
     let pushable_all = filter_pushable_stack_branches(
@@ -338,7 +338,7 @@ fn stack_ref_checks_use_single_for_each_ref_and_skip_merge_base_when_oids_match(
             .lines()
             .filter(|l| l.contains("for-each-ref"))
             .count(),
-        1,
+        0,
         "log={all_log}"
     );
     assert_eq!(
