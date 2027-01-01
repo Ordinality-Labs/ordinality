@@ -427,8 +427,7 @@ fn proof_create_clean_tree_exits_with_proof_specific_diagnostic() {
         "expected proof-specific clean-tree diagnostic, got: {stderr}"
     );
     assert!(
-        stderr.contains("uncommitted working-copy edits rather than already-saved revisions")
-            && stderr.contains("ord status"),
+        stderr.contains("ord proof create --revision @-") && stderr.contains("ord status"),
         "expected actionable proof hint, got: {stderr}"
     );
 
@@ -446,7 +445,7 @@ fn proof_create_clean_tree_exits_with_proof_specific_diagnostic() {
         "expected proof-specific diagnostic after save, got: {after_save_stderr}"
     );
     assert!(
-        after_save_stderr.contains("already-saved revisions")
+        after_save_stderr.contains("ord proof create --revision @-")
             && after_save_stderr.contains("ord status"),
         "expected actionable proof hint after save, got: {after_save_stderr}"
     );
