@@ -310,32 +310,19 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             format!("unknown agent run {}", escape(run.as_bytes())),
             "run 'ord agent list' to see recorded agent runs",
         ),
-        CliError::PathNotChangedByRun { path, run } => CliDiagnostic::with_hint(
-            format!(
-                "path {} was not changed by agent run {}",
-                escape(path),
-                escape(run.as_bytes())
-            ),
-            format!(
-                "run 'ord agent show {}' to see paths changed by that run",
-                escape(run.as_bytes())
-            ),
-        ),
+        CliError::PathNotChangedByRun { path, run } => {
+            helpers::path_not_changed_diag("agent run", path, run, Some("ord agent show"))
+        }
         CliError::UndoRunExistingConflict { path } => CliDiagnostic::with_hint(
             format!("undo --run refused at {path}"),
             "resolve the existing conflict with 'ord resolve', then run 'ord save'",
         ),
-        CliError::PathNotChangedByRevision { path, revision } => CliDiagnostic::with_hint(
-            format!(
-                "path {} was not changed by revision {}",
-                escape(path),
-                escape(revision.as_bytes())
-            ),
-            format!(
-                "run 'ord show {}' to see paths changed by that revision",
-                escape(revision.as_bytes())
-            ),
-        ),
+        CliError::PathNotChangedByRevision { path, revision } => {
+            helpers::path_not_changed_diag("revision", path, revision, Some("ord show"))
+        }
+        CliError::PathNotChangedByOperation { path, op } => {
+            helpers::path_not_changed_diag("operation", path, op, None)
+        }
         CliError::UndoRevisionExistingConflict { path } => CliDiagnostic::with_hint(
             format!("undo --revision refused at {path}"),
             "resolve the existing conflict with 'ord resolve', then run 'ord save'",
