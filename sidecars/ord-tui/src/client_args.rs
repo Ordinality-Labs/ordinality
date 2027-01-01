@@ -252,6 +252,34 @@ pub(crate) fn build_op_log_args(limit: usize) -> Vec<String> {
     ]
 }
 
+pub(crate) fn build_diff_args(revision: Option<&str>, path: Option<&str>) -> Vec<String> {
+    let mut args = vec!["diff".to_owned()];
+    if let Some(rev) = revision {
+        args.push("-r".to_owned());
+        args.push(rev.to_owned());
+    }
+    if let Some(p) = path {
+        args.push("--".to_owned());
+        args.push(p.to_owned());
+    }
+    args
+}
+
+pub(crate) fn build_diff_range_args(from: &str, to: &str, path: Option<&str>) -> Vec<String> {
+    let mut args = vec![
+        "diff".to_owned(),
+        "--from".to_owned(),
+        from.to_owned(),
+        "--to".to_owned(),
+        to.to_owned(),
+    ];
+    if let Some(p) = path {
+        args.push("--".to_owned());
+        args.push(p.to_owned());
+    }
+    args
+}
+
 pub(crate) fn build_op_show_args(op: &str) -> Vec<String> {
     vec![
         "op".to_owned(),
@@ -259,6 +287,30 @@ pub(crate) fn build_op_show_args(op: &str) -> Vec<String> {
         "--".to_owned(),
         op.to_owned(),
     ]
+}
+
+pub(crate) fn build_op_show_patch_args(op: &str) -> Vec<String> {
+    vec![
+        "op".to_owned(),
+        "show".to_owned(),
+        "--patch".to_owned(),
+        "--".to_owned(),
+        op.to_owned(),
+    ]
+}
+
+pub(crate) fn build_op_diff_patch_args(from: &str, to: Option<&str>) -> Vec<String> {
+    let mut args = vec![
+        "op".to_owned(),
+        "diff".to_owned(),
+        "--patch".to_owned(),
+        "--".to_owned(),
+        from.to_owned(),
+    ];
+    if let Some(end) = to {
+        args.push(end.to_owned());
+    }
+    args
 }
 
 pub(crate) fn build_op_restore_args(op: &str, dry_run: bool) -> Vec<String> {

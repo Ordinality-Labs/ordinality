@@ -342,7 +342,14 @@ fi
 check_sh_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check_sh"
 # shellcheck source=scripts/check_sh/helpers.sh
 . "$check_sh_dir/helpers.sh"
+if [[ ( "$ci_mode_count" -gt 0 || -n "${CI:-}" ) && ( -z "$ci_shard" || -z "$archive_file" ) ]]; then
+    restore_sparse_registry_config
+fi
+if [[ "$ci_mode_count" -gt 0 ]]; then
 # shellcheck source=scripts/check_sh/ci_modes.sh
 . "$check_sh_dir/ci_modes.sh"
+fi
+# shellcheck source=scripts/check_sh/worker.sh
+. "$check_sh_dir/worker.sh"
 # shellcheck source=scripts/check_sh/local_run.sh
 . "$check_sh_dir/local_run.sh"

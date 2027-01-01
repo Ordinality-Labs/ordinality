@@ -350,7 +350,7 @@ class CiScopeWorkerPlanMixin:
             if graph._matches_any(p, graph.LOCAL_CI_ONLY_RUST_PATTERNS)
             and not graph._matches_any(p, graph.WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS)
         )
-        self.assertEqual(len(expected_ci_only_paths), 37)
+        self.assertEqual(len(expected_ci_only_paths), 39)
         self.assertIn(graph.CHECK_WORKFLOW_PATH, expected_ci_only_paths)
 
         actual_local_rust_false_ci_paths: list[str] = []
@@ -365,6 +365,21 @@ class CiScopeWorkerPlanMixin:
             "Tracked CI-only paths with rust=true and local_rust=false in scripts/ci-scope.sh "
             "must match LOCAL_CI_ONLY_RUST_PATTERNS minus WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS",
         )
+
+        # Verify standalone and mixed classification for CI-only check helpers.
+        for ci_helper_path, expected_platform_flag in (
+            ("scripts/check_sh/ci_modes.sh", "linux_rust"),
+            ("scripts/check_ps1/sharding.ps1", "windows_rust"),
+        ):
+            with self.subTest(ci_only_check_helper=ci_helper_path):
+                out = self.run_classify_stdin(f"{ci_helper_path}\n", mode="check", include_metadata=True)
+                self.assertEqual(
+                    (out[expected_platform_flag], out["rust"], out["local_rust"], out["local_rust_workspace"], out["automation"]),
+                    ("true", "true", "false", "false", "true"),
+                )
+                worker_lines = self._run_worker_plan(f"crates/pqvcs-bench/src/lib.rs\n{ci_helper_path}\n")
+                self.assertIn("FAIL_CLOSED=0", worker_lines)
+                self.assertEqual([ln for ln in worker_lines if ln.startswith("CRATE=")], ["CRATE=pqvcs-bench"])
 
         check_wf_out = self.run_classify_stdin(
             f"{graph.CHECK_WORKFLOW_PATH}\n", mode="check", include_metadata=True
@@ -408,13 +423,30 @@ class CiScopeWorkerPlanMixin:
             "rustfmt.toml\n",
             "clippy.toml\n",
             "scripts/check.sh\n",
+            "scripts/check_sh/helpers.sh\n",
+            "scripts/check_sh/worker.sh\n",
+            "scripts/check_sh/local_run.sh\n",
             "scripts/check.ps1\n",
+            "scripts/check_ps1/helpers.ps1\n",
+            "scripts/check_ps1/worker_and_static.ps1\n",
+            "scripts/check_ps1/ci_modes.ps1\n",
             "__unlisted_local_rust_sentinel__/file.txt\n",
             "",
         ):
             with self.subTest(workspace_local_trigger=ws_input.strip() or "<empty>"):
                 out = self.run_classify_stdin(ws_input, mode="check", include_metadata=True)
                 self.assertEqual((out["local_rust"], out["local_rust_workspace"]), ("true", "true"))
+
+        for local_helper_path in (
+            "scripts/check_sh/helpers.sh",
+            "scripts/check_sh/worker.sh",
+            "scripts/check_sh/local_run.sh",
+            "scripts/check_ps1/helpers.ps1",
+            "scripts/check_ps1/worker_and_static.ps1",
+            "scripts/check_ps1/ci_modes.ps1",
+        ):
+            with self.subTest(fail_closed_local_check_helper=local_helper_path):
+                self.assertIn("FAIL_CLOSED=1", self._run_worker_plan(f"{local_helper_path}\n"))
 
     def test_worker_plan_and_scope_helm_vscode_ord_tui(self) -> None:
         allowlisted_cases = (

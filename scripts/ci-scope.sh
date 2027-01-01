@@ -144,20 +144,20 @@ classify_paths() {
                 docs/m7/wire-vectors/README.md|docs/format-spec/README.md) ;;
                 docs/m4/operations-guide.md)
                     linux_rust=true; windows_rust=true; macos_rust=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
+                scripts/check_sh/ci_modes.sh|scripts/cargo-env.sh|scripts/cargo-tee-active-units.sh|.config/linux-shard-weights.json|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py)
+                    linux_rust=true; path_rust=true; rust_compile=true ;;
                 .cargo/linux-x86_64-linker.sh|scripts/check.sh|scripts/check_sh/*)
                     linux_rust=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
                 docs/onramp/format.md|docs/onramp/schemas/*|docs/format-spec/*|docs/m2/format.md|docs/m3/format.md|docs/m4/approved-wire-table.json|docs/m4/standalone-format/*.json|docs/m5/demo_contract.py|docs/harness_common.py|docs/m6/local_baseline.py|docs/m7/wire-tables.json|docs/m7/wire-vectors/*|docs/m7/roster-transition-vectors/*|docs/m9/schemas/*)
                     linux_rust=true; path_rust=true; path_local_rust=true ;;
-                scripts/cargo-env.sh|scripts/cargo-tee-active-units.sh|.config/linux-shard-weights.json|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py)
-                    linux_rust=true; path_rust=true; rust_compile=true ;;
                 scripts/aws-lc-prefix.py|scripts/aws_lc_prefix.py|.config/nextest-archive-bins.txt)
                     linux_rust=true; windows_rust=true; macos_rust=true; macos_specific=true; path_rust=true; rust_compile=true ;;
                 crates/pqvcs-build-firewall/src/regular_file.rs|crates/pqvcs-cli-agent/src/sandbox/macos.rs|crates/pqvcs-cli-agent/src/sandbox/mod.rs|crates/pqvcs-cli-git/src/hooks/exec.rs|crates/pqvcs-cli-mutate/src/commands/resolve/extract.rs|crates/pqvcs-cli-mutate/src/commands/resolve/tests/hfs_alias.rs|crates/pqvcs-cli-wc/src/wc/checkout.rs|crates/pqvcs-cli-wc/src/wc/checkout/path_helpers.rs|crates/pqvcs-cli-wc/src/wc/checkout/plan.rs|crates/pqvcs-cli-wc/src/wc/checkout/tests.rs|crates/pqvcs-cli-wc/src/wc/materialize.rs|crates/pqvcs-cli-wc/src/wc/materialize/tests.rs|crates/pqvcs-cli/tests/integration/cli_bisect.rs|crates/pqvcs-cli/tests/integration/cli_sparse_partial/matcher_hydration.rs|crates/pqvcs-cli/tests/integration/prop_unmaterialized.rs|crates/pqvcs-cli/tests/integration/unit_repo.rs|crates/pqvcs-keystore/src/signer.rs|crates/pqvcs-sign/src/oidc_pkce.rs)
                     linux_rust=true; windows_rust=true; macos_rust=true; macos_specific=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
+                scripts/check_ps1/sharding.ps1|scripts/cargo-tee-active-units.cmd|scripts/cargo_tee_active_units.py|scripts/sccache-probe.ps1|.config/windows-shard-weights.json|actions/configure-windows-lld-link/action.yml)
+                    windows_rust=true; path_rust=true; rust_compile=true ;;
                 scripts/check.ps1|scripts/check_ps1/*)
                     windows_rust=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
-                scripts/cargo-tee-active-units.cmd|scripts/cargo_tee_active_units.py|scripts/sccache-probe.ps1|.config/windows-shard-weights.json|actions/configure-windows-lld-link/action.yml)
-                    windows_rust=true; path_rust=true; rust_compile=true ;;
                 .config/macos-shard-weights.json)
                     macos_rust=true; macos_specific=true; path_rust=true; rust_compile=true ;;
                 .github/workflows/check.yml|.config/nextest.toml|scripts/generate-firewall-graph.py|scripts/generate_firewall_graph.py|scripts/partition-nextest-archive.py|scripts/partition_nextest_archive.py|scripts/partition_nextest_archive_io.py|actions/batch-upload-artifacts/*|actions/cargo-registry-cache/*|actions/export-gha-cache-env/*|actions/restore-aws-lc-prefix/*|actions/setup-ci-tools/*|actions/setup-rust-toolchain/*)

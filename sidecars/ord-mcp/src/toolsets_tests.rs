@@ -261,6 +261,111 @@ fn ord_file_show_builds_expected_cli_args_and_validates_inputs() {
 }
 
 #[test]
+fn ord_agent_checkpoint_show_and_diff_build_args_and_are_read_only_agent_tools() {
+    assert!(AGENT_TOOLS.contains(&"ord_agent_checkpoint_show"));
+    assert!(AGENT_TOOLS.contains(&"ord_agent_checkpoint_diff"));
+
+    let tools = catalog();
+    let agent_ro = CapabilityPolicy {
+        read_only: true,
+        local_only: true,
+        toolsets: ToolsetMask::from_toolsets(&[Toolset::Agent]),
+    };
+    for name in ["ord_agent_checkpoint_show", "ord_agent_checkpoint_diff"] {
+        let def = tools.iter().find(|t| t.name == name).unwrap();
+        assert!(
+            agent_ro.allows(&def.name, &def.annotations),
+            "{name} should be allowed under read-only agent toolset"
+        );
+    }
+
+    assert_eq!(
+        build_tool_invocation(
+            "ord_agent_checkpoint_show",
+            Some(&json!({
+                "name": "step-1",
+                "run": "abcd1234",
+                "stat": true,
+                "patch": true
+            }))
+        )
+        .map(|inv| inv.args),
+        Ok(vec![
+            "agent".to_owned(),
+            "checkpoint".to_owned(),
+            "show".to_owned(),
+            "--run".to_owned(),
+            "abcd1234".to_owned(),
+            "--stat".to_owned(),
+            "--patch".to_owned(),
+            "--".to_owned(),
+            "step-1".to_owned(),
+        ])
+    );
+
+    assert_eq!(
+        build_tool_invocation(
+            "ord_agent_checkpoint_diff",
+            Some(&json!({
+                "from": "step-1",
+                "to": "step-2",
+                "run": "abcd1234",
+                "stat": true,
+                "paths": ["src/lib.rs"]
+            }))
+        )
+        .map(|inv| inv.args),
+        Ok(vec![
+            "agent".to_owned(),
+            "checkpoint".to_owned(),
+            "diff".to_owned(),
+            "--run".to_owned(),
+            "abcd1234".to_owned(),
+            "--stat".to_owned(),
+            "step-1".to_owned(),
+            "step-2".to_owned(),
+            "--".to_owned(),
+            "src/lib.rs".to_owned(),
+        ])
+    );
+
+    assert_eq!(
+        build_tool_invocation(
+            "ord_agent_checkpoint_diff",
+            Some(&json!({ "from": "step-1", "paths": ["a.txt"] }))
+        )
+        .map(|inv| inv.args),
+        Ok(vec![
+            "agent".to_owned(),
+            "checkpoint".to_owned(),
+            "diff".to_owned(),
+            "step-1".to_owned(),
+            "--".to_owned(),
+            "a.txt".to_owned(),
+        ])
+    );
+
+    assert!(matches!(
+        build_tool_invocation("ord_agent_checkpoint_show", Some(&json!({}))),
+        Err(ToolArgsError::InvalidParams(_))
+    ));
+    assert!(matches!(
+        build_tool_invocation(
+            "ord_agent_checkpoint_diff",
+            Some(&json!({ "from": "step-1", "to": "" }))
+        ),
+        Err(ToolArgsError::InvalidParams(_))
+    ));
+    assert!(matches!(
+        build_tool_invocation(
+            "ord_agent_checkpoint_diff",
+            Some(&json!({ "from": "step-1", "paths": [""] }))
+        ),
+        Err(ToolArgsError::InvalidParams(_))
+    ));
+}
+
+#[test]
 fn structured_content_is_emitted_only_for_mcp_2025_06_18() {
     assert!(!supports_structured_content("2024-11-05"));
     assert!(!supports_structured_content("2025-03-26"));

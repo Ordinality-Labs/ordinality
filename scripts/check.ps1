@@ -627,7 +627,9 @@ try {
     $isCiMode = $CiBuild -or $CiStatic -or $CiDoctests -or $CiPrCore -or $CiLane -ne "" -or $CiShard -ne 0
     $checkPs1Dir = Join-Path $PSScriptRoot "check_ps1"
     . (Join-Path $checkPs1Dir "helpers.ps1")
-    . (Join-Path $checkPs1Dir "sharding.ps1")
+    if ($isCiMode) {
+        . (Join-Path $checkPs1Dir "sharding.ps1")
+    }
     if ($isCiMode -or $env:CI) {
         Restore-SparseRegistryConfig
     }

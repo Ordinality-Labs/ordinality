@@ -38,10 +38,11 @@ pub(super) fn show(name: &str, ctx: &RunContext) -> Result<(), CliError> {
 
     let name_bytes = name.as_bytes();
     let Some(target) = view.tag(name_bytes) else {
-        return Err(CliError::Tag(format!(
-            "tag '{}' does not exist",
-            escape(name_bytes)
-        )));
+        return Err(CliError::entity_not_found(
+            crate::error::EntityKind::Tag,
+            name_bytes,
+            view.tags().iter().map(|(k, _)| k.as_slice()),
+        ));
     };
     let change = load_change(&repo, target)?;
     let tag_obj_id = view.tag_object(name_bytes);
@@ -172,10 +173,11 @@ pub(super) fn verify(name: &str, ctx: &RunContext) -> Result<(), CliError> {
 
     let name_bytes = name.as_bytes();
     if view.tag(name_bytes).is_none() {
-        return Err(CliError::Tag(format!(
-            "tag '{}' does not exist",
-            escape(name_bytes)
-        )));
+        return Err(CliError::entity_not_found(
+            crate::error::EntityKind::Tag,
+            name_bytes,
+            view.tags().iter().map(|(k, _)| k.as_slice()),
+        ));
     }
     let Some(tag_obj_id) = view.tag_object(name_bytes) else {
         return Err(CliError::Tag(format!(
