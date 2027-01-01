@@ -7,7 +7,7 @@
 //! deleted automatically on drop.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -27,6 +27,14 @@ use pqvcs_kernel::store::{
 use pqvcs_kernel::KernelError;
 use pqvcs_kernel_store::FsStore;
 
+mod cache;
+use cache::{KnownBackedSet, ReadCache};
+#[cfg(test)]
+use cache::{
+    KNOWN_BACKED_MAX_ENTRIES, READ_CACHE_MAX_ENTRIES, READ_CACHE_MAX_OBJECT_BYTES,
+    READ_CACHE_MAX_TOTAL_BYTES,
+};
+
 /// Default in-memory byte budget for [`ScanOverlayStore`] before spilling new
 /// objects to a private temporary directory (2 MiB).
 const DEFAULT_MEMORY_BUDGET_BYTES: usize = 2 * 1024 * 1024;
@@ -35,58 +43,8 @@ const DEFAULT_MEMORY_BUDGET_BYTES: usize = 2 * 1024 * 1024;
 /// spilled objects into a target store (4 MiB).
 const SPILL_PERSIST_BATCH_BYTES: usize = 4 * 1024 * 1024;
 
-/// Maximum number of backing objects held in [`ScanOverlayStore`]'s read cache.
-const READ_CACHE_MAX_ENTRIES: usize = 256;
-/// Maximum encoded size of a single backing object cached in memory (256 KiB).
-const READ_CACHE_MAX_OBJECT_BYTES: usize = 256 * 1024;
-/// Maximum total encoded bytes held in [`ScanOverlayStore`]'s read cache (4 MiB).
-const READ_CACHE_MAX_TOTAL_BYTES: usize = 4 * 1024 * 1024;
-
 /// Monotonic fallback counter for unique spill directory names.
 static SPILL_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-#[derive(Default)]
-struct ReadCache {
-    entries: HashMap<ObjectId, Vec<u8>>,
-    total_bytes: usize,
-    budget_exhausted: bool,
-}
-
-impl ReadCache {
-    fn get(&self, id: &ObjectId) -> Option<&[u8]> {
-        self.entries.get(id).map(Vec::as_slice)
-    }
-
-    fn contains(&self, id: &ObjectId) -> bool {
-        self.entries.contains_key(id)
-    }
-
-    fn insert(&mut self, id: ObjectId, bytes: Vec<u8>) {
-        let len = bytes.len();
-        if len > READ_CACHE_MAX_OBJECT_BYTES || self.entries.contains_key(&id) {
-            return;
-        }
-        if self.entries.len() >= READ_CACHE_MAX_ENTRIES {
-            self.budget_exhausted = true;
-            return;
-        }
-        let Some(next_total) = self.total_bytes.checked_add(len) else {
-            self.budget_exhausted = true;
-            return;
-        };
-        if next_total > READ_CACHE_MAX_TOTAL_BYTES {
-            self.budget_exhausted = true;
-            return;
-        }
-        self.entries.insert(id, bytes);
-        self.total_bytes = next_total;
-        if self.entries.len() >= READ_CACHE_MAX_ENTRIES
-            || self.total_bytes >= READ_CACHE_MAX_TOTAL_BYTES
-        {
-            self.budget_exhausted = true;
-        }
-    }
-}
 
 /// Private temporary directory holding spilled overlay objects, removed on drop.
 struct SpillDir {
@@ -174,6 +132,59 @@ impl OverlayState {
             }
         }
     }
+
+    fn insert_prepared(
+        &mut self,
+        id: ObjectId,
+        prepared: PreparedObject,
+        memory_budget: usize,
+    ) -> Result<(), KernelError> {
+        if self.written.contains_key(&id) {
+            return Ok(());
+        }
+        let obj_len = prepared.as_bytes().len();
+        if self.in_memory_bytes.saturating_add(obj_len) <= memory_budget {
+            self.in_memory_bytes = self.in_memory_bytes.saturating_add(obj_len);
+            self.written.insert(id, StagedObject::InMemory(prepared));
+        } else {
+            let seq = self.spill_bytes(prepared.as_bytes())?;
+            self.written.insert(
+                id,
+                StagedObject::Spilled {
+                    seq,
+                    len: u64::try_from(obj_len).unwrap_or(u64::MAX),
+                },
+            );
+        }
+        Ok(())
+    }
+
+    fn insert_slice(
+        &mut self,
+        id: ObjectId,
+        bytes: &[u8],
+        memory_budget: usize,
+    ) -> Result<(), KernelError> {
+        if self.written.contains_key(&id) {
+            return Ok(());
+        }
+        let obj_len = bytes.len();
+        if self.in_memory_bytes.saturating_add(obj_len) <= memory_budget {
+            self.in_memory_bytes = self.in_memory_bytes.saturating_add(obj_len);
+            let prepared = PreparedObject::new_validated(id.clone(), bytes.to_vec());
+            self.written.insert(id, StagedObject::InMemory(prepared));
+        } else {
+            let seq = self.spill_bytes(bytes)?;
+            self.written.insert(
+                id,
+                StagedObject::Spilled {
+                    seq,
+                    len: u64::try_from(obj_len).unwrap_or(u64::MAX),
+                },
+            );
+        }
+        Ok(())
+    }
 }
 
 fn persist_staged_map(
@@ -233,6 +244,63 @@ fn persist_staged_map(
     Ok(())
 }
 
+fn persist_staged_map_owned(
+    written: HashMap<ObjectId, StagedObject>,
+    spill_dir: Option<SpillDir>,
+    target: &dyn ObjectStore,
+) -> Result<(), KernelError> {
+    if written.is_empty() {
+        return Ok(());
+    }
+    let expected_objects = u64::try_from(written.len()).unwrap_or(u64::MAX);
+    let expected_bytes = written.values().fold(0u64, |acc, staged| match staged {
+        StagedObject::InMemory(prepared) => {
+            acc.saturating_add(u64::try_from(prepared.as_bytes().len()).unwrap_or(u64::MAX))
+        }
+        StagedObject::Spilled { len, .. } => acc.saturating_add(*len),
+    });
+    target.hint_expected_size(expected_objects, expected_bytes);
+    if spill_dir.is_none() {
+        let mut objects = Vec::with_capacity(written.len());
+        for (_, staged) in written {
+            if let StagedObject::InMemory(prepared) = staged {
+                objects.push(prepared);
+            }
+        }
+        if !objects.is_empty() {
+            target.put_prepared_batch(objects)?;
+        }
+        return Ok(());
+    }
+
+    let mut batch: Vec<PreparedObject> = Vec::new();
+    let mut batch_bytes: usize = 0;
+    for (id, staged) in written {
+        let prepared = match staged {
+            StagedObject::InMemory(prepared) => prepared,
+            StagedObject::Spilled { seq, .. } => {
+                let Some(dir) = spill_dir.as_ref() else {
+                    return Err(KernelError::NotFound(id));
+                };
+                let bytes = fs::read(dir.object_path(seq)).map_err(KernelError::Io)?;
+                let bytes = verified(&id, bytes)?;
+                PreparedObject::new_validated(id, bytes)
+            }
+        };
+        let obj_len = prepared.as_bytes().len();
+        if !batch.is_empty() && batch_bytes.saturating_add(obj_len) > SPILL_PERSIST_BATCH_BYTES {
+            target.put_prepared_batch(std::mem::take(&mut batch))?;
+            batch_bytes = 0;
+        }
+        batch_bytes = batch_bytes.saturating_add(obj_len);
+        batch.push(prepared);
+    }
+    if !batch.is_empty() {
+        target.put_prepared_batch(batch)?;
+    }
+    Ok(())
+}
+
 /// Bounded-memory overlay over a backing [`ObjectStore`]. New objects written
 /// while scanning are validated and held once in memory as [`PreparedObject`]s
 /// up to a byte budget, spilling excess objects into a lazily created private
@@ -247,6 +315,7 @@ pub struct ScanOverlayStore<'a> {
     memory_budget: usize,
     state: RefCell<OverlayState>,
     read_cache: RefCell<ReadCache>,
+    known_backed: RefCell<KnownBackedSet>,
 }
 
 impl<'a> ScanOverlayStore<'a> {
@@ -269,68 +338,82 @@ impl<'a> ScanOverlayStore<'a> {
             memory_budget,
             state: RefCell::new(OverlayState::default()),
             read_cache: RefCell::new(ReadCache::default()),
+            known_backed: RefCell::new(KnownBackedSet::default()),
         }
+    }
+
+    fn is_known_present(&self, id: &ObjectId) -> bool {
+        self.state.borrow().written.contains_key(id)
+            || self.read_cache.borrow().contains(id)
+            || self.known_backed.borrow().contains(id)
+    }
+
+    fn probe_uncached_backing<'b>(
+        &self,
+        candidates: impl IntoIterator<Item = &'b ObjectId>,
+    ) -> Result<HashSet<ObjectId>, KernelError> {
+        let mut probes: Vec<&ObjectId> = Vec::new();
+        let mut seen: HashSet<&ObjectId> = HashSet::new();
+        {
+            let state = self.state.borrow();
+            let read_cache = self.read_cache.borrow();
+            let known_backed = self.known_backed.borrow();
+            for id in candidates {
+                if !state.written.contains_key(id)
+                    && !read_cache.contains(id)
+                    && !known_backed.contains(id)
+                    && seen.insert(id)
+                {
+                    probes.push(id);
+                }
+            }
+        }
+        if probes.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let present = self.backing.contains_batch(&probes)?;
+        if present.len() != probes.len() {
+            return Err(KernelError::Io(io::Error::other(
+                "backing store contains_batch returned mismatched result count",
+            )));
+        }
+        let mut confirmed = HashSet::new();
+        let mut known_backed = self.known_backed.borrow_mut();
+        for (&id, is_present) in probes.iter().zip(present) {
+            if is_present {
+                known_backed.insert(id.clone());
+                confirmed.insert(id.clone());
+            }
+        }
+        Ok(confirmed)
     }
 
     fn stage_prepared(&self, prepared: PreparedObject) -> Result<ObjectId, KernelError> {
         let id = prepared.id().clone();
-        if self.state.borrow().written.contains_key(&id) || self.read_cache.borrow().contains(&id) {
+        if self.is_known_present(&id) {
             return Ok(id);
         }
         if self.backing.contains(&id)? {
+            self.known_backed.borrow_mut().insert(id.clone());
             return Ok(id);
         }
-        let mut state = self.state.borrow_mut();
-        if state.written.contains_key(&id) {
-            return Ok(id);
-        }
-        let obj_len = prepared.as_bytes().len();
-        if state.in_memory_bytes.saturating_add(obj_len) <= self.memory_budget {
-            state.in_memory_bytes = state.in_memory_bytes.saturating_add(obj_len);
-            state
-                .written
-                .insert(id.clone(), StagedObject::InMemory(prepared));
-        } else {
-            let seq = state.spill_bytes(prepared.as_bytes())?;
-            state.written.insert(
-                id.clone(),
-                StagedObject::Spilled {
-                    seq,
-                    len: u64::try_from(obj_len).unwrap_or(u64::MAX),
-                },
-            );
-        }
+        self.state
+            .borrow_mut()
+            .insert_prepared(id.clone(), prepared, self.memory_budget)?;
         Ok(id)
     }
 
     fn stage_slice(&self, id: ObjectId, bytes: &[u8]) -> Result<ObjectId, KernelError> {
-        if self.state.borrow().written.contains_key(&id) || self.read_cache.borrow().contains(&id) {
+        if self.is_known_present(&id) {
             return Ok(id);
         }
         if self.backing.contains(&id)? {
+            self.known_backed.borrow_mut().insert(id.clone());
             return Ok(id);
         }
-        let mut state = self.state.borrow_mut();
-        if state.written.contains_key(&id) {
-            return Ok(id);
-        }
-        let obj_len = bytes.len();
-        if state.in_memory_bytes.saturating_add(obj_len) <= self.memory_budget {
-            state.in_memory_bytes = state.in_memory_bytes.saturating_add(obj_len);
-            let prepared = PreparedObject::new_validated(id.clone(), bytes.to_vec());
-            state
-                .written
-                .insert(id.clone(), StagedObject::InMemory(prepared));
-        } else {
-            let seq = state.spill_bytes(bytes)?;
-            state.written.insert(
-                id.clone(),
-                StagedObject::Spilled {
-                    seq,
-                    len: u64::try_from(obj_len).unwrap_or(u64::MAX),
-                },
-            );
-        }
+        self.state
+            .borrow_mut()
+            .insert_slice(id.clone(), bytes, self.memory_budget)?;
         Ok(id)
     }
 
@@ -343,6 +426,13 @@ impl<'a> ScanOverlayStore<'a> {
     pub fn persist_into(&self, target: &dyn ObjectStore) -> Result<(), KernelError> {
         let state = self.state.borrow();
         persist_staged_map(&state.written, state.spill_dir.as_ref(), target)
+    }
+
+    /// Consumes this overlay and writes every newly staged object into `target`
+    /// through [`ObjectStore::put_prepared_batch`] calls without cloning
+    /// in-memory staged payloads.
+    pub fn into_persist_into(self, target: &dyn ObjectStore) -> Result<(), KernelError> {
+        self.into_detached().into_persist_into(target)
     }
 
     /// Writes every staged object into `store` through a single
@@ -370,7 +460,8 @@ impl<'a> ScanOverlayStore<'a> {
 
     /// Detaches the staged objects (and any spill directory) from the backing
     /// store reference so they can outlive a dropped repository lock and be
-    /// persisted into a write batch later via [`DetachedOverlay::persist_into`].
+    /// persisted into a write batch later via [`DetachedOverlay::persist_into`]
+    /// or [`DetachedOverlay::into_persist_into`].
     pub fn into_detached(self) -> DetachedOverlay {
         let state = self.state.into_inner();
         DetachedOverlay {
@@ -393,6 +484,13 @@ impl DetachedOverlay {
     /// [`ObjectStore::put_prepared_batch`] calls.
     pub fn persist_into(&self, target: &dyn ObjectStore) -> Result<(), KernelError> {
         persist_staged_map(&self.written, self.spill_dir.as_ref(), target)
+    }
+
+    /// Consumes this overlay and writes every staged object into `target`
+    /// through [`ObjectStore::put_prepared_batch`] calls without cloning
+    /// in-memory staged payloads.
+    pub fn into_persist_into(self, target: &dyn ObjectStore) -> Result<(), KernelError> {
+        persist_staged_map_owned(self.written, self.spill_dir, target)
     }
 }
 
@@ -443,8 +541,19 @@ impl ObjectStore for ScanOverlayStore<'_> {
             check_object(bytes)?;
             Ok(ObjectId::of_encoded(alg, bytes))
         })?;
+        let confirmed_backed = self.probe_uncached_backing(ids.iter())?;
+        let mut state = self.state.borrow_mut();
+        let read_cache = self.read_cache.borrow();
+        let known_backed = self.known_backed.borrow();
         for (id, bytes) in ids.iter().zip(encoded.iter()) {
-            self.stage_slice(id.clone(), bytes)?;
+            if state.written.contains_key(id)
+                || read_cache.contains(id)
+                || known_backed.contains(id)
+                || confirmed_backed.contains(id)
+            {
+                continue;
+            }
+            state.insert_slice(id.clone(), bytes, self.memory_budget)?;
         }
         Ok(ids)
     }
@@ -460,9 +569,31 @@ impl ObjectStore for ScanOverlayStore<'_> {
                 ));
             }
         }
+        if objects.is_empty() {
+            return Ok(Vec::new());
+        }
+        if objects.len() == 1 {
+            return match objects.into_iter().next() {
+                Some(single) => Ok(vec![self.stage_prepared(single)?]),
+                None => Ok(Vec::new()),
+            };
+        }
+        let confirmed_backed =
+            self.probe_uncached_backing(objects.iter().map(PreparedObject::id))?;
         let mut ids = Vec::with_capacity(objects.len());
+        let mut state = self.state.borrow_mut();
+        let read_cache = self.read_cache.borrow();
+        let known_backed = self.known_backed.borrow();
         for prepared in objects {
-            ids.push(self.stage_prepared(prepared)?);
+            let id = prepared.id().clone();
+            if !state.written.contains_key(&id)
+                && !read_cache.contains(&id)
+                && !known_backed.contains(&id)
+                && !confirmed_backed.contains(&id)
+            {
+                state.insert_prepared(id.clone(), prepared, self.memory_budget)?;
+            }
+            ids.push(id);
         }
         Ok(ids)
     }
@@ -474,14 +605,14 @@ impl ObjectStore for ScanOverlayStore<'_> {
                 return state.read_staged(id, staged);
             }
         }
-        if let Some(bytes) = self.read_cache.borrow().get(id) {
+        if let Some(bytes) = self.read_cache.borrow_mut().get(id) {
             return Ok(bytes.to_vec());
         }
         let bytes = self.backing.get(id)?;
-        if bytes.len() <= READ_CACHE_MAX_OBJECT_BYTES {
-            self.read_cache
-                .borrow_mut()
-                .insert(id.clone(), bytes.clone());
+        self.known_backed.borrow_mut().insert(id.clone());
+        let mut read_cache = self.read_cache.borrow_mut();
+        if read_cache.should_insert(id, bytes.len()) {
+            read_cache.insert(id.clone(), bytes.clone());
         }
         Ok(bytes)
     }
@@ -507,7 +638,7 @@ impl ObjectStore for ScanOverlayStore<'_> {
                 };
             }
         }
-        if let Some(bytes) = self.read_cache.borrow().get(id) {
+        if let Some(bytes) = self.read_cache.borrow_mut().get(id) {
             return Ok(bytes.starts_with(prefix).then(|| bytes.to_vec()));
         }
         let Some(bytes) = self
@@ -516,10 +647,10 @@ impl ObjectStore for ScanOverlayStore<'_> {
         else {
             return Ok(None);
         };
-        if bytes.len() <= READ_CACHE_MAX_OBJECT_BYTES {
-            self.read_cache
-                .borrow_mut()
-                .insert(id.clone(), bytes.clone());
+        self.known_backed.borrow_mut().insert(id.clone());
+        let mut read_cache = self.read_cache.borrow_mut();
+        if read_cache.should_insert(id, bytes.len()) {
+            read_cache.insert(id.clone(), bytes.clone());
         }
         Ok(Some(bytes))
     }
@@ -543,7 +674,7 @@ impl ObjectStore for ScanOverlayStore<'_> {
 
         {
             let state = self.state.borrow();
-            let read_cache = self.read_cache.borrow();
+            let mut read_cache = self.read_cache.borrow_mut();
             for &id in ids {
                 if let Some(staged) = state.written.get(id) {
                     slots.push(Slot::Hit(state.read_staged(id, staged)?));
@@ -575,8 +706,10 @@ impl ObjectStore for ScanOverlayStore<'_> {
             }
             {
                 let mut read_cache = self.read_cache.borrow_mut();
+                let mut known_backed = self.known_backed.borrow_mut();
                 for (&id, bytes) in misses.iter().zip(&fetched) {
-                    if bytes.len() <= READ_CACHE_MAX_OBJECT_BYTES {
+                    known_backed.insert(id.clone());
+                    if read_cache.should_insert(id, bytes.len()) {
                         read_cache.insert(id.clone(), bytes.clone());
                     }
                 }
@@ -611,13 +744,40 @@ impl ObjectStore for ScanOverlayStore<'_> {
     }
 
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        if self.state.borrow().written.contains_key(id) || self.read_cache.borrow().contains(id) {
+        if self.is_known_present(id) {
             return Ok(true);
         }
-        self.backing.contains(id)
+        let present = self.backing.contains(id)?;
+        if present {
+            self.known_backed.borrow_mut().insert(id.clone());
+        }
+        Ok(present)
+    }
+
+    fn contains_batch(&self, ids: &[&ObjectId]) -> Result<Vec<bool>, KernelError> {
+        match ids {
+            [] => return Ok(Vec::new()),
+            [single] => return Ok(vec![self.contains(single)?]),
+            _ => {}
+        }
+        let confirmed_backed = self.probe_uncached_backing(ids.iter().copied())?;
+        let state = self.state.borrow();
+        let read_cache = self.read_cache.borrow();
+        let known_backed = self.known_backed.borrow();
+        let mut out = Vec::with_capacity(ids.len());
+        for &id in ids {
+            let present = state.written.contains_key(id)
+                || read_cache.contains(id)
+                || known_backed.contains(id)
+                || confirmed_backed.contains(id);
+            out.push(present);
+        }
+        Ok(out)
     }
 }
 
+#[cfg(test)]
+mod lru_batch_tests;
 #[cfg(test)]
 mod read_cache_tests;
 #[cfg(test)]
