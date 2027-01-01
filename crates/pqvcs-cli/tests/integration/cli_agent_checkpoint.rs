@@ -612,3 +612,174 @@ fn agent_rollback_refuses_active_bisect_matching_dry_run() {
         "bisect refusal must not append any op to .ord/oplog"
     );
 }
+
+#[test]
+fn agent_checkpoint_show_and_diff_cover_single_pair_dirty_wc_paths_json_and_errors() {
+    let ord = OrdHarness::shared("agent-checkpoint-show-diff");
+    init_repo(&ord);
+    fs::write(ord.work().join("a.txt"), b"a0\n").unwrap();
+    fs::write(ord.work().join("b.txt"), b"b0\n").unwrap();
+    let ok = |out: Output| -> String {
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    ok(ord.run_in_process(["save", "-m", "base"]));
+
+    let (run1_hex, key1, _active1) = start_active_agent_run(&ord, [0xE1; 16], vec![b"**".to_vec()]);
+    let prefix1 = &run1_hex[..8];
+
+    // Reserved subcommand names are rejected even with `--`.
+    for reserved in ["list", "show", "diff"] {
+        let bad = run_agent(
+            &ord,
+            ["agent", "checkpoint", "--", reserved],
+            &run1_hex,
+            &key1,
+        );
+        assert_ne!(
+            bad.status.code(),
+            Some(0),
+            "reserved '{reserved}' must fail"
+        );
+    }
+
+    // cp0 (clean at run start), cp1 (a.txt + c.txt), cp1-same (identical), cp2 (b.txt).
+    ok(run_agent(
+        &ord,
+        ["agent", "checkpoint", "cp0"],
+        &run1_hex,
+        &key1,
+    ));
+    fs::write(ord.work().join("a.txt"), b"a1\n").unwrap();
+    fs::write(ord.work().join("c.txt"), b"c1\n").unwrap();
+    ok(run_agent(
+        &ord,
+        ["agent", "checkpoint", "cp1", "-m", "first edit"],
+        &run1_hex,
+        &key1,
+    ));
+    ok(run_agent(
+        &ord,
+        ["agent", "checkpoint", "cp1-same"],
+        &run1_hex,
+        &key1,
+    ));
+    fs::write(ord.work().join("b.txt"), b"b2\n").unwrap();
+    ok(run_agent(
+        &ord,
+        ["agent", "checkpoint", "cp2"],
+        &run1_hex,
+        &key1,
+    ));
+
+    // 1. `checkpoint show` for cp1 (--json, --stat, --patch) diffs against prior checkpoint cp0.
+    let show1 = ok(ord.run_in_process([
+        "agent",
+        "checkpoint",
+        "show",
+        "cp1",
+        "--run",
+        prefix1,
+        "--stat",
+        "--patch",
+        "--json",
+    ]));
+    for needle in [
+        "\"name\":\"cp1\"",
+        "\"previous_checkpoint\":\"cp0\"",
+        "\"path\":\"a.txt\"",
+        "\"path\":\"c.txt\"",
+        "+a1",
+    ] {
+        assert!(show1.contains(needle), "missing {needle}: {show1}");
+    }
+    let show0 = ok(ord.run_in_process(["agent", "checkpoint", "show", "cp0", "--run", prefix1]));
+    assert!(
+        show0.contains("cp0") && show0.contains("run start"),
+        "{show0}"
+    );
+
+    // 2. Checkpoint-to-checkpoint diff with path filter and identical-tree empty diff.
+    let diff_pair = ok(ord.run_in_process([
+        "agent",
+        "checkpoint",
+        "diff",
+        "cp0",
+        "cp2",
+        "--run",
+        prefix1,
+        "--json",
+        "--",
+        "b.txt",
+    ]));
+    assert!(
+        diff_pair.contains("\"to\":\"cp2\"") && diff_pair.contains("\"to_kind\":\"checkpoint\""),
+        "{diff_pair}"
+    );
+    assert!(
+        diff_pair.contains("\"path\":\"b.txt\"") && !diff_pair.contains("\"path\":\"a.txt\""),
+        "{diff_pair}"
+    );
+
+    let diff_same = ok(ord.run_in_process([
+        "agent",
+        "checkpoint",
+        "diff",
+        "cp1",
+        "cp1-same",
+        "--run",
+        prefix1,
+        "--stat",
+        "--json",
+    ]));
+    assert!(diff_same.contains("\"files\":[]"), "{diff_same}");
+
+    // 3. Active dirty working-copy diff (omitted <to>) is strictly read-only.
+    fs::write(ord.work().join("a.txt"), b"a-dirty\n").unwrap();
+    let ops_before = read_ops(&ord);
+    let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
+    let diff_dirty = ok(run_agent(
+        &ord,
+        ["agent", "checkpoint", "diff", "cp2", "--json"],
+        &run1_hex,
+        &key1,
+    ));
+    assert!(
+        diff_dirty.contains("\"to_kind\":\"working_copy\"") && diff_dirty.contains("+a-dirty"),
+        "{diff_dirty}"
+    );
+    assert_eq!(read_ops(&ord), ops_before, "diff must not append ops");
+    assert_eq!(
+        fs::read(ord.work().join(".ord/oplog")).unwrap(),
+        oplog_before,
+        "diff must not mutate .ord/oplog"
+    );
+
+    // 4. Error cases: unknown checkpoint and cross-run checkpoint lookup.
+    assert_ne!(
+        ord.run_in_process(["agent", "checkpoint", "show", "missing", "--run", prefix1])
+            .status
+            .code(),
+        Some(0)
+    );
+    let (run2_hex, _key2, _active2) =
+        start_active_agent_run(&ord, [0xE2; 16], vec![b"**".to_vec()]);
+    assert_ne!(
+        ord.run_in_process([
+            "agent",
+            "checkpoint",
+            "show",
+            "cp1",
+            "--run",
+            &run2_hex[..8]
+        ])
+        .status
+        .code(),
+        Some(0)
+    );
+}
