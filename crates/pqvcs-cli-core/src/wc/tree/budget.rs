@@ -261,6 +261,7 @@ pub fn validate_ord_tree_budget_cached(
         parent_name_len: Option<usize>,
         depth: usize,
         stats: TreeStats,
+        conflict: super::stats_index::SubtreeConflictState,
         pending_dirs: Vec<(usize, ObjectId)>,
     }
 
@@ -286,11 +287,15 @@ pub fn validate_ord_tree_budget_cached(
         budget.check_depth(depth)?;
         let tree = cache.load(&id)?;
         let mut stats = TreeStats::default();
+        let mut conflict = super::stats_index::SubtreeConflictState::Clean;
         let mut pending_dirs = Vec::new();
         for entry in tree.entries() {
             if entry.kind == EntryKind::Directory {
                 pending_dirs.push((entry.name.len(), entry.target.clone()));
             } else {
+                if entry.kind == EntryKind::Conflict {
+                    conflict = super::stats_index::SubtreeConflictState::Conflicted;
+                }
                 stats.add_entry(entry.name.len(), None)?;
             }
         }
@@ -314,6 +319,7 @@ pub fn validate_ord_tree_budget_cached(
             parent_name_len,
             depth,
             stats,
+            conflict,
             pending_dirs,
         })
     };
@@ -332,6 +338,9 @@ pub fn validate_ord_tree_budget_cached(
                     && !child_stats.needs_exact_depth_at(child_depth)
                 {
                     frame.stats.add_entry(name_len, Some(child_stats))?;
+                    frame.conflict = frame
+                        .conflict
+                        .combine(cache.conflict_state_of_dir(&child_id, true));
                     continue;
                 }
                 next_child = Some((name_len, child_id, child_depth));
@@ -345,11 +354,12 @@ pub fn validate_ord_tree_budget_cached(
         let Some(frame) = stack.pop() else {
             return Ok(());
         };
-        cache.record_computed_stats(frame.id, Some(frame.stats));
+        cache.record_stats_and_conflict(frame.id, Some(frame.stats), frame.conflict);
         if let Some(parent) = stack.last_mut() {
             if let Some(name_len) = frame.parent_name_len {
                 parent.stats.add_entry(name_len, Some(frame.stats))?;
             }
+            parent.conflict = parent.conflict.combine(frame.conflict);
         } else {
             frame.stats.check_at(initial_depth, prefix.len())?;
             return Ok(());
