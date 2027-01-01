@@ -723,7 +723,7 @@ class CiScopeWorkflowContractsTest(
             "actions/cargo-registry-cache/action.yml",
             "actions/export-gha-cache-env/action.yml",
             "actions/export-gha-cache-env/index.js",
-            "actions/restore-aws-lc-prefix/action.yml",
+            "actions/restore-aws-lc-prefix/action.yml", "actions/restore-zstd-prefix/action.yml",
             "actions/setup-ci-tools/action.yml",
         ):
             with self.subTest(automation_helper_path=helper_path):
@@ -779,7 +779,7 @@ class CiScopeWorkflowContractsTest(
             "actions/cargo-registry-cache/action.yml",
             "actions/export-gha-cache-env/action.yml",
             "actions/export-gha-cache-env/index.js",
-            "actions/restore-aws-lc-prefix/action.yml",
+            "actions/restore-aws-lc-prefix/action.yml", "actions/restore-zstd-prefix/action.yml",
             "actions/setup-ci-tools/action.yml",
             "actions/setup-rust-toolchain/action.yml",
             "docs/m4/operations-guide.md",
