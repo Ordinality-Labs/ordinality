@@ -476,11 +476,11 @@ class SiteAuditMetadataTests(unittest.TestCase):
     def test_rejects_missing_security_headers_in_handler(self) -> None:
         header_cases = [
             ("headers.set('Strict-Transport-Security', STRICT_TRANSPORT_SECURITY);", "strict-transport-security"),
-            ("'Content-Security-Policy': isWorkbench ? WORKBENCH_CSP : defaultCsp,", "content-security-policy"),
+            ("'Content-Security-Policy': isWorkbench ? WORKBENCH_CSP : isBilling ? billingCsp : defaultCsp,", "content-security-policy"),
             ("'Permissions-Policy': PERMISSIONS_POLICY,", "permissions-policy"),
-            ("'X-Frame-Options': 'DENY',", "x-frame-options"),
-            ("'X-Content-Type-Options': 'nosniff',", "x-content-type-options"),
-            ("'Referrer-Policy': 'strict-origin-when-cross-origin'", "referrer-policy"),
+            ("'X-Frame-Options': X_FRAME_OPTIONS,", "x-frame-options"),
+            ("'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS,", "x-content-type-options"),
+            ("'Referrer-Policy': REFERRER_POLICY", "referrer-policy"),
         ]
         for snippet, expected_header in header_cases:
             with self.subTest(missing=expected_header), tempfile.TemporaryDirectory() as tmp:

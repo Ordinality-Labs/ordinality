@@ -7,9 +7,12 @@ production file-size ratchet while re-exporting all symbols from that module.
 from __future__ import annotations
 
 import ast
+import fnmatch
+import functools
 import os
 import re
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 try:
@@ -35,6 +38,9 @@ INLINE_TEST_CFG_RE = re.compile(
     r"^cfg\s*\(\s*(?:test\s*\)\s*$|all\s*\((?:[^()]*,\s*)?test(?:\s*,|\s*\)))"
 )
 _INLINE_TEST_CFG_PREFILTER_RE = re.compile(r"cfg[ \t\r\n]*\([^)]*\btest\b")
+# Fast prefilter for inline `mod <ident> {` blocks before invoking the Rust lexer.
+# Assumes no comment sits between `mod`, `<ident>`, and `{` (e.g., `mod tests /* ... */ {`).
+_INLINE_TEST_MOD_PREFILTER_RE = re.compile(r"mod[ \t\r\n]+[A-Za-z_][A-Za-z0-9_]*[ \t\r\n]*\{")
 
 ALLOWED_UNIGNORED_SUPPORT_MODULES: frozenset[str] = frozenset(
     {
@@ -465,7 +471,11 @@ def measure_unignored_inline_rust_test_bytes(
             text = (repo_root / rel_path).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
+        if "cfg" not in text or "test" not in text or "mod" not in text or "{" not in text:
+            continue
         if _INLINE_TEST_CFG_PREFILTER_RE.search(text) is None:
+            continue
+        if _INLINE_TEST_MOD_PREFILTER_RE.search(text) is None:
             continue
         spans = find_inline_test_module_spans(text, INLINE_TEST_CFG_RE)
         if not spans:
@@ -481,3 +491,305 @@ def measure_unignored_inline_rust_test_bytes(
             per_file.append((rel_path, file_bytes))
     per_file.sort(key=lambda item: (-item[1], item[0]))
     return total_bytes, per_file
+
+
+@functools.lru_cache(maxsize=None)
+def _glob_to_regex(pattern: str) -> re.Pattern[str]:
+    """Translate a gitignore/ripgrep glob pattern to an anchored regex."""
+    parts: list[str] = ["^"]
+    idx = 0
+    length = len(pattern)
+    while idx < length:
+        if pattern.startswith("**/", idx):
+            parts.append("(?:.*/)?")
+            idx += 3
+        elif pattern.startswith("**", idx):
+            parts.append(".*")
+            idx += 2
+        elif pattern[idx] == "*":
+            parts.append("[^/]*")
+            idx += 1
+        elif pattern[idx] == "?":
+            parts.append("[^/]")
+            idx += 1
+        else:
+            parts.append(re.escape(pattern[idx]))
+            idx += 1
+    parts.append("$")
+    return re.compile("".join(parts))
+
+
+def _never_match(_normalized_path: str) -> bool:
+    return False
+
+
+def _has_fnmatch_meta(pattern: str) -> bool:
+    return "*" in pattern or "?" in pattern or "[" in pattern
+
+
+@functools.lru_cache(maxsize=None)
+def _compile_single_pattern(pattern: str) -> Callable[[str], bool]:
+    pat = pattern.strip().lstrip("/")
+    if not pat:
+        return _never_match
+
+    if pat.endswith("/**"):
+        prefix = pat[:-3].rstrip("/")
+        if "*" not in prefix and "?" not in prefix:
+            prefix_slash = prefix + "/"
+
+            def _match_literal_subtree(normalized_path: str) -> bool:
+                return normalized_path == prefix or normalized_path.startswith(prefix_slash)
+
+            return _match_literal_subtree
+        regex = _glob_to_regex(pat)
+
+        def _match_glob_subtree(normalized_path: str) -> bool:
+            return regex.match(normalized_path) is not None
+
+        return _match_glob_subtree
+
+    if pat.endswith("/"):
+        prefix = pat.rstrip("/")
+        if "/" not in prefix:
+            if not _has_fnmatch_meta(prefix):
+
+                def _match_literal_dir_name(normalized_path: str) -> bool:
+                    parts = normalized_path.split("/")
+                    if len(parts) == 1:
+                        return parts[0] == prefix
+                    return prefix in parts[:-1]
+
+                return _match_literal_dir_name
+
+            def _match_dir_name(normalized_path: str) -> bool:
+                parts = normalized_path.split("/")
+                return any(
+                    fnmatch.fnmatchcase(part, prefix) for part in parts[:-1]
+                ) or fnmatch.fnmatchcase(normalized_path, prefix)
+
+            return _match_dir_name
+        if "*" not in prefix and "?" not in prefix:
+            prefix_slash = prefix + "/"
+
+            def _match_literal_dir(normalized_path: str) -> bool:
+                return normalized_path == prefix or normalized_path.startswith(prefix_slash)
+
+            return _match_literal_dir
+        regex = _glob_to_regex(prefix + "/**")
+
+        def _match_glob_dir(normalized_path: str) -> bool:
+            return regex.match(normalized_path) is not None
+
+        return _match_glob_dir
+
+    if "/" not in pat:
+        if not _has_fnmatch_meta(pat):
+
+            def _match_literal_basename(normalized_path: str) -> bool:
+                return normalized_path.rsplit("/", 1)[-1] == pat
+
+            return _match_literal_basename
+
+        def _match_basename(normalized_path: str) -> bool:
+            basename = normalized_path.rsplit("/", 1)[-1]
+            return fnmatch.fnmatchcase(normalized_path, pat) or fnmatch.fnmatchcase(basename, pat)
+
+        return _match_basename
+
+    if "*" not in pat and "?" not in pat:
+
+        def _match_exact_path(normalized_path: str) -> bool:
+            return normalized_path == pat
+
+        return _match_exact_path
+
+    regex = _glob_to_regex(pat)
+
+    def _match_path_glob(normalized_path: str) -> bool:
+        return regex.match(normalized_path) is not None
+
+    return _match_path_glob
+
+
+@dataclass(frozen=True)
+class CompiledIgnorePatterns:
+    """Indexed, immutable representation of .ignore rules for fast repeated matching."""
+
+    has_negations: bool
+    literal_exact_paths: frozenset[str] = frozenset()
+    literal_basenames: frozenset[str] = frozenset()
+    literal_dir_names: frozenset[str] = frozenset()
+    literal_subtrees: frozenset[str] = frozenset()
+    dir_name_globs: tuple[str, ...] = ()
+    basename_globs: tuple[str, ...] = ()
+    subtree_globs: tuple[re.Pattern[str], ...] = ()
+    path_globs: tuple[re.Pattern[str], ...] = ()
+    reversed_rules: tuple[tuple[bool, Callable[[str], bool]], ...] = ()
+
+    @property
+    def can_prune_dirs(self) -> bool:
+        return not self.has_negations
+
+    def is_ignored(self, rel_path: str) -> bool:
+        normalized_path = rel_path.replace("\\", "/").lstrip("/")
+        if self.has_negations:
+            for negated, matcher in self.reversed_rules:
+                if matcher(normalized_path):
+                    return not negated
+            return False
+
+        if normalized_path in self.literal_exact_paths:
+            return True
+
+        parts = normalized_path.split("/")
+        basename = parts[-1]
+        if basename in self.literal_basenames:
+            return True
+
+        if self.literal_dir_names:
+            if len(parts) == 1:
+                if basename in self.literal_dir_names:
+                    return True
+            elif any(part in self.literal_dir_names for part in parts[:-1]):
+                return True
+
+        if self.literal_subtrees:
+            if normalized_path in self.literal_subtrees:
+                return True
+            if len(parts) > 1:
+                prefix = parts[0]
+                if prefix in self.literal_subtrees:
+                    return True
+                for part in parts[1:-1]:
+                    prefix = f"{prefix}/{part}"
+                    if prefix in self.literal_subtrees:
+                        return True
+
+        for pat in self.dir_name_globs:
+            if any(fnmatch.fnmatchcase(part, pat) for part in parts[:-1]) or fnmatch.fnmatchcase(
+                normalized_path, pat
+            ):
+                return True
+
+        for pat in self.basename_globs:
+            if fnmatch.fnmatchcase(normalized_path, pat) or fnmatch.fnmatchcase(basename, pat):
+                return True
+
+        for regex in self.subtree_globs:
+            if regex.match(normalized_path) is not None:
+                return True
+
+        for regex in self.path_globs:
+            if regex.match(normalized_path) is not None:
+                return True
+
+        return False
+
+    def is_dir_ignored(self, rel_dir: str) -> bool:
+        """Return True only when every descendant under rel_dir is guaranteed ignored."""
+        if self.has_negations:
+            return False
+        normalized_dir = rel_dir.replace("\\", "/").strip("/")
+        if not normalized_dir:
+            return False
+
+        parts = normalized_dir.split("/")
+        if self.literal_subtrees:
+            if normalized_dir in self.literal_subtrees:
+                return True
+            if len(parts) > 1:
+                prefix = parts[0]
+                if prefix in self.literal_subtrees:
+                    return True
+                for part in parts[1:-1]:
+                    prefix = f"{prefix}/{part}"
+                    if prefix in self.literal_subtrees:
+                        return True
+
+        if self.literal_dir_names and any(part in self.literal_dir_names for part in parts):
+            return True
+
+        for pat in self.dir_name_globs:
+            if any(fnmatch.fnmatchcase(part, pat) for part in parts):
+                return True
+
+        if self.subtree_globs:
+            dir_probe = f"{normalized_dir}/"
+            for regex in self.subtree_globs:
+                if regex.match(dir_probe) is not None:
+                    return True
+
+        return False
+
+
+@functools.lru_cache(maxsize=None)
+def _compile_ignore_patterns_cached(patterns: tuple[str, ...]) -> CompiledIgnorePatterns:
+    has_negations = any(raw.startswith("!") for raw in patterns)
+    if has_negations:
+        rules: list[tuple[bool, Callable[[str], bool]]] = []
+        for raw_pattern in reversed(patterns):
+            negated = raw_pattern.startswith("!")
+            pat = raw_pattern[1:] if negated else raw_pattern
+            matcher = _compile_single_pattern(pat)
+            if matcher is not _never_match:
+                rules.append((negated, matcher))
+        return CompiledIgnorePatterns(has_negations=True, reversed_rules=tuple(rules))
+
+    literal_exact_paths: set[str] = set()
+    literal_basenames: set[str] = set()
+    literal_dir_names: set[str] = set()
+    literal_subtrees: set[str] = set()
+    dir_name_globs: list[str] = []
+    basename_globs: list[str] = []
+    subtree_globs: list[re.Pattern[str]] = []
+    path_globs: list[re.Pattern[str]] = []
+
+    for raw_pattern in patterns:
+        pat = raw_pattern.strip().lstrip("/")
+        if not pat:
+            continue
+        if pat.endswith("/**"):
+            prefix = pat[:-3].rstrip("/")
+            if "*" not in prefix and "?" not in prefix:
+                literal_subtrees.add(prefix)
+            else:
+                subtree_globs.append(_glob_to_regex(pat))
+        elif pat.endswith("/"):
+            prefix = pat.rstrip("/")
+            if "/" not in prefix:
+                if not _has_fnmatch_meta(prefix):
+                    literal_dir_names.add(prefix)
+                else:
+                    dir_name_globs.append(prefix)
+            elif "*" not in prefix and "?" not in prefix:
+                literal_subtrees.add(prefix)
+            else:
+                subtree_globs.append(_glob_to_regex(prefix + "/**"))
+        elif "/" not in pat:
+            if not _has_fnmatch_meta(pat):
+                literal_basenames.add(pat)
+            else:
+                basename_globs.append(pat)
+        elif "*" not in pat and "?" not in pat:
+            literal_exact_paths.add(pat)
+        else:
+            path_globs.append(_glob_to_regex(pat))
+
+    return CompiledIgnorePatterns(
+        has_negations=False,
+        literal_exact_paths=frozenset(literal_exact_paths),
+        literal_basenames=frozenset(literal_basenames),
+        literal_dir_names=frozenset(literal_dir_names),
+        literal_subtrees=frozenset(literal_subtrees),
+        dir_name_globs=tuple(dir_name_globs),
+        basename_globs=tuple(basename_globs),
+        subtree_globs=tuple(subtree_globs),
+        path_globs=tuple(path_globs),
+    )
+
+
+def compile_ignore_patterns(patterns: Sequence[str]) -> CompiledIgnorePatterns:
+    """Return a cached compiled representation of .ignore patterns."""
+    key = patterns if isinstance(patterns, tuple) else tuple(patterns)
+    return _compile_ignore_patterns_cached(key)

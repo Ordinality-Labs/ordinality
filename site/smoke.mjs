@@ -9,6 +9,7 @@ import { runSandboxSmoke } from './sandbox_smoke.mjs';
 import {
   assertWorkbenchColdLoadBudget,
   createSecurityHeaderAssertions,
+  isBillingPath,
   isWorkbenchPath,
   runNotFoundAndExcludedSmoke,
   runOriginRedirectSmoke
@@ -26,14 +27,8 @@ globalThis.DecompressionStream = class CountingDecompressionStream extends Nativ
 const workerUrl = new URL('./dist/worker.mjs', import.meta.url);
 const publicDirUrl = new URL('./dist/public/', import.meta.url);
 const publicDir = fileURLToPath(publicDirUrl);
-assert.ok(
-  existsSync(workerUrl),
-  'Missing site/dist/worker.mjs; run `node site/build.mjs` first.'
-);
-assert.ok(
-  existsSync(publicDirUrl),
-  'Missing site/dist/public/; run `node site/build.mjs` first.'
-);
+assert.ok(existsSync(workerUrl), 'Missing site/dist/worker.mjs; run `node site/build.mjs` first.');
+assert.ok(existsSync(publicDirUrl), 'Missing site/dist/public/; run `node site/build.mjs` first.');
 
 let assetFetchCount = 0;
 const baseAssetsEnv = createLocalAssetsEnv(publicDir);
@@ -297,7 +292,7 @@ function withExpectedSearch(target, search) {
   return hash === -1 ? target + search : target.slice(0, hash) + search + target.slice(hash);
 }
 
-async function assert304Variants(path, etag, expectedCacheControl, isWorkbench = false) {
+async function assert304Variants(path, etag, expectedCacheControl, isWorkbench = false, isBilling = false) {
   const variants = [
     etag,
     `W/${etag}`,
@@ -314,7 +309,7 @@ async function assert304Variants(path, etag, expectedCacheControl, isWorkbench =
         assetsEnv
       );
       assert.equal(res.status, 304, `${method} ${path} (If-None-Match: ${ifNoneMatch}): expected 304`);
-      assertSecurityHeaders(res, `${method} ${path} 304`, { workbench: isWorkbench });
+      assertSecurityHeaders(res, `${method} ${path} 304`, { workbench: isWorkbench, billing: isBilling });
       assert.equal(res.headers.get('ETag'), etag, `${method} ${path} 304: expected matching ETag`);
       assert.equal(
         res.headers.get('Cache-Control'),
@@ -346,12 +341,13 @@ const expectedSocialBytes = readFileSync(new URL('./social.jpg', import.meta.url
 for (const [path, expectedType] of expectedRoutes) {
   const isHtml = expectedType.startsWith('text/html');
   const isWorkbench = isWorkbenchPath(path);
+  const isBilling = isBillingPath(path);
   const hasSiteJs = interactiveMarketingRoutes.has(path);
   const isFingerprinted = FINGERPRINTED_ASSET_RE.test(path);
   const expectedCacheControl = isFingerprinted ? IMMUTABLE_CC : 'no-cache';
   const getRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'GET' }), assetsEnv);
   assert.equal(getRes.status, 200, `GET ${path}: expected 200`);
-  assertSecurityHeaders(getRes, `GET ${path}`, { workbench: isWorkbench });
+  assertSecurityHeaders(getRes, `GET ${path}`, { workbench: isWorkbench, billing: isBilling });
   assert.equal(
     getRes.headers.get('Content-Type'),
     expectedType,
@@ -587,7 +583,7 @@ for (const [path, expectedType] of expectedRoutes) {
 
   const headRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'HEAD' }), assetsEnv);
   assert.equal(headRes.status, 200, `HEAD ${path}: expected 200`);
-  assertSecurityHeaders(headRes, `HEAD ${path}`, { workbench: isWorkbench });
+  assertSecurityHeaders(headRes, `HEAD ${path}`, { workbench: isWorkbench, billing: isBilling });
   assert.equal(headRes.headers.get('Content-Type'), expectedType, `HEAD ${path}: unexpected Content-Type`);
   assert.equal(
     headRes.headers.get('Cache-Control'),
@@ -604,7 +600,7 @@ for (const [path, expectedType] of expectedRoutes) {
   const headBytes = new Uint8Array(await headRes.arrayBuffer());
   assert.equal(headBytes.byteLength, 0, `HEAD ${path}: expected empty body`);
 
-  await assert304Variants(path, etag, expectedCacheControl, isWorkbench);
+  await assert304Variants(path, etag, expectedCacheControl, isWorkbench, isBilling);
 }
 
 const workbenchCoreJsPath = workbenchRouteByAlias.get('/workbench/workbench-core.js');
@@ -688,10 +684,11 @@ const expectedRedirects = [
 
 for (const [fromPath, expectedLocation] of expectedRedirects) {
   const isWorkbench = isWorkbenchPath(fromPath);
+  const isBilling = isBillingPath(fromPath);
   for (const method of ['GET', 'HEAD']) {
     const res = await worker.fetch(new Request(`${origin}${fromPath}`, { method }), assetsEnv);
     assert.equal(res.status, 308, `${method} ${fromPath}: expected 308 redirect`);
-    assertSecurityHeaders(res, `${method} ${fromPath}`, { workbench: isWorkbench });
+    assertSecurityHeaders(res, `${method} ${fromPath}`, { workbench: isWorkbench, billing: isBilling });
     assert.equal(
       res.headers.get('Location'),
       expectedLocation,

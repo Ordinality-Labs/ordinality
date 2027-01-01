@@ -211,13 +211,14 @@ impl App {
         };
         match modal {
             ActiveModal::Confirm(mut confirm) => {
+                let max_scroll = self.confirm_max_scroll.get();
                 let changed = match kind {
                     MouseEventKind::ScrollDown => {
-                        confirm.scroll_down(MOUSE_WHEEL_LINES);
+                        confirm.scroll_down(MOUSE_WHEEL_LINES, max_scroll);
                         true
                     }
                     MouseEventKind::ScrollUp => {
-                        confirm.scroll_up(MOUSE_WHEEL_LINES);
+                        confirm.scroll_up(MOUSE_WHEEL_LINES, max_scroll);
                         true
                     }
                     _ => false,
@@ -317,6 +318,9 @@ impl App {
             *scroll = scroll.saturating_add(MOUSE_WHEEL_LINES).min(max_scroll);
         } else {
             *scroll = (*scroll).min(max_scroll).saturating_sub(MOUSE_WHEEL_LINES);
+        }
+        if pane == PaneFocus::Right {
+            self.sync_diff_focused_hunk_to_scroll();
         }
         true
     }

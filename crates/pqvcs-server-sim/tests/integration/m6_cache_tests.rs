@@ -17,7 +17,7 @@ use crate::m6_export::{cached_linux_unshare_candidate_with, hex_bytes, ProducedP
 use pqvcs_server_hosted::hosted_archive::ArchiveObjectKind;
 use pqvcs_server_proofs::change_proof::sha384;
 use pqvcs_server_sim_test_support::m6_signed_proof::trust_anchors_from_signer_keys;
-use pqvcs_server_sim_test_support::test_keys::{load_key_pair, TEST_ONLY_STRICT_M6_DEVICE_KEY};
+use pqvcs_server_sim_test_support::test_keys::{cached_key_pair, TEST_ONLY_STRICT_M6_DEVICE_KEY};
 use pqvcs_wire::hosted_enrollment::EvidenceClass;
 
 #[test]
@@ -115,7 +115,7 @@ fn linux_unshare_disk_cache_persists_some_and_none_and_recovers_from_corruption(
 
 fn synthetic_produced_proof_with_signer_keys() -> (ProducedProof, SignerKeyPairs) {
     static DEVICE_SIGNER_KEY: LazyLock<(Vec<u8>, Vec<u8>)> = LazyLock::new(|| {
-        let pair = load_key_pair(TEST_ONLY_STRICT_M6_DEVICE_KEY);
+        let pair = cached_key_pair(TEST_ONLY_STRICT_M6_DEVICE_KEY);
         let public = pair.public();
         (public.alg().id().to_vec(), public.encode())
     });
@@ -185,12 +185,32 @@ fn produced_proof_disk_cache_round_trips_recovers_from_corruption_and_invalidate
 
     // Corrupt entry triggers regeneration and atomic overwrite.
     let path_a = produced_proof_cache_path(dir.path(), &digest_a);
+    let valid_bytes = fs::read(&path_a).unwrap();
     fs::write(&path_a, b"corrupt-cache-bytes").unwrap();
     let recovered = load_or_produce_real_proof_in(dir.path(), &digest_a, || {
         produce_calls += 1;
         synthetic_produced_proof_with_signer_keys()
     });
     assert_eq!(produce_calls, 2);
+
+    // Truncated binary entry triggers regeneration without panicking.
+    fs::write(&path_a, &valid_bytes[..valid_bytes.len() / 2]).unwrap();
+    let _ = load_or_produce_real_proof_in(dir.path(), &digest_a, || {
+        produce_calls += 1;
+        synthetic_produced_proof_with_signer_keys()
+    });
+    assert_eq!(produce_calls, 3);
+
+    // Trailing bytes trigger regeneration without panicking.
+    let mut with_trailing = valid_bytes.clone();
+    with_trailing.push(0x00);
+    fs::write(&path_a, &with_trailing).unwrap();
+    let _ = load_or_produce_real_proof_in(dir.path(), &digest_a, || {
+        produce_calls += 1;
+        synthetic_produced_proof_with_signer_keys()
+    });
+    assert_eq!(produce_calls, 4);
+
     let reused = load_or_produce_real_proof_in(dir.path(), &digest_a, || {
         panic!("repaired ProducedProof cache entry must be reused");
     });
@@ -201,7 +221,7 @@ fn produced_proof_disk_cache_round_trips_recovers_from_corruption_and_invalidate
         produce_calls += 1;
         synthetic_produced_proof_with_signer_keys()
     });
-    assert_eq!(produce_calls, 3);
+    assert_eq!(produce_calls, 5);
     assert!(!rebuilt.proof_bytes.is_empty());
     assert!(produced_proof_cache_path(dir.path(), &digest_b).is_file());
 

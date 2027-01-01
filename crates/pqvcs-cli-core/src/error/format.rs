@@ -430,6 +430,7 @@ impl fmt::Display for CliError {
             Self::ForgeExit { exit_code } => {
                 write!(f, "forge command exited with status {exit_code}")
             }
+            Self::DiffExit { exit_code } => write!(f, "diff exited with status {exit_code}"),
             Self::Bundle(msg) => write!(f, "bundle error: {msg}"),
         }
     }
@@ -566,6 +567,7 @@ impl super::CliError {
             Self::RehearseExit { .. } => "rehearse_exit",
             Self::DoctorExit { .. } => "doctor_exit",
             Self::ForgeExit { .. } => "forge_exit",
+            Self::DiffExit { .. } => "diff_exit",
             Self::Bundle(_) => "bundle_error",
         }
     }

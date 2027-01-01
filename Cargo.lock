@@ -1678,6 +1678,7 @@ name = "pqvcs-server-sim-test-support"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "crc32c",
  "pqvcs-kernel",
  "pqvcs-server-admission",
  "pqvcs-server-concealment",

@@ -3,6 +3,7 @@
   <h1>Manage subscriptions &amp; download signed licenses</h1>
   <p class="lead">Sign in with your billing owner email and appliance tenant ID to launch the Stripe Customer Portal for renewals or seat updates, and download signed ML-DSA-87 <code>license.txt</code> artifacts.</p>
   <p class="fine">Need a new license? <a href="/pricing/">Compare Pilot, Team, and Enterprise plans</a> or email <a href="mailto:enterprise@ordinality.dev">enterprise@ordinality.dev</a> for custom Enterprise agreements.</p>
+  <div id="portal-checkout-banner" class="checkout-banner" role="status" aria-live="polite" hidden></div>
 </section>
 
 <section class="wrap band" id="license-portal" data-billing-api="https://billing.ordinality.dev">
@@ -47,7 +48,7 @@
       </div>
       <span id="portal-license-count" class="try-status-pill">Sign in to view</span>
     </div>
-    <div class="portal-table-wrap">
+    <div class="portal-table-wrap" tabindex="0" role="region" aria-label="Issued appliance licenses">
       <table class="portal-table" aria-label="Issued appliance licenses">
         <thead>
           <tr>
