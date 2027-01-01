@@ -36,7 +36,7 @@ use super::backend::{backend_of, default_backend, MlDsaBackend, MLDSA87_SIGNATUR
 use super::keys::{KeyId, KeyPair, PublicKey, SigAlgorithm};
 #[cfg(feature = "mldsa-context")]
 use super::mldsa_ctx::{MlDsa87PublicKey, MlDsa87VerifyCtx};
-use super::verify_pool::VerifyWorkerPool;
+use super::verify_pool::{run_inline_with_scratch, VerifyWorkerPool};
 use crate::error::{KernelError, SigError};
 use crate::hash::HashAlgorithm;
 
@@ -424,16 +424,26 @@ fn digest_matches(alg: HashAlgorithm, data: &[u8], expected: &[u8]) -> bool {
     digest::digest(aws_alg, data).as_ref() == expected
 }
 
+/// Maximum batch size executed inline on the calling thread with a thread-local
+/// [`VerifyScratch`] before initializing [`VerifyWorkerPool::global`].
+///
+/// Matches the `< 16` operation threshold used by `ord verify` so small
+/// repositories verify inline with zero thread spawns and zero cgroup probes.
+const VERIFY_INLINE_THRESHOLD: usize = 15;
+
 /// Runs `f` across `tasks` using the persistent process-global
 /// [`VerifyWorkerPool`], reusing per-worker [`VerifyScratch`] contexts and
-/// falling back to inline execution for batches of 0 or 1 task, single-core
-/// hosts, or re-entrant calls.
+/// falling back to inline execution for small batches (`<= VERIFY_INLINE_THRESHOLD`),
+/// single-core hosts, or re-entrant calls.
 fn verify_parallel_work_stealing<T, R, F>(tasks: &[T], f: F) -> Vec<R>
 where
     T: Sync,
     R: Send,
     F: Fn(&T, &mut Result<VerifyScratch, SigError>) -> R + Sync,
 {
+    if tasks.len() <= VERIFY_INLINE_THRESHOLD {
+        return run_inline_with_scratch(tasks, f);
+    }
     VerifyWorkerPool::global().run_batch_with_scratch(tasks, f)
 }
 

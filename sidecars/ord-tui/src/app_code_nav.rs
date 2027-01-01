@@ -193,15 +193,31 @@ impl App {
         match_chars: usize,
     ) {
         let viewport = usize::from(self.viewport_height.get().max(1));
-        let max_scroll = line_count
+        let (match_row, total_rows) = if tab == Tab::Diff && self.wrap_code {
+            let lines = crate::ui_diff::build_selected_diff_patch_lines(self, &self.theme);
+            let width = self.diff_right_pane_inner_width();
+            let prefix = m.line.min(lines.len());
+            let row = crate::ui_modals::wrapped_lines_rows(&lines[..prefix], width);
+            let total = row.saturating_add(crate::ui_modals::wrapped_lines_rows(
+                &lines[prefix..],
+                width,
+            ));
+            (row, total)
+        } else {
+            (m.line, line_count)
+        };
+        let max_scroll = total_rows
             .saturating_sub(viewport)
             .min(usize::from(u16::MAX));
         if let Some(scroll) = self.right_pane_scroll_mut_for_tab(tab) {
             let cur = usize::from(*scroll);
-            if m.line < cur || m.line >= cur + viewport {
-                let target = m.line.saturating_sub(viewport / 4).min(max_scroll);
+            if match_row < cur || match_row >= cur + viewport {
+                let target = match_row.saturating_sub(viewport / 4).min(max_scroll);
                 *scroll = target as u16;
             }
+        }
+        if tab == Tab::Diff {
+            self.sync_diff_focused_hunk_to_scroll();
         }
 
         if !self.wrap_code && matches!(tab, Tab::Diff | Tab::Blame) {
@@ -268,51 +284,22 @@ impl App {
     pub(crate) fn toggle_wrap_code(&mut self) {
         self.wrap_code = !self.wrap_code;
         self.clear_cached_pane_scroll_bounds();
-    }
-
-    fn active_block_offsets(&self) -> Vec<u16> {
-        match self.active_tab {
-            Tab::Diff => self
-                .selected_diff_file()
-                .and_then(|file| file.patch.as_deref())
-                .map(crate::ui_diff::hunk_line_offsets)
-                .unwrap_or_default(),
-            Tab::Conflicts => self
-                .conflict_preview
-                .as_ref()
-                .map(crate::ui_conflicts::conflict_block_offsets)
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        }
+        self.resync_diff_scroll_after_wrap_toggle();
     }
 
     pub(crate) fn jump_next_block(&mut self) {
-        if self.active_tab == Tab::Diff {
-            self.focus_next_diff_hunk();
-            return;
-        }
-        let targets = self.active_block_offsets();
-        let Some(&last) = targets.last() else {
-            return;
-        };
-        if self.active_tab == Tab::Conflicts {
-            let cur = self.conflict_scroll;
-            self.conflict_scroll = targets.iter().copied().find(|&t| t > cur).unwrap_or(last);
+        match self.active_tab {
+            Tab::Diff => self.focus_next_diff_hunk(),
+            Tab::Conflicts => self.jump_next_conflict_hunk(),
+            _ => {}
         }
     }
 
     pub(crate) fn jump_prev_block(&mut self) {
-        if self.active_tab == Tab::Diff {
-            self.focus_prev_diff_hunk();
-            return;
-        }
-        let targets = self.active_block_offsets();
-        let Some(&first) = targets.first() else {
-            return;
-        };
-        if self.active_tab == Tab::Conflicts {
-            let cur = self.conflict_scroll;
-            self.conflict_scroll = targets.iter().copied().rfind(|&t| t < cur).unwrap_or(first);
+        match self.active_tab {
+            Tab::Diff => self.focus_prev_diff_hunk(),
+            Tab::Conflicts => self.jump_prev_conflict_hunk(),
+            _ => {}
         }
     }
 

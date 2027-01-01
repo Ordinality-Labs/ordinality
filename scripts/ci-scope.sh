@@ -642,35 +642,33 @@ treeless_diff_ready() {
 }
 
 verify_empty_git_diff_trees() {
-    local base_sha="$1" head_sha="$2" event_name="$3" ref_base="$1" base_tree="" head_tree=""
-    if [[ "$event_name" == "pull_request" ]]; then
-        ref_base="$(git merge-base "$base_sha" "$head_sha" 2>/dev/null)" || return 1
-    else
-        git merge-base --is-ancestor "$base_sha" "$head_sha" 2>/dev/null || return 1
-    fi
-    base_tree="$(git rev-parse --verify "${ref_base}^{tree}" 2>/dev/null)" || return 1
-    head_tree="$(git rev-parse --verify "${head_sha}^{tree}" 2>/dev/null)" || return 1
-    is_valid_oid "$base_tree" && [[ "$base_tree" == "$head_tree" ]]
+    local base_sha="$1" head_sha="$2" event_name="$3" ancestry_verified="${4:-false}" ref_base="$1" trees="" base_tree="" head_tree=""
+    if [[ "$event_name" == "pull_request" ]]; then ref_base="$(git merge-base "$base_sha" "$head_sha" 2>/dev/null)" || return 1
+    elif [[ "$ancestry_verified" != true ]]; then git merge-base --is-ancestor "$base_sha" "$head_sha" 2>/dev/null || return 1; fi
+    is_valid_oid "$ref_base" && is_valid_oid "$head_sha" || return 1
+    trees="$(git rev-parse "${ref_base}^{tree}" "${head_sha}^{tree}" 2>/dev/null)" && [[ "$trees" == *$'\n'* ]] || return 1
+    base_tree="${trees%%$'\n'*}"; head_tree="${trees#*$'\n'}"
+    [[ "$head_tree" != *$'\n'* ]] && is_valid_oid "$base_tree" && is_valid_oid "$head_tree" && [[ "$base_tree" == "$head_tree" ]]
 }
 
 fetch_treeless_diff() {
-    local base_sha="$1" head_sha="$2" event_name="$3"
+    local base_sha="$1" head_sha="$2" event_name="$3" ready=false deepen shallow_now=""
     is_valid_oid "$base_sha" && is_valid_oid "$head_sha" && git remote get-url origin >/dev/null 2>&1 || return 1
     GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags --filter=blob:none --depth=1 origin "$base_sha" "$head_sha" 2>/dev/null || return 1
-    if ! treeless_diff_ready "$base_sha" "$head_sha" "$event_name"; then
-        local deepen
+    if treeless_diff_ready "$base_sha" "$head_sha" "$event_name"; then ready=true
+    else
+        [[ "${is_shallow:-}" == "true" ]] && shallow_now="true"
         for deepen in 64 256 1024; do
-            [[ "$(git rev-parse --is-shallow-repository 2>/dev/null || true)" == "true" ]] || break
+            [[ -n "$shallow_now" ]] || shallow_now="$(git rev-parse --is-shallow-repository 2>/dev/null || true)"
+            [[ "$shallow_now" == "true" ]] || break
             GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags --filter=blob:none --deepen="$deepen" origin "$base_sha" "$head_sha" 2>/dev/null || return 1
-            treeless_diff_ready "$base_sha" "$head_sha" "$event_name" && break
+            if treeless_diff_ready "$base_sha" "$head_sha" "$event_name"; then ready=true; break; fi
+            shallow_now=""
         done
     fi
-    treeless_diff_ready "$base_sha" "$head_sha" "$event_name" || return 1
-    if [[ "$event_name" == "pull_request" ]]; then
-        git diff --name-only --no-renames "${base_sha}...${head_sha}" 2>/dev/null
-    else
-        git diff --name-only --no-renames "${base_sha}..${head_sha}" 2>/dev/null
-    fi
+    [[ "$ready" == true ]] || return 1
+    if [[ "$event_name" == "pull_request" ]]; then git diff --name-only --no-renames "${base_sha}...${head_sha}" 2>/dev/null
+    else git diff --name-only --no-renames "${base_sha}..${head_sha}" 2>/dev/null; fi
 }
 
 build_json_array() {
@@ -684,10 +682,8 @@ build_json_array() {
 }
 
 set_fail_closed_scope_defaults
-changed=""
-diff_resolved=false
-can_scope_secondary=false
-resolved_base=""
+changed=""; diff_resolved=false; can_scope_secondary=false; resolved_base=""
+base_commit_checked=false; base_commit_exists=false; head_commit_exists=false; push_ancestry_checked=false; push_base_is_ancestor=false
 reset_forced_scope_flags
 if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; then
     can_diff=true
@@ -710,20 +706,21 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
                 changed=""
             fi
         else
-            if [[ "$is_shallow" != true ]] && ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null && git remote get-url origin >/dev/null 2>&1; then
+            base_commit_checked=true
+            if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then base_commit_exists=true
+            elif [[ "$is_shallow" != true ]] && git remote get-url origin >/dev/null 2>&1; then
                 git fetch --no-tags --filter=blob:none origin "$BASE_SHA" >/dev/null 2>&1 || true
+                git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null && base_commit_exists=true
             fi
-            if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null && git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+            if [[ "$base_commit_exists" == true ]] && git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+                head_commit_exists=true; push_ancestry_checked=true
                 if git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA" 2>/dev/null; then
+                    push_base_is_ancestor=true
                     if changed="$(git diff --name-only --no-renames "$BASE_SHA..$HEAD_SHA" 2>/dev/null)"; then
                         if [[ -n "${changed//[[:space:]]/}" ]]; then diff_resolved=true
-                        elif verify_empty_git_diff_trees "$BASE_SHA" "$HEAD_SHA" "push"; then changed=""; diff_resolved=true; fi
-                    else
-                        changed=""
-                    fi
-                elif [[ "$is_shallow" != true ]]; then
-                    can_diff=false
-                fi
+                        elif verify_empty_git_diff_trees "$BASE_SHA" "$HEAD_SHA" "push" true; then changed=""; diff_resolved=true; fi
+                    else changed=""; fi
+                elif [[ "$is_shallow" != true ]]; then can_diff=false; fi
             fi
         fi
 
@@ -773,10 +770,11 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
 
         if [[ "$can_diff" == true && "$diff_resolved" != true && ( "$compare_truncated" == true || ( "$is_shallow" == true && "$compare_failed" == true ) ) ]]; then
             if changed="$(fetch_treeless_diff "$BASE_SHA" "$HEAD_SHA" "${EVENT_NAME:-}")"; then
+                [[ "${EVENT_NAME:-}" == "push" ]] && { base_commit_checked=true; base_commit_exists=true; head_commit_exists=true; push_ancestry_checked=true; push_base_is_ancestor=true; }
                 if [[ -n "${changed//[[:space:]]/}" ]]; then diff_resolved=true
-                elif verify_empty_git_diff_trees "$BASE_SHA" "$HEAD_SHA" "${EVENT_NAME:-}"; then changed=""; diff_resolved=true; fi
+                elif verify_empty_git_diff_trees "$BASE_SHA" "$HEAD_SHA" "${EVENT_NAME:-}" "$push_base_is_ancestor"; then changed=""; diff_resolved=true; fi
             else
-                changed=""
+                changed=""; base_commit_checked=false; base_commit_exists=false; head_commit_exists=false; push_ancestry_checked=false; push_base_is_ancestor=false
             fi
         fi
     fi
@@ -939,7 +937,9 @@ fi
 
 if [[ "${EVENT_NAME:-}" == "push" && "${REF_NAME:-}" == "main" && -n "$resolved_base" ]]; then
     main_push_commit_count="unknown"
-    if git cat-file -e "${resolved_base}^{commit}" 2>/dev/null && git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null && git merge-base --is-ancestor "$resolved_base" "$HEAD_SHA" 2>/dev/null; then
+    if [[ "$resolved_base" == "${BASE_SHA:-}" && "$push_base_is_ancestor" == true ]]; then main_push_commit_count="$(git rev-list --count "${resolved_base}..${HEAD_SHA}" 2>/dev/null || echo unknown)"
+    elif [[ "$resolved_base" == "${BASE_SHA:-}" && ( "$push_ancestry_checked" == true || ( "$base_commit_checked" == true && "$base_commit_exists" != true ) ) ]]; then :
+    elif git cat-file -e "${resolved_base}^{commit}" 2>/dev/null && git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null && git merge-base --is-ancestor "$resolved_base" "$HEAD_SHA" 2>/dev/null; then
         main_push_commit_count="$(git rev-list --count "${resolved_base}..${HEAD_SHA}" 2>/dev/null || echo unknown)"
     fi
     echo "Resolved main push base: ${resolved_base}..${HEAD_SHA} (commits=${main_push_commit_count})"
