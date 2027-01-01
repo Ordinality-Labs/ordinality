@@ -736,7 +736,7 @@ pub const SHARDED_PROPERTY_SCHEDULE: &[(&str, u32, usize, usize, bool)] = &[
     ("backend_prop_no_panic", 100, 8, 5, true),
     ("prop_roundtrip", 100, 8, 0, false),
     ("prop_unmaterialized", 100, 8, 4, false),
-    ("prop_undo", 100, 8, 2, false),
+    ("prop_undo", 100, 16, 2, false),
     ("prop_undo_run", 100, 16, 6, false),
     ("prop_verify", 100, 8, 3, false),
     ("prop_no_escape", 256, 8, 7, false),
