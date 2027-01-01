@@ -154,13 +154,12 @@ pub fn untrack(args: &FileUntrackArgs, ctx: &RunContext) -> Result<(), CliError>
     // paths as untracked without touching files on disk.
     let was_synced = wc_state.base_tree.as_ref() == Some(&current.tree);
     let has_empty_dirs = wc_state.has_empty_dirs();
-    for path in &target_paths {
-        wc_state.records.remove(path.as_slice());
-    }
     if was_synced {
-        let flags = wc_state.summary_flags_from_records(has_empty_dirs);
+        let flags =
+            wc_state.apply_delta_and_update_summary_flags(&[], &target_paths, has_empty_dirs);
         wc_state.set_base_tree_with_stats(Some(new_tree), flags, new_tree_stats);
     } else {
+        wc_state.records.apply_delta(&[], &target_paths);
         wc_state.set_base_tree(None, 0);
     }
     wc_state
