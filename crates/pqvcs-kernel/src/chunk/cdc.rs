@@ -3,6 +3,7 @@
 //! Computes mask indices with checked integer arithmetic rather than `f64::log2`
 //! so the binary does not pull in `libm.so.6` / `log2@GLIBC_2.29`.
 
+use std::cell::RefCell;
 use std::io;
 
 use fastcdc::v2020;
@@ -12,10 +13,15 @@ use crate::object::{chunk_header, CHUNK_HEADER_LEN};
 
 use super::ChunkerParams;
 
-/// Initial cursor buffer capacity before geometric growth up to `target_len`.
+/// Initial cursor buffer capacity before stepped growth up to `target_len`.
 const INITIAL_CDC_BUFFER_LEN: usize = 64 << 10;
 
-/// Small stack probe used before doubling `ReaderCdc::buffer` so streams that
+/// Intermediate cursor buffer size (1 MiB, matching `CHUNK_THRESHOLD`) so
+/// cold streams step `64 KiB -> 1 MiB -> target_len` instead of doubling eight
+/// times while still capping 1 MiB streams at 1 MiB on EOF.
+const MID_CDC_BUFFER_LEN: usize = 1 << 20;
+
+/// Small stack probe used before growing `ReaderCdc::buffer` so streams that
 /// end at or near the current capacity hit EOF without allocating or zeroing
 /// a larger buffer.
 const EOF_PROBE_LEN: usize = 4 << 10;
@@ -27,6 +33,55 @@ const CDC_WINDOW_TARGET_BYTES: usize = 8 << 20;
 /// Hard upper bound on `ReaderCdc` target buffer size (24 MiB) so large
 /// `max_size` configurations remain memory-bounded.
 const MAX_CDC_BUFFER_LEN: usize = 24 << 20;
+
+/// Maximum number of initialized window buffers retained per thread (one per
+/// side of the double-buffered parallel reader pipeline).
+const MAX_POOLED_CDC_BUFFERS: usize = 2;
+
+thread_local! {
+    /// Per-thread pool of initialized window buffers. Lengths are preserved
+    /// (never `clear()`ed) so safe Rust reuses resident pages without
+    /// zero-filling.
+    static CDC_WINDOW_BUFFER_POOL: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Checks out the largest initialized window buffer from the current thread's
+/// pool, if any.
+fn take_pooled_window_buffer() -> Option<Vec<u8>> {
+    CDC_WINDOW_BUFFER_POOL
+        .try_with(|pool| {
+            let mut buffers = pool.try_borrow_mut().ok()?;
+            let best_idx = buffers
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, b)| b.len())
+                .map(|(i, _)| i)?;
+            Some(buffers.swap_remove(best_idx))
+        })
+        .ok()
+        .flatten()
+}
+
+/// Returns an initialized window buffer to the current thread's pool without
+/// calling `clear()`, rejecting empty or oversized (`> MAX_CDC_BUFFER_LEN`)
+/// buffers.
+fn recycle_pooled_window_buffer(buf: Vec<u8>) {
+    if buf.is_empty() || buf.len() > MAX_CDC_BUFFER_LEN || buf.capacity() > MAX_CDC_BUFFER_LEN {
+        return;
+    }
+    let _ = CDC_WINDOW_BUFFER_POOL.try_with(|pool| {
+        let Ok(mut buffers) = pool.try_borrow_mut() else {
+            return;
+        };
+        if buffers.len() < MAX_POOLED_CDC_BUFFERS {
+            buffers.push(buf);
+        } else if let Some(smallest) = buffers.iter_mut().min_by_key(|b| b.len())
+            && buf.len() > smallest.len()
+        {
+            *smallest = buf;
+        }
+    });
+}
 
 /// Returns the target cursor buffer capacity for `max_size`: at least
 /// `PREPARED_WINDOW_MAX_BYTES + max_size` (capped safely at `MAX_CDC_BUFFER_LEN`,
@@ -216,25 +271,52 @@ pub struct ReaderCdc<R: io::Read> {
     eof: bool,
     config: CdcConfig,
     compactions: usize,
+    pooled: bool,
+}
+
+impl<R: io::Read> Drop for ReaderCdc<R> {
+    fn drop(&mut self) {
+        if self.pooled {
+            let buf = std::mem::take(&mut self.buffer);
+            recycle_pooled_window_buffer(buf);
+        }
+    }
 }
 
 impl<R: io::Read> ReaderCdc<R> {
     #[doc(hidden)]
     pub fn new(source: R, config: CdcConfig) -> Self {
-        Self::with_prefix_and_min_buffer(source, config, Vec::new(), 0)
+        Self::new_inner(source, config, Vec::new(), 0, false)
     }
 
-    pub(super) fn with_prefix_and_min_buffer(
+    pub(super) fn with_pooled_prefix_and_min_buffer(
+        source: R,
+        config: CdcConfig,
+        prefix: Vec<u8>,
+        min_buffer_len: usize,
+    ) -> Self {
+        Self::new_inner(source, config, prefix, min_buffer_len, true)
+    }
+
+    fn new_inner(
         source: R,
         config: CdcConfig,
         mut prefix: Vec<u8>,
         min_buffer_len: usize,
+        pooled: bool,
     ) -> Self {
         let end = prefix.len();
         let target_len = cdc_buffer_len(config.max_size).max(min_buffer_len).max(end);
         let initial_len = target_len.min(INITIAL_CDC_BUFFER_LEN).max(end);
         let buffer = if prefix.is_empty() {
-            vec![0_u8; initial_len]
+            if pooled && let Some(mut buf) = take_pooled_window_buffer() {
+                if buf.len() < initial_len {
+                    buf.resize(initial_len, 0);
+                }
+                buf
+            } else {
+                vec![0_u8; initial_len]
+            }
         } else {
             if prefix.len() < initial_len {
                 prefix.resize(initial_len, 0);
@@ -250,6 +332,30 @@ impl<R: io::Read> ReaderCdc<R> {
             eof: false,
             config,
             compactions: 0,
+            pooled,
+        }
+    }
+
+    /// Checks out a pooled second window buffer (resizing to `self.target_len`
+    /// if smaller) or allocates a single `self.target_len` buffer directly.
+    pub(super) fn take_second_window_buffer(&self) -> Vec<u8> {
+        let target = self.target_len;
+        if self.pooled
+            && let Some(mut buf) = take_pooled_window_buffer()
+        {
+            if buf.len() < target {
+                buf.resize(target, 0);
+            }
+            return buf;
+        }
+        vec![0_u8; target]
+    }
+
+    /// Returns a finished window buffer to the thread-local pool when this
+    /// chunker uses pooled buffers.
+    pub(super) fn recycle_window_buffer(&self, buf: Vec<u8>) {
+        if self.pooled {
+            recycle_pooled_window_buffer(buf);
         }
     }
 
@@ -286,10 +392,11 @@ impl<R: io::Read> ReaderCdc<R> {
         if current >= self.target_len {
             return false;
         }
-        let next = current
-            .saturating_mul(2)
-            .max(INITIAL_CDC_BUFFER_LEN)
-            .min(self.target_len);
+        let next = if current < MID_CDC_BUFFER_LEN {
+            MID_CDC_BUFFER_LEN.min(self.target_len)
+        } else {
+            self.target_len
+        };
         if next <= current {
             return false;
         }
@@ -297,9 +404,9 @@ impl<R: io::Read> ReaderCdc<R> {
         true
     }
 
-    /// Probes the reader with a small stack buffer before growing `self.buffer`
-    /// geometrically up to `limit.min(self.target_len)`. Stops immediately at
-    /// EOF without allocating or zero-filling additional capacity.
+    /// Probes the reader with a small stack buffer before stepping `self.buffer`
+    /// from `64 KiB` to `1 MiB` and then directly to `limit.min(self.target_len)`.
+    /// Stops immediately at EOF without allocating or zero-filling additional capacity.
     fn probe_and_grow(&mut self, limit: usize) -> io::Result<bool> {
         let max_grow = limit.min(self.target_len);
         let avail = max_grow.saturating_sub(self.end);
@@ -323,13 +430,12 @@ impl<R: io::Read> ReaderCdc<R> {
             }
         };
         let needed = self.end.saturating_add(n);
-        let next = self
-            .buffer
-            .len()
-            .saturating_mul(2)
-            .max(INITIAL_CDC_BUFFER_LEN)
-            .max(needed)
-            .min(max_grow);
+        let step = if self.buffer.len() < MID_CDC_BUFFER_LEN {
+            MID_CDC_BUFFER_LEN
+        } else {
+            max_grow
+        };
+        let next = step.max(needed).min(max_grow);
         if next < needed {
             return Ok(false);
         }
@@ -363,16 +469,17 @@ impl<R: io::Read> ReaderCdc<R> {
     pub(super) fn fill_at_least(&mut self, min_bytes: usize) -> io::Result<()> {
         let grow_limit = min_bytes.max(INITIAL_CDC_BUFFER_LEN).min(self.target_len);
         while !self.eof && self.buffered_len() < min_bytes {
-            if self.end >= self.buffer.len() {
+            let read_end = self.buffer.len().min(grow_limit);
+            if self.end >= read_end {
                 if self.pos > 0 {
                     self.compact();
-                } else if !self.probe_and_grow(grow_limit)? {
-                    break;
-                } else {
                     continue;
                 }
+                if !self.probe_and_grow(grow_limit)? {
+                    break;
+                }
+                continue;
             }
-            let read_end = self.buffer.len().min(grow_limit);
             let Some(dst) = self.buffer.get_mut(self.end..read_end) else {
                 break;
             };
@@ -393,13 +500,15 @@ impl<R: io::Read> ReaderCdc<R> {
         if self.eof || self.buffered_len() >= self.config.max_size {
             return Ok(());
         }
-        let free_tail = self.buffer.len().saturating_sub(self.end);
+        let read_limit = self.buffer.len().min(self.target_len);
+        let free_tail = read_limit.saturating_sub(self.end);
         if self.pos > 0 && free_tail < self.config.max_size && self.buffer.len() >= self.target_len
         {
             self.compact();
         }
         while !self.eof {
-            if self.end >= self.buffer.len() {
+            let read_limit = self.buffer.len().min(self.target_len);
+            if self.end >= read_limit {
                 if self.buffered_len() >= self.config.max_size {
                     break;
                 }
@@ -412,13 +521,14 @@ impl<R: io::Read> ReaderCdc<R> {
                         break;
                     }
                 }
+                continue;
             }
-            let Some(dst) = self.buffer.get_mut(self.end..) else {
+            let Some(dst) = self.buffer.get_mut(self.end..read_limit) else {
                 break;
             };
             match self.source.read(dst) {
                 Ok(0) => self.eof = true,
-                Ok(n) => self.end = self.end.saturating_add(n).min(self.buffer.len()),
+                Ok(n) => self.end = self.end.saturating_add(n).min(read_limit),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => return Err(e),
             }
