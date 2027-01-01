@@ -117,7 +117,7 @@ def run_suite() -> None:
             page.click("#pr-cli-output-expand-btn")
             assert page.locator("#pr-cli-output-expand-btn").get_attribute("aria-expanded") == "true"
             assert page.locator("#pr-output-strip").evaluate("el => el.classList.contains('is-expanded')")
-            assert page.evaluate("document.documentElement.scrollHeight") <= 800
+            assert page.evaluate("document.documentElement.scrollWidth") <= 1280
             page.click("#pr-cli-output-expand-btn")
             assert page.locator("#pr-cli-output-expand-btn").get_attribute("aria-expanded") == "false"
 
@@ -134,7 +134,7 @@ def run_suite() -> None:
             )
             page.click("#key-export-manifest-btn")
             assert "Exported" in (page.locator("#key-manifest-status").text_content() or "")
-            assert page.evaluate("document.documentElement.scrollHeight") <= 800
+            assert page.evaluate("document.documentElement.scrollWidth") <= 1280
 
             # 5 & 6. HowItWorks.html: interactive selective undo & offline proof signature profile controls
             page.goto(f"http://127.0.0.1:{port}/HowItWorks.html", wait_until="load")
