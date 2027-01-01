@@ -3,8 +3,11 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import shutil
+import site as py_site
 import struct
 import sys
 import tempfile
@@ -473,7 +476,7 @@ class SiteAuditMetadataTests(unittest.TestCase):
     def test_rejects_missing_security_headers_in_handler(self) -> None:
         header_cases = [
             ("headers.set('Strict-Transport-Security', STRICT_TRANSPORT_SECURITY);", "strict-transport-security"),
-            ("'Content-Security-Policy': isWorkbench ? WORKBENCH_CSP : defaultCsp,", "content-security-policy"),
+            ("'Content-Security-Policy': isWorkbench ? WORKBENCH_CSP : isBilling ? billingCsp : defaultCsp,", "content-security-policy"),
             ("'Permissions-Policy': PERMISSIONS_POLICY,", "permissions-policy"),
             ("'X-Frame-Options': X_FRAME_OPTIONS,", "x-frame-options"),
             ("'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS,", "x-content-type-options"),
@@ -709,6 +712,22 @@ class SiteAuditMetadataTests(unittest.TestCase):
             self.assertTrue(any("schema_version" in e for e in errors), errors)
             self.assertTrue(any("result" in e for e in errors), errors)
             self.assertTrue(any("non-JSON command must have json: null" in e for e in errors), errors)
+
+    def test_cli_contract_audit_main_json_flag_emits_valid_json_report(self) -> None:
+        repo_root_str = str(site_audit.REPO_ROOT.resolve())
+        if repo_root_str not in sys.path:
+            py_site.addsitedir(repo_root_str)
+        from scripts import cli_contract_audit
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli_contract_audit.main(["--scope", "site", "--json"])
+        self.assertEqual(rc, 0)
+        report = json.loads(buf.getvalue())
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["scope"], "site")
+        self.assertEqual(report["error_count"], 0)
+        self.assertIn("site", report["targets"])
 
 
 if __name__ == "__main__":

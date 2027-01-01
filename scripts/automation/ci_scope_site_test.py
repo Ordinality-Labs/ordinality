@@ -122,13 +122,14 @@ class SiteCiScopeMixin:
             "set -euo pipefail",
             "node site/build.mjs",
             "node site/smoke.mjs",
+            "python3 scripts/cli_contract_audit.py",
             "python3 site/site_audit.py",
-            "python3 site/site_audit.py --json > /dev/null",
-            "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s site -p 'test_*.py'",
-            "python3 docs/prototypes/prototype_audit.py",
+            "PYTHONDONTWRITEBYTECODE=1 python3 site/run_tests.py",
+            "python3 docs/prototypes/prototype_audit.py --site-only",
             "python3 -m unittest docs/prototypes/test_prototype_site_audit.py",
         ):
             self.assertIn(snippet, site_body)
+        self.assertNotIn("--json > /dev/null", site_body)
         self.assertNotIn("npm ci", site_body)
 
         site_audit_text = SITE_AUDIT_WORKFLOW.read_text(encoding="utf-8")

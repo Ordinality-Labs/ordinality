@@ -280,6 +280,57 @@ function normalizeTenantHex(raw) {
   return hex;
 }
 
+function parseClampedInt(raw, min, max, fallback) {
+  const trimmed = String(raw ?? '').trim();
+  const parsed = Number.parseInt(trimmed, 10);
+  if (Number.isNaN(parsed)) return fallback;
+  return Math.min(max, Math.max(min, parsed));
+}
+
+function parseStrictIntInRange(raw, min, max) {
+  const trimmed = String(raw ?? '').trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const value = Number(trimmed);
+  if (!Number.isSafeInteger(value) || value < min || value > max) return null;
+  return value;
+}
+
+function isLocalPreviewHost() {
+  const host = String(window.location?.hostname || '').toLowerCase();
+  return !host || host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host.endsWith('.local');
+}
+
+function billingUnreachableMessage(action) {
+  if (isLocalPreviewHost()) {
+    return `Unable to reach the billing service (${action}) from this local preview environment. Run pqvcs-billing-service locally or contact enterprise@ordinality.dev.`;
+  }
+  return `Unable to reach the billing service (${action}). Check your network connection and try again, or contact enterprise@ordinality.dev.`;
+}
+
+function consumeCheckoutParam() {
+  const search = window.location?.search || '';
+  if (!search) return null;
+  const params = new URLSearchParams(search);
+  const state = params.get('checkout');
+  if (!state) return null;
+  params.delete('checkout');
+  const nextSearch = params.toString();
+  const nextUrl = `${window.location.pathname || ''}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash || ''}`;
+  if (typeof window.history?.replaceState === 'function') {
+    window.history.replaceState(null, '', nextUrl);
+  }
+  return state;
+}
+
+function showCheckoutBanner(bannerId, message, modifierClass) {
+  const banner = byId(bannerId);
+  if (!banner) return;
+  banner.textContent = message;
+  banner.classList.remove('is-success', 'is-cancelled');
+  if (modifierClass) banner.classList.add(modifierClass);
+  banner.hidden = false;
+}
+
 if (byId('pricing-configurator')) {
   const root = byId('pricing-configurator');
   const apiBase = (root.dataset.billingApi || '').replace(/\/+$/, '');
@@ -291,12 +342,23 @@ if (byId('pricing-configurator')) {
   const checkoutForm = byId('team-checkout-form');
   const checkoutStatus = byId('team-checkout-status');
 
-  function updateTeamEstimate() {
-    const seats = Math.min(50, Math.max(1, Number.parseInt(seatsInput?.value || '10', 10) || 10));
-    const repos = Math.min(50, Math.max(1, Number.parseInt(reposInput?.value || '10', 10) || 10));
+  const checkoutReturn = consumeCheckoutParam();
+  if (checkoutReturn === 'cancelled') {
+    showCheckoutBanner(
+      'pricing-checkout-banner',
+      'Stripe Checkout was cancelled. No charge was made\u2014adjust your seats or repositories below to try again.',
+      'is-cancelled'
+    );
+  }
+
+  function updateTeamEstimate(commit = false) {
+    const seats = parseClampedInt(seatsInput?.value, 1, 50, 10);
+    const repos = parseClampedInt(reposInput?.value, 1, 50, 10);
     if (seatsRange) seatsRange.value = String(seats);
-    if (seatsInput) seatsInput.value = String(seats);
-    if (reposInput) reposInput.value = String(repos);
+    if (commit) {
+      if (seatsInput) seatsInput.value = String(seats);
+      if (reposInput) reposInput.value = String(repos);
+    }
     const annual = seats * 49 * 12;
     if (totalEl) totalEl.textContent = `$${annual.toLocaleString('en-US')} / year`;
     if (breakdownEl) {
@@ -306,18 +368,37 @@ if (byId('pricing-configurator')) {
 
   seatsRange?.addEventListener('input', () => {
     if (seatsInput) seatsInput.value = seatsRange.value;
-    updateTeamEstimate();
+    updateTeamEstimate(false);
   });
-  seatsInput?.addEventListener('input', updateTeamEstimate);
-  reposInput?.addEventListener('input', updateTeamEstimate);
-  updateTeamEstimate();
+  seatsInput?.addEventListener('input', () => updateTeamEstimate(false));
+  reposInput?.addEventListener('input', () => updateTeamEstimate(false));
+  seatsInput?.addEventListener('blur', () => updateTeamEstimate(true));
+  seatsInput?.addEventListener('change', () => updateTeamEstimate(true));
+  reposInput?.addEventListener('blur', () => updateTeamEstimate(true));
+  reposInput?.addEventListener('change', () => updateTeamEstimate(true));
+  updateTeamEstimate(true);
 
   checkoutForm?.addEventListener('submit', async event => {
     event.preventDefault();
+    if (seatsInput && !String(seatsInput.value || '').trim()) {
+      seatsInput.value = '10';
+    }
+    if (reposInput && !String(reposInput.value || '').trim()) {
+      reposInput.value = '10';
+    }
     const email = String(byId('team-email')?.value || '').trim();
     const tenant = normalizeTenantHex(byId('team-tenant')?.value);
-    const maxSeats = Number.parseInt(seatsInput?.value || '0', 10);
-    const maxRepos = Number.parseInt(reposInput?.value || '0', 10);
+    const maxSeats = parseStrictIntInRange(seatsInput?.value, 1, 50);
+    const maxRepos = parseStrictIntInRange(reposInput?.value, 1, 50);
+    if (maxSeats === null) {
+      checkoutStatus.textContent = 'Enter a whole number of seats between 1 and 50.';
+      return;
+    }
+    if (maxRepos === null) {
+      checkoutStatus.textContent = 'Enter a whole number of repositories between 1 and 50.';
+      return;
+    }
+    updateTeamEstimate(true);
     if (!email || !email.includes('@')) {
       checkoutStatus.textContent = 'Enter a valid billing owner email address.';
       return;
@@ -348,7 +429,7 @@ if (byId('pricing-configurator')) {
       checkoutStatus.textContent = 'Redirecting to Stripe Checkout...';
       window.location.assign(data.checkout_url);
     } catch {
-      checkoutStatus.textContent = 'Billing service unreachable from this preview environment. Run pqvcs-billing-service or contact enterprise@ordinality.dev.';
+      checkoutStatus.textContent = billingUnreachableMessage('checkout');
     }
   });
 
@@ -367,14 +448,26 @@ if (byId('pricing-configurator')) {
     const workEmail = String(byId('pilot-email')?.value || '').trim();
     const organization = String(byId('pilot-org')?.value || '').trim();
     const tenant = normalizeTenantHex(byId('pilot-tenant')?.value);
-    const maxSeats = Number.parseInt(byId('pilot-seats')?.value || '10', 10);
-    const maxRepos = Number.parseInt(byId('pilot-repos')?.value || '10', 10);
+    const maxSeats = parseStrictIntInRange(byId('pilot-seats')?.value, 1, 25);
+    const maxRepos = parseStrictIntInRange(byId('pilot-repos')?.value, 1, 25);
     if (!workEmail || !workEmail.includes('@')) {
       pilotStatus.textContent = 'Enter a valid work email address.';
       return;
     }
+    if (!organization) {
+      pilotStatus.textContent = 'Enter your organization name.';
+      return;
+    }
     if (!tenant) {
       pilotStatus.textContent = 'Enter a valid 32-character non-zero hex Tenant ID.';
+      return;
+    }
+    if (maxSeats === null) {
+      pilotStatus.textContent = 'Enter a whole number of seats between 1 and 25.';
+      return;
+    }
+    if (maxRepos === null) {
+      pilotStatus.textContent = 'Enter a whole number of repositories between 1 and 25.';
       return;
     }
     pilotStatus.textContent = 'Issuing 30-day ML-DSA-87 Pilot license...';
@@ -400,7 +493,7 @@ if (byId('pricing-configurator')) {
       pilotStatus.textContent = `Issued 30-day Pilot license ${data.license_id || ''} (${data.max_seats} seats, ${data.max_repos} repos).`;
       if (pilotResult) pilotResult.hidden = false;
     } catch {
-      pilotStatus.textContent = 'Billing service unreachable from this preview environment. Run pqvcs-billing-service or contact enterprise@ordinality.dev.';
+      pilotStatus.textContent = billingUnreachableMessage('pilot issuance');
     }
   });
 }
@@ -417,6 +510,15 @@ if (byId('license-portal')) {
   const countPill = byId('portal-license-count');
   const tbody = byId('portal-licenses-tbody');
   let portalToken = '';
+
+  const checkoutReturn = consumeCheckoutParam();
+  if (checkoutReturn === 'success') {
+    showCheckoutBanner(
+      'portal-checkout-banner',
+      'Payment received. Sign in below with your billing owner email and appliance Tenant ID to download your ML-DSA-87 signed license.txt.',
+      'is-success'
+    );
+  }
 
   function setSignedIn(signedIn) {
     if (stripeBtn) stripeBtn.disabled = !signedIn;
@@ -449,7 +551,7 @@ if (byId('license-portal')) {
       const text = await res.text();
       triggerLicenseDownload(`license-${licenseId}.txt`, text);
     } catch {
-      sessionStatus.textContent = 'Failed to download signed license from billing service.';
+      sessionStatus.textContent = billingUnreachableMessage('license download');
     }
   }
 
@@ -502,7 +604,7 @@ if (byId('license-portal')) {
       }
     } catch {
       if (countPill) countPill.textContent = 'Offline';
-      renderEmptyRow('Billing service unreachable from this preview environment.');
+      renderEmptyRow(billingUnreachableMessage('license list'));
     }
   }
 
@@ -531,7 +633,7 @@ if (byId('license-portal')) {
       authStatus.textContent = `Signed in as ${data.email} for tenant ${data.tenant_id_hex}.`;
       await loadPortalLicenses();
     } catch {
-      authStatus.textContent = 'Billing service unreachable from this preview environment.';
+      authStatus.textContent = billingUnreachableMessage('authentication');
     }
   });
 
@@ -568,7 +670,7 @@ if (byId('license-portal')) {
       }
       window.location.assign(data.portal_url);
     } catch {
-      sessionStatus.textContent = 'Billing service unreachable from this preview environment.';
+      sessionStatus.textContent = billingUnreachableMessage('Stripe Customer Portal');
     }
   });
 }

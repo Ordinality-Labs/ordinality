@@ -1,11 +1,9 @@
-use pqvcs_server_error::error::StorageFailure;
-use pqvcs_server_foundation::rec_codec::TypedId;
-use pqvcs_server_foundation::storage::{StorageFs, StoragePath};
+use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
+use pqvcs_server_foundation::storage::StoragePath;
 use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_foundation_test_support::NoopStorageFs;
 use std::collections::{BTreeMap, BTreeSet};
 
-use pqvcs_server_foundation::rec_codec::HashAlg;
-use pqvcs_server_foundation::storage::{PublishMode, PublishReceipt, StorageObjectMetadata};
 use pqvcs_server_proofs_witness::witness_intake_reconciliation::{
     checked_age_interval, classify_age, classify_point_age, CheckClock, DurableState, HeadEvidence,
     IntakeObligation, MonitorCheckQuorum, ObligationClock, ObligationCoverage, ObligationKey,
@@ -13,44 +11,6 @@ use pqvcs_server_proofs_witness::witness_intake_reconciliation::{
     ReconciliationError, ReconciliationPaths, WitnessIntakeReconciliation,
     WitnessIntakeReconciliationPin, WitnessedPairHead,
 };
-
-struct NoStorage;
-
-impl StorageFs for NoStorage {
-    fn read_at(
-        &mut self,
-        _path: &StoragePath,
-        _offset: u64,
-        _buf: &mut [u8],
-    ) -> Result<usize, StorageFailure> {
-        Err(StorageFailure::NotFound)
-    }
-
-    fn stat(&mut self, _path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
-        Err(StorageFailure::NotFound)
-    }
-
-    fn create_exclusive(
-        &mut self,
-        _path: &StoragePath,
-        _bytes: &[u8],
-    ) -> Result<(), StorageFailure> {
-        Err(StorageFailure::AlreadyExists)
-    }
-
-    fn publish(
-        &mut self,
-        _path: &StoragePath,
-        _bytes: &[u8],
-        _mode: PublishMode,
-    ) -> Result<PublishReceipt, StorageFailure> {
-        Err(StorageFailure::Corrupted)
-    }
-
-    fn sync_dir(&mut self, _path: &StoragePath) -> Result<(), StorageFailure> {
-        Ok(())
-    }
-}
 
 fn interval(lo: u64, hi: u64) -> TimeIntervalMs {
     TimeIntervalMs::new(lo, hi).expect("test interval")
@@ -307,7 +267,7 @@ fn clock_age_classification_uses_whole_uncertainty_interval() {
 fn historical_verification_ignores_live_check_absence() {
     let head = head(1, 0x61);
     let client = WitnessIntakeReconciliation {
-        storage: NoStorage,
+        storage: NoopStorageFs::failing(),
         paths: ReconciliationPaths::new(StoragePath::parse(b"x").expect("path")).expect("paths"),
         pin: test_pin(),
         state_head: None,
@@ -339,7 +299,7 @@ fn write_evaluation_requires_exact_witness_pair_and_check_reconciliation() {
     let mut check = check_for(&head);
     check.note_digest32 = [0xee; 32];
     let client = WitnessIntakeReconciliation {
-        storage: NoStorage,
+        storage: NoopStorageFs::failing(),
         paths: ReconciliationPaths::new(StoragePath::parse(b"x").expect("path")).expect("paths"),
         pin: test_pin(),
         state_head: None,

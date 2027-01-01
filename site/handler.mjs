@@ -26,12 +26,22 @@ export const SECURITY_HEADERS = Object.freeze({
   xContentTypeOptions: X_CONTENT_TYPE_OPTIONS,
   referrerPolicy: REFERRER_POLICY,
 });
+const BILLING_ORIGIN = 'https://billing.ordinality.dev';
 const WORKBENCH_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
 
-function buildDefaultCsp(cspHashes = {}) {
+function isBillingPath(pathname) {
+  return (
+    pathname === '/pricing' ||
+    pathname.startsWith('/pricing/') ||
+    pathname === '/portal' ||
+    pathname.startsWith('/portal/')
+  );
+}
+
+function buildDefaultCsp(cspHashes = {}, connectSrc = "'self'") {
   const scriptSrc = cspHashes.scriptHash ? `'self' ${cspHashes.scriptHash}` : "'self'";
   const styleSrc = cspHashes.styleHash ? `'self' ${cspHashes.styleHash}` : "'self'";
-  return `default-src 'self'; script-src ${scriptSrc}; style-src ${styleSrc}; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
+  return `default-src 'self'; script-src ${scriptSrc}; style-src ${styleSrc}; img-src 'self'; font-src 'self'; connect-src ${connectSrc}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
 }
 
 function matchesIfNoneMatch(headerValue, etag) {
@@ -59,13 +69,15 @@ async function fetchStaticAsset(env, requestUrl, assetPath) {
 export function createHandler(manifest, cspHashes = {}, assetRedirects = {}) {
   const routes = manifest ?? {};
   const defaultCsp = buildDefaultCsp(cspHashes);
+  const billingCsp = buildDefaultCsp(cspHashes, `'self' ${BILLING_ORIGIN}`);
   const dataRedirects = assetRedirects ?? {};
   return {
     async fetch(request, env) {
       const { protocol, hostname, pathname, search } = new URL(request.url);
       const isWorkbench = pathname === '/workbench' || pathname.startsWith('/workbench/');
+      const isBilling = isBillingPath(pathname);
       const headers = new Headers({
-        'Content-Security-Policy': isWorkbench ? WORKBENCH_CSP : defaultCsp,
+        'Content-Security-Policy': isWorkbench ? WORKBENCH_CSP : isBilling ? billingCsp : defaultCsp,
         'Permissions-Policy': PERMISSIONS_POLICY,
         'X-Frame-Options': X_FRAME_OPTIONS,
         'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS,

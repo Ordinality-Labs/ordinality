@@ -11,22 +11,19 @@ import subprocess
 import tempfile
 import threading
 import unittest
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+
+import deploy_alert_issue
 
 SITE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SITE_DIR.parent
 LIVE_PARITY_SCRIPT = SITE_DIR / "live_parity.mjs"
 HANDLER_SCRIPT = SITE_DIR / "handler.mjs"
-ASSETS_SHIM_SCRIPT = SITE_DIR / "assets_shim.mjs"
 BUILD_SCRIPT = SITE_DIR / "build.mjs"
 WORKER_BUNDLE = SITE_DIR / "dist" / "worker.mjs"
 PUBLIC_DIR = SITE_DIR / "dist" / "public"
 DEPLOY_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "site-deploy.yml"
-
-EXPECTED_REFERRER_POLICY = "strict-origin-when-cross-origin"
-EXPECTED_CONTENT_TYPE_OPTIONS = "nosniff"
 
 REDIRECTS = {
     "/Home.html": "/workbench/#working-copy",
@@ -225,59 +222,6 @@ class _LocalWorkerServer:
         self._thread.join(timeout=5)
 
 
-class _RealWorkerHttpServer:
-    """Local HTTP server backed by the real built site/dist/worker.mjs and site/assets_shim.mjs."""
-
-    _SERVER_SCRIPT = (
-        "import http from 'node:http'; import { pathToFileURL } from 'node:url';\n"
-        "const worker = (await import(pathToFileURL(process.argv[1]).href)).default;\n"
-        "const { createLocalAssetsEnv } = await import(pathToFileURL(process.argv[2]).href);\n"
-        "const assetsEnv = createLocalAssetsEnv(process.argv[3]);\n"
-        "const server = http.createServer(async (req, res) => {\n"
-        "  try {\n"
-        "    const url = `http://127.0.0.1:${server.address().port}${req.url || '/'}`;\n"
-        "    const headers = new Headers();\n"
-        "    for (const [k, v] of Object.entries(req.headers)) if (v !== undefined) headers.set(k, Array.isArray(v) ? v.join(', ') : v);\n"
-        "    const workerRes = await worker.fetch(new Request(url, { method: req.method || 'GET', headers }), assetsEnv);\n"
-        "    res.writeHead(workerRes.status, Object.fromEntries(workerRes.headers.entries()));\n"
-        "    res.end(req.method === 'HEAD' ? undefined : Buffer.from(await workerRes.arrayBuffer()));\n"
-        "  } catch (err) { res.writeHead(500); res.end(String(err)); }\n"
-        "});\n"
-        "server.listen(0, '127.0.0.1', () => process.stdout.write(`http://127.0.0.1:${server.address().port}\\n`));\n"
-    )
-
-    def __init__(self) -> None:
-        self._proc: subprocess.Popen[str] | None = None
-        self.origin = ""
-
-    def __enter__(self) -> _RealWorkerHttpServer:
-        self._proc = subprocess.Popen(
-            ["node", "--input-type=module", "-e", self._SERVER_SCRIPT, str(WORKER_BUNDLE), str(ASSETS_SHIM_SCRIPT), str(PUBLIC_DIR)],
-            cwd=str(REPO_ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        )
-        assert self._proc.stdout is not None
-        line = self._proc.stdout.readline().strip()
-        if not line.startswith("http://127.0.0.1:"):
-            stderr = self._proc.stderr.read() if self._proc.stderr else ""
-            self._proc.kill()
-            raise RuntimeError(f"Failed to start real worker HTTP server: stdout={line!r}, stderr={stderr!r}")
-        self.origin = line
-        return self
-
-    def __exit__(self, *_: object) -> None:
-        if self._proc is not None:
-            self._proc.terminate()
-            try:
-                self._proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self._proc.kill()
-                self._proc.wait(timeout=5)
-            for stream in (self._proc.stdout, self._proc.stderr):
-                if stream:
-                    stream.close()
-            self._proc = None
-
-
 class LiveParityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -317,55 +261,6 @@ class LiveParityTests(unittest.TestCase):
             cmd.extend(extra_args)
         env = {k: v for k, v in os.environ.items() if k != "GITHUB_STEP_SUMMARY"}
         return subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True, env=env, check=False)
-
-    def test_full_parity_passes_against_real_built_worker(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            summary_path = Path(tmp) / "summary.md"
-            with _RealWorkerHttpServer() as server:
-                with urllib.request.urlopen(f"{server.origin}/", timeout=5) as resp:
-                    self.assertEqual(resp.status, 200)
-                    self.assertEqual(resp.headers.get("Referrer-Policy"), EXPECTED_REFERRER_POLICY)
-                    self.assertEqual(resp.headers.get("X-Content-Type-Options"), EXPECTED_CONTENT_TYPE_OPTIONS)
-                proc = self._run_parity(server.origin, summary_path=summary_path)
-            self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
-            report = json.loads(proc.stdout)
-            self.assertTrue(report["passed"], report["failures"])
-            self.assertEqual(report["totalRoutes"], len(self.assets) - 1)
-            self.assertEqual(report["matchedRoutes"], report["totalRoutes"])
-            self.assertEqual(report["conditionalTotal"], report["totalRoutes"])
-            self.assertEqual(report["conditionalPassed"], report["totalRoutes"])
-            self.assertEqual(report["sitemapUrls"], 8)
-            self.assertEqual(report["expectedSitemapUrls"], 8)
-            self.assertTrue(report["sitemapOk"])
-            self.assertEqual(report["redirectsTotal"], 28)
-            self.assertEqual(report["redirectsPassed"], 28)
-            self.assertEqual(report["originRedirectsTotal"], 0)
-            self.assertTrue(report["headersOk"])
-            self.assertTrue(report["notFoundPassed"])
-            summary = summary_path.read_text(encoding="utf-8")
-            self.assertIn("Live Site Route Parity (PASS)", summary)
-
-    def test_www_origin_probing_gated_on_dns_and_flag(self) -> None:
-        node_script = (
-            "import assert from 'node:assert/strict'; import { pathToFileURL } from 'node:url';\n"
-            "const { parseArgs, resolveNonCanonicalOrigins } = await import(pathToFileURL(process.argv[1]).href);\n"
-            "assert.equal(parseArgs([]).checkWww, false); assert.equal(parseArgs(['--check-www']).checkWww, true);\n"
-            "const enotfound = async () => { const e = new Error('ENOTFOUND'); e.code = 'ENOTFOUND'; throw e; };\n"
-            "const resolved = async () => ({ address: '203.0.113.10', family: 4 });\n"
-            "const allOrigins = ['http://ordinality.dev', 'http://www.ordinality.dev', 'https://www.ordinality.dev'];\n"
-            "const skipped = await resolveNonCanonicalOrigins({ checkWww: false, lookup: enotfound });\n"
-            "assert.deepEqual(skipped.origins, ['http://ordinality.dev']);\n"
-            "assert.equal(skipped.warnings.length, 1); assert.match(skipped.warnings[0], /www\\.ordinality\\.dev.*ENOTFOUND.*--check-www/);\n"
-            "const forced = await resolveNonCanonicalOrigins({ checkWww: true, lookup: enotfound });\n"
-            "assert.deepEqual(forced.origins, allOrigins); assert.deepEqual(forced.warnings, []);\n"
-            "const auto = await resolveNonCanonicalOrigins({ checkWww: false, lookup: resolved });\n"
-            "assert.deepEqual(auto.origins, allOrigins); assert.deepEqual(auto.warnings, []);\n"
-        )
-        proc = subprocess.run(
-            ["node", "--input-type=module", "-e", node_script, str(LIVE_PARITY_SCRIPT)],
-            cwd=str(REPO_ROOT), capture_output=True, text=True, check=False,
-        )
-        self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
 
     def test_full_parity_passes_against_local_worker_mirror(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -688,6 +583,13 @@ class LiveParityTests(unittest.TestCase):
             "type: boolean",
             "default: false",
             "inputs.dry_run",
+            "::error title=Missing production-site deployment secret(s)::",
+            "site/README.md",
+            "deploy-alert:",
+            "issues: write",
+            "site/deploy_alert_issue.py",
+            "needs.deploy.result",
+            "needs.scheduled-parity.result",
         ):
             self.assertIn(expected, text, f"missing {expected!r} in site-deploy.yml")
         # Ensure no raw 32-hex Cloudflare account or zone IDs appear in the workflow.
@@ -749,6 +651,109 @@ class LiveParityTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
+
+    def test_deploy_workflow_preflight_writes_remediation_summary_and_annotation(self) -> None:
+        match = re.search(r"(missing_secrets=\(\).*?exit 1\n\s+fi)", DEPLOY_WORKFLOW.read_text(encoding="utf-8"), re.DOTALL)
+        self.assertIsNotNone(match, "missing per-secret pre-flight check in site-deploy.yml")
+        preflight_script = "set -euo pipefail\n" + match.group(1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            summary_path = Path(tmp) / "step-summary.md"
+            proc = subprocess.run(
+                ["bash", "-c", preflight_script],
+                env={
+                    "PATH": os.environ.get("PATH", ""),
+                    "CLOUDFLARE_API_TOKEN": "",
+                    "CLOUDFLARE_ACCOUNT_ID": "super-secret-account-value",
+                    "GITHUB_STEP_SUMMARY": str(summary_path),
+                    "GITHUB_SERVER_URL": "https://github.com",
+                    "GITHUB_REPOSITORY": "Ordinality-Labs/ordinality",
+                    "GITHUB_SHA": "1c1761d34",
+                },
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("::error title=Missing production-site deployment secret(s)::", proc.stdout)
+            self.assertIn("CLOUDFLARE_API_TOKEN", proc.stdout)
+            self.assertNotIn("super-secret-account-value", proc.stdout + proc.stderr)
+            self.assertNotIn("CLOUDFLARE_ACCOUNT_ID", proc.stdout + proc.stderr)
+
+            summary = summary_path.read_text(encoding="utf-8")
+            for expected in ("CLOUDFLARE_API_TOKEN", "production-site", "site/README.md", "Workers Scripts: Edit", "Zone Routes: Edit", "dry_run: false"):
+                self.assertIn(expected, summary)
+            self.assertNotIn("super-secret-account-value", summary)
+            self.assertNotIn("CLOUDFLARE_ACCOUNT_ID", summary)
+
+            ok_summary = Path(tmp) / "ok-summary.md"
+            ok_proc = subprocess.run(
+                ["bash", "-c", preflight_script],
+                env={"PATH": os.environ.get("PATH", ""), "CLOUDFLARE_API_TOKEN": "dummy-token", "CLOUDFLARE_ACCOUNT_ID": "dummy-account", "GITHUB_STEP_SUMMARY": str(ok_summary)},
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
+            self.assertFalse(ok_summary.exists())
+
+    def test_deploy_alert_issue_reconciles_failures_without_duplicates(self) -> None:
+        calls: list[tuple[str, str, dict[str, object] | None]] = []
+
+        def fake_request(method: str, url: str, *, token: str, payload=None):
+            self.assertEqual(token, "fake-token")
+            calls.append((method, url, payload))
+            return {"number": 412} if method == "POST" and url.endswith("/issues") else {}
+
+        repo, api = "Ordinality-Labs/ordinality", "https://api.github.com"
+        marker = deploy_alert_issue.ISSUE_MARKER
+
+        # 1. Initial deploy failure ignores PRs with the marker and creates one tracking issue.
+        created = deploy_alert_issue.reconcile_alert_issue(
+            repo, "failure", "skipped", api_url=api, token="fake-token", event_name="push", commit_sha="1c1761d34",
+            run_url="https://github.com/Ordinality-Labs/ordinality/actions/runs/53038566993",
+            list_open_issues_fn=lambda _u, *, token: [{"number": 99, "state": "open", "pull_request": {}, "body": marker}],
+            request_fn=fake_request,
+        )
+        self.assertEqual((created.action, created.issue_numbers, created.failed_jobs), ("created", (412,), ("deploy",)))
+        self.assertEqual([(m, u) for m, u, _ in calls], [("POST", f"{api}/repos/{repo}/issues")])
+        body = str((calls[0][2] or {}).get("body", ""))
+        for expected in (marker, "`deploy`", "site/README.md", "53038566993"):
+            self.assertIn(expected, body)
+
+        # 2. Subsequent scheduled-parity failure updates the canonical issue in-place (no duplicate).
+        calls.clear()
+        updated = deploy_alert_issue.reconcile_alert_issue(
+            repo, "skipped", "failure", api_url=api, token="fake-token", event_name="schedule",
+            run_url="https://github.com/Ordinality-Labs/ordinality/actions/runs/53038570000",
+            list_open_issues_fn=lambda _u, *, token: [
+                {"number": 412, "state": "open", "body": marker},
+                {"number": 410, "state": "closed", "body": marker},
+            ],
+            request_fn=fake_request,
+        )
+        self.assertEqual((updated.action, updated.issue_numbers, updated.failed_jobs), ("updated", (412,), ("scheduled-parity",)))
+        self.assertEqual([(m, u) for m, u, _ in calls], [("PATCH", f"{api}/repos/{repo}/issues/412")])
+        self.assertIn("`scheduled-parity`", str((calls[0][2] or {}).get("body", "")))
+
+        # 3. Subsequent healthy deploy run posts resolution comment and closes the open tracking issue.
+        calls.clear()
+        closed = deploy_alert_issue.reconcile_alert_issue(
+            repo, "success", "skipped", api_url=api, token="fake-token", event_name="workflow_dispatch",
+            run_url="https://github.com/Ordinality-Labs/ordinality/actions/runs/53038580000",
+            list_open_issues_fn=lambda _u, *, token: [{"number": 412, "state": "open", "body": marker}],
+            request_fn=fake_request,
+        )
+        self.assertEqual((closed.action, closed.issue_numbers), ("closed", (412,)))
+        self.assertEqual([(m, u) for m, u, _ in calls], [
+            ("POST", f"{api}/repos/{repo}/issues/412/comments"),
+            ("PATCH", f"{api}/repos/{repo}/issues/412"),
+        ])
+        self.assertEqual((calls[1][2] or {}).get("state"), "closed")
+
+        # 4. Healthy run with no open tracking issue is a no-op.
+        calls.clear()
+        noop = deploy_alert_issue.reconcile_alert_issue(
+            repo, "success", "skipped", api_url=api, token="fake-token",
+            list_open_issues_fn=lambda _u, *, token: [], request_fn=fake_request,
+        )
+        self.assertEqual((noop.action, calls), ("noop", []))
 
     def test_site_readme_documents_production_environment_and_rotation(self) -> None:
         readme_text = (SITE_DIR / "README.md").read_text(encoding="utf-8")

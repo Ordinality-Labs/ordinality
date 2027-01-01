@@ -13,23 +13,15 @@ use zeroize::Zeroizing;
 
 #[cfg(windows)]
 mod win_api {
-    use std::ffi::{c_void, CStr};
+    use std::ffi::c_void;
     use std::io;
     use std::mem::transmute;
-    use std::ptr;
     use std::sync::{Mutex, OnceLock};
 
-    use windows_sys::core::{BOOL, PCSTR, PCWSTR};
-    use windows_sys::Win32::Foundation::{FARPROC, HANDLE, HMODULE};
+    use windows_sys::core::{BOOL, PCWSTR};
     use windows_sys::Win32::Security::Credentials::{CREDENTIALW, CRED_TYPE};
 
-    const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn LoadLibraryExW(lp_lib_file_name: PCWSTR, h_file: HANDLE, dw_flags: u32) -> HMODULE;
-        fn GetProcAddress(h_module: HMODULE, lp_proc_name: PCSTR) -> FARPROC;
-    }
+    use crate::win_dll::{load_system32_dll, resolve_raw_proc};
 
     type CredReadWFn =
         unsafe extern "system" fn(PCWSTR, CRED_TYPE, u32, *mut *mut CREDENTIALW) -> BOOL;
@@ -50,39 +42,12 @@ mod win_api {
     static CRED_API: OnceLock<CredApi> = OnceLock::new();
     static CRED_API_INIT: Mutex<()> = Mutex::new(());
 
-    /// Resolves a single exported symbol from `module` via `GetProcAddress`.
-    ///
-    /// # Safety
-    /// `module` must be a valid, loaded `HMODULE` that remains loaded for the
-    /// lifetime of the returned function pointer.
-    unsafe fn resolve_raw_proc(
-        module: HMODULE,
-        name: &'static CStr,
-    ) -> io::Result<unsafe extern "system" fn() -> isize> {
-        // SAFETY: Caller guarantees `module` is valid and `name` is NUL-terminated.
-        let Some(proc_addr) =
-            (unsafe { GetProcAddress(module, name.as_ptr().cast::<u8>() as PCSTR) })
-        else {
-            return Err(io::Error::last_os_error());
-        };
-        Ok(proc_addr)
-    }
-
     fn load_cred_api() -> io::Result<CredApi> {
         // SAFETY: `windows_sys::w!("advapi32.dll")` is a NUL-terminated UTF-16
-        // string and `LOAD_LIBRARY_SEARCH_SYSTEM32` restricts resolution to
-        // System32. The returned handle is intentionally never freed so cached
-        // function pointers remain valid for the process lifetime.
-        let module = unsafe {
-            LoadLibraryExW(
-                windows_sys::w!("advapi32.dll"),
-                ptr::null_mut(),
-                LOAD_LIBRARY_SEARCH_SYSTEM32,
-            )
-        };
-        if module.is_null() {
-            return Err(io::Error::last_os_error());
-        }
+        // string naming a System32 DLL. The returned handle is intentionally
+        // never freed so cached function pointers remain valid for the process
+        // lifetime.
+        let module = unsafe { load_system32_dll(windows_sys::w!("advapi32.dll")) }?;
 
         // SAFETY: `module` is a valid loaded handle for `advapi32.dll` (never
         // unloaded for the process lifetime) and each target function pointer
