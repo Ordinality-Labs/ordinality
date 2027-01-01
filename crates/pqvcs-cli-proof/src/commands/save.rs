@@ -512,7 +512,7 @@ fn save_with_terminal_and_input(
                 Some(&mut bridge),
             )?;
         if can_reuse {
-            pre.overlay.persist_into(&batch)?;
+            pre.overlay.into_persist_into(&batch)?;
             pre.scan
         } else if args.patch {
             patch::verify_and_rescan_patch_tree(

@@ -236,10 +236,7 @@ fn proof_create_json_emits_refusal_json_for_warrant_window_and_delegation_failur
 
     // Start an agent run that prints its env and leaves an active delegation.
     let env_file = ord.dir().join("agent-env.txt");
-    let script = format!(
-        "printf '%s\\n%s\\n' \"$ORD_AGENT_RUN\" \"$ORD_AGENT_KEY\" > '{}'",
-        env_file.display()
-    );
+    #[cfg(windows)]
     let agent = ord.run([
         "agent",
         "--name",
@@ -249,10 +246,31 @@ fn proof_create_json_emits_refusal_json_for_warrant_window_and_delegation_failur
         "--allow-write",
         ord.dir().to_str().unwrap(),
         "--",
-        "sh",
-        "-c",
-        &script,
+        "cmd",
+        "/D",
+        "/C",
+        r"echo %ORD_AGENT_RUN%>..\agent-env.txt&echo %ORD_AGENT_KEY%>>..\agent-env.txt",
     ]);
+    #[cfg(not(windows))]
+    let agent = {
+        let script = format!(
+            "printf '%s\\n%s\\n' \"$ORD_AGENT_RUN\" \"$ORD_AGENT_KEY\" > '{}'",
+            env_file.display()
+        );
+        ord.run([
+            "agent",
+            "--name",
+            "warrant-test",
+            "--hours",
+            "1",
+            "--allow-write",
+            ord.dir().to_str().unwrap(),
+            "--",
+            "sh",
+            "-c",
+            &script,
+        ])
+    };
     assert!(
         agent.status.success(),
         "ord agent failed: {}",
@@ -260,8 +278,8 @@ fn proof_create_json_emits_refusal_json_for_warrant_window_and_delegation_failur
     );
     let env_text = fs::read_to_string(&env_file).unwrap();
     let mut lines = env_text.lines();
-    let run_hex = lines.next().unwrap().to_owned();
-    let agent_key_hex = lines.next().unwrap().to_owned();
+    let run_hex = lines.next().unwrap().trim().to_owned();
+    let agent_key_hex = lines.next().unwrap().trim().to_owned();
 
     // Create a pending change after the agent command exits so `ord proof warrant`
     // and `ord proof create` see a non-empty working-copy scan.

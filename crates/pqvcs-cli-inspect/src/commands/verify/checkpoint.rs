@@ -17,9 +17,67 @@ use crate::git::mapping::Mapping;
 use crate::git::validate;
 use crate::repo::Repo;
 
+/// The type's inputs, outputs and signer kind (design.md, Data Models,
+/// "Operation"). Init is first and only first.
+pub(super) fn shape(op: &Op, position: usize) -> Result<(), String> {
+    let rec = &op.rec;
+    let t = rec.operation_type;
+    // (inputs, (min_created, max_created), signer: Some(true) agent only, Some(false) device only)
+    let (inputs, (min_created, max_created), agent) = match t {
+        op_type::INIT | op_type::CHECKPOINT => (0, (1, Some(1)), Some(false)),
+        op_type::RESTORE | op_type::RESCUE | op_type::GIT_IMPORT | op_type::GIT_EXPORT => {
+            (1, (1, Some(1)), None)
+        }
+        op_type::SNAPSHOT => (1, (1, None), None),
+        op_type::SWITCH => (1, (0, None), None),
+        op_type::SAVE => (1, (2, None), None),
+        op_type::STASH_PUSH => (1, (2, Some(2)), None),
+        op_type::UNDO | op_type::OP_RESTORE | op_type::STASH_DROP => (2, (0, Some(0)), None),
+        op_type::RUN_START | op_type::RUN_END => (1, (0, Some(0)), Some(true)),
+        op_type::UNDO_RUN | op_type::UNDO_SELECTIVE | op_type::STASH_POP => (2, (1, Some(1)), None),
+        op_type::RUN_CLOSED => (2, (0, Some(1)), Some(false)),
+        op_type::REBASE | op_type::MERGE | op_type::DUPLICATE => (1, (1, None), None),
+        op_type::TAG | op_type::BRANCH => (1, (0, Some(0)), None),
+        op_type::WORKSPACE => (1, (0, Some(1)), None),
+        _ => return Err(format!("unknown operation type {t}")),
+    };
+    if (position == 0) != matches!(t, op_type::INIT | op_type::CHECKPOINT) {
+        return Err(root_position_error(t, position).into());
+    }
+    if rec.inputs.len() != inputs {
+        return Err(format!("operation type {t} has the wrong number of inputs"));
+    }
+    let n_created = rec.outputs.len().checked_sub(1);
+    if !n_created.is_some_and(|n| n >= min_created && max_created.is_none_or(|m| n <= m)) {
+        return Err(format!(
+            "operation type {t} has the wrong number of outputs"
+        ));
+    }
+    if op.rec.delegation.is_some() != op.rec.agent_run.is_some() {
+        return Err("an operation names a delegation or an agent run, but not both".into());
+    }
+    if agent.is_some_and(|a| a != op.is_agent()) {
+        return Err(format!(
+            "operation type {t} can't be signed by this kind of key"
+        ));
+    }
+    let same_view = matches!(
+        t,
+        op_type::RUN_START
+            | op_type::RUN_END
+            | op_type::RESCUE
+            | op_type::GIT_EXPORT
+            | op_type::STASH_DROP
+    );
+    if same_view && rec.inputs.first() != rec.outputs.first() {
+        return Err(format!("operation type {t} must keep the view unchanged"));
+    }
+    Ok(())
+}
+
 /// Returns the verification error message when an operation violates the
 /// position-0 rule for `INIT` and `CHECKPOINT`.
-pub(super) fn root_position_error(t: u64, position: usize) -> &'static str {
+fn root_position_error(t: u64, position: usize) -> &'static str {
     if position != 0 && t == op_type::INIT {
         "init must be the first operation, and only the first"
     } else if position != 0 && t == op_type::CHECKPOINT {
@@ -294,4 +352,46 @@ pub(super) fn verify_signer_chains<'o>(
         }
     }
     Ok(())
+}
+
+/// Resolves the expected Git object format for `check_bridge`, reusing a
+/// caller-supplied format when present and otherwise reading `.ord/git/config`.
+pub(super) fn resolve_bridge_expected_format(
+    verify: &mut Verify<'_>,
+    repair_mode: bool,
+) -> Result<Option<Option<pqvcs_kernel::git::ObjectFormat>>, CliError> {
+    if let Some(fmt) = verify.known_bridge_format {
+        return Ok(Some(fmt));
+    }
+    match crate::git::colocate::read_config(verify.repo) {
+        Ok(Some(bridge)) => Ok(Some(Some(bridge.object_format))),
+        Ok(None) => Ok(Some(None)),
+        Err(CliError::GitData(_)) if repair_mode => Ok(Some(None)),
+        Err(CliError::GitData(msg)) => {
+            verify.fail(0, format!("bridge config is invalid: {msg}"));
+            Ok(None)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+pub(super) type PositionObjectMap<'a> = HashMap<usize, Vec<&'a ObjectId>>;
+
+/// Indexes `walk.git_commits` and `walk.git_links` by operation position for
+/// `check_bridge`.
+pub(super) fn index_walk_bridge_refs<'a>(
+    walk: &'a Walk,
+) -> (PositionObjectMap<'a>, PositionObjectMap<'a>) {
+    let mut reachable_commits: HashMap<usize, Vec<&'a ObjectId>> = HashMap::new();
+    for (position, commit_id) in &walk.git_commits {
+        reachable_commits
+            .entry(*position)
+            .or_default()
+            .push(commit_id);
+    }
+    let mut reachable_links: HashMap<usize, Vec<&'a ObjectId>> = HashMap::new();
+    for (position, link_id) in &walk.git_links {
+        reachable_links.entry(*position).or_default().push(link_id);
+    }
+    (reachable_commits, reachable_links)
 }

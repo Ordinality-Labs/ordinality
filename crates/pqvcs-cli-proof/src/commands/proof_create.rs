@@ -708,7 +708,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         &repo,
         &mut idx,
         &signer,
-        &overlay,
+        overlay,
         signed_warrant.as_ref(),
         &scan_revision,
         &scan_change,

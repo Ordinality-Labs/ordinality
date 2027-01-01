@@ -182,6 +182,9 @@ pub fn is_windows_reserved_device(segment: &[u8]) -> bool {
 }
 
 #[cfg(test)]
+mod any_repository_alias_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{fold, is_hfs_repository_alias, is_repository_alias, is_windows_reserved_device};
 

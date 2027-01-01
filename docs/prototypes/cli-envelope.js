@@ -127,6 +127,7 @@
 
   function buildStatus(input, options) { return cliEnvelope('status', buildStatusData(input), options); }
 
+  /* @cli-envelope-builders-start */
   function buildProofShowData(input) {
     var src = input || {}, idsSrc = src.ids || {}, pubSrc = src.publication || {};
     var paths = Array.isArray(src.warrant_paths) ? src.warrant_paths : (src.warrant_scope && arrVal(src.warrant_scope.paths)) || [];
@@ -621,11 +622,13 @@
     };
   }
   function buildLog(input, options) { return cliEnvelope('log', buildLogData(input), options); }
+  /* @cli-envelope-builders-end */
 
   var api = {
     SCHEMA: SCHEMA, HOSTED_INNER_SCHEMAS: HOSTED_INNER_SCHEMAS, UNSUPPORTED_JSON_COMMANDS: UNSUPPORTED_JSON_COMMANDS,
     supportsJson: supportsJson, cliEnvelope: cliEnvelope, cliErrorEnvelope: cliErrorEnvelope, prettyEnvelope: prettyEnvelope,
     buildStatusData: buildStatusData, buildStatus: buildStatus,
+    /* @cli-envelope-builders-exports-start */
     buildProofShowData: buildProofShowData, buildProofShow: buildProofShow,
     buildProofVerifyData: buildProofVerifyData, buildProofVerify: buildProofVerify,
     buildProofCreateData: buildProofCreateData, buildProofCreate: buildProofCreate,
@@ -650,6 +653,7 @@
     buildMergeData: buildMergeData, buildMerge: buildMerge,
     buildUndoData: buildUndoData, buildUndo: buildUndo,
     buildLogData: buildLogData, buildLog: buildLog
+    /* @cli-envelope-builders-exports-end */
   };
 
   if (typeof module !== 'undefined' && module.exports) {

@@ -219,3 +219,90 @@ fn doctor_fix_skips_corrupt_checkout_and_export_markers() {
     assert!(checkout_marker.is_file());
     assert!(export_marker.is_file());
 }
+
+#[test]
+fn doctor_stale_tracking_handles_empty_values_special_names_and_global_exclusion() {
+    let ord = colocated_repo("doctor-stale-tracking-edges");
+    fs::write(ord.work().join("a.txt"), b"hello\n").unwrap();
+    ok_ord_in_process(&ord, &["save", "-m", "initial"]);
+
+    // Local stale branches:
+    // 1. Empty tracking value (`branch.empty/val.remote = ""`).
+    // 2. Dotted/slashed/quoted branch name with merge-only tracking.
+    git_ok(&ord, &["config", "--local", "branch.empty/val.remote", ""]);
+    git_ok(
+        &ord,
+        &[
+            "config",
+            "--local",
+            "branch.feat.v1/sub.merge",
+            "refs/heads/feat.v1/sub",
+        ],
+    );
+    git_ok(
+        &ord,
+        &[
+            "config",
+            "--local",
+            "branch.quote\"space name.remote",
+            "origin",
+        ],
+    );
+
+    // Global `[branch ...]` tracking must NOT be flagged or pruned by `ord doctor`.
+    let global_cfg = ord.dir().join("global.gitconfig");
+    fs::write(
+        &global_cfg,
+        "[branch \"global/only\"]\n\tremote = origin\n\tmerge = refs/heads/global/only\n",
+    )
+    .unwrap();
+    let env = [("GIT_CONFIG_GLOBAL", Some(global_cfg.as_os_str()))];
+
+    // Warm `.ord/git/config-cache` via a normal write command so `ord doctor` exercises
+    // the cached `local_tracking_branches` path without spawning `git`.
+    let warm_out = ord.run_in_process_with_env(&ord.work(), ["status"], &env);
+    assert!(
+        warm_out.status.success(),
+        "status failed: {}",
+        String::from_utf8_lossy(&warm_out.stderr)
+    );
+
+    let doc_out = ord.run_in_process_with_env(&ord.work(), ["doctor", "--json"], &env);
+    assert!(
+        doc_out.status.success(),
+        "doctor failed: {}",
+        String::from_utf8_lossy(&doc_out.stderr)
+    );
+    let doc_json = stdout(&doc_out);
+    assert!(
+        doc_json.contains("\"id\":\"git-tracking:empty/val\"")
+            && doc_json.contains("\"id\":\"git-tracking:feat.v1/sub\"")
+            && doc_json.contains("\"id\":\"git-tracking:quote\\\"space name\"")
+            && doc_json.contains("\"stale_git_tracking\":3"),
+        "expected all 3 local stale tracking entries in doctor JSON:\n{doc_json}"
+    );
+    assert!(
+        !doc_json.contains("global/only"),
+        "global [branch ...] tracking must be excluded from doctor:\n{doc_json}"
+    );
+
+    let fix_out =
+        ord.run_in_process_with_env(&ord.work(), ["doctor", "--fix", "--yes", "--json"], &env);
+    assert!(
+        fix_out.status.success(),
+        "doctor --fix failed: {}",
+        String::from_utf8_lossy(&fix_out.stderr)
+    );
+    let fix_json = stdout(&fix_out);
+    assert!(
+        fix_json.contains("\"healthy\":true"),
+        "repo should be healthy after pruning local stale tracking:\n{fix_json}"
+    );
+    assert!(git_config_get(&ord.work(), "branch.empty/val.remote").is_none());
+    assert!(git_config_get(&ord.work(), "branch.feat.v1/sub.merge").is_none());
+    assert!(git_config_get(&ord.work(), "branch.quote\"space name.remote").is_none());
+    // Global config file must remain untouched.
+    assert!(fs::read_to_string(&global_cfg)
+        .unwrap()
+        .contains("global/only"));
+}

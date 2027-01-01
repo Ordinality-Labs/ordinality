@@ -69,7 +69,7 @@
         '<aside class="card" aria-label="Pull requests list">' +
           '<div class="card-header">' +
             '<div><h2 class="panel-heading" id="pr-list-heading">Pull Requests</h2><span class="pr-repo-subtitle" id="pr-repo-subtitle">my-team/app-repo</span></div>' +
-            '<span class="mono text-muted" style="font-size: var(--text-xs);">ord pr list</span>' +
+            '<span class="mono text-muted text-xs">ord pr list</span>' +
           '</div>' +
           '<div class="card-section"><div class="pr-forge-toggle" role="group" aria-label="Forge selector">' +
             '<button type="button" class="pr-forge-btn" id="pr-forge-github-btn" aria-pressed="true">GitHub (gh)</button>' +
@@ -79,7 +79,7 @@
         '</aside>' +
         '<div class="pr-center-col">' +
           '<section class="card" aria-label="Pull request summary and rehearsal"><div class="card-section">' +
-            '<div class="card-header" style="padding: 0; border-bottom: none;">' +
+            '<div class="card-header p-0 border-b-0">' +
               '<h2 class="panel-heading" id="pr-detail-title">PR #1786 · Multi-forge PR workflow</h2>' +
               '<span class="code-chip" id="pr-view-cmd-chip">ord pr view 1786</span>' +
             '</div>' +
@@ -109,9 +109,9 @@
           '</div></section>' +
           '<section class="card" aria-label="Pull request diff and proof bundle">' +
             '<div class="card-header">' +
-              '<h2 class="panel-heading mono" id="pr-diff-file" style="font-size: var(--text-h2);">M src/auth/token.rs</h2>' +
+              '<h2 class="panel-heading mono text-h2" id="pr-diff-file">M src/auth/token.rs</h2>' +
               '<div class="pr-diff-header-meta">' +
-                '<span class="mono text-muted" id="pr-diff-stat" style="font-size: var(--text-xs);">+12 -4</span>' +
+                '<span class="mono text-muted text-xs" id="pr-diff-stat">+12 -4</span>' +
                 '<button type="button" class="btn btn-xs" id="pr-raw-diff-btn">Raw Diff</button>' +
               '</div>' +
             '</div>' +
@@ -121,14 +121,14 @@
           '</section>' +
         '</div>' +
         '<aside class="card" aria-label="PR actions and stack inspector">' +
-          '<div class="card-header"><h2 class="panel-heading" id="pr-actions-heading">PR Actions &amp; Stack</h2><span class="mono text-muted" style="font-size: var(--text-xs);">ord pr create</span></div>' +
+          '<div class="card-header"><h2 class="panel-heading" id="pr-actions-heading">PR Actions &amp; Stack</h2><span class="mono text-muted text-xs">ord pr create</span></div>' +
           '<div class="card-section"><h3 class="section-label" id="pr-create-stack-heading">CREATE STACKED PR</h3><div class="pr-option-list">' +
             '<label class="pr-option-label"><input type="checkbox" id="pr-opt-stack" checked><span>--stack</span></label>' +
             '<label class="pr-option-label"><input type="checkbox" id="pr-opt-attach-proof" checked><span id="pr-attach-proof-label">--attach-proof (pcc_8f2a9c41.ocp)</span></label>' +
             '<label class="pr-option-label"><input type="checkbox" id="pr-opt-draft"><span>--draft</span></label>' +
           '</div></div>' +
           '<div class="card-section"><h3 class="section-label">REVIEW &amp; MERGE</h3><div class="mt-2">' +
-            '<button type="button" class="btn btn-primary btn-full" id="pr-approve-btn">Approve (ord pr review 1786 --approve)</button>' +
+            '<button type="button" class="btn btn-primary btn-full" id="pr-approve-btn" title="ord pr review 1786 --approve">Approve PR #1786</button>' +
             '<div class="pr-review-grid">' +
               '<button type="button" class="btn btn-sm" id="pr-request-changes-btn">Request Changes</button>' +
               '<div class="pr-merge-cell"><button type="button" class="btn btn-sm" id="pr-merge-btn">Merge PR</button><span class="pr-merge-refusal-note is-hidden" id="pr-merge-refusal-note"></span></div>' +
@@ -259,7 +259,7 @@
       if (cmdBadge) cmdBadge.textContent = cmd;
       if (global.OrdCommandRouter && global.OrdCommandRouter.capturePrOutput(payload, outText)) return; if (!o.skipCliDrawer) logToCli('$ ' + cmd, outText);
     }
-    function emitPr(cmd, sub, data, opts) { setOutput(cmd, global.OrdCliEnvelope.buildPr(sub, data, { pretty: true }), opts); }
+    function emitPr(cmd, sub, data, opts) { var env = global.OrdCliEnvelope; var body = env && typeof env.buildPr === 'function' ? env.buildPr(sub, data, { pretty: true }) : (env && typeof env.cliEnvelope === 'function' ? env.cliEnvelope('pr ' + String(sub || 'list').trim(), data || {}, { pretty: true }) : data); setOutput(cmd, body, opts); }
 
     function renderInitialOutput() {
       var pr = getSelectedPr();
@@ -525,7 +525,7 @@
       var trust = global.OrdPrWorkbenchCli && global.OrdPrWorkbenchCli.evaluatePrProofTrust ? global.OrdPrWorkbenchCli.evaluatePrProofTrust(pr) : { refused: false, verified: Boolean(pr.proofVerified) };
       if (global.OrdPrWorkbenchCli && global.OrdPrWorkbenchCli.syncPrProofTrustUi) global.OrdPrWorkbenchCli.syncPrProofTrustUi(pr, trust, escapeHtml);
       setText('pr-attach-proof-label', '--attach-proof (' + (pr.proofFile || getDefaultProof(forge).file) + ')');
-      setText('pr-approve-btn', 'Approve (' + buildReviewCommand('--approve') + ')');
+      var approveBtn = document.getElementById('pr-approve-btn'); if (approveBtn) { approveBtn.textContent = 'Approve ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number; approveBtn.setAttribute('title', buildReviewCommand('--approve')); }
       if (commentsCtrl) commentsCtrl.render();
     }
 
