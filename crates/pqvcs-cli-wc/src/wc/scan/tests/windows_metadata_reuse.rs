@@ -207,6 +207,7 @@ fn windows_fast_path_rereads_when_creation_time_or_attributes_change_with_same_s
 
     // Clear readonly so temp directory cleanup succeeds cleanly.
     let mut perms = fs::metadata(&attrs_path).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
     perms.set_readonly(false);
     fs::set_permissions(&attrs_path, perms).unwrap();
 }
