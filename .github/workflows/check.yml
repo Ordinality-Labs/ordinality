@@ -7355,20 +7355,23 @@ jobs:
           rm -rf "$extract_dir"
           mkdir -p "$extract_dir"
           if command -v zstd >/dev/null 2>&1; then
-            set +o pipefail
             zstd -dc "${RUNNER_TEMP}/macos-nextest-archive-shard-${{ matrix.shard }}.tar.zst" \
-              | tar -xf - -C "$extract_dir" target/debug/pqvcs-sign target/debug/ord
-            pipe_status=("${PIPESTATUS[@]}")
-            set -o pipefail
-            zstd_rc="${pipe_status[0]}"
-            tar_rc="${pipe_status[1]}"
-            if (( tar_rc != 0 )) || (( zstd_rc != 0 && zstd_rc != 141 )); then
-              echo "Failed to extract pqvcs-sign and ord from macos-nextest-archive-shard-${{ matrix.shard }}.tar.zst (zstd=$zstd_rc, tar=$tar_rc)" >&2
-              exit 1
-            fi
+              | {
+                  tar_rc=0
+                  tar -xf - -C "$extract_dir" target/debug/pqvcs-sign target/debug/ord || tar_rc=$?
+                  cat >/dev/null || true
+                  exit "$tar_rc"
+                }
           else
             tar -xf "${RUNNER_TEMP}/macos-nextest-archive-shard-${{ matrix.shard }}.tar.zst" -C "$extract_dir" target/debug/pqvcs-sign target/debug/ord
           fi
+          for bin_name in pqvcs-sign ord; do
+            extracted_bin="$extract_dir/target/debug/$bin_name"
+            if [[ ! -f "$extracted_bin" || ! -s "$extracted_bin" ]]; then
+              echo "Expected non-empty extracted binary at $extracted_bin" >&2
+              exit 1
+            fi
+          done
           cp "$extract_dir/target/debug/pqvcs-sign" "${RUNNER_TEMP}/pqvcs-sign"
           cp "$extract_dir/target/debug/ord" "${RUNNER_TEMP}/ord"
           chmod +x "${RUNNER_TEMP}/pqvcs-sign" "${RUNNER_TEMP}/ord"
