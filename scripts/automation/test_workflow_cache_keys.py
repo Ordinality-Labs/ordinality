@@ -59,11 +59,9 @@ SCAN_DIRS = (
     ROOT / "actions",
 )
 
-CANONICAL_PACKED_REGISTRY_KEY = (
-    "${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-"
-    "${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles(inputs.lockfile) }}"
-)
+CANONICAL_PACKED_REGISTRY_KEY = "${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles(inputs.lockfile) }}-v2"
 CANONICAL_PACKED_REGISTRY_RESTORE_KEYS = (
+    "${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles(inputs.lockfile) }}\n"
     "${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-\n"
     "${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-"
 )
@@ -331,6 +329,8 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
         test_case.assertNotIn("~/.cargo/bin", cache_path)
         test_case.assertEqual(step.with_inputs.get("key"), CANONICAL_PACKED_REGISTRY_KEY)
         test_case.assertEqual(step.with_inputs.get("restore-keys"), CANONICAL_PACKED_REGISTRY_RESTORE_KEYS)
+    test_case.assertEqual(CANONICAL_PACKED_REGISTRY_KEY.replace("${{ inputs.key-prefix }}", "cargo-registry-packed").replace("inputs.lockfile", "'Cargo.lock'"), WINDOWS_PACKED_REGISTRY_KEY)
+    test_case.assertEqual(CANONICAL_PACKED_REGISTRY_RESTORE_KEYS.replace("${{ inputs.key-prefix }}", "cargo-registry-packed").replace("inputs.lockfile", "'Cargo.lock'"), WINDOWS_PACKED_REGISTRY_RESTORE_KEYS)
 
     shared_action_counts: dict[str, int] = {}
     texts_by_rel: dict[str, str] = {}
