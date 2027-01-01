@@ -3,12 +3,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import tempfile
+from typing import Any
 import unittest
 
-from docs.prototypes.prototype_audit import audit
 from docs.prototypes.prototype_cli_coverage import (
     CLI_FAMILY_PROTOTYPE_EXCLUSIONS,
     CLI_SINGLE_VERB_EXCLUSIONS,
@@ -26,10 +28,71 @@ PROTOTYPES_DIR = Path(__file__).resolve().parent
 
 
 class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
+    _server_cm: Any = None
+    _port: int | None = None
+    _playwright_cm: Any = None
+    _browser: Any = None
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            return
+        cls._server_cm = serve_prototypes(PROTOTYPES_DIR)
+        cls._port = cls._server_cm.__enter__()
+        try:
+            cls._playwright_cm = sync_playwright()
+            pw = cls._playwright_cm.__enter__()
+            cls._browser = pw.chromium.launch(headless=True, args=["--no-sandbox"])
+        except Exception:
+            cls._teardown_playwright()
+            raise
+
+    @classmethod
+    def _teardown_playwright(cls) -> None:
+        if cls._browser is not None:
+            try:
+                cls._browser.close()
+            finally:
+                cls._browser = None
+        if cls._playwright_cm is not None:
+            try:
+                cls._playwright_cm.__exit__(None, None, None)
+            finally:
+                cls._playwright_cm = None
+        if cls._server_cm is not None:
+            try:
+                cls._server_cm.__exit__(None, None, None)
+            finally:
+                cls._server_cm = None
+                cls._port = None
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        try:
+            cls._teardown_playwright()
+        finally:
+            super().tearDownClass()
+
+    @contextmanager
+    def _open_page(self, *, width: int = 1280, height: int = 800) -> Iterator[tuple[int, Any, list[str], list[str]]]:
+        if self._browser is None or self._port is None:
+            self.skipTest("playwright not installed")
+        console_errors: list[str] = []
+        page_errors: list[str] = []
+        context = self._browser.new_context(viewport={"width": width, "height": height})
+        try:
+            page = context.new_page()
+            page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+            page.on("pageerror", lambda err: page_errors.append(str(err)))
+            yield self._port, page, console_errors, page_errors
+        finally:
+            context.close()
+
     def test_cli_family_prototype_coverage_passes_with_zero_uncategorized(self) -> None:
-        report = audit()
-        self.assertIn("cli_family_prototype_coverage", report)
-        cov = report["cli_family_prototype_coverage"]
+        cov = audit_cli_family_prototype_coverage(PROTOTYPES_DIR, CLI_RS, CLI_COMMAND_DIRS)
         self.assertTrue(cov["passed"], cov)
         self.assertEqual(cov["uncategorized_count"], 0)
         self.assertEqual(cov["uncategorized"], [])
@@ -236,560 +299,490 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
             self.assertIn("pr comments", cov["static_only_subcommands"])
 
     def test_pr_workbench_playwright_end_to_end(self) -> None:
-        try:
-            from playwright.sync_api import sync_playwright
-        except ImportError:
-            self.skipTest("playwright not installed")
+        with self._open_page(width=1280, height=800) as (port, page, console_errors, page_errors):
 
-        console_errors: list[str] = []
-        page_errors: list[str] = []
+            page.goto(f"http://127.0.0.1:{port}/index.html#pr-workbench", wait_until="load")
+            self.assertTrue(page.locator("#view-pr-workbench.is-active").is_visible())
 
-        with serve_prototypes(PROTOTYPES_DIR) as port:
-            with sync_playwright() as p:
-                browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
-                page = browser.new_page(viewport={"width": 1280, "height": 800})
-                page.on(
-                    "console",
-                    lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+            overflow = page.evaluate(
+                "document.documentElement.scrollWidth > document.documentElement.clientWidth"
+            )
+            self.assertFalse(overflow, "PR workbench has horizontal overflow at 1280x800")
+
+            # Default GitHub PR #1786
+            self.assertIn("PR #1786", page.locator("#pr-detail-title").text_content() or "")
+            self.assertIn(
+                "ord pr view 1786",
+                page.locator("#pr-rehearsal-text").text_content() or "",
+            )
+            self.assertIn(
+                "ord pr create --stack --attach-proof --proof .ord/proofs/pcc_8f2a9c41.ocp",
+                page.locator("#pr-cli-preview").text_content() or "",
+            )
+
+            # Verify shared diffLineStatusLabel helper and PR diff .sr-only labels + aria-hidden signs
+            helper_results = page.evaluate(
+                """() => ({
+                    add: window.OrdAriaState.diffLineStatusLabel('add'),
+                    del: window.OrdAriaState.diffLineStatusLabel('del'),
+                    ctx: window.OrdAriaState.diffLineStatusLabel('ctx'),
+                    meta: window.OrdAriaState.diffLineStatusLabel('meta'),
+                    hunk: window.OrdAriaState.diffLineStatusLabel('hunk'),
+                })"""
+            )
+            self.assertEqual(
+                helper_results,
+                {"add": "Added line ", "del": "Removed line ", "ctx": "", "meta": "", "hunk": ""},
+            )
+
+            pr_add_rows = page.locator("#pr-diff-lines .pr-diff-line.is-add")
+            pr_del_rows = page.locator("#pr-diff-lines .pr-diff-line.is-del")
+            pr_ctx_rows = page.locator("#pr-diff-lines .pr-diff-line:not(.is-add):not(.is-del)")
+            self.assertGreater(pr_add_rows.count(), 0, "Expected at least one added PR diff row")
+            self.assertGreater(pr_del_rows.count(), 0, "Expected at least one removed PR diff row")
+            self.assertGreater(pr_ctx_rows.count(), 0, "Expected at least one context PR diff row")
+
+            pr_add_sr = page.locator("#pr-diff-lines .pr-diff-line.is-add .sr-only").all_text_contents()
+            self.assertEqual(len(pr_add_sr), pr_add_rows.count())
+            self.assertTrue(all(label == "Added line " for label in pr_add_sr), pr_add_sr)
+
+            pr_del_sr = page.locator("#pr-diff-lines .pr-diff-line.is-del .sr-only").all_text_contents()
+            self.assertEqual(len(pr_del_sr), pr_del_rows.count())
+            self.assertTrue(all(label == "Removed line " for label in pr_del_sr), pr_del_sr)
+
+            self.assertEqual(
+                page.locator("#pr-diff-lines .pr-diff-line:not(.is-add):not(.is-del) .sr-only").count(),
+                0,
+                "Context PR diff rows must omit .sr-only labels",
+            )
+
+            pr_signs_missing_aria_hidden = page.evaluate(
+                """() => {
+                    const signs = Array.from(document.querySelectorAll('#pr-diff-lines .pr-diff-sign'));
+                    return signs.filter(el => el.getAttribute('aria-hidden') !== 'true').length;
+                }"""
+            )
+            self.assertGreater(page.locator("#pr-diff-lines .pr-diff-sign").count(), 0)
+            self.assertEqual(
+                pr_signs_missing_aria_hidden,
+                0,
+                f"Expected all .pr-diff-sign elements to have aria-hidden='true', missing on {pr_signs_missing_aria_hidden}",
+            )
+
+            # Toggle --draft updates CLI preview and emits ordinality.cli.v1 envelopes
+            page.locator("#pr-opt-draft").check()
+            self.assertIn("--draft", page.locator("#pr-cli-preview").text_content() or "")
+            page.locator("#pr-run-cmd-btn").click()
+            out_text = page.locator("#pr-cli-output-pre").text_content() or ""
+            self.assertIn('"schema": "ordinality.cli.v1"', out_text); self.assertIn('"draft": true', out_text)
+            # Approve PR #1786 and re-run rehearsal (pr view envelope with rehearsal payload)
+            page.locator("#pr-approve-btn").click()
+            approve_out = page.locator("#pr-cli-output-pre").text_content() or ""
+            self.assertIn('"schema": "ordinality.cli.v1"', approve_out); self.assertIn('"review_state": "approved"', approve_out)
+            page.locator("#pr-rehearse-btn").click()
+            self.assertIn("ord pr view 1786", page.locator("#pr-cli-output-cmd").text_content() or "")
+            rehearse_out = page.locator("#pr-cli-output-pre").text_content() or ""
+            self.assertIn('"command": "pr view"', rehearse_out); self.assertIn('"rehearsal":', rehearse_out)
+
+            # Keyboard focus visibility on forge toggle buttons (WCAG 2.2 SC 2.4.7)
+            page.locator("#pr-forge-github-btn").focus()
+            page.keyboard.press("Tab")
+            for btn_id, nav_key in (
+                ("#pr-forge-gitlab-btn", "Shift+Tab"),
+                ("#pr-forge-github-btn", None),
+            ):
+                focus_state = page.evaluate(
+                    """(selector) => {
+                        const toggle = document.querySelector('.pr-forge-toggle');
+                        const btn = document.querySelector(selector);
+                        const toggleStyle = getComputedStyle(toggle);
+                        const btnStyle = getComputedStyle(btn);
+                        return {
+                            isActive: document.activeElement === btn,
+                            matchesFocusVisible: btn.matches(':focus-visible'),
+                            toggleOverflow: toggleStyle.overflow,
+                            outlineStyle: btnStyle.outlineStyle,
+                            outlineWidth: btnStyle.outlineWidth,
+                            zIndex: btnStyle.zIndex,
+                        };
+                    }""",
+                    btn_id,
                 )
-                page.on("pageerror", lambda err: page_errors.append(str(err)))
-
-                page.goto(f"http://127.0.0.1:{port}/index.html#pr-workbench", wait_until="load")
-                self.assertTrue(page.locator("#view-pr-workbench.is-active").is_visible())
-
-                overflow = page.evaluate(
-                    "document.documentElement.scrollWidth > document.documentElement.clientWidth"
+                self.assertTrue(focus_state["isActive"], f"{btn_id} was not focused: {focus_state}")
+                self.assertTrue(
+                    focus_state["matchesFocusVisible"],
+                    f"{btn_id} did not match :focus-visible: {focus_state}",
                 )
-                self.assertFalse(overflow, "PR workbench has horizontal overflow at 1280x800")
+                self.assertEqual(focus_state["toggleOverflow"], "visible", focus_state)
+                self.assertEqual(focus_state["outlineStyle"], "solid", focus_state)
+                self.assertEqual(focus_state["outlineWidth"], "2px", focus_state)
+                self.assertEqual(focus_state["zIndex"], "1", focus_state)
+                if nav_key is not None:
+                    page.keyboard.press(nav_key)
 
-                # Default GitHub PR #1786
-                self.assertIn("PR #1786", page.locator("#pr-detail-title").text_content() or "")
-                self.assertIn(
-                    "ord pr view 1786",
-                    page.locator("#pr-rehearsal-text").text_content() or "",
+            try:
+                from docs.prototypes.pr_workbench_focus_gitlab_checks import (
+                    assert_gitlab_parity_and_comments_focus,
+                    assert_inline_comment_focus_flows,
+                    assert_repo_switch_inline_and_title_edit_focus,
+                    assert_title_edit_focus_flows,
                 )
-                self.assertIn(
-                    "ord pr create --stack --attach-proof --proof .ord/proofs/pcc_8f2a9c41.ocp",
-                    page.locator("#pr-cli-preview").text_content() or "",
-                )
-
-                # Verify shared diffLineStatusLabel helper and PR diff .sr-only labels + aria-hidden signs
-                helper_results = page.evaluate(
-                    """() => ({
-                        add: window.OrdAriaState.diffLineStatusLabel('add'),
-                        del: window.OrdAriaState.diffLineStatusLabel('del'),
-                        ctx: window.OrdAriaState.diffLineStatusLabel('ctx'),
-                        meta: window.OrdAriaState.diffLineStatusLabel('meta'),
-                        hunk: window.OrdAriaState.diffLineStatusLabel('hunk'),
-                    })"""
-                )
-                self.assertEqual(
-                    helper_results,
-                    {"add": "Added line ", "del": "Removed line ", "ctx": "", "meta": "", "hunk": ""},
-                )
-
-                pr_add_rows = page.locator("#pr-diff-lines .pr-diff-line.is-add")
-                pr_del_rows = page.locator("#pr-diff-lines .pr-diff-line.is-del")
-                pr_ctx_rows = page.locator("#pr-diff-lines .pr-diff-line:not(.is-add):not(.is-del)")
-                self.assertGreater(pr_add_rows.count(), 0, "Expected at least one added PR diff row")
-                self.assertGreater(pr_del_rows.count(), 0, "Expected at least one removed PR diff row")
-                self.assertGreater(pr_ctx_rows.count(), 0, "Expected at least one context PR diff row")
-
-                pr_add_sr = page.locator("#pr-diff-lines .pr-diff-line.is-add .sr-only").all_text_contents()
-                self.assertEqual(len(pr_add_sr), pr_add_rows.count())
-                self.assertTrue(all(label == "Added line " for label in pr_add_sr), pr_add_sr)
-
-                pr_del_sr = page.locator("#pr-diff-lines .pr-diff-line.is-del .sr-only").all_text_contents()
-                self.assertEqual(len(pr_del_sr), pr_del_rows.count())
-                self.assertTrue(all(label == "Removed line " for label in pr_del_sr), pr_del_sr)
-
-                self.assertEqual(
-                    page.locator("#pr-diff-lines .pr-diff-line:not(.is-add):not(.is-del) .sr-only").count(),
-                    0,
-                    "Context PR diff rows must omit .sr-only labels",
-                )
-
-                pr_signs_missing_aria_hidden = page.evaluate(
-                    """() => {
-                        const signs = Array.from(document.querySelectorAll('#pr-diff-lines .pr-diff-sign'));
-                        return signs.filter(el => el.getAttribute('aria-hidden') !== 'true').length;
-                    }"""
-                )
-                self.assertGreater(page.locator("#pr-diff-lines .pr-diff-sign").count(), 0)
-                self.assertEqual(
-                    pr_signs_missing_aria_hidden,
-                    0,
-                    f"Expected all .pr-diff-sign elements to have aria-hidden='true', missing on {pr_signs_missing_aria_hidden}",
-                )
-
-                # Toggle --draft updates CLI preview and emits ordinality.cli.v1 envelopes
-                page.locator("#pr-opt-draft").check()
-                self.assertIn("--draft", page.locator("#pr-cli-preview").text_content() or "")
-                page.locator("#pr-run-cmd-btn").click()
-                out_text = page.locator("#pr-cli-output-pre").text_content() or ""
-                self.assertIn('"schema": "ordinality.cli.v1"', out_text); self.assertIn('"draft": true', out_text)
-                # Approve PR #1786 and re-run rehearsal (pr view envelope with rehearsal payload)
-                page.locator("#pr-approve-btn").click()
-                approve_out = page.locator("#pr-cli-output-pre").text_content() or ""
-                self.assertIn('"schema": "ordinality.cli.v1"', approve_out); self.assertIn('"review_state": "approved"', approve_out)
-                page.locator("#pr-rehearse-btn").click()
-                self.assertIn("ord pr view 1786", page.locator("#pr-cli-output-cmd").text_content() or "")
-                rehearse_out = page.locator("#pr-cli-output-pre").text_content() or ""
-                self.assertIn('"command": "pr view"', rehearse_out); self.assertIn('"rehearsal":', rehearse_out)
-
-                # Keyboard focus visibility on forge toggle buttons (WCAG 2.2 SC 2.4.7)
-                page.locator("#pr-forge-github-btn").focus()
-                page.keyboard.press("Tab")
-                for btn_id, nav_key in (
-                    ("#pr-forge-gitlab-btn", "Shift+Tab"),
-                    ("#pr-forge-github-btn", None),
-                ):
-                    focus_state = page.evaluate(
-                        """(selector) => {
-                            const toggle = document.querySelector('.pr-forge-toggle');
-                            const btn = document.querySelector(selector);
-                            const toggleStyle = getComputedStyle(toggle);
-                            const btnStyle = getComputedStyle(btn);
-                            return {
-                                isActive: document.activeElement === btn,
-                                matchesFocusVisible: btn.matches(':focus-visible'),
-                                toggleOverflow: toggleStyle.overflow,
-                                outlineStyle: btnStyle.outlineStyle,
-                                outlineWidth: btnStyle.outlineWidth,
-                                zIndex: btnStyle.zIndex,
-                            };
-                        }""",
-                        btn_id,
-                    )
-                    self.assertTrue(focus_state["isActive"], f"{btn_id} was not focused: {focus_state}")
-                    self.assertTrue(
-                        focus_state["matchesFocusVisible"],
-                        f"{btn_id} did not match :focus-visible: {focus_state}",
-                    )
-                    self.assertEqual(focus_state["toggleOverflow"], "visible", focus_state)
-                    self.assertEqual(focus_state["outlineStyle"], "solid", focus_state)
-                    self.assertEqual(focus_state["outlineWidth"], "2px", focus_state)
-                    self.assertEqual(focus_state["zIndex"], "1", focus_state)
-                    if nav_key is not None:
-                        page.keyboard.press(nav_key)
-
-                try:
-                    from docs.prototypes.pr_workbench_focus_gitlab_checks import (
-                        assert_gitlab_parity_and_comments_focus,
-                        assert_inline_comment_focus_flows,
-                        assert_repo_switch_inline_and_title_edit_focus,
-                        assert_title_edit_focus_flows,
-                    )
-                except ModuleNotFoundError:
-                    from pr_workbench_focus_gitlab_checks import (
-                        assert_gitlab_parity_and_comments_focus,
-                        assert_inline_comment_focus_flows,
-                        assert_repo_switch_inline_and_title_edit_focus,
-                        assert_title_edit_focus_flows,
-                    )
-
-                assert_gitlab_parity_and_comments_focus(self, page)
-
-                # Select MR !411 and preview merge (must remain read-only, not marked merged)
-                page.locator('.pr-list-item[data-pr-number="411"]').click()
-                self.assertIn("MR !411", page.locator("#pr-detail-title").text_content() or "")
-                page.locator("#pr-merge-btn").click()
-                self.assertIn("ord pr merge 411", page.locator("#pr-cli-output-cmd").text_content() or "")
-                self.assertIn('"objects_written": 0', page.locator("#pr-cli-output-pre").text_content() or "")
-                self.assertNotIn(
-                    "merged",
-                    (page.locator('.pr-list-item[data-pr-number="411"]').text_content() or "").lower(),
+            except ModuleNotFoundError:
+                from pr_workbench_focus_gitlab_checks import (
+                    assert_gitlab_parity_and_comments_focus,
+                    assert_inline_comment_focus_flows,
+                    assert_repo_switch_inline_and_title_edit_focus,
+                    assert_title_edit_focus_flows,
                 )
 
-                # Switch shell repository to my-team/core-sdk@main and verify PR store updates
-                assert_repo_switch_inline_and_title_edit_focus(self, page)
-                self.assertIn("PR #204", page.locator("#pr-detail-title").text_content() or "")
-                self.assertIn("src/stream/parser.rs", page.locator("#pr-diff-file").text_content() or "")
-                self.assertIn("parse_proof_stream", page.locator("#pr-diff-hunk").text_content() or "")
-                self.assertIn("pcc_3b7e2a19.ocp", page.locator("#pr-cli-preview").text_content() or "")
-                self.assertIn("#204", page.locator("#pr-list-container").text_content() or "")
+            assert_gitlab_parity_and_comments_focus(self, page)
 
-                # Switch shell repository to my-team/app-repo@feat/auth-v2 and verify distinct data
-                page.locator("#repo-selector").select_option("my-team/app-repo@feat/auth-v2")
-                self.assertIn("PR #1804", page.locator("#pr-detail-title").text_content() or "")
-                self.assertIn("src/auth/pkce.rs", page.locator("#pr-diff-file").text_content() or "")
-                self.assertIn("1 failed", page.locator("#pr-checks-btn").text_content() or "")
+            # Select MR !411 and preview merge (must remain read-only, not marked merged)
+            page.locator('.pr-list-item[data-pr-number="411"]').click()
+            self.assertIn("MR !411", page.locator("#pr-detail-title").text_content() or "")
+            page.locator("#pr-merge-btn").click()
+            self.assertIn("ord pr merge 411", page.locator("#pr-cli-output-cmd").text_content() or "")
+            self.assertIn('"objects_written": 0', page.locator("#pr-cli-output-pre").text_content() or "")
+            self.assertNotIn(
+                "merged",
+                (page.locator('.pr-list-item[data-pr-number="411"]').text_content() or "").lower(),
+            )
 
-                # Switch back to my-team/core-sdk@main and exercise inline diff comment composer focus restoration
-                page.locator("#repo-selector").select_option("my-team/core-sdk@main")
-                assert_inline_comment_focus_flows(self, page)
-                self.assertIn(
-                    "Verify slice bounds on empty chunk",
-                    page.locator("#pr-diff-lines .pr-inline-thread").text_content() or "",
-                )
-                self.assertIn(
-                    "ord pr review 204 --comment",
-                    page.locator("#pr-cli-output-pre").text_content() or "",
-                )
+            # Switch shell repository to my-team/core-sdk@main and verify PR store updates
+            assert_repo_switch_inline_and_title_edit_focus(self, page)
+            self.assertIn("PR #204", page.locator("#pr-detail-title").text_content() or "")
+            self.assertIn("src/stream/parser.rs", page.locator("#pr-diff-file").text_content() or "")
+            self.assertIn("parse_proof_stream", page.locator("#pr-diff-hunk").text_content() or "")
+            self.assertIn("pcc_3b7e2a19.ocp", page.locator("#pr-cli-preview").text_content() or "")
+            self.assertIn("#204", page.locator("#pr-list-container").text_content() or "")
 
-                # Exercise CI checks (checks + check --stack) and lifecycle actions
-                page.locator("#pr-checks-btn").click()
-                self.assertIn("ord pr checks 204", page.locator("#pr-cli-output-pre").text_content() or "")
-                page.locator("#pr-check-stack-btn").click()
-                self.assertIn("ord pr check --stack", page.locator("#pr-cli-output-pre").text_content() or "")
-                page.locator("#pr-sync-btn").click()
-                self.assertIn("ord pr sync --dry-run", page.locator("#pr-cli-output-pre").text_content() or "")
-                page.locator("#pr-checkout-btn").click()
-                self.assertIn("ord pr checkout 204", page.locator("#pr-cli-output-pre").text_content() or "")
-                assert_title_edit_focus_flows(self, page)
-                self.assertIn("Zero-copy proof stream parser v2", page.locator("#pr-detail-title").text_content() or "")
-                self.assertIn("ord pr edit 204", page.locator("#pr-cli-output-pre").text_content() or "")
-                page.locator("#pr-close-reopen-btn").click()
-                self.assertIn("ord pr close 204", page.locator("#pr-cli-output-pre").text_content() or "")
-                self.assertEqual((page.locator("#pr-close-reopen-btn").text_content() or "").strip(), "Reopen")
-                page.locator("#pr-close-reopen-btn").click()
-                self.assertIn("ord pr reopen 204", page.locator("#pr-cli-output-pre").text_content() or "")
-                page.locator("#pr-ready-btn").click()
-                self.assertIn("ord pr ready 204 --undo", page.locator("#pr-cli-output-pre").text_content() or "")
-                self.assertEqual((page.locator("#pr-ready-btn").text_content() or "").strip(), "Mark Ready")
-                page.locator("#pr-ready-btn").click()
-                self.assertIn("ord pr ready 204 --dry-run", page.locator("#pr-cli-output-pre").text_content() or "")
-                page.locator("#pr-raw-diff-btn").click()
-                self.assertIn("ord pr diff 204", page.locator("#pr-cli-output-pre").text_content() or "")
-                page.locator("#pr-status-btn").click()
-                self.assertIn("ord pr status", page.locator("#pr-cli-output-pre").text_content() or "")
+            # Switch shell repository to my-team/app-repo@feat/auth-v2 and verify distinct data
+            page.locator("#repo-selector").select_option("my-team/app-repo@feat/auth-v2")
+            self.assertIn("PR #1804", page.locator("#pr-detail-title").text_content() or "")
+            self.assertIn("src/auth/pkce.rs", page.locator("#pr-diff-file").text_content() or "")
+            self.assertIn("1 failed", page.locator("#pr-checks-btn").text_content() or "")
 
-                overflow_after = page.evaluate(
-                    "document.documentElement.scrollWidth > document.documentElement.clientWidth"
-                )
-                self.assertFalse(overflow_after, "PR workbench has horizontal overflow after interactions")
+            # Switch back to my-team/core-sdk@main and exercise inline diff comment composer focus restoration
+            page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+            assert_inline_comment_focus_flows(self, page)
+            self.assertIn(
+                "Verify slice bounds on empty chunk",
+                page.locator("#pr-diff-lines .pr-inline-thread").text_content() or "",
+            )
+            self.assertIn(
+                "ord pr review 204 --comment",
+                page.locator("#pr-cli-output-pre").text_content() or "",
+            )
 
-                browser.close()
+            # Exercise CI checks (checks + check --stack) and lifecycle actions
+            page.locator("#pr-checks-btn").click()
+            self.assertIn("ord pr checks 204", page.locator("#pr-cli-output-pre").text_content() or "")
+            page.locator("#pr-check-stack-btn").click()
+            self.assertIn("ord pr check --stack", page.locator("#pr-cli-output-pre").text_content() or "")
+            page.locator("#pr-sync-btn").click()
+            self.assertIn("ord pr sync --dry-run", page.locator("#pr-cli-output-pre").text_content() or "")
+            page.locator("#pr-checkout-btn").click()
+            self.assertIn("ord pr checkout 204", page.locator("#pr-cli-output-pre").text_content() or "")
+            assert_title_edit_focus_flows(self, page)
+            self.assertIn("Zero-copy proof stream parser v2", page.locator("#pr-detail-title").text_content() or "")
+            self.assertIn("ord pr edit 204", page.locator("#pr-cli-output-pre").text_content() or "")
+            page.locator("#pr-close-reopen-btn").click()
+            self.assertIn("ord pr close 204", page.locator("#pr-cli-output-pre").text_content() or "")
+            self.assertEqual((page.locator("#pr-close-reopen-btn").text_content() or "").strip(), "Reopen")
+            page.locator("#pr-close-reopen-btn").click()
+            self.assertIn("ord pr reopen 204", page.locator("#pr-cli-output-pre").text_content() or "")
+            page.locator("#pr-ready-btn").click()
+            self.assertIn("ord pr ready 204 --undo", page.locator("#pr-cli-output-pre").text_content() or "")
+            self.assertEqual((page.locator("#pr-ready-btn").text_content() or "").strip(), "Mark Ready")
+            page.locator("#pr-ready-btn").click()
+            self.assertIn("ord pr ready 204 --dry-run", page.locator("#pr-cli-output-pre").text_content() or "")
+            page.locator("#pr-raw-diff-btn").click()
+            self.assertIn("ord pr diff 204", page.locator("#pr-cli-output-pre").text_content() or "")
+            page.locator("#pr-status-btn").click()
+            self.assertIn("ord pr status", page.locator("#pr-cli-output-pre").text_content() or "")
+
+            overflow_after = page.evaluate(
+                "document.documentElement.scrollWidth > document.documentElement.clientWidth"
+            )
+            self.assertFalse(overflow_after, "PR workbench has horizontal overflow after interactions")
+
 
         self.assertEqual(console_errors, [])
         self.assertEqual(page_errors, [])
 
     def test_pr_workbench_cli_output_keyboard_focus_and_scroll_playwright(self) -> None:
-        try:
-            from playwright.sync_api import sync_playwright
-        except ImportError:
-            self.skipTest("playwright not installed")
+        for width, height in ((1280, 800), (320, 640)):
+            with self._open_page(width=width, height=height) as (port, page, console_errors, page_errors):
 
-        console_errors: list[str] = []
-        page_errors: list[str] = []
+                page.goto(f"http://127.0.0.1:{port}/index.html#pr-workbench", wait_until="load")
+                self.assertTrue(page.locator("#view-pr-workbench.is-active").is_visible())
 
-        with serve_prototypes(PROTOTYPES_DIR) as port:
-            with sync_playwright() as p:
-                browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
-                for width, height in ((1280, 800), (320, 640)):
-                    page = browser.new_page(viewport={"width": width, "height": height})
-                    page.on(
-                        "console",
-                        lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
-                    )
-                    page.on("pageerror", lambda err: page_errors.append(str(err)))
+                pre = page.locator("#pr-cli-output-pre")
+                self.assertEqual(pre.get_attribute("tabindex"), "0")
+                self.assertEqual(pre.get_attribute("role"), "region")
+                aria_label = (pre.get_attribute("aria-label") or "").strip()
+                self.assertTrue(aria_label, "Expected non-empty aria-label on #pr-cli-output-pre")
+                parent_label = (
+                    page.locator(".pr-output-strip").get_attribute("aria-label") or ""
+                ).strip()
+                self.assertNotEqual(
+                    aria_label,
+                    parent_label,
+                    "CLI output log aria-label should be distinct from parent section label",
+                )
+                self.assertIn("wb-2d-scroll", (pre.get_attribute("class") or "").split())
 
-                    page.goto(f"http://127.0.0.1:{port}/index.html#pr-workbench", wait_until="load")
-                    self.assertTrue(page.locator("#view-pr-workbench.is-active").is_visible())
+                # Run a command to ensure realistic CLI output, then Tab from Run Command into the log.
+                page.locator("#pr-run-cmd-btn").click()
+                page.locator("#pr-run-cmd-btn").focus()
+                page.keyboard.press("Tab")
 
-                    pre = page.locator("#pr-cli-output-pre")
-                    self.assertEqual(pre.get_attribute("tabindex"), "0")
-                    self.assertEqual(pre.get_attribute("role"), "region")
-                    aria_label = (pre.get_attribute("aria-label") or "").strip()
-                    self.assertTrue(aria_label, "Expected non-empty aria-label on #pr-cli-output-pre")
-                    parent_label = (
-                        page.locator(".pr-output-strip").get_attribute("aria-label") or ""
-                    ).strip()
-                    self.assertNotEqual(
-                        aria_label,
-                        parent_label,
-                        "CLI output log aria-label should be distinct from parent section label",
-                    )
-                    self.assertIn("wb-2d-scroll", (pre.get_attribute("class") or "").split())
+                focus_state = page.evaluate(
+                    """() => {
+                        const el = document.getElementById('pr-cli-output-pre');
+                        const cs = getComputedStyle(el);
+                        return {
+                            activeId: document.activeElement ? document.activeElement.id : null,
+                            focusVisible: el.matches(':focus-visible'),
+                            outlineStyle: cs.outlineStyle,
+                            outlineOffset: cs.outlineOffset,
+                            scrollHeight: el.scrollHeight,
+                            clientHeight: el.clientHeight,
+                            scrollWidth: el.scrollWidth,
+                            clientWidth: el.clientWidth,
+                        };
+                    }"""
+                )
+                self.assertEqual(
+                    focus_state["activeId"],
+                    "pr-cli-output-pre",
+                    f"Expected Tab from #pr-run-cmd-btn to focus #pr-cli-output-pre at {width}x{height}",
+                )
+                self.assertTrue(
+                    focus_state["focusVisible"],
+                    f"Expected :focus-visible on #pr-cli-output-pre at {width}x{height}",
+                )
+                self.assertNotEqual(focus_state["outlineStyle"], "none")
+                self.assertEqual(focus_state["outlineOffset"], "-2px")
 
-                    # Run a command to ensure realistic CLI output, then Tab from Run Command into the log.
-                    page.locator("#pr-run-cmd-btn").click()
-                    page.locator("#pr-run-cmd-btn").focus()
-                    page.keyboard.press("Tab")
+                # Verify vertical keyboard scrolling via ArrowDown.
+                self.assertGreater(
+                    focus_state["scrollHeight"],
+                    focus_state["clientHeight"],
+                    f"Expected vertical overflow on #pr-cli-output-pre at {width}x{height}",
+                )
+                page.keyboard.press("ArrowDown")
+                page.wait_for_function(
+                    "document.getElementById('pr-cli-output-pre').scrollTop > 0",
+                    timeout=2000,
+                )
+                scroll_top = page.evaluate(
+                    "document.getElementById('pr-cli-output-pre').scrollTop"
+                )
+                self.assertGreater(
+                    scroll_top,
+                    0,
+                    f"Expected ArrowDown to scroll #pr-cli-output-pre vertically at {width}x{height}",
+                )
 
-                    focus_state = page.evaluate(
+                # Verify horizontal keyboard scrolling via ArrowRight.
+                # On 320x640 default output overflows horizontally; on 1280x800 ensure a wide line if needed.
+                if focus_state["scrollWidth"] <= focus_state["clientWidth"]:
+                    page.evaluate(
                         """() => {
                             const el = document.getElementById('pr-cli-output-pre');
-                            const cs = getComputedStyle(el);
-                            return {
-                                activeId: document.activeElement ? document.activeElement.id : null,
-                                focusVisible: el.matches(':focus-visible'),
-                                outlineStyle: cs.outlineStyle,
-                                outlineOffset: cs.outlineOffset,
-                                scrollHeight: el.scrollHeight,
-                                clientHeight: el.clientHeight,
-                                scrollWidth: el.scrollWidth,
-                                clientWidth: el.clientWidth,
-                            };
+                            el.textContent += '\\n' + 'proof_bundle_digest=' + 'a'.repeat(240);
                         }"""
                     )
-                    self.assertEqual(
-                        focus_state["activeId"],
-                        "pr-cli-output-pre",
-                        f"Expected Tab from #pr-run-cmd-btn to focus #pr-cli-output-pre at {width}x{height}",
-                    )
-                    self.assertTrue(
-                        focus_state["focusVisible"],
-                        f"Expected :focus-visible on #pr-cli-output-pre at {width}x{height}",
-                    )
-                    self.assertNotEqual(focus_state["outlineStyle"], "none")
-                    self.assertEqual(focus_state["outlineOffset"], "-2px")
+                self.assertGreater(
+                    page.evaluate("document.getElementById('pr-cli-output-pre').scrollWidth"),
+                    page.evaluate("document.getElementById('pr-cli-output-pre').clientWidth"),
+                    f"Expected horizontal overflow on #pr-cli-output-pre at {width}x{height}",
+                )
+                page.keyboard.press("ArrowRight")
+                page.wait_for_function(
+                    "document.getElementById('pr-cli-output-pre').scrollLeft > 0",
+                    timeout=2000,
+                )
+                scroll_left = page.evaluate(
+                    "document.getElementById('pr-cli-output-pre').scrollLeft"
+                )
+                self.assertGreater(
+                    scroll_left,
+                    0,
+                    f"Expected ArrowRight to scroll #pr-cli-output-pre horizontally at {width}x{height}",
+                )
 
-                    # Verify vertical keyboard scrolling via ArrowDown.
-                    self.assertGreater(
-                        focus_state["scrollHeight"],
-                        focus_state["clientHeight"],
-                        f"Expected vertical overflow on #pr-cli-output-pre at {width}x{height}",
-                    )
-                    page.keyboard.press("ArrowDown")
-                    page.wait_for_function(
-                        "document.getElementById('pr-cli-output-pre').scrollTop > 0",
-                        timeout=2000,
-                    )
-                    scroll_top = page.evaluate(
-                        "document.getElementById('pr-cli-output-pre').scrollTop"
-                    )
-                    self.assertGreater(
-                        scroll_top,
-                        0,
-                        f"Expected ArrowDown to scroll #pr-cli-output-pre vertically at {width}x{height}",
-                    )
-
-                    # Verify horizontal keyboard scrolling via ArrowRight.
-                    # On 320x640 default output overflows horizontally; on 1280x800 ensure a wide line if needed.
-                    if focus_state["scrollWidth"] <= focus_state["clientWidth"]:
-                        page.evaluate(
-                            """() => {
-                                const el = document.getElementById('pr-cli-output-pre');
-                                el.textContent += '\\n' + 'proof_bundle_digest=' + 'a'.repeat(240);
-                            }"""
-                        )
-                    self.assertGreater(
-                        page.evaluate("document.getElementById('pr-cli-output-pre').scrollWidth"),
-                        page.evaluate("document.getElementById('pr-cli-output-pre').clientWidth"),
-                        f"Expected horizontal overflow on #pr-cli-output-pre at {width}x{height}",
-                    )
-                    page.keyboard.press("ArrowRight")
-                    page.wait_for_function(
-                        "document.getElementById('pr-cli-output-pre').scrollLeft > 0",
-                        timeout=2000,
-                    )
-                    scroll_left = page.evaluate(
-                        "document.getElementById('pr-cli-output-pre').scrollLeft"
-                    )
-                    self.assertGreater(
-                        scroll_left,
-                        0,
-                        f"Expected ArrowRight to scroll #pr-cli-output-pre horizontally at {width}x{height}",
-                    )
-
-                    page.close()
-                browser.close()
-
-        self.assertEqual(console_errors, [])
-        self.assertEqual(page_errors, [])
+            self.assertEqual(console_errors, [])
+            self.assertEqual(page_errors, [])
 
     def test_working_copy_inline_history_and_repo_doctor_drawer_playwright(self) -> None:
-        try:
-            from playwright.sync_api import sync_playwright
-        except ImportError:
-            self.skipTest("playwright not installed")
+        with self._open_page(width=1280, height=800) as (port, page, console_errors, page_errors):
 
-        console_errors: list[str] = []
-        page_errors: list[str] = []
+            page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+            self.assertTrue(page.locator("#view-working-copy.is-active").is_visible())
 
-        with serve_prototypes(PROTOTYPES_DIR) as port:
-            with sync_playwright() as p:
-                browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
-                page = browser.new_page(viewport={"width": 1280, "height": 800})
-                page.on(
-                    "console",
-                    lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
-                )
-                page.on("pageerror", lambda err: page_errors.append(str(err)))
+            # 1. ord absorb --dry-run renders target revision badge and pqvcs/absorb/v1 JSON
+            page.locator("#btn-absorb-dry-run").click()
+            badge_text = page.locator(".hunk-absorb-target").first.text_content() or ""
+            self.assertIn("-> #4090 .git Sync", badge_text)
+            absorb_out = page.locator("#command-output-pre").text_content() or ""
+            self.assertIn('"schema": "pqvcs/absorb/v1"', absorb_out)
+            self.assertIn('"dry_run": true', absorb_out)
+            self.assertEqual(page.locator("#cmd-status-code").text_content(), "exit 0")
 
-                page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
-                self.assertTrue(page.locator("#view-working-copy.is-active").is_visible())
+            # 2. ord rebase updates SVG preview edge and command output strip
+            page.locator("#btn-graph-rebase").click()
+            self.assertTrue(page.locator("#rebase-preview-edge").count() == 1)
+            rebase_out = page.locator("#command-output-pre").text_content() or ""
+            self.assertIn("pqvcs/rebase/v1", rebase_out)
+            self.assertIn("#4092", rebase_out)
 
-                # 1. ord absorb --dry-run renders target revision badge and pqvcs/absorb/v1 JSON
-                page.locator("#btn-absorb-dry-run").click()
-                badge_text = page.locator(".hunk-absorb-target").first.text_content() or ""
-                self.assertIn("-> #4090 .git Sync", badge_text)
-                absorb_out = page.locator("#command-output-pre").text_content() or ""
-                self.assertIn('"schema": "pqvcs/absorb/v1"', absorb_out)
-                self.assertIn('"dry_run": true', absorb_out)
-                self.assertEqual(page.locator("#cmd-status-code").text_content(), "exit 0")
+            # 3. ord range-diff highlights predecessor edge and prints inter-diff summary
+            page.locator("#btn-graph-range-diff").click()
+            self.assertTrue(page.locator("#range-diff-edge").count() == 1)
+            rd_out = page.locator("#command-output-pre").text_content() or ""
+            self.assertIn("match_method: change_id", rd_out)
+            self.assertIn("ord range-diff -r ord-change-4091 --stat", rd_out)
 
-                # 2. ord rebase updates SVG preview edge and command output strip
-                page.locator("#btn-graph-rebase").click()
-                self.assertTrue(page.locator("#rebase-preview-edge").count() == 1)
-                rebase_out = page.locator("#command-output-pre").text_content() or ""
-                self.assertIn("pqvcs/rebase/v1", rebase_out)
-                self.assertIn("#4092", rebase_out)
+            # 4. Repo Doctor drawer: open, check strict, dry-run fix, apply fix, verify zero overflow
+            page.locator("#toggle-doctor-btn").click()
+            self.assertTrue(page.locator("#repo-doctor-drawer.is-open").is_visible())
+            self.assertEqual(
+                page.locator("#toggle-doctor-btn").get_attribute("aria-expanded"), "true"
+            )
+            overflow = page.evaluate(
+                "document.documentElement.scrollWidth > document.documentElement.clientWidth"
+            )
+            self.assertFalse(overflow, "Working Copy with Repo Doctor drawer overflows at 1280x800")
 
-                # 3. ord range-diff highlights predecessor edge and prints inter-diff summary
-                page.locator("#btn-graph-range-diff").click()
-                self.assertTrue(page.locator("#range-diff-edge").count() == 1)
-                rd_out = page.locator("#command-output-pre").text_content() or ""
-                self.assertIn("match_method: change_id", rd_out)
-                self.assertIn("ord range-diff -r ord-change-4091 --stat", rd_out)
+            lock_row = page.locator('.doctor-check-row[data-check-id="stale-op-lock"]')
+            self.assertEqual(lock_row.get_attribute("data-check-status"), "warn")
 
-                # 4. Repo Doctor drawer: open, check strict, dry-run fix, apply fix, verify zero overflow
-                page.locator("#toggle-doctor-btn").click()
-                self.assertTrue(page.locator("#repo-doctor-drawer.is-open").is_visible())
-                self.assertEqual(
-                    page.locator("#toggle-doctor-btn").get_attribute("aria-expanded"), "true"
-                )
-                overflow = page.evaluate(
-                    "document.documentElement.scrollWidth > document.documentElement.clientWidth"
-                )
-                self.assertFalse(overflow, "Working Copy with Repo Doctor drawer overflows at 1280x800")
+            page.locator("#doctor-strict-btn").click()
+            self.assertEqual(page.locator("#doctor-exit-code").text_content(), "exit 1")
 
-                lock_row = page.locator('.doctor-check-row[data-check-id="stale-op-lock"]')
-                self.assertEqual(lock_row.get_attribute("data-check-status"), "warn")
+            page.locator("#doctor-fix-dry-run-btn").click()
+            self.assertEqual(page.locator("#doctor-exit-code").text_content(), "exit 0")
+            self.assertIn(
+                "Planned fix: remove stale .ord/op.lock",
+                page.locator("#doctor-preview-box").text_content() or "",
+            )
+            self.assertEqual(lock_row.get_attribute("data-check-status"), "warn")
 
-                page.locator("#doctor-strict-btn").click()
-                self.assertEqual(page.locator("#doctor-exit-code").text_content(), "exit 1")
+            page.locator("#doctor-fix-yes-btn").click()
+            self.assertEqual(lock_row.get_attribute("data-check-status"), "ok")
+            self.assertIn(
+                '"healthy": true',
+                page.locator("#doctor-preview-box").text_content() or "",
+            )
 
-                page.locator("#doctor-fix-dry-run-btn").click()
-                self.assertEqual(page.locator("#doctor-exit-code").text_content(), "exit 0")
-                self.assertIn(
-                    "Planned fix: remove stale .ord/op.lock",
-                    page.locator("#doctor-preview-box").text_content() or "",
-                )
-                self.assertEqual(lock_row.get_attribute("data-check-status"), "warn")
+            page.locator("#doctor-strict-btn").click()
+            self.assertEqual(page.locator("#doctor-exit-code").text_content(), "exit 0")
 
-                page.locator("#doctor-fix-yes-btn").click()
-                self.assertEqual(lock_row.get_attribute("data-check-status"), "ok")
-                self.assertIn(
-                    '"healthy": true',
-                    page.locator("#doctor-preview-box").text_content() or "",
-                )
+            # Escape closes drawer and restores aria-expanded=false
+            page.keyboard.press("Escape")
+            self.assertEqual(
+                page.locator("#toggle-doctor-btn").get_attribute("aria-expanded"), "false"
+            )
 
-                page.locator("#doctor-strict-btn").click()
-                self.assertEqual(page.locator("#doctor-exit-code").text_content(), "exit 0")
-
-                # Escape closes drawer and restores aria-expanded=false
-                page.keyboard.press("Escape")
-                self.assertEqual(
-                    page.locator("#toggle-doctor-btn").get_attribute("aria-expanded"), "false"
-                )
-
-                browser.close()
 
         self.assertEqual(console_errors, [])
         self.assertEqual(page_errors, [])
 
     def test_pr_workbench_repo_sync_dry_run_and_cli_replay_playwright(self) -> None:
-        try:
-            from playwright.sync_api import sync_playwright
-        except ImportError:
-            self.skipTest("playwright not installed")
+        with self._open_page(width=1280, height=800) as (port, page, console_errors, page_errors):
 
-        console_errors: list[str] = []
-        page_errors: list[str] = []
-
-        with serve_prototypes(PROTOTYPES_DIR) as port:
-            with sync_playwright() as p:
-                browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
-                page = browser.new_page(viewport={"width": 1280, "height": 800})
-                page.on(
-                    "console",
-                    lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+            # 1. Hash-route startup with non-default repo initializes PR workbench without drift
+            page.goto(
+                f"http://127.0.0.1:{port}/index.html#pr-workbench?repo=my-team/core-sdk@main",
+                wait_until="load",
+            )
+            self.assertTrue(page.locator("#view-pr-workbench.is-active").is_visible())
+            self.assertEqual(page.evaluate("window.OrdAppBridge.getRepoId()"), "my-team/core-sdk@main")
+            self.assertEqual(page.evaluate("window.OrdPrWorkbench.getRepository()"), "my-team/core-sdk@main")
+            self.assertTrue(
+                page.evaluate(
+                    "Boolean(window.ORD_PR_FIXTURES_BY_REPO && window.ORD_PR_FIXTURES_BY_REPO['my-team/core-sdk@main'])"
                 )
-                page.on("pageerror", lambda err: page_errors.append(str(err)))
+            )
+            self.assertIn("PR #204", page.locator("#pr-detail-title").text_content() or "")
 
-                # 1. Hash-route startup with non-default repo initializes PR workbench without drift
-                page.goto(
-                    f"http://127.0.0.1:{port}/index.html#pr-workbench?repo=my-team/core-sdk@main",
-                    wait_until="load",
-                )
-                self.assertTrue(page.locator("#view-pr-workbench.is-active").is_visible())
-                self.assertEqual(page.evaluate("window.OrdAppBridge.getRepoId()"), "my-team/core-sdk@main")
-                self.assertEqual(page.evaluate("window.OrdPrWorkbench.getRepository()"), "my-team/core-sdk@main")
-                self.assertTrue(
-                    page.evaluate(
-                        "Boolean(window.ORD_PR_FIXTURES_BY_REPO && window.ORD_PR_FIXTURES_BY_REPO['my-team/core-sdk@main'])"
-                    )
-                )
-                self.assertIn("PR #204", page.locator("#pr-detail-title").text_content() or "")
+            # 2. Draft PR fallback proof path uses active repo fixture instead of app-repo default
+            page.locator('.pr-list-item[data-pr-number="199"]').click()
+            self.assertIn("pcc_3b7e2a19.ocp", page.locator("#pr-cli-preview").text_content() or "")
+            self.assertNotIn("pcc_8f2a9c41.ocp", page.locator("#pr-cli-preview").text_content() or "")
+            self.assertIn("pcc_3b7e2a19.ocp", page.locator("#pr-attach-proof-label").text_content() or "")
 
-                # 2. Draft PR fallback proof path uses active repo fixture instead of app-repo default
-                page.locator('.pr-list-item[data-pr-number="199"]').click()
-                self.assertIn("pcc_3b7e2a19.ocp", page.locator("#pr-cli-preview").text_content() or "")
-                self.assertNotIn("pcc_8f2a9c41.ocp", page.locator("#pr-cli-preview").text_content() or "")
-                self.assertIn("pcc_3b7e2a19.ocp", page.locator("#pr-attach-proof-label").text_content() or "")
+            page.locator("#repo-selector").select_option("my-team/app-repo@feat/auth-v2")
+            page.locator('.pr-list-item[data-pr-number="1801"]').click()
+            self.assertIn("pcc_5103f0a1.ocp", page.locator("#pr-cli-preview").text_content() or "")
+            self.assertNotIn("pcc_8f2a9c41.ocp", page.locator("#pr-cli-preview").text_content() or "")
 
-                page.locator("#repo-selector").select_option("my-team/app-repo@feat/auth-v2")
-                page.locator('.pr-list-item[data-pr-number="1801"]').click()
-                self.assertIn("pcc_5103f0a1.ocp", page.locator("#pr-cli-preview").text_content() or "")
-                self.assertNotIn("pcc_8f2a9c41.ocp", page.locator("#pr-cli-preview").text_content() or "")
+            # 3. Switch back to core-sdk, log PR + rehearse + clone + pull commands, verify dry-run merge stays unmerged
+            page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+            page.locator("#pr-rehearse-btn").click()
+            page.locator("#pr-merge-btn").click()
+            self.assertIn('"action": "merge_dry_run"', page.locator("#pr-cli-output-pre").text_content() or "")
+            self.assertNotIn(
+                "merged",
+                (page.locator('.pr-list-item[data-pr-number="204"]').text_content() or "").lower(),
+            )
 
-                # 3. Switch back to core-sdk, log PR + rehearse + clone + pull commands, verify dry-run merge stays unmerged
-                page.locator("#repo-selector").select_option("my-team/core-sdk@main")
-                page.locator("#pr-rehearse-btn").click()
-                page.locator("#pr-merge-btn").click()
-                self.assertIn('"action": "merge_dry_run"', page.locator("#pr-cli-output-pre").text_content() or "")
-                self.assertNotIn(
-                    "merged",
-                    (page.locator('.pr-list-item[data-pr-number="204"]').text_content() or "").lower(),
-                )
+            page.locator('.nav-tab[data-view="git-bridge"]').click()
+            page.locator("#preview-clone-btn").click()
+            page.locator("#preview-pull-btn").click()
 
-                page.locator('.nav-tab[data-view="git-bridge"]').click()
-                page.locator("#preview-clone-btn").click()
-                page.locator("#preview-pull-btn").click()
+            # 4. Open CLI drawer and Replay logged pr, rehearse, clone, and pull entries
+            page.locator("#toggle-cli-btn").click()
+            self.assertTrue(page.locator("#cli-drawer.is-open").is_visible())
 
-                # 4. Open CLI drawer and Replay logged pr, rehearse, clone, and pull entries
-                page.locator("#toggle-cli-btn").click()
-                self.assertTrue(page.locator("#cli-drawer.is-open").is_visible())
-
-                for cmd_str, expected_out in [
-                    ("ord pr merge 204 --dry-run", '"action": "merge_dry_run"'),
-                    ("ord pr view 204", '"rehearsal":'),
-                    (
-                        "ord clone https://github.com/my-team/core-sdk.git",
-                        "Planned colocated clone: https://github.com/my-team/core-sdk.git -> ./core-sdk",
-                    ),
-                    ("ord pull --dry-run", "Dry-run pull from origin/main (my-team/core-sdk)"),
-                ]:
-                    before_count = page.locator("#cli-log-entries .cli-entry").count()
-                    replay_btn = page.locator(f'.cli-replay-btn[data-cli-cmd="{cmd_str}"]').first
-                    self.assertTrue(replay_btn.is_visible(), f"Missing Replay button for {cmd_str}")
-                    replay_btn.click()
-                    self.assertEqual(
-                        page.locator("#cli-log-entries .cli-entry").count(),
-                        before_count + 1,
-                        f"Replay did not append entry for {cmd_str}",
-                    )
-                    latest_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
-                    self.assertIn(expected_out, latest_out)
-                    self.assertNotIn("Local prototype commands:", latest_out)
-
-                # 5. Inline thread Reply + Resolve/Reopen and CLI drawer replay
-                from docs.prototypes.pr_workbench_focus_gitlab_checks import assert_thread_reply_and_resolve_cli_flows
-                assert_thread_reply_and_resolve_cli_flows(self, page)
-
-                # 6. Unknown PR number returns clean local error without throwing
-                page.locator("#cli-command-input").fill("ord pr view 9999"); page.locator("#cli-run-btn").click()
-                err_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
-                self.assertIn("error: no PR #9999 found", err_out)
-                page.locator("#cli-command-input").fill("ord help"); page.locator("#cli-run-btn").click()
-                help_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
-                self.assertIn(".ord/proofs/pcc_2203c9e1.ocp", help_out)
-                for token in [
-                    "ord stash",
-                    "ord shelve show wip-hunks",
-                    "ord git sparse list",
-                    "ord bisect",
-                    "ord workspace",
-                    "ord pr",
-                    "ord pr view 1786",
+            for cmd_str, expected_out in [
+                ("ord pr merge 204 --dry-run", '"action": "merge_dry_run"'),
+                ("ord pr view 204", '"rehearsal":'),
+                (
                     "ord clone https://github.com/my-team/core-sdk.git",
-                    "ord pull --dry-run",
-                ]:
-                    self.assertIn(token, help_out)
+                    "Planned colocated clone: https://github.com/my-team/core-sdk.git -> ./core-sdk",
+                ),
+                ("ord pull --dry-run", "Dry-run pull from origin/main (my-team/core-sdk)"),
+            ]:
+                before_count = page.locator("#cli-log-entries .cli-entry").count()
+                replay_btn = page.locator(f'.cli-replay-btn[data-cli-cmd="{cmd_str}"]').first
+                self.assertTrue(replay_btn.is_visible(), f"Missing Replay button for {cmd_str}")
+                replay_btn.click()
+                self.assertEqual(
+                    page.locator("#cli-log-entries .cli-entry").count(),
+                    before_count + 1,
+                    f"Replay did not append entry for {cmd_str}",
+                )
+                latest_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+                self.assertIn(expected_out, latest_out)
+                self.assertNotIn("Local prototype commands:", latest_out)
 
-                browser.close()
+            # 5. Inline thread Reply + Resolve/Reopen and CLI drawer replay
+            from docs.prototypes.pr_workbench_focus_gitlab_checks import assert_thread_reply_and_resolve_cli_flows
+            assert_thread_reply_and_resolve_cli_flows(self, page)
+
+            # 6. Unknown PR number returns clean local error without throwing
+            page.locator("#cli-command-input").fill("ord pr view 9999"); page.locator("#cli-run-btn").click()
+            err_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+            self.assertIn("error: no PR #9999 found", err_out)
+            page.locator("#cli-command-input").fill("ord help"); page.locator("#cli-run-btn").click()
+            help_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+            self.assertIn(".ord/proofs/pcc_2203c9e1.ocp", help_out)
+            for token in [
+                "ord stash",
+                "ord shelve show wip-hunks",
+                "ord git sparse list",
+                "ord bisect",
+                "ord workspace",
+                "ord pr",
+                "ord pr view 1786",
+                "ord clone https://github.com/my-team/core-sdk.git",
+                "ord pull --dry-run",
+            ]:
+                self.assertIn(token, help_out)
+
 
         self.assertEqual(console_errors, [])
         self.assertEqual(page_errors, [])
