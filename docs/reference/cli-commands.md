@@ -40,7 +40,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord branch` | Create, list, move, rename, track/untrack, or delete signed branches synced with colocated Git `refs/heads/*` (`list`, `create`, `set`, `rename`, `track`, `untrack`, `delete`); also aliased as `ord bookmark`. |
 | `ord switch` | Switch the working copy and local `.ord/head` to a branch (or `-` for the previous branch) or detached revision, syncing colocated Git `HEAD` (alias `checkout`). |
 | `ord stash` | Save, list, inspect, reapply, drop, or clear uncommitted working-copy changes as signed stashes (`push`, `list`, `show`, `apply`, `pop`, `drop`, `clear`; supports named stashes, `-p`/`--patch`, and pathspecs). |
-| `ord tag` | Create, list, inspect, verify, or delete lightweight, annotated, and signed tags synced with colocated Git `refs/tags/*` (`list`, `set`, `show`, `verify`, `delete`). |
+| `ord tag` | Create, list, describe, inspect, verify, or delete lightweight, annotated, and signed tags synced with colocated Git `refs/tags/*` (`list`, `describe`, `set`, `show`, `verify`, `delete`). |
 | `ord restore` | Take files back from another revision. |
 | `ord shelve` | Park and reapply uncommitted working-copy edits as named local shelves (`push`, `list`, `show`, `apply`, `pop`, `drop`). |
 | `ord apply` | Apply unified diff patches to the working copy. |
@@ -74,7 +74,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord duplicate` | Copy revisions with new Change IDs, optionally onto a new destination. |
 | `ord cherry-pick` | Replay revisions linearly onto the active branch or working copy (alias `pick`). |
 | `ord revert` | Create inverse commits that undo the changes of one or more revisions (alias `backout`). |
-| `ord resolve` | Inspect and resolve conflicts on `@` or any mutable revision (`-r <rev>`, interactively or non-interactively), and list or clear the local resolution cache (`--cache-list`, `--cache-clear`). |
+| `ord resolve` | Inspect and resolve conflicts on `@` or any mutable revision (`-r <rev>`, interactively or non-interactively), and list, clear, export, or import the local resolution cache (`--cache-list`, `--cache-clear`, `--cache-export`, `--cache-import`). |
 | `ord edit` | Position the working copy `@` directly on a mutable revision for in-place editing (auto-replays descendants on subsequent snapshots; supports `--carry`, `--discard`, `--dry-run`, `--force`, and `--json`). |
 | `ord next` | Step the working-copy parent forward to a child revision along a linear stack (supports `[OFFSET]`, `--conflict`, and `--edit`). |
 | `ord prev` | Step the working-copy parent backward to a parent revision along a linear stack (supports `[OFFSET]`, `--conflict`, and `--edit`). |
@@ -88,8 +88,8 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord bundle` | Export, offline-verify, inspect packaged refs (`list-refs`), and atomically import self-contained signed history bundles (`.ordb`, including branches, lightweight/annotated/signed tags, `--prefix`, and `--no-tags`; see [bundle wire format](../format-spec/bundle.md)) across air-gapped repositories (`create`, `verify`, `list-refs`, `import`). |
 | `ord verify` | Verify the entire repository history and Git bridge records offline. |
 | `ord provenance` | Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline). |
-| `ord who` | Show this computer's device key, or who changed a path. |
-| `ord key` | Export, list, label, rotate, revoke, and manage local trust and team manifests for signer keys (`export`, `export-manifest`, `import`, `list`, `label`, `trust`, `untrust`, `rotate`, `revoke`). |
+| `ord who` | Show this computer's device key, who changed a path, or declared `CODEOWNERS` offline (`--owners <PATH>`). |
+| `ord key` | Export, list, label, rotate, revoke, back up, restore, and manage local trust and team manifests for signer keys (`export`, `export-manifest`, `import`, `list`, `label`, `trust`, `untrust`, `rotate`, `revoke`, `backup`, `restore`). |
 
 ### Inspection and Git colocation
 
@@ -110,6 +110,6 @@ history editing, agent attribution, portable proofs, and Git colocation.
 
 ### Hidden and compatibility commands (`ord help --all`)
 
-- `ord hosted` — hidden from default `ord --help` unless built with `--features hosted-client`; always accessible via `ord hosted --help` and `ord help --all`. Manages local enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync over TLS 1.3 (`preview`, `enroll`, `unenroll`, `status`, `trust-publisher`, `policy-import`, `disable-sync`, `enable-sync`, and with `--features hosted-client`: `login`, `policy-pull`, `proof-push`, `sync-status`).
+- `ord hosted` — hidden from default `ord --help` unless built with `--features hosted-client`; always accessible via `ord hosted --help` and `ord help --all`. Manages local enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync over TLS 1.3 (`preview`, `enroll`, `unenroll`, `logout`, `status`, `trust-publisher`, `policy-import`, `disable-sync`, `enable-sync`, and with `--features hosted-client`: `login`, `policy-pull`, `proof-push`, `sync-status`).
 - `ord sparse` — deprecated hidden compatibility shim forwarding to `ord git sparse <init|set|add|list|disable>`.
 - `ord rehearse pr` — deprecated hidden compatibility shim forwarding to `ord pr view`.

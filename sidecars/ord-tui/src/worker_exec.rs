@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::client::{ClientError, OrdClient, ProcessHandle, SwitchOptions};
 use crate::client_ext::SplitOptions;
+use crate::model_diff::DiffTarget;
 use crate::worker::{CancelSlot, RequestKind, WorkerPayload, WorkerRequest};
 
 fn map_cancelled<T>(
@@ -29,13 +30,28 @@ pub(crate) fn execute_request(
             client.log_revset_cancellable(revset.as_deref(), *limit, handle),
             WorkerPayload::Log,
         ),
-        RequestKind::Diff { rev, path, label } => map_cancelled(
-            client.diff_cancellable(rev.as_deref(), path.as_deref(), handle),
-            |result| WorkerPayload::Diff {
+        RequestKind::Diff { target, label } => {
+            let res = match target {
+                DiffTarget::WorkingCopy { path } => {
+                    client.diff_cancellable(None, path.as_deref(), handle)
+                }
+                DiffTarget::Revision { rev, .. } => {
+                    client.diff_cancellable(Some(rev), None, handle)
+                }
+                DiffTarget::RevisionRange { from, to } => {
+                    client.diff_range_cancellable(from, to, None, handle)
+                }
+                DiffTarget::OpShow { op_id } => client.op_show_patch_cancellable(op_id, handle),
+                DiffTarget::OpDiff { from, to } => {
+                    client.op_diff_patch_cancellable(from, to.as_deref(), handle)
+                }
+                DiffTarget::AgentRun { run_id } => client.agent_diff_cancellable(run_id, handle),
+            };
+            map_cancelled(res, |result| WorkerPayload::Diff {
                 label: label.clone(),
                 result,
-            },
-        ),
+            })
+        }
         RequestKind::Files => {
             map_cancelled(client.file_list_cancellable(handle), WorkerPayload::Files)
         }
@@ -578,6 +594,93 @@ pub(crate) fn execute_request(
             client.stash_drop_cancellable(Some(target), false, handle),
             WorkerPayload::StashDrop,
         ),
+        RequestKind::AgentClose {
+            run_id,
+            all,
+            snapshot,
+        } => map_cancelled(
+            client.agent_close_cancellable(run_id.as_deref(), *all, *snapshot, handle),
+            WorkerPayload::AgentClose,
+        ),
+        RequestKind::AgentCheckpoint { name, message } => map_cancelled(
+            client.agent_checkpoint_cancellable(name, message.as_deref(), handle),
+            WorkerPayload::AgentCheckpoint,
+        ),
+        RequestKind::AgentRollback {
+            run_id,
+            checkpoint,
+            to_start,
+            dry_run,
+        } => map_cancelled(
+            client.agent_rollback_cancellable(
+                run_id,
+                checkpoint.as_deref(),
+                *to_start,
+                *dry_run,
+                handle,
+            ),
+            |result| WorkerPayload::AgentRollback {
+                run_id: run_id.clone(),
+                checkpoint: checkpoint.clone(),
+                to_start: *to_start,
+                dry_run: *dry_run,
+                result,
+            },
+        ),
+        RequestKind::AgentCompare { run_a, run_b } => map_cancelled(
+            client.agent_compare_cancellable(run_a, run_b, handle),
+            |result| WorkerPayload::AgentCompare {
+                run_a: run_a.clone(),
+                run_b: run_b.clone(),
+                result,
+            },
+        ),
+        RequestKind::AgentPromote {
+            run_id,
+            save,
+            message,
+            dry_run,
+        } => map_cancelled(
+            client.agent_promote_cancellable(run_id, *save, message.as_deref(), *dry_run, handle),
+            |result| WorkerPayload::AgentPromote {
+                run_id: run_id.clone(),
+                save: *save,
+                message: message.clone(),
+                dry_run: *dry_run,
+                result,
+            },
+        ),
+        RequestKind::WorkspaceAdd {
+            path,
+            name,
+            revision,
+        } => map_cancelled(
+            client.workspace_add_cancellable(path, name.as_deref(), revision.as_deref(), handle),
+            WorkerPayload::WorkspaceAdd,
+        ),
+        RequestKind::WorkspaceRename { old_name, new_name } => map_cancelled(
+            client.workspace_rename_cancellable(old_name, new_name, handle),
+            WorkerPayload::WorkspaceRename,
+        ),
+        RequestKind::WorkspaceRemove { name, force } => map_cancelled(
+            client.workspace_remove_cancellable(name, *force, handle),
+            WorkerPayload::WorkspaceRemove,
+        ),
+        RequestKind::WorkspaceForget { name } => map_cancelled(
+            client.workspace_forget_cancellable(name, handle),
+            WorkerPayload::WorkspaceForget,
+        ),
+        RequestKind::WorkspacePrune { dry_run } => map_cancelled(
+            client.workspace_prune_cancellable(*dry_run, handle),
+            |result| WorkerPayload::WorkspacePrune {
+                dry_run: *dry_run,
+                result,
+            },
+        ),
+        RequestKind::WorkspaceUpdateStale => map_cancelled(
+            client.workspace_update_stale_cancellable(handle),
+            WorkerPayload::WorkspaceUpdateStale,
+        ),
     }
 }
 
@@ -603,11 +706,9 @@ impl RequestKind {
             Self::UndoDryRun { .. } => CancelSlot::UndoDryRun,
             Self::UndoConfirm { .. } => CancelSlot::UndoConfirm,
             Self::Workspaces => CancelSlot::Workspaces,
-            Self::GitColocate
-            | Self::GitFetch { .. }
-            | Self::Pull { .. }
-            | Self::GitPush { .. }
-            | Self::GitSync => CancelSlot::RemoteSync,
+            Self::GitFetch { .. }
+            | Self::Pull { dry_run: true, .. }
+            | Self::GitPush { dry_run: true, .. } => CancelSlot::RemoteSync,
             Self::PrStatus => CancelSlot::PrStatus,
             Self::PrStackStatus => CancelSlot::PrStackStatus,
             Self::PrList { .. } => CancelSlot::PrList,
@@ -615,15 +716,16 @@ impl RequestKind {
             Self::PrChecks { .. } => CancelSlot::PrChecks,
             Self::PrComments { .. } => CancelSlot::PrComments,
             Self::PrCheck { .. } => CancelSlot::PrCheck,
-            Self::PrCreate { .. }
-            | Self::PrSync { .. }
-            | Self::PrCheckout { .. }
-            | Self::PrReady { .. } => CancelSlot::PrAction,
+            Self::PrCreate { dry_run: true, .. }
+            | Self::PrSync { dry_run: true }
+            | Self::PrCheckout { dry_run: true, .. }
+            | Self::PrReady { dry_run: true, .. } => CancelSlot::PrAction,
             Self::DescribePrefill
             | Self::BranchList { .. }
             | Self::LogRevsetFilter { .. }
             | Self::SwitchStatusCheck { .. }
-            | Self::StashList { .. } => CancelSlot::ModalRead,
+            | Self::StashList { .. }
+            | Self::AgentCompare { .. } => CancelSlot::ModalRead,
             Self::RestoreDryRun { .. }
             | Self::ResolveMarkResolvedDryRun { .. }
             | Self::ResolveTakeDryRun { .. }
@@ -640,8 +742,19 @@ impl RequestKind {
             | Self::CleanDryRun { .. }
             | Self::StashPopDryRun { .. }
             | Self::StashApplyDryRun { .. }
-            | Self::StashDropDryRun { .. } => CancelSlot::ModalDryRun,
-            Self::Save { .. }
+            | Self::StashDropDryRun { .. }
+            | Self::AgentRollback { dry_run: true, .. }
+            | Self::AgentPromote { dry_run: true, .. }
+            | Self::WorkspacePrune { dry_run: true } => CancelSlot::ModalDryRun,
+            Self::GitColocate
+            | Self::GitSync
+            | Self::Pull { dry_run: false, .. }
+            | Self::GitPush { dry_run: false, .. }
+            | Self::PrCreate { dry_run: false, .. }
+            | Self::PrSync { dry_run: false }
+            | Self::PrCheckout { dry_run: false, .. }
+            | Self::PrReady { dry_run: false, .. }
+            | Self::Save { .. }
             | Self::Describe { .. }
             | Self::BranchCreate { .. }
             | Self::BranchDelete { .. }
@@ -662,7 +775,17 @@ impl RequestKind {
             | Self::StashPush { .. }
             | Self::StashPop { .. }
             | Self::StashApply { .. }
-            | Self::StashDrop { .. } => CancelSlot::WriteMutation,
+            | Self::StashDrop { .. }
+            | Self::AgentClose { .. }
+            | Self::AgentCheckpoint { .. }
+            | Self::AgentRollback { dry_run: false, .. }
+            | Self::AgentPromote { dry_run: false, .. }
+            | Self::WorkspaceAdd { .. }
+            | Self::WorkspaceRename { .. }
+            | Self::WorkspaceRemove { .. }
+            | Self::WorkspaceForget { .. }
+            | Self::WorkspacePrune { dry_run: false }
+            | Self::WorkspaceUpdateStale => CancelSlot::WriteMutation,
         }
     }
 }

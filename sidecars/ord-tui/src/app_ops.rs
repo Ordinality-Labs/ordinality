@@ -13,11 +13,13 @@ use crate::model_ext::GitColocateData;
 use crate::worker::{RequestId, RequestKind};
 
 impl App {
-    /// Dispatches `ord git colocate --json` on the unified remote worker slot.
+    /// Dispatches `ord git colocate --json` under the write mutation lock.
     pub fn dispatch_git_colocate(&mut self) {
-        let id = self.dispatch(RequestKind::GitColocate);
-        self.latest_remote_req = Some(id);
-        self.set_info("running `ord git colocate` in background (Esc to cancel)...");
+        self.dispatch_write_mutation(
+            RequestKind::GitColocate,
+            " Colocating Git Bridge ",
+            "Running `ord git colocate`...",
+        );
     }
 
     pub(crate) fn apply_git_colocate_payload(
@@ -25,7 +27,7 @@ impl App {
         id: RequestId,
         result: Result<GitColocateData, ClientError>,
     ) {
-        if self.latest_remote_req != Some(id) {
+        if !self.take_write_mutation_if_active(id) {
             return;
         }
         match result {
@@ -69,14 +71,12 @@ impl App {
                 value: "colocate".to_owned(),
             },
         ];
-        self.modal = Some(ActiveModal::Picker(PickerModal {
-            title: " Git Sync & Remote Operations ".to_owned(),
-            subtitle: "All Git commands run off the UI thread (Esc / Ctrl+x cancels in-flight):"
-                .to_owned(),
+        self.modal = Some(ActiveModal::Picker(PickerModal::new(
+            " Git Sync & Remote Operations ",
+            "All Git commands run off the UI thread (Esc / Ctrl+x cancels in-flight):",
             items,
-            selected: 0,
-            action: PickerAction::GitMenu,
-        }));
+            PickerAction::GitMenu,
+        )));
     }
 
     /// Opens the Stash workflow menu (`push`, `list`, `pop`, `apply`, `drop`).
@@ -103,13 +103,12 @@ impl App {
                 value: "drop".to_owned(),
             },
         ];
-        self.modal = Some(ActiveModal::Picker(PickerModal {
-            title: " Stash Workflows ".to_owned(),
-            subtitle: "Choose a stash operation (`ord stash --json`):".to_owned(),
+        self.modal = Some(ActiveModal::Picker(PickerModal::new(
+            " Stash Workflows ",
+            "Choose a stash operation (`ord stash --json`):",
             items,
-            selected: 0,
-            action: PickerAction::StashMenu,
-        }));
+            PickerAction::StashMenu,
+        )));
     }
 
     fn open_stash_picker(&mut self, op: &str) {
@@ -239,13 +238,12 @@ impl App {
                 value: "ignored".to_owned(),
             },
         ];
-        self.modal = Some(ActiveModal::Picker(PickerModal {
-            title: " Clean Working Copy ".to_owned(),
-            subtitle: "Choose which files to preview for `ord clean --dry-run`:".to_owned(),
+        self.modal = Some(ActiveModal::Picker(PickerModal::new(
+            " Clean Working Copy ",
+            "Choose which files to preview for `ord clean --dry-run`:",
             items,
-            selected: 0,
-            action: PickerAction::CleanMode,
-        }));
+            PickerAction::CleanMode,
+        )));
     }
 
     /// Dispatches `ord clean --dry-run [--ignored] --json` on the modal worker pool.
@@ -463,9 +461,22 @@ impl App {
                 }
             }),
             Tab::Diff => self.selected_diff_file().map(|f| ("path", f.path.clone())),
-            Tab::Blame => self
-                .selected_blame_file()
-                .map(|path| ("path", path.to_owned())),
+            Tab::Blame => {
+                if self.focused_pane == crate::app::PaneFocus::Right {
+                    self.selected_blame_line().and_then(|line| {
+                        if !line.change_id.is_empty() {
+                            Some(("change ID", line.change_id.clone()))
+                        } else if !line.revision.is_empty() {
+                            Some(("revision", line.revision.clone()))
+                        } else {
+                            None
+                        }
+                    })
+                } else {
+                    self.selected_blame_file()
+                        .map(|path| ("path", path.to_owned()))
+                }
+            }
             Tab::Evolog => self.selected_evolog_entry().map(|e| {
                 if !e.change_id.is_empty() {
                     ("change ID", e.change_id.clone())

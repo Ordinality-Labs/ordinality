@@ -362,6 +362,7 @@ local function register_default_keymaps()
   vim.keymap.set("n", p .. "B", M.blame_hover_async, { desc = "Ordinality: Blame Hover" })
   vim.keymap.set("n", p .. "h", M.file_history_async, { desc = "Ordinality: File History" })
   vim.keymap.set("n", p .. "l", M.log_async, { desc = "Ordinality: Revision Log" })
+  vim.keymap.set("n", p .. "e", M.evolog_async, { desc = "Ordinality: Evolution Log" })
   vim.keymap.set("n", p .. "o", M.ops_async, { desc = "Ordinality: Operations" })
   vim.keymap.set("n", p .. "w", M.save_async, { desc = "Ordinality: Save" })
   vim.keymap.set("n", p .. "d", M.describe_async, { desc = "Ordinality: Describe" })
@@ -410,8 +411,26 @@ function M.setup(opts)
   })
 end
 
+---@param opts table|nil
+---@return table
+local function with_mutation_sync(opts)
+  local base_opts = opts or {}
+  local user_on_mutation = base_opts.on_mutation
+  return vim.tbl_extend("force", base_opts, {
+    on_mutation = function(mutated_repo_root)
+      M.sync_after_mutation({
+        repo_root = mutated_repo_root or base_opts.repo_root,
+        env = base_opts.env,
+      })
+      if type(user_on_mutation) == "function" then
+        user_on_mutation(mutated_repo_root)
+      end
+    end,
+  })
+end
+
 function M.status(opts)
-  local bufnr, winid, err = ui.open_status(opts)
+  local bufnr, winid, err = ui.open_status(with_mutation_sync(opts))
   if err then
     vim.notify(err, vim.log.levels.ERROR)
     return nil, nil, err
@@ -420,7 +439,7 @@ function M.status(opts)
 end
 
 function M.status_async(opts, callback)
-  return ui.open_status_async(opts, function(bufnr, winid, err)
+  return ui.open_status_async(with_mutation_sync(opts), function(bufnr, winid, err)
     if err and err ~= "stale" then
       vim.notify(err, vim.log.levels.ERROR)
     end
@@ -479,7 +498,7 @@ function M.file_history_async(file_path, opts, callback)
 end
 
 function M.log(opts)
-  local bufnr, winid, err = ui.open_log(opts)
+  local bufnr, winid, err = ui.open_log(with_mutation_sync(opts))
   if err then
     vim.notify(err, vim.log.levels.ERROR)
     return nil, nil, err
@@ -488,7 +507,27 @@ function M.log(opts)
 end
 
 function M.log_async(opts, callback)
-  return ui.open_log_async(opts, function(bufnr, winid, err)
+  return ui.open_log_async(with_mutation_sync(opts), function(bufnr, winid, err)
+    if err and err ~= "stale" then
+      vim.notify(err, vim.log.levels.ERROR)
+    end
+    if callback then
+      callback(bufnr, winid, err)
+    end
+  end)
+end
+
+function M.evolog(revision, opts)
+  local bufnr, winid, err = ui.open_evolog(revision, opts)
+  if err then
+    vim.notify(err, vim.log.levels.ERROR)
+    return nil, nil, err
+  end
+  return bufnr, winid, nil
+end
+
+function M.evolog_async(revision, opts, callback)
+  return ui.open_evolog_async(revision, opts, function(bufnr, winid, err)
     if err and err ~= "stale" then
       vim.notify(err, vim.log.levels.ERROR)
     end
@@ -499,15 +538,7 @@ function M.log_async(opts, callback)
 end
 
 function M.ops(opts)
-  local open_opts = vim.tbl_extend("force", opts or {}, {
-    on_undo = function(undo_data, undo_repo_root)
-      M.sync_after_mutation(vim.tbl_extend("force", opts or {}, { repo_root = undo_repo_root or (opts and opts.repo_root) }))
-      if opts and type(opts.on_undo) == "function" then
-        opts.on_undo(undo_data, undo_repo_root)
-      end
-    end,
-  })
-  local bufnr, winid, err = ui.open_ops(open_opts)
+  local bufnr, winid, err = ui.open_ops(with_mutation_sync(opts))
   if err then
     vim.notify(err, vim.log.levels.ERROR)
     return nil, nil, err
@@ -516,15 +547,7 @@ function M.ops(opts)
 end
 
 function M.ops_async(opts, callback)
-  local open_opts = vim.tbl_extend("force", opts or {}, {
-    on_undo = function(undo_data, undo_repo_root)
-      M.sync_after_mutation(vim.tbl_extend("force", opts or {}, { repo_root = undo_repo_root or (opts and opts.repo_root) }))
-      if opts and type(opts.on_undo) == "function" then
-        opts.on_undo(undo_data, undo_repo_root)
-      end
-    end,
-  })
-  return ui.open_ops_async(open_opts, function(bufnr, winid, err)
+  return ui.open_ops_async(with_mutation_sync(opts), function(bufnr, winid, err)
     if err and err ~= "stale" then
       vim.notify(err, vim.log.levels.ERROR)
     end

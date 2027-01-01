@@ -12,36 +12,11 @@ use clap::Parser;
 use pqvcs_cli_core::error::{
     CliDiagnostic, CliError, InvalidPathReason, ScopeViolationDisposition,
 };
-use pqvcs_kernel::crypto::{KeyId, Profile, SigAlgorithm};
-use pqvcs_kernel::error::{
-    ArtifactError, DecodeError, DelegationError, KernelError, ProofError, SigError,
-};
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::identity::KeyState;
-use pqvcs_kernel::log::ServerEnvelope;
-use pqvcs_keystore::KeyStoreError;
 
 use super::{Cli, Command};
 
-fn dummy_object_id() -> ObjectId {
-    ObjectId::of_encoded(HashAlgorithm::Sha384, b"hint-guard")
-}
-
-fn dummy_key_id() -> KeyId {
-    KeyId::from_slice(&[0xab; 48]).expect("48-byte key id")
-}
-
-fn dummy_envelope() -> Box<ServerEnvelope> {
-    Box::new(ServerEnvelope {
-        index: 1,
-        prev_entry_hash: vec![0x00; 48],
-        entry_id: vec![0xaa; 48],
-        sig_hash: vec![0xbb; 48],
-        server_time: 1_700_000_000_000,
-        identity_position: 1,
-        merge_record: None,
-    })
-}
+mod kernel_errors;
+use kernel_errors::all_representative_kernel_and_keystore_errors;
 
 /// Extracts quoted `ord ...` commands delimited by single quotes or backticks.
 pub(super) fn extract_quoted_ord_commands(text: &str) -> Vec<String> {
@@ -207,6 +182,9 @@ fn substitute_placeholder(token: &str) -> Option<String> {
             "<message>" | "<MESSAGE>" => "msg".to_owned(),
             "<key>" | "<KEY>" => "user.name".to_owned(),
             "<value>" | "<VALUE>" => "value".to_owned(),
+            "<range>" | "<RANGE>" => "..@".to_owned(),
+            "<date>" | "<DATE>" => "30d".to_owned(),
+            "<count>" | "<COUNT>" => "10".to_owned(),
             _ => "value".to_owned(),
         };
         return Some(replacement);
@@ -353,6 +331,11 @@ fn all_representative_cli_errors() -> Vec<(&'static str, CliError)> {
         ("AgentGcForce", CliError::AgentGcForce),
         ("AgentCleanForce", CliError::AgentCleanForce),
         ("GcBlocked", CliError::GcBlocked("blocked".to_owned())),
+        ("AgentOpAbandon", CliError::AgentOpAbandon),
+        (
+            "OpAbandonBlocked",
+            CliError::OpAbandonBlocked("blocked".to_owned()),
+        ),
         (
             "HookFailed",
             CliError::HookFailed {
@@ -458,6 +441,13 @@ fn all_representative_cli_errors() -> Vec<(&'static str, CliError)> {
             CliError::PathNotChangedByRevision {
                 path: b"file.txt".to_vec(),
                 revision: "@-".to_owned(),
+            },
+        ),
+        (
+            "PathNotChangedByOperation",
+            CliError::PathNotChangedByOperation {
+                path: b"file.txt".to_vec(),
+                op: "abcd1234".to_owned(),
             },
         ),
         (
@@ -643,96 +633,6 @@ fn all_representative_cli_errors() -> Vec<(&'static str, CliError)> {
     ]
 }
 
-fn all_representative_kernel_and_keystore_errors() -> Vec<(&'static str, CliError)> {
-    vec![
-        (
-            "Kernel::Decode",
-            CliError::Kernel(DecodeError::Truncated.into()),
-        ),
-        (
-            "Kernel::NotFound",
-            CliError::Kernel(KernelError::NotFound(dummy_object_id())),
-        ),
-        (
-            "Kernel::ProfileMismatch",
-            CliError::Kernel(KernelError::ProfileMismatch {
-                expected: Profile::Default,
-                found: b"strict".to_vec(),
-            }),
-        ),
-        (
-            "Kernel::DuplicateEntry",
-            CliError::Kernel(KernelError::DuplicateEntry {
-                entry_id: "deadbeef".to_owned(),
-                existing: dummy_envelope(),
-            }),
-        ),
-        (
-            "Kernel::KeyState",
-            CliError::Kernel(KernelError::KeyState {
-                key: dummy_key_id(),
-                state: KeyState::Revoked,
-            }),
-        ),
-        (
-            "Kernel::Sig",
-            CliError::Kernel(SigError::MlDsaFailed.into()),
-        ),
-        (
-            "Kernel::Delegation::NotCovered",
-            CliError::Kernel(DelegationError::NotCovered { reason: "path" }.into()),
-        ),
-        (
-            "Kernel::Delegation::OutsideWindow",
-            CliError::Kernel(DelegationError::OutsideWindow.into()),
-        ),
-        (
-            "Kernel::Delegation::TooLong",
-            CliError::Kernel(DelegationError::TooLong.into()),
-        ),
-        (
-            "Kernel::Delegation::BadSignature",
-            CliError::Kernel(DelegationError::BadSignature.into()),
-        ),
-        (
-            "Kernel::Delegation::Missing",
-            CliError::Kernel(DelegationError::Missing.into()),
-        ),
-        (
-            "Kernel::Proof::IndexOutOfRange",
-            CliError::Kernel(ProofError::IndexOutOfRange { index: 5, size: 3 }.into()),
-        ),
-        (
-            "Kernel::Proof::RootMismatch",
-            CliError::Kernel(ProofError::RootMismatch.into()),
-        ),
-        (
-            "Kernel::Corrupt",
-            CliError::Kernel(KernelError::Corrupt { index: 1 }),
-        ),
-        (
-            "Kernel::PackIndex",
-            CliError::Kernel(KernelError::PackIndex {
-                path: PathBuf::from(".ord/objects/pack/p.idx"),
-                reason: "bad".to_owned(),
-            }),
-        ),
-        (
-            "Kernel::Artifact",
-            CliError::Kernel(
-                ArtifactError::UnsupportedInThisBuild {
-                    alg: SigAlgorithm::CompositeMlDsa87EcdsaP384,
-                }
-                .into(),
-            ),
-        ),
-        (
-            "KeyStore::NoLocation",
-            CliError::KeyStore(KeyStoreError::NoLocation),
-        ),
-    ]
-}
-
 #[test]
 fn every_cli_diagnostic_hint_command_parses_with_clap() {
     for (label, err) in all_representative_cli_errors()
@@ -744,22 +644,33 @@ fn every_cli_diagnostic_hint_command_parses_with_clap() {
     }
 }
 
+fn assert_diagnostic_text_hints_parse(cases: &[(&str, String)]) {
+    for (label, content) in cases {
+        let cmds = extract_quoted_ord_commands(content);
+        assert!(!cmds.is_empty(), "{label}: no ord commands in {content:?}");
+        cmds.iter()
+            .for_each(|cmd| assert_command_parses(label, cmd));
+    }
+}
+
 #[test]
 fn hosted_unenrolled_status_hints_parse_with_clap() {
     let [text, json] = pqvcs_cli_hosted::hosted::unenrolled_status_diagnostic_texts();
-    for (label, content) in [
+    assert_diagnostic_text_hints_parse(&[
         ("hosted::status::text", text),
         ("hosted::status::json", json),
-    ] {
-        let commands = extract_quoted_ord_commands(&content);
-        assert!(
-            !commands.is_empty(),
-            "{label}: expected at least one quoted ord command in {content:?}"
-        );
-        for command in commands {
-            assert_command_parses(label, &command);
-        }
-    }
+    ]);
+}
+
+#[test]
+fn op_abandon_blocker_and_dry_run_hints_parse_with_clap() {
+    let [blocked, dry_text, dry_json] =
+        pqvcs_cli_inspect::commands::op::op_abandon_blocker_diagnostic_texts();
+    assert_diagnostic_text_hints_parse(&[
+        ("op_abandon::format_blockers", blocked),
+        ("op_abandon::dry_run::text", dry_text),
+        ("op_abandon::dry_run::json", dry_json),
+    ]);
 }
 
 #[test]

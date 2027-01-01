@@ -90,9 +90,9 @@ fn mutation_lazily_invalidates_other_tabs_preserves_diff_label_and_syncs_status_
             && p.selected != target_idx
         {
             if p.selected < target_idx {
-                send_key(&mut app, KeyCode::Char('j'));
+                send_key(&mut app, KeyCode::Down);
             } else {
-                send_key(&mut app, KeyCode::Char('k'));
+                send_key(&mut app, KeyCode::Up);
             }
         }
     }
@@ -231,7 +231,7 @@ fn confirm_modal_pins_prompt_and_scrolls_long_plans() {
     send_key(&mut app, KeyCode::PageDown);
     send_key(&mut app, KeyCode::PageDown);
     if let Some(ActiveModal::Confirm(ref confirm)) = app.modal {
-        assert_eq!(confirm.scroll, 42);
+        assert_eq!(confirm.scroll, 40);
     } else {
         panic!("expected Confirm modal to remain open");
     }
@@ -255,7 +255,7 @@ fn confirm_modal_pins_prompt_and_scrolls_long_plans() {
     send_key(&mut app, KeyCode::Up);
     send_key(&mut app, KeyCode::Char('k'));
     if let Some(ActiveModal::Confirm(ref confirm)) = app.modal {
-        assert_eq!(confirm.scroll, 30);
+        assert_eq!(confirm.scroll, 28);
     } else {
         panic!("expected Confirm modal to remain open");
     }

@@ -132,15 +132,16 @@ pub struct DeviceKeyDirEnvStatus {
     /// Whether [`LEGACY_DEVICE_KEY_DIR_VAR`] (`PQVCS_KEY_DIR`) is set to a non-empty value.
     pub pqvcs_key_dir_set: bool,
 }
-/// Largest key file accepted. The longest current Secret_Key_Text is an
-/// interim composite key: 448 text bytes, or 450 with `\r\n`; the RFC-bound
-/// composite vector is 428 bytes with `\r\n`. The 512-byte cap accepts both
-/// with headroom while refusing arbitrary large reads.
+/// Largest key file accepted (512-byte cap with headroom over 450-byte Secret_Key_Text).
 pub const MAX_KEY_FILE_LEN: usize = 512;
+mod backup;
+#[cfg(test)]
+mod backup_tests;
 mod durability;
 mod platform;
 mod private_io;
 mod rotate;
+pub use backup::{RestoredKey, KEY_BACKUP_SCHEMA};
 pub use durability::durability_marker_name;
 pub use platform::{check_private, create_private};
 use private_io::check_private_dir;
@@ -153,7 +154,6 @@ use private_io::{
 };
 pub use private_io::{read_key_file, read_private_key_file};
 pub use rotate::RotatedKey;
-
 /// The Device_Key entry name for an algorithm binding (Requirement 7.5).
 pub fn device_entry_name(alg: SigAlgorithm) -> &'static str {
     match alg {
@@ -377,12 +377,12 @@ impl KeyStore {
     ) -> Result<Option<(KeyId, SigAlgorithm)>, KeyStoreError> {
         #[cfg(unix)]
         {
-            let Some((dir_file, (key_id, alg))) =
+            let Some((dir_file, expected_uid, (key_id, alg))) =
                 self.load_optional_with_dir(entry, SecretKey::metadata_from_text)?
             else {
                 return Ok(None);
             };
-            self.confirm_durability_for_in_dir(&dir_file, entry, key_id)?;
+            self.confirm_durability_for_in_dir(&dir_file, expected_uid, entry, key_id)?;
             Ok(Some((key_id, alg)))
         }
         #[cfg(not(unix))]
@@ -433,10 +433,10 @@ impl KeyStore {
         }
         #[cfg(unix)]
         {
-            if let Ok(Some((dir_file, (key_id, _alg)))) =
+            if let Ok(Some((dir_file, expected_uid, (key_id, _alg)))) =
                 self.load_optional_with_dir(entry, SecretKey::metadata_from_text)
             {
-                return self.confirm_durability_for_in_dir(&dir_file, entry, key_id);
+                return self.confirm_durability_for_in_dir(&dir_file, expected_uid, entry, key_id);
             }
             sync_dir_and_parents(&self.dir).map_err(|(_path, source)| {
                 KeyStoreError::PublicationUncertain {
@@ -490,12 +490,12 @@ impl KeyStore {
     ) -> Result<Option<(SecretKey, KeyPair)>, KeyStoreError> {
         #[cfg(unix)]
         {
-            let Some((dir_file, (key, pair))) =
+            let Some((dir_file, expected_uid, (key, pair))) =
                 self.load_optional_with_dir(entry, SecretKey::from_text_with_key_pair)?
             else {
                 return Ok(None);
             };
-            self.confirm_durability_for_in_dir(&dir_file, entry, key.key_id())?;
+            self.confirm_durability_for_in_dir(&dir_file, expected_uid, entry, key.key_id())?;
             Ok(Some((key, pair)))
         }
         #[cfg(not(unix))]
@@ -511,7 +511,7 @@ impl KeyStore {
         decode: impl FnOnce(&str) -> Result<T, KernelError>,
     ) -> Result<Option<T>, KeyStoreError> {
         self.load_optional_with_dir(entry, decode)
-            .map(|opt| opt.map(|(_dir_file, loaded)| loaded))
+            .map(|opt| opt.map(|(_dir_file, _expected_uid, loaded)| loaded))
     }
 
     #[cfg(unix)]
@@ -519,15 +519,15 @@ impl KeyStore {
         &self,
         entry: &str,
         decode: impl FnOnce(&str) -> Result<T, KernelError>,
-    ) -> Result<Option<(File, T)>, KeyStoreError> {
+    ) -> Result<Option<(File, u32, T)>, KeyStoreError> {
         let path = self.path(entry);
-        let Some((dir_file, bytes)) =
+        let Some((dir_file, expected_uid, bytes)) =
             read_optional_private_entry_with_dir(&self.dir, entry, &path)?
         else {
             return Ok(None);
         };
         let loaded = decode_key_bytes(entry, bytes, decode)?;
-        Ok(Some((dir_file, loaded)))
+        Ok(Some((dir_file, expected_uid, loaded)))
     }
 
     #[cfg(not(unix))]
@@ -562,8 +562,8 @@ impl KeyStore {
             Written::LostRace => {
                 #[cfg(unix)]
                 {
-                    let (dir_file, (key, pair)) = self.load_existing_with_dir(entry)?;
-                    self.confirm_durability_for_in_dir(&dir_file, entry, key.key_id())?;
+                    let (dir_file, uid, (key, pair)) = self.load_existing_with_dir(entry)?;
+                    self.confirm_durability_for_in_dir(&dir_file, uid, entry, key.key_id())?;
                     Ok((key, pair, Created::Existing))
                 }
                 #[cfg(not(unix))]
@@ -576,16 +576,16 @@ impl KeyStore {
     }
 
     /// Loads an entry that exists (Requirements 7.4, 7.7), returning the open
-    /// directory handle on Unix so durability confirmation can reuse it.
+    /// directory handle and effective UID on Unix for durability confirmation.
     #[cfg(unix)]
     fn load_existing_with_dir(
         &self,
         entry: &str,
-    ) -> Result<(File, (SecretKey, KeyPair)), KeyStoreError> {
+    ) -> Result<(File, u32, (SecretKey, KeyPair)), KeyStoreError> {
         let path = self.path(entry);
-        let (dir_file, bytes) = read_private_entry_with_dir(&self.dir, entry, &path)?;
+        let (dir_file, uid, bytes) = read_private_entry_with_dir(&self.dir, entry, &path)?;
         let loaded = decode_key_bytes(entry, bytes, SecretKey::from_text_with_key_pair)?;
-        Ok((dir_file, loaded))
+        Ok((dir_file, uid, loaded))
     }
 
     /// Loads an entry that exists (Requirements 7.4, 7.7).
@@ -938,10 +938,10 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
     }
 }
 
-/// [`check_private`] with `expected_uid` passed in, so tests can verify
-/// mismatched ownership without changing process credentials.
+/// [`check_private`] with `expected_uid` passed in for single-`geteuid()` Unix
+/// load paths and ownership-mismatch unit tests.
 #[cfg(unix)]
-fn check_private_unix(
+pub(super) fn check_private_unix(
     path: &Path,
     meta: &fs::Metadata,
     expected_uid: u32,

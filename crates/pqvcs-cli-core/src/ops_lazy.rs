@@ -373,6 +373,16 @@ impl OpIndex {
         }
     }
 
+    /// Returns the position of the first operation that created `revision`
+    /// among already-indexed operations without hydrating deferred
+    /// `GitSyncRecord` entries.
+    pub fn first_indexed_creator_position(&self, revision: &ObjectId) -> Option<usize> {
+        if let Some(hydrated) = self.hydrated.get() {
+            return hydrated.revision_creator.get(revision).copied();
+        }
+        self.index_data().revision_creator.get(revision).copied()
+    }
+
     /// The Operation that created `revision`.
     pub fn creator(&self, revision: &ObjectId) -> Option<&IndexedOp> {
         if let OpIndexState::Lazy(lazy) = &self.state
@@ -434,6 +444,21 @@ impl OpIndex {
                 .iter()
                 .any(|op| op.op_type == op_type::RESCUE),
             OpIndexState::Lazy(lazy) => lazy.has_rescue_ops,
+        }
+    }
+
+    /// Returns whether this read-only index observed operations beyond the
+    /// persisted `.ord/opindex.cache` checkpoint (or replayed from byte 0
+    /// because no matching checkpoint was present).
+    ///
+    /// Write-capable fast paths (such as optimistic read-only `ord status`)
+    /// must escalate to [`OpIndex::open`] when this returns `true` so
+    /// crash-recovery validation for uncheckpointed trailing `SNAPSHOT` frames
+    /// and checkpoint persistence run under `LockMode::Write`.
+    pub fn has_uncheckpointed_ops(&self) -> bool {
+        match &self.state {
+            OpIndexState::Lazy(lazy) => !lazy.tail_ops.is_empty(),
+            OpIndexState::Eager(_) => true,
         }
     }
 

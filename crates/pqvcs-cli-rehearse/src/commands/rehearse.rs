@@ -52,7 +52,7 @@ pub struct PrArgs {
     pub number: u64,
     /// GitHub repository (`OWNER/REPO`). Optional: inferred from the colocated Git remote when omitted.
     pub github: Option<String>,
-    /// Optional overrides for GitHub, GitLab, Gitea, Forgejo, Azure DevOps, or self-hosted remotes.
+    /// Optional overrides for GitHub, GitLab, Gitea, Forgejo, Azure DevOps, Bitbucket Cloud, Bitbucket Data Center, or self-hosted remotes.
     pub overrides: ForgeOverrideArgs,
     /// Show only pull request metadata without fetching the unified diff.
     pub no_diff: bool,
@@ -67,8 +67,9 @@ pub struct InventoryArgs {
     /// opt-in read-only network call; it fetches nothing.
     pub github: Option<String>,
     /// Also list open pull/merge requests from the auto-detected Git remote
-    /// forge (`gh`, `glab`, `tea`, or `az` for GitHub, GitLab, Gitea, Forgejo,
-    /// or Azure DevOps; read-only, fetches nothing).
+    /// forge (`gh`, `glab`, `tea`, or `az`, or native HTTPS for GitHub, GitLab,
+    /// Gitea, Forgejo, Azure DevOps, Bitbucket Cloud, or Bitbucket Data Center;
+    /// read-only, fetches nothing).
     pub forge: bool,
     /// Override the Git remote used with `--forge`.
     pub remote: Option<String>,
@@ -173,6 +174,8 @@ pub struct PackageArgs {
     pub checks: Vec<String>,
     /// Write the package to PATH instead of standard output.
     pub output: Option<PathBuf>,
+    /// Export matching local resolution cache entries for the package's conflicted paths to a companion bundle file and record its SHA-384 digest.
+    pub resolution_bundle: Option<PathBuf>,
     /// The base every candidate is integrated onto (used when `--from-rehearsal` is absent).
     pub base: Option<String>,
     /// Also rehearse open pull requests of OWNER/REPO (used when `--from-rehearsal` is absent).
@@ -343,7 +346,9 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
             limit: args.limit.clamp(1, MAX_LIMIT),
         },
         base: args.base.clone(),
-        cap_bytes: args.overlay_cap_mib.saturating_mul(1 << 20),
+        cap_bytes: crate::rehearse::capped::effective_cap_bytes(
+            args.overlay_cap_mib.saturating_mul(1 << 20),
+        ),
     };
     progress.phase("rehearsing pairwise merges...");
     let result = pairs::rehearse(&repo, &request)?;
@@ -404,7 +409,9 @@ fn plan(args: &PlanArgs, ctx: &RunContext) -> Result<(), CliError> {
                 limit: args.limit.clamp(1, MAX_LIMIT),
             },
             base: args.base.clone(),
-            cap_bytes: args.overlay_cap_mib.saturating_mul(1 << 20),
+            cap_bytes: crate::rehearse::capped::effective_cap_bytes(
+                args.overlay_cap_mib.saturating_mul(1 << 20),
+            ),
         },
         group_budget: GroupBudget {
             group_size: args.group_size,
@@ -457,10 +464,18 @@ fn package(args: &PackageArgs, ctx: &RunContext) -> Result<(), CliError> {
         )?
     };
     let repo = ctx.open_repo(LockMode::Read)?;
+    let resolution_bundle = args.resolution_bundle.as_ref().map(|path| {
+        if path.is_absolute() {
+            path.clone()
+        } else {
+            ctx.external_dir().join(path)
+        }
+    });
     let request = PackageRequest {
         candidate: args.candidate.clone(),
         from_rehearsal: args.from_rehearsal.clone(),
         checks: args.checks.clone(),
+        resolution_bundle,
         plan: PlanRequest {
             pairs: PairsRequest {
                 candidates: Request {
@@ -470,7 +485,9 @@ fn package(args: &PackageArgs, ctx: &RunContext) -> Result<(), CliError> {
                     limit: args.limit.clamp(1, MAX_LIMIT),
                 },
                 base: args.base.clone(),
-                cap_bytes: args.overlay_cap_mib.saturating_mul(1 << 20),
+                cap_bytes: crate::rehearse::capped::effective_cap_bytes(
+                    args.overlay_cap_mib.saturating_mul(1 << 20),
+                ),
             },
             group_budget: GroupBudget {
                 group_size: args.group_size,

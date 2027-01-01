@@ -505,15 +505,21 @@ pub(super) struct Frame {
     pub(super) dependent: Vec<u8>,
 }
 
-pub(super) fn build_frame(profiles: &ProfileSet, serial: u64, anchor_pos: u64) -> Frame {
-    let (profile_bytes, alg_bytes) = if profiles.contains(Profile::Strict) {
+pub(super) fn build_frame(
+    pair_fs: &mut RecordingFloorFs,
+    profiles: &ProfileSet,
+    serial: u64,
+    anchor_pos: u64,
+) -> Frame {
+    let strict = profiles.contains(Profile::Strict);
+    let (p, a) = if strict {
         (PROFILE_STRICT_ID, ALG_STRICT)
     } else {
         (PROFILE_DEFAULT_ID, ALG_COMPOSITE_RFC)
     };
     let anchor = checkpoint(
-        profile_bytes,
-        alg_bytes,
+        p,
+        a,
         IDENTITY_LOG,
         2,
         7,
@@ -526,8 +532,8 @@ pub(super) fn build_frame(profiles: &ProfileSet, serial: u64, anchor_pos: u64) -
     );
     let anchor_hash = sha384(&anchor);
     let dependent = checkpoint(
-        profile_bytes,
-        alg_bytes,
+        p,
+        a,
         JOURNAL_LOG,
         3,
         40,
@@ -538,9 +544,8 @@ pub(super) fn build_frame(profiles: &ProfileSet, serial: u64, anchor_pos: u64) -
         &anchor_hash,
         serial * 1_000,
     );
-    let mut pair_fs = RecordingFloorFs::new();
     let mut publisher = PublicationPairPublisher::new(
-        &mut pair_fs,
+        pair_fs,
         PublicationPaths::new(
             path("pub/pair-state.bin"),
             path("pub/head.bin"),
@@ -554,15 +559,9 @@ pub(super) fn build_frame(profiles: &ProfileSet, serial: u64, anchor_pos: u64) -
     .expect("pair publisher");
     let cut = PublicationCut {
         identity_size: 7,
-        identity_root: TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![0x32; 48],
-        },
+        identity_root: TypedId::sha384_filled(0x32),
         cut_size: 40,
-        cut_root: TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![0x31; 48],
-        },
+        cut_root: TypedId::sha384_filled(0x31),
     };
     let outcome = publisher
         .publish_pair(

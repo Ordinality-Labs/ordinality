@@ -7,8 +7,11 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::app_commands::{LogTargetSelection, PendingExternalCommand};
 use crate::app_mouse::MouseState;
 use crate::client::OrdClient;
+use crate::config::DiffLayout;
+use crate::custom_commands::CustomCommand;
 use crate::graph::GraphRow;
 use crate::keymap::{Action, Keymap};
 use crate::modal::ActiveModal;
@@ -17,6 +20,7 @@ use crate::model::{
     OpLogData, OpShowData, ProofShowData, RehearsePlanData, ResolveListData, ResolveShowEntry,
     StatusData, VerifyData, WatchEvent, WorkspaceListData,
 };
+use crate::model_diff::DiffTarget;
 use crate::model_remote::{
     PrChecksData, PrCommentsData, PrListData, PrReadinessData, PrStackStatusData, PrStatusData,
     PrViewData,
@@ -188,6 +192,8 @@ pub struct App {
     pub proof_bundle_path: Option<PathBuf>,
     pub theme: Theme,
     pub keymap: Keymap,
+    pub custom_commands: Vec<CustomCommand>,
+    pub(crate) pending_external_command: Option<PendingExternalCommand>,
     pub active_tab: Tab,
     pub focused_pane: PaneFocus,
     pub should_quit: bool,
@@ -197,6 +203,7 @@ pub struct App {
     pub show_error_inspector: bool,
     pub error_inspector_scroll: u16,
     pub(crate) error_inspector_max_scroll: Cell<Option<u16>>,
+    pub(crate) confirm_max_scroll: Cell<Option<u16>>,
     pub banner: Option<Banner>,
     pub error_history: VecDeque<RecordedError>,
     pub fatal_error_locked: bool,
@@ -220,20 +227,23 @@ pub struct App {
     pub log_selected: usize,
     pub log_scroll: u16,
     pub log_revset: Option<String>,
+    pub log_target_select: Option<LogTargetSelection>,
 
     pub diff: DiffData,
     pub diff_selected: usize,
     pub diff_scroll: u16,
     pub diff_hscroll: u16,
+    pub diff_layout: DiffLayout,
     pub diff_focused_hunk: usize,
     pub diff_selected_hunks: BTreeMap<String, BTreeSet<usize>>,
     pub diff_target_label: String,
-    pub diff_rev: Option<String>,
-    pub diff_path: Option<String>,
+    pub diff_target: DiffTarget,
+    pub diff_return_tab: Option<Tab>,
 
     pub files: FileListData,
     pub blame_file_selected: usize,
     pub blame: BlameData,
+    pub blame_line_selected: usize,
     pub blame_scroll: u16,
     pub blame_hscroll: u16,
     pub wrap_code: bool,
@@ -309,6 +319,7 @@ pub struct App {
     pub(crate) latest_pr_comments_req: Option<RequestId>,
     pub(crate) latest_pr_check_req: Option<RequestId>,
     pub(crate) latest_pr_action_req: Option<RequestId>,
+    pub(crate) pending_pr_ready_number: Option<u64>,
     pub(crate) latest_modal_read_req: Option<RequestId>,
     pub(crate) active_write_mutation: Option<RequestId>,
     pub spinner_tick: u64,
@@ -344,6 +355,8 @@ impl App {
             proof_bundle_path,
             theme: Theme::dark(),
             keymap: Keymap::default(),
+            custom_commands: Vec::new(),
+            pending_external_command: None,
             active_tab: Tab::Status,
             focused_pane: PaneFocus::Left,
             should_quit: false,
@@ -353,6 +366,7 @@ impl App {
             show_error_inspector: false,
             error_inspector_scroll: 0,
             error_inspector_max_scroll: Cell::new(None),
+            confirm_max_scroll: Cell::new(None),
             banner: None,
             error_history: VecDeque::new(),
             fatal_error_locked: false,
@@ -373,18 +387,21 @@ impl App {
             log_selected: 0,
             log_scroll: 0,
             log_revset: None,
+            log_target_select: None,
             diff: DiffData::default(),
             diff_selected: 0,
             diff_scroll: 0,
             diff_hscroll: 0,
+            diff_layout: DiffLayout::Unified,
             diff_focused_hunk: 0,
             diff_selected_hunks: BTreeMap::new(),
             diff_target_label: "working copy (@)".to_owned(),
-            diff_rev: None,
-            diff_path: None,
+            diff_target: DiffTarget::default(),
+            diff_return_tab: None,
             files: FileListData::default(),
             blame_file_selected: 0,
             blame: BlameData::default(),
+            blame_line_selected: 0,
             blame_scroll: 0,
             blame_hscroll: 0,
             wrap_code: false,
@@ -452,6 +469,7 @@ impl App {
             latest_pr_comments_req: None,
             latest_pr_check_req: None,
             latest_pr_action_req: None,
+            pending_pr_ready_number: None,
             latest_modal_read_req: None,
             active_write_mutation: None,
             spinner_tick: 0,
@@ -576,6 +594,9 @@ impl App {
 
     /// Switches to `tab`, resets pane focus and filter edit mode, and lazily fetches if needed.
     pub fn select_tab(&mut self, tab: Tab) {
+        if self.active_tab == Tab::Diff && tab != Tab::Diff {
+            self.diff_return_tab = None;
+        }
         if self.active_tab == Tab::Oplog && tab != Tab::Oplog {
             self.pending_oplog_debounce = None;
             self.latest_oplog_detail_req = None;
@@ -584,6 +605,7 @@ impl App {
         self.active_tab = tab;
         self.focused_pane = PaneFocus::Left;
         self.filter_editing = false;
+        self.log_target_select = None;
         self.stop_pane_search_editing();
         self.clear_cached_pane_scroll_bounds();
         self.ensure_tab_loaded(tab);
@@ -663,6 +685,11 @@ impl App {
             return;
         }
 
+        if self.log_target_select.is_some() {
+            self.handle_log_target_select_key(key);
+            return;
+        }
+
         if self.active_tab.is_split() && self.focused_pane == PaneFocus::Right {
             if self.keymap.matches_action(key, Action::PaneSearch) {
                 self.start_pane_search();
@@ -678,6 +705,10 @@ impl App {
                     return;
                 }
             }
+        }
+
+        if self.try_dispatch_custom_command_key(key) {
+            return;
         }
 
         if let Some(action) = self.keymap.resolve(key, self.active_tab) {

@@ -33,6 +33,26 @@ pub(super) fn write_agent_section<S: JsonSink>(
             r.field_opt_str("description", run.description.as_deref());
             r.field_opt_str("workspace", run.workspace.as_deref());
             r.field_bool("active", run.active);
+            r.field_opt_str("remaining_ttl", run.remaining_ttl.as_deref());
+            r.field_opt_u64("remaining_ttl_ms", run.remaining_ttl_ms);
+            match run.expired {
+                Some(expired) => r.field_bool("expired", expired),
+                None => r.field_null("expired"),
+            }
+            r.field_opt_u64("max_files", run.max_files);
+            r.field_opt_u64("max_lines", run.max_lines);
+            r.field_opt_u64("max_bytes", run.max_bytes);
+            r.field_object("usage", |u| {
+                u.field_u64("files", run.usage.files);
+                u.field_u64("lines", run.usage.lines);
+                u.field_u64("bytes", run.usage.bytes);
+            });
+            r.field_object("headroom", |h| {
+                h.field_opt_u64("files", run.headroom.files);
+                h.field_opt_u64("lines", run.headroom.lines);
+                h.field_opt_u64("bytes", run.headroom.bytes);
+            });
+            r.field_bool("exceeded", run.exceeded);
         }),
         None => obj.field_null("active_run"),
     }
@@ -45,6 +65,9 @@ pub(super) fn write_agent_section<S: JsonSink>(
         p.field_opt_u64("timeout_ms", agent.policy.timeout_ms);
         p.field_str("on_scope_violation", agent.policy.on_scope_violation);
         p.field_str("remote_actions", agent.policy.remote_actions);
+        p.field_opt_u64("max_files", agent.policy.max_files);
+        p.field_opt_u64("max_lines", agent.policy.max_lines);
+        p.field_opt_u64("max_bytes", agent.policy.max_bytes);
         p.field_array("scope", |arr| {
             for s in &agent.policy.scope {
                 arr.str(s);
@@ -54,6 +77,33 @@ pub(super) fn write_agent_section<S: JsonSink>(
             for d in &agent.policy.deny_paths {
                 arr.str(d);
             }
+        });
+        let sb = &agent.policy.sandbox_policy;
+        p.field_object("sandbox_policy", |s| {
+            s.field_str("sandbox", sb.sandbox.as_str());
+            s.field_str("network", sb.network.as_str());
+            s.field_array("network_allowlist", |arr| {
+                for host in &sb.network_allowlist {
+                    arr.str(host);
+                }
+            });
+            s.field_array("allow_read", |arr| {
+                for path in &sb.allow_read {
+                    let esc = escape_cow(path.as_bytes());
+                    arr.str(&esc);
+                }
+            });
+            s.field_array("allow_write", |arr| {
+                for path in &sb.allow_write {
+                    let esc = escape_cow(path.as_bytes());
+                    arr.str(&esc);
+                }
+            });
+            s.field_array("allow_env", |arr| {
+                for var in &sb.allow_env {
+                    arr.str(var);
+                }
+            });
         });
         p.field_array("profiles", |arr| {
             for prof in &agent.policy.profiles {

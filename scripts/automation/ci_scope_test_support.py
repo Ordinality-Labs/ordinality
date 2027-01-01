@@ -106,6 +106,199 @@ def is_repo_root_subscript(node: ast.AST) -> bool:
     return (isinstance(func, ast.Name) and func.id == "Path") or (isinstance(func, ast.Attribute) and func.attr == "Path")
 
 
+def _resolve_sibling_automation_module(node: ast.ImportFrom, automation_dir: Path) -> Path | None:
+    if node.level == 0 and node.module and node.module.startswith("scripts.automation."):
+        submod = node.module[len("scripts.automation.") :]
+    elif node.level == 1 and node.module:
+        submod = node.module
+    else:
+        return None
+    if not submod or "." in submod:
+        return None
+    target = (automation_dir / f"{submod}.py").resolve()
+    if target.parent != automation_dir.resolve() or not target.is_file():
+        return None
+    return target
+
+
+def _eval_repo_path_div(
+    node: ast.AST,
+    root_names: set[str],
+    path_bindings: dict[str, frozenset[str]],
+    loop_vars: dict[str, list[str]],
+) -> list[str] | None:
+    if isinstance(node, ast.Name):
+        if node.id in root_names:
+            return [""]
+        bound = path_bindings.get(node.id)
+        if bound:
+            return sorted(bound)
+        return None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        left = _eval_repo_path_div(node.left, root_names, path_bindings, loop_vars)
+        if left is None:
+            return None
+        if isinstance(node.right, ast.Constant) and isinstance(node.right.value, str):
+            rights = [node.right.value]
+        elif isinstance(node.right, ast.Name) and node.right.id in loop_vars:
+            rights = loop_vars[node.right.id]
+        else:
+            return None
+        return [f"{prefix}/{part}" if prefix else part for prefix in left for part in rights]
+    return None
+
+
+def _extract_module_path_bindings(
+    py_file: Path,
+    automation_dir: Path,
+    visiting: frozenset[Path],
+    bindings_cache: dict[Path, dict[str, frozenset[str]]],
+) -> tuple[dict[str, frozenset[str]], bool]:
+    resolved = py_file.resolve()
+    if resolved in visiting:
+        return {}, True
+    cached = bindings_cache.get(resolved)
+    if cached is not None:
+        return cached, False
+    if not resolved.is_file():
+        return {}, False
+
+    next_visiting = visiting | {resolved}
+    tree = ast.parse(resolved.read_text(encoding="utf-8"), filename=str(resolved))
+    root_names: set[str] = {"ROOT"}
+    bindings: dict[str, frozenset[str]] = {}
+    hit_cycle = False
+
+    def scan_statements(stmts: Sequence[ast.stmt]) -> None:
+        nonlocal hit_cycle
+        for stmt in stmts:
+            if isinstance(stmt, ast.ImportFrom):
+                target = _resolve_sibling_automation_module(stmt, automation_dir)
+                if target is None:
+                    continue
+                target_bindings, target_cycle = _extract_module_path_bindings(
+                    target, automation_dir, next_visiting, bindings_cache
+                )
+                hit_cycle = hit_cycle or target_cycle
+                for alias in stmt.names:
+                    if alias.name == "*":
+                        continue
+                    imported = target_bindings.get(alias.name)
+                    if imported is not None:
+                        local_name = alias.asname or alias.name
+                        bindings[local_name] = imported
+                        if "" in imported:
+                            root_names.add(local_name)
+            elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+                if isinstance(stmt, ast.Assign):
+                    if len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Name):
+                        continue
+                    name = stmt.targets[0].id
+                    value = stmt.value
+                else:
+                    if not isinstance(stmt.target, ast.Name) or stmt.value is None:
+                        continue
+                    name = stmt.target.id
+                    value = stmt.value
+                if is_repo_root_subscript(value):
+                    root_names.add(name)
+                    bindings[name] = frozenset({""})
+                elif isinstance(value, ast.BinOp) and isinstance(value.op, ast.Div):
+                    paths = _eval_repo_path_div(value, root_names, bindings, {})
+                    if paths is not None:
+                        normalized = frozenset(p.strip("/") for p in paths if p.strip("/"))
+                        if normalized:
+                            bindings[name] = normalized
+            elif isinstance(stmt, ast.Try):
+                scan_statements(stmt.body)
+                for handler in stmt.handlers:
+                    scan_statements(handler.body)
+                scan_statements(stmt.orelse)
+                scan_statements(stmt.finalbody)
+            elif isinstance(stmt, ast.If):
+                scan_statements(stmt.body)
+                scan_statements(stmt.orelse)
+
+    scan_statements(tree.body)
+    if not hit_cycle:
+        bindings_cache[resolved] = bindings
+    return bindings, hit_cycle
+
+
+def extract_referenced_repo_paths(
+    test_file: Path,
+    *,
+    automation_dir: Path | None = None,
+) -> set[str]:
+    base_dir = (automation_dir or test_file.parent).resolve()
+    resolved_test_file = test_file.resolve()
+    tree = ast.parse(resolved_test_file.read_text(encoding="utf-8"), filename=str(resolved_test_file))
+    root_names: set[str] = {"ROOT"}
+    path_bindings: dict[str, frozenset[str]] = {}
+    bindings_cache: dict[Path, dict[str, frozenset[str]]] = {}
+    discovered: set[str] = set()
+
+    def visit(node: ast.AST, loop_vars: dict[str, list[str]]) -> None:
+        if isinstance(node, ast.ImportFrom):
+            target = _resolve_sibling_automation_module(node, base_dir)
+            if target is not None:
+                target_bindings, _ = _extract_module_path_bindings(
+                    target, base_dir, frozenset({resolved_test_file}), bindings_cache
+                )
+                for alias in node.names:
+                    if alias.name == "*":
+                        continue
+                    imported = target_bindings.get(alias.name)
+                    if imported is not None:
+                        local_name = alias.asname or alias.name
+                        path_bindings[local_name] = imported
+                        if "" in imported:
+                            root_names.add(local_name)
+                        for rel in imported:
+                            if rel:
+                                discovered.add(rel)
+            return
+
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and is_repo_root_subscript(node.value)
+        ):
+            root_names.add(node.targets[0].id)
+            return
+
+        if isinstance(node, ast.For) and isinstance(node.target, ast.Name):
+            if isinstance(node.iter, (ast.Tuple, ast.List, ast.Set)) and all(
+                isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+                for elt in node.iter.elts
+            ):
+                next_vars = dict(loop_vars)
+                next_vars[node.target.id] = [
+                    elt.value for elt in node.iter.elts if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+                ]
+                for child in node.body:
+                    visit(child, next_vars)
+                for child in node.orelse:
+                    visit(child, loop_vars)
+                return
+
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            paths = _eval_repo_path_div(node, root_names, path_bindings, loop_vars)
+            if paths is not None:
+                for rel in paths:
+                    normalized = rel.strip("/")
+                    if normalized:
+                        discovered.add(normalized)
+                return
+
+        for child in ast.iter_child_nodes(node):
+            visit(child, loop_vars)
+
+    visit(tree, {})
+    return discovered
+
+
 def expected_check_outputs(
     rust: bool,
     actions: bool,
@@ -451,22 +644,10 @@ done
 if [ -n "${{GH_API_LOG:-}}" ]; then
     printf '%s\\n' "$endpoint" >> "$GH_API_LOG"
 fi
-entry_json="$("{jq_bin}" -c --arg ep "$endpoint" '(to_entries | map(select(.key as $k | $ep | startswith($k))) | sort_by(.key | length) | reverse | .[0].value) // null' "$GH_API_CONFIG")"
-if [ "$entry_json" = "null" ] || [ -z "$entry_json" ]; then
-    exit 1
-fi
-case "$entry_json" in
-    *'"exit_code"'*)
-        exit_code="$(printf '%s' "$entry_json" | "{jq_bin}" -r '.exit_code // 0')"
-        if [ "$exit_code" != "0" ]; then
-            exit "$exit_code"
-        fi
-        ;;
-esac
 if [ -n "$jq_expr" ]; then
-    printf '%s' "$entry_json" | "{jq_bin}" -r "(.json // {{}}) | ($jq_expr)"
+    exec "{jq_bin}" -r --arg __gh_ep "$endpoint" "((to_entries | map(select(.key as \\$__gh_k | \\$__gh_ep | startswith(\\$__gh_k))) | sort_by(.key | length) | reverse | .[0].value) // null) as \\$__gh_entry | if \\$__gh_entry == null then (\\"\\" | halt_error(1)) elif ((\\$__gh_entry.exit_code // 0) != 0) then (\\"\\" | halt_error((\\$__gh_entry.exit_code | tonumber))) else ((\\$__gh_entry.json // {{}}) | ($jq_expr)) end" "$GH_API_CONFIG"
 else
-    printf '%s' "$entry_json" | "{jq_bin}" -r '.json // {{}}'
+    exec "{jq_bin}" -r --arg __gh_ep "$endpoint" '((to_entries | map(select(.key as $__gh_k | $__gh_ep | startswith($__gh_k))) | sort_by(.key | length) | reverse | .[0].value) // null) as $__gh_entry | if $__gh_entry == null then ("" | halt_error(1)) elif (($__gh_entry.exit_code // 0) != 0) then ("" | halt_error(($__gh_entry.exit_code | tonumber))) else ($__gh_entry.json // {{}}) end' "$GH_API_CONFIG"
 fi
 """,
             )

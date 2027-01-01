@@ -14,7 +14,6 @@ class SentrySidecarCiScopeTest(CiScopeTestBase):
         sidecar_source_paths = (
             "sidecars/sentry-telemetry/src/main.rs",
             "sidecars/sentry-telemetry/tests/signal_forwarding.rs",
-            "sidecars/sentry-telemetry/README.md",
         )
         for path in sidecar_source_paths:
             with self.subTest(sidecar_source=path):
@@ -25,6 +24,35 @@ class SentrySidecarCiScopeTest(CiScopeTestBase):
                 self.assertEqual(out["windows_rust"], "false")
                 self.assertEqual(out["macos_rust"], "false")
                 self.assertEqual(out["deps"], "false")
+
+        readme_out = self.run_classify_stdin(
+            "sidecars/sentry-telemetry/README.md\n",
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(readme_out["sentry_sidecar"], "false")
+        self.assertEqual(readme_out["docs_static"], "true")
+        self.assertEqual(readme_out["rust"], "false")
+        self.assertEqual(readme_out["linux_rust"], "false")
+        self.assertEqual(readme_out["windows_rust"], "false")
+        self.assertEqual(readme_out["macos_rust"], "false")
+        self.assertEqual(readme_out["deps"], "false")
+
+        readme_codeql = self.run_classify_stdin(
+            "sidecars/sentry-telemetry/README.md\n",
+            mode="codeql",
+            include_metadata=True,
+        )
+        self.assertEqual(readme_codeql["sentry_sidecar"], "false")
+        self.assertEqual(readme_codeql["rust"], "false")
+
+        mixed_out = self.run_classify_stdin(
+            "sidecars/sentry-telemetry/README.md\nsidecars/sentry-telemetry/src/main.rs\n",
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(mixed_out["sentry_sidecar"], "true")
+        self.assertEqual(mixed_out["docs_static"], "true")
 
         for path in (
             "sidecars/sentry-telemetry/Cargo.toml",
@@ -189,7 +217,12 @@ class SentrySidecarCiScopeTest(CiScopeTestBase):
                 self.assertIn("hashFiles('.cargo/config.toml')", body)
                 self.assertIn("hashFiles('sidecars/sentry-telemetry/Cargo.lock')", body)
                 self.assertIn("uses: ./actions/restore-aws-lc-prefix", lines)
-                self.assertIn("prefix-path: ~/.cache/aws-lc-prefix-sidecar", lines)
+                self.assertIn("prefix-path: ~/.cache/aws-lc-prefix", lines)
+                self.assertIn(
+                    "retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
+                    lines,
+                )
+                self.assertNotIn("aws-lc-prefix-sidecar", body)
                 self.assertIn("cargo-config: .cargo/config.toml", lines)
                 self.assertIn("run: sccache --show-stats", lines)
                 self.assertNotIn("SENTRY_DSN", body)

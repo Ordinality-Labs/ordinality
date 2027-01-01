@@ -31,19 +31,24 @@
 //! module.
 
 mod builders;
+mod closure_extract;
 mod codec;
 mod digests;
 mod evaluate;
 mod evaluate_api;
+mod object_lookup;
 mod refusal;
 mod schema;
 mod types;
 
 pub use crate::change_proof_verify::{
-    evaluate_decoded_verified_with_objects, evaluate_verified, evaluate_verified_with_objects,
-    verify_envelope_cryptography, DefaultProofSignatureVerifier, ProofSignatureVerifier,
-    ProofTrustAnchors, SignatureVerificationRefusal, SignatureVerificationRequest, TrustedProofKey,
+    evaluate_decoded_verified_with_object_lookup_and_times, evaluate_decoded_verified_with_objects,
+    evaluate_decoded_verified_with_objects_at_times, evaluate_verified,
+    evaluate_verified_with_objects, verify_envelope_cryptography, DefaultProofSignatureVerifier,
+    ProofSignatureVerifier, ProofTrustAnchors, SignatureVerificationRefusal,
+    SignatureVerificationRequest, TrustedProofKey,
 };
+pub use crate::offline_bundle::change_proof_bundle_read_count;
 pub use pqvcs_wire::digest::{canonical_policy_digest, sha384, Digest384};
 
 pub use builders::{
@@ -53,22 +58,26 @@ pub use builders::{
     AuthorizationRecordFields, DurabilityRecordFields, IntegrationRecordFields, PolicyRecordFields,
     ProposalRecordFields, PublicationRecordFields, RepositoryRecordFields, WarrantRecordFields,
 };
+pub use closure_extract::extract_checked_object_closure_roots;
 pub use codec::{
     bool_field, bytes_field, decode, decode_with_work_limit, encode, encode_record_body,
     list_field, record_field, uint_field,
 };
+pub(crate) use codec::{decode_with_work_limit_and_digests, DecodedEnvelopeWithDigests};
+pub(crate) use digests::check_protected_v2_witness_time;
 pub use digests::{
     canonical_digest_preimage, canonical_envelope_prefix, check_witness_intake_reconciliation,
     checked_object_closure_roots, compute_evidence_digest, missing_dependencies,
     object_closure_roots, projected_envelope_digest, recompute_proof_digests, stored_digest,
     use_key,
 };
-pub use evaluate::{evaluate_inner_impl, evaluate_inner_impl_with_witness};
+pub(crate) use evaluate_api::evaluate_decoded_with_object_lookup;
 pub use evaluate_api::{
     evaluate, evaluate_at, evaluate_at_with_objects, evaluate_at_with_objects_and_witness,
-    evaluate_decoded, evaluate_decoded_with_witness, explicit_human_warrant_absence,
-    first_uncovered_sorted, is_strictly_ascending, EvalFailure,
+    evaluate_decoded, evaluate_decoded_with_witness, evaluate_inner_impl,
+    explicit_human_warrant_absence, first_uncovered_sorted, is_strictly_ascending, EvalFailure,
 };
+pub use object_lookup::ObjectLookup;
 pub use refusal::{PccRefusal, RefusalCode};
 pub use schema::{
     refusal, FieldSpec, A_ACTION_TYPE, A_AGENT_RUN_ID, A_DECISION, A_DELEGATION_BYTES,

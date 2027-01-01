@@ -1,6 +1,6 @@
 //! Filtering, selection navigation, jumping, and pane-scrolling helpers for [`App`].
 
-use crate::app::{App, PaneFocus, Tab, TabLoadState};
+use crate::app::{App, PaneFocus, Tab};
 use crate::model::{
     AgentRunSummary, DiffFile, EvologEntry, LogRevision, OpEntry, ResolveConflict, StatusChange,
     WatchEvent, WorkspaceStatusEntry,
@@ -273,19 +273,40 @@ impl App {
                 self.diff_focused_hunk = 0;
             }
             Tab::Blame => {
+                self.blame_line_selected = 0;
+                self.blame_scroll = 0;
                 self.blame_hscroll = 0;
                 if let Some(path) = self.selected_blame_file().map(str::to_owned) {
                     self.schedule_blame_debounce(path);
                 }
             }
             Tab::Conflicts => {
+                self.conflict_hunk_selected = 0;
                 self.conflict_scroll = 0;
                 self.schedule_conflict_preview_debounce();
             }
             Tab::Agents => {
                 self.schedule_agent_detail_debounce();
             }
-            Tab::PullRequests => self.pr_scroll = 0,
+            Tab::PullRequests => {
+                self.pr_scroll = 0;
+                let selected_num = self.selected_pr().map(|p| p.number);
+                let mismatched = self
+                    .pr_detail
+                    .as_ref()
+                    .is_some_and(|d| selected_num != Some(d.number))
+                    || self
+                        .pr_checks
+                        .as_ref()
+                        .is_some_and(|c| selected_num != Some(c.number))
+                    || self
+                        .pr_comments
+                        .as_ref()
+                        .is_some_and(|c| selected_num != Some(c.number));
+                if mismatched || selected_num.is_none() {
+                    self.clear_pr_selection_details();
+                }
+            }
             Tab::Oplog => {
                 self.oplog_scroll = 0;
                 self.schedule_oplog_detail_debounce();
@@ -357,13 +378,7 @@ impl App {
                 }
                 None => 1,
             },
-            (Tab::Diff, _) => match self.selected_diff_file() {
-                Some(file) => file
-                    .patch
-                    .as_deref()
-                    .map_or(1, |patch| patch.lines().count().max(1)),
-                None => 1,
-            },
+            (Tab::Diff, _) => self.diff_rendered_line_count(),
             (Tab::Blame, _) => self.blame.lines.len().max(1),
             (Tab::Conflicts, _) => match &self.conflict_preview {
                 Some(entry) => {
@@ -551,6 +566,8 @@ impl App {
             Tab::Blame => {
                 if next != self.blame_file_selected {
                     self.blame_file_selected = next;
+                    self.blame_line_selected = 0;
+                    self.blame_scroll = 0;
                     self.blame_hscroll = 0;
                     self.clear_cached_pane_scroll_bounds();
                     if let Some(path) = self.selected_blame_file().map(str::to_owned) {
@@ -562,6 +579,7 @@ impl App {
             Tab::Conflicts => {
                 if next != self.conflict_selected {
                     self.conflict_selected = next;
+                    self.conflict_hunk_selected = 0;
                     self.conflict_scroll = 0;
                     self.clear_cached_pane_scroll_bounds();
                     self.schedule_conflict_preview_debounce();
@@ -580,6 +598,7 @@ impl App {
                 if next != self.pr_selected {
                     self.pr_selected = next;
                     self.pr_scroll = 0;
+                    self.clear_pr_selection_details();
                     self.clear_cached_pane_scroll_bounds();
                 }
             }
@@ -605,7 +624,9 @@ impl App {
     }
 
     pub(crate) fn move_down(&mut self) {
-        if self.is_focused_on_detail() {
+        if self.is_blame_right_focused() {
+            self.move_blame_line_by(1);
+        } else if self.is_focused_on_detail() {
             let max_scroll = self.max_detail_scroll();
             if let Some(scroll) = self.focused_scroll_mut() {
                 *scroll = scroll.saturating_add(1).min(max_scroll);
@@ -617,7 +638,9 @@ impl App {
     }
 
     pub(crate) fn move_up(&mut self) {
-        if self.is_focused_on_detail() {
+        if self.is_blame_right_focused() {
+            self.move_blame_line_by(-1);
+        } else if self.is_focused_on_detail() {
             let cached_max = self.cached_pane_max_scroll(self.focused_pane);
             if let Some(scroll) = self.focused_scroll_mut() {
                 let clamped = cached_max.map_or(*scroll, |max| (*scroll).min(max));
@@ -630,7 +653,9 @@ impl App {
     }
 
     pub(crate) fn jump_top(&mut self) {
-        if self.is_focused_on_detail() {
+        if self.is_blame_right_focused() {
+            self.jump_blame_line_top();
+        } else if self.is_focused_on_detail() {
             if let Some(scroll) = self.focused_scroll_mut() {
                 *scroll = 0;
             }
@@ -644,7 +669,9 @@ impl App {
     }
 
     pub(crate) fn jump_bottom(&mut self) {
-        if self.is_focused_on_detail() {
+        if self.is_blame_right_focused() {
+            self.jump_blame_line_bottom();
+        } else if self.is_focused_on_detail() {
             let target = self.max_detail_scroll();
             if let Some(scroll) = self.focused_scroll_mut() {
                 *scroll = target;
@@ -660,7 +687,9 @@ impl App {
 
     pub(crate) fn half_page_down(&mut self) {
         let step = self.half_page_step();
-        if self.is_focused_on_detail() {
+        if self.is_blame_right_focused() {
+            self.half_page_blame_line_by(step as isize);
+        } else if self.is_focused_on_detail() {
             let delta = u16::try_from(step).unwrap_or(u16::MAX);
             let max_scroll = self.max_detail_scroll();
             if let Some(scroll) = self.focused_scroll_mut() {
@@ -674,7 +703,9 @@ impl App {
 
     pub(crate) fn half_page_up(&mut self) {
         let step = self.half_page_step();
-        if self.is_focused_on_detail() {
+        if self.is_blame_right_focused() {
+            self.half_page_blame_line_by(-(step as isize));
+        } else if self.is_focused_on_detail() {
             let delta = step.min(usize::from(u16::MAX)) as u16;
             let cached_max = self.cached_pane_max_scroll(self.focused_pane);
             if let Some(scroll) = self.focused_scroll_mut() {
@@ -706,70 +737,15 @@ impl App {
 
     pub(crate) fn activate_selected(&mut self) {
         match self.active_tab {
-            Tab::Status => {
-                if let Some(change) = self.selected_status_change() {
-                    let path = change.path.clone();
-                    let label = format!("working copy: {path}");
-                    self.active_tab = Tab::Diff;
-                    self.focused_pane = PaneFocus::Left;
-                    self.clear_cached_pane_scroll_bounds();
-                    self.request_diff(None, Some(path), label);
-                }
-            }
-            Tab::Log => {
-                if let Some(rev) = self.selected_log_revision() {
-                    let rev_id = rev.revision.clone();
-                    let label = format!("revision {}", crate::model::short_id(&rev_id, 12));
-                    self.active_tab = Tab::Diff;
-                    self.focused_pane = PaneFocus::Left;
-                    self.clear_cached_pane_scroll_bounds();
-                    self.request_diff(Some(rev_id), None, label);
-                }
-            }
+            Tab::Status => self.open_diff_for_selected_status(),
+            Tab::Log => self.open_diff_for_selected_log(),
+            Tab::Blame => self.activate_selected_blame(),
+            Tab::Evolog => self.open_diff_for_selected_evolog(),
             Tab::Conflicts => self.request_selected_conflict_preview(),
             Tab::Agents => self.request_selected_agent_detail(),
             Tab::PullRequests => self.request_selected_pr_details(),
             Tab::Oplog => self.preview_op_restore_selected(),
             _ => {}
-        }
-    }
-
-    pub(crate) fn open_blame_for_selected_status(&mut self) {
-        if self.active_tab == Tab::Status
-            && let Some(change) = self.selected_status_change()
-        {
-            let path = change.path.clone();
-            self.active_tab = Tab::Blame;
-            self.focused_pane = PaneFocus::Left;
-            self.clear_cached_pane_scroll_bounds();
-            self.request_blame(&path);
-            if matches!(
-                self.tab_states[Tab::Blame.index()],
-                TabLoadState::Unloaded | TabLoadState::Dirty
-            ) {
-                self.blame_override_path = Some(path);
-                self.refresh_tab(Tab::Blame);
-            } else {
-                let filtered = self.filtered_blame_file_indices();
-                if let Some(pos) = filtered
-                    .iter()
-                    .position(|&raw_idx| self.files.files[raw_idx] == path)
-                {
-                    self.blame_file_selected = pos;
-                }
-            }
-        }
-    }
-
-    pub(crate) fn open_evolog_for_selected_log(&mut self) {
-        if self.active_tab == Tab::Log
-            && let Some(rev) = self.selected_log_revision()
-        {
-            let rev_id = rev.revision.clone();
-            self.active_tab = Tab::Evolog;
-            self.focused_pane = PaneFocus::Left;
-            self.clear_cached_pane_scroll_bounds();
-            self.request_evolog(&rev_id);
         }
     }
 }

@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use crate::app::{App, Tab, TabLoadState, MAX_WATCH_EVENTS};
 use crate::graph::render_graph_prefixes;
 use crate::modal::{ActiveModal, ConfirmAction, ConfirmModal};
+use crate::model_diff::DiffTarget;
 use crate::worker::{
     CancelSlot, RequestId, RequestKind, WatchStreamMessage, WorkerPayload, WorkerRequest,
     WorkerResponse,
@@ -43,8 +44,7 @@ impl App {
             }
             Tab::Diff => {
                 let id = self.dispatch(RequestKind::Diff {
-                    rev: self.diff_rev.clone(),
-                    path: self.diff_path.clone(),
+                    target: self.diff_target.clone(),
                     label: self.diff_target_label.clone(),
                 });
                 self.latest_tab_req[Tab::Diff.index()] = Some(id);
@@ -106,13 +106,14 @@ impl App {
 
     /// Dispatches a background diff request for a specific revision or path.
     pub fn request_diff(&mut self, rev: Option<String>, path: Option<String>, label: String) {
-        self.diff_rev = rev.clone();
-        self.diff_path = path.clone();
-        self.diff_target_label = label.clone();
-        self.tab_states[Tab::Diff.index()] = TabLoadState::Loading;
-        self.loaded_tabs[Tab::Diff.index()] = true;
-        let id = self.dispatch(RequestKind::Diff { rev, path, label });
-        self.latest_tab_req[Tab::Diff.index()] = Some(id);
+        let target = match rev {
+            Some(rev) => DiffTarget::Revision {
+                rev,
+                read_only: false,
+            },
+            None => DiffTarget::WorkingCopy { path },
+        };
+        self.request_diff_target(target, label);
     }
 
     /// Dispatches a background blame request for `path`, tagging it with a monotonic ID.
@@ -483,6 +484,7 @@ impl App {
                 match result {
                     Ok(data) => {
                         self.blame = data;
+                        self.blame_line_selected = 0;
                         self.blame_scroll = 0;
                         self.blame_hscroll = 0;
                         self.refresh_pane_search_on_content_change(Tab::Blame);
@@ -531,14 +533,21 @@ impl App {
                             .and_then(|p| data.conflicts.iter().find(|entry| entry.path == p))
                             .cloned()
                             .or_else(|| data.conflicts.into_iter().next());
-                        let max_hunk = matched
-                            .as_ref()
-                            .map_or(0, |e| e.hunks.len().saturating_sub(1));
-                        if self.conflict_hunk_selected > max_hunk {
-                            self.conflict_hunk_selected = max_hunk;
+                        let path_changed = self.conflict_preview.as_ref().map(|e| e.path.as_str())
+                            != matched.as_ref().map(|e| e.path.as_str());
+                        if path_changed {
+                            self.conflict_hunk_selected = 0;
+                        } else {
+                            let max_hunk = matched
+                                .as_ref()
+                                .map_or(0, |e| e.hunks.len().saturating_sub(1));
+                            if self.conflict_hunk_selected > max_hunk {
+                                self.conflict_hunk_selected = max_hunk;
+                            }
                         }
                         self.conflict_preview = matched;
                         self.conflict_scroll = 0;
+                        self.clear_cached_pane_scroll_bounds();
                         self.refresh_pane_search_on_content_change(Tab::Conflicts);
                     }
                     Err(err) => self.set_error(Tab::Conflicts, &err),
@@ -748,6 +757,19 @@ impl App {
             | WorkerPayload::StashPop(_)
             | WorkerPayload::StashApply(_)
             | WorkerPayload::StashDrop(_)) => self.apply_local_ops_modal_payload(id, payload),
+            payload @ (WorkerPayload::AgentClose(_)
+            | WorkerPayload::AgentCheckpoint(_)
+            | WorkerPayload::AgentRollback { .. }
+            | WorkerPayload::AgentCompare { .. }
+            | WorkerPayload::AgentPromote { .. }
+            | WorkerPayload::WorkspaceAdd(_)
+            | WorkerPayload::WorkspaceRename(_)
+            | WorkerPayload::WorkspaceRemove(_)
+            | WorkerPayload::WorkspaceForget(_)
+            | WorkerPayload::WorkspacePrune { .. }
+            | WorkerPayload::WorkspaceUpdateStale(_)) => {
+                self.apply_lifecycle_worker_payload(id, payload);
+            }
             other => self.apply_modal_worker_payload(id, other),
         }
     }

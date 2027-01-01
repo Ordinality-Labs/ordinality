@@ -264,7 +264,7 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
 
     // Selecting the second option ("ignored") shows ignored candidates and deletes them only after 'y'.
     app.handle_key(key(KeyCode::Char('X')));
-    app.handle_key(key(KeyCode::Char('j')));
+    app.handle_key(key(KeyCode::Down));
     app.handle_key(key(KeyCode::Enter));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     match &app.modal {
@@ -291,7 +291,7 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
     );
 
     app.handle_key(key(KeyCode::Char('X')));
-    app.handle_key(key(KeyCode::Char('j')));
+    app.handle_key(key(KeyCode::Down));
     app.handle_key(key(KeyCode::Enter));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     app.handle_key(key(KeyCode::Char('y')));
@@ -319,8 +319,8 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
 
     // Apply via stash menu -> background stash_list -> dry-run confirm -> cancel leaves working copy & stash intact
     app.handle_key(key(KeyCode::Char('z')));
-    app.handle_key(key(KeyCode::Char('j'))); // Pop
-    app.handle_key(key(KeyCode::Char('j'))); // Apply
+    app.handle_key(key(KeyCode::Down)); // Pop
+    app.handle_key(key(KeyCode::Down)); // Apply
     app.handle_key(key(KeyCode::Enter));
     assert!(matches!(app.modal, Some(ActiveModal::Loading(_))));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
@@ -338,8 +338,8 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
 
     // Confirm Apply -> working copy gets stashed edit, stash is kept
     app.handle_key(key(KeyCode::Char('z')));
-    app.handle_key(key(KeyCode::Char('j')));
-    app.handle_key(key(KeyCode::Char('j')));
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Down));
     app.handle_key(key(KeyCode::Enter));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     app.handle_key(key(KeyCode::Enter));
@@ -357,7 +357,7 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
     assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), original_a);
 
     app.handle_key(key(KeyCode::Char('z')));
-    app.handle_key(key(KeyCode::Char('j'))); // Pop
+    app.handle_key(key(KeyCode::Down)); // Pop
     app.handle_key(key(KeyCode::Enter));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     app.handle_key(key(KeyCode::Enter));
@@ -371,7 +371,7 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
     assert_eq!(stash_list(&app.client).unwrap().stashes.len(), 1);
 
     app.handle_key(key(KeyCode::Char('z')));
-    app.handle_key(key(KeyCode::Char('j'))); // Pop
+    app.handle_key(key(KeyCode::Down)); // Pop
     app.handle_key(key(KeyCode::Enter));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     app.handle_key(key(KeyCode::Enter));
@@ -392,9 +392,9 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
     assert_eq!(stash_list(&app.client).unwrap().stashes.len(), 1);
 
     app.handle_key(key(KeyCode::Char('z')));
-    app.handle_key(key(KeyCode::Char('j')));
-    app.handle_key(key(KeyCode::Char('j')));
-    app.handle_key(key(KeyCode::Char('j'))); // Drop
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Down)); // Drop
     app.handle_key(key(KeyCode::Enter));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     app.handle_key(key(KeyCode::Enter));
@@ -407,9 +407,9 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
     assert_eq!(stash_list(&app.client).unwrap().stashes.len(), 1);
 
     app.handle_key(key(KeyCode::Char('z')));
-    app.handle_key(key(KeyCode::Char('j')));
-    app.handle_key(key(KeyCode::Char('j')));
-    app.handle_key(key(KeyCode::Char('j'))); // Drop
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Down)); // Drop
     app.handle_key(key(KeyCode::Enter));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     app.handle_key(key(KeyCode::Enter));
@@ -565,8 +565,8 @@ fn git_remote_commands_dispatch_on_worker_pool_and_support_cancellation() {
     app.handle_key(key(KeyCode::Esc));
     assert!(app.modal.is_none());
 
-    // Ctrl+x cancellation feedback when a Git request is dispatched via unified remote slot
-    app.request_git_sync();
+    // Ctrl+x cancellation feedback when a read-only Git fetch is dispatched on RemoteSync
+    app.request_remote_fetch();
     app.handle_key(ctrl('x'));
     assert!(!app.has_in_flight_remote());
     assert!(
@@ -577,18 +577,15 @@ fn git_remote_commands_dispatch_on_worker_pool_and_support_cancellation() {
         app.banner
     );
 
-    // Esc cancellation also cancels GitColocate dispatched on CancelSlot::RemoteSync
+    // GitSync and GitColocate acquire the non-cancellable write lock and are NOT cancelled by Esc
     app.dispatch_git_colocate();
-    assert!(app.has_in_flight_remote());
+    assert!(app.has_active_write_mutation());
+    assert!(matches!(app.modal, Some(ActiveModal::Loading(_))));
     app.handle_key(key(KeyCode::Esc));
-    assert!(!app.has_in_flight_remote());
-    assert!(
-        app.banner
-            .as_ref()
-            .is_some_and(|b| b.message.contains("cancelled in-flight remote request")),
-        "expected cancellation banner, got: {:?}",
-        app.banner
-    );
+    assert!(app.has_active_write_mutation());
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
+    assert!(!app.has_active_write_mutation());
+    assert!(app.modal.is_none());
 
     app.shutdown();
     let _ = fs::remove_dir_all(&base);

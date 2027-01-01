@@ -38,7 +38,7 @@ const CLEAN: [u8; 16] = [0x33; 16];
 
 use pqvcs_server_sim_test_support::encoding::typed_keypair as typed;
 use pqvcs_server_sim_test_support::test_keys::{
-    load_key_pair, TEST_ONLY_STRICT_RECOVERY_LOST_DEVICE_KEY, TEST_ONLY_STRICT_RECOVERY_NEW_KEY,
+    cached_key_pair, TEST_ONLY_STRICT_RECOVERY_LOST_DEVICE_KEY, TEST_ONLY_STRICT_RECOVERY_NEW_KEY,
     TEST_ONLY_STRICT_RECOVERY_NOTICE_KEY, TEST_ONLY_STRICT_RECOVERY_OLD_KEY,
     TEST_ONLY_STRICT_RECOVERY_REPLACEMENT_DEVICE_KEY, TEST_ONLY_STRICT_RECOVERY_SAFE_DEVICE_KEY,
 };
@@ -56,22 +56,22 @@ fn edge(issuer: [u8; 16], target: [u8; 16]) -> ClaimEdge {
 }
 
 pub(crate) struct Fixture {
-    old_recovery: KeyPair,
-    new_recovery: KeyPair,
-    replacement_device: KeyPair,
-    notice: KeyPair,
+    old_recovery: &'static KeyPair,
+    new_recovery: &'static KeyPair,
+    replacement_device: &'static KeyPair,
+    notice: &'static KeyPair,
     pub(crate) input: PersonalRecoveryInput,
 }
 
 pub(crate) fn fixture() -> Fixture {
-    let old_recovery = load_key_pair(TEST_ONLY_STRICT_RECOVERY_OLD_KEY);
-    let new_recovery = load_key_pair(TEST_ONLY_STRICT_RECOVERY_NEW_KEY);
-    let replacement_device = load_key_pair(TEST_ONLY_STRICT_RECOVERY_REPLACEMENT_DEVICE_KEY);
-    let notice = load_key_pair(TEST_ONLY_STRICT_RECOVERY_NOTICE_KEY);
-    let lost_device = load_key_pair(TEST_ONLY_STRICT_RECOVERY_LOST_DEVICE_KEY);
-    let safe_device = load_key_pair(TEST_ONLY_STRICT_RECOVERY_SAFE_DEVICE_KEY);
-    let lost_key = id(&lost_device);
-    let safe_key = id(&safe_device);
+    let old_recovery = cached_key_pair(TEST_ONLY_STRICT_RECOVERY_OLD_KEY);
+    let new_recovery = cached_key_pair(TEST_ONLY_STRICT_RECOVERY_NEW_KEY);
+    let replacement_device = cached_key_pair(TEST_ONLY_STRICT_RECOVERY_REPLACEMENT_DEVICE_KEY);
+    let notice = cached_key_pair(TEST_ONLY_STRICT_RECOVERY_NOTICE_KEY);
+    let lost_device = cached_key_pair(TEST_ONLY_STRICT_RECOVERY_LOST_DEVICE_KEY);
+    let safe_device = cached_key_pair(TEST_ONLY_STRICT_RECOVERY_SAFE_DEVICE_KEY);
+    let lost_key = id(lost_device);
+    let safe_key = id(safe_device);
 
     let lineages = BTreeMap::from([
         (
@@ -101,7 +101,7 @@ pub(crate) fn fixture() -> Fixture {
         stop_edges: BTreeMap::from([(edge(LOST, SAFE), 2), (edge(SAFE, LOST), 1)]),
         used_lineages: BTreeSet::from([LOST, SAFE]),
         used_keys: BTreeSet::from([lost_key, safe_key]),
-        personal_credential: Some(typed(&old_recovery)),
+        personal_credential: Some(typed(old_recovery)),
         notice_key: None,
     };
     let input = PersonalRecoveryInput {
@@ -148,14 +148,14 @@ pub(crate) fn fixture() -> Fixture {
         ],
         replacement: Some(Replacement {
             fresh_lineage: CLEAN,
-            typed_pk: typed(&replacement_device),
+            typed_pk: typed(replacement_device),
             principal: 1,
             purpose_mask: 1,
             not_before_ms: 10,
             not_after_ms: 100,
         }),
-        next_recovery_typed_pk: typed(&new_recovery),
-        next_notice_typed_pk: Some(typed(&notice)),
+        next_recovery_typed_pk: typed(new_recovery),
+        next_notice_typed_pk: Some(typed(notice)),
     };
     Fixture {
         old_recovery,
@@ -175,10 +175,10 @@ pub(crate) fn sign_challenges(
         .iter()
         .map(|item| {
             let key = [
-                &fixture.old_recovery,
-                &fixture.new_recovery,
-                &fixture.replacement_device,
-                &fixture.notice,
+                fixture.old_recovery,
+                fixture.new_recovery,
+                fixture.replacement_device,
+                fixture.notice,
             ]
             .into_iter()
             .find(|key| id(key) == item.signer)
@@ -255,7 +255,7 @@ fn clean_client_one_use_challenge_authorizes_once_and_old_code_replay_fails() {
     assert_eq!(submission.packages.len(), 5);
 
     let credential = RecoveryCredential {
-        typed_pk: typed(&fixture.old_recovery),
+        typed_pk: typed(fixture.old_recovery),
     };
     let signatures = verified_signatures(&challenge);
     let input = authorization_input(
@@ -270,21 +270,21 @@ fn clean_client_one_use_challenge_authorizes_once_and_old_code_replay_fails() {
     assert_eq!(authorization.next_counter, 5);
     assert_eq!(
         authorization.consumed_credential,
-        Some(id(&fixture.old_recovery))
+        Some(id(fixture.old_recovery))
     );
     assert_eq!(
         authorization.next_credential,
-        Some(id(&fixture.new_recovery))
+        Some(id(fixture.new_recovery))
     );
     assert_eq!(
         authorization.replacement_key,
-        Some(id(&fixture.replacement_device))
+        Some(id(fixture.replacement_device))
     );
-    assert_eq!(authorization.next_notice_key, Some(id(&fixture.notice)));
+    assert_eq!(authorization.next_notice_key, Some(id(fixture.notice)));
 
     let mut consumed = fixture.input.pins.state.clone();
     consumed.counter = authorization.next_counter;
-    consumed.personal_credential = Some(typed(&fixture.new_recovery));
+    consumed.personal_credential = Some(typed(fixture.new_recovery));
     let replay_input = authorization_input(&consumed, &credential, &challenge, &signatures);
     let replay_error = authorize_recovery(replay_input, &derive_key).unwrap_err();
     assert!(matches!(
@@ -334,7 +334,7 @@ fn challenges_are_cryptographically_bound_and_have_no_lost_factor_fallback() {
     );
 
     let mut reused = fixture.input.clone();
-    reused.next_recovery_typed_pk = typed(&fixture.old_recovery);
+    reused.next_recovery_typed_pk = typed(fixture.old_recovery);
     assert_eq!(
         build_personal_recovery(reused).unwrap_err(),
         PersonalRecoveryError::NonFreshRecoveryCredential

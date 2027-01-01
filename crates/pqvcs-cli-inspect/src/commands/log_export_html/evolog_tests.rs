@@ -156,6 +156,11 @@ fn evolog_html_emits_mode_op_metadata_files_and_evolution_labels() {
     assert!(html1.contains("copyBtn.textContent = 'Copy Patch'"));
     assert!(html1.contains("kind-filter-pill"));
     assert!(html1.contains("conflict-filter-pill"));
+    assert!(html1.contains("id=\"copy-link\""));
+    assert!(html1.contains("function readHashState("));
+    assert!(html1.contains("function writeHashState("));
+    assert!(html1.contains("window.addEventListener('hashchange'"));
+    assert!(html1.contains("window.history.replaceState("));
 
     // Bounded patch helper caps oversized patches on UTF-8 boundaries.
     let huge = "x".repeat(MAX_EXPORT_PATCH_BYTES_PER_FILE + 256);

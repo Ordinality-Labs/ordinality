@@ -125,20 +125,37 @@ pub(crate) fn render_diff(frame: &mut Frame<'_>, app: &App, area: Rect) {
         pane_block(list_title, app.focused_pane == PaneFocus::Left, theme),
     );
 
-    let patch_lines = crate::ui_diff::build_selected_diff_patch_lines(app, theme);
+    let inner_width = panes[1].width.saturating_sub(2).max(1);
+    let projected = crate::ui_diff::project_selected_diff_patch(app, theme, inner_width);
 
+    let layout_label = match projected.effective_layout {
+        crate::ui_diff_split::EffectiveDiffLayout::Unified => "Unified Patch",
+        crate::ui_diff_split::EffectiveDiffLayout::SideBySide => "Side-by-Side Diff",
+        crate::ui_diff_split::EffectiveDiffLayout::UnifiedNarrowFallback => {
+            "Unified Patch [Narrow]"
+        }
+    };
+    let toggle_key = app.keymap.label(crate::keymap::Action::ToggleDiffLayout);
     let mode = code_view_mode_indicator(app.wrap_code, app.diff_hscroll);
-    let patch_title =
-        format!(" Unified Patch{mode}{sel_tag} ({{/}}: hunk, Space: toggle, x/L/S: act) ");
+    let patch_title = if app.diff_target.is_read_only() {
+        let back_hint = if app.diff_return_tab.is_some() {
+            " Esc:back"
+        } else {
+            ""
+        };
+        format!(" {layout_label} [Read-Only]{mode} ({toggle_key}:view {{/}}:hunk{back_hint}) ")
+    } else {
+        format!(" {layout_label}{mode}{sel_tag} ({toggle_key}:view {{/}}:hunk Spc:sel x/L/S) ")
+    };
     render_code_pane(
         frame,
         app,
         PaneFocus::Right,
         panes[1],
         patch_title,
-        patch_lines,
-        (app.diff_scroll, app.diff_hscroll),
-        app.wrap_code,
+        projected.lines,
+        (app.diff_scroll, projected.paragraph_hscroll),
+        projected.paragraph_wrap,
         Some(app.pane_search(Tab::Diff)),
     );
 }
@@ -193,8 +210,14 @@ pub(crate) fn render_blame(frame: &mut Frame<'_>, app: &App, area: Rect) {
         ""
     };
     let blame_mode = code_view_mode_indicator(app.wrap_code, app.blame_hscroll);
+    let blame_search = app.pane_search(Tab::Blame);
+    let blame_hints = if blame_search.editing || blame_search.is_active() {
+        ""
+    } else {
+        " (Enter: diff, e: evolog, C: copy, h/l: pan, W: wrap)"
+    };
     let blame_title = format!(
-        " Blame: {}{blame_loading}{blame_mode} (h/l: pan, W: wrap) ",
+        " Blame: {}{blame_loading}{blame_mode}{blame_hints} ",
         if app.blame.path.is_empty() {
             std::borrow::Cow::Borrowed("-")
         } else {
@@ -334,7 +357,7 @@ pub(crate) fn render_agents(frame: &mut Frame<'_>, app: &App, area: Rect) {
     };
 
     let list_title = format_list_title(
-        "Agent Runs (u: Dry-Run Undo Preview)",
+        "Agent Runs (d:Diff c:Ckpt R:Rollback m:Compare P:Promote x:Close u:Undo)",
         filter,
         filtered.len(),
         app.agents.runs.len(),

@@ -5,7 +5,9 @@ use std::io;
 
 use pqvcs_kernel::crypto::{KeyId, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::{DelegationRecord, SignedRecord, StoredRecord};
+use pqvcs_kernel::tag::Tag;
 use pqvcs_kernel::KernelError;
 
 use super::{read_bounded, Op, SignerKeys, VerifiedSigner, Verify, Walk, MAX_DELEGATION_FILE_LEN};
@@ -33,7 +35,7 @@ impl<'a> Verify<'a> {
         ),
         CliError,
     > {
-        if pqvcs_kernel::store::worker_budget(2) <= 1 || ops.len() < OVERLAP_OP_THRESHOLD {
+        if ops.len() < OVERLAP_OP_THRESHOLD || pqvcs_kernel::store::worker_budget(2) <= 1 {
             self.run_checks_sequential(ops, keys)
         } else {
             self.run_checks_overlapped(ops, keys)
@@ -280,6 +282,69 @@ impl<'a> Verify<'a> {
             }
         }
         Some(key)
+    }
+
+    pub(super) fn check_tag_signatures(
+        &mut self,
+        walk: &Walk<'_>,
+        keys: &SignerKeys,
+        limit: usize,
+    ) {
+        enum TagCheck<'b> {
+            PreFail(usize, String),
+            Verify(usize, &'b ObjectId),
+        }
+
+        let mut entries = Vec::new();
+        let mut batch = Vec::new();
+        for &(pos, ref tag_id) in &walk.tags {
+            if pos >= limit {
+                continue;
+            }
+            let Some(tag) = walk.tag_records.get(tag_id) else {
+                continue;
+            };
+            let Some(sig) = &tag.signature else {
+                continue;
+            };
+            if let Some(reason) = keys.rejected.get(&sig.signer) {
+                entries.push(TagCheck::PreFail(
+                    pos,
+                    format!(
+                        "tag {} signed by rejected key {}: {reason}",
+                        tag_id.render(),
+                        hex::encode(sig.signer.as_bytes())
+                    ),
+                ));
+            } else if let Some(pk) = keys.keys.get(&sig.signer) {
+                entries.push(TagCheck::Verify(pos, tag_id));
+                batch.push((tag, pk));
+            } else {
+                entries.push(TagCheck::PreFail(
+                    pos,
+                    format!(
+                        "tag {} signed by unknown key {}",
+                        tag_id.render(),
+                        hex::encode(sig.signer.as_bytes())
+                    ),
+                ));
+            }
+        }
+
+        let mut results = Tag::verify_signatures_batch(&batch).into_iter();
+        for entry in entries {
+            match entry {
+                TagCheck::PreFail(pos, reason) => self.fail(pos, reason),
+                TagCheck::Verify(pos, tag_id) => {
+                    if let Some(Err(err)) = results.next() {
+                        self.fail(
+                            pos,
+                            format!("tag {} has invalid signature: {err}", tag_id.render()),
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 

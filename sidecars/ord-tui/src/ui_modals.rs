@@ -5,25 +5,26 @@ use std::cell::Cell;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::app::App;
 use crate::app_mouse::LayoutCache;
 use crate::keymap::Keymap;
-use crate::modal::{ActiveModal, ConfirmModal, LoadingModal, PickerModal, TextPromptModal};
+use crate::modal::{ActiveModal, ConfirmModal, LoadingModal, OutputModal, TextPromptModal};
 use crate::sanitize::sanitize_display;
 use crate::theme::Theme;
+use crate::ui_modal_picker::{render_command_palette_modal, render_picker_modal};
 
 const SPINNER_FRAMES: [&str; 4] = ["|", "/", "-", "\\"];
 
-struct ModalShell {
-    header: Rect,
-    body: Rect,
-    footer: Rect,
+pub(crate) struct ModalShell {
+    pub(crate) header: Rect,
+    pub(crate) body: Rect,
+    pub(crate) footer: Rect,
 }
 
-fn render_modal_shell(
+pub(crate) fn render_modal_shell(
     frame: &mut Frame<'_>,
     area: Rect,
     title: String,
@@ -65,6 +66,7 @@ pub(crate) fn render_modal_with_cache(
     modal: &ActiveModal,
     spinner_tick: u64,
     picker_offset: &Cell<usize>,
+    confirm_max_scroll: &Cell<Option<u16>>,
     cache: &mut LayoutCache,
     theme: &Theme,
 ) {
@@ -76,7 +78,15 @@ pub(crate) fn render_modal_with_cache(
         ActiveModal::Picker(picker) => {
             render_picker_modal(frame, picker, picker_offset, cache, theme);
         }
-        ActiveModal::Confirm(confirm) => render_confirm_modal(frame, confirm, cache, theme),
+        ActiveModal::Confirm(confirm) => {
+            render_confirm_modal(frame, confirm, confirm_max_scroll, cache, theme);
+        }
+        ActiveModal::CommandPalette(palette) => {
+            render_command_palette_modal(frame, palette, picker_offset, cache, theme);
+        }
+        ActiveModal::Output(output) => {
+            render_output_modal(frame, output, confirm_max_scroll, cache, theme);
+        }
     }
 }
 
@@ -235,70 +245,10 @@ fn render_text_prompt_modal(
     frame.render_widget(footer, shell.footer);
 }
 
-fn render_picker_modal(
-    frame: &mut Frame<'_>,
-    modal: &PickerModal,
-    picker_offset: &Cell<usize>,
-    cache: &mut LayoutCache,
-    theme: &Theme,
-) {
-    let area = bounded_centered_rect(70, 55, 56, 12, frame.area());
-    let shell = render_modal_shell(
-        frame,
-        area,
-        sanitize_display(&modal.title).into_owned(),
-        Style::default().fg(theme.border_focused),
-        2,
-        1,
-        cache,
-    );
-
-    let subtitle = Paragraph::new(Line::from(Span::styled(
-        sanitize_display(&modal.subtitle),
-        Style::default().fg(theme.warning),
-    )))
-    .wrap(Wrap { trim: false });
-    frame.render_widget(subtitle, shell.header);
-
-    let items: Vec<ListItem<'_>> = modal
-        .items
-        .iter()
-        .map(|item| {
-            let mut spans = vec![Span::raw(sanitize_display(&item.label))];
-            if !item.detail.is_empty() {
-                spans.push(Span::styled(
-                    format!("  {}", sanitize_display(&item.detail)),
-                    Style::default().fg(theme.muted),
-                ));
-            }
-            ListItem::new(Line::from(spans))
-        })
-        .collect();
-
-    let mut list_state = ListState::default().with_offset(picker_offset.get());
-    if !modal.items.is_empty() {
-        list_state.select(Some(modal.selected));
-    }
-    let list = List::new(items).highlight_style(
-        Style::default()
-            .bg(theme.highlight_bg)
-            .fg(theme.highlight_fg)
-            .add_modifier(Modifier::BOLD),
-    );
-    frame.render_stateful_widget(list, shell.body, &mut list_state);
-    picker_offset.set(list_state.offset());
-    cache.picker_list_area = Some(shell.body);
-
-    let footer = Paragraph::new(Line::from(Span::styled(
-        "j/k/Up/Down/Wheel: Select | Enter/Double-click: Choose | Esc: Cancel",
-        Style::default().fg(theme.accent),
-    )));
-    frame.render_widget(footer, shell.footer);
-}
-
 fn render_confirm_modal(
     frame: &mut Frame<'_>,
     modal: &ConfirmModal,
+    max_scroll_cell: &Cell<Option<u16>>,
     cache: &mut LayoutCache,
     theme: &Theme,
 ) {
@@ -350,13 +300,68 @@ fn render_confirm_modal(
             }
         })
         .collect();
+    let body_width = shell.body.width.max(1);
+    let viewport_height = usize::from(shell.body.height.max(1));
+    let total_rows = wrapped_lines_rows(&body_lines, body_width);
+    let max_scroll = u16::try_from(total_rows.saturating_sub(viewport_height)).unwrap_or(u16::MAX);
+    max_scroll_cell.set(Some(max_scroll));
+    let effective_scroll = modal.scroll.min(max_scroll);
     let body = Paragraph::new(body_lines)
-        .scroll((modal.scroll, 0))
+        .scroll((effective_scroll, 0))
         .wrap(Wrap { trim: false });
     frame.render_widget(body, shell.body);
 
     let footer = Paragraph::new(Line::from(Span::styled(
         sanitize_display(&modal.confirm_prompt),
+        Style::default().fg(theme.accent),
+    )));
+    frame.render_widget(footer, shell.footer);
+}
+
+fn render_output_modal(
+    frame: &mut Frame<'_>,
+    modal: &OutputModal,
+    max_scroll_cell: &Cell<Option<u16>>,
+    cache: &mut LayoutCache,
+    theme: &Theme,
+) {
+    let area = bounded_centered_rect(80, 74, 60, 14, frame.area());
+    let shell = render_modal_shell(
+        frame,
+        area,
+        sanitize_display(&modal.title).into_owned(),
+        Style::default().fg(theme.border_focused),
+        1,
+        1,
+        cache,
+    );
+
+    let header = Paragraph::new(Line::from(Span::styled(
+        sanitize_display(&modal.header),
+        Style::default()
+            .fg(theme.warning)
+            .add_modifier(Modifier::BOLD),
+    )));
+    frame.render_widget(header, shell.header);
+
+    let body_lines: Vec<Line<'_>> = modal
+        .lines
+        .iter()
+        .map(|line| Line::from(sanitize_display(line).into_owned()))
+        .collect();
+    let body_width = shell.body.width.max(1);
+    let viewport_height = usize::from(shell.body.height.max(1));
+    let total_rows = wrapped_lines_rows(&body_lines, body_width);
+    let max_scroll = u16::try_from(total_rows.saturating_sub(viewport_height)).unwrap_or(u16::MAX);
+    max_scroll_cell.set(Some(max_scroll));
+    let effective_scroll = modal.scroll.min(max_scroll);
+    let body = Paragraph::new(body_lines)
+        .scroll((effective_scroll, 0))
+        .wrap(Wrap { trim: false });
+    frame.render_widget(body, shell.body);
+
+    let footer = Paragraph::new(Line::from(Span::styled(
+        "j/k/PgUp/PgDn: Scroll | Enter/q/Esc: Close",
         Style::default().fg(theme.accent),
     )));
     frame.render_widget(footer, shell.footer);

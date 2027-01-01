@@ -130,7 +130,7 @@ export function writeStandalonePrototypes({
       .replace('href="/pricing/"', `href="${origin}/pricing/"`)
       .replace('href="/portal/"', `href="${origin}/portal/"`)
       .replace('href="/status/"', `href="${repo}#important-limitations"`)
-      .replace('</body>', `  <script>\n${standaloneSiteJs}\n  </script>\n</body>`)
+      .replace('</body>', `  <script src="./cli-envelope.js"></script>\n  <script>\n${standaloneSiteJs}\n  </script>\n</body>`)
       .replace(/^[ \t]+$/gm, '');
 
     return `${minifyHtml(html)}\n`;

@@ -26,15 +26,19 @@ use super::fault;
 #[cfg(target_os = "linux")]
 use super::marker::StagedExportMarker;
 use super::{
-    apply_refs_and_head_with_barrier, build_sync_record, copy_state, copy_updates,
-    derive_post_export_state, export_with_context, first_sync_has_unreconciled_commit,
-    import_interference_if_needed, mark_plan_with_cache, perform_index_update_with_barrier,
-    planned_interference, planned_refs, print_warning, record_export_operation_with_barrier,
-    remove_marker_coalesced, resolve_git_and_config, same_git_state, state_from_sync, store,
-    store_in, write_marker, write_marker_with_durability, ApplyRefsError, ApplyRefsOutcome,
-    BridgeContext, IndexUpdateOutcome, Interference, MarkPlan, Marker,
+    apply_refs_and_head_with_barrier, build_marker_refs, build_sync_record, copy_state,
+    copy_updates, derive_post_export_state, export_with_context,
+    first_sync_has_unreconciled_commit, import_interference_if_needed, mark_plan_with_cache,
+    perform_index_update_with_barrier, planned_interference, planned_refs, print_warning,
+    record_export_operation_with_barrier, remove_marker_coalesced, resolve_git_and_config,
+    same_git_state, state_from_sync, store, store_in, write_marker, write_marker_with_durability,
+    ApplyRefsError, ApplyRefsOutcome, BridgeContext, IndexUpdateOutcome, Interference, MarkPlan,
+    Marker,
 };
 use crate::bridge_context::BridgeContextGitExt;
+
+#[cfg(target_os = "linux")]
+mod barrier;
 
 #[cfg(target_os = "linux")]
 pub(crate) fn same_filesystem(a: &std::path::Path, b: &std::path::Path) -> bool {
@@ -115,6 +119,12 @@ pub struct StagedSaveExport {
     marker: Marker,
     defer_barrier: bool,
     marker_durable: bool,
+    #[cfg(target_os = "linux")]
+    staged_marker: Option<StagedExportMarker>,
+    #[cfg(target_os = "linux")]
+    git_objects_published: bool,
+    #[cfg(target_os = "linux")]
+    head_applied: bool,
     refs_applied: Option<ApplyRefsOutcome>,
     pre_export_baseline: Option<PreExportBaseline>,
 }
@@ -209,68 +219,6 @@ impl StagedSaveExport {
         self.marker.operation_cursor = Some(operation_cursor);
     }
 
-    /// Publishes staged Git loose objects and `.ord/git/export-pending`
-    /// (`WriteDurability::NONE`) without an individual fsync, for inclusion
-    /// inside a caller's Linux same-mount Barrier 1 `syncfs(2)`.
-    #[cfg(target_os = "linux")]
-    pub fn publish_barrier1_nosync(&mut self, repo: &Repo) -> Result<(), CliError> {
-        if !self.defer_barrier {
-            return Ok(());
-        }
-        if let Some(writer) = &self.writer
-            && writer.has_pending_work()
-        {
-            writer.publish_without_sync()?;
-        }
-        if matches!(self.cfg.ref_storage, RefStorage::Files) {
-            write_marker_with_durability(repo, &self.marker, WriteDurability::NONE)?;
-        }
-        Ok(())
-    }
-
-    /// Completes Barrier 1 bookkeeping after the caller's Linux same-mount
-    /// `syncfs(2)` attempt (`used_syncfs == true`) or `ENOSYS`/`EPERM`
-    /// fallback (`used_syncfs == false`).
-    #[cfg(target_os = "linux")]
-    pub fn after_barrier1_linux(&mut self, repo: &Repo, used_syncfs: bool) -> Result<(), CliError> {
-        let writer = self.writer.take();
-        let files_ref_storage = matches!(self.cfg.ref_storage, RefStorage::Files);
-        if self.defer_barrier && used_syncfs {
-            if let Some(writer) = writer {
-                writer.mark_published_durable();
-            }
-            self.marker_durable = files_ref_storage;
-            return Ok(());
-        }
-        if self.defer_barrier {
-            self.defer_barrier = false;
-            if let Some(writer) = writer
-                && writer.has_pending_work()
-            {
-                writer.sync_published_fallback()?;
-            }
-            if files_ref_storage {
-                write_marker_with_durability(repo, &self.marker, WriteDurability::FULL)?;
-                self.marker_durable = true;
-            } else {
-                self.marker_durable = false;
-            }
-            return Ok(());
-        }
-        // `.ord` and `.git` are on different mounts: flush Git objects and
-        // marker independently with full durability.
-        if let Some(writer) = writer {
-            writer.flush()?;
-        }
-        if files_ref_storage {
-            write_marker_with_durability(repo, &self.marker, WriteDurability::FULL)?;
-            self.marker_durable = true;
-        } else {
-            self.marker_durable = false;
-        }
-        Ok(())
-    }
-
     /// Flushes staged Git loose objects and `.ord/git/export-pending` with
     /// full durability when Barrier 1 ran on non-Linux or cross-mount fallback.
     pub fn flush_barrier1_fallback(&mut self, repo: &Repo) -> Result<(), CliError> {
@@ -352,6 +300,8 @@ impl StagedSaveExport {
             new,
             old: self.report.observed.head.clone(),
         });
+        #[cfg(target_os = "linux")]
+        let updating_head = head_update.is_some();
         self.pre_export_baseline = ref_state_cache::capture_or_load_pre_export_baseline(
             repo,
             idx,
@@ -384,6 +334,10 @@ impl StagedSaveExport {
             }
         };
         self.refs_applied = Some(apply_outcome);
+        #[cfg(target_os = "linux")]
+        {
+            self.head_applied = updating_head;
+        }
 
         let export_hints = if use_export_hints {
             self.report.verified_stats.as_ref()
@@ -858,20 +812,8 @@ pub fn try_stage_save_export(
     let planned_id = store_in(batch, &planned)?;
     let index_base_commit = report.observed.head_commit().cloned();
     let from = idx.git_syncs().last().cloned();
-    let before_refs = {
-        let mut before: BTreeMap<Vec<u8>, Option<GitId>> = report
-            .observed
-            .refs
-            .iter()
-            .map(|(name, value)| (name.clone(), Some(value.clone())))
-            .collect();
-        for update in &updates {
-            before
-                .entry(update.name.clone())
-                .or_insert_with(|| update.old.clone());
-        }
-        before
-    };
+    let (before_refs, before_raw_tags, planned_raw_tags) =
+        build_marker_refs(&report.observed, &updates, &report.peeled_targets);
     let marker = Marker {
         workspace: Some(repo.workspace_name().to_owned()),
         sync: planned_id,
@@ -879,6 +821,8 @@ pub fn try_stage_save_export(
         before_head: Some(report.observed.head.clone()),
         before_head_commit: Some(index_base_commit.clone()),
         before_refs: Some(before_refs),
+        before_raw_tags,
+        planned_raw_tags,
         index: None,
         rescue: None,
         exported: None,
@@ -904,6 +848,12 @@ pub fn try_stage_save_export(
             marker,
             defer_barrier,
             marker_durable: false,
+            #[cfg(target_os = "linux")]
+            staged_marker: None,
+            #[cfg(target_os = "linux")]
+            git_objects_published: false,
+            #[cfg(target_os = "linux")]
+            head_applied: false,
             refs_applied: None,
             pre_export_baseline: None,
         },

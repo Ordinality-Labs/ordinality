@@ -59,11 +59,9 @@ SCAN_DIRS = (
     ROOT / "actions",
 )
 
-CANONICAL_PACKED_REGISTRY_KEY = (
-    "${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-"
-    "${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles(inputs.lockfile) }}"
-)
+CANONICAL_PACKED_REGISTRY_KEY = "${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles(inputs.lockfile) }}-v2"
 CANONICAL_PACKED_REGISTRY_RESTORE_KEYS = (
+    "${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles(inputs.lockfile) }}\n"
     "${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-\n"
     "${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-"
 )
@@ -331,6 +329,8 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
         test_case.assertNotIn("~/.cargo/bin", cache_path)
         test_case.assertEqual(step.with_inputs.get("key"), CANONICAL_PACKED_REGISTRY_KEY)
         test_case.assertEqual(step.with_inputs.get("restore-keys"), CANONICAL_PACKED_REGISTRY_RESTORE_KEYS)
+    test_case.assertEqual(CANONICAL_PACKED_REGISTRY_KEY.replace("${{ inputs.key-prefix }}", "cargo-registry-packed").replace("inputs.lockfile", "'Cargo.lock'"), WINDOWS_PACKED_REGISTRY_KEY)
+    test_case.assertEqual(CANONICAL_PACKED_REGISTRY_RESTORE_KEYS.replace("${{ inputs.key-prefix }}", "cargo-registry-packed").replace("inputs.lockfile", "'Cargo.lock'"), WINDOWS_PACKED_REGISTRY_RESTORE_KEYS)
 
     shared_action_counts: dict[str, int] = {}
     texts_by_rel: dict[str, str] = {}
@@ -610,55 +610,52 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertIn("hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py')", target_key)
         self.assertIn("-${{ steps.cache_bucket.outputs.date }}-r${{ github.run_id }}-${{ github.run_attempt }}", target_key)
 
-        restore_mtimes_idx = next((
+        restore_mtimes_idx = next((i for i, s in enumerate(steps) if s.run and "scripts/prune-target-cache.py" in s.run and "--restore-mtimes" in s.run and "codeql-rust-target" in s.run and "--repo ." in s.run), None)
+        prepare_idx = next((i for i, s in enumerate(steps) if s.run and "scripts/prune-target-cache.py" in s.run and "--prepare" in s.run and "codeql-rust-target" in s.run), None)
+        analyze_idx = next((i for i, s in enumerate(steps) if s.uses_raw and strip_yaml_scalar(s.uses_raw).startswith("github/codeql-action/analyze@") and s.with_inputs.get("category") == "/language:rust"), None)
+        check_duration_idx = next((
             i for i, s in enumerate(steps)
-            if s.run and "scripts/prune-target-cache.py" in s.run and "--restore-mtimes" in s.run
-            and "codeql-rust-target" in s.run and "--repo ." in s.run
-        ), None)
-        prepare_idx = next((
-            i for i, s in enumerate(steps)
-            if s.run and "scripts/prune-target-cache.py" in s.run and "--prepare" in s.run and "codeql-rust-target" in s.run
-        ), None)
-        analyze_idx = next((
-            i for i, s in enumerate(steps)
-            if s.uses_raw and strip_yaml_scalar(s.uses_raw).startswith("github/codeql-action/analyze@")
-            and s.with_inputs.get("category") == "/language:rust"
+            if s.name == "Check CodeQL build duration" and s.run and "scripts/prune-target-cache.py" in s.run
+            and "--check-duration" in s.run and "codeql-target-cache-marker.json" in s.run and "--min-duration-seconds 90" in s.run
         ), None)
         prune_idx = next((
             i for i, s in enumerate(steps)
             if s.run and "scripts/prune-target-cache.py" in s.run and "--restore-mtimes" not in s.run
-            and "--prepare" not in s.run and "codeql-rust-target" in s.run and "--repo ." in s.run
+            and "--prepare" not in s.run and "--check-duration" not in s.run and "codeql-rust-target" in s.run and "--repo ." in s.run
         ), None)
         save_idx = next((i for i, s in enumerate(steps) if s.name == "Save CodeQL Rust extraction target cache"), None)
 
         for idx, msg in (
-            (restore_mtimes_idx, "codeql.yml missing --restore-mtimes step"),
-            (prepare_idx, "codeql.yml missing --prepare step"),
-            (analyze_idx, "codeql.yml missing Rust CodeQL analyze step"),
-            (prune_idx, "codeql.yml missing target cache prune step"),
-            (save_idx, "codeql.yml missing Save CodeQL Rust extraction target cache step"),
+            (restore_mtimes_idx, "codeql.yml missing --restore-mtimes step"), (prepare_idx, "codeql.yml missing --prepare step"),
+            (analyze_idx, "codeql.yml missing Rust CodeQL analyze step"), (check_duration_idx, "codeql.yml missing Check CodeQL build duration step"),
+            (prune_idx, "codeql.yml missing target cache prune step"), (save_idx, "codeql.yml missing Save CodeQL Rust extraction target cache step"),
         ):
             self.assertIsNotNone(idx, msg)
-        assert restore_mtimes_idx is not None and prepare_idx is not None and analyze_idx is not None and prune_idx is not None and save_idx is not None
+        assert restore_mtimes_idx is not None and prepare_idx is not None and analyze_idx is not None and check_duration_idx is not None and prune_idx is not None and save_idx is not None
         self.assertLess(restore_mtimes_idx, analyze_idx)
         self.assertLess(prepare_idx, analyze_idx)
-        self.assertLess(analyze_idx, prune_idx)
+        self.assertLess(analyze_idx, check_duration_idx)
+        self.assertLess(check_duration_idx, prune_idx)
         self.assertLess(prune_idx, save_idx)
-        self.assertIn("--refresh-threshold 40", steps[restore_mtimes_idx].run or "")
+        self.assertIn("--refresh-threshold 15", steps[restore_mtimes_idx].run or "")
         self.assertEqual(steps[restore_mtimes_idx].if_expr, "steps.codeql_rust_target_cache.outputs.cache-matched-key != ''")
+        self.assertEqual(steps[prepare_idx].if_expr, "github.event_name == 'push' && github.ref == 'refs/heads/main'")
+        self.assertEqual(steps[check_duration_idx].if_expr, "github.event_name == 'push' && github.ref == 'refs/heads/main'")
 
         analyze_rust_body = extract_workflow_job_body(text, "analyze_rust")
         self.assertIn("- name: Compute UTC cache bucket\n        id: cache_bucket", analyze_rust_body)
         self.assertIn("- name: Restore source mtimes from target cache\n        id: restore_mtimes", analyze_rust_body)
+        self.assertIn("- name: Check CodeQL build duration\n        id: check_build_duration", analyze_rust_body)
         self.assertNotIn("steps.codeql_rust_target_cache.outputs.cache-hit != 'true'", analyze_rust_body)
         expected_gate = (
             "(!startsWith(steps.codeql_rust_target_cache.outputs.cache-matched-key, "
             "format('codeql-rust-target-{0}-{1}-{2}-{3}-{4}-{5}-', runner.os, runner.arch, "
             "hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock'), "
             "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), "
-            "steps.cache_bucket.outputs.date)) || steps.restore_mtimes.outputs.needs_refresh == 'true')"
+            "steps.cache_bucket.outputs.date)) || steps.restore_mtimes.outputs.needs_refresh == 'true' "
+            "|| steps.check_build_duration.outputs.duration_refresh == 'true')"
         )
-        for step_name in ("Prepare target cache pruning", "Prune stale target artifacts", "Save CodeQL Rust extraction target cache"):
+        for step_name in ("Prune stale target artifacts", "Save CodeQL Rust extraction target cache"):
             step_match = re.search(rf"^      - name: {re.escape(step_name)}\n(.*?)(?=^      - |\Z)", analyze_rust_body, flags=re.MULTILINE | re.DOTALL)
             self.assertIsNotNone(step_match, f"missing {step_name} step in analyze_rust")
             assert step_match is not None
@@ -788,7 +785,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             ):
                 self.assertNotIn(forbidden, body)
             if job_name == "linux_sign_action":
-                for sign_tok in ('cache: "true"', "path: ${{ runner.temp }}/pqvcs-sign-target", "pqvcs-sign-target-${{ runner.os }}-${{ runner.arch }}-release-", "hashFiles('.cargo/config.toml')", "hashFiles('Cargo.toml')", '--restore-mtimes --target "${RUNNER_TEMP}/pqvcs-sign-target" --repo .', '--prepare --target "${RUNNER_TEMP}/pqvcs-sign-target" --marker "${RUNNER_TEMP}/pqvcs-sign-target-cache-marker.json"', 'cargo test --locked --target-dir "${RUNNER_TEMP}/pqvcs-sign-target" -p pqvcs-sign --features https-transport --lib --test integration', '--target "${RUNNER_TEMP}/pqvcs-sign-target" --repo . --marker "${RUNNER_TEMP}/pqvcs-sign-target-cache-marker.json"'): self.assertIn(sign_tok, body)
+                for sign_tok in ("CARGO_PROFILE_TEST_DEBUG: 0", "CARGO_PROFILE_DEV_STRIP: symbols", "CARGO_PROFILE_TEST_STRIP: symbols", 'cache: "true"', "path: ${{ runner.temp }}/pqvcs-sign-target", "pqvcs-sign-target-${{ runner.os }}-${{ runner.arch }}-release-", "hashFiles('.cargo/config.toml')", "hashFiles('Cargo.toml')", '--restore-mtimes --target "${RUNNER_TEMP}/pqvcs-sign-target" --repo .', '--prepare --target "${RUNNER_TEMP}/pqvcs-sign-target" --marker "${RUNNER_TEMP}/pqvcs-sign-target-cache-marker.json"', 'cargo test --locked --target-dir "${RUNNER_TEMP}/pqvcs-sign-target" -p pqvcs-sign --features https-transport --lib --test integration', '--target "${RUNNER_TEMP}/pqvcs-sign-target" --repo . --marker "${RUNNER_TEMP}/pqvcs-sign-target-cache-marker.json"'): self.assertIn(sign_tok, body)
                 for sign_forbid in ("pqvcs-sign-test-target",): self.assertNotIn(sign_forbid, body)
                 next_step = "- name: Run actions/sign"
             else:
@@ -872,11 +869,12 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                     s for s in steps if s.uses_raw and strip_yaml_scalar(s.uses_raw) == "./actions/restore-aws-lc-prefix"
                 ]
                 self.assertEqual(len(prefix_steps), 1)
-                self.assertEqual(prefix_steps[0].with_inputs.get("prefix-path"), "~/.cache/aws-lc-prefix-sidecar")
+                self.assertEqual(prefix_steps[0].with_inputs.get("prefix-path"), "~/.cache/aws-lc-prefix")
+                self.assertEqual(prefix_steps[0].with_inputs.get("retry-on-miss"), main_save)
                 self.assertEqual(prefix_steps[0].with_inputs.get("cargo-lock"), "sidecars/sentry-telemetry/Cargo.lock")
                 self.assertEqual(prefix_steps[0].with_inputs.get("cargo-toml"), "sidecars/sentry-telemetry/Cargo.toml")
                 self.assertEqual(prefix_steps[0].with_inputs.get("cargo-config"), ".cargo/config.toml")
-                self.assertNotIn("retry-on-miss", prefix_steps[0].with_inputs)
+                self.assertNotIn("aws-lc-prefix-sidecar", body)
                 self.assertIn("key: ${{ steps.aws_lc_prefix.outputs.key }}", body)
                 self.assertIn("--repo-root sidecars/sentry-telemetry", body)
                 self.assertIn("uses: ./actions/export-gha-cache-env", body)
@@ -885,7 +883,6 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 self.assertLess(body.index("- name: Export GitHub Actions cache env"), body.index("- name: Configure sccache"))
                 self.assertIn("if: runner.environment == 'github-hosted' && steps.sidecar_target_cache.outputs.cache-matched-key == ''", body)
                 self.assertIn("if: runner.environment != 'github-hosted' || steps.sidecar_target_cache.outputs.cache-matched-key == ''", body)
-
                 tgt_restore = [s for s in steps if s.name == "Restore sidecar target cache"]
                 tgt_save = [s for s in steps if s.name == "Save sidecar target cache"]
                 self.assertEqual(len(tgt_restore), 1)

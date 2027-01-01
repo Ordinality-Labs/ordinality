@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
+from html import unescape
 from pathlib import Path
 from typing import Any
 
@@ -460,3 +462,276 @@ def _extract_scope_globs(cmd: str) -> list[str]:
         if val:
             globs.append(val)
     return globs
+
+
+_WORKFLOW_PROOF_REFUSAL_SPEC: tuple[tuple[str, str, str, bool, bool], ...] = (
+    (
+        "crates/pqvcs-cli-proof/src/commands/proof_output/mod.rs",
+        r"fn\s+format_verify_refusal_with_next_action_styled\b[\s\S]*?let\s+write_fields\s*=\s*\|obj[^|]*\|\s*\{",
+        "obj",
+        False,
+        False,
+    ),
+)
+
+_FORBIDDEN_WORKFLOW_PROOF_KEYS = (
+    "bundle",
+    "signature_profile",
+    "run_id",
+    "scope_match",
+    "verified_offline",
+)
+_FORBIDDEN_WORKFLOW_ERROR_KINDS = ("DIGEST_MISMATCH", "SCOPE_VIOLATION")
+
+
+def _extract_html_element_text(html_text: str, element_id: str) -> str | None:
+    match = re.search(
+        rf"""<([a-zA-Z0-9:-]+)\b[^>]*\bid=(?:"{re.escape(element_id)}"|'{re.escape(element_id)}')[^>]*>([\s\S]*?)</\1>""",
+        html_text,
+    )
+    if not match:
+        return None
+    return unescape(re.sub(r"<[^>]+>", "", match.group(2))).strip()
+
+
+def audit_workflow_proof_fixtures(
+    site_dir: Path,
+    repo_root: Path,
+    extract_brace_block: Callable[[str, int], str | None],
+) -> list[str]:
+    """Validate /how-it-works/ proof fixtures against ord proof verify --json and pending gating."""
+    errors: list[str] = []
+    fixtures_path = site_dir / "workflow-proof-fixtures.generated.json"
+    workflow_html_path = site_dir / "workflow.html"
+    site_js_path = site_dir / "site.js"
+    build_mjs_path = site_dir / "build.mjs"
+
+    if workflow_html_path.is_file():
+        workflow_html = workflow_html_path.read_text(encoding="utf-8")
+        proof_json_text = _extract_html_element_text(workflow_html, "wf-proof-json")
+        if not proof_json_text:
+            errors.append("site/workflow.html: missing initial #wf-proof-json placeholder")
+        else:
+            if "Pending offline verification" not in proof_json_text:
+                errors.append(
+                    "site/workflow.html: initial #wf-proof-json must show pending offline verification placeholder"
+                )
+            compact = re.sub(r"\s+", "", proof_json_text)
+            if '"ok":true' in compact or '"accepted":true' in compact:
+                errors.append(
+                    'site/workflow.html: initial #wf-proof-json must not contain "ok": true or "accepted": true while pending'
+                )
+
+    if site_js_path.is_file():
+        site_js = site_js_path.read_text(encoding="utf-8")
+        if "/*__WORKFLOW_PROOF_FIXTURES__*/ {}" not in site_js:
+            errors.append(
+                "site/site.js: missing /*__WORKFLOW_PROOF_FIXTURES__*/ {} injection placeholder"
+            )
+        for bad_kind in _FORBIDDEN_WORKFLOW_ERROR_KINDS:
+            if f'"{bad_kind}"' in site_js or f"'{bad_kind}'" in site_js:
+                errors.append(
+                    f"site/site.js: contains invented proof error kind {bad_kind!r}"
+                )
+        for bad_key in ("signature_profile", "verified_offline", "scope_match"):
+            if re.search(rf"""\b{re.escape(bad_key)}\b""", site_js):
+                errors.append(
+                    f"site/site.js: contains fabricated proof envelope key {bad_key!r}"
+                )
+
+    if build_mjs_path.is_file():
+        build_mjs = build_mjs_path.read_text(encoding="utf-8")
+        if "workflow-proof-fixtures.generated.json" not in build_mjs:
+            errors.append(
+                "site/build.mjs: must load and inject workflow-proof-fixtures.generated.json"
+            )
+
+    if not fixtures_path.is_file():
+        errors.append(f"{fixtures_path}: missing generated workflow proof fixtures")
+        return errors
+
+    try:
+        payload = json.loads(fixtures_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        errors.append(f"{fixtures_path}: invalid JSON: {exc}")
+        return errors
+
+    if not isinstance(payload, dict):
+        errors.append(f"{fixtures_path}: top-level JSON must be an object")
+        return errors
+
+    accepted_fields, acc_errs = _extract_rust_emitter_fields(
+        repo_root, "proof-verify", _FIXTURE_RUST_FIELD_SPECS["proof-verify"], extract_brace_block
+    )
+    errors.extend(acc_errs)
+    refusal_fields, ref_errs = _extract_rust_emitter_fields(
+        repo_root, "proof-verify-refusal", _WORKFLOW_PROOF_REFUSAL_SPEC, extract_brace_block
+    )
+    errors.extend(ref_errs)
+    allowed_error_fields = refusal_fields | {"kind", "message"}
+
+    for profile in ("composite", "strict"):
+        prof_obj = payload.get(profile)
+        if not isinstance(prof_obj, dict):
+            errors.append(f"{fixtures_path}: missing profile {profile!r}")
+            continue
+        for mode, expected_ok, expected_code in (
+            ("valid", True, "OK"),
+            ("tamper", False, "ERR_PCC_DIGEST_MISMATCH"),
+            ("scope", False, "ERR_ACW_SCOPE"),
+        ):
+            env = prof_obj.get(mode)
+            label = f"site/workflow-proof-fixtures.generated.json[{profile}.{mode}]"
+            if not isinstance(env, dict):
+                errors.append(f"{label}: missing envelope object")
+                continue
+            if env.get("schema") != "ordinality.cli.v1":
+                errors.append(f"{label}: schema must be 'ordinality.cli.v1'")
+            if env.get("command") != "proof verify":
+                errors.append(f"{label}: command must be 'proof verify'")
+            if env.get("ok") is not expected_ok:
+                errors.append(f"{label}: ok must be {expected_ok}")
+            if expected_ok:
+                data = env.get("data")
+                if not isinstance(data, dict):
+                    errors.append(f"{label}: missing data object")
+                    continue
+                if data.get("accepted") is not True or data.get("status") != "accepted" or data.get("code") != expected_code:
+                    errors.append(f"{label}: valid data must have accepted=true, status='accepted', code='OK'")
+                for req_key in ("contract", "evidence", "verifier_status"):
+                    if req_key not in data:
+                        errors.append(f"{label}: missing required data key {req_key!r}")
+                for key in data:
+                    if key in _FORBIDDEN_WORKFLOW_PROOF_KEYS:
+                        errors.append(f"{label}: contains fabricated data key {key!r}")
+                    elif accepted_fields and key not in accepted_fields:
+                        errors.append(f"{label}: data key {key!r} not emitted by Rust proof verify handler")
+            else:
+                err = env.get("error")
+                if not isinstance(err, dict):
+                    errors.append(f"{label}: missing error object")
+                    continue
+                if err.get("kind") != "proof_refused":
+                    errors.append(f"{label}: error.kind must be 'proof_refused' (got {err.get('kind')!r})")
+                if err.get("accepted") is not False or err.get("status") != "refused" or err.get("code") != expected_code:
+                    errors.append(
+                        f"{label}: refusal error must have accepted=false, status='refused', code={expected_code!r}"
+                    )
+                for key in err:
+                    if key in _FORBIDDEN_WORKFLOW_PROOF_KEYS:
+                        errors.append(f"{label}: contains fabricated error key {key!r}")
+                    elif refusal_fields and key not in allowed_error_fields:
+                        errors.append(f"{label}: error key {key!r} not emitted by Rust proof verify refusal handler")
+
+    return errors
+
+
+COMPANION_FIXTURE_SCHEMAS: dict[str, str] = {
+    "pqvcs-sign": "ordinality.sign.v1",
+    "ord-tui": "ordinality.cli.v1",
+    "ord-mcp": "ordinality.cli.v1",
+    "editors-vscode": "ordinality.cli.v1",
+    "docs-prototypes": "ordinality.cli.v1",
+}
+
+
+def audit_try_fixtures(site_dir: Path) -> list[str]:
+    """Verify generated CLI & companion fixtures cover all 23 /try/ buttons plus companion probes."""
+    errors: list[str] = []
+    try_html_path = site_dir / "try.html"
+    fixtures_path = site_dir / "try-fixtures.generated.json"
+    if not try_html_path.is_file():
+        return ["missing site/try.html"]
+    if not fixtures_path.is_file():
+        return ["missing site/try-fixtures.generated.json"]
+
+    try_html = try_html_path.read_text(encoding="utf-8")
+    button_cmds = re.findall(r'data-cmd="([^"]+)"', try_html)
+    if not button_cmds:
+        return ["site/try.html: no data-cmd buttons found"]
+
+    try:
+        fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        return [f"site/try-fixtures.generated.json: invalid JSON ({exc})"]
+    if not isinstance(fixtures, dict):
+        return ["site/try-fixtures.generated.json: top-level value must be a JSON object"]
+
+    expected_keys = set(button_cmds) | set(COMPANION_FIXTURE_SCHEMAS.keys())
+    actual_keys = set(fixtures.keys())
+    missing = sorted(expected_keys - actual_keys)
+    extra = sorted(actual_keys - expected_keys)
+    if missing:
+        errors.append(f"site/try-fixtures.generated.json: missing button keys {missing}")
+    if extra:
+        errors.append(f"site/try-fixtures.generated.json: unexpected extra keys {extra}")
+
+    non_json_cmds = {"agent", "restore", "proof-warrant", "proof-protect"}
+
+    def _has_forbidden_key(obj: Any, forbidden: str) -> bool:
+        if isinstance(obj, dict):
+            if forbidden in obj:
+                return True
+            return any(_has_forbidden_key(v, forbidden) for v in obj.values())
+        if isinstance(obj, list):
+            return any(_has_forbidden_key(v, forbidden) for v in obj)
+        return False
+
+    all_keys = list(button_cmds) + [k for k in COMPANION_FIXTURE_SCHEMAS if k not in button_cmds]
+    for key in all_keys:
+        entry = fixtures.get(key)
+        if not isinstance(entry, dict):
+            continue
+        for req_field in ("status", "diff", "json_pill"):
+            if not isinstance(entry.get(req_field), str) or not entry[req_field].strip():
+                errors.append(f"site/try-fixtures.generated.json[{key!r}]: missing non-empty {req_field}")
+        payload = entry.get("json")
+        if key in non_json_cmds:
+            if payload is not None:
+                errors.append(
+                    f"site/try-fixtures.generated.json[{key!r}]: non-JSON command must have json: null"
+                )
+            if "ok: true" in str(entry.get("json_pill", "")).lower():
+                errors.append(
+                    f"site/try-fixtures.generated.json[{key!r}]: non-JSON command must not show 'ok: true' pill"
+                )
+            if not isinstance(entry.get("json_text"), str) or not entry["json_text"].strip():
+                errors.append(
+                    f"site/try-fixtures.generated.json[{key!r}]: non-JSON command missing json_text"
+                )
+        else:
+            if not isinstance(payload, dict):
+                errors.append(
+                    f"site/try-fixtures.generated.json[{key!r}]: expected JSON envelope object"
+                )
+                continue
+            expected_env_keys = {"schema", "command", "ok", "data"}
+            if set(payload.keys()) != expected_env_keys:
+                errors.append(
+                    f"site/try-fixtures.generated.json[{key!r}]: expected envelope keys "
+                    f"{sorted(expected_env_keys)}, got {sorted(payload.keys())}"
+                )
+            expected_schema = COMPANION_FIXTURE_SCHEMAS.get(key, "ordinality.cli.v1")
+            if payload.get("schema") != expected_schema:
+                errors.append(
+                    f"site/try-fixtures.generated.json[{key!r}]: expected schema {expected_schema!r}, "
+                    f"got {payload.get('schema')!r}"
+                )
+            if payload.get("ok") is not True:
+                errors.append(
+                    f"site/try-fixtures.generated.json[{key!r}]: expected ok: true"
+                )
+            if not isinstance(payload.get("data"), dict):
+                errors.append(
+                    f"site/try-fixtures.generated.json[{key!r}]: expected data object"
+                )
+            for forbidden in ("schema_version", "result"):
+                if _has_forbidden_key(payload, forbidden):
+                    errors.append(
+                        f"site/try-fixtures.generated.json[{key!r}]: contains forbidden key {forbidden!r}"
+                    )
+
+    if '"schema_version"' in try_html or '"result"' in try_html:
+        errors.append("site/try.html: contains drifted 'schema_version' or 'result' JSON keys")
+
+    return errors

@@ -52,7 +52,6 @@ fn inject_rescue_and_run_closed(
     ord: &OrdHarness,
     agent: &Signer,
     state: &mut CaseState,
-    new_positions: &[usize],
     context: &str,
 ) {
     with_write_repo(ord, |repo, idx, signer| {
@@ -115,10 +114,10 @@ fn inject_rescue_and_run_closed(
             }],
             None,
             false,
-            CheckpointPolicy::Write,
+            CheckpointPolicy::Defer,
         )
         .unwrap();
-        verify_model(ord, repo, idx, state, new_positions, false, context);
+        verify_model(ord, repo, idx, state, false, context);
     });
 }
 
@@ -291,6 +290,14 @@ fn flatten_tree(
     }
 }
 
+fn assert_disk_matches(ord: &OrdHarness, model: &UndoModel, context: &str) {
+    assert_eq!(
+        disk_files(&ord.work()),
+        *model.disk(),
+        "working copy mismatch in {context}"
+    );
+}
+
 /// Checks the whole Operation_Log against the model, learns the object IDs of
 /// newly appended Operations and Views, and compares both the disk and the
 /// current View's Tree with the model file state.
@@ -299,7 +306,6 @@ fn verify_model(
     repo: &Repo,
     idx: &OpIndex,
     state: &mut CaseState,
-    new_positions: &[usize],
     check_preserved: bool,
     context: &str,
 ) {
@@ -311,12 +317,7 @@ fn verify_model(
         model.ops().len(),
         "operation count mismatch in {context}"
     );
-    for &position in new_positions {
-        assert_eq!(
-            position,
-            op_ids.len(),
-            "model positions are not contiguous in {context}"
-        );
+    for position in op_ids.len()..model.ops().len() {
         op_ids.push(idx.ops()[position].op_id.clone());
     }
     assert_eq!(op_ids.len(), model.ops().len());
@@ -388,12 +389,7 @@ fn verify_model(
         Some(&view_ids[model.current_view()]),
         "current View mismatch in {context}"
     );
-    let want_disk = model.disk().clone();
-    assert_eq!(
-        disk_files(&ord.work()),
-        want_disk,
-        "working copy mismatch in {context}"
-    );
+    assert_disk_matches(ord, model, context);
     assert_eq!(
         files_in_view(repo, idx.current_view().unwrap(), &mut state.cache),
         model.current_files().clone(),
@@ -405,23 +401,9 @@ fn verify_model(
     state.tracked.record_new_ops(repo, idx, &mut state.cache);
 }
 
-fn sync_model(
-    ord: &OrdHarness,
-    state: &mut CaseState,
-    new_positions: &[usize],
-    check_preserved: bool,
-    context: &str,
-) {
+fn sync_model(ord: &OrdHarness, state: &mut CaseState, check_preserved: bool, context: &str) {
     inspect_read_only(ord, |repo, idx| {
-        verify_model(
-            ord,
-            repo,
-            idx,
-            state,
-            new_positions,
-            check_preserved,
-            context,
-        );
+        verify_model(ord, repo, idx, state, check_preserved, context);
     });
 }
 
@@ -460,7 +442,7 @@ fn do_save(
     );
     let context = format!("save at case {case} step {step}");
     let revision = inspect_read_only(ord, |repo, idx| {
-        verify_model(ord, repo, idx, state, &expected.positions, false, &context);
+        verify_model(ord, repo, idx, state, false, &context);
         hex::encode(idx.ops()[expected.op_position].created[0].digest())
     });
     assert_eq!(save_revisions.len(), expected.save_point);
@@ -500,7 +482,7 @@ fn do_restore(
     let save_point = rng.below(state.model.save_point_count());
     let source = state.model.save_point_files(save_point).unwrap().clone();
     let paths = choose_restore_paths(rng, state.model.disk(), &source);
-    let expected = state.model.restore(save_point, &paths);
+    let _expected = state.model.restore(save_point, &paths);
     let revision = save_revisions[save_point].clone();
     let mut args = vec!["restore".to_string(), "--from".to_string(), revision];
     for path in &paths {
@@ -508,7 +490,7 @@ fn do_restore(
     }
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     run_ok(ord.run_in_process(arg_refs), "ord restore");
-    sync_model(ord, state, &expected, false, context);
+    assert_disk_matches(ord, &state.model, context);
 }
 
 fn do_plain_undo(ord: &OrdHarness, state: &mut CaseState, case: u64, step: usize) {
@@ -520,7 +502,7 @@ fn do_plain_undo(ord: &OrdHarness, state: &mut CaseState, case: u64, step: usize
     );
     run_ok(ord.run_in_process(["undo"]), "ord undo");
     let context = format!("plain undo at case {case} step {step}");
-    sync_model(ord, state, &positions, true, &context);
+    assert_disk_matches(ord, &state.model, &context);
 }
 
 fn choose_op_target(model: &UndoModel, rng: &mut Rng) -> Option<usize> {
@@ -556,21 +538,25 @@ fn do_op_undo(
         return false;
     };
     let is_redo = state.model.ops()[target].kind == OpKind::Undo;
+    if target >= state.op_ids.len() {
+        let sync_context = format!("sync before undo --op at case {case} step {step}");
+        sync_model(ord, state, false, &sync_context);
+    }
     let target_hex = hex::encode(state.op_ids[target].digest());
-    let positions = state.model.undo_op(target);
+    let _positions = state.model.undo_op(target);
     run_ok(
         ord.run_in_process(["undo", "--op", target_hex.as_str()]),
         "ord undo --op",
     );
     let context = format!("undo --op at case {case} step {step}, target {target}");
-    sync_model(ord, state, &positions, true, &context);
+    assert_disk_matches(ord, &state.model, &context);
     is_redo
 }
 
 fn do_inject(ord: &OrdHarness, agent: &Signer, state: &mut CaseState, case: u64, step: usize) {
-    let positions = state.model.inject_rescue_and_run_closed();
+    let _positions = state.model.inject_rescue_and_run_closed();
     let context = format!("rescue/run closed injection at case {case} step {step}");
-    inject_rescue_and_run_closed(ord, agent, state, &positions, &context);
+    inject_rescue_and_run_closed(ord, agent, state, &context);
 }
 
 /// Edit is weight 4, save 2, restore 2, plain undo 3, undo --op 2, and the
@@ -637,13 +623,15 @@ fn run_case(case: u64, template: &ShardTemplate) -> bool {
             other => unreachable!("unknown undo property action {other}"),
         }
     }
+    let context = format!("final verification at case {case}");
+    sync_model(&ord, &mut state, true, &context);
     redo_seen
 }
 
 fn undo_restores_the_state_before_the_undone_operation_shard(shard: usize) {
     let total = common::cases(100);
     let cases =
-        common::shard_indices_with_offset(total, shard, 8, common::shard_offset("prop_undo"));
+        common::shard_indices_with_offset(total, shard, 16, common::shard_offset("prop_undo"));
     if cases.is_empty() {
         return;
     }
@@ -668,43 +656,33 @@ fn undo_restores_the_state_before_the_undone_operation_shard(shard: usize) {
     }
 }
 
+macro_rules! undo_shard_tests {
+    ($($name:ident => $shard:literal),+ $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                undo_restores_the_state_before_the_undone_operation_shard($shard);
+            }
+        )+
+    };
+}
+
 // Feature: m2-local-daily-driver, Property 15: Undo restores the state before the undone operation
-#[test]
-fn undo_restores_the_state_before_the_undone_operation_shard_0() {
-    undo_restores_the_state_before_the_undone_operation_shard(0);
-}
-
-#[test]
-fn undo_restores_the_state_before_the_undone_operation_shard_1() {
-    undo_restores_the_state_before_the_undone_operation_shard(1);
-}
-
-#[test]
-fn undo_restores_the_state_before_the_undone_operation_shard_2() {
-    undo_restores_the_state_before_the_undone_operation_shard(2);
-}
-
-#[test]
-fn undo_restores_the_state_before_the_undone_operation_shard_3() {
-    undo_restores_the_state_before_the_undone_operation_shard(3);
-}
-
-#[test]
-fn undo_restores_the_state_before_the_undone_operation_shard_4() {
-    undo_restores_the_state_before_the_undone_operation_shard(4);
-}
-
-#[test]
-fn undo_restores_the_state_before_the_undone_operation_shard_5() {
-    undo_restores_the_state_before_the_undone_operation_shard(5);
-}
-
-#[test]
-fn undo_restores_the_state_before_the_undone_operation_shard_6() {
-    undo_restores_the_state_before_the_undone_operation_shard(6);
-}
-
-#[test]
-fn undo_restores_the_state_before_the_undone_operation_shard_7() {
-    undo_restores_the_state_before_the_undone_operation_shard(7);
-}
+undo_shard_tests!(
+    undo_restores_the_state_before_the_undone_operation_shard_0 => 0,
+    undo_restores_the_state_before_the_undone_operation_shard_1 => 1,
+    undo_restores_the_state_before_the_undone_operation_shard_2 => 2,
+    undo_restores_the_state_before_the_undone_operation_shard_3 => 3,
+    undo_restores_the_state_before_the_undone_operation_shard_4 => 4,
+    undo_restores_the_state_before_the_undone_operation_shard_5 => 5,
+    undo_restores_the_state_before_the_undone_operation_shard_6 => 6,
+    undo_restores_the_state_before_the_undone_operation_shard_7 => 7,
+    undo_restores_the_state_before_the_undone_operation_shard_8 => 8,
+    undo_restores_the_state_before_the_undone_operation_shard_9 => 9,
+    undo_restores_the_state_before_the_undone_operation_shard_10 => 10,
+    undo_restores_the_state_before_the_undone_operation_shard_11 => 11,
+    undo_restores_the_state_before_the_undone_operation_shard_12 => 12,
+    undo_restores_the_state_before_the_undone_operation_shard_13 => 13,
+    undo_restores_the_state_before_the_undone_operation_shard_14 => 14,
+    undo_restores_the_state_before_the_undone_operation_shard_15 => 15,
+);

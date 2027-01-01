@@ -237,6 +237,13 @@ regexes = [
   '''^Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==$''',
 ]
 
+[[rules.allowlists]]
+description = "Allowlist historical synthetic prototype test key short_id literal in commit f241beaa"
+condition = "AND"
+commits = ["f241beaa1f8da8098bfa2b7db4fac83bc2cf1b16"]
+paths = ['''^docs/prototypes/test_prototype_json_envelope_audit\.py$''']
+regexes = ['''^8a1e4d90c3f2$''']
+
 [[rules]]
 id = "private-key"
 
@@ -260,6 +267,13 @@ condition = "AND"
 commits = ["075ec454852abc2f917be82e9b37d45cf293d2c7"]
 paths = ['''^crates/pqvcs-sign/src/sshsig\.rs$''']
 regexes = ['''-----BEGIN OPENSSH PRIVATE KEY-----''']
+
+[[rules.allowlists]]
+description = "Allowlist historical synthetic appliance diagnostics PEM redaction test fixture in commit 14b81d22"
+condition = "AND"
+commits = ["14b81d22dce7b7b1cd7fbe1dad2100897e6a5d72"]
+paths = ['''^crates/pqvcs-hosted-service/src/appliance/diagnostics_tests\.rs$''']
+regexes = ['''MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgSECRET''']
 
 [[rules]]
 id = "jwt"

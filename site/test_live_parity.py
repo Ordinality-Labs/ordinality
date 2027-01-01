@@ -19,6 +19,7 @@ import deploy_alert_issue
 SITE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SITE_DIR.parent
 LIVE_PARITY_SCRIPT = SITE_DIR / "live_parity.mjs"
+HANDLER_SCRIPT = SITE_DIR / "handler.mjs"
 BUILD_SCRIPT = SITE_DIR / "build.mjs"
 WORKER_BUNDLE = SITE_DIR / "dist" / "worker.mjs"
 PUBLIC_DIR = SITE_DIR / "dist" / "public"
@@ -68,6 +69,25 @@ def _route_to_public_path(route: str) -> Path:
     return PUBLIC_DIR / normalized
 
 
+def _load_security_headers() -> dict[str, str]:
+    proc = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import { pathToFileURL } from 'node:url'; "
+            "const { SECURITY_HEADERS } = await import(pathToFileURL(process.argv[1]).href); "
+            "console.log(JSON.stringify(SECURITY_HEADERS));",
+            str(HANDLER_SCRIPT),
+        ],
+        cwd=str(REPO_ROOT),
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return json.loads(proc.stdout)
+
+
 def _load_worker_assets() -> tuple[dict[str, _AssetEntry], dict[str, str]]:
     subprocess.run(["node", str(BUILD_SCRIPT)], cwd=str(REPO_ROOT), check=True, capture_output=True)
     source = WORKER_BUNDLE.read_text(encoding="utf-8")
@@ -102,10 +122,14 @@ class _LocalWorkerServer:
         assets: dict[str, _AssetEntry],
         overrides: dict | None = None,
         asset_redirects: dict[str, str] | None = None,
+        security_headers: dict[str, str] | None = None,
     ) -> None:
         self.assets = assets
         self.overrides = overrides or {}
         self.redirects = {**REDIRECTS, **(asset_redirects or {})}
+        sec = security_headers or _load_security_headers()
+        self.x_content_type_options = sec["xContentTypeOptions"]
+        self.referrer_policy = sec["referrerPolicy"]
         self.request_counts: dict[str, int] = {}
         self._lock = threading.Lock()
         server_ref = self
@@ -149,8 +173,8 @@ class _LocalWorkerServer:
                     self.send_response(308)
                     self.send_header("Location", redirect_target)
                     self.send_header("Cache-Control", REDIRECT_CC)
-                    self.send_header("X-Content-Type-Options", "nosniff")
-                    self.send_header("Referrer-Policy", "no-referrer")
+                    self.send_header("X-Content-Type-Options", server_ref.x_content_type_options)
+                    self.send_header("Referrer-Policy", server_ref.referrer_policy)
                     self.end_headers()
                     return
 
@@ -160,16 +184,16 @@ class _LocalWorkerServer:
                         self.send_response(304)
                         self.send_header("ETag", asset.etag)
                         self.send_header("Cache-Control", asset.cache_control)
-                        self.send_header("X-Content-Type-Options", "nosniff")
-                        self.send_header("Referrer-Policy", "no-referrer")
+                        self.send_header("X-Content-Type-Options", server_ref.x_content_type_options)
+                        self.send_header("Referrer-Policy", server_ref.referrer_policy)
                         self.end_headers()
                         return
                     self.send_response(200)
                     self.send_header("Content-Type", asset.mime)
                     self.send_header("ETag", asset.etag)
                     self.send_header("Cache-Control", asset.cache_control)
-                    self.send_header("X-Content-Type-Options", "nosniff")
-                    self.send_header("Referrer-Policy", "no-referrer")
+                    self.send_header("X-Content-Type-Options", server_ref.x_content_type_options)
+                    self.send_header("Referrer-Policy", server_ref.referrer_policy)
                     self.end_headers()
                     self.wfile.write(asset.body)
                     return
@@ -179,8 +203,8 @@ class _LocalWorkerServer:
                 self.send_header("Content-Type", not_found.mime)
                 self.send_header("Cache-Control", NOT_FOUND_CC)
                 self.send_header("X-Robots-Tag", "noindex")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("X-Content-Type-Options", server_ref.x_content_type_options)
+                self.send_header("Referrer-Policy", server_ref.referrer_policy)
                 self.end_headers()
                 self.wfile.write(not_found.body)
 
@@ -202,6 +226,13 @@ class LiveParityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.assets, cls.asset_redirects = _load_worker_assets()
+        cls.security_headers = _load_security_headers()
+
+    def _default_security_headers(self) -> dict[str, str]:
+        return {
+            "X-Content-Type-Options": self.security_headers["xContentTypeOptions"],
+            "Referrer-Policy": self.security_headers["referrerPolicy"],
+        }
 
     def _run_parity(
         self,
@@ -239,7 +270,7 @@ class LiveParityTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
             report = json.loads(proc.stdout)
             self.assertTrue(report["passed"])
-            self.assertEqual(report["totalRoutes"], 42)
+            self.assertEqual(report["totalRoutes"], 44)
             self.assertEqual(report["totalRoutes"], len(self.assets) - 1)
             self.assertEqual(report["matchedRoutes"], report["totalRoutes"])
             self.assertEqual(report["conditionalTotal"], report["totalRoutes"])
@@ -247,8 +278,8 @@ class LiveParityTests(unittest.TestCase):
             self.assertEqual(report["sitemapUrls"], 8)
             self.assertEqual(report["expectedSitemapUrls"], 8)
             self.assertTrue(report["sitemapOk"])
-            self.assertEqual(report["redirectsTotal"], 28)
-            self.assertEqual(report["redirectsPassed"], 28)
+            self.assertEqual(report["redirectsTotal"], 30)
+            self.assertEqual(report["redirectsPassed"], 30)
             self.assertEqual(report["originRedirectsTotal"], 0)
             self.assertTrue(report["headersOk"])
             self.assertTrue(report["notFoundPassed"])
@@ -256,7 +287,7 @@ class LiveParityTests(unittest.TestCase):
             self.assertIn("Live Site Route Parity (PASS)", summary)
             self.assertIn(f"{report['totalRoutes']}/{report['totalRoutes']}", summary)
             self.assertIn("Conditional 304 probes", summary)
-            self.assertIn("28/28", summary)
+            self.assertIn("30/30", summary)
             self.assertIn("Security & cache headers", summary)
 
     def test_mismatched_route_hash_fails_and_writes_step_summary(self) -> None:
@@ -350,8 +381,7 @@ class LiveParityTests(unittest.TestCase):
                     "Content-Type": immutable_asset.mime,
                     "ETag": immutable_asset.etag,
                     "Cache-Control": REVALIDATED_CC,
-                    "X-Content-Type-Options": "nosniff",
-                    "Referrer-Policy": "no-referrer",
+                    **self._default_security_headers(),
                 },
                 immutable_asset.body,
             ),
@@ -361,8 +391,7 @@ class LiveParityTests(unittest.TestCase):
                     "Content-Type": revalidated_asset.mime,
                     "ETag": revalidated_asset.etag,
                     "Cache-Control": "public, max-age=60",
-                    "X-Content-Type-Options": "nosniff",
-                    "Referrer-Policy": "no-referrer",
+                    **self._default_security_headers(),
                 },
                 revalidated_asset.body,
             ),
@@ -390,8 +419,7 @@ class LiveParityTests(unittest.TestCase):
                     "Content-Type": asset.mime,
                     "ETag": asset.etag,
                     "Cache-Control": asset.cache_control,
-                    "X-Content-Type-Options": "nosniff",
-                    "Referrer-Policy": "no-referrer",
+                    **self._default_security_headers(),
                 },
                 asset.body,
             )
@@ -417,8 +445,7 @@ class LiveParityTests(unittest.TestCase):
                 {
                     "Content-Type": not_found.mime,
                     "Cache-Control": "no-cache",
-                    "X-Content-Type-Options": "nosniff",
-                    "Referrer-Policy": "no-referrer",
+                    **self._default_security_headers(),
                 },
                 not_found.body,
             ),
@@ -442,8 +469,7 @@ class LiveParityTests(unittest.TestCase):
                 {
                     "Location": "/workbench/",
                     "Cache-Control": REDIRECT_CC,
-                    "X-Content-Type-Options": "nosniff",
-                    "Referrer-Policy": "no-referrer",
+                    **self._default_security_headers(),
                 },
                 b"",
             ),
@@ -452,8 +478,7 @@ class LiveParityTests(unittest.TestCase):
                 {
                     "Location": "/docs/",
                     "Cache-Control": "no-cache",
-                    "X-Content-Type-Options": "nosniff",
-                    "Referrer-Policy": "no-referrer",
+                    **self._default_security_headers(),
                 },
                 b"",
             ),
@@ -483,8 +508,7 @@ class LiveParityTests(unittest.TestCase):
                     {
                         "ETag": weak_etag,
                         "Cache-Control": asset.cache_control,
-                        "X-Content-Type-Options": "nosniff",
-                        "Referrer-Policy": "no-referrer",
+                        **self._default_security_headers(),
                     },
                     b"",
                 )
@@ -494,8 +518,7 @@ class LiveParityTests(unittest.TestCase):
                     "Content-Type": asset.mime,
                     "ETag": weak_etag,
                     "Cache-Control": asset.cache_control,
-                    "X-Content-Type-Options": "nosniff",
-                    "Referrer-Policy": "no-referrer",
+                    **self._default_security_headers(),
                 },
                 asset.body,
             )

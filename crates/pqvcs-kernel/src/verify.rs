@@ -54,9 +54,9 @@ use std::sync::Arc;
 mod state;
 
 use self::state::{
-    compromise_flag, phase2_verify_failure, require_valid, verify_batch_size, Chain,
-    ParsedIdentityKeyCache, PendingIdentityEntry, PendingRepoEntry, VerifiedDelegation,
-    VerifiedKeyCache, MIN_VERIFY_BATCH_SIZE,
+    compromise_flag, phase2_verify_failure, require_valid, verify_batch_size,
+    verify_batch_size_for_hint, Chain, ParsedIdentityKeyCache, PendingIdentityEntry,
+    PendingRepoEntry, VerifiedDelegation, VerifiedKeyCache, MIN_VERIFY_BATCH_SIZE,
 };
 use crate::crypto::sign::{verify_entries_parallel, EntryVerifyTask, ParsedVerifyKey};
 use crate::crypto::{KeyId, Profile, PublicKey};
@@ -73,38 +73,30 @@ use crate::log::{KeyResolver, StoredEntry};
 use crate::record::{previous_operation_hash, LocalOperationRecord, SignedRecord};
 
 /// Why a log entry failed a full-log check (Requirement 9.10).
-#[derive(thiserror::Error, Debug)]
+#[derive(Debug)]
 pub enum VerifyFailure {
     /// The envelope bytes don't decode.
-    #[error("envelope does not decode: {0}")]
     Envelope(DecodeError),
     /// The envelope's index is not the entry's position in the log.
-    #[error("envelope names index {found}")]
     Index {
         /// The index the envelope names.
         found: u64,
     },
     /// The previous entry hash is not the hash of the previous envelope (or
     /// the zero hash for the first entry).
-    #[error("previous entry hash does not match")]
     PrevEntryHash,
     /// The envelope's Entry_ID is not the hash of the payload.
-    #[error("Entry_ID does not match the payload")]
     EntryId,
     /// The envelope's signature hash is not the hash of the signature bytes.
-    #[error("signature hash does not match the signature bytes")]
     SigHash,
     /// The envelope carries a merge record, which M1 never writes.
-    #[error("envelope carries a merge record")]
     MergeRecord,
     /// An Identity_Log envelope whose Identity_Position isn't its own index.
-    #[error("identity log envelope names identity position {found}")]
     IdentityPosition {
         /// The Identity_Position the envelope names.
         found: u64,
     },
     /// An earlier entry has the same Entry_ID.
-    #[error("Entry_ID already logged at index {first}")]
     DuplicateEntry {
         /// The index of the earlier entry.
         first: u64,
@@ -113,12 +105,46 @@ pub enum VerifyFailure {
     /// signature, key state, delegation or authorization. The error is the
     /// one [`ActionLog::append`](crate::log::ActionLog::append) returns for
     /// the same entry.
-    #[error("entry rejected: {0}")]
-    Rejected(#[from] KernelError),
+    Rejected(KernelError),
     /// Every entry passed, but the Merkle root over them is not the expected
     /// root (Requirement 9.16).
-    #[error("Merkle root does not match the expected root")]
     RootMismatch,
+}
+
+impl std::fmt::Display for VerifyFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Envelope(err) => write!(f, "envelope does not decode: {err}"),
+            Self::Index { found } => write!(f, "envelope names index {found}"),
+            Self::PrevEntryHash => f.write_str("previous entry hash does not match"),
+            Self::EntryId => f.write_str("Entry_ID does not match the payload"),
+            Self::SigHash => f.write_str("signature hash does not match the signature bytes"),
+            Self::MergeRecord => f.write_str("envelope carries a merge record"),
+            Self::IdentityPosition { found } => {
+                write!(f, "identity log envelope names identity position {found}")
+            }
+            Self::DuplicateEntry { first } => {
+                write!(f, "Entry_ID already logged at index {first}")
+            }
+            Self::Rejected(err) => write!(f, "entry rejected: {err}"),
+            Self::RootMismatch => f.write_str("Merkle root does not match the expected root"),
+        }
+    }
+}
+
+impl std::error::Error for VerifyFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Rejected(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<KernelError> for VerifyFailure {
+    fn from(err: KernelError) -> Self {
+        Self::Rejected(err)
+    }
 }
 
 /// Why a passing entry is flagged for review.
@@ -212,11 +238,9 @@ impl Verifier {
         let mut flagged_delegations: HashMap<Vec<u8>, u64> = HashMap::new();
         let mut flagged = Vec::new();
         let mut iter = entries.into_iter();
-        let batch_limit = verify_batch_size();
-        let initial_cap = iter
-            .size_hint()
-            .1
-            .map_or(MIN_VERIFY_BATCH_SIZE, |upper| upper.min(batch_limit));
+        let upper_bound = iter.size_hint().1;
+        let batch_limit = verify_batch_size_for_hint(upper_bound);
+        let initial_cap = upper_bound.map_or(MIN_VERIFY_BATCH_SIZE, |upper| upper.min(batch_limit));
         let mut batch: Vec<PendingRepoEntry> = Vec::with_capacity(initial_cap);
         let mut batch_entry_ids: HashMap<Vec<u8>, u64> = HashMap::new();
         let mut batch_delegations: HashMap<Vec<u8>, VerifiedDelegation> = HashMap::new();
@@ -522,11 +546,9 @@ impl Verifier {
         let mut signed = Vec::new();
         let mut failure = None;
         let mut iter = entries.into_iter();
-        let batch_limit = verify_batch_size();
-        let initial_cap = iter
-            .size_hint()
-            .1
-            .map_or(MIN_VERIFY_BATCH_SIZE, |upper| upper.min(batch_limit));
+        let upper_bound = iter.size_hint().1;
+        let batch_limit = verify_batch_size_for_hint(upper_bound);
+        let initial_cap = upper_bound.map_or(MIN_VERIFY_BATCH_SIZE, |upper| upper.min(batch_limit));
         let mut batch: Vec<PendingIdentityEntry> = Vec::with_capacity(initial_cap);
         let mut batch_entry_ids: HashMap<Vec<u8>, u64> = HashMap::new();
 

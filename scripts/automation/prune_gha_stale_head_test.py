@@ -64,7 +64,7 @@ class PruneGhaStaleHeadMixin:
         head_new = "b" * 40
         now_iso = "2026-12-31T12:00:00Z"
         mib = 1024 * 1024
-        # Total repo cache footprint = 6,500 MiB (> default 6,144 MiB high-water threshold)
+        # Total repo cache footprint = 9,000 MiB (> default 8,704 MiB high-water threshold)
         caches = [
             # Superseded recent entry (3m old, within 10m grace window) -> pruned due to high-water
             self._cache_entry(9601, "refs/heads/main", "rust-target-build-Linux-X64-tc1-lock1-2026-12-31-r52960000010-1", "2026-12-31T11:57:00Z", "2026-12-31T11:57:00Z", 700 * mib),
@@ -74,8 +74,8 @@ class PruneGhaStaleHeadMixin:
             self._cache_entry(9603, "refs/heads/main", "rust-target-static-Linux-X64-tc1-lock1-2026-12-31-r52960000010-1", "2026-12-31T11:59:00Z", "2026-12-31T11:59:00Z", 600 * mib),
             # Newest --keep 1 entry for Linux static -> NEVER deleted
             self._cache_entry(9604, "refs/heads/main", "rust-target-static-Linux-X64-tc1-lock1-2026-12-31-r52960000011-1", "2026-12-31T11:59:30Z", "2026-12-31T11:59:30Z", 600 * mib),
-            # Unmanaged / other active caches pushing total footprint past 6,144 MiB
-            self._cache_entry(9605, "refs/heads/main", "rust-toolchain-Linux-X64-1.100.1", "2026-12-01T00:00:00Z", "2026-12-31T11:00:00Z", 3900 * mib),
+            # Unmanaged / other active caches pushing total footprint past 8,704 MiB
+            self._cache_entry(9605, "refs/heads/main", "rust-toolchain-Linux-X64-1.100.1", "2026-12-01T00:00:00Z", "2026-12-31T11:00:00Z", 6400 * mib),
         ]
 
         hw_cfg, hw_deleted = self.make_gh_stub(caches, git_ref_response=(0, head_new + "\n", ""))
@@ -104,9 +104,58 @@ class PruneGhaStaleHeadMixin:
         filtered_hw, hw_flag, protected = mod.filter_stale_head_plan(raw_plan, caches, now=now_dt)
         self.assertTrue(hw_flag)
         self.assertEqual(protected, 0)
-        self.assertEqual({e["id"] for e in filtered_hw.kept}, {9602, 9604})
+        self.assertEqual({e["id"] for e in filtered_hw.kept}, {9602, 9604, 9605})
         self.assertEqual({a.entry["id"] for a in filtered_hw.to_delete}, {9601, 9603})
         self.assertEqual(
             filtered_hw.family_stats["rust-target"],
             mod.FamilyStats(kept_count=2, kept_bytes=1300 * mib, delete_count=2, delete_bytes=1300 * mib),
+        )
+
+    def test_stale_expected_head_below_default_high_water_protects_recent_superseded(self) -> None:
+        head_old = "a" * 40
+        head_new = "b" * 40
+        now_iso = "2026-12-31T12:00:00Z"
+        mib = 1024 * 1024
+        # Total repo cache footprint = 7,000 MiB (above steady-state ~6,572 MiB, below 8,704 MiB default)
+        caches = [
+            self._cache_entry(9701, "refs/heads/main", "rust-target-build-Linux-X64-tc1-lock1-2026-12-31-r52960000020-1", "2026-12-31T11:57:00Z", "2026-12-31T11:57:00Z", 700 * mib),
+            self._cache_entry(9702, "refs/heads/main", "rust-target-build-Linux-X64-tc1-lock1-2026-12-31-r52960000021-1", "2026-12-31T11:59:00Z", "2026-12-31T11:59:00Z", 700 * mib),
+            self._cache_entry(9703, "refs/heads/main", "rust-target-static-Linux-X64-tc1-lock1-2026-12-31-r52960000020-1", "2026-12-31T11:59:00Z", "2026-12-31T11:59:00Z", 600 * mib),
+            self._cache_entry(9704, "refs/heads/main", "rust-target-static-Linux-X64-tc1-lock1-2026-12-31-r52960000021-1", "2026-12-31T11:59:30Z", "2026-12-31T11:59:30Z", 600 * mib),
+            self._cache_entry(9705, "refs/heads/main", "rust-toolchain-Linux-X64-1.100.1", "2026-12-01T00:00:00Z", "2026-12-31T11:00:00Z", 4400 * mib),
+        ]
+
+        cfg, deleted = self.make_gh_stub(caches, git_ref_response=(0, head_new + "\n", ""))
+        proc = self.run_script(
+            cfg, "--ref", "refs/heads/main", "--keep", "1",
+            "--expected-head", head_old, "--now", now_iso,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertNotIn("high-water threshold exceeded", proc.stdout)
+        self.assertIn("high-water=8704 MiB", proc.stdout)
+        self.assertIn("protected 2 recent superseded cache(s)", proc.stdout)
+        self.assertEqual(deleted.read_text(encoding="utf-8").strip(), "")
+
+        # Explicit CLI override below 7,000 MiB still triggers the high-water bypass
+        override_cfg, override_deleted = self.make_gh_stub(caches, git_ref_response=(0, head_new + "\n", ""))
+        override_proc = self.run_script(
+            override_cfg, "--ref", "refs/heads/main", "--keep", "1",
+            "--expected-head", head_old, "--stale-head-high-water-mib", "6144", "--now", now_iso,
+        )
+        self.assertEqual(override_proc.returncode, 0, override_proc.stdout + override_proc.stderr)
+        self.assertIn("high-water threshold exceeded", override_proc.stdout)
+        self.assertEqual(set(override_deleted.read_text(encoding="utf-8").splitlines()), {"9701", "9703"})
+
+        # Unit check on filter_stale_head_plan with default 8,704 MiB threshold
+        mod = _prune_gha_target_caches
+        now_dt = mod.parse_iso_timestamp(now_iso)
+        raw_plan = mod.plan_cache_pruning(caches, target_ref="refs/heads/main", keep=1, prune_stale_prs=False, now=now_dt)
+        filtered, hw_flag, protected = mod.filter_stale_head_plan(raw_plan, caches, now=now_dt)
+        self.assertFalse(hw_flag)
+        self.assertEqual(protected, 2)
+        self.assertEqual({e["id"] for e in filtered.kept}, {9701, 9702, 9703, 9704, 9705})
+        self.assertEqual(filtered.to_delete, [])
+        self.assertEqual(
+            filtered.family_stats["rust-target"],
+            mod.FamilyStats(kept_count=4, kept_bytes=2600 * mib, delete_count=0, delete_bytes=0),
         )

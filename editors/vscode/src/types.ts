@@ -545,6 +545,14 @@ export interface ShowData {
   summary: ShowSummary;
 }
 
+export interface DiffData {
+  from?: string | null;
+  to: string;
+  to_tree?: string;
+  files: ShowFileEntry[];
+  summary: ShowSummary;
+}
+
 export interface OpGitSync {
   commits: number;
   refs_since_previous_sync: string[];
@@ -651,6 +659,8 @@ export type {
   PrTopLevelComment,
   PrViewData,
   PullData,
+  CloneData,
+  InitData,
 } from "./remoteTypes";
 import type { PullData } from "./remoteTypes";
 

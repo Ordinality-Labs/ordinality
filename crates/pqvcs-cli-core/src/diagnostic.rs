@@ -7,7 +7,7 @@
 //! material (Requirement 7.9), and escape terminal control bytes in both
 //! `summary` and `hint` (Requirement 18.3).
 
-use pqvcs_kernel::error::{DecodeError, DelegationError, KernelError, SigError};
+use pqvcs_kernel::error::{DecodeError, KernelError, SigError};
 use pqvcs_keystore::KeyStoreError;
 
 use crate::diag::closest_match;
@@ -51,10 +51,9 @@ impl CliDiagnostic {
         Self::new(summary, Some(hint))
     }
 
-    /// Renders this diagnostic for human terminal stderr output.
-    ///
-    /// Prints `ord: <summary>` and, when a hint is present, a second line
-    /// formatted as `hint: <hint>`.
+    /// Renders this diagnostic for human terminal stderr output: prints
+    /// `ord: <summary>` and, when a hint is present, a second line formatted
+    /// as `hint: <hint>`.
     pub fn render_terminal(&self) -> String {
         match &self.hint {
             Some(hint) => format!("ord: {}\nhint: {hint}", self.summary),
@@ -169,11 +168,11 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         ),
         CliError::AgentOpAbandon => CliDiagnostic::with_hint(
             "refusing 'ord op abandon' inside an agent run; checkpoints require a device key",
-            "re-run 'ord op abandon' outside the agent run (use '--dry-run' to preview without mutating)",
+            "re-run 'ord op abandon <RANGE>' (or '--before <DATE>' / '--keep <COUNT>') outside the agent run (use 'ord op abandon <RANGE> --dry-run' to preview without mutating)",
         ),
         CliError::OpAbandonBlocked(msg) => CliDiagnostic::with_hint(
             msg.clone(),
-            "resolve the blocking agent runs, stashes, or orphans above, or re-run with '--force' outside an agent run",
+            "resolve the blocking agent runs, stashes, or orphans above, or re-run 'ord op abandon <RANGE> --force' (or '--before <DATE>' / '--keep <COUNT>') outside an agent run",
         ),
         CliError::HookFailed {
             stage,
@@ -310,32 +309,19 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             format!("unknown agent run {}", escape(run.as_bytes())),
             "run 'ord agent list' to see recorded agent runs",
         ),
-        CliError::PathNotChangedByRun { path, run } => CliDiagnostic::with_hint(
-            format!(
-                "path {} was not changed by agent run {}",
-                escape(path),
-                escape(run.as_bytes())
-            ),
-            format!(
-                "run 'ord agent show {}' to see paths changed by that run",
-                escape(run.as_bytes())
-            ),
-        ),
+        CliError::PathNotChangedByRun { path, run } => {
+            helpers::path_not_changed_diag("agent run", path, run, Some("ord agent show"))
+        }
         CliError::UndoRunExistingConflict { path } => CliDiagnostic::with_hint(
             format!("undo --run refused at {path}"),
             "resolve the existing conflict with 'ord resolve', then run 'ord save'",
         ),
-        CliError::PathNotChangedByRevision { path, revision } => CliDiagnostic::with_hint(
-            format!(
-                "path {} was not changed by revision {}",
-                escape(path),
-                escape(revision.as_bytes())
-            ),
-            format!(
-                "run 'ord show {}' to see paths changed by that revision",
-                escape(revision.as_bytes())
-            ),
-        ),
+        CliError::PathNotChangedByRevision { path, revision } => {
+            helpers::path_not_changed_diag("revision", path, revision, Some("ord show"))
+        }
+        CliError::PathNotChangedByOperation { path, op } => {
+            helpers::path_not_changed_diag("operation", path, op, None)
+        }
         CliError::UndoRevisionExistingConflict { path } => CliDiagnostic::with_hint(
             format!("undo --revision refused at {path}"),
             "resolve the existing conflict with 'ord resolve', then run 'ord save'",
@@ -385,18 +371,16 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         CliError::InteractiveRequired { message, hint } => {
             CliDiagnostic::with_hint(message.clone(), hint.clone())
         }
-        CliError::Tag(msg) => {
-            CliDiagnostic::with_hint(msg.clone(), "run 'ord tag list' to inspect existing tags")
+        CliError::EntityNotFound { kind, name, suggestion } => {
+            helpers::format_entity_not_found_diagnostic(*kind, name, suggestion.as_deref())
         }
+        CliError::Tag(msg) => CliDiagnostic::with_hint(msg.clone(), "run 'ord tag list' to inspect existing tags"),
         CliError::Workspace(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "run 'ord workspace list' to inspect workspaces tracked in this repository",
         ),
         CliError::StaleWorkspace { workspace } => CliDiagnostic::with_hint(
-            format!(
-                "workspace '{}' working copy is stale",
-                escape(workspace.as_bytes())
-            ),
+            format!("workspace '{}' working copy is stale", escape(workspace.as_bytes())),
             "run 'ord workspace update-stale' to update this working copy to its current revision",
         ),
         CliError::WorkspaceForgotten(workspace) => CliDiagnostic::with_hint(
@@ -624,15 +608,11 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             format!("command '{command}' does not support --json output"),
             "re-run without '--json' for human-readable or raw output",
         ),
-        CliError::RehearseExit { exit_code } => {
-            CliDiagnostic::summary_only(format!("rehearsal exited with status {exit_code}"))
-        }
-        CliError::DoctorExit { exit_code } => {
-            CliDiagnostic::summary_only(format!("doctor exited with status {exit_code}"))
-        }
-        CliError::ForgeExit { exit_code } => {
-            CliDiagnostic::summary_only(format!("forge command exited with status {exit_code}"))
-        }
+        CliError::RehearseExit { .. }
+        | CliError::DoctorExit { .. }
+        | CliError::ForgeExit { .. }
+        | CliError::AgentExit { .. }
+        | CliError::DiffExit { .. } => CliDiagnostic::summary_only(error.to_string()),
     }
 }
 
@@ -814,6 +794,14 @@ pub(crate) fn format_keystore_diagnostic(error: &KeyStoreError) -> CliDiagnostic
             ),
             "check signer backend configuration, key URI, and helper credentials or permissions",
         ),
+        KeyStoreError::BackupInvalid { reason } => CliDiagnostic::with_hint(
+            format!("invalid key backup: {}", escape(reason.as_bytes())),
+            "verify that the backup file was created with 'ord key backup --output <PATH>' and is not truncated",
+        ),
+        KeyStoreError::BackupDecrypt => CliDiagnostic::with_hint(
+            "could not decrypt key backup: wrong passphrase or tampered backup file",
+            "re-enter the exact passphrase used with 'ord key backup --output <PATH>' and verify the backup file was not modified",
+        ),
     }
 }
 
@@ -869,32 +857,10 @@ fn format_sig_diagnostic(error: &SigError) -> CliDiagnostic {
     }
 }
 
-fn format_delegation_diagnostic(error: &DelegationError) -> CliDiagnostic {
-    match error {
-        DelegationError::NotCovered { reason } => CliDiagnostic::with_hint(
-            format!("agent delegation does not authorize this action ({reason})"),
-            "start a new 'ord agent -- <command>' session with a policy that covers this action",
-        ),
-        DelegationError::OutsideWindow => CliDiagnostic::with_hint(
-            "the agent delegation is outside its valid time window",
-            "start a new 'ord agent -- <command>' run with a fresh delegation window",
-        ),
-        DelegationError::TooLong => CliDiagnostic::with_hint(
-            "agent delegation duration exceeds the 7-day maximum",
-            "retry with a shorter '--hours' duration (at most 168 hours)",
-        ),
-        DelegationError::BadSignature => CliDiagnostic::with_hint(
-            "agent delegation signature is not valid for the delegating device key",
-            "run 'ord agent list' and 'ord verify' to check the run's delegation",
-        ),
-        DelegationError::Missing => CliDiagnostic::with_hint(
-            "required agent delegation record is missing",
-            "run 'ord agent list' or start a new 'ord agent -- <command>' session",
-        ),
-    }
-}
+use delegation::format_delegation_diagnostic;
 
 mod artifact;
+mod delegation;
 #[cfg(test)]
 mod extra_tests;
 mod forge;

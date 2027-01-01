@@ -2,7 +2,7 @@
 
 pub(super) const CSS: &str = r#"
 :root {
-  --bg: #f8fafc; --surface: #ffffff; --surface-subtle: #f2f4f6;
+  color-scheme: light dark; --bg: #f8fafc; --surface: #ffffff; --surface-subtle: #f2f4f6;
   --border: #758396; --control-border: #64748b; --control-border-hover: #475569;
   --text: #0f172a; --desc-text: #334155; --desc-empty: #526075; --muted: #475569;
   --cobalt: #2151da; --accent: var(--cobalt); --accent-hover: #1a43b8; --focus-ring: #1d4ed8;
@@ -22,15 +22,15 @@ pub(super) const CSS: &str = r#"
   --badge-agent-bg: #eff6ff; --badge-agent-fg: #2151da; --badge-agent-border: #2151da; --badge-regular-bg: #f2f4f6; --badge-regular-fg: #334155;
   --badge-branch-bg: #f0fdf4; --badge-branch-fg: #166534; --badge-tag-bg: #fff7ed; --badge-tag-fg: #802a00; --badge-remote-bg: #eff6ff; --badge-remote-fg: #1a43b8;
   --copied-bg: #f0fdf4; --copied-fg: #166534; --copied-border: #15803d;
-  --lineage-ancestor: #0f766e; --lineage-ancestor-bg: #f0fdfa; --lineage-descendant: #9a3412; --lineage-descendant-bg: #fff7ed;
+  --lineage-ancestor: #0f766e; --lineage-ancestor-bg: #f0fdfa; --lineage-descendant: #9a3412; --lineage-descendant-bg: #fff7ed; --range-path: #0369a1; --range-path-bg: #f0f9ff; --range-lca: #6d28d9; --range-lca-bg: #f5f3ff;
   --diff-add-bg: #f0fdf4; --diff-add-fg: #166534; --diff-del-bg: #fef2f2; --diff-del-fg: #991b1b; --diff-hunk-bg: #eff6ff; --diff-hunk-fg: #1a43b8;
   --radius-sm: 2px; --radius-md: 4px; --target-size-min: 24px;
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-}
+} :root[data-theme="light"] { color-scheme: light; }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #0f172a; --surface: #111827; --surface-subtle: #1e293b;
+    color-scheme: dark; --bg: #0f172a; --surface: #111827; --surface-subtle: #1e293b;
     --border: #71829b; --control-border: #94a3b8; --control-border-hover: #cbd5e1;
     --text: #f8fafc; --desc-text: #cbd5e1; --desc-empty: #94a3b8; --muted: #cbd5e1;
     --cobalt: #60a5fa; --accent: var(--cobalt); --accent-hover: #93c5fd; --focus-ring: #93c5fd; --run-pill-fg: #0f172a;
@@ -49,12 +49,12 @@ pub(super) const CSS: &str = r#"
     --badge-agent-bg: #172554; --badge-agent-fg: #93c5fd; --badge-agent-border: #60a5fa; --badge-regular-bg: #1e293b; --badge-regular-fg: #cbd5e1;
     --badge-branch-bg: #052e16; --badge-branch-fg: #86efac; --badge-tag-bg: #451a03; --badge-tag-fg: #fcd34d; --badge-remote-bg: #0c4a6e; --badge-remote-fg: #7dd3fc;
     --copied-bg: #052e16; --copied-fg: #86efac; --copied-border: #4ade80;
-    --lineage-ancestor: #5eead4; --lineage-ancestor-bg: #042f2e; --lineage-descendant: #fbbf24; --lineage-descendant-bg: #451a03;
+    --lineage-ancestor: #5eead4; --lineage-ancestor-bg: #042f2e; --lineage-descendant: #fbbf24; --lineage-descendant-bg: #451a03; --range-path: #38bdf8; --range-path-bg: #082f49; --range-lca: #c4b5fd; --range-lca-bg: #2e1065;
     --diff-add-bg: #052e16; --diff-add-fg: #86efac; --diff-del-bg: #450a0a; --diff-del-fg: #fca5a5; --diff-hunk-bg: #172554; --diff-hunk-fg: #93c5fd;
   }
 }
 :root[data-theme="dark"] {
-  --bg: #0f172a; --surface: #111827; --surface-subtle: #1e293b;
+  color-scheme: dark; --bg: #0f172a; --surface: #111827; --surface-subtle: #1e293b;
   --border: #71829b; --control-border: #94a3b8; --control-border-hover: #cbd5e1;
   --text: #f8fafc; --desc-text: #cbd5e1; --desc-empty: #94a3b8; --muted: #cbd5e1;
   --cobalt: #60a5fa; --accent: var(--cobalt); --accent-hover: #93c5fd; --focus-ring: #93c5fd; --run-pill-fg: #0f172a;
@@ -73,7 +73,7 @@ pub(super) const CSS: &str = r#"
   --badge-agent-bg: #172554; --badge-agent-fg: #93c5fd; --badge-agent-border: #60a5fa; --badge-regular-bg: #1e293b; --badge-regular-fg: #cbd5e1;
   --badge-branch-bg: #052e16; --badge-branch-fg: #86efac; --badge-tag-bg: #451a03; --badge-tag-fg: #fcd34d; --badge-remote-bg: #0c4a6e; --badge-remote-fg: #7dd3fc;
   --copied-bg: #052e16; --copied-fg: #86efac; --copied-border: #4ade80;
-  --lineage-ancestor: #5eead4; --lineage-ancestor-bg: #042f2e; --lineage-descendant: #fbbf24; --lineage-descendant-bg: #451a03;
+  --lineage-ancestor: #5eead4; --lineage-ancestor-bg: #042f2e; --lineage-descendant: #fbbf24; --lineage-descendant-bg: #451a03; --range-path: #38bdf8; --range-path-bg: #082f49; --range-lca: #c4b5fd; --range-lca-bg: #2e1065;
   --diff-add-bg: #052e16; --diff-add-fg: #86efac; --diff-del-bg: #450a0a; --diff-del-fg: #fca5a5; --diff-hunk-bg: #172554; --diff-hunk-fg: #93c5fd;
 }
 * { box-sizing: border-box; }
@@ -92,7 +92,7 @@ body { display: flex; flex-direction: column; }
 .conflict-chip[aria-pressed="true"] { border-width: 2px; border-color: var(--card-border-conflict); background: var(--badge-conflict-bg); color: var(--badge-conflict-fg); }
 .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; max-width: 100%; }
 .controls select, .controls input, .controls button { height: 30px; min-height: var(--target-size-min); min-width: var(--target-size-min); max-width: 100%; border: 1px solid var(--control-border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: 12.5px; padding: 0 10px; font-family: var(--sans); }
-.controls input { width: min(230px, 100%); max-width: 100%; }
+.controls input { width: min(230px, 100%); max-width: 100%; } #search-input::placeholder { color: var(--muted); opacity: 1; }
 .controls button { cursor: pointer; font-weight: 600; }
 .controls button:hover, .controls select:hover { background: var(--surface-subtle); border-color: var(--control-border-hover); }
 .zoom-group { display: inline-flex; align-items: center; flex-shrink: 0; }
@@ -152,8 +152,8 @@ body { display: flex; flex-direction: column; }
 .dag-node.selected .node-card { stroke: var(--accent); stroke-width: 2.4; fill: var(--card-selected-bg); }
 .dag-node.lineage-ancestor .node-card { stroke: var(--lineage-ancestor); stroke-width: 2; fill: var(--lineage-ancestor-bg); }
 .dag-node.lineage-descendant .node-card { stroke: var(--lineage-descendant); stroke-width: 2; fill: var(--lineage-descendant-bg); }
-.dag-edge.lineage-ancestor { stroke: var(--lineage-ancestor); stroke-width: 3; }
-.dag-edge.lineage-descendant { stroke: var(--lineage-descendant); stroke-width: 3; }
+.dag-node.range-path .node-card { stroke: var(--range-path); stroke-width: 2; fill: var(--range-path-bg); } .dag-node.range-lca .node-card { stroke: var(--range-lca); stroke-width: 2.4; fill: var(--range-lca-bg); }
+.dag-edge.lineage-ancestor { stroke: var(--lineage-ancestor); stroke-width: 3; } .dag-edge.lineage-descendant { stroke: var(--lineage-descendant); stroke-width: 3; } .dag-edge.range-path { stroke: var(--range-path); stroke-width: 3; }
 .dag-edge.lineage-dimmed { opacity: 0.22; }
 .dag-node.lineage-dimmed .node-card, .dag-node.dimmed .node-card { fill: var(--card-dimmed-bg); stroke: var(--card-dimmed-border); }
 .dag-node.dimmed .node-card { stroke-dasharray: 4 3; }
@@ -171,7 +171,7 @@ body { display: flex; flex-direction: column; }
 .dag-node:focus-visible { outline: 2px solid transparent; }
 .dag-node:focus-visible .node-card { stroke: var(--focus-ring); stroke-width: 2.4; }
 .dag-node:focus-visible .node-focus-ring { stroke: var(--focus-ring); stroke-width: 2; }
-.controls select:focus-visible, .controls input:focus-visible, .controls button:focus-visible, .conflict-chip:focus-visible, .legend-btn:focus-visible, .filter-pill:focus-visible, .range-clear-btn:focus-visible, .range-swap-btn:focus-visible, .compare-pick-btn:focus-visible, .copy-btn:focus-visible, .copy-patch-btn:focus-visible, .patch-expand-btn:focus-visible, .parent-btn:focus-visible, .file-btn:focus-visible, .file-patch-toggle:focus-visible, .badge.run:focus-visible, .cli-copy-btn:focus-visible, #detail-heading:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.controls select:focus-visible, .controls input:focus-visible, .controls button:focus-visible, .conflict-chip:focus-visible, .legend-btn:focus-visible, .filter-pill:focus-visible, .range-clear-btn:focus-visible, .range-swap-btn:focus-visible, .compare-pick-btn:focus-visible, .copy-btn:focus-visible, .copy-patch-btn:focus-visible, .patch-expand-btn:focus-visible, .parent-btn:focus-visible, .file-btn:focus-visible, .file-patch-toggle:focus-visible, .badge.run:focus-visible, .cli-copy-btn:focus-visible, .cli-cmd:focus-visible, .range-delta-list:focus-visible, #detail-heading:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .dag-edge.dimmed, .run-cluster.dimmed { opacity: 0.14; }
 .legend { flex-shrink: 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; background: var(--legend-bg); border-top: 1px solid var(--border); padding: 6px 14px; font-size: 11.5px; color: var(--text); }
 .legend-btn { display: inline-flex; align-items: center; gap: 6px; min-height: var(--target-size-min); min-width: var(--target-size-min); padding: 2px 8px; border-radius: var(--radius-sm); border: 1px solid var(--control-border); background: var(--surface); color: var(--text); font-size: 11.5px; font-weight: 500; font-family: var(--sans); cursor: pointer; }
@@ -186,7 +186,7 @@ body { display: flex; flex-direction: column; }
 .kv { display: flex; flex-direction: column; gap: 4px; } .kv-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 600; }
 .kv-val { font-family: var(--mono); font-size: 13px; color: var(--text); word-break: break-all; } .kv-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .copy-btn { flex-shrink: 0; min-height: var(--target-size-min); min-width: var(--target-size-min); border: 1px solid var(--control-border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: 11.5px; font-weight: 600; padding: 2px 8px; cursor: pointer; font-family: var(--sans); }
-.copy-btn:hover { border-color: var(--accent); background: var(--card-selected-bg); } .copy-btn.copied { background: var(--copied-bg); color: var(--copied-fg); border-color: var(--copied-border); }
+.copy-btn:hover { border-color: var(--accent); background: var(--card-selected-bg); } .copy-btn.copied, .controls button.copied { background: var(--copied-bg); color: var(--copied-fg); border-color: var(--copied-border); }
 .badges { display: flex; flex-wrap: wrap; gap: 6px; } .badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: var(--radius-sm); font-size: 11.5px; font-family: var(--mono); font-weight: 600; }
 .badge.kind-working-copy { background: var(--badge-wc-bg); color: var(--badge-wc-fg); } .badge.kind-conflicted { background: var(--badge-conflict-bg); color: var(--badge-conflict-fg); }
 .badge.kind-agent, .badge.op-type { background: var(--badge-agent-bg); color: var(--badge-agent-fg); border: 1px solid var(--badge-agent-border); } .badge.kind-regular { background: var(--badge-regular-bg); color: var(--badge-regular-fg); }
@@ -204,7 +204,7 @@ body { display: flex; flex-direction: column; }
 .range-clear-btn:hover, .range-swap-btn:hover { border-color: var(--accent); background: var(--card-selected-bg); }
 .range-summary { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface-subtle); font-size: 11.5px; }
 .range-summary-title { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); } .range-summary-vs { color: var(--muted); font-family: var(--sans); font-weight: 600; }
-.range-summary-pair { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-family: var(--mono); color: var(--text); word-break: break-all; } .range-summary-counts { font-family: var(--mono); font-size: 11px; color: var(--muted); border-top: 1px solid var(--border); padding-top: 6px; }
+.range-summary-pair { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-family: var(--mono); color: var(--text); word-break: break-all; } .range-summary-counts { font-family: var(--mono); font-size: 11px; color: var(--muted); border-top: 1px solid var(--border); padding-top: 6px; } .range-topology { display: flex; flex-direction: column; gap: 5px; border-top: 1px solid var(--border); padding-top: 6px; } .range-topology-status { font-size: 11.5px; font-weight: 600; color: var(--text); } .range-lca-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } .range-lca-label { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
 .range-delta-note { font-size: 11px; color: var(--muted); font-style: italic; } .range-delta-list { display: flex; flex-direction: column; gap: 4px; max-height: 160px; overflow-y: auto; border-top: 1px solid var(--border); padding-top: 6px; }
 .range-delta-row { display: flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 11px; color: var(--text); overflow-wrap: anywhere; } .range-delta-tag { flex-shrink: 0; padding: 1px 5px; border-radius: var(--radius-sm); font-size: 10px; font-weight: 700; }
 .range-delta-shared { background: var(--badge-remote-bg); color: var(--badge-remote-fg); } .range-delta-only-a { background: var(--badge-conflict-bg); color: var(--badge-conflict-fg); } .range-delta-only-b { background: var(--badge-branch-bg); color: var(--badge-branch-fg); }
@@ -278,7 +278,7 @@ pub(super) const JS: &str = r#"
   var workspace = document.querySelector('.workspace'), splitter = $('sidebar-splitter');
   var searchInput = $('search-input'), matchCountEl = $('match-count'), conflictBtn = $('conflict-filter');
   var legendBtns = document.querySelectorAll('.legend-btn'), zoomLabel = $('zoom-label'), btnReset = $('zoom-reset');
-  var shortcutsToggle = $('shortcuts-toggle'), exportSvgBtn = $('export-svg'), themeToggle = $('theme-toggle'), helpToggle = $('help-toggle');
+  var shortcutsToggle = $('shortcuts-toggle'), exportSvgBtn = $('export-svg'), copyLinkBtn = $('copy-link'), themeToggle = $('theme-toggle'), helpToggle = $('help-toggle');
   var helpClose = $('help-close'), shortcutGuide = $('shortcut-guide'), detailPanel = $('detail-panel');
   var detailHeading = $('detail-heading'), detailBody = $('detail-body'), statusEl = $('dag-status'), statusTimer = null;
   if (!svg || !canvas || !viewport) return;
@@ -290,7 +290,7 @@ pub(super) const JS: &str = r#"
 
   var VIEW_PAD = 16, MAX_SCALE = 3, BASE_MIN_SCALE = 0.2, ABS_MIN_SCALE = 0.01;
   var scale = 1, tx = 0, ty = 0, selectedIdx = nodes.length > 0 ? 0 : -1, compareIdx = -1, comparePicking = false;
-  var activeKind = '', conflictOnly = false, matchedMap = {};
+  var activeKind = '', conflictOnly = false, matchedMap = {}, isHydratingHash = false;
   var THEME_STORAGE_KEY = 'ord-dag-theme', themeModes = ['auto', 'light', 'dark'], themeIdx = 0;
   var themeLabels = { auto: 'Theme: Auto', light: 'Theme: Light', dark: 'Theme: Dark' };
   try { var savedThemeIdx = themeModes.indexOf(window.localStorage && window.localStorage.getItem(THEME_STORAGE_KEY)); if (savedThemeIdx !== -1) themeIdx = savedThemeIdx; } catch (_err) {}
@@ -360,9 +360,9 @@ pub(super) const JS: &str = r#"
     rules.push(
       '.dag-node.selected .node-card{stroke:' + (tok('--accent') || tok('--cobalt')) + ';stroke-width:2.4;fill:' + tok('--card-selected-bg') + '}',
       '.dag-node.compare .node-card{stroke:' + tok('--compare-accent') + ';stroke-width:2.4;stroke-dasharray:6 3;fill:' + tok('--compare-bg') + '}',
-      '.dag-node.lineage-ancestor .node-card{stroke:' + tok('--lineage-ancestor') + ';stroke-width:2;fill:' + tok('--lineage-ancestor-bg') + '}',
-      '.dag-node.lineage-descendant .node-card{stroke:' + tok('--lineage-descendant') + ';stroke-width:2;fill:' + tok('--lineage-descendant-bg') + '}',
-      '.dag-edge.lineage-ancestor{stroke:' + tok('--lineage-ancestor') + ';stroke-width:3}.dag-edge.lineage-descendant{stroke:' + tok('--lineage-descendant') + ';stroke-width:3}',
+      '.dag-node.lineage-ancestor .node-card{stroke:' + tok('--lineage-ancestor') + ';stroke-width:2;fill:' + tok('--lineage-ancestor-bg') + '}.dag-node.lineage-descendant .node-card{stroke:' + tok('--lineage-descendant') + ';stroke-width:2;fill:' + tok('--lineage-descendant-bg') + '}',
+      '.dag-node.range-path .node-card{stroke:' + tok('--range-path') + ';stroke-width:2;fill:' + tok('--range-path-bg') + '}.dag-node.range-lca .node-card{stroke:' + tok('--range-lca') + ';stroke-width:2.4;fill:' + tok('--range-lca-bg') + '}',
+      '.dag-edge.lineage-ancestor{stroke:' + tok('--lineage-ancestor') + ';stroke-width:3}.dag-edge.lineage-descendant{stroke:' + tok('--lineage-descendant') + ';stroke-width:3}.dag-edge.range-path{stroke:' + tok('--range-path') + ';stroke-width:3}',
       '.dag-edge.lineage-dimmed{opacity:0.22}.dag-edge.dimmed,.run-cluster.dimmed{opacity:0.14}.dag-node.dimmed .node-card{stroke-dasharray:4 3}',
       '.dag-node.lineage-dimmed .node-card,.dag-node.dimmed .node-card,.dag-node.lineage-dimmed .node-glyph,.dag-node.dimmed .node-glyph{fill:' + tok('--card-dimmed-bg') + ';stroke:' + tok('--card-dimmed-border') + '}',
       '.dag-node.lineage-dimmed .card-change,.dag-node.dimmed .card-change,.dag-node.lineage-dimmed .glyph-text,.dag-node.dimmed .glyph-text{fill:' + tok('--card-dimmed-text') + '}',
@@ -482,7 +482,7 @@ pub(super) const JS: &str = r#"
   function shellSafeArg(val) { var s = String(val == null ? '' : val); return /^[A-Za-z0-9._:@\/-]+$/.test(s) ? s : "'" + s.replace(/'/g, "'\\''") + "'"; }
   function makeCliActionRow(cmd, ariaLabel) {
     var row = document.createElement('div'); row.className = 'cli-action-row';
-    var code = document.createElement('code'); code.className = 'cli-cmd'; code.textContent = cmd;
+    var code = document.createElement('code'); code.className = 'cli-cmd'; code.setAttribute('tabindex', '0'); code.setAttribute('role', 'region'); code.setAttribute('aria-label', ariaLabel ? ariaLabel.replace(/^Copy\s+/i, 'CLI ') : 'CLI command'); code.textContent = cmd;
     var btn = document.createElement('button'); btn.type = 'button'; btn.className = 'copy-btn cli-copy-btn';
     btn.setAttribute('aria-label', ariaLabel); btn.textContent = 'Copy'; btn.addEventListener('click', function () { copyText(cmd, btn); });
     row.appendChild(code); row.appendChild(btn); return row;
@@ -497,7 +497,7 @@ pub(super) const JS: &str = r#"
   function setGuideOpen(open) {
     if (!shortcutGuide) return; shortcutGuide.hidden = !open;
     if (helpToggle) helpToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-    if (open && helpClose) helpClose.focus(); else if (!open && helpToggle && shortcutGuide.contains(document.activeElement)) helpToggle.focus();
+    if (open && helpClose) helpClose.focus(); else if (!open && helpToggle) helpToggle.focus();
   }
   if (helpToggle) helpToggle.addEventListener('click', function () { setGuideOpen(shortcutGuide && shortcutGuide.hidden); });
   if (helpClose) helpClose.addEventListener('click', function () { setGuideOpen(false); });
@@ -508,6 +508,18 @@ pub(super) const JS: &str = r#"
       for (var i = 0; i < list.length; i++) { var nextIdx = list[i].idx; if (!seen[nextIdx]) { seen[nextIdx] = true; queue.push(nextIdx); } }
     }
     return seen;
+  }
+  function computeRangeTopology(idxA, idxB) {
+    function bfsDist(startIdx) { var d = {}, q = [startIdx]; d[startIdx] = 0; while (q.length) { var cur = q.shift(), ps = (nodes[cur] && nodes[cur].parents) || []; for (var i = 0; i < ps.length; i++) { var ni = ps[i].idx; if (d[ni] === undefined) { d[ni] = d[cur] + 1; q.push(ni); } } } return d; }
+    var distA = bfsDist(idxA), distB = bfsDist(idxB), lcaSet = {}, pathNodes = {}, lcas = [], hasOwn = Object.prototype.hasOwnProperty;
+    if (idxA === idxB) { lcaSet[idxA] = true; pathNodes[idxA] = true; return { relation: 'same', directHops: 0, lcas: [idxA], lcaSet: lcaSet, pathNodes: pathNodes, distA: distA, distB: distB }; }
+    if (distB[idxA] !== undefined || distA[idxB] !== undefined) { var aAnc = distB[idxA] !== undefined, anc = aAnc ? idxA : idxB, distDesc = aAnc ? distB : distA, descOfAnc = collectLineage(anc, 'children'); lcaSet[anc] = true; lcas.push(anc); for (var k in distDesc) { if (hasOwn.call(distDesc, k)) { var ki = Number(k); if (ki === anc || descOfAnc[ki]) pathNodes[ki] = true; } } return { relation: aAnc ? 'a-ancestor' : 'b-ancestor', directHops: distDesc[anc], lcas: lcas, lcaSet: lcaSet, pathNodes: pathNodes, distA: distA, distB: distB }; }
+    var common = [], nonMax = {}, nq = []; for (var ka in distA) { if (hasOwn.call(distA, ka) && distB[ka] !== undefined) common.push(Number(ka)); }
+    if (!common.length) return { relation: 'disconnected', directHops: null, lcas: [], lcaSet: lcaSet, pathNodes: pathNodes, distA: distA, distB: distB };
+    for (var ci = 0; ci < common.length; ci++) { var cps = (nodes[common[ci]] && nodes[common[ci]].parents) || []; for (var pi = 0; pi < cps.length; pi++) { var pIdx = cps[pi].idx; if (!nonMax[pIdx]) { nonMax[pIdx] = true; nq.push(pIdx); } } } while (nq.length) { var ncur = nq.shift(), nps = (nodes[ncur] && nodes[ncur].parents) || []; for (var np = 0; np < nps.length; np++) { var npIdx = nps[np].idx; if (!nonMax[npIdx]) { nonMax[npIdx] = true; nq.push(npIdx); } } }
+    for (var li = 0; li < common.length; li++) { if (!nonMax[common[li]]) lcas.push(common[li]); } lcas.sort(function (x, y) { return ((distA[x] + distB[x]) - (distA[y] + distB[y])) || (x - y); });
+    var descLca = {}, dq = []; for (var si = 0; si < lcas.length; si++) { lcaSet[lcas[si]] = true; descLca[lcas[si]] = true; dq.push(lcas[si]); } while (dq.length) { var dcur = dq.shift(), chs = (nodes[dcur] && nodes[dcur].children) || []; for (var ch = 0; ch < chs.length; ch++) { var cIdx = chs[ch].idx; if (!descLca[cIdx]) { descLca[cIdx] = true; dq.push(cIdx); } } }
+    for (var pa in distA) { if (hasOwn.call(distA, pa) && descLca[pa]) pathNodes[Number(pa)] = true; } for (var pb in distB) { if (hasOwn.call(distB, pb) && descLca[pb]) pathNodes[Number(pb)] = true; } return { relation: 'diverged', directHops: null, lcas: lcas, lcaSet: lcaSet, pathNodes: pathNodes, distA: distA, distB: distB };
   }
   function makeLinkButtons(items, emptyText) {
     var wrap = document.createElement('div'); wrap.className = 'badges';
@@ -581,35 +593,23 @@ pub(super) const JS: &str = r#"
   function buildRangeSummary(nodeA, nodeB) {
     var card = document.createElement('div'); card.id = 'range-summary-card'; card.className = 'range-summary';
     var title = document.createElement('div'); title.className = 'range-summary-title'; title.textContent = 'RANGE SUMMARY (A VS B)'; card.appendChild(title);
-    var pair = document.createElement('div'); pair.className = 'range-summary-pair';
-    var aSpan = document.createElement('span'); aSpan.textContent = 'A: ' + nodeA.change + ' · ' + nodeA.rev;
-    var vsSpan = document.createElement('span'); vsSpan.className = 'range-summary-vs'; vsSpan.textContent = 'vs';
-    var bSpan = document.createElement('span'); bSpan.textContent = 'B: ' + nodeB.change + ' · ' + nodeB.rev;
-    pair.appendChild(aSpan); pair.appendChild(vsSpan); pair.appendChild(bSpan); card.appendChild(pair);
+    var pair = document.createElement('div'); pair.className = 'range-summary-pair'; var aSpan = document.createElement('span'); aSpan.textContent = 'A: ' + nodeA.change + ' · ' + nodeA.rev; var vsSpan = document.createElement('span'); vsSpan.className = 'range-summary-vs'; vsSpan.textContent = 'vs'; var bSpan = document.createElement('span'); bSpan.textContent = 'B: ' + nodeB.change + ' · ' + nodeB.rev; pair.appendChild(aSpan); pair.appendChild(vsSpan); pair.appendChild(bSpan); card.appendChild(pair);
+    var topo = computeRangeTopology(nodeA.idx, nodeB.idx), topoBox = document.createElement('div'), topoStatus = document.createElement('div'); topoBox.className = 'range-topology'; topoStatus.className = 'range-topology-status';
+    if (topo.relation === 'a-ancestor' || topo.relation === 'b-ancestor') { topoStatus.textContent = 'Direct ancestry: ' + (topo.relation === 'a-ancestor' ? 'A is ancestor of B' : 'B is ancestor of A') + ' (' + topo.directHops + ' ' + (topo.directHops === 1 ? 'hop' : 'hops') + ')'; }
+    else if (topo.relation === 'diverged') { var fLca = topo.lcas[0], hA = topo.distA[fLca], hB = topo.distB[fLca]; topoStatus.textContent = topo.lcas.length === 1 ? ('Diverged branches (' + hA + ' ' + (hA === 1 ? 'hop' : 'hops') + ' from A · ' + hB + ' ' + (hB === 1 ? 'hop' : 'hops') + ' from B to LCA)') : ('Diverged branches (' + topo.lcas.length + ' LCAs)'); }
+    else { topoStatus.textContent = 'No common ancestor in exported graph'; }
+    topoBox.appendChild(topoStatus);
+    if (topo.lcas.length) { var lcaRow = document.createElement('div'), lcaLbl = document.createElement('span'); lcaRow.className = 'range-lca-row'; lcaLbl.className = 'range-lca-label'; lcaLbl.textContent = topo.lcas.length > 1 ? 'LCAs' : 'LCA'; lcaRow.appendChild(lcaLbl); topo.lcas.forEach(function (lcaIdx) { var ln = nodes[lcaIdx]; if (!ln) return; var lBtn = document.createElement('button'); lBtn.type = 'button'; lBtn.className = 'parent-btn range-lca-btn'; lBtn.textContent = ln.change + ' ' + ln.rev + (topo.lcas.length > 1 ? ' (' + topo.distA[lcaIdx] + '+' + topo.distB[lcaIdx] + 'h)' : ''); lBtn.title = 'Jump to LCA ' + ln.change + ' ' + ln.rev; lBtn.addEventListener('click', function () { selectNode(lcaIdx, false); centerNode(lcaIdx); }); lcaRow.appendChild(lBtn); }); topoBox.appendChild(lcaRow); }
+    card.appendChild(topoBox);
     var mapA = {}, mapB = {}, filesA = nodeA.files || [], filesB = nodeB.files || [], shared = [], onlyA = [], onlyB = [];
-    for (var i = 0; i < filesA.length; i++) mapA[filesA[i].path] = filesA[i];
-    for (var j = 0; j < filesB.length; j++) mapB[filesB[j].path] = filesB[j];
-    for (var a = 0; a < filesA.length; a++) { var pa = filesA[a].path; if (mapB[pa]) shared.push(pa); else onlyA.push(pa); }
-    for (var b = 0; b < filesB.length; b++) { var pb = filesB[b].path; if (!mapA[pb]) onlyB.push(pb); }
-    var counts = document.createElement('div'); counts.className = 'range-summary-counts';
-    counts.textContent = shared.length + ' shared · ' + onlyA.length + ' only in A · ' + onlyB.length + ' only in B';
-    card.appendChild(counts);
-    if ((nodeA.filesOverflow || 0) > 0 || (nodeB.filesOverflow || 0) > 0) {
-      var note = document.createElement('div'); note.className = 'range-delta-note';
-      note.textContent = 'Partial file delta (some files omitted from export)'; card.appendChild(note);
-    }
+    for (var i = 0; i < filesA.length; i++) mapA[filesA[i].path] = filesA[i]; for (var j = 0; j < filesB.length; j++) mapB[filesB[j].path] = filesB[j];
+    for (var a = 0; a < filesA.length; a++) { var pa = filesA[a].path; if (mapB[pa]) shared.push(pa); else onlyA.push(pa); } for (var b = 0; b < filesB.length; b++) { var pb = filesB[b].path; if (!mapA[pb]) onlyB.push(pb); }
+    var counts = document.createElement('div'); counts.className = 'range-summary-counts'; counts.textContent = shared.length + ' shared · ' + onlyA.length + ' only in A · ' + onlyB.length + ' only in B'; card.appendChild(counts);
+    if ((nodeA.filesOverflow || 0) > 0 || (nodeB.filesOverflow || 0) > 0) { var note = document.createElement('div'); note.className = 'range-delta-note'; note.textContent = 'Partial file delta (some files omitted from export)'; card.appendChild(note); }
     if (shared.length || onlyA.length || onlyB.length) {
-      var list = document.createElement('div'); list.className = 'range-delta-list';
-      function addDelta(paths, tagText, tagCls) {
-        for (var idx = 0; idx < paths.length; idx++) {
-          var row = document.createElement('div'); row.className = 'range-delta-row';
-          var tag = document.createElement('span'); tag.className = 'range-delta-tag ' + tagCls; tag.textContent = tagText;
-          var pathEl = document.createElement('span'); pathEl.textContent = paths[idx];
-          row.appendChild(tag); row.appendChild(pathEl); list.appendChild(row);
-        }
-      }
-      addDelta(onlyB, '+B', 'range-delta-only-b'); addDelta(onlyA, '-A', 'range-delta-only-a'); addDelta(shared, 'A&B', 'range-delta-shared');
-      card.appendChild(list);
+      var list = document.createElement('div'); list.className = 'range-delta-list'; list.setAttribute('tabindex', '0'); list.setAttribute('role', 'region'); list.setAttribute('aria-label', 'Range file delta list');
+      function addDelta(paths, tagText, tagCls) { for (var idx = 0; idx < paths.length; idx++) { var row = document.createElement('div'); row.className = 'range-delta-row'; var tag = document.createElement('span'); tag.className = 'range-delta-tag ' + tagCls; tag.textContent = tagText; var pathEl = document.createElement('span'); pathEl.textContent = paths[idx]; row.appendChild(tag); row.appendChild(pathEl); list.appendChild(row); } }
+      addDelta(onlyB, '+B', 'range-delta-only-b'); addDelta(onlyA, '-A', 'range-delta-only-a'); addDelta(shared, 'A&B', 'range-delta-shared'); card.appendChild(list);
     }
     return card;
   }
@@ -639,34 +639,31 @@ pub(super) const JS: &str = r#"
   function clearCompare() {
     if (compareIdx === -1) return;
     compareIdx = -1; comparePicking = false;
-    if (selectedIdx !== -1) selectNode(selectedIdx, false);
+    if (selectedIdx !== -1) selectNode(selectedIdx, false); else writeHashState();
     announceStatus('Range comparison cleared');
   }
   function swapCompare() {
     if (compareIdx === -1 || selectedIdx === -1 || compareIdx === selectedIdx) return;
     var prevSel = selectedIdx; selectedIdx = compareIdx; compareIdx = prevSel;
-    selectNode(selectedIdx, true);
+    selectNode(selectedIdx, true); writeHashState();
     var cmpLbl = compareLabel(nodes[selectedIdx], nodes[compareIdx]);
     announceStatus('Swapped range compare to ' + cmpLbl.a + ' .. ' + cmpLbl.b);
   }
 
   function selectNode(idx, keepCompare) {
-    selectedIdx = idx;
-    if (!keepCompare || compareIdx === idx) { compareIdx = -1; comparePicking = false; }
-    var ancestors = collectLineage(idx, 'parents');
-    var descendants = collectLineage(idx, 'children');
+    selectedIdx = idx; if (!keepCompare || compareIdx === idx) { compareIdx = -1; comparePicking = false; }
+    var rangeMode = compareIdx !== -1 && compareIdx !== idx, rangeTopo = rangeMode ? computeRangeTopology(idx, compareIdx) : null;
+    var ancestors = rangeMode ? {} : collectLineage(idx, 'parents'), descendants = rangeMode ? {} : collectLineage(idx, 'children');
     var allNodes = svg.querySelectorAll('.dag-node');
     for (var i = 0; i < allNodes.length; i++) {
-      var nIdx = Number(allNodes[i].getAttribute('data-idx')), isSelected = nIdx === idx, isCompare = compareIdx !== -1 && nIdx === compareIdx, isAnc = !!ancestors[nIdx], isDesc = !!descendants[nIdx];
-      allNodes[i].classList.toggle('selected', isSelected); allNodes[i].classList.toggle('compare', isCompare);
-      allNodes[i].setAttribute('aria-pressed', isSelected ? 'true' : 'false');
-      allNodes[i].classList.toggle('lineage-ancestor', isAnc); allNodes[i].classList.toggle('lineage-descendant', isDesc); allNodes[i].classList.toggle('lineage-dimmed', !(isSelected || isCompare || isAnc || isDesc));
+      var nIdx = Number(allNodes[i].getAttribute('data-idx')), isSelected = nIdx === idx, isCompare = rangeMode && nIdx === compareIdx, isLca = rangeMode && !isSelected && !isCompare && !!rangeTopo.lcaSet[nIdx], isRPath = rangeMode && !isSelected && !isCompare && !isLca && !!rangeTopo.pathNodes[nIdx], isAnc = !rangeMode && !!ancestors[nIdx], isDesc = !rangeMode && !!descendants[nIdx];
+      allNodes[i].classList.toggle('selected', isSelected); allNodes[i].classList.toggle('compare', isCompare); allNodes[i].setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+      allNodes[i].classList.toggle('lineage-ancestor', isAnc); allNodes[i].classList.toggle('lineage-descendant', isDesc); allNodes[i].classList.toggle('range-path', isRPath); allNodes[i].classList.toggle('range-lca', isLca); allNodes[i].classList.toggle('lineage-dimmed', !(isSelected || isCompare || isAnc || isDesc || isRPath || isLca));
     }
     var allEdges = svg.querySelectorAll('.dag-edge');
     for (var e = 0; e < allEdges.length; e++) {
-      var from = Number(allEdges[e].getAttribute('data-from')), to = Number(allEdges[e].getAttribute('data-to'));
-      var isAncEdge = (from === idx || !!ancestors[from]) && !!ancestors[to], isDescEdge = !!descendants[from] && (to === idx || !!descendants[to]);
-      allEdges[e].classList.toggle('lineage-ancestor', isAncEdge); allEdges[e].classList.toggle('lineage-descendant', isDescEdge); allEdges[e].classList.toggle('lineage-dimmed', !(isAncEdge || isDescEdge));
+      var from = Number(allEdges[e].getAttribute('data-from')), to = Number(allEdges[e].getAttribute('data-to')), isAncEdge = !rangeMode && (from === idx || !!ancestors[from]) && !!ancestors[to], isDescEdge = !rangeMode && !!descendants[from] && (to === idx || !!descendants[to]), isRangeEdge = rangeMode && !!(rangeTopo.pathNodes[from] && rangeTopo.pathNodes[to]);
+      allEdges[e].classList.toggle('lineage-ancestor', isAncEdge); allEdges[e].classList.toggle('lineage-descendant', isDescEdge); allEdges[e].classList.toggle('range-path', isRangeEdge); allEdges[e].classList.toggle('lineage-dimmed', !(isAncEdge || isDescEdge || isRangeEdge));
     }
     var node = nodes[idx];
     if (!node || !detailBody) return;
@@ -817,7 +814,7 @@ pub(super) const JS: &str = r#"
     }
     cliCommands.forEach(function (item) { cliSection.appendChild(makeCliActionRow(item.cmd, item.label)); });
     detailBody.appendChild(cliSection);
-    syncFilterPillStates();
+    syncFilterPillStates(); writeHashState();
     if (restoreDetailFocus && detailHeading) detailHeading.focus();
   }
 
@@ -849,7 +846,7 @@ pub(super) const JS: &str = r#"
       clusterEls[k].classList.toggle('dimmed', !nodes.some(function (n) { return n.runId === runId && matched[n.idx]; }));
     }
     for (var p = 0; p < runPills.length; p++) runPills[p].setAttribute('aria-pressed', mode === 'run:' + (runPills[p].getAttribute('data-run') || '') ? 'true' : 'false');
-    syncFilterPillStates();
+    syncFilterPillStates(); writeHashState();
   }
 
   function focusNodeEl(idx) {
@@ -879,7 +876,7 @@ pub(super) const JS: &str = r#"
   document.addEventListener('keydown', function (e) {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     var target = e.target, tag = target && target.tagName ? target.tagName.toLowerCase() : '';
-    var inInput = tag === 'input' || tag === 'textarea' || tag === 'select' || (target && target.isContentEditable);
+    var inInput = tag === 'input' || tag === 'textarea' || tag === 'select' || (target && target.isContentEditable); if (e.key === 'Tab' && shortcutGuide && !shortcutGuide.hidden) { var focusables = Array.prototype.slice.call(shortcutGuide.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')).filter(function (el) { return !el.disabled && !el.hidden; }); if (focusables.length) { var first = focusables[0], last = focusables[focusables.length - 1], active = document.activeElement; if (e.shiftKey) { if (!shortcutGuide.contains(active) || active === first) { e.preventDefault(); last.focus(); } } else if (!shortcutGuide.contains(active) || active === last) { e.preventDefault(); first.focus(); } } else e.preventDefault(); return; }
     if (e.key === 'Escape') {
       if (shortcutGuide && !shortcutGuide.hidden) { e.preventDefault(); setGuideOpen(false); return; }
       if (comparePicking) { e.preventDefault(); setComparePicking(false); return; }
@@ -949,10 +946,10 @@ pub(super) const JS: &str = r#"
     btn.addEventListener('click', function () { toggleKindFilter(btn.getAttribute('data-kind') || ''); });
   })(legendBtns[lb]);
 
-  if (runFilter) runFilter.addEventListener('change', applyFilters);
-  if (searchInput) searchInput.addEventListener('input', applyFilters);
-  applyFilters();
-  if (nodes.length > 0) selectNode(0, false);
-  resetView();
+  function readHashState() { return window.__ordDagHash ? window.__ordDagHash.readHashState(nodes, runFilter) : { revIdx: -1, cmpIdx: -1, q: '', run: 'all', kind: '', conflicts: false }; }
+  function writeHashState() { if (isHydratingHash || !window.__ordDagHash) return; var sel = nodes[selectedIdx], cmp = compareIdx !== -1 ? nodes[compareIdx] : null; window.__ordDagHash.writeHashState({ selectedIdx: selectedIdx, compareIdx: compareIdx, rev: sel ? sel.rev : '', cmp: cmp ? cmp.rev : '', q: searchInput ? searchInput.value.trim() : '', run: runFilter ? runFilter.value : 'all', kind: activeKind, conflicts: conflictOnly }); }
+  function hydrateFromHash(isBoot) { isHydratingHash = true; try { var h = readHashState(); if (runFilter) runFilter.value = h.run; if (searchInput) searchInput.value = h.q; activeKind = h.kind; conflictOnly = h.conflicts; applyFilters(); if (nodes.length > 0) { var targetIdx = h.revIdx !== -1 ? h.revIdx : 0; compareIdx = h.cmpIdx; selectNode(targetIdx, compareIdx !== -1); if (!isBoot && h.revIdx !== -1) centerNode(targetIdx); } return h.revIdx; } finally { isHydratingHash = false; } }
+  if (copyLinkBtn) copyLinkBtn.addEventListener('click', function () { writeHashState(); copyText(window.location.href, copyLinkBtn); }); if (runFilter) runFilter.addEventListener('change', applyFilters); if (searchInput) searchInput.addEventListener('input', applyFilters); window.addEventListener('hashchange', function () { hydrateFromHash(false); });
+  if (hydrateFromHash(true) !== -1) { resetView(); centerNode(selectedIdx); } else resetView();
 })();
 "#;

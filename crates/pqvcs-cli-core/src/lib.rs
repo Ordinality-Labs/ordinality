@@ -18,6 +18,10 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
+pub mod agent_policy;
+pub mod codeowners;
+#[cfg(test)]
+mod codeowners_tests;
 pub mod command_tokens;
 pub mod commit_graph;
 pub mod diag;
@@ -32,6 +36,9 @@ pub(crate) mod git_config_parse;
 pub mod git_dirs;
 pub mod head;
 pub mod helpers;
+pub mod hosted_state;
+#[cfg(test)]
+mod hosted_state_tests;
 pub mod keys;
 pub mod ops;
 mod ops_checkpoint;
@@ -65,7 +72,7 @@ pub mod workspace_registry;
 pub mod test_env {
     //! Thread-local environment overrides for isolated tests.
 
-    pub use crate::env::{apply_to_command, EnvGuard};
+    pub use crate::env::{apply_to_command, var, var_os, EnvGuard};
 }
 #[cfg(any(test, debug_assertions))]
 pub mod test_tmp;
@@ -73,7 +80,7 @@ pub mod test_tmp;
 #[doc(hidden)]
 pub use ops_rebase::syncfs_hook as oplog_syncfs_hook;
 
-pub use error::{CliDiagnostic, CliError};
+pub use error::{CliDiagnostic, CliError, EntityKind};
 
 /// Creates a Unix FIFO at `path` with the given `mkfifo -m` mode for test
 /// fixtures.

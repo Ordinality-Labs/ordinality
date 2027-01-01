@@ -14,8 +14,18 @@ function withSearch(target, search) {
   return hash === -1 ? target + search : target.slice(0, hash) + search + target.slice(hash);
 }
 
-const STRICT_TRANSPORT_SECURITY = 'max-age=31536000; includeSubDomains';
-const PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
+export const STRICT_TRANSPORT_SECURITY = 'max-age=31536000; includeSubDomains';
+export const PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
+export const X_FRAME_OPTIONS = 'DENY';
+export const X_CONTENT_TYPE_OPTIONS = 'nosniff';
+export const REFERRER_POLICY = 'strict-origin-when-cross-origin';
+export const SECURITY_HEADERS = Object.freeze({
+  strictTransportSecurity: STRICT_TRANSPORT_SECURITY,
+  permissionsPolicy: PERMISSIONS_POLICY,
+  xFrameOptions: X_FRAME_OPTIONS,
+  xContentTypeOptions: X_CONTENT_TYPE_OPTIONS,
+  referrerPolicy: REFERRER_POLICY,
+});
 const BILLING_ORIGIN = 'https://billing.ordinality.dev';
 const WORKBENCH_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
 
@@ -28,9 +38,9 @@ function isBillingPath(pathname) {
   );
 }
 
-function buildDefaultCsp(cspHashes = {}, connectSrc = "'self'") {
+function buildDefaultCsp(cspHashes = {}, connectSrc = "'self'", styleHash = cspHashes.styleHash) {
   const scriptSrc = cspHashes.scriptHash ? `'self' ${cspHashes.scriptHash}` : "'self'";
-  const styleSrc = cspHashes.styleHash ? `'self' ${cspHashes.styleHash}` : "'self'";
+  const styleSrc = styleHash ? `'self' ${styleHash}` : "'self'";
   return `default-src 'self'; script-src ${scriptSrc}; style-src ${styleSrc}; img-src 'self'; font-src 'self'; connect-src ${connectSrc}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
 }
 
@@ -59,7 +69,11 @@ async function fetchStaticAsset(env, requestUrl, assetPath) {
 export function createHandler(manifest, cspHashes = {}, assetRedirects = {}) {
   const routes = manifest ?? {};
   const defaultCsp = buildDefaultCsp(cspHashes);
-  const billingCsp = buildDefaultCsp(cspHashes, `'self' ${BILLING_ORIGIN}`);
+  const billingCsp = buildDefaultCsp(
+    cspHashes,
+    `'self' ${BILLING_ORIGIN}`,
+    cspHashes.billingStyleHash || cspHashes.styleHash
+  );
   const dataRedirects = assetRedirects ?? {};
   return {
     async fetch(request, env) {
@@ -69,9 +83,9 @@ export function createHandler(manifest, cspHashes = {}, assetRedirects = {}) {
       const headers = new Headers({
         'Content-Security-Policy': isWorkbench ? WORKBENCH_CSP : isBilling ? billingCsp : defaultCsp,
         'Permissions-Policy': PERMISSIONS_POLICY,
-        'X-Frame-Options': 'DENY',
-        'X-Content-Type-Options': 'nosniff',
-        'Referrer-Policy': 'strict-origin-when-cross-origin'
+        'X-Frame-Options': X_FRAME_OPTIONS,
+        'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS,
+        'Referrer-Policy': REFERRER_POLICY
       });
       if (protocol === 'https:') {
         headers.set('Strict-Transport-Security', STRICT_TRANSPORT_SECURITY);

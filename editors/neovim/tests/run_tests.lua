@@ -95,6 +95,8 @@ local function cleanup()
 end
 
 local run_inspection_hardening_tests
+local run_mutation_sync_and_ops_tests
+local run_evolog_provenance_and_hover_tests
 
 local function run_suite()
   -- Initialize repository.
@@ -118,6 +120,7 @@ local function run_suite()
     "OrdOps",
     "OrdHistory",
     "OrdLog",
+    "OrdEvolog",
     "OrdSave",
     "OrdDescribe",
     "OrdSwitch",
@@ -555,6 +558,12 @@ local function run_suite()
     w = find_win_by_filetype("ordinality-log")
     vim.api.nvim_win_close(w, true)
 
+    -- :OrdEvolog
+    vim.cmd("OrdEvolog")
+    assert_ok(vim.wait(5000, function() return find_win_by_filetype("ordinality-evolog") ~= nil end, 10), ":OrdEvolog opened async")
+    w = find_win_by_filetype("ordinality-evolog")
+    vim.api.nvim_win_close(w, true)
+
     -- :OrdOps
     vim.cmd("OrdOps")
     assert_ok(vim.wait(5000, function() return find_win_by_filetype("ordinality-ops") ~= nil end, 10), ":OrdOps opened async")
@@ -859,6 +868,8 @@ local function run_suite()
         vim.inspect(vim.fn.readfile(sync_unmod))
       )
     )
+    assert_ok(vim.api.nvim_win_is_valid(owin), ":OrdOps window stays open and refreshes in place after undo")
+    vim.api.nvim_win_close(owin, true)
     vim.ui.select = orig_select
   end)
   assert_eq(ops_sync_wait, 0, ":OrdOps undo never called :wait()")
@@ -978,13 +989,22 @@ local function run_suite()
   end, 25)
   assert_ok(described, "d in status updated working copy description")
 
-  trigger_buf_keymap(s2_buf, "u")
-  local undone = vim.wait(5000, function()
-    local log_res = ord.cli.log({ revision = "@", all = false, limit = 1 }, { repo_root = test_repo, env = test_env })
-    return log_res and log_res.revisions and log_res.revisions[1]
-      and log_res.revisions[1].description ~= "describe via status keymap"
-  end, 25)
-  assert_ok(undone, "u in status undid last operation")
+  do
+    local status_undo_prompt = nil
+    vim.ui.select = function(items, select_opts, on_choice)
+      status_undo_prompt = select_opts and select_opts.prompt or ""
+      on_choice(items[1]) -- Confirm
+    end
+    trigger_buf_keymap(s2_buf, "u")
+    local undone = vim.wait(5000, function()
+      local log_res = ord.cli.log({ revision = "@", all = false, limit = 1 }, { repo_root = test_repo, env = test_env })
+      return log_res and log_res.revisions and log_res.revisions[1]
+        and log_res.revisions[1].description ~= "describe via status keymap"
+    end, 25)
+    vim.ui.select = orig_select
+    assert_ok(status_undo_prompt and status_undo_prompt:find("Ordinality Undo Preview", 1, true) ~= nil, "u in status showed dry-run preview before mutating")
+    assert_ok(undone, "u in status undid last operation after confirmation")
+  end
   vim.api.nvim_win_close(s2_win, true)
 
   -- 21. :OrdHistory highlights + y/r keymaps.
@@ -1077,6 +1097,8 @@ local function run_suite()
   vim.wait(300, function() return false end)
   assert_eq(vim.api.nvim_buf_is_valid(a_buf), false, "closed async status buffer wiped cleanly")
   run_inspection_hardening_tests(ord)
+  run_mutation_sync_and_ops_tests(ord)
+  run_evolog_provenance_and_hover_tests(ord)
 
   io.stdout:write("OK: all editors/neovim headless tests passed\n")
 end
@@ -1325,6 +1347,602 @@ run_inspection_hardening_tests = function(ord)
       and pick_empty_notices[1].msg == "No revisions found.",
     ":OrdPick / pick_revision notifies ERROR on empty revisions"
   )
+end
+
+run_mutation_sync_and_ops_tests = function(ord)
+  -- 23. :OrdStatus u dry-run confirmation (cancel vs confirm) and post-mutation sync (w, d, u).
+  local orig_select = vim.ui.select
+  local orig_sync = ord.sync_after_mutation
+  local sync_calls = 0
+  ord.sync_after_mutation = function(sync_opts, cb)
+    sync_calls = sync_calls + 1
+    return orig_sync(sync_opts, cb)
+  end
+
+  local mut_file = test_repo .. "/mut_sync_test.txt"
+  vim.fn.writefile({ "v1-content" }, mut_file)
+  vim.cmd("edit " .. vim.fn.fnameescape(mut_file))
+  local mut_buf = vim.api.nvim_get_current_buf()
+
+  local user_mut_roots = {}
+  local st_buf, st_win, st_err = ord.status({
+    repo_root = test_repo,
+    env = test_env,
+    on_mutation = function(r)
+      table.insert(user_mut_roots, r)
+    end,
+  })
+  assert_eq(st_err, nil, "mutation sync status open error")
+
+  -- 23a. `w` in :OrdStatus invokes sync_after_mutation and user on_mutation.
+  local sync_before_w = sync_calls
+  with_input_stub("mut sync save v1", function()
+    trigger_buf_keymap(st_buf, "w")
+  end)
+  assert_ok(vim.wait(5000, function()
+    return sync_calls > sync_before_w
+      and #user_mut_roots >= 1
+      and find_line_matching(st_buf, "(working copy clean)") ~= nil
+  end, 25), ":OrdStatus w triggered sync_after_mutation and refreshed")
+  assert_eq(user_mut_roots[#user_mut_roots], test_repo, ":OrdStatus w passed repo_root to on_mutation")
+
+  -- 23b. `d` in :OrdStatus invokes sync_after_mutation.
+  local sync_before_d = sync_calls
+  with_input_stub("mut sync described v1", function()
+    trigger_buf_keymap(st_buf, "d")
+  end)
+  assert_ok(vim.wait(5000, function()
+    return sync_calls > sync_before_d
+  end, 25), ":OrdStatus d triggered sync_after_mutation")
+
+  -- 23c. `u` in :OrdStatus shows dry-run preview; cancelling does NOT mutate or sync.
+  local ops_before_cancel = ord.cli.op_log({ limit = 50 }, { repo_root = test_repo, env = test_env })
+  local sync_before_cancel = sync_calls
+  local cancel_prompt = nil
+  vim.ui.select = function(items, select_opts, on_choice)
+    cancel_prompt = select_opts and select_opts.prompt or ""
+    on_choice(items[2]) -- Cancel
+  end
+  trigger_buf_keymap(st_buf, "u")
+  assert_ok(vim.wait(5000, function()
+    return cancel_prompt ~= nil
+  end, 20), ":OrdStatus u opened confirmation prompt")
+  vim.ui.select = orig_select
+  assert_ok(cancel_prompt:find("Ordinality Undo Preview", 1, true) ~= nil, ":OrdStatus u showed dry-run preview")
+  vim.wait(150, function() return false end, 20)
+  local ops_after_cancel = ord.cli.op_log({ limit = 50 }, { repo_root = test_repo, env = test_env })
+  assert_eq(#ops_after_cancel.operations, #ops_before_cancel.operations, ":OrdStatus u cancel did not mutate repo")
+  assert_eq(sync_calls, sync_before_cancel, ":OrdStatus u cancel did not call sync_after_mutation")
+
+  -- 23d. `u` in :OrdStatus confirming mutates repo and triggers sync_after_mutation.
+  local sync_before_confirm = sync_calls
+  local confirm_prompt = nil
+  vim.ui.select = function(items, select_opts, on_choice)
+    confirm_prompt = select_opts and select_opts.prompt or ""
+    on_choice(items[1]) -- Confirm
+  end
+  trigger_buf_keymap(st_buf, "u")
+  assert_ok(vim.wait(5000, function()
+    return sync_calls > sync_before_confirm
+  end, 25), ":OrdStatus u confirm triggered sync_after_mutation")
+  vim.ui.select = orig_select
+  assert_ok(confirm_prompt and confirm_prompt:find("Ordinality Undo Preview", 1, true) ~= nil, ":OrdStatus u confirm showed preview")
+  vim.api.nvim_win_close(st_win, true)
+
+  -- 24. :OrdLog `d` and `s` invoke sync_after_mutation, reload unmodified buffers, refresh blame, preserve modified buffers.
+  local mut_dirty_file = test_repo .. "/mut_dirty.txt"
+  vim.fn.writefile({ "v2-line-1", "v2-line-2" }, mut_file)
+  vim.fn.writefile({ "disk-dirty-base" }, mut_dirty_file)
+  local _, mut_save2_err = ord.save("mut sync save v2", { repo_root = test_repo, env = test_env })
+  assert_eq(mut_save2_err, nil, "mut sync save v2 error")
+
+  vim.cmd("edit " .. vim.fn.fnameescape(mut_dirty_file))
+  local mut_dirty_buf = vim.api.nvim_get_current_buf()
+  vim.api.nvim_buf_set_lines(mut_dirty_buf, 0, -1, false, { "unsaved log switch edit" })
+  assert_eq(vim.bo[mut_dirty_buf].modified, true, "mut_dirty_buf marked modified")
+
+  vim.cmd("edit! " .. vim.fn.fnameescape(mut_file))
+  mut_buf = vim.api.nvim_get_current_buf()
+  assert_eq(vim.bo[mut_buf].modified, false, "mut_buf is unmodified")
+  local bl_ok, bl_err = ord.toggle_blame(mut_buf, { repo_root = test_repo, env = test_env })
+  assert_eq(bl_err, nil, "enable blame on mut_buf error")
+  assert_eq(bl_ok, true, "blame enabled on mut_buf")
+
+  local log_buf, log_win, log_err = ord.log({ repo_root = test_repo, env = test_env })
+  assert_eq(log_err, nil, "mut sync log open error")
+
+  -- 24a. `d` in :OrdLog invokes sync_after_mutation.
+  local v1_row = find_line_matching(log_buf, "mut sync save v1")
+  assert_ok(v1_row ~= nil, "log lists mut sync save v1")
+  vim.api.nvim_win_set_cursor(log_win, { v1_row, 0 })
+  local sync_before_log_d = sync_calls
+  with_input_stub("mut sync save v1 (log-described)", function()
+    trigger_buf_keymap(log_buf, "d")
+  end)
+  assert_ok(vim.wait(5000, function()
+    return sync_calls > sync_before_log_d
+      and find_line_matching(log_buf, "mut sync save v1 (log-described)") ~= nil
+  end, 25), ":OrdLog d triggered sync_after_mutation and refreshed log")
+
+  -- 24b. `s` in :OrdLog invokes sync_after_mutation, reloads mut_buf to v1, refreshes blame, preserves mut_dirty_buf.
+  local v1_switch_row = find_line_matching(log_buf, "mut sync save v1 (log-described)")
+  assert_ok(v1_switch_row ~= nil, "log lists updated v1 revision")
+  vim.api.nvim_win_set_cursor(log_win, { v1_switch_row, 0 })
+  local sync_before_log_s = sync_calls
+  trigger_buf_keymap(log_buf, "s")
+  assert_ok(vim.wait(5000, function()
+    local lines = vim.api.nvim_buf_get_lines(mut_buf, 0, -1, false)
+    local marks_now = vim.api.nvim_buf_get_extmarks(mut_buf, ord.blame.namespace, 0, -1, {})
+    return sync_calls > sync_before_log_s
+      and #lines == 1
+      and lines[1] == "v1-content"
+      and #marks_now == 1
+  end, 25), ":OrdLog s synced unmodified buffer and blame extmarks")
+  assert_eq(vim.bo[mut_dirty_buf].modified, true, ":OrdLog s preserved modified flag on mut_dirty_buf")
+  assert_eq(vim.api.nvim_buf_get_lines(mut_dirty_buf, 0, -1, false)[1], "unsaved log switch edit", ":OrdLog s preserved unsaved edits")
+  vim.api.nvim_win_close(log_win, true)
+  ord.toggle_blame(mut_buf, { repo_root = test_repo, env = test_env })
+  vim.api.nvim_buf_delete(mut_dirty_buf, { force = true })
+
+  -- 25. controller.refresh() per-window generation guard drops stale out-of-order responses.
+  local gen_buf, gen_win, gen_err = ord.status({ repo_root = test_repo, env = test_env })
+  assert_eq(gen_err, nil, "refresh_gen status open error")
+  local orig_status_async = ord.cli.status_async
+  local queued_cbs = {}
+  ord.cli.status_async = function(_, cb)
+    table.insert(queued_cbs, cb)
+  end
+  trigger_buf_keymap(gen_buf, "r")
+  trigger_buf_keymap(gen_buf, "r")
+  assert_eq(#queued_cbs, 2, "two overlapping controller.refresh() calls queued")
+
+  -- Deliver newer (2nd) response first.
+  queued_cbs[2]({
+    working_copy = "newerchange123456",
+    working_copy_prefix = "newercha",
+    changes = { { kind = "added", path = "newer_gen_file.lua" } },
+    conflicts = {},
+  }, nil)
+  assert_ok(find_line_matching(gen_buf, "newer_gen_file.lua") ~= nil, "newer refresh rendered")
+
+  -- Deliver older (1st) response last: must be ignored.
+  queued_cbs[1]({
+    working_copy = "stalechange123456",
+    working_copy_prefix = "stalecha",
+    changes = { { kind = "added", path = "stale_gen_file.lua" } },
+    conflicts = {},
+  }, nil)
+  ord.cli.status_async = orig_status_async
+  assert_ok(find_line_matching(gen_buf, "newer_gen_file.lua") ~= nil, "stale refresh did not overwrite newer render")
+  assert_eq(find_line_matching(gen_buf, "stale_gen_file.lua"), nil, "stale refresh content was dropped")
+  vim.api.nvim_win_close(gen_win, true)
+
+  -- 26. :OrdOps managed float: highlights, ?, y, r, and <CR> confirmed undo with on_mutation + on_undo + in-place refresh.
+  local ops_on_undo_calls = 0
+  local ops_on_mut_calls = 0
+  local ops_buf, ops_win, ops_err = nil, nil, nil
+  local ops_opened = false
+  ord.ops_async({
+    repo_root = test_repo,
+    env = test_env,
+    on_undo = function(undo_data, r)
+      if undo_data and r == test_repo then
+        ops_on_undo_calls = ops_on_undo_calls + 1
+      end
+    end,
+    on_mutation = function(r)
+      if r == test_repo then
+        ops_on_mut_calls = ops_on_mut_calls + 1
+      end
+    end,
+  }, function(b, w, e)
+    ops_buf, ops_win, ops_err = b, w, e
+    ops_opened = true
+  end)
+  assert_ok(vim.wait(5000, function() return ops_opened end, 10), "ord.ops_async opened")
+  assert_eq(ops_err, nil, "ord.ops_async error")
+  assert_ok(ops_buf and ops_win, "ord.ops_async returned bufnr and winid")
+  assert_has_ordinality_extmarks(ops_buf, ord.ui.namespace, "OrdOps")
+
+  -- `?` toggles keymap legend on and off.
+  trigger_buf_keymap(ops_buf, "?")
+  assert_ok(find_line_matching(ops_buf, "Keymap Legend") ~= nil, "? in :OrdOps toggles legend on")
+  trigger_buf_keymap(ops_buf, "?")
+  assert_eq(find_line_matching(ops_buf, "Keymap Legend"), nil, "? in :OrdOps toggles legend off")
+
+  -- `y` yanks selected operation ID.
+  vim.api.nvim_win_set_cursor(ops_win, { 3, 0 })
+  trigger_buf_keymap(ops_buf, "y")
+  local yanked_op = vim.fn.getreg('"')
+  assert_ok(type(yanked_op) == "string" and #yanked_op >= 8, "y in :OrdOps yanks operation ID")
+
+  -- `r` refreshes operations log in place.
+  local first_op_before_r = vim.api.nvim_buf_get_lines(ops_buf, 2, 3, false)[1]
+  local _, desc_for_r_err = ord.describe("trigger new op for ops refresh", nil, { repo_root = test_repo, env = test_env })
+  assert_eq(desc_for_r_err, nil, "describe before ops r refresh error")
+  trigger_buf_keymap(ops_buf, "r")
+  assert_ok(vim.wait(5000, function()
+    return vim.api.nvim_buf_get_lines(ops_buf, 2, 3, false)[1] ~= first_op_before_r
+  end, 25), "r in :OrdOps refreshed operations list in place")
+
+  -- `<CR>` confirmed undo invokes sync_after_mutation, on_mutation, on_undo, and refreshes in place.
+  local first_op_before_cr = vim.api.nvim_buf_get_lines(ops_buf, 2, 3, false)[1]
+  local sync_before_ops_cr = sync_calls
+  vim.api.nvim_win_set_cursor(ops_win, { 3, 0 })
+  vim.ui.select = function(items, _, on_choice)
+    on_choice(items[1]) -- Confirm
+  end
+  trigger_buf_keymap(ops_buf, "<CR>")
+  assert_ok(vim.wait(5000, function()
+    return sync_calls > sync_before_ops_cr
+      and ops_on_mut_calls == 1
+      and ops_on_undo_calls == 1
+      and vim.api.nvim_buf_get_lines(ops_buf, 2, 3, false)[1] ~= first_op_before_cr
+  end, 25), ":OrdOps <CR> ran undo, called sync_after_mutation + on_mutation + on_undo, and refreshed in place")
+  vim.ui.select = orig_select
+  assert_ok(vim.api.nvim_win_is_valid(ops_win), ":OrdOps window remained open after in-place refresh")
+  vim.api.nvim_win_close(ops_win, true)
+
+  ord.sync_after_mutation = orig_sync
+end
+
+run_evolog_provenance_and_hover_tests = function(ord)
+  local function find_win_by_ft(ft)
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_is_valid(win) then
+        local b = vim.api.nvim_win_get_buf(win)
+        if vim.bo[b].filetype == ft then
+          return win, b
+        end
+      end
+    end
+    return nil, nil
+  end
+
+  -- 27. Provenance highlight groups are defined with default = true and preserve user overrides.
+  for _, group in ipairs({
+    "OrdinalityProvenanceTrusted",
+    "OrdinalityProvenanceAgent",
+    "OrdinalityProvenanceUntrusted",
+    "OrdinalityProvenanceRevoked",
+    "OrdinalityProvenanceWorkingCopy",
+    "OrdinalityProvenanceUnknown",
+  }) do
+    assert_ok(ord.highlights.groups[group] ~= nil, "expected provenance highlight spec: " .. group)
+    assert_eq(ord.highlights.groups[group].default, true, group .. " must set default = true")
+    local hl = vim.api.nvim_get_hl(0, { name = group })
+    assert_ok(type(hl) == "table" and next(hl) ~= nil, group .. " is defined in Neovim")
+  end
+  vim.api.nvim_set_hl(0, "OrdinalityProvenanceTrusted", { fg = 0x00ff00, bold = true })
+  ord.highlights.setup()
+  local custom_prov_hl = vim.api.nvim_get_hl(0, { name = "OrdinalityProvenanceTrusted", link = false })
+  assert_eq(custom_prov_hl.fg, 0x00ff00, "user override on OrdinalityProvenanceTrusted preserved")
+
+  -- 28. Provenance badge formatting for all signer kinds and trust states.
+  local b_text, b_hl
+  b_text, b_hl = ord.blame.format_provenance_badge({ signer_kind = "human", trust_status = "trusted", trusted = true })
+  assert_eq(b_text, "[human · trusted]", "human trusted badge text")
+  assert_eq(b_hl, "OrdinalityProvenanceTrusted", "human trusted badge hl")
+
+  b_text, b_hl = ord.blame.format_provenance_badge({ signer_kind = "agent", trust_status = "trusted", trusted = true })
+  assert_eq(b_text, "[agent · trusted]", "agent trusted badge text")
+  assert_eq(b_hl, "OrdinalityProvenanceAgent", "agent trusted badge hl")
+
+  b_text, b_hl = ord.blame.format_provenance_badge({ signer_kind = "human", trust_status = "untrusted" })
+  assert_eq(b_text, "[human · untrusted]", "human untrusted badge text")
+  assert_eq(b_hl, "OrdinalityProvenanceUntrusted", "human untrusted badge hl")
+
+  b_text, b_hl = ord.blame.format_provenance_badge({ signer_kind = "agent", trust_status = "revoked", revoked = true })
+  assert_eq(b_text, "[agent · revoked]", "agent revoked badge text")
+  assert_eq(b_hl, "OrdinalityProvenanceRevoked", "agent revoked badge hl")
+
+  b_text, b_hl = ord.blame.format_provenance_badge({ signer_kind = "working_copy", trust_status = "unsaved" })
+  assert_eq(b_text, "[working_copy · unsaved]", "working_copy unsaved badge text")
+  assert_eq(b_hl, "OrdinalityProvenanceWorkingCopy", "working_copy unsaved badge hl")
+
+  b_text, b_hl = ord.blame.format_provenance_badge(nil)
+  assert_eq(b_text, nil, "nil provenance produces nil badge")
+  assert_eq(b_hl, nil, "nil provenance produces nil hl")
+
+  -- 29. Inline blame provenance badges & blame.show_provenance toggle & absent provenance fallback.
+  local prov_file = test_repo .. "/provenance_test.txt"
+  vim.fn.writefile({ "prov line 1", "prov line 2" }, prov_file)
+  local _, p_save1_err = ord.save("prov initial", { repo_root = test_repo, env = test_env })
+  assert_eq(p_save1_err, nil, "prov initial save error")
+  vim.fn.writefile({ "prov line 1", "prov line 2 updated" }, prov_file)
+  local _, p_save2_err = ord.save("prov update", { repo_root = test_repo, env = test_env })
+  assert_eq(p_save2_err, nil, "prov update save error")
+  local _, p_desc_err = ord.describe("prov update evolved", nil, { repo_root = test_repo, env = test_env })
+  assert_eq(p_desc_err, nil, "prov describe error")
+
+  vim.cmd("edit " .. vim.fn.fnameescape(prov_file))
+  local pbuf = vim.api.nvim_get_current_buf()
+  ord.config.values.blame.mode = "all"
+  ord.config.values.blame.show_provenance = true
+
+  local p_ok, p_err = ord.toggle_blame(pbuf, { repo_root = test_repo, env = test_env })
+  assert_eq(p_err, nil, "prov blame toggle error")
+  assert_eq(p_ok, true, "prov blame enabled")
+  local p_marks = vim.api.nvim_buf_get_extmarks(pbuf, ord.blame.namespace, 0, -1, { details = true })
+  assert_eq(#p_marks, 2, "prov blame rendered 2 extmarks")
+  local vt = p_marks[1][4].virt_text
+  assert_ok(#vt >= 3, "inline blame includes provenance badge chunks when show_provenance=true")
+  assert_ok(vt[3][1]:find("%[.+%]") ~= nil, "provenance badge chunk formatted: " .. tostring(vt[3][1]))
+  assert_ok(vt[3][2]:sub(1, 20) == "OrdinalityProvenance", "provenance badge uses OrdinalityProvenance* hl: " .. tostring(vt[3][2]))
+
+  -- Disable show_provenance: inline badge omitted, hover still shows provenance.
+  ord.toggle_blame(pbuf, { repo_root = test_repo, env = test_env })
+  ord.config.values.blame.show_provenance = false
+  local p2_ok, p2_err = ord.toggle_blame(pbuf, { repo_root = test_repo, env = test_env })
+  assert_eq(p2_err, nil, "prov blame disabled toggle error")
+  assert_eq(p2_ok, true, "prov blame re-enabled")
+  local p2_marks = vim.api.nvim_buf_get_extmarks(pbuf, ord.blame.namespace, 0, -1, { details = true })
+  assert_eq(#p2_marks[1][4].virt_text, 1, "inline blame omits provenance badge when show_provenance=false")
+
+  local ph_buf, ph_win, ph_err = ord.blame_hover(pbuf, { repo_root = test_repo, env = test_env, line = 1 })
+  assert_eq(ph_err, nil, "hover with show_provenance=false error")
+  local ph_text = table.concat(vim.api.nvim_buf_get_lines(ph_buf, 0, -1, false), "\n")
+  assert_ok(ph_text:find("Signer Kind:", 1, true) ~= nil, "hover still shows Signer Kind when show_provenance=false")
+  assert_ok(ph_text:find("Trust Status:", 1, true) ~= nil, "hover still shows Trust Status when show_provenance=false")
+  vim.api.nvim_win_close(ph_win, true)
+  ord.toggle_blame(pbuf, { repo_root = test_repo, env = test_env })
+  ord.config.values.blame.show_provenance = true
+
+  -- Backwards compatibility when line.provenance is absent from older ord blame --json.
+  local orig_cli_blame = ord.cli.blame
+  local orig_cli_show = ord.cli.show
+  ord.cli.blame = function()
+    return {
+      revision = "sha384:legacyrev1234",
+      path = "provenance_test.txt",
+      lines = {
+        {
+          line_number = 1,
+          change_id = "legacychg12345678",
+          revision = "sha384:legacyrev1234",
+          time = 1700000000,
+          timestamp = "2023-11-14T22:13:20Z",
+          signer = "legacy-user",
+          content = "prov line 1",
+        },
+      },
+    }, nil
+  end
+  ord.cli.show = function()
+    return {
+      revision = "sha384:legacyrev1234",
+      change_id = "legacychg12345678",
+      signer = "legacy-user",
+      time = "2023-11-14T22:13:20Z",
+      description = "legacy commit",
+      parents = {},
+      files = {},
+    }, nil
+  end
+  local leg_ok, leg_err = ord.toggle_blame(pbuf, { repo_root = test_repo, env = test_env })
+  assert_eq(leg_err, nil, "legacy blame error")
+  assert_eq(leg_ok, true, "legacy blame enabled")
+  local leg_marks = vim.api.nvim_buf_get_extmarks(pbuf, ord.blame.namespace, 0, -1, { details = true })
+  assert_eq(#leg_marks[1][4].virt_text, 1, "legacy blame without provenance renders 1 virt_text chunk")
+  local leg_hbuf, leg_hwin, leg_herr = ord.blame_hover(pbuf, { repo_root = test_repo, env = test_env, line = 1 })
+  assert_eq(leg_herr, nil, "legacy hover error")
+  local leg_htext = table.concat(vim.api.nvim_buf_get_lines(leg_hbuf, 0, -1, false), "\n")
+  assert_eq(leg_htext:find("Signer Kind:", 1, true), nil, "legacy hover omits Signer Kind when provenance absent")
+  vim.api.nvim_win_close(leg_hwin, true)
+  ord.toggle_blame(pbuf, { repo_root = test_repo, env = test_env })
+
+  -- 30. Hover renders all structured provenance fields (agent, revoked, delegator, local device, run_id, workload, operation_tag).
+  ord.cli.blame = function()
+    return {
+      revision = "sha384:agentrev12345",
+      path = "provenance_test.txt",
+      lines = {
+        {
+          line_number = 1,
+          change_id = "agentchg12345678",
+          revision = "sha384:agentrev12345",
+          time = 1700000000,
+          timestamp = "2023-11-14T22:13:20Z",
+          signer = "ci-bot",
+          provenance = {
+            signer_kind = "agent",
+            key_id = "key:agent123",
+            is_local_device = true,
+            label = "ci-bot",
+            trusted = false,
+            revoked = true,
+            revocation_reason = "rotated key",
+            trust_status = "revoked",
+            operation_tag = "agent_edit",
+            run_id = "run:abc999",
+            workload = "code-review",
+            delegator = {
+              label = "Alice",
+              key_id = "key:alice456",
+              trust_status = "trusted",
+              revocation_reason = vim.NIL,
+            },
+          },
+          content = "prov line 1",
+        },
+      },
+    }, nil
+  end
+  local full_hbuf, full_hwin, full_herr = ord.blame_hover(pbuf, { repo_root = test_repo, env = test_env, line = 1 })
+  ord.cli.blame = orig_cli_blame
+  ord.cli.show = orig_cli_show
+  assert_eq(full_herr, nil, "full provenance hover error")
+  local full_htext = table.concat(vim.api.nvim_buf_get_lines(full_hbuf, 0, -1, false), "\n")
+  for _, expected_substr in ipairs({
+    "Signer Kind:       agent",
+    "Trust Status:      revoked",
+    "Key ID:            key:agent123 (local device)",
+    "Label:             ci-bot",
+    "Revocation Reason: rotated key",
+    "Agent Run ID:      run:abc999",
+    "Workload:          code-review",
+    "Delegator:         Alice key:alice456 (trusted)",
+    "Operation Tag:     agent_edit",
+    "[d diff · e evolog · b blame · y yank · q / <Esc> close]",
+  }) do
+    assert_ok(full_htext:find(expected_substr, 1, true) ~= nil, "hover missing expected provenance field: " .. expected_substr)
+  end
+  vim.api.nvim_win_close(full_hwin, true)
+
+  -- 31. Hover interactive keymaps: y (yank Change ID), <Esc> (close), q (close), b (toggle blame), d (diff), e (evolog).
+  local h1_buf, h1_win, h1_err = ord.blame_hover(pbuf, { repo_root = test_repo, env = test_env, line = 2 })
+  assert_eq(h1_err, nil, "hover for actions error")
+  -- `y` yanks Change ID.
+  trigger_buf_keymap(h1_buf, "y")
+  local yanked_chg = vim.fn.getreg('"')
+  assert_ok(type(yanked_chg) == "string" and #yanked_chg >= 8, "hover y yanked Change ID: " .. tostring(yanked_chg))
+  -- `<Esc>` closes hover.
+  trigger_buf_keymap(h1_buf, "<Esc>")
+  assert_eq(vim.api.nvim_win_is_valid(h1_win), false, "hover <Esc> closed window")
+
+  -- `q` closes hover.
+  local h2_buf, h2_win, h2_err = ord.blame_hover(pbuf, { repo_root = test_repo, env = test_env, line = 2 })
+  assert_eq(h2_err, nil, "hover for q error")
+  trigger_buf_keymap(h2_buf, "q")
+  assert_eq(vim.api.nvim_win_is_valid(h2_win), false, "hover q closed window")
+
+  -- `b` toggles full-file inline blame on source buffer.
+  assert_eq(ord.blame.is_enabled(pbuf), false, "blame initially off before hover b")
+  local h3_buf, h3_win, h3_err = ord.blame_hover(pbuf, { repo_root = test_repo, env = test_env, line = 2 })
+  assert_eq(h3_err, nil, "hover for b error")
+  trigger_buf_keymap(h3_buf, "b")
+  assert_eq(vim.api.nvim_win_is_valid(h3_win), false, "hover b closed hover window")
+  assert_eq(ord.blame.is_enabled(pbuf), true, "hover b enabled inline blame on source buffer")
+  ord.toggle_blame(pbuf, { repo_root = test_repo, env = test_env })
+
+  -- `d` opens side-by-side file diff against first parent.
+  local tabs_before_d = #vim.api.nvim_list_tabpages()
+  local h4_buf, h4_win, h4_err = ord.blame_hover(pbuf, { repo_root = test_repo, env = test_env, line = 2 })
+  assert_eq(h4_err, nil, "hover for d error")
+  trigger_buf_keymap(h4_buf, "d")
+  assert_eq(vim.api.nvim_win_is_valid(h4_win), false, "hover d closed hover window")
+  assert_eq(#vim.api.nvim_list_tabpages(), tabs_before_d + 1, "hover d opened diff tab")
+  local diff_wins = vim.api.nvim_tabpage_list_wins(0)
+  assert_eq(#diff_wins, 2, "hover d opened 2 side-by-side diff windows")
+  vim.cmd("tabclose")
+
+  -- `e` opens managed evolution log window for the revision.
+  local h5_buf, h5_win, h5_err = ord.blame_hover(pbuf, { repo_root = test_repo, env = test_env, line = 2 })
+  assert_eq(h5_err, nil, "hover for e error")
+  trigger_buf_keymap(h5_buf, "e")
+  assert_eq(vim.api.nvim_win_is_valid(h5_win), false, "hover e closed hover window")
+  local hev_win, hev_buf = find_win_by_ft("ordinality-evolog")
+  assert_ok(hev_win ~= nil and hev_buf ~= nil, "hover e opened managed evolog window")
+  local hev_text = table.concat(vim.api.nvim_buf_get_lines(hev_buf, 0, -1, false), "\n")
+  assert_ok(hev_text:find("Ordinality Evolution Log", 1, true) ~= nil, "hover e evolog header rendered")
+  vim.api.nvim_win_close(hev_win, true)
+
+  -- 32. cli.evolog / cli.evolog_async and managed :OrdEvolog window (<CR>, y, r, ?, q, stale drop).
+  local evo_data, evo_err = ord.cli.evolog(nil, { repo_root = test_repo, env = test_env })
+  assert_eq(evo_err, nil, "cli.evolog default @ error")
+  assert_ok(evo_data and type(evo_data.entries) == "table" and #evo_data.entries >= 2, "cli.evolog returned >=2 evolution entries")
+
+  local evo_async_done = false
+  local evo_async_data, evo_async_err = nil, nil
+  ord.cli.evolog_async("@", { repo_root = test_repo, env = test_env }, function(d, e)
+    evo_async_data, evo_async_err = d, e
+    evo_async_done = true
+  end)
+  assert_ok(vim.wait(5000, function() return evo_async_done end, 10), "cli.evolog_async completed")
+  assert_eq(evo_async_err, nil, "cli.evolog_async error")
+  assert_eq(#evo_async_data.entries, #evo_data.entries, "cli.evolog_async entry count matches sync")
+
+  local ev_buf, ev_win, ev_open_err = ord.evolog(nil, { repo_root = test_repo, env = test_env })
+  assert_eq(ev_open_err, nil, "ord.evolog error")
+  assert_ok(ev_buf and ev_win, "ord.evolog opened floating window")
+  assert_eq(vim.bo[ev_buf].filetype, "ordinality-evolog", "evolog filetype")
+  assert_has_ordinality_extmarks(ev_buf, ord.ui.namespace, "OrdEvolog")
+  local ev_lines = vim.api.nvim_buf_get_lines(ev_buf, 0, -1, false)
+  local ev_text = table.concat(ev_lines, "\n")
+  assert_ok(ev_text:find("Ordinality Evolution Log", 1, true) ~= nil, "evolog header rendered")
+  assert_ok(ev_text:find("prov update evolved", 1, true) ~= nil, "evolog shows evolved description")
+  assert_ok(ev_lines[3]:sub(1, 1) == "@", "evolog marks working copy entry with @")
+
+  -- `?` toggles keymap legend on and off.
+  trigger_buf_keymap(ev_buf, "?")
+  assert_ok(find_line_matching(ev_buf, "Keymap Legend") ~= nil, "? in :OrdEvolog toggles legend on")
+  trigger_buf_keymap(ev_buf, "?")
+  assert_eq(find_line_matching(ev_buf, "Keymap Legend"), nil, "? in :OrdEvolog toggles legend off")
+
+  -- `y` yanks selected entry's revision ID.
+  vim.api.nvim_win_set_cursor(ev_win, { 3, 0 })
+  trigger_buf_keymap(ev_buf, "y")
+  local yanked_evo_id = vim.fn.getreg('"')
+  assert_eq(yanked_evo_id, evo_data.entries[1].revision, "y in :OrdEvolog yanks revision ID")
+
+  -- `<CR>` opens Revision Details for the historical evolution entry.
+  vim.api.nvim_win_set_cursor(ev_win, { 4, 0 })
+  trigger_buf_keymap(ev_buf, "<CR>")
+  local det_win, det_buf = find_win_by_ft("ordinality-show")
+  assert_ok(det_win ~= nil and det_buf ~= nil, "<CR> in :OrdEvolog opened Revision Details window")
+  local det_text = table.concat(vim.api.nvim_buf_get_lines(det_buf, 0, -1, false), "\n")
+  assert_ok(det_text:find("Revision ", 1, true) ~= nil, "Revision Details header rendered from evolog")
+  vim.api.nvim_win_close(det_win, true)
+
+  -- `r` refreshes asynchronously in place.
+  vim.api.nvim_set_current_win(ev_win)
+  local _, desc2_err = ord.describe("prov update evolved again", nil, { repo_root = test_repo, env = test_env })
+  assert_eq(desc2_err, nil, "describe before evolog r refresh")
+  trigger_buf_keymap(ev_buf, "r")
+  assert_ok(vim.wait(5000, function()
+    return find_line_matching(ev_buf, "prov update evolved again") ~= nil
+  end, 25), "r in :OrdEvolog refreshed evolution entries asynchronously in place")
+
+  -- `q` closes the evolution log window.
+  trigger_buf_keymap(ev_buf, "q")
+  assert_eq(vim.api.nvim_win_is_valid(ev_win), false, "q in :OrdEvolog closed window")
+
+  -- Explicit revision argument (`@-`).
+  local ev_prev_buf, ev_prev_win, ev_prev_err = ord.evolog("@-", { repo_root = test_repo, env = test_env })
+  assert_eq(ev_prev_err, nil, "ord.evolog @- error")
+  assert_ok(ev_prev_buf and ev_prev_win, "ord.evolog @- opened window")
+  local ev_prev_text = table.concat(vim.api.nvim_buf_get_lines(ev_prev_buf, 0, -1, false), "\n")
+  assert_ok(ev_prev_text:find("(@-)", 1, true) ~= nil, "ord.evolog @- shows target revision in header")
+  vim.api.nvim_win_close(ev_prev_win, true)
+
+  -- Stale generation guard on open_evolog_async.
+  local stale_ev_err = nil
+  local fresh_ev_win = nil
+  local fresh_ev_done = false
+  ord.evolog_async("@", { repo_root = test_repo, env = test_env }, function(_, _, err)
+    stale_ev_err = err
+  end)
+  ord.evolog_async("@", { repo_root = test_repo, env = test_env }, function(_, w, err)
+    assert_eq(err, nil, "fresh evolog_async error")
+    fresh_ev_win = w
+    fresh_ev_done = true
+  end)
+  assert_ok(vim.wait(5000, function() return fresh_ev_done and stale_ev_err ~= nil end, 10), "rapid evolog_async settled")
+  assert_eq(stale_ev_err, "stale", "stale evolog_async response dropped")
+  assert_ok(fresh_ev_win and vim.api.nvim_win_is_valid(fresh_ev_win), "fresh evolog_async window opened")
+  vim.api.nvim_win_close(fresh_ev_win, true)
+
+  -- 33. Pressing `e` on a revision row in :OrdLog opens the managed evolution log window.
+  local log_e_buf, log_e_win, log_e_err = ord.log({ repo_root = test_repo, env = test_env })
+  assert_eq(log_e_err, nil, "ord.log for e test error")
+  local target_log_row = find_line_matching(log_e_buf, "prov update evolved again")
+  assert_ok(target_log_row ~= nil, "found evolved revision in :OrdLog")
+  vim.api.nvim_win_set_cursor(log_e_win, { target_log_row, 0 })
+  trigger_buf_keymap(log_e_buf, "e")
+  local log_ev_win, log_ev_buf = find_win_by_ft("ordinality-evolog")
+  assert_ok(log_ev_win ~= nil and log_ev_buf ~= nil, "e in :OrdLog opened managed evolog window")
+  local log_ev_text = table.concat(vim.api.nvim_buf_get_lines(log_ev_buf, 0, -1, false), "\n")
+  assert_ok(log_ev_text:find("prov update evolved again", 1, true) ~= nil, "evolog from :OrdLog shows selected revision history")
+  vim.api.nvim_win_close(log_ev_win, true)
+  vim.api.nvim_win_close(log_e_win, true)
+
+  -- 34. Optional default keymap `<leader>oe` is registered when keymaps.enabled = true.
+  ord.setup({ executable = ord_bin, lock_timeout = "5s", keymaps = { enabled = true, prefix = "<leader>o" } })
+  local leader = vim.g.mapleader or "\\"
+  local ev_keymap = vim.fn.maparg(leader .. "oe", "n", false, true)
+  assert_ok(type(ev_keymap) == "table" and ev_keymap.desc == "Ordinality: Evolution Log", "default keymap <leader>oe registered")
+  pcall(vim.keymap.del, "n", "<leader>oe")
+  ord.setup({ executable = ord_bin, lock_timeout = "5s", keymaps = { enabled = false } })
 end
 
 local ok, err = pcall(run_suite)

@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""CSS cascade, mobile reflow, and border contrast unit tests for site/site_audit.py."""
+
+from __future__ import annotations
+
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+import site_audit
+
+
+class SiteAuditCssTests(unittest.TestCase):
+    def _copy_site(self, tmp: str) -> tuple[Path, Path]:
+        root = Path(tmp)
+        site_copy = root / "site"
+        shutil.copytree(
+            site_audit.SITE_DIR,
+            site_copy,
+            ignore=shutil.ignore_patterns("dist", "__pycache__", "*.pyc"),
+        )
+        docs_copy = root / "docs"
+        shutil.copytree(
+            site_audit.REPO_ROOT / "docs",
+            docs_copy,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
+        return site_copy, docs_copy / "SUMMARY.md"
+
+    def test_rejects_portal_css_missing_or_overridden_36rem_grid_collapse(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            portal_css = site_copy / "site-portal.css"
+            original = portal_css.read_text(encoding="utf-8")
+
+            without_36rem = original.split("@media (max-width: 36rem)", 1)[0]
+            self.assertNotEqual(without_36rem, original)
+            portal_css.write_text(without_36rem, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(
+                any("site/site-portal.css: missing @media (max-width: 36rem)" in e for e in errors),
+                errors,
+            )
+
+            missing_split = original.replace(
+                ".pricing-grid,\n  .form-field-split { grid-template-columns: 1fr }",
+                ".pricing-grid { grid-template-columns: 1fr }",
+                1,
+            )
+            self.assertNotEqual(missing_split, original)
+            portal_css.write_text(missing_split, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(
+                any(".form-field-split" in e and "36rem" in e for e in errors),
+                errors,
+            )
+
+            portal_css.write_text(
+                original
+                + "\n@media (max-width: 60rem) { .pricing-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) } }\n",
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(
+                any("overriding narrow mobile reflow" in e for e in errors),
+                errors,
+            )
+
+    def test_rejects_portal_form_input_hairline_border_contrast(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            portal_css = site_copy / "site-portal.css"
+            original = portal_css.read_text(encoding="utf-8")
+
+            reverted_hairline = original.replace(
+                "border: 1px solid var(--control-border);",
+                "border: 1px solid var(--hairline);",
+                1,
+            )
+            self.assertNotEqual(reverted_hairline, original)
+            portal_css.write_text(reverted_hairline, encoding="utf-8")
+            errors = site_audit.audit_control_border_contrast_check(site_copy)
+            for sel in (
+                '.form-field input[type="text"]',
+                '.form-field input[type="email"]',
+                '.form-field input[type="number"]',
+            ):
+                self.assertTrue(any(sel in e for e in errors), (sel, errors))
+
+            reverted_fallback = original.replace(
+                "border: 1px solid var(--control-border);",
+                "border: 1px solid var(--hairline-strong, var(--hairline));",
+                1,
+            )
+            portal_css.write_text(reverted_fallback, encoding="utf-8")
+            errors = site_audit.audit_control_border_contrast_check(site_copy)
+            self.assertTrue(
+                any('.form-field input[type="text"]' in e for e in errors),
+                errors,
+            )
+
+    def test_rejects_mobile_css_nav_cascade_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site-sandbox.css"
+            css.write_text(
+                css.read_text(encoding="utf-8")
+                + "\n@media (max-width: 54rem) { nav ul { justify-content: center; gap: 1.5rem } }\n",
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any("overriding narrow mobile navigation" in e for e in errors))
+
+    def test_rejects_duplicate_control_states_import_in_site_css(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            css.write_text(
+                '@import "./control-states.css";\n' + css.read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_control_states_completeness(site_copy)
+            self.assertTrue(
+                any("site/site.css" in e and "must not @import control-states.css" in e for e in errors),
+                errors,
+            )
+
+    def test_rejects_workbench_mobile_css_missing_file_tree_height_reservation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            wb_css = site_copy.parent / "docs" / "prototypes" / "workbench-extensions.css"
+            text = wb_css.read_text(encoding="utf-8")
+            wb_css.write_text(
+                text + "\n@media (max-width: 960px) { .file-tree-panel { height: auto; min-height: auto; } }\n",
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(
+                any("missing explicit height reservation for .file-tree-panel" in e for e in errors),
+                errors,
+            )
+
+    def test_rejects_unwrapped_try_output_head(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site-sandbox.css"
+            text = css.read_text(encoding="utf-8")
+            updated = text.replace(
+                ".try-output-head {\n  display: flex;\n  flex-wrap: wrap;",
+                ".try-output-head {\n  display: flex;",
+                1,
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any(".try-output-head must set flex-wrap: wrap" in e for e in errors), errors)
+
+    def test_rejects_nowrap_try_status_pill(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site-sandbox.css"
+            text = css.read_text(encoding="utf-8")
+            updated = text.replace("white-space: normal;", "white-space: nowrap;", 1).replace(
+                "flex-shrink: 1;", "flex-shrink: 0;", 1
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any(".try-status-pill must not set white-space: nowrap" in e for e in errors), errors)
+            self.assertTrue(any(".try-status-pill must not set flex-shrink: 0" in e for e in errors), errors)
+
+    def test_rejects_unwrapped_switch_control(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            text = css.read_text(encoding="utf-8")
+            updated = text.replace(
+                ".switch {\n  display: inline-flex;\n  flex-wrap: wrap;",
+                ".switch {\n  display: inline-flex;",
+                1,
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any(".switch must set flex-wrap: wrap" in e for e in errors), errors)
+
+    def test_rejects_unwrapped_families_control(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            text = css.read_text(encoding="utf-8")
+            updated = text.replace(
+                ".families {\n  display: inline-flex;\n  flex-wrap: wrap;",
+                ".families {\n  display: inline-flex;",
+                1,
+            ).replace(
+                "  border-radius: var(--radius-md);\n  max-width: 100%;\n  gap: var(--space-1);\n}\n.families button",
+                "  border-radius: var(--radius-md);\n  gap: var(--space-1);\n}\n.families button",
+                1,
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any(".families must set flex-wrap: wrap" in e for e in errors), errors)
+            self.assertTrue(any(".families must set max-width: 100%" in e for e in errors), errors)
+
+    def test_rejects_missing_mobile_system_picker_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site-sandbox.css"
+            text = css.read_text(encoding="utf-8")
+            updated = text.replace(
+                "  .system-picker { display: flex; width: 100%; gap: var(--space-1) }\n"
+                "  .system-picker button { flex: 1 1 auto; padding: var(--space-2) var(--space-2-5); font-size: var(--text-md); min-height: 2.75rem }\n",
+                "",
+                1,
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any("missing .system-picker responsive rule" in e for e in errors), errors)
+            self.assertTrue(any("missing .system-picker button responsive rule" in e for e in errors), errors)
+
+
+if __name__ == "__main__":
+    unittest.main()

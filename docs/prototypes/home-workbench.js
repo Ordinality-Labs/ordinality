@@ -1115,6 +1115,6 @@
   global.OrdWorkingCopy = {
     getState: function () { const ws = getActiveWorkspace(); const rev = getCurrentRevision(); return { repoId: state.repoId, revId: rev.id.replace(/^#/, ''), revIndex: ws.selectedRevIndex, workspaceName: ws.activeWorkspaceName || 'default' }; },
     getActiveWorkspaceName: function (repoId) { const ws = workspaceStore[repoId || state.repoId]; return (ws && ws.activeWorkspaceName) || 'default'; },
-    setRepo: setRepo, switchWorkspace: switchWorkspace, selectRevisionById: selectRevisionById, selectRevisionIndex: selectRevision, executeCommand: executeCommand, resetRepo: resetRepo, reset: resetWorkingCopy,
+    setRepo: setRepo, switchWorkspace: switchWorkspace, selectFile: selectFile, selectRevisionById: selectRevisionById, selectRevisionIndex: selectRevision, executeCommand: executeCommand, resetRepo: resetRepo, reset: resetWorkingCopy,
   };
 })(window);

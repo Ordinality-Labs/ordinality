@@ -26,10 +26,10 @@
       'ord undo --dry-run',
       'ord op log --json',
       'ord status',
-      'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers'
+      'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --evaluation-time 1797868330'
     ],
     'offline-proofs': [
-      'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers',
+      'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --evaluation-time 1797868330',
       'ord status',
       'ord key list',
       'ord agent list',
@@ -92,6 +92,9 @@
     var announceStatus = opts.announceStatus;
     var executeCliCommand = opts.executeCliCommand;
 
+    var HINT_UNSELECTED = 'Tab to accept · Enter to run typed command';
+    var HINT_SELECTED = 'Enter to run selected suggestion · Esc to clear';
+
     var acItems = [];
     var acActiveIdx = -1;
     var acOpen = false;
@@ -103,14 +106,24 @@
       var input = document.getElementById('cli-command-input');
       if (!popover || !input) return;
       var optsList = popover.querySelectorAll('.cli-autocomplete-item');
+      var activeId = '';
       optsList.forEach(function (opt, idx) {
         var isSel = idx === acActiveIdx;
         opt.classList.toggle('is-active', isSel);
         opt.setAttribute('aria-selected', String(isSel));
         if (isSel) {
-          input.setAttribute('aria-activedescendant', opt.id);
+          activeId = opt.id;
         }
       });
+      if (acActiveIdx >= 0 && activeId) {
+        input.setAttribute('aria-activedescendant', activeId);
+      } else {
+        input.removeAttribute('aria-activedescendant');
+      }
+      var hintEl = popover.querySelector('.cli-autocomplete-hint');
+      if (hintEl) {
+        hintEl.textContent = acActiveIdx >= 0 ? HINT_SELECTED : HINT_UNSELECTED;
+      }
     }
 
     function closeAutocomplete() {
@@ -191,10 +204,9 @@
               announceStatus('Completed ' + tabChoice.cmd + ' (' + tabChoice.label + ').');
             }
           } else if (e.key === 'Enter') {
-            var enterChoice = acItems[acActiveIdx >= 0 ? acActiveIdx : 0];
-            if (enterChoice) {
+            if (acActiveIdx >= 0 && acItems[acActiveIdx]) {
               e.preventDefault();
-              selectAutocompleteItem(enterChoice, true);
+              selectAutocompleteItem(acItems[acActiveIdx], true);
             }
           }
         });
@@ -240,35 +252,34 @@
       }
       acItems = suggestions;
       acOpen = true;
-      acActiveIdx = 0;
-      els.popover.innerHTML = suggestions
-        .map(function (item, idx) {
-          var isSel = idx === 0;
-          return (
-            '<button type="button" class="cli-autocomplete-item' +
-            (isSel ? ' is-active' : '') +
-            '" role="option" id="cli-ac-opt-' +
-            idx +
-            '" aria-selected="' +
-            String(isSel) +
-            '" data-ac-index="' +
-            idx +
-            '" data-ac-cmd="' +
-            escapeHtml(item.cmd) +
-            '">' +
-            '<span class="cli-ac-cmd">' +
-            escapeHtml(item.cmd) +
-            '</span>' +
-            '<span class="cli-ac-view">' +
-            escapeHtml(item.label) +
-            '</span>' +
-            '</button>'
-          );
-        })
-        .join('');
+      acActiveIdx = -1;
+      els.popover.innerHTML =
+        suggestions
+          .map(function (item, idx) {
+            return (
+              '<button type="button" class="cli-autocomplete-item" role="option" id="cli-ac-opt-' +
+              idx +
+              '" aria-selected="false" data-ac-index="' +
+              idx +
+              '" data-ac-cmd="' +
+              escapeHtml(item.cmd) +
+              '">' +
+              '<span class="cli-ac-cmd">' +
+              escapeHtml(item.cmd) +
+              '</span>' +
+              '<span class="cli-ac-view">' +
+              escapeHtml(item.label) +
+              '</span>' +
+              '</button>'
+            );
+          })
+          .join('') +
+        '<div class="cli-autocomplete-hint" role="presentation">' +
+        escapeHtml(HINT_UNSELECTED) +
+        '</div>';
       els.popover.classList.remove('is-hidden');
       els.input.setAttribute('aria-expanded', 'true');
-      els.input.setAttribute('aria-activedescendant', 'cli-ac-opt-0');
+      els.input.removeAttribute('aria-activedescendant');
     }
 
     function renderQuickChips() {

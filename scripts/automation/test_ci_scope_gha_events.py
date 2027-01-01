@@ -11,7 +11,7 @@ from ci_scope_test_support import (
 
 class CiScopeGhaEventsTest(CiScopeGhaMainPushMixin, CiScopeGhaEventsCancelledMixin, CiScopeTestBase):
     def test_schedule_and_workflow_dispatch_fail_open(self) -> None:
-        repo, head = self.init_repo()
+        repo, head = self._template_repo, self._template_head_sha
         for mode in ("check", "codeql"):
             for event in ("schedule", "workflow_dispatch"):
                 with self.subTest(mode=mode, event=event):
@@ -164,7 +164,7 @@ class CiScopeGhaEventsTest(CiScopeGhaMainPushMixin, CiScopeGhaEventsCancelledMix
         )
 
     def test_gh_api_fallback_and_300_file_ceiling(self) -> None:
-        repo, head = self.init_repo()
+        repo, head = self._template_repo, self._template_head_sha
         bin_dir = self.tmp_root / "bin"
         bin_dir.mkdir()
         stub_output = self.tmp_root / "gh_stub.txt"
