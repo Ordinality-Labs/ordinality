@@ -63,29 +63,48 @@ pub(crate) fn render_modal_shell(
 
 pub(crate) fn render_modal_with_cache(
     frame: &mut Frame<'_>,
+    app: &App,
     modal: &ActiveModal,
-    spinner_tick: u64,
-    picker_offset: &Cell<usize>,
-    confirm_max_scroll: &Cell<Option<u16>>,
     cache: &mut LayoutCache,
-    theme: &Theme,
 ) {
+    let theme = &app.theme;
+    let keymap = &app.keymap;
     match modal {
         ActiveModal::Loading(loading) => {
-            render_loading_modal(frame, loading, spinner_tick, cache, theme);
+            render_loading_modal(frame, loading, app.spinner_tick, cache, theme);
         }
         ActiveModal::TextPrompt(prompt) => render_text_prompt_modal(frame, prompt, cache, theme),
         ActiveModal::Picker(picker) => {
-            render_picker_modal(frame, picker, picker_offset, cache, theme);
+            render_picker_modal(
+                frame,
+                picker,
+                &app.mouse.picker_scroll_offset,
+                cache,
+                theme,
+                keymap,
+            );
         }
         ActiveModal::Confirm(confirm) => {
-            render_confirm_modal(frame, confirm, confirm_max_scroll, cache, theme);
+            render_confirm_modal(
+                frame,
+                confirm,
+                &app.confirm_max_scroll,
+                cache,
+                theme,
+                keymap,
+            );
         }
         ActiveModal::CommandPalette(palette) => {
-            render_command_palette_modal(frame, palette, picker_offset, cache, theme);
+            render_command_palette_modal(
+                frame,
+                palette,
+                &app.mouse.picker_scroll_offset,
+                cache,
+                theme,
+            );
         }
         ActiveModal::Output(output) => {
-            render_output_modal(frame, output, confirm_max_scroll, cache, theme);
+            render_output_modal(frame, output, &app.confirm_max_scroll, cache, theme, keymap);
         }
     }
 }
@@ -251,6 +270,7 @@ fn render_confirm_modal(
     max_scroll_cell: &Cell<Option<u16>>,
     cache: &mut LayoutCache,
     theme: &Theme,
+    keymap: &Keymap,
 ) {
     let area = bounded_centered_rect(74, 65, 58, 14, frame.area());
     let shell = render_modal_shell(
@@ -311,8 +331,9 @@ fn render_confirm_modal(
         .wrap(Wrap { trim: false });
     frame.render_widget(body, shell.body);
 
+    let footer_text = keymap.confirm_modal_footer(&modal.confirm_prompt);
     let footer = Paragraph::new(Line::from(Span::styled(
-        sanitize_display(&modal.confirm_prompt),
+        sanitize_display(&footer_text).into_owned(),
         Style::default().fg(theme.accent),
     )));
     frame.render_widget(footer, shell.footer);
@@ -324,6 +345,7 @@ fn render_output_modal(
     max_scroll_cell: &Cell<Option<u16>>,
     cache: &mut LayoutCache,
     theme: &Theme,
+    keymap: &Keymap,
 ) {
     let area = bounded_centered_rect(80, 74, 60, 14, frame.area());
     let shell = render_modal_shell(
@@ -360,8 +382,9 @@ fn render_output_modal(
         .wrap(Wrap { trim: false });
     frame.render_widget(body, shell.body);
 
+    let footer_text = keymap.output_modal_footer();
     let footer = Paragraph::new(Line::from(Span::styled(
-        "j/k/PgUp/PgDn: Scroll | Enter/q/Esc: Close",
+        sanitize_display(&footer_text).into_owned(),
         Style::default().fg(theme.accent),
     )));
     frame.render_widget(footer, shell.footer);
@@ -411,8 +434,7 @@ pub(crate) fn render_help_modal_with_cache(
 
     frame.render_widget(body.scroll((effective_scroll, 0)), shell.body);
 
-    let footer_text = format!(
-        "j/k/PgUp/PgDn/g/G: Scroll ({}/{}) | ?/q/Esc: Close",
+    let footer_text = keymap.help_overlay_footer(
         effective_scroll.saturating_add(1),
         max_scroll.saturating_add(1),
     );
@@ -515,8 +537,7 @@ pub(crate) fn render_error_inspector_modal_with_cache(
 
     frame.render_widget(body.scroll((effective_scroll, 0)), shell.body);
 
-    let footer_text = format!(
-        "j/k/PgUp/PgDn/g/G: Scroll ({}/{}) | E/q/Esc: Close",
+    let footer_text = app.keymap.error_inspector_footer(
         effective_scroll.saturating_add(1),
         max_scroll.saturating_add(1),
     );

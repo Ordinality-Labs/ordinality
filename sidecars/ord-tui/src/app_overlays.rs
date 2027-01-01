@@ -2,10 +2,12 @@
 
 use std::cell::Cell;
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::{App, Banner, RecordedError, Tab, MAX_ERROR_HISTORY};
 use crate::client::ClientError;
+use crate::keymap::Action;
+use crate::modal::{ActiveModal, ConfirmModal};
 
 impl App {
     /// Records a failure into the bounded in-memory error history (`MAX_ERROR_HISTORY`).
@@ -74,73 +76,160 @@ impl App {
     }
 
     pub(crate) fn handle_help_key(&mut self, key: KeyEvent) {
-        match key.code {
-            KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') => {
-                self.show_help = false;
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                Self::scroll_overlay_down(&mut self.help_scroll, &self.help_max_scroll, 1);
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                Self::scroll_overlay_up(&mut self.help_scroll, &self.help_max_scroll, 1);
-            }
-            KeyCode::PageDown => {
-                Self::scroll_overlay_down(&mut self.help_scroll, &self.help_max_scroll, 10);
-            }
-            KeyCode::PageUp => {
-                Self::scroll_overlay_up(&mut self.help_scroll, &self.help_max_scroll, 10);
-            }
-            KeyCode::Char('g') => {
-                self.help_scroll = 0;
-            }
-            KeyCode::Char('G') => {
-                self.help_scroll = self.help_max_scroll.get().unwrap_or(u16::MAX);
-            }
-            _ => {}
+        if Self::handle_scrollable_overlay_key(
+            &self.keymap,
+            key,
+            Action::Help,
+            &mut self.help_scroll,
+            &self.help_max_scroll,
+        ) {
+            self.show_help = false;
         }
     }
 
     pub(crate) fn handle_error_inspector_key(&mut self, key: KeyEvent) {
+        if Self::handle_scrollable_overlay_key(
+            &self.keymap,
+            key,
+            Action::ErrorInspector,
+            &mut self.error_inspector_scroll,
+            &self.error_inspector_max_scroll,
+        ) {
+            self.show_error_inspector = false;
+        }
+    }
+
+    /// Returns `true` if the overlay should close.
+    fn handle_scrollable_overlay_key(
+        keymap: &crate::keymap::Keymap,
+        key: KeyEvent,
+        toggle_action: Action,
+        scroll: &mut u16,
+        max_scroll: &Cell<Option<u16>>,
+    ) -> bool {
+        if keymap.matches_action(key, Action::CancelOrClear)
+            || keymap.matches_action(key, toggle_action)
+            || keymap.matches_action(key, Action::Quit)
+        {
+            return true;
+        }
+        if keymap.matches_action(key, Action::MoveDown) {
+            Self::scroll_overlay_down(scroll, max_scroll, 1);
+            return false;
+        }
+        if keymap.matches_action(key, Action::MoveUp) {
+            Self::scroll_overlay_up(scroll, max_scroll, 1);
+            return false;
+        }
+        if keymap.matches_action(key, Action::PageDown) {
+            Self::scroll_overlay_down(scroll, max_scroll, 10);
+            return false;
+        }
+        if keymap.matches_action(key, Action::PageUp) {
+            Self::scroll_overlay_up(scroll, max_scroll, 10);
+            return false;
+        }
+        if keymap.matches_action(key, Action::HalfPageDown) {
+            Self::scroll_overlay_down(scroll, max_scroll, 5);
+            return false;
+        }
+        if keymap.matches_action(key, Action::HalfPageUp) {
+            Self::scroll_overlay_up(scroll, max_scroll, 5);
+            return false;
+        }
+        if keymap.matches_action(key, Action::JumpTop) {
+            *scroll = 0;
+            return false;
+        }
+        if keymap.matches_action(key, Action::JumpBottom) {
+            *scroll = max_scroll.get().unwrap_or(u16::MAX);
+            return false;
+        }
         match key.code {
-            KeyCode::Esc | KeyCode::Char('E') | KeyCode::Char('q') => {
-                self.show_error_inspector = false;
+            KeyCode::Esc => true,
+            KeyCode::Down => {
+                Self::scroll_overlay_down(scroll, max_scroll, 1);
+                false
             }
-            KeyCode::Down | KeyCode::Char('j') => {
-                Self::scroll_overlay_down(
-                    &mut self.error_inspector_scroll,
-                    &self.error_inspector_max_scroll,
-                    1,
-                );
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                Self::scroll_overlay_up(
-                    &mut self.error_inspector_scroll,
-                    &self.error_inspector_max_scroll,
-                    1,
-                );
+            KeyCode::Up => {
+                Self::scroll_overlay_up(scroll, max_scroll, 1);
+                false
             }
             KeyCode::PageDown => {
-                Self::scroll_overlay_down(
-                    &mut self.error_inspector_scroll,
-                    &self.error_inspector_max_scroll,
-                    10,
-                );
+                Self::scroll_overlay_down(scroll, max_scroll, 10);
+                false
             }
             KeyCode::PageUp => {
-                Self::scroll_overlay_up(
-                    &mut self.error_inspector_scroll,
-                    &self.error_inspector_max_scroll,
-                    10,
-                );
+                Self::scroll_overlay_up(scroll, max_scroll, 10);
+                false
             }
-            KeyCode::Char('g') => {
-                self.error_inspector_scroll = 0;
+            _ => false,
+        }
+    }
+
+    pub(crate) fn handle_confirm_key(&mut self, mut confirm: ConfirmModal, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let max_scroll = self.confirm_max_scroll.get();
+        if !ctrl && !alt && matches!(key.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
+            self.confirm_max_scroll.set(None);
+            self.execute_confirm_modal(confirm);
+        } else if (!ctrl && !alt && matches!(key.code, KeyCode::Char('n') | KeyCode::Char('N')))
+            || self.keymap.matches_action(key, Action::CancelOrClear)
+            || self.keymap.matches_action(key, Action::Quit)
+        {
+            self.confirm_max_scroll.set(None);
+            self.set_info("canceled (no repository changes made)");
+        } else if self.keymap.matches_action(key, Action::MoveDown) {
+            confirm.scroll_down(1, max_scroll);
+            self.modal = Some(ActiveModal::Confirm(confirm));
+        } else if self.keymap.matches_action(key, Action::MoveUp) {
+            confirm.scroll_up(1, max_scroll);
+            self.modal = Some(ActiveModal::Confirm(confirm));
+        } else if self.keymap.matches_action(key, Action::PageDown) {
+            confirm.scroll_down(10, max_scroll);
+            self.modal = Some(ActiveModal::Confirm(confirm));
+        } else if self.keymap.matches_action(key, Action::PageUp) {
+            confirm.scroll_up(10, max_scroll);
+            self.modal = Some(ActiveModal::Confirm(confirm));
+        } else if self.keymap.matches_action(key, Action::HalfPageDown) {
+            confirm.scroll_down(5, max_scroll);
+            self.modal = Some(ActiveModal::Confirm(confirm));
+        } else if self.keymap.matches_action(key, Action::HalfPageUp) {
+            confirm.scroll_up(5, max_scroll);
+            self.modal = Some(ActiveModal::Confirm(confirm));
+        } else if self.keymap.matches_action(key, Action::JumpTop) {
+            confirm.jump_top();
+            self.modal = Some(ActiveModal::Confirm(confirm));
+        } else if self.keymap.matches_action(key, Action::JumpBottom) {
+            confirm.jump_bottom(max_scroll);
+            self.modal = Some(ActiveModal::Confirm(confirm));
+        } else {
+            match key.code {
+                KeyCode::Esc => {
+                    self.confirm_max_scroll.set(None);
+                    self.set_info("canceled (no repository changes made)");
+                }
+                KeyCode::Down => {
+                    confirm.scroll_down(1, max_scroll);
+                    self.modal = Some(ActiveModal::Confirm(confirm));
+                }
+                KeyCode::Up => {
+                    confirm.scroll_up(1, max_scroll);
+                    self.modal = Some(ActiveModal::Confirm(confirm));
+                }
+                KeyCode::PageDown => {
+                    confirm.scroll_down(10, max_scroll);
+                    self.modal = Some(ActiveModal::Confirm(confirm));
+                }
+                KeyCode::PageUp => {
+                    confirm.scroll_up(10, max_scroll);
+                    self.modal = Some(ActiveModal::Confirm(confirm));
+                }
+                _ => {
+                    self.modal = Some(ActiveModal::Confirm(confirm));
+                }
             }
-            KeyCode::Char('G') => {
-                self.error_inspector_scroll =
-                    self.error_inspector_max_scroll.get().unwrap_or(u16::MAX);
-            }
-            _ => {}
         }
     }
 
