@@ -1,9 +1,50 @@
 //! Parsing helpers for Git configuration keys and values.
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use pqvcs_cli_core::wc::portable::Normalization;
 use pqvcs_cli_core::CliError;
 use pqvcs_kernel::git::ObjectFormat;
 
-use super::{AutoCrlf, ConfigEntry, Eol, RefStorage};
+use super::{AutoCrlf, ConfigEntry, Eol, GitConfig, RefStorage};
+
+impl Default for GitConfig {
+    fn default() -> Self {
+        Self {
+            autocrlf: AutoCrlf::False,
+            eol: Eol::Native,
+            symlinks: true,
+            ignorecase: false,
+            normalization: Normalization::None,
+            name: None,
+            email: None,
+            editor: None,
+            commit_template: None,
+            excludes_file: None,
+            attributes_file: None,
+            attributes_file_exists: false,
+            info_attributes_exists: false,
+            object_format: ObjectFormat::Sha1,
+            ref_storage: RefStorage::Files,
+            sparse_checkout: false,
+            partial_clone_remote: None,
+            partial_clone_filter: None,
+            worktree: None,
+            bare: false,
+            filters: BTreeMap::new(),
+            filter_required: BTreeSet::new(),
+            non_deterministic_filters: BTreeSet::new(),
+            lfs_storage: None,
+            hooks_path: None,
+            branch_remotes: BTreeMap::new(),
+            branch_merges: BTreeMap::new(),
+            remote_fetches: BTreeMap::new(),
+            remote_urls: BTreeMap::new(),
+            remote_push_urls: BTreeMap::new(),
+            has_url_rewrites: false,
+        }
+    }
+}
 
 /// Parses one Boolean-valued config entry. A key written without `=` is
 /// true, while an explicitly empty value follows Git's normal false rules.
@@ -123,6 +164,71 @@ pub(super) fn filter_bool_driver<'a>(key: &'a [u8], suffix: &[u8]) -> Option<&'a
     let rest = key.strip_prefix(b"filter.")?;
     let name = rest.strip_suffix(suffix)?;
     (!name.is_empty()).then_some(name)
+}
+
+/// Applies `branch.<name>.{remote,merge}`, `remote.<name>.{fetch,url,pushurl}`,
+/// and `url.<base>.{insteadOf,pushInsteadOf}` entries to `config`.
+pub(super) fn apply_remote_and_branch_entry(config: &mut GitConfig, entry: &ConfigEntry) -> bool {
+    if let Some(branch) = subsection_key(&entry.key, b"branch.", b".remote") {
+        if entry.has_value && !entry.value.is_empty() {
+            config
+                .branch_remotes
+                .insert(branch.to_vec(), entry.value.clone());
+        } else {
+            config.branch_remotes.remove(branch);
+        }
+        return true;
+    }
+    if let Some(branch) = subsection_key(&entry.key, b"branch.", b".merge") {
+        if entry.has_value && !entry.value.is_empty() {
+            config
+                .branch_merges
+                .insert(branch.to_vec(), entry.value.clone());
+        } else {
+            config.branch_merges.remove(branch);
+        }
+        return true;
+    }
+    if let Some(remote) = subsection_key(&entry.key, b"remote.", b".fetch") {
+        if entry.has_value && !entry.value.is_empty() {
+            config
+                .remote_fetches
+                .entry(remote.to_vec())
+                .or_default()
+                .push(entry.value.clone());
+        } else {
+            // An empty `remote.<name>.fetch` entry resets the refspec list.
+            config.remote_fetches.remove(remote);
+        }
+        return true;
+    }
+    if let Some(remote) = subsection_key(&entry.key, b"remote.", b".url") {
+        if entry.has_value && !entry.value.is_empty() {
+            config
+                .remote_urls
+                .insert(remote.to_vec(), entry.value.clone());
+        } else {
+            config.remote_urls.remove(remote);
+        }
+        return true;
+    }
+    if let Some(remote) = subsection_key(&entry.key, b"remote.", b".pushurl") {
+        if entry.has_value && !entry.value.is_empty() {
+            config
+                .remote_push_urls
+                .insert(remote.to_vec(), entry.value.clone());
+        } else {
+            config.remote_push_urls.remove(remote);
+        }
+        return true;
+    }
+    if subsection_key(&entry.key, b"url.", b".insteadof").is_some()
+        || subsection_key(&entry.key, b"url.", b".pushinsteadof").is_some()
+    {
+        config.has_url_rewrites = true;
+        return true;
+    }
+    false
 }
 
 /// Whether `entries` contains any `includeIf.onbranch:` conditional include
