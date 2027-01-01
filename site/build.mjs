@@ -1,6 +1,5 @@
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { routeToPublicPath } from './assets_shim.mjs';
@@ -9,6 +8,7 @@ import {
   buildRouteStyles,
   routeScriptUrls
 } from './build_bundles.mjs';
+import { guardShallowGitHistory, lastModDate } from './build_lastmod.mjs';
 import { buildLlmsFullTxt, buildLlmsTxt } from './build_llms.mjs';
 import { writeStandalonePrototypes } from './build_standalone.mjs';
 import {
@@ -563,35 +563,6 @@ function rewriteAssetRefs(html) {
   }
   return out;
 }
-function formatUtcDate(ms) {
-  return new Date(ms).toISOString().slice(0, 10);
-}
-function lastModDate(relPaths) {
-  const existing = relPaths.filter(rel => existsSync(new URL(rel, `file://${repoRoot}`)));
-  const candidates = existing.length > 0 ? existing : relPaths;
-  try {
-    const raw = execFileSync(
-      'git',
-      ['log', '-1', '--format=%ct', '--', ...candidates],
-      { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
-    ).trim();
-    if (/^\d+$/.test(raw)) {
-      return formatUtcDate(Number(raw) * 1000);
-    }
-  } catch {
-    // Fall through to SOURCE_DATE_EPOCH or source file mtime when Git history is unavailable.
-  }
-  const sourceDateEpoch = process.env.SOURCE_DATE_EPOCH?.trim();
-  if (sourceDateEpoch && /^\d+$/.test(sourceDateEpoch)) {
-    return formatUtcDate(Number(sourceDateEpoch) * 1000);
-  }
-  let latestMs = 0;
-  for (const rel of existing) {
-    const mtimeMs = statSync(new URL(rel, `file://${repoRoot}`)).mtimeMs;
-    if (mtimeMs > latestMs) latestMs = mtimeMs;
-  }
-  return formatUtcDate(latestMs || Date.now());
-}
 function renderPage(path, id, title, description, ogType = '', ogImageAlt = '', interactive = false) {
   const nav = renderNav(path);
   const bodyClass = id === '404' ? 'not-found' : id;
@@ -704,25 +675,26 @@ if (existsSync(new URL('index.html', protoDir))) {
   });
 }
 
-const workbenchSourcePaths = [
-  'docs/prototypes/index.html',
-  'docs/prototypes/cli-envelope.js',
-  ...workbenchCoreCssFiles.map(name => `docs/prototypes/${name}`),
-  ...Object.values(workbenchLazyCssChunks).flat().map(name => `docs/prototypes/${name}`),
-  ...workbenchCoreJsFiles.map(name => `docs/prototypes/${name}`),
-  ...Object.values(workbenchLazyChunks).flat().map(name => `docs/prototypes/${name}`)
-];
-const sitemapRoutes = [
-  ...pages.map(([path, id]) => [path, [`site/${id}.html`, 'site/layout.html']]),
-  ['/workbench/', workbenchSourcePaths]
-];
-addText('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${sitemapRoutes.map(([path, sources]) => `  <url><loc>${origin}${path}</loc><lastmod>${lastModDate(sources)}</lastmod></url>`).join('\n')}
-</urlset>`);
-
 // The live Worker serves an explicit route manifest backed by Cloudflare Workers Static Assets.
 if (process.env.ORD_SKIP_WORKER_WRITE !== '1') {
+  const workbenchSourcePaths = [
+    'docs/prototypes/index.html',
+    'docs/prototypes/cli-envelope.js',
+    ...workbenchCoreCssFiles.map(name => `docs/prototypes/${name}`),
+    ...Object.values(workbenchLazyCssChunks).flat().map(name => `docs/prototypes/${name}`),
+    ...workbenchCoreJsFiles.map(name => `docs/prototypes/${name}`),
+    ...Object.values(workbenchLazyChunks).flat().map(name => `docs/prototypes/${name}`)
+  ];
+  const sitemapRoutes = [
+    ...pages.map(([path, id]) => [path, [`site/${id}.html`, 'site/layout.html']]),
+    ['/workbench/', workbenchSourcePaths]
+  ];
+  guardShallowGitHistory(repoRoot);
+  addText('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${sitemapRoutes.map(([path, sources]) => `  <url><loc>${origin}${path}</loc><lastmod>${lastModDate(repoRoot, sources)}</lastmod></url>`).join('\n')}
+</urlset>`);
+
   const distDir = fileURLToPath(file('dist/'));
   const publicDir = resolve(distDir, 'public');
   rmSync(publicDir, { recursive: true, force: true });
