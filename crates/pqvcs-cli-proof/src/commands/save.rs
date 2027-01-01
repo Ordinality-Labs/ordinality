@@ -730,32 +730,20 @@ fn save_with_terminal_and_input(
             signer: resolved,
             intent,
         };
-        let snapshot = if !args.amend && save_paths.is_empty() && scan.changed.is_some() {
-            proof::capture_scan_with_store(
-                &repo,
-                &idx,
-                &scan,
-                capture_input,
-                &batch,
-                Some(&mut bridge),
-            )
-        } else {
-            let saved_changed = scan.changed.replace((next_view.clone(), described.clone()));
-            let res = proof::capture_scan_with_store(
-                &repo,
-                &idx,
-                &scan,
-                capture_input,
-                &batch,
-                Some(&mut bridge),
-            );
-            scan.changed = saved_changed;
-            res
-        }
+        let saved_changed = scan.changed.replace((next_view.clone(), described.clone()));
+        let snapshot = proof::capture_scan_with_store(
+            &repo,
+            &idx,
+            &scan,
+            capture_input,
+            &batch,
+            Some(&mut bridge),
+        )
         .map_err(|error| match error {
             proof::ProofSnapshotError::Cli(error) => error,
             error => CliError::Proof(error.to_string()),
         })?;
+        scan.changed = saved_changed;
         agent_proof::create_agent_proof(
             &repo,
             &batch,
