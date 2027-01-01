@@ -86,6 +86,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/workflows/spannercg-scip-index.yml": (
         "test_check_action_pins",
         "test_stitch_loop_sync_hardening",
+        "test_stitch_loop_sync_workflow",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
         "test_workflow_permissions",
@@ -102,6 +103,12 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/workflows/storefront-drift.yml": (
         "test_storefront_audit",
         "test_storefront_drift_issue",
+        "test_workflow_permissions",
+    ),
+    ".github/workflows/wif-vars-drift.yml": (
+        "test_check_action_pins",
+        "test_verify_wif_github_vars",
+        "test_workflow_concurrency",
         "test_workflow_permissions",
     ),
     ".github/workflows/storefront-sync.yml": (
@@ -336,7 +343,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/generate-firewall-graph.py": ("test_generate_firewall_graph",),
     "scripts/generate_firewall_graph.py": ("test_generate_firewall_graph",),
     ".config/linux-shard-weights.json": ("test_ci_scope", "test_ci_scope_linux_pr", "test_macos_weighted_shard", "test_windows_shard_weights"),
-    ".config/macos-shard-weights.json": ("test_ci_scope", "test_macos_weighted_shard"),
+    ".config/macos-shard-weights.json": ("test_ci_scope", "test_macos_weighted_shard", "test_windows_shard_weights"),
     ".config/windows-shard-weights.json": ("test_check_ps1", "test_windows_shard_weights"),
     ".config/nextest.toml": ("test_macos_weighted_shard", "test_windows_pr_core_sharding"),
     ".config/nextest-archive-bins.txt": (
@@ -410,6 +417,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_verify_provenance_action_contracts",
         "test_workflow_cache_keys",
     ),
+    "actions/verify-common.sh": ("test_ci_scope", "test_ci_scope_action_cold"),
     "actions/setup-rust-toolchain/action.yml": ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys"),
     "actions/setup-ci-tools/action.yml": (
         "test_ci_scope_workflow_contracts",
@@ -560,6 +568,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_stitch_loop_sync_perf",
     ),
     "scripts/automation/stitch_loop_sync_scip_test.py": ("test_stitch_loop_sync_hardening",),
+    "scripts/automation/scip_index_helper.py": ("test_stitch_loop_sync_hardening",),
     "scripts/automation/verify_wif_github_vars.py": ("test_verify_wif_github_vars",),
     "scripts/generate_cli_fixtures.py": ("test_generate_cli_fixtures",),
     "scripts/generate_try_fixtures.py": ("test_site_try_smoke",),
@@ -581,6 +590,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/storefront_workflow_runs.py": ("test_storefront_workflow_runs",),
     "scripts/automation/test_storefront_workflow_runs.py": ("test_storefront_workflow_runs",),
     "scripts/automation/trunk_fix_labeler.py": ("test_trunk_fix_labeler",),
+    "scripts/automation/agent_corpus_budget_test.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/agent_hook_hygiene_test.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/agent_ignore_hygiene_test.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/check_ps1_fault_workers_test.py": ("test_check_ps1",),
@@ -667,6 +677,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
 PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     (".cargo/", ("test_githooks_launcher_env", "test_preview_release")),
     (".github/npm-tools/", ("test_stitch_loop_sync_hardening", "test_stitch_loop_sync_workflow")),
+    (".github/scip/", ("test_stitch_loop_sync_hardening",)),
     (".github/workflows/", ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys", "test_workflow_defender_shell")),
     (".githooks/", (*GITHOOKS_MODULES, "test_githooks_zero_diff")),
     ("actions/export-gha-cache-env/", ("test_gha_sccache_and_scoped_caches", "test_workflow_cache_keys")),

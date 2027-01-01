@@ -16,7 +16,7 @@ use crate::forge::{
     ForgeKind, ForgeStatus, ForgeTarget, InlineComment, InlineThread, ListChangeRequestFilters,
     MergeMethod, MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest,
     ResolveThreadRequest, ReviewAction, ReviewEntry, ReviewFeedback, ReviewRequest,
-    ThreadReplyRequest, TopLevelComment,
+    SummaryFilterOptions, ThreadReplyRequest, TopLevelComment,
 };
 
 /// Native HTTP adapter for Bitbucket Cloud REST API 2.0.
@@ -87,7 +87,7 @@ impl ForgeAdapter for BitbucketCloudAdapter {
         }
         let val = Self::client().get_json(&url, Some(&auth), &[], "bitbucket")?;
         let mut items = parse_bb_pr_list(&val);
-        filter_bb_summaries(&mut items, filters);
+        filters.apply_to_summaries(&mut items, SummaryFilterOptions::STANDARD);
         items.truncate(limit);
         Ok(items)
     }
@@ -615,35 +615,6 @@ fn parse_bb_pr_view(item: &Value) -> ChangeRequestView {
         body: s.body.unwrap_or_default(),
         is_draft,
     }
-}
-
-fn filter_bb_summaries(items: &mut Vec<ChangeRequestSummary>, filters: &ListChangeRequestFilters) {
-    items.retain(|item| {
-        if let Some(author) = filters.author.as_deref()
-            && !item.author.eq_ignore_ascii_case(author)
-        {
-            return false;
-        }
-        if let Some(base) = filters.base.as_deref()
-            && item.base_ref != base
-        {
-            return false;
-        }
-        if let Some(head) = filters.head.as_deref()
-            && item.head_ref != head
-        {
-            return false;
-        }
-        if let Some(search) = filters.search.as_deref() {
-            let needle = search.to_ascii_lowercase();
-            let hay = format!("{} {}", item.title, item.body.as_deref().unwrap_or(""))
-                .to_ascii_lowercase();
-            if !hay.contains(&needle) {
-                return false;
-            }
-        }
-        true
-    });
 }
 
 fn parse_bb_statuses(val: &Value) -> Vec<CheckStatus> {

@@ -60,21 +60,6 @@ fn render_modal_shell(
     }
 }
 
-/// Renders the currently active modal overlay centered over the terminal area.
-pub fn render_modal(frame: &mut Frame<'_>, modal: &ActiveModal, spinner_tick: u64) {
-    let picker_offset = Cell::new(0);
-    let mut cache = LayoutCache::default();
-    let theme = Theme::dark();
-    render_modal_with_cache(
-        frame,
-        modal,
-        spinner_tick,
-        &picker_offset,
-        &mut cache,
-        &theme,
-    );
-}
-
 pub(crate) fn render_modal_with_cache(
     frame: &mut Frame<'_>,
     modal: &ActiveModal,
@@ -375,15 +360,6 @@ fn render_confirm_modal(
         Style::default().fg(theme.accent),
     )));
     frame.render_widget(footer, shell.footer);
-}
-
-/// Renders the global keybinding help overlay.
-pub fn render_help_modal(frame: &mut Frame<'_>) {
-    let mut cache = LayoutCache::default();
-    let max_scroll = Cell::new(None);
-    let theme = Theme::dark();
-    let keymap = Keymap::default();
-    render_help_modal_with_cache(frame, 0, &max_scroll, &mut cache, &theme, &keymap);
 }
 
 pub(crate) fn render_help_modal_with_cache(

@@ -1,5 +1,6 @@
 use pqvcs_server_error::error::StorageFailure;
 use pqvcs_server_foundation::storage::{PublishMode, PublishReceipt, StorageFs, StoragePath};
+use pqvcs_server_foundation_test_support::NoopStorageFs;
 use pqvcs_server_ops_workflows::unpublished_work::{
     decode_event, encode_event, has_terminal_event_capacity, AccountingState, HeadroomCharge,
     LedgerEvent, ObligationId, ObligationInput, ObligationKind, ResolutionOutcome,
@@ -7,34 +8,6 @@ use pqvcs_server_ops_workflows::unpublished_work::{
     WorkCharge, MAX_LEDGER_EVENTS,
 };
 use std::collections::BTreeMap;
-
-struct NoopStorage;
-
-impl StorageFs for NoopStorage {
-    fn read_at(&mut self, _: &StoragePath, _: u64, _: &mut [u8]) -> Result<usize, StorageFailure> {
-        Err(StorageFailure::NotFound)
-    }
-    fn stat(
-        &mut self,
-        _: &StoragePath,
-    ) -> Result<pqvcs_server_foundation::storage::StorageObjectMetadata, StorageFailure> {
-        Err(StorageFailure::NotFound)
-    }
-    fn create_exclusive(&mut self, _: &StoragePath, _: &[u8]) -> Result<(), StorageFailure> {
-        Err(StorageFailure::NotFound)
-    }
-    fn publish(
-        &mut self,
-        _: &StoragePath,
-        _: &[u8],
-        _: PublishMode,
-    ) -> Result<PublishReceipt, StorageFailure> {
-        Err(StorageFailure::NotFound)
-    }
-    fn sync_dir(&mut self, _: &StoragePath) -> Result<(), StorageFailure> {
-        Ok(())
-    }
-}
 
 #[test]
 fn reserve_capacity_includes_terminal_events_for_all_active_work() {
@@ -48,7 +21,7 @@ fn reserve_capacity_includes_terminal_events_for_all_active_work() {
 #[test]
 fn replay_rejects_canonical_reserves_without_latch_and_over_hard_ceiling() {
     let mut ledger = UnpublishedWorkLedger {
-        storage: NoopStorage,
+        storage: NoopStorageFs::not_found(),
         limits: UnpublishedWorkLimits::finite_domain(),
         records: BTreeMap::new(),
         accounting: BTreeMap::<[u8; 16], AccountingState>::new(),

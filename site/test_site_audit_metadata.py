@@ -6,11 +6,14 @@ from __future__ import annotations
 import json
 import shutil
 import struct
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import site_audit
+import site_audit_metadata
 
 
 class SiteAuditMetadataTests(unittest.TestCase):
@@ -593,6 +596,45 @@ class SiteAuditMetadataTests(unittest.TestCase):
     def test_cli_contract_passes_on_repo(self) -> None:
         errors = site_audit.audit_cli_contract(site_audit.SITE_DIR)
         self.assertEqual(errors, [])
+
+    def test_skip_build_omits_cli_contract_and_in_process_import_avoids_subprocess(self) -> None:
+        skip_report = site_audit.run_audit(skip_build=True)
+        self.assertTrue(skip_report["passed"], skip_report["errors"])
+        self.assertNotIn("cli_contract", skip_report["checks"])
+
+        repo_root_str = str(site_audit.REPO_ROOT.resolve())
+        filtered_sys_path = [p for p in sys.path if Path(p).resolve() != site_audit.REPO_ROOT.resolve()]
+        with (
+            mock.patch.object(sys, "path", list(filtered_sys_path)),
+            mock.patch.dict(sys.modules),
+            mock.patch.object(
+                site_audit_metadata.subprocess,
+                "run",
+                side_effect=AssertionError("audit_cli_contract should not spawn a subprocess for REPO_ROOT"),
+            ),
+        ):
+            for mod_name in list(sys.modules):
+                if mod_name == "scripts" or mod_name.startswith("scripts."):
+                    sys.modules.pop(mod_name, None)
+            errors = site_audit.audit_cli_contract(site_audit.SITE_DIR, site_audit.REPO_ROOT)
+            self.assertEqual(errors, [])
+            self.assertIn(repo_root_str, sys.path)
+
+        full_report = site_audit.run_audit(skip_build=False)
+        self.assertTrue(full_report["passed"], full_report["errors"])
+        self.assertIn("cli_contract", full_report["checks"])
+
+    def test_cli_contract_custom_repo_root_uses_subprocess_without_mutating_sys_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            custom_root = Path(tmp) / "custom-repo"
+            custom_root.mkdir()
+            custom_root_str = str(custom_root.resolve())
+            before_sys_path = list(sys.path)
+            errors = site_audit.audit_cli_contract(site_audit.SITE_DIR, custom_root)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("missing shared verifier", errors[0])
+            self.assertNotIn(custom_root_str, sys.path)
+            self.assertEqual(sys.path, before_sys_path)
 
     def test_rejects_drifted_cli_flags_and_json_envelopes_in_site(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

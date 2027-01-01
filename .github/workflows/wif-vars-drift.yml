@@ -1,0 +1,71 @@
+name: WIF Variables Drift Audit
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'infra/pulumi/**'
+      - 'scripts/automation/verify_wif_github_vars.py'
+      - '.github/workflows/wif-vars-drift.yml'
+      - '.github/workflows/spannercg-scip-index.yml'
+      - '.github/workflows/stitch-loop-sync.yml'
+  schedule:
+    - cron: '29 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wif-vars-drift-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  wif-vars-drift:
+    name: Verify SpannerCG WIF and Stitch variables
+    if: github.repository == 'Ordinality-Labs/ordinality'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Verify SpannerCG WIF and Stitch GitHub Actions variables
+        id: verify-wif-vars
+        env:
+          GCP_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
+          GCP_WIF_SERVICE_ACCOUNT: ${{ vars.GCP_WIF_SERVICE_ACCOUNT }}
+          GCP_WIF_INDEX_SERVICE_ACCOUNT: ${{ vars.GCP_WIF_INDEX_SERVICE_ACCOUNT }}
+          STITCH_API_URL: ${{ vars.STITCH_API_URL }}
+        run: |
+          python3 scripts/automation/verify_wif_github_vars.py \
+            --from-env \
+            --repo "${GITHUB_REPOSITORY}" \
+            --json-report wif-vars-audit-result/audit-result.json
+      - name: Upload read-only WIF variable drift JSON report
+        if: always() && hashFiles('wif-vars-audit-result/audit-result.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wif-vars-drift-audit-result
+          path: wif-vars-audit-result/audit-result.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Write remediation summary on failure
+        if: failure() && steps.verify-wif-vars.outcome == 'failure'
+        run: |
+          {
+            echo "## WIF Variables Drift Audit Failed"
+            echo ""
+            echo "Required GitHub Actions repository variables for SpannerCG WIF and Stitch verification failed against \`scripts/automation/verify_wif_github_vars.py\`."
+            echo ""
+            echo "### Required Variables & Principal Separation"
+            echo "- \`GCP_WIF_PROVIDER\`: Workload Identity Provider resource path"
+            echo "- \`GCP_WIF_SERVICE_ACCOUNT\`: dedicated read-only service account for SpannerCG status queries"
+            echo "- \`GCP_WIF_INDEX_SERVICE_ACCOUNT\`: dedicated write service account scoped to \`refs/heads/main\` (must be distinct from \`GCP_WIF_SERVICE_ACCOUNT\`)"
+            echo "- \`STITCH_API_URL\`: verified non-placeholder \`https://\` Stitch snapshot ingestion URL"
+            echo ""
+            echo "### Remediation"
+            echo "1. Follow [\`infra/pulumi/README.md\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/infra/pulumi/README.md) to configure \`wifPoolName\` and \`stitchApiUrl\` and run \`pulumi up\` in \`infra/pulumi\`."
+            echo "2. Confirm all four variables locally with \`python3 scripts/automation/verify_wif_github_vars.py\`."
+            echo "3. Re-run **Actions -> WIF Variables Drift Audit** (\`.github/workflows/wif-vars-drift.yml\`)."
+          } >> "${GITHUB_STEP_SUMMARY}"

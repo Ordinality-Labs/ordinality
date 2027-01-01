@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::keys::sync_dir;
+#[cfg(target_os = "linux")]
+use pqvcs_kernel::atomic_rename::is_syncfs_unsupported;
 
 /// Minimum number of staged items on Linux before batch publication switches
 /// from per-file `sync_all` + `sync_dir` to two-phase `syncfs(2)`.
@@ -388,16 +390,6 @@ fn run_dir_sync_worker(
             errs.push((idx, err));
         }
     }
-}
-
-#[cfg(target_os = "linux")]
-fn is_syncfs_unsupported(err: &io::Error) -> bool {
-    matches!(
-        err.raw_os_error(),
-        Some(code)
-            if code == rustix::io::Errno::NOSYS.raw_os_error()
-                || code == rustix::io::Errno::PERM.raw_os_error()
-    )
 }
 
 #[cfg(target_os = "linux")]

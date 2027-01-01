@@ -411,12 +411,20 @@ def audit_tablist_aria(site_dir: Path) -> list[str]:
 def audit_cli_contract(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]:
     """Run the shared static CLI and JSON contract verifier against site/."""
     report: dict[str, Any] | None = None
-    try:
-        from scripts.cli_contract_audit import audit_directory
+    verifier = repo_root / "scripts" / "cli_contract_audit.py"
+    resolved_root = repo_root.resolve()
+    if resolved_root == REPO_ROOT.resolve() and verifier.is_file():
+        root_str = str(resolved_root)
+        if root_str not in sys.path:
+            sys.path.insert(0, root_str)
+        try:
+            from scripts.cli_contract_audit import audit_directory
 
-        report = audit_directory(site_dir, repo_root=repo_root, rel_prefix="site/")
-    except ModuleNotFoundError:
-        verifier = repo_root / "scripts" / "cli_contract_audit.py"
+            report = audit_directory(site_dir, repo_root=repo_root, rel_prefix="site/")
+        except ImportError:
+            report = None
+
+    if report is None:
         if not verifier.is_file():
             return [f"missing shared verifier: {verifier}"]
         proc = subprocess.run(

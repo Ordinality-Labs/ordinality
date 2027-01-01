@@ -5,6 +5,7 @@ use pqvcs_server_foundation::storage::{
 use pqvcs_server_ops_core::group_boundary::Tuple;
 
 use pqvcs_server_foundation::storage::FenceToken;
+use pqvcs_server_foundation_test_support::NoopStorageFs;
 use pqvcs_server_ops_workflows::operations_automation::{
     BackoffSleeper, CertainFloor, FloorEvidence, OperationKind, OperationsAutomation,
     OperationsAutomationError, OperationsAutomationLimits, OperationsBackoffPolicy,
@@ -72,48 +73,6 @@ impl OperationsFloorProbe for Probe {
     ) -> Result<FloorEvidence, OperationsProbeError> {
         self.attempts.push((operation, attempt));
         self.answers.remove(0)
-    }
-}
-
-#[derive(Debug, Default)]
-struct MemoryFs;
-
-impl StorageFs for MemoryFs {
-    fn read_at(
-        &mut self,
-        _path: &StoragePath,
-        _offset: u64,
-        _buf: &mut [u8],
-    ) -> Result<usize, StorageFailure> {
-        Ok(0)
-    }
-
-    fn stat(&mut self, _path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
-        Err(StorageFailure::NotFound)
-    }
-
-    fn create_exclusive(
-        &mut self,
-        _path: &StoragePath,
-        _bytes: &[u8],
-    ) -> Result<(), StorageFailure> {
-        Ok(())
-    }
-
-    fn publish(
-        &mut self,
-        _path: &StoragePath,
-        _bytes: &[u8],
-        _mode: PublishMode,
-    ) -> Result<PublishReceipt, StorageFailure> {
-        Ok(PublishReceipt {
-            generation: 1,
-            fence: FenceToken::new(1),
-        })
-    }
-
-    fn sync_dir(&mut self, _path: &StoragePath) -> Result<(), StorageFailure> {
-        Ok(())
     }
 }
 
@@ -215,8 +174,8 @@ fn restore_runs_in_order_after_finite_unreachable_retries() {
         attempts: Vec::new(),
     };
     let mut op = RestoreOp::new(3);
-    let mut live = MemoryFs;
-    let mut scratch = MemoryFs;
+    let mut live = NoopStorageFs::succeeding();
+    let mut scratch = NoopStorageFs::succeeding();
     let mut sleeps = Sleeps::default();
 
     let outcome = automation
@@ -250,8 +209,8 @@ fn unreachable_retry_budget_is_finite_and_never_invokes_writes() {
         attempts: Vec::new(),
     };
     let mut op = RestoreOp::new(3);
-    let mut live = MemoryFs;
-    let mut scratch = MemoryFs;
+    let mut live = NoopStorageFs::succeeding();
+    let mut scratch = NoopStorageFs::succeeding();
     let mut sleeps = Sleeps::default();
     let error = automation
         .run_restore(&mut probe, &mut op, &mut live, &mut scratch, &mut sleeps)
@@ -278,8 +237,8 @@ fn uncertain_floor_is_terminal_and_zero_mutation_side_effects_run() {
         attempts: Vec::new(),
     };
     let mut op = RestoreOp::new(3);
-    let mut live = MemoryFs;
-    let mut scratch = MemoryFs;
+    let mut live = NoopStorageFs::succeeding();
+    let mut scratch = NoopStorageFs::succeeding();
     let mut sleeps = Sleeps::default();
     let error = automation
         .run_restore(&mut probe, &mut op, &mut live, &mut scratch, &mut sleeps)
@@ -305,8 +264,8 @@ fn floor_pin_mismatch_and_dry_run_mismatch_block_live_execute() {
         answers: vec![Ok(FloorEvidence::Certain(floor(4)))],
         attempts: Vec::new(),
     };
-    let mut live = MemoryFs;
-    let mut scratch = MemoryFs;
+    let mut live = NoopStorageFs::succeeding();
+    let mut scratch = NoopStorageFs::succeeding();
     let mut sleeps = Sleeps::default();
     let error = automation
         .run_restore(
@@ -329,8 +288,8 @@ fn floor_pin_mismatch_and_dry_run_mismatch_block_live_execute() {
         answers: vec![Ok(FloorEvidence::Certain(floor(3)))],
         attempts: Vec::new(),
     };
-    let mut live = MemoryFs;
-    let mut scratch = MemoryFs;
+    let mut live = NoopStorageFs::succeeding();
+    let mut scratch = NoopStorageFs::succeeding();
     let mut sleeps = Sleeps::default();
     let error = automation
         .run_restore(
@@ -350,7 +309,7 @@ fn floor_pin_mismatch_and_dry_run_mismatch_block_live_execute() {
 
 #[test]
 fn read_only_facade_delegates_reads_but_never_delegates_writes() {
-    let mut inner = MemoryFs;
+    let mut inner = NoopStorageFs::succeeding();
     let path = StoragePath::parse(b"x.bin").expect("path");
     let mut facade = ReadOnlyStorage::new(&mut inner);
     assert_eq!(
