@@ -145,11 +145,9 @@ mod tests {
     #[test]
     fn a_submodule_that_is_not_checked_out_is_reported_with_the_git_command() {
         let (ord, first) = super_with_submodule("submodule-not-checked-out");
-        git_in(
-            &ord,
-            &ord.work(),
-            &["submodule", "deinit", "--quiet", "-f", "libs/sub"],
-        );
+        let sub_dir = ord.work().join("libs/sub");
+        fs::remove_dir_all(&sub_dir).unwrap();
+        fs::create_dir_all(&sub_dir).unwrap();
 
         let status = stdout(&pqvcs_cli_test_support::git::ok_ord_in_process(
             &ord,
@@ -167,17 +165,14 @@ mod tests {
     static NESTED_SUBMODULE: OnceLock<(RepoTemplate, String)> = OnceLock::new();
 
     /// A Git repository with a nested submodule (`libs/sub` -> `deep`),
-    /// committed, with Ord initialized on top.
+    /// constructed with direct Git plumbing and Ord initialized on top.
     fn super_with_nested_submodule(name: &str) -> (OrdHarness, String) {
         let (template, outer_head) = NESTED_SUBMODULE.get_or_init(|| {
             RepoTemplate::cached_with_metadata(
-                "cli-submodule-nested",
+                "cli-submodule-nested-plumbing",
                 |ord| {
-                    let scope_dir = SharedTemplateCache::global().scope_dir();
-                    let inner = scope_dir.join("cli-submodule-nested-innersrc");
-                    if inner.exists() {
-                        let _ = fs::remove_dir_all(&inner);
-                    }
+                    let outer = ord.work().join("libs/sub");
+                    let inner = outer.join("deep");
                     fs::create_dir_all(&inner).unwrap();
                     git_in(
                         ord,
@@ -188,39 +183,50 @@ mod tests {
                     fs::write(inner.join("i.txt"), b"inner\n").unwrap();
                     git_in(ord, &inner, &["add", "i.txt"]);
                     git_in(ord, &inner, &["commit", "--quiet", "-m", "inner"]);
-                    let outer = scope_dir.join("cli-submodule-nested-subsrc");
-                    if outer.exists() {
-                        let _ = fs::remove_dir_all(&outer);
-                    }
-                    fs::create_dir_all(&outer).unwrap();
+                    let inner_head = git_in(ord, &inner, &["rev-parse", "HEAD"]);
+
                     git_in(
                         ord,
                         &outer,
                         &["init", "--quiet", "--template=", "-b", "main"],
                     );
                     disable_git_maintenance_at(&outer);
-                    let inner_url = inner.to_string_lossy().into_owned();
+                    fs::write(
+                        outer.join(".gitmodules"),
+                        "[submodule \"deep\"]\n\tpath = deep\n\turl = ./deep\n",
+                    )
+                    .unwrap();
+                    git_in(ord, &outer, &["add", ".gitmodules"]);
                     git_in(
                         ord,
                         &outer,
-                        &["submodule", "add", "--quiet", &inner_url, "deep"],
+                        &[
+                            "update-index",
+                            "--add",
+                            "--cacheinfo",
+                            &format!("160000,{inner_head},deep"),
+                        ],
                     );
                     git_in(ord, &outer, &["commit", "--quiet", "-m", "outer"]);
                     let outer_head = git_in(ord, &outer, &["rev-parse", "HEAD"]);
 
                     init_git(ord, "true");
-                    let url = outer.to_string_lossy().into_owned();
+                    fs::write(
+                        ord.work().join(".gitmodules"),
+                        "[submodule \"libs/sub\"]\n\tpath = libs/sub\n\turl = ./libs/sub\n",
+                    )
+                    .unwrap();
+                    git_in(ord, &ord.work(), &["add", ".gitmodules"]);
                     git_in(
                         ord,
                         &ord.work(),
-                        &["submodule", "add", "--quiet", &url, "libs/sub"],
+                        &[
+                            "update-index",
+                            "--add",
+                            "--cacheinfo",
+                            &format!("160000,{outer_head},libs/sub"),
+                        ],
                     );
-                    git_in(
-                        ord,
-                        &ord.work(),
-                        &["submodule", "update", "--init", "--recursive", "--quiet"],
-                    );
-                    git_in(ord, &ord.work(), &["add", "-A"]);
                     git_in(ord, &ord.work(), &["commit", "--quiet", "-m", "nested"]);
                     ok_ord_in_process(ord, &["init"]);
                     outer_head
@@ -384,22 +390,31 @@ mod tests {
         ok_ord_in_process(&ord, &["save", "-m", "pointer"]);
 
         // Create a fake `git-lfs` on PATH that verifies `.ord/lock` is released
-        // (by running a concurrent read-only `ord log` while executing), records
-        // its arguments, and populates `.git/lfs/objects/...` on `pull`.
+        // (checking `.ord/lock.info` truncation and a non-blocking shared `flock`
+        // probe without spawning the debug `ord` binary), records its arguments,
+        // and populates `.git/lfs/objects/...` on `pull`.
         let fake_bin = ord.dir().join("fake-bin");
         fs::create_dir_all(&fake_bin).unwrap();
         let args_log = ord.dir().join("git-lfs-args.log");
-        let ord_bin = pqvcs_cli_test_support::binary();
         let script = format!(
             "#!/bin/sh\nset -e\n\
              printf '%s\\n' \"$*\" >> '{}'\n\
-             '{}' log -n 1 >/dev/null\n\
+             [ -f .ord/lock ]\n\
+             if [ -s .ord/lock.info ]; then\n\
+               printf '.ord/lock.info is non-empty while git-lfs is running\\n' >&2\n\
+               exit 1\n\
+             fi\n\
+             if command -v flock >/dev/null 2>&1; then\n\
+               flock -n -s 9 9<.ord/lock || {{\n\
+                 printf '.ord/lock is still exclusively held while git-lfs is running\\n' >&2\n\
+                 exit 1\n\
+               }}\n\
+             fi\n\
              if [ \"$1\" = \"pull\" ]; then\n\
                mkdir -p .git/lfs/objects/aa/aa\n\
                printf 'fetched-bytes' > .git/lfs/objects/aa/aa/{OID}\n\
              fi\n",
             args_log.display(),
-            ord_bin.display(),
         );
         let fake_lfs = fake_bin.join("git-lfs");
         fs::write(&fake_lfs, script).unwrap();
@@ -437,38 +452,30 @@ mod tests {
 
     static SUBMODULE_AND_LFS_UNINIT: OnceLock<RepoTemplate> = OnceLock::new();
 
-    /// A Git repository with a committed submodule (`libs/sub`) and an LFS
-    /// pointer (`a.bin`), without Ord initialized yet.
+    /// A Git repository with a committed submodule gitlink (`libs/sub`) and an
+    /// LFS pointer (`a.bin`), constructed via Git plumbing without Ord initialized yet.
     fn repo_with_submodule_and_lfs_uninit(name: &str) -> OrdHarness {
         SUBMODULE_AND_LFS_UNINIT
             .get_or_init(|| {
-                RepoTemplate::cached("cli-submodule-lfs-uninit", |ord| {
-                    let sub_src = SharedTemplateCache::global()
-                        .scope_dir()
-                        .join("cli-submodule-lfs-uninit-subsrc");
-                    if sub_src.exists() {
-                        let _ = fs::remove_dir_all(&sub_src);
-                    }
-                    fs::create_dir_all(&sub_src).unwrap();
-                    git_in(
-                        ord,
-                        &sub_src,
-                        &["init", "--quiet", "--template=", "-b", "main"],
-                    );
-                    disable_git_maintenance_at(&sub_src);
-                    fs::write(sub_src.join("s.txt"), b"sub\n").unwrap();
-                    git_in(ord, &sub_src, &["add", "s.txt"]);
-                    git_in(ord, &sub_src, &["commit", "--quiet", "-m", "sub"]);
-
+                RepoTemplate::cached("cli-submodule-lfs-uninit-plumbing", |ord| {
                     init_git(ord, "false");
-                    let url = sub_src.to_string_lossy().into_owned();
+                    fs::write(
+                        ord.work().join(".gitmodules"),
+                        "[submodule \"libs/sub\"]\n\tpath = libs/sub\n\turl = https://example.invalid/sub.git\n",
+                    )
+                    .unwrap();
+                    fs::write(ord.work().join("a.bin"), pointer()).unwrap();
+                    git_in(ord, &ord.work(), &["add", ".gitmodules", "a.bin"]);
                     git_in(
                         ord,
                         &ord.work(),
-                        &["submodule", "add", "--quiet", &url, "libs/sub"],
+                        &[
+                            "update-index",
+                            "--add",
+                            "--cacheinfo",
+                            "160000,1111111111111111111111111111111111111111,libs/sub",
+                        ],
                     );
-                    fs::write(ord.work().join("a.bin"), pointer()).unwrap();
-                    git_in(ord, &ord.work(), &["add", "-A"]);
                     git_in(ord, &ord.work(), &["commit", "--quiet", "-m", "seed"]);
                 })
             })

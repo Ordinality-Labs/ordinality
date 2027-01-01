@@ -8,6 +8,7 @@ const SUBPROCESS_PATTERNS: &[&str] = &[
     ".command(",
     ".command_in(",
     ".run(",
+    "pqvcs_cli_test_support::binary",
 ];
 const ORD_HARNESS_NEW_PATTERNS: &[&str] = &["OrdHarness::new("];
 const PROCESS_LOCAL_REPO_TEMPLATE_PATTERNS: &[&str] =
@@ -479,6 +480,10 @@ fn guardrail_rejects_unallowlisted_subprocess_calls() {
         "let mut cmd = ord_command(&ord, &[\"status\"]);\n".to_owned(),
     );
     sources.insert(
+        "cli_bad_binary.rs".to_owned(),
+        "let bin = pqvcs_cli_test_support::binary();\n".to_owned(),
+    );
+    sources.insert(
         "cli_allowed.rs".to_owned(),
         "let mut cmd = ord.command_in(dir, [\"status\"]);\n".to_owned(),
     );
@@ -496,6 +501,10 @@ fn guardrail_rejects_unallowlisted_subprocess_calls() {
     assert!(err.contains("cli_bad_run.rs:1: forbidden `.run(`"), "{err}");
     assert!(
         err.contains("cli_bad_cmd.rs:1: forbidden `ord_command(`"),
+        "{err}"
+    );
+    assert!(
+        err.contains("cli_bad_binary.rs:1: forbidden `pqvcs_cli_test_support::binary`"),
         "{err}"
     );
     assert!(!err.contains("cli_clean.rs"), "{err}");

@@ -7,10 +7,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
+use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
 use pqvcs_cli_test_support::git::{
-    disable_git_maintenance_at, git_executable, ok_ord_in_process, run_ord_in_process,
+    disable_git_maintenance_at, git_executable, ok_ord_in_process, ok_ord_in_process_in,
+    rebase_config_cache_paths, run_ord_in_process, RepoTemplate,
 };
-use pqvcs_cli_test_support::{stderr, stdout, OrdHarness, TestDir};
+use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 fn run_git(dir: &Path, args: &[&str]) {
     let out = Command::new(git_executable())
@@ -27,15 +29,69 @@ fn run_git(dir: &Path, args: &[&str]) {
     );
 }
 
-static BARE_FIXTURE_REPO: OnceLock<(TestDir, PathBuf)> = OnceLock::new();
+fn file_remote_url(bare: &Path) -> String {
+    let normalized = bare
+        .to_str()
+        .expect("bare remote path must be valid UTF-8")
+        .replace('\\', "/");
+    if normalized.starts_with('/') {
+        format!("file://{normalized}")
+    } else {
+        format!("file:///{normalized}")
+    }
+}
 
-fn cached_bare_fixture_repo() -> &'static Path {
-    &BARE_FIXTURE_REPO
-        .get_or_init(|| {
-            let root_dir = TestDir::new("sparse-partial-bare-fixture");
-            let root = root_dir.path();
-            let bare = root.join("upstream.git");
-            let seed = root.join("seed");
+fn rewrite_origin_url_value(repo_root: &Path, url: &str) {
+    let config_path = repo_root.join(".git/config");
+    let contents = fs::read_to_string(&config_path)
+        .unwrap_or_else(|err| panic!("read {}: {err}", config_path.display()));
+    let mut out = String::with_capacity(contents.len() + url.len());
+    let mut in_origin = false;
+    let mut replaced = false;
+    for line in contents.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_origin = trimmed == "[remote \"origin\"]";
+            out.push_str(line);
+        } else if in_origin
+            && (trimmed.starts_with("url =")
+                || trimmed.starts_with("url=")
+                || trimmed.starts_with("url\t="))
+        {
+            out.push_str("\turl = ");
+            out.push_str(url);
+            out.push('\n');
+            replaced = true;
+        } else {
+            out.push_str(line);
+        }
+    }
+    assert!(
+        replaced,
+        "failed to rewrite [remote \"origin\"] url in {}",
+        config_path.display()
+    );
+    fs::write(&config_path, out)
+        .unwrap_or_else(|err| panic!("write {}: {err}", config_path.display()));
+}
+
+fn rewrite_origin_file_url(repo_root: &Path, bare: &Path) {
+    let url = file_remote_url(bare);
+    rewrite_origin_url_value(repo_root, &url);
+}
+
+static BASE_PARTIAL_SPARSE_TEMPLATE: OnceLock<RepoTemplate> = OnceLock::new();
+
+fn base_partial_sparse_template() -> &'static RepoTemplate {
+    BASE_PARTIAL_SPARSE_TEMPLATE.get_or_init(|| {
+        RepoTemplate::cached("cli-sparse-partial-base", |ord| {
+            fs::write(
+                ord.dir().join(".gitconfig"),
+                "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
+            )
+            .unwrap();
+            let bare = ord.dir().join("upstream.git");
+            let seed = ord.dir().join("seed");
             fs::create_dir_all(&bare).unwrap();
             fs::create_dir_all(&seed).unwrap();
 
@@ -70,24 +126,72 @@ fn cached_bare_fixture_repo() -> &'static Path {
             run_git(&seed, &["add", "other.txt"]);
             run_git(&seed, &["commit", "-q", "-m", "other branch"]);
             run_git(&seed, &["push", "-q", "origin", "other-branch"]);
+            let _ = fs::remove_dir_all(&seed);
 
-            (root_dir, bare)
+            // Pre-clone a partial+sparse colocated worktree for post-clone tests.
+            let work = ord.work();
+            fs::remove_dir(&work).unwrap();
+            let remote_url = file_remote_url(&bare);
+            ok_ord_in_process_in(
+                ord,
+                ord.dir(),
+                &[
+                    "clone",
+                    "--filter=blob:none",
+                    "--sparse",
+                    "--single-branch",
+                    &remote_url,
+                    work.to_str().unwrap(),
+                ],
+            );
+            disable_git_maintenance_at(&work);
         })
-        .1
+    })
+}
+
+fn instantiate_base_bare_only(name: &str) -> (OrdHarness, PathBuf) {
+    let template = base_partial_sparse_template();
+    let ord = OrdHarness::shared(name);
+    fs::copy(
+        template.dir().join(".gitconfig"),
+        ord.dir().join(".gitconfig"),
+    )
+    .unwrap();
+    let bare = ord.dir().join("upstream.git");
+    copy_dir_linking_objects(&template.dir().join("upstream.git"), &bare);
+    (ord, bare)
+}
+
+fn refresh_rebased_config_cache(template: &RepoTemplate, ord: &OrdHarness) {
+    let src_cache = template.work().join(".ord/git/config-cache");
+    let dst_cache = ord.work().join(".ord/git/config-cache");
+    if src_cache.is_file() {
+        let _ = fs::copy(&src_cache, &dst_cache);
+        rebase_config_cache_paths(&template.work(), &ord.work(), template.dir(), ord.dir());
+    }
+}
+
+fn instantiate_base_partial_sparse(name: &str) -> (OrdHarness, PathBuf) {
+    let template = base_partial_sparse_template();
+    let ord = template.instantiate(name);
+    fs::copy(
+        template.dir().join(".gitconfig"),
+        ord.dir().join(".gitconfig"),
+    )
+    .unwrap();
+    let bare = ord.dir().join("upstream.git");
+    copy_dir_linking_objects(&template.dir().join("upstream.git"), &bare);
+    rewrite_origin_file_url(&ord.work(), &bare);
+    refresh_rebased_config_cache(template, &ord);
+    (ord, bare)
 }
 
 #[test]
-fn clone_partial_sparse_single_branch_and_sparse_commands() {
-    let ord = OrdHarness::shared("clone-partial-sparse");
-    fs::write(
-        ord.dir().join(".gitconfig"),
-        "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
-    )
-    .unwrap();
+fn clone_partial_sparse_single_branch() {
+    let (ord, bare) = instantiate_base_bare_only("clone-partial-sparse");
     let scratch = ord.work().parent().unwrap().to_path_buf();
-    let bare = cached_bare_fixture_repo();
     let dest = scratch.join("cloned");
-    let remote_url = format!("file://{}", bare.display());
+    let remote_url = file_remote_url(&bare);
 
     // Clone with --filter=blob:none --sparse --single-branch --json.
     let clone_out = ok_ord_in_process(
@@ -127,19 +231,15 @@ fn clone_partial_sparse_single_branch_and_sparse_commands() {
     assert!(dest.join("README.md").is_file());
     assert!(!dest.join("dir-a/a.txt").exists());
     assert!(!dest.join("dir-b/b.txt").exists());
+}
+
+#[test]
+fn sparse_commands_on_partial_sparse_clone() {
+    let (ord, _bare) = instantiate_base_partial_sparse("sparse-commands-partial");
+    let dest = ord.work();
 
     // `ord git sparse set dir-a` materializes dir-a only without deprecation warnings.
-    let set_out = ok_ord_in_process(
-        &ord,
-        &[
-            "-C",
-            dest.to_str().unwrap(),
-            "git",
-            "sparse",
-            "set",
-            "dir-a",
-        ],
-    );
+    let set_out = ok_ord_in_process(&ord, &["git", "sparse", "set", "dir-a"]);
     assert!(
         stdout(&set_out).contains("Updated sparse checkout"),
         "{}",
@@ -156,14 +256,7 @@ fn clone_partial_sparse_single_branch_and_sparse_commands() {
     // `ord git sparse list --json` reports active sparse patterns.
     let list_json = stdout(&ok_ord_in_process(
         &ord,
-        &[
-            "-C",
-            dest.to_str().unwrap(),
-            "git",
-            "sparse",
-            "list",
-            "--json",
-        ],
+        &["git", "sparse", "list", "--json"],
     ));
     assert!(
         list_json.contains("\"command\":\"git sparse list\""),
@@ -177,10 +270,7 @@ fn clone_partial_sparse_single_branch_and_sparse_commands() {
 
     // Deprecated top-level `ord sparse list --json` shim still works, emits
     // deprecation warning to stderr only, and keeps stdout valid JSON.
-    let shim_out = ok_ord_in_process(
-        &ord,
-        &["-C", dest.to_str().unwrap(), "sparse", "list", "--json"],
-    );
+    let shim_out = ok_ord_in_process(&ord, &["sparse", "list", "--json"]);
     let shim_stdout = stdout(&shim_out);
     let shim_stderr = stderr(&shim_out);
     assert!(
@@ -195,35 +285,15 @@ fn clone_partial_sparse_single_branch_and_sparse_commands() {
     );
 
     // `ord git sparse add dir-b` adds dir-b alongside dir-a.
-    ok_ord_in_process(
-        &ord,
-        &[
-            "-C",
-            dest.to_str().unwrap(),
-            "git",
-            "sparse",
-            "add",
-            "dir-b",
-        ],
-    );
+    ok_ord_in_process(&ord, &["git", "sparse", "add", "dir-b"]);
     assert!(dest.join("dir-a/a.txt").is_file());
     assert!(dest.join("dir-b/b.txt").is_file());
 
     // `ord git sparse disable` disables sparse checkout and materializes everything.
-    ok_ord_in_process(
-        &ord,
-        &["-C", dest.to_str().unwrap(), "git", "sparse", "disable"],
-    );
+    ok_ord_in_process(&ord, &["git", "sparse", "disable"]);
     let list_after = stdout(&ok_ord_in_process(
         &ord,
-        &[
-            "-C",
-            dest.to_str().unwrap(),
-            "git",
-            "sparse",
-            "list",
-            "--json",
-        ],
+        &["git", "sparse", "list", "--json"],
     ));
     assert!(
         list_after.contains("\"sparse_checkout\":false"),
@@ -233,7 +303,7 @@ fn clone_partial_sparse_single_branch_and_sparse_commands() {
     assert!(dest.join("dir-b/b.txt").is_file());
 
     // `ord verify` passes on the colocated repo.
-    ok_ord_in_process(&ord, &["-C", dest.to_str().unwrap(), "verify"]);
+    ok_ord_in_process(&ord, &["verify"]);
 }
 
 #[test]
@@ -299,29 +369,9 @@ fn git_missing_oids(dir: &Path) -> std::collections::HashSet<String> {
 
 #[test]
 fn deferred_promisor_clone_zero_out_of_cone_fetch_and_export_preserves_oids() {
-    let ord = OrdHarness::shared("deferred-promisor-e2e");
-    fs::write(
-        ord.dir().join(".gitconfig"),
-        "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
-    )
-    .unwrap();
+    let (ord, _bare) = instantiate_base_partial_sparse("deferred-promisor-e2e");
     let scratch = ord.work().parent().unwrap().to_path_buf();
-    let bare = cached_bare_fixture_repo();
-    let dest = scratch.join("promisor-cloned");
-    let remote_url = format!("file://{}", bare.display());
-
-    ok_ord_in_process(
-        &ord,
-        &[
-            "clone",
-            "--filter=blob:none",
-            "--sparse",
-            "--single-branch",
-            &remote_url,
-            dest.to_str().unwrap(),
-        ],
-    );
-    disable_git_maintenance_at(&dest);
+    let dest = ord.work();
 
     let oid_a = git_stdout(&dest, &["rev-parse", "HEAD:dir-a/a.txt"]);
     let oid_b = git_stdout(&dest, &["rev-parse", "HEAD:dir-b/b.txt"]);
@@ -336,7 +386,7 @@ fn deferred_promisor_clone_zero_out_of_cone_fetch_and_export_preserves_oids() {
     );
 
     // `ord verify` passes and reports deferred git promisor refs.
-    let verify_out = ok_ord_in_process(&ord, &["-C", dest.to_str().unwrap(), "verify"]);
+    let verify_out = ok_ord_in_process(&ord, &["verify"]);
     let verify_text = stdout(&verify_out);
     assert!(
         verify_text.contains("git promisor ref"),
@@ -344,13 +394,11 @@ fn deferred_promisor_clone_zero_out_of_cone_fetch_and_export_preserves_oids() {
     );
 
     // `ord gc` and `ord bundle create/verify` pass without fetching omitted blobs.
-    ok_ord_in_process(&ord, &["-C", dest.to_str().unwrap(), "gc"]);
+    ok_ord_in_process(&ord, &["gc"]);
     let bundle_path = scratch.join("promisor.ordb");
     ok_ord_in_process(
         &ord,
         &[
-            "-C",
-            dest.to_str().unwrap(),
             "bundle",
             "create",
             "--output",
@@ -358,16 +406,7 @@ fn deferred_promisor_clone_zero_out_of_cone_fetch_and_export_preserves_oids() {
             "@-",
         ],
     );
-    ok_ord_in_process(
-        &ord,
-        &[
-            "-C",
-            dest.to_str().unwrap(),
-            "bundle",
-            "verify",
-            bundle_path.to_str().unwrap(),
-        ],
-    );
+    ok_ord_in_process(&ord, &["bundle", "verify", bundle_path.to_str().unwrap()]);
     let missing_after_maint = git_missing_oids(&dest);
     assert!(missing_after_maint.contains(&oid_a));
     assert!(missing_after_maint.contains(&oid_b));
@@ -375,10 +414,7 @@ fn deferred_promisor_clone_zero_out_of_cone_fetch_and_export_preserves_oids() {
     // Edit an in-cone file and save: export must preserve exact Git blob OIDs
     // for untouched out-of-cone GitPromisorRef entries without fetching them.
     fs::write(dest.join("README.md"), b"updated root readme\n").unwrap();
-    ok_ord_in_process(
-        &ord,
-        &["-C", dest.to_str().unwrap(), "save", "-m", "update readme"],
-    );
+    ok_ord_in_process(&ord, &["save", "-m", "update readme"]);
     assert_eq!(git_stdout(&dest, &["rev-parse", "HEAD:dir-a/a.txt"]), oid_a);
     assert_eq!(git_stdout(&dest, &["rev-parse", "HEAD:dir-b/b.txt"]), oid_b);
     let missing_after_save = git_missing_oids(&dest);
@@ -388,17 +424,7 @@ fn deferred_promisor_clone_zero_out_of_cone_fetch_and_export_preserves_oids() {
     );
 
     // `ord git sparse add dir-a` fetches ONLY dir-a and leaves dir-b deferred.
-    ok_ord_in_process(
-        &ord,
-        &[
-            "-C",
-            dest.to_str().unwrap(),
-            "git",
-            "sparse",
-            "add",
-            "dir-a",
-        ],
-    );
+    ok_ord_in_process(&ord, &["git", "sparse", "add", "dir-a"]);
     assert!(dest.join("dir-a/a.txt").is_file());
     assert!(!dest.join("dir-b/b.txt").exists());
     let missing_after_add = git_missing_oids(&dest);
@@ -412,84 +438,35 @@ fn deferred_promisor_clone_zero_out_of_cone_fetch_and_export_preserves_oids() {
     );
 
     // `ord blame` and `ord file show` hydrate deferred out-of-cone file on demand when online.
-    let blame_out = ok_ord_in_process(
-        &ord,
-        &["-C", dest.to_str().unwrap(), "blame", "dir-b/b.txt"],
-    );
+    let blame_out = ok_ord_in_process(&ord, &["blame", "dir-b/b.txt"]);
     assert!(
         stdout(&blame_out).contains("beta content"),
         "expected blame to show hydrated content, got: {}",
         stdout(&blame_out)
     );
-    let show_out = ok_ord_in_process(
-        &ord,
-        &["-C", dest.to_str().unwrap(), "file", "show", "dir-b/b.txt"],
-    );
+    let show_out = ok_ord_in_process(&ord, &["file", "show", "dir-b/b.txt"]);
     assert_eq!(stdout(&show_out), "beta content\n");
 }
 
 #[test]
 fn deferred_promisor_offline_import_and_fail_fast_on_content_inspection() {
-    let ord = OrdHarness::shared("deferred-promisor-offline");
-    fs::write(
-        ord.dir().join(".gitconfig"),
-        "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
-    )
-    .unwrap();
-    let scratch = ord.work().parent().unwrap().to_path_buf();
-    let bare = cached_bare_fixture_repo();
-    let dest = scratch.join("offline-promisor");
-    let remote_url = format!("file://{}", bare.display());
+    let (ord, _bare) = instantiate_base_partial_sparse("deferred-promisor-offline");
+    let dest = ord.work();
 
-    // Plain git partial+sparse clone, then break remote URL to simulate offline.
-    run_git(
-        &scratch,
-        &[
-            "-c",
-            "core.autocrlf=false",
-            "clone",
-            "--quiet",
-            "--filter=blob:none",
-            "--sparse",
-            "--single-branch",
-            &remote_url,
-            dest.to_str().unwrap(),
-        ],
-    );
-    disable_git_maintenance_at(&dest);
-    run_git(&dest, &["config", "core.autocrlf", "false"]);
-    run_git(
-        &dest,
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            "file:///nonexistent-offline-promisor-remote.git",
-        ],
-    );
+    // Strip `.ord` to restore a plain git partial+sparse clone, then break
+    // the remote URL to simulate an offline colocated import.
+    fs::remove_dir_all(dest.join(".ord")).unwrap();
+    rewrite_origin_url_value(&dest, "file:///nonexistent-offline-promisor-remote.git");
 
     // Offline colocated import must succeed and record GitPromisorRef entries.
     ok_ord_in_process(&ord, &["init", dest.to_str().unwrap()]);
-    ok_ord_in_process(&ord, &["-C", dest.to_str().unwrap(), "verify"]);
-    ok_ord_in_process(&ord, &["-C", dest.to_str().unwrap(), "gc"]);
-    ok_ord_in_process(
-        &ord,
-        &[
-            "-C",
-            dest.to_str().unwrap(),
-            "diff",
-            "--name-only",
-            "-r",
-            "@-",
-        ],
-    );
+    ok_ord_in_process(&ord, &["verify"]);
+    ok_ord_in_process(&ord, &["gc"]);
+    ok_ord_in_process(&ord, &["diff", "--name-only", "-r", "@-"]);
 
     // Content inspection of an omitted blob while offline must fail fast with
     // remote name and missing object count.
-    let blame_err = run_ord_in_process(
-        &ord,
-        &["-C", dest.to_str().unwrap(), "blame", "dir-a/a.txt"],
-    );
+    let blame_err = run_ord_in_process(&ord, &["blame", "dir-a/a.txt"]);
     assert!(
         !blame_err.status.success(),
         "offline blame on omitted blob must fail"
@@ -557,81 +534,106 @@ fn monorepo_lfs_submodule_parity_and_opt_in_auto_sync() {
     }
 }
 
+static SHARED_OID_PARTIAL_SPARSE_TEMPLATE: OnceLock<RepoTemplate> = OnceLock::new();
+
+fn instantiate_shared_oid_partial_sparse(name: &str) -> OrdHarness {
+    let template = SHARED_OID_PARTIAL_SPARSE_TEMPLATE.get_or_init(|| {
+        RepoTemplate::cached("cli-sparse-partial-shared-oid", |ord| {
+            fs::write(
+                ord.dir().join(".gitconfig"),
+                "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n\teol = lf\n",
+            )
+            .unwrap();
+            let bare = ord.dir().join("upstream.git");
+            let seed = ord.dir().join("seed");
+            fs::create_dir_all(&bare).unwrap();
+            fs::create_dir_all(&seed).unwrap();
+
+            run_git(
+                &bare,
+                &["init", "--bare", "--quiet", "--template=", "-b", "main"],
+            );
+            disable_git_maintenance_at(&bare);
+            run_git(&bare, &["config", "uploadpack.allowFilter", "true"]);
+            run_git(&bare, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+
+            run_git(&seed, &["init", "--quiet", "--template=", "-b", "main"]);
+            disable_git_maintenance_at(&seed);
+            run_git(&seed, &["config", "core.autocrlf", "false"]);
+            run_git(&seed, &["config", "core.eol", "lf"]);
+            run_git(&seed, &["config", "user.name", "Test"]);
+            run_git(&seed, &["config", "user.email", "test@example.com"]);
+
+            fs::write(
+                seed.join(".gitattributes"),
+                b"*.crlf text eol=crlf\n*.lf text eol=lf\n",
+            )
+            .unwrap();
+            fs::write(seed.join("README.md"), b"root\n").unwrap();
+            fs::create_dir_all(seed.join("dir-a")).unwrap();
+            fs::create_dir_all(seed.join("dir-b")).unwrap();
+            fs::write(seed.join("dir-a/file.crlf"), b"line1\nline2\n").unwrap();
+            fs::write(seed.join("dir-a/file.lf"), b"line1\nline2\n").unwrap();
+            fs::write(seed.join("dir-b/shared.crlf"), b"line1\nline2\n").unwrap();
+            fs::write(seed.join("dir-b/shared.lf"), b"line1\nline2\n").unwrap();
+
+            #[cfg(unix)]
+            {
+                fs::write(seed.join("dir-a/shared-file.crlf"), b"target-a\n").unwrap();
+                std::os::unix::fs::symlink("target-a\n", seed.join("dir-a/shared-link.crlf"))
+                    .unwrap();
+            }
+
+            run_git(&seed, &["add", "."]);
+            run_git(&seed, &["commit", "-q", "-m", "commit 1"]);
+
+            // Second commit updates dir-b files with identical Git blob OIDs so `ord diff`
+            // and `ord blame` exercise both before/after trees and per-path .gitattributes.
+            fs::write(seed.join("dir-b/shared.crlf"), b"line1\nline2\nline3\n").unwrap();
+            fs::write(seed.join("dir-b/shared.lf"), b"line1\nline2\nline3\n").unwrap();
+            run_git(&seed, &["add", "dir-b"]);
+            run_git(&seed, &["commit", "-q", "-m", "commit 2"]);
+
+            run_git(&seed, &["remote", "add", "origin", bare.to_str().unwrap()]);
+            run_git(&seed, &["push", "-q", "-u", "origin", "main"]);
+            let _ = fs::remove_dir_all(&seed);
+
+            let work = ord.work();
+            fs::remove_dir(&work).unwrap();
+            let remote_url = file_remote_url(&bare);
+            ok_ord_in_process_in(
+                ord,
+                ord.dir(),
+                &[
+                    "clone",
+                    "--filter=blob:none",
+                    "--sparse",
+                    "--single-branch",
+                    &remote_url,
+                    work.to_str().unwrap(),
+                ],
+            );
+            disable_git_maintenance_at(&work);
+        })
+    });
+
+    let ord = template.instantiate(name);
+    fs::copy(
+        template.dir().join(".gitconfig"),
+        ord.dir().join(".gitconfig"),
+    )
+    .unwrap();
+    let bare = ord.dir().join("upstream.git");
+    copy_dir_linking_objects(&template.dir().join("upstream.git"), &bare);
+    rewrite_origin_file_url(&ord.work(), &bare);
+    refresh_rebased_config_cache(template, &ord);
+    ord
+}
+
 #[test]
 fn deferred_promisor_shared_oid_attributes_and_read_only_inspection() {
-    let ord = OrdHarness::shared("promisor-shared-oid-attrs");
-    fs::write(
-        ord.dir().join(".gitconfig"),
-        "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n\teol = lf\n",
-    )
-    .unwrap();
-    let scratch = ord.work().parent().unwrap().to_path_buf();
-    let bare = scratch.join("shared-upstream.git");
-    let seed = scratch.join("shared-seed");
-    fs::create_dir_all(&bare).unwrap();
-    fs::create_dir_all(&seed).unwrap();
-
-    run_git(
-        &bare,
-        &["init", "--bare", "--quiet", "--template=", "-b", "main"],
-    );
-    disable_git_maintenance_at(&bare);
-    run_git(&bare, &["config", "uploadpack.allowFilter", "true"]);
-    run_git(&bare, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
-
-    run_git(&seed, &["init", "--quiet", "--template=", "-b", "main"]);
-    disable_git_maintenance_at(&seed);
-    run_git(&seed, &["config", "core.autocrlf", "false"]);
-    run_git(&seed, &["config", "core.eol", "lf"]);
-    run_git(&seed, &["config", "user.name", "Test"]);
-    run_git(&seed, &["config", "user.email", "test@example.com"]);
-
-    fs::write(
-        seed.join(".gitattributes"),
-        b"*.crlf text eol=crlf\n*.lf text eol=lf\n",
-    )
-    .unwrap();
-    fs::write(seed.join("README.md"), b"root\n").unwrap();
-    fs::create_dir_all(seed.join("dir-a")).unwrap();
-    fs::create_dir_all(seed.join("dir-b")).unwrap();
-    fs::write(seed.join("dir-a/file.crlf"), b"line1\nline2\n").unwrap();
-    fs::write(seed.join("dir-a/file.lf"), b"line1\nline2\n").unwrap();
-    fs::write(seed.join("dir-b/shared.crlf"), b"line1\nline2\n").unwrap();
-    fs::write(seed.join("dir-b/shared.lf"), b"line1\nline2\n").unwrap();
-
-    #[cfg(unix)]
-    {
-        fs::write(seed.join("dir-a/shared-file.crlf"), b"target-a\n").unwrap();
-        std::os::unix::fs::symlink("target-a\n", seed.join("dir-a/shared-link.crlf")).unwrap();
-    }
-
-    run_git(&seed, &["add", "."]);
-    run_git(&seed, &["commit", "-q", "-m", "commit 1"]);
-
-    // Second commit updates dir-b files with identical Git blob OIDs so `ord diff`
-    // and `ord blame` exercise both before/after trees and per-path .gitattributes.
-    fs::write(seed.join("dir-b/shared.crlf"), b"line1\nline2\nline3\n").unwrap();
-    fs::write(seed.join("dir-b/shared.lf"), b"line1\nline2\nline3\n").unwrap();
-    run_git(&seed, &["add", "dir-b"]);
-    run_git(&seed, &["commit", "-q", "-m", "commit 2"]);
-
-    run_git(&seed, &["remote", "add", "origin", bare.to_str().unwrap()]);
-    run_git(&seed, &["push", "-q", "-u", "origin", "main"]);
-
-    let dest = scratch.join("shared-cloned");
-    let remote_url = format!("file://{}", bare.display());
-    ok_ord_in_process(
-        &ord,
-        &[
-            "clone",
-            "--filter=blob:none",
-            "--sparse",
-            "--single-branch",
-            &remote_url,
-            dest.to_str().unwrap(),
-        ],
-    );
-    disable_git_maintenance_at(&dest);
+    let ord = instantiate_shared_oid_partial_sparse("promisor-shared-oid-attrs");
+    let dest = ord.work();
 
     // Verify dir-b/shared.crlf and dir-b/shared.lf share the same Git blob OID and start missing.
     let shared_oid_c2 = git_stdout(&dest, &["rev-parse", "HEAD:dir-b/shared.crlf"]);
@@ -642,34 +644,16 @@ fn deferred_promisor_shared_oid_attributes_and_read_only_inspection() {
     assert!(git_missing_oids(&dest).contains(&shared_oid_c2));
 
     // Read-only `ord file show` must apply in-repo .gitattributes per path.
-    let show_crlf = ok_ord_in_process(
-        &ord,
-        &[
-            "-C",
-            dest.to_str().unwrap(),
-            "file",
-            "show",
-            "dir-b/shared.crlf",
-        ],
-    );
+    let show_crlf = ok_ord_in_process(&ord, &["file", "show", "dir-b/shared.crlf"]);
     assert_eq!(show_crlf.stdout, b"line1\r\nline2\r\nline3\r\n");
 
-    let show_lf = ok_ord_in_process(
-        &ord,
-        &[
-            "-C",
-            dest.to_str().unwrap(),
-            "file",
-            "show",
-            "dir-b/shared.lf",
-        ],
-    );
+    let show_lf = ok_ord_in_process(&ord, &["file", "show", "dir-b/shared.lf"]);
     assert_eq!(show_lf.stdout, b"line1\nline2\nline3\n");
 
     // Read-only `ord diff` between commit 1 and commit 2 across BOTH shared-OID
     // files in a single invocation must smudge each path according to its own
     // .gitattributes rule without OID-keying collision.
-    let diff_both = ok_ord_in_process(&ord, &["-C", dest.to_str().unwrap(), "diff", "-r", "@-"]);
+    let diff_both = ok_ord_in_process(&ord, &["diff", "-r", "@-"]);
     let crlf_section_start = diff_both
         .stdout
         .windows(b"dir-b/shared.crlf".len())
@@ -711,10 +695,7 @@ fn deferred_promisor_shared_oid_attributes_and_read_only_inspection() {
     );
 
     // Read-only `ord blame` hydrates deferred history against each revision's tree.
-    let blame_crlf = ok_ord_in_process(
-        &ord,
-        &["-C", dest.to_str().unwrap(), "blame", "dir-b/shared.crlf"],
-    );
+    let blame_crlf = ok_ord_in_process(&ord, &["blame", "dir-b/shared.crlf"]);
     let blame_text = stdout(&blame_crlf);
     assert!(
         blame_text.contains("line1") && blame_text.contains("line3"),
@@ -723,17 +704,7 @@ fn deferred_promisor_shared_oid_attributes_and_read_only_inspection() {
 
     // Materialize `dir-a` via `ord git sparse add dir-a` and verify per-path
     // smudging and symlink vs regular-file coexistence.
-    ok_ord_in_process(
-        &ord,
-        &[
-            "-C",
-            dest.to_str().unwrap(),
-            "git",
-            "sparse",
-            "add",
-            "dir-a",
-        ],
-    );
+    ok_ord_in_process(&ord, &["git", "sparse", "add", "dir-a"]);
     assert_eq!(
         fs::read(dest.join("dir-a/file.crlf")).unwrap(),
         b"line1\r\nline2\r\n"
@@ -756,5 +727,5 @@ fn deferred_promisor_shared_oid_attributes_and_read_only_inspection() {
         );
     }
     assert!(!dest.join("dir-b/shared.crlf").exists());
-    ok_ord_in_process(&ord, &["-C", dest.to_str().unwrap(), "verify"]);
+    ok_ord_in_process(&ord, &["verify"]);
 }

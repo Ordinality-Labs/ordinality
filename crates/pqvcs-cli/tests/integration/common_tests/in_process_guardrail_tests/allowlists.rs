@@ -42,6 +42,10 @@ pub(super) const CORE_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
         "OS BrokenPipe (SIGPIPE) and pager subprocess handling",
     ),
     (
+        "cli_save.rs",
+        "interactive `$VISUAL` editor subprocess running `ord status` while lock is released",
+    ),
+    (
         "cli_workspace.rs",
         "concurrent `ord agent -- ...` child processes across separate workspaces",
     ),
@@ -67,6 +71,14 @@ pub(super) const WORKFLOW_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
         "`ord agent -- ...` delegation scope enforcement with `--exclude` filtering",
     ),
     (
+        "cli_evolog_op_presentation.rs",
+        "PTY pager subprocess test spawning `ord` with `ORD_PAGER`",
+    ),
+    (
+        "cli_integrate.rs",
+        "interactive merge `$EDITOR` subprocess running `ord status` while lock is released",
+    ),
+    (
         "cli_interactive_workflows.rs",
         "`ord rebase -i` `$EDITOR` child invocations and dynamic completion binary checks",
     ),
@@ -83,12 +95,20 @@ pub(super) const WORKFLOW_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
         "single binary `--help` smoke check (`ord rehearse --help`)",
     ),
     (
+        "cli_rehearse_workspace_merge.rs",
+        "workspace rehearsal merge `$EDITOR` subprocess checks",
+    ),
+    (
         "cli_reshape.rs",
         "`ord agent -- ...` delegation scope enforcement checks",
     ),
     (
         "cli_resolve.rs",
         "external merge `--tool` subprocess invocation checks",
+    ),
+    (
+        "cli_switch_coalesce.rs",
+        "Linux `strace` syncfs barrier count check spawning `ord` binary",
     ),
 ];
 
@@ -98,6 +118,10 @@ pub(super) const VERIFY_PROP_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
     (
         "cli_verify.rs",
         "subdirectory `ord verify` binary smoke check",
+    ),
+    (
+        "proof_verify.rs",
+        "binary `ord` proof verification and subprocess checks",
     ),
     (
         "proof_verify_contract.rs",
