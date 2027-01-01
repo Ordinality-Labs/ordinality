@@ -524,12 +524,7 @@ fn should_emit_clap_ansi(args: &[OsString], use_stderr: bool) -> bool {
     )
 }
 
-fn should_emit_clap_ansi_with_tty(
-    args: &[OsString],
-    use_stderr: bool,
-    stdout_is_terminal: impl FnOnce() -> bool,
-    stderr_is_terminal: impl FnOnce() -> bool,
-) -> bool {
+fn scan_clap_color_args(args: &[OsString]) -> (ColorChoice, bool) {
     let mut color = None;
     let mut is_json = false;
     let mut idx = 1usize;
@@ -567,11 +562,36 @@ fn should_emit_clap_ansi_with_tty(
         }
         idx = idx.saturating_add(1);
     }
-    let choice = color.unwrap_or_default();
+    (color.unwrap_or_default(), is_json)
+}
+
+fn should_emit_clap_ansi_with_tty(
+    args: &[OsString],
+    use_stderr: bool,
+    stdout_is_terminal: impl FnOnce() -> bool,
+    stderr_is_terminal: impl FnOnce() -> bool,
+) -> bool {
+    let (choice, is_json) = scan_clap_color_args(args);
     if use_stderr {
         style::resolve_stream_color(choice, is_json, stderr_is_terminal)
     } else {
         style::resolve_stream_color(choice, is_json, stdout_is_terminal)
+    }
+}
+
+fn should_emit_clap_ansi_with_tty_and_vt(
+    args: &[OsString],
+    use_stderr: bool,
+    stdout_is_terminal: impl FnOnce() -> bool,
+    stderr_is_terminal: impl FnOnce() -> bool,
+    enable_stdout_vt: impl FnOnce() -> pqvcs_platform_signers::win_console::VtEnableResult,
+    enable_stderr_vt: impl FnOnce() -> pqvcs_platform_signers::win_console::VtEnableResult,
+) -> bool {
+    let (choice, is_json) = scan_clap_color_args(args);
+    if use_stderr {
+        style::resolve_stream_color_with_vt(choice, is_json, stderr_is_terminal, enable_stderr_vt)
+    } else {
+        style::resolve_stream_color_with_vt(choice, is_json, stdout_is_terminal, enable_stdout_vt)
     }
 }
 
@@ -687,3 +707,5 @@ mod fast_path_tests;
 mod inspect_help_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod top_level_help_tests;

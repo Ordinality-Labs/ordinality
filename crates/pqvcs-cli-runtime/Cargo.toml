@@ -17,11 +17,13 @@ default = [
     "pqvcs-cli-core/default",
     "pqvcs-kernel/default",
     "pqvcs-keystore/default",
+    "pqvcs-platform-signers/default",
 ]
 mldsa-context = [
     "pqvcs-cli-core/mldsa-context",
     "pqvcs-kernel/mldsa-context",
     "pqvcs-keystore/mldsa-context",
+    "pqvcs-platform-signers/mldsa-context",
 ]
 
 [dependencies]
@@ -35,6 +37,7 @@ hex.workspace = true
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+pqvcs-platform-signers = { path = "../pqvcs-platform-signers", default-features = false }
 windows-sys.workspace = true
 
 [dev-dependencies]
