@@ -17,6 +17,8 @@ mod budget_write;
 mod collect;
 mod collect_sections;
 mod render;
+#[cfg(test)]
+mod render_tests;
 
 /// Default maximum JSON payload size in bytes (64 KiB).
 pub(crate) const DEFAULT_MAX_BYTES: usize = 65_536;
