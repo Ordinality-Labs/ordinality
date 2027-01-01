@@ -993,6 +993,41 @@ Size limits, writing, and defensive reading:
 - **Atomic writes**: written to a sibling temporary file (`metadata.tmp-<suffix>`), synced (`sync_all`), renamed into place, and the parent directory flushed.
 - **Defensive decode**: `decode_run_metadata` rejects wrong magic, invalid tags, invalid UTF-8, oversized files or fields, truncated input, and trailing bytes after the version's final field. `read_run_metadata` treats missing, unreadable, oversized, or malformed files as empty metadata so historical runs or damaged local files never break `ord agent list`, `ord agent show`, `ord agent watch`, or `ord workspace list --status`.
 
+### Run checkpoint files (`ord/run-checkpoints/v1`)
+
+`.ord/runs/<Run_ID hex>/checkpoints` stores local, unsigned named checkpoints for an agent run—created by `ord agent checkpoint` and read by `ord agent checkpoint list`/`show`/`diff`, `ord agent show`, `ord agent compare`, `ord agent rollback`, and shell completion—without modifying signed `Local_Operation_Record` payloads. Each entry references an existing operation (`SNAPSHOT`, `RUN_START`, or the current run operation) and its output `View`. It is never exchanged, never hashed and never signed, and an independent verifier never needs it. Environment variables (including `ORD_AGENT_KEY`) are never written to this file.
+
+The layout implemented in `crates/pqvcs-cli-agent/src/commands/agent/checkpoint.rs` is a standalone bounded binary format (not an M1/M2 canonical record: the message presence tag `msg_tag` is a 1-byte `u8`, entry counts and byte lengths are 4-byte big-endian `u32`, and `created_at` is an 8-byte big-endian `u64`):
+
+**Magic header (23 bytes):**
+
+| Version | Constant | Magic header (23 bytes) |
+| --- | --- | --- |
+| `v1` | `CHECKPOINTS_MAGIC` | `"ord/run-checkpoints/v1"` then `0x00` |
+
+**Field layout:**
+
+| # | Field | Encoding | Decoder checks |
+| --- | --- | --- | --- |
+| — | magic header | `"ord/run-checkpoints/v1"` then `0x00` (23 bytes) | exact match to `CHECKPOINTS_MAGIC` |
+| 1 | `count` | `u32` big-endian entry count | `count <= 256` (`MAX_CHECKPOINTS_PER_RUN`) |
+| 2 | `entries` | `count` consecutive entries of fields 2.1–2.5 | exact EOF immediately after the final entry (any trailing bytes rejected) |
+| 2.1 | `name` | `u32` big-endian byte length, then UTF-8 bytes | `1 <= length <= 128` (`MAX_CHECKPOINT_NAME_BYTES`); valid UTF-8; no whitespace (`char::is_whitespace`), control characters (`char::is_control`), or NUL (`\0`); unique within the run (duplicate names rejected) |
+| 2.2 | `message` | `u8` `msg_tag` (`0` absent; `1` present, then `u32` big-endian byte length, then UTF-8 bytes) | `msg_tag` is `0` or `1`; when `1`, `length <= 4,096` (`MAX_CHECKPOINT_MESSAGE_BYTES`) and valid UTF-8 (an empty `Some("")` encodes as `msg_tag = 1` with `length = 0`) |
+| 2.3 | `created_at` | `u64` big-endian Unix milliseconds | 8 bytes |
+| 2.4 | `op_id` | `u32` big-endian byte length, then UTF-8 canonical `ObjectId::render()` string | `1 <= length <= 128` (`MAX_OBJECT_ID_BYTES`); valid UTF-8; valid `ObjectId::parse` value |
+| 2.5 | `view_id` | `u32` big-endian byte length, then UTF-8 canonical `ObjectId::render()` string | `1 <= length <= 128` (`MAX_OBJECT_ID_BYTES`); valid UTF-8; valid `ObjectId::parse` value |
+
+Size limits, writing, and defensive reading:
+
+- **File size limit (`MAX_CHECKPOINTS_FILE_BYTES`)**: `65,536` bytes (64 KiB). Both `encode_checkpoints` and `decode_checkpoints` reject payloads larger than `65,536` bytes, and `read_run_checkpoints` bounds disk reads to `65,536` bytes.
+- **Per-run checkpoint limit (`MAX_CHECKPOINTS_PER_RUN`)**: `256` checkpoints per agent run.
+- **Checkpoint name limit (`MAX_CHECKPOINT_NAME_BYTES`)**: `128` UTF-8 bytes (non-empty; no whitespace, control characters, or NUL; unique within the file; `ord agent checkpoint` creation additionally rejects reserved subcommand names `list`, `show`, and `diff`).
+- **Checkpoint message limit (`MAX_CHECKPOINT_MESSAGE_BYTES`)**: `4,096` UTF-8 bytes (rejected on encode and decode if exceeded).
+- **Encoded `ObjectId` limit (`MAX_OBJECT_ID_BYTES`)**: `128` UTF-8 bytes per rendered `op_id` or `view_id` field.
+- **Atomic writes**: written to a sibling temporary file (`checkpoints.tmp-<suffix>`), synced (`sync_all`), renamed into place, and the parent directory flushed.
+- **Defensive decode**: `decode_checkpoints` rejects oversized files, wrong magic, `count > 256`, invalid or duplicate names, invalid `msg_tag` values, oversized messages or `ObjectId` strings, invalid UTF-8, unparseable `ObjectId` values, truncated input, and any trailing bytes after the `count`-th entry (exact EOF check). `read_run_checkpoints` treats missing, unreadable, oversized, or malformed files as an empty list so historical runs or damaged local files never break `ord agent list`, `ord agent show`, `ord agent checkpoint list`, `ord agent compare`, `ord agent rollback`, shell completion, or `ord verify`.
+
 ### WC_State (`pqvcs/wcstate/v1`)
 
 `.ord/wc-state` is a local cache of what the CLI last wrote to or saw on disk. It is never exchanged, never hashed and never signed, and the CLI can rebuild it. The table below defines the canonical `pqvcs/wcstate/v1` payload implemented in `crates/pqvcs-cli-core/src/wc/state.rs` (golden vectors: `crates/pqvcs-kernel/vectors/history/wc-state.txt`); on disk, writers wrap compressible payloads in a self-describing Zstd envelope described in [On-disk Zstd framing (`\0ORDWC\x01`)](#on-disk-zstd-framing-0ordwcx01) below:
