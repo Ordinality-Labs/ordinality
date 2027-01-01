@@ -445,6 +445,46 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     assert.equal(exampleCopyBtn.textContent, 'Copied');
     assert.ok(!exampleStatus.classList.contains('is-error'), 'Successful copy must clear .is-error');
     assert.equal(exampleStatus.textContent, 'Copied to clipboard.');
+
+    // Hardened fallback lookup skips inline heading <code> when data-copy-target is omitted
+    const fallbackCopies = [];
+    const fallbackDoc = loadPageIntoVm(
+      `<body>
+        <div class="snippet" id="fb-snippet">
+          <div class="row"><span class="micro">Demo <code>ord-demo</code></span><button type="button" class="copy" hidden>Copy</button></div>
+          <pre><code>docker run --rm ghcr.io/ordinality-labs/ordinality:preview ord-demo</code></pre>
+          <p role="status"></p>
+        </div>
+        <li class="step-row" id="fb-step">
+          <div class="step-main"><div class="step-title">Init beside <code>.git</code></div><code class="step-code">ord init</code></div>
+          <button type="button" class="copy" hidden>Copy</button>
+          <p role="status"></p>
+        </li>
+      </body>`,
+      [siteJs],
+      {
+        navigator: {
+          userAgent: 'Linux',
+          clipboard: {
+            writeText: async text => {
+              fallbackCopies.push(text);
+            }
+          }
+        }
+      }
+    );
+    fallbackDoc.querySelector('#fb-snippet .copy').click();
+    assert.equal(
+      fallbackCopies.at(-1),
+      'docker run --rm ghcr.io/ordinality-labs/ordinality:preview ord-demo',
+      'Fallback .copy in .snippet must prefer pre > code over inline heading <code>'
+    );
+    fallbackDoc.querySelector('#fb-step .copy').click();
+    assert.equal(
+      fallbackCopies.at(-1),
+      'ord init',
+      'Fallback .copy in .step-row must prefer code.step-code over inline heading <code>'
+    );
   }
 
   // 4. /docs/ quick-filter bar and inline CLI fixture runners

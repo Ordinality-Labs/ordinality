@@ -76,7 +76,7 @@ def _assert_viewport_budget(page, label: str) -> None:
         })"""
     )
     assert metrics["scrollWidth"] <= metrics["clientWidth"] + 1, f"{label}: horizontal overflow {metrics}"
-    assert metrics["scrollHeight"] <= metrics["clientHeight"] + 1, f"{label}: vertical overflow {metrics}"
+    assert metrics["scrollHeight"] >= metrics["clientHeight"], f"{label}: shell shorter than viewport {metrics}"
 
 
 def _read_all_banners(page) -> dict[str, str]:

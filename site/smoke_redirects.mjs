@@ -525,6 +525,12 @@ export async function runDocsSandboxSmoke({ loadPageIntoVm, MiniEvent, docsHtml,
 
   // Category filter: Workbench Views hides non-workbench sections and surfaces #workbench-views
   const wbBtn = catBtns.find(b => b.dataset.docsCat === 'workbench');
+  const cliBtn = catBtns.find(b => b.dataset.docsCat === 'cli');
+  const filterStatus = doc.getElementById('docs-filter-status');
+  const resetBtn = doc.getElementById('docs-filter-reset');
+  const wbJumpLink = doc.querySelector('.docs-workbench-jump');
+  assert.ok(wbJumpLink, '/docs/ must expose .docs-workbench-jump');
+
   wbBtn.click();
   assert.equal(doc.getElementById('history').hidden, true, 'Workbench Views filter should hide #history');
   assert.equal(doc.getElementById('workbench-views').hidden, false, 'Workbench Views filter should show #workbench-views');
@@ -536,20 +542,72 @@ export async function runDocsSandboxSmoke({ loadPageIntoVm, MiniEvent, docsHtml,
   assert.equal(wbViewCatBtns.length, 4, '#workbench-views must expose 4 category filter buttons');
   assert.equal(wbViewItems.length, 12, '#workbench-views must expose all 12 workbench view cards');
   const proofsCatBtn = wbViewCatBtns.find(b => b.dataset.wbCat === 'proofs');
+  const changesCatBtn = wbViewCatBtns.find(b => b.dataset.wbCat === 'changes');
   proofsCatBtn.click();
   assert.equal(proofsCatBtn.getAttribute('aria-pressed'), 'true');
   assert.equal(wbViewItems.filter(item => !item.hidden).length, 3, 'Proofs & Trust filter must show 3 views');
   assert.match(wbViewStatus.textContent, /Showing 3 of 12 views/);
-  wbViewCatBtns[0].click();
-  assert.equal(wbViewItems.filter(item => !item.hidden).length, 12, 'All (12) filter must restore all 12 views');
+  assert.equal(filterStatus.textContent, 'Showing 3 links across 1 section.', 'Docs status must reflect active Workbench sub-filter');
 
-  // Reset via All chip, then query for key-trust-blame
-  catBtns[0].click();
-  assert.equal(doc.getElementById('history').hidden, false, 'All filter should restore #history');
+  // Switching #docs-quick-filter while a Workbench pill is active preserves the pill and syncs counters
+  cliBtn.click();
+  assert.equal(doc.getElementById('workbench-views').hidden, true, 'CLI filter should hide #workbench-views');
+  wbBtn.click();
+  assert.equal(doc.getElementById('workbench-views').hidden, false, 'Returning to Workbench should show #workbench-views');
+  assert.equal(proofsCatBtn.getAttribute('aria-pressed'), 'true', 'Workbench pill aria-pressed must persist across category switches');
+  assert.equal(wbViewItems.filter(item => !item.hidden).length, 3, 'Returning to Workbench must preserve active Proofs & Trust filter');
+  assert.equal(wbViewStatus.textContent, 'Showing 3 of 12 views');
+  assert.equal(filterStatus.textContent, 'Showing 3 links across 1 section.');
+
+  // Clicking .docs-workbench-jump under cli resets category to all and reveals #workbench-views
+  cliBtn.click();
+  assert.equal(doc.getElementById('workbench-views').hidden, true);
+  wbJumpLink.click();
+  assert.equal(doc.getElementById('workbench-views').hidden, false, '.docs-workbench-jump under cli must reveal #workbench-views');
+  assert.equal(catBtns[0].getAttribute('aria-pressed'), 'true', '.docs-workbench-jump must reset category pill to All');
+  assert.equal(cliBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(wbViewItems.filter(item => !item.hidden).length, 3, '.docs-workbench-jump must preserve active Workbench pill');
+
+  // Combining #docs-filter-input with #wb-views-filter (matching, empty intersection, and intro match)
   filterInput.value = 'key-trust-blame';
   filterInput.dispatchEvent(new MiniEvent('input'));
   assert.equal(doc.getElementById('workbench-views').hidden, false, 'Query key-trust-blame should show #workbench-views');
   assert.equal(doc.getElementById('git').hidden, true, 'Query key-trust-blame should hide unrelated #git section');
+  assert.equal(wbViewItems.filter(item => !item.hidden).length, 1, 'Proofs + key-trust-blame must intersect to 1 view');
+  assert.equal(wbViewStatus.textContent, 'Showing 1 of 12 views');
+  assert.equal(filterStatus.textContent, 'Showing 1 link across 1 section.');
+
+  changesCatBtn.click();
+  assert.equal(wbViewItems.filter(item => !item.hidden).length, 0, 'Changes + key-trust-blame must produce empty intersection');
+  assert.equal(wbViewStatus.textContent, 'Showing 0 of 12 views', 'Empty intersection must report 0 of 12 views');
+  assert.equal(resetBtn.hidden, false, 'Empty intersection must keep #docs-filter-reset visible');
+  assert.match(filterStatus.textContent, /No matching links for "key-trust-blame"/);
+
+  // Intro-text query must preserve activeWbCat instead of bypassing the active sub-filter pill
+  proofsCatBtn.click();
+  filterInput.value = 'no daemon or server';
+  filterInput.dispatchEvent(new MiniEvent('input'));
+  assert.equal(wbViewItems.filter(item => !item.hidden).length, 3, 'Workbench intro match must preserve active Proofs & Trust pill');
+  assert.equal(wbViewStatus.textContent, 'Showing 3 of 12 views');
+
+  // Clicking .docs-workbench-jump when query hides #workbench-views clears query and reveals #workbench-views
+  filterInput.value = 'pqvcs-sign';
+  filterInput.dispatchEvent(new MiniEvent('input'));
+  assert.equal(doc.getElementById('workbench-views').hidden, true, 'Unrelated query should hide #workbench-views');
+  wbJumpLink.click();
+  assert.equal(filterInput.value, '', '.docs-workbench-jump must clear query when it hides #workbench-views');
+  assert.equal(doc.getElementById('workbench-views').hidden, false, '.docs-workbench-jump must reveal #workbench-views after clearing query');
+
+  // Clicking #docs-filter-reset resets activeCat, activeWbCat, query, aria-pressed, and status text
+  wbBtn.click();
+  resetBtn.click();
+  assert.equal(doc.getElementById('history').hidden, false, 'Reset must restore #history');
+  assert.equal(catBtns[0].getAttribute('aria-pressed'), 'true', 'Reset must press All docs category');
+  assert.equal(wbViewCatBtns[0].getAttribute('aria-pressed'), 'true', 'Reset must press All (12) workbench pill');
+  assert.equal(proofsCatBtn.getAttribute('aria-pressed'), 'false', 'Reset must unpress Proofs & Trust pill');
+  assert.equal(wbViewItems.filter(item => !item.hidden).length, 12, 'Reset must restore all 12 workbench views');
+  assert.equal(wbViewStatus.textContent, '12 views', 'Reset must restore 12 views status text');
+  assert.equal(resetBtn.hidden, true, 'Reset must hide #docs-filter-reset when unfiltered');
 
   // Run all 6 fixture cards and verify default format (--json -> JSON), live status, and format toggling
   for (const [cmdId, expectedDiff, expectedCmd, expectedDefaultFormat] of [

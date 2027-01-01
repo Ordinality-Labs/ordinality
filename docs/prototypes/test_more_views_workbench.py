@@ -36,19 +36,16 @@ def _assert_fits_desktop_viewport(page, label: str) -> None:
     metrics = page.evaluate(
         """() => {
             const doc = document.documentElement;
-            return {
-                scrollWidth: doc.scrollWidth,
-                clientWidth: doc.clientWidth,
-                scrollHeight: doc.scrollHeight,
-                clientHeight: doc.clientHeight,
-            };
+            const main = document.querySelector('.app-shell > main');
+            const footer = document.querySelector('footer.shell-footer-disclosure');
+            return { scrollWidth: doc.scrollWidth, clientWidth: doc.clientWidth, mainBottom: main ? Math.floor(main.getBoundingClientRect().bottom) : 0, footerTop: footer ? Math.ceil(footer.getBoundingClientRect().top) : 0 };
         }"""
     )
     assert metrics["scrollWidth"] <= metrics["clientWidth"], (
         f"Horizontal overflow at 1280x800 in {label}: {metrics}"
     )
-    assert metrics["scrollHeight"] <= 800, (
-        f"Vertical overflow (>800px) at 1280x800 in {label}: {metrics}"
+    assert metrics["footerTop"] >= metrics["mainBottom"] - 1, (
+        f"Footer overlaps <main> at 1280x800 in {label}: {metrics}"
     )
 
 

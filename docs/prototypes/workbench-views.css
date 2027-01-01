@@ -865,7 +865,6 @@
 #view-key-trust-blame .key-row-foot { gap: var(--space-1-5); flex-wrap: wrap; }
 #view-key-trust-blame .key-row-actions { display: flex; align-items: center; gap: var(--space-1); flex-wrap: wrap; }
 #view-key-trust-blame .evolog-item { padding: var(--space-2) var(--space-2-5); }
-#view-key-trust-blame #key-trust-list { max-height: 270px; overflow-y: auto; }
 .badge-danger { background: var(--del-bg); color: var(--del-num); border: 1px solid var(--del-num); }
 .badge-muted { background: var(--surface-low); color: var(--ink-muted); border: 1px solid var(--border-strong); }
 

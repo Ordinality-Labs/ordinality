@@ -68,6 +68,7 @@ from site_audit_css import (
     _extract_media_blocks,
     audit_control_border_contrast_check,
     audit_control_states_completeness,
+    audit_css_layer_order,
     audit_mobile_css,
 )
 from site_audit_links import (
@@ -82,6 +83,7 @@ from site_audit_links import (
     _probe_external_url,
     _strip_markdown_code,
     audit_external_links,
+    audit_workbench_handoff_links,
     extract_worker_external_links,
 )
 from site_audit_worker import audit_build_and_worker
@@ -513,8 +515,10 @@ def run_audit(
         "status_and_honesty": audit_status_and_honesty(site_dir),
         "install_parity": audit_install_parity(site_dir),
         "docs_links": audit_docs_links(site_dir, summary_md),
+        "workbench_handoff_links": audit_workbench_handoff_links(site_dir, repo_root),
         "pricing_parity": audit_pricing_parity(site_dir),
         "mobile_css": audit_mobile_css(site_dir),
+        "css_layer_order": audit_css_layer_order(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
         "try_fixtures": audit_try_fixtures(site_dir),
         "appliance_cli_parity": audit_portal_appliance_cli(site_dir, repo_root),
