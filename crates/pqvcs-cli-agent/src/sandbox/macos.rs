@@ -213,6 +213,7 @@ pub(crate) fn spawn(
     config: &SandboxConfig,
     backend: super::SandboxBackend,
     allowlist_proxy: Option<super::proxy::AllowlistProxy>,
+    redirect_stdout_to_stderr: bool,
 ) -> Result<super::SandboxedChild, crate::error::CliError> {
     use std::os::unix::process::CommandExt as _;
     use std::process::Command;
@@ -229,6 +230,11 @@ pub(crate) fn spawn(
         .args(operands);
     if let Some(dir) = child_dir {
         cmd.current_dir(dir);
+    }
+    if redirect_stdout_to_stderr {
+        cmd.stdout(
+            super::stderr_stdio().map_err(|e| crate::error::CliError::io(Path::new(program), e))?,
+        );
     }
     super::env::apply_sandboxed_env(
         &mut cmd,
