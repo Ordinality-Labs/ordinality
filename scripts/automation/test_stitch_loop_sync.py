@@ -922,12 +922,10 @@ class StitchLoopSyncTest(unittest.TestCase):
         self.assertGreaterEqual(len(stitch_modules), 9)
         for path in [SCRIPT_PATH, *stitch_modules]:
             line_count = len(path.read_text(encoding="utf-8").splitlines())
-            self.assertLessEqual(
-                line_count,
-                800,
-                f"{path.relative_to(ROOT)} has {line_count} lines (ceiling: 800)",
-            )
+            self.assertLessEqual(line_count, 800, f"{path.relative_to(ROOT)} has {line_count} lines (ceiling: 800)")
 
+
+from scripts.automation.stitch_loop_sync_ancestor_test import StitchLoopSyncAncestorParityTest  # noqa: E402,F401
 
 if __name__ == "__main__":
     unittest.main()
