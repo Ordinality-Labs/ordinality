@@ -448,7 +448,7 @@
     if ((viewName === 'pr-workbench' || viewName === 'git-bridge') && window.OrdWorkbenchLoader) {
       var prToken = ++viewSwitchToken;
       var prChunks = coreHelpers.prependCoreLazyChunks(window.OrdPrWorkbench ? [] : ['pr-workbench'], shellBus);
-      var prStyles = viewName === 'pr-workbench' ? ['pr-workbench'] : [];
+      var prStyles = viewName === 'pr-workbench' ? ['workbench-views', 'pr-workbench'] : [];
       coreHelpers.loadChunkWithRecovery(prChunks, { styles: prStyles, errorKey: 'pr-workbench', label: viewName === 'pr-workbench' ? 'Pull Requests workbench' : 'Git Bridge PR tools', isStale: function () { return prToken !== viewSwitchToken; }, container: function () { return document.querySelector('#view-' + viewName + ' .workbench-container') || document.getElementById('view-' + viewName); }, onLoaded: function () { if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.setRepository === 'function') window.OrdPrWorkbench.setRepository(state.repoId, { silent: true, workspaceName: state.activeWorkspaceName || 'default' }); if (prToken === viewSwitchToken && state.activeView === 'pr-workbench' && window.OrdPrWorkbench && window.OrdPrWorkbench.render) window.OrdPrWorkbench.render(); if (prToken === viewSwitchToken && state.activeView === 'git-bridge') renderGitBridge(); }, onRetry: function () { switchView(viewName, false, { silent: true }); } });
     } else { viewSwitchToken += 1; }
     renderViewByName(viewName);
