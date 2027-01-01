@@ -362,8 +362,8 @@ pub(crate) fn build_windows_command_line_utf16(
     Ok(cmdline)
 }
 
-/// Builds a NUL-terminated UTF-16 `cmd.exe /D /C "<batch> <args...>"` command
-/// line for launching `.bat`/`.cmd` shims under `CreateProcessW`.
+/// Builds a NUL-terminated UTF-16 `cmd.exe /D /S /C "<batch> <args...>"`
+/// command line for launching `.bat`/`.cmd` shims under `CreateProcessW`.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn build_windows_batch_command_line_utf16(
     comspec: &[u16],
@@ -375,8 +375,9 @@ pub(crate) fn build_windows_batch_command_line_utf16(
         inner.pop();
     }
     let d_flag: Vec<u16> = "/D".encode_utf16().collect();
+    let s_flag: Vec<u16> = "/S".encode_utf16().collect();
     let c_flag: Vec<u16> = "/C".encode_utf16().collect();
-    let mut cmdline = build_windows_command_line_utf16(comspec, &[d_flag, c_flag])?;
+    let mut cmdline = build_windows_command_line_utf16(comspec, &[d_flag, s_flag, c_flag])?;
     if cmdline.last() == Some(&0) {
         cmdline.pop();
     }

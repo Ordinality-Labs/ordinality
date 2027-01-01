@@ -19,7 +19,7 @@ fn windows_batch_command_line_wraps_inner_command_for_cmd_c() {
     .unwrap();
     assert_eq!(
         decode(&cmd),
-        r#"C:\Windows\System32\cmd.exe /D /C ""C:\Users\runner\shim bin\ord-agent-shim.cmd" alpha "beta gamma"""#
+        r#"C:\Windows\System32\cmd.exe /D /S /C ""C:\Users\runner\shim bin\ord-agent-shim.cmd" alpha "beta gamma"""#
     );
 }
 

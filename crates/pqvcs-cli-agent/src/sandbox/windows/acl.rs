@@ -176,6 +176,14 @@ fn acl_object_path(path: &Path) -> std::borrow::Cow<'_, OsStr> {
     std::borrow::Cow::Borrowed(raw)
 }
 
+/// Canonicalizes `path` to resolve 8.3 short names (e.g. `RUNNER~1`) and
+/// strips any short `\\?\` verbatim prefix so Win32 tools such as `cmd.exe`
+/// do not need parent-directory enumeration inside AppContainer.
+pub(super) fn canonical_win32_path(path: &Path) -> PathBuf {
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    PathBuf::from(acl_object_path(&canonical).into_owned())
+}
+
 /// Merges or revokes an explicit ACE for `sid` on `path` while preserving all
 /// existing explicit and inherited DACL entries.
 pub(super) fn apply_appcontainer_acl(path: &Path, sid: &Sid, mode: AclMode) -> io::Result<()> {

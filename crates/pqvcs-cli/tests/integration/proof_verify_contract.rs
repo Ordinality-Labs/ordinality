@@ -237,27 +237,20 @@ fn proof_create_json_emits_refusal_json_for_warrant_window_and_delegation_failur
     // Start an agent run that prints its env and leaves an active delegation.
     let env_file = ord.dir().join("agent-env.txt");
     #[cfg(windows)]
-    let agent = {
-        let cmd_script = format!(
-            "echo %ORD_AGENT_RUN%> \"{}\" & echo %ORD_AGENT_KEY%>> \"{}\"",
-            env_file.display(),
-            env_file.display(),
-        );
-        ord.run([
-            "agent",
-            "--name",
-            "warrant-test",
-            "--hours",
-            "1",
-            "--allow-write",
-            ord.dir().to_str().unwrap(),
-            "--",
-            "cmd",
-            "/D",
-            "/C",
-            &cmd_script,
-        ])
-    };
+    let agent = ord.run([
+        "agent",
+        "--name",
+        "warrant-test",
+        "--hours",
+        "1",
+        "--allow-write",
+        ord.dir().to_str().unwrap(),
+        "--",
+        "cmd",
+        "/D",
+        "/C",
+        r"echo %ORD_AGENT_RUN%> ..\agent-env.txt & echo %ORD_AGENT_KEY%>> ..\agent-env.txt",
+    ]);
     #[cfg(not(windows))]
     let agent = {
         let script = format!(

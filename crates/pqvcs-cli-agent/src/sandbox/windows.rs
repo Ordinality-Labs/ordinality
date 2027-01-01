@@ -54,8 +54,8 @@ mod acl;
 pub(crate) mod test_support;
 
 use self::acl::{
-    apply_appcontainer_acl, create_appcontainer_sid, is_under_system_root, network_capability_sids,
-    path_within_any, to_wide_nul, to_wide_units, AclMode, LocalBuf, Sid,
+    apply_appcontainer_acl, canonical_win32_path, create_appcontainer_sid, is_under_system_root,
+    network_capability_sids, path_within_any, to_wide_nul, to_wide_units, AclMode, LocalBuf, Sid,
 };
 
 /// `SE_GROUP_ENABLED` from `winnt.h` for `SID_AND_ATTRIBUTES.Attributes`.
@@ -426,7 +426,8 @@ fn prepare_windows_launch(
             .filter(|p| p.is_file())
             .or_else(|| crate::executable::find_on_path(OsStr::new("cmd.exe")))
             .unwrap_or_else(|| PathBuf::from(r"C:\Windows\System32\cmd.exe"));
-        let exe_units = to_wide_units(&exe_os)?;
+        let batch_path = canonical_win32_path(&exe_path);
+        let exe_units = to_wide_units(batch_path.as_os_str())?;
         let mut batch_args = Vec::new();
         for arg in cmd.get_args() {
             batch_args.push(to_wide_units(arg)?);
@@ -513,7 +514,10 @@ fn spawn_in_appcontainer(
     startup_ex.lpAttributeList = attr_list.as_ptr();
 
     let cwd_wide = child_dir
-        .map(|dir| to_wide_nul(dir.as_os_str()))
+        .map(|dir| {
+            let resolved = canonical_win32_path(dir);
+            to_wide_nul(resolved.as_os_str())
+        })
         .transpose()?;
     let mut pi: PROCESS_INFORMATION = unsafe { mem::zeroed() };
     let flags = EXTENDED_STARTUPINFO_PRESENT
@@ -708,22 +712,24 @@ pub(crate) fn spawn(
 
     // Best-effort read/execute ACL on user-owned child executables and batch
     // shims outside `%SystemRoot%` (e.g. test binaries, `.cmd` shims, or
-    // user-installed CLI tools), plus their containing directory when outside
-    // `allowed_paths`, unless the path is explicitly denied. System binaries
-    // under `C:\Windows\System32` already grant `ALL APPLICATION PACKAGES` RX.
+    // user-installed CLI tools), plus their containing directory when not
+    // already directly granted, unless the path is explicitly denied. System
+    // binaries under `C:\Windows\System32` already grant `ALL APPLICATION PACKAGES` RX.
     for exe_path in &launch.exec_paths {
         if is_under_system_root(exe_path) || path_within_any(exe_path, &deny_targets) {
             continue;
         }
-        if !path_within_any(exe_path, &allowed_paths)
-            && apply_appcontainer_acl(exe_path, &appcontainer_sid, AclMode::GrantReadExecute)
-                .is_ok()
+        let canon_exe = canonical_win32_path(exe_path);
+        if apply_appcontainer_acl(&canon_exe, &appcontainer_sid, AclMode::GrantReadExecute).is_ok()
         {
-            guard.record_acl_path(exe_path);
+            guard.record_acl_path(&canon_exe);
         }
-        if let Some(parent) = exe_path.parent()
+        if let Some(parent) = canon_exe.parent()
             && !is_under_system_root(parent)
-            && !path_within_any(parent, &allowed_paths)
+            && !guard
+                .acl_paths
+                .iter()
+                .any(|p| canonical_win32_path(p) == parent)
             && !path_within_any(parent, &deny_targets)
             && apply_appcontainer_acl(parent, &appcontainer_sid, AclMode::GrantReadExecute).is_ok()
         {
