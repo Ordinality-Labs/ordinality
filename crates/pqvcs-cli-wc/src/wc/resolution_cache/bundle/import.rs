@@ -186,36 +186,34 @@ pub fn import_bundle(
     // Determine which verified objects need to be staged into the local store
     // for the entries that will actually be written.
     let needed_ids = collect_needed_bundle_objects(&to_write, &verified_objects, store)?;
-    let mut objects_to_stage: Vec<&PreparedObject> = Vec::new();
+    let mut objects_to_stage: Vec<PreparedObject> = Vec::new();
     for id_str in &needed_ids {
-        if let Some((prepared, _)) = verified_objects.get(id_str)
+        if let Some((prepared, _)) = verified_objects.remove(id_str)
             && !store.contains(prepared.id())?
         {
             objects_to_stage.push(prepared);
         }
     }
+    let objects_staged = objects_to_stage.len();
 
     if !options.dry_run {
-        // 5. Stage verified objects into the local ObjectStore via ObjectStore::put.
-        for prepared in &objects_to_stage {
-            let stored_id = store.put(prepared.as_bytes())?;
-            if &stored_id != prepared.id() {
-                return Err(CliError::Resolve(format!(
-                    "object store returned unexpected id '{}' for '{}'",
-                    stored_id.render(),
-                    prepared.id().render()
-                )));
+        // 5. Stage verified objects into the local ObjectStore in a single batch.
+        if !objects_to_stage.is_empty() {
+            let expected_ids: Vec<ObjectId> =
+                objects_to_stage.iter().map(|p| p.id().clone()).collect();
+            if let Some(batch) = store.begin_write_batch() {
+                let stored_ids = batch.put_prepared_batch(objects_to_stage)?;
+                verify_staged_ids(&stored_ids, &expected_ids)?;
+                batch.finish()?;
+            } else {
+                let stored_ids = store.put_prepared_batch(objects_to_stage)?;
+                verify_staged_ids(&stored_ids, &expected_ids)?;
             }
         }
 
         // 6. Write validated .cache files atomically into `.ord/resolution-cache/`.
-        for entry in &to_write {
-            cache.write_entry(
-                &entry.key,
-                entry.created_at,
-                &entry.resolution,
-                entry.path_hint.as_deref(),
-            )?;
+        if !to_write.is_empty() {
+            cache.write_entries_batch(&to_write)?;
         }
     }
 
@@ -226,8 +224,28 @@ pub fn import_bundle(
         overwritten,
         skipped,
         expired,
-        objects_staged: objects_to_stage.len(),
+        objects_staged,
     })
+}
+
+fn verify_staged_ids(stored_ids: &[ObjectId], expected_ids: &[ObjectId]) -> Result<(), CliError> {
+    if stored_ids.len() != expected_ids.len() {
+        return Err(CliError::Resolve(format!(
+            "object store returned {} object ids for {} staged objects",
+            stored_ids.len(),
+            expected_ids.len()
+        )));
+    }
+    for (stored_id, expected_id) in stored_ids.iter().zip(expected_ids.iter()) {
+        if stored_id != expected_id {
+            return Err(CliError::Resolve(format!(
+                "object store returned unexpected id '{}' for '{}'",
+                stored_id.render(),
+                expected_id.render()
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn read_bounded_bundle(path: &Path) -> Result<Vec<u8>, CliError> {
@@ -484,25 +502,56 @@ fn verify_entry_closure(
                 EntryKind::File | EntryKind::Executable | EntryKind::Symlink,
                 InspectedObject::FileManifest(manifest),
             ) => {
+                let mut local_chunk_ids: Vec<&ObjectId> = Vec::new();
+                let mut local_chunk_keys: Vec<String> = Vec::new();
+                let mut seen_local: BTreeSet<String> = BTreeSet::new();
+                for (chunk_id, _) in &manifest.chunks {
+                    let chunk_id_str = chunk_id.render();
+                    if !bundle_objects.contains_key(&chunk_id_str)
+                        && seen_local.insert(chunk_id_str.clone())
+                    {
+                        local_chunk_ids.push(chunk_id);
+                        local_chunk_keys.push(chunk_id_str);
+                    }
+                }
+
+                let mut local_chunks: BTreeMap<String, InspectedObject> = BTreeMap::new();
+                if !local_chunk_ids.is_empty() {
+                    let fetched = match store.get_batch(&local_chunk_ids) {
+                        Ok(bytes_list) => bytes_list,
+                        Err(KernelError::NotFound(missing_id)) => {
+                            return Err(CliError::Resolve(format!(
+                                "manifest '{id_str}' references missing chunk '{}'",
+                                missing_id.render()
+                            )));
+                        }
+                        Err(err) => return Err(CliError::from(err)),
+                    };
+                    if fetched.len() != local_chunk_keys.len() {
+                        return Err(CliError::Resolve(format!(
+                            "object store returned {} chunks for {} requested chunks in manifest '{id_str}'",
+                            fetched.len(),
+                            local_chunk_keys.len()
+                        )));
+                    }
+                    for (chunk_id_str, local_bytes) in local_chunk_keys.into_iter().zip(fetched) {
+                        let inspected_chunk =
+                            inspect_object(&local_bytes).map_err(KernelError::from)?;
+                        local_chunks.insert(chunk_id_str, inspected_chunk);
+                    }
+                }
+
                 for (chunk_id, expected_len) in &manifest.chunks {
                     let chunk_id_str = chunk_id.render();
-                    let chunk_insp_owned;
                     let chunk_insp: &InspectedObject =
                         if let Some((_, insp)) = bundle_objects.get(&chunk_id_str) {
                             insp
+                        } else if let Some(insp) = local_chunks.get(&chunk_id_str) {
+                            insp
                         } else {
-                            let local_bytes = match store.get(chunk_id) {
-                                Ok(b) => b,
-                                Err(KernelError::NotFound(_)) => {
-                                    return Err(CliError::Resolve(format!(
-                                    "manifest '{id_str}' references missing chunk '{chunk_id_str}'"
-                                )));
-                                }
-                                Err(err) => return Err(CliError::from(err)),
-                            };
-                            chunk_insp_owned =
-                                inspect_object(&local_bytes).map_err(KernelError::from)?;
-                            &chunk_insp_owned
+                            return Err(CliError::Resolve(format!(
+                                "manifest '{id_str}' references missing chunk '{chunk_id_str}'"
+                            )));
                         };
                     match chunk_insp {
                         InspectedObject::Chunk { len } if len == expected_len => {}
