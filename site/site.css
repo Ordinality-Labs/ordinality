@@ -28,7 +28,7 @@ a { color: inherit; text-decoration: none }
 button, input { font: inherit; color: inherit }
 button { border: 0; padding: 0; cursor: pointer; background: none }
 :focus-visible { outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--cobalt)); outline-offset: var(--focus-ring-offset, 2px) }
-[hidden], html:not(.js) .js-only { display: none !important }
+[hidden], html:not(.js) .js-only, html:not(.js) .copy { display: none !important }
 .sr-only {
   position: absolute;
   width: 1px;

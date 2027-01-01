@@ -33,21 +33,21 @@
           <button type="button" data-cmd="who" data-example="ord who charts/Sales.tsx" data-note="See who signed each revision of the sales chart.">who</button>
           <button type="button" data-cmd="verify" data-example="ord verify" data-note="Check signed repository history on this machine, without a server.">verify</button>
         </div>
-        <div>
+        <div hidden>
           <button type="button" data-cmd="agent" data-example="ord agent --name agent --scope &quot;charts/**&quot; -- ./update-chart" data-note="Run your coding agent under path-scoped guardrails. Ordinality records its work under this run and refuses out-of-scope edits.">agent</button>
           <button type="button" data-cmd="agent-list" data-example="ord agent list" data-note="Find recorded runs and their IDs. Choose a unique run ID prefix for inspection or undo.">agent list</button>
           <button type="button" data-cmd="agent-show" data-example="ord agent show 8f2a" data-note="Inspect one run and the paths it changed. Substitute your actual run ID prefix for 8f2a.">agent show</button>
           <button type="button" data-cmd="undo" data-example="ord undo --run 8f2a --dry-run" data-note="Preview a selective undo without writing. Remove --dry-run and confirm to apply the plan.">undo</button>
           <button type="button" data-cmd="resolve" data-example="ord resolve --list" data-note="List conflicted paths and their sides before choosing a version or resolving the conflict manually.">resolve</button>
         </div>
-        <div>
+        <div hidden>
           <button type="button" data-cmd="proof-verify" data-example="ord proof verify change.ocp --trust-anchors signers --evaluation-time 1768478400000 --json" data-note="Check the signatures and permissions in a proof against copied public signer keys.">proof verify</button>
           <button type="button" data-cmd="proof-warrant" data-example="ord proof warrant --help" data-note="From outside the active agent run, use the delegating device to authorize it. Pass --run with an unambiguous hex prefix (or --latest) and an --output path.">proof warrant</button>
           <button type="button" data-cmd="proof-create" data-example="ord proof create --warrant allowed.acw --output change.ocp --json" data-note="Inside the matching agent run, submit the change with its device-signed warrant. An accepted change produces a proof bundle.">proof create</button>
           <button type="button" data-cmd="proof-show" data-example="ord proof show change.ocp" data-note="See what the proof contains. Use proof verify to check the evidence.">proof show</button>
           <button type="button" data-cmd="proof-protect" data-example="ord proof protect --help" data-note="Review the local evidence and options required to compose a protected proof.">proof protect</button>
         </div>
-        <div>
+        <div hidden>
           <button type="button" data-cmd="init-no-git" data-example="ord init --no-git" data-note="Standalone option: start an Ordinality repository without Git colocation.">init --no-git</button>
           <button type="button" data-cmd="config" data-example="ord config list" data-note="Read the configuration keys and values for this repository.">config</button>
           <button type="button" data-cmd="version" data-example="ord version --json" data-note="Identify the executable. Check that the product field says Ordinality.">version</button>
@@ -65,7 +65,7 @@
           <span class="example-hint" aria-hidden="true">Enter to run</span>
         </div>
         <div class="example-bar-actions">
-          <button type="button" class="copy" data-copy-target="example" data-copy-status="example-copy-status" aria-label="Copy example command" hidden>Copy</button>
+          <button type="button" class="copy" data-copy-target="example" data-copy-status="example-copy-status" aria-label="Copy example command">Copy</button>
           <button type="button" class="sandbox-btn primary run-cmd-btn" id="run-cmd-btn">Run command</button>
           <button type="button" class="sandbox-btn outline run-cmd-btn" id="reset-sandbox-btn">Reset sandbox</button>
           <a class="sandbox-open-link" id="family-workbench-link" href="/workbench/#working-copy">Open Working Copy in Workbench <span aria-hidden="true">&#8599;</span></a>
@@ -81,7 +81,7 @@
             <span class="micro">Working-copy status &amp; diff</span>
             <div class="try-output-actions">
               <span class="try-status-pill is-ok" id="cmd-status-pill">{{try_init_status}}</span>
-              <button type="button" class="copy" data-copy-target="cmd-diff-output" aria-label="Copy working-copy status and diff output" hidden>Copy</button>
+              <button type="button" class="copy" data-copy-target="cmd-diff-output" aria-label="Copy working-copy status and diff output">Copy</button>
             </div>
           </div>
           <pre><code id="cmd-diff-output">{{try_init_diff}}</code></pre>
@@ -92,7 +92,7 @@
             <span class="micro">ordinality.cli.v1 JSON output</span>
             <div class="try-output-actions">
               <span class="try-status-pill is-ok" id="cmd-json-pill">{{try_init_json_pill}}</span>
-              <button type="button" class="copy" data-copy-target="cmd-json-output" aria-label="Copy JSON output" hidden>Copy</button>
+              <button type="button" class="copy" data-copy-target="cmd-json-output" aria-label="Copy JSON output">Copy</button>
             </div>
           </div>
           <pre><code id="cmd-json-output">{{try_init_json}}</code></pre>
