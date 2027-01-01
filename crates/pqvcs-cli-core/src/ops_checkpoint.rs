@@ -570,6 +570,9 @@ impl OpIndex {
                 let has_tail_undo = tail_ops
                     .iter()
                     .any(|tail| tail.indexed.op_type == op_type::UNDO);
+                let has_tail_run_start = tail_ops
+                    .iter()
+                    .any(|tail| tail.indexed.op_type == op_type::RUN_START);
                 let has_rescue_ops = header.rescue_count > 0
                     || tail_ops
                         .iter()
@@ -603,6 +606,7 @@ impl OpIndex {
                             tail_frames,
                             tail_ops,
                             has_tail_undo,
+                            has_tail_run_start,
                             has_rescue_ops,
                             current_view,
                             last_git_sync,

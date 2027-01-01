@@ -86,6 +86,10 @@ pub trait BridgeContextGitExt {
     /// parsed [`BridgeConfig`] when valid) for this invocation.
     fn is_colocated(&mut self, repo: &Repo) -> bool;
 
+    /// Seeds the cached colocation probe as non-colocated when the caller has
+    /// already verified that `.ord/git/config` is absent in this invocation.
+    fn seed_not_colocated(&mut self);
+
     /// Reads `.ord/git/config`, reusing the cached [`BridgeConfig`] when
     /// already loaded in this invocation.
     fn bridge_config(&mut self, repo: &Repo) -> Result<Option<BridgeConfig>, CliError>;
@@ -189,6 +193,12 @@ impl BridgeContextGitExt for BridgeContext {
         };
         state.probes.colocated = Some(colocated);
         colocated
+    }
+
+    fn seed_not_colocated(&mut self) {
+        let state = state_mut(self);
+        state.probes.colocated = Some(false);
+        state.probes.bridge_config = Some(None);
     }
 
     fn bridge_config(&mut self, repo: &Repo) -> Result<Option<BridgeConfig>, CliError> {
