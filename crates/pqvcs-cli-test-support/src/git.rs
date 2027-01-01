@@ -71,13 +71,15 @@ pub fn isolate_git(command: &mut Command, ord: &OrdHarness) {
 
 mod config_cache;
 mod disk_cache;
+#[cfg(not(windows))]
+mod hooks;
 mod probe;
 mod remote;
 mod template_cache;
 mod version;
 
 pub use crate::git_in_process::{
-    init_default_in_process, isolate_git_env, read_loose_objects_in_process,
+    init_default_in_process, isolate_git_env, read_git_local_config, read_loose_objects_in_process,
     read_refs_in_process_or_git, run_agent_in_process, save_in_process, save_message_in_process,
     status_in_process, status_output_in_process, try_git_sync_with_git_shim_in_process,
     try_save_with_git_shim_in_process, try_status_with_git_shim_in_process, undo_in_process,
@@ -87,16 +89,17 @@ pub use config_cache::{
     rebase_config_cache, rebase_config_cache_paths, rebase_config_cache_paths_with,
 };
 pub use disk_cache::{colocated_repo, colocated_with_save_repo, DISABLE_TEMPLATE_CACHE_ENV};
+#[cfg(not(windows))]
+pub use hooks::{colocated_hooks_saved, colocated_hooks_unborn};
 pub use probe::GitProbe;
 pub use remote::{
     bare_remote_with_seed, cloned_bare_remote_with_seed, colocated_with_backend,
     colocated_with_bare_origin, colocated_with_bare_remote, colocated_with_remote,
     colocated_with_three_branch_stack_bare_origin, colocated_with_two_branch_stack_bare_origin,
+    colocated_with_untracked_bare_origin, colocated_with_untracked_bare_origin_alpha_beta,
     copy_cached_ssh_signing_fixture, diverged_cloned_bare_remote_with_seed, git_in_dir,
     promisor_sparse_remote, rewrite_origin_url,
 };
-#[cfg(not(windows))]
-pub use remote::{colocated_hooks_saved, colocated_hooks_unborn};
 pub use template_cache::SharedTemplateCache;
 pub(crate) use version::git_version_text;
 pub use version::{git_executable, git_version, verify_git_version};
