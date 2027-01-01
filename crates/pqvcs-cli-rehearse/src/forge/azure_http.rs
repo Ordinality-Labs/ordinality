@@ -11,16 +11,19 @@ use crate::forge::azure_api::{
 use crate::forge::azure_parse::{
     extract_build_id_from_url, parse_az_build_log_content, parse_az_iteration_changes_to_diff,
     parse_az_latest_build_log_id, parse_az_latest_iteration_id, parse_az_pr_list_json,
-    parse_az_pr_statuses_json, parse_az_pr_view_json, parse_az_reviews,
+    parse_az_pr_statuses_json, parse_az_pr_view_json, parse_az_reviewers_json,
+    parse_az_threads_json,
 };
 use crate::forge::http::{
-    api_base_override, git_checkout_head_branch, json_escape, url_encode, ForgeHttpClient,
+    api_base_override, git_checkout_head_branch, json_escape, set_query_param, url_encode,
+    ForgeHttpClient, MAX_LIST_LIMIT, MAX_PAGINATION_PAGES,
 };
+use crate::forge::http_paginate::extract_continuation_token;
 use crate::forge::{
-    require_capability, validate_branch_name, validate_line_number, validate_list_state,
-    validate_pr_number, validate_review_path, validate_thread_id, ChangeRequestSummary,
-    ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest, EditChangeRequest,
-    ForgeKind, ForgeStatus, ForgeTarget, ListChangeRequestFilters, MergeMethod,
+    derive_decision_from_reviews, require_capability, validate_branch_name, validate_line_number,
+    validate_list_state, validate_pr_number, validate_review_path, validate_thread_id,
+    ChangeRequestSummary, ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest,
+    EditChangeRequest, ForgeKind, ForgeStatus, ForgeTarget, ListChangeRequestFilters, MergeMethod,
     MergeRequestOptions, ReadyChangeRequest, ReopenChangeRequest, ResolveThreadRequest,
     ReviewAction, ReviewFeedback, ReviewRequest, ThreadReplyRequest,
 };
@@ -62,31 +65,55 @@ pub(crate) fn list(
         "merged" => "completed",
         _ => "all",
     };
-    let mut url =
-        format!("{base}/pullrequests?searchCriteria.status={status}&$top={limit}&{API_VER}");
+    let page_size = limit.clamp(1, 100);
+    let mut base_url =
+        format!("{base}/pullrequests?searchCriteria.status={status}&$top={page_size}&{API_VER}");
     if let Some(base_ref) = filters.base.as_deref() {
-        url.push_str(&format!(
+        base_url.push_str(&format!(
             "&searchCriteria.targetRefName={}",
             url_encode(&format!("refs/heads/{base_ref}"))
         ));
     }
     if let Some(head_ref) = filters.head.as_deref() {
-        url.push_str(&format!(
+        base_url.push_str(&format!(
             "&searchCriteria.sourceRefName={}",
             url_encode(&format!("refs/heads/{head_ref}"))
         ));
     }
-    let resp = ForgeHttpClient.request(
-        "GET",
-        &url,
-        Some(auth),
-        None,
-        None,
-        Some("application/json"),
-        &[],
-    )?;
-    resp.ensure_success("azure-devops")?;
-    let mut items = parse_az_pr_list_json(&resp.body)?;
+    let mut items = Vec::new();
+    let mut next_url = Some(base_url.clone());
+    let mut pages = 0usize;
+    while let Some(page_url) = next_url.take() {
+        if pages >= MAX_PAGINATION_PAGES || items.len() >= limit {
+            break;
+        }
+        pages = pages.saturating_add(1);
+        let resp = ForgeHttpClient.request(
+            "GET",
+            &page_url,
+            Some(auth),
+            None,
+            None,
+            Some("application/json"),
+            &[],
+        )?;
+        resp.ensure_success("azure-devops")?;
+        let page_items = parse_az_pr_list_json(&resp.body)?;
+        let page_len = page_items.len();
+        items.extend(page_items);
+        if items.len() >= limit || page_len == 0 {
+            break;
+        }
+        if let Some(token) = extract_continuation_token(&resp.headers) {
+            next_url = Some(set_query_param(&page_url, "continuationToken", &token));
+        } else if page_len >= page_size {
+            next_url = Some(set_query_param(
+                &base_url,
+                "$skip",
+                &items.len().to_string(),
+            ));
+        }
+    }
     items.truncate(limit);
     Ok(items)
 }
@@ -164,17 +191,33 @@ pub(crate) fn checks(
     target.validate()?;
     validate_pr_number(number)?;
     let base = repo_api_base(target)?;
-    let resp = ForgeHttpClient.request(
-        "GET",
-        &format!("{base}/pullrequests/{number}/statuses?{API_VER}"),
-        Some(auth),
-        None,
-        None,
-        Some("application/json"),
-        &[],
-    )?;
-    resp.ensure_success("azure-devops")?;
-    let mut checks = parse_az_pr_statuses_json(&resp.body)?;
+    let mut checks = Vec::new();
+    let mut next_url = Some(format!("{base}/pullrequests/{number}/statuses?{API_VER}"));
+    let mut pages = 0usize;
+    while let Some(page_url) = next_url.take() {
+        if pages >= MAX_PAGINATION_PAGES || checks.len() >= MAX_LIST_LIMIT {
+            break;
+        }
+        pages = pages.saturating_add(1);
+        let resp = ForgeHttpClient.request(
+            "GET",
+            &page_url,
+            Some(auth),
+            None,
+            None,
+            Some("application/json"),
+            &[],
+        )?;
+        resp.ensure_success("azure-devops")?;
+        checks.extend(parse_az_pr_statuses_json(&resp.body)?);
+        if checks.len() >= MAX_LIST_LIMIT {
+            break;
+        }
+        if let Some(token) = extract_continuation_token(&resp.headers) {
+            next_url = Some(set_query_param(&page_url, "continuationToken", &token));
+        }
+    }
+    checks.truncate(MAX_LIST_LIMIT);
     if required_only {
         checks.retain(|c| c.required == Some(true));
     }
@@ -435,31 +478,78 @@ pub(crate) fn reviews(
     target.validate()?;
     validate_pr_number(number)?;
     let base = repo_api_base(target)?;
-    let rev_resp = ForgeHttpClient.request(
-        "GET",
-        &format!("{base}/pullrequests/{number}/reviewers?{API_VER}"),
-        Some(auth),
-        None,
-        None,
-        Some("application/json"),
-        &[],
-    )?;
-    let reviewers_json = if rev_resp.is_success() {
-        rev_resp.body
-    } else {
-        "[]".to_owned()
-    };
-    let threads_resp = ForgeHttpClient.request(
-        "GET",
-        &format!("{base}/pullrequests/{number}/threads?{API_VER}"),
-        Some(auth),
-        None,
-        None,
-        Some("application/json"),
-        &[],
-    )?;
-    threads_resp.ensure_success("azure-devops")?;
-    parse_az_reviews(&reviewers_json, &threads_resp.body)
+    let mut reviews = Vec::new();
+    let mut decision: Option<String> = None;
+    let mut next_rev_url = Some(format!("{base}/pullrequests/{number}/reviewers?{API_VER}"));
+    let mut rev_pages = 0usize;
+    while let Some(page_url) = next_rev_url.take() {
+        if rev_pages >= MAX_PAGINATION_PAGES || reviews.len() >= MAX_LIST_LIMIT {
+            break;
+        }
+        rev_pages = rev_pages.saturating_add(1);
+        let rev_resp = ForgeHttpClient.request(
+            "GET",
+            &page_url,
+            Some(auth),
+            None,
+            None,
+            Some("application/json"),
+            &[],
+        )?;
+        if !rev_resp.is_success() {
+            break;
+        }
+        let (page_decision, page_reviews) = parse_az_reviewers_json(&rev_resp.body)?;
+        if decision.is_none() {
+            decision = page_decision;
+        }
+        reviews.extend(page_reviews);
+        if let Some(token) = extract_continuation_token(&rev_resp.headers) {
+            next_rev_url = Some(set_query_param(&page_url, "continuationToken", &token));
+        }
+    }
+    reviews.truncate(MAX_LIST_LIMIT);
+    let review_decision = derive_decision_from_reviews(&reviews).or(decision);
+
+    let mut comments = Vec::new();
+    let mut threads = Vec::new();
+    let mut next_thread_url = Some(format!("{base}/pullrequests/{number}/threads?{API_VER}"));
+    let mut thread_pages = 0usize;
+    while let Some(page_url) = next_thread_url.take() {
+        if thread_pages >= MAX_PAGINATION_PAGES
+            || comments.len().saturating_add(threads.len()) >= MAX_LIST_LIMIT
+        {
+            break;
+        }
+        thread_pages = thread_pages.saturating_add(1);
+        let threads_resp = ForgeHttpClient.request(
+            "GET",
+            &page_url,
+            Some(auth),
+            None,
+            None,
+            Some("application/json"),
+            &[],
+        )?;
+        threads_resp.ensure_success("azure-devops")?;
+        let (page_comments, page_threads) = parse_az_threads_json(&threads_resp.body)?;
+        comments.extend(page_comments);
+        threads.extend(page_threads);
+        if let Some(token) = extract_continuation_token(&threads_resp.headers) {
+            next_thread_url = Some(set_query_param(&page_url, "continuationToken", &token));
+        }
+    }
+    threads.sort_by(|a, b| {
+        a.path
+            .cmp(&b.path)
+            .then_with(|| a.line.unwrap_or(0).cmp(&b.line.unwrap_or(0)))
+    });
+    Ok(ReviewFeedback {
+        review_decision,
+        reviews,
+        comments,
+        threads,
+    })
 }
 
 pub(crate) fn reply_thread(
