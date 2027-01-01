@@ -8,7 +8,6 @@ use std::io::Write;
 use pqvcs_cli_engine::wc::scan::{self, Warning};
 use pqvcs_cli_git::git::remotes::{observe_branch_upstream, BranchUpstream};
 use pqvcs_cli_git::BridgeContextGitExt;
-use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::git::{GitId, HeadState};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, View};
@@ -63,76 +62,24 @@ pub fn status_to_writer(
 fn status_with_output(
     args: &StatusArgs,
     ctx: &RunContext,
-    mut emit: impl FnMut(&StatusReport) -> Result<(), CliError>,
+    emit: impl FnMut(&StatusReport) -> Result<(), CliError>,
 ) -> Result<(), CliError> {
-    let _git_guard = ctx.scope_git_executable();
-    if args.no_snapshot {
-        return snapshot::status_read_only(ctx, emit);
-    }
-    let Some(repo) = snapshot::try_status_read_only_or_open_write(ctx, &mut emit)? else {
-        return Ok(());
-    };
+    snapshot::status_with_output_and_hook(args, ctx, emit, || {})
+}
 
-    let is_json = ctx.is_json();
-    let (mut idx, open_report) = OpIndex::open(&repo)?;
-    let mut warnings = Vec::new();
-    if open_report.discarded_tail_bytes != 0 {
-        let warning = format!(
-            "discarded {} bytes of an unacknowledged operation log tail into a sidecar file",
-            open_report.discarded_tail_bytes
-        );
-        if is_json {
-            warnings.push(warning);
-        } else {
-            ctx.presentation().warn(&warning);
-        }
-    }
-    let key_store = ctx.key_store()?;
-    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
-    let ops_before = idx.ops().len();
-    let snapshot = super::prepare_for_status(&repo, &mut idx, &signer, &signer);
-    let snapshot_op = if idx.ops().len() == ops_before {
-        None
-    } else {
-        idx.ops().last().map(|op| op.op_id.clone())
-    };
-    let (report, mut bridge) = match snapshot {
-        Ok(prepared) => prepared,
-        Err(CliError::BisectInProgress) if snapshot_op.is_none() => {
-            drop(signer);
-            drop(idx);
-            drop(repo);
-            return snapshot::status_read_only(ctx, emit);
-        }
-        Err(source) => {
-            return Err(match snapshot_op {
-                Some(op) => CliError::RecordedThenFailed {
-                    op: revision_prefix(&op),
-                    source: Box::new(source),
-                },
-                None => source,
-            });
-        }
-    };
-    let result = (|| {
-        emit_scan_warnings(&report, is_json, ctx, &mut warnings);
-        if bridge.wc_state().is_none() {
-            bridge.set_wc_state(WcState::load(&repo)?);
-        }
-        let status_report = collect_status(&repo, &idx, &report, &mut bridge, warnings)?;
-        emit(&status_report)?;
-        super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
-    })();
-    if let Err(source) = result {
-        return Err(match snapshot_op {
-            Some(op) => CliError::RecordedThenFailed {
-                op: revision_prefix(&op),
-                source: Box::new(source),
-            },
-            None => source,
-        });
-    }
-    Ok(())
+#[cfg(test)]
+pub(crate) fn status_to_writer_with_escalation_hook(
+    args: &StatusArgs,
+    ctx: &RunContext,
+    out: &mut impl Write,
+    between_locks: impl FnOnce(),
+) -> Result<(), CliError> {
+    snapshot::status_with_output_and_hook(
+        args,
+        ctx,
+        |report| status_render::write_status(report, ctx.is_json(), ctx, out),
+        between_locks,
+    )
 }
 
 #[cfg(test)]

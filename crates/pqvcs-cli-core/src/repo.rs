@@ -120,13 +120,12 @@ impl Repo {
             return Err(CliError::RepositoryExists(target));
         }
         let temp = make_init_dir(root)?;
-        let built = build_layout(&temp, hash, profile).and_then(|()| {
-            set_init_metadata_owner(&temp)?;
+        let built = build_layout(&temp, hash, profile).and_then(|config| {
             before_rename();
-            validate_repo_owner(&temp)?;
+            normalize_and_validate_init_dir(&temp)?;
             claim(&target)?;
             match rename_with_retry(&temp, &target) {
-                Ok(()) => flush_dir(root),
+                Ok(()) => flush_dir(root).map(|()| config),
                 Err(source) => {
                     unclaim(&target);
                     if exists(&target)? {
@@ -137,12 +136,30 @@ impl Repo {
                 }
             }
         });
-        if let Err(e) = built {
-            // Best effort: the temporary directory is ours and useless now.
-            let _ = crate::helpers::remove_dir_tree_no_follow(&temp);
-            return Err(e);
-        }
-        Self::open_dir(root, &target, LockMode::Write, None, Some("init"))
+        let config = match built {
+            Ok(config) => config,
+            Err(e) => {
+                // Best effort: the temporary directory is ours and useless now.
+                let _ = crate::helpers::remove_dir_tree_no_follow(&temp);
+                return Err(e);
+            }
+        };
+        let lock_path = target.join("lock");
+        let (lock_file, _) = open_file_nofollow(&lock_path, FileAccess::ReadWrite)
+            .map_err(|e| CliError::io(lock_path.as_path(), e))?;
+        Self::finish_open_with_config(
+            root,
+            &target,
+            &target,
+            DEFAULT_WORKSPACE_NAME.to_owned(),
+            config,
+            &lock_path,
+            lock_file,
+            LockMode::Write,
+            None,
+            Some("init"),
+            true,
+        )
     }
 
     /// Opens the repository nearest to `cwd`, walking up through its parents,
@@ -248,6 +265,7 @@ impl Repo {
         Err(CliError::NoRepository)
     }
 
+    #[cfg(test)]
     fn open_dir(
         root: &Path,
         dir: &Path,
@@ -697,28 +715,6 @@ pub(crate) fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
 }
 
 /// Checks the ownership trust rule for the metadata a repository open relies on.
-#[cfg(windows)]
-pub(crate) fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
-    let (dir_handle, dir_meta) = open_dir_handle(dir).map_err(|e| CliError::io(dir, e))?;
-    if !is_real_dir(&dir_meta) {
-        return Err(not_repo_dir_error(dir));
-    }
-    let checker = WindowsOwnerChecker::current_process();
-    checker.check_handle(dir, &dir_handle)?;
-    for name in ["config", "lock", "oplog"] {
-        let path = dir.join(name);
-        match open_file_nofollow(&path, FileAccess::SecurityOnly) {
-            Ok((file, _)) => checker.check_handle(&path, &file)?,
-            // Log readers and writers already distinguish a missing oplog; leave
-            // that decision to them.
-            Err(e) if name == "oplog" && e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(CliError::io(path.as_path(), e)),
-        }
-    }
-    Ok(())
-}
-
-/// Checks the ownership trust rule for the metadata a repository open relies on.
 #[cfg(not(any(unix, windows)))]
 pub(crate) fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
     let metadata = fs::symlink_metadata(dir).map_err(|e| CliError::io(dir, e))?;
@@ -738,13 +734,15 @@ pub(crate) fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
 }
 
 mod owner;
+use self::owner::normalize_and_validate_init_dir;
 #[cfg(unix)]
 pub(crate) use self::owner::require_owner;
-use self::owner::set_init_metadata_owner;
+#[cfg(all(windows, test))]
+pub(crate) use self::owner::set_metadata_entries_owner;
 #[cfg(windows)]
 pub(crate) use self::owner::WindowsOwnerChecker;
 pub(crate) use self::owner::{
-    create_new_file_with_owner, set_metadata_entries_owner, set_metadata_entry_owner,
+    create_new_file_with_owner, set_metadata_entry_owner, validate_repo_owner_and_read_config,
 };
 #[cfg(test)]
 use self::owner::{
@@ -770,7 +768,7 @@ pub mod syncfs_hook;
 mod init_layout;
 use init_layout::build_layout;
 pub use init_layout::{case_probe, normalization_probe};
-pub(crate) use init_layout::{claim, create_flushed, make_init_dir, unclaim};
+pub(crate) use init_layout::{claim, create_flushed_with_owner, make_init_dir, unclaim};
 
 /// Reads and parses an already-opened config file, refusing one over
 /// [`MAX_CONFIG_LEN`].

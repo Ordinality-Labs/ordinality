@@ -348,12 +348,12 @@
       view: 'key-trust-blame',
       verbs: ['key', 'blame', 'provenance'],
       help: [
-        'ord key list --json | ord key trust 8a1e4d90c3f2 --local | ord key untrust 8a1e4d90c3f2 | ord key rotate',
+        'ord key list --json | ord key trust 9c3f11d05a62 --local | ord key untrust 9c3f11d05a62 | ord key rotate',
         'ord blame src/auth/token.rs --json | ord provenance main..@ --format json'
       ],
       suggestions: [
         { cmd: 'ord key list --json', label: 'Key Trust & Blame', view: 'key-trust-blame' },
-        { cmd: 'ord key trust 8a1e4d90c3f2 --local', label: 'Key Trust & Blame', view: 'key-trust-blame' },
+        { cmd: 'ord key trust 9c3f11d05a62 --local', label: 'Key Trust & Blame', view: 'key-trust-blame' },
         { cmd: 'ord blame src/auth/token.rs --json', label: 'Key Trust & Blame', view: 'key-trust-blame' },
         { cmd: 'ord provenance main..@ --format json', label: 'Key Trust & Blame', view: 'key-trust-blame' }
       ],

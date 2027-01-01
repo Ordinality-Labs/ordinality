@@ -51,6 +51,10 @@ pub struct VerifiedRepoDiscovery {
 }
 
 impl VerifiedRepoDiscovery {
+    pub(super) fn owner(&self) -> &VerifiedOwner {
+        &self.owner
+    }
+
     pub(super) fn into_parts(self) -> (DiscoveredWorkspaceKind, VerifiedOwner, Option<File>) {
         (self.workspace_kind, self.owner, self.config_file)
     }
@@ -619,5 +623,7 @@ impl Repo {
     }
 }
 
+#[cfg(test)]
+mod secondary_tests;
 #[cfg(test)]
 pub(crate) mod tests;

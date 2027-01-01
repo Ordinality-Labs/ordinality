@@ -28,7 +28,11 @@ def assert_gitlab_parity_and_comments_focus(tc: unittest.TestCase, page: Any) ->
     tc.assertEqual((page.locator("#pr-merge-btn").text_content() or "").strip(), "Merge PR")
     tc.assertEqual(
         (page.locator("#pr-approve-btn").text_content() or "").strip(),
-        "Approve (ord pr review 1786 --approve)",
+        "Approve PR #1786",
+    )
+    tc.assertEqual(
+        (page.locator("#pr-approve-btn").get_attribute("title") or "").strip(),
+        "ord pr review 1786 --approve",
     )
 
     # Switch forge to GitLab while an inline composer is open; focus must stay on forge button.
@@ -52,7 +56,11 @@ def assert_gitlab_parity_and_comments_focus(tc: unittest.TestCase, page: Any) ->
     tc.assertEqual((page.locator("#pr-merge-btn").text_content() or "").strip(), "Merge MR")
     tc.assertEqual(
         (page.locator("#pr-approve-btn").text_content() or "").strip(),
-        "Approve (ord pr review 412 --approve --forge gitlab)",
+        "Approve MR !412",
+    )
+    tc.assertEqual(
+        (page.locator("#pr-approve-btn").get_attribute("title") or "").strip(),
+        "ord pr review 412 --approve --forge gitlab",
     )
 
     # Verify GitLab review comments announcements, post-comment CLI command, and --unresolved focus fallback.

@@ -5,8 +5,11 @@
 
 use std::path::PathBuf;
 
+use pqvcs_cli_git::BridgeContext;
+
 use super::bridge_config::{
-    inspect_bridge_config, BridgeConfigInspection, RepairableBridgeConfig, UnrepairableBridgeConfig,
+    inspect_bridge_config_with_context, BridgeConfigInspection, RepairableBridgeConfig,
+    UnrepairableBridgeConfig,
 };
 use super::shelve_store;
 use crate::display::escape;
@@ -93,6 +96,7 @@ pub(crate) struct CorruptShelfEntry {
 /// Unified read-only inspection report for all local metadata files under `.ord/`.
 #[derive(Debug, Default)]
 pub(crate) struct LocalMetadataReport {
+    pub(crate) wc_state: Option<WcState>,
     pub(crate) wc_state_issue: Option<WcStateIssue>,
     pub(crate) wc_rev_corrupt: Option<LocalMetadataFailure>,
     pub(crate) checkout_pending: MarkerStatus,
@@ -288,13 +292,25 @@ impl LocalMetadataReport {
 /// `.ord/checkout-pending`, `.ord/head`, `.ord/bisect-state.json`,
 /// `.ord/rebase-state`, `.ord/git/export-pending`, and `.ord/workspaces/*/root`.
 pub(crate) fn inspect_local_metadata(repo: &Repo) -> LocalMetadataReport {
+    inspect_local_metadata_with_context(repo, None)
+}
+
+/// Like [`inspect_local_metadata`], reusing an optional shared [`BridgeContext`]
+/// when checking `.ord/git/config`.
+pub(crate) fn inspect_local_metadata_with_context(
+    repo: &Repo,
+    bridge_ctx: Option<&mut BridgeContext>,
+) -> LocalMetadataReport {
     let mut report = LocalMetadataReport::default();
 
     match WcState::load_optional(repo) {
-        Ok(Some(state)) if state.journal_had_truncated_tail() => {
-            report.wc_state_issue = Some(WcStateIssue::TruncatedJournalTail);
+        Ok(Some(state)) => {
+            if state.journal_had_truncated_tail() {
+                report.wc_state_issue = Some(WcStateIssue::TruncatedJournalTail);
+            }
+            report.wc_state = Some(state);
         }
-        Ok(_) => {}
+        Ok(None) => {}
         Err(err) => {
             report.wc_state_issue = Some(WcStateIssue::Corrupt(LocalMetadataFailure::from_error(
                 wc_state::path(repo),
@@ -349,7 +365,7 @@ pub(crate) fn inspect_local_metadata(repo: &Repo) -> LocalMetadataReport {
         )),
     };
 
-    report.bridge_config = inspect_bridge_config(repo, None);
+    report.bridge_config = inspect_bridge_config_with_context(repo, None, bridge_ctx);
 
     if let Ok(scan) = pqvcs_cli_core::workspace_registry::inspect_workspace_roots(repo.dir()) {
         let pqvcs_cli_core::workspace_registry::WorkspaceRootScan { corrupt, .. } = scan;

@@ -20,12 +20,12 @@ use crate::repo::lock::{
 };
 use crate::repo::nonblocking::probe_lock_file_nonblocking;
 use crate::repo::{
-    check_entry_owner, check_file_owner, check_oplog_owner, claim, create_flushed,
+    check_file_owner, check_oplog_owner, claim, create_flushed_with_owner,
     create_new_file_with_owner, exists, flush_dir, io_err, lock_open_file, make_init_dir,
     not_repo_dir_error, open_file_nofollow, probe_repo_dir, read_config_from_file,
-    resolve_lock_wait, set_metadata_entries_owner, set_metadata_entry_owner, unclaim,
-    validate_repo_owner, write_lock_info, LockMode, LockProbeStatus, OplogCheck, Repo,
-    DEFAULT_WORKSPACE_NAME, LOCK_INFO_FILE, LOCK_WAIT_ENV, REPO_DIR,
+    resolve_lock_wait, set_metadata_entry_owner, unclaim, validate_repo_owner_and_read_config,
+    write_lock_info, Config, LockMode, LockProbeStatus, OplogCheck, Repo, DEFAULT_WORKSPACE_NAME,
+    LOCK_INFO_FILE, LOCK_WAIT_ENV, REPO_DIR,
 };
 use crate::temp_name;
 
@@ -138,8 +138,6 @@ fn discover_secondary_workspace_dir(
     let (config_file, config_meta) =
         open_file_nofollow(&config_path, FileAccess::Read).map_err(|e| io_err(&config_path, e))?;
     check_file_owner(&config_path, &config_file, &config_meta, check_owner)?;
-    check_entry_owner(&dir.join("lock"), true, check_owner)?;
-    check_oplog_owner(&primary_dir.join("oplog"), check_owner)?;
     Ok((pointer, config_file))
 }
 
@@ -347,19 +345,42 @@ impl Repo {
         // Config first, so a repository that must not run is refused without
         // waiting for its lock.
         let config = read_config_from_file(&files.config_path, files.config_file)?;
+        Self::finish_open_with_config(
+            root,
+            shared_dir,
+            workspace_dir,
+            workspace_name,
+            config,
+            &files.lock_path,
+            files.lock_file,
+            mode,
+            lock_timeout,
+            command,
+            oplog_owner_checked,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn finish_open_with_config(
+        root: &Path,
+        shared_dir: &Path,
+        workspace_dir: &Path,
+        workspace_name: String,
+        config: Config,
+        lock_path: &Path,
+        lock_file: File,
+        mode: LockMode,
+        lock_timeout: Option<Duration>,
+        command: Option<&str>,
+        oplog_owner_checked: bool,
+    ) -> Result<Self, CliError> {
         let wait = resolve_lock_wait(
             lock_timeout,
             crate::env::var(LOCK_WAIT_ENV).ok().as_deref(),
             config.lock_timeout_ms,
         );
         let lock_info_path = workspace_dir.join(LOCK_INFO_FILE);
-        let lock = lock_open_file(
-            &files.lock_path,
-            &lock_info_path,
-            files.lock_file,
-            mode,
-            wait,
-        )?;
+        let lock = lock_open_file(lock_path, &lock_info_path, lock_file, mode, wait)?;
         let lock_info = if mode == LockMode::Write {
             write_lock_info(&lock_info_path, command)
         } else {
@@ -430,23 +451,20 @@ impl Repo {
             name: name.to_owned(),
             primary: primary_dir.clone(),
         };
-        let built = (|| -> Result<(), CliError> {
-            create_flushed(
+        let built = (|| -> Result<Config, CliError> {
+            create_flushed_with_owner(
                 &temp.join(WORKSPACE_POINTER_FILE),
                 pointer.render().as_bytes(),
             )?;
-            create_flushed(&temp.join("lock"), b"")?;
-            create_flushed(
+            create_flushed_with_owner(&temp.join("lock"), b"")?;
+            create_flushed_with_owner(
                 &temp.join(WC_REV_FILE),
                 format!("{}\n", initial_rev.render()).as_bytes(),
             )?;
-            create_flushed(&temp.join("head"), b"detached\n")?;
+            create_flushed_with_owner(&temp.join("head"), b"detached\n")?;
             flush_dir(&temp)?;
-            set_metadata_entries_owner(
-                &temp,
-                &[WORKSPACE_POINTER_FILE, "lock", WC_REV_FILE, "head"],
-            )?;
-            validate_repo_owner(&primary_dir)?;
+            set_metadata_entry_owner(&temp)?;
+            let config = validate_repo_owner_and_read_config(&primary_dir)?;
             let oplog_lock_path = primary_dir.join(OPLOG_LOCK_FILE);
             match create_new_file_with_owner(&oplog_lock_path) {
                 Ok(created) => {
@@ -461,7 +479,7 @@ impl Repo {
             }
             claim(&target)?;
             match pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target) {
-                Ok(()) => flush_dir(&ws_root),
+                Ok(()) => flush_dir(&ws_root).map(|()| config),
                 Err(source) => {
                     unclaim(&target);
                     if exists(&target)? {
@@ -472,11 +490,29 @@ impl Repo {
                 }
             }
         })();
-        if let Err(e) = built {
-            let _ = crate::helpers::remove_dir_tree_no_follow(&temp);
-            return Err(e);
-        }
-        Self::open(&ws_root, LockMode::Write)
+        let config = match built {
+            Ok(config) => config,
+            Err(e) => {
+                let _ = crate::helpers::remove_dir_tree_no_follow(&temp);
+                return Err(e);
+            }
+        };
+        let lock_path = target.join("lock");
+        let (lock_file, _) = open_file_nofollow(&lock_path, FileAccess::ReadWrite)
+            .map_err(|e| io_err(&lock_path, e))?;
+        Self::finish_open_with_config(
+            &ws_root,
+            &primary_dir,
+            &target,
+            name.to_owned(),
+            config,
+            &lock_path,
+            lock_file,
+            LockMode::Write,
+            None,
+            None,
+            true,
+        )
     }
 
     /// Atomically updates `<workspace_dir>/workspace` with a new workspace name
