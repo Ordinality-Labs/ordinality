@@ -194,11 +194,13 @@ fn picker_modal_supports_live_filtering_editing_two_stage_esc_and_filtered_mouse
         PickerAction::SelectTheme,
     )));
 
-    // Typing filters live (case-insensitive substring).
+    // Press '/' to activate filter mode, then type to filter live (case-insensitive substring).
+    app.handle_key(key(KeyCode::Char('/')));
     for ch in "high".chars() {
         app.handle_key(key(KeyCode::Char(ch)));
     }
     if let Some(ActiveModal::Picker(picker)) = &app.modal {
+        assert!(picker.filter_active);
         assert_eq!(picker.query, "high");
         assert_eq!(picker.filtered, vec![4]);
     } else {
@@ -234,11 +236,12 @@ fn picker_modal_supports_live_filtering_editing_two_stage_esc_and_filtered_mouse
         assert_eq!(picker.selected, 0);
     }
 
-    // Two-stage Esc: first clears query, second closes modal.
+    // Two-stage Esc: first clears query and exits filter mode, second closes modal.
     app.handle_key(key(KeyCode::Char('t')));
     app.handle_key(key(KeyCode::Char('h')));
     app.handle_key(key(KeyCode::Esc));
     if let Some(ActiveModal::Picker(picker)) = &app.modal {
+        assert!(!picker.filter_active);
         assert!(picker.query.is_empty());
         assert_eq!(picker.filtered.len(), 5);
     } else {
@@ -259,6 +262,7 @@ fn picker_modal_supports_live_filtering_editing_two_stage_esc_and_filtered_mouse
         ],
         PickerAction::SelectTheme,
     )));
+    app.handle_key(key(KeyCode::Char('/')));
     for ch in "high".chars() {
         app.handle_key(key(KeyCode::Char(ch)));
     }
@@ -284,9 +288,10 @@ fn runtime_theme_switch_via_shortcut_and_command_palette_updates_theme_in_memory
     let mut app = App::new_offline(dummy_client(), None);
     assert_eq!(app.theme, Theme::from_preset(ThemePreset::Dark));
 
-    // Press 'T' to open the theme picker, filter "light", and confirm.
+    // Press 'T' to open the theme picker, press '/' to filter "light", and confirm.
     app.handle_key(key(KeyCode::Char('T')));
     assert!(matches!(app.modal, Some(ActiveModal::Picker(_))));
+    app.handle_key(key(KeyCode::Char('/')));
     for ch in "light".chars() {
         app.handle_key(key(KeyCode::Char(ch)));
     }
@@ -301,6 +306,7 @@ fn runtime_theme_switch_via_shortcut_and_command_palette_updates_theme_in_memory
     }
     app.handle_key(key(KeyCode::Enter));
     assert!(matches!(app.modal, Some(ActiveModal::Picker(_))));
+    app.handle_key(key(KeyCode::Char('/')));
     for ch in "hc".chars() {
         app.handle_key(key(KeyCode::Char(ch)));
     }

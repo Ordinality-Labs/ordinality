@@ -36,8 +36,9 @@ use windows_sys::Win32::Security::{
     SE_DACL_PROTECTED, TOKEN_INFORMATION_CLASS, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, CREATE_NEW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL, WRITE_OWNER,
+    CreateFileW, MoveFileExW, CREATE_NEW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    READ_CONTROL, WRITE_OWNER,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -741,6 +742,24 @@ fn check_private_handle_for_owners(
         }
     }
 
+    Ok(())
+}
+
+/// Atomically renames `from` to `to` on the same volume without replacing an
+/// existing entry (`MoveFileExW` with `dwFlags = 0`, omitting
+/// `MOVEFILE_REPLACE_EXISTING`).
+///
+/// If `to` already exists, Windows fails with `ERROR_ALREADY_EXISTS` or
+/// `ERROR_FILE_EXISTS`, both of which map to [`io::ErrorKind::AlreadyExists`].
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    let from_wide = encode_wide_nul(from)?;
+    let to_wide = encode_wide_nul(to)?;
+    // SAFETY: `from_wide` and `to_wide` are NUL-terminated UTF-16 strings.
+    // Passing `dwFlags = 0` omits `MOVEFILE_REPLACE_EXISTING` and
+    // `MOVEFILE_COPY_ALLOWED`, ensuring an atomic same-volume no-replace rename.
+    if unsafe { MoveFileExW(from_wide.as_ptr(), to_wide.as_ptr(), 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
     Ok(())
 }
 

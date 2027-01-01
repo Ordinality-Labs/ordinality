@@ -748,29 +748,28 @@ fn unsupported_rename_error(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::Unsupported
 }
 
-/// Test hook (unit tests only, never in a production build): exposes the
-/// unsupported-rename classifier so tests can pin the mapping.
 #[cfg(test)]
 pub(crate) fn unsupported_rename_error_for_test(error: &io::Error) -> bool {
     unsupported_rename_error(error)
 }
 
-/// Renames `from` to `to`, failing with `AlreadyExists` if `to` exists, in
-/// one atomic step.
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
 fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     use rustix::fs::{renameat_with, RenameFlags, CWD};
     renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE).map_err(io::Error::from)
 }
 
-/// No rename that refuses to replace is reachable without `unsafe` here:
-/// std's rename replaces on every platform, so this fails and changes
-/// nothing.
-// shortcut: on Windows `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`
-// would do, but calling it needs `unsafe` FFI; NTFS and ReFS have hard
-// links, so only FAT and exFAT volumes reach this. Upgrade if std gains a
-// no-replace rename.
-#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+#[cfg(windows)]
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    crate::windows_acl::rename_no_replace(from, to)
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    windows
+)))]
 fn rename_no_replace(_from: &Path, _to: &Path) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,

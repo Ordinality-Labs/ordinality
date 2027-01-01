@@ -502,27 +502,29 @@ def partition_tests_lpt(
         total_runnable_ms += weight_ms
         by_binary.setdefault((test.package, test.binary), []).append((weight_ms, threads_req, test.test_id, test))
 
-    # Keep small/medium binaries atomic on one shard so shard archives shrink substantially;
-    # split heavy binaries (>10% of ideal per-shard work) at individual test granularity.
-    split_threshold_ms = total_runnable_ms // (10 * shard_count) if shard_count > 1 else total_runnable_ms
-    units: list[tuple[int, int, str, list[tuple[int, int, str, ListedTest]]]] = []
-    for (pkg, binary), items in by_binary.items():
+    # Affinity-capped LPT: keep light binaries atomic and cap heavy binaries to K deterministic affinity shards.
+    target_chunk_ms = max(1, total_runnable_ms // (5 * shard_count)) if shard_count > 1 else max(1, total_runnable_ms)
+    planned_load, all_shards = list(shard_slot_sums), tuple(range(shard_count))
+    ranked_bins = sorted(((sum(i[0] for i in items), pkg, binary, items) for (pkg, binary), items in by_binary.items()), key=lambda r: (-r[0], r[1], r[2]))
+    units: list[tuple[int, int, str, list[tuple[int, int, str, ListedTest]], tuple[int, ...]]] = []
+    for bin_weight, pkg, binary, items in ranked_bins:
         items.sort(key=lambda item: (-item[0], -item[1], item[2]))
-        bin_weight = sum(item[0] for item in items)
-        if len(by_binary) > 1 and split_threshold_ms > 0 and bin_weight <= split_threshold_ms:
-            units.append((bin_weight, max(item[1] for item in items), f"{pkg}::{binary}", items))
+        k = shard_count if (len(by_binary) <= 1 and shard_count > 1) else min(shard_count, max(1, (bin_weight + target_chunk_ms - 1) // target_chunk_ms))
+        ordered = sorted(range(shard_count), key=lambda s: (planned_load[s], s))
+        if k <= 1:
+            planned_load[ordered[0]] += bin_weight
+            units.append((bin_weight, max(item[1] for item in items), f"{pkg}::{binary}", items, all_shards))
         else:
-            for item in items:
-                units.append((item[0], item[1], item[2], [item]))
+            aff = tuple(sorted(ordered[:k]))
+            for s in aff:
+                planned_load[s] += bin_weight // k
+            units.extend((item[0], item[1], item[2], [item], aff) for item in items)
     units.sort(key=lambda item: (-item[0], -item[1], item[2]))
 
     binary_shards: dict[tuple[str, str], set[int]] = {}
-    for _unit_weight, _unit_threads, _unit_key, unit_items in units:
-        best_shard = 0
-        best_score: tuple[int, int, int, int] | None = None
-        best_slots: list[int] = []
-        best_slot_sum = 0
-        for shard_idx in range(shard_count):
+    for _unit_weight, _unit_threads, _unit_key, unit_items, unit_affinity in units:
+        best_shard, best_score, best_slots, best_slot_sum = unit_affinity[0], None, [], 0
+        for shard_idx in unit_affinity:
             sim_slots = list(shard_slots[shard_idx])
             sim_sum = shard_slot_sums[shard_idx]
             last_finish = sim_slots[-1]

@@ -329,6 +329,23 @@ class SiteAuditMetadataTests(unittest.TestCase):
             self.assertTrue(any("/workbench/: unresolved JSON-LD @id reference https://ordinality.dev/#software" in e for e in errors), errors)
             self.assertTrue(any("/workbench/: WebApplication missing valid Offer in offers" in e for e in errors), errors)
 
+    def test_rejects_unlinked_pricing_offer_catalog_and_mailto_url(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site_with_prototypes(tmp)
+            build_mjs = site_copy / "build.mjs"
+            text = build_mjs.read_text(encoding="utf-8")
+            updated = text.replace(
+                "{ '@type': 'Offer', name: 'Enterprise (per seat / month, custom annual)', price: '99', priceCurrency: 'USD', url, itemOffered, seller }",
+                "{ '@type': 'Offer', name: 'Enterprise (per seat / month, custom annual)', price: '99', priceCurrency: 'USD', url: 'mailto:enterprise@ordinality.dev' }",
+                1,
+            )
+            self.assertNotEqual(text, updated)
+            build_mjs.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertTrue(any("/pricing/: OfferCatalog Offer \"Enterprise (per seat / month, custom annual)\" url must start with https://" in e for e in errors), errors)
+            self.assertTrue(any("/pricing/: OfferCatalog Offer \"Enterprise (per seat / month, custom annual)\" missing itemOffered @id https://ordinality.dev/#software" in e for e in errors), errors)
+            self.assertTrue(any("/pricing/: OfferCatalog Offer \"Enterprise (per seat / month, custom annual)\" missing seller @id https://ordinality.dev/#organization" in e for e in errors), errors)
+
     def test_control_border_contrast_passes_on_repo_and_rejects_low_contrast_history_item(self) -> None:
         self.assertEqual(site_audit.audit_control_border_contrast_check(site_audit.SITE_DIR), [])
 
@@ -476,7 +493,7 @@ class SiteAuditMetadataTests(unittest.TestCase):
     def test_rejects_missing_security_headers_in_handler(self) -> None:
         header_cases = [
             ("headers.set('Strict-Transport-Security', STRICT_TRANSPORT_SECURITY);", "strict-transport-security"),
-            ("'Content-Security-Policy': isWorkbench ? WORKBENCH_CSP : isBilling ? billingCsp : defaultCsp,", "content-security-policy"),
+            ("'Content-Security-Policy': resolveCsp(pathname),", "content-security-policy"),
             ("'Permissions-Policy': PERMISSIONS_POLICY,", "permissions-policy"),
             ("'X-Frame-Options': X_FRAME_OPTIONS,", "x-frame-options"),
             ("'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS,", "x-content-type-options"),

@@ -646,7 +646,7 @@ fn prepare_hook_command(
 ) {
     command
         .current_dir(repo_root)
-        .stdin(Stdio::null())
+        .stdin(pqvcs_cli_core::executable::null_stdin())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
     pqvcs_cli_core::env::apply_to_command(command);
@@ -760,9 +760,9 @@ fn terminate_timed_out_child(child: &mut Child) {
     {
         let _ = Command::new("taskkill")
             .args(["/F", "/T", "/PID", &child.id().to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdin(pqvcs_cli_core::executable::null_stdin())
+            .stdout(pqvcs_cli_core::executable::null_output())
+            .stderr(pqvcs_cli_core::executable::null_output())
             .status();
         let _ = child.kill();
         let _ = child.wait();

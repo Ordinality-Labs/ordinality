@@ -86,7 +86,7 @@ if (Test-StepEnabled "CheckFmtTests") {
     if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the parallel rustfmt helper unit tests" }; $localStaticSteps.Add(@{ Name = "parallel rustfmt helper unit tests"; Key = "check_fmt_tests"; Weight = 8; Args = @("-m", "unittest", "scripts/test_check_fmt.py") })
 }
 if (Test-StepEnabled "StaticGuardTests") {
-    if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the static guardrail unit tests" }; $localStaticSteps.Add(@{ Name = "static guardrail unit tests"; Key = "static_guard_tests"; Weight = 8; Args = @("-m", "unittest", "scripts/test_check_python_imports.py", "scripts/test_check_wildcard_reexports.py", "scripts/test_check_feature_parity.py") })
+    if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the static guardrail unit tests" }; $localStaticSteps.Add(@{ Name = "static guardrail unit tests"; Key = "static_guard_tests"; Weight = 8; Args = @("-m", "unittest", "scripts/test_check_python_imports.py", "scripts/test_check_wildcard_reexports.py", "scripts/test_check_feature_parity.py", "scripts/test_check_test_target_hygiene.py") })
 }
 if (Test-StepEnabled "DocHonesty") {
     if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the documentation honesty checks" }; $localStaticSteps.Add(@{ Name = "documentation honesty check"; Key = "doc_honesty"; Weight = 1; Args = @("-m", "unittest", "discover", "-s", "scripts", "-p", "test_doc_honesty.py") })
@@ -159,9 +159,9 @@ if (($CiShard -ne 0 -or $CiBuild -or $CiPrCore -or $CiLane -ne "") -and -not $ha
 }
 
 if ($CiBuild) {
-    $archiveParent = Split-Path -Parent $ArchiveFile
-    if ($archiveParent -and -not (Test-Path -LiteralPath $archiveParent)) {
-        New-Item -ItemType Directory -Force -Path $archiveParent | Out-Null
+    if ($ArchiveFile -ne "") {
+        $archiveParent = Split-Path -Parent $ArchiveFile
+        if ($archiveParent -and -not (Test-Path -LiteralPath $archiveParent)) { New-Item -ItemType Directory -Force -Path $archiveParent | Out-Null }
     }
     function Invoke-NextestArchive([string]$name, [string[]]$archiveArgs) {
         if ([string]::IsNullOrEmpty($ActiveUnitsFile)) { Step $name { cargo nextest archive @archiveArgs }; return }
@@ -179,6 +179,20 @@ if ($CiBuild) {
                 $recordArgs += $archiveArgs[$i]
             }
             Record-CargoJsonUnits "record active Cargo units ($name)" { cargo test @recordArgs --no-run --message-format=json-render-diagnostics }
+        }
+    }
+    function Invoke-NextestBinariesMetadata([string]$name, [string[]]$listArgs, [string]$outputPath) {
+        $outParent = Split-Path -Parent $outputPath; if ($outParent -and -not (Test-Path -LiteralPath $outParent)) { New-Item -ItemType Directory -Force -Path $outParent | Out-Null }
+        $fullArgs = @("nextest", "list", "--list-type", "binaries-only", "--message-format", "json") + $listArgs
+        if ([string]::IsNullOrEmpty($ActiveUnitsFile)) {
+            Step $name { $out = (cargo-nextest @fullArgs | Out-String); if ($LASTEXITCODE -eq 0) { Write-TextUtf8NoBom $outputPath $out } }
+            return
+        }
+        $p = Split-Path -Parent $ActiveUnitsFile; if ($p -and -not (Test-Path -LiteralPath $p)) { New-Item -ItemType Directory -Force -Path $p | Out-Null }; $w = if ($IsLinux -or $IsMacOS) { Join-Path (Get-Location).Path "scripts/cargo-tee-active-units.sh" } else { Join-Path (Get-Location).Path "scripts\cargo-tee-active-units.cmd" }; $py = if ($IsLinux -or $IsMacOS) { "" } else { Resolve-PythonCommand "Cargo active-unit tee wrapper" }; $realCargo = if ($env:ORD_REAL_CARGO) { $env:ORD_REAL_CARGO } elseif ($env:CARGO -and $env:CARGO -ne $w) { $env:CARGO } else { (Get-Command cargo -ErrorAction Stop).Source }
+        $orig = @{ CARGO = $env:CARGO; ORD_REAL_CARGO = $env:ORD_REAL_CARGO; ORD_ACTIVE_UNITS_FILE = $env:ORD_ACTIVE_UNITS_FILE; ORD_TEE_PYTHON = $env:ORD_TEE_PYTHON }; $had = @{}; foreach ($k in @($orig.Keys)) { $had[$k] = Test-Path "Env:$k" }; $preLen = if (Test-Path -LiteralPath $ActiveUnitsFile -PathType Leaf) { (Get-Item -LiteralPath $ActiveUnitsFile).Length } else { 0 }
+        try { $env:CARGO = $w; $env:ORD_REAL_CARGO = $realCargo; $env:ORD_ACTIVE_UNITS_FILE = $ActiveUnitsFile; if ($py) { $env:ORD_TEE_PYTHON = $py }; Step $name { $out = (cargo-nextest @fullArgs | Out-String); if ($LASTEXITCODE -eq 0) { Write-TextUtf8NoBom $outputPath $out } } } finally { foreach ($k in @($orig.Keys)) { if ($had[$k]) { Set-Item "Env:$k" $orig[$k] } else { Remove-Item "Env:$k" -ErrorAction SilentlyContinue } } }
+        if (-not (Test-Path -LiteralPath $ActiveUnitsFile -PathType Leaf) -or (Get-Item -LiteralPath $ActiveUnitsFile).Length -le $preLen) {
+            Record-CargoJsonUnits "record active Cargo units ($name)" { cargo test @listArgs --no-run --message-format=json-render-diagnostics }
         }
     }
     $nextestZstdLevelRaw = if ([string]::IsNullOrWhiteSpace($env:ORD_NEXTEST_ZSTD_LEVEL)) { "1" } else { $env:ORD_NEXTEST_ZSTD_LEVEL.Trim() }
@@ -205,7 +219,13 @@ if ($CiBuild) {
         }
     } else {
         $archiveTargetArgs = @("--tests")
-        Invoke-NextestArchive "cargo nextest archive" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + @("--workspace") + $ciArchiveExcludeArgs + $archiveTargetArgs + $featureArgs)
+        if ($BinariesMetadataJson -ne "") {
+            Invoke-NextestBinariesMetadata "cargo nextest list (binaries metadata)" (@("--locked") + $cargoWrapperArgs + @("--workspace") + $ciArchiveExcludeArgs + $archiveTargetArgs + $featureArgs) $BinariesMetadataJson
+            $metaParent = Split-Path -Parent $CargoMetadataJson; if ($metaParent -and -not (Test-Path -LiteralPath $metaParent)) { New-Item -ItemType Directory -Force -Path $metaParent | Out-Null }
+            Step "cargo metadata (direct packaging)" { $metaOut = (cargo metadata --format-version 1 --locked | Out-String); if ($LASTEXITCODE -eq 0) { Write-TextUtf8NoBom $CargoMetadataJson $metaOut } }
+        } else {
+            Invoke-NextestArchive "cargo nextest archive" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + @("--workspace") + $ciArchiveExcludeArgs + $archiveTargetArgs + $featureArgs)
+        }
         if ($TestListJson -ne "") {
             Step "cargo nextest list (precomputed windows shard list)" {
                 $listOut = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace @e5ExcludeArgs @archiveTargetArgs @featureArgs --message-format json | Out-String)

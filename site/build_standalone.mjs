@@ -94,7 +94,8 @@ export function writeStandalonePrototypes({
     mainHtml = rewriteStandaloneLinks(mainHtml, { origin, docs, repo });
 
     const standaloneStyles =
-      `<link rel="stylesheet" href="./tokens.css">\n` +
+      `<style>@layer site-base,control-states,site-overrides;</style>\n` +
+      `  <link rel="stylesheet" href="./tokens.css">\n` +
       `  <link rel="stylesheet" href="./control-states.css">\n` +
       `  <style>\n${standaloneSiteCss}\n  </style>`;
     const parts = {

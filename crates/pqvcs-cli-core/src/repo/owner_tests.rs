@@ -255,14 +255,15 @@ fn init_and_open_minimize_security_handle_opens_and_token_queries() {
 
     let dir = TestDir::new();
 
-    // Repo::init: 7 metadata entries in set_init_metadata_owner (1 handle each)
-    // + 4 entries in validate_repo_owner = 11 dedicated security handle opens.
+    // Repo::init: 7 metadata entries validated and normalized in a single pass
+    // (temp, config, lock, oplog, objects, signers, runs) = 7 dedicated security
+    // handle opens, with zero repeat lock owner checks in direct finish_open.
     security_handle_log::reset();
     drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
     let init_handles = security_handle_log::count();
     assert_eq!(
-        init_handles, 11,
-        "expected 7 set_owner + 4 validate_repo_owner security handles during Repo::init"
+        init_handles, 7,
+        "expected 7 single-pass normalize+validate security handles during Repo::init"
     );
 
     // Repo::open: 1 open_dir_handle (.ord) + 1 SecurityOnly handle (oplog) = 2
@@ -276,8 +277,8 @@ fn init_and_open_minimize_security_handle_opens_and_token_queries() {
         "expected 2 dedicated security handles during Repo::open (.ord + oplog)"
     );
     assert!(
-        init_handles + open_handles <= 15,
-        "combined init + open security handles should stay within 11..=15"
+        init_handles + open_handles <= 9,
+        "combined init + open security handles should stay within 7..=9"
     );
 
     // Single-handle set_owner on an already-owned path.
@@ -733,26 +734,56 @@ fn init_secondary_workspace_does_not_reopen_primary_dir_for_oplog_lock() {
     let user = crate::windows_owner::current_process_sid().unwrap();
     let initial_rev = pqvcs_kernel::hash::ObjectId::of_encoded(HashAlgorithm::Sha384, b"ws-init");
 
-    // First secondary workspace creates primary `.ord/oplog.lock` on its own handle:
-    // 5 temp metadata entries + 4 validate_repo_owner + 3 secondary Repo::open = 12.
+    // First secondary workspace creates staged regular files and primary
+    // `.ord/oplog.lock` on their own handles, normalizes temp dir (1), validates
+    // primary_dir + lock + oplog while reading primary config on its data handle
+    // (3), and opens directly via finish_open_with_config (0) = 4 dedicated
+    // security handles.
     assert!(!oplog_lock_path.exists());
+    super::discovered::tests::test_hooks::reset();
     security_handle_log::reset();
     let ws1 = Repo::init_secondary_workspace(&ws1_root, "ws1", &primary_dir, &initial_rev).unwrap();
     let first_handles = security_handle_log::count();
+    let ws1_dir = ws1.workspace_dir().to_path_buf();
+    assert_eq!(
+        super::discovered::tests::test_hooks::probe_repo_dir_calls(),
+        0,
+        "init_secondary_workspace must not re-probe .ord via Repo::open after rename"
+    );
+    assert_eq!(
+        super::discovered::tests::test_hooks::workspace_pointer_reads(),
+        0,
+        "init_secondary_workspace must not re-read .ord/workspace after rename"
+    );
     drop(ws1);
     assert_eq!(
-        first_handles, 12,
-        "init_secondary_workspace must not reopen primary_dir or oplog.lock via security_handle"
+        first_handles, 4,
+        "init_secondary_workspace should open only 1 temp dir + 3 primary security handles"
     );
+    assert!(owner_sid_is(&ws1_dir, user).unwrap(), "ws1/.ord");
+    for entry in [
+        crate::repo_workspace::WORKSPACE_POINTER_FILE,
+        "lock",
+        crate::repo_workspace::WC_REV_FILE,
+        "head",
+    ] {
+        assert!(owner_sid_is(&ws1_dir.join(entry), user).unwrap(), "{entry}");
+    }
     assert!(
         owner_sid_is(&oplog_lock_path, user).unwrap(),
         ".ord/oplog.lock"
     );
 
     // Second secondary workspace sees existing `.ord/oplog.lock` and uses the exact same count.
+    super::discovered::tests::test_hooks::reset();
     security_handle_log::reset();
     let ws2 = Repo::init_secondary_workspace(&ws2_root, "ws2", &primary_dir, &initial_rev).unwrap();
     let second_handles = security_handle_log::count();
+    assert_eq!(
+        super::discovered::tests::test_hooks::probe_repo_dir_calls(),
+        0,
+        "second init_secondary_workspace must not re-probe .ord after rename"
+    );
     drop(ws2);
     assert_eq!(
         second_handles, first_handles,

@@ -150,25 +150,60 @@
       return { output: undoOut, exitCode: 0, announcement: undoMsg, isError: false };
     }
 
-    function executeCliAdapter(parsed) {
+    function executeCliAdapter(parsed, execOpts) {
       var cmdHead = parsed.verb;
       var args = parsed.args || [];
       var displayCmd = parsed.displayCmd;
       var repoLabel = state.data.repo.name + ' @ ' + state.data.repo.branch;
 
       if (cmdHead === 'status') {
-        var unresolvedConflicts = state.data.conflicts.filter(function (c) {
+        var missingStatusChunks = [];
+        if (!Array.isArray(state.data.conflicts)) missingStatusChunks.push('view-conflict-resolver');
+        if (!Array.isArray(state.data.bridgeRevisions)) missingStatusChunks.push('view-git-bridge');
+        if (
+          missingStatusChunks.length > 0 &&
+          !(execOpts && execOpts._statusFixturesHydrated) &&
+          typeof ctx.ensureStatusFixtures === 'function'
+        ) {
+          var replayOpts = Object.assign({}, execOpts || {}, { _statusFixturesHydrated: true });
+          var hydratedAsync = ctx.ensureStatusFixtures(
+            missingStatusChunks,
+            function () {
+              if (window.OrdCommandRouter && typeof window.OrdCommandRouter.dispatch === 'function') {
+                window.OrdCommandRouter.dispatch(parsed.raw, replayOpts);
+              }
+            },
+            function () {
+              if (window.OrdCommandRouter && typeof window.OrdCommandRouter.dispatch === 'function') {
+                window.OrdCommandRouter.dispatch(parsed.raw, execOpts || {});
+              }
+            }
+          );
+          if (hydratedAsync) {
+            return {
+              output: 'Loading repository status fixtures...',
+              exitCode: 0,
+              announcement: false,
+              isError: false,
+              skipCliLog: true
+            };
+          }
+        }
+        var conflicts = Array.isArray(state.data.conflicts) ? state.data.conflicts : [];
+        var bridgeRevisions = Array.isArray(state.data.bridgeRevisions) ? state.data.bridgeRevisions : [];
+        var actionLog = Array.isArray(state.data.actionLog) ? state.data.actionLog : [];
+        var unresolvedConflicts = conflicts.filter(function (c) {
           return !c.saved;
         }).length;
         var parked = getParkedCount();
         var drift = state.data.repo.uncommittedDrift || 0;
         var wantsJson = args.indexOf('--json') !== -1;
-        var statusConflicts = state.data.conflicts
+        var statusConflicts = conflicts
           .filter(function (c) { return !c.saved; })
           .map(function (c) {
             return { path: c.path, kind: 'content', origin: null, current: 'file', base: 'file', other: 'file' };
           });
-        var parkedList = (state.data.bridgeRevisions || [])
+        var parkedList = bridgeRevisions
           .filter(function (r) { return r.status === 'Parked'; })
           .map(function (r) {
             return {
@@ -206,7 +241,7 @@
               ' | ' +
               drift +
               ' uncommitted drift | ' +
-              state.data.actionLog.length +
+              actionLog.length +
               ' operations';
         return {
           output: out,
