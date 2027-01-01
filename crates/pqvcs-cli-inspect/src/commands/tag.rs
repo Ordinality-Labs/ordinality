@@ -1,11 +1,14 @@
-//! `ord tag {list, set, show, verify, delete}`: lightweight, annotated, and
-//! signed tags stored in `View` and synced with colocated Git `refs/tags/*`.
+//! `ord tag {list, describe, set, show, verify, delete}`: lightweight,
+//! annotated, and signed tags stored in `View` and synced with colocated Git
+//! `refs/tags/*`.
 
+mod describe;
 mod inspect;
+mod list;
 mod set;
 
-use std::collections::{hash_map::Entry, HashMap};
-use std::fmt::Write as _;
+pub use describe::TagDescribeArgs;
+pub use list::TagListArgs;
 
 use pqvcs_cli_git::git::tag::detect_git_tag_signature_kind;
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -17,7 +20,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::tag::Tag;
 use pqvcs_kernel::KernelError;
 
-use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
+use super::log::{hex_prefix, HEX_PREFIX};
 use super::save::print_snapshot_warnings;
 use super::RunContext;
 use crate::display::escape;
@@ -27,13 +30,14 @@ use crate::json;
 use crate::keys::LazySigner;
 use crate::ops::record;
 use crate::repo::{LockMode, Repo};
-use crate::term::{format_timestamp, shortest_unique_prefixes, Style, MIN_UNIQUE_PREFIX};
 
 /// Subcommands of `ord tag`.
 #[derive(Debug)]
 pub enum TagCommand {
     /// List tags in the current view.
     List(TagListArgs),
+    /// Describe a revision using the nearest reachable tag.
+    Describe(TagDescribeArgs),
     /// Create or move a tag pointing to a saved revision.
     Set(TagSetArgs),
     /// Show metadata and message for a tag.
@@ -49,10 +53,6 @@ pub enum TagCommand {
     /// Delete a tag from the current view.
     Delete(TagDeleteArgs),
 }
-
-/// Arguments of `ord tag list`.
-#[derive(Debug, Default)]
-pub struct TagListArgs {}
 
 /// Arguments of `ord tag set`.
 #[derive(Debug)]
@@ -89,7 +89,8 @@ pub struct TagDeleteArgs {
 /// Dispatches an `ord tag` subcommand.
 pub fn tag(command: &TagCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
-        TagCommand::List(args) => list(args, ctx),
+        TagCommand::List(args) => list::list(args, ctx),
+        TagCommand::Describe(args) => describe::describe(args, ctx),
         TagCommand::Set(args) => set::set(args, ctx),
         TagCommand::Show { name } => inspect::show(name, ctx),
         TagCommand::Verify { name } => inspect::verify(name, ctx),
@@ -126,7 +127,11 @@ fn validate_tag_name(name: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-fn classify_tag(repo: &Repo, view: &View, name: &[u8]) -> Result<(&'static str, bool), CliError> {
+pub(super) fn classify_tag(
+    repo: &Repo,
+    view: &View,
+    name: &[u8],
+) -> Result<(&'static str, bool), CliError> {
     let Some(tag_obj_id) = view.tag_object(name) else {
         return Ok(("lightweight", false));
     };
@@ -142,112 +147,6 @@ fn classify_tag(repo: &Repo, view: &View, name: &[u8]) -> Result<(&'static str, 
     } else {
         Ok(("annotated", false))
     }
-}
-
-fn list(_args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = ctx.open_repo(LockMode::Read)?;
-    let idx = super::open_index_read_only(&repo)?;
-    let view = match idx.current_view() {
-        Some(view_id) => Some(load_view(&repo, view_id)?),
-        None => None,
-    };
-
-    let mut changes: HashMap<&ObjectId, Change> = HashMap::new();
-
-    if ctx.is_json() {
-        let tag_count = view.as_ref().map_or(0, |v| v.tags().len());
-        let capacity = 128usize.saturating_add(tag_count.saturating_mul(256));
-        let body = json::try_success_stream("tag list", capacity, |w| {
-            w.object(|obj| -> Result<(), CliError> {
-                obj.field_array("tags", |arr| -> Result<(), CliError> {
-                    if let Some(view) = &view {
-                        for (name, rev) in view.tags() {
-                            let change = load_change_cached(&repo, &mut changes, rev)?;
-                            let (tag_type, signed) = classify_tag(&repo, view, name)?;
-                            let name_esc = crate::display::escape_cow(name);
-                            let rev_str = format_object_id(rev);
-                            let change_id = change.id.render();
-                            arr.object(|item| {
-                                item.field_str("name", &name_esc);
-                                item.field_str("tag_type", tag_type);
-                                item.field_bool("signed", signed);
-                                item.field_str("revision", &rev_str);
-                                item.field_str("change_id", &change_id);
-                            });
-                        }
-                    }
-                    Ok(())
-                })
-            })
-        })?;
-        return ctx.write_stdout(&body);
-    }
-
-    let mut rows = Vec::new();
-    if let Some(view) = &view {
-        rows.reserve(view.tags().len());
-        for (name, rev) in view.tags() {
-            let change = load_change_cached(&repo, &mut changes, rev)?;
-            let (tag_type, _) = classify_tag(&repo, view, name)?;
-            let change_id = change.id.render();
-            let rev_hex = hex::encode(rev.digest());
-            rows.push((name, tag_type, change_id, rev_hex, rev));
-        }
-    }
-    let change_unique = shortest_unique_prefixes(
-        rows.iter().map(|(_, _, cid, _, _)| cid.as_str()),
-        MIN_UNIQUE_PREFIX,
-    );
-    let rev_unique = shortest_unique_prefixes(
-        rows.iter().map(|(_, _, _, rhex, _)| rhex.as_str()),
-        MIN_UNIQUE_PREFIX,
-    );
-    let presentation = ctx.presentation();
-    let style = presentation.style();
-    let now_ms = SystemClock.now();
-
-    let mut out = String::new();
-    for (name, tag_type, change_id, rev_hex, rev) in &rows {
-        let Some(change) = changes.get(rev) else {
-            continue;
-        };
-        let change_u = change_unique
-            .get(change_id)
-            .copied()
-            .unwrap_or(MIN_UNIQUE_PREFIX);
-        let rev_u = rev_unique
-            .get(rev_hex)
-            .copied()
-            .unwrap_or(MIN_UNIQUE_PREFIX);
-        let type_badge = if *tag_type == "lightweight" {
-            String::new()
-        } else {
-            format!(" [{tag_type}]")
-        };
-        let _ = write!(
-            out,
-            "{}{}  {} {}  {}",
-            style.branch_badge(&escape(name)),
-            type_badge,
-            style.format_unique_prefix(
-                prefix(change_id, CHANGE_PREFIX),
-                change_u,
-                Style::change_id_unique,
-            ),
-            style.format_unique_prefix(
-                prefix(rev_hex, HEX_PREFIX),
-                rev_u,
-                Style::revision_id_unique,
-            ),
-            style.timestamp(&format_timestamp(change.time, presentation.time, now_ms)),
-        );
-        if !change.description.is_empty() {
-            out.push_str("  ");
-            out.push_str(&escape(&change.description));
-        }
-        out.push('\n');
-    }
-    ctx.print_paged(&out)
 }
 
 fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -393,17 +292,6 @@ fn load_tag(repo: &Repo, id: &ObjectId) -> Result<Tag, CliError> {
     Ok(Tag::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
 }
 
-fn load_change_cached<'c, 'k>(
-    repo: &Repo,
-    cache: &'c mut HashMap<&'k ObjectId, Change>,
-    id: &'k ObjectId,
-) -> Result<&'c Change, CliError> {
-    match cache.entry(id) {
-        Entry::Occupied(entry) => Ok(entry.into_mut()),
-        Entry::Vacant(entry) => Ok(entry.insert(load_change(repo, id)?)),
-    }
-}
-
 fn format_object_id(id: &ObjectId) -> String {
     format!("{}:{}", id.alg().name(), hex::encode(id.digest()))
 }
@@ -413,6 +301,10 @@ impl clap::Subcommand for TagCommand {
         let mut cmd = cmd;
         cmd = cmd.subcommand(<TagListArgs as clap::Args>::augment_args(
             clap::Command::new("list").about("List tags in the current view"),
+        ));
+        cmd = cmd.subcommand(<TagDescribeArgs as clap::Args>::augment_args(
+            clap::Command::new("describe")
+                .about("Describe a revision using the nearest reachable tag"),
         ));
         cmd = cmd.subcommand(<TagSetArgs as clap::Args>::augment_args(
             clap::Command::new("set").about("Create or move a tag pointing to a saved revision"),
@@ -449,7 +341,10 @@ impl clap::Subcommand for TagCommand {
     }
 
     fn has_subcommand(name: &str) -> bool {
-        matches!(name, "list" | "set" | "show" | "verify" | "delete")
+        matches!(
+            name,
+            "list" | "describe" | "set" | "show" | "verify" | "delete"
+        )
     }
 }
 
@@ -467,6 +362,9 @@ impl clap::FromArgMatches for TagCommand {
             "list" => Ok(Self::List(
                 <TagListArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
             )),
+            "describe" => Ok(Self::Describe(
+                <TagDescribeArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
+            )),
             "set" => Ok(Self::Set(
                 <TagSetArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
             )),
@@ -481,31 +379,6 @@ impl clap::FromArgMatches for TagCommand {
             )),
             _ => Err(pqvcs_cli_runtime::cli_args::unknown_subcommand(&name)),
         }
-    }
-
-    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
-        *self = Self::from_arg_matches(matches)?;
-        Ok(())
-    }
-}
-
-impl clap::Args for TagListArgs {
-    fn augment_args(cmd: clap::Command) -> clap::Command {
-        cmd
-    }
-
-    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
-        Self::augment_args(cmd)
-    }
-}
-
-impl clap::FromArgMatches for TagListArgs {
-    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
-        Self::from_arg_matches_mut(&mut matches.clone())
-    }
-
-    fn from_arg_matches_mut(_matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
-        Ok(Self {})
     }
 
     fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
