@@ -155,7 +155,7 @@ impl PreStagedWrites {
         self.entries.is_empty()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn len(&self) -> usize {
         self.entries.len()
     }

@@ -337,7 +337,7 @@ pub(crate) struct DirFdCache {
     folding: NameFolding,
     #[cfg(test)]
     fold_key_calls: usize,
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     resolve_calls: usize,
     slots: Vec<Option<CachedDirFd>>,
     free_slots: Vec<usize>,
@@ -366,7 +366,7 @@ impl DirFdCache {
             folding,
             #[cfg(test)]
             fold_key_calls: 0,
-            #[cfg(test)]
+            #[cfg(all(test, target_os = "linux"))]
             resolve_calls: 0,
             slots: Vec::new(),
             free_slots: Vec::new(),
@@ -405,7 +405,7 @@ impl DirFdCache {
         self.index.len()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn resolve_calls(&self) -> usize {
         self.resolve_calls
     }
@@ -834,7 +834,7 @@ impl DirFdCache {
     /// Resolves `dir` (`b""` for the working-copy root) to a verified real
     /// directory FD, opening only components not already cached.
     pub(crate) fn resolve(&mut self, root: &Path, dir: &[u8]) -> Result<DirLookup<'_>, CliError> {
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "linux"))]
         {
             self.resolve_calls = self.resolve_calls.saturating_add(1);
         }
