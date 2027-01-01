@@ -33,60 +33,40 @@
   }
 
   function removeAdapterFromIndex(name) {
-    Object.keys(verbRoutes).forEach(function (verb) {
-      verbRoutes[verb] = verbRoutes[verb].filter(function (n) { return n !== name; });
-      if (verbRoutes[verb].length === 0) delete verbRoutes[verb];
+    [verbRoutes, subcommandRoutes, sharedVerbAdapters].forEach(function (map) {
+      Object.keys(map).forEach(function (k) {
+        map[k] = map[k].filter(function (n) { return n !== name; });
+        if (map[k].length === 0) delete map[k];
+      });
     });
-    Object.keys(subcommandRoutes).forEach(function (key) {
-      subcommandRoutes[key] = subcommandRoutes[key].filter(function (n) { return n !== name; });
-      if (subcommandRoutes[key].length === 0) delete subcommandRoutes[key];
-    });
-    Object.keys(sharedVerbAdapters).forEach(function (verb) {
-      sharedVerbAdapters[verb] = sharedVerbAdapters[verb].filter(function (n) { return n !== name; });
-      if (sharedVerbAdapters[verb].length === 0) delete sharedVerbAdapters[verb];
-    });
+  }
+
+  function addRouteKey(map, key, name) {
+    if (!key) return;
+    if (!map[key]) map[key] = [];
+    addUnique(map[key], name);
   }
 
   function indexAdapter(name, adapter) {
     removeAdapterFromIndex(name);
-    if (adapterOrder.indexOf(name) === -1) {
-      adapterOrder.push(name);
-    }
-    var verbs = Array.isArray(adapter.verbs) ? adapter.verbs : [];
-    verbs.forEach(function (v) {
-      var key = String(v || '').trim().toLowerCase();
-      if (!key) return;
-      if (!verbRoutes[key]) verbRoutes[key] = [];
-      addUnique(verbRoutes[key], name);
+    addUnique(adapterOrder, name);
+    (Array.isArray(adapter.verbs) ? adapter.verbs : []).forEach(function (v) {
+      addRouteKey(verbRoutes, String(v || '').trim().toLowerCase(), name);
     });
-    var sharedVerbs = Array.isArray(adapter.sharedVerbs) ? adapter.sharedVerbs : [];
-    sharedVerbs.forEach(function (v) {
-      var key = String(v || '').trim().toLowerCase();
-      if (!key) return;
-      if (!sharedVerbAdapters[key]) sharedVerbAdapters[key] = [];
-      addUnique(sharedVerbAdapters[key], name);
+    (Array.isArray(adapter.sharedVerbs) ? adapter.sharedVerbs : []).forEach(function (v) {
+      addRouteKey(sharedVerbAdapters, String(v || '').trim().toLowerCase(), name);
     });
-    var routes = Array.isArray(adapter.routes) ? adapter.routes : [];
-    routes.forEach(function (route) {
-      var verb = '';
-      var sub = '';
+    (Array.isArray(adapter.routes) ? adapter.routes : []).forEach(function (route) {
+      var verb = '', sub = '';
       if (typeof route === 'string') {
         var parts = route.trim().toLowerCase().split(/\s+/);
-        verb = parts[0] || '';
-        sub = parts[1] || '';
+        verb = parts[0] || ''; sub = parts[1] || '';
       } else if (route && typeof route === 'object') {
         verb = String(route.verb || '').trim().toLowerCase();
         sub = String(route.subcommand || '').trim().toLowerCase();
       }
       if (!verb) return;
-      if (sub) {
-        var pairKey = verb + ' ' + sub;
-        if (!subcommandRoutes[pairKey]) subcommandRoutes[pairKey] = [];
-        addUnique(subcommandRoutes[pairKey], name);
-      } else {
-        if (!verbRoutes[verb]) verbRoutes[verb] = [];
-        addUnique(verbRoutes[verb], name);
-      }
+      addRouteKey(sub ? subcommandRoutes : verbRoutes, sub ? verb + ' ' + sub : verb, name);
     });
   }
 
@@ -123,48 +103,19 @@
     return tokens;
   }
 
+  function emptyParsed(rawInput, tokens, displayCmd) {
+    return { raw: rawInput, cleaned: '', isEmpty: true, tokens: tokens, verb: '', args: [], normalizedCmd: '', displayCmd: displayCmd };
+  }
+
   function parseCommand(rawInput) {
     var cleaned = String(rawInput || '').trim().replace(/^\$\s*/, '').trim();
-    if (!cleaned) {
-      return {
-        raw: rawInput,
-        cleaned: '',
-        isEmpty: true,
-        tokens: [],
-        verb: '',
-        args: [],
-        normalizedCmd: '',
-        displayCmd: '$ (empty)'
-      };
-    }
+    if (!cleaned) return emptyParsed(rawInput, [], '$ (empty)');
 
     var tokens = tokenize(cleaned);
-    if (tokens.length === 0) {
-      return {
-        raw: rawInput,
-        cleaned: '',
-        isEmpty: true,
-        tokens: [],
-        verb: '',
-        args: [],
-        normalizedCmd: '',
-        displayCmd: '$ (empty)'
-      };
-    }
+    if (tokens.length === 0) return emptyParsed(rawInput, [], '$ (empty)');
 
     var hasOrdPrefix = tokens[0].toLowerCase() === 'ord';
-    if (hasOrdPrefix && tokens.length === 1) {
-      return {
-        raw: rawInput,
-        cleaned: '',
-        isEmpty: true,
-        tokens: tokens,
-        verb: '',
-        args: [],
-        normalizedCmd: '',
-        displayCmd: '$ ord'
-      };
-    }
+    if (hasOrdPrefix && tokens.length === 1) return emptyParsed(rawInput, tokens, '$ ord');
 
     var rawVerb = (hasOrdPrefix ? tokens[1] : tokens[0]).toLowerCase();
     var args = hasOrdPrefix ? tokens.slice(2) : tokens.slice(1);
@@ -190,20 +141,8 @@
       return global.OrdCommandRouterHelp.parseUndoArgs(args);
     }
     return {
-      ok: true,
-      dryRun: false,
-      yes: false,
-      selective: false,
-      force: false,
-      stat: false,
-      patch: false,
-      json: false,
-      parent: null,
-      exclude: [],
-      paths: [],
-      explicitTarget: false,
-      targetKind: null,
-      targetToken: null
+      ok: true, dryRun: false, yes: false, selective: false, force: false, stat: false, patch: false,
+      json: false, parent: null, exclude: [], paths: [], explicitTarget: false, targetKind: null, targetToken: null
     };
   }
 
@@ -315,26 +254,7 @@
     if (global.OrdCommandRouterHelp && typeof global.OrdCommandRouterHelp.buildHelpOutput === 'function') {
       return global.OrdCommandRouterHelp.buildHelpOutput(adapters, adapterOrder, getAdapter);
     }
-    var cliAdapter = getAdapter('cli-drawer');
-    var ctx = cliAdapter && typeof cliAdapter.getHelpContext === 'function' ? cliAdapter.getHelpContext() : {};
-    var proofPath = ctx.proofPath || '.ord/proofs/pcc_8f2a9c41.ocp';
-    var repoName = ctx.repoName || 'my-team/app-repo';
-    var sampleProofCmd =
-      global.OrdCliBuilders && typeof global.OrdCliBuilders.buildProofVerifyCommand === 'function'
-        ? global.OrdCliBuilders.buildProofVerifyCommand({ bundle: ctx.proofBundle || null, path: proofPath })
-        : 'ord proof verify --trust-anchors .ord/signers ' + proofPath;
-    return [
-      'Supported ord commands:',
-      '  ord status | ord status --json',
-      '  ord diff',
-      '  ord save | ord save -p | ord split -p | ord squash -p | ord absorb --dry-run',
-      '  ord undo --dry-run --run 8f2a | ord undo --run 8f2a --yes | ord undo --op op_91f4c2',
-      '  ord log [--author <TEXT>]',
-      '  ' + sampleProofCmd,
-      '  ord stash list | ord shelve show wip-hunks | ord git sparse list | ord bisect status | ord workspace list',
-      '  ord clone https://github.com/' + repoName + '.git | ord pull --dry-run',
-      '  help'
-    ].join('\n');
+    return 'Supported ord commands:\n  ' + EMPTY_USAGE_MESSAGE + '\n  ord git sparse list | ord shelve show wip-hunks | ord proof verify --trust-anchors .ord/signers .ord/proofs/pcc_8f2a9c41.ocp';
   }
 
   function getAutocompleteSuggestions(rawQuery, activeView, limit) {
@@ -480,14 +400,15 @@
       if (!undoParsed.ok) {
         matchedAdapterName = isWorkingCopyContext ? 'working-copy' : 'cli-drawer';
         matchedAdapterLabel = isWorkingCopyContext ? getAdapterLabel('working-copy') || 'Working Copy' : 'Action Log';
+        var undoArgOut =
+          parsed.args.indexOf('--json') !== -1 && global.OrdCliEnvelope
+            ? global.OrdCliEnvelope.cliErrorEnvelope('undo', 'invalid_argument', undoParsed.error)
+            : undoParsed.error;
         rawResult = {
-          output: undoParsed.error,
-          exitCode: 1,
-          announcement: undoParsed.error,
-          isError: true,
-          syncWorkingCopy: activeView === 'working-copy'
+          output: undoArgOut, exitCode: 1, announcement: undoParsed.error,
+          isError: true, syncWorkingCopy: activeView === 'working-copy'
         };
-      } else if (isWorkingCopyContext && wcAdapter && typeof wcAdapter.executeUndo === 'function') {
+      } else if ((isWorkingCopyContext || !cliAdapter || typeof cliAdapter.executeUndo !== 'function') && wcAdapter && typeof wcAdapter.executeUndo === 'function') {
         matchedAdapterName = 'working-copy';
         matchedAdapterLabel = wcAdapter.label || 'Working Copy';
         rawResult = wcAdapter.executeUndo(parsed, undoParsed);
@@ -497,11 +418,6 @@
         matchedAdapterLabel = 'Action Log';
         rawResult = cliAdapter.executeUndo(parsed, undoParsed);
         if (rawResult && activeView === 'working-copy') rawResult.syncWorkingCopy = true;
-      } else if (wcAdapter && typeof wcAdapter.executeUndo === 'function') {
-        matchedAdapterName = 'working-copy';
-        matchedAdapterLabel = wcAdapter.label || 'Working Copy';
-        rawResult = wcAdapter.executeUndo(parsed, undoParsed);
-        if (rawResult) rawResult.syncWorkingCopy = true;
       }
     } else if (parsed.verb === 'status' || parsed.verb === 'log' || parsed.verb === 'proof') {
       var routeLogToCli = false;
@@ -510,47 +426,24 @@
         var knownLogBoolFlags = { '--all': true, '--ops': true, '--json': true, '--no-graph': true };
         for (var li = 0; li < parsed.args.length; li += 1) {
           var logArg = parsed.args[li];
-          if (logArg === '--author' || logArg.indexOf('--author=') === 0) {
-            routeLogToCli = true;
-            break;
-          }
-          if (logArg.charAt(0) !== '-') {
-            continue;
-          }
-          if (knownLogBoolFlags[logArg]) {
-            continue;
-          }
-          if (knownLogValueFlags[logArg]) {
-            li += 1;
-            continue;
-          }
-          if (
-            logArg.indexOf('--revision=') === 0 ||
-            logArg.indexOf('-r=') === 0 ||
-            logArg.indexOf('-n=') === 0
-          ) {
-            continue;
-          }
+          if (logArg === '--author' || logArg.indexOf('--author=') === 0) { routeLogToCli = true; break; }
+          if (logArg.charAt(0) !== '-' || knownLogBoolFlags[logArg] || logArg.indexOf('--revision=') === 0 || logArg.indexOf('-r=') === 0 || logArg.indexOf('-n=') === 0) continue;
+          if (knownLogValueFlags[logArg]) { li += 1; continue; }
           routeLogToCli = true;
           break;
         }
       }
-      if (isWorkingCopyContext && !routeLogToCli && wcAdapter && typeof wcAdapter.execute === 'function') {
+      var useWc = (isWorkingCopyContext && !routeLogToCli) || !cliAdapter || typeof cliAdapter.execute !== 'function';
+      if (useWc && wcAdapter && typeof wcAdapter.execute === 'function') {
         matchedAdapterName = 'working-copy';
         matchedAdapterLabel = wcAdapter.label || 'Working Copy';
         rawResult = wcAdapter.execute(parsed, { activeView: activeView, surface: surface });
         if (rawResult) rawResult.syncWorkingCopy = true;
       } else if (cliAdapter && typeof cliAdapter.execute === 'function') {
         matchedAdapterName = 'cli-drawer';
-        matchedAdapterLabel =
-          parsed.verb === 'log' ? 'Action Log' : parsed.verb === 'proof' ? 'Offline Proofs' : 'CLI Drawer';
+        matchedAdapterLabel = parsed.verb === 'log' ? 'Action Log' : parsed.verb === 'proof' ? 'Offline Proofs' : 'CLI Drawer';
         rawResult = cliAdapter.execute(parsed, { activeView: activeView, surface: surface });
         if (rawResult && activeView === 'working-copy') rawResult.syncWorkingCopy = true;
-      } else if (wcAdapter && typeof wcAdapter.execute === 'function') {
-        matchedAdapterName = 'working-copy';
-        matchedAdapterLabel = wcAdapter.label || 'Working Copy';
-        rawResult = wcAdapter.execute(parsed, { activeView: activeView, surface: surface });
-        if (rawResult) rawResult.syncWorkingCopy = true;
       }
     } else {
       var route = resolveRoute(parsed, { activeView: activeView, surface: surface });
@@ -586,19 +479,11 @@
             global.OrdLiveAnnouncer.announceAlert('Failed to load Pull Requests command module (pr-workbench).');
           }
         });
-        var loadingResult = normalizeResult(
-          {
-            output: 'Loading PR workbench...',
-            exitCode: 0,
-            announcement: false,
-            isError: false,
-            skipCliLog: true,
-            syncWorkingCopy: activeView === 'working-copy',
-            adapterName: 'pr-workbench',
-            adapterLabel: parsed.verb === 'rehearse' ? 'Rehearsal Matrix' : 'Pull Requests'
-          },
-          parsed
-        );
+        var loadingResult = normalizeResult({
+          output: 'Loading PR workbench...', exitCode: 0, announcement: false, isError: false, skipCliLog: true,
+          syncWorkingCopy: activeView === 'working-copy', adapterName: 'pr-workbench',
+          adapterLabel: parsed.verb === 'rehearse' ? 'Rehearsal Matrix' : 'Pull Requests'
+        }, parsed);
         if (loadingResult.syncWorkingCopy && wcAdapter && typeof wcAdapter.syncOutput === 'function') {
           wcAdapter.syncOutput(loadingResult.output, loadingResult.exitCode, parsed.normalizedCmd);
         }
@@ -607,15 +492,8 @@
     }
 
     if (!rawResult) {
-      var unknownMsg =
-        'Unknown command: "' + parsed.normalizedCmd + '". Run "help" to see supported commands.';
-      rawResult = {
-        output: unknownMsg,
-        exitCode: 1,
-        announcement: unknownMsg,
-        isError: true,
-        syncWorkingCopy: activeView === 'working-copy'
-      };
+      var unknownMsg = 'Unknown command: "' + parsed.normalizedCmd + '". Run "help" to see supported commands.';
+      rawResult = { output: unknownMsg, exitCode: 1, announcement: unknownMsg, isError: true, syncWorkingCopy: activeView === 'working-copy' };
     }
 
     if (!rawResult.adapterName && matchedAdapterName) rawResult.adapterName = matchedAdapterName;
@@ -675,6 +553,12 @@
     ctx.setActiveVerbButton('ord undo');
     var ws = ctx.getActiveWorkspace();
     var cleaned = (parsed && (parsed.normalizedCmd || parsed.cleaned)) || '';
+    var wantsJson = Boolean((undoParsed && undoParsed.json) || (parsed && parsed.args && parsed.args.indexOf('--json') !== -1));
+    var env = wantsJson && global.OrdCliEnvelope ? global.OrdCliEnvelope : null;
+    var undoMode = (undoParsed && undoParsed.targetKind) || 'op';
+    function undoErr(kind, msg) {
+      return { output: env ? env.cliErrorEnvelope('undo', kind, msg) : msg, exitCode: 1, announcement: msg, isError: true };
+    }
     if ((!undoParsed || (!undoParsed.explicitTarget && !undoParsed.dryRun)) && ctx.tryUndoPatch) {
       var patchRes = ctx.tryUndoPatch(cleaned, ws);
       if (patchRes) return patchRes;
@@ -683,43 +567,36 @@
     if (undoParsed && undoParsed.explicitTarget) {
       targetIdx = findRevisionIndexByUndoTarget(ws, undoParsed.targetToken);
       if (targetIdx === -1) {
-        var notFoundMsg = 'error: no revision or action log operation matched undo target "' + undoParsed.targetToken + '".';
-        return { output: notFoundMsg, exitCode: 1, announcement: notFoundMsg, isError: true };
+        return undoErr('target_not_found', 'error: no revision or action log operation matched undo target "' + undoParsed.targetToken + '".');
       }
     }
     if (undoParsed && undoParsed.targetKind === 'run' && global.OrdCliBuilders) {
       var undoCheck = global.OrdCliBuilders.evaluateUndoRunInvocation(cleaned);
       if (!undoCheck.ok) {
-        var needsYesMsg = 'REFUSED (exit 1): ' + undoCheck.code + ' — ' + undoCheck.message;
-        return { output: needsYesMsg, exitCode: 1, announcement: needsYesMsg, isError: true };
+        return undoErr(undoCheck.code || 'undo_refused', 'REFUSED (exit 1): ' + undoCheck.code + ' — ' + undoCheck.message);
       }
       if (undoCheck.requiresConfirmation) {
         return { output: undoCheck.message, exitCode: 0, announcement: undoCheck.message, isError: false };
       }
     }
     var targetRev = ws.revisions[targetIdx];
-    if (!targetRev) {
-      var noRevMsg = 'Cannot undo: no active revision selected.';
-      return { output: noRevMsg, exitCode: 1, announcement: noRevMsg, isError: true };
-    }
-    if (targetRev.reverted) {
-      var alreadyMsg = 'Cannot undo ' + targetRev.id + ' (' + targetRev.label + '): revision is already reverted.';
-      return { output: alreadyMsg, exitCode: 1, announcement: alreadyMsg, isError: true };
-    }
+    if (!targetRev) return undoErr('nothing_to_undo', 'Cannot undo: no active revision selected.');
+    if (targetRev.reverted) return undoErr('already_reverted', 'Cannot undo ' + targetRev.id + ' (' + targetRev.label + '): revision is already reverted.');
     var parentId = targetRev.parents && targetRev.parents.length > 0 ? targetRev.parents[0] : null;
-    if (!parentId) {
-      var rootMsg = 'Cannot undo root revision ' + targetRev.id + ' (' + targetRev.label + '): no parent revision exists.';
-      return { output: rootMsg, exitCode: 1, announcement: rootMsg, isError: true };
-    }
+    if (!parentId) return undoErr('nothing_to_undo', 'Cannot undo root revision ' + targetRev.id + ' (' + targetRev.label + '): no parent revision exists.');
     var parentIdx = ws.revisions.findIndex(function (r) { return r.id === parentId; });
-    if (parentIdx === -1) {
-      var missingParentMsg = 'Cannot undo ' + targetRev.id + ': parent revision ' + parentId + ' not found.';
-      return { output: missingParentMsg, exitCode: 1, announcement: missingParentMsg, isError: true };
-    }
+    if (parentIdx === -1) return undoErr('missing_parent', 'Cannot undo ' + targetRev.id + ': parent revision ' + parentId + ' not found.');
     var parentRev = ws.revisions[parentIdx];
+    var revFiles = Object.keys(targetRev.files || {});
     if (undoParsed && undoParsed.dryRun) {
       var dryMsg = 'Dry-run ready for ' + targetRev.id + ' (' + targetRev.label + ') -> would restore working copy to ' + parentRev.id + ' (' + parentRev.label + ').';
-      return { output: dryMsg, exitCode: 0, announcement: 'ord undo exited 0. ' + dryMsg, isError: false };
+      var dryOut = env
+        ? env.buildUndo({
+            mode: undoMode, dry_run: true, target_op_id: targetRev.opId || targetRev.id, target_op_type: 'save',
+            working_copy_changes: revFiles.map(function (p) { return { action: 'revert', path: p }; })
+          })
+        : dryMsg;
+      return { output: dryOut, exitCode: 0, announcement: 'ord undo exited 0. ' + dryMsg, isError: false };
     }
     targetRev.reverted = true;
     targetRev.tooltipStatus = 'reverted';
@@ -727,8 +604,16 @@
     ws.selectedFile = parentRev.defaultFile || ws.fileOrder[0] || '';
     ctx.renderAll();
     var undoMsg = 'Reverted ' + targetRev.label + ' (' + targetRev.id + ') -> restored working copy to ' + parentRev.id + ' (' + parentRev.label + ').';
+    var undoOut = env
+      ? env.buildUndo({
+          mode: undoMode, dry_run: false, op_id: 'op_undo_' + String(targetRev.id || '').replace(/^#/, ''),
+          target_op_id: targetRev.opId || targetRev.id, target_op_type: 'save',
+          working_copy: parentRev.changeId || parentRev.id,
+          checkout: { written: revFiles.length, removed: 0, rescued: 0, unmaterialized: 0, pending: 0 }
+        })
+      : undoMsg;
     ctx.notifyChange('undo');
-    return { output: undoMsg, exitCode: 0, announcement: 'ord undo exited 0. ' + undoMsg, isError: false };
+    return { output: undoOut, exitCode: 0, announcement: 'ord undo exited 0. ' + undoMsg, isError: false };
   }
 
   var prCapture = null;
