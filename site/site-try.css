@@ -10,10 +10,6 @@
   border: 1px solid var(--cobalt);
   border-radius: var(--radius-md);
 }
-.example-cmd-box:focus-within {
-  outline: var(--focus-ring-width) solid var(--focus-ring-color);
-  outline-offset: var(--focus-ring-offset);
-}
 .example-prompt {
   font: 600 var(--text-base)/1.2 var(--font-mono);
   color: var(--ink-subtle);
@@ -31,10 +27,14 @@
   color: var(--ink);
   font: 500 var(--text-base)/1.35 var(--font-mono);
 }
-.example-field:focus,
-.example-field:focus-visible {
-  outline: none;
+.example-field:focus {
   border: 0;
+}
+.example-field:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  border: 0;
+  border-radius: var(--radius-sm);
 }
 .example-hint {
   flex: none;
