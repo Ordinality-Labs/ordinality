@@ -4,8 +4,8 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::fmt::Write as _;
 
+use pqvcs_cli_core::codeowners::Codeowners;
 use pqvcs_cli_engine::commands::{finish_sync_with_context, open_index_write, prepare_sync};
 use pqvcs_cli_git::git::remotes::{
     branches_needing_export, current_attached_branch, filter_pushable_stack_branches,
@@ -15,6 +15,8 @@ use pqvcs_cli_git::git::GitUnavailablePolicy;
 use pqvcs_cli_runtime::term::ProgressReporter;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 
+use super::create_render::{render_create_output, CreateOutcome};
+use super::owners::resolve_branch_reviewers;
 use super::proof::{
     append_proof_summary, load_and_verify_proof_for_branch, upsert_proof_summary,
     ProofReceiptSummary,
@@ -27,17 +29,15 @@ use super::stack::{
 use super::templates::{fill_from_git_commits, load_pr_template, merge_body_and_template};
 use super::PrCreateArgs;
 use crate::commands::{open_index_read_only, RunContext};
-use crate::display::escape;
 use crate::error::CliError;
 use crate::forge::parallel::{run_bounded_parallel_with_progress, DEFAULT_FORGE_CONCURRENCY};
 use crate::forge::remote::resolve_from_git;
 use crate::forge::{
     adapter_for, validate_branch_name, validate_handle, validate_label_name, validate_milestone,
-    ChangeRequestSummary, ChangeRequestView, CreateChangeRequest, EditChangeRequest, ForgeTarget,
+    ChangeRequestSummary, ChangeRequestView, CreateChangeRequest, EditChangeRequest, ForgeKind,
     ListChangeRequestFilters, PlannedForgeOp,
 };
 use crate::git::binary::Git;
-use crate::json;
 use crate::repo::LockMode;
 
 /// Page size for the batched open-PR lookup in `ord pr create --stack`.
@@ -50,21 +50,6 @@ struct PlannedBranchRequest {
     proof_digest: Option<String>,
     proof_summary: Option<ProofReceiptSummary>,
     provenance_markdown: Option<String>,
-}
-
-/// Result of executing or planning one branch request in `ord pr create`.
-#[derive(Debug, Clone)]
-struct CreateOutcome {
-    action: &'static str,
-    number: u64,
-    head_ref: String,
-    base_ref: String,
-    title: String,
-    url: String,
-    draft: bool,
-    proof_digest: Option<String>,
-    provenance_attached: bool,
-    command: Option<Vec<String>>,
 }
 
 /// Exports stale Ordinality revisions to colocated Git under `LockMode::Write`
@@ -178,6 +163,11 @@ pub(super) fn create(
     } else {
         None
     };
+    let codeowners = if args.auto_reviewers {
+        Codeowners::load_from_repo(&repo_root, target.kind == ForgeKind::GitLab)?
+    } else {
+        None
+    };
 
     if args.stack {
         let mut stack = collect_ordered_stack(&repo, &idx, &git, &remote, &trunk)?;
@@ -248,6 +238,15 @@ pub(super) fn create(
             } else {
                 (None, None)
             };
+            let reviewers = resolve_branch_reviewers(
+                &repo,
+                &idx,
+                Some(&git),
+                &entry.base_ref,
+                &entry.head_ref,
+                &args.reviewers,
+                codeowners.as_ref(),
+            )?;
             planned.push(PlannedBranchRequest {
                 request: CreateChangeRequest {
                     title,
@@ -255,7 +254,7 @@ pub(super) fn create(
                     base_ref: entry.base_ref,
                     head_ref: entry.head_ref,
                     draft: args.draft,
-                    reviewers: args.reviewers.clone(),
+                    reviewers,
                     assignees: args.assignees.clone(),
                     labels: args.labels.clone(),
                     milestone: args.milestone.clone(),
@@ -334,6 +333,15 @@ pub(super) fn create(
         } else {
             (None, None)
         };
+        let reviewers = resolve_branch_reviewers(
+            &repo,
+            &idx,
+            Some(&git),
+            &trunk,
+            &head_ref,
+            &args.reviewers,
+            codeowners.as_ref(),
+        )?;
         planned.push(PlannedBranchRequest {
             request: CreateChangeRequest {
                 title,
@@ -341,7 +349,7 @@ pub(super) fn create(
                 base_ref: trunk,
                 head_ref,
                 draft: args.draft,
-                reviewers: args.reviewers.clone(),
+                reviewers,
                 assignees: args.assignees.clone(),
                 labels: args.labels.clone(),
                 milestone: args.milestone.clone(),
@@ -392,6 +400,7 @@ pub(super) fn create(
                     title: item.request.title.clone(),
                     url: String::new(),
                     draft: item.request.draft,
+                    reviewers: item.request.reviewers.clone(),
                     proof_digest: item.proof_digest.clone(),
                     provenance_attached: item.provenance_markdown.is_some(),
                     command: Some(command),
@@ -517,6 +526,7 @@ pub(super) fn create(
                 },
                 url: existing.url.clone(),
                 draft: item.request.draft,
+                reviewers: item.request.reviewers.clone(),
                 proof_digest: item.proof_digest.clone(),
                 provenance_attached: item.provenance_markdown.is_some(),
                 command: None,
@@ -531,6 +541,7 @@ pub(super) fn create(
                 title: item.request.title.clone(),
                 url: created.url,
                 draft: item.request.draft,
+                reviewers: item.request.reviewers.clone(),
                 proof_digest: item.proof_digest.clone(),
                 provenance_attached: item.provenance_markdown.is_some(),
                 command: None,
@@ -664,133 +675,4 @@ pub(super) fn create(
         &warnings,
         ctx.is_json(),
     )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_create_output(
-    ctx: &RunContext,
-    target: &ForgeTarget,
-    dry_run: bool,
-    stack: bool,
-    pushed: &[String],
-    outcomes: &[CreateOutcome],
-    warnings: &[String],
-    as_json: bool,
-) -> Result<(), CliError> {
-    if as_json {
-        let repo_arg = target.repo_arg();
-        json::print_success_stream(ctx, "pr create", |w| {
-            w.object(|obj| {
-                obj.field_str("forge", target.kind.as_str());
-                obj.field_str("repo", &repo_arg);
-                obj.field_bool("dry_run", dry_run);
-                obj.field_bool("stack", stack);
-                obj.field_array("pushed_branches", |arr| {
-                    for b in pushed {
-                        arr.str(b);
-                    }
-                });
-                obj.field_array("requests", |arr| {
-                    for o in outcomes {
-                        arr.object(|item| {
-                            item.field_str("action", o.action);
-                            item.field_u64("number", o.number);
-                            item.field_str("head_ref", &o.head_ref);
-                            item.field_str("base_ref", &o.base_ref);
-                            item.field_str("title", &o.title);
-                            item.field_str("url", &o.url);
-                            item.field_bool("draft", o.draft);
-                            item.field_opt_str("proof_digest", o.proof_digest.as_deref());
-                            item.field_bool("provenance_attached", o.provenance_attached);
-                            if let Some(cmd) = &o.command {
-                                item.field_array("command", |cmd_arr| {
-                                    for arg in cmd {
-                                        cmd_arr.str(arg);
-                                    }
-                                });
-                            }
-                        });
-                    }
-                });
-                obj.field_array("warnings", |arr| {
-                    for warning in warnings {
-                        arr.str(warning);
-                    }
-                });
-            });
-        })
-    } else {
-        if !ctx.presentation().is_quiet() {
-            for warning in warnings {
-                ctx.write_warning(warning);
-            }
-        }
-        let style = ctx.presentation().style();
-        let mut out = String::new();
-        if dry_run && !pushed.is_empty() {
-            let branch_list = pushed
-                .iter()
-                .map(|b| super::render::style_branch(style, b))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let _ = writeln!(
-                out,
-                "{} {branch_list}",
-                style.warning("Would push branches:")
-            );
-        }
-        for o in outcomes {
-            if dry_run {
-                let _ = writeln!(
-                    out,
-                    "{} {} for {}: {}",
-                    style.warning("Would create"),
-                    target.kind.short_label(),
-                    super::render::style_refs_right(style, &o.head_ref, &o.base_ref),
-                    escape(o.title.as_bytes())
-                );
-            } else {
-                let action_styled = match o.action {
-                    "created" | "updated" => style.ok(o.action),
-                    _ => style.dim(o.action),
-                };
-                let pr_part = if o.number > 0 {
-                    super::render::style_pr_id(style, target.kind.short_label(), o.number)
-                } else {
-                    target.kind.short_label().to_owned()
-                };
-                let url_part = if o.url.is_empty() {
-                    String::new()
-                } else {
-                    format!(" {}", style.dim(&format!("({})", escape(o.url.as_bytes()))))
-                };
-                let _ = writeln!(
-                    out,
-                    "{action_styled} {pr_part}: {}{url_part}",
-                    super::render::style_refs_right(style, &o.head_ref, &o.base_ref)
-                );
-            }
-            if let Some(digest) = &o.proof_digest {
-                let _ = writeln!(
-                    out,
-                    "{} {}",
-                    style.dim("  proof:"),
-                    style.revision_id_unique(&escape(digest.as_bytes()))
-                );
-            }
-            if o.provenance_attached {
-                let label = if dry_run {
-                    "verified offline (would attach)"
-                } else {
-                    "verified offline (attached)"
-                };
-                let _ = writeln!(out, "{} {}", style.dim("  provenance:"), style.ok(label));
-            }
-            if dry_run && let Some(cmd) = &o.command {
-                let cmd_str = super::render::escape_command(cmd);
-                let _ = writeln!(out, "{}", style.dim(&format!("  command: {cmd_str}")));
-            }
-        }
-        ctx.print_human(&out)
-    }
 }
