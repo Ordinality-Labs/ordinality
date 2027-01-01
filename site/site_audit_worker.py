@@ -41,23 +41,14 @@ def audit_build_and_worker(
     packaged_assets, manifest_errors = _extract_worker_manifest_keys(worker_source)
     errors.extend(manifest_errors)
     for forbidden in (
-        "/workbench/tokens.css",
-        "/workbench/app.js",
-        "/workbench/Home.html",
-        "/workbench/HowItWorks.html",
-        "/workbench/TryIt.html",
-        "/workbench/workbench-core.css",
-        "/workbench/workbench-core.js",
-        "/workbench/chunks/command-router.js",
-        "/workbench/chunks/shell-state-cache.js",
-        "/workbench/chunks/focus-manager.js",
-        "/workbench/chunks/pr-workbench.js",
-        "/workbench/chunks/view-agent-ops.js",
-        "/workbench/chunks/view-trust-hosted.js",
-        "/workbench/chunks/cli-drawer.js",
-        "/workbench/chunks/workbench-controls-cmds.js",
-        "/workbench/chunks/repo-fixtures-auth-v2.js",
-        "/workbench/chunks/repo-fixtures-core-sdk.js",
+        "/workbench/tokens.css", "/workbench/app.js",
+        "/workbench/Home.html", "/workbench/HowItWorks.html", "/workbench/TryIt.html",
+        "/workbench/workbench-core.css", "/workbench/workbench-core.js",
+        "/workbench/chunks/command-router.js", "/workbench/chunks/shell-state-cache.js",
+        "/workbench/chunks/focus-manager.js", "/workbench/chunks/pr-workbench.js",
+        "/workbench/chunks/view-agent-ops.js", "/workbench/chunks/view-trust-hosted.js",
+        "/workbench/chunks/cli-drawer.js", "/workbench/chunks/workbench-controls-cmds.js",
+        "/workbench/chunks/repo-fixtures-auth-v2.js", "/workbench/chunks/repo-fixtures-core-sdk.js",
     ):
         if forbidden in packaged_assets or f'"{forbidden}":' in worker_source:
             errors.append(
@@ -609,7 +600,16 @@ for (const fpPath of fingerprintedRefs) {
 for (const excluded of ['/workbench/tokens.css', '/workbench/app.js', '/workbench/workbench-core.css', '/workbench/workbench-core.js', ...workbenchChunkAliases]) {
   const ex = await check(excluded, 'GET');
   if (ex.status !== 404 || ex.xRobotsTag !== 'noindex' || ex.cc !== 'no-store') errors.push(`GET ${excluded}: expected 404 (noindex, no-store), got ${ex.status} xRobotsTag=${ex.xRobotsTag} cc=${ex.cc}`);
-  checkSecurityHeaders(ex, `GET ${excluded}`, true);
+  checkSecurityHeaders(ex, `GET ${excluded}`, false);
+}
+
+for (const scoped404 of ['/pricing/nonexistent', '/portal/nonexistent', '/workbench/nonexistent']) {
+  for (const method of ['GET', 'HEAD']) {
+    const r = await check(scoped404, method);
+    if (r.status !== 404 || r.ct !== 'text/html; charset=utf-8' || r.cc !== NO_STORE || r.xRobotsTag !== 'noindex') errors.push(`${method} ${scoped404}: expected 404 (text/html, no-store, noindex), got ${r.status} ct=${r.ct} cc=${r.cc} xRobotsTag=${r.xRobotsTag}`);
+    if (method === 'HEAD' && r.bytes.length !== 0) errors.push(`HEAD ${scoped404}: expected empty body, got ${r.bytes.length} bytes`);
+    checkSecurityHeaders(r, `${method} ${scoped404}`, false);
+  }
 }
 
 const nfGet = await check('/definitely-not-a-route', 'GET');
