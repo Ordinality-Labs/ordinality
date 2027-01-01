@@ -110,12 +110,14 @@ pub(crate) fn make_init_dir(root: &Path) -> Result<PathBuf, CliError> {
         .map_err(|(path, source)| CliError::io(path, source))
 }
 
-/// Builds and flushes the empty layout inside `temp`.
+/// Builds and flushes the empty layout inside `temp`, returning the written
+/// [`Config`] so callers can open the newly published repository without
+/// re-reading `.ord/config`.
 pub(super) fn build_layout(
     temp: &Path,
     hash: HashAlgorithm,
     profile: Profile,
-) -> Result<(), CliError> {
+) -> Result<Config, CliError> {
     let config = Config {
         format: FORMAT,
         repository: random16()?,
@@ -148,12 +150,22 @@ pub(super) fn build_layout(
         let path = temp.join(name);
         fs::create_dir(&path).map_err(|e| CliError::io(path.as_path(), e))?;
     }
-    flush_dir(temp)
+    flush_dir(temp)?;
+    Ok(config)
 }
 
 /// Creates `path` (it must not exist), writes `bytes` and flushes the file.
-pub(crate) fn create_flushed(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
+fn create_flushed(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
     let mut file = File::create_new(path).map_err(|e| CliError::io(path, e))?;
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|e| CliError::io(path, e))
+}
+
+/// Creates `path` (it must not exist), normalizes its Windows owner on the
+/// creation handle, writes `bytes`, and flushes the file.
+pub(crate) fn create_flushed_with_owner(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
+    let mut file = super::create_new_file_with_owner(path)?;
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
         .map_err(|e| CliError::io(path, e))
