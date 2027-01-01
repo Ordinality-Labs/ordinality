@@ -3,13 +3,12 @@
 //!
 //! Per-entry envelope decoding, record-type and profile checks, and SHA-384 /
 //! SHA-512 hashing (`entry_id`, `sig_hash`, `envelope_hash`, and Merkle
-//! `leaf_hash`) are independent across entries and run across scoped worker
-//! threads via `std::thread::scope` and `AtomicUsize` work-stealing.
+//! `leaf_hash`) are independent across entries and run across persistent
+//! `StoreBatchPool` workers with `AtomicUsize` early abort.
 //! Hash-chain linkage, duplicate `Entry_ID` checks, identity-state checks and
 //! updates, delegation index recording, and Merkle subtree updates remain
 //! strictly sequential on the caller thread in exact index order.
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::OnceLock;
 
 use super::super::authorize::{check_profile, record_type, RecordType};
 use super::super::{ServerEnvelope, StoredEntry, StoredEntryRef};
@@ -94,8 +93,10 @@ fn parallel_replay_workers(task_count: usize) -> usize {
     }
 }
 
-/// Runs [`prehash_entry`] across `entries` using dynamic `AtomicUsize`
-/// work-stealing over `std::thread::scope` workers.
+type PrehashSlot = Option<Result<PrehashedEntry, KernelError>>;
+
+/// Runs [`prehash_entry`] across `entries` using chunked dispatch on
+/// `StoreBatchPool::global()` with `AtomicUsize` early abort.
 ///
 /// Whenever a worker encounters an error at `idx`, it lowers `first_err_idx`
 /// so workers skip indices at or above `idx` while still completing every
@@ -107,48 +108,48 @@ fn prehash_entries_parallel(
     profile: Profile,
     is_identity: bool,
     workers: usize,
-) -> Vec<OnceLock<Result<PrehashedEntry, KernelError>>> {
-    let next = AtomicUsize::new(0);
+) -> Result<Vec<Vec<PrehashSlot>>, KernelError> {
+    let chunk_size = entries.len().div_ceil(workers).max(1);
+    let chunks: Vec<(usize, &[StoredEntry])> = entries
+        .chunks(chunk_size)
+        .enumerate()
+        .map(|(chunk_idx, slice)| (chunk_idx.saturating_mul(chunk_size), slice))
+        .collect();
     let first_err_idx = AtomicUsize::new(usize::MAX);
-    let slots: Vec<OnceLock<Result<PrehashedEntry, KernelError>>> =
-        (0..entries.len()).map(|_| OnceLock::new()).collect();
 
-    let run_worker = || loop {
-        let idx = next.fetch_add(1, Ordering::Relaxed);
-        if idx >= first_err_idx.load(Ordering::Relaxed) {
-            break;
-        }
-        let (Some(stored), Some(slot)) = (entries.get(idx), slots.get(idx)) else {
-            break;
-        };
-        let res = match entry_index(base_index, idx) {
-            Ok(index) => prehash_entry(index, stored.as_ref(), alg, profile, is_identity),
-            Err(err) => Err(err),
-        };
-        if res.is_err() {
-            first_err_idx.fetch_min(idx, Ordering::Relaxed);
-            let _ = slot.set(res);
-            break;
-        }
-        let _ = slot.set(res);
-    };
-
-    std::thread::scope(|scope| {
-        for _ in 1..workers {
-            scope.spawn(run_worker);
-        }
-        run_worker();
-    });
-
-    slots
+    crate::store::try_map_parallel_with_bytes(
+        &chunks,
+        crate::store::PARALLEL_MIN_BYTES,
+        |&(start_idx, slice)| {
+            let mut out: Vec<PrehashSlot> = Vec::with_capacity(slice.len());
+            for (offset, stored) in slice.iter().enumerate() {
+                let idx = start_idx.saturating_add(offset);
+                if idx >= first_err_idx.load(Ordering::Relaxed) {
+                    break;
+                }
+                let res = match entry_index(base_index, idx) {
+                    Ok(index) => prehash_entry(index, stored.as_ref(), alg, profile, is_identity),
+                    Err(err) => Err(err),
+                };
+                let failed = res.is_err();
+                out.push(Some(res));
+                if failed {
+                    first_err_idx.fetch_min(idx, Ordering::Relaxed);
+                    break;
+                }
+            }
+            out.resize_with(slice.len(), || None);
+            Ok(out)
+        },
+    )
 }
 
 impl LogState {
     /// Replays `entries` starting at `base_index`, returning the next index.
     ///
-    /// Uses a single `std::thread::scope` over the slice when `entries.len()`
+    /// Dispatches to `StoreBatchPool::global()` when `entries.len()`
     /// meets [`REPLAY_PARALLEL_THRESHOLD`] and more than one worker is
-    /// available; otherwise replays inline with zero thread overhead.
+    /// available; otherwise replays inline with zero pool overhead.
     pub(super) fn replay_slice(
         &mut self,
         base_index: u64,
@@ -169,18 +170,18 @@ impl LogState {
             return Ok(index);
         }
 
-        let slots = prehash_entries_parallel(
+        let outcome_chunks = prehash_entries_parallel(
             base_index,
             entries,
             self.alg,
             self.profile,
             self.identity.is_some(),
             workers,
-        );
+        )?;
 
         let mut index = base_index;
-        for (stored, slot) in entries.iter().zip(slots) {
-            let prehashed = slot.into_inner().ok_or(KernelError::Corrupt { index })??;
+        for (stored, slot) in entries.iter().zip(outcome_chunks.into_iter().flatten()) {
+            let prehashed = slot.ok_or(KernelError::Corrupt { index })??;
             self.apply_prehashed(index, stored.as_ref(), prehashed)?;
             index = index.checked_add(1).ok_or(KernelError::Corrupt { index })?;
         }

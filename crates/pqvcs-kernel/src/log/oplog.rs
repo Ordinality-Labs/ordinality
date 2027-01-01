@@ -238,7 +238,7 @@ impl OpLogFile {
     ///   log is left as it was.
     pub fn open(path: impl AsRef<Path>) -> Result<(Self, OpenReport), KernelError> {
         let path = path.as_ref().to_path_buf();
-        let opened = frames::open(&path, STRICT_TAIL_RULE, validate_operation)?;
+        let opened = frames::open_parallel(&path, STRICT_TAIL_RULE, validate_operation)?;
         Ok((
             Self {
                 path,
@@ -447,7 +447,7 @@ impl OpLogFile {
     /// read; it is never created. The result refuses [`append`](Self::append).
     pub fn open_read_only(path: impl AsRef<Path>) -> Result<(Self, ReadReport), KernelError> {
         let path = path.as_ref().to_path_buf();
-        let read = frames::read(&path, STRICT_TAIL_RULE, validate_operation)?;
+        let read = frames::read_parallel(&path, STRICT_TAIL_RULE, validate_operation)?;
         Ok((
             Self {
                 path,
