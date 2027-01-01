@@ -703,10 +703,8 @@
 }
 
 #view-action-log .diff-code {
-  flex: 1;
-  min-width: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  flex: 1; min-width: 0;
+  white-space: pre-wrap; overflow-wrap: anywhere;
 }
 
 #view-action-log .checklist-card {
