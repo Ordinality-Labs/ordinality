@@ -346,11 +346,11 @@ impl Keymap {
                     let new = self.primary_key(Action::PrCreate);
                     let rdy = self.primary_key(Action::PrReady);
                     vec![
-                        HintSegment::pair(10, &chk, "Check", "Chk"),
-                        HintSegment::same(11, &sync, "Sync"),
-                        HintSegment::pair(12, &out, "Checkout", "Out"),
-                        HintSegment::pair(13, &new, "Create", "New"),
-                        HintSegment::pair(14, &rdy, "Ready", "Rdy"),
+                        HintSegment::new(10, format!("{chk}:Check"), format!("{chk}:Chk")),
+                        HintSegment::new(11, format!("{sync}:Sync"), format!("{sync}:Sync")),
+                        HintSegment::new(12, format!("{out}:Checkout"), format!("{out}:Out")),
+                        HintSegment::new(13, format!("{new}:Create"), format!("{new}:New")),
+                        HintSegment::new(14, format!("{rdy}:Ready"), format!("{rdy}:Rdy")),
                         HintSegment::same(17, &refresh, "Forge"),
                         HintSegment::same(22, &palette, "Cmd"),
                         HintSegment::same(15, &help, "Help"),

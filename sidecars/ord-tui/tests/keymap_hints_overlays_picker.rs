@@ -106,7 +106,7 @@ fn footer_hints_cover_all_11_tabs_and_right_pane_without_overflow() {
         (Tab::Conflicts, "H: Hunk"),
         (Tab::Agents, "D: Diff"),
         (Tab::ProofAndWaves, "p: Switch pane"),
-        (Tab::PullRequests, "Y: Sync"),
+        (Tab::PullRequests, "Y:Sync"),
         (Tab::Workspaces, "L: Watch"),
         (Tab::Oplog, "Z: Restore Op"),
     ];
