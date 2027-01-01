@@ -376,12 +376,12 @@
 .agent-checkpoint-label {
   font-family: var(--font-mono);
   font-size: var(--text-xs);
+  line-height: 16px;
   color: var(--ink);
   min-width: 0;
   flex: 1 1 auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .agent-checkpoint-row .btn {
