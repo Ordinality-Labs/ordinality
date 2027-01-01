@@ -163,6 +163,7 @@ def run_suite() -> None:
             assert (page.locator("#wf-proof-sig").text_content() or "").strip() == "ML-DSA-87 (Strict)"
             sig_out = page.locator("#wf-proof-json").text_content() or ""
             assert '"schema": "ordinality.cli.v1"' in sig_out and '"ok": true' in sig_out, sig_out
+            assert '"pqvcs/read-only-verifier-contract/v1"' in sig_out, sig_out
             assert sig_out != comp_out, "Switching signature profile must update CLI proof fixture"
 
             page.click("#wf-proof-tamper")
