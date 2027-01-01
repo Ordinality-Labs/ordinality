@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
+import { createCspResolver, createHandler, normalizeBillingOrigin } from './handler.mjs';
 
 const EXPECTED_HSTS = 'max-age=31536000; includeSubDomains';
 const EXPECTED_PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
@@ -21,8 +22,7 @@ export function isBillingPath(rawPath) {
 }
 
 export function createSecurityHeaderAssertions(cspHashes, billingOrigin = '') {
-  const normalizedBillingOrigin =
-    typeof billingOrigin === 'string' ? billingOrigin.trim().replace(/\/+$/, '') : '';
+  const normalizedBillingOrigin = normalizeBillingOrigin(billingOrigin);
   const buildCsp = (styleHash, connectSrc = "'self'") =>
     `default-src 'self'; script-src 'self' ${cspHashes.scriptHash}; style-src 'self' ${styleHash}; img-src 'self'; font-src 'self'; connect-src ${connectSrc}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
   const workbenchStyleSrc = cspHashes.workbenchStyleHash ? `'self' ${cspHashes.workbenchStyleHash}` : "'self'";
@@ -592,5 +592,120 @@ export async function runDocsSandboxSmoke({ loadPageIntoVm, MiniEvent, docsHtml,
     altBtn.click();
     assert.equal(jsonPre.hidden, expectedDefaultFormat === 'json', `/docs/ ${cmdId} toggling format must switch JSON visibility`);
     assert.equal(textPre.hidden, expectedDefaultFormat === 'text', `/docs/ ${cmdId} toggling format must switch Text visibility`);
+  }
+}
+
+export async function runHandlerHardeningSmoke({ worker, origin, cspHashes, assertSecurityHeaders }) {
+  for (const [raw, expected] of [
+    ['', ''],
+    ['   \t\n ', ''],
+    ['https://billing.ordinality.dev', 'https://billing.ordinality.dev'],
+    ['https://billing.ordinality.dev/', 'https://billing.ordinality.dev'],
+    ['https://billing.ordinality.dev:8443', 'https://billing.ordinality.dev:8443'],
+    ['https://billing.ordinality.dev:8443/', 'https://billing.ordinality.dev:8443'],
+  ]) {
+    assert.equal(normalizeBillingOrigin(raw), expected, `normalizeBillingOrigin(${JSON.stringify(raw)})`);
+  }
+
+  const invalidOrigins = [
+    "https://billing.ordinality.dev; script-src 'unsafe-inline'",
+    "https://billing.ordinality.dev 'unsafe-inline'",
+    'https://billing.ordinality.dev\nX-Injected: 1',
+    'http://billing.ordinality.dev',
+    'javascript:alert(1)',
+    'https://user:pass@billing.ordinality.dev',
+    'https://billing.ordinality.dev/api',
+    'https://billing.ordinality.dev//',
+    'https://billing.ordinality.dev?foo=1',
+    'https://billing.ordinality.dev#frag',
+    'https://billing.ordinality.dev?',
+    'https://billing.ordinality.dev#',
+    ' https://billing.ordinality.dev',
+    'https://billing.ordinality.dev ',
+    'https://BILLING.ORDINALITY.DEV',
+    'https://billing.ordinality.dev:443',
+  ];
+  for (const badOrigin of invalidOrigins) {
+    assert.throws(
+      () => normalizeBillingOrigin(badOrigin),
+      Error,
+      `normalizeBillingOrigin must reject ${JSON.stringify(badOrigin)}`
+    );
+    assert.throws(
+      () => createCspResolver(cspHashes, badOrigin),
+      Error,
+      `createCspResolver must reject invalid billingOrigin ${JSON.stringify(badOrigin)}`
+    );
+    assert.throws(
+      () => createHandler({}, cspHashes, {}, badOrigin),
+      Error,
+      `createHandler must reject invalid billingOrigin ${JSON.stringify(badOrigin)}`
+    );
+  }
+
+  const liveBillingHandler = createHandler(
+    {
+      '/': ['text/html; charset=utf-8', 2, '0123456789abcdef', false],
+      '/pricing/': ['text/html; charset=utf-8', 2, '0123456789abcdef', false],
+      '/portal/': ['text/html; charset=utf-8', 2, '0123456789abcdef', false],
+      '/404.html': ['text/html; charset=utf-8', 2, '0123456789abcdef', false],
+    },
+    cspHashes,
+    {},
+    'https://billing.ordinality.dev:8443/'
+  );
+  const assertLiveBillingHeaders = createSecurityHeaderAssertions(cspHashes, 'https://billing.ordinality.dev:8443/');
+  const okAssetsEnv = { ASSETS: { fetch: async () => new Response('ok', { status: 200 }) } };
+  for (const billingRoute of ['/pricing/', '/portal/']) {
+    const res = await liveBillingHandler.fetch(new Request(`${origin}${billingRoute}`, { method: 'GET' }), okAssetsEnv);
+    assert.equal(res.status, 200, `GET ${billingRoute} with explicit billingOrigin: expected 200`);
+    assertLiveBillingHeaders(res, `GET ${billingRoute} explicit billingOrigin`, { billing: true });
+  }
+
+  const assertFailClosed503 = async (res, label, { method, workbench = false, billing = false, route = '', expectHsts = true }) => {
+    assert.equal(res.status, 503, `${label}: expected 503`);
+    assertSecurityHeaders(res, label, { workbench, billing, route, expectHsts });
+    assert.equal(res.headers.get('Content-Type'), 'text/plain; charset=utf-8', `${label}: expected text/plain; charset=utf-8`);
+    assert.equal(res.headers.get('Cache-Control'), 'no-store', `${label}: expected Cache-Control: no-store`);
+    assert.equal(res.headers.get('X-Robots-Tag'), 'noindex', `${label}: expected X-Robots-Tag: noindex`);
+    assert.equal(res.headers.get('ETag'), null, `${label}: must delete ETag on 503`);
+    assert.equal(res.headers.get('Content-Length'), null, `${label}: must delete Content-Length on 503`);
+    const body = await res.text();
+    assert.equal(body, method === 'HEAD' ? '' : 'Service Unavailable', `${label}: unexpected 503 body`);
+  };
+
+  const failureCases = [
+    ['missing env', undefined, ['GET', 'HEAD']],
+    ['missing env.ASSETS', {}, ['GET', 'HEAD']],
+    ['invalid env.ASSETS.fetch', { ASSETS: {} }, ['GET', 'HEAD']],
+    ['rejected env.ASSETS.fetch', { ASSETS: { fetch: async () => { throw new Error('asset backend down'); } } }, ['GET']],
+    ['HTTP 503 env.ASSETS.fetch', { ASSETS: { fetch: async () => new Response('upstream 503', { status: 503 }) } }, ['GET']],
+  ];
+
+  const probeRoutes = [
+    { path: '/', route: '/', workbench: false, billing: false },
+    { path: '/pricing/', route: '/pricing/', workbench: false, billing: true },
+    { path: '/workbench/', route: '/workbench/', workbench: true, billing: false },
+    { path: '/no-such-route', route: '', workbench: false, billing: false },
+    { path: '/pricing/no-such-route', route: '', workbench: false, billing: false },
+    { path: '/workbench/no-such-route', route: '', workbench: false, billing: false },
+    { path: '/404.html', route: '', workbench: false, billing: false },
+  ];
+
+  for (const [caseName, badEnv, methods] of failureCases) {
+    for (const method of methods) {
+      for (const { path, route, workbench, billing } of probeRoutes) {
+        for (const [baseOrigin, expectHsts] of [[origin, true], ['http://localhost', false]]) {
+          const res = await worker.fetch(new Request(`${baseOrigin}${path}`, { method }), badEnv);
+          await assertFailClosed503(res, `${method} ${baseOrigin}${path} (${caseName})`, {
+            method,
+            workbench,
+            billing,
+            route,
+            expectHsts
+          });
+        }
+      }
+    }
   }
 }
