@@ -58,6 +58,7 @@ CLI_FAMILY_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
 # deferred workflows not modeled as dedicated prototype controls.
 CLI_SINGLE_VERB_EXCLUSIONS: dict[str, str] = {
     "apply": "Raw unified diff patch application to the working copy; terminal-first patch utility.",
+    "archive": "Read-only deterministic `.tar`, `.tar.gz`, and `.zip` source archive exporter; terminal-first export utility.",
     "backout": "Visible compatibility alias for `ord revert`; covered via ord revert.",
     "bugreport": "Read-only diagnostic bundle generator for bug reports; terminal-first support utility.",
     "checkout": "Visible compatibility alias for `ord switch`; covered via ord switch.",
@@ -97,8 +98,6 @@ CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "op restore": "Low-level operation-log state restore; superseded by ord undo/redo in prototype.",
     "pr close": "PR close mutation; emitted dynamically via action template in PR workbench preview.",
     "pr reopen": "Reopen closed PR; emitted dynamically via action template in PR workbench preview.",
-    "proof protect": "Low-level proof policy protection helper; terminal-first utility.",
-    "proof warrant": "Standalone agent warrant inspection; reflected via Agent Guardrails.",
     "rehearse package": "Offline rehearsal archive packaging; terminal-first export utility.",
     "shelve apply": "Named shelf apply alias; superseded by ord stash apply in Working Copy workbench preview.",
     "shelve drop": "Named shelf deletion; handled dynamically via prefix in Working Copy workbench preview.",

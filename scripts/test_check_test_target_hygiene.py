@@ -175,6 +175,116 @@ class CheckTestTargetHygieneTests(unittest.TestCase):
             self.assertEqual(checked_crate, 1)
             self.assertEqual(len(violations_crate), 1)
 
+    def test_discovers_sidecars_unscoped_and_scoped(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _write(
+                repo / "crates/demo-core/Cargo.toml",
+                '[package]\nname = "demo-core"\nversion = "0.1.0"\n',
+            )
+            _write(
+                repo / "sidecars/demo-sidecar/Cargo.toml",
+                '[package]\nname = "demo-sidecar"\nversion = "0.1.0"\n\n'
+                '[features]\nextra = []\n',
+            )
+            _write(
+                repo / "sidecars/demo-sidecar/tests/extra_only.rs",
+                '#! [cfg(feature = "extra")]\n#[test]\nfn ok() {}\n',
+            )
+
+            checked_all, violations_all = CHECKER.check_repo(repo)
+            self.assertEqual(checked_all, 2)
+            self.assertEqual(len(violations_all), 1)
+            self.assertIn("sidecars/demo-sidecar/tests/extra_only.rs", violations_all[0])
+
+            checked_scoped, violations_scoped = CHECKER.check_repo(
+                repo, ["sidecars/demo-sidecar/tests/extra_only.rs"]
+            )
+            self.assertEqual(checked_scoped, 1)
+            self.assertEqual(len(violations_scoped), 1)
+
+            checked_dir, violations_dir = CHECKER.check_repo(repo, ["sidecars"])
+            self.assertEqual(checked_dir, 1)
+            self.assertEqual(len(violations_dir), 1)
+
+    def test_rejects_unconsolidated_standalone_tests_with_autotests_enabled(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _write(
+                repo / "sidecars/noisy-sidecar/Cargo.toml",
+                '[package]\nname = "noisy-sidecar"\nversion = "0.1.0"\n',
+            )
+            for idx in range(CHECKER.MAX_STANDALONE_INTEGRATION_TESTS + 1):
+                _write(
+                    repo / f"sidecars/noisy-sidecar/tests/case_{idx}.rs",
+                    "#[test]\nfn ok() {}\n",
+                )
+
+            checked, violations = CHECKER.check_repo(repo)
+            self.assertEqual(checked, 1)
+            self.assertEqual(len(violations), 1)
+            self.assertIn("sidecars/noisy-sidecar/Cargo.toml", violations[0])
+            self.assertIn("autotests = false", violations[0])
+            self.assertIn("tests/integration/main.rs", violations[0])
+
+    def test_rejects_explicit_standalone_tests_above_cap_even_with_autotests_false(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            entries = []
+            for idx in range(CHECKER.MAX_STANDALONE_INTEGRATION_TESTS + 1):
+                entries.append(
+                    f'[[test]]\nname = "case_{idx}"\npath = "tests/case_{idx}.rs"\n'
+                )
+                _write(
+                    repo / f"crates/explicit-crate/tests/case_{idx}.rs",
+                    "#[test]\nfn ok() {}\n",
+                )
+            _write(
+                repo / "crates/explicit-crate/Cargo.toml",
+                '[package]\nname = "explicit-crate"\nversion = "0.1.0"\nautotests = false\n\n'
+                + "\n".join(entries),
+            )
+
+            checked, violations = CHECKER.check_repo(repo)
+            self.assertEqual(checked, 1)
+            self.assertEqual(len(violations), 1)
+            self.assertIn("crates/explicit-crate/Cargo.toml", violations[0])
+            self.assertIn("tests/integration/main.rs", violations[0])
+
+    def test_accepts_consolidated_harness_and_small_standalone_crates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _write(
+                repo / "sidecars/consolidated/Cargo.toml",
+                '[package]\nname = "consolidated"\nversion = "0.1.0"\nautotests = false\n\n'
+                '[[test]]\nname = "integration"\npath = "tests/integration/main.rs"\n',
+            )
+            _write(
+                repo / "sidecars/consolidated/tests/integration/main.rs",
+                "mod a;\nmod b;\n",
+            )
+            for idx in range(CHECKER.MAX_STANDALONE_INTEGRATION_TESTS + 3):
+                _write(
+                    repo / f"sidecars/consolidated/tests/integration/sub_{idx}.rs",
+                    "#[test]\nfn ok() {}\n",
+                )
+
+            _write(
+                repo / "sidecars/small-sidecar/Cargo.toml",
+                '[package]\nname = "small-sidecar"\nversion = "0.1.0"\n',
+            )
+            for idx in range(2):
+                _write(
+                    repo / f"sidecars/small-sidecar/tests/small_{idx}.rs",
+                    "#[test]\nfn ok() {}\n",
+                )
+
+            checked, violations = CHECKER.check_repo(repo)
+            self.assertEqual(checked, 2)
+            self.assertEqual(violations, [])
+
     def test_live_repository_passes(self) -> None:
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):

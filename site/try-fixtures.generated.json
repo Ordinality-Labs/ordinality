@@ -979,7 +979,7 @@
   },
   "pqvcs-sign": {
     "status": "verified · composite ML-DSA-87 + P-384",
-    "diff": "verified ord-v0.1.0-preview.1-x86_64-unknown-linux-gnu.tar.gz\n  digest     sha384:a1b2c3d40091000000000000000000000000000000000000000000000000000000000000000000000000000000000091\n  length     14829568\n  key        a1b2c3d40090000000000000000000000000000000000000000000000000000000000000000000000000000000000090\n  profile    default (id-MLDSA87-ECDSA-P384-SHA512)\n  statement  d0c0b0a0009100000000000000000091\nPin the digest and the key, not the .pqsig file.",
+    "diff": "verified ord-v0.1.0-preview.1-x86_64-unknown-linux-gnu.tar.gz\n  digest     sha384:a1b2c3d40091000000000000000000000000000000000000000000000000000000000000000000000000000000000091\n  length     14829568\n  key        a1b2c3d40090000000000000000000000000000000000000000000000000000000000000000000000000000000000090\n  profile    default (id-MLDSA87-ECDSA-P384-SHA512)\n  statement  d0c0b0a0009100000000000000000091\nclaims checked (matched against your inputs; not attested by a third-party log):\n  name       \"ord-v0.1.0-preview.1-x86_64-unknown-linux-gnu.tar.gz\"\nunchecked signer claims (not checked by anyone):\n  repository \"Ordinality-Labs/ordinality\"\n  revision   \"f1e2d3c400010000000000000000000000000001\"\n  tag        \"v0.1.0-preview.1\"\n  run        (none)\n  signed at  2026-01-15T12:00:00Z (UTC)\nPin the digest and the key, not the .pqsig file.",
     "json": {
       "schema": "ordinality.sign.v1",
       "command": "verify",
@@ -995,107 +995,130 @@
         "algorithm": "id-MLDSA87-ECDSA-P384-SHA512",
         "statement_id": "d0c0b0a0009100000000000000000091",
         "claims": {
-          "release": "v0.1.0-preview.1",
-          "target": "x86_64-unknown-linux-gnu"
+          "name": "ord-v0.1.0-preview.1-x86_64-unknown-linux-gnu.tar.gz",
+          "repository": "Ordinality-Labs/ordinality",
+          "revision": "f1e2d3c400010000000000000000000000000001",
+          "tag": "v0.1.0-preview.1",
+          "run": null,
+          "signed_at_utc": "2026-01-15T12:00:00Z",
+          "signed_at_ms": 1768478400000
         }
       }
     },
     "json_pill": "ok: true"
   },
   "ord-tui": {
-    "status": "ready · Ratatui TUI (4 panes)",
-    "diff": "ord-tui 0.1.0 (dev, Ordinality)\n  backend    ord --json (local subprocess, zero daemon)\n  panes      Status · Log · Agent Runs · Diff\n  repo       /workspace/repo (colocated .git + .ord)\n  keys       j/k navigate · d diff · u undo dry-run · q quit",
+    "status": "ready · Ratatui TUI",
+    "diff": "ord-tui 0.1.0",
     "json": {
-      "schema": "ordinality.cli.v1",
-      "command": "ord-tui",
+      "schema": "ordinality.tui.v1",
+      "command": "version",
       "ok": true,
       "data": {
-        "version": "0.1.0",
-        "commit": "dev",
-        "backend": "ord --json",
-        "daemon": false,
-        "panes": [
-          "status",
-          "log",
-          "agent-runs",
-          "diff"
-        ],
-        "workspace": "/workspace/repo",
-        "git_colocated": true
+        "product": "ord-tui",
+        "version": "0.1.0"
       }
     },
     "json_pill": "ok: true"
   },
   "ord-mcp": {
-    "status": "stdio · JSON-RPC 2.0 (7 tools)",
-    "diff": "ord-mcp 0.1.0 (dev, Ordinality)\n  transport  stdio (JSON-RPC 2.0, local-first)\n  backend    ord --json (zero hosted calls)\n  tools      ord_status, ord_save, ord_log, ord_who, ord_verify, ord_undo_dry_run, ord_proof_verify",
+    "status": "stdio · JSON-RPC 2.0",
+    "diff": "ord-mcp 0.1.0",
     "json": {
-      "schema": "ordinality.cli.v1",
-      "command": "ord-mcp",
+      "schema": "ordinality.mcp.v1",
+      "command": "version",
       "ok": true,
       "data": {
-        "version": "0.1.0",
-        "commit": "dev",
-        "protocol": "jsonrpc-2.0",
-        "transport": "stdio",
-        "backend": "ord --json",
-        "network_calls": false,
-        "tools": [
-          "ord_status",
-          "ord_save",
-          "ord_log",
-          "ord_who",
-          "ord_verify",
-          "ord_undo_dry_run",
-          "ord_proof_verify"
-        ]
+        "product": "ord-mcp",
+        "version": "0.1.0"
       }
     },
     "json_pill": "ok: true"
   },
   "editors-vscode": {
     "status": "SCM active · multi-root",
-    "diff": "ordinality-vscode 0.1.0 (editors/vscode)\n  provider   VS Code Source Control (multi-root)\n  backend    ord --json (local CLI, no background daemon)\n  features   inline diffs · agent run grouping · selective undo · proof inspect",
+    "diff": "working copy: kxyzkkkl\nparent: sha384:a1b2c3d40005\ngit:\n  branch: main\n  HEAD: f1e2d3c40001\nchanges:\n  added toolbar/Export.tsx",
     "json": {
       "schema": "ordinality.cli.v1",
-      "command": "editors-vscode",
+      "command": "status",
       "ok": true,
       "data": {
-        "extension": "ordinality-vscode",
-        "version": "0.1.0",
-        "source_dir": "editors/vscode",
-        "multi_root": true,
-        "backend": "ord --json",
-        "features": [
-          "source-control-provider",
-          "inline-diffs",
-          "agent-run-grouping",
-          "selective-undo",
-          "proof-inspect"
-        ]
+        "working_copy": "kxyzkkklkkkkkkkkkkkkkkkkkkkkkkkk",
+        "working_copy_prefix": "kxyzkkkl",
+        "parent": "sha384:a1b2c3d40005000000000000000000000000000000000000000000000000000000000000000000000000000000000005",
+        "parent_prefix": "sha384:a1b2c3d40005",
+        "changes": [
+          {
+            "path": "toolbar/Export.tsx",
+            "kind": "added"
+          }
+        ],
+        "conflicts": [],
+        "unmaterialized_paths": [],
+        "pending_paths": [],
+        "too_large": [],
+        "rescues": [],
+        "portability_warnings": [],
+        "git": {
+          "status": "active",
+          "head": {
+            "state": "attached",
+            "branch": "main",
+            "oid": "f1e2d3c400010000000000000000000000000001",
+            "oid_prefix": "f1e2d3c40001"
+          },
+          "parked_branches": [],
+          "pending_index": false,
+          "operation": null,
+          "sparse_paths": []
+        },
+        "bisect": null,
+        "rebase": null,
+        "warnings": []
       }
     },
     "json_pill": "ok: true"
   },
   "editors-neovim": {
     "status": "Neovim 0.10+ · Lua plugin",
-    "diff": "ordinality.nvim 0.1.0 (editors/neovim)\n  runtime    Neovim 0.10+ (vim.system + vim.json, zero daemon)\n  backend    ord --json (ordinality.cli.v1)\n  features   status/diff · revision pickers · inline blame · selective undo",
+    "diff": "working copy: kxyzkkkl\nparent: sha384:a1b2c3d40005\ngit:\n  branch: main\n  HEAD: f1e2d3c40001\nchanges:\n  added toolbar/Export.tsx",
     "json": {
       "schema": "ordinality.cli.v1",
-      "command": "editors-neovim",
+      "command": "status",
       "ok": true,
       "data": {
-        "plugin": "ordinality.nvim",
-        "version": "0.1.0",
-        "source_dir": "editors/neovim",
-        "neovim_min": "0.10",
-        "backend": "ord --json",
-        "features": [
-          "status-diff",
-          "revision-pickers",
-          "inline-blame",
-          "selective-undo"
-        ]
+        "working_copy": "kxyzkkklkkkkkkkkkkkkkkkkkkkkkkkk",
+        "working_copy_prefix": "kxyzkkkl",
+        "parent": "sha384:a1b2c3d40005000000000000000000000000000000000000000000000000000000000000000000000000000000000005",
+        "parent_prefix": "sha384:a1b2c3d40005",
+        "changes": [
+          {
+            "path": "toolbar/Export.tsx",
+            "kind": "added"
+          }
+        ],
+        "conflicts": [],
+        "unmaterialized_paths": [],
+        "pending_paths": [],
+        "too_large": [],
+        "rescues": [],
+        "portability_warnings": [],
+        "git": {
+          "status": "active",
+          "head": {
+            "state": "attached",
+            "branch": "main",
+            "oid": "f1e2d3c400010000000000000000000000000001",
+            "oid_prefix": "f1e2d3c40001"
+          },
+          "parked_branches": [],
+          "pending_index": false,
+          "operation": null,
+          "sparse_paths": []
+        },
+        "bisect": null,
+        "rebase": null,
+        "warnings": []
       }
     },
     "json_pill": "ok: true"
