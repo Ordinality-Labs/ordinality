@@ -35,6 +35,20 @@ impl MockServer {
     where
         F: Fn(&RecordedRequest) -> (u16, &'static str, String) + Send + Sync + 'static,
     {
+        Self::start_with_headers(move |req| {
+            let (status, content_type, body) = handler(req);
+            (
+                status,
+                vec![("Content-Type".to_owned(), content_type.to_owned())],
+                body,
+            )
+        })
+    }
+
+    pub(super) fn start_with_headers<F>(handler: F) -> Self
+    where
+        F: Fn(&RecordedRequest) -> (u16, Vec<(String, String)>, String) + Send + Sync + 'static,
+    {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback mock server");
         listener.set_nonblocking(true).expect("set nonblocking");
         let addr = listener.local_addr().expect("local addr");
@@ -50,12 +64,16 @@ impl MockServer {
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                         if let Some(req) = read_http_request(&mut stream) {
-                            let (status, content_type, body) = handler(&req);
+                            let (status, extra_headers, body) = handler(&req);
                             reqs_bg.lock().unwrap().push(req);
-                            let resp = format!(
-                                "HTTP/1.1 {status} OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            let mut resp = format!("HTTP/1.1 {status} OK\r\n");
+                            for (k, v) in extra_headers {
+                                resp.push_str(&format!("{k}: {v}\r\n"));
+                            }
+                            resp.push_str(&format!(
+                                "Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                                 body.len()
-                            );
+                            ));
                             let _ = stream.write_all(resp.as_bytes());
                             let _ = stream.flush();
                         }
@@ -310,12 +328,12 @@ fn github_native_http_full_lifecycle() {
             ("POST", "/repos/acme/app/pulls/42/reviews") => {
                 (200, "application/json", r#"{"id":1}"#.to_owned())
             }
-            ("GET", "/repos/acme/app/pulls/42/reviews") => (
+            ("GET", p) if p.starts_with("/repos/acme/app/pulls/42/reviews") => (
                 200,
                 "application/json",
                 r#"[{"user":{"login":"bob"},"state":"APPROVED","body":"LGTM","submitted_at":"2026-01-01T00:00:00Z"}]"#.to_owned(),
             ),
-            ("GET", "/repos/acme/app/issues/42/comments") => {
+            ("GET", p) if p.starts_with("/repos/acme/app/issues/42/comments") => {
                 (200, "application/json", "[]".to_owned())
             }
             ("POST", "/graphql") => {
@@ -384,7 +402,7 @@ fn gitlab_native_http_full_lifecycle() {
                 r#"[{"id":99,"status":"success","web_url":"https://gitlab.com/acme/app/-/pipelines/99"}]"#
                     .to_owned(),
             ),
-            ("GET", "/api/v4/projects/acme%2Fapp/pipelines/99/jobs") => (
+            ("GET", p) if p.starts_with("/api/v4/projects/acme%2Fapp/pipelines/99/jobs") => (
                 200,
                 "application/json",
                 r#"[{"id":7,"name":"test","status":"success","web_url":"https://gitlab.com/acme/app/-/jobs/7"}]"#.to_owned(),
@@ -400,7 +418,7 @@ fn gitlab_native_http_full_lifecycle() {
                 "application/json",
                 r#"{"approved":true,"approved_by":[{"user":{"username":"bob"}}]}"#.to_owned(),
             ),
-            ("GET", "/api/v4/projects/acme%2Fapp/merge_requests/42/discussions") => {
+            ("GET", p) if p.starts_with("/api/v4/projects/acme%2Fapp/merge_requests/42/discussions") => {
                 (200, "application/json", "[]".to_owned())
             }
             ("POST", "/api/v4/projects/acme%2Fapp/merge_requests/42/discussions/disc1/notes") => {
