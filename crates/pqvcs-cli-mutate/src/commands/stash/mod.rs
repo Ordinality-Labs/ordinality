@@ -420,7 +420,7 @@ fn push_with_terminal_and_input(
     if let Some(cached_trees) = tx_res.cached_trees {
         bridge.set_cached_trees(cached_trees);
     }
-    crate::wc::tree::TreeStatsIndex::persist_entries(&repo, &dirty_stats);
+    crate::wc::tree::TreeStatsIndex::persist_records(&repo, &dirty_stats);
     let op = tx_res.op;
 
     if ctx.is_json() {
@@ -478,7 +478,7 @@ fn push_with_terminal_and_input(
 type PlannedPushTrees = (
     ObjectId,
     ObjectId,
-    Vec<(ObjectId, crate::wc::tree::TreeStats)>,
+    Vec<(ObjectId, crate::wc::tree::TreeStatsRecord)>,
 );
 
 fn plan_push_trees(
@@ -515,7 +515,7 @@ fn plan_push_trees(
         return Err(CliError::Stash("no local changes to stash".to_owned()));
     }
     let new_wc_tree = apply_restore_paths(&mut cache, &current.tree, parent_tree, &resolved_paths)?;
-    Ok((stashed_tree, new_wc_tree, cache.take_dirty_stats()))
+    Ok((stashed_tree, new_wc_tree, cache.take_dirty_records()))
 }
 
 fn push_dry_run(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
