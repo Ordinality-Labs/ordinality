@@ -209,6 +209,12 @@ if (byId('workflow-sandbox')) {
   const barsGroup = byId('wf-chart-bars');
   const lineGroup = byId('wf-chart-line');
   const salesSvg = byId('wf-sales-svg');
+  const chartBars = [...document.querySelectorAll('#wf-chart-bars rect')];
+  const chartPoints = [...document.querySelectorAll('#wf-chart-line circle.sales-point')];
+  const chartMonths = [...document.querySelectorAll('#wf-sales-svg .sales-months text')];
+  const chartGuide = byId('wf-chart-guide');
+  const chartRing = byId('wf-chart-ring');
+  const salesInspectorSummary = byId('wf-sales-inspector-summary');
   const exportBtn = byId('wf-export-btn');
   const salesNote = byId('wf-sales-note');
   const lensPanel = byId('wf-lens-panel');
@@ -216,8 +222,11 @@ if (byId('workflow-sandbox')) {
   const openFullLink = byId('wf-open-full');
   const applyUndoBtn = byId('wf-apply-undo');
   const verifyProofBtn = byId('wf-verify-proof');
+  const resetProofBtn = byId('wf-reset-proof');
   const proofCardVerifyBtn = byId('wf-proof-verify');
+  const proofCardResetBtn = byId('wf-proof-reset');
   const verifyProofBtns = [verifyProofBtn, proofCardVerifyBtn].filter(Boolean);
+  const resetProofBtns = [resetProofBtn, proofCardResetBtn].filter(Boolean);
   const step4Title = byId('wf-step4-title');
   const step4Badge = byId('wf-step4-badge');
   const proofCard = byId('wf-proof-card');
@@ -230,12 +239,22 @@ if (byId('workflow-sandbox')) {
   const proofProfileToggles = [...document.querySelectorAll('#wf-proof-card [data-proof-profile]')];
   const tablist = document.querySelector('[data-sandbox-tabs="workflow"]');
 
+  const salesMonths = [
+    { month: 'Jan', value: '$58k', x: 45, y: 102 },
+    { month: 'Feb', value: '$93k', x: 135, y: 67 },
+    { month: 'Mar', value: '$70k', x: 225, y: 90 },
+    { month: 'Apr', value: '$122k', x: 315, y: 38 },
+    { month: 'May', value: '$102k', x: 405, y: 58 },
+    { month: 'Jun', value: '$144k', x: 495, y: 16 }
+  ];
+
   let currentStep = 3;
   let currentView = 'action-log';
   let undoApplied = false;
   let proofVerified = false;
   let proofMode = 'valid';
   let proofProfile = 'composite';
+  let selectedMonth = 3;
 
   const proofProfiles = {
     composite: {
@@ -256,6 +275,8 @@ if (byId('workflow-sandbox')) {
         command: 'proof verify',
         ok: false,
         error: {
+          accepted: false,
+          code: 'ERR_PCC_DIGEST_MISMATCH',
           kind: 'DIGEST_MISMATCH',
           message: 'The recorded tree digest does not match the signed proof bundle.',
           bundle: 'change.ocp',
@@ -270,6 +291,8 @@ if (byId('workflow-sandbox')) {
         command: 'proof verify',
         ok: false,
         error: {
+          accepted: false,
+          code: 'ERR_ACW_SCOPE',
           kind: 'SCOPE_VIOLATION',
           message: 'The recorded edit touched toolbar/Export.tsx outside the granted charts/** warrant.',
           bundle: 'change.ocp',
@@ -277,6 +300,18 @@ if (byId('workflow-sandbox')) {
           expected_scope: 'charts/**',
           verified_offline: false
         }
+      };
+    }
+    if (!proofVerified) {
+      return {
+        schema: 'ordinality.cli.v1',
+        command: 'proof verify',
+        ok: false,
+        status: 'pending',
+        bundle: 'change.ocp',
+        signature_profile: profile.id,
+        run_id: '8f2a',
+        verified_offline: false
       };
     }
     return {
@@ -295,8 +330,87 @@ if (byId('workflow-sandbox')) {
     };
   }
 
-  function renderProofCard() {
+  function getProofState() {
     const profile = proofProfiles[proofProfile] || proofProfiles.composite;
+    const envelope = buildProofEnvelope();
+    if (proofMode === 'tamper') {
+      return {
+        profile,
+        envelope,
+        isError: true,
+        isPending: false,
+        verifiedValid: false,
+        canReset: true,
+        changedFiles: 'charts/Sales.tsx',
+        intactText: '✗ Tampered (SHA-384 MISMATCH)',
+        verdictHtml: '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "ERR_PCC_DIGEST_MISMATCH"</code>, <code>kind: "DIGEST_MISMATCH"</code>)</b> The recorded tree digest does not match the signed proof bundle.',
+        cliClass: 'cli-error',
+        cliText: 'Rejected (ERR_PCC_DIGEST_MISMATCH)',
+        lensChangedLine: 'Changed paths: charts/Sales.tsx (run 8f2a)',
+        lensSigLine: `Signature:     ${profile.label} · SHA-384 tree MISMATCH`,
+        lensVerdictLine: 'Verdict:       accepted: false · code: "ERR_PCC_DIGEST_MISMATCH"',
+        lensVerdictClass: 'diff-del'
+      };
+    }
+    if (proofMode === 'scope') {
+      return {
+        profile,
+        envelope,
+        isError: true,
+        isPending: false,
+        verifiedValid: false,
+        canReset: true,
+        changedFiles: 'charts/Sales.tsx, toolbar/Export.tsx',
+        intactText: '✗ Scope violation (toolbar/Export.tsx outside warrant)',
+        verdictHtml: '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "ERR_ACW_SCOPE"</code>, <code>kind: "SCOPE_VIOLATION"</code>)</b> The recorded edit touched a file outside the granted permission.',
+        cliClass: 'cli-error',
+        cliText: 'Rejected (ERR_ACW_SCOPE)',
+        lensChangedLine: 'Changed paths: charts/Sales.tsx, toolbar/Export.tsx (run 8f2a)',
+        lensSigLine: `Signature:     ${profile.label} · SHA-384 tree PASS`,
+        lensVerdictLine: 'Verdict:       accepted: false · code: "ERR_ACW_SCOPE"',
+        lensVerdictClass: 'diff-del'
+      };
+    }
+    if (proofVerified) {
+      return {
+        profile,
+        envelope,
+        isError: false,
+        isPending: false,
+        verifiedValid: true,
+        canReset: true,
+        changedFiles: 'charts/Sales.tsx',
+        intactText: '✓ Intact (SHA-384 PASS)',
+        verdictHtml: '<b>&#10003; Verified (<code>accepted: true</code>, <code>code: "OK"</code>)</b> The recorded edit was within the agent&rsquo;s permission.',
+        cliClass: 'cli-ok',
+        cliText: 'Verified',
+        lensChangedLine: 'Changed paths: charts/Sales.tsx (run 8f2a)',
+        lensSigLine: `Signature:     ${profile.label} · SHA-384 tree PASS`,
+        lensVerdictLine: 'Verdict:       accepted: true · code: "OK" (Verified)',
+        lensVerdictClass: 'lens-ok'
+      };
+    }
+    return {
+      profile,
+      envelope,
+      isError: false,
+      isPending: true,
+      verifiedValid: false,
+      canReset: false,
+      changedFiles: 'charts/Sales.tsx',
+      intactText: 'Pending offline check',
+      verdictHtml: '<b>Pending offline verification</b> Click <code>Verify change.ocp</code> to check signatures and permission scope offline.',
+      cliClass: 'cli-pending',
+      cliText: 'Pending offline check',
+      lensChangedLine: 'Changed paths: charts/Sales.tsx (run 8f2a)',
+      lensSigLine: `Signature:     ${profile.label} · pending offline check`,
+      lensVerdictLine: 'Verdict:       pending — click "Verify change.ocp" to run offline check',
+      lensVerdictClass: 'lens-pending'
+    };
+  }
+
+  function renderProofCard(proofState) {
+    const state = proofState || getProofState();
     proofToggles.forEach(btn => {
       btn.setAttribute('aria-pressed', String(btn.dataset.proofMode === proofMode));
     });
@@ -304,56 +418,130 @@ if (byId('workflow-sandbox')) {
       btn.setAttribute('aria-pressed', String(btn.dataset.proofProfile === proofProfile));
     });
     if (proofSig) {
-      proofSig.textContent = profile.label;
+      proofSig.textContent = state.profile.label;
     }
     if (proofCard) {
-      proofCard.classList.toggle('is-error', proofMode !== 'valid');
-      proofCard.classList.toggle('is-pending', proofMode === 'valid' && !proofVerified);
+      proofCard.classList.toggle('is-error', state.isError);
+      proofCard.classList.toggle('is-pending', state.isPending);
     }
-    if (proofMode === 'tamper') {
-      if (proofChanged) proofChanged.textContent = 'charts/Sales.tsx';
-      if (proofIntact) proofIntact.textContent = '✗ Tampered (SHA-384 MISMATCH)';
-      if (proofVerdict) {
-        proofVerdict.innerHTML = '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "ERR_PCC_DIGEST_MISMATCH"</code>)</b> The recorded tree digest does not match the signed proof bundle.';
-      }
-    } else if (proofMode === 'scope') {
-      if (proofChanged) proofChanged.textContent = 'charts/Sales.tsx, toolbar/Export.tsx';
-      if (proofIntact) proofIntact.textContent = '✗ Scope violation (toolbar/Export.tsx outside warrant)';
-      if (proofVerdict) {
-        proofVerdict.innerHTML = '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "ERR_ACW_SCOPE"</code>)</b> The recorded edit touched a file outside the granted permission.';
-      }
-    } else {
-      if (proofChanged) proofChanged.textContent = 'charts/Sales.tsx';
-      if (proofIntact) {
-        proofIntact.textContent = proofVerified
-          ? '✓ Intact (SHA-384 PASS)'
-          : 'Pending offline check';
-      }
-      if (proofVerdict) {
-        proofVerdict.innerHTML = proofVerified
-          ? '<b>&#10003; Verified (<code>accepted: true</code>, <code>code: "OK"</code>)</b> The recorded edit was within the agent&rsquo;s permission.'
-          : '<b>Pending offline verification</b> Click <code>Verify change.ocp</code> to check signatures and permission scope offline.';
-      }
-    }
+    if (proofChanged) proofChanged.textContent = state.changedFiles;
+    if (proofIntact) proofIntact.textContent = state.intactText;
+    if (proofVerdict) proofVerdict.innerHTML = state.verdictHtml;
     if (proofJson) {
-      proofJson.textContent = JSON.stringify(buildProofEnvelope(), null, 2);
+      proofJson.textContent = JSON.stringify(state.envelope, null, 2);
     }
-    const verifiedValid = proofVerified && proofMode === 'valid';
     for (const btn of verifyProofBtns) {
-      btn.disabled = verifiedValid;
-      btn.textContent = verifiedValid ? 'change.ocp Verified ✓' : 'Verify change.ocp';
+      btn.disabled = state.verifiedValid;
+      btn.textContent = state.verifiedValid ? 'change.ocp Verified ✓' : 'Verify change.ocp';
     }
+    for (const btn of resetProofBtns) {
+      btn.hidden = !state.canReset;
+    }
+  }
+
+  function getChartAttribution(isBars) {
+    if (currentStep === 0) {
+      return {
+        component: 'BarChart',
+        source: 'You · charts/Sales.tsx · rev_4091',
+        diffNote: 'Baseline snapshot'
+      };
+    }
+    if (currentStep === 1) {
+      return {
+        component: 'LineChart',
+        source: 'Agent run 8f2a · charts/Sales.tsx',
+        diffNote: 'Changed from BarChart'
+      };
+    }
+    if (currentStep === 2) {
+      return {
+        component: 'LineChart',
+        source: 'Agent run 8f2a · charts/Sales.tsx',
+        diffNote: 'Export CSV added separately'
+      };
+    }
+    if (isBars) {
+      return {
+        component: 'BarChart',
+        source: 'Reverted run 8f2a · charts/Sales.tsx',
+        diffNote: 'Export CSV preserved'
+      };
+    }
+    return {
+      component: 'LineChart',
+      source: 'Agent run 8f2a · charts/Sales.tsx',
+      diffNote: 'Undo reverts to BarChart'
+    };
+  }
+
+  function renderChartInspector(isBars) {
+    const datum = salesMonths[selectedMonth] || salesMonths[3];
+    if (chartGuide) {
+      chartGuide.setAttribute('x1', String(datum.x));
+      chartGuide.setAttribute('x2', String(datum.x));
+      chartGuide.setAttribute('y1', String(datum.y));
+    }
+    if (chartRing) {
+      chartRing.setAttribute('cx', String(datum.x));
+      chartRing.setAttribute('cy', String(datum.y));
+    }
+    chartBars.forEach((bar, i) => {
+      const selected = i === selectedMonth;
+      bar.classList.toggle('is-selected', selected);
+      bar.setAttribute('aria-pressed', String(selected));
+    });
+    chartPoints.forEach((pt, i) => {
+      const selected = i === selectedMonth;
+      pt.classList.toggle('is-selected', selected);
+      pt.setAttribute('aria-pressed', String(selected));
+    });
+    chartMonths.forEach((label, i) => {
+      label.classList.toggle('is-selected', i === selectedMonth);
+    });
+    if (salesInspectorSummary) {
+      const attr = getChartAttribution(isBars);
+      salesInspectorSummary.innerHTML = '';
+      const monthEl = document.createElement('strong');
+      monthEl.className = 'sales-inspector-month';
+      monthEl.textContent = datum.month;
+      const valEl = document.createElement('code');
+      valEl.className = 'sales-inspector-val';
+      valEl.textContent = datum.value;
+      const sourceSpan = document.createElement('span');
+      sourceSpan.append(`${attr.component} (`);
+      const sourceCode = document.createElement('code');
+      sourceCode.textContent = attr.source;
+      sourceSpan.append(sourceCode, ')');
+      const diffSpan = document.createElement('span');
+      diffSpan.textContent = attr.diffNote;
+      const makeSep = () => {
+        const sep = document.createElement('span');
+        sep.className = 'sales-inspector-sep';
+        sep.setAttribute('aria-hidden', 'true');
+        sep.textContent = '·';
+        return sep;
+      };
+      salesInspectorSummary.append(monthEl, makeSep(), valEl, makeSep(), sourceSpan, makeSep(), diffSpan);
+    }
+  }
+
+  function isBarChartActive() {
+    const step = steps[currentStep];
+    return currentStep === 3 ? undoApplied : step.chart === 'bar';
   }
 
   function renderWorkflow() {
     const step = steps[currentStep];
-    const isBars = currentStep === 3 ? undoApplied : step.chart === 'bar';
+    const isBars = isBarChartActive();
+    const proofState = getProofState();
     barsGroup.toggleAttribute('hidden', !isBars);
     lineGroup.toggleAttribute('hidden', isBars);
     salesSvg.setAttribute(
       'aria-label',
       `Monthly sales, January to June, ${isBars ? 'bar' : 'line'} chart`
     );
+    renderChartInspector(isBars);
     exportBtn.hidden = !step.exportCsv;
     if (!step.exportCsv) salesNote.hidden = true;
 
@@ -378,20 +566,13 @@ if (byId('workflow-sandbox')) {
     const cmdText = currentStep === 3 && undoApplied
       ? '$ ord undo --run 8f2a --yes  # applied as op_94c1a8'
       : step.cmd;
-    const [proofCls, proofText] = proofMode === 'tamper'
-      ? ['cli-error', 'Rejected (ERR_PCC_DIGEST_MISMATCH)']
-      : proofMode === 'scope'
-        ? ['cli-error', 'Rejected (ERR_ACW_SCOPE)']
-        : proofVerified
-          ? ['cli-ok', 'Verified']
-          : ['cli-pending', 'Pending offline check'];
 
     cliOutput.innerHTML = '';
     const lines = [
       ['cli-cmd', cmdText, ''],
       ['cli-val', step.reverts, 'Reverts: '],
       ['cli-val', step.preserves, 'Preserves: '],
-      [proofCls, proofText, 'Proof change.ocp: ']
+      [proofState.cliClass, proofState.cliText, 'Proof change.ocp: ']
     ];
     for (const [cls, value, prefix] of lines) {
       const row = document.createElement('div');
@@ -431,35 +612,17 @@ if (byId('workflow-sandbox')) {
       head.className = 'lens-head';
       head.textContent = 'Offline Proof Inspector · change.ocp';
       lensPanel.append(head);
-      const profile = proofProfiles[proofProfile] || proofProfiles.composite;
-      const changedLine = proofMode === 'scope'
-        ? 'Changed paths: charts/Sales.tsx, toolbar/Export.tsx (run 8f2a)'
-        : 'Changed paths: charts/Sales.tsx (run 8f2a)';
-      const sigLine = proofMode === 'tamper'
-        ? `Signature:     ${profile.label} · SHA-384 tree MISMATCH`
-        : proofMode === 'valid' && !proofVerified
-          ? `Signature:     ${profile.label} · pending offline check`
-          : `Signature:     ${profile.label} · SHA-384 tree PASS`;
-      const verdictLine = proofMode === 'tamper'
-        ? 'Verdict:       accepted: false · code: "ERR_PCC_DIGEST_MISMATCH"'
-        : proofMode === 'scope'
-          ? 'Verdict:       accepted: false · code: "ERR_ACW_SCOPE"'
-          : proofVerified
-            ? 'Verdict:       accepted: true · code: "OK" (Verified)'
-            : 'Verdict:       pending — click "Verify change.ocp" to run offline check';
       const rows = [
         'Allowed scope: charts/** (ord proof warrant --run 8f2a --output allowed.acw)',
         'Proof bundle:  change.ocp (ord proof create --warrant allowed.acw)',
-        changedLine,
-        sigLine,
-        verdictLine
+        proofState.lensChangedLine,
+        proofState.lensSigLine,
+        proofState.lensVerdictLine
       ];
       for (const text of rows) {
         const div = document.createElement('div');
         if (text.startsWith('Verdict:')) {
-          div.className = proofMode !== 'valid'
-            ? 'diff-del'
-            : proofVerified ? 'lens-ok' : 'lens-pending';
+          div.className = proofState.lensVerdictClass;
         }
         div.textContent = text;
         lensPanel.append(div);
@@ -469,8 +632,49 @@ if (byId('workflow-sandbox')) {
       cliOutput.hidden = false;
     }
 
-    renderProofCard();
+    renderProofCard(proofState);
   }
+
+  function selectChartMonth(index, moveFocus = false) {
+    const count = salesMonths.length;
+    selectedMonth = ((index % count) + count) % count;
+    const isBars = isBarChartActive();
+    renderChartInspector(isBars);
+    if (moveFocus) {
+      const target = (isBars ? chartBars : chartPoints)[selectedMonth];
+      if (target) target.focus();
+    }
+  }
+
+  function bindChartItems(items) {
+    items.forEach((item, index) => {
+      item.addEventListener('click', () => selectChartMonth(index));
+      item.addEventListener('focus', () => {
+        if (selectedMonth !== index) selectChartMonth(index);
+      });
+      item.addEventListener('keydown', event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          selectChartMonth(index);
+        } else if (event.key === 'ArrowRight') {
+          event.preventDefault();
+          selectChartMonth(index + 1, true);
+        } else if (event.key === 'ArrowLeft') {
+          event.preventDefault();
+          selectChartMonth(index - 1, true);
+        } else if (event.key === 'Home') {
+          event.preventDefault();
+          selectChartMonth(0, true);
+        } else if (event.key === 'End') {
+          event.preventDefault();
+          selectChartMonth(salesMonths.length - 1, true);
+        }
+      });
+    });
+  }
+
+  bindChartItems(chartBars);
+  bindChartItems(chartPoints);
 
   historyButtons.forEach(btn => {
     btn.addEventListener('click', () => {
@@ -497,21 +701,52 @@ if (byId('workflow-sandbox')) {
     renderWorkflow();
   });
 
-  function verifyProof() {
-    if (proofVerified && proofMode === 'valid') return;
-    proofMode = 'valid';
-    proofVerified = true;
-    const proofTab = byId('wf-tab-op');
-    if (proofTab) {
-      proofTab.click();
-    } else {
-      currentView = 'offline-proofs';
-      renderWorkflow();
+  function focusNoScroll(el) {
+    if (!el || el.hidden || el.disabled) return;
+    try {
+      el.focus({ preventScroll: true });
+    } catch {
+      el.focus();
     }
   }
 
-  for (const btn of verifyProofBtns) {
-    btn.addEventListener('click', verifyProof);
+  function verifyProof(source) {
+    if (proofVerified && proofMode === 'valid') return;
+    proofMode = 'valid';
+    proofVerified = true;
+    const proofTab = source === 'sandbox' ? byId('wf-tab-op') : null;
+    if (proofTab) {
+      proofTab.click();
+    } else {
+      renderWorkflow();
+    }
+    const focusTarget = source === 'card'
+      ? (proofCardResetBtn || resetProofBtn)
+      : (resetProofBtn || proofCardResetBtn);
+    focusNoScroll(focusTarget);
+  }
+
+  function resetProof(source) {
+    proofMode = 'valid';
+    proofVerified = false;
+    renderWorkflow();
+    const focusTarget = source === 'card'
+      ? (proofCardVerifyBtn || verifyProofBtn)
+      : (verifyProofBtn || proofCardVerifyBtn);
+    focusNoScroll(focusTarget);
+  }
+
+  if (verifyProofBtn) {
+    verifyProofBtn.addEventListener('click', () => verifyProof('sandbox'));
+  }
+  if (proofCardVerifyBtn) {
+    proofCardVerifyBtn.addEventListener('click', () => verifyProof('card'));
+  }
+  if (resetProofBtn) {
+    resetProofBtn.addEventListener('click', () => resetProof('sandbox'));
+  }
+  if (proofCardResetBtn) {
+    proofCardResetBtn.addEventListener('click', () => resetProof('card'));
   }
 
   proofToggles.forEach(btn => {

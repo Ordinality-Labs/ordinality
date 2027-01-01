@@ -288,10 +288,16 @@ def _validate_cli_v1_envelope(payload: Any, label: str) -> list[str]:
         errors.append(f"{label}: 'ok' must be a boolean")
         return errors
 
-    expected_keys = {"schema", "command", "ok", "data" if ok else "error"}
+    is_pending = (not ok) and payload.get("status") == "pending"
+    if is_pending:
+        required_keys = {"schema", "command", "ok", "status", "verified_offline"}
+        allowed_keys = required_keys | {"bundle", "signature_profile", "run_id"}
+    else:
+        required_keys = {"schema", "command", "ok", "data" if ok else "error"}
+        allowed_keys = required_keys
     actual_keys = set(payload.keys())
-    extra = sorted(actual_keys - expected_keys - {"schema_version", "result"})
-    missing = sorted(expected_keys - actual_keys)
+    extra = sorted(actual_keys - allowed_keys - {"schema_version", "result"})
+    missing = sorted(required_keys - actual_keys)
     if missing:
         errors.append(f"{label}: missing required envelope key(s): {', '.join(missing)}")
     if extra:
@@ -300,6 +306,9 @@ def _validate_cli_v1_envelope(payload: Any, label: str) -> list[str]:
     if ok:
         if "data" in payload and not isinstance(payload["data"], dict):
             errors.append(f"{label}: 'data' must be an object when ok is true")
+    elif is_pending:
+        if payload.get("verified_offline") is not False:
+            errors.append(f"{label}: 'verified_offline' must be false when status is 'pending'")
     else:
         err_obj = payload.get("error")
         if not isinstance(err_obj, dict):

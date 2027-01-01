@@ -328,8 +328,19 @@ def _validate_envelope_dict(
         ok_raw = str(fields["ok"]).strip().lower()
         ok_is_false = ok_raw == "false"
 
+    status_val = None
+    if "status" in fields:
+        status_val = fields["status"] if is_json_parsed else _unquote_js_scalar(fields["status"])
+
     if ok_is_false:
-        if "error" not in fields:
+        if status_val == "pending":
+            verified_raw = str(fields.get("verified_offline", "")).strip().lower()
+            if verified_raw != "false":
+                add(
+                    "json_envelope_pending_verified",
+                    'pending CLI JSON envelope must set `"verified_offline": false`',
+                )
+        elif "error" not in fields:
             add("json_envelope_missing_error", 'missing `"error"` object in CLI error JSON envelope')
     else:
         if "data" not in fields and "result" not in fields:
