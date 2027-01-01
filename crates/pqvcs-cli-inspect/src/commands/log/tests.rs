@@ -224,6 +224,71 @@ fn cached_read_store_get_batch_batches_unique_misses_populates_cache_and_preserv
 }
 
 #[test]
+fn listing_defers_device_key_and_trust_store_until_needed() {
+    use std::cell::Cell;
+
+    use pqvcs_kernel::record::op_type;
+
+    use super::Listing;
+    use crate::ops::test_support::{fixture, init};
+    use crate::ops::IndexedOp;
+    use crate::term::Presentation;
+
+    let mut f = fixture();
+    let _first = init(&mut f);
+    let device_key = f.device.key().key_id();
+    let find_you_calls = Cell::new(0usize);
+
+    let mut listing = Listing::open_with_store_and_presentation(
+        &f.repo,
+        f.repo.store(),
+        &f.idx,
+        |_| {
+            find_you_calls.set(find_you_calls.get().saturating_add(1));
+            Some(device_key)
+        },
+        Presentation::plain(),
+    )
+    .unwrap();
+
+    // Opening a Listing must not eagerly invoke `find_you` or load `TrustStore`.
+    assert_eq!(find_you_calls.get(), 0);
+    assert!(listing.you.get().is_none());
+    assert!(listing.trust.get().is_none());
+
+    // Formatting an agent operation must not load `you` or `trust`.
+    let base_op = f.idx.ops().first().unwrap().clone();
+    let agent_op = IndexedOp {
+        run: Some(vec![0xab; 16]),
+        op_type: op_type::SNAPSHOT,
+        ..base_op.clone()
+    };
+    let agent_label = listing.signer(&agent_op);
+    assert!(
+        agent_label.starts_with("agent abababab"),
+        "unexpected agent signer label: {agent_label}"
+    );
+    assert_eq!(find_you_calls.get(), 0);
+    assert!(listing.you.get().is_none());
+    assert!(listing.trust.get().is_none());
+
+    // Formatting a human operation lazily loads `you` and `trust` once.
+    let human_label = listing.signer(&base_op);
+    assert!(
+        human_label.starts_with("you "),
+        "unexpected human signer label: {human_label}"
+    );
+    assert_eq!(find_you_calls.get(), 1);
+    assert_eq!(listing.you(), Some(&device_key));
+    assert!(listing.trust.get().is_some());
+
+    // Subsequent calls reuse cached OnceCell values without re-invoking `find_you`.
+    let _ = listing.signer(&base_op);
+    let _ = listing.trust();
+    assert_eq!(find_you_calls.get(), 1);
+}
+
+#[test]
 fn pure_working_copy_revset_and_cli_template_alias_detection() {
     use super::prefs::{cli_template_may_use_alias, is_pure_working_copy_revset};
 
