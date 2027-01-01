@@ -40,7 +40,6 @@ pqvcs-sign-cli-schema = { path = "../pqvcs-sign-cli-schema" }
 clap.workspace = true
 hex.workspace = true
 rustls = { workspace = true, optional = true }
-thiserror.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

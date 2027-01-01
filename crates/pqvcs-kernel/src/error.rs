@@ -4,6 +4,8 @@
 //! strings taken from untrusted input are shown escaped and truncated, so a
 //! hostile input can't flood a log line or inject control characters.
 
+use std::error::Error;
+use std::fmt;
 use std::path::PathBuf;
 
 use crate::crypto::{KeyId, Profile, SigAlgorithm};
@@ -25,65 +27,86 @@ fn show(bytes: &[u8]) -> String {
 }
 
 /// Errors from decoding canonical bytes (Requirement 1).
-#[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeError {
     /// Bytes remain after a complete record (Requirement 1.7).
-    #[error("trailing bytes after a complete record")]
     TrailingBytes,
     /// The input ended before a complete record (Requirement 1.8).
-    #[error("input truncated before a complete record")]
     Truncated,
     /// The domain tag names a record type or version the kernel does not define (Requirement 1.9).
-    #[error("unknown record type or version: \"{}\"", show(.tag))]
     UnknownRecord {
         /// The tag bytes read from the input, without the terminating zero byte.
         tag: Vec<u8>,
     },
     /// A byte-string length prefix exceeds the remaining input (Requirement 1.10).
-    #[error("length prefix exceeds remaining input")]
     LengthExceedsInput,
     /// A list count prefix exceeds what the remaining input could hold (Requirement 1.10).
-    #[error("count prefix exceeds remaining input")]
     CountExceedsInput,
     /// A field decoded structurally but holds a value the format does not allow.
-    #[error("invalid value in field {field}")]
     InvalidValue {
         /// Name of the offending field.
         field: &'static str,
     },
 }
 
+impl fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TrailingBytes => f.write_str("trailing bytes after a complete record"),
+            Self::Truncated => f.write_str("input truncated before a complete record"),
+            Self::UnknownRecord { tag } => {
+                write!(f, "unknown record type or version: \"{}\"", show(tag))
+            }
+            Self::LengthExceedsInput => f.write_str("length prefix exceeds remaining input"),
+            Self::CountExceedsInput => f.write_str("count prefix exceeds remaining input"),
+            Self::InvalidValue { field } => write!(f, "invalid value in field {field}"),
+        }
+    }
+}
+
+impl Error for DecodeError {}
+
 /// Signature verification failures (Requirements 6, 7).
 ///
 /// The variant names the failing half for debugging. Callers must treat every
 /// variant as a single failure: one passing half is never partial success.
-#[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SigError {
     /// The signature or public key bytes are not well formed.
-    #[error("malformed signature or key")]
     Malformed,
     /// The signature's algorithm differs from the one the payload declares.
-    #[error("signature algorithm does not match the declared algorithm")]
     AlgorithmMismatch,
     /// The Key_IDs the payload declares do not match the supplied public key.
-    #[error("declared key IDs do not match the public key")]
     KeyIdMismatch,
     /// The ML-DSA-87 half of a composite signature failed.
-    #[error("ML-DSA-87 component signature failed")]
     MlDsaFailed,
     /// The ECDSA P-384 half of a composite signature failed.
-    #[error("ECDSA P-384 component signature failed")]
     EcdsaFailed,
     /// A Strict_Profile (ML-DSA-87 only) signature failed.
-    #[error("strict ML-DSA-87 signature failed")]
     StrictFailed,
 }
 
+impl fmt::Display for SigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Malformed => f.write_str("malformed signature or key"),
+            Self::AlgorithmMismatch => {
+                f.write_str("signature algorithm does not match the declared algorithm")
+            }
+            Self::KeyIdMismatch => f.write_str("declared key IDs do not match the public key"),
+            Self::MlDsaFailed => f.write_str("ML-DSA-87 component signature failed"),
+            Self::EcdsaFailed => f.write_str("ECDSA P-384 component signature failed"),
+            Self::StrictFailed => f.write_str("strict ML-DSA-87 signature failed"),
+        }
+    }
+}
+
+impl Error for SigError {}
+
 /// Merkle proof verification and generation failures (Requirement 10).
-#[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProofError {
     /// The leaf index is not inside the tree.
-    #[error("leaf index {index} is outside a tree of size {size}")]
     IndexOutOfRange {
         /// Requested leaf index.
         index: u64,
@@ -91,7 +114,6 @@ pub enum ProofError {
         size: u64,
     },
     /// The tree sizes are not valid for the requested proof.
-    #[error("invalid tree sizes: {old} to {new}")]
     InvalidSizes {
         /// Smaller (or claimed smaller) size.
         old: u64,
@@ -99,61 +121,82 @@ pub enum ProofError {
         new: u64,
     },
     /// The proof has the wrong number of hashes for the sizes given.
-    #[error("proof has the wrong length")]
     WrongLength,
     /// A hash in the proof or a supplied root has the wrong length for the algorithm.
-    #[error("hash has the wrong length for the algorithm")]
     HashLength,
     /// The recomputed root does not equal the expected root.
-    #[error("recomputed root does not match")]
     RootMismatch,
 }
 
+impl fmt::Display for ProofError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::IndexOutOfRange { index, size } => {
+                write!(f, "leaf index {index} is outside a tree of size {size}")
+            }
+            Self::InvalidSizes { old, new } => write!(f, "invalid tree sizes: {old} to {new}"),
+            Self::WrongLength => f.write_str("proof has the wrong length"),
+            Self::HashLength => f.write_str("hash has the wrong length for the algorithm"),
+            Self::RootMismatch => f.write_str("recomputed root does not match"),
+        }
+    }
+}
+
+impl Error for ProofError {}
+
 /// Delegation check failures (Requirement 11).
-#[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DelegationError {
     /// No scope in the delegation covers the action.
-    #[error("delegation does not cover the action: {reason}")]
     NotCovered {
         /// Which part of the coverage check failed.
         reason: &'static str,
     },
     /// The server time is outside the not-before and expiry times.
-    #[error("server time is outside the delegation window")]
     OutsideWindow,
     /// The delegation lasts more than 7 days (Requirement 11.8).
-    #[error("delegation lasts longer than 7 days")]
     TooLong,
     /// The delegation was not signed by the delegator's device key.
-    #[error("delegation signature is not from the delegator's device key")]
     BadSignature,
     /// The action names a delegation that was not supplied.
-    #[error("delegation record is missing")]
     Missing,
 }
 
+impl fmt::Display for DelegationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotCovered { reason } => {
+                write!(f, "delegation does not cover the action: {reason}")
+            }
+            Self::OutsideWindow => f.write_str("server time is outside the delegation window"),
+            Self::TooLong => f.write_str("delegation lasts longer than 7 days"),
+            Self::BadSignature => {
+                f.write_str("delegation signature is not from the delegator's device key")
+            }
+            Self::Missing => f.write_str("delegation record is missing"),
+        }
+    }
+}
+
+impl Error for DelegationError {}
+
 /// Why an artifact did not verify (signing on-ramp Requirements 7.4, 9.8,
 /// 9.10 to 9.12, 11.4). Each failure has one typed reason.
-#[derive(thiserror::Error, Debug)]
+#[derive(Debug)]
 pub enum ArtifactError {
     /// No Key_ID was pinned (Requirement 9.10).
-    #[error("no Key_ID is pinned")]
     NoPins,
     /// The Signature_File is larger than 64 KiB (Requirement 7.4).
-    #[error("signature file is larger than 64 KiB")]
     TooLarge,
     /// The Signature_File doesn't decode, including its statement and the
     /// statement's header checks.
-    #[error("malformed signature file: {0}")]
     Malformed(DecodeError),
     /// The signer's Key_ID is not pinned (Requirement 9.5).
-    #[error("key not pinned: the file claims signer key {}", hex::encode(.signer.as_bytes()))]
     KeyNotPinned {
         /// The Key_ID the file claims; not trusted.
         signer: KeyId,
     },
     /// The statement declares another profile than the configured one (Requirement 9.6).
-    #[error("profile mismatch: expected {expected:?}, found {found:?}")]
     ProfileMismatch {
         /// The configured profile, or the signer key's.
         expected: Profile,
@@ -161,20 +204,14 @@ pub enum ArtifactError {
         found: Profile,
     },
     /// An Interim_Build can't verify RFC 10073 signatures (Requirement 11.4).
-    #[error(
-        "unsupported in this build: {} signatures need a Default_Build",
-        show(.alg.id())
-    )]
     UnsupportedInThisBuild {
         /// The signature's algorithm.
         alg: SigAlgorithm,
     },
     /// The signature doesn't verify, or the header doesn't match the signer.
     /// Shown without saying which half failed.
-    #[error("bad signature")]
     BadSignature(SigError),
     /// The artifact's length differs from the statement's.
-    #[error("length mismatch: the statement says {statement} bytes, the file has {artifact}")]
     LengthMismatch {
         /// The length the statement gives.
         statement: u64,
@@ -182,54 +219,96 @@ pub enum ArtifactError {
         artifact: u64,
     },
     /// The artifact's digest differs from the statement's.
-    #[error("digest mismatch")]
     DigestMismatch,
     /// The signed artifact name is absent or differs from the expected one (Requirement 9.11).
-    #[error("name mismatch")]
     NameMismatch,
     /// The signed source repository is absent or differs from the expected one.
-    #[error("repository mismatch")]
     RepoMismatch,
     /// The signed source revision is absent or differs from the expected one.
-    #[error("revision mismatch")]
     RevisionMismatch,
     /// The signed release tag is absent or differs from the expected one (Requirement 9.12).
-    #[error("tag mismatch")]
     TagMismatch,
     /// The signed CI run is absent or differs from the expected one.
-    #[error("run mismatch")]
     RunMismatch,
     /// The artifact's digest differs from the pinned digest (Requirement 9.4).
-    #[error("digest not pinned")]
     DigestNotPinned,
     /// Reading the artifact or the Signature_File failed.
-    #[error("I/O error: {0}")]
-    Io(#[from] std::io::Error),
+    Io(std::io::Error),
+}
+
+impl fmt::Display for ArtifactError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoPins => f.write_str("no Key_ID is pinned"),
+            Self::TooLarge => f.write_str("signature file is larger than 64 KiB"),
+            Self::Malformed(err) => write!(f, "malformed signature file: {err}"),
+            Self::KeyNotPinned { signer } => write!(
+                f,
+                "key not pinned: the file claims signer key {}",
+                hex::encode(signer.as_bytes())
+            ),
+            Self::ProfileMismatch { expected, found } => {
+                write!(
+                    f,
+                    "profile mismatch: expected {expected:?}, found {found:?}"
+                )
+            }
+            Self::UnsupportedInThisBuild { alg } => write!(
+                f,
+                "unsupported in this build: {} signatures need a Default_Build",
+                show(alg.id())
+            ),
+            Self::BadSignature(_) => f.write_str("bad signature"),
+            Self::LengthMismatch {
+                statement,
+                artifact,
+            } => write!(
+                f,
+                "length mismatch: the statement says {statement} bytes, the file has {artifact}"
+            ),
+            Self::DigestMismatch => f.write_str("digest mismatch"),
+            Self::NameMismatch => f.write_str("name mismatch"),
+            Self::RepoMismatch => f.write_str("repository mismatch"),
+            Self::RevisionMismatch => f.write_str("revision mismatch"),
+            Self::TagMismatch => f.write_str("tag mismatch"),
+            Self::RunMismatch => f.write_str("run mismatch"),
+            Self::DigestNotPinned => f.write_str("digest not pinned"),
+            Self::Io(err) => write!(f, "I/O error: {err}"),
+        }
+    }
+}
+
+impl Error for ArtifactError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Io(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for ArtifactError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(err)
+    }
 }
 
 /// The kernel's top-level error type.
-#[derive(thiserror::Error, Debug)]
+#[derive(Debug)]
 pub enum KernelError {
     /// Canonical decoding failed.
-    #[error("decode error: {0}")]
-    Decode(#[from] DecodeError),
+    Decode(DecodeError),
     /// An Object_ID or record names a hash algorithm other than SHA-384 or SHA-512 (Requirement 2.7).
-    #[error("unsupported algorithm: \"{}\"", show(.0.as_bytes()))]
     UnsupportedAlgorithm(String),
     /// The object is not in the store (Requirement 3.5).
-    #[error("object not found: {0}")]
     NotFound(ObjectId),
     /// The stored bytes do not hash to the requested Object_ID (Requirement 3.4).
-    #[error("integrity check failed for object {0}")]
     Integrity(ObjectId),
     /// Parameters supplied by the caller are invalid.
-    #[error("invalid parameters: {0}")]
     InvalidParams(&'static str),
     /// Signature verification failed.
-    #[error("signature error: {0}")]
-    Signature(#[from] SigError),
+    Signature(SigError),
     /// A payload declares a Profile other than the one expected (Requirements 7.5, 7.6, 9.5).
-    #[error("profile mismatch: expected {expected:?}, found \"{}\"", show(.found))]
     ProfileMismatch {
         /// The configured Profile.
         expected: Profile,
@@ -238,7 +317,6 @@ pub enum KernelError {
     },
     /// The Entry_ID is already in the log (Requirement 9.3). A client treats a
     /// duplicate of its own Entry_ID as accepted, at the existing envelope.
-    #[error("duplicate entry {entry_id}")]
     DuplicateEntry {
         /// The Entry_ID, rendered as lowercase hex.
         entry_id: String,
@@ -246,7 +324,6 @@ pub enum KernelError {
         existing: Box<ServerEnvelope>,
     },
     /// The signing key is not valid at the entry's Identity_Position.
-    #[error("key {key:?} is {state:?} at this identity position")]
     KeyState {
         /// The key's Key_ID.
         key: KeyId,
@@ -254,25 +331,19 @@ pub enum KernelError {
         state: KeyState,
     },
     /// A delegation check failed.
-    #[error("delegation error: {0}")]
-    Delegation(#[from] DelegationError),
+    Delegation(DelegationError),
     /// A Merkle proof failed.
-    #[error("proof error: {0}")]
-    Proof(#[from] ProofError),
+    Proof(ProofError),
     /// A Log_Key_Certificate check failed.
-    #[error("certificate error: {0}")]
     Certificate(&'static str),
     /// A recovery policy or identity authorization check failed (Requirements 11.2, 11.11).
-    #[error("policy error: {0}")]
     Policy(&'static str),
     /// A Local_Operation_Record's previous-operation hash does not match (Requirement 12.4).
-    #[error("broken operation chain at position {position}")]
     BrokenChain {
         /// Position of the first record whose previous-operation hash is wrong.
         position: u64,
     },
     /// A stored log frame before the final one is damaged.
-    #[error("log storage corrupt at entry {index}")]
     Corrupt {
         /// Index of the damaged entry.
         index: u64,
@@ -281,9 +352,6 @@ pub enum KernelError {
     /// acknowledged prefix could not be made durable. The append may or may
     /// not be present after reopening; the object refuses further appends
     /// until then.
-    #[error(
-        "log append failed: {source}; rollback is uncertain: {rollback}; reopen the log before appending again"
-    )]
     AppendRollbackUncertain {
         /// Why the append itself failed.
         source: std::io::Error,
@@ -291,26 +359,18 @@ pub enum KernelError {
         rollback: std::io::Error,
     },
     /// A prior append rollback could not establish a known on-disk prefix.
-    #[error(
-        "log append state is uncertain after a failed rollback; reopen the log before appending"
-    )]
     AppendStateUncertain,
     /// A test-only component was constructed with the production flag set (Requirement 13.5).
-    #[error("test-only component refused: production profile is set")]
     ProductionProfile,
     /// A Secret_Key or Secret_Key_Text can't be loaded (on-ramp Requirement 2):
     /// malformed text, wrong prefix, bad length, a non-canonical ECDSA part or
     /// a Key_ID mismatch. The message is fixed and never echoes the input.
-    #[error("secret key error: {0}")]
     SecretKey(&'static str),
     /// An on-ramp artifact failed to verify.
-    #[error("artifact error: {0}")]
-    Artifact(#[from] ArtifactError),
+    Artifact(ArtifactError),
     /// The ML-DSA context-string capability is not available in this build.
-    #[error("ML-DSA context strings are not available in this build")]
     ContextUnavailable,
     /// A pack index (`.idx`) file is corrupt, truncated, or invalid.
-    #[error("corrupt pack index {}: {reason}", .path.display())]
     PackIndex {
         /// Path to the damaged `.idx` file.
         path: PathBuf,
@@ -318,7 +378,6 @@ pub enum KernelError {
         reason: String,
     },
     /// A packfile (`.pack`) failed validation during inspection or index rebuild.
-    #[error("corrupt pack file {}: {reason}", .path.display())]
     PackFile {
         /// Path to the damaged `.pack` file.
         path: PathBuf,
@@ -326,6 +385,112 @@ pub enum KernelError {
         reason: String,
     },
     /// An I/O error from a filesystem-backed component.
-    #[error("I/O error: {0}")]
-    Io(#[from] std::io::Error),
+    Io(std::io::Error),
+}
+
+impl fmt::Display for KernelError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Decode(err) => write!(f, "decode error: {err}"),
+            Self::UnsupportedAlgorithm(alg) => {
+                write!(f, "unsupported algorithm: \"{}\"", show(alg.as_bytes()))
+            }
+            Self::NotFound(id) => write!(f, "object not found: {id}"),
+            Self::Integrity(id) => write!(f, "integrity check failed for object {id}"),
+            Self::InvalidParams(msg) => write!(f, "invalid parameters: {msg}"),
+            Self::Signature(err) => write!(f, "signature error: {err}"),
+            Self::ProfileMismatch { expected, found } => {
+                write!(
+                    f,
+                    "profile mismatch: expected {expected:?}, found \"{}\"",
+                    show(found)
+                )
+            }
+            Self::DuplicateEntry { entry_id, .. } => write!(f, "duplicate entry {entry_id}"),
+            Self::KeyState { key, state } => {
+                write!(f, "key {key:?} is {state:?} at this identity position")
+            }
+            Self::Delegation(err) => write!(f, "delegation error: {err}"),
+            Self::Proof(err) => write!(f, "proof error: {err}"),
+            Self::Certificate(msg) => write!(f, "certificate error: {msg}"),
+            Self::Policy(msg) => write!(f, "policy error: {msg}"),
+            Self::BrokenChain { position } => {
+                write!(f, "broken operation chain at position {position}")
+            }
+            Self::Corrupt { index } => write!(f, "log storage corrupt at entry {index}"),
+            Self::AppendRollbackUncertain { source, rollback } => write!(
+                f,
+                "log append failed: {source}; rollback is uncertain: {rollback}; reopen the log before appending again"
+            ),
+            Self::AppendStateUncertain => f.write_str(
+                "log append state is uncertain after a failed rollback; reopen the log before appending",
+            ),
+            Self::ProductionProfile => {
+                f.write_str("test-only component refused: production profile is set")
+            }
+            Self::SecretKey(msg) => write!(f, "secret key error: {msg}"),
+            Self::Artifact(err) => write!(f, "artifact error: {err}"),
+            Self::ContextUnavailable => {
+                f.write_str("ML-DSA context strings are not available in this build")
+            }
+            Self::PackIndex { path, reason } => {
+                write!(f, "corrupt pack index {}: {reason}", path.display())
+            }
+            Self::PackFile { path, reason } => {
+                write!(f, "corrupt pack file {}: {reason}", path.display())
+            }
+            Self::Io(err) => write!(f, "I/O error: {err}"),
+        }
+    }
+}
+
+impl Error for KernelError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Decode(err) => Some(err),
+            Self::Signature(err) => Some(err),
+            Self::Delegation(err) => Some(err),
+            Self::Proof(err) => Some(err),
+            Self::AppendRollbackUncertain { source, .. } => Some(source),
+            Self::Artifact(err) => Some(err),
+            Self::Io(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<DecodeError> for KernelError {
+    fn from(err: DecodeError) -> Self {
+        Self::Decode(err)
+    }
+}
+
+impl From<SigError> for KernelError {
+    fn from(err: SigError) -> Self {
+        Self::Signature(err)
+    }
+}
+
+impl From<DelegationError> for KernelError {
+    fn from(err: DelegationError) -> Self {
+        Self::Delegation(err)
+    }
+}
+
+impl From<ProofError> for KernelError {
+    fn from(err: ProofError) -> Self {
+        Self::Proof(err)
+    }
+}
+
+impl From<ArtifactError> for KernelError {
+    fn from(err: ArtifactError) -> Self {
+        Self::Artifact(err)
+    }
+}
+
+impl From<std::io::Error> for KernelError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(err)
+    }
 }
