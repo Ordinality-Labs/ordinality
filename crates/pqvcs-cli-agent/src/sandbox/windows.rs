@@ -55,8 +55,8 @@ pub(crate) mod test_support;
 
 use self::acl::{
     apply_appcontainer_acl, canonical_win32_path, create_appcontainer_sid, is_under_system_root,
-    network_capability_sids, path_within_any, sort_ancestors_first, to_wide_nul, to_wide_units,
-    AclMode, LocalBuf, Sid,
+    network_capability_sids, path_within_any, protect_deny_path, restore_deny_path,
+    sort_ancestors_first, to_wide_nul, to_wide_units, AclMode, LocalBuf, ProtectedDenyAcl, Sid,
 };
 
 /// `SE_GROUP_ENABLED` from `winnt.h` for `SID_AND_ATTRIBUTES.Attributes`.
@@ -239,6 +239,7 @@ pub(crate) struct WindowsSandboxGuard {
     profile_name: Option<Vec<u16>>,
     appcontainer_sid: Option<Sid>,
     acl_paths: Vec<PathBuf>,
+    protected_deny_acls: Vec<ProtectedDenyAcl>,
     temp_dirs: Vec<PathBuf>,
     _proxy: Option<AllowlistProxy>,
 }
@@ -267,11 +268,15 @@ impl Drop for WindowsSandboxGuard {
         //    terminates any surviving child/grandchild processes before cleanup.
         drop(self.job.take());
 
-        // 2. Revoke temporary AppContainer SID ACEs before deleting the profile.
+        // 2. Revoke temporary AppContainer SID ACEs before restoring denied
+        //    subtrees (so re-inheriting from ancestors never re-exposes the SID).
         if let Some(sid) = self.appcontainer_sid {
             for path in self.acl_paths.drain(..).rev() {
                 let _ = apply_appcontainer_acl(&path, &sid, AclMode::Revoke);
             }
+        }
+        for saved in self.protected_deny_acls.drain(..).rev() {
+            let _ = restore_deny_path(&saved);
         }
 
         // 3. Delete the temporary AppContainer profile.
@@ -382,6 +387,7 @@ pub(crate) fn spawn_unconfined_with_job(
             profile_name: None,
             appcontainer_sid: None,
             acl_paths: Vec::new(),
+            protected_deny_acls: Vec::new(),
             temp_dirs: Vec::new(),
             _proxy: None,
         }),
@@ -646,6 +652,7 @@ pub(crate) fn spawn(
         profile_name: Some(profile_wide),
         appcontainer_sid: Some(appcontainer_sid),
         acl_paths: Vec::new(),
+        protected_deny_acls: Vec::new(),
         temp_dirs: vec![config.temp_dir.clone()],
         _proxy: allowlist_proxy,
     };
@@ -682,30 +689,29 @@ pub(crate) fn spawn(
         )?;
     }
 
-    // Enforce explicit deny ACEs for any existing `deny_paths` entry (or
-    // `key_store_dir`) located inside an allowed directory. Nonexistent deny
-    // paths are skipped without failing launch (matching Linux/macOS), while
-    // existing paths still fail closed if a deny ACE cannot be applied.
+    // Block `deny_paths` (and `key_store_dir`) inside allowed directories by
+    // breaking DACL inheritance and stripping `appcontainer_sid` (Windows
+    // ignores `ACCESS_DENIED_ACE` for AppContainer SIDs). Nonexistent deny
+    // paths are skipped; existing ones fail closed if protection fails.
     let mut deny_targets = config.deny_paths.clone();
     if path_within_any(&config.key_store_dir, &allowed_paths) {
         deny_targets.push(config.key_store_dir.clone());
     }
-    for denied in &deny_targets {
-        if !path_within_any(denied, &allowed_paths) || !denied.exists() {
+    for resolved in sort_ancestors_first(deny_targets.iter().map(PathBuf::as_path)) {
+        if !path_within_any(&resolved, &allowed_paths) {
             continue;
         }
-        let resolved = canonical_win32_path(denied);
-        apply_appcontainer_acl(&resolved, &appcontainer_sid, AclMode::DenyAll).map_err(|e| {
+        let saved = protect_deny_path(&resolved, &appcontainer_sid).map_err(|e| {
             sandbox_unavailable(
                 config.mode,
                 format!(
-                    "failed to apply AppContainer deny ACL on '{}': {e}",
+                    "failed to protect AppContainer deny path '{}': {e}",
                     resolved.display()
                 ),
                 "ensure denied paths support NTFS ACLs or pass '--sandbox off' to run unconfined",
             )
         })?;
-        guard.record_acl_path(&resolved);
+        guard.protected_deny_acls.push(saved);
     }
 
     let effective_cwd = child_dir.unwrap_or(&config.workspace_root);
