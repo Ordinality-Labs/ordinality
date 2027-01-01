@@ -28,41 +28,18 @@ _BACKTICK_TOKEN_RE = re.compile(r"`([^`\n]+)`")
 _EXIT_STATUSES_HEADING_RE = re.compile(r"^###\s+Exit statuses\s*$", re.MULTILINE)
 _AGENT_EXIT_SUBS_RE = re.compile(r"`ord\s+agent\s+<([^>`]+)>`")
 _ON_SCOPE_VIOLATION_ENUM_RE = re.compile(r"\benum\s+OnScopeViolation\s*\{")
-_ON_SCOPE_VIOLATION_BULLET_RE = re.compile(
-    r"^-\s+`--on-scope-violation\b[^\n]*(?:\n(?:  |\t)[^\n]*)*",
-    re.MULTILINE,
-)
-_SHIPPED_AGENT_FLAGS_HEADING_RE = re.compile(
-    r"^###\s+Shipped\s+`ord\s+agent`\s+flags\s*$",
-    re.MULTILINE,
-)
+_ON_SCOPE_VIOLATION_BULLET_RE = re.compile(r"^-\s+`--on-scope-violation\b[^\n]*(?:\n(?:  |\t)[^\n]*)*", re.MULTILINE)
+_SHIPPED_AGENT_FLAGS_HEADING_RE = re.compile(r"^###\s+Shipped\s+`ord\s+agent`\s+flags\s*$", re.MULTILINE)
 _M3_GIT_HEADING_RE = re.compile(r"^###\s+`ord\s+git\s+<([^>`]+)>`\s*$", re.MULTILINE)
-_GIT_PUSH_BULLET_RE = re.compile(
-    r"^-\s+`ord\s+git\s+push\b[^\n]*(?:\n(?:  |\t|$)[^\n]*)*",
-    re.MULTILINE,
-)
+_GIT_PUSH_BULLET_RE = re.compile(r"^-\s+`ord\s+git\s+push\b[^\n]*(?:\n(?:  |\t|$)[^\n]*)*", re.MULTILINE)
 _CONTEXT_HEADING_RE = re.compile(r"^###\s+`ord\s+context\b[^\n]*$", re.MULTILINE)
-_MAX_BYTES_BULLET_RE = re.compile(
-    r"^-\s+`--max-bytes\b[^\n]*(?:\n(?:  |\t)[^\n]*)*",
-    re.MULTILINE,
-)
-_MIN_MAX_BYTES_CONST_RE = re.compile(
-    r"\bconst\s+MIN_MAX_BYTES\s*:\s*usize\s*=\s*([0-9_]+)\s*;"
-)
+_MAX_BYTES_BULLET_RE = re.compile(r"^-\s+`--max-bytes\b[^\n]*(?:\n(?:  |\t)[^\n]*)*", re.MULTILINE)
+_MIN_MAX_BYTES_CONST_RE = re.compile(r"\bconst\s+MIN_MAX_BYTES\s*:\s*usize\s*=\s*([0-9_]+)\s*;")
 _DOC_MIN_BYTES_RE = re.compile(r"\bminimum\s+`?([0-9_,]+)`?", re.IGNORECASE)
-_AGENT_MAIN_HEADING_RE = re.compile(
-    r"^###\s+`ord\s+agent\s+\[[^\n]*$",
-    re.MULTILINE,
-)
-_AGENT_BASE_BULLET_RE = re.compile(
-    r"^-\s+`--base\b[^\n]*(?:\n(?:  |\t)[^\n]*)*",
-    re.MULTILINE,
-)
+_AGENT_MAIN_HEADING_RE = re.compile(r"^###\s+`ord\s+agent\s+\[[^\n]*$", re.MULTILINE)
+_AGENT_BASE_BULLET_RE = re.compile(r"^-\s+`--base\b[^\n]*(?:\n(?:  |\t)[^\n]*)*", re.MULTILINE)
 _DEFAULTS_TO_REV_RE = re.compile(r"defaults\s+to\s+`([^`]+)`", re.IGNORECASE)
-_READ_ONLY_INTRO_RE = re.compile(
-    r"^Read-only commands take a shared read lock[^\n]*$",
-    re.MULTILINE,
-)
+_READ_ONLY_INTRO_RE = re.compile(r"^Read-only commands take a shared read lock[^\n]*$", re.MULTILINE)
 
 
 def _strip_comments(source: str) -> str:
@@ -103,27 +80,27 @@ def _visible_subcommands_for(commands: Mapping[str, Any] | None, cmd: str) -> se
     }
 
 
-def _parse_on_scope_violation_modes(args_text: str) -> list[str]:
-    """Parse `OnScopeViolation` clap ValueEnum variants as lowercase kebab-case modes."""
-    stripped = _strip_comments(args_text)
-    enum_m = _ON_SCOPE_VIOLATION_ENUM_RE.search(stripped)
+def _parse_value_enum_variants(source: str, enum_name: str) -> list[str]:
+    """Parse a Rust `enum <enum_name>` into lowercase kebab-case CLI values."""
+    stripped = _strip_comments(source)
+    enum_m = re.search(rf"\benum\s+{re.escape(enum_name)}\s*\{{", stripped)
     if not enum_m:
-        raise ValueError("could not locate `enum OnScopeViolation` in agent/args.rs")
+        raise ValueError(f"could not locate `enum {enum_name}`")
     body = _extract_balanced(stripped, enum_m.end() - 1)
     no_attrs = re.sub(r"#\[[^\]]*\]", "", body)
     modes: list[str] = []
     for raw_part in no_attrs.split(","):
-        part = raw_part.strip()
-        if not part:
-            continue
-        vm = re.match(r"^([A-Z][A-Za-z0-9_]*)\b", part)
+        vm = re.match(r"^([A-Z][A-Za-z0-9_]*)\b", raw_part.strip())
         if not vm:
             continue
-        ident = vm.group(1)
-        s1 = re.sub(r"(.)([A-Z][a-z]+)", r"\1-\2", ident)
-        kebab = re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", s1).lower()
-        modes.append(kebab)
+        s1 = re.sub(r"(.)([A-Z][a-z]+)", r"\1-\2", vm.group(1))
+        modes.append(re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", s1).lower())
     return modes
+
+
+def _parse_on_scope_violation_modes(args_text: str) -> list[str]:
+    """Parse `OnScopeViolation` clap ValueEnum variants as lowercase kebab-case modes."""
+    return _parse_value_enum_variants(args_text, "OnScopeViolation")
 
 
 def check_agent_exit_status_subcommands(
@@ -748,33 +725,18 @@ def check_ord_mcp_guide_parity(
     return errors
 
 
-def check_docs_editor_links_parity(
-    docs_index_md: Path,
-    docs_readme_md: Path,
-) -> list[str]:
+def check_docs_editor_links_parity(docs_index_md: Path, docs_readme_md: Path) -> list[str]:
     """Verify every `editors/*/README.md` link in `docs/index.md` has a repo-relative link in `docs/README.md`."""
-    for label, path in (
-        ("docs/index.md", docs_index_md),
-        ("docs/README.md", docs_readme_md),
-    ):
+    for label, path in (("docs/index.md", docs_index_md), ("docs/README.md", docs_readme_md)):
         if not path.is_file():
             return [f"Expected file not found for editor links parity check ({label}): {path.as_posix()}"]
-
-    index_text = docs_index_md.read_text(encoding="utf-8")
-    readme_text = docs_readme_md.read_text(encoding="utf-8")
-
-    editor_paths = sorted(set(_EDITOR_README_PATH_RE.findall(index_text)))
+    index_text, readme_text = docs_index_md.read_text(encoding="utf-8"), docs_readme_md.read_text(encoding="utf-8")
     errors: list[str] = []
-    for rel in editor_paths:
-        expected_target = f"(../{rel})"
-        if expected_target not in readme_text:
-            errors.append(
-                f"docs/README.md omits repo-relative editor link `{expected_target}` present in docs/index.md."
-            )
+    for rel in sorted(set(_EDITOR_README_PATH_RE.findall(index_text))):
+        if f"(../{rel})" not in readme_text:
+            errors.append(f"docs/README.md omits repo-relative editor link `(../{rel})` present in docs/index.md.")
         if f"github.com/Ordinality-Labs/ordinality/blob/main/{rel}" in readme_text:
-            errors.append(
-                f"docs/README.md must use repo-relative link `../{rel}` instead of an absolute GitHub URL."
-            )
+            errors.append(f"docs/README.md must use repo-relative link `../{rel}` instead of an absolute GitHub URL.")
     return errors
 
 
@@ -792,4 +754,43 @@ def check_agent_promote_drift_merge_docs(m2_readme: Path, agent_workflows_md: Pa
             errors.append(f"{label} is missing the `ord agent promote` documentation section.")
         else:
             errors.extend(f"{label} `ord agent promote` documentation omits {d}." for d, r in reqs if not re.search(r, blob, re.IGNORECASE))
+    return errors
+
+
+def check_log_format_variants(log_format_rs: Path, m2_readme: Path) -> list[str]:
+    """Verify every `LogFormat` variant appears in `docs/m2/README.md` `ord log --format`."""
+    if not log_format_rs.is_file() or not m2_readme.is_file():
+        return [f"Expected file not found for LogFormat check: {log_format_rs.as_posix()} / {m2_readme.as_posix()}"]
+    variants = _parse_value_enum_variants(log_format_rs.read_text(encoding="utf-8"), "LogFormat")
+    section = _extract_section(m2_readme.read_text(encoding="utf-8"), re.compile(r"^###\s+`ord\s+log\b[^\n]*$", re.MULTILINE))
+    if section is None:
+        return ["docs/m2/README.md is missing the `### `ord log ...`` section."]
+    bullet_m = re.search(r"^-\s+`--format\b[^\n]*(?:\n(?:  |\t)[^\n]*)*", section, re.MULTILINE)
+    if not bullet_m:
+        return ["docs/m2/README.md `ord log` section is missing the `--format` flag description."]
+    return [
+        f"docs/m2/README.md `ord log --format` omits `LogFormat` variant `{v}`."
+        for v in variants
+        if not re.search(rf"(?<![a-z0-9-]){re.escape(v)}(?![a-z0-9-])", bullet_m.group(0))
+    ]
+
+
+def check_diff_exit_codes(diff_rs: Path, m2_readme: Path) -> list[str]:
+    """Verify `docs/m2/README.md` `### Exit statuses` documents `ord diff` exit codes from `diff.rs`."""
+    if not diff_rs.is_file() or not m2_readme.is_file():
+        return [f"Expected file not found for diff exit-code check: {diff_rs.as_posix()} / {m2_readme.as_posix()}"]
+    stripped = _strip_comments(diff_rs.read_text(encoding="utf-8"))
+    section = _extract_section(m2_readme.read_text(encoding="utf-8"), _EXIT_STATUSES_HEADING_RE)
+    if section is None:
+        return ["docs/m2/README.md is missing the `### Exit statuses` section."]
+    errors: list[str] = []
+    for flag, field in (("--check", "check"), ("--exit-code", "exit_code")):
+        m = re.search(rf"\bargs\.{field}\b[^{{]*\{{\s*Err\(CliError::DiffExit\s*\{{\s*exit_code:\s*(\d+)\s*\}}\)", stripped, re.DOTALL)
+        if not m:
+            errors.append(f"Could not locate `args.{field}` `DiffExit` code in {diff_rs.as_posix()}.")
+            continue
+        code = m.group(1)
+        bm = re.search(rf"^-\s+`{re.escape(code)}`[^\n]*(?:\n(?:  |\t)[^\n]*)*", section, re.MULTILINE)
+        if not bm or not re.search(rf"`ord\s+diff\s+{re.escape(flag)}`", bm.group(0)):
+            errors.append(f"docs/m2/README.md `### Exit statuses` omits exit status `{code}` for `ord diff {flag}`.")
     return errors

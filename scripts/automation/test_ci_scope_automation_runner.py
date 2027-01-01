@@ -525,7 +525,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_ci_scope_workflow_diff",
                     "test_ci_scope_workflows",
                     "test_configure_windows_lld_link",
-                    "test_docs_static_scope", "test_generate_cli_fixtures",
+                    "test_docs_static_scope",
                     "test_gha_sccache_and_scoped_caches", "test_m7_probe_timing_and_publish", "test_partition_nextest_archive",
                     "test_preview_release",
                     "test_required_checks",

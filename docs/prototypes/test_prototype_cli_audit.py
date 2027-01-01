@@ -34,9 +34,10 @@ from docs.prototypes.prototype_content_audit import (
     load_ord_cli_schema,
     validate_ord_command,
 )
+from docs.prototypes.test_prototype_warranted_audit import _WarrantedProofAuditMixin
 
 
-class TestPrototypeCliAuditRegressions(unittest.TestCase):
+class TestPrototypeCliAuditRegressions(_WarrantedProofAuditMixin, unittest.TestCase):
     def test_extracts_code_chip_quick_cmd_and_placeholder_from_html(self) -> None:
         html = (
             '<span class="code-chip">local-first</span>\n'
@@ -488,7 +489,7 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
 
         index_html = (PROTOTYPE_DIR / "index.html").read_text(encoding="utf-8")
         self.assertIn(
-            'data-ord-cmd="ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers"',
+            'data-ord-cmd="ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --evaluation-time 1797868330"',
             index_html,
         )
 

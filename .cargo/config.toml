@@ -1,8 +1,8 @@
-# Fast linking with mold on x86-64 Linux is selected dynamically by the
-# repo-local wrapper `.cargo/linux-x86_64-linker.sh`, which uses `-fuse-ld=mold`
-# when `mold` is installed and supported by the compiler driver, falls back to
-# `-fuse-ld=lld` when `ld.lld` is available, and otherwise invokes `cc`.
-# Keeping linker selection out of RUSTFLAGS gives bare `cargo`, Git hooks,
+# Fast linking with mold on Linux (x86-64 and ARM64) is selected dynamically by
+# the repo-local wrapper `.cargo/linux-x86_64-linker.sh`, which uses
+# `-fuse-ld=mold` when `mold` is installed and supported by the compiler driver,
+# falls back to `-fuse-ld=lld` when `ld.lld` is available, and otherwise invokes
+# `cc`. Keeping linker selection out of RUSTFLAGS gives bare `cargo`, Git hooks,
 # `scripts/check.sh`, and CI jobs identical rustc fingerprints while preserving
 # Linux split-debuginfo from `[target.'cfg(target_os = "linux")']`.
 [target.'cfg(target_os = "linux")']
@@ -16,6 +16,7 @@ linker = ".cargo/linux-x86_64-linker.sh"
 rustflags = ["-C", "link-arg=-Wl,-z,pack-relative-relocs"]
 
 [target.aarch64-unknown-linux-gnu]
+linker = ".cargo/linux-x86_64-linker.sh"
 rustflags = ["-C", "link-arg=-Wl,-z,pack-relative-relocs"]
 
 # Use lld-link by default for direct Cargo runs on Windows MSVC.

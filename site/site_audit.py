@@ -127,6 +127,7 @@ from site_audit_try import (
     audit_standalone_prototypes,
     audit_try_cli_sandbox,
     audit_try_fixtures,
+    audit_try_simulator_engine,
     extract_wire_proof_refusal_codes,
 )
 
@@ -406,6 +407,19 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
     return errors
 
 
+def audit_portal_appliance_cli(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]:
+    """Validate `pqvcs-appliance license-install` flags and loopback `--server-name` in site/portal.html."""
+    portal_path = site_dir / "portal.html"
+    if not portal_path.is_file():
+        return ["missing site/portal.html"]
+    root_str = str(REPO_ROOT.resolve())
+    if root_str not in sys.path:
+        sys.path.insert(0, root_str)
+    from scripts.doc_honesty_appliance_cli import check_html_appliance_commands
+
+    return check_html_appliance_commands(portal_path, "site/portal.html", repo_root)
+
+
 def run_audit(
     site_dir: Path = SITE_DIR,
     summary_md: Path | None = None,
@@ -431,6 +445,7 @@ def run_audit(
         "mobile_css": audit_mobile_css(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
         "try_fixtures": audit_try_fixtures(site_dir),
+        "appliance_cli_parity": audit_portal_appliance_cli(site_dir, repo_root),
     }
     if not skip_build:
         checks["cli_contract"] = audit_cli_contract(site_dir, repo_root)

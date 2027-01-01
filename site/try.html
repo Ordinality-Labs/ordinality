@@ -41,9 +41,9 @@
           <button type="button" data-cmd="resolve" data-example="ord resolve --list" data-note="List conflicted paths and their sides before choosing a version or resolving the conflict manually.">resolve</button>
         </div>
         <div>
-          <button type="button" data-cmd="proof-verify" data-example="ord proof verify change.ocp --trust-anchors signers --json" data-note="Check the signatures and permissions in a proof against copied public signer keys.">proof verify</button>
+          <button type="button" data-cmd="proof-verify" data-example="ord proof verify change.ocp --trust-anchors signers --evaluation-time 1768478400000 --json" data-note="Check the signatures and permissions in a proof against copied public signer keys.">proof verify</button>
           <button type="button" data-cmd="proof-warrant" data-example="ord proof warrant --help" data-note="From outside the active agent run, use the delegating device to authorize it. Pass --run with an unambiguous hex prefix (or --latest) and an --output path.">proof warrant</button>
-          <button type="button" data-cmd="proof-create" data-example="ord proof create --warrant allowed.acw --json" data-note="Inside the matching agent run, submit the change with its device-signed warrant. An accepted change produces a proof bundle.">proof create</button>
+          <button type="button" data-cmd="proof-create" data-example="ord proof create --warrant allowed.acw --output change.ocp --json" data-note="Inside the matching agent run, submit the change with its device-signed warrant. An accepted change produces a proof bundle.">proof create</button>
           <button type="button" data-cmd="proof-show" data-example="ord proof show change.ocp" data-note="See what the proof contains. Use proof verify to check the evidence.">proof show</button>
           <button type="button" data-cmd="proof-protect" data-example="ord proof protect --help" data-note="Review the local evidence and options required to compose a protected proof.">proof protect</button>
         </div>

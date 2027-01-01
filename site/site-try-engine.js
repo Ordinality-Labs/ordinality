@@ -226,6 +226,23 @@ function createTrySimulatorEngine(cliFixtures) {
 
   function buildDiffResult() {
     const changes = repo.workingCopyChanges;
+    const fromRev = repo.revisions[0].revision;
+    const toRev = changes.length === 0 ? fromRev : makeHash('sha384', repo.nextSeq);
+    const toTree = makeHash('sha384', repo.nextSeq + 1);
+    const files = changes.map(ch => ({
+      path: ch.path,
+      change: ch.kind,
+      before_kind: ch.kind === 'added' ? null : 'file',
+      after_kind: ch.kind === 'deleted' ? null : 'file',
+      binary: false,
+      insertions: ch.added || 0,
+      deletions: ch.removed || 0
+    }));
+    const summary = {
+      files: files.length,
+      insertions: files.reduce((sum, f) => sum + f.insertions, 0),
+      deletions: files.reduce((sum, f) => sum + f.deletions, 0)
+    };
     if (changes.length === 0) {
       return {
         status: 'clean · 0 changes',
@@ -235,7 +252,7 @@ function createTrySimulatorEngine(cliFixtures) {
           schema: 'ordinality.cli.v1',
           command: 'diff',
           ok: true,
-          data: { revision: repo.revisions[0].revision, files: [] }
+          data: { from: fromRev, to: toRev, to_tree: toTree, files, summary }
         },
         json_pill: 'ok: true'
       };
@@ -252,10 +269,7 @@ function createTrySimulatorEngine(cliFixtures) {
         schema: 'ordinality.cli.v1',
         command: 'diff',
         ok: true,
-        data: {
-          revision: repo.revisions[0].revision,
-          files: changes.map(ch => ({ path: ch.path, kind: ch.kind, added: ch.added || 0, removed: ch.removed || 0 }))
-        }
+        data: { from: fromRev, to: toRev, to_tree: toTree, files, summary }
       },
       json_pill: 'ok: true'
     };
@@ -339,6 +353,47 @@ function createTrySimulatorEngine(cliFixtures) {
   function runLog(parsed) {
     const limit = parsed.flags.limit ? Math.max(1, Number(parsed.flags.limit) || repo.revisions.length) : repo.revisions.length;
     const slice = repo.revisions.slice(0, limit);
+    if (parsed.flags.ops) {
+      const operations = slice.map((entry, idx) => {
+        const position = Math.max(1, repo.operations - idx);
+        return {
+          op_id: makeHash('sha384', 100 + position),
+          position,
+          time: Date.parse(entry.timestamp) || 1768478400000,
+          timestamp: entry.timestamp,
+          op_type: entry.description.startsWith('Undo ') ? 'undo' : 'save',
+          signer: entry.signer,
+          signer_key_id: entry.signerKeyId,
+          agent_run: entry.agentRun,
+          workload: entry.agentRun ? 'local:agent' : null,
+          input_view: position > 1 ? makeHash('sha384', 200 + position - 1) : null,
+          output_view: makeHash('sha384', 200 + position),
+          second_input: null,
+          created: [entry.revision],
+          undone: false,
+          git_sync: null
+        };
+      });
+      const opLines = operations.map(op =>
+        `#${op.position} ${op.op_id.slice(7, 19)} ${op.timestamp} ${op.op_type} ${op.signer}`
+      );
+      return {
+        status: `${operations.length} ${operations.length === 1 ? 'operation' : 'operations'} · signed`,
+        statusOk: true,
+        diff: opLines.join('\n'),
+        json: {
+          schema: 'ordinality.cli.v1',
+          command: 'log',
+          ok: true,
+          data: {
+            schema: 'pqvcs/log/v1',
+            mode: 'operations',
+            operations
+          }
+        },
+        json_pill: 'ok: true'
+      };
+    }
     const lines = slice.map((entry, idx) => {
       const glyph = idx === 0 ? '@' : entry.agentRun ? 'a' : 'o';
       const branchTag = idx === 0 && repo.colocated ? ` [${repo.branch}]` : '';
@@ -355,7 +410,7 @@ function createTrySimulatorEngine(cliFixtures) {
         ok: true,
         data: {
           schema: 'pqvcs/log/v1',
-          mode: parsed.flags.ops ? 'operations' : 'revisions',
+          mode: 'revisions',
           revisions: slice.map((entry, idx) => ({
             change_id: `${entry.changeId}kkkkkkkkkkkkkkkkkkkkkkkk`,
             revision: entry.revision,
@@ -379,13 +434,53 @@ function createTrySimulatorEngine(cliFixtures) {
     const dryRun = Boolean(parsed.flags['dry-run']);
     const targets = parsed.positionals.length ? parsed.positionals : repo.workingCopyChanges.map(c => c.path);
     const matched = repo.workingCopyChanges.filter(c => targets.includes(c.path));
+    const paths = matched.map(c => c.path);
+    const opSeq = repo.nextSeq;
     if (!dryRun && matched.length > 0) {
       repo.workingCopyChanges = repo.workingCopyChanges.filter(c => !targets.includes(c.path));
       repo.operations += 1;
+      repo.nextSeq += 2;
     }
     const diff = matched.length === 0
       ? `Working copy already matches ${fromRev} (nothing to restore).`
       : `${dryRun ? 'dry-run restore' : 'restored'} ${matched.length} ${matched.length === 1 ? 'path' : 'paths'} from ${fromRev}:\n${matched.map(c => `  reverted ${c.path}`).join('\n')}`;
+    let restoreData;
+    if (dryRun) {
+      const wcChanges = matched.map(c => ({
+        action: c.kind === 'added' ? 'remove' : (c.kind === 'deleted' ? 'restore' : 'revert'),
+        path: c.path
+      }));
+      restoreData = {
+        schema: 'pqvcs/restore/v1',
+        dry_run: true,
+        from: fromRev,
+        paths,
+        working_copy_changes: wcChanges,
+        working_copy_summary: {
+          total: wcChanges.length,
+          revert: wcChanges.filter(c => c.action === 'revert').length,
+          remove: wcChanges.filter(c => c.action === 'remove').length,
+          restore: wcChanges.filter(c => c.action === 'restore').length
+        }
+      };
+    } else {
+      const removedCount = matched.filter(c => c.kind === 'added').length;
+      restoreData = {
+        schema: 'pqvcs/restore/v1',
+        dry_run: false,
+        op_id: makeHash('sha384', opSeq),
+        from: fromRev,
+        working_copy: makeHash('sha384', opSeq + 1),
+        paths,
+        checkout: {
+          written: matched.length - removedCount,
+          removed: removedCount,
+          rescued: 0,
+          unmaterialized: 0,
+          pending: 0
+        }
+      };
+    }
     return {
       status: dryRun ? `dry-run · ${matched.length} restore` : `restored · ${matched.length} ${matched.length === 1 ? 'path' : 'paths'}`,
       statusOk: !dryRun,
@@ -394,7 +489,7 @@ function createTrySimulatorEngine(cliFixtures) {
         schema: 'ordinality.cli.v1',
         command: 'restore',
         ok: true,
-        data: { from: fromRev, dry_run: dryRun, restored_paths: matched.map(c => c.path) }
+        data: restoreData
       },
       json_pill: 'ok: true'
     };
@@ -427,7 +522,7 @@ function createTrySimulatorEngine(cliFixtures) {
           schema: 'ordinality.cli.v1',
           command: 'undo',
           ok: false,
-          error: { kind: 'NOT_FOUND', message: `No agent run matches prefix ${runPrefix}.` }
+          error: { kind: 'unknown_run', message: `No agent run matches prefix ${runPrefix}.` }
         },
         json_pill: 'ok: false'
       };
@@ -509,7 +604,7 @@ function createTrySimulatorEngine(cliFixtures) {
             schema: 'ordinality.cli.v1',
             command: 'proof verify',
             ok: false,
-            error: { kind: 'NOT_FOUND', message: `Proof bundle ${target} not found.` }
+            error: { kind: 'path_not_found', message: `Proof bundle ${target} not found.` }
           },
           json_pill: 'ok: false'
         };
@@ -545,7 +640,7 @@ function createTrySimulatorEngine(cliFixtures) {
         schema: 'ordinality.cli.v1',
         command: 'proof',
         ok: false,
-        error: { kind: 'USAGE', message: 'Specify a proof subcommand (create, show, verify, warrant, protect).' }
+        error: { kind: 'invalid_usage', message: 'Specify a proof subcommand (create, show, verify, warrant, protect).' }
       },
       json_pill: 'ok: false'
     };
@@ -562,7 +657,7 @@ function createTrySimulatorEngine(cliFixtures) {
           schema: 'ordinality.cli.v1',
           command: 'cli',
           ok: false,
-          error: { kind: 'USAGE', message: parsed.error }
+          error: { kind: 'invalid_usage', message: parsed.error }
         },
         json_pill: 'ok: false'
       };
@@ -645,7 +740,7 @@ function createTrySimulatorEngine(cliFixtures) {
         schema: 'ordinality.cli.v1',
         command: sub || 'ord',
         ok: false,
-        error: { kind: 'UNSUPPORTED_IN_SANDBOX', message: `Command "ord ${sub}" is not simulated in this browser sandbox.` }
+        error: { kind: 'unsupported_in_sandbox', message: `Command "ord ${sub}" is not simulated in this browser sandbox.` }
       },
       json_pill: 'ok: false'
     };

@@ -515,6 +515,104 @@ class CliDocsGuideChecksTests(unittest.TestCase):
                         f"expected {label} error mentioning {expected}, got: {errs}",
                     )
 
+    def test_reverse_primary_flag_parity_for_diff_and_log(self) -> None:
+        self.assertIn("diff", drift.REVERSE_FLAG_PARITY_COMMANDS)
+        self.assertIn("log", drift.REVERSE_FLAG_PARITY_COMMANDS)
+        diff_spec = parity.CommandFlagsSpec(
+            "diff",
+            False,
+            {"--exit-code": False, "--check": False, "--side-by-side": False, "--name-only": False},
+            {},
+            primary_longs=("--exit-code", "--check", "--side-by-side", "--name-only"),
+        )
+        log_spec = parity.CommandFlagsSpec(
+            "log",
+            False,
+            {"--format": True, "--shortlog": False, "--follow": False, "--no-patch": False},
+            {},
+            primary_longs=("--format", "--shortlog", "--follow", "--no-patch"),
+        )
+        commands = {"diff": diff_spec, "log": log_spec}
+        sections = {
+            "diff": ["### `ord diff`", "- `--exit-code`", "- `--check`", "- `--side-by-side`", "- `--name-only`"],
+            "log": ["### `ord log`", "- `--format <text|dot|mermaid|html>`", "- `--shortlog`", "- `--follow`", "- `--no-patch`"],
+        }
+        self.assertEqual(
+            drift.check_reverse_primary_flags(sections, commands, checked_commands=("diff", "log")),
+            [],
+        )
+        for cmd, flag in (("diff", "--check"), ("diff", "--side-by-side"), ("log", "--shortlog"), ("log", "--follow")):
+            mutated = {k: list(v) for k, v in sections.items()}
+            mutated[cmd] = [line.replace(flag, "") for line in mutated[cmd]]
+            errs = drift.check_reverse_primary_flags(mutated, commands, checked_commands=(cmd,))
+            self.assertTrue(any(f"Primary flag `{flag}` for `ord {cmd}`" in e for e in errs), errs)
+
+    def test_log_format_variants_and_diff_exit_codes_checks(self) -> None:
+        log_format_src = (
+            "pub enum LogFormat {\n"
+            "    #[default]\n"
+            "    Text,\n"
+            "    Dot,\n"
+            "    Mermaid,\n"
+            "    Html,\n"
+            "}\n"
+        )
+        diff_src = (
+            "fn diff_exit_result(args: &DiffArgs, has_changes: bool, has_issues: bool) -> Result<(), CliError> {\n"
+            "    if args.check && has_issues {\n"
+            "        Err(CliError::DiffExit { exit_code: 2 })\n"
+            "    } else if args.exit_code && has_changes {\n"
+            "        Err(CliError::DiffExit { exit_code: 1 })\n"
+            "    } else {\n"
+            "        Ok(())\n"
+            "    }\n"
+            "}\n"
+        )
+        good_m2 = (
+            "### Exit statuses\n\n"
+            "- `0`: success;\n"
+            "- `1`: command failed, or effective differences were detected by `ord diff --exit-code`;\n"
+            "- `2` / `64`: usage error, or `2` when `ord diff --check` reports findings;\n\n"
+            "### `ord log [--format <text|dot|mermaid|html>]`\n\n"
+            "- `--format <text|dot|mermaid|html>`: output format (default `text`).\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fmt_rs = root / "format.rs"
+            diff_rs = root / "diff.rs"
+            m2 = root / "README.md"
+            fmt_rs.write_text(log_format_src, encoding="utf-8")
+            diff_rs.write_text(diff_src, encoding="utf-8")
+            m2.write_text(good_m2, encoding="utf-8")
+
+            self.assertEqual(drift.check_log_format_variants(fmt_rs, m2), [])
+            self.assertEqual(drift.check_diff_exit_codes(diff_rs, m2), [])
+
+            # Removing `html` from `--format` must fail.
+            m2.write_text(good_m2.replace("|html", ""), encoding="utf-8")
+            fmt_errs = drift.check_log_format_variants(fmt_rs, m2)
+            self.assertTrue(any("`html`" in e for e in fmt_errs), fmt_errs)
+
+            # Removing exit code notes must fail.
+            m2.write_text(
+                good_m2.replace("`ord diff --exit-code`", "diff").replace("`ord diff --check`", "check"),
+                encoding="utf-8",
+            )
+            exit_errs = drift.check_diff_exit_codes(diff_rs, m2)
+            self.assertTrue(any("`1`" in e and "`ord diff --exit-code`" in e for e in exit_errs), exit_errs)
+            self.assertTrue(any("`2`" in e and "`ord diff --check`" in e for e in exit_errs), exit_errs)
+
+            # Swapping exit codes between 1 and 2 must also fail.
+            swapped_m2 = (
+                "### Exit statuses\n\n"
+                "- `1`: `ord diff --check` findings;\n"
+                "- `2`: `ord diff --exit-code` differences;\n"
+            )
+            m2.write_text(swapped_m2, encoding="utf-8")
+            swapped_errs = drift.check_diff_exit_codes(diff_rs, m2)
+            self.assertTrue(any("`1`" in e and "`ord diff --exit-code`" in e for e in swapped_errs), swapped_errs)
+            self.assertTrue(any("`2`" in e and "`ord diff --check`" in e for e in swapped_errs), swapped_errs)
+
 
 if __name__ == "__main__":
     unittest.main()

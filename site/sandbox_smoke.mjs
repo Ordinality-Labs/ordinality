@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import { createLocalAssetsEnv } from './assets_shim.mjs';
 import { runBillingPortalSandboxSmoke, runDocsSandboxSmoke, runStatusSandboxSmoke } from './smoke_redirects.mjs';
 import { runWorkflowSandboxSmoke } from './sandbox_smoke_workflow.mjs';
 import { runTrySandboxSmoke } from './try_sandbox_smoke.mjs';
@@ -166,6 +170,8 @@ class MiniElement {
       }
     }
   }
+
+  appendChild(node) { this.append(node); return node; }
 
   addEventListener(type, fn) {
     if (!this.listeners.has(type)) this.listeners.set(type, []);
@@ -440,4 +446,15 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
 
   // 6. /pricing/ and /portal/ forms, validation, connectivity errors, and Stripe return banners
   await runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, pricingHtml, portalHtml, siteJs: billingScripts });
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  const workerUrl = new URL('./dist/worker.mjs', import.meta.url);
+  const publicDirUrl = new URL('./dist/public/', import.meta.url);
+  assert.ok(existsSync(workerUrl), 'Missing site/dist/worker.mjs; run `node site/build.mjs` first.');
+  assert.ok(existsSync(publicDirUrl), 'Missing site/dist/public/; run `node site/build.mjs` first.');
+  const { default: worker, routes } = await import(workerUrl.href);
+  const assetsEnv = createLocalAssetsEnv(fileURLToPath(publicDirUrl));
+  await runSandboxSmoke(worker, 'https://ordinality.dev', assetsEnv, routes);
+  console.log('Verified interactive sandbox smoke checks.');
 }
