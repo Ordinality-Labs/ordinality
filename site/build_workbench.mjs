@@ -317,6 +317,8 @@ export function packageWorkbenchIndex({
   coreJsUrl,
   ssrInit,
   origin,
+  socialImagePath = '/assets/social-workbench.jpg',
+  socialImageAlt = 'Ordinality Workbench social card.',
   renderMasthead,
   buildWorkbenchJsonLd,
   escapeHtmlAttr,
@@ -351,6 +353,7 @@ export function packageWorkbenchIndex({
   const workbenchTitle = 'Ordinality Workbench | Interactive browser walkthrough';
   const workbenchDescription =
     'Explore Ordinality in your browser: inspect working-copy diffs, review signed agent runs, try selective undo, and verify proofs interactively.';
+  const escapedSocialImageAlt = escapeHtmlAttr(socialImageAlt);
   const workbenchHead = [
     `<title>${workbenchTitle}</title>`,
     `  <meta name="description" content="${workbenchDescription}">`,
@@ -363,16 +366,16 @@ export function packageWorkbenchIndex({
     `  <meta property="og:url" content="${origin}/workbench/">`,
     `  <meta property="og:title" content="${workbenchTitle}">`,
     `  <meta property="og:description" content="${workbenchDescription}">`,
-    `  <meta property="og:image" content="${origin}/assets/social.jpg">`,
+    `  <meta property="og:image" content="${origin}${socialImagePath}">`,
     '  <meta property="og:image:type" content="image/jpeg">',
     '  <meta property="og:image:width" content="1200">',
     '  <meta property="og:image:height" content="630">',
-    '  <meta property="og:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">',
+    `  <meta property="og:image:alt" content="${escapedSocialImageAlt}">`,
     '  <meta name="twitter:card" content="summary_large_image">',
     `  <meta name="twitter:title" content="${workbenchTitle}">`,
     `  <meta name="twitter:description" content="${workbenchDescription}">`,
-    `  <meta name="twitter:image" content="${origin}/assets/social.jpg">`,
-    '  <meta name="twitter:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">'
+    `  <meta name="twitter:image" content="${origin}${socialImagePath}">`,
+    `  <meta name="twitter:image:alt" content="${escapedSocialImageAlt}">`
   ].join('\n');
 
   const fileTreeTarget = '<ul class="file-tree-list" data-purpose="file-tree-list" id="file-tree-list" aria-label="Working copy files"></ul>';
@@ -434,4 +437,93 @@ export function packageWorkbenchIndex({
     throw new Error('docs/prototypes/index.html contains non-canonical index.html workbench link(s); use hash routes instead.');
   }
   return bundledHtml;
+}
+
+export function bundleWorkbench({
+  readProto,
+  read,
+  createHash,
+  addStaticText,
+  addText,
+  workbenchAssetUrls,
+  cspHashes,
+  origin,
+  workbenchSocialCard,
+  renderMasthead,
+  buildWorkbenchJsonLd,
+  escapeHtmlAttr,
+  escapeHtmlText,
+  rewriteAssetRefs,
+  minifyCss,
+  minifyJs,
+  minifyHtml
+}) {
+  const coreCssRaw = [
+    ...workbenchCoreCssFiles.map(name =>
+      readProto(name).replaceAll('@import "./tokens.css";', '').replaceAll('@import "./control-states.css";', '')
+    ),
+    read('workbench-masthead.css')
+  ].join('\n');
+  const coreCssInline = minifyCss(coreCssRaw);
+  cspHashes.workbenchStyleHash = `'sha256-${createHash('sha256').update(coreCssInline).digest('base64')}'`;
+
+  const styleUrlMap = {};
+  for (const [styleName, files] of Object.entries(workbenchLazyCssChunks)) {
+    const styleRaw = files
+      .map(name => readProto(name).replaceAll('@import "./tokens.css";', '').replaceAll('@import "./control-states.css";', ''))
+      .join('\n');
+    styleUrlMap[styleName] = addStaticText(
+      `/workbench/chunks/${styleName}.css`,
+      'text/css',
+      styleRaw,
+      workbenchAssetUrls
+    );
+  }
+
+  const { coreJs: cliEnvelopeCoreJs, buildersJs: cliEnvelopeBuildersJs } = splitCliEnvelope(
+    readProto('cli-envelope.js')
+  );
+
+  const chunkUrlMap = {};
+  for (const [chunkName, files] of Object.entries(workbenchLazyChunks)) {
+    const prefix = chunkName === 'command-router' ? `${cliEnvelopeBuildersJs}\n;\n` : '';
+    const chunkRaw = prefix + files.map(name => `${readProto(name)}\n;`).join('\n');
+    chunkUrlMap[chunkName] = addStaticText(
+      `/workbench/chunks/${chunkName}.js`,
+      'text/javascript',
+      minifyJs(chunkRaw, `chunks/${chunkName}.js`),
+      workbenchAssetUrls
+    );
+  }
+
+  const chunkLoaderSnippet = `(function(global){'use strict';var CHUNKS=${JSON.stringify(chunkUrlMap)};var STYLES=${JSON.stringify(styleUrlMap)};var inflight=Object.create(null);var loaded=Object.create(null);var styleInflight=Object.create(null);var styleLoaded=Object.create(null);function loadChunk(name){if(loaded[name])return Promise.resolve();if(inflight[name])return inflight[name];var url=CHUNKS[name];if(!url)return Promise.resolve();inflight[name]=new Promise(function(resolve,reject){var s=document.createElement('script');s.src=url;s.async=false;s.onload=function(){loaded[name]=true;resolve();};s.onerror=function(){delete inflight[name];reject(new Error('Failed to load workbench chunk: '+name));};document.head.appendChild(s);});return inflight[name];}function loadStyle(name){if(styleLoaded[name])return Promise.resolve();if(styleInflight[name])return styleInflight[name];var url=STYLES[name];if(!url)return Promise.resolve();styleInflight[name]=new Promise(function(resolve,reject){var l=document.createElement('link');l.rel='stylesheet';l.href=url;l.onload=function(){styleLoaded[name]=true;resolve();};l.onerror=function(){delete styleInflight[name];reject(new Error('Failed to load workbench style: '+name));};document.head.appendChild(l);});return styleInflight[name];}global.OrdWorkbenchLoader={chunks:CHUNKS,styles:STYLES,loadChunk:loadChunk,loadStyle:loadStyle,isLoaded:function(name){return Boolean(loaded[name]);},isStyleLoaded:function(name){return Boolean(styleLoaded[name]);}};})(window);\n`;
+
+  const coreJsRaw =
+    chunkLoaderSnippet +
+    `${cliEnvelopeCoreJs}\n;\n` +
+    workbenchCoreJsFiles.map(name => `${readProto(name)}\n;`).join('\n');
+  const coreJsUrl = addStaticText(
+    '/workbench/workbench-core.js',
+    'text/javascript',
+    minifyJs(coreJsRaw, 'workbench-core.js'),
+    workbenchAssetUrls
+  );
+
+  const rawIndexHtml = readProto('index.html');
+  const ssrInit = prerenderInitialWorkingCopy({ readProto, escapeHtmlAttr, escapeHtmlText });
+  addText('/workbench/', 'text/html', packageWorkbenchIndex({
+    rawHtml: rawIndexHtml,
+    coreCssInline,
+    coreJsUrl,
+    ssrInit,
+    origin,
+    socialImagePath: workbenchSocialCard.assetPath,
+    socialImageAlt: workbenchSocialCard.alt,
+    renderMasthead,
+    buildWorkbenchJsonLd,
+    escapeHtmlAttr,
+    escapeHtmlText,
+    rewriteAssetRefs,
+    minifyHtml
+  }));
 }
