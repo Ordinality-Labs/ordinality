@@ -154,10 +154,29 @@ bg_pool_prune() {
     bg_pool_pids=("${still_running[@]+"${still_running[@]}"}")
 }
 
-bg_pool_wait_slot() {
+bg_pool_effective_limit() {
     local max_jobs="$1"
+    if [[ -n "${BG_POOL_CAP_UNTIL_FILE:-}" && ! -f "$BG_POOL_CAP_UNTIL_FILE" ]]; then
+        local cap="${BG_POOL_CAP_JOBS:-1}"
+        if [[ "$cap" =~ ^[0-9]+$ ]] && (( cap >= 1 && cap < max_jobs )); then
+            printf '%s\n' "$cap"
+            return 0
+        fi
+    fi
+    printf '%s\n' "$max_jobs"
+}
+
+bg_pool_wait_slot() {
+    local max_jobs="$1" effective_limit
     bg_pool_prune
-    while (( ${#bg_pool_pids[@]} >= max_jobs )); do
+    effective_limit="$(bg_pool_effective_limit "$max_jobs")"
+    while (( ${#bg_pool_pids[@]} >= effective_limit )); do
+        if [[ -n "${BG_POOL_CAP_UNTIL_FILE:-}" && ! -f "$BG_POOL_CAP_UNTIL_FILE" ]]; then
+            sleep 0.05
+            bg_pool_prune
+            effective_limit="$(bg_pool_effective_limit "$max_jobs")"
+            continue
+        fi
         if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) )); then
             wait -n 2>/dev/null || true
             bg_pool_prune
@@ -166,6 +185,7 @@ bg_pool_wait_slot() {
             bg_pool_pids=("${bg_pool_pids[@]:1}")
             bg_pool_prune
         fi
+        effective_limit="$(bg_pool_effective_limit "$max_jobs")"
     done
 }
 
