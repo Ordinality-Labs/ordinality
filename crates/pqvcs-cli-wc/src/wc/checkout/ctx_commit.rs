@@ -562,7 +562,9 @@ pub(super) fn run_with_coalesced(
         None => transaction::build_precomputed_plan(repo, &mut cache, from, to, &old)?,
     };
     let to_unmat: BTreeSet<Vec<u8>> = pre.plan.unmat.keys().cloned().collect();
-    let mut ctx = Ctx::new(
+    #[cfg(target_os = "linux")]
+    let prewarmed_dir_cache = coalesced.as_mut().and_then(|c| c.dir_cache.take());
+    let mut ctx = Ctx::new_with_dir_cache(
         repo,
         idx,
         signer,
@@ -574,6 +576,8 @@ pub(super) fn run_with_coalesced(
         cache,
         true,
         marker_nonce.clone(),
+        #[cfg(target_os = "linux")]
+        prewarmed_dir_cache,
     )?;
     let (prior_unmat, plan, from_empty, removals, writes) = (
         pre.prior_unmat,
