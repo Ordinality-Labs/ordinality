@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { createLocalAssetsEnv, routeToPublicPath } from './assets_shim.mjs';
 import { runMinifySmoke } from './minify_smoke.mjs';
 import { runSandboxSmoke } from './sandbox_smoke.mjs';
+import { assertLlmsDiscovery } from './smoke_llms.mjs';
 import {
   assertMarketingHtmlAssets,
   assertMarketingPageWeightBudget,
@@ -556,10 +557,7 @@ for (const [path, expectedType] of expectedRoutes) {
     }
   } else if (path === '/llms.txt' || path === '/llms-full.txt') {
     const text = new TextDecoder().decode(bytes);
-    assert.match(text, /^# Ordinality\b/, `GET ${path}: missing # Ordinality heading`);
-    assert.ok(!text.includes('/404.html'), `GET ${path}: must not include /404.html`);
-    assert.ok(!/\{\{\w+\}\}/.test(text), `GET ${path}: unresolved template placeholder found`);
-    assert.ok(text.includes(`${origin}/try/`), `GET ${path}: missing /try/ link`);
+    assertLlmsDiscovery(path, text, { origin, billingMode: billingOrigin ? 'live' : 'preview' });
   }
 
   const headRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'HEAD' }), assetsEnv);
