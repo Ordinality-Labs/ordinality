@@ -12,6 +12,7 @@ pub mod app_ops;
 mod app_ops_worker;
 mod app_overlays;
 mod app_remote;
+mod app_remote_worker;
 mod app_worker;
 pub mod cli;
 pub mod client;

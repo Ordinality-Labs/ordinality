@@ -3,11 +3,11 @@
 
 use crate::app::{App, Tab, TabLoadState};
 use crate::modal::{
-    ActiveModal, ConfirmAction, ConfirmModal, PickerAction, PickerItem, PickerModal, PromptAction,
+    ActiveModal, ConfirmAction, PickerAction, PickerItem, PickerModal, PromptAction,
     TextPromptModal,
 };
 use crate::model_remote::PrSummary;
-use crate::worker::{CancelSlot, RequestId, RequestKind, WorkerPayload};
+use crate::worker::{CancelSlot, RequestKind};
 
 const REMOTE_SLOTS: [CancelSlot; 9] = [
     CancelSlot::RemoteSync,
@@ -93,6 +93,7 @@ impl App {
         if !self.has_in_flight_remote() {
             return false;
         }
+        self.pending_pr_ready_number = None;
         for slot in REMOTE_SLOTS {
             self.worker.cancel_slot(slot);
         }
@@ -117,6 +118,27 @@ impl App {
         }
         self.set_info("cancelled in-flight remote request");
         true
+    }
+
+    /// Clears cached PR details, checks, and comments and cancels their in-flight read slots.
+    pub(crate) fn clear_pr_selection_details(&mut self) {
+        self.pr_detail = None;
+        self.pr_checks = None;
+        self.pr_comments = None;
+        self.pending_pr_ready_number = None;
+        self.worker.cancel_slot(CancelSlot::PrDetail);
+        self.worker.cancel_slot(CancelSlot::PrChecks);
+        self.worker.cancel_slot(CancelSlot::PrComments);
+        for id in [
+            self.latest_pr_view_req.take(),
+            self.latest_pr_checks_req.take(),
+            self.latest_pr_comments_req.take(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            self.in_flight.remove(&id);
+        }
     }
 
     /// Dispatches `ord git fetch --prune --json` on the background worker pool.
@@ -170,11 +192,13 @@ impl App {
         }));
     }
 
-    /// Dispatches `ord git sync --json` on the background worker pool.
+    /// Dispatches `ord git sync --json` under the write mutation lock.
     pub fn request_git_sync(&mut self) {
-        let id = self.dispatch(RequestKind::GitSync);
-        self.latest_remote_req = Some(id);
-        self.set_info("syncing colocated Git bridge via `ord git sync` (Esc to cancel)...");
+        self.dispatch_write_mutation(
+            RequestKind::GitSync,
+            " Syncing Git Bridge ",
+            "Running `ord git sync`...",
+        );
     }
 
     /// Opt-in forge refresh for `Tab::PullRequests` (`pr status`, `pr status --stack`, `pr list`).
@@ -204,6 +228,7 @@ impl App {
             return;
         };
         let number = pr.number;
+        self.pending_pr_ready_number = None;
         self.pr_scroll = 0;
         let view_id = self.dispatch(RequestKind::PrView { number });
         let checks_id = self.dispatch(RequestKind::PrChecks { number });
@@ -280,28 +305,53 @@ impl App {
         }));
     }
 
-    /// Dispatches `ord pr ready <number> [--undo] --dry-run --json` for the selected PR.
-    pub fn request_pr_ready_preview(&mut self) {
-        let Some(pr) = self.selected_pr() else {
-            self.set_info("no pull request selected");
-            return;
-        };
-        let is_draft = self
-            .pr_detail
-            .as_ref()
-            .filter(|d| d.number == pr.number)
-            .is_some_and(|d| d.draft);
+    fn known_pr_draft_state(&self, number: u64) -> Option<bool> {
+        if let Some(detail) = self.pr_detail.as_ref().filter(|d| d.number == number) {
+            return Some(detail.draft);
+        }
+        self.pr_stack.as_ref().and_then(|stack| {
+            stack.entries.iter().find_map(|entry| {
+                entry
+                    .pr
+                    .as_ref()
+                    .filter(|p| p.number == number)
+                    .map(|p| p.draft)
+            })
+        })
+    }
+
+    pub(crate) fn dispatch_pr_ready_preview(&mut self, number: u64, is_draft: bool) {
         let undo = !is_draft;
         let id = self.dispatch(RequestKind::PrReady {
-            number: pr.number,
+            number,
             undo,
             dry_run: true,
         });
         self.latest_pr_action_req = Some(id);
         self.set_info(format!(
-            "previewing `ord pr ready {}{} --dry-run` (Esc to cancel)...",
-            pr.number,
+            "previewing `ord pr ready {number}{} --dry-run` (Esc to cancel)...",
             if undo { " --undo" } else { "" }
+        ));
+    }
+
+    /// Dispatches `ord pr ready <number> [--undo] --dry-run --json` for the selected PR.
+    /// When `draft` is not yet known from `pr_detail` or `pr_stack`, fetches `PrView` first.
+    pub fn request_pr_ready_preview(&mut self) {
+        let Some(pr) = self.selected_pr() else {
+            self.set_info("no pull request selected");
+            return;
+        };
+        if let Some(is_draft) = self.known_pr_draft_state(pr.number) {
+            self.pending_pr_ready_number = None;
+            self.dispatch_pr_ready_preview(pr.number, is_draft);
+            return;
+        }
+        self.pending_pr_ready_number = Some(pr.number);
+        let view_id = self.dispatch(RequestKind::PrView { number: pr.number });
+        self.latest_pr_view_req = Some(view_id);
+        self.set_info(format!(
+            "loading PR #{} draft state before previewing `ord pr ready` (Esc to cancel)...",
+            pr.number
         ));
     }
 
@@ -370,24 +420,41 @@ impl App {
     pub(crate) fn execute_remote_confirm(&mut self, action: ConfirmAction) {
         match action {
             ConfirmAction::Pull { stack } => {
-                self.latest_remote_req = Some(self.dispatch(RequestKind::Pull {
-                    stack,
-                    dry_run: false,
-                }));
-                self.set_info("executing `ord pull` (Esc to cancel)...");
+                let message = if stack {
+                    "Running `ord pull --stack`..."
+                } else {
+                    "Running `ord pull`..."
+                };
+                self.dispatch_write_mutation(
+                    RequestKind::Pull {
+                        stack,
+                        dry_run: false,
+                    },
+                    " Pulling from Remote ",
+                    message,
+                );
             }
             ConfirmAction::GitPush { force_with_lease } => {
-                let id = self.dispatch(RequestKind::GitPush {
-                    dry_run: false,
-                    force_with_lease,
-                });
-                self.latest_remote_req = Some(id);
-                self.set_info("executing `ord git push` (Esc to cancel)...");
+                let message = if force_with_lease {
+                    "Running `ord git push --force-with-lease`..."
+                } else {
+                    "Running `ord git push`..."
+                };
+                self.dispatch_write_mutation(
+                    RequestKind::GitPush {
+                        dry_run: false,
+                        force_with_lease,
+                    },
+                    " Pushing to Remote ",
+                    message,
+                );
             }
             ConfirmAction::PrSync => {
-                self.latest_pr_action_req =
-                    Some(self.dispatch(RequestKind::PrSync { dry_run: false }));
-                self.set_info("executing `ord pr sync` (Esc to cancel)...");
+                self.dispatch_write_mutation(
+                    RequestKind::PrSync { dry_run: false },
+                    " Syncing PR Stack ",
+                    "Running `ord pr sync`...",
+                );
             }
             ConfirmAction::PrCreate {
                 title,
@@ -395,479 +462,45 @@ impl App {
                 draft,
                 push,
             } => {
-                self.latest_pr_action_req = Some(self.dispatch(RequestKind::PrCreate {
-                    title,
-                    stack,
-                    draft,
-                    push,
-                    dry_run: false,
-                }));
-                self.set_info("executing `ord pr create` (Esc to cancel)...");
+                self.dispatch_write_mutation(
+                    RequestKind::PrCreate {
+                        title,
+                        stack,
+                        draft,
+                        push,
+                        dry_run: false,
+                    },
+                    " Creating Pull Request ",
+                    "Running `ord pr create`...",
+                );
             }
             ConfirmAction::PrCheckout { number } => {
-                self.latest_pr_action_req = Some(self.dispatch(RequestKind::PrCheckout {
-                    number,
-                    dry_run: false,
-                }));
-                self.set_info(format!(
-                    "executing `ord pr checkout {number}` (Esc to cancel)..."
-                ));
+                self.dispatch_write_mutation(
+                    RequestKind::PrCheckout {
+                        number,
+                        dry_run: false,
+                    },
+                    " Checking Out PR ",
+                    format!("Running `ord pr checkout {number}`..."),
+                );
             }
             ConfirmAction::PrReady { number, undo } => {
-                self.latest_pr_action_req = Some(self.dispatch(RequestKind::PrReady {
-                    number,
-                    undo,
-                    dry_run: false,
-                }));
-                self.set_info(format!(
-                    "executing `ord pr ready {number}` (Esc to cancel)..."
-                ));
+                let message = if undo {
+                    format!("Running `ord pr ready {number} --undo`...")
+                } else {
+                    format!("Running `ord pr ready {number}`...")
+                };
+                self.dispatch_write_mutation(
+                    RequestKind::PrReady {
+                        number,
+                        undo,
+                        dry_run: false,
+                    },
+                    " Updating PR State ",
+                    message,
+                );
             }
             _ => {}
-        }
-    }
-
-    pub(crate) fn apply_remote_worker_payload(&mut self, id: RequestId, payload: WorkerPayload) {
-        match payload {
-            WorkerPayload::GitFetch(result) => {
-                if self.latest_remote_req != Some(id) {
-                    return;
-                }
-                match result {
-                    Ok(data) => {
-                        self.refresh_local_tabs_after_remote_mutation();
-                        self.set_info(format!(
-                            "fetched {} ({} imported commit(s))",
-                            data.remote.as_deref().unwrap_or("default remote"),
-                            data.imported_commits
-                        ));
-                    }
-                    Err(err) => self.set_active_error(&err),
-                }
-            }
-            WorkerPayload::Pull {
-                stack,
-                dry_run,
-                result,
-            } => {
-                if self.latest_remote_req != Some(id) {
-                    return;
-                }
-                match result {
-                    Ok(data) if dry_run => {
-                        let mut lines = vec![
-                            format!("Remote: {}", data.remote),
-                            format!("Branch: {}", data.branch.as_deref().unwrap_or("(detached)")),
-                            format!("Upstream: {}", data.upstream),
-                            format!("Action: {}", data.action),
-                        ];
-                        if stack {
-                            lines.push(format!(
-                                "Stack branches ({}): {}",
-                                data.stack_branches.len(),
-                                if data.stack_branches.is_empty() {
-                                    "(none)".to_owned()
-                                } else {
-                                    data.stack_branches.join(", ")
-                                }
-                            ));
-                            lines.push(format!("Rebased count: {}", data.rebased_count));
-                        }
-                        self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                            title: if stack {
-                                " Confirm Pull Stack ".to_owned()
-                            } else {
-                                " Confirm Pull ".to_owned()
-                            },
-                            header: if stack {
-                                "Dry-Run Preview: ord pull --stack --dry-run".to_owned()
-                            } else {
-                                "Dry-Run Preview: ord pull --dry-run".to_owned()
-                            },
-                            lines,
-                            confirm_prompt:
-                                "Press [y] to execute `ord pull`, or [n]/[Esc] to cancel."
-                                    .to_owned(),
-                            scroll: 0,
-                            action: ConfirmAction::Pull { stack },
-                        }));
-                    }
-                    Ok(data) => {
-                        self.refresh_local_tabs_after_remote_mutation();
-                        self.set_info(format!(
-                            "pulled {} ({})",
-                            data.branch.as_deref().unwrap_or(&data.upstream),
-                            data.action
-                        ));
-                    }
-                    Err(err) => self.set_active_error(&err),
-                }
-            }
-            WorkerPayload::GitPush {
-                dry_run,
-                force_with_lease,
-                result,
-            } => {
-                if self.latest_remote_req != Some(id) {
-                    return;
-                }
-                match result {
-                    Ok(data) if dry_run => {
-                        let lines = vec![
-                            format!("Remote: {}", data.remote),
-                            format!("Up to date: {}", if data.up_to_date { "yes" } else { "no" }),
-                            format!(
-                                "Force with lease: {}",
-                                if force_with_lease { "yes" } else { "no" }
-                            ),
-                            format!("Exported commits: {}", data.exported_commits),
-                            format!(
-                                "Refspecs: {}",
-                                if data.refspecs.is_empty() {
-                                    "(default)".to_owned()
-                                } else {
-                                    data.refspecs.join(", ")
-                                }
-                            ),
-                        ];
-                        self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                            title: " Confirm Git Push ".to_owned(),
-                            header: "Dry-Run Preview: ord git push --dry-run".to_owned(),
-                            lines,
-                            confirm_prompt: "Press [y] to push to remote, or [n]/[Esc] to cancel."
-                                .to_owned(),
-                            scroll: 0,
-                            action: ConfirmAction::GitPush { force_with_lease },
-                        }));
-                    }
-                    Ok(data) => {
-                        self.refresh_local_tabs_after_remote_mutation();
-                        if data.up_to_date {
-                            self.set_info(format!(
-                                "remote '{}' is already up to date",
-                                data.remote
-                            ));
-                        } else {
-                            self.set_info(format!(
-                                "pushed to '{}' ({} exported commit(s))",
-                                data.remote, data.exported_commits
-                            ));
-                        }
-                    }
-                    Err(err) => self.set_active_error(&err),
-                }
-            }
-            WorkerPayload::GitSync(result) => {
-                if self.latest_remote_req != Some(id) {
-                    return;
-                }
-                match result {
-                    Ok(data) => {
-                        self.refresh_local_tabs_after_remote_mutation();
-                        if data.changed {
-                            self.set_info(format!(
-                                "git sync complete: imported {}, exported {}, updated {} ref(s)",
-                                data.imported_commits,
-                                data.exported_commits,
-                                data.updated_refs.len()
-                            ));
-                        } else {
-                            self.set_info("git sync complete: already in sync");
-                        }
-                    }
-                    Err(err) => self.set_active_error(&err),
-                }
-            }
-            WorkerPayload::PrStatus(result) => {
-                if self.latest_pr_status_req != Some(id) {
-                    return;
-                }
-                match result {
-                    Ok(data) => {
-                        self.pr_status = Some(data);
-                        self.clamp_selection(Tab::PullRequests);
-                    }
-                    Err(err) => self.set_error(Tab::PullRequests, &err),
-                }
-                self.update_pr_tab_state();
-            }
-            WorkerPayload::PrStackStatus(result) => {
-                if self.latest_pr_stack_req != Some(id) {
-                    return;
-                }
-                match result {
-                    Ok(data) => self.pr_stack = Some(data),
-                    Err(_) => {
-                        // Stack status may be unavailable on non-stacked branches; keep non-fatal.
-                        self.pr_stack = None;
-                    }
-                }
-                self.update_pr_tab_state();
-            }
-            WorkerPayload::PrList(result) => {
-                if self.latest_pr_list_req != Some(id) {
-                    return;
-                }
-                match result {
-                    Ok(data) => {
-                        self.pr_list = data;
-                        self.clamp_selection(Tab::PullRequests);
-                    }
-                    Err(err) => self.set_error(Tab::PullRequests, &err),
-                }
-                self.update_pr_tab_state();
-            }
-            WorkerPayload::PrView(result) => {
-                if self.latest_pr_view_req != Some(id) {
-                    return;
-                }
-                match result {
-                    Ok(data) => self.pr_detail = Some(data),
-                    Err(err) => self.set_error(Tab::PullRequests, &err),
-                }
-            }
-            WorkerPayload::PrChecks(result) => {
-                if self.latest_pr_checks_req != Some(id) {
-                    return;
-                }
-                match result {
-                    Ok(data) => self.pr_checks = Some(data),
-                    Err(err) => self.set_error(Tab::PullRequests, &err),
-                }
-            }
-            WorkerPayload::PrComments(result) => {
-                if self.latest_pr_comments_req != Some(id) {
-                    return;
-                }
-                match result {
-                    Ok(data) => self.pr_comments = Some(data),
-                    Err(err) => self.set_error(Tab::PullRequests, &err),
-                }
-            }
-            WorkerPayload::PrCheck(result) => {
-                if self.latest_pr_check_req != Some(id) {
-                    return;
-                }
-                match result {
-                    Ok(report) => {
-                        let status = report.status.clone();
-                        let count = report.branches.len();
-                        self.pr_check_report = Some(report);
-                        self.set_info(format!(
-                            "offline PR readiness: {status} ({count} branch(es) checked)"
-                        ));
-                    }
-                    Err(err) => self.set_error(Tab::PullRequests, &err),
-                }
-            }
-            WorkerPayload::PrSync { dry_run, result } => {
-                if self.latest_pr_action_req != Some(id) {
-                    return;
-                }
-                match result {
-                    Ok(data) if dry_run => {
-                        let mut lines = vec![
-                            format!("Forge: {} ({})", data.forge, data.repo),
-                            format!("Remote/Trunk: {}/{}", data.remote, data.trunk),
-                            format!("Stack branches ({}):", data.stack_branches.len()),
-                        ];
-                        if data.stack_branches.is_empty() {
-                            lines.push("  (none)".to_owned());
-                        } else {
-                            for b in &data.stack_branches {
-                                lines.push(format!("  {} -> {}", b.head_ref, b.base_ref));
-                            }
-                        }
-                        self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                            title: " Confirm PR Stack Sync ".to_owned(),
-                            header: "Dry-Run Preview: ord pr sync --dry-run".to_owned(),
-                            lines,
-                            confirm_prompt:
-                                "Press [y] to execute `ord pr sync`, or [n]/[Esc] to cancel."
-                                    .to_owned(),
-                            scroll: 0,
-                            action: ConfirmAction::PrSync,
-                        }));
-                    }
-                    Ok(data) => {
-                        self.refresh_local_tabs_after_remote_mutation();
-                        if self.pr_loaded_from_forge {
-                            self.refresh_pull_requests_from_forge();
-                        }
-                        self.set_info(format!(
-                            "PR sync complete: pruned {}, rebased {}, pushed {}, retargeted {}",
-                            data.pruned_branches.len(),
-                            data.rebased_branches.len(),
-                            data.pushed_branches.len(),
-                            data.retargeted.len()
-                        ));
-                    }
-                    Err(err) => self.set_error(Tab::PullRequests, &err),
-                }
-            }
-            WorkerPayload::PrCreate {
-                title,
-                stack,
-                draft,
-                push,
-                dry_run,
-                result,
-            } => {
-                if self.latest_pr_action_req != Some(id) {
-                    return;
-                }
-                match result {
-                    Ok(data) if dry_run => {
-                        let mut lines = vec![format!("Forge: {} ({})", data.forge, data.repo)];
-                        if !data.pushed_branches.is_empty() {
-                            lines.push(format!(
-                                "Branches to push: {}",
-                                data.pushed_branches.join(", ")
-                            ));
-                        }
-                        for req in &data.requests {
-                            lines.push(format!(
-                                "  [{}] {} -> {}: {}",
-                                req.action, req.head_ref, req.base_ref, req.title
-                            ));
-                        }
-                        self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                            title: " Confirm Create PR ".to_owned(),
-                            header: "Dry-Run Preview: ord pr create --dry-run".to_owned(),
-                            lines,
-                            confirm_prompt: "Press [y] to create PR(s), or [n]/[Esc] to cancel."
-                                .to_owned(),
-                            scroll: 0,
-                            action: ConfirmAction::PrCreate {
-                                title,
-                                stack,
-                                draft,
-                                push,
-                            },
-                        }));
-                    }
-                    Ok(data) => {
-                        self.refresh_local_tabs_after_remote_mutation();
-                        if self.pr_loaded_from_forge {
-                            self.refresh_pull_requests_from_forge();
-                        }
-                        let summary: Vec<String> = data
-                            .requests
-                            .iter()
-                            .map(|r| format!("#{} ({})", r.number, r.action))
-                            .collect();
-                        self.set_info(format!("PR create complete: {}", summary.join(", ")));
-                    }
-                    Err(err) => self.set_error(Tab::PullRequests, &err),
-                }
-            }
-            WorkerPayload::PrCheckout {
-                number,
-                dry_run,
-                result,
-            } => {
-                if self.latest_pr_action_req != Some(id) {
-                    return;
-                }
-                match result {
-                    Ok(data) if dry_run => {
-                        let lines = vec![
-                            format!("Forge: {} ({})", data.forge, data.repo),
-                            format!("PR: #{number}"),
-                            format!("Planned command: {}", data.command.join(" ")),
-                        ];
-                        self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                            title: " Confirm PR Checkout ".to_owned(),
-                            header: format!("Dry-Run Preview: ord pr checkout {number} --dry-run"),
-                            lines,
-                            confirm_prompt:
-                                "Press [y] to check out PR branch, or [n]/[Esc] to cancel."
-                                    .to_owned(),
-                            scroll: 0,
-                            action: ConfirmAction::PrCheckout { number },
-                        }));
-                    }
-                    Ok(_) => {
-                        self.refresh_local_tabs_after_remote_mutation();
-                        self.set_info(format!("checked out PR #{number}"));
-                    }
-                    Err(err) => self.set_error(Tab::PullRequests, &err),
-                }
-            }
-            WorkerPayload::PrReady {
-                number,
-                undo,
-                dry_run,
-                result,
-            } => {
-                if self.latest_pr_action_req != Some(id) {
-                    return;
-                }
-                match result {
-                    Ok(data) if dry_run => {
-                        let lines = vec![
-                            format!("Forge: {} ({})", data.forge, data.repo),
-                            format!(
-                                "Action: mark PR #{number} as {}",
-                                if undo { "draft" } else { "ready for review" }
-                            ),
-                            format!("Planned command: {}", data.command.join(" ")),
-                        ];
-                        self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                            title: " Confirm PR Ready State ".to_owned(),
-                            header: format!(
-                                "Dry-Run Preview: ord pr ready {number}{} --dry-run",
-                                if undo { " --undo" } else { "" }
-                            ),
-                            lines,
-                            confirm_prompt: "Press [y] to update PR state, or [n]/[Esc] to cancel."
-                                .to_owned(),
-                            scroll: 0,
-                            action: ConfirmAction::PrReady { number, undo },
-                        }));
-                    }
-                    Ok(data) => {
-                        if self.pr_loaded_from_forge {
-                            self.refresh_pull_requests_from_forge();
-                        }
-                        self.set_info(format!(
-                            "PR #{} marked as {}",
-                            data.number,
-                            if data.draft { "draft" } else { "ready" }
-                        ));
-                    }
-                    Err(err) => self.set_error(Tab::PullRequests, &err),
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn update_pr_tab_state(&mut self) {
-        let loading = [
-            self.latest_pr_status_req,
-            self.latest_pr_stack_req,
-            self.latest_pr_list_req,
-        ]
-        .into_iter()
-        .flatten()
-        .any(|req_id| self.in_flight.contains(&req_id));
-        if !loading {
-            self.tab_states[Tab::PullRequests.index()] = TabLoadState::Loaded;
-        }
-    }
-
-    pub(crate) fn refresh_local_tabs_after_remote_mutation(&mut self) {
-        for tab in Tab::ALL {
-            if tab != Tab::PullRequests {
-                self.tab_states[tab.index()] = TabLoadState::Dirty;
-                self.loaded_tabs[tab.index()] = false;
-            }
-        }
-        if self.active_tab != Tab::PullRequests {
-            self.refresh_tab(self.active_tab);
-        } else {
-            self.refresh_tab(Tab::Status);
         }
     }
 }
