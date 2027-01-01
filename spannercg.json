@@ -134,6 +134,7 @@
     "site/ordinality-icon.svg",
     "site/cli-fixtures.json",
     "site/try-fixtures.generated.json",
+    "site/workflow-proof-fixtures.generated.json",
     "NOTICE",
     "site/site_audit*.py",
     "site/live_audit.py",
