@@ -352,21 +352,21 @@ fn skips_repository_dirs_ignored_untracked_paths_and_bad_names() {
     assert!(r.warnings.is_empty(), "{:?}", r.warnings);
 }
 
-/// `.Git` sits alone: next to `.git` on a case-insensitive disk (Windows)
-/// both names are one directory, listed as `.git`, which is skipped.
+/// `GIT~1` warns on every volume; root `.Git` warns only when case-sensitive.
 #[test]
 fn names_a_tree_cannot_hold_are_skipped_with_a_warning() {
-    let mut f = setup();
+    let f = setup();
     write(&f, ".Git/HEAD", b"bad name");
+    write(&f, "GIT~1/HEAD", b"bad alias");
     write(&f, "ok", b"x");
-    let r = snap(&mut f);
+    let bad = |p: &[u8]| Warning::BadName { path: p.to_vec() };
+    let off = [("case_insensitive = true", "case_insensitive = false")];
+    let mut f = set_config(f, &off);
+    assert_eq!(snap(&mut f).warnings, [bad(b".Git"), bad(b"GIT~1")]);
     assert_eq!(tree(&f).keys().collect::<Vec<_>>(), ["ok"]);
-    assert_eq!(
-        r.warnings,
-        [Warning::BadName {
-            path: b".Git".to_vec()
-        }]
-    );
+    let on = [("case_insensitive = false", "case_insensitive = true")];
+    let mut f = set_config(f, &on);
+    assert_eq!(snap(&mut f).warnings, [bad(b"GIT~1")]);
 }
 
 #[test]
