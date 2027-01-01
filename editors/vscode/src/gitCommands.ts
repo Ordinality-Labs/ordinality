@@ -3,6 +3,7 @@ import { registerAgentCommands } from "./agentCommands";
 import type { RepoClientResolver } from "./extension";
 import { registerHistoryCommands } from "./historyCommands";
 import { OrdClient } from "./ordClient";
+import { withCancellableProgress } from "./progress";
 import { WorkspaceManager } from "./workspaceManager";
 
 export interface GitCommandDeps {
@@ -53,7 +54,10 @@ export function registerGitCommands(deps: GitCommandDeps): vscode.Disposable[] {
               ? { merge: true }
               : { ffOnly: true };
         try {
-          const preview = await client.gitPull({ ...opts, dryRun: true });
+          const preview = await withCancellableProgress(
+            "Ordinality: Previewing Git pull (--dry-run)...",
+            (signal) => client.gitPull({ ...opts, dryRun: true, signal })
+          );
           const details = [
             `Remote: ${preview.remote}`,
             `Branch: ${preview.branch ?? "(detached)"}`,
@@ -68,7 +72,10 @@ export function registerGitCommands(deps: GitCommandDeps): vscode.Disposable[] {
           if (choice !== "Execute Pull") {
             return;
           }
-          const applied = await client.gitPull(opts);
+          const applied = await withCancellableProgress(
+            "Ordinality: Pulling from Git remote...",
+            (signal) => client.gitPull({ ...opts, signal })
+          );
           refreshAll(repoRoot);
           void vscode.window.showInformationMessage(
             `Git pull (${applied.action}) from ${applied.remote}/${applied.upstream} complete.`

@@ -26,16 +26,38 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import tomllib
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWLIST_REL = Path(".config") / "nextest-archive-bins.txt"
 BIN_ENV_RE = re.compile(r"(?:CARGO_BIN_EXE_|NEXTEST_BIN_EXE_)([A-Za-z0-9_-]+|\{[^}]*\})")
 TEST_GIT_SHIM_RE = re.compile(r'\btest_git_shim\s*\(\s*"([A-Za-z0-9_-]+)"\s*\)')
+
+# Precompiled Rust string-literal scanner (mirrors scripts/rust_lexer.py patterns).
+_STRING_LITERAL_SCAN_RE = re.compile(
+    r"(?P<lcomment>//[^\n]*)"
+    r"|(?P<bcomment>/\*[\s\S]*?\*/)"
+    r'|(?P<rawstr>[bc]?r(?P<hashes>#*)"(?P<rawbody>[\s\S]*?)"(?P=hashes))'
+    r'|(?P<str>[bc]?"(?:\\[\s\S]|[^"\\])*")'
+    r"|(?P<char>b?'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|[^\n])|[^\\\n'])')"
+    r'|(?P<fallback>/\*|[bc]?(?:r#*)?")'
+)
+_UNESCAPE_RE = re.compile(r"\\([\s\S])")
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceManifests:
+    bin_packages: dict[str, tuple[str, bool]]
+    package_bins: dict[str, set[str]]
+    pkg_dirs: dict[str, Path]
+    normal_deps: dict[str, set[str]]
+    dev_deps: dict[str, set[str]]
 
 
 def load_allowlist(repo_root: Path) -> tuple[list[str], list[str]]:
@@ -100,52 +122,82 @@ def package_has_default_integration_test(manifest: Path, data: dict[str, object]
     return False
 
 
-def discover_workspace_bin_packages(repo_root: Path) -> dict[str, tuple[str, bool]]:
-    """Map each workspace binary name to `(manifest_rel_path, has_default_integration_test)`."""
+def load_workspace_manifests(repo_root: Path) -> WorkspaceManifests:
+    """Parse each `crates/*/Cargo.toml` once and collect binaries, directories, and deps."""
     crates_dir = repo_root / "crates"
-    bins: dict[str, tuple[str, bool]] = {}
+    bin_packages: dict[str, tuple[str, bool]] = {}
+    package_bins: dict[str, set[str]] = {}
+    pkg_dirs: dict[str, Path] = {}
+    raw_normal: dict[str, set[str]] = {}
+    raw_dev: dict[str, set[str]] = {}
     if not crates_dir.is_dir():
-        return bins
-    for manifest in sorted(crates_dir.glob("*/Cargo.toml")):
-        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        return WorkspaceManifests(bin_packages, package_bins, pkg_dirs, {}, {})
+
+    with os.scandir(crates_dir) as it:
+        crate_entries = sorted(it, key=lambda e: e.name)
+
+    for entry in crate_entries:
+        if not entry.is_dir():
+            continue
+        crate_dir = Path(entry.path)
+        manifest = crate_dir / "Cargo.toml"
+        if not manifest.is_file():
+            continue
+        with open(manifest, "rb") as fh:
+            data = tomllib.load(fh)
         pkg_name = data.get("package", {}).get("name")
-        has_it = package_has_default_integration_test(manifest, data)
-        rel_manifest = manifest.relative_to(repo_root).as_posix()
+        rel_manifest = f"crates/{entry.name}/Cargo.toml"
+
+        crate_bins: list[str] = []
         explicit_main = False
         for bin_entry in data.get("bin", []):
             name = bin_entry.get("name")
             if isinstance(name, str) and name:
-                bins[name] = (rel_manifest, has_it)
+                crate_bins.append(name)
             if bin_entry.get("path", "src/main.rs") == "src/main.rs":
                 explicit_main = True
         if isinstance(pkg_name, str) and pkg_name and not explicit_main:
-            if (manifest.parent / "src" / "main.rs").is_file():
-                bins[pkg_name] = (rel_manifest, has_it)
-    return bins
+            if (crate_dir / "src" / "main.rs").is_file():
+                crate_bins.append(pkg_name)
+
+        if crate_bins:
+            has_it = package_has_default_integration_test(manifest, data)
+            for name in crate_bins:
+                bin_packages[name] = (rel_manifest, has_it)
+
+        if not isinstance(pkg_name, str) or not pkg_name:
+            continue
+
+        package_bins.setdefault(pkg_name, set()).update(crate_bins)
+        pkg_dirs[pkg_name] = crate_dir
+
+        normal: set[str] = set()
+        dev: set[str] = set()
+        sections = [data]
+        targets = data.get("target")
+        if isinstance(targets, dict):
+            sections.extend(cfg for cfg in targets.values() if isinstance(cfg, dict))
+        for cfg in sections:
+            for key in ("dependencies", "build-dependencies"):
+                normal.update(_extract_dep_package_names(cfg.get(key)))
+            dev.update(_extract_dep_package_names(cfg.get("dev-dependencies")))
+        raw_normal[pkg_name] = normal
+        raw_dev[pkg_name] = dev
+
+    known = set(pkg_dirs)
+    normal_deps = {pkg: deps & known for pkg, deps in raw_normal.items()}
+    dev_deps = {pkg: deps & known for pkg, deps in raw_dev.items()}
+    return WorkspaceManifests(bin_packages, package_bins, pkg_dirs, normal_deps, dev_deps)
+
+
+def discover_workspace_bin_packages(repo_root: Path) -> dict[str, tuple[str, bool]]:
+    """Map each workspace binary name to `(manifest_rel_path, has_default_integration_test)`."""
+    return load_workspace_manifests(repo_root).bin_packages
 
 
 def discover_workspace_package_bins(repo_root: Path) -> dict[str, set[str]]:
     """Return `{package_name: {bin_name, ...}}` for every crate under `crates/*/Cargo.toml`."""
-    crates_dir = repo_root / "crates"
-    package_bins: dict[str, set[str]] = {}
-    if not crates_dir.is_dir():
-        return package_bins
-    for manifest in sorted(crates_dir.glob("*/Cargo.toml")):
-        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
-        pkg_name = data.get("package", {}).get("name")
-        if not isinstance(pkg_name, str) or not pkg_name:
-            continue
-        bins = package_bins.setdefault(pkg_name, set())
-        explicit_main = False
-        for bin_entry in data.get("bin", []):
-            name = bin_entry.get("name")
-            if isinstance(name, str) and name:
-                bins.add(name)
-            if bin_entry.get("path", "src/main.rs") == "src/main.rs":
-                explicit_main = True
-        if not explicit_main and (manifest.parent / "src" / "main.rs").is_file():
-            bins.add(pkg_name)
-    return package_bins
+    return load_workspace_manifests(repo_root).package_bins
 
 
 def filter_allowlist_for_packages(
@@ -166,8 +218,8 @@ def filter_allowlist_for_packages(
     return [bin_name for bin_name in allowlist_bins if bin_name in allowed_in_packages], []
 
 
-def iter_string_literals(source: str) -> list[tuple[str, int]]:
-    """Extract `(value, lineno)` for Rust string literals while skipping comments."""
+def _iter_string_literals_fallback(source: str) -> list[tuple[str, int]]:
+    """Exact character-by-character fallback for nested block comments or unclosed literals."""
     strings: list[tuple[str, int]] = []
     n = len(source)
     i = 0
@@ -183,9 +235,8 @@ def iter_string_literals(source: str) -> list[tuple[str, int]]:
 
         # Line comment
         if ch == "/" and i + 1 < n and source[i + 1] == "/":
-            i += 2
-            while i < n and source[i] != "\n":
-                i += 1
+            nl = source.find("\n", i + 2)
+            i = n if nl == -1 else nl
             continue
 
         # Nested block comment
@@ -207,38 +258,27 @@ def iter_string_literals(source: str) -> list[tuple[str, int]]:
             continue
 
         # Raw string literal: r"...", r#"..."#, br#"..."#, cr#"..."#
-        raw_prefix = 0
-        if ch == "r":
-            raw_prefix = 1
-        elif ch in ("b", "c") and i + 1 < n and source[i + 1] == "r":
-            raw_prefix = 2
+        raw_prefix = 1 if ch == "r" else (2 if ch in ("b", "c") and i + 1 < n and source[i + 1] == "r" else 0)
         if raw_prefix:
             j = i + raw_prefix
-            hashes = 0
             while j < n and source[j] == "#":
-                hashes += 1
                 j += 1
             if j < n and source[j] == '"':
                 start_line = line
+                end_seq = '"' + ("#" * (j - i - raw_prefix))
                 i = j + 1
-                end_seq = '"' + ("#" * hashes)
-                buf: list[str] = []
-                while i < n:
-                    if source.startswith(end_seq, i):
-                        i += len(end_seq)
-                        break
-                    if source[i] == "\n":
-                        line += 1
-                    buf.append(source[i])
-                    i += 1
-                strings.append(("".join(buf), start_line))
+                end_idx = source.find(end_seq, i)
+                body = source[i:] if end_idx == -1 else source[i:end_idx]
+                line += body.count("\n")
+                i = n if end_idx == -1 else end_idx + len(end_seq)
+                strings.append((body, start_line))
                 continue
 
         # Normal, byte, or C string literal
         if ch == '"' or (ch in ("b", "c") and i + 1 < n and source[i + 1] == '"'):
             start_line = line
             i += 1 if ch == '"' else 2
-            buf = []
+            buf: list[str] = []
             while i < n:
                 c = source[i]
                 if c == "\\":
@@ -281,29 +321,80 @@ def iter_string_literals(source: str) -> list[tuple[str, int]]:
     return strings
 
 
-def iter_target_files(repo_root: Path, raw_paths: list[str]) -> list[Path]:
-    """Collect target `.rs` files under `crates/`, failing closed on missing paths."""
+def iter_string_literals(source: str) -> list[tuple[str, int]]:
+    """Extract `(value, lineno)` for Rust string literals while skipping comments."""
+    strings: list[tuple[str, int]] = []
+    append = strings.append
+    line = 1
+    last_pos = 0
+
+    for match in _STRING_LITERAL_SCAN_RE.finditer(source):
+        kind = match.lastgroup
+        if kind in ("str", "rawstr"):
+            start = match.start()
+            line += source.count("\n", last_pos, start)
+            last_pos = start
+            if kind == "str":
+                text = match.group(0)
+                inner = text[1:-1] if text[0] == '"' else text[2:-1]
+                value = _UNESCAPE_RE.sub(r"\1", inner) if "\\" in inner else inner
+            else:
+                value = match.group("rawbody")
+            append((value, line))
+        elif kind == "fallback" or (kind == "bcomment" and "/*" in match.group(0)[2:]):
+            return _iter_string_literals_fallback(source)
+
+    return strings
+
+
+def _iter_rs_files_with_rel(base_dir: Path, rel_prefix: str = "") -> list[tuple[Path, str]]:
+    """Walk `base_dir` in deterministic sorted order, returning `(path, rel_posix)` pairs."""
+    results: list[tuple[Path, str]] = []
+    norm_prefix = rel_prefix.replace("\\", "/").strip("/") if rel_prefix else ""
+
+    def _walk(dir_path: str, prefix: str) -> None:
+        with os.scandir(dir_path) as it:
+            entries = sorted(it, key=lambda e: e.name)
+        for entry in entries:
+            name = entry.name
+            rel = f"{prefix}/{name}" if prefix else name
+            if entry.is_dir(follow_symlinks=False):
+                _walk(entry.path, rel)
+            elif name.endswith(".rs") and entry.is_file(follow_symlinks=True):
+                results.append((Path(entry.path), rel))
+
+    _walk(os.fspath(base_dir), norm_prefix)
+    return results
+
+
+def _iter_target_files_with_rel(repo_root: Path, raw_paths: list[str]) -> list[tuple[Path, str | None]]:
+    """Collect target `(path, rel_posix_or_none)` entries, failing closed on missing paths."""
     if not raw_paths:
         crates_dir = repo_root / "crates"
         if not crates_dir.is_dir():
             print(f"error: expected crates directory at {crates_dir}", file=sys.stderr)
             sys.exit(2)
-        return sorted(p for p in crates_dir.rglob("*.rs") if p.is_file())
+        return [(path, rel) for path, rel in _iter_rs_files_with_rel(crates_dir, "crates")]
 
-    files: list[Path] = []
+    files: list[tuple[Path, str | None]] = []
     for raw in raw_paths:
         path = Path(raw)
         if not path.is_absolute():
             path = repo_root / path
         if path.is_file():
             if path.suffix == ".rs":
-                files.append(path)
+                files.append((path, None))
         elif path.is_dir():
-            files.extend(sorted(p for p in path.rglob("*.rs") if p.is_file()))
+            files.extend((rs_path, None) for rs_path, _ in _iter_rs_files_with_rel(path))
         else:
             print(f"error: path not found: {raw}", file=sys.stderr)
             sys.exit(2)
     return files
+
+
+def iter_target_files(repo_root: Path, raw_paths: list[str]) -> list[Path]:
+    """Collect target `.rs` files under `crates/`, failing closed on missing paths."""
+    return [path for path, _ in _iter_target_files_with_rel(repo_root, raw_paths)]
 
 
 def _extract_dep_package_names(section: object) -> set[str]:
@@ -328,37 +419,8 @@ def discover_workspace_crate_graph(
     `normal_deps` includes `dependencies` and `build-dependencies` (plus target-specific
     sections), while `dev_deps` includes `dev-dependencies` (plus target-specific sections).
     """
-    crates_dir = repo_root / "crates"
-    pkg_dirs: dict[str, Path] = {}
-    raw_normal: dict[str, set[str]] = {}
-    raw_dev: dict[str, set[str]] = {}
-    if not crates_dir.is_dir():
-        return pkg_dirs, {}, {}
-    for manifest in sorted(crates_dir.glob("*/Cargo.toml")):
-        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
-        pkg_name = data.get("package", {}).get("name")
-        if not isinstance(pkg_name, str) or not pkg_name:
-            continue
-        pkg_dirs[pkg_name] = manifest.parent
-        normal: set[str] = set()
-        dev: set[str] = set()
-        for key in ("dependencies", "build-dependencies"):
-            normal.update(_extract_dep_package_names(data.get(key)))
-        dev.update(_extract_dep_package_names(data.get("dev-dependencies")))
-        targets = data.get("target")
-        if isinstance(targets, dict):
-            for target_cfg in targets.values():
-                if not isinstance(target_cfg, dict):
-                    continue
-                for key in ("dependencies", "build-dependencies"):
-                    normal.update(_extract_dep_package_names(target_cfg.get(key)))
-                dev.update(_extract_dep_package_names(target_cfg.get("dev-dependencies")))
-        raw_normal[pkg_name] = normal
-        raw_dev[pkg_name] = dev
-    known = set(pkg_dirs)
-    normal_deps = {pkg: deps & known for pkg, deps in raw_normal.items()}
-    dev_deps = {pkg: deps & known for pkg, deps in raw_dev.items()}
-    return pkg_dirs, normal_deps, dev_deps
+    manifests = load_workspace_manifests(repo_root)
+    return manifests.pkg_dirs, manifests.normal_deps, manifests.dev_deps
 
 
 def scan_file_bin_references(
@@ -366,18 +428,26 @@ def scan_file_bin_references(
     repo_root: Path,
     allowlist: set[str],
     resolved_root: Path | None = None,
+    rel_posix: str | None = None,
 ) -> tuple[set[str], list[str]]:
     """Return `(referenced_allowlisted_bins, violations)` for one Rust source file."""
-    root = resolved_root if resolved_root is not None else repo_root.resolve()
-    try:
-        rel = path.relative_to(root)
-    except ValueError:
-        try:
-            rel = path.resolve().relative_to(root)
-        except ValueError:
-            return set(), []
+    if rel_posix is None:
+        root = resolved_root if resolved_root is not None else repo_root.resolve()
+        root_str, path_str = os.fspath(root), os.fspath(path)
+        prefix = root_str if root_str.endswith(os.sep) else root_str + os.sep
+        if path_str.startswith(prefix) and ".." not in path_str:
+            rel_posix = path_str[len(prefix) :].replace("\\", "/")
+            if os.sep not in ("/", "\\"):
+                rel_posix = rel_posix.replace(os.sep, "/")
+        else:
+            try:
+                rel_posix = path.resolve().relative_to(root).as_posix()
+            except ValueError:
+                return set(), []
+    elif "\\" in rel_posix:
+        rel_posix = rel_posix.replace("\\", "/")
 
-    if len(rel.parts) < 2 or rel.parts[0] != "crates":
+    if not rel_posix.startswith("crates/") or len(rel_posix) <= len("crates/"):
         return set(), []
 
     raw = path.read_bytes()
@@ -404,7 +474,7 @@ def scan_file_bin_references(
                 elif (lineno, bin_name) not in seen_on_line:
                     seen_on_line.add((lineno, bin_name))
                     violations.append(
-                        f"{rel.as_posix()}:{lineno}: `{match.group(0)}` references binary "
+                        f"{rel_posix}:{lineno}: `{match.group(0)}` references binary "
                         f"`{bin_name}` missing from `{ALLOWLIST_REL.as_posix()}`"
                     )
     if has_git_shim:
@@ -416,7 +486,7 @@ def scan_file_bin_references(
             elif (lineno, bin_name) not in seen_on_line:
                 seen_on_line.add((lineno, bin_name))
                 violations.append(
-                    f"{rel.as_posix()}:{lineno}: `test_git_shim({bin_name!r})` references binary "
+                    f"{rel_posix}:{lineno}: `test_git_shim({bin_name!r})` references binary "
                     f"`{bin_name}` missing from `{ALLOWLIST_REL.as_posix()}`"
                 )
     return referenced, violations
@@ -427,15 +497,19 @@ def check_file(
     repo_root: Path,
     allowlist: set[str],
     resolved_root: Path | None = None,
+    rel_posix: str | None = None,
 ) -> list[str]:
     """Check one Rust source file for `CARGO_BIN_EXE_*` / `NEXTEST_BIN_EXE_*` refs."""
-    _, violations = scan_file_bin_references(path, repo_root, allowlist, resolved_root=resolved_root)
+    _, violations = scan_file_bin_references(
+        path, repo_root, allowlist, resolved_root=resolved_root, rel_posix=rel_posix
+    )
     return violations
 
 
 def discover_crate_binary_dependencies(
     repo_root: Path,
     allowlist: set[str],
+    crate_graph: tuple[dict[str, Path], dict[str, set[str]], dict[str, set[str]]] | None = None,
 ) -> tuple[dict[str, list[str]], list[str]]:
     """Map each workspace crate to allowlisted binaries its own tests may invoke.
 
@@ -446,20 +520,29 @@ def discover_crate_binary_dependencies(
     compiled into `P`'s tests and therefore do not propagate into `P`.
     """
     resolved_root = repo_root.resolve()
-    pkg_dirs, normal_deps, dev_deps = discover_workspace_crate_graph(resolved_root)
+    if crate_graph is None:
+        pkg_dirs, normal_deps, dev_deps = discover_workspace_crate_graph(resolved_root)
+    else:
+        pkg_dirs, normal_deps, dev_deps = crate_graph
     all_direct: dict[str, set[str]] = {pkg: set() for pkg in pkg_dirs}
     lib_direct: dict[str, set[str]] = {pkg: set() for pkg in pkg_dirs}
     violations: list[str] = []
     for pkg, crate_dir in sorted(pkg_dirs.items()):
-        for rs_file in sorted(p for p in crate_dir.rglob("*.rs") if p.is_file()):
+        crate_rel = f"crates/{crate_dir.name}"
+        for rs_file, crate_rel_posix in _iter_rs_files_with_rel(crate_dir):
             refs, file_violations = scan_file_bin_references(
-                rs_file, resolved_root, allowlist, resolved_root=resolved_root
+                rs_file,
+                resolved_root,
+                allowlist,
+                resolved_root=resolved_root,
+                rel_posix=f"{crate_rel}/{crate_rel_posix}",
             )
-            all_direct[pkg].update(refs)
-            rel_parts = rs_file.relative_to(crate_dir).parts
-            if rel_parts and rel_parts[0] == "src":
-                lib_direct[pkg].update(refs)
-            violations.extend(file_violations)
+            if refs:
+                all_direct[pkg].update(refs)
+                if crate_rel_posix.startswith("src/"):
+                    lib_direct[pkg].update(refs)
+            if file_violations:
+                violations.extend(file_violations)
 
     lib_closure: dict[str, set[str]] = {pkg: set(refs) for pkg, refs in lib_direct.items()}
     changed = True
@@ -492,6 +575,33 @@ def required_bins_for_packages(
     for pkg in packages:
         required.update(crate_bin_deps.get(pkg, ()))
     return sorted(required)
+
+
+def provider_packages_for_packages(
+    packages: Iterable[str],
+    crate_bin_deps: Mapping[str, list[str]],
+    package_bins: Mapping[str, set[str]],
+) -> tuple[list[str], list[str]]:
+    """Return `(extra_provider_packages, errors)` needed to supply allowlisted binaries for `packages`."""
+    selected = list(packages)
+    selected_set = set(selected)
+    errors = [
+        f"unknown workspace package `{pkg}` (not declared under crates/*/Cargo.toml)"
+        for pkg in selected
+        if pkg not in crate_bin_deps
+    ]
+    if errors:
+        return [], errors
+
+    bin_to_pkg = {bin_name: pkg for pkg, bins in package_bins.items() for bin_name in bins}
+    extra_providers: set[str] = set()
+    for bin_name in required_bins_for_packages(selected, crate_bin_deps):
+        provider = bin_to_pkg.get(bin_name)
+        if provider is None:
+            errors.append(f"required allowlisted binary `{bin_name}` is not declared in any crates/*/Cargo.toml")
+        elif provider not in selected_set:
+            extra_providers.add(provider)
+    return ([], errors) if errors else (sorted(extra_providers), [])
 
 
 def validate_shard_manifest(
@@ -560,48 +670,31 @@ def main(argv: list[str] | None = None) -> int:
             "appears in .config/nextest-archive-bins.txt."
         )
     )
+    parser.add_argument("--repo-root", default=str(ROOT), help="Repository root directory (default: detected from script path).")
     parser.add_argument(
-        "--repo-root",
-        default=str(ROOT),
-        help="Repository root directory (default: detected from script path).",
+        "-p", "--package", action="append", dest="packages", default=[],
+        help="Workspace package name(s) used to scope --print-bins, --print-crate-deps, or --print-provider-packages output.",
+    )
+    parser.add_argument("--print-bins", action="store_true", help="Print allowlisted binary names (one per line), optionally scoped to -p/--package.")
+    parser.add_argument("--print-crate-deps", action="store_true", help="Print JSON mapping workspace crates to required allowlisted binaries.")
+    parser.add_argument(
+        "--print-provider-packages", action="store_true",
+        help="Print extra workspace packages (one per line) providing allowlisted binaries required by -p/--package.",
     )
     parser.add_argument(
-        "-p",
-        "--package",
-        action="append",
-        dest="packages",
-        default=[],
-        help="Workspace package name(s) used to scope --print-bins or --print-crate-deps output.",
-    )
-    parser.add_argument(
-        "--print-bins",
-        action="store_true",
-        help="Print allowlisted binary names (one per line), optionally scoped to -p/--package.",
-    )
-    parser.add_argument(
-        "--print-crate-deps",
-        action="store_true",
-        help="Print JSON mapping workspace crates to required allowlisted binaries.",
-    )
-    parser.add_argument(
-        "--verify-shard-manifest",
-        type=Path,
-        default=None,
+        "--verify-shard-manifest", type=Path, default=None,
         help="Verify a partitioned shard manifest JSON includes every required binary per shard.",
     )
-    parser.add_argument(
-        "paths",
-        nargs="*",
-        help="Optional file or directory paths to scan (defaults to all crates/**/*.rs).",
-    )
+    parser.add_argument("paths", nargs="*", help="Optional file or directory paths to scan (defaults to all crates/**/*.rs).")
     args = parser.parse_args(argv)
     repo_root = Path(args.repo_root).resolve()
 
     allowlist_bins, violations = load_allowlist(repo_root)
     allowlist_set = set(allowlist_bins)
 
-    workspace_bin_pkgs = discover_workspace_bin_packages(repo_root)
-    package_bins = discover_workspace_package_bins(repo_root)
+    manifests = load_workspace_manifests(repo_root)
+    workspace_bin_pkgs = manifests.bin_packages
+    package_bins = manifests.package_bins
     if workspace_bin_pkgs:
         for bin_name in allowlist_bins:
             pkg_info = workspace_bin_pkgs.get(bin_name)
@@ -634,9 +727,22 @@ def main(argv: list[str] | None = None) -> int:
             print(bin_name)
         return 0
 
-    if args.print_crate_deps or args.verify_shard_manifest is not None:
-        crate_bin_deps, dep_violations = discover_crate_binary_dependencies(repo_root, allowlist_set)
+    if args.print_crate_deps or args.print_provider_packages or args.verify_shard_manifest is not None:
+        crate_bin_deps, dep_violations = discover_crate_binary_dependencies(
+            repo_root,
+            allowlist_set,
+            crate_graph=(manifests.pkg_dirs, manifests.normal_deps, manifests.dev_deps),
+        )
         violations.extend(dep_violations)
+        provider_pkgs: list[str] = []
+        if args.print_provider_packages:
+            if not args.packages:
+                violations.append("--print-provider-packages requires at least one -p/--package")
+            else:
+                provider_pkgs, provider_errors = provider_packages_for_packages(
+                    args.packages, crate_bin_deps, package_bins
+                )
+                violations.extend(provider_errors)
         if args.verify_shard_manifest is not None:
             violations.extend(
                 validate_shard_manifest(args.verify_shard_manifest, crate_bin_deps, allowlist_set)
@@ -645,15 +751,16 @@ def main(argv: list[str] | None = None) -> int:
             for item in violations:
                 print(f"ERROR: {item}", file=sys.stderr)
             return 1
+        if args.print_provider_packages:
+            for pkg in provider_pkgs:
+                print(pkg)
+            return 0
         if args.print_crate_deps:
             if args.packages:
                 unknown = [pkg for pkg in args.packages if pkg not in crate_bin_deps]
                 if unknown:
                     for pkg in unknown:
-                        print(
-                            f"ERROR: unknown workspace package `{pkg}` (not declared under crates/*/Cargo.toml)",
-                            file=sys.stderr,
-                        )
+                        print(f"ERROR: unknown workspace package `{pkg}` (not declared under crates/*/Cargo.toml)", file=sys.stderr)
                     return 1
                 output_map = {pkg: crate_bin_deps[pkg] for pkg in sorted(set(args.packages)) if crate_bin_deps[pkg]}
             else:
@@ -663,9 +770,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Shard archive binary manifest check passed ({args.verify_shard_manifest}).")
         return 0
 
-    files = iter_target_files(repo_root, args.paths)
-    for path in files:
-        violations.extend(check_file(path, repo_root, allowlist_set, resolved_root=repo_root))
+    files = _iter_target_files_with_rel(repo_root, args.paths)
+    for path, rel_posix in files:
+        violations.extend(
+            check_file(path, repo_root, allowlist_set, resolved_root=repo_root, rel_posix=rel_posix)
+        )
 
     if violations:
         for item in violations:
