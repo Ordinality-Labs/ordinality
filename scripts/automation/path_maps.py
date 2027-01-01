@@ -601,6 +601,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/check_ps1_partitioner_test.py": ("test_check_ps1",),
     "scripts/automation/check_ps1_pr_core_parity_test.py": ("test_check_ps1",),
     "scripts/automation/prune_target_cache_clippy_test.py": ("test_prune_target_cache",),
+    "scripts/automation/prune_target_cache_inputs_test.py": ("test_prune_target_cache",),
     "scripts/automation/prune_target_cache_macos_test.py": ("test_prune_target_cache",),
     "scripts/automation/prune_gha_buildkit_test.py": ("test_prune_gha_target_caches",),
     "scripts/automation/prune_gha_backoff_boundary_test.py": ("test_prune_gha_target_caches",),
