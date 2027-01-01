@@ -12,8 +12,9 @@ Verifies that:
      - `cliEnvelope` emits `{ schema: "ordinality.cli.v1", command, ok: true, data }`
      - `cliErrorEnvelope` emits `{ schema: "ordinality.cli.v1", command, ok: false, error: { kind, message, ... } }`
      - Commands with `supports_json == false` in `crates/pqvcs-cli/src/cli/metadata.rs`
-       (e.g. `key trust`, `key untrust`, `proof protect`, `split -p`, `hosted enroll`)
-       return `ok: false` with `error.kind === "json_unsupported"`
+       (parsed dynamically: e.g. `split -p`, `split --patch`, `completions`, `agent`,
+       `git lfs`, `git submodule`) return `ok: false` with
+       `error.kind === "json_unsupported"`, while supported commands return `ok: true`
      - Every typed builder (`status`, `proof show`, `proof verify`, `proof create`,
        `rehearse pairs`, `rehearse plan`, `doctor`, `verify`, `who`, `version`, `init`,
        `git colocate`, `git mapping`, `sparse`, `bisect`, `absorb`, `rebase`,
@@ -29,7 +30,24 @@ import re
 import shutil
 import subprocess
 
-PROTOTYPE_DIR = Path(__file__).resolve().parent
+try:
+    from docs.prototypes.prototype_json_envelope_helpers import (
+        PROTOTYPE_DIR,
+        REPO_ROOT,
+        RUST_CLI_METADATA_RS,
+        _extract_brace_block,
+        _validate_html_proof_verify_blocks,
+        parse_rust_unsupported_json_commands,
+    )
+except ModuleNotFoundError:
+    from prototype_json_envelope_helpers import (
+        PROTOTYPE_DIR,
+        REPO_ROOT,
+        RUST_CLI_METADATA_RS,
+        _extract_brace_block,
+        _validate_html_proof_verify_blocks,
+        parse_rust_unsupported_json_commands,
+    )
 
 _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ...] = (
     (
@@ -106,18 +124,11 @@ _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ..
     ),
 )
 
-_PROOF_VERIFY_CONTRACT = "pqvcs/read-only-verifier-contract/v1"
-_PROOF_VERIFY_FABRICATED_KEYS = ("bundle", "signature_profile", "run_id", "scope_match", "verified_offline")
-_PROOF_VERIFY_EVIDENCE_KEYS = (
-    "repository", "proposal", "policy", "warrant",
-    "authorization", "integration", "durability", "publication",
-)
-_PROOF_VERIFY_REFUSAL_CODE_RE = re.compile(r"^ERR_(?:PCC|ACW)_[A-Z0-9_]+$")
-_HTML_JSON_CODE_RE = re.compile(r"<code\b[^>]*>([\s\S]*?)</code>", re.IGNORECASE)
-
 _NODE_CONTRACT_SCRIPT = r"""
 const path = require('path');
 const env = require(process.argv[1]);
+const expectedUnsupported = JSON.parse(process.argv[2]);
+const expectedUnsupportedSet = new Set(expectedUnsupported);
 
 const errors = [];
 function assert(cond, msg) {
@@ -142,13 +153,49 @@ function parseEnv(raw, expectedCmd, expectOk = true) {
   return obj;
 }
 
-// 1. Unsupported --json commands must return json_unsupported error envelope
-for (const cmd of ['key trust', 'key untrust', 'key revoke', 'proof protect', 'split -p', 'hosted enroll', 'hosted unenroll', 'hosted disable-sync', 'hosted enable-sync', 'file show', 'completions']) {
+// 1. Dynamically derived unsupported --json commands from crates/pqvcs-cli/src/cli/metadata.rs
+assert(env.supportsJson('') === false, 'supportsJson("") must be false');
+for (const cmd of expectedUnsupported) {
   assert(env.supportsJson(cmd) === false, `supportsJson(${cmd}) must be false`);
   const errObj = parseEnv(env.cliEnvelope(cmd, { dummy: 1 }), cmd, false);
-  if (errObj) {
+  if (errObj && errObj.error) {
     assert(errObj.error.kind === 'json_unsupported', `${cmd}: expected error.kind=json_unsupported, got ${errObj.error.kind}`);
   }
+}
+
+if (env.UNSUPPORTED_JSON_COMMANDS && typeof env.UNSUPPORTED_JSON_COMMANDS === 'object') {
+  for (const [cmd, isUnsupported] of Object.entries(env.UNSUPPORTED_JSON_COMMANDS)) {
+    if (isUnsupported && !expectedUnsupportedSet.has(cmd)) {
+      assert(false, `UNSUPPORTED_JSON_COMMANDS contains '${cmd}' which supports --json in metadata.rs`);
+    }
+  }
+}
+
+// 1b. Previously blocked commands that support --json in metadata.rs must return ok: true
+const SUPPORTED_JSON_COMMANDS = [
+  'file show',
+  'proof protect',
+  'hosted enroll',
+  'hosted unenroll',
+  'hosted trust-publisher',
+  'hosted disable-sync',
+  'hosted enable-sync',
+  'key export',
+  'key export-manifest',
+  'key import',
+  'key label',
+  'key trust',
+  'key untrust',
+  'key rotate',
+  'key revoke',
+  'key list',
+  'split',
+  'agent list'
+];
+for (const cmd of SUPPORTED_JSON_COMMANDS) {
+  if (expectedUnsupportedSet.has(cmd)) continue;
+  assert(env.supportsJson(cmd) === true, `supportsJson(${cmd}) must be true`);
+  parseEnv(env.cliEnvelope(cmd, { ok_probe: true }), cmd, true);
 }
 
 // 2. Typed builders
@@ -505,20 +552,6 @@ _UNWRAPPED_CLI_PAYLOAD_FIELD_RE = re.compile(r"\bcommand\s*:\s*['\"]ord\b|\bok\s
 _CLI_ENVELOPE_SCHEMA_RE = re.compile(r"ordinality\.cli\.v1")
 
 
-def _extract_brace_block(text: str, open_brace_idx: int, max_chars: int = 2000) -> str:
-    depth = 0
-    end_limit = min(len(text), open_brace_idx + max_chars)
-    for idx in range(open_brace_idx, end_limit):
-        ch = text[idx]
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return text[open_brace_idx : idx + 1]
-    return text[open_brace_idx:end_limit]
-
-
 def _find_unwrapped_var_json_stringify(text: str) -> list[tuple[int, str]]:
     """Find variable-bound CLI payload objects serialized via JSON.stringify(var) without ordinality.cli.v1."""
     flagged_vars: set[str] = set()
@@ -537,53 +570,25 @@ def _find_unwrapped_var_json_stringify(text: str) -> list[tuple[int, str]]:
     return findings
 
 
-def _validate_html_proof_verify_blocks(rel: str, text: str) -> list[dict[str, object]]:
-    errors: list[dict[str, object]] = []
-    for match in _HTML_JSON_CODE_RE.finditer(text):
-        raw = re.sub(r"<[^>]+>", "", match.group(1)).strip()
-        raw = raw.replace("&quot;", '"').replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
-        if not raw.startswith("{") or not raw.endswith("}"):
-            continue
-        try:
-            obj = json.loads(raw)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(obj, dict) or obj.get("command") != "proof verify":
-            continue
-        line_no = text.count("\n", 0, match.start()) + 1
-        ok = obj.get("ok")
-        body = obj.get("data") if ok is True else obj.get("error")
-        if not isinstance(body, dict):
-            errors.append({"file": rel, "line": line_no, "rule": "proof_verify_inner_schema", "error": "proof verify envelope missing data/error object"})
-            continue
-        for bad_key in _PROOF_VERIFY_FABRICATED_KEYS:
-            if bad_key in body:
-                errors.append({"file": rel, "line": line_no, "rule": "proof_verify_fabricated_key", "error": f"fabricated proof verify key `{bad_key}`"})
-        if body.get("contract") != _PROOF_VERIFY_CONTRACT:
-            errors.append({"file": rel, "line": line_no, "rule": "proof_verify_inner_schema", "error": f"proof verify contract must be `{_PROOF_VERIFY_CONTRACT}`"})
-        ev = body.get("evidence")
-        if not isinstance(ev, dict) or any(not isinstance(ev.get(k), dict) or not isinstance(ev[k].get("status"), str) for k in _PROOF_VERIFY_EVIDENCE_KEYS):
-            errors.append({"file": rel, "line": line_no, "rule": "proof_verify_inner_schema", "error": "proof verify evidence must contain all 8 canonical status objects"})
-        if ok is True:
-            if body.get("accepted") is not True or body.get("status") != "accepted" or body.get("code") != "OK" or not isinstance(body.get("verifier_status"), dict) or not isinstance(body.get("resource_budget"), dict) or not isinstance(body.get("input"), dict):
-                errors.append({"file": rel, "line": line_no, "rule": "proof_verify_inner_schema", "error": "accepted proof verify missing canonical verifier fields"})
-        elif ok is False:
-            if body.get("kind") != "proof_refused":
-                errors.append({"file": rel, "line": line_no, "rule": "proof_verify_error_kind", "error": f"proof verify refusal error.kind must be `proof_refused`, got `{body.get('kind')}`"})
-            code = body.get("code")
-            if not isinstance(code, str) or not _PROOF_VERIFY_REFUSAL_CODE_RE.match(code):
-                errors.append({"file": rel, "line": line_no, "rule": "proof_verify_refusal_code", "error": f"proof verify refusal code must be canonical ERR_PCC_*/ERR_ACW_*, got `{code}`"})
-            if "expected_scope" in body or code == "ERR_ACW_SCOPE":
-                exp = body.get("expected_scope")
-                if not isinstance(exp, list) or not all(isinstance(p, str) for p in exp):
-                    errors.append({"file": rel, "line": line_no, "rule": "proof_verify_expected_scope_type", "error": "proof verify expected_scope must be a JSON array of strings"})
-    return errors
-
-
-def audit_json_envelopes(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, object]:
+def audit_json_envelopes(
+    prototype_dir: Path = PROTOTYPE_DIR,
+    metadata_rs: Path | None = None,
+) -> dict[str, object]:
     """Audit prototype JS/HTML files and `cli-envelope.js` against `ordinality.cli.v1`."""
     errors: list[dict[str, object]] = []
     checked_files = 0
+    resolved_metadata_rs = metadata_rs if metadata_rs is not None else RUST_CLI_METADATA_RS
+
+    expected_unsupported: list[str] | None = None
+    try:
+        expected_unsupported = parse_rust_unsupported_json_commands(resolved_metadata_rs)
+    except (OSError, ValueError) as exc:
+        errors.append({
+            "file": str(resolved_metadata_rs),
+            "line": 1,
+            "rule": "rust_metadata_parse",
+            "error": f"failed to parse Rust supports_json metadata: {exc}",
+        })
 
     envelope_js = prototype_dir / "cli-envelope.js"
     if not envelope_js.exists():
@@ -633,10 +638,10 @@ def audit_json_envelopes(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, objec
             errors.extend(_validate_html_proof_verify_blocks(rel, text))
 
     node_checked = False
-    if envelope_js.exists() and shutil.which("node"):
+    if envelope_js.exists() and expected_unsupported is not None and shutil.which("node"):
         node_checked = True
         proc = subprocess.run(
-            ["node", "-e", _NODE_CONTRACT_SCRIPT, str(envelope_js)],
+            ["node", "-e", _NODE_CONTRACT_SCRIPT, str(envelope_js), json.dumps(expected_unsupported)],
             capture_output=True,
             text=True,
             check=False,

@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { routeToPublicPath } from './assets_shim.mjs';
@@ -101,6 +100,14 @@ const initFixture = tryFixtures.init;
 if (!initFixture || !initFixture.json) {
   throw new Error('site/try-fixtures.generated.json is missing the required init JSON fixture.');
 }
+const workflowProofFixtures = JSON.parse(read('workflow-proof-fixtures.generated.json'));
+for (const profile of ['composite', 'strict']) {
+  for (const mode of ['valid', 'tamper', 'scope']) {
+    if (!workflowProofFixtures?.[profile]?.[mode]) {
+      throw new Error(`site/workflow-proof-fixtures.generated.json is missing ${profile}.${mode}.`);
+    }
+  }
+}
 function expandDocsLinks(html) {
   if (docsIsRepoBlob) {
     return html.replace(/\{\{docs\}\}\/([^\s"'<>]*)/g, (_, relPath) => {
@@ -125,19 +132,6 @@ const tryInitStatusHtml = escapeHtmlText(initFixture.status);
 const tryInitDiffHtml = escapeHtmlText(initFixture.diff);
 const tryInitJsonPillHtml = escapeHtmlText(initFixture.json_pill || 'ok: true');
 const tryInitJsonHtml = escapeHtmlText(JSON.stringify(initFixture.json, null, 2));
-const require = createRequire(import.meta.url);
-const cliEnvelope = require('../docs/prototypes/cli-envelope.js');
-const workflowInitProofJsonHtml = escapeHtmlText(
-  cliEnvelope.buildProofVerify(
-    {
-      accepted: true,
-      proof_digest: 'sha384:4c8b19f2e10a77d4910e22b38c1a5f90',
-      capsule_digest: 'sha384:7a91c4e0b82d33e2801f55a91d2c7e04',
-      evaluation_time: 1797868330
-    },
-    { pretty: true }
-  )
-);
 const manifest = {};
 const publicFiles = new Map();
 const assetUrls = new Map();
@@ -527,7 +521,13 @@ const fixturesMarker = '/*__TRY_CLI_FIXTURES__*/ {}';
 if (!siteJsSource.includes(fixturesMarker)) {
   throw new Error('site/site.js is missing the /*__TRY_CLI_FIXTURES__*/ {} placeholder.');
 }
-const siteJsWithoutEnvelope = siteJsSource.replace(fixturesMarker, () => JSON.stringify(tryFixtures));
+const wfFixturesMarker = '/*__WORKFLOW_PROOF_FIXTURES__*/ {}';
+if (!siteJsSource.includes(wfFixturesMarker)) {
+  throw new Error('site/site.js is missing the /*__WORKFLOW_PROOF_FIXTURES__*/ {} placeholder.');
+}
+const siteJsWithoutEnvelope = siteJsSource
+  .replace(fixturesMarker, () => JSON.stringify(tryFixtures))
+  .replace(wfFixturesMarker, () => JSON.stringify(workflowProofFixtures));
 const siteJsBundled = `${read('../docs/prototypes/cli-envelope.js')}\n;\n${siteJsWithoutEnvelope}`;
 addStaticText('/assets/site.js', 'text/javascript', minifyJs(siteJsBundled, 'site.js'), assetUrls);
 addStaticText('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'), assetUrls);
@@ -607,9 +607,6 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '', 
       .replaceAll('{{try_init_diff}}', () => tryInitDiffHtml)
       .replaceAll('{{try_init_json_pill}}', () => tryInitJsonPillHtml)
       .replaceAll('{{try_init_json}}', () => tryInitJsonHtml);
-  }
-  if (id === 'workflow') {
-    mainHtml = mainHtml.replaceAll('{{workflow_init_proof_json}}', () => workflowInitProofJsonHtml);
   }
   const jsonld = buildRouteJsonLd(path, title, description, mainHtml);
   const scripts = interactive ? '\n  <script defer src="/assets/site.js"></script>' : '';
@@ -769,7 +766,6 @@ writeStandalonePrototypes({
   tryInitDiffHtml,
   tryInitJsonPillHtml,
   tryInitJsonHtml,
-  workflowInitProofJsonHtml,
   escapeHtmlAttr,
   expandDocsLinks
 });

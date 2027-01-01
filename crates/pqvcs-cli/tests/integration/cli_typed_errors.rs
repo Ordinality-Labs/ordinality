@@ -177,19 +177,7 @@ fn cli_validation_errors_emit_invalid_usage_hint_and_json_kind() {
     // Commands that validate in both text and --json modes:
     // (human_args, json_args, json_command, expected_msg)
     let cases: &[(&[&str], &[&str], &str, &str)] = &[
-        // 1. ord op abandon (missing selector, conflicting selectors, empty range, non-prefix range)
-        (
-            &["op", "abandon"],
-            &["op", "abandon", "--json"],
-            "op abandon",
-            "specify an operation range, --before <DATE>, or --keep <COUNT>",
-        ),
-        (
-            &["op", "abandon", "--keep", "1", "--before", "1d"],
-            &["op", "abandon", "--keep", "1", "--before", "1d", "--json"],
-            "op abandon",
-            "specify only one of RANGE, --before <DATE>, or --keep <COUNT>",
-        ),
+        // 1. ord op abandon (empty range, non-prefix range; missing/conflicting selectors are enforced by clap)
         (
             &["op", "abandon", ""],
             &["op", "abandon", "", "--json"],

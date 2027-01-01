@@ -1,6 +1,8 @@
 const byId = id => document.getElementById(id);
 // Populated at build time by site/build.mjs from site/try-fixtures.generated.json.
 const cliFixtures = /*__TRY_CLI_FIXTURES__*/ {};
+// Populated at build time by site/build.mjs from site/workflow-proof-fixtures.generated.json.
+const workflowProofFixtures = /*__WORKFLOW_PROOF_FIXTURES__*/ {};
 
 function selector(container, select) {
   const group = document.querySelector(container);
@@ -239,54 +241,18 @@ if (byId('workflow-sandbox')) {
 
   const proofProfiles = {
     composite: {
-      label: 'ML-DSA-87 + ECDSA P-384',
-      id: 'composite-mldsa87-p384'
+      label: 'ML-DSA-87 + ECDSA P-384'
     },
     strict: {
-      label: 'ML-DSA-87 (Strict)',
-      id: 'mldsa87-strict'
+      label: 'ML-DSA-87 (Strict)'
     }
   };
+  const PENDING_PROOF_JSON_TEXT =
+    'Pending offline verification — click "Verify change.ocp" to inspect the ordinality.cli.v1 JSON envelope.';
 
-  function buildProofEnvelope() {
-    const envelope = window.OrdCliEnvelope || globalThis.OrdCliEnvelope;
-    if (proofMode === 'tamper') {
-      return envelope.buildProofVerify(
-        {
-          accepted: false,
-          code: 'ERR_PCC_DIGEST_MISMATCH',
-          field: 'proposal.tree_digest',
-          path: 'charts/Sales.tsx',
-          next_action: 'supply-matching-bytes',
-          evaluation_time: 1797868330
-        },
-        { pretty: true }
-      );
-    }
-    if (proofMode === 'scope') {
-      return envelope.buildProofVerify(
-        {
-          accepted: false,
-          code: 'ERR_ACW_SCOPE',
-          field: 'warrant.scope',
-          path: 'toolbar/Export.tsx',
-          expected_scope: ['charts/**'],
-          next_action: 'narrow-change-or-reissue',
-          evaluation_time: 1797868330
-        },
-        { pretty: true }
-      );
-    }
-    return envelope.buildProofVerify(
-      {
-        accepted: true,
-        code: 'OK',
-        proof_digest: 'sha384:4c8b19f2e10a77d4910e22b38c1a5f90',
-        capsule_digest: 'sha384:7a91c4e0b82d33e2801f55a91d2c7e04',
-        evaluation_time: 1797868330
-      },
-      { pretty: true }
-    );
+  function getProofEnvelope() {
+    const profileSet = workflowProofFixtures[proofProfile] || workflowProofFixtures.composite;
+    return profileSet?.[proofMode] || null;
   }
 
   function renderProofCard() {
@@ -330,7 +296,12 @@ if (byId('workflow-sandbox')) {
       }
     }
     if (proofJson) {
-      proofJson.textContent = buildProofEnvelope();
+      if (proofMode === 'valid' && !proofVerified) {
+        proofJson.textContent = PENDING_PROOF_JSON_TEXT;
+      } else {
+        const envelope = getProofEnvelope();
+        proofJson.textContent = envelope ? JSON.stringify(envelope, null, 2) : PENDING_PROOF_JSON_TEXT;
+      }
     }
     const verifiedValid = proofVerified && proofMode === 'valid';
     for (const btn of verifyProofBtns) {

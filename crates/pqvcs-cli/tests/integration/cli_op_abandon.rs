@@ -321,3 +321,116 @@ fn op_abandon_blocks_active_stash_and_refuses_agent_environment() {
     );
     let _ = Path::new(".");
 }
+
+#[test]
+fn op_abandon_clap_enforces_required_mutually_exclusive_selector() {
+    let ord = OrdHarness::shared("op-abandon-selector-clap");
+    ok(ord.run_in_process(["init", "--no-git"]), "init");
+
+    // Missing selector fails in clap with a required-argument usage error.
+    let missing = ord.run_in_process(["op", "abandon"]);
+    assert_ne!(missing.status.code(), Some(0));
+    let missing_err = stderr(&missing);
+    assert!(
+        missing_err.contains("required arguments were not provided")
+            || missing_err.contains("<RANGE|--before <DATE>|--keep <COUNT>>"),
+        "expected clap required selector error, got: {missing_err}"
+    );
+
+    // Multiple selectors fail in clap with a conflict error.
+    let conflict = ord.run_in_process(["op", "abandon", "--before", "30d", "--keep", "10"]);
+    assert_ne!(conflict.status.code(), Some(0));
+    let conflict_err = stderr(&conflict);
+    assert!(
+        conflict_err.contains("cannot be used with"),
+        "expected clap mutual-exclusion error, got: {conflict_err}"
+    );
+
+    // `--help` documents selector requirements and mutual exclusion directly from clap.
+    let help = ok(
+        ord.run_in_process(["op", "abandon", "--help"]),
+        "op abandon --help",
+    );
+    assert!(
+        help.contains("<RANGE|--before <DATE>|--keep <COUNT>>"),
+        "expected selector group in help usage, got:\n{help}"
+    );
+}
+
+#[test]
+fn op_abandon_dry_run_surfaces_structured_blockers_in_text_and_json() {
+    let ord = OrdHarness::shared("op-abandon-dry-run-blockers");
+    ok(ord.run_in_process(["init", "--no-git"]), "init");
+    write_and_save(&ord, "base.txt", b"base\n", "base save");
+    fs::write(ord.work().join("base.txt"), b"stashed edit\n").unwrap();
+    ok(
+        ord.run_in_process(["stash", "push", "-m", "wip"]),
+        "stash push",
+    );
+    write_and_save(&ord, "other.txt", b"other\n", "other save");
+    // Leave an unsaved working-copy edit to trigger a blocking orphan as well.
+    fs::write(ord.work().join("unsaved.txt"), b"uncommitted\n").unwrap();
+
+    let oplog_path = ord.work().join(".ord").join("oplog");
+    let oplog_before = fs::read(&oplog_path).unwrap();
+
+    // Text dry-run lists blockers and recovery steps with selector-bearing hints.
+    let dry_text = ok(
+        ord.run_in_process(["op", "abandon", "--keep", "1", "--dry-run"]),
+        "op abandon --dry-run text",
+    );
+    assert!(
+        dry_text.contains("dry-run:"),
+        "expected dry-run header: {dry_text}"
+    );
+    assert!(
+        dry_text.contains("[active stash]"),
+        "expected active stash blocker in dry-run text: {dry_text}"
+    );
+    assert!(
+        dry_text.contains("ord stash pop") && dry_text.contains("ord stash drop"),
+        "expected stash recovery command in dry-run text: {dry_text}"
+    );
+    assert!(
+        dry_text.contains("[unsaved files]"),
+        "expected unsaved files orphan blocker in dry-run text: {dry_text}"
+    );
+    assert!(
+        dry_text.contains("ord op abandon <RANGE>"),
+        "expected selector placeholder in dry-run text hint: {dry_text}"
+    );
+
+    // JSON dry-run preserves `guard_blocked` and emits structured blocker arrays.
+    let dry_json = ok(
+        ord.run_in_process(["op", "abandon", "--keep", "1", "--dry-run", "--json"]),
+        "op abandon --dry-run json",
+    );
+    assert!(
+        dry_json.contains("\"guard_blocked\":true"),
+        "expected guard_blocked:true in json: {dry_json}"
+    );
+    assert!(
+        dry_json.contains("\"blocking_agent_runs\":["),
+        "expected blocking_agent_runs array in json: {dry_json}"
+    );
+    assert!(
+        dry_json.contains("\"blocking_stashes\":[{\"class\":\"active_stash\""),
+        "expected structured blocking_stashes in json: {dry_json}"
+    );
+    assert!(
+        dry_json.contains("\"recovery_command\":\"ord stash drop\""),
+        "expected stash recovery_command in json: {dry_json}"
+    );
+    assert!(
+        dry_json.contains("\"blocking_orphans\":[")
+            && dry_json.contains("\"class\":\"unsaved_files\""),
+        "expected structured blocking_orphans in json: {dry_json}"
+    );
+
+    // Dry-run must remain strictly read-only and leave .ord/oplog untouched.
+    assert_eq!(
+        fs::read(&oplog_path).unwrap(),
+        oplog_before,
+        "dry-run with blockers must not mutate .ord/oplog"
+    );
+}

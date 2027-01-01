@@ -163,19 +163,16 @@ def audit_standalone_prototypes(site_dir: Path, repo_root: Path = REPO_ROOT) -> 
                         )
                 proof_json_raw = _extract_element_text_by_id(committed_text, "wf-proof-json")
                 if not proof_json_raw:
-                    errors.append("docs/prototypes/HowItWorks.html: missing initial #wf-proof-json payload")
+                    errors.append("docs/prototypes/HowItWorks.html: missing initial #wf-proof-json placeholder")
                 else:
-                    try:
-                        proof_payload = json.loads(proof_json_raw)
-                    except json.JSONDecodeError as exc:
+                    if "Pending offline verification" not in proof_json_raw:
                         errors.append(
-                            f"docs/prototypes/HowItWorks.html: invalid JSON in #wf-proof-json: {exc}"
+                            "docs/prototypes/HowItWorks.html: initial #wf-proof-json must show pending placeholder"
                         )
-                    else:
-                        errors.extend(
-                            _validate_cli_v1_envelope(
-                                proof_payload, "docs/prototypes/HowItWorks.html#wf-proof-json"
-                            )
+                    compact = re.sub(r"\s+", "", proof_json_raw)
+                    if '"ok":true' in compact or '"accepted":true' in compact:
+                        errors.append(
+                            "docs/prototypes/HowItWorks.html: initial #wf-proof-json must not pre-render accepted verification JSON"
                         )
     return errors
 

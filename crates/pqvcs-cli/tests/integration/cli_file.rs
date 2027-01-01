@@ -415,59 +415,56 @@ fn list_and_search_work_across_revisions_skip_binaries_and_respect_c_and_r() {
 }
 
 #[test]
-fn streaming_save_restore_show_and_search_preserve_chunked_files_and_json() {
-    let ord = OrdHarness::shared("streaming-chunked");
-    let init = ord.run_in_process(["init", "--no-git"]);
-    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
-
-    // >1 MiB binary and text files just above CHUNK_THRESHOLD (multi-chunk without 70k short lines).
+fn streaming_save_restore_and_show_preserve_chunked_binary_file() {
+    let ord = OrdHarness::shared("streaming-chunked-bin");
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
     let mut bin_bytes = vec![0x5Au8; (1 << 20) + 4096];
-    bin_bytes[0] = 0;
-    bin_bytes[42] = 0xAA;
-    *bin_bytes.last_mut().unwrap() = 0xEE;
-
-    let regular_line = [b"regular-text-line-".as_slice(), &[b'a'; 1005], b"\n"].concat();
-    let mut text_bytes = regular_line.repeat(1024);
-    text_bytes.extend_from_slice(b"needle-across-chunk-boundary\r\n");
-    text_bytes.extend_from_slice(&regular_line.repeat(5));
-    assert!(text_bytes.len() > (1 << 20));
-
+    (bin_bytes[0], bin_bytes[42], *bin_bytes.last_mut().unwrap()) = (0, 0xAA, 0xEE);
     let bin_path = ord.work().join("large.bin");
-    let text_path = ord.work().join("large.txt");
     fs::write(&bin_path, &bin_bytes).unwrap();
-    fs::write(&text_path, &text_bytes).unwrap();
-
-    let save = ord.run_in_process([
-        "save",
-        "--include",
-        "large.bin",
-        "large.txt",
-        "-m",
-        "add chunked files",
-    ]);
+    let save = ord.run_in_process(["save", "--include", "large.bin", "-m", "add chunked binary"]);
     assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
-
-    // Remove and restore both chunked files.
     fs::remove_file(&bin_path).unwrap();
-    fs::remove_file(&text_path).unwrap();
-    let restore = ord.run_in_process(["restore", "large.bin", "large.txt"]);
+    let restore = ord.run_in_process(["restore", "large.bin"]);
     assert_eq!(restore.status.code(), Some(0), "{}", stderr(&restore));
     assert_eq!(fs::read(&bin_path).unwrap(), bin_bytes);
-    assert_eq!(fs::read(&text_path).unwrap(), text_bytes);
-
-    // `ord file show` streams exact raw bytes of the chunked binary file.
     let show = ord.run_in_process(["file", "show", "large.bin"]);
     assert_eq!(show.status.code(), Some(0), "{}", stderr(&show));
     assert_eq!(show.stdout, bin_bytes);
+    let search = ord.run_in_process(["file", "search", "-F", "ZZZZ"]);
+    assert_eq!(search.status.code(), Some(0), "{}", stderr(&search));
+    assert!(stdout(&search).is_empty(), "{}", stdout(&search));
+}
 
-    // `ord file search` skips the chunked binary file and matches across chunks in text + JSON.
+#[test]
+fn streaming_save_restore_and_search_preserve_chunked_text_file_and_json() {
+    let ord = OrdHarness::shared("streaming-chunked-text");
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
+    let regular_line = [b"regular-text-line-".as_slice(), &[b'a'; 16_365], b"\n"].concat();
+    let mut text_bytes = regular_line.repeat(64);
+    text_bytes.extend_from_slice(b"needle-across-chunk-boundary\r\n");
+    text_bytes.extend_from_slice(&regular_line);
+    assert!(text_bytes.len() > (1 << 20));
+    let text_path = ord.work().join("large.txt");
+    fs::write(&text_path, &text_bytes).unwrap();
+    let save = ord.run_in_process(["save", "--include", "large.txt", "-m", "add chunked text"]);
+    assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
+    fs::remove_file(&text_path).unwrap();
+    let restore = ord.run_in_process(["restore", "large.txt"]);
+    assert_eq!(restore.status.code(), Some(0), "{}", stderr(&restore));
+    assert_eq!(fs::read(&text_path).unwrap(), text_bytes);
     let search = ord.run_in_process(["file", "search", "-F", "needle-across-chunk-boundary"]);
     assert_eq!(search.status.code(), Some(0), "{}", stderr(&search));
     assert_eq!(
         stdout(&search),
-        "large.txt:1025:needle-across-chunk-boundary\n"
+        "large.txt:65:needle-across-chunk-boundary\n"
     );
-
     let search_json = ord.run_in_process([
         "file",
         "search",
@@ -481,13 +478,9 @@ fn streaming_save_restore_show_and_search_preserve_chunked_files_and_json() {
         "{}",
         stderr(&search_json)
     );
+    let expected = "\"matches\":[{\"path\":\"large.txt\",\"line_number\":65,\"line\":\"needle-across-chunk-boundary\"}]";
     let json_text = stdout(&search_json);
-    assert!(
-        json_text.contains(
-            "\"matches\":[{\"path\":\"large.txt\",\"line_number\":1025,\"line\":\"needle-across-chunk-boundary\"}]"
-        ),
-        "{json_text}"
-    );
+    assert!(json_text.contains(expected), "{json_text}");
 }
 
 #[test]

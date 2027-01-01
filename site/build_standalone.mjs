@@ -49,7 +49,6 @@ export function writeStandalonePrototypes({
   tryInitDiffHtml,
   tryInitJsonPillHtml,
   tryInitJsonHtml,
-  workflowInitProofJsonHtml,
   escapeHtmlAttr,
   expandDocsLinks
 }) {
@@ -91,9 +90,6 @@ export function writeStandalonePrototypes({
         .replaceAll('{{try_init_diff}}', () => tryInitDiffHtml)
         .replaceAll('{{try_init_json_pill}}', () => tryInitJsonPillHtml)
         .replaceAll('{{try_init_json}}', () => tryInitJsonHtml);
-    }
-    if (id === 'workflow') {
-      mainHtml = mainHtml.replaceAll('{{workflow_init_proof_json}}', () => workflowInitProofJsonHtml);
     }
     mainHtml = rewriteStandaloneLinks(mainHtml, { origin, docs, repo });
 
