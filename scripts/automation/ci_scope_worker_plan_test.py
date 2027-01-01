@@ -347,10 +347,11 @@ class CiScopeWorkerPlanMixin:
         expected_ci_only_paths = sorted(
             p
             for p in tracked_non_crate
-            if graph._matches_any(p, graph.NON_SECONDARY_CI_CONFIG_PATTERNS)
+            if graph._matches_any(p, graph.LOCAL_CI_ONLY_RUST_PATTERNS)
             and not graph._matches_any(p, graph.WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS)
         )
-        self.assertEqual(len(expected_ci_only_paths), 35)
+        self.assertEqual(len(expected_ci_only_paths), 36)
+        self.assertIn(graph.CHECK_WORKFLOW_PATH, expected_ci_only_paths)
 
         actual_local_rust_false_ci_paths: list[str] = []
         for path, scoped in tracked_scopes.items():
@@ -362,10 +363,25 @@ class CiScopeWorkerPlanMixin:
             sorted(actual_local_rust_false_ci_paths),
             expected_ci_only_paths,
             "Tracked CI-only paths with rust=true and local_rust=false in scripts/ci-scope.sh "
-            "must match NON_SECONDARY_CI_CONFIG_PATTERNS minus WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS",
+            "must match LOCAL_CI_ONLY_RUST_PATTERNS minus WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS",
         )
 
-        # Verify standalone and mixed classification for all 24 CI-only files and .gitattributes.
+        check_wf_out = self.run_classify_stdin(
+            f"{graph.CHECK_WORKFLOW_PATH}\n", mode="check", include_metadata=True
+        )
+        self.assertEqual(
+            (
+                check_wf_out["rust"],
+                check_wf_out["local_rust"],
+                check_wf_out["local_rust_workspace"],
+                check_wf_out["actions"],
+                check_wf_out["action_pins"],
+                check_wf_out["automation"],
+            ),
+            ("true", "false", "false", "true", "true", "true"),
+        )
+
+        # Verify standalone and mixed classification for all CI-only files and .gitattributes.
         gitattr_out = self.run_classify_stdin(".gitattributes\n", mode="check", include_metadata=True, use_subprocess=True)
         self.assertEqual(
             (gitattr_out["rust"], gitattr_out["local_rust"], gitattr_out["local_rust_workspace"]),
@@ -393,7 +409,6 @@ class CiScopeWorkerPlanMixin:
             "clippy.toml\n",
             "scripts/check.sh\n",
             "scripts/check.ps1\n",
-            ".github/workflows/check.yml\n",
             "__unlisted_local_rust_sentinel__/file.txt\n",
             "",
         ):
