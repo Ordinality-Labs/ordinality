@@ -49,10 +49,11 @@ fn can_read_through_cache_tracks_budget_and_skips_oversized_objects() {
     assert!(overlay.read_cache.borrow().total_bytes <= READ_CACHE_MAX_TOTAL_BYTES);
 
     // Once budget is exhausted, an uncached backing object returns false,
-    // while already-cached or in-memory staged objects still return true.
+    // while already-cached (most recently inserted under LRU) or in-memory
+    // staged objects still return true.
     let extra_backing = backing.put(&encoded_blob(b"after-budget")).unwrap();
     assert!(!overlay.can_read_through_cache(&extra_backing));
-    assert!(overlay.can_read_through_cache(&cached_ids[0]));
+    assert!(overlay.can_read_through_cache(cached_ids.last().unwrap()));
 
     let staged_id = overlay.put(&encoded_blob(b"in-memory-staged")).unwrap();
     assert!(overlay.can_read_through_cache(&staged_id));
