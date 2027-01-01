@@ -371,18 +371,16 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         CliError::InteractiveRequired { message, hint } => {
             CliDiagnostic::with_hint(message.clone(), hint.clone())
         }
-        CliError::Tag(msg) => {
-            CliDiagnostic::with_hint(msg.clone(), "run 'ord tag list' to inspect existing tags")
+        CliError::EntityNotFound { kind, name, suggestion } => {
+            helpers::format_entity_not_found_diagnostic(*kind, name, suggestion.as_deref())
         }
+        CliError::Tag(msg) => CliDiagnostic::with_hint(msg.clone(), "run 'ord tag list' to inspect existing tags"),
         CliError::Workspace(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "run 'ord workspace list' to inspect workspaces tracked in this repository",
         ),
         CliError::StaleWorkspace { workspace } => CliDiagnostic::with_hint(
-            format!(
-                "workspace '{}' working copy is stale",
-                escape(workspace.as_bytes())
-            ),
+            format!("workspace '{}' working copy is stale", escape(workspace.as_bytes())),
             "run 'ord workspace update-stale' to update this working copy to its current revision",
         ),
         CliError::WorkspaceForgotten(workspace) => CliDiagnostic::with_hint(

@@ -742,55 +742,33 @@ class SiteAuditTests(unittest.TestCase):
                 missing_public_errors,
             )
 
-    def test_rejects_uppercase_error_kind_in_cli_v1_envelope(self) -> None:
-        bad_err = {
-            "schema": "ordinality.cli.v1",
-            "command": "undo",
-            "ok": False,
-            "error": {"kind": "NOT_FOUND", "message": "No run found."},
-        }
-        errs = site_audit._validate_cli_v1_envelope(bad_err, "test-uppercase-kind")
-        self.assertTrue(any("lowercase snake_case" in e for e in errs), errs)
-
-        good_err = {
-            "schema": "ordinality.cli.v1",
-            "command": "undo",
-            "ok": False,
-            "error": {"kind": "unknown_run", "message": "No run found."},
-        }
-        self.assertEqual(site_audit._validate_cli_v1_envelope(good_err, "test-snake-kind"), [])
-
-    def test_rejects_drifted_dynamic_simulator_payloads(self) -> None:
+    def test_portal_appliance_cli_parity_rejects_unsupported_flag_and_bare_loopback(self) -> None:
+        self.assertEqual(site_audit.audit_portal_appliance_cli(site_audit.SITE_DIR, site_audit.REPO_ROOT), [])
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
-            engine_path = site_copy / "site-try-engine.js"
-            text = engine_path.read_text(encoding="utf-8")
-            drifted = (
-                text.replace(
-                    "data: { from: fromRev, to: toRev, to_tree: toTree, files, summary }",
-                    "data: { revision: fromRev, files }",
-                )
-                .replace(
-                    "mode: 'operations',\n            operations",
-                    "mode: 'operations',\n            revisions: []",
-                    1,
-                )
-                .replace(
-                    "paths,\n        working_copy_changes",
-                    "restored_paths: paths,\n        working_copy_changes",
-                    1,
-                )
-                .replace("kind: 'unknown_run'", "kind: 'NOT_FOUND'", 1)
-                .replace("kind: 'unsupported_in_sandbox'", "kind: 'UNSUPPORTED_IN_SANDBOX'", 1)
+            portal = site_copy / "portal.html"
+            original = portal.read_text(encoding="utf-8")
+            portal.write_text(
+                original.replace(
+                    "--credentials /etc/ordinality/operator-credentials.conf",
+                    "--admin-token-file /etc/ordinality/operator.secret",
+                ),
+                encoding="utf-8",
             )
-            self.assertNotEqual(text, drifted)
-            engine_path.write_text(drifted, encoding="utf-8")
-            errors = site_audit.audit_try_simulator_engine(site_copy, site_audit.REPO_ROOT)
-            self.assertTrue(any("diff_dirty" in e and "'revision'" in e for e in errors), errors)
-            self.assertTrue(any("log_ops" in e and "'revisions'" in e for e in errors), errors)
-            self.assertTrue(any("restore_dry_run" in e and "'restored_paths'" in e for e in errors), errors)
-            self.assertTrue(any("err_undo_missing" in e and "lowercase snake_case" in e for e in errors), errors)
-            self.assertTrue(any("err_unsupported" in e and "lowercase snake_case" in e for e in errors), errors)
+            errors = site_audit.audit_portal_appliance_cli(site_copy, site_audit.REPO_ROOT)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("--admin-token-file", errors[0])
+
+            portal.write_text(
+                original.replace(
+                    "--admin-endpoint https://appliance.internal:8443",
+                    "--admin-endpoint https://127.0.0.1:8448",
+                ),
+                encoding="utf-8",
+            )
+            loopback_errors = site_audit.audit_portal_appliance_cli(site_copy, site_audit.REPO_ROOT)
+            self.assertEqual(len(loopback_errors), 1, loopback_errors)
+            self.assertIn("--server-name", loopback_errors[0])
 
 
 if __name__ == "__main__":

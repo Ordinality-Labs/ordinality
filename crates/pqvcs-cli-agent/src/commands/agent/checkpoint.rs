@@ -52,6 +52,10 @@ const MAX_OBJECT_ID_BYTES: usize = 128;
 pub enum AgentCheckpointCommand {
     /// List recorded checkpoints for an agent run.
     List(AgentCheckpointListArgs),
+    /// Inspect metadata and optional diff for a single checkpoint.
+    Show(Box<AgentCheckpointShowArgs>),
+    /// Show unified diffs or file stats between checkpoints or current run state.
+    Diff(Box<AgentCheckpointDiffArgs>),
 }
 
 /// Arguments of `ord agent checkpoint list`.
@@ -61,10 +65,38 @@ pub struct AgentCheckpointListArgs {
     pub run: Option<String>,
 }
 
+/// Arguments of `ord agent checkpoint show`.
+#[derive(Debug)]
+pub struct AgentCheckpointShowArgs {
+    /// Name of the checkpoint to inspect.
+    pub name: String,
+    /// The agent run to inspect (a Run_ID hex prefix; defaults to the active agent run).
+    pub run: Option<String>,
+    /// Show per-file change kinds and line counts from the previous checkpoint or run start.
+    pub stat: bool,
+    /// Show unified patch diffs from the previous checkpoint or run start.
+    pub patch: bool,
+}
+
+/// Arguments of `ord agent checkpoint diff`.
+#[derive(Debug)]
+pub struct AgentCheckpointDiffArgs {
+    /// Starting checkpoint name.
+    pub from: String,
+    /// Ending checkpoint name (defaults to live working copy for active runs or run end for finished runs).
+    pub to: Option<String>,
+    /// The agent run to inspect (a Run_ID hex prefix; defaults to the active agent run).
+    pub run: Option<String>,
+    /// Show per-file change kinds and line counts instead of unified hunks.
+    pub stat: bool,
+    /// Limit diff output to these file or directory paths.
+    pub paths: Vec<PathBuf>,
+}
+
 /// Arguments of `ord agent checkpoint`.
 #[derive(Debug)]
 pub struct AgentCheckpointArgs {
-    /// Optional subcommand (`list`).
+    /// Optional subcommand (`list`, `show`, `diff`).
     pub subcommand: Option<AgentCheckpointCommand>,
     /// Name of the checkpoint to record for the active agent run.
     pub name: Option<String>,
@@ -328,13 +360,101 @@ fn take_bytes<'a>(rest: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
     Some(head)
 }
 
-/// Dispatches `ord agent checkpoint <name>` and `ord agent checkpoint list`.
+/// Returns `true` when `name` collides with a built-in `ord agent checkpoint` subcommand.
+pub(super) fn is_reserved_checkpoint_name(name: &str) -> bool {
+    matches!(name, "list" | "show" | "diff")
+}
+
+/// Validates a user-supplied checkpoint name when creating a new checkpoint.
+pub(super) fn validate_new_checkpoint_name(name: &str) -> Result<(), CliError> {
+    validate_checkpoint_name(name)?;
+    if is_reserved_checkpoint_name(name) {
+        return Err(CliError::BadAgentArgs(
+            "checkpoint name cannot be a reserved subcommand ('list', 'show', or 'diff')",
+        ));
+    }
+    Ok(())
+}
+
+/// Verified checkpoint entry and its corresponding operation inside an agent run.
+pub(super) struct ResolvedCheckpoint<'a> {
+    pub index: usize,
+    pub entry: CheckpointEntry,
+    pub op: &'a IndexedOp,
+}
+
+/// Looks up and verifies a named checkpoint inside `start..=end` of `target_run`.
+///
+/// Confirms that the checkpoint exists in `checkpoints`, that its `op_id`
+/// resolves in `idx` within `[start.position, end.position]` for `target_run`,
+/// and that `op.output_view == entry.view_id`.
+pub(super) fn resolve_verified_checkpoint<'a>(
+    checkpoints: &[CheckpointEntry],
+    name: &str,
+    idx: &'a OpIndex,
+    start: &IndexedOp,
+    end: &IndexedOp,
+    target_run: &[u8; 16],
+    run_hex: &str,
+) -> Result<ResolvedCheckpoint<'a>, CliError> {
+    let (index, entry) = checkpoints
+        .iter()
+        .enumerate()
+        .find(|(_, cp)| cp.name == name)
+        .ok_or_else(|| {
+            CliError::InvalidUsage(format!(
+                "unknown checkpoint '{}' for agent run {}",
+                escape(name.as_bytes()),
+                run_hex.get(..8).unwrap_or(run_hex)
+            ))
+        })?;
+
+    let target_op = idx
+        .by_id(&entry.op_id)
+        .ok_or_else(|| CliError::UnknownOperation(entry.op_id.render()))?;
+
+    let in_run_bounds = target_op.position >= start.position
+        && target_op.position <= end.position
+        && target_op.run.as_deref() == Some(target_run.as_slice());
+    if !in_run_bounds {
+        return Err(CliError::AgentRunBoundary(format!(
+            "checkpoint '{}' references operation {} outside agent run {}",
+            escape(name.as_bytes()),
+            id_prefix(&entry.op_id),
+            run_hex.get(..8).unwrap_or(run_hex)
+        )));
+    }
+    if target_op.output_view != entry.view_id {
+        return Err(CliError::InvalidUsage(format!(
+            "checkpoint '{}' view does not match recorded operation {}",
+            escape(name.as_bytes()),
+            id_prefix(&entry.op_id)
+        )));
+    }
+
+    Ok(ResolvedCheckpoint {
+        index,
+        entry: entry.clone(),
+        op: target_op,
+    })
+}
+
+/// Dispatches `ord agent checkpoint <name>`, `list`, `show`, and `diff`.
 pub(super) fn agent_checkpoint(
     args: &AgentCheckpointArgs,
     ctx: &RunContext,
 ) -> Result<(), CliError> {
-    if let Some(AgentCheckpointCommand::List(list_args)) = &args.subcommand {
-        return agent_checkpoint_list(list_args, ctx);
+    match &args.subcommand {
+        Some(AgentCheckpointCommand::List(list_args)) => {
+            return agent_checkpoint_list(list_args, ctx)
+        }
+        Some(AgentCheckpointCommand::Show(show_args)) => {
+            return inspect::agent_checkpoint_show(show_args, ctx);
+        }
+        Some(AgentCheckpointCommand::Diff(diff_args)) => {
+            return inspect::agent_checkpoint_diff(diff_args, ctx);
+        }
+        None => {}
     }
     let name = args
         .name
@@ -346,7 +466,7 @@ pub(super) fn agent_checkpoint(
 /// Creates a named checkpoint inside the active agent run.
 fn create_checkpoint(name: &str, message: Option<&str>, ctx: &RunContext) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
-    validate_checkpoint_name(name)?;
+    validate_new_checkpoint_name(name)?;
     validate_checkpoint_message(message)?;
 
     if !ctx.in_agent_run() {
@@ -641,3 +761,4 @@ pub(super) fn format_timeline_checkpoint_suffix(
 mod tests;
 
 mod cli_args;
+mod inspect;

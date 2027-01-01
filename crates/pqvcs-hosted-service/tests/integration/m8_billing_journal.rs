@@ -4,11 +4,13 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pqvcs_hosted_service::billing::{
     compute_stripe_signature, BillingConfig, BillingError, BillingService, PilotTrialRequest,
-    PortalAuthRequest, StripeCheckoutParams, StripeClient, WebhookOutcome,
+    PortalAuthRequest, PortalAuthResult, PortalEmailSender, StripeCheckoutParams, StripeClient,
+    WebhookOutcome,
 };
 use pqvcs_hosted_service::license::current_time_ms;
 use pqvcs_kernel::crypto::{KeyPair, Profile};
@@ -40,6 +42,58 @@ impl StripeClient for MockStripeClient {
             "https://billing.stripe.com/p/session/{customer_id}"
         ))
     }
+}
+
+#[derive(Default)]
+struct RecordingEmailSender {
+    codes: Mutex<Vec<String>>,
+}
+
+impl RecordingEmailSender {
+    fn take_last_code(&self) -> String {
+        self.codes
+            .lock()
+            .unwrap()
+            .pop()
+            .expect("expected portal verification code email")
+    }
+}
+
+impl PortalEmailSender for RecordingEmailSender {
+    fn send_portal_challenge(
+        &self,
+        _to_email: &str,
+        _tenant_id_hex: &str,
+        verification_code: &str,
+        _expires_in_secs: u64,
+    ) -> Result<(), BillingError> {
+        self.codes
+            .lock()
+            .unwrap()
+            .push(verification_code.to_owned());
+        Ok(())
+    }
+}
+
+fn auth_portal(
+    svc: &BillingService<MockStripeClient>,
+    emails: &RecordingEmailSender,
+    email: &str,
+    tenant_id_hex: &str,
+    now_secs: u64,
+) -> PortalAuthResult {
+    svc.request_portal_challenge(email, tenant_id_hex, now_secs)
+        .expect("request challenge");
+    let code = emails.take_last_code();
+    svc.authenticate_portal_owner(
+        PortalAuthRequest {
+            email: email.to_owned(),
+            tenant_id_hex: tenant_id_hex.to_owned(),
+            challenge_code: code,
+        },
+        now_secs,
+    )
+    .expect("auth")
 }
 
 fn ml_dsa_keypair() -> KeyPair {
@@ -258,6 +312,7 @@ fn failed_disk_write_does_not_mutate_in_memory_state() {
             PortalAuthRequest {
                 email: "ops@acme.example".to_owned(),
                 tenant_id_hex: TENANT_1.to_owned(),
+                challenge_code: "00000000000000000000000000000000".to_owned(),
             },
             now_secs,
         ),
@@ -268,6 +323,7 @@ fn failed_disk_write_does_not_mutate_in_memory_state() {
             PortalAuthRequest {
                 email: "lead@beta.example".to_owned(),
                 tenant_id_hex: TENANT_2.to_owned(),
+                challenge_code: "00000000000000000000000000000000".to_owned(),
             },
             now_secs,
         ),
@@ -409,8 +465,14 @@ fn restart_recovery_from_snapshot_only_journal_only_and_truncated_tail() {
     drop(svc);
 
     // 1. Journal-only recovery.
-    let svc_journal =
-        BillingService::new(cfg.clone(), ml_dsa_keypair(), MockStripeClient).expect("reopen");
+    let emails_journal = Arc::new(RecordingEmailSender::default());
+    let svc_journal = BillingService::with_email_sender(
+        cfg.clone(),
+        ml_dsa_keypair(),
+        MockStripeClient,
+        Arc::clone(&emails_journal) as Arc<dyn PortalEmailSender>,
+    )
+    .expect("reopen");
     assert!(matches!(
         svc_journal.issue_pilot_license(
             PilotTrialRequest {
@@ -433,15 +495,13 @@ fn restart_recovery_from_snapshot_only_journal_only_and_truncated_tail() {
             license_id: team_lic.license_id,
         }
     );
-    let auth1 = svc_journal
-        .authenticate_portal_owner(
-            PortalAuthRequest {
-                email: "pilot@acme.example".to_owned(),
-                tenant_id_hex: TENANT_1.to_owned(),
-            },
-            now_secs,
-        )
-        .expect("auth tenant 1");
+    let auth1 = auth_portal(
+        &svc_journal,
+        &emails_journal,
+        "pilot@acme.example",
+        TENANT_1,
+        now_secs,
+    );
     let list1 = svc_journal
         .list_portal_licenses(&auth1.access_token, now_secs)
         .expect("list tenant 1");
@@ -467,17 +527,21 @@ fn restart_recovery_from_snapshot_only_journal_only_and_truncated_tail() {
     drop(svc_compact);
 
     let _ = fs::remove_file(&jpath);
-    let svc_snap =
-        BillingService::new(cfg.clone(), ml_dsa_keypair(), MockStripeClient).expect("open snap");
-    let auth2 = svc_snap
-        .authenticate_portal_owner(
-            PortalAuthRequest {
-                email: "team@beta.example".to_owned(),
-                tenant_id_hex: TENANT_2.to_owned(),
-            },
-            now_secs,
-        )
-        .expect("auth tenant 2 from snapshot");
+    let emails_snap = Arc::new(RecordingEmailSender::default());
+    let svc_snap = BillingService::with_email_sender(
+        cfg.clone(),
+        ml_dsa_keypair(),
+        MockStripeClient,
+        Arc::clone(&emails_snap) as Arc<dyn PortalEmailSender>,
+    )
+    .expect("open snap");
+    let auth2 = auth_portal(
+        &svc_snap,
+        &emails_snap,
+        "team@beta.example",
+        TENANT_2,
+        now_secs,
+    );
     assert_eq!(
         svc_snap
             .list_portal_licenses(&auth2.access_token, now_secs)

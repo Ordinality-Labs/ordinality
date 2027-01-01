@@ -171,6 +171,8 @@ class MiniElement {
     }
   }
 
+  appendChild(node) { this.append(node); return node; }
+
   addEventListener(type, fn) {
     if (!this.listeners.has(type)) this.listeners.set(type, []);
     this.listeners.get(type).push(fn);
