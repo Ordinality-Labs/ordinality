@@ -5,11 +5,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use pqvcs_cli_runtime::trust::{
+use crate::trust::{
     parse_key_id, ScopeStore, TrustEntry, TrustScope, TrustStore, MAX_LABEL_LEN,
     MAX_TRUST_STORE_LEN,
 };
-use pqvcs_cli_runtime::trust_manifest::{
+use crate::trust_manifest::{
     ManifestEntry, ManifestPublicKey, ManifestStatus, TrustManifest, MAX_MANIFEST_LEN,
     MAX_MANIFEST_PUBLIC_KEY_LEN,
 };
