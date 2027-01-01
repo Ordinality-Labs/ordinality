@@ -434,7 +434,10 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         self.assertNotIn("cron: '37 6 * * 1'", text)
         self.assertNotIn("MAX_RUNS: ${{ inputs.max_runs || '8' }}", text)
         for job_name in ("refresh", "refresh_linux", "refresh_macos"):
-            self.assertEqual(extract_job_permissions(text, job_name), {"actions: read", "contents: read"})
+            self.assertEqual(
+                extract_job_permissions(text, job_name),
+                {"actions: read", "contents: write", "pull-requests: write"},
+            )
 
     def test_macos_platform_mode_generates_manifest_and_preserves_shard_overhead(self) -> None:
         junit_dir = self.tmp_root / "macos_junits"
