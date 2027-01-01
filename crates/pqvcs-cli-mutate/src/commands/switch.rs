@@ -1,5 +1,7 @@
 //! `ord switch <target> [-c|--create] [--detach] [-r|--revision <REV>] [--carry | --discard] [-n|--dry-run] [-f|--force] [--json]`.
 
+#[cfg(all(test, target_os = "linux"))]
+mod barrier_tests;
 mod output;
 #[cfg(test)]
 mod tests;
