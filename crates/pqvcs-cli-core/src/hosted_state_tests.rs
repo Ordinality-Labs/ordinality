@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::{
+use crate::hosted_state::{
     clear_transport_credentials_path, format_utc_ms, inspect_local_hosted_state,
     parse_x509_not_after_ms, HOSTED_CREDENTIALS_FILE, HOSTED_ENROLLMENT_FILE,
     HOSTED_TRANSPORT_FILE,

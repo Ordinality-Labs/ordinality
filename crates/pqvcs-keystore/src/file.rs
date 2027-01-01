@@ -135,6 +135,8 @@ pub struct DeviceKeyDirEnvStatus {
 /// Largest key file accepted (512-byte cap with headroom over 450-byte Secret_Key_Text).
 pub const MAX_KEY_FILE_LEN: usize = 512;
 mod backup;
+#[cfg(test)]
+mod backup_tests;
 mod durability;
 mod platform;
 mod private_io;
@@ -152,7 +154,6 @@ use private_io::{
 };
 pub use private_io::{read_key_file, read_private_key_file};
 pub use rotate::RotatedKey;
-
 /// The Device_Key entry name for an algorithm binding (Requirement 7.5).
 pub fn device_entry_name(alg: SigAlgorithm) -> &'static str {
     match alg {

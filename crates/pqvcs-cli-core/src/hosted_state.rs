@@ -730,7 +730,3 @@ fn civil_from_days(days_since_epoch: u64) -> (u64, u64, u64) {
     let year = if m <= 2 { y.saturating_add(1) } else { y };
     (year, m, d)
 }
-
-#[cfg(test)]
-#[path = "hosted_state_tests.rs"]
-mod tests;

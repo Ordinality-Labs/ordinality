@@ -450,7 +450,3 @@ fn write_private_backup_atomic(dest: &Path, bytes: &[u8]) -> Result<(), KeyStore
     let _ = sync_dir(parent);
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "backup_tests.rs"]
-mod tests;
