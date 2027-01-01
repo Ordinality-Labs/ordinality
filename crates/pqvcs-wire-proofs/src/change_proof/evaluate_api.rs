@@ -28,8 +28,7 @@ pub fn evaluate_inner_impl(
     )
 }
 
-#[doc(hidden)]
-pub fn evaluate_inner_impl_with_witness(
+pub(crate) fn evaluate_inner_impl_with_witness(
     envelope: &ProofEnvelope,
     evaluation_time: Option<u64>,
     permit_explicit_human_warrant_absence: bool,

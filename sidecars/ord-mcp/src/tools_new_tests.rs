@@ -437,6 +437,27 @@ fn context_builds_expected_cli_args() {
 }
 
 #[test]
+fn agent_promote_tool_documents_drift_merge_and_forwards_force() {
+    assert_eq!(
+        invocation_args(
+            "ord_agent_promote",
+            Some(&json!({ "run": "aa11", "force": true }))
+        )
+        .unwrap(),
+        vec!["agent", "promote", "--force", "--", "aa11"]
+    );
+    let promote_tool =
+        crate::tools::find_tool("ord_agent_promote").expect("ord_agent_promote tool definition");
+    assert!(promote_tool.description.contains("3-way merging"));
+    assert!(
+        promote_tool.input_schema["properties"]["force"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("3-way drift merge")
+    );
+}
+
+#[test]
 fn undo_builds_path_filters_parent_stat_and_patch_and_validates_constraints() {
     let run_filtered = invocation_args(
         "ord_undo",
@@ -610,4 +631,51 @@ fn doctor_fix_builds_args_requires_dry_run_or_yes_and_keeps_doctor_read_only() {
             "unexpected error for {payload}: {err:?}"
         );
     }
+}
+
+#[test]
+fn file_list_search_and_annotate_validate_and_format_args() {
+    assert_eq!(
+        invocation_args(
+            "ord_file_list",
+            Some(&json!({ "revision": "@-", "paths": ["src"] }))
+        )
+        .unwrap(),
+        vec!["file", "list", "-r", "@-", "--", "src"]
+    );
+    assert_eq!(
+        invocation_args(
+            "ord_file_search",
+            Some(&json!({ "pattern": "hello", "fixed_strings": true, "ignore_case": true }))
+        )
+        .unwrap(),
+        vec!["file", "search", "-F", "-i", "--", "hello"]
+    );
+    assert!(invocation_args(
+        "ord_file_search",
+        Some(&json!({ "pattern": "x", "files_with_matches": true, "count": true }))
+    )
+    .is_err());
+
+    assert_eq!(
+        invocation_args(
+            "ord_file_annotate",
+            Some(&json!({ "path": "src/lib.rs", "lines": "1,10", "find_renames": 60 }))
+        )
+        .unwrap(),
+        vec![
+            "file",
+            "annotate",
+            "-L",
+            "1,10",
+            "--find-renames=60",
+            "--",
+            "src/lib.rs"
+        ]
+    );
+    assert!(invocation_args(
+        "ord_file_annotate",
+        Some(&json!({ "path": "a.rs", "find_renames": 101 }))
+    )
+    .is_err());
 }

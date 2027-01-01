@@ -9,7 +9,7 @@ use pqvcs_server_foundation::rec_codec::{
 };
 use pqvcs_server_proofs_change::change_proof::{
     evaluate_decoded_verified_with_object_lookup_and_times, extract_checked_object_closure_roots,
-    ProofVerdict, RefusalCode,
+    ObjectLookup, ProofVerdict, RefusalCode,
 };
 use pqvcs_server_proofs_change::offline_bundle::ChangeProofBundleIndex;
 use pqvcs_wire::hosted_enrollment::{EvidenceClass, HostedScope};
@@ -183,11 +183,12 @@ pub(super) fn prepare_proof_set_metadata(
     let additional_time = input
         .evaluation_time_ms
         .filter(|&caller_time| caller_time > now_ms);
+    let evaluation_lookup: &dyn ObjectLookup = &evaluation_objects;
     let proof_digest = match evaluate_decoded_verified_with_object_lookup_and_times(
         &bundle.envelope,
         now_ms,
         additional_time,
-        &evaluation_objects,
+        evaluation_lookup,
         trust_anchors,
     ) {
         ProofVerdict::Accepted(accepted) => accepted.digests.change_proof_envelope,

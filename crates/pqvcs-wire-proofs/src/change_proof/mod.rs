@@ -75,8 +75,7 @@ pub(crate) use evaluate_api::evaluate_decoded_with_object_lookup;
 pub use evaluate_api::{
     evaluate, evaluate_at, evaluate_at_with_objects, evaluate_at_with_objects_and_witness,
     evaluate_decoded, evaluate_decoded_with_witness, evaluate_inner_impl,
-    evaluate_inner_impl_with_witness, explicit_human_warrant_absence, first_uncovered_sorted,
-    is_strictly_ascending, EvalFailure,
+    explicit_human_warrant_absence, first_uncovered_sorted, is_strictly_ascending, EvalFailure,
 };
 pub use object_lookup::ObjectLookup;
 pub use refusal::{PccRefusal, RefusalCode};

@@ -5,6 +5,8 @@ pub(crate) mod merge_rehearsal;
 #[cfg(any(test, debug_assertions))]
 pub use self::merge_rehearsal::merge_from_rehearsal_with_terminal_for_test;
 pub(crate) mod pr_check;
+pub(crate) mod pr_check_json;
+pub(crate) mod pr_check_owners;
 pub(crate) mod pr_check_refs;
 pub(crate) mod pr_provenance;
 #[cfg(test)]
