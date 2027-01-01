@@ -72,7 +72,7 @@
     ],
     'key-trust-blame': [
       'ord key list --json',
-      'ord key trust 8a1e4d90c3f2 --local',
+      'ord key trust 9c3f11d05a62 --local',
       'ord blame src/auth/token.rs --json',
       'ord provenance main..@ --format json',
       'ord status'
