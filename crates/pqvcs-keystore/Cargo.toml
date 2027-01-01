@@ -24,7 +24,6 @@ pkcs11 = ["dep:pqvcs-platform-signers", "pqvcs-platform-signers/pkcs11"]
 # mldsa-context off.
 pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
 pqvcs-platform-signers = { path = "../pqvcs-platform-signers", default-features = false, optional = true }
-thiserror.workspace = true
 zeroize.workspace = true
 
 # Effective UID ownership checks, O_NOFOLLOW opens on Unix, and the no-replace
