@@ -515,6 +515,73 @@ class CliDocsGuideChecksTests(unittest.TestCase):
                         f"expected {label} error mentioning {expected}, got: {errs}",
                     )
 
+    def test_m2_global_flags_and_op_subcommands_parity_catches_omissions(self) -> None:
+        top_level_body = (
+            'macro_rules! long_options_plain {\n'
+            '    () => {\n'
+            '        "\\nOptions:\n'
+            '  -C <PATH>\n'
+            '          Run in PATH\n\n'
+            '      --json\n'
+            '          JSON output\n\n'
+            '      --non-interactive\n'
+            '          Disable prompts\n\n'
+            '  -q, --quiet\n'
+            '          Quiet\n\n'
+            '  -h, --help\n'
+            '          Help\n\n'
+            '  -V, --version\n'
+            '          Version\n\n'
+            'Additional help topics:\n'
+            '  ord help revsets"\n'
+            '    };\n'
+            '}\n'
+        )
+        op_spec = parity.CommandFlagsSpec(
+            "op", False, {},
+            {
+                "log": _make_cmd_spec("log"),
+                "show": _make_cmd_spec("show"),
+                "diff": _make_cmd_spec("diff"),
+                "restore": _make_cmd_spec("restore"),
+                "abandon": _make_cmd_spec("abandon"),
+            },
+        )
+        good_m2 = (
+            "### Global flags\n\n"
+            "- `-C <path>`: dir.\n"
+            "- `--json`: json.\n"
+            "- `--non-interactive`: disable prompts.\n"
+            "- `-q` / `--quiet`: quiet.\n\n"
+            "### `ord op <log | show | diff | restore | abandon>`\n\n"
+            "- `ord op log`: list.\n"
+            "- `ord op show <op>`: show.\n"
+            "- `ord op diff --from <op1>`: diff.\n"
+            "- `ord op restore <op>`: restore.\n"
+            "- `ord op abandon (<range> | --before <date> | --keep <count>)`: abandon.\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            top_level_rs = root / "top_level.rs"
+            m2 = root / "README.md"
+            top_level_rs.write_text(top_level_body, encoding="utf-8")
+            m2.write_text(good_m2, encoding="utf-8")
+
+            self.assertEqual(drift.check_m2_global_flags_parity(top_level_rs, m2), [])
+            self.assertEqual(drift.check_m2_op_subcommands_parity(m2, {"op": op_spec}), [])
+
+            bad_m2 = (
+                good_m2.replace("- `--non-interactive`: disable prompts.\n", "")
+                .replace(" | abandon", "")
+                .replace("- `ord op abandon (<range> | --before <date> | --keep <count>)`: abandon.\n", "")
+            )
+            m2.write_text(bad_m2, encoding="utf-8")
+            flag_errs = drift.check_m2_global_flags_parity(top_level_rs, m2)
+            self.assertTrue(any("--non-interactive" in e for e in flag_errs), flag_errs)
+            op_errs = drift.check_m2_op_subcommands_parity(m2, {"op": op_spec})
+            self.assertTrue(any("heading omits visible subcommand `abandon`" in e for e in op_errs), op_errs)
+            self.assertTrue(any("section omits visible subcommand `ord op abandon`" in e for e in op_errs), op_errs)
+
     def test_reverse_primary_flag_parity_for_diff_and_log(self) -> None:
         self.assertIn("diff", drift.REVERSE_FLAG_PARITY_COMMANDS)
         self.assertIn("log", drift.REVERSE_FLAG_PARITY_COMMANDS)

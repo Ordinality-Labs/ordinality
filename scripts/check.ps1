@@ -1,6 +1,6 @@
 # Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Usage (from anywhere):
-#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-WithDebugInfo] [-Worker <nextest args...>] [-CiBuild] [-ScopeE5 <true|false>] [-CiStatic] [-ScopeFault <true|false>] [-ScopeNoDefault <true|false>] [-CiDoctests] [-CiPrCore] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-TestListJson <path>] [-FirewallGraphJson <path>] [-ActiveUnitsFile <path>] [-JunitOutput <path>]
+#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-WithDebugInfo] [-Worker <nextest args...>] [-CiBuild] [-ScopeE5 <true|false>] [-CiStatic] [-ScopeFault <true|false>] [-ScopeNoDefault <true|false>] [-ScopeSignHttps <true|false>] [-ScopeFirewallProvenance <true|false>] [-ScopeClippyPackages <workspace|csv>] [-CiDoctests] [-CiPrCore] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-TestListJson <path>] [-FirewallGraphJson <path>] [-ActiveUnitsFile <path>] [-JunitOutput <path>]
 #
 #   -Features     extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   -Quick        skip the no-default-features test runs (they still compile and
@@ -26,6 +26,9 @@
 #   -ScopeNoDefault whether to run cargo clippy (no default features) in
 #                 -CiStatic (default "true"; fails closed on omitted or invalid
 #                 values).
+#   -ScopeFirewallProvenance whether to run pqvcs-build-firewall provenance
+#                 Clippy and integration tests in -CiStatic (default "true";
+#                 fails closed on omitted or invalid values).
 #   -CiDoctests   run workspace doctests (cargo test --doc) for doctest-enabled
 #                 crates.
 #   -CiPrCore     build/run core Windows runtime tests for standard PRs (kernel, keystore,
@@ -68,6 +71,7 @@ param(
     [string]$ScopeFault = "true",
     [string]$ScopeNoDefault = "true",
     [string]$ScopeSignHttps = "true",
+    [string]$ScopeFirewallProvenance = "true",
     [string]$ScopeClippyPackages = "workspace",
     [ValidateSet("", "FaultTests", "NoDefaultTests", "E5")]
     [string]$CiLane = "",
@@ -101,7 +105,7 @@ if ($ciModeCount -gt 1) { throw "-CiBuild, -CiStatic, -CiDoctests, -CiPrCore, -C
 if ($CiShard -ne 0 -and $CiShard -gt $CiShardCount) { throw "-CiShard ($CiShard) cannot exceed -CiShardCount ($CiShardCount)." }
 if ($Quick -and ($CiBuild -or $CiStatic -or $CiDoctests -or $CiPrCore -or $CiLane -ne "")) { throw "-Quick cannot be used with -CiBuild, -CiStatic, -CiDoctests, -CiPrCore, or -CiLane." }
 if ($Worker -and ($Quick -or $CiBuild -or $CiStatic -or $CiDoctests -or $CiPrCore -or $CiLane -ne "" -or $CiShard -ne 0)) { throw "-Worker cannot be combined with other mode flags." }
-if (($PSBoundParameters.ContainsKey("ScopeFault") -or $PSBoundParameters.ContainsKey("ScopeNoDefault") -or $PSBoundParameters.ContainsKey("ScopeSignHttps") -or $PSBoundParameters.ContainsKey("ScopeClippyPackages")) -and -not $CiStatic) { throw "-ScopeFault, -ScopeNoDefault, -ScopeSignHttps, and -ScopeClippyPackages require -CiStatic." }
+if (($PSBoundParameters.ContainsKey("ScopeFault") -or $PSBoundParameters.ContainsKey("ScopeNoDefault") -or $PSBoundParameters.ContainsKey("ScopeSignHttps") -or $PSBoundParameters.ContainsKey("ScopeFirewallProvenance") -or $PSBoundParameters.ContainsKey("ScopeClippyPackages")) -and -not $CiStatic) { throw "-ScopeFault, -ScopeNoDefault, -ScopeSignHttps, -ScopeFirewallProvenance, and -ScopeClippyPackages require -CiStatic." }
 if ($PSBoundParameters.ContainsKey("ScopeE5") -and -not $CiBuild) { throw "-ScopeE5 requires -CiBuild." }
 if ($Worker -and ($WorkerArgs.Count -eq 0 -or -not (Get-Command cargo-nextest -ErrorAction SilentlyContinue))) {
     [Console]::Error.WriteLine("Worker checks require cargo-nextest and explicit test arguments (e.g. -p pqvcs-cli -E 'test(prop_verify)').")
@@ -611,8 +615,10 @@ try {
         CheckFmtTests = "static"
         StaticGuardTests = "static"
         DocHonesty = "static"
+        CliContractAudit = "static"
         PrototypeAudit = "static"
         PrototypeAuditTests = "static"
+        PrototypeCssAuditTests = "static"
         DocTests = "doctests"
         AdapterTests = "static"
         CargoDeny = "static"
