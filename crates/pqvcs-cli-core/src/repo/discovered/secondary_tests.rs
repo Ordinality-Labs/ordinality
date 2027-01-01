@@ -154,7 +154,7 @@ fn open_discovered_secondary_workspace_checks_lock_once_and_defers_oplog() {
     let repo = Repo::open_discovered_with_checker(
         &discovered,
         Some(handoff),
-        |_| LockMode::Read,
+        |_, _| LockMode::Read,
         None,
         None,
         &mut |path: &Path, _: &OwnerCheckSubject| {
@@ -192,7 +192,7 @@ fn open_discovered_secondary_workspace_checks_lock_once_and_defers_oplog() {
         let repo = Repo::open_discovered_without_oplog_check_with_mode_selector(
             &discovered,
             Some(handoff),
-            |_| LockMode::Read,
+            |_, _| LockMode::Read,
             None,
             None,
         )
