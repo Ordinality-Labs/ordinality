@@ -222,6 +222,42 @@ class SiteAuditCssTests(unittest.TestCase):
             self.assertTrue(any("missing .system-picker responsive rule" in e for e in errors), errors)
             self.assertTrue(any("missing .system-picker button responsive rule" in e for e in errors), errors)
 
+    def test_rejects_bare_1fr_mobile_sandbox_grid(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site-sandbox.css"
+            text = css.read_text(encoding="utf-8")
+            updated = text.replace(
+                "  .sandbox-grid { grid-template-columns: minmax(0, 1fr) }",
+                "  .sandbox-grid { grid-template-columns: 1fr }",
+                1,
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(
+                any(".sandbox-grid must use grid-template-columns: minmax(0, 1fr)" in e for e in errors),
+                errors,
+            )
+
+    def test_rejects_nowrap_sales_inspector_hint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site-chart.css"
+            text = css.read_text(encoding="utf-8")
+            updated = text.replace(
+                ".sales-inspector-hint {\n  color: var(--ink-subtle);\n  min-width: 0;\n  overflow-wrap: break-word;\n}",
+                ".sales-inspector-hint {\n  color: var(--ink-subtle);\n  white-space: nowrap;\n  flex-shrink: 0;\n}",
+                1,
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any(".sales-inspector-hint must not set white-space: nowrap" in e for e in errors), errors)
+            self.assertTrue(any(".sales-inspector-hint must not set flex-shrink: 0" in e for e in errors), errors)
+            self.assertTrue(any(".sales-inspector-hint must set min-width: 0" in e for e in errors), errors)
+            self.assertTrue(any(".sales-inspector-hint must set overflow-wrap: break-word" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()
