@@ -479,7 +479,7 @@ if (( ${#worker_tests[@]} )); then
         target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
         worker_firewall_bin="${target_dir%/}/debug/pqvcs-build-firewall"
         worker_metadata_json="$worker_tmp/cargo-metadata.json"
-        run_bg_step "$worker_tmp/metadata" generate_static_cargo_metadata "$worker_metadata_json" &
+        run_bg_step --direct "$worker_tmp/metadata" generate_static_cargo_metadata "$worker_metadata_json" &
         worker_metadata_pid=$!
         step "cargo build (pqvcs-build-firewall)" cargo build --locked -q -p pqvcs-build-firewall
         wait "$worker_metadata_pid" || true
