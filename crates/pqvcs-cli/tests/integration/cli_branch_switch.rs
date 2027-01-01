@@ -9,10 +9,10 @@ use pqvcs_cli::head::{self, LocalHead};
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::term::strip_ansi;
 
-use pqvcs_cli_test_support::git::{
-    colocated_repo, git_ok, git_text, ok_ord_in_process, run_ord_in_process,
-    run_ord_in_process_with_env,
+use crate::in_process_runner::{
+    ok_ord_in_process, run_ord_in_process, run_ord_in_process_with_env,
 };
+use pqvcs_cli_test_support::git::{colocated_repo, git_ok, git_text};
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {

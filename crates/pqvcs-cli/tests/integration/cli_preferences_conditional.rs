@@ -1,6 +1,7 @@
 //! CLI integration tests for conditional preference scopes
 //! (`[when.path "..."]`, `[when.remote "..."]`) and per-scope `key.dir`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::process::Command;
 

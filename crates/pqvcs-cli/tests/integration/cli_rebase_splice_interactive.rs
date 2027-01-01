@@ -1,6 +1,7 @@
 //! CLI integration tests for `ord rebase` splice placement (`--insert-after`,
 //! `--insert-before`) and atomic interactive rebase (`-i` / `--interactive`).
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::collections::BTreeMap;
 #[cfg(unix)]
 use std::fs;
@@ -14,11 +15,10 @@ use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::test_env::EnvGuard;
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::{encoding::Canonical, hash::ObjectId};
 use pqvcs_keystore::KeyStore;
 
 use pqvcs_cli_test_support::fixture::Hist;

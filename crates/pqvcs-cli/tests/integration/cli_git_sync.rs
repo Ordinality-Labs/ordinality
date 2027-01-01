@@ -2,7 +2,8 @@
 
 use std::fs;
 
-use pqvcs_cli_test_support::git::{colocated_repo, run_ord_in_process_with_env, GitProbe};
+use crate::in_process_runner::{run_ord_in_process_with_env, GitProbeInProcessExt};
+use pqvcs_cli_test_support::git::{colocated_repo, GitProbe};
 
 #[test]
 fn git_sync_fails_when_git_unavailable_unless_allow_unavailable_is_passed() {

@@ -6,13 +6,13 @@ use std::path::Path;
 
 use super::OrdHarness;
 
-/// Installs thread-local [`pqvcs_cli::test_env::EnvGuard`] overrides mirroring
+/// Installs thread-local [`pqvcs_cli_core::test_env::EnvGuard`] overrides mirroring
 /// [`super::git::isolate_git`] so in-process colocated Git commands stay
 /// isolated from host Git configuration without mutating process-global
 /// environment variables.
-pub fn isolate_git_env(ord: &OrdHarness) -> pqvcs_cli::test_env::EnvGuard {
-    pqvcs_cli::register_runtime_hooks();
-    let mut env = pqvcs_cli::test_env::EnvGuard::new();
+pub fn isolate_git_env(ord: &OrdHarness) -> pqvcs_cli_core::test_env::EnvGuard {
+    crate::register_runtime_hooks();
+    let mut env = pqvcs_cli_core::test_env::EnvGuard::new();
     env.set("HOME", ord.dir());
     env.set("USERPROFILE", ord.dir());
     env.set("XDG_CONFIG_HOME", ord.dir().join(".config"));
@@ -62,10 +62,10 @@ pub fn isolate_git_env(ord: &OrdHarness) -> pqvcs_cli::test_env::EnvGuard {
 }
 
 /// Runs `ord init` in-process with isolated Git environment overrides.
-pub fn init_in_process(ord: &OrdHarness, args: &pqvcs_cli::commands::init::InitArgs) {
+pub fn init_in_process(ord: &OrdHarness, args: &pqvcs_cli_mutate::commands::init::InitArgs) {
     let _env = isolate_git_env(ord);
     let ctx = super::run_context(ord);
-    pqvcs_cli::commands::init::init(args, &ctx)
+    pqvcs_cli_mutate::commands::init::init(args, &ctx)
         .unwrap_or_else(|error| panic!("in-process ord init failed: {error}"));
 }
 
@@ -73,7 +73,7 @@ pub fn init_in_process(ord: &OrdHarness, args: &pqvcs_cli::commands::init::InitA
 pub fn init_default_in_process(ord: &OrdHarness) {
     init_in_process(
         ord,
-        &pqvcs_cli::commands::init::InitArgs {
+        &pqvcs_cli_mutate::commands::init::InitArgs {
             git: false,
             no_git: false,
             strict: false,
@@ -83,11 +83,142 @@ pub fn init_default_in_process(ord: &OrdHarness) {
     );
 }
 
-/// Runs `ord save` in-process with isolated Git environment overrides.
-pub fn save_in_process(ord: &OrdHarness, args: &pqvcs_cli::commands::save::SaveArgs) {
+/// Runs `ord init --no-git` in-process with isolated Git environment overrides.
+pub(crate) fn init_no_git_in_process(ord: &OrdHarness) {
+    init_in_process(
+        ord,
+        &pqvcs_cli_mutate::commands::init::InitArgs {
+            git: false,
+            no_git: true,
+            strict: false,
+            sha512: false,
+            directory: None,
+        },
+    );
+}
+
+/// Runs `ord config set <key> <value>` in-process with isolated Git environment overrides.
+pub(crate) fn config_set_in_process(ord: &OrdHarness, key: &str, value: &str) {
     let _env = isolate_git_env(ord);
     let ctx = super::run_context(ord);
-    pqvcs_cli::commands::save::save(args, &ctx)
+    pqvcs_cli_inspect::commands::config::config(
+        &pqvcs_cli_inspect::commands::config::ConfigCommand::Set(
+            pqvcs_cli_inspect::commands::config::ConfigSetArgs {
+                key: key.to_owned(),
+                value: value.to_owned(),
+                global: false,
+                local: false,
+                when_path: None,
+                when_remote: None,
+            },
+        ),
+        &ctx,
+    )
+    .unwrap_or_else(|error| panic!("in-process ord config set {key} failed: {error}"));
+}
+
+/// Runs `ord switch -c <branch>` in-process with isolated Git environment overrides.
+pub(crate) fn switch_create_in_process(ord: &OrdHarness, branch: &str) {
+    let _env = isolate_git_env(ord);
+    let ctx = super::run_context(ord);
+    pqvcs_cli_mutate::commands::switch::switch(
+        &pqvcs_cli_mutate::commands::switch::SwitchArgs {
+            target: Some(branch.to_owned()),
+            create: true,
+            detach: false,
+            revision: None,
+            track: None,
+            carry: false,
+            discard: false,
+            dry_run: false,
+            force: false,
+        },
+        &ctx,
+    )
+    .unwrap_or_else(|error| panic!("in-process ord switch -c {branch} failed: {error}"));
+}
+
+/// Runs `ord git sync` in-process with isolated Git environment overrides.
+pub(crate) fn git_sync_in_process(ord: &OrdHarness) {
+    let _env = isolate_git_env(ord);
+    let ctx = super::run_context(ord);
+    pqvcs_cli_mutate::commands::git::git(
+        &pqvcs_cli_mutate::commands::git::GitCommand::Sync(
+            pqvcs_cli_mutate::commands::git::SyncArgs::default(),
+        ),
+        &ctx,
+    )
+    .unwrap_or_else(|error| panic!("in-process ord git sync failed: {error}"));
+}
+
+/// Runs `ord clone` in `cwd` in-process with isolated Git environment overrides.
+pub(crate) fn clone_in_process(
+    ord: &OrdHarness,
+    cwd: &Path,
+    args: &pqvcs_cli_mutate::commands::git::CloneArgs,
+) {
+    let _env = isolate_git_env(ord);
+    let ctx = pqvcs_cli_engine::commands::RunContext::resolve_from(cwd, &[], None)
+        .unwrap()
+        .with_key_store_dir(ord.key_dir())
+        .without_agent_credentials();
+    pqvcs_cli_mutate::commands::git::git(
+        &pqvcs_cli_mutate::commands::git::GitCommand::Clone(
+            pqvcs_cli_mutate::commands::git::CloneArgs {
+                url: args.url.clone(),
+                directory: args.directory.clone(),
+                branch: args.branch.clone(),
+                depth: args.depth,
+                filter: args.filter.clone(),
+                sparse: args.sparse,
+                single_branch: args.single_branch,
+                recursive: args.recursive,
+            },
+        ),
+        &ctx,
+    )
+    .unwrap_or_else(|error| panic!("in-process ord clone failed: {error}"));
+}
+
+/// Runs `ord git sparse set <paths...>` in-process with isolated Git environment overrides.
+pub(crate) fn git_sparse_set_in_process(ord: &OrdHarness, paths: &[&str]) {
+    let _env = isolate_git_env(ord);
+    let ctx = super::run_context(ord);
+    pqvcs_cli_mutate::commands::git::git(
+        &pqvcs_cli_mutate::commands::git::GitCommand::Sparse(
+            pqvcs_cli_mutate::commands::git::SparseArgs {
+                command: pqvcs_cli_mutate::commands::sparse::SparseCommand::Set(
+                    pqvcs_cli_mutate::commands::sparse::SparseSetArgs {
+                        no_cone: false,
+                        paths: paths.iter().map(|p| (*p).to_owned()).collect(),
+                    },
+                ),
+            },
+        ),
+        &ctx,
+    )
+    .unwrap_or_else(|error| panic!("in-process ord git sparse set failed: {error}"));
+}
+
+/// Runs `ord git setup-signing` in-process with isolated Git environment overrides.
+pub(crate) fn git_setup_signing_in_process(
+    ord: &OrdHarness,
+    args: pqvcs_cli_mutate::commands::git::SetupSigningArgs,
+) {
+    let _env = isolate_git_env(ord);
+    let ctx = super::run_context(ord);
+    pqvcs_cli_mutate::commands::git::git(
+        &pqvcs_cli_mutate::commands::git::GitCommand::SetupSigning(args),
+        &ctx,
+    )
+    .unwrap_or_else(|error| panic!("in-process ord git setup-signing failed: {error}"));
+}
+
+/// Runs `ord save` in-process with isolated Git environment overrides.
+pub fn save_in_process(ord: &OrdHarness, args: &pqvcs_cli_proof::commands::save::SaveArgs) {
+    let _env = isolate_git_env(ord);
+    let ctx = super::run_context(ord);
+    pqvcs_cli_proof::commands::save::save(args, &ctx)
         .unwrap_or_else(|error| panic!("in-process ord save failed: {error}"));
 }
 
@@ -95,7 +226,7 @@ pub fn save_in_process(ord: &OrdHarness, args: &pqvcs_cli::commands::save::SaveA
 pub fn save_message_in_process(ord: &OrdHarness, message: &str, allow_empty: bool) {
     save_in_process(
         ord,
-        &pqvcs_cli::commands::save::SaveArgs {
+        &pqvcs_cli_proof::commands::save::SaveArgs {
             message: (Some(message.to_owned())).into(),
             include: Vec::new(),
             allow_empty,
@@ -116,39 +247,39 @@ pub fn save_message_in_process(ord: &OrdHarness, message: &str, allow_empty: boo
 /// thread-local environment overrides, returning the command result.
 pub fn try_save_with_git_shim_in_process(
     ord: &OrdHarness,
-    args: &pqvcs_cli::commands::save::SaveArgs,
+    args: &pqvcs_cli_proof::commands::save::SaveArgs,
     git_exe: &Path,
-    configure_env: impl FnOnce(&mut pqvcs_cli::test_env::EnvGuard),
-) -> Result<(), pqvcs_cli::CliError> {
+    configure_env: impl FnOnce(&mut pqvcs_cli_core::test_env::EnvGuard),
+) -> Result<(), pqvcs_cli_core::CliError> {
     let mut env = isolate_git_env(ord);
     configure_env(&mut env);
     let ctx = super::run_context(ord).with_git_executable(git_exe);
-    pqvcs_cli::commands::save::save(args, &ctx)
+    pqvcs_cli_proof::commands::save::save(args, &ctx)
 }
 
 /// Runs `ord undo` in-process with isolated Git environment overrides.
-pub fn undo_in_process(ord: &OrdHarness, args: &pqvcs_cli::commands::undo::UndoArgs) {
+pub fn undo_in_process(ord: &OrdHarness, args: &pqvcs_cli_agent::commands::undo::UndoArgs) {
     let _env = isolate_git_env(ord);
     let ctx = super::run_context(ord);
-    pqvcs_cli::commands::undo::undo(args, &ctx)
+    pqvcs_cli_agent::commands::undo::undo(args, &ctx)
         .unwrap_or_else(|error| panic!("in-process ord undo failed: {error}"));
 }
 
 /// Runs `ord undo --run` in-process with isolated Git environment overrides.
-pub fn undo_run_in_process(ord: &OrdHarness, args: &pqvcs_cli::commands::undo::UndoArgs) {
+pub fn undo_run_in_process(ord: &OrdHarness, args: &pqvcs_cli_agent::commands::undo::UndoArgs) {
     let _env = isolate_git_env(ord);
     let ctx = super::run_context(ord);
-    pqvcs_cli::commands::undo_run::undo_run(args, &ctx)
+    pqvcs_cli_agent::commands::undo_run::undo_run(args, &ctx)
         .unwrap_or_else(|error| panic!("in-process ord undo --run failed: {error}"));
 }
 
 /// Runs `ord status` in-process, discarding rendered output to avoid flooding
 /// parallel property test stdout.
-pub fn status_in_process(ord: &OrdHarness, args: &pqvcs_cli::commands::status::StatusArgs) {
+pub fn status_in_process(ord: &OrdHarness, args: &pqvcs_cli_inspect::commands::status::StatusArgs) {
     let _env = isolate_git_env(ord);
     let ctx = super::run_context(ord);
     let mut sink = std::io::sink();
-    pqvcs_cli::commands::status::status_to_writer(args, &ctx, &mut sink)
+    pqvcs_cli_inspect::commands::status::status_to_writer(args, &ctx, &mut sink)
         .unwrap_or_else(|error| panic!("in-process ord status failed: {error}"));
 }
 
@@ -156,12 +287,12 @@ pub fn status_in_process(ord: &OrdHarness, args: &pqvcs_cli::commands::status::S
 /// touching global standard output.
 pub fn status_output_in_process(
     ord: &OrdHarness,
-    args: &pqvcs_cli::commands::status::StatusArgs,
+    args: &pqvcs_cli_inspect::commands::status::StatusArgs,
 ) -> String {
     let _env = isolate_git_env(ord);
     let ctx = super::run_context(ord);
     let mut out = Vec::new();
-    pqvcs_cli::commands::status::status_to_writer(args, &ctx, &mut out)
+    pqvcs_cli_inspect::commands::status::status_to_writer(args, &ctx, &mut out)
         .unwrap_or_else(|error| panic!("in-process ord status failed: {error}"));
     String::from_utf8(out).expect("ord status output is valid UTF-8")
 }
@@ -170,10 +301,10 @@ pub fn status_output_in_process(
 /// and custom thread-local environment overrides, discarding rendered output.
 pub fn try_status_with_git_shim_in_process(
     ord: &OrdHarness,
-    args: &pqvcs_cli::commands::status::StatusArgs,
+    args: &pqvcs_cli_inspect::commands::status::StatusArgs,
     git_exe: Option<&Path>,
-    configure_env: impl FnOnce(&mut pqvcs_cli::test_env::EnvGuard),
-) -> Result<(), pqvcs_cli::CliError> {
+    configure_env: impl FnOnce(&mut pqvcs_cli_core::test_env::EnvGuard),
+) -> Result<(), pqvcs_cli_core::CliError> {
     let mut env = isolate_git_env(ord);
     configure_env(&mut env);
     let mut ctx = super::run_context(ord);
@@ -181,22 +312,24 @@ pub fn try_status_with_git_shim_in_process(
         ctx = ctx.with_git_executable(exe);
     }
     let mut sink = std::io::sink();
-    pqvcs_cli::commands::status::status_to_writer(args, &ctx, &mut sink)
+    pqvcs_cli_inspect::commands::status::status_to_writer(args, &ctx, &mut sink)
 }
 
 /// Runs `ord git sync` in-process with an explicit Git shim executable and
 /// custom thread-local environment overrides, returning any
-/// [`pqvcs_cli::CliError`] to the caller.
+/// [`pqvcs_cli_core::CliError`] to the caller.
 pub fn try_git_sync_with_git_shim_in_process(
     ord: &OrdHarness,
     git_exe: &Path,
-    configure_env: impl FnOnce(&mut pqvcs_cli::test_env::EnvGuard),
-) -> Result<(), pqvcs_cli::CliError> {
+    configure_env: impl FnOnce(&mut pqvcs_cli_core::test_env::EnvGuard),
+) -> Result<(), pqvcs_cli_core::CliError> {
     let mut env = isolate_git_env(ord);
     configure_env(&mut env);
     let ctx = super::run_context(ord).with_git_executable(git_exe);
-    pqvcs_cli::commands::git::git(
-        &pqvcs_cli::commands::git::GitCommand::Sync(pqvcs_cli::commands::git::SyncArgs::default()),
+    pqvcs_cli_mutate::commands::git::git(
+        &pqvcs_cli_mutate::commands::git::GitCommand::Sync(
+            pqvcs_cli_mutate::commands::git::SyncArgs::default(),
+        ),
         &ctx,
     )
 }
@@ -204,13 +337,13 @@ pub fn try_git_sync_with_git_shim_in_process(
 /// Runs `ord agent` in-process while spawning the real target child process.
 pub fn run_agent_in_process(
     ord: &OrdHarness,
-    args: &pqvcs_cli::commands::agent::AgentArgs,
-    configure_env: impl FnOnce(&mut pqvcs_cli::test_env::EnvGuard),
-) -> Result<i32, pqvcs_cli::CliError> {
+    args: &pqvcs_cli_agent::commands::agent::AgentArgs,
+    configure_env: impl FnOnce(&mut pqvcs_cli_core::test_env::EnvGuard),
+) -> Result<i32, pqvcs_cli_core::CliError> {
     let mut env = isolate_git_env(ord);
     configure_env(&mut env);
     let ctx = super::run_context_with_child_dir(ord);
-    pqvcs_cli::commands::agent::run_agent_in_process(args, &ctx)
+    pqvcs_cli_agent::commands::agent::run_agent_in_process(args, &ctx)
 }
 
 /// Creates Git branch `refs/heads/<name>` from commit OID `from` with `files`
@@ -224,8 +357,8 @@ pub fn write_loose_branch(
 ) -> String {
     let from_id = super::git::git_id_from_hex(from);
     let format = from_id.format();
-    let git = pqvcs_cli::git::binary::Git::find(&ord.work()).unwrap();
-    let mut cat = pqvcs_cli::git::objects::CatFile::start(&git).unwrap();
+    let git = pqvcs_cli_git::git::binary::Git::find(&ord.work()).unwrap();
+    let mut cat = pqvcs_cli_git::git::objects::CatFile::start(&git).unwrap();
     let (kind, commit_body) = cat
         .read(&from_id)
         .unwrap()
@@ -237,10 +370,10 @@ pub fn write_loose_branch(
         .unwrap()
         .expect("parent commit tree missing");
     assert_eq!(tree_kind, pqvcs_kernel::git::GitObjectType::Tree);
-    let mut entries = pqvcs_cli::git::objects::parse_tree(format, &base_tree_body).unwrap();
+    let mut entries = pqvcs_cli_git::git::objects::parse_tree(format, &base_tree_body).unwrap();
 
     let objects_dir = git.common_dir().join("objects");
-    let writer = pqvcs_cli::git::objects::LooseWriter::new(objects_dir, format);
+    let writer = pqvcs_cli_git::git::objects::LooseWriter::new(objects_dir, format);
     for (path, bytes) in files {
         assert!(
             !path.contains('/'),
@@ -254,7 +387,7 @@ pub fn write_loose_branch(
             existing.mode = 0o100_644;
             existing.id = blob_id;
         } else {
-            entries.push(pqvcs_cli::git::objects::GitTreeEntry {
+            entries.push(pqvcs_cli_git::git::objects::GitTreeEntry {
                 mode: 0o100_644,
                 name: name_bytes.to_vec(),
                 id: blob_id,
@@ -262,7 +395,7 @@ pub fn write_loose_branch(
         }
     }
 
-    let new_tree_body = pqvcs_cli::git::objects::tree_body(&entries).unwrap();
+    let new_tree_body = pqvcs_cli_git::git::objects::tree_body(&entries).unwrap();
     let new_tree_id = writer
         .write(pqvcs_kernel::git::GitObjectType::Tree, &new_tree_body)
         .unwrap();
@@ -349,7 +482,7 @@ pub fn read_refs_in_process_or_git(ord: &OrdHarness) -> BTreeMap<String, String>
 }
 
 /// Reads all loose Git objects under `<git_dir>/objects/??/*` in-process using
-/// [`pqvcs_cli::git::objects::zlib::read_loose_zlib`].
+/// [`pqvcs_cli_git::git::objects::zlib::read_loose_zlib`].
 ///
 /// Returns `None` if alternates exist, any `.pack` file exists under
 /// `<git_dir>/objects/pack/`, or any loose object cannot be decoded, signalling
@@ -389,7 +522,8 @@ pub fn read_loose_objects_in_process(git_dir: &Path) -> Option<HashMap<String, (
             if !matches!(suffix.len(), 38 | 62) || !is_lowercase_hex(&suffix) {
                 return None;
             }
-            let (ty, body) = pqvcs_cli::git::objects::zlib::read_loose_zlib(&obj.path()).ok()?;
+            let (ty, body) =
+                pqvcs_cli_git::git::objects::zlib::read_loose_zlib(&obj.path()).ok()?;
             objects.insert(format!("{shard}{suffix}"), (ty.as_str().to_owned(), body));
         }
     }

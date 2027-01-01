@@ -1,5 +1,6 @@
 //! Integration tests for `ord clean` directory sizing, totals, and styled output.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::ffi::OsStr;
 use std::fs;
 

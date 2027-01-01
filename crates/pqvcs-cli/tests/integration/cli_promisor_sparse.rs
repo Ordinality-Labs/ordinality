@@ -6,9 +6,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use pqvcs_cli_test_support::git::{
-    git_executable, ok_ord_in_process, promisor_sparse_remote, run_ord_in_process,
-};
+use crate::in_process_runner::{ok_ord_in_process, run_ord_in_process};
+use pqvcs_cli_test_support::git::{git_executable, promisor_sparse_remote};
 use pqvcs_cli_test_support::{stderr, stdout};
 
 fn run_git(dir: &Path, args: &[&str]) {

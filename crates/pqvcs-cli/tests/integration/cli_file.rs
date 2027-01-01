@@ -1,16 +1,16 @@
 //! Integration tests for `ord file {annotate, show, list, search}` and `ord blame`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli_test_support::fixture::{Built, By};
+use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind};
 use pqvcs_kernel::record::op_type;
-
-use pqvcs_cli_test_support::fixture::{Built, By};
-use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 const ALG: HashAlgorithm = HashAlgorithm::Sha384;
 

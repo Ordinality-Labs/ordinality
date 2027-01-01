@@ -1,8 +1,8 @@
 //! CLI integration tests for layered user/repository preferences, merge tool
 //! defaults, command aliases, revset aliases, and `ord log` templates.
 
-use std::fs;
-use std::path::Path;
+use crate::in_process_runner::OrdHarnessInProcessExt;
+use std::{fs, path::Path};
 
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness, TestDir};
 

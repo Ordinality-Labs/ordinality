@@ -1,9 +1,10 @@
 //! Process-boundary coverage for the portable M5 proof verifier.
 
-use std::collections::BTreeSet;
-use std::ffi::OsStr;
-use std::fs;
+use crate::in_process_runner::{
+    ok_ord_in_process, run_in_process_in, run_ord_in_process, OrdHarnessInProcessExt,
+};
 use std::path::{Path, PathBuf};
+use std::{collections::BTreeSet, ffi::OsStr, fs};
 
 use pqvcs_wire_proofs::change_proof::{
     self, missing_dependencies, sha384, MissingDependency, RecordKind,
@@ -12,10 +13,9 @@ use pqvcs_wire_proofs::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
 };
 
+use pqvcs_cli_test_support::TestDir;
 #[cfg(unix)]
-use pqvcs_cli_test_support::binary;
-use pqvcs_cli_test_support::git as git_common;
-use pqvcs_cli_test_support::{run_in_process_in, TestDir};
+use pqvcs_cli_test_support::{binary, git as git_common};
 
 #[cfg(unix)]
 const POSITIVE_BUNDLE: &[u8] = include_bytes!("../fixtures/positive-agent-change.ocp");
@@ -78,7 +78,7 @@ fn decode_publication(path: &Path) -> DecodedPublication {
 }
 
 fn create_colocated_proof(ord: &pqvcs_cli_test_support::OrdHarness) -> String {
-    let create = git_common::run_ord_in_process(ord, &["proof", "create", "--json"]);
+    let create = run_ord_in_process(ord, &["proof", "create", "--json"]);
     assert!(
         create.status.success(),
         "proof create: {}",
@@ -203,14 +203,14 @@ fn human_proof_create_and_verify_work_in_a_standalone_repository() {
 fn human_proof_create_and_verify_work_in_a_colocated_repository() {
     let ord = pqvcs_cli_test_support::OrdHarness::shared("proof-human-colocated");
     git_common::init_git(&ord, "true");
-    let init = git_common::run_ord_in_process(&ord, &["init", "--git"]);
+    let init = run_ord_in_process(&ord, &["init", "--git"]);
     assert!(
         init.status.success(),
         "ord init --git: {}",
         String::from_utf8_lossy(&init.stderr)
     );
     fs::write(ord.work().join("human.txt"), b"human proof\n").unwrap();
-    let create = git_common::run_ord_in_process(&ord, &["proof", "create", "--json"]);
+    let create = run_ord_in_process(&ord, &["proof", "create", "--json"]);
     assert!(
         create.status.success(),
         "proof create: {}",
@@ -225,7 +225,7 @@ fn human_proof_create_and_verify_work_in_a_colocated_repository() {
 fn m7_git_publication_first_and_next_proofs_bind_actual_git_rereads() {
     let ord = pqvcs_cli_test_support::OrdHarness::shared("m7-git-publication-rereads");
     git_common::init_git(&ord, "true");
-    let init = git_common::run_ord_in_process(&ord, &["init", "--git"]);
+    let init = run_ord_in_process(&ord, &["init", "--git"]);
     assert!(
         init.status.success(),
         "ord init --git: {}",
@@ -331,7 +331,7 @@ fn m7_git_publication_proof_create_succeeds_with_unexported_ancestor() {
     );
 
     git_common::init_git(&ord, "true");
-    let colocate = git_common::run_ord_in_process(&ord, &["git", "colocate"]);
+    let colocate = run_ord_in_process(&ord, &["git", "colocate"]);
     assert!(
         colocate.status.success(),
         "ord git colocate: {}",
@@ -454,9 +454,9 @@ fn proof_create_message_advances_colocated_non_main_branch() {
     use pqvcs_keystore::KeyStore;
 
     let ord = pqvcs_cli_test_support::OrdHarness::shared("proof-colocated-branch-msg");
-    git_common::ok_ord_in_process(&ord, &["init"]);
+    ok_ord_in_process(&ord, &["init"]);
     fs::write(ord.work().join("note.txt"), b"one\n").unwrap();
-    git_common::ok_ord_in_process(&ord, &["save", "-m", "one"]);
+    ok_ord_in_process(&ord, &["save", "-m", "one"]);
 
     let first = git_common::git_ok(&ord, &["rev-parse", "HEAD"]);
     git_common::git_ok(&ord, &["branch", "topic"]);
@@ -498,7 +498,7 @@ fn proof_create_message_advances_colocated_non_main_branch() {
     }
 
     fs::write(ord.work().join("note.txt"), b"two\n").unwrap();
-    let create = git_common::run_ord_in_process(
+    let create = run_ord_in_process(
         &ord,
         &["proof", "create", "-m", "proof branch note", "--json"],
     );

@@ -22,11 +22,11 @@ use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 use crate::m9_schema::assert_valid_against_schema;
 
 fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
-    pqvcs_cli_test_support::git::run_ord_in_process(ord, args)
+    crate::in_process_runner::run_ord_in_process(ord, args)
 }
 
 fn ok_ord(ord: &OrdHarness, args: &[&str]) -> Output {
-    pqvcs_cli_test_support::git::ok_ord_in_process(ord, args)
+    crate::in_process_runner::ok_ord_in_process(ord, args)
 }
 
 #[test]

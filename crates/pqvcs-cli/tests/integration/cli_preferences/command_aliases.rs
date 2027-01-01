@@ -1,6 +1,7 @@
 //! Integration tests for command alias expansion with leading global flags
 //! and rejection of aliases that shadow built-in commands.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use pqvcs_cli_test_support::{stderr, OrdHarness, TestDir};
 
 #[test]

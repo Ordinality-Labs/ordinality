@@ -1,6 +1,7 @@
 //! Integration tests for `ord log --format={dot,mermaid,html}` agent run clusters
 //! and self-contained HTML DAG viewer output.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;

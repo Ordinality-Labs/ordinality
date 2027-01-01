@@ -17,12 +17,12 @@ use pqvcs_kernel::history::{Change, EntryKind, Tree};
 use pqvcs_kernel::record::op_type;
 use proptest::prelude::*;
 
+use crate::in_process_runner::ok_ord_in_process;
 #[cfg(feature = "fault-injection")]
 use pqvcs_cli_test_support::checked;
 #[cfg(feature = "fault-injection")]
 use pqvcs_cli_test_support::git::isolate_git;
-use pqvcs_cli_test_support::git::{git, init_git, isolate_git_env, RepoTemplate};
-use pqvcs_cli_test_support::git::{git_ok, ok_ord_in_process};
+use pqvcs_cli_test_support::git::{git, git_ok, init_git, isolate_git_env, RepoTemplate};
 use pqvcs_cli_test_support::{self as common, inspect_read_only_clean, load, OrdHarness};
 
 use self::oracle::{

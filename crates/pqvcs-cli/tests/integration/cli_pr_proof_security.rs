@@ -10,6 +10,7 @@ mod unix_pr_proof_security_tests {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
+    use crate::in_process_runner::OrdHarnessInProcessExt;
     use pqvcs_cli_test_support::{stderr, stdout, OrdHarness, TestDir};
     use pqvcs_wire_proofs::change_proof::{self, PccValue, RecordKind};
 

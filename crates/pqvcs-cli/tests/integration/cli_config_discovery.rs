@@ -1,6 +1,7 @@
 //! CLI integration tests for `ord config path`, `ord config get --local`,
 //! layered local `ord config set` validation, and built-in command alias protection.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::path::Path;
 

@@ -4,13 +4,13 @@
 //! commands write, and the child executes in-process via `pqvcs_cli::test_agent`
 //! and `pqvcs_cli::run_in_process` through the real agent environment.
 
-use std::ffi::OsStr;
-use std::fs;
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::sync::mpsc;
 use std::time::Duration;
+use std::{ffi::OsStr, fs};
 
 use pqvcs_cli::keys::{current_signer, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR};
 use pqvcs_cli::ops::{record, IndexedOp, OpIndex};

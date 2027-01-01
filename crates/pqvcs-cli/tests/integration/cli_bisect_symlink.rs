@@ -1,5 +1,6 @@
 //! Unix symlink traversal regression tests for `ord bisect start` and `reset`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

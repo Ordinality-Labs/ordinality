@@ -1,6 +1,7 @@
 //! Integration tests for whitespace-ignore flags (`-w`, `-b`, `--ignore-blank-lines`)
 //! across `ord diff`, `ord show`, `ord log`, and `ord range-diff`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};

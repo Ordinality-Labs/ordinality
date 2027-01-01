@@ -7,14 +7,14 @@ use std::path::PathBuf;
 use std::process::Output;
 use std::time::{Duration, SystemTime};
 
+use crate::in_process_runner::{
+    ok_ord_in_process, ok_ord_in_process_in, run_ord_in_process, run_ord_in_process_in,
+};
 use pqvcs_cli::head::{self, LocalHead};
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::state::WcState;
-use pqvcs_cli_test_support::git::{
-    cloned_bare_remote_with_seed, git_in_dir, ok_ord_in_process, ok_ord_in_process_in,
-    run_ord_in_process, run_ord_in_process_in,
-};
+use pqvcs_cli_test_support::git::{cloned_bare_remote_with_seed, git_in_dir};
 use pqvcs_cli_test_support::OrdHarness;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;

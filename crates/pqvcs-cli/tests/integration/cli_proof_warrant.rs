@@ -1,6 +1,7 @@
 //! Integration tests for `ord proof warrant` run resolution (`--run` prefix,
 //! `--latest`, omitted `--run`, and ambiguity/missing-run diagnostics).
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli::keys::device_signer;

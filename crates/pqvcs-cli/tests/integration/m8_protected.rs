@@ -1,5 +1,6 @@
 //! M8-2.2 protected CLI proof composition and replay evidence.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -301,8 +302,7 @@ fn prepare_v1_case(dir: &TestDir, name: &str, evidence: &[u8]) -> PreparedV1Case
     fs::create_dir_all(&case).unwrap();
     let ord = pqvcs_cli_test_support::git::colocated_repo(name);
     fs::write(ord.work().join("human.txt"), evidence).unwrap();
-    let create =
-        pqvcs_cli_test_support::git::run_ord_in_process(&ord, &["proof", "create", "--json"]);
+    let create = crate::in_process_runner::run_ord_in_process(&ord, &["proof", "create", "--json"]);
     assert!(
         create.status.success(),
         "{}",

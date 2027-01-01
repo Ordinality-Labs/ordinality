@@ -18,11 +18,11 @@ use pqvcs_cli::term::strip_ansi;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::store::ObjectStore;
 
-use pqvcs_cli_test_support::git::{
-    colocated_repo, git_ok, ok_ord_in_process, ok_ord_in_process_in, run_ord_in_process_in,
-};
+use crate::in_process_runner::run_ord_in_process_with_env;
+use crate::in_process_runner::{ok_ord_in_process, ok_ord_in_process_in, run_ord_in_process_in};
 #[cfg(unix)]
-use pqvcs_cli_test_support::git::{ord_command, run_ord_in_process_with_env};
+use pqvcs_cli_test_support::git::ord_command;
+use pqvcs_cli_test_support::git::{colocated_repo, git_ok};
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 mod git_sync;

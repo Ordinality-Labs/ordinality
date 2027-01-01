@@ -5,12 +5,13 @@
 
 use std::fs;
 
+use crate::in_process_runner::ok_ord_in_process;
 use pqvcs_cli::head::{self, LocalHead};
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli_git::git::remotes::{has_configured_branch_upstream, tracking_history_path};
 use pqvcs_cli_test_support::git::{
     colocated_with_untracked_bare_origin, colocated_with_untracked_bare_origin_alpha_beta,
-    git_text, ok_ord_in_process, read_git_local_config as git_config_get,
+    git_text, read_git_local_config as git_config_get,
 };
 use pqvcs_cli_test_support::OrdHarness;
 

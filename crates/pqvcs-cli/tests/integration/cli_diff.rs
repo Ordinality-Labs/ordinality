@@ -1,9 +1,9 @@
 //! Integration tests for top-level `ord diff`.
 
-use std::collections::BTreeMap;
-use std::ffi::OsStr;
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::path::Path;
+use std::{collections::BTreeMap, ffi::OsStr};
 
 use pqvcs_cli::term::strip_ansi;
 use pqvcs_kernel::history::{ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind};

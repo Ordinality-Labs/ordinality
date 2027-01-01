@@ -4,10 +4,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::in_process_runner::ok_ord_in_process;
 use pqvcs_cli_core::repo::{LockMode, Repo};
 use pqvcs_cli_core::wc::state::{PathState, WcState};
 use pqvcs_cli_git::git::promisor::try_load_promisor_ref;
-use pqvcs_cli_test_support::git::{disable_git_maintenance_at, ok_ord_in_process};
+use pqvcs_cli_test_support::git::disable_git_maintenance_at;
 use pqvcs_cli_test_support::OrdHarness;
 
 use super::{git_missing_oids, git_stdout, run_git};

@@ -1,6 +1,7 @@
 //! Integration tests for `ord file search` highlights, context, summary modes,
 //! and styled `ord file list` output.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli::term::strip_ansi;

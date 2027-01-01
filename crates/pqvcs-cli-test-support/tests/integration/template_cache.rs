@@ -7,8 +7,8 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::Duration;
 
-use pqvcs_cli::git::config::{find_and_read, read_cache, FoundGitConfig};
-use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli_core::repo::{LockMode, Repo};
+use pqvcs_cli_git::git::config::{find_and_read, read_cache, FoundGitConfig};
 use pqvcs_cli_test_support::git::{
     init_default_in_process, init_git, isolate_git_env, SharedTemplateCache,
 };

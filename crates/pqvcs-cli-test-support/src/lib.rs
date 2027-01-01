@@ -18,7 +18,6 @@ mod fixture_snapshot;
 pub mod forge;
 pub mod git;
 pub mod git_in_process;
-mod git_run;
 pub mod lib_fixture;
 pub mod m9_support;
 mod output;
@@ -42,10 +41,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::LazyLock;
 
-use pqvcs_cli::keys::{device_signer, publish_delegation, Signer};
-use pqvcs_cli::ops::{record, OpIndex};
-use pqvcs_cli::repo::{LockMode, Repo};
-use pqvcs_cli::wc::scan::snapshot_with;
+use pqvcs_cli_core::keys::{device_signer, publish_delegation, Signer};
+use pqvcs_cli_core::ops::{record, OpIndex};
+use pqvcs_cli_core::repo::{LockMode, Repo};
+use pqvcs_cli_engine::wc::scan::snapshot_with;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
@@ -64,7 +63,16 @@ pub fn shared_keys() -> &'static OrdHarness {
     &SHARED_KEYS
 }
 
-pub use pqvcs_cli::test_tmp::{disk_tmp_disabled, disk_tmp_requested};
+pub use pqvcs_cli_core::test_tmp::{disk_tmp_disabled, disk_tmp_requested};
+
+/// Registers the `pqvcs-cli-git` bridge provider and the `pqvcs-cli-agent`
+/// dead-run cleanup callback without depending on `pqvcs-cli`.
+pub(crate) fn register_runtime_hooks() {
+    pqvcs_cli_git::register_bridge_provider();
+    pqvcs_cli_engine::commands::register_dead_run_closer(
+        pqvcs_cli_agent::commands::close_dead_runs_hook,
+    );
+}
 
 /// The `ord` binary Cargo built for this test run.
 pub fn binary() -> PathBuf {
@@ -105,7 +113,7 @@ impl OrdHarness {
     }
 
     fn with_dir(dir: TestDir) -> Self {
-        pqvcs_cli::commands::RunContext::forbid_platform_default_key_store_for_test();
+        pqvcs_cli_engine::commands::RunContext::forbid_platform_default_key_store_for_test();
         for sub in ["device-keys", "sign-keys", "work"] {
             let path = dir.path().join(sub);
             std::fs::create_dir_all(&path).unwrap();
@@ -121,7 +129,7 @@ impl OrdHarness {
     /// Wraps an already-published read-only cached template directory without
     /// modifying or deleting it on drop.
     pub(crate) fn from_persistent_dir(path: PathBuf) -> Self {
-        pqvcs_cli::commands::RunContext::forbid_platform_default_key_store_for_test();
+        pqvcs_cli_engine::commands::RunContext::forbid_platform_default_key_store_for_test();
         Self {
             dir: TestDir::persistent(path),
             keys: None,
@@ -135,7 +143,7 @@ impl OrdHarness {
     }
 
     fn with_shared_keys(dir: TestDir, keys: (PathBuf, PathBuf)) -> Self {
-        pqvcs_cli::commands::RunContext::forbid_platform_default_key_store_for_test();
+        pqvcs_cli_engine::commands::RunContext::forbid_platform_default_key_store_for_test();
         std::fs::create_dir_all(dir.path().join("work")).unwrap();
         Self {
             dir,
@@ -211,11 +219,10 @@ impl OrdHarness {
     /// Windows verbatim prefix stripped.
     ///
     /// The `ord` binary resolves its working directory with `getcwd`, which
-    /// reports the physical path, while [`Self::run_in_process_in`] uses the
-    /// caller's path verbatim. A test that compares absolute paths the binary
-    /// prints against the same paths printed in-process must run both from
-    /// this path, so both sides report one form and the comparison can stay an
-    /// exact one.
+    /// reports the physical path, while in-process runs use the caller's path
+    /// verbatim. A test that compares absolute paths the binary prints against
+    /// the same paths printed in-process must run both from this path, so both
+    /// sides report one form and the comparison can stay an exact one.
     pub fn canonical_work(&self) -> PathBuf {
         canonical_path(&self.work())
     }
@@ -236,11 +243,11 @@ impl OrdHarness {
         }
     }
 
-    /// Builds an isolated in-process [`pqvcs_cli::commands::RunContext`]
+    /// Builds an isolated in-process [`pqvcs_cli_engine::commands::RunContext`]
     /// pointing at [`Self::work`] and [`Self::key_dir`] with device-only
     /// signing.
-    pub fn run_context(&self) -> pqvcs_cli::commands::RunContext {
-        pqvcs_cli::commands::RunContext::resolve_from(&self.work(), &[], None)
+    pub fn run_context(&self) -> pqvcs_cli_engine::commands::RunContext {
+        pqvcs_cli_engine::commands::RunContext::resolve_from(&self.work(), &[], None)
             .unwrap()
             .with_key_store_dir(self.key_dir())
             .without_agent_credentials()
@@ -283,124 +290,6 @@ impl OrdHarness {
     {
         self.command(args).output().unwrap()
     }
-
-    /// Runs `ord` in-process in `cwd` with the harness's isolated thread-local
-    /// environment (`PQVCS_KEY_DIR`, `PQVCS_SIGN_KEY_DIR`, `ORD_CONFIG_HOME`,
-    /// removing `ORD_AGENT_RUN` and `ORD_AGENT_KEY`), without mutating the
-    /// process working directory or process-wide environment.
-    pub fn run_in_process_in<I, S>(&self, cwd: &Path, args: I) -> Output
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
-        self.run_in_process_with_env(cwd, args, &[])
-    }
-
-    /// Runs `ord` in-process in the harness's working directory with isolated
-    /// thread-local environment and captured stdout/stderr.
-    pub fn run_in_process<I, S>(&self, args: I) -> Output
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
-        self.run_in_process_in(&self.work(), args)
-    }
-
-    /// Runs `ord` in-process in the harness's working directory with isolated
-    /// thread-local environment, injected in-memory standard input, and
-    /// captured stdout/stderr.
-    pub fn run_in_process_with_stdin<I, S>(&self, args: I, stdin: &[u8]) -> Output
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
-        self.run_in_process_inner(&self.work(), args, &[], Some(stdin))
-    }
-
-    /// Runs `ord` in-process in `cwd` with the harness's isolated thread-local
-    /// environment plus per-call `(key, Some(val) | None)` overrides.
-    pub fn run_in_process_with_env<I, S>(
-        &self,
-        cwd: &Path,
-        args: I,
-        extra_env: &[(&str, Option<&OsStr>)],
-    ) -> Output
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
-        self.run_in_process_inner(cwd, args, extra_env, None)
-    }
-
-    fn run_in_process_inner<I, S>(
-        &self,
-        cwd: &Path,
-        args: I,
-        extra_env: &[(&str, Option<&OsStr>)],
-        stdin: Option<&[u8]>,
-    ) -> Output
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
-        let mut guard = pqvcs_cli::test_env::EnvGuard::new();
-        guard.remove(DEVICE_KEY_DIR_VAR);
-        guard.set(LEGACY_DEVICE_KEY_DIR_VAR, self.key_dir());
-        guard.set("PQVCS_SIGN_KEY_DIR", self.sign_key_dir());
-        guard.set("ORD_CONFIG_HOME", self.dir().join("config-home"));
-        guard.remove("ORD_AGENT_RUN");
-        guard.remove("ORD_AGENT_KEY");
-        for (name, value) in extra_env {
-            match value {
-                Some(v) => guard.set(name, v),
-                None => guard.remove(name),
-            }
-        }
-        let result = match stdin {
-            Some(bytes) => pqvcs_cli::run_in_process_with_stdin(cwd, args, bytes),
-            None => pqvcs_cli::run_in_process(cwd, args),
-        };
-        drop(guard);
-        in_process_to_output(result)
-    }
-}
-
-/// Runs `ord` in-process in `cwd` with per-call thread-local [`EnvGuard`]
-/// overrides (`(key, Some(val) | None)`) and captured stdout/stderr.
-///
-/// Suitable for [`TestDir`]-based tests (such as offline `proof verify`
-/// invocations) that do not require an [`OrdHarness`].
-pub fn run_in_process_with_env<I, S>(
-    cwd: &Path,
-    args: I,
-    extra_env: &[(&str, Option<&OsStr>)],
-) -> Output
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
-    let mut guard = pqvcs_cli::test_env::EnvGuard::new();
-    guard.remove("ORD_AGENT_RUN");
-    guard.remove("ORD_AGENT_KEY");
-    for (name, value) in extra_env {
-        match value {
-            Some(v) => guard.set(name, v),
-            None => guard.remove(name),
-        }
-    }
-    let result = pqvcs_cli::run_in_process(cwd, args);
-    drop(guard);
-    in_process_to_output(result)
-}
-
-/// Runs `ord` in-process in `cwd` with captured stdout/stderr and no extra
-/// environment overrides.
-pub fn run_in_process_in<I, S>(cwd: &Path, args: I) -> Output
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
-    run_in_process_with_env(cwd, args, &[])
 }
 
 /// `path` with symlinks resolved and any Windows verbatim prefix stripped,
@@ -411,24 +300,6 @@ fn canonical_path(path: &Path) -> PathBuf {
             pqvcs_cli_core::helpers::strip_windows_verbatim_prefix(&canonical).into_owned()
         })
         .unwrap_or_else(|_| path.to_path_buf())
-}
-
-fn in_process_to_output(result: pqvcs_cli::InProcessOutput) -> Output {
-    #[cfg(unix)]
-    let status = {
-        use std::os::unix::process::ExitStatusExt;
-        std::process::ExitStatus::from_raw((result.exit_code & 0xff) << 8)
-    };
-    #[cfg(windows)]
-    let status = {
-        use std::os::windows::process::ExitStatusExt;
-        std::process::ExitStatus::from_raw(result.exit_code as u32)
-    };
-    Output {
-        status,
-        stdout: result.stdout,
-        stderr: result.stderr,
-    }
 }
 
 /// Asserts that `output` succeeded for `program` with `args` and returns its
@@ -798,16 +669,18 @@ pub fn shard_case_count(default_cases: u32, shard: usize, shards: usize, offset:
         .expect("shard case count fits in u32")
 }
 
-/// Builds an in-process [`pqvcs_cli::commands::RunContext`] for `ord` pointing
+/// Builds an in-process [`pqvcs_cli_engine::commands::RunContext`] for `ord` pointing
 /// at `ord.work()` and `ord.key_dir()` with device-only signing.
-pub(crate) fn run_context(ord: &OrdHarness) -> pqvcs_cli::commands::RunContext {
+pub(crate) fn run_context(ord: &OrdHarness) -> pqvcs_cli_engine::commands::RunContext {
     ord.run_context()
 }
 
-/// Builds an in-process [`pqvcs_cli::commands::RunContext`] for `ord` whose
+/// Builds an in-process [`pqvcs_cli_engine::commands::RunContext`] for `ord` whose
 /// `child_dir()` is `Some(ord.work())`, matching `ord -C <work>` for `ord agent`.
-pub(crate) fn run_context_with_child_dir(ord: &OrdHarness) -> pqvcs_cli::commands::RunContext {
-    pqvcs_cli::commands::RunContext::resolve_from(&ord.work(), &[PathBuf::from(".")], None)
+pub(crate) fn run_context_with_child_dir(
+    ord: &OrdHarness,
+) -> pqvcs_cli_engine::commands::RunContext {
+    pqvcs_cli_engine::commands::RunContext::resolve_from(&ord.work(), &[PathBuf::from(".")], None)
         .unwrap()
         .with_key_store_dir(ord.key_dir())
         .without_agent_credentials()

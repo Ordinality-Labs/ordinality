@@ -7,8 +7,9 @@ use std::fs;
 use std::process::Output;
 use std::sync::OnceLock;
 
+use crate::in_process_runner::{run_ord_in_process, run_ord_in_process_with_env};
 use pqvcs_cli::term::strip_ansi;
-use pqvcs_cli_test_support::git::{git_ok, run_ord_in_process, run_ord_in_process_with_env};
+use pqvcs_cli_test_support::git::git_ok;
 use pqvcs_cli_test_support::git::{init_git, RepoTemplate};
 use pqvcs_cli_test_support::git_in_process::{
     init_default_in_process, save_message_in_process, write_loose_branch,

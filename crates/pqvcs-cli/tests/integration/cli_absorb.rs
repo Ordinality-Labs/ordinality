@@ -1,5 +1,6 @@
 //! CLI integration tests for conservative blame-routed `ord absorb`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::path::Path;
 

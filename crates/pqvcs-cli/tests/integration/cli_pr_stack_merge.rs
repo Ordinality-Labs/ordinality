@@ -7,12 +7,11 @@ mod unix_pr_stack_merge_tests {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
+    use crate::in_process_runner::run_ord_with_env;
     use pqvcs_cli_test_support::forge::{
         arg_value, json_escape, mock_forge_commands, ForgeCommandGuard, ForgeCommandOutput,
     };
-    use pqvcs_cli_test_support::git::{
-        colocated_with_three_branch_stack_bare_origin, run_ord_with_env,
-    };
+    use pqvcs_cli_test_support::git::colocated_with_three_branch_stack_bare_origin;
     use pqvcs_cli_test_support::stdout;
 
     #[derive(Clone)]

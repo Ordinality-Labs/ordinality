@@ -4,8 +4,8 @@
 //! each undo case has an exact shape, then run `ord undo` itself as the
 //! compiled CLI.
 
-use std::fs;
-use std::path::PathBuf;
+use crate::in_process_runner::OrdHarnessInProcessExt;
+use std::{fs, path::PathBuf};
 
 use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{record, OpIndex};
@@ -657,7 +657,7 @@ fn undo_op_dry_run_includes_unsaved_files_without_mutation() {
 fn undo_dry_run_refuses_active_git_operation_unless_forced() {
     let ord = OrdHarness::shared("undo-dry-run-git-in-progress");
     pqvcs_cli_test_support::git::init_git(&ord, "false");
-    let run_isolated = |args: &[&str]| pqvcs_cli_test_support::git::run_ord_in_process(&ord, args);
+    let run_isolated = |args: &[&str]| crate::in_process_runner::run_ord_in_process(&ord, args);
 
     let init = run_isolated(&["init", "--git"]);
     assert!(init.status.success(), "{init:?}");
@@ -708,7 +708,7 @@ fn undo_dry_run_refuses_active_git_operation_unless_forced() {
 fn undo_dry_run_warns_on_pending_markers_and_colocated_git_drift() {
     let ord = OrdHarness::shared("undo-dry-run-preflight-warnings");
     pqvcs_cli_test_support::git::init_git(&ord, "false");
-    let run_isolated = |args: &[&str]| pqvcs_cli_test_support::git::run_ord_in_process(&ord, args);
+    let run_isolated = |args: &[&str]| crate::in_process_runner::run_ord_in_process(&ord, args);
 
     let init = run_isolated(&["init", "--git"]);
     assert!(init.status.success(), "{init:?}");
@@ -886,7 +886,7 @@ fn redo_reverses_repeated_undo_chain_and_stops_when_superseded() {
 fn redo_dry_run_warns_with_command_name_and_respects_git_in_progress() {
     let ord = OrdHarness::shared("redo-dry-run-preflight");
     pqvcs_cli_test_support::git::init_git(&ord, "false");
-    let run_isolated = |args: &[&str]| pqvcs_cli_test_support::git::run_ord_in_process(&ord, args);
+    let run_isolated = |args: &[&str]| crate::in_process_runner::run_ord_in_process(&ord, args);
 
     assert!(run_isolated(&["init", "--git"]).status.success());
     write_work(&ord, "a.txt", b"v1\n");

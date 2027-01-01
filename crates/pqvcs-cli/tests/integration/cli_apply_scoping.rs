@@ -1,5 +1,6 @@
 //! CLI integration tests for `ord apply` `--include`, `--exclude`, and `--directory` scoping.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -1,6 +1,7 @@
 //! Integration tests for centralized bisect guards (`prepare*` and `--dry-run`)
 //! and read-only, bisect-aware `ord status` (human and `--json`).
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;

@@ -1,6 +1,7 @@
 //! CLI integration tests for built-in `ord log` template presets and layered
 //! `template-alias.<name>` resolution, validation, and help documentation.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};

@@ -12,15 +12,15 @@ mod tests {
     use pqvcs_kernel::store::ObjectStore;
 
     use crate::cli_git_colocate::{git_ok, git_sync_ids};
+    use crate::in_process_runner::{ok_ord_in_process, run_ord_in_process_with_env};
     use pqvcs_cli_test_support::git::{
-        colocated_repo, colocated_with_save_repo, git, init_git, ok_ord_in_process,
-        run_ord_in_process_with_env, RepoTemplate,
+        colocated_repo, colocated_with_save_repo, git, init_git, RepoTemplate,
     };
     use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
     fn save(ord: &OrdHarness, path: &str, text: &str, message: &str) {
         fs::write(ord.work().join(path), text).unwrap();
-        pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["save", "-m", message]);
+        crate::in_process_runner::ok_ord_in_process(ord, &["save", "-m", message]);
     }
 
     fn make_drift(ord: &OrdHarness, git_message: &str) -> Output {
@@ -64,7 +64,7 @@ mod tests {
         let commit_id = git_ok(&ord, &["rev-parse", "HEAD"]);
         let commit_id = std::str::from_utf8(&commit_id).unwrap().trim().to_owned();
 
-        let out = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
+        let out = crate::in_process_runner::ok_ord_in_process(&ord, &["git", "sync"]);
         let err = stderr(&out);
         assert!(
             err.contains(&format!(
@@ -134,7 +134,7 @@ mod tests {
         let ord = colocated_with_save_repo("git-save-feature-branch");
         let checkout = git(&ord, ["checkout", "-q", "-b", "feature"]);
         assert!(checkout.status.success(), "{checkout:?}");
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
+        crate::in_process_runner::ok_ord_in_process(&ord, &["git", "sync"]);
         let main_before = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
         let feature_before = git_ok(&ord, &["rev-parse", "refs/heads/feature"]);
 
@@ -176,7 +176,7 @@ mod tests {
             !missing.status.success(),
             "main should not advance on a detached colocated save"
         );
-        let log = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["log"]);
+        let log = crate::in_process_runner::ok_ord_in_process(&ord, &["log"]);
         assert!(
             stdout(&log).contains("detached work"),
             "detached save should still be recorded in Ordinality: {}",
@@ -191,7 +191,7 @@ mod tests {
             .get_or_init(|| {
                 RepoTemplate::cached("cli-git-import-rebase", |ord| {
                     init_git(ord, "false");
-                    pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["init"]);
+                    crate::in_process_runner::ok_ord_in_process(ord, &["init"]);
                     save(ord, "conflict.txt", "base\n", "base");
 
                     let checkout = git(ord, ["checkout", "-q", "-b", "topic"]);
@@ -208,7 +208,7 @@ mod tests {
                     assert!(add.status.success(), "{add:?}");
                     let commit = git(ord, ["commit", "-q", "-m", "main edit"]);
                     assert!(commit.status.success(), "{commit:?}");
-                    pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["git", "sync"]);
+                    crate::in_process_runner::ok_ord_in_process(ord, &["git", "sync"]);
                     let checkout = git(ord, ["checkout", "-q", "topic"]);
                     assert!(checkout.status.success(), "{checkout:?}");
                     let rebase = git(ord, ["-c", "sequence.editor=true", "rebase", "-i", "main"]);
@@ -228,7 +228,7 @@ mod tests {
         let main_before = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
         let topic_before = git_ok(&ord, &["rev-parse", "refs/heads/topic"]);
         fs::write(ord.work().join("during.txt"), "during rebase\n").unwrap();
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "during rebase"]);
+        crate::in_process_runner::ok_ord_in_process(&ord, &["save", "-m", "during rebase"]);
         assert_eq!(fs::read(ord.work().join(".git/HEAD")).unwrap(), head_before);
         assert_eq!(
             fs::read(ord.work().join(".git/index")).unwrap(),
@@ -240,13 +240,13 @@ mod tests {
             topic_before
         );
 
-        let status = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["status"]);
+        let status = crate::in_process_runner::ok_ord_in_process(&ord, &["status"]);
         assert!(
             stdout(&status).contains("  git rebase in progress\n"),
             "{}",
             stdout(&status)
         );
-        let undo = pqvcs_cli_test_support::git::run_ord_in_process(&ord, &["undo"]);
+        let undo = crate::in_process_runner::run_ord_in_process(&ord, &["undo"]);
         assert_eq!(undo.status.code(), Some(1), "{undo:?}");
         let err = stderr(&undo);
         assert!(err.contains("Git rebase is in progress"), "{err}");
@@ -255,7 +255,7 @@ mod tests {
 
         let abort = git(&ord, ["rebase", "--abort"]);
         assert!(abort.status.success(), "{abort:?}");
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
+        crate::in_process_runner::ok_ord_in_process(&ord, &["git", "sync"]);
         assert_eq!(git_ok(&ord, &["rev-parse", "refs/heads/main"]), main_before);
         assert_eq!(
             git_ok(&ord, &["rev-parse", "refs/heads/topic"]),
@@ -270,7 +270,7 @@ mod tests {
         let main_before = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
         let topic_before = git_ok(&ord, &["rev-parse", "refs/heads/topic"]);
         fs::write(ord.work().join("during.txt"), "during rebase\n").unwrap();
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "during rebase"]);
+        crate::in_process_runner::ok_ord_in_process(&ord, &["save", "-m", "during rebase"]);
         assert_eq!(git_ok(&ord, &["rev-parse", "refs/heads/main"]), main_before);
         assert_eq!(
             git_ok(&ord, &["rev-parse", "refs/heads/topic"]),
@@ -283,7 +283,7 @@ mod tests {
         let cont = git(&ord, ["-c", "core.editor=true", "rebase", "--continue"]);
         assert!(cont.status.success(), "{cont:?}");
 
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
+        crate::in_process_runner::ok_ord_in_process(&ord, &["git", "sync"]);
         assert_eq!(git_ok(&ord, &["rev-parse", "refs/heads/main"]), main_before);
         assert_ne!(
             git_ok(&ord, &["rev-parse", "refs/heads/topic"]),
@@ -460,7 +460,7 @@ mod tests {
         use pqvcs_kernel::record::op_type;
 
         let ord = colocated_with_save_repo("git-import-coalesced-snapshot");
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["switch", "main"]);
+        crate::in_process_runner::ok_ord_in_process(&ord, &["switch", "main"]);
 
         // Switch Git to a new branch, commit a file, and leave a dirty working-copy edit
         // so `ord status --json` must run both GIT_IMPORT and SNAPSHOT in one coalesced batch.
@@ -474,7 +474,7 @@ mod tests {
             .success());
         fs::write(ord.work().join("dirty.txt"), "dirty working copy\n").unwrap();
 
-        let out = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["status", "--json"]);
+        let out = crate::in_process_runner::ok_ord_in_process(&ord, &["status", "--json"]);
         assert!(out.status.success(), "{out:?}");
 
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
@@ -538,7 +538,7 @@ mod tests {
         use pqvcs_cli::head::{self, LocalHead};
 
         let ord = colocated_with_save_repo("git-import-scan-error-rollback");
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["switch", "main"]);
+        crate::in_process_runner::ok_ord_in_process(&ord, &["switch", "main"]);
 
         // Record baseline oplog length, op count, and `.ord/head` before the external Git commit.
         let (ops_before, oplog_len_before, head_before) = {
@@ -575,7 +575,7 @@ mod tests {
         let saved_index = fs::read(&git_index).unwrap();
         fs::write(&git_index, b"CORRUPT_INDEX").unwrap();
 
-        let failed = pqvcs_cli_test_support::git::run_ord_in_process(&ord, &["status", "--json"]);
+        let failed = crate::in_process_runner::run_ord_in_process(&ord, &["status", "--json"]);
         assert!(
             !failed.status.success(),
             "expected status to fail before Barrier 1, got: {failed:?}"
@@ -596,7 +596,7 @@ mod tests {
 
         // Restore `.git/index` and confirm a subsequent `ord status --json` succeeds cleanly.
         fs::write(&git_index, saved_index).unwrap();
-        let recovered = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["status", "--json"]);
+        let recovered = crate::in_process_runner::ok_ord_in_process(&ord, &["status", "--json"]);
         assert!(recovered.status.success(), "{recovered:?}");
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         assert_eq!(

@@ -5,6 +5,7 @@
 //!   `trust-publisher`, `disable-sync`, `enable-sync`)
 //! - negative contract checks that non-governance utilities still return `json_unsupported`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_kernel::crypto::{KeyPair, Profile};

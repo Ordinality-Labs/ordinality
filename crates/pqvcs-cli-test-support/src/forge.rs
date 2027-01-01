@@ -1,7 +1,9 @@
 //! Scoped in-process forge CLI command interception helpers for `cli_pr*`
 //! integration tests.
 
-pub use pqvcs_cli::test_forge::{current_stdin, ForgeCommandGuard, ForgeCommandOutput};
+pub use pqvcs_cli_rehearse::forge::test_hook::{
+    current_stdin, ForgeCommandGuard, ForgeCommandOutput,
+};
 
 /// Installs `handler` as the active thread-local forge CLI command interceptor
 /// until the returned [`ForgeCommandGuard`] is dropped.

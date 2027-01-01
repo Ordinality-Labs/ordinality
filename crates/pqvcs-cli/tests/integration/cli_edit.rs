@@ -11,7 +11,7 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::store::ObjectStore;
 
-use pqvcs_cli_test_support::git::{ok_ord_in_process, run_ord_in_process};
+use crate::in_process_runner::{ok_ord_in_process, run_ord_in_process};
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {

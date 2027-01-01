@@ -4,6 +4,7 @@
 //! - `ord verify` recovery hints and `ord verify --repair [--dry-run] [--yes]`
 //! - `ord bugreport [--output <PATH>] [--json]`
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::path::Path;
 

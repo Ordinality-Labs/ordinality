@@ -1,6 +1,7 @@
 //! CLI integration tests for `--stat` and `--patch` previews and live path/branch
 //! summaries on `ord undo` and `ord redo`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli::term::strip_ansi;

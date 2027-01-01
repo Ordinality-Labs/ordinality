@@ -1,9 +1,11 @@
 //! Integration tests for `.ord/git/config` corruption diagnostics and
 //! deterministic reconstruction in `ord doctor --fix` and `ord verify --repair`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
-use pqvcs_cli_test_support::git::{git, git_text, init_git, ok_ord_in_process, run_ord_in_process};
+use crate::in_process_runner::{ok_ord_in_process, run_ord_in_process};
+use pqvcs_cli_test_support::git::{git, git_text, init_git};
 use pqvcs_cli_test_support::{snapshot_tree, stderr, stdout, OrdHarness};
 
 fn setup_colocated_sha1(name: &str) -> OrdHarness {

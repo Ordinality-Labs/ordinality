@@ -2,6 +2,7 @@
 //! single-key TrustStore-only `export-manifest`, `key import --check` and `--prune`)
 //! and `ord verify --fail-on-revoked`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli::keys::{ensure_signer_file, signer_path, Signer};

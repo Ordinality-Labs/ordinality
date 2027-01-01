@@ -8,15 +8,15 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use pqvcs_cli::commands::{finish, BridgeContext};
-use pqvcs_cli::git::colocate::colocate_with_preflight;
-use pqvcs_cli::git::config::{AutoCrlf, Eol};
-use pqvcs_cli::git::sync::import_before_snapshot_with_context;
-use pqvcs_cli::keys::device_signer;
-use pqvcs_cli::ops::{record, OpIndex};
-use pqvcs_cli::repo::Repo;
-use pqvcs_cli::wc::scan::snapshot_with;
-use pqvcs_cli::BridgeContextGitExt;
+use pqvcs_cli_core::keys::device_signer;
+use pqvcs_cli_core::ops::{record, OpIndex};
+use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_engine::commands::{finish, BridgeContext};
+use pqvcs_cli_engine::wc::scan::snapshot_with;
+use pqvcs_cli_git::git::colocate::colocate_with_preflight;
+use pqvcs_cli_git::git::config::{AutoCrlf, Eol};
+use pqvcs_cli_git::git::sync::import_before_snapshot_with_context;
+use pqvcs_cli_git::BridgeContextGitExt;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::encoding::Canonical;
@@ -104,10 +104,10 @@ pub use template_cache::SharedTemplateCache;
 pub(crate) use version::git_version_text;
 pub use version::{git_executable, git_version, verify_git_version};
 
-/// Writes a loose Git commit object through [`pqvcs_cli::git::objects::LooseWriter`]
+/// Writes a loose Git commit object through [`pqvcs_cli_git::git::objects::LooseWriter`]
 /// with the standard isolated test identity and returns its lowercase hex OID.
 pub fn write_loose_commit(
-    writer: &pqvcs_cli::git::objects::LooseWriter,
+    writer: &pqvcs_cli_git::git::objects::LooseWriter,
     tree: &str,
     parent: Option<&str>,
     message: &str,
@@ -277,6 +277,7 @@ pub(crate) fn init_colocated_in_process(ord: &OrdHarness) {
     }
     import_before_snapshot_with_context(&repo, &mut idx, &signer, &mut bridge).unwrap();
     snapshot_with(&repo, &mut idx, &signer, &[]).unwrap();
+    crate::register_runtime_hooks();
     finish(&repo, &mut idx, &signer).unwrap();
 }
 
@@ -286,11 +287,6 @@ pub fn ord_command(ord: &OrdHarness, args: &[&str]) -> Command {
     command.env_remove("ORD_GIT");
     command
 }
-
-pub use super::git_run::{
-    ok_ord_in_process, ok_ord_in_process_in, run_ord_in_process, run_ord_in_process_in,
-    run_ord_in_process_with_env, run_ord_with_env, run_ord_with_env_plain,
-};
 
 pub fn ok(mut command: Command) -> Output {
     let out = command.output().unwrap();

@@ -6,6 +6,7 @@
 //! verifies, delegates and exports, while retaining one real `ord` binary smoke
 //! check for executable coverage.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::process::Output;
 

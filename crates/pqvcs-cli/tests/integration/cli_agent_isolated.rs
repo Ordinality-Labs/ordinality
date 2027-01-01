@@ -1,6 +1,7 @@
 //! Integration tests for `ord agent --isolated` and automatic promote-time
 //! cleanup of ephemeral agent workspaces.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 #[cfg(unix)]
 use std::fs::{self, File, OpenOptions};
 #[cfg(unix)]

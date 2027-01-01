@@ -3,6 +3,7 @@
 //! `merge.reuse_resolutions`, `--no-reuse-resolutions`, graceful degradation,
 //! and rehearsal invariance.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use crate::m9_schema::assert_valid_against_schema;
 use pqvcs_cli_test_support::{init_repo, text, write_work, OrdHarness};
 use std::fs;

@@ -5,9 +5,8 @@ use pqvcs_cli::repo::{LockMode, Repo};
 
 use crate::cli_git_colocate::git_ok;
 use crate::git_commands::{run_ord, setup_colocated_with_bare_remote};
-use pqvcs_cli_test_support::git::{
-    colocated_with_bare_origin, ok_ord_in_process as ok_ord, run_ord_in_process_with_env,
-};
+use crate::in_process_runner::{ok_ord_in_process as ok_ord, run_ord_in_process_with_env};
+use pqvcs_cli_test_support::git::colocated_with_bare_origin;
 use pqvcs_cli_test_support::{snapshot_tree, OrdHarness};
 
 #[test]

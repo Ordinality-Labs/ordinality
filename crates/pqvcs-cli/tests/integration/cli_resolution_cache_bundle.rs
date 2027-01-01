@@ -1,6 +1,7 @@
 //! End-to-end integration tests for shareable resolution cache bundles
 //! (`ord resolve --cache-export` / `--cache-import`) and `ord rehearse package --resolution-bundle`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;

@@ -1,14 +1,16 @@
 //! Integration tests for unified trust-anchor loading, revocation/untrust filtering,
 //! and plain-text `format = 1` team manifests across `ord proof verify` and `ord proof protect`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::in_process_runner::run_in_process_in;
 use pqvcs_cli_runtime::trust_manifest::{
     ManifestEntry, ManifestPublicKey, ManifestStatus, TrustManifest,
 };
-use pqvcs_cli_test_support::{run_in_process_in, stderr, stdout, OrdHarness, TestDir};
+use pqvcs_cli_test_support::{stderr, stdout, OrdHarness, TestDir};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
 
@@ -254,8 +256,7 @@ fn proof_verify_and_protect_accept_active_manifest_and_reject_revoked_manifest_e
     let work = TestDir::new("proof-manifest-e2e");
     let ord = pqvcs_cli_test_support::git::colocated_repo("proof-manifest-e2e-repo");
     fs::write(ord.work().join("human.txt"), b"manifest test evidence\n").unwrap();
-    let create =
-        pqvcs_cli_test_support::git::run_ord_in_process(&ord, &["proof", "create", "--json"]);
+    let create = crate::in_process_runner::run_ord_in_process(&ord, &["proof", "create", "--json"]);
     assert!(create.status.success(), "{}", stderr(&create));
     let v1_proof = ord.work().join(extract_proof_path(&create.stdout));
     let envelope = pqvcs_wire_proofs::change_proof::decode(&fs::read(&v1_proof).unwrap()).unwrap();

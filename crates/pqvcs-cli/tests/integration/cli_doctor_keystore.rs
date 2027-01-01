@@ -1,6 +1,7 @@
 //! Integration tests for `ord doctor` keystore diagnostics when the configured
 //! keystore path is not a directory.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::path::Path;
 

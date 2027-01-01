@@ -1,7 +1,8 @@
 use std::fs;
 use std::path::PathBuf;
 
-use pqvcs_cli_test_support::git::{git_ok, git_text, ok_ord_in_process, run_ord_in_process};
+use crate::in_process_runner::{ok_ord_in_process, run_ord_in_process};
+use pqvcs_cli_test_support::git::{git_ok, git_text};
 use pqvcs_cli_test_support::{stderr, OrdHarness};
 
 use super::{setup_colocated_pair, snapshot_dir_tree, trust_alice_on_bob};

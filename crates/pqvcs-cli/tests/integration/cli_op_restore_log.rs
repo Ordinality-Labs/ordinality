@@ -3,6 +3,7 @@
 //! and `ord op log` filtering (`--op-type`, `--author`, `--since`, `--until`,
 //! `--reverse`) in both human and `--json` modes.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;

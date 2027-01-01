@@ -1,5 +1,6 @@
 //! Integration tests for `ord clean` Git synchronization and safety guards.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli_test_support::git::git_ok;

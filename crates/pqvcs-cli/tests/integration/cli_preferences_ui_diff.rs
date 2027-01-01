@@ -1,6 +1,7 @@
 //! CLI integration tests for `ui.*` and `diff.*` user preferences and styled
 //! `ord config list` output.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::ffi::OsStr;
 use std::fs;
 

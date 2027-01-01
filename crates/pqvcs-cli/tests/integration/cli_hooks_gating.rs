@@ -1,6 +1,7 @@
 //! Integration tests for config-gated tracked hook checks and skip warnings
 //! across `ord save` and `ord apply --save`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::path::Path;
 

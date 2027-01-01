@@ -1,5 +1,6 @@
 //! Integration tests for `ord evolog` and `ord op {log, show, diff}`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};

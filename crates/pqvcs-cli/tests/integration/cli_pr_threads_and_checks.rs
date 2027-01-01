@@ -8,10 +8,10 @@ mod unix_pr_threads_and_checks_tests {
     use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
+    use crate::in_process_runner::run_ord_with_env;
     use pqvcs_cli_test_support::forge::{mock_forge_commands, ForgeCommandOutput};
     use pqvcs_cli_test_support::git::{
         colocated_with_remote, colocated_with_two_branch_stack_bare_origin, git_ok,
-        run_ord_with_env,
     };
     use pqvcs_cli_test_support::stdout;
 

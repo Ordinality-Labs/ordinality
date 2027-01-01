@@ -11,9 +11,9 @@ mod unix_tests {
     use pqvcs_cli::commands::save::{save_with_terminal_and_input_for_test, SaveArgs};
     use pqvcs_keystore::KeyStore;
 
+    use crate::in_process_runner::run_ord_in_process;
     use pqvcs_cli_test_support::git::{
         append_git_config, colocated_hooks_saved, colocated_hooks_unborn, colocated_repo, git,
-        run_ord_in_process,
     };
     use pqvcs_cli_test_support::{
         ok_output as ok, op_types, stderr, write_work as write, OrdHarness,

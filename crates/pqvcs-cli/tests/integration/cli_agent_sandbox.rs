@@ -1,5 +1,6 @@
 //! End-to-end integration tests for native OS sandboxing in `ord agent`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 #[cfg(unix)]
 use std::path::Path;

@@ -16,9 +16,10 @@ use pqvcs_cli::keys::ensure_key_store_outside_repo;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::test_env::EnvGuard;
 
+use crate::in_process_runner::ok_ord_in_process;
 use pqvcs_cli_test_support as common;
 use pqvcs_cli_test_support::git::{
-    colocated_with_save_repo, git, git_ok, git_text, init_git, ok, ok_ord_in_process, ord_command,
+    colocated_with_save_repo, git, git_ok, git_text, init_git, ok, ord_command,
 };
 use pqvcs_cli_test_support::OrdHarness;
 

@@ -4,6 +4,7 @@
 //! Kept in a dedicated allowlisted module because real POSIX signal delivery
 //! and process-group forwarding require a real `ord` subprocess.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::os::unix::process::CommandExt;
 use std::process::Stdio;

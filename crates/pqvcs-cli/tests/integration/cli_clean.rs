@@ -1,13 +1,15 @@
 //! Integration tests for `ord clean`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 
+use crate::in_process_runner::ok_ord_in_process;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::state::{Entry, PathState, WcRecord, WcState};
 use pqvcs_cli_core::wc::MAX_EXCLUDE_FILE_BYTES;
-use pqvcs_cli_test_support::git::{git_ok, init_git_on_branch, ok_ord_in_process};
+use pqvcs_cli_test_support::git::{git_ok, init_git_on_branch};
 use pqvcs_cli_test_support::{set_case_insensitive, stderr, stdout, OrdHarness, TestDir};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::history::EntryKind;

@@ -7,9 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
-use pqvcs_cli_test_support::git::{
-    disable_git_maintenance_at, git_executable, ok_ord_in_process, run_ord_in_process,
-};
+use crate::in_process_runner::{ok_ord_in_process, run_ord_in_process};
+use pqvcs_cli_test_support::git::{disable_git_maintenance_at, git_executable};
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness, TestDir};
 
 fn run_git(dir: &Path, args: &[&str]) {

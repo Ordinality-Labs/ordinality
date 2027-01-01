@@ -1,7 +1,7 @@
 //! CLI integration tests for `ord rebase`, `ord merge`, and `ord duplicate`.
 
-use std::ffi::OsStr;
-use std::fs;
+use crate::in_process_runner::{ok_ord_in_process, OrdHarnessInProcessExt};
+use std::{ffi::OsStr, fs};
 
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, OpIndex};
@@ -18,8 +18,8 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 use pqvcs_cli_test_support::fixture::Hist;
+use pqvcs_cli_test_support::git::colocated_repo;
 use pqvcs_cli_test_support::git::git_ok;
-use pqvcs_cli_test_support::git::{colocated_repo, ok_ord_in_process};
 use pqvcs_cli_test_support::{
     current_view, inspect_read_only, load_change as load_change_from_repo, read_work, text,
     write_work, OrdHarness,
@@ -713,11 +713,11 @@ fn colocated_git_exports_merge_commit_and_rebased_commits() {
     let ord = colocated_repo("colocated-integrate");
 
     write_work(&ord, "shared.txt", b"a\nb\nc\n");
-    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "base"]);
+    crate::in_process_runner::ok_ord_in_process(&ord, &["save", "-m", "base"]);
     let base_id = load_view(&ord).branch(b"main").unwrap().clone();
 
     write_work(&ord, "shared.txt", b"a-main\nb\nc\n");
-    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "main edit"]);
+    crate::in_process_runner::ok_ord_in_process(&ord, &["save", "-m", "main edit"]);
 
     let feat_id = create_commit(
         &ord,
@@ -755,7 +755,7 @@ fn colocated_git_exports_merge_commit_and_rebased_commits() {
         "side work",
     );
     set_branch_and_wc(&ord, b"side", side_id.clone(), Some(side_id));
-    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["rebase", "-s", "side", "-d", "main"]);
+    crate::in_process_runner::ok_ord_in_process(&ord, &["rebase", "-s", "side", "-d", "main"]);
     assert_eq!(read_work(&ord, "side.txt"), b"side\n");
     assert_eq!(read_work(&ord, "feat.txt"), b"feat\n");
     let side_parents = String::from_utf8(git_ok(

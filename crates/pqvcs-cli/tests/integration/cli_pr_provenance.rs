@@ -29,12 +29,12 @@ mod unix_pr_provenance_tests {
     use std::fs;
     use std::sync::{Arc, Mutex};
 
+    use crate::in_process_runner::{
+        run_ord_in_process, run_ord_with_env_plain as run_ord_with_env,
+    };
     use pqvcs_cli_inspect::commands::provenance::ADVISORY_NOTE;
     use pqvcs_cli_test_support::forge::{arg_value, mock_forge_commands, ForgeCommandOutput};
-    use pqvcs_cli_test_support::git::{
-        colocated_with_bare_origin, colocated_with_remote, git_ok, run_ord_in_process,
-        run_ord_with_env_plain as run_ord_with_env,
-    };
+    use pqvcs_cli_test_support::git::{colocated_with_bare_origin, colocated_with_remote, git_ok};
     use pqvcs_cli_test_support::{stdout, OrdHarness};
 
     fn run_ord(ord: &OrdHarness, args: &[&str]) -> std::process::Output {

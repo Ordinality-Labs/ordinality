@@ -2,6 +2,7 @@
 //! repair (`ord doctor`, `ord verify`, `ord verify --repair`), and forced
 //! abort (`ord rebase --abort --force`) in primary and secondary workspaces.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::path::Path;
 

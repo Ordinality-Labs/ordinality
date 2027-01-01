@@ -6,6 +6,7 @@
 
 #![cfg(feature = "fault-injection")]
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli::ops::{IndexedOp, OpIndex};

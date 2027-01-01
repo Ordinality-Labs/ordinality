@@ -3,6 +3,7 @@
 //! corruption, 0-byte logs, and non-`INIT` logs, and constant-time checkpoint
 //! resume on read-only commands (`ord status`, `ord log`).
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli_test_support::{assert_ok, snapshot_tree, OrdHarness};

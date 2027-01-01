@@ -1,5 +1,6 @@
 //! End-to-end integration tests for path-scoped `ord bisect`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::ffi::OsStr;
 use std::fs;
 use std::process::Output;

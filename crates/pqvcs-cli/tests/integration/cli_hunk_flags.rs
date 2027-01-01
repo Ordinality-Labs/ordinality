@@ -2,6 +2,7 @@
 //! across `ord split`, `ord squash`, and `ord restore` with `--json`, `--dry-run`,
 //! and `Stdio::null()`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::process::{Command, Stdio};
 
 use pqvcs_cli_test_support::{

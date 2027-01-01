@@ -3,6 +3,7 @@
 //! schemas across `ord gc`, `ord doctor`, `ord hosted`, `ord absorb`, and
 //! `ord cherry-pick`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli::term::strip_ansi;

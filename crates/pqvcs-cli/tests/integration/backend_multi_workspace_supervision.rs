@@ -2,6 +2,7 @@
 //! cross-workspace `<prefix>`), `RunMetadata` v3 `workspace_name` persistence,
 //! `ord workspace list --status`, and graceful `unavailable` workspace handling.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;

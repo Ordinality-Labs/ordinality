@@ -14,10 +14,9 @@ mod unix_pr_daily_workflow_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
+    use crate::in_process_runner::{run_ord_in_process, run_ord_with_env};
     use pqvcs_cli_test_support::forge::{mock_forge_commands, ForgeCommandOutput};
-    use pqvcs_cli_test_support::git::{
-        colocated_with_remote, git_ok, run_ord_in_process, run_ord_with_env,
-    };
+    use pqvcs_cli_test_support::git::{colocated_with_remote, git_ok};
     use pqvcs_cli_test_support::{stderr, stdout};
 
     #[test]

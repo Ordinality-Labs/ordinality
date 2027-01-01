@@ -11,9 +11,8 @@ use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::store::ObjectStore;
 
-use pqvcs_cli_test_support::git::{
-    colocated_with_bare_origin, git_in_dir, ok_ord_in_process, ok_ord_in_process_in,
-};
+use crate::in_process_runner::{ok_ord_in_process, ok_ord_in_process_in};
+use pqvcs_cli_test_support::git::{colocated_with_bare_origin, git_in_dir};
 use pqvcs_cli_test_support::{stdout, OrdHarness};
 
 fn current_view(ord: &OrdHarness) -> pqvcs_kernel::history::View {

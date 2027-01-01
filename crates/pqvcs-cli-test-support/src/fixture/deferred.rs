@@ -1,8 +1,8 @@
 //! Deferred-checkpoint and batched setup helpers for [`super::Hist`].
 
-use pqvcs_cli::keys::Signer;
-use pqvcs_cli::ops::{record_batch_coalesced, CheckpointPolicy, PendingOp};
-use pqvcs_cli::CliError;
+use pqvcs_cli_core::keys::Signer;
+use pqvcs_cli_core::ops::{record_batch_coalesced, CheckpointPolicy, PendingOp};
+use pqvcs_cli_core::CliError;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, View};

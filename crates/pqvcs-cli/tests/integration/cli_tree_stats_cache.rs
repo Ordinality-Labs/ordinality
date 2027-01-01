@@ -2,6 +2,7 @@
 //! non-dry-run mutations, and read-only preservation on `--dry-run` across
 //! incremental mutation commands.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::path::PathBuf;
 

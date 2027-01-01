@@ -4,12 +4,12 @@
 //! in the shape the commands write, then run `ord undo --run` itself as the
 //! compiled CLI.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs::{self, File};
 
 use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{record, IndexedOp, OpIndex};
-use pqvcs_cli::repo::Repo;
-use pqvcs_cli::wc::scan;
+use pqvcs_cli::{repo::Repo, wc::scan};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -1230,7 +1230,7 @@ fn undo_run_dry_run_detects_unsaved_conflict_and_collision_without_mutation() {
 fn undo_run_dry_run_refuses_active_git_operation_unless_forced() {
     let ord = OrdHarness::shared("undo-run-dry-run-git-in-progress");
     pqvcs_cli_test_support::git::init_git(&ord, "false");
-    let run_isolated = |args: &[&str]| pqvcs_cli_test_support::git::run_ord_in_process(&ord, args);
+    let run_isolated = |args: &[&str]| crate::in_process_runner::run_ord_in_process(&ord, args);
 
     let init = run_isolated(&["init", "--git"]);
     assert!(init.status.success(), "{init:?}");

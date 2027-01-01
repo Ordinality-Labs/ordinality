@@ -1,6 +1,7 @@
 //! Integration tests for `ord diff --exit-code`, `ord diff --check`, and
 //! additive JSON check diagnostics.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};

@@ -2,9 +2,9 @@
 
 use std::fs;
 
-use pqvcs_cli::keys::{delegation_path, Signer};
-use pqvcs_cli::ops::{record, OpIndex};
-use pqvcs_cli::repo::Repo;
+use pqvcs_cli_core::keys::{delegation_path, Signer};
+use pqvcs_cli_core::ops::{record, OpIndex};
+use pqvcs_cli_core::repo::Repo;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;

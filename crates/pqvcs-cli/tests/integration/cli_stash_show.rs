@@ -1,10 +1,11 @@
 //! Integration tests for `ord stash show` and `ord stash` ANSI styling parity.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli::term::strip_ansi;
 
-use pqvcs_cli_test_support::git::ok_ord_in_process;
+use crate::in_process_runner::ok_ord_in_process;
 use pqvcs_cli_test_support::{inspect, stderr, stdout, OrdHarness};
 
 use crate::cli_json::assert_valid_envelope;

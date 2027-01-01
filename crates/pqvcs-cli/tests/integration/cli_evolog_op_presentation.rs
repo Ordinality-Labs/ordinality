@@ -17,7 +17,7 @@ use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScop
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::{device_entry_name, KeyStore};
 
-use pqvcs_cli_test_support::OrdHarness;
+use crate::in_process_runner::{OrdHarness, OrdHarnessInProcessExt};
 
 fn stdout(out: &std::process::Output) -> String {
     String::from_utf8(out.stdout.clone()).unwrap()

@@ -1,6 +1,7 @@
 //! Integration tests for interactive hunk selection (`-p`/`--patch`, `-i`/`--interactive`)
 //! across `ord save`, `ord split`, and `ord squash`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;

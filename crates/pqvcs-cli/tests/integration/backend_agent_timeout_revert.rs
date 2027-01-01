@@ -1,6 +1,7 @@
 //! End-to-end integration tests for `ord agent` sub-hour TTLs, wall-clock
 //! timeouts, automatic out-of-scope revert, and layered policy reporting.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::path::Path;
 use std::process::Output;

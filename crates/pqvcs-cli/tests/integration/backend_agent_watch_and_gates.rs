@@ -2,8 +2,7 @@
 //! `agent.remote_actions` policy reporting, and remote-action approval gates on
 //! `ord git push`, `ord pr create`, and `ord pr merge`.
 
-use std::ffi::OsStr;
-use std::fs;
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,6 +10,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+use std::{ffi::OsStr, fs};
 
 use pqvcs_cli::test_env::EnvGuard;
 use pqvcs_cli::test_forge::{ForgeCommandGuard, ForgeCommandOutput};

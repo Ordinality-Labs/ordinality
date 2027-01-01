@@ -1,5 +1,6 @@
 //! Integration tests for `ord file annotate` and `ord blame` Unicode width alignment.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use pqvcs_cli::display::display_width;
 use pqvcs_kernel::history::{ChangeId, EntryKind};
 use pqvcs_kernel::record::op_type;

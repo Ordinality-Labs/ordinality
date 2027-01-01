@@ -6,17 +6,17 @@
 //! - `ord git clone` and `ord git pull` (`--dry-run`, `--ff-only`, `--rebase`, `--force`)
 //! - `ord undo` + `ord verify` and guardrails (`refuse_git_in_progress`, agent scope & `--no-verify`)
 
-use std::ffi::OsStr;
-use std::fs;
-use std::path::Path;
-use std::process::{Command, Output};
-
+use crate::in_process_runner::{
+    ok_ord_in_process, run_ord_in_process, run_ord_in_process_with_env,
+};
 use pqvcs_cli_test_support::git::{
     bare_remote_with_seed, cloned_bare_remote_with_seed, colocated_with_save_repo,
     disable_git_maintenance_at, diverged_cloned_bare_remote_with_seed, git_executable, git_ok,
-    git_text, ok_ord_in_process, ord_command, run_ord_in_process, run_ord_in_process_with_env,
+    git_text, ord_command,
 };
 use pqvcs_cli_test_support::{binary, shared_keys, stderr, stdout, OrdHarness};
+use std::process::{Command, Output};
+use std::{ffi::OsStr, fs, path::Path};
 
 fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
     run_ord_in_process(ord, args)

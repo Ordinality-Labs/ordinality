@@ -1,6 +1,7 @@
 //! Integration tests for case-aware read-side tree lookup and path matching
 //! across `ord file`, `ord log`, revsets, and `ord who`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{ChangeId, EntryKind};
 use pqvcs_kernel::record::op_type;

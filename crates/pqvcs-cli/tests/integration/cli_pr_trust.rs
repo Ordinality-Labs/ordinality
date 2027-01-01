@@ -1,6 +1,7 @@
 //! CLI integration tests for `ord pr check` signer trust-gating flags
 //! (`--require-trusted`, `--fail-on-revoked`, and `--local-trust-only`).
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli::keys::Signer;

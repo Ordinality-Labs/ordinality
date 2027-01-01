@@ -6,15 +6,17 @@
 //!
 //! Plus verification that corrupt markers remain skipped.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs::{self, File};
 use std::path::Path;
 use std::process::Command;
 
+use crate::in_process_runner::{ok_ord_in_process, run_ord_in_process};
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::checkout;
-use pqvcs_cli_test_support::git::{colocated_repo, git_ok, ok_ord_in_process, run_ord_in_process};
+use pqvcs_cli_test_support::git::{colocated_repo, git_ok};
 use pqvcs_cli_test_support::{self as common, stdout, OrdHarness};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::history::Change;

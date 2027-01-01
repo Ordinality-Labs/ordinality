@@ -7,11 +7,9 @@ mod unix_pr_sync_diverged_tests {
     use std::fs;
     use std::path::Path;
 
+    use crate::in_process_runner::{ok_ord_in_process, run_ord_with_env_plain as run_ord_with_env};
     use pqvcs_cli_test_support::forge::{arg_value, mock_forge_commands, ForgeCommandOutput};
-    use pqvcs_cli_test_support::git::{
-        colocated_with_two_branch_stack_bare_origin, git_text, ok_ord_in_process,
-        run_ord_with_env_plain as run_ord_with_env,
-    };
+    use pqvcs_cli_test_support::git::{colocated_with_two_branch_stack_bare_origin, git_text};
     use pqvcs_cli_test_support::{stderr, stdout};
 
     fn bare_git_text(bare: &Path, args: &[&str]) -> String {

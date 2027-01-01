@@ -2,6 +2,7 @@
 //! incremental pack preservation, `--full`, dead-object waste threshold,
 //! and `--dry-run` parity across all three modes.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::path::Path;
 

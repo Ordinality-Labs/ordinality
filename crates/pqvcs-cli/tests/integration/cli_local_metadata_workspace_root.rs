@@ -1,6 +1,7 @@
 //! Integration tests for corrupt `.ord/workspaces/<name>/root` detection,
 //! repair, and `ord workspace remove --force` handling.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli_test_support::{assert_ok, snapshot_tree, OrdHarness};

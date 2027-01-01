@@ -1095,8 +1095,14 @@ name = "pqvcs-cli-test-support"
 version = "0.1.0"
 dependencies = [
  "hex",
- "pqvcs-cli",
+ "pqvcs-cli-agent",
  "pqvcs-cli-core",
+ "pqvcs-cli-engine",
+ "pqvcs-cli-git",
+ "pqvcs-cli-inspect",
+ "pqvcs-cli-mutate",
+ "pqvcs-cli-proof",
+ "pqvcs-cli-rehearse",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "proptest",

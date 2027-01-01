@@ -4,6 +4,7 @@
 //!   and `ord hosted unenroll` (default cleanup vs `--keep-credentials`)
 //! - `ord doctor` and `ord bugreport` local read-only hosted diagnostics & redaction
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::path::Path;
 

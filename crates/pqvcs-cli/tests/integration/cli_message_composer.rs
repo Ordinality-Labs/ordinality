@@ -1,6 +1,7 @@
 //! End-to-end CLI integration tests for the shared message composer (`-F`/`--file`,
 //! `commit.template`, `--trailer`, `-s`/`--signoff`, and `.ord/LAST_EDITMSG` recovery).
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;

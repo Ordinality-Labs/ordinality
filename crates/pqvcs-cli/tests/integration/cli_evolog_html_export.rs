@@ -1,6 +1,7 @@
 //! Integration tests for `ord evolog --format html` predecessor diffs,
 //! `--stat` counts, operation metadata, evolution labels, and `ord log` invariance.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli::keys::Signer;

@@ -2,6 +2,7 @@
 //! and ergonomic `ord proof verify` defaults (matching repo auto-discovery,
 //! `--no-auto-repo`, and current-time default evaluation for warranted bundles).
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;

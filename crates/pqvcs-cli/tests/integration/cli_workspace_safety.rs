@@ -14,10 +14,10 @@ use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use pqvcs_cli_test_support::git::{
-    colocated_repo, ok_ord_in_process, ok_ord_in_process_in, run_ord_in_process,
-    run_ord_in_process_in,
+use crate::in_process_runner::{
+    ok_ord_in_process, ok_ord_in_process_in, run_ord_in_process, run_ord_in_process_in,
 };
+use pqvcs_cli_test_support::git::colocated_repo;
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 fn git_in(dir: &Path, args: &[&str]) -> std::process::Output {

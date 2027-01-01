@@ -1,5 +1,6 @@
 //! Integration tests for drift-checked 3-way merge promotion (`ord agent promote`).
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs::{self, File, OpenOptions};
 use std::path::Path;
 

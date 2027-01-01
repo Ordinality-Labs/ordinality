@@ -1,5 +1,6 @@
 //! End-to-end integration tests for `ord bundle {create, verify, import}`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};

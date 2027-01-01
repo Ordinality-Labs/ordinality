@@ -7,8 +7,8 @@
 //! the library ([`fixture::Hist`]): `Repo::init`, a generated Device_Key and
 //! `ops::record`, storing the objects first as the commands will.
 
-use std::fs;
-use std::path::Path;
+use crate::in_process_runner::OrdHarnessInProcessExt;
+use std::{fs, path::Path};
 
 use pqvcs_cli::commands::verify::{render, SignerKind, Summary};
 use pqvcs_cli::keys::{delegation_path, signer_path, Signer};

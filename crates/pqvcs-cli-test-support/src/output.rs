@@ -77,29 +77,3 @@ pub fn text(bytes: &[u8]) -> String {
 pub fn trimmed_text(bytes: &[u8]) -> String {
     std::str::from_utf8(bytes).unwrap().trim().to_owned()
 }
-
-impl crate::OrdHarness {
-    /// Runs `ord` in-process in `cwd` with the harness's isolated thread-local
-    /// environment, streaming stdout and stderr into caller-supplied shared
-    /// buffers so concurrent threads can observe live output.
-    pub fn run_in_process_with_buffers<I, S>(
-        &self,
-        cwd: &std::path::Path,
-        args: I,
-        stdout_buf: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
-        stderr_buf: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
-    ) -> i32
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<std::ffi::OsStr>,
-    {
-        let mut env = pqvcs_cli::test_env::EnvGuard::new();
-        env.remove("ORD_DEVICE_KEY_DIR");
-        env.set("PQVCS_KEY_DIR", self.key_dir());
-        env.set("PQVCS_SIGN_KEY_DIR", self.sign_key_dir());
-        env.set("ORD_CONFIG_HOME", self.dir().join("config-home"));
-        env.remove("ORD_AGENT_RUN");
-        env.remove("ORD_AGENT_KEY");
-        pqvcs_cli::run_in_process_with_buffers(cwd, args, stdout_buf, stderr_buf)
-    }
-}

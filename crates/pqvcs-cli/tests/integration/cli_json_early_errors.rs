@@ -1,5 +1,6 @@
 //! Binary vs in-process parity tests for early `--json` CLI error envelopes.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use pqvcs_cli_test_support::{stderr, OrdHarness};
 
 use super::cli_json::assert_valid_envelope;

@@ -1,6 +1,7 @@
 //! CLI integration tests for `ord undo --run` styled previews, `--stat`/`--patch`
 //! inspection, interactive `s`/`d` confirmation loops, and post-undo conflict hints.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use crate::undo_run::{run_hex_prefix, standard_run, undo_yes};
 use pqvcs_cli_test_support::{init_repo, OrdHarness};
 

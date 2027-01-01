@@ -1,6 +1,7 @@
 //! Integration tests for `ord context` path scoping, run health (`dead_runs`
 //! and `recent_runs`), budget trimming order, and sibling workspace staleness.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 

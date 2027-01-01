@@ -25,13 +25,13 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{
     Change, ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind, Tree, TreeEntry, View,
 };
-use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::{record::op_type, store::ObjectStore};
 use pqvcs_keystore::KeyStore;
 use proptest::prelude::*;
 
+use crate::in_process_runner::ok_ord_in_process;
 use pqvcs_cli_test_support::git::{
-    cat_file_batch, git_ok, git_version, ok_ord_in_process, read_loose_objects_in_process,
+    cat_file_batch, git_ok, git_version, read_loose_objects_in_process,
     read_refs_in_process_or_git, sync_records,
 };
 use pqvcs_cli_test_support::{self as common, load, OrdHarness};

@@ -1,7 +1,7 @@
 //! CLI integration tests for `ord save` (Requirements 11.1 to 11.3, 8.11).
 
-use std::ffi::OsStr;
-use std::fs;
+use crate::in_process_runner::OrdHarnessInProcessExt;
+use std::{ffi::OsStr, fs};
 
 use pqvcs_cli::commands::save::{save_with_terminal_for_test, SaveArgs};
 use pqvcs_cli::keys::device_signer;

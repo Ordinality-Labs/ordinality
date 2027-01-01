@@ -4,7 +4,8 @@ use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use crate::git::{init_colocated_in_process, ok_ord_in_process, RepoTemplate};
+use crate::git::{init_colocated_in_process, save_message_in_process, RepoTemplate};
+use crate::git_in_process::config_set_in_process;
 use crate::OrdHarness;
 
 static COLOCATED_HOOKS_UNBORN: OnceLock<RepoTemplate> = OnceLock::new();
@@ -21,19 +22,12 @@ fn write_executable_hook(path: &Path, script: &str) {
 
 fn configure_colocated_hooks(ord: &OrdHarness) {
     init_colocated_in_process(ord);
-    ok_ord_in_process(ord, &["config", "set", "git_hooks", "true"]);
-    ok_ord_in_process(
+    config_set_in_process(ord, "git_hooks", "true");
+    config_set_in_process(ord, "allow_tracked_pre_save_hook", "true");
+    config_set_in_process(
         ord,
-        &["config", "set", "allow_tracked_pre_save_hook", "true"],
-    );
-    ok_ord_in_process(
-        ord,
-        &[
-            "config",
-            "set",
-            "pre_save_hook",
-            "while IFS= read -r l || [ -n \"$l\" ]; do printf '%s\\n' \"$l\"; done < \"$ORD_CHANGED_FILES_FILE\" > \"$ORD_REPO_ROOT/.git/cfg-manifest.txt\"",
-        ],
+        "pre_save_hook",
+        "while IFS= read -r l || [ -n \"$l\" ]; do printf '%s\\n' \"$l\"; done < \"$ORD_CHANGED_FILES_FILE\" > \"$ORD_REPO_ROOT/.git/cfg-manifest.txt\"",
     );
     write_executable_hook(
         &ord.work().join(".ord").join("hooks").join("pre-save"),
@@ -73,7 +67,7 @@ pub fn colocated_hooks_saved(name: &str) -> OrdHarness {
                 fs::write(ord.work().join("remove_me.txt"), b"bye soon\n").unwrap();
                 let notes: String = (1..=10).map(|i| format!("line {i}\n")).collect();
                 fs::write(ord.work().join("notes.txt"), notes.as_bytes()).unwrap();
-                ok_ord_in_process(ord, &["save", "-m", "initial unborn save"]);
+                save_message_in_process(ord, "initial unborn save", false);
             })
         })
         .instantiate(name)

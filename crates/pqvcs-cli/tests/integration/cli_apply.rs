@@ -1,9 +1,9 @@
 //! CLI integration tests for `ord apply`.
 
-use std::collections::BTreeMap;
-use std::fs;
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
+use std::{collections::BTreeMap, fs};
 
 use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
