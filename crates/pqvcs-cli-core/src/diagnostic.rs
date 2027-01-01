@@ -169,11 +169,11 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         ),
         CliError::AgentOpAbandon => CliDiagnostic::with_hint(
             "refusing 'ord op abandon' inside an agent run; checkpoints require a device key",
-            "re-run 'ord op abandon' outside the agent run (use '--dry-run' to preview without mutating)",
+            "re-run 'ord op abandon <RANGE>' (or '--before <DATE>' / '--keep <COUNT>') outside the agent run (use 'ord op abandon <RANGE> --dry-run' to preview without mutating)",
         ),
         CliError::OpAbandonBlocked(msg) => CliDiagnostic::with_hint(
             msg.clone(),
-            "resolve the blocking agent runs, stashes, or orphans above, or re-run with '--force' outside an agent run",
+            "resolve the blocking agent runs, stashes, or orphans above, or re-run 'ord op abandon <RANGE> --force' (or '--before <DATE>' / '--keep <COUNT>') outside an agent run",
         ),
         CliError::HookFailed {
             stage,
