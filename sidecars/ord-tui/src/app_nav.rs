@@ -279,6 +279,7 @@ impl App {
                 }
             }
             Tab::Conflicts => {
+                self.conflict_hunk_selected = 0;
                 self.conflict_scroll = 0;
                 self.schedule_conflict_preview_debounce();
             }
@@ -580,6 +581,7 @@ impl App {
             Tab::Conflicts => {
                 if next != self.conflict_selected {
                     self.conflict_selected = next;
+                    self.conflict_hunk_selected = 0;
                     self.conflict_scroll = 0;
                     self.clear_cached_pane_scroll_bounds();
                     self.schedule_conflict_preview_debounce();
