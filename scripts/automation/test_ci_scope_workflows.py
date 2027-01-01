@@ -383,7 +383,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
 
         prototype_audit_lines = auto_step_lines("Audit prototype content and CLI syntax")
         self.assertIn(
-            "if: needs.scope.outputs.linux_rust != 'true' && (needs.scope.outputs.prototype_browser == 'true' || needs.scope.outputs.docs_static == 'true' || needs.scope.outputs.conformance_static == 'true')",
+            "if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.prototype_browser == 'true' && needs.scope.outputs.docs_static != 'true' && needs.scope.outputs.conformance_static != 'true'",
             prototype_audit_lines,
         )
         self.assertIn("python3 docs/prototypes/prototype_audit.py", prototype_audit_lines)
