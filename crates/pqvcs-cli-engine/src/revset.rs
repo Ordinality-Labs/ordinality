@@ -487,7 +487,7 @@ pub use ancestors::{
 };
 mod date;
 pub use date::{parse_date_spec, DateBound, DateSpec};
-pub use parity::resolve_immutable_heads_with_cached;
+pub use parity::{glob_match, resolve_immutable_heads_with_cached};
 mod stream;
 mod stream_planner;
 pub use stream::{

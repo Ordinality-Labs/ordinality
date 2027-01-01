@@ -71,6 +71,9 @@ fn base_query<'a>(limit: usize) -> RevisionQuery<'a> {
         follow: false,
         find_renames: None,
         show_signature: false,
+        shortlog: false,
+        summary: false,
+        numbered: false,
         json: false,
         paths: &[],
         line_ranges: &[],
@@ -892,31 +895,7 @@ fn colocated_log_json_shares_mapping_cache_and_ops_json_skips_full_load() {
         .with_json(true);
     let rev_args = LogArgs {
         count: Some(2),
-        ops: false,
-        revision: None,
-        all: false,
-        no_graph: false,
-        graph_style: GraphStyleArg::Auto,
-        format: LogFormat::Text,
-        grep: None,
-        pickaxe: None,
-        diff_regex: None,
-        author: None,
-        template: None,
-        op_type: None,
-        since: None,
-        until: None,
-        stat: false,
-        name_status: false,
-        patch: false,
-        whitespace: crate::commands::diff::DiffWhitespaceArgs::default(),
-        no_patch: false,
-        line_ranges: vec![],
-        reverse: false,
-        follow: false,
-        find_renames: None,
-        show_signature: false,
-        paths: vec![],
+        ..LogArgs::default()
     };
     mapping::reset_cache_read_counts();
     log(&rev_args, &ctx).unwrap();
