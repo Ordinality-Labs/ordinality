@@ -181,9 +181,9 @@ git diff --check
 `sidecars/ord-tui` (standalone Cargo workspace), `sidecars/ord-mcp` (standalone
 MCP stdio server workspace, see [`sidecars/ord-mcp/README.md`](sidecars/ord-mcp/README.md)),
 and `editors/vscode` (VS Code extension) require a locally built
-`target/debug/ord` binary for their integration tests (`sidecars/ord-tui` and
-`editors/vscode` are also validated by required Linux CI lanes `linux_ord_tui`
-and `linux_vscode_extension`):
+`target/debug/ord` binary for their integration tests (`sidecars/ord-tui`,
+`sidecars/ord-mcp`, and `editors/vscode` are also validated by required Linux CI
+lanes `linux_ord_tui`, `linux_ord_mcp`, and `linux_vscode_extension`):
 
 ```console
 # Build the local ord binary once (shared by ord-tui, ord-mcp, and editors/vscode tests)
@@ -195,29 +195,14 @@ cargo check --locked --manifest-path sidecars/ord-tui/Cargo.toml
 cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
 cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml
 
-# ord-mcp standalone workspace
+# ord-mcp standalone workspace (falls back to `cargo test --locked --manifest-path sidecars/ord-mcp/Cargo.toml` when cargo-nextest is absent)
 cargo fmt --manifest-path sidecars/ord-mcp/Cargo.toml -- --check
-cargo check --locked --manifest-path sidecars/ord-mcp/Cargo.toml
 cargo clippy --locked --manifest-path sidecars/ord-mcp/Cargo.toml --all-targets -- -D warnings
-cargo test --locked --manifest-path sidecars/ord-mcp/Cargo.toml
+cargo nextest run --locked --manifest-path sidecars/ord-mcp/Cargo.toml
 
 # VS Code extension (install Node.js/npm dependencies once with `npm ci`)
 (cd editors/vscode && npm ci && npm test && npm run package)
 python3 -m zipfile -t editors/vscode/ordinality-vscode-*.vsix
-```
-
-### Standalone `ord-mcp` checks
-
-`sidecars/ord-mcp` (standalone Cargo workspace for the MCP stdio server) is
-validated by the required Linux CI lane `linux_ord_mcp` and requires a locally
-built `target/debug/ord` binary for its integration tests (tracked Git hooks in
-`.githooks/` do not run `sidecars/ord-mcp` checks automatically):
-
-```console
-cargo build --locked -p pqvcs-cli --bin ord
-cargo fmt --manifest-path sidecars/ord-mcp/Cargo.toml -- --check
-cargo clippy --locked --manifest-path sidecars/ord-mcp/Cargo.toml --all-targets -- -D warnings
-cargo nextest run --locked --manifest-path sidecars/ord-mcp/Cargo.toml
 ```
 
 ### Tracked Git hooks
@@ -225,8 +210,8 @@ cargo nextest run --locked --manifest-path sidecars/ord-mcp/Cargo.toml
 Enable the repository's tracked Git hooks once per clone (`core.hooksPath=.githooks`)
 to run `scripts/privacy-guard.py`, formatting, Clippy, policy checks, and scoped
 standalone package checks (`sidecars/sentry-telemetry`, `sidecars/ord-tui`,
-`editors/vscode`, and `infra/pulumi`) automatically on commit and push (set
-`ORD_FULL_PREPUSH=1` to run the full validation suite locally on push):
+`sidecars/ord-mcp`, `editors/vscode`, and `infra/pulumi`) automatically on commit
+and push (set `ORD_FULL_PREPUSH=1` to run the full validation suite locally on push):
 
 ```console
 scripts/install-hooks.sh        # Linux/POSIX
