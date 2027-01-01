@@ -34,6 +34,11 @@ vim.api.nvim_create_user_command("OrdLog", function(opts)
   ord().log_async({ revision = rev })
 end, { nargs = "?", desc = "Open Ordinality revision log graph" })
 
+vim.api.nvim_create_user_command("OrdEvolog", function(opts)
+  local rev = opts.args ~= "" and opts.args or nil
+  ord().evolog_async(rev)
+end, { nargs = "?", desc = "Open Change ID evolution history (ord evolog)" })
+
 vim.api.nvim_create_user_command("OrdSave", function(opts)
   local msg = opts.args ~= "" and opts.args or nil
   ord().save_async(msg)
