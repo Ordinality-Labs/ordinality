@@ -602,10 +602,18 @@ impl clap::Args for PrReviewArgs {
                 .help("Request changes on the request"),
         );
         cmd = cmd.arg(
-            pqvcs_cli_runtime::cli_args::flag("comment")
+            pqvcs_cli_runtime::cli_args::strings("comment")
                 .long("comment")
-                .conflicts_with_all(["approve", "request_changes"])
-                .help("Leave a review comment without approving or requesting changes"),
+                .value_name("PATH:LINE:BODY")
+                .num_args(0..=1)
+                .default_missing_value("")
+                .help("Add an inline review comment (`PATH:LINE:BODY`, repeatable) or leave a comment-only review when passed without a value"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("comments_file")
+                .long("comments-file")
+                .value_name("PATH")
+                .help("Read inline review comments from a JSON file (or `-` for stdin)"),
         );
         cmd = cmd.arg(
             pqvcs_cli_runtime::cli_args::string("body")
@@ -651,11 +659,23 @@ impl clap::FromArgMatches for PrReviewArgs {
     }
 
     fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        let raw_comments: Vec<String> = pqvcs_cli_runtime::cli_args::take_vec(matches, "comment")?;
+        let mut comment = false;
+        let mut comments = Vec::new();
+        for entry in raw_comments {
+            if entry.is_empty() {
+                comment = true;
+            } else {
+                comments.push(entry);
+            }
+        }
         Ok(Self {
             number: pqvcs_cli_runtime::cli_args::take_opt(matches, "number")?,
             approve: pqvcs_cli_runtime::cli_args::take_flag(matches, "approve"),
             request_changes: pqvcs_cli_runtime::cli_args::take_flag(matches, "request_changes"),
-            comment: pqvcs_cli_runtime::cli_args::take_flag(matches, "comment"),
+            comment,
+            comments,
+            comments_file: pqvcs_cli_runtime::cli_args::take_opt(matches, "comments_file")?,
             body: pqvcs_cli_runtime::cli_args::take_opt(matches, "body")?,
             path: pqvcs_cli_runtime::cli_args::take_opt(matches, "path")?,
             line: pqvcs_cli_runtime::cli_args::take_opt(matches, "line")?,

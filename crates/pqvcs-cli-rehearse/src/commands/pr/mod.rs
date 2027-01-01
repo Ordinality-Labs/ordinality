@@ -25,6 +25,9 @@ mod render_tests;
 mod resolve;
 #[cfg(test)]
 mod resolve_tests;
+mod review;
+#[cfg(test)]
+mod review_tests;
 mod stack;
 mod stack_merge;
 #[cfg(test)]
@@ -69,9 +72,8 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::forge::remote::{resolve_explicit_target, resolve_from_git, ForgeOverrides};
 use crate::forge::{
-    adapter_for, require_capability, validate_line_number, validate_list_state,
-    validate_review_path, validate_thread_id, ForgeKind, ForgeTarget, ListChangeRequestFilters,
-    PlannedForgeOp, ReviewAction, ReviewRequest,
+    adapter_for, require_capability, validate_list_state, ForgeKind, ForgeTarget,
+    ListChangeRequestFilters, PlannedForgeOp, ReviewAction, ReviewRequest,
 };
 use crate::git::binary::Git;
 use crate::json;
@@ -272,9 +274,13 @@ pub struct PrReviewArgs {
     pub approve: bool,
     /// Request changes on the request.
     pub request_changes: bool,
-    /// Leave a review comment without approving or requesting changes.
+    /// Leave a review comment without approving or requesting changes (bare `--comment`).
     pub comment: bool,
-    /// Review comment body.
+    /// Repeatable inline review comments in `PATH:LINE:BODY` format.
+    pub comments: Vec<String>,
+    /// Path to a JSON file of inline review comments (or `-` for stdin).
+    pub comments_file: Option<String>,
+    /// Review summary body (or legacy inline comment body when `--path`/`--line` are set).
     pub body: Option<String>,
     /// Repository-relative file path for an inline review comment (requires `--line`).
     pub path: Option<String>,
@@ -589,99 +595,36 @@ pub(super) fn run_approved_git_push(
 }
 
 fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
-    if let Some(path) = args.path.as_deref() {
-        validate_review_path(path)?;
-    }
-    if let Some(line) = args.line {
-        validate_line_number(line)?;
-    }
-    let reply_to = args.reply_to.clone();
-    let resolve = match args.resolve.as_deref() {
-        Some("") => Some(reply_to.clone().ok_or_else(|| {
-            CliError::Forge(
-                "--resolve requires a <THREAD_ID> unless paired with --reply-to <THREAD_ID>"
-                    .to_owned(),
-            )
-        })?),
-        Some(id) => Some(id.to_owned()),
-        None => None,
-    };
-    let unresolve = match args.unresolve.as_deref() {
-        Some("") => Some(reply_to.clone().ok_or_else(|| {
-            CliError::Forge(
-                "--unresolve requires a <THREAD_ID> unless paired with --reply-to <THREAD_ID>"
-                    .to_owned(),
-            )
-        })?),
-        Some(id) => Some(id.to_owned()),
-        None => None,
-    };
-    if let Some(id) = reply_to.as_deref() {
-        validate_thread_id(id)?;
-        if args.body.as_deref().is_none_or(|b| b.trim().is_empty()) {
-            return Err(CliError::Forge(
-                "--reply-to requires a non-empty --body <TEXT>".to_owned(),
-            ));
-        }
-    }
-    if let Some(id) = resolve.as_deref() {
-        validate_thread_id(id)?;
-    }
-    if let Some(id) = unresolve.as_deref() {
-        validate_thread_id(id)?;
-    }
-
-    let is_thread_action = reply_to.is_some() || resolve.is_some() || unresolve.is_some();
-    let is_inline = args.path.is_some() || args.line.is_some();
-    if is_inline && args.body.as_deref().is_none_or(|b| b.trim().is_empty()) {
-        return Err(CliError::Forge(
-            "inline review comments (--path/--line) require a non-empty --body <TEXT>".to_owned(),
-        ));
-    }
-    let action = if args.approve {
-        ReviewAction::Approve
-    } else if args.request_changes {
-        ReviewAction::RequestChanges
-    } else if args.comment
-        || is_inline
-        || is_thread_action
-        || args.body.as_deref().is_some_and(|b| !b.is_empty())
-    {
-        ReviewAction::Comment
-    } else {
-        return Err(CliError::Forge(
-            "specify one of --approve, --request-changes, --comment, --body <TEXT>, --reply-to, --resolve, or --unresolve".to_owned(),
-        ));
-    };
-    if action == ReviewAction::Comment
-        && !is_thread_action
-        && args.body.as_deref().is_none_or(|b| b.trim().is_empty())
-    {
-        return Err(CliError::Forge(
-            "--comment requires a non-empty --body <TEXT>".to_owned(),
-        ));
-    }
+    let resolved = review::resolve_review_inputs(args)?;
+    let is_thread_action =
+        resolved.reply_to.is_some() || resolved.resolve.is_some() || resolved.unresolve.is_some();
+    let has_inline = !resolved.comments.is_empty();
 
     let overrides = args.overrides.to_overrides();
     let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
     let adapter = adapter_for(target.kind);
     let caps = adapter.capabilities(&target);
-    if is_inline {
+    if has_inline {
         require_capability(target.kind, caps.inline_comments, "inline review comments")?;
     }
     if is_thread_action {
         require_capability(target.kind, caps.thread_actions, "review thread actions")?;
     }
     let number = resolve_pr_number(args.number, ctx, adapter.as_ref(), &target)?;
+    let (legacy_path, legacy_line) = match resolved.comments.as_slice() {
+        [single] => (Some(single.path.clone()), Some(single.line)),
+        _ => (None, None),
+    };
     let request = ReviewRequest {
         number,
-        action,
-        body: args.body.clone(),
-        path: args.path.clone(),
-        line: args.line,
-        reply_to: reply_to.clone(),
-        resolve: resolve.clone(),
-        unresolve: unresolve.clone(),
+        action: resolved.action,
+        body: resolved.summary_body,
+        path: legacy_path.clone(),
+        line: legacy_line,
+        comments: resolved.comments,
+        reply_to: resolved.reply_to.clone(),
+        resolve: resolved.resolve.clone(),
+        unresolve: resolved.unresolve.clone(),
     };
     let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Review(&request))?;
 
@@ -691,7 +634,7 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
             "{} #{} ({}) in {} [{}]",
             target.kind.short_label(),
             number,
-            action.as_str(),
+            request.action.as_str(),
             target.repo_arg(),
             planned_cmd.join(" "),
         );
@@ -700,6 +643,7 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
         adapter.review(&target, &request, &approval)?;
     }
 
+    let comment_count = request.comments.len() as u64;
     if ctx.is_json() {
         let repo_arg = target.repo_arg();
         json::print_success_stream(ctx, "pr review", |w| {
@@ -707,21 +651,22 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
                 obj.field_str("forge", target.kind.as_str());
                 obj.field_str("repo", &repo_arg);
                 obj.field_u64("number", number);
-                obj.field_str("action", action.as_str());
+                obj.field_str("action", request.action.as_str());
                 obj.field_bool("dry_run", args.dry_run);
-                if let Some(path) = &args.path {
+                obj.field_u64("comment_count", comment_count);
+                if let Some(path) = &legacy_path {
                     obj.field_str("path", path);
                 }
-                if let Some(line) = args.line {
+                if let Some(line) = legacy_line {
                     obj.field_u64("line", line);
                 }
-                if let Some(id) = &reply_to {
+                if let Some(id) = &resolved.reply_to {
                     obj.field_str("reply_to", id);
                 }
-                if let Some(id) = &resolve {
+                if let Some(id) = &resolved.resolve {
                     obj.field_str("resolve", id);
                 }
-                if let Some(id) = &unresolve {
+                if let Some(id) = &resolved.unresolve {
                     obj.field_str("unresolve", id);
                 }
                 if args.dry_run {
@@ -735,18 +680,19 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
         })
     } else {
         let style = ctx.presentation().style();
-        let loc = match (&args.path, args.line) {
+        let loc = match (&legacy_path, legacy_line) {
             (Some(path), Some(line)) => format!(
                 " at {}:{}",
                 style.path(&escape(path.as_bytes())),
                 style.line_number(&line.to_string())
             ),
+            _ if comment_count > 1 => format!(" with {comment_count} inline comments"),
             _ => String::new(),
         };
-        let action_styled = match action {
-            ReviewAction::Approve => style.ok(action.as_str()),
-            ReviewAction::RequestChanges => style.warning(action.as_str()),
-            ReviewAction::Comment => style.dim(action.as_str()),
+        let action_styled = match request.action {
+            ReviewAction::Approve => style.ok(request.action.as_str()),
+            ReviewAction::RequestChanges => style.warning(request.action.as_str()),
+            ReviewAction::Comment => style.dim(request.action.as_str()),
         };
         let verb = if args.dry_run {
             style.warning("Would review")

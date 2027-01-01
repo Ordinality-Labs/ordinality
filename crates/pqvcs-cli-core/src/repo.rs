@@ -753,37 +753,19 @@ use self::owner::{
 #[cfg(all(windows, test))]
 use self::owner::{security_handle, set_owner};
 
-/// Performs the OS directory `sync_all` without recording in `dir_flush_log`.
-#[cfg(unix)]
-pub fn flush_dir_raw(dir: &Path) -> Result<(), CliError> {
-    File::open(dir)
-        .and_then(|d| d.sync_all())
-        .map_err(|e| CliError::io(dir, e))
-}
-
-/// See the Unix version: Windows has no portable directory fsync.
-#[cfg(not(unix))]
-pub fn flush_dir_raw(dir: &Path) -> Result<(), CliError> {
-    let _ = dir;
-    Ok(())
-}
-
-/// Makes a new file or directory entry in `dir` durable (Requirement 5.9).
-///
-/// Call it after creating `config`, `oplog`, a file in `signers/` or `runs/`,
-/// or a `runs/<id>` directory, with the directory that holds the new entry,
-/// after the file itself was flushed with `sync_all`. Does nothing on Windows,
-/// which has no portable directory fsync.
-pub fn flush_dir(dir: &Path) -> Result<(), CliError> {
-    #[cfg(any(test, debug_assertions))]
-    dir_flush_log::record(dir);
-    flush_dir_raw(dir)
-}
+mod flush;
+pub use self::flush::{flush_dir, flush_dir_raw, try_syncfs_dir};
 
 /// Test-only record of directory barriers, thread-local because unit tests
 /// run in parallel. Production builds do not carry the counter.
 #[cfg(any(test, debug_assertions))]
 pub mod dir_flush_log;
+
+/// Debug-only test hook tracking and injecting `syncfs(2)` errors in
+/// [`try_syncfs_dir`].
+#[cfg(all(debug_assertions, target_os = "linux"))]
+#[doc(hidden)]
+pub mod syncfs_hook;
 
 mod init_layout;
 use init_layout::build_layout;
