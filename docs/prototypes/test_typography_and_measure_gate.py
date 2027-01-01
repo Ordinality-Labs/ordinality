@@ -78,7 +78,7 @@ def _build_site_route_map() -> dict[str, tuple[str, bytes]]:
     control_states_css = (PROTOTYPES_DIR / "control-states.css").read_text(encoding="utf-8")
     site_css = "\n".join(
         (SITE_DIR / name).read_text(encoding="utf-8")
-        for name in ("site.css", "site-sandbox.css", "site-chart.css", "site-portal.css")
+        for name in ("site.css", "site-sandbox.css", "site-pages.css", "site-chart.css", "site-portal.css")
     ).replace('@import "./control-states.css";', "")
     inline_styles = f"<style>{tokens_css}\n{control_states_css}\n{site_css}</style>"
 
@@ -208,7 +208,7 @@ def assert_static_type_scale_and_css_floor() -> None:
 
     css_files = sorted(PROTOTYPES_DIR.glob("*.css")) + [
         SITE_DIR / name
-        for name in ("site.css", "site-sandbox.css", "site-chart.css", "site-portal.css")
+        for name in ("site.css", "site-sandbox.css", "site-pages.css", "site-chart.css", "site-portal.css")
     ]
     violations: list[str] = []
     for css_path in css_files:
