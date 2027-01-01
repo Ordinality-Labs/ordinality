@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Partition a monolithic cargo-nextest `.tar.zst` archive into per-shard archives.
+"""Partition nextest test binaries into per-shard `.tar.zst` archives.
 
-Extracts a monolithic nextest archive once, filters `binaries-metadata.json` and
-archive binary payloads per shard (and optional lane archives such as E5 and
-ProductionRefusals), writes shard-scoped `.tar.zst` archives in parallel using
-fast zstd compression, and verifies every shard's required allowlisted binaries
+Supports packaging shards directly from a Cargo `target/` directory using
+`cargo-metadata.json` and `binaries-metadata.json` (avoiding a throwaway
+monolithic `.tar.zst` round-trip) as well as partitioning an existing
+monolithic `.tar.zst` or `.tar` archive. Stages each shard via hardlinks
+(falling back to copy), compresses in parallel with native `tar` piped into
+bounded `zstd` threads, and verifies every shard's allowlisted binaries
 fail-closed via `scripts/check-archive-bin-allowlist.py`.
 """
 
@@ -13,27 +15,48 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import copy
-import io
 import json
 import os
 import posixpath
-import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+try:
+    from scripts.partition_nextest_archive_io import (
+        BINARIES_METADATA_REL,
+        CARGO_METADATA_REL,
+        PartitionArchiveError,
+        companion_paths,
+        compute_worker_thread_budget,
+        extract_archive,
+        find_zstd_binary,
+        resolve_source_path,
+        write_filtered_archive,
+        write_target_slice_archive,
+    )
+except ModuleNotFoundError:
+    from partition_nextest_archive_io import (  # type: ignore[no-redef]
+        BINARIES_METADATA_REL,
+        CARGO_METADATA_REL,
+        PartitionArchiveError,
+        companion_paths,
+        compute_worker_thread_budget,
+        extract_archive,
+        find_zstd_binary,
+        resolve_source_path,
+        write_filtered_archive,
+        write_target_slice_archive,
+    )
+
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWLIST_SCRIPT_REL = Path("scripts") / "check-archive-bin-allowlist.py"
 DEFAULT_ZSTD_LEVEL = 1
-BINARIES_METADATA_REL = "target/nextest/binaries-metadata.json"
-
-
-class PartitionArchiveError(RuntimeError):
-    """Raised when archive extraction, filtering, compression, or verification fails."""
+_companion_paths = companion_paths
+_resolve_source_path = resolve_source_path
 
 
 @dataclass(frozen=True)
@@ -64,23 +87,6 @@ def resolve_zstd_level(raw: str | None) -> int:
     return level
 
 
-def find_zstd_binary() -> str | None:
-    found = shutil.which("zstd")
-    if found:
-        return found
-    candidates = [
-        Path("/opt/homebrew/bin/zstd"),
-        Path("/usr/local/bin/zstd"),
-        Path("/usr/bin/zstd"),
-        Path(r"C:\Program Files\Git\usr\bin\zstd.exe"),
-        Path(r"C:\msys64\usr\bin\zstd.exe"),
-    ]
-    for candidate in candidates:
-        if candidate.is_file():
-            return str(candidate)
-    return None
-
-
 def _is_windows_drive_path(path: str) -> bool:
     return len(path) >= 2 and path[0].isalpha() and path[1] == ":" and (len(path) == 2 or path[2] == "/")
 
@@ -103,203 +109,6 @@ def _metadata_path_to_archive_rel(meta_path: str, target_directory: str | None =
     if norm_path.startswith("target/"):
         return norm_path
     return f"target/{norm_path.lstrip('/')}"
-
-
-def extract_archive(archive_path: Path, extract_dir: Path, *, zstd_bin: str | None = None) -> None:
-    """Extract a `.tar.zst` (or uncompressed `.tar`) archive into `extract_dir`."""
-    if not archive_path.is_file():
-        raise PartitionArchiveError(f"base nextest archive not found: {archive_path}")
-    extract_dir.mkdir(parents=True, exist_ok=True)
-
-    if archive_path.suffix == ".tar":
-        with tarfile.open(archive_path, mode="r:") as tf:
-            tf.extractall(extract_dir, filter="data")
-        return
-
-    zstd_cmd = zstd_bin if zstd_bin is not None else find_zstd_binary()
-    if zstd_cmd:
-        proc = subprocess.Popen(
-            [zstd_cmd, "-dc", str(archive_path)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        assert proc.stdout is not None
-        assert proc.stderr is not None
-        try:
-            with tarfile.open(fileobj=proc.stdout, mode="r|") as tf:
-                tf.extractall(extract_dir, filter="data")
-        finally:
-            proc.stdout.close()
-            stderr_bytes = proc.stderr.read()
-            proc.stderr.close()
-            rc = proc.wait()
-        if rc != 0:
-            raise PartitionArchiveError(
-                f"zstd decompression failed (exit {rc}) for {archive_path}: "
-                f"{stderr_bytes.decode('utf-8', errors='replace').strip()}"
-            )
-        return
-
-    tar_bin = shutil.which("tar")
-    if not tar_bin:
-        raise PartitionArchiveError("neither `zstd` nor `tar` is available to extract archive")
-    res = subprocess.run(
-        [tar_bin, "-xf", str(archive_path), "-C", str(extract_dir)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if res.returncode != 0:
-        raise PartitionArchiveError(
-            f"tar extraction failed (exit {res.returncode}) for {archive_path}: {res.stderr.strip()}"
-        )
-
-
-def _write_tar_stream(
-    tf: tarfile.TarFile,
-    unpacked_dir: Path,
-    dropped_paths: set[str],
-    filtered_metadata_bytes: bytes,
-) -> int:
-    """Stream all non-dropped files from `unpacked_dir` into `tf` and return dropped file count."""
-    all_entries: list[tuple[str, Path]] = []
-    for root, dirs, files in os.walk(unpacked_dir):
-        dirs.sort()
-        files.sort()
-        root_path = Path(root)
-        for name in files:
-            full_path = root_path / name
-            rel = full_path.relative_to(unpacked_dir).as_posix()
-            all_entries.append((rel, full_path))
-        for name in dirs:
-            full_path = root_path / name
-            if full_path.is_symlink():
-                rel = full_path.relative_to(unpacked_dir).as_posix()
-                all_entries.append((rel, full_path))
-
-    all_entries.sort(key=lambda item: item[0])
-    wrote_metadata = False
-    dropped_count = 0
-    for rel, full_path in all_entries:
-        if rel == BINARIES_METADATA_REL:
-            info = tarfile.TarInfo(name=rel)
-            info.size = len(filtered_metadata_bytes)
-            info.mode = 0o644
-            tf.addfile(info, io.BytesIO(filtered_metadata_bytes))
-            wrote_metadata = True
-            continue
-        if rel in dropped_paths:
-            dropped_count += 1
-            continue
-        tf.add(full_path, arcname=rel, recursive=False)
-
-    if not wrote_metadata:
-        info = tarfile.TarInfo(name=BINARIES_METADATA_REL)
-        info.size = len(filtered_metadata_bytes)
-        info.mode = 0o644
-        tf.addfile(info, io.BytesIO(filtered_metadata_bytes))
-    return dropped_count
-
-
-def _check_required_drops(
-    output_path: Path, dropped_paths: set[str], dropped_count: int, require_drops: bool
-) -> None:
-    if require_drops and dropped_count == 0:
-        raise PartitionArchiveError(
-            f"expected to drop test binaries from {output_path.name} "
-            f"({len(dropped_paths)} candidate path(s)), but skipped 0 files"
-        )
-
-
-def write_filtered_archive(
-    *,
-    unpacked_dir: Path,
-    output_path: Path,
-    dropped_paths: set[str],
-    filtered_metadata_bytes: bytes,
-    zstd_level: int,
-    zstd_bin: str | None = None,
-    require_drops: bool = False,
-) -> tuple[int, int]:
-    """Write a filtered `.tar.zst` (or `.tar`) archive and return `(size_bytes, dropped_file_count)`."""
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = output_path.with_name(f".{output_path.name}.tmp.{os.getpid()}")
-
-    try:
-        if output_path.suffix == ".tar":
-            with tarfile.open(tmp_path, mode="w:") as tf:
-                dropped_count = _write_tar_stream(tf, unpacked_dir, dropped_paths, filtered_metadata_bytes)
-            _check_required_drops(output_path, dropped_paths, dropped_count, require_drops)
-            os.replace(tmp_path, output_path)
-            return output_path.stat().st_size, dropped_count
-
-        zstd_cmd = zstd_bin if zstd_bin is not None else find_zstd_binary()
-        if zstd_cmd:
-            proc = subprocess.Popen(
-                [zstd_cmd, f"-{zstd_level}", "-T0", "-q", "-f", "-o", str(tmp_path)],
-                stdin=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
-            assert proc.stdin is not None
-            assert proc.stderr is not None
-            try:
-                with tarfile.open(fileobj=proc.stdin, mode="w|") as tf:
-                    dropped_count = _write_tar_stream(tf, unpacked_dir, dropped_paths, filtered_metadata_bytes)
-            finally:
-                proc.stdin.close()
-                stderr_bytes = proc.stderr.read()
-                proc.stderr.close()
-                rc = proc.wait()
-            if rc != 0:
-                raise PartitionArchiveError(
-                    f"zstd compression failed (exit {rc}) for {output_path}: "
-                    f"{stderr_bytes.decode('utf-8', errors='replace').strip()}"
-                )
-            _check_required_drops(output_path, dropped_paths, dropped_count, require_drops)
-            os.replace(tmp_path, output_path)
-            return output_path.stat().st_size, dropped_count
-
-        tar_bin = shutil.which("tar")
-        if not tar_bin:
-            raise PartitionArchiveError("neither `zstd` nor `tar` is available to compress archive")
-        dropped_count = 0
-        with tempfile.TemporaryDirectory(prefix="ord-shard-stage-") as stage_raw:
-            stage_dir = Path(stage_raw)
-            for root, dirs, files in os.walk(unpacked_dir):
-                dirs.sort()
-                files.sort()
-                root_path = Path(root)
-                for name in files:
-                    full_path = root_path / name
-                    rel = full_path.relative_to(unpacked_dir).as_posix()
-                    if rel in dropped_paths:
-                        dropped_count += 1
-                        continue
-                    dest = stage_dir / rel
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    if rel == BINARIES_METADATA_REL:
-                        dest.write_bytes(filtered_metadata_bytes)
-                    else:
-                        try:
-                            os.link(full_path, dest)
-                        except OSError:
-                            shutil.copy2(full_path, dest)
-            _check_required_drops(output_path, dropped_paths, dropped_count, require_drops)
-            res = subprocess.run(
-                [tar_bin, "--zstd", "-cf", str(tmp_path), "-C", str(stage_dir), "."],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if res.returncode != 0:
-                raise PartitionArchiveError(
-                    f"tar --zstd failed (exit {res.returncode}) for {output_path}: {res.stderr.strip()}"
-                )
-        os.replace(tmp_path, output_path)
-        return output_path.stat().st_size, dropped_count
-    finally:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
 
 
 def load_crate_binary_deps(repo_root: Path) -> dict[str, list[str]]:
@@ -413,14 +222,126 @@ def build_filtered_metadata(
     return filtered
 
 
-def _companion_paths(rel_path: str) -> list[str]:
-    companions = [rel_path]
-    if rel_path.endswith(".exe"):
-        companions.append(rel_path[:-4] + ".pdb")
+def _prepare_slices(
+    *,
+    orig_metadata: Mapping[str, object],
+    slices: Sequence[ArchiveSliceSpec],
+    source_root: Path,
+    is_target_dir: bool,
+    output_dir: Path,
+    crate_bin_deps: Mapping[str, Sequence[str]],
+) -> tuple[
+    list[tuple[ArchiveSliceSpec, Path, set[str], set[str], bytes, list[str], bool]],
+    set[str],
+]:
+    test_bin_paths, non_test_paths = _index_archive_binaries(orig_metadata)
+    all_test_paths = set(test_bin_paths.values())
+    all_non_test_paths = {p for paths in non_test_paths.values() for p in paths}
+    prepared: list[tuple[ArchiveSliceSpec, Path, set[str], set[str], bytes, list[str], bool]] = []
+    for sl in slices:
+        kept_binary_ids = set(sl.binary_ids)
+        if sl.packages_match:
+            pkg_match_set = set(sl.packages_match)
+            for bid in test_bin_paths:
+                if bid.split("::", 1)[0] in pkg_match_set:
+                    kept_binary_ids.add(bid)
+        missing_test_bins = sorted(kept_binary_ids - set(test_bin_paths))
+        if missing_test_bins:
+            raise PartitionArchiveError(
+                f"{sl.section}[{sl.entry_id}] references test binaries absent from archive: "
+                f"{', '.join(missing_test_bins)}"
+            )
+        required_bins: set[str] = set(sl.extra_bins)
+        for pkg in sl.packages:
+            required_bins.update(crate_bin_deps.get(pkg, ()))
+        missing_non_test = sorted(b for b in required_bins if b not in non_test_paths)
+        if missing_non_test:
+            raise PartitionArchiveError(
+                f"{sl.section}[{sl.entry_id}] requires allowlisted binaries absent from archive: "
+                f"{', '.join(missing_non_test)}"
+            )
+        kept_paths: set[str] = set()
+        for bid in sorted(kept_binary_ids):
+            rel = test_bin_paths[bid]
+            if not _resolve_source_path(source_root, rel, is_target_dir=is_target_dir).is_file():
+                raise PartitionArchiveError(
+                    f"{sl.section}[{sl.entry_id}] kept test binary `{bid}` missing on disk at {rel}"
+                )
+            kept_paths.add(rel)
+        for bin_name in required_bins:
+            for rel in non_test_paths[bin_name]:
+                if not _resolve_source_path(source_root, rel, is_target_dir=is_target_dir).is_file():
+                    raise PartitionArchiveError(
+                        f"{sl.section}[{sl.entry_id}] required binary `{bin_name}` missing on disk at {rel}"
+                    )
+                kept_paths.add(rel)
+        dropped_test_paths = all_test_paths - kept_paths
+        require_drops = bool(dropped_test_paths)
+        dropped_candidates = (all_test_paths | all_non_test_paths) - kept_paths
+        dropped_paths: set[str] = set()
+        for rel in dropped_candidates:
+            for cand in _companion_paths(rel):
+                if cand not in kept_paths:
+                    dropped_paths.add(cand)
+        filtered_meta = build_filtered_metadata(orig_metadata, kept_binary_ids, required_bins)
+        filtered_bytes = (json.dumps(filtered_meta, indent=2) + "\n").encode("utf-8")
+        out_path = output_dir / sl.output_filename
+        resolved_pkgs = sorted(set(sl.packages) | {bid.split("::", 1)[0] for bid in kept_binary_ids})
+        resolved_sl = ArchiveSliceSpec(
+            section=sl.section, entry_id=sl.entry_id, output_filename=sl.output_filename,
+            binary_ids=tuple(sorted(kept_binary_ids)), packages=tuple(resolved_pkgs),
+            extra_bins=sl.extra_bins, packages_match=sl.packages_match,
+        )
+        prepared.append(
+            (resolved_sl, out_path, kept_paths, dropped_paths, filtered_bytes, sorted(required_bins), require_drops)
+        )
+    return prepared, all_test_paths | all_non_test_paths
+
+
+def _finalize_manifest(
+    *,
+    base_name: str,
+    base_size: int,
+    zstd_level: int,
+    prepared: Sequence[tuple[ArchiveSliceSpec, Path, set[str], set[str], bytes, list[str], bool]],
+    write_results: Mapping[tuple[str, str], tuple[int, int]],
+    repo_root: Path,
+    manifest_output: Path | None,
+) -> dict[str, object]:
+    manifest: dict[str, object] = {
+        "schema_version": 1,
+        "base_archive": base_name,
+        "base_size_bytes": base_size,
+        "zstd_level": zstd_level,
+        "shards": {},
+        "extra_archives": {},
+    }
+    shards_out: dict[str, object] = manifest["shards"]  # type: ignore[assignment]
+    extra_out: dict[str, object] = manifest["extra_archives"]  # type: ignore[assignment]
+    for sl, out_path, _, _, _, packaged_bins, _ in prepared:
+        size_bytes, dropped_file_count = write_results[(sl.section, sl.entry_id)]
+        target_map = shards_out if sl.section == "shards" else extra_out
+        target_map[sl.entry_id] = {
+            "archive_file": out_path.name,
+            "size_bytes": size_bytes,
+            "dropped_file_count": dropped_file_count,
+            "binary_ids": sorted(set(sl.binary_ids)),
+            "packages": sorted(set(sl.packages)),
+            "packaged_bins": packaged_bins,
+            "extra_bins": sorted(set(sl.extra_bins)),
+        }
+    if not extra_out:
+        del manifest["extra_archives"]
+    if manifest_output is not None:
+        manifest_output.parent.mkdir(parents=True, exist_ok=True)
+        manifest_output.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        verify_shard_manifest_file(repo_root, manifest_output)
     else:
-        companions.append(rel_path + ".pdb")
-        companions.append(rel_path + ".dSYM")
-    return companions
+        with tempfile.TemporaryDirectory(prefix="ord-shard-manifest-") as tmp_m:
+            tmp_manifest = Path(tmp_m) / "manifest.json"
+            tmp_manifest.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            verify_shard_manifest_file(repo_root, tmp_manifest)
+    return manifest
 
 
 def partition_archive(
@@ -436,150 +357,95 @@ def partition_archive(
     """Partition `archive_file` into one archive per entry in `slices` in parallel."""
     if not slices:
         raise PartitionArchiveError("at least one archive slice is required")
-
     crate_bin_deps = load_crate_binary_deps(repo_root)
     output_dir.mkdir(parents=True, exist_ok=True)
     base_size = archive_file.stat().st_size
-
     with tempfile.TemporaryDirectory(prefix="ord-nextest-partition-") as tmp_raw:
         unpacked_dir = Path(tmp_raw) / "unpacked"
         extract_archive(archive_file, unpacked_dir, zstd_bin=zstd_bin)
-
         meta_path = unpacked_dir / BINARIES_METADATA_REL
         if not meta_path.is_file():
             raise PartitionArchiveError(f"extracted archive is missing {BINARIES_METADATA_REL}")
         orig_metadata = json.loads(meta_path.read_text(encoding="utf-8"))
-        test_bin_paths, non_test_paths = _index_archive_binaries(orig_metadata)
-
-        all_test_paths = set(test_bin_paths.values())
-        all_non_test_paths = {p for paths in non_test_paths.values() for p in paths}
-
-        prepared: list[tuple[ArchiveSliceSpec, Path, set[str], bytes, list[str], bool]] = []
-        for sl in slices:
-            kept_binary_ids = set(sl.binary_ids)
-            if sl.packages_match:
-                pkg_match_set = set(sl.packages_match)
-                for bid in test_bin_paths:
-                    if bid.split("::", 1)[0] in pkg_match_set:
-                        kept_binary_ids.add(bid)
-            missing_test_bins = sorted(kept_binary_ids - set(test_bin_paths))
-            if missing_test_bins:
-                raise PartitionArchiveError(
-                    f"{sl.section}[{sl.entry_id}] references test binaries absent from archive: "
-                    f"{', '.join(missing_test_bins)}"
-                )
-
-            required_bins: set[str] = set(sl.extra_bins)
-            for pkg in sl.packages:
-                required_bins.update(crate_bin_deps.get(pkg, ()))
-
-            missing_non_test = sorted(b for b in required_bins if b not in non_test_paths)
-            if missing_non_test:
-                raise PartitionArchiveError(
-                    f"{sl.section}[{sl.entry_id}] requires allowlisted binaries absent from archive: "
-                    f"{', '.join(missing_non_test)}"
-                )
-
-            kept_paths: set[str] = set()
-            for bid in sorted(kept_binary_ids):
-                rel = test_bin_paths[bid]
-                if not (unpacked_dir / rel).is_file():
-                    raise PartitionArchiveError(
-                        f"{sl.section}[{sl.entry_id}] kept test binary `{bid}` missing on disk at {rel}"
-                    )
-                kept_paths.add(rel)
-            for bin_name in required_bins:
-                for rel in non_test_paths[bin_name]:
-                    if not (unpacked_dir / rel).is_file():
-                        raise PartitionArchiveError(
-                            f"{sl.section}[{sl.entry_id}] required binary `{bin_name}` missing on disk at {rel}"
-                        )
-                    kept_paths.add(rel)
-
-            dropped_test_paths = all_test_paths - kept_paths
-            require_drops = bool(dropped_test_paths)
-            dropped_candidates = (all_test_paths | all_non_test_paths) - kept_paths
-            dropped_paths: set[str] = set()
-            for rel in dropped_candidates:
-                for cand in _companion_paths(rel):
-                    if cand not in kept_paths:
-                        dropped_paths.add(cand)
-
-            filtered_meta = build_filtered_metadata(orig_metadata, kept_binary_ids, required_bins)
-            filtered_bytes = (json.dumps(filtered_meta, indent=2) + "\n").encode("utf-8")
-            out_path = output_dir / sl.output_filename
-            resolved_pkgs = sorted(set(sl.packages) | {bid.split("::", 1)[0] for bid in kept_binary_ids})
-            resolved_sl = ArchiveSliceSpec(
-                section=sl.section,
-                entry_id=sl.entry_id,
-                output_filename=sl.output_filename,
-                binary_ids=tuple(sorted(kept_binary_ids)),
-                packages=tuple(resolved_pkgs),
-                extra_bins=sl.extra_bins,
-                packages_match=sl.packages_match,
-            )
-            prepared.append(
-                (resolved_sl, out_path, dropped_paths, filtered_bytes, sorted(required_bins), require_drops)
-            )
-
-        max_workers = min(len(prepared), max(1, os.cpu_count() or 4))
+        prepared, _ = _prepare_slices(
+            orig_metadata=orig_metadata, slices=slices, source_root=unpacked_dir,
+            is_target_dir=False, output_dir=output_dir, crate_bin_deps=crate_bin_deps,
+        )
+        max_workers, zstd_threads = compute_worker_thread_budget(len(prepared))
         write_results: dict[tuple[str, str], tuple[int, int]] = {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
             future_map = {
                 pool.submit(
                     write_filtered_archive,
-                    unpacked_dir=unpacked_dir,
-                    output_path=out_path,
-                    dropped_paths=dropped_paths,
-                    filtered_metadata_bytes=filtered_bytes,
-                    zstd_level=zstd_level,
-                    zstd_bin=zstd_bin,
-                    require_drops=require_drops,
+                    unpacked_dir=unpacked_dir, output_path=out_path, dropped_paths=dropped_paths,
+                    filtered_metadata_bytes=filtered_bytes, zstd_level=zstd_level,
+                    zstd_threads=zstd_threads, zstd_bin=zstd_bin, require_drops=require_drops,
                 ): (sl.section, sl.entry_id)
-                for sl, out_path, dropped_paths, filtered_bytes, _, require_drops in prepared
+                for sl, out_path, _, dropped_paths, filtered_bytes, _, require_drops in prepared
             }
             for fut in concurrent.futures.as_completed(future_map):
-                key = future_map[fut]
-                write_results[key] = fut.result()
+                write_results[future_map[fut]] = fut.result()
+    return _finalize_manifest(
+        base_name=archive_file.name, base_size=base_size, zstd_level=zstd_level,
+        prepared=prepared, write_results=write_results, repo_root=repo_root,
+        manifest_output=manifest_output,
+    )
 
-    manifest: dict[str, object] = {
-        "schema_version": 1,
-        "base_archive": archive_file.name,
-        "base_size_bytes": base_size,
-        "zstd_level": zstd_level,
-        "shards": {},
-        "extra_archives": {},
-    }
-    shards_out: dict[str, object] = manifest["shards"]  # type: ignore[assignment]
-    extra_out: dict[str, object] = manifest["extra_archives"]  # type: ignore[assignment]
 
-    for sl, out_path, _, _, packaged_bins, _ in prepared:
-        size_bytes, dropped_file_count = write_results[(sl.section, sl.entry_id)]
-        target_map = shards_out if sl.section == "shards" else extra_out
-        target_map[sl.entry_id] = {
-            "archive_file": out_path.name,
-            "size_bytes": size_bytes,
-            "dropped_file_count": dropped_file_count,
-            "binary_ids": sorted(set(sl.binary_ids)),
-            "packages": sorted(set(sl.packages)),
-            "packaged_bins": packaged_bins,
-            "extra_bins": sorted(set(sl.extra_bins)),
+def partition_from_target(
+    *,
+    target_dir: Path,
+    cargo_metadata_path: Path,
+    binaries_metadata_path: Path,
+    slices: Sequence[ArchiveSliceSpec],
+    output_dir: Path,
+    repo_root: Path,
+    zstd_level: int,
+    manifest_output: Path | None = None,
+    zstd_bin: str | None = None,
+) -> dict[str, object]:
+    """Package per-shard archives directly from `target_dir` without a monolithic `.tar.zst`."""
+    if not slices:
+        raise PartitionArchiveError("at least one archive slice is required")
+    if not target_dir.is_dir():
+        raise PartitionArchiveError(f"target directory not found: {target_dir}")
+    if not cargo_metadata_path.is_file():
+        raise PartitionArchiveError(f"cargo-metadata.json not found: {cargo_metadata_path}")
+    if not binaries_metadata_path.is_file():
+        raise PartitionArchiveError(f"binaries-metadata.json not found: {binaries_metadata_path}")
+    crate_bin_deps = load_crate_binary_deps(repo_root)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    orig_metadata = json.loads(binaries_metadata_path.read_text(encoding="utf-8"))
+    prepared, all_paths = _prepare_slices(
+        orig_metadata=orig_metadata, slices=slices, source_root=target_dir,
+        is_target_dir=True, output_dir=output_dir, crate_bin_deps=crate_bin_deps,
+    )
+    base_size = cargo_metadata_path.stat().st_size + binaries_metadata_path.stat().st_size
+    for rel in all_paths:
+        for cand in _companion_paths(rel):
+            src = _resolve_source_path(target_dir, cand, is_target_dir=True)
+            if src.is_file():
+                base_size += src.stat().st_size
+    max_workers, zstd_threads = compute_worker_thread_budget(len(prepared))
+    write_results: dict[tuple[str, str], tuple[int, int]] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+        future_map = {
+            pool.submit(
+                write_target_slice_archive,
+                target_dir=target_dir, cargo_metadata_path=cargo_metadata_path,
+                output_path=out_path, kept_paths=sorted(kept_paths), dropped_paths=dropped_paths,
+                filtered_metadata_bytes=filtered_bytes, zstd_level=zstd_level,
+                zstd_threads=zstd_threads, zstd_bin=zstd_bin, require_drops=require_drops,
+            ): (sl.section, sl.entry_id)
+            for sl, out_path, kept_paths, dropped_paths, filtered_bytes, _, require_drops in prepared
         }
-
-    if not extra_out:
-        del manifest["extra_archives"]
-
-    if manifest_output is not None:
-        manifest_output.parent.mkdir(parents=True, exist_ok=True)
-        manifest_output.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        verify_shard_manifest_file(repo_root, manifest_output)
-    else:
-        with tempfile.TemporaryDirectory(prefix="ord-shard-manifest-") as tmp_m:
-            tmp_manifest = Path(tmp_m) / "manifest.json"
-            tmp_manifest.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-            verify_shard_manifest_file(repo_root, tmp_manifest)
-
-    return manifest
+        for fut in concurrent.futures.as_completed(future_map):
+            write_results[future_map[fut]] = fut.result()
+    return _finalize_manifest(
+        base_name=target_dir.name, base_size=base_size, zstd_level=zstd_level,
+        prepared=prepared, write_results=write_results, repo_root=repo_root,
+        manifest_output=manifest_output,
+    )
 
 
 def parse_extra_shard_bins(raw_args: Sequence[str]) -> dict[str, list[str]]:
@@ -712,9 +578,13 @@ def build_macos_weighted_slices(
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Partition a monolithic nextest .tar.zst archive into per-shard archives."
+        description="Partition nextest test binaries into per-shard `.tar.zst` archives."
     )
-    parser.add_argument("--archive-file", type=Path, required=True, help="Path to monolithic nextest archive.")
+    parser.add_argument("--archive-file", type=Path, default=None, help="Path to monolithic nextest archive.")
+    parser.add_argument("--target-dir", type=Path, default=None, help="Cargo target/ directory for direct-from-target packaging.")
+    parser.add_argument("--cargo-metadata", type=Path, default=None, help="Path to cargo-metadata.json (for --target-dir).")
+    parser.add_argument("--binaries-metadata", type=Path, default=None, help="Path to binaries-metadata.json (for --target-dir).")
+    parser.add_argument("--archive-ext", default=None, choices=(".tar.zst", ".tar"), help="Output archive extension override.")
     parser.add_argument("--output-dir", type=Path, required=True, help="Directory for output shard archives.")
     parser.add_argument("--archive-prefix", required=True, help="Prefix for shard archive filenames.")
     parser.add_argument("--zstd-level", default=None, help="Zstd compression level (default: ORD_NEXTEST_ZSTD_LEVEL or 1).")
@@ -736,7 +606,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         zstd_level = resolve_zstd_level(args.zstd_level)
         extra_shard_bins = parse_extra_shard_bins(args.extra_shard_bin)
-        archive_ext = ".tar" if args.archive_file.suffix == ".tar" else ".tar.zst"
+        if args.archive_file is not None and args.target_dir is not None:
+            raise PartitionArchiveError("--archive-file and --target-dir are mutually exclusive")
+        if args.archive_file is None and args.target_dir is None:
+            raise PartitionArchiveError("either --archive-file or --target-dir is required")
+        if args.archive_ext is not None:
+            archive_ext = args.archive_ext
+        elif args.archive_file is not None and args.archive_file.suffix == ".tar":
+            archive_ext = ".tar"
+        else:
+            archive_ext = ".tar.zst"
 
         if args.shard_plan is not None and args.macos_weighted:
             raise PartitionArchiveError("--shard-plan and --macos-weighted are mutually exclusive")
@@ -748,26 +627,32 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.test_list_json is None:
                 raise PartitionArchiveError("--macos-weighted requires --test-list-json")
             slices = build_macos_weighted_slices(
-                test_list_json=args.test_list_json,
-                weights_file=args.weights_file,
-                shard_count=args.shard_count,
-                runner_concurrency=args.runner_concurrency,
-                base_config=args.base_config,
-                archive_prefix=args.archive_prefix,
-                extra_shard_bins=extra_shard_bins,
-                archive_ext=archive_ext,
+                test_list_json=args.test_list_json, weights_file=args.weights_file,
+                shard_count=args.shard_count, runner_concurrency=args.runner_concurrency,
+                base_config=args.base_config, archive_prefix=args.archive_prefix,
+                extra_shard_bins=extra_shard_bins, archive_ext=archive_ext,
             )
         else:
             raise PartitionArchiveError("either --shard-plan or --macos-weighted is required")
 
-        manifest = partition_archive(
-            archive_file=args.archive_file,
-            slices=slices,
-            output_dir=args.output_dir,
-            repo_root=args.repo_root.resolve(),
-            zstd_level=zstd_level,
-            manifest_output=args.manifest_output,
-        )
+        if args.target_dir is not None:
+            cargo_meta = args.cargo_metadata or (args.target_dir / "nextest" / "cargo-metadata.json")
+            bins_meta = args.binaries_metadata or (args.target_dir / "nextest" / "binaries-metadata.json")
+            source_label = str(args.target_dir.name)
+            manifest = partition_from_target(
+                target_dir=args.target_dir, cargo_metadata_path=cargo_meta,
+                binaries_metadata_path=bins_meta, slices=slices, output_dir=args.output_dir,
+                repo_root=args.repo_root.resolve(), zstd_level=zstd_level,
+                manifest_output=args.manifest_output,
+            )
+        else:
+            assert args.archive_file is not None
+            source_label = args.archive_file.name
+            manifest = partition_archive(
+                archive_file=args.archive_file, slices=slices, output_dir=args.output_dir,
+                repo_root=args.repo_root.resolve(), zstd_level=zstd_level,
+                manifest_output=args.manifest_output,
+            )
     except PartitionArchiveError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -783,10 +668,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         for sid, info in sorted(shards_info.items())
     ]
-    print(
-        f"Partitioned {args.archive_file.name} ({base_mib:.1f}MiB, zstd-{zstd_level}) -> "
-        + ", ".join(summary_parts)
-    )
+    print(f"Partitioned {source_label} ({base_mib:.1f}MiB, zstd-{zstd_level}) -> " + ", ".join(summary_parts))
     return 0
 
 

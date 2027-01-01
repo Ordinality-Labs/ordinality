@@ -307,13 +307,18 @@ class CiScopeMacosContractsMixin:
         self.assertNotIn("--examples", macos_build_body)
         self.assertIn("macos_target_args=(--tests)", macos_build_body)
         self.assertIn(
-            'cargo-nextest nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"',
+            'cargo-nextest nextest list --list-type binaries-only --message-format json --locked "${macos_pkgs[@]}" "${macos_target_args[@]}" > "${RUNNER_TEMP}/macos-binaries-metadata.json"',
             macos_build_body,
         )
         self.assertIn(
-            'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"',
+            'cargo nextest list --list-type binaries-only --message-format json --locked "${macos_pkgs[@]}" "${macos_target_args[@]}" > "${RUNNER_TEMP}/macos-binaries-metadata.json"',
             macos_build_body,
         )
+        self.assertIn(
+            'cargo metadata --format-version 1 --locked > "${RUNNER_TEMP}/macos-cargo-metadata.json"',
+            macos_build_body,
+        )
+        self.assertNotIn("macos-nextest-archive.tar.zst", macos_build_body.split("Partition macOS nextest archives per shard")[0])
         self.assertNotIn(
             'cargo test --locked --no-run --message-format=json-render-diagnostics "${macos_pkgs[@]}" >> "$CARGO_ACTIVE_UNITS_FILE"',
             macos_build_body,
@@ -322,7 +327,8 @@ class CiScopeMacosContractsMixin:
             "scripts/cargo-tee-active-units.sh",
             "ORD_REAL_CARGO",
             "ORD_ACTIVE_UNITS_FILE",
-            "cargo nextest archive", "cargo nextest list", "macos-nextest-list.json",
+            "cargo nextest list", "macos-nextest-list.json",
+            "--target-dir target", "--cargo-metadata", "--binaries-metadata",
             '"compressionLevel": 0', "rust-target-macosbuild-",
             "Extract AWS-LC static prefix", "Save AWS-LC static prefix cache", "Save target cache",
         ):
