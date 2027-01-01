@@ -66,7 +66,9 @@ def audit_build_and_worker(
             )
     for unhashed_asset in (
         "/assets/tokens.css", "/assets/control-states.css", "/assets/site.css",
-        "/assets/site.js", "/assets/site-cli-fixtures.js", "/assets/site-billing.js",
+        "/assets/site.js", "/assets/site-workflow.js", "/assets/site-try.js",
+        "/assets/site-docs.js", "/assets/site-status.js",
+        "/assets/site-cli-fixtures.js", "/assets/site-billing.js",
         "/assets/ordinality-icon.svg", "/assets/ordinality-logo.png", "/assets/social.jpg",
     ):
         if unhashed_asset in packaged_assets:
@@ -122,18 +124,18 @@ function resolveFingerprinted(unhashedPath) {
 
 const routeKeys = Object.keys(routes);
 const fingerprintedRouteKeys = routeKeys.filter(r => FINGERPRINTED_RE.test(r));
-if (routeKeys.length !== 45 || fingerprintedRouteKeys.length !== 32) {
-  errors.push(`routes manifest: expected 45 total routes (32 fingerprinted static), got ${routeKeys.length} total (${fingerprintedRouteKeys.length} fingerprinted)`);
+if (routeKeys.length !== 49 || fingerprintedRouteKeys.length !== 36) {
+  errors.push(`routes manifest: expected 49 total routes (36 fingerprinted static), got ${routeKeys.length} total (${fingerprintedRouteKeys.length} fingerprinted)`);
 }
 
 const EXPECTED_HSTS = 'max-age=31536000; includeSubDomains';
 const EXPECTED_PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
 const cspHashes = workerMod.cspHashes || {};
 const defaultScriptSrc = cspHashes.scriptHash ? `'self' ${cspHashes.scriptHash}` : "'self'";
-const defaultStyleSrc = cspHashes.styleHash ? `'self' ${cspHashes.styleHash}` : "'self'";
-const billingStyleSrc = (cspHashes.billingStyleHash || cspHashes.styleHash) ? `'self' ${cspHashes.billingStyleHash || cspHashes.styleHash}` : "'self'";
-const DEFAULT_CSP = `default-src 'self'; script-src ${defaultScriptSrc}; style-src ${defaultStyleSrc}; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
-const BILLING_CSP = `default-src 'self'; script-src ${defaultScriptSrc}; style-src ${billingStyleSrc}; img-src 'self'; font-src 'self'; connect-src 'self' https://billing.ordinality.dev; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
+const buildCsp = (styleHash, connectSrc = "'self'") => `default-src 'self'; script-src ${defaultScriptSrc}; style-src ${styleHash ? `'self' ${styleHash}` : "'self'"}; img-src 'self'; font-src 'self'; connect-src ${connectSrc}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
+const DEFAULT_CSP = buildCsp(cspHashes.styleHash);
+const BILLING_CSP = buildCsp(cspHashes.billingStyleHash || cspHashes.styleHash, "'self' https://billing.ordinality.dev");
+const ROUTE_CSPS = new Map(Object.entries(cspHashes.routeStyleHashes || {}).map(([p, h]) => [p, buildCsp(h)]));
 const WORKBENCH_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
 
 const isWorkbenchPath = path => { const p = path.split('?', 1)[0]; return p === '/workbench' || p.startsWith('/workbench/'); };
@@ -160,9 +162,9 @@ async function check(path, method = 'GET') {
   };
 }
 
-function checkSecurityHeaders(r, label, isWorkbench = false, isBilling = false) {
+function checkSecurityHeaders(r, label, isWorkbench = false, isBilling = false, route = '') {
   if (r.hsts !== EXPECTED_HSTS) errors.push(`${label}: expected strict-transport-security ${EXPECTED_HSTS}, got ${r.hsts}`);
-  const expectedCsp = isWorkbench ? WORKBENCH_CSP : isBilling ? BILLING_CSP : DEFAULT_CSP;
+  const expectedCsp = isWorkbench ? WORKBENCH_CSP : isBilling ? BILLING_CSP : (ROUTE_CSPS.get(route) || DEFAULT_CSP);
   if (r.csp !== expectedCsp) errors.push(`${label}: expected content-security-policy ${expectedCsp}, got ${r.csp}`);
   if (r.permissionsPolicy !== EXPECTED_PERMISSIONS_POLICY) errors.push(`${label}: expected permissions-policy ${EXPECTED_PERMISSIONS_POLICY}, got ${r.permissionsPolicy}`);
   if (r.xfo !== 'DENY') errors.push(`${label}: expected x-frame-options DENY, got ${r.xfo}`);
@@ -339,13 +341,21 @@ function validateRouteJsonLd(route, html) {
 }
 
 const expectedSitemapRoutes = Object.keys(expectedJsonLdTypes);
+const marketingWeights = [];
 for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   const r = await check(route, 'GET');
   if (route === '/') homeHtml = r.text;
   if (r.status !== 200) errors.push(`${route}: expected 200, got ${r.status}`);
   if (r.ct !== 'text/html; charset=utf-8') errors.push(`${route}: unexpected content-type ${r.ct}`);
   if (r.cc !== NO_CACHE) errors.push(`${route}: expected cache-control ${NO_CACHE}, got ${r.cc}`);
-  checkSecurityHeaders(r, `GET ${route}`, false);
+  checkSecurityHeaders(r, `GET ${route}`, false, false, route);
+  const refs = new Set([
+    ...[...r.text.matchAll(/<script\\b[^>]*\\bsrc="(\\/assets\\/[^"]+)"/gi)].map(m => m[1]),
+    ...[...r.text.matchAll(/<(?:img|link\\b[^>]*rel="icon")[^>]*\\b(?:src|href)="(\\/assets\\/[^"]+)"/gi)].map(m => m[1]),
+  ]);
+  let assetBytes = 0;
+  for (const ref of refs) assetBytes += (await check(ref, 'GET')).bytes.length;
+  marketingWeights.push([route, r.bytes.length + assetBytes]);
   if (r.xRobotsTag !== '') errors.push(`${route}: unexpected X-Robots-Tag ${r.xRobotsTag}`);
   if (/\\{\\{\\w+\\}\\}/.test(r.text)) errors.push(`${route}: unexpanded template placeholder`);
   if (!r.text.includes(`<link rel="canonical" href="https://ordinality.dev${route}">`)) errors.push(`${route}: missing canonical link`);
@@ -370,6 +380,11 @@ for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   if (/href="\\/assets\\/control-states(?:\\.[0-9a-f]{16})?\\.css"/.test(r.text)) {
     errors.push(`${route}: must inline control-states.css instead of linking /assets/control-states*.css`);
   }
+}
+const sortedWeights = marketingWeights.map(([, b]) => b).sort((a, b) => a - b);
+const medianMarketingBytes = sortedWeights[Math.floor(sortedWeights.length / 2)] || 0;
+if (medianMarketingBytes > 153600) {
+  errors.push(`marketing median page weight ${medianMarketingBytes}B exceeds 153600B (150 KiB) budget (${marketingWeights.map(([r, b]) => `${r}=${b}B`).join(', ')})`);
 }
 
 for (const billingRoute of ['/pricing/', '/portal/']) {
@@ -502,7 +517,8 @@ for (const [fromPath, expectedLocation] of expectedRedirects) {
 
 const expectedAssetAliases = [
   '/assets/tokens.css', '/assets/control-states.css', '/assets/site.css',
-  '/assets/site.js', '/assets/site-cli-fixtures.js', '/assets/site-billing.js',
+  '/assets/site.js', '/assets/site-workflow.js', '/assets/site-try.js', '/assets/site-docs.js', '/assets/site-status.js',
+  '/assets/site-cli-fixtures.js', '/assets/site-billing.js',
   '/assets/ordinality-icon.svg', '/assets/ordinality-logo.png', '/assets/social.jpg',
 ];
 for (const assetAlias of expectedAssetAliases) {
@@ -561,21 +577,14 @@ const workbenchChunkAliases = [
   '/workbench/chunks/pr-workbench.js',
   '/workbench/chunks/view-agent-ops.js',
   '/workbench/chunks/view-trust-hosted.js',
-  '/workbench/chunks/cli-drawer.js',
-  '/workbench/chunks/workbench-controls-cmds.js',
-  '/workbench/chunks/repo-fixtures-auth-v2.js',
-  '/workbench/chunks/repo-fixtures-core-sdk.js'
+  '/workbench/chunks/cli-drawer.js', '/workbench/chunks/workbench-controls-cmds.js',
+  '/workbench/chunks/repo-fixtures-auth-v2.js', '/workbench/chunks/repo-fixtures-core-sdk.js'
 ];
 for (const chunk of workbenchChunkAliases) {
   const chunkPath = resolveFingerprinted(chunk);
-  if (!chunkPath) {
-    errors.push(`missing fingerprinted route for ${chunk}`);
-    continue;
-  }
+  if (!chunkPath) { errors.push(`missing fingerprinted route for ${chunk}`); continue; }
   const c = await check(chunkPath, 'GET');
-  if (c.status !== 200 || c.ct !== 'text/javascript; charset=utf-8' || c.cc !== IMMUTABLE_CC) {
-    errors.push(`GET ${chunkPath}: unexpected response ${c.status} ${c.ct} cc=${c.cc}`);
-  }
+  if (c.status !== 200 || c.ct !== 'text/javascript; charset=utf-8' || c.cc !== IMMUTABLE_CC) errors.push(`GET ${chunkPath}: unexpected response ${c.status} ${c.ct} cc=${c.cc}`);
   checkSecurityHeaders(c, `GET ${chunkPath}`, true);
 }
 
@@ -584,31 +593,17 @@ const fingerprintedRefs = new Set([
   ...[...wbRoot.text.matchAll(/\\/(?:assets|workbench)\\/[a-z0-9-]+\\.[0-9a-f]{16}\\.(?:css|js|svg|jpg)/g)].map(m => m[0]),
   ...[...wbJsText.matchAll(/\\/workbench\\/chunks\\/[a-z0-9-]+\\.[0-9a-f]{16}\\.js/g)].map(m => m[0]),
 ]);
-if (fingerprintedRefs.size === 0) {
-  errors.push('expected fingerprinted static asset references in rendered HTML');
-}
+if (fingerprintedRefs.size === 0) errors.push('expected fingerprinted static asset references in rendered HTML');
 for (const fpPath of fingerprintedRefs) {
   const fpRes = await check(fpPath, 'GET');
-  if (fpRes.status !== 200) {
-    errors.push(`GET ${fpPath}: expected 200, got ${fpRes.status}`);
-  }
-  if (fpRes.cc !== IMMUTABLE_CACHE) {
-    errors.push(`GET ${fpPath}: expected cache-control ${IMMUTABLE_CACHE}, got ${fpRes.cc}`);
-  }
+  if (fpRes.status !== 200) errors.push(`GET ${fpPath}: expected 200, got ${fpRes.status}`);
+  if (fpRes.cc !== IMMUTABLE_CACHE) errors.push(`GET ${fpPath}: expected cache-control ${IMMUTABLE_CACHE}, got ${fpRes.cc}`);
   checkSecurityHeaders(fpRes, `GET ${fpPath}`, isWorkbenchPath(fpPath));
 }
 
-for (const excluded of [
-  '/workbench/tokens.css',
-  '/workbench/app.js',
-  '/workbench/workbench-core.css',
-  '/workbench/workbench-core.js',
-  ...workbenchChunkAliases
-]) {
+for (const excluded of ['/workbench/tokens.css', '/workbench/app.js', '/workbench/workbench-core.css', '/workbench/workbench-core.js', ...workbenchChunkAliases]) {
   const ex = await check(excluded, 'GET');
-  if (ex.status !== 404 || ex.xRobotsTag !== 'noindex' || ex.cc !== 'no-store') {
-    errors.push(`GET ${excluded}: expected 404 (noindex, no-store), got ${ex.status} xRobotsTag=${ex.xRobotsTag} cc=${ex.cc}`);
-  }
+  if (ex.status !== 404 || ex.xRobotsTag !== 'noindex' || ex.cc !== 'no-store') errors.push(`GET ${excluded}: expected 404 (noindex, no-store), got ${ex.status} xRobotsTag=${ex.xRobotsTag} cc=${ex.cc}`);
   checkSecurityHeaders(ex, `GET ${excluded}`, true);
 }
 
@@ -734,7 +729,11 @@ if (siteJs.text.includes('__TRY_CLI_FIXTURES__')) errors.push(`GET ${siteJsPath}
 if (siteJs.text.includes('__WORKFLOW_PROOF_FIXTURES__')) errors.push(`GET ${siteJsPath}: unexpanded __WORKFLOW_PROOF_FIXTURES__ placeholder`);
 if (siteJs.text.includes('schema_version')) errors.push(`GET ${siteJsPath}: contains legacy schema_version`);
 if (siteJs.text.includes('"git mapping"')) errors.push(`GET ${siteJsPath}: must not inline try-fixtures.generated.json payload in global site.js`);
-for (const [alias, needle] of [['/assets/site-cli-fixtures.js', '"ordinality.cli.v1"'], ['/assets/site-billing.js', 'pricing-configurator']]) {
+for (const [alias, needle] of [
+  ['/assets/site-workflow.js', 'workflow-sandbox'], ['/assets/site-try.js', 'createTrySimulatorEngine'],
+  ['/assets/site-docs.js', 'docs-quick-filter'], ['/assets/site-status.js', 'status-profile-controls'],
+  ['/assets/site-cli-fixtures.js', '"ordinality.cli.v1"'], ['/assets/site-billing.js', 'pricing-configurator'],
+]) {
   const fp = resolveFingerprinted(alias);
   const res = await check(fp || alias, 'GET');
   if (res.status !== 200 || res.cc !== IMMUTABLE_CC) errors.push(`GET ${fp}: expected 200 immutable, got ${res.status} cc=${res.cc}`);
