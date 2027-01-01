@@ -1,22 +1,22 @@
 use std::fs;
 
 use pqvcs_cli_core::error::CliError;
-use pqvcs_kernel::hash::HashAlgorithm;
-use pqvcs_kernel::history::EntryKind;
-use pqvcs_kernel::store::MemoryStore;
 
-use super::{
-    canonical_folding, case_folding, file_entry, make_temp_dir, materialize_tree_full, store_blob,
-    tree_from_entries, Materializer,
-};
+use super::{canonical_folding, case_folding, make_temp_dir, Materializer};
 use crate::wc::materialize::listing::{FoldedListing, FoldedMatch};
-use crate::wc::portable::NameFolding;
-use crate::wc::state::Entry;
 
 #[cfg(unix)]
 #[test]
 fn create_regular_file_sets_executable_and_preserves_non_executable_mode() {
     use std::os::unix::fs::PermissionsExt;
+
+    use pqvcs_kernel::hash::HashAlgorithm;
+    use pqvcs_kernel::history::EntryKind;
+    use pqvcs_kernel::store::MemoryStore;
+
+    use super::{file_entry, materialize_tree_full, store_blob, tree_from_entries};
+    use crate::wc::portable::NameFolding;
+    use crate::wc::state::Entry;
 
     let store = MemoryStore::new(HashAlgorithm::Sha384);
     let exec_entry = Entry {
