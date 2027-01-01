@@ -41,13 +41,35 @@ fn default_status_on_clean_repo_succeeds_while_another_reader_holds_read_lock() 
     let _ = std::fs::remove_file(&lock_info);
     let _reader = Repo::open(&root, LockMode::Read).unwrap();
 
+    let loads_before = crate::ops::OpIndex::thread_full_index_load_count();
     let mut out = Vec::new();
     status_to_writer(&StatusArgs::default(), &ctx, &mut out).unwrap();
     let rendered = String::from_utf8(out).unwrap();
     assert!(rendered.contains("clean.txt"), "{rendered}");
+    assert_eq!(
+        crate::ops::OpIndex::thread_full_index_load_count(),
+        loads_before,
+        "clean --no-git default status must not hydrate LazyReadOnlyIndex::load_full"
+    );
     assert!(
         !lock_info.exists(),
         "clean default status must not acquire LockMode::Write or create .ord/lock.info"
+    );
+
+    let json_ctx = ctx.with_json(true);
+    let loads_before_json = crate::ops::OpIndex::thread_full_index_load_count();
+    let mut json_out = Vec::new();
+    status_to_writer(&StatusArgs::default(), &json_ctx, &mut json_out).unwrap();
+    let rendered_json = String::from_utf8(json_out).unwrap();
+    assert!(rendered_json.contains("clean.txt"), "{rendered_json}");
+    assert_eq!(
+        crate::ops::OpIndex::thread_full_index_load_count(),
+        loads_before_json,
+        "clean --no-git status --json must not hydrate LazyReadOnlyIndex::load_full"
+    );
+    assert!(
+        !lock_info.exists(),
+        "clean --no-git status --json must not acquire LockMode::Write or create .ord/lock.info"
     );
 
     let idx = crate::commands::open_index_read_only(&_reader).unwrap();
@@ -500,4 +522,63 @@ fn default_status_escalates_for_uncheckpointed_incomplete_trailing_snapshot() {
         sidecar_exists,
         "uncheckpointed incomplete trailing snapshot must escalate and write oplog.discarded-* sidecar"
     );
+}
+
+#[test]
+fn secondary_workspace_on_colocated_primary_selects_write_up_front_unless_bisect_active() {
+    let mut f = fixture();
+    init(&mut f);
+    let primary_root = f.repo.root().to_path_buf();
+    let primary_dir = f.repo.dir().to_path_buf();
+    let current_view_id = f.idx.current_view().unwrap().clone();
+    let view = crate::helpers::load_view(f.repo.store(), &current_view_id).unwrap();
+    let initial_rev = f.repo.workspace_working_copy(&view).unwrap().clone();
+    drop(f.idx);
+    drop(f.repo);
+
+    // Mark the primary repository as colocated by creating `<primary_dir>/git/config`.
+    let git_dir = primary_dir.join("git");
+    std::fs::create_dir_all(&git_dir).unwrap();
+    std::fs::write(git_dir.join("config"), b"object_format = sha1\n").unwrap();
+
+    // Create a secondary workspace linked to the colocated primary repository.
+    let ws_parent = TestDir::new();
+    let ws_root = ws_parent.0.join("secondary-ws");
+    std::fs::create_dir_all(&ws_root).unwrap();
+    let ws = Repo::init_secondary_workspace(&ws_root, "sec-colocated", &primary_dir, &initial_rev)
+        .unwrap();
+    let ws_dir = ws.workspace_dir().to_path_buf();
+    drop(ws);
+
+    let select_status_mode = |primary: &std::path::Path, workspace: &std::path::Path| {
+        let mut checked_non_colocated = false;
+        super::snapshot::select_status_lock_mode(primary, workspace, &mut checked_non_colocated)
+    };
+
+    // 1. Primary colocated repo selects LockMode::Write in one pass.
+    let primary_ctx = RunContext::resolve_from(&primary_root, &[], None).unwrap();
+    let primary_repo = primary_ctx
+        .open_repo_with_mode_selector(select_status_mode)
+        .unwrap();
+    assert_eq!(primary_repo.lock_mode(), LockMode::Write);
+    drop(primary_repo);
+
+    // 2. Secondary workspace linked to colocated primary selects LockMode::Write in one pass
+    //    using `<primary_dir>/git/config`.
+    let ws_ctx = RunContext::resolve_from(&ws_root, &[], None).unwrap();
+    let ws_repo = ws_ctx
+        .open_repo_with_mode_selector(select_status_mode)
+        .unwrap();
+    assert_eq!(ws_repo.lock_mode(), LockMode::Write);
+    assert_eq!(ws_repo.dir(), primary_dir.as_path());
+    assert_eq!(ws_repo.workspace_dir(), ws_dir.as_path());
+    drop(ws_repo);
+
+    // 3. When `<workspace_dir>/bisect-state.json` exists, the secondary workspace
+    //    still selects LockMode::Read before checking colocation.
+    std::fs::write(ws_dir.join("bisect-state.json"), b"{}").unwrap();
+    let ws_bisect_repo = ws_ctx
+        .open_repo_with_mode_selector(select_status_mode)
+        .unwrap();
+    assert_eq!(ws_bisect_repo.lock_mode(), LockMode::Read);
 }
