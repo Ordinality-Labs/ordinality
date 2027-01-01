@@ -230,6 +230,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/codeql/codeql-config.yml": ("test_ci_scope_workflows",),
     ".github/workflows/check.yml": (
         "test_aws_lc_prefix",
+        "test_batch_upload_artifacts",
         "test_check_archive_bin_allowlist",
         "test_ci_scope_action_cold",
         "test_ci_scope_linux_pr",
@@ -699,6 +700,7 @@ PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     (".github/scip/", ("test_stitch_loop_sync_hardening",)),
     (".github/workflows/", ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys", "test_workflow_defender_shell")),
     (".githooks/", (*GITHOOKS_MODULES, "test_githooks_zero_diff")),
+    ("actions/batch-upload-artifacts/", ("test_batch_upload_artifacts",)),
     ("actions/export-gha-cache-env/", ("test_gha_sccache_and_scoped_caches", "test_workflow_cache_keys")),
     ("actions/verify-provenance/", ("test_ci_scope_action_cold", "test_cli_docs_coverage", "test_verify_provenance_action_contracts", "test_workflow_cache_keys")),
     ("crates/pqvcs-cli/src/cli/", ("test_cli_docs_coverage", "test_cli_docs_drift")),
