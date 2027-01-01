@@ -541,6 +541,7 @@
 .sandbox-btn.outline { border: 1px solid var(--control-border); color: var(--ink); background: var(--panel) }
 .sandbox-btn.outline:hover:not(:disabled):not([aria-disabled="true"]) { border-color: var(--control-border-hover); background: var(--control-hover-bg) }
 .sandbox-btn:disabled { cursor: not-allowed; background: var(--ok-tint); border-color: var(--ok-border); color: var(--ok) }
+.sandbox-btn.is-error:disabled { background: var(--del-bg); border-color: var(--del-border); color: var(--del-fg) }
 /* @css-workflow-start */
 .sandbox-preview {
   display: flex;

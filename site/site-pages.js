@@ -6,17 +6,80 @@ if (byId('docs-quick-filter')) {
   const filterMeta = byId('docs-filter-meta');
   const filterStatus = byId('docs-filter-status');
   const resetBtn = byId('docs-filter-reset');
+  const wbSection = byId('workbench-views');
+  const wbJumpLink = document.querySelector('.docs-workbench-jump');
+  const wbCatBtns = [...document.querySelectorAll('#wb-views-filter [data-wb-cat]')];
+  const wbStatus = byId('wb-views-status');
+  const wbItems = wbSection ? [...wbSection.querySelectorAll('.wb-view-grid li[data-wb-category]')] : [];
+  const totalViews = wbItems.length;
   let activeCat = 'all';
+  let activeWbCat = 'all';
+
+  function matchesItemQuery(item, query) {
+    if (!query) return true;
+    const href = (item.querySelector('a')?.getAttribute('href') || '').toLowerCase();
+    const text = (item.textContent || '').toLowerCase();
+    return text.includes(query) || href.includes(query);
+  }
+
+  function matchesWbCat(item) {
+    return activeWbCat === 'all' || item.dataset.wbCategory === activeWbCat;
+  }
 
   function applyDocsFilter() {
-    const query = (filterInput?.value || '').trim().toLowerCase();
+    const rawQuery = (filterInput?.value || '').trim();
+    const query = rawQuery.toLowerCase();
     let visibleLinks = 0;
     let visibleSections = 0;
+    let visibleWbViews = 0;
+
+    for (const btn of catButtons) {
+      btn.setAttribute('aria-pressed', String((btn.dataset.docsCat || 'all') === activeCat));
+    }
+    for (const btn of wbCatBtns) {
+      btn.setAttribute('aria-pressed', String((btn.dataset.wbCat || 'all') === activeWbCat));
+    }
 
     for (const section of sections) {
       const cat = section.dataset.docsCategory || '';
       const matchesCat = activeCat === 'all' || cat === activeCat;
-      const items = [...section.querySelectorAll('ul li')];
+      const isWbSection = section === wbSection;
+      const items = isWbSection ? wbItems : [...section.querySelectorAll('ul li')];
+
+      if (isWbSection) {
+        const introText = (section.querySelector('div')?.textContent || '').toLowerCase();
+        const sectionMatches = Boolean(query) && introText.includes(query);
+        let matchedInSection = 0;
+        let anyQueryMatchInWb = false;
+
+        for (const item of items) {
+          const queryMatch = matchesItemQuery(item, query);
+          if (query && queryMatch) anyQueryMatchInWb = true;
+          const match = matchesWbCat(item) && queryMatch;
+          item.hidden = !match;
+          if (match) matchedInSection += 1;
+        }
+        if (query && matchedInSection === 0 && !anyQueryMatchInWb && sectionMatches) {
+          for (const item of items) {
+            const match = matchesWbCat(item);
+            item.hidden = !match;
+            if (match) matchedInSection += 1;
+          }
+        }
+        visibleWbViews = matchedInSection;
+        if (!matchesCat) {
+          section.hidden = true;
+          continue;
+        }
+        const showSection = !query || matchedInSection > 0 || anyQueryMatchInWb;
+        section.hidden = !showSection;
+        if (matchedInSection > 0) {
+          visibleLinks += matchedInSection;
+          visibleSections += 1;
+        }
+        continue;
+      }
+
       if (!matchesCat) {
         section.hidden = true;
         continue;
@@ -33,9 +96,7 @@ if (byId('docs-quick-filter')) {
       const sectionMatches = introText.includes(query);
       let matchedInSection = 0;
       for (const item of items) {
-        const href = (item.querySelector('a')?.getAttribute('href') || '').toLowerCase();
-        const text = (item.textContent || '').toLowerCase();
-        const match = text.includes(query) || href.includes(query);
+        const match = matchesItemQuery(item, query);
         item.hidden = !match;
         if (match) matchedInSection += 1;
       }
@@ -51,14 +112,22 @@ if (byId('docs-quick-filter')) {
       }
     }
 
-    const isFiltered = activeCat !== 'all' || Boolean(query);
+    if (wbStatus) {
+      wbStatus.textContent = activeWbCat === 'all' && !query
+        ? `${totalViews} views`
+        : `Showing ${visibleWbViews} of ${totalViews} views`;
+    }
+
+    const isFiltered = activeCat !== 'all' || activeWbCat !== 'all' || Boolean(query);
     if (filterMeta) filterMeta.hidden = !isFiltered;
     if (resetBtn) resetBtn.hidden = !isFiltered;
     if (filterStatus) {
       if (!isFiltered) {
         filterStatus.textContent = '';
       } else if (visibleLinks === 0) {
-        filterStatus.textContent = `No matching links for "${(filterInput?.value || '').trim()}".`;
+        filterStatus.textContent = rawQuery
+          ? `No matching links for "${rawQuery}".`
+          : 'No matching links.';
       } else {
         filterStatus.textContent = `Showing ${visibleLinks} link${visibleLinks === 1 ? '' : 's'} across ${visibleSections} section${visibleSections === 1 ? '' : 's'}.`;
       }
@@ -68,9 +137,13 @@ if (byId('docs-quick-filter')) {
   for (const btn of catButtons) {
     btn.addEventListener('click', () => {
       activeCat = btn.dataset.docsCat || 'all';
-      for (const b of catButtons) {
-        b.setAttribute('aria-pressed', String(b === btn));
-      }
+      applyDocsFilter();
+    });
+  }
+
+  for (const btn of wbCatBtns) {
+    btn.addEventListener('click', () => {
+      activeWbCat = btn.dataset.wbCat || 'all';
       applyDocsFilter();
     });
   }
@@ -82,12 +155,27 @@ if (byId('docs-quick-filter')) {
   if (resetBtn) {
     resetBtn.addEventListener('click', () => {
       activeCat = 'all';
+      activeWbCat = 'all';
       if (filterInput) filterInput.value = '';
-      for (const b of catButtons) {
-        b.setAttribute('aria-pressed', String(b.dataset.docsCat === 'all'));
-      }
       applyDocsFilter();
       filterInput?.focus();
+    });
+  }
+
+  if (wbJumpLink && wbSection) {
+    wbJumpLink.addEventListener('click', () => {
+      if (!wbSection.hidden) return;
+      if (activeCat !== 'all' && activeCat !== 'workbench') {
+        activeCat = 'all';
+        applyDocsFilter();
+      }
+      if (wbSection.hidden && filterInput && filterInput.value) {
+        filterInput.value = '';
+        applyDocsFilter();
+      }
+      if (typeof wbSection.scrollIntoView === 'function') {
+        wbSection.scrollIntoView({ behavior: 'auto', block: 'start' });
+      }
     });
   }
 }
@@ -158,37 +246,6 @@ for (const card of document.querySelectorAll('.fixture-card[data-fixture-cmd]'))
   }
 }
 
-if (byId('wb-views-filter')) {
-  const wbCatBtns = [...document.querySelectorAll('#wb-views-filter [data-wb-cat]')];
-  const wbItems = [...document.querySelectorAll('#workbench-views .wb-view-grid li[data-wb-category]')];
-  const wbStatus = byId('wb-views-status');
-  const totalViews = wbItems.length;
-  let activeWbCat = 'all';
-
-  function applyWbViewsFilter() {
-    let visible = 0;
-    for (const item of wbItems) {
-      const match = activeWbCat === 'all' || item.dataset.wbCategory === activeWbCat;
-      item.hidden = !match;
-      if (match) visible += 1;
-    }
-    for (const btn of wbCatBtns) {
-      btn.setAttribute('aria-pressed', String(btn.dataset.wbCat === activeWbCat));
-    }
-    if (wbStatus) {
-      wbStatus.textContent = activeWbCat === 'all'
-        ? `${totalViews} views`
-        : `Showing ${visible} of ${totalViews} views`;
-    }
-  }
-
-  for (const btn of wbCatBtns) {
-    btn.addEventListener('click', () => {
-      activeWbCat = btn.dataset.wbCat || 'all';
-      applyWbViewsFilter();
-    });
-  }
-}
 /* @docs-only-end */
 
 /* @status-only-start */
