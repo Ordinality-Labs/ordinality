@@ -456,6 +456,12 @@ p + .textlink { margin-top: var(--space-3) }
   border-color: var(--cobalt);
   color: var(--panel);
 }
+.proof-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
 .proof-toolbar .sandbox-btn {
   min-height: 2.25rem;
   padding: var(--space-1-5) var(--space-3-5);
@@ -487,7 +493,7 @@ p + .textlink { margin-top: var(--space-3) }
   border-radius: var(--radius-md);
   font: .78rem/1.55 var(--font-mono);
   color: var(--ink);
-  max-height: 22rem;
+  max-height: min(22rem, calc(100vh - 10rem));
   overflow: auto;
 }
 .proof-file.is-pending .proof-json-preview {

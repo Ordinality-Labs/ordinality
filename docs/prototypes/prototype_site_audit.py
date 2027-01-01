@@ -176,6 +176,9 @@ def _validate_cli_v1_json_block(raw_text: str | None, label: str) -> list[str]:
     elif ok:
         if not isinstance(payload.get("data"), dict):
             errors.append(f"{label}: 'data' must be an object when ok is true")
+    elif payload.get("status") == "pending":
+        if payload.get("verified_offline") is not False:
+            errors.append(f"{label}: 'verified_offline' must be false when status is 'pending'")
     else:
         if not isinstance(payload.get("error"), dict):
             errors.append(f"{label}: 'error' must be an object when ok is false")

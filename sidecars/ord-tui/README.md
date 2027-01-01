@@ -88,6 +88,7 @@ If no config file exists at the default XDG path, `ord-tui` starts cleanly with 
 - **`[theme]`**: select a built-in preset with `preset = "dark" | "light" | "high-contrast"` (top-level `theme = "light"` shorthand is also supported) and optionally override semantic color keys directly under `[theme]`.
 - **`[theme.colors]` / `[colors]`**: override individual semantic palette tokens (such as `accent`, `border_focused`, `diff_added`, `diff_deleted`, `diff_hunk_selected`) on top of the active preset.
 - **`[keys]` / `[keymap]`**: rebind normal-mode actions (snake_case or kebab-case action names) to a key string or array of key strings. `Ctrl+c` is reserved as a non-remappable emergency exit binding in all modes.
+- **`[commands.<id>]`**: declare user-defined commands surfaced in the Command Palette (`Ctrl+p`) and optionally bound to a shortcut key (`key`). Supports `title`, `command` (string or argv array), optional `tab` / `tabs` scope, optional `prompt`, and `output = "terminal" | "banner" | "modal"`. Template variables (`{{revision}}`, `{{change_id}}`, `{{file}}`, `{{agent_run}}`, `{{workspace}}`, `{{prompt}}`, `{{repo}}`) are expanded directly into structured `argv` elements without shell interpolation.
 
 Example `$XDG_CONFIG_HOME/ord-tui/config.toml`:
 
@@ -105,6 +106,14 @@ prev_block = "{"
 toggle_hunk = "Space"
 clear_hunks = "c"
 toggle_wrap = "W"
+
+[commands.test_file]
+title = "Run Cargo Test"
+command = ["cargo", "test", "--", "{{prompt}}"]
+tab = "status"
+prompt = "Filter test name:"
+output = "modal"
+key = "Ctrl+t"
 ```
 
 ## Mouse Controls & Capture Toggle
@@ -144,12 +153,16 @@ Mouse capture is enabled by default in interactive terminals (and disabled clean
 | `x` (Status / Diff tabs) | Dry-run preview and confirm `ord restore -- <path>` (Status) or hunk-scoped `ord restore --hunk ...` for selected hunks (Diff) |
 | `L` (Status / Log / Diff tabs) | Dry-run preview and confirm `ord split` by path or hunk-scoped `ord split --hunk ...` for selected hunks (Diff) |
 | `/` (Log tab) | Filter log by revset (`ord log -r <revset> --json`; empty resets to `--all`) |
-| `S` (Log / Diff tabs) | Prompt for destination and dry-run preview `ord squash` for selected revision (Log) or hunk-scoped `ord squash --hunk ...` for selected hunks (Diff) |
-| `R` (Log tab) | Prompt for destination and dry-run preview `ord rebase` for selected revision |
+| `Ctrl+p` | Open fuzzy-searchable Command Palette across all built-in actions, tabs, and `[commands.<id>]` entries |
+| `:` | Open ad-hoc command prompt (suspends TUI cleanly and refreshes repo state on exit) |
+| `e` (Status / Diff / Conflicts) | Open selected file in `$VISUAL` / `$EDITOR` (suspends/resumes TUI cleanly and refreshes) |
+| `S` (Log / Diff tabs) | Enter visual DAG target selection (`j`/`k`, `Enter` to preview, `m` for manual revset) for `ord squash` (Log) or hunk-scoped `ord squash --hunk ...` (Diff) |
+| `R` (Log tab) | Enter visual DAG target selection (`j`/`k`, `Enter` to preview, `m` for manual revset) for `ord rebase` |
 | `A` (Log tab) | Dry-run preview and confirm `ord abandon` for selected revision |
 | `t` (Conflicts tab) | Pick conflict side (`current`/`after`/`before`) and run `ord resolve --take <side>` |
 | `m` (Conflicts tab) | Dry-run preview and confirm `ord resolve --mark-resolved` for selected path |
-| `u` (Agents tab) | Dry-run preview of `ord undo --run <id>` |
+| `d` / `c` / `R` / `m` / `P` / `x` / `u` (Agents tab) | Agent Diff / Checkpoint / Rollback (dry-run) / Compare / Promote (dry-run) / Close / Selective Undo |
+| `n` / `R` / `x` / `D` / `P` / `U` (Workspaces tab) | Workspace Add / Rename / Remove / Forget / Prune (dry-run) / Update Stale |
 | `u` (other tabs) / `U` | Dry-run preview of `ord undo` / `ord redo` |
 | `r` | Refresh active tab in the background and mark other tabs dirty |
 | `?` / `Esc` | Toggle help overlay / cancel modal without mutating repo / clear active filter |

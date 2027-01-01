@@ -245,6 +245,11 @@ impl fmt::Display for CliError {
                 "path {} was not changed by revision {revision}",
                 crate::display::escape(path)
             ),
+            Self::PathNotChangedByOperation { path, op } => write!(
+                f,
+                "path {} was not changed by operation {op}",
+                crate::display::escape(path)
+            ),
             Self::UndoRevisionExistingConflict { path } => write!(
                 f,
                 "undo --revision refused at {path}; resolve the conflict, then run 'ord save'"
@@ -430,6 +435,9 @@ impl fmt::Display for CliError {
             Self::ForgeExit { exit_code } => {
                 write!(f, "forge command exited with status {exit_code}")
             }
+            Self::AgentExit { exit_code } => {
+                write!(f, "agent child exited with status {exit_code}")
+            }
             Self::DiffExit { exit_code } => write!(f, "diff exited with status {exit_code}"),
             Self::Bundle(msg) => write!(f, "bundle error: {msg}"),
         }
@@ -511,6 +519,7 @@ impl super::CliError {
             Self::PathNotChangedByRun { .. } => "path_not_changed_by_run",
             Self::UndoRunExistingConflict { .. } => "undo_run_existing_conflict",
             Self::PathNotChangedByRevision { .. } => "path_not_changed_by_revision",
+            Self::PathNotChangedByOperation { .. } => "path_not_changed_by_operation",
             Self::UndoRevisionExistingConflict { .. } => "undo_revision_existing_conflict",
             Self::UndoRevision(_) => "undo_revision_error",
             Self::NotConflicted { .. } => "not_conflicted",
@@ -567,6 +576,7 @@ impl super::CliError {
             Self::RehearseExit { .. } => "rehearse_exit",
             Self::DoctorExit { .. } => "doctor_exit",
             Self::ForgeExit { .. } => "forge_exit",
+            Self::AgentExit { .. } => "agent_exit",
             Self::DiffExit { .. } => "diff_exit",
             Self::Bundle(_) => "bundle_error",
         }

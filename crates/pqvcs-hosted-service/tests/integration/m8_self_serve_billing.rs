@@ -278,6 +278,7 @@ fn stripe_checkout_webhooks_seat_expansion_and_idempotency() {
             "object": {
                 "id": "sub_acme_01",
                 "customer": "cus_acme_01",
+                "status": "active",
                 "current_period_end": now_secs + 365 * 86400,
                 "items": { "data": [{ "quantity": 30 }] },
                 "metadata": { "tenant_id_hex": TENANT_A_HEX, "max_repos": "30" }
@@ -454,34 +455,49 @@ fn billing_http_server_end_to_end_pilot_and_portal_download() {
         "tenant_id_hex": TENANT_A_HEX
     }))
     .unwrap();
-    let (status, auth_resp) = plain_http_request(
-        handle.addr(),
-        "POST",
-        "/v1/billing/portal/auth",
-        &[("Content-Type", "application/json")],
-        &auth_body,
-    );
-    assert_eq!(status, 200);
-    let auth_json: Value = serde_json::from_str(&auth_resp).unwrap();
-    let bearer = format!("Bearer {}", auth_json["access_token"].as_str().unwrap());
+    for prefix in ["/v1/billing/portal", "/v1/portal"] {
+        let (status, auth_resp) = plain_http_request(
+            handle.addr(),
+            "POST",
+            &format!("{prefix}/auth"),
+            &[("Content-Type", "application/json")],
+            &auth_body,
+        );
+        assert_eq!(status, 200);
+        let auth_json: Value = serde_json::from_str(&auth_resp).unwrap();
+        let bearer = format!("Bearer {}", auth_json["access_token"].as_str().unwrap());
 
-    let dl_path = format!("/v1/billing/portal/licenses/{license_id}/download");
-    let (status, dl_text) = plain_http_request(
-        handle.addr(),
-        "GET",
-        &dl_path,
-        &[("Authorization", &bearer)],
-        &[],
-    );
-    assert_eq!(status, 200);
-    let verified = SignedApplianceLicense::decode_text(&dl_text)
-        .expect("decode downloaded license")
-        .verify(&issuer_pub)
-        .expect("verify downloaded ML-DSA-87");
-    assert_eq!(verified.payload().max_seats, 12);
+        let (status, list_resp) = plain_http_request(
+            handle.addr(),
+            "GET",
+            &format!("{prefix}/licenses"),
+            &[("Authorization", &bearer)],
+            &[],
+        );
+        assert_eq!(status, 200);
+        let list_json: Value = serde_json::from_str(&list_resp).unwrap();
+        assert_eq!(list_json["licenses"].as_array().unwrap().len(), 1);
+
+        let dl_path = format!("{prefix}/licenses/{license_id}/download");
+        let (status, dl_text) = plain_http_request(
+            handle.addr(),
+            "GET",
+            &dl_path,
+            &[("Authorization", &bearer)],
+            &[],
+        );
+        assert_eq!(status, 200);
+        let verified = SignedApplianceLicense::decode_text(&dl_text)
+            .expect("decode downloaded license")
+            .verify(&issuer_pub)
+            .expect("verify downloaded ML-DSA-87");
+        assert_eq!(verified.payload().max_seats, 12);
+    }
 
     handle.shutdown();
 }
+
+mod pilot_conflict;
 
 #[test]
 fn put_admin_license_validates_atomically_swaps_and_rejects_bad_candidates() {

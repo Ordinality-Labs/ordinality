@@ -100,6 +100,15 @@ pub enum KeyStoreError {
         /// Safe error description (never includes secret key material).
         reason: String,
     },
+    /// An encrypted key backup file is malformed, unsupported, or cannot be
+    /// constructed (never echoes secret key material or passphrases).
+    BackupInvalid {
+        /// Safe description of what was wrong with the backup format or input.
+        reason: String,
+    },
+    /// Decrypting an encrypted key backup failed because the passphrase is
+    /// wrong or the backup file was tampered with.
+    BackupDecrypt,
 }
 
 impl fmt::Display for KeyStoreError {
@@ -128,6 +137,10 @@ impl fmt::Display for KeyStoreError {
                 dir.display()
             ),
             Self::Backend { backend, reason } => write!(f, "{backend} signer backend: {reason}"),
+            Self::BackupInvalid { reason } => write!(f, "invalid key backup: {reason}"),
+            Self::BackupDecrypt => f.write_str(
+                "could not decrypt key backup: wrong passphrase or tampered backup file",
+            ),
         }
     }
 }

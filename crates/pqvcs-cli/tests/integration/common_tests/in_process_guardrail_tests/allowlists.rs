@@ -152,32 +152,12 @@ pub(super) const GIT_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
 /// spawn the `ord` binary as a subprocess, with a one-line reason for each.
 pub(super) const BACKEND_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
     (
-        "backend_agent.rs",
-        "backend agent subprocess suite (pending dedicated backend-agent migration)",
-    ),
-    (
-        "backend_agent_sandbox_helpers.rs",
-        "shared `ord agent -- ...` sandbox helper builders for backend agent tests",
-    ),
-    (
-        "backend_agent_scope.rs",
-        "backend agent scope subprocess suite (pending dedicated backend-agent migration)",
-    ),
-    (
-        "backend_agent_timeout_revert.rs",
-        "backend agent timeout/revert subprocess suite (pending dedicated backend-agent migration)",
-    ),
-    (
-        "backend_agent_watch_and_gates.rs",
-        "backend agent watch/gates subprocess suite (pending dedicated backend-agent migration)",
-    ),
-    (
-        "backend_multi_workspace_supervision.rs",
-        "backend multi-workspace supervision subprocess suite (pending dedicated backend-agent migration)",
+        "backend_agent_signals.rs",
+        "real POSIX SIGINT/SIGTERM and process-group teardown checks for `ord agent`",
     ),
     (
         "cli_backend_smoke.rs",
-        "backend CLI smoke subprocess suite (pending dedicated backend-agent migration)",
+        "single real `ord` binary init smoke check for `--no-default-features` executable coverage",
     ),
 ];
 
@@ -220,6 +200,10 @@ pub(super) const CORE_ORD_HARNESS_NEW_ALLOWLIST: &[(&str, &str)] = &[
     (
         "cli_key.rs",
         "mutates device/trust keystores during key export, trust, rotate, and revoke tests",
+    ),
+    (
+        "cli_key_backup_and_hosted_diag.rs",
+        "corrupts/restores isolated device keystore and verifies fresh-machine restore",
     ),
     (
         "cli_key_manifest.rs",

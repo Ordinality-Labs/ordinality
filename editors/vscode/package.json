@@ -23,6 +23,9 @@
     "onView:ordinality.oplog",
     "onView:ordinality.prs",
     "onCommand:ordinality.refresh",
+    "onCommand:ordinality.init",
+    "onCommand:ordinality.clone",
+    "onCommand:ordinality.checkCli",
     "onCommand:ordinality.blameActiveFile",
     "onCommand:ordinality.save",
     "onCommand:ordinality.describe",
@@ -33,6 +36,7 @@
     "onCommand:ordinality.undo",
     "onCommand:ordinality.redo",
     "onCommand:ordinality.discardFile",
+    "onCommand:ordinality.inspectOperation",
     "onCommand:ordinality.restoreOperation",
     "onCommand:ordinality.resolveConflict",
     "onCommand:ordinality.stash",
@@ -129,7 +133,7 @@
       },
       {
         "view": "ordinality.status",
-        "contents": "No Ordinality (`.ord`) repository is open in this workspace.\nOpen a folder containing an `.ord` repository to inspect working copy status.",
+        "contents": "No Ordinality (`.ord`) repository is open in this workspace.\nInitialize this folder or clone a remote repository to inspect working copy status.\n[Initialize Repository](command:ordinality.init)\n[Clone Repository](command:ordinality.clone)\n[Open Getting Started Walkthrough](command:workbench.action.openWalkthrough?%22ordinality-labs.ordinality-vscode%23ordinality.gettingStarted%22)",
         "when": "isWorkspaceTrusted && !ordinality.hasRepo"
       },
       {
@@ -139,7 +143,7 @@
       },
       {
         "view": "ordinality.log",
-        "contents": "No Ordinality (`.ord`) repository is open in this workspace.\nOpen a folder containing an `.ord` repository to browse the revision log.",
+        "contents": "No Ordinality (`.ord`) repository is open in this workspace.\nInitialize this folder or clone a remote repository to browse the revision log.\n[Initialize Repository](command:ordinality.init)\n[Clone Repository](command:ordinality.clone)\n[Open Getting Started Walkthrough](command:workbench.action.openWalkthrough?%22ordinality-labs.ordinality-vscode%23ordinality.gettingStarted%22)",
         "when": "isWorkspaceTrusted && !ordinality.hasRepo"
       },
       {
@@ -149,7 +153,7 @@
       },
       {
         "view": "ordinality.graph",
-        "contents": "No Ordinality (`.ord`) repository is open in this workspace.\nOpen a folder containing an `.ord` repository to visualize the commit graph.",
+        "contents": "No Ordinality (`.ord`) repository is open in this workspace.\nInitialize this folder or clone a remote repository to visualize the commit graph.\n[Initialize Repository](command:ordinality.init)\n[Clone Repository](command:ordinality.clone)\n[Open Getting Started Walkthrough](command:workbench.action.openWalkthrough?%22ordinality-labs.ordinality-vscode%23ordinality.gettingStarted%22)",
         "when": "isWorkspaceTrusted && !ordinality.hasRepo"
       },
       {
@@ -159,7 +163,7 @@
       },
       {
         "view": "ordinality.evolog",
-        "contents": "No Ordinality (`.ord`) repository is open in this workspace.\nOpen a folder containing an `.ord` repository to inspect revision evolution.",
+        "contents": "No Ordinality (`.ord`) repository is open in this workspace.\nInitialize this folder or clone a remote repository to inspect revision evolution.\n[Initialize Repository](command:ordinality.init)\n[Clone Repository](command:ordinality.clone)\n[Open Getting Started Walkthrough](command:workbench.action.openWalkthrough?%22ordinality-labs.ordinality-vscode%23ordinality.gettingStarted%22)",
         "when": "isWorkspaceTrusted && !ordinality.hasRepo"
       },
       {
@@ -169,7 +173,7 @@
       },
       {
         "view": "ordinality.oplog",
-        "contents": "No Ordinality (`.ord`) repository is open in this workspace.\nOpen a folder containing an `.ord` repository to view the operation log.",
+        "contents": "No Ordinality (`.ord`) repository is open in this workspace.\nInitialize this folder or clone a remote repository to view the operation log.\n[Initialize Repository](command:ordinality.init)\n[Clone Repository](command:ordinality.clone)\n[Open Getting Started Walkthrough](command:workbench.action.openWalkthrough?%22ordinality-labs.ordinality-vscode%23ordinality.gettingStarted%22)",
         "when": "isWorkspaceTrusted && !ordinality.hasRepo"
       },
       {
@@ -179,7 +183,7 @@
       },
       {
         "view": "ordinality.conflicts",
-        "contents": "No Ordinality (`.ord`) repository is open in this workspace.\nOpen a folder containing an `.ord` repository to resolve conflicts.",
+        "contents": "No Ordinality (`.ord`) repository is open in this workspace.\nInitialize this folder or clone a remote repository to resolve conflicts.\n[Initialize Repository](command:ordinality.init)\n[Clone Repository](command:ordinality.clone)\n[Open Getting Started Walkthrough](command:workbench.action.openWalkthrough?%22ordinality-labs.ordinality-vscode%23ordinality.gettingStarted%22)",
         "when": "isWorkspaceTrusted && !ordinality.hasRepo"
       },
       {
@@ -189,7 +193,7 @@
       },
       {
         "view": "ordinality.agents",
-        "contents": "No Ordinality (`.ord`) repository is open in this workspace.\nOpen a folder containing an `.ord` repository to inspect agent runs.",
+        "contents": "No Ordinality (`.ord`) repository is open in this workspace.\nInitialize this folder or clone a remote repository to inspect agent runs.\n[Initialize Repository](command:ordinality.init)\n[Clone Repository](command:ordinality.clone)\n[Open Getting Started Walkthrough](command:workbench.action.openWalkthrough?%22ordinality-labs.ordinality-vscode%23ordinality.gettingStarted%22)",
         "when": "isWorkspaceTrusted && !ordinality.hasRepo"
       },
       {
@@ -199,7 +203,7 @@
       },
       {
         "view": "ordinality.proof",
-        "contents": "No Ordinality (`.ord`) repository is open in this workspace.\nOpen a folder containing an `.ord` repository to verify proofs offline.",
+        "contents": "No Ordinality (`.ord`) repository is open in this workspace.\nInitialize this folder or clone a remote repository to verify proofs offline.\n[Initialize Repository](command:ordinality.init)\n[Clone Repository](command:ordinality.clone)\n[Open Getting Started Walkthrough](command:workbench.action.openWalkthrough?%22ordinality-labs.ordinality-vscode%23ordinality.gettingStarted%22)",
         "when": "isWorkspaceTrusted && !ordinality.hasRepo"
       },
       {
@@ -209,11 +213,72 @@
       },
       {
         "view": "ordinality.prs",
-        "contents": "No Ordinality (`.ord`) repository is open in this workspace.\nOpen a folder containing an `.ord` repository to view pull requests and stacks.",
+        "contents": "No Ordinality (`.ord`) repository is open in this workspace.\nInitialize this folder or clone a remote repository to view pull requests and stacks.\n[Initialize Repository](command:ordinality.init)\n[Clone Repository](command:ordinality.clone)\n[Open Getting Started Walkthrough](command:workbench.action.openWalkthrough?%22ordinality-labs.ordinality-vscode%23ordinality.gettingStarted%22)",
         "when": "isWorkspaceTrusted && !ordinality.hasRepo"
       }
     ],
+    "walkthroughs": [
+      {
+        "id": "ordinality.gettingStarted",
+        "title": "Get Started with Ordinality",
+        "description": "Verify the `ord` CLI, initialize or clone a repository, and inspect your working copy.",
+        "steps": [
+          {
+            "id": "ordinality.gettingStarted.verifyCli",
+            "title": "Verify the `ord` CLI",
+            "description": "Confirm that the `ord` executable is installed and available on your PATH (or configured via `ordinality.executablePath`).\n[Verify CLI Availability](command:ordinality.checkCli)\n[Configure Executable Path](command:workbench.action.openSettings?%22ordinality.executablePath%22)",
+            "media": {
+              "image": "media/ordinality-icon.svg",
+              "altText": "Ordinality icon"
+            },
+            "completionEvents": [
+              "onContext:ordinality.cliAvailable",
+              "onCommand:ordinality.checkCli"
+            ]
+          },
+          {
+            "id": "ordinality.gettingStarted.initOrClone",
+            "title": "Initialize or Clone a Repository",
+            "description": "Initialize an open folder (including existing Git projects with automatic Git colocation) or clone a remote repository.\n[Initialize Repository](command:ordinality.init)\n[Clone Repository](command:ordinality.clone)",
+            "media": {
+              "image": "media/ordinality-icon.svg",
+              "altText": "Ordinality icon"
+            },
+            "completionEvents": [
+              "onContext:ordinality.hasRepo"
+            ]
+          },
+          {
+            "id": "ordinality.gettingStarted.inspectWorkingCopy",
+            "title": "Inspect the Working Copy",
+            "description": "Open the Ordinality Working Copy & Status view to review changes, Change IDs, and save revisions.\n[Open Working Copy & Status](command:ordinality.status.focus)",
+            "media": {
+              "image": "media/ordinality-icon.svg",
+              "altText": "Ordinality icon"
+            },
+            "completionEvents": [
+              "onView:ordinality.status"
+            ]
+          }
+        ]
+      }
+    ],
     "commands": [
+      {
+        "command": "ordinality.init",
+        "title": "Ordinality: Initialize Repository",
+        "icon": "$(repo-create)"
+      },
+      {
+        "command": "ordinality.clone",
+        "title": "Ordinality: Clone Repository",
+        "icon": "$(repo-clone)"
+      },
+      {
+        "command": "ordinality.checkCli",
+        "title": "Ordinality: Verify CLI Availability",
+        "icon": "$(check)"
+      },
       {
         "command": "ordinality.refresh",
         "title": "Ordinality: Refresh",
@@ -304,6 +369,11 @@
         "command": "ordinality.discardFile",
         "title": "Ordinality: Discard File Changes",
         "icon": "$(discard)"
+      },
+      {
+        "command": "ordinality.inspectOperation",
+        "title": "Ordinality: Inspect Operation",
+        "icon": "$(preview)"
       },
       {
         "command": "ordinality.restoreOperation",
@@ -644,9 +714,14 @@
           "group": "inline"
         },
         {
+          "command": "ordinality.inspectOperation",
+          "when": "view == ordinality.oplog && viewItem == opLogEntry",
+          "group": "inline@1"
+        },
+        {
           "command": "ordinality.restoreOperation",
           "when": "view == ordinality.oplog && viewItem == opLogEntry",
-          "group": "inline"
+          "group": "inline@2"
         },
         {
           "command": "ordinality.openConflictMerge",
@@ -792,7 +867,7 @@
     "compile": "tsc -p ./",
     "compile:test": "tsc -p tsconfig.test.json",
     "watch": "tsc -watch -p ./",
-    "test": "npm run compile:test && node --test out-test/test/sharedHelpers.test.js out-test/test/ordClient.test.js out-test/test/executablePathScope.test.js out-test/test/multiRootScm.test.js out-test/test/extensionRuntime.test.js out-test/test/virtualDocumentErrors.test.js out-test/test/scmWorkflows.test.js out-test/test/scmToastActions.test.js out-test/test/inlineBlameProvenance.test.js out-test/test/inlineBlameHover.test.js out-test/test/revisionCommands.test.js out-test/test/recoveryAndDialogs.test.js out-test/test/cliContracts.test.js out-test/test/scopedRefresh.test.js out-test/test/scmRefreshAndConfig.test.js out-test/test/gitAndWorkflowParity.test.js out-test/test/remoteAndPr.test.js out-test/test/conflictCodeLens.test.js out-test/test/multiSidedConflicts.test.js out-test/test/fileDecorationProvider.test.js out-test/test/logMenusAndPickers.test.js out-test/test/repoOwnershipEvologSwitch.test.js out-test/test/preconditionsAndWelcomeViews.test.js out-test/test/timelineAndHistory.test.js out-test/test/commitGraph.test.js out-test/test/commitGraphRefFilter.test.js out-test/test/commitGraphProviderSync.test.js out-test/test/commitGraphWebviewSync.test.js out-test/test/evologExpansionAndMenus.test.js",
+    "test": "npm run compile:test && node --test out-test/test/sharedHelpers.test.js out-test/test/ordClient.test.js out-test/test/executablePathScope.test.js out-test/test/multiRootScm.test.js out-test/test/extensionRuntime.test.js out-test/test/virtualDocumentErrors.test.js out-test/test/scmWorkflows.test.js out-test/test/scmToastActions.test.js out-test/test/inlineBlameProvenance.test.js out-test/test/inlineBlameHover.test.js out-test/test/revisionCommands.test.js out-test/test/recoveryAndDialogs.test.js out-test/test/cliContracts.test.js out-test/test/scopedRefresh.test.js out-test/test/scmRefreshAndConfig.test.js out-test/test/gitAndWorkflowParity.test.js out-test/test/remoteAndPr.test.js out-test/test/conflictCodeLens.test.js out-test/test/multiSidedConflicts.test.js out-test/test/fileDecorationProvider.test.js out-test/test/logMenusAndPickers.test.js out-test/test/repoOwnershipEvologSwitch.test.js out-test/test/preconditionsAndWelcomeViews.test.js out-test/test/onboardingAndDiscovery.test.js out-test/test/timelineAndHistory.test.js out-test/test/commitGraph.test.js out-test/test/commitGraphRefFilter.test.js out-test/test/commitGraphProviderSync.test.js out-test/test/commitGraphWebviewSync.test.js out-test/test/evologExpansionAndMenus.test.js out-test/test/oplogExpansionAndMenus.test.js",
     "package": "npm run compile && npx --no-install vsce package"
   },
   "devDependencies": {

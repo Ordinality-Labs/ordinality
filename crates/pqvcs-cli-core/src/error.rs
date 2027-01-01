@@ -200,6 +200,13 @@ pub enum CliError {
         /// The revision expression or ID prefix being undone.
         revision: String,
     },
+    /// A path requested for `ord undo --op <OP> --selective` was not changed by that operation.
+    PathNotChangedByOperation {
+        /// The repository-relative path that was requested.
+        path: Vec<u8>,
+        /// The operation prefix or ID being selectively undone.
+        op: String,
+    },
     /// `ord undo --revision` met an existing conflict entry it cannot nest.
     UndoRevisionExistingConflict {
         /// The escaped path already holding a conflict.
@@ -451,6 +458,12 @@ pub enum CliError {
     /// 1 for failing checks or 124 on watch timeout).
     ForgeExit {
         /// Deterministic non-zero exit status.
+        exit_code: u8,
+    },
+    /// An in-process `ord agent` invocation whose child exited with a non-zero
+    /// status code that must be propagated without calling `std::process::exit`.
+    AgentExit {
+        /// Propagated non-zero child exit status.
         exit_code: u8,
     },
     /// A `diff` run that already printed its output and exits with a
