@@ -6,6 +6,7 @@ mod cli_agent_compare_promote;
 mod cli_agent_inspect;
 mod cli_agent_isolated;
 mod cli_agent_metadata;
+mod cli_agent_promote_merge;
 mod cli_agent_review;
 mod cli_agent_sandbox;
 mod cli_apply;
