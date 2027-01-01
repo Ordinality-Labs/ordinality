@@ -370,7 +370,7 @@
           const actionTd = document.createElement('td');
           const btn = document.createElement('button');
           btn.type = 'button';
-          btn.className = 'button outline portal-dl-btn';
+          btn.className = 'btn outline portal-dl-btn';
           btn.textContent = 'Download license.txt';
           btn.addEventListener('click', () => downloadLicense(rec.license_id));
           actionTd.appendChild(btn);
