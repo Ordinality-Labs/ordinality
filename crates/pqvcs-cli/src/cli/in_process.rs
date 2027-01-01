@@ -170,7 +170,8 @@ where
     crate::ensure_dead_run_closer_registered();
     let stdout_buf = OutputBuffer::new();
     let stderr_buf = OutputBuffer::new();
-    let _stderr_guard = pqvcs_cli_core::stderr::bind(stderr_buf.shared_buffer());
+    let _stderr_guard =
+        pqvcs_cli_core::stderr::bind_io(stdout_buf.shared_buffer(), stderr_buf.shared_buffer());
     let base_ctx = match RunContext::resolve_from(caller_cwd, &[], None) {
         Ok(ctx) => ctx.with_output_buffers(stdout_buf.clone(), stderr_buf.clone()),
         Err(e) => {
