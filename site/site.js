@@ -1,6 +1,9 @@
 const byId = id => document.getElementById(id);
-// Populated at build time by site/build.mjs from site/try-fixtures.generated.json.
-const cliFixtures = /*__TRY_CLI_FIXTURES__*/ {};
+// Populated via /assets/site-cli-fixtures.<hash>.js on /try/, /docs/, and /status/,
+// or at build time by site/build.mjs for standalone prototypes.
+const getCliFixtures = () =>
+  (typeof window !== 'undefined' && window.__ORD_CLI_FIXTURES__) ||
+  /*__TRY_CLI_FIXTURES__*/ {};
 // Populated at build time by site/build.mjs from site/workflow-proof-fixtures.generated.json.
 const workflowProofFixtures = /*__WORKFLOW_PROOF_FIXTURES__*/ {};
 
