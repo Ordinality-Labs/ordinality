@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use aws_lc_rs::digest;
 
@@ -7,11 +8,10 @@ use pqvcs_server_foundation::rec_codec::{
     put_b, put_n, put_u64, Reader, RecordError, RecordErrorKind,
 };
 use pqvcs_server_proofs_change::change_proof::{
-    evaluate_decoded_verified_with_objects, ProofVerdict, RefusalCode,
+    evaluate_decoded_verified_with_objects, evaluate_decoded_verified_with_objects_at_times,
+    extract_checked_object_closure_roots, ProofVerdict, RefusalCode,
 };
-use pqvcs_server_proofs_change::offline_bundle::{
-    read_change_proof_bundle, ChangeProofBundleIndex, OfflineBundleBudget, SliceBundleBytes,
-};
+use pqvcs_server_proofs_change::offline_bundle::ChangeProofBundleIndex;
 use pqvcs_wire::hosted_enrollment::{EvidenceClass, HostedScope};
 use pqvcs_wire::sha384;
 
@@ -158,7 +158,7 @@ pub(super) fn prepare_proof_set(
     scope_service: &HostedScopeService,
     bundle: &ChangeProofBundleIndex,
     supplied_closure: BTreeSet<[u8; 48]>,
-) -> Result<Box<ArchivedProofSet>, HostedArchiveError> {
+) -> Result<(Box<ArchivedProofSet>, BTreeSet<[u8; 48]>), HostedArchiveError> {
     let Some(trust_anchors) = scope_service.proof_trust_anchors(&input.scope) else {
         return Err(HostedArchiveError::ProofRefused(
             RefusalCode::AcwSignatureInvalid.as_str(),
@@ -171,34 +171,30 @@ pub(super) fn prepare_proof_set(
         }
         evaluation_objects.insert(object.object_id.to_vec(), object.bytes.clone());
     }
-    let proof_digest = match evaluate_decoded_verified_with_objects(
-        &bundle.envelope,
-        now_ms,
-        &evaluation_objects,
-        trust_anchors,
-    ) {
+    let verdict = match input.evaluation_time_ms {
+        Some(caller_time) if caller_time > now_ms => {
+            evaluate_decoded_verified_with_objects_at_times(
+                &bundle.envelope,
+                now_ms,
+                &[caller_time],
+                &evaluation_objects,
+                trust_anchors,
+            )
+        }
+        _ => evaluate_decoded_verified_with_objects(
+            &bundle.envelope,
+            now_ms,
+            &evaluation_objects,
+            trust_anchors,
+        ),
+    };
+    let proof_digest = match verdict {
         ProofVerdict::Accepted(accepted) => accepted.digests.change_proof_envelope,
         ProofVerdict::Refused(refusal) => {
             return Err(HostedArchiveError::ProofRefused(refusal.code_str()))
         }
         ProofVerdict::Incomplete(_) => return Err(HostedArchiveError::ProofIncomplete),
     };
-    if let Some(caller_time) = input.evaluation_time_ms
-        && caller_time > now_ms
-    {
-        match evaluate_decoded_verified_with_objects(
-            &bundle.envelope,
-            caller_time,
-            &evaluation_objects,
-            trust_anchors,
-        ) {
-            ProofVerdict::Accepted(_) => {}
-            ProofVerdict::Refused(refusal) => {
-                return Err(HostedArchiveError::ProofRefused(refusal.code_str()))
-            }
-            ProofVerdict::Incomplete(_) => return Err(HostedArchiveError::ProofIncomplete),
-        }
-    }
     let closure_roots =
         pqvcs_server_proofs_change::change_proof::checked_object_closure_roots(&bundle.envelope)
             .map_err(|error| HostedArchiveError::ProofRefused(error.code_str()))?;
@@ -230,18 +226,35 @@ pub(super) fn prepare_proof_set(
         });
     }
     objects.sort_by(|left, right| left.name.cmp(&right.name));
-    Ok(Box::new(ArchivedProofSet {
-        scope: input.scope.clone(),
-        target: input.target.clone(),
-        proof_id,
-        proof_digest,
-        inventory_revision: 0,
-        intake_time_ms: now_ms,
-        expires_at_ms,
-        evaluation_time_ms: Some(input.evaluation_time_ms.unwrap_or(now_ms)),
-        object_roots: input.object_roots.clone(),
-        objects,
-    }))
+    Ok((
+        Box::new(ArchivedProofSet {
+            scope: input.scope.clone(),
+            target: input.target.clone(),
+            proof_id,
+            proof_digest,
+            inventory_revision: 0,
+            intake_time_ms: now_ms,
+            expires_at_ms,
+            evaluation_time_ms: Some(input.evaluation_time_ms.unwrap_or(now_ms)),
+            object_roots: input.object_roots.clone(),
+            objects,
+        }),
+        closure_roots,
+    ))
+}
+
+fn closure_roots_incomplete(objects: &[ArchivedObject], required: &BTreeSet<[u8; 48]>) -> bool {
+    if required.is_empty() {
+        return false;
+    }
+    let supplied = objects
+        .iter()
+        .filter(|object| {
+            object.kind != ArchiveObjectKind::Proof && required.contains(&object.object_id)
+        })
+        .map(|object| object.object_id)
+        .collect::<BTreeSet<_>>();
+    *required != supplied
 }
 
 #[doc(hidden)]
@@ -252,23 +265,9 @@ pub fn object_closure_incomplete(objects: &[ArchivedObject]) -> Result<bool, Hos
     else {
         return Err(HostedArchiveError::MalformedInput("proof object ordering"));
     };
-    let mut source = SliceBundleBytes::new(&proof.bytes);
-    let bundle = read_change_proof_bundle(&mut source, &OfflineBundleBudget::default())
-        .map_err(|error| HostedArchiveError::ProofRefused(error.code()))?;
-    let required =
-        pqvcs_server_proofs_change::change_proof::checked_object_closure_roots(&bundle.envelope)
-            .map_err(|error| HostedArchiveError::ProofRefused(error.code_str()))?;
-    if required.is_empty() {
-        return Ok(false);
-    }
-    let supplied = objects
-        .iter()
-        .filter(|object| {
-            object.kind != ArchiveObjectKind::Proof && required.contains(&object.object_id)
-        })
-        .map(|object| object.object_id)
-        .collect::<BTreeSet<_>>();
-    Ok(required != supplied)
+    let required = extract_checked_object_closure_roots(&proof.bytes)
+        .map_err(|error| HostedArchiveError::ProofRefused(error.code_str()))?;
+    Ok(closure_roots_incomplete(objects, &required))
 }
 
 pub(super) fn encode_object(out: &mut Vec<u8>, object: &ArchivedObject) -> Result<(), RecordError> {
@@ -498,6 +497,13 @@ pub(super) fn decode_proof_set(
 pub(super) fn decode_archived_proof_set(
     reader: &mut Reader<'_>,
 ) -> Result<ArchivedProofSet, HostedArchiveError> {
+    decode_archived_proof_set_with_closure(reader, None)
+}
+
+fn decode_archived_proof_set_with_closure(
+    reader: &mut Reader<'_>,
+    cached_closure_roots: Option<&OnceLock<BTreeSet<[u8; 48]>>>,
+) -> Result<ArchivedProofSet, HostedArchiveError> {
     let scope = HostedScope::decode(reader)?;
     let target = reader.b_max(MAX_ARCHIVE_NAME_BYTES)?.bytes.to_vec();
     validate_target(&target)?;
@@ -553,8 +559,32 @@ pub(super) fn decode_archived_proof_set(
         }
         previous = Some(&object.name);
     }
-    if object_closure_incomplete(&objects)? {
-        return Err(HostedArchiveError::ProofIncomplete);
+    match cached_closure_roots {
+        Some(cache) => {
+            if let Some(required) = cache.get() {
+                if closure_roots_incomplete(&objects, required) {
+                    return Err(HostedArchiveError::ProofIncomplete);
+                }
+            } else {
+                let Some(proof) = objects
+                    .iter()
+                    .find(|object| object.kind == ArchiveObjectKind::Proof)
+                else {
+                    return Err(HostedArchiveError::MalformedInput("proof object ordering"));
+                };
+                let required = extract_checked_object_closure_roots(&proof.bytes)
+                    .map_err(|error| HostedArchiveError::ProofRefused(error.code_str()))?;
+                if closure_roots_incomplete(&objects, &required) {
+                    return Err(HostedArchiveError::ProofIncomplete);
+                }
+                let _ = cache.set(required);
+            }
+        }
+        None => {
+            if object_closure_incomplete(&objects)? {
+                return Err(HostedArchiveError::ProofIncomplete);
+            }
+        }
     }
     Ok(ArchivedProofSet {
         scope,
@@ -568,6 +598,21 @@ pub(super) fn decode_archived_proof_set(
         object_roots,
         objects,
     })
+}
+
+/// Strictly decodes an immutable archive package whose SHA-384 digest has
+/// already been verified against a pinned `ArchiveEntry::package_digest`,
+/// checking closure completeness against the entry's pinned (or lazily
+/// populated) closure roots instead of re-decoding the proof bundle.
+pub(super) fn decode_archive_package_with_cached_closure(
+    bytes: &[u8],
+    cached_closure_roots: &OnceLock<BTreeSet<[u8; 48]>>,
+) -> Result<ArchivedProofSet, HostedArchiveError> {
+    let mut reader = Reader::new(bytes);
+    reader.tag(ARCHIVE_PACKAGE_TAG)?;
+    let proof = decode_archived_proof_set_with_closure(&mut reader, Some(cached_closure_roots))?;
+    reader.finish()?;
+    Ok(proof)
 }
 
 /// Strictly decodes an immutable archive package. This validates inventory,

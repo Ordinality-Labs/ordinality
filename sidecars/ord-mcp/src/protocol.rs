@@ -38,13 +38,69 @@ pub enum RequestId {
     String(String),
 }
 
-/// Incoming JSON-RPC 2.0 request or notification.
+/// Incoming JSON-RPC 2.0 request, notification, or client response to a server-initiated request.
 #[derive(Debug, Clone)]
 pub struct IncomingMessage {
     pub jsonrpc: String,
     pub id: Option<RequestId>,
     pub method: Option<String>,
     pub params: Option<Value>,
+    pub result: Option<Value>,
+    pub error: Option<JsonRpcError>,
+}
+
+/// Outgoing server-initiated JSON-RPC 2.0 request.
+#[derive(Debug, Clone)]
+pub struct JsonRpcRequest {
+    pub jsonrpc: &'static str,
+    pub id: RequestId,
+    pub method: String,
+    pub params: Option<Value>,
+}
+
+impl JsonRpcRequest {
+    /// Builds a server-initiated JSON-RPC 2.0 request.
+    pub fn new(id: RequestId, method: impl Into<String>, params: Option<Value>) -> Self {
+        Self {
+            jsonrpc: JSONRPC_VERSION,
+            id,
+            method: method.into(),
+            params,
+        }
+    }
+}
+
+/// Outgoing JSON-RPC 2.0 notification (no `id`).
+#[derive(Debug, Clone)]
+pub struct JsonRpcNotification {
+    pub jsonrpc: &'static str,
+    pub method: String,
+    pub params: Option<Value>,
+}
+
+impl JsonRpcNotification {
+    /// Builds a JSON-RPC 2.0 notification.
+    pub fn new(method: impl Into<String>, params: Option<Value>) -> Self {
+        Self {
+            jsonrpc: JSONRPC_VERSION,
+            method: method.into(),
+            params,
+        }
+    }
+}
+
+/// MCP progress token (`_meta.progressToken`) — string or integer per MCP 2025-06-18.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ProgressToken {
+    Number(i64),
+    String(String),
+}
+
+/// Single root descriptor returned by a client in response to `roots/list`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootEntry {
+    pub uri: String,
+    pub name: Option<String>,
 }
 
 /// JSON-RPC 2.0 error object.
@@ -162,6 +218,9 @@ impl ToolCallResult {
         error_obj.insert("message".to_owned(), Value::String(err.message()));
         if let Some(hint) = err.hint() {
             error_obj.insert("hint".to_owned(), Value::String(hint.to_owned()));
+        }
+        if let Some(details) = err.details() {
+            error_obj.insert("details".to_owned(), details.clone());
         }
         let payload = json!({
             "schema": ENVELOPE_SCHEMA,

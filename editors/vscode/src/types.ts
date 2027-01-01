@@ -651,6 +651,8 @@ export type {
   PrTopLevelComment,
   PrViewData,
   PullData,
+  CloneData,
+  InitData,
 } from "./remoteTypes";
 import type { PullData } from "./remoteTypes";
 

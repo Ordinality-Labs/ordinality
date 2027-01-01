@@ -17,23 +17,23 @@ use pqvcs_hosted_net::{HostedRequest, HostedResponse, HostedScope as WireScope, 
 use pqvcs_server_foundation::rec_codec::{put_b, put_n, Reader};
 use pqvcs_server_hosted_ops::hosted_operations::AuditChain;
 use pqvcs_server_hosted_runtime::hosted_review::{
-    ProofIngest, QueueFilter, QueueItemKind, QueueOutcome, SharedExceptionQueue,
+    QueueFilter, QueueItemKind, QueueOutcome, SharedExceptionQueue, VerifiedProofDelta,
 };
 use pqvcs_server_hosted_runtime::hosted_scope::{HostOutcome, HostedCaller, HostedScopeService};
 use pqvcs_wire::hosted_enrollment::{HostedGrant, HostedScope as CoreScope};
 
 use crate::control_plane::plane::Plane;
 use crate::control_plane::{
-    bad, decode_wire_key, done, encode_item, fixed, key, outcome, principal,
-    proof_matches_active_release, rb, read_opt, read_u64_opt, rej, report_input, ru,
-    service_projection, R_CLAIM, R_GET, R_HANDOFF, R_LIST, R_PROOF, R_REPORT, R_REVIEWED,
-    R_TRUST_ANCHORS,
+    bad, decode_wire_key, done, encode_item, fixed, key, outcome, principal, rb, read_opt,
+    read_u64_opt, rej, report_input, ru, EV_REVIEW, R_CLAIM, R_GET, R_HANDOFF, R_LIST, R_PROOF,
+    R_REPORT, R_REVIEWED, R_TRUST_ANCHORS,
 };
 
 #[derive(Default)]
 pub(super) enum ReadStateDelta {
     #[default]
     None,
+    VerifiedProof(VerifiedProofDelta),
     Review {
         actor: String,
         payload: Vec<u8>,
@@ -97,20 +97,9 @@ impl ControlPlaneReadState {
         let mut r = Reader::new(body);
         match op {
             R_PROOF => {
-                let attempt_id = rb(&mut r)?;
-                let proof_bytes = rb(&mut r)?;
-                let service = service_projection(&mut r)?;
-                let _client_time = ru(&mut r)?;
-                done(&r, body.len())?;
-                let eval_time = evaluation_time_ms.ok_or_else(bad)?;
-                let input = ProofIngest::new(attempt_id, proof_bytes, service, eval_time)
-                    .map_err(|_| bad())?;
-                if let Some(active) = self.scopes.active_policy_release(&scope)
-                    && !proof_matches_active_release(&input.proof_bytes, active)
-                {
-                    return Ok(());
-                }
-                let _ = self.queue.ingest_proof(&scope, &input);
+                return Err(rej(
+                    "R_PROOF review delta requires pre-verified proof delta",
+                ));
             }
             R_REPORT => {
                 let eval_time = evaluation_time_ms.ok_or_else(bad)?;
@@ -302,6 +291,17 @@ impl ControlPlaneReadState {
                 rs.durable_failure = plane.durable_failure;
                 rs.state_dirty = plane.state_dirty;
             }
+            ReadStateDelta::VerifiedProof(proof_delta) => {
+                let mut rs = lock
+                    .write()
+                    .map_err(|_| rej("control-plane snapshot lock poisoned"))?;
+                rs.queue
+                    .apply_verified_proof_delta(proof_delta)
+                    .map_err(|e| rej(e.to_string()))?;
+                rs.audit_chains = chains;
+                rs.durable_failure = plane.durable_failure;
+                rs.state_dirty = plane.state_dirty;
+            }
             ReadStateDelta::Review {
                 actor,
                 payload,
@@ -339,14 +339,31 @@ impl ControlPlaneReadState {
     }
 }
 
-pub(super) fn review_delta_for(
+pub(super) fn read_delta_for(
+    kind: u64,
+    actor: &str,
+    payload: &[u8],
+    evaluation_time_ms: Option<u64>,
+    proof_delta: Option<VerifiedProofDelta>,
+) -> ReadStateDelta {
+    if let Some(proof_delta) = proof_delta {
+        return ReadStateDelta::VerifiedProof(proof_delta);
+    }
+    if kind == EV_REVIEW {
+        review_delta_for(actor, payload, evaluation_time_ms)
+    } else {
+        ReadStateDelta::ScopesOnly
+    }
+}
+
+fn review_delta_for(
     actor: &str,
     payload: &[u8],
     evaluation_time_ms: Option<u64>,
 ) -> ReadStateDelta {
     let mut head = Reader::new(payload);
     match ru(&mut head) {
-        Ok(R_TRUST_ANCHORS) | Err(_) => ReadStateDelta::FullSync,
+        Ok(R_TRUST_ANCHORS | R_PROOF) | Err(_) => ReadStateDelta::FullSync,
         Ok(_) => ReadStateDelta::Review {
             actor: actor.to_owned(),
             payload: payload.to_vec(),

@@ -28,7 +28,7 @@ try:
         git,
         link_tool,
         make_standalone_minimal_path,
-        posix_exit_stub,
+        posix_exit_stub, read_ref_sha,
         setup_standalone_packages,
         shell_path,
         with_hook_git_env,
@@ -55,7 +55,7 @@ except ModuleNotFoundError:
         git,
         link_tool,
         make_standalone_minimal_path,
-        posix_exit_stub,
+        posix_exit_stub, read_ref_sha,
         setup_standalone_packages,
         shell_path,
         with_hook_git_env,
@@ -507,7 +507,7 @@ class PreCommitHooksTest(
             )
 
         # 2. Detached HEAD Rust commit uses staged rustfmt instead of falling back to cargo fmt --all.
-        head_sha = git(self.repo, "rev-parse", "HEAD")
+        head_sha = read_ref_sha(self.repo)
         git(self.repo, "checkout", "--detach", head_sha)
         write_text(self.repo / "src" / "lib.rs", "pub fn detached() {}\n")
         git(self.repo, "add", "src/lib.rs")

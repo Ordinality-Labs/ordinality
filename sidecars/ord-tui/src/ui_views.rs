@@ -334,7 +334,7 @@ pub(crate) fn render_agents(frame: &mut Frame<'_>, app: &App, area: Rect) {
     };
 
     let list_title = format_list_title(
-        "Agent Runs (u: Dry-Run Undo Preview)",
+        "Agent Runs (d:Diff c:Ckpt R:Rollback m:Compare P:Promote x:Close u:Undo)",
         filter,
         filtered.len(),
         app.agents.runs.len(),
