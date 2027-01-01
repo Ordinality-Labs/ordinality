@@ -135,6 +135,39 @@ impl<'a> PromisorEquivalence<'a> {
 
         let old_promisor = try_load_promisor_ref(self.store, &old.target)?;
         let new_promisor = try_load_promisor_ref(self.store, &new.target)?;
+        self.entries_equivalent_with_promisors(
+            path,
+            old,
+            old_promisor.as_ref(),
+            new,
+            new_promisor.as_ref(),
+        )
+    }
+
+    /// Like [`Self::entries_equivalent`], but uses caller-supplied promisor
+    /// classification results for `old` and `new` without probing `store`
+    /// again.
+    pub fn entries_equivalent_with_promisors(
+        &mut self,
+        path: &[u8],
+        old: &Entry,
+        old_promisor: Option<&GitPromisorRef>,
+        new: &Entry,
+        new_promisor: Option<&GitPromisorRef>,
+    ) -> Result<bool, CliError> {
+        if old.kind != new.kind {
+            return Ok(false);
+        }
+        if old.target == new.target {
+            return Ok(true);
+        }
+        if !matches!(
+            old.kind,
+            EntryKind::File | EntryKind::Executable | EntryKind::Symlink
+        ) {
+            return Ok(false);
+        }
+
         let (promisor_target, promisor_ref, hydrated_target, attr_tree_id) =
             match (old_promisor, new_promisor) {
                 (Some(promisor), None) => {
@@ -190,7 +223,7 @@ impl<'a> PromisorEquivalence<'a> {
         let computed = self.compute_local_hydrated_id(
             path,
             kind,
-            &promisor_ref,
+            promisor_ref,
             path_attrs.as_ref(),
             &attr_tree_id,
         )?;

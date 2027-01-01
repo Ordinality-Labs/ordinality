@@ -4,11 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_wire_proofs::change_proof::{
     evaluate_verified_with_objects, missing_dependencies, IncompleteProof, MissingDependency,
-    PccRefusal, ProofVerdict, ProofVersion, RecordKind, RefusalCode, PCC_MAX_BYTES, W_PATHS,
-    W_PRESENT,
+    PccRefusal, ProofVerdict, ProofVersion, RecordKind, RefusalCode, PCC_MAX_BYTES, W_EXPIRY,
+    W_NOT_BEFORE, W_PATHS, W_PRESENT,
 };
 use pqvcs_wire_proofs::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, OfflineBundleError, SliceBundleBytes,
@@ -24,7 +25,7 @@ use super::proof_verify_decode::{
 };
 use super::RunContext;
 use crate::error::CliError;
-use crate::repo::Config;
+use crate::repo::{Config, Repo};
 
 /// Arguments for the proof verifier.
 #[derive(Debug)]
@@ -33,6 +34,8 @@ pub struct ProofVerifyArgs {
     pub path: PathBuf,
     /// Optional read-only repository path whose `.ord/signers` directory supplies trust anchors.
     pub repo: Option<PathBuf>,
+    /// Disable automatic enclosing `.ord` repository discovery when `--repo` and `--trust-anchors` are omitted.
+    pub no_auto_repo: bool,
     /// Explicit trusted signer public key file or directory (such as `.ord/signers`); repeatable.
     pub trust_anchors: Vec<PathBuf>,
     /// Explicit read-only content-addressed object root.
@@ -375,11 +378,26 @@ fn object_ids(objects: &BTreeMap<Vec<u8>, Vec<u8>>) -> BTreeSet<Vec<u8>> {
     objects.keys().cloned().collect()
 }
 
-/// Verify a proof bundle without repository writes, locks, network, or clock access.
+fn discover_matching_repo(ctx: &RunContext, bundle_repo_id: &[u8]) -> Option<PathBuf> {
+    let discovered = Repo::discover_repo(ctx.work_dir()).ok()??;
+    let candidate = discovered
+        .repo_dir
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or(discovered.root);
+    let config = read_repo_config(&candidate).ok()??;
+    if config.repository.as_slice() != bundle_repo_id {
+        return None;
+    }
+    validate_read_only(&candidate).ok()?;
+    Some(candidate)
+}
+
+/// Verify a proof bundle without repository writes, locks, or network access.
 pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     let mut progress = pqvcs_cli_runtime::term::ProgressReporter::new(ctx);
     progress.phase("reading proof bundle...");
-    let resolved_repo = args.repo.as_deref().map(|repo| ctx.resolve_external(repo));
+    let mut resolved_repo = args.repo.as_deref().map(|repo| ctx.resolve_external(repo));
     if let Some(repo) = &resolved_repo {
         validate_read_only(repo)?;
     }
@@ -455,8 +473,22 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
         style,
     };
     let mut effective_roots = object_roots;
+    let mut auto_discovered_repo = false;
+    if resolved_repo.is_none()
+        && args.trust_anchors.is_empty()
+        && !args.no_auto_repo
+        && let Some(bundle_repo_id) = bundle
+            .envelope
+            .record(RecordKind::Repository)
+            .and_then(|record| record.bytes(2))
+        && let Some(discovered) = discover_matching_repo(ctx, bundle_repo_id)
+    {
+        resolved_repo = Some(discovered);
+        auto_discovered_repo = true;
+    }
     if let Some(repo) = &resolved_repo {
-        if let Some(config) = load_verify_repo_config(repo, refusal_ctx)?
+        if !auto_discovered_repo
+            && let Some(config) = load_verify_repo_config(repo, refusal_ctx)?
             && let Some(bundle_repo_id) = bundle
                 .envelope
                 .record(RecordKind::Repository)
@@ -538,18 +570,14 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
         .record(RecordKind::Warrant)
         .and_then(|record| record.bool(W_PRESENT))
         .unwrap_or(false);
-    let evaluation_time = args.evaluation_time.unwrap_or(0);
+    let reported_evaluation_time = match args.evaluation_time {
+        Some(ts) => Some(ts),
+        None if warrant_present => Some(SystemClock.now()),
+        None => None,
+    };
+    let evaluation_time = reported_evaluation_time.unwrap_or(0);
     let mut verdict =
         evaluate_verified_with_objects(&bytes, evaluation_time, &objects, &trust_anchors);
-    if matches!(verdict, ProofVerdict::Accepted(_))
-        && warrant_present
-        && args.evaluation_time.is_none()
-    {
-        verdict = ProofVerdict::Refused(PccRefusal::new(
-            RefusalCode::AcwNotYetValid,
-            "warrant.notBefore",
-        ));
-    }
     if matches!(verdict, ProofVerdict::Accepted(_))
         && (resolved_repo.is_some() || !effective_roots.is_empty())
     {
@@ -575,7 +603,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
             let output = proof_output::format_verify_accepted_styled(
                 &proof.digests,
                 witness_quorum,
-                args.evaluation_time,
+                reported_evaluation_time,
                 version,
                 ctx.is_json(),
                 style,
@@ -608,16 +636,36 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                     "trust anchors are empty; supply at least one trusted signer public key via --trust-anchors <PATH> or --repo <PATH>"
                 },
             );
+            let warrant_window_hint = matches!(
+                refusal.code,
+                RefusalCode::AcwNotYetValid | RefusalCode::AcwExpired
+            )
+            .then(|| {
+                let warrant = bundle.envelope.record(RecordKind::Warrant)?;
+                let not_before = warrant.uint(W_NOT_BEFORE)?;
+                let expiry = warrant.uint(W_EXPIRY)?;
+                Some(if refusal.code == RefusalCode::AcwNotYetValid {
+                    format!(
+                        "warrant validity window is [{not_before}, {expiry}] ms (evaluated at {evaluation_time} ms); pass --evaluation-time within this window or reissue the warrant"
+                    )
+                } else {
+                    format!(
+                        "warrant validity window is [{not_before}, {expiry}] ms (evaluated at {evaluation_time} ms); pass --evaluation-time within this window to audit historically or reissue the warrant"
+                    )
+                })
+            })
+            .flatten();
+            let next_action_detail = missing_trust_hint.or(warrant_window_hint.as_deref());
             Err(proof_output::verify_error(
                 proof_output::format_verify_refusal_with_next_action_styled(
                     &refusal,
                     expected_scope,
                     None,
-                    args.evaluation_time,
+                    reported_evaluation_time,
                     version,
                     ctx.is_json(),
                     style,
-                    missing_trust_hint,
+                    next_action_detail,
                 ),
                 1,
                 ctx.is_json(),
@@ -626,7 +674,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
         ProofVerdict::Incomplete(incomplete) => Err(proof_output::verify_error(
             proof_output::format_verify_incomplete_styled(
                 &incomplete,
-                args.evaluation_time,
+                reported_evaluation_time,
                 version,
                 ctx.is_json(),
                 style,
@@ -647,6 +695,11 @@ impl clap::Args for ProofVerifyArgs {
                 .help("Canonical `.ocp` proof bundle"),
         );
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::path("repo").long("repo").value_name("REPO").help("Optional read-only repository path whose `.ord/signers` directory supplies trust anchors"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("no_auto_repo")
+                .long("no-auto-repo")
+                .help("Disable automatic enclosing `.ord` repository discovery"),
+        );
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::paths("trust_anchors").long("trust-anchors").value_name("PATH").help("Explicit trusted signer public key file or directory (such as `.ord/signers`); repeatable"));
         cmd = cmd.arg(
             pqvcs_cli_runtime::cli_args::paths("object_roots")
@@ -683,6 +736,7 @@ impl clap::FromArgMatches for ProofVerifyArgs {
         Ok(Self {
             path: pqvcs_cli_runtime::cli_args::take_req(matches, "path")?,
             repo: pqvcs_cli_runtime::cli_args::take_opt(matches, "repo")?,
+            no_auto_repo: pqvcs_cli_runtime::cli_args::take_flag(matches, "no_auto_repo"),
             trust_anchors: pqvcs_cli_runtime::cli_args::take_vec(matches, "trust_anchors")?,
             object_roots: pqvcs_cli_runtime::cli_args::take_vec(matches, "object_roots")?,
             witness_trust_anchors: pqvcs_cli_runtime::cli_args::take_opt(

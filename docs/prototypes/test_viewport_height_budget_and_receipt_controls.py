@@ -30,7 +30,7 @@ def run_suite() -> None:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch()
 
-            # 1. All 11 views must fit within 1280x800 with zero vertical or horizontal overflow.
+            # 1. All 11 views must flow naturally at 1280x800 with zero horizontal overflow and unpinned footer below <main>.
             page = browser.new_page(
                 viewport={"width": 1280, "height": 800},
                 permissions=["clipboard-read", "clipboard-write"],
@@ -39,23 +39,34 @@ def run_suite() -> None:
                 page.goto(f"http://127.0.0.1:{port}/index.html#{view}", wait_until="load")
                 metrics = page.evaluate(
                     """() => {
+                        const main = document.querySelector('.app-shell > main');
                         const footer = document.querySelector('footer.shell-footer-disclosure');
+                        const mainRect = main ? main.getBoundingClientRect() : null;
                         const footerRect = footer ? footer.getBoundingClientRect() : null;
+                        const copy = document.querySelector('p.shell-footer-copy');
+                        const links = Array.from(document.querySelectorAll('.shell-footer-links a')).map(a => a.getAttribute('href'));
                         return {
                             scrollHeight: document.documentElement.scrollHeight,
                             scrollWidth: document.documentElement.scrollWidth,
                             clientHeight: document.documentElement.clientHeight,
                             clientWidth: document.documentElement.clientWidth,
-                            footerBottom: footerRect ? Math.ceil(footerRect.bottom) : null,
-                            footerVisible: Boolean(footerRect && footerRect.height > 0 && footerRect.bottom <= 800),
+                            mainBottom: mainRect ? Math.floor(mainRect.bottom) : null,
+                            footerTop: footerRect ? Math.ceil(footerRect.top) : null,
+                            footerHeight: footerRect ? Math.ceil(footerRect.height) : 0,
+                            copyWidth: copy ? Math.ceil(copy.getBoundingClientRect().width) : 0,
+                            workingCopyLinks: links.filter(h => h === '#working-copy').length,
                         };
                     }"""
                 )
-                assert metrics["scrollHeight"] <= 800, f"#{view} vertical overflow at 1280x800: {metrics}"
+                assert metrics["scrollHeight"] >= 800, f"#{view} shorter than 100vh at 1280x800: {metrics}"
                 assert metrics["scrollWidth"] <= 1280, f"#{view} horizontal overflow at 1280x800: {metrics}"
-                assert metrics["footerVisible"], f"#{view} footer not fully visible <= 800px: {metrics}"
+                assert metrics["footerHeight"] > 0, f"#{view} footer missing: {metrics}"
+                assert metrics["footerTop"] >= metrics["mainBottom"] - 1, (
+                    f"#{view} footer overlaps <main>: {metrics}"
+                )
+                assert metrics["workingCopyLinks"] <= 1, f"#{view} duplicate #working-copy footer links: {metrics}"
 
-            # 2. In #conflict-resolver at 1280x800, #mark-resolved-save-btn and footer stay visible above 800px.
+            # 2. In #conflict-resolver at 1280x800, #mark-resolved-save-btn sits cleanly above footer.
             page.goto(f"http://127.0.0.1:{port}/index.html#conflict-resolver", wait_until="load")
             save_geom = page.evaluate(
                 """() => {
@@ -71,11 +82,9 @@ def run_suite() -> None:
                     };
                 }"""
             )
-            assert save_geom["btnBottom"] <= 800, f"#mark-resolved-save-btn below 800px: {save_geom}"
             assert save_geom["btnBottom"] <= save_geom["footerTop"] + 1, (
                 f"#mark-resolved-save-btn overlaps footer: {save_geom}"
             )
-            assert save_geom["footerBottom"] <= 800, f"footer below 800px: {save_geom}"
 
             # 3. All four interactive receipt controls in #resolver-proof-rail work and update accessible state.
             # Row 1: Copy PCC Bundle ID (awaits clipboard write before reporting Copied)
@@ -114,9 +123,9 @@ def run_suite() -> None:
             status_after_hash = page.locator("#resolver-proof-verify-status").text_content() or ""
             assert "SHA-384" in status_after_hash, f"Expected SHA-384 status, got: {status_after_hash}"
 
-            # Verify outer document still has zero vertical overflow with expanded receipt detail
-            doc_h_expanded = page.evaluate("document.documentElement.scrollHeight")
-            assert doc_h_expanded <= 800, f"Expanded receipt overflowed 1280x800: {doc_h_expanded}"
+            # Verify outer document has zero horizontal overflow with expanded receipt detail
+            doc_w_expanded = page.evaluate("document.documentElement.scrollWidth")
+            assert doc_w_expanded <= 1280, f"Expanded receipt overflowed horizontally at 1280x800: {doc_w_expanded}"
 
             # Row 4: Warrant scope navigation to #agent-guardrails scoped to src/auth/*
             assert page.locator("#resolver-proof-scope").text_content().strip() == "src/auth/*"

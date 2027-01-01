@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression tests for ord_tui and vscode_extension CI scope & check.yml wiring."""
+"""Regression tests for ord_tui, ord_mcp, vscode_extension, and neovim_plugin CI scope & check.yml wiring."""
 
 from __future__ import annotations
 
@@ -73,6 +73,7 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
         self.assertEqual(flags["ord_tui"], "true")
         self.assertEqual(flags["ord_mcp"], "false")
         self.assertEqual(flags["vscode_extension"], "false")
+        self.assertEqual(flags["neovim_plugin"], "false")
         self.assertEqual(flags["linux_rust"], "false")
 
     def test_sidecars_ord_mcp_triggers_ord_mcp_scope_only(self) -> None:
@@ -80,12 +81,22 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
         self.assertEqual(flags["ord_mcp"], "true")
         self.assertEqual(flags["ord_tui"], "false")
         self.assertEqual(flags["vscode_extension"], "false")
+        self.assertEqual(flags["neovim_plugin"], "false")
         self.assertEqual(flags["linux_rust"], "false")
 
     def test_editors_vscode_triggers_vscode_extension_scope_only(self) -> None:
         flags = self._classify_paths(["editors/vscode/src/extension.ts"])
         self.assertEqual(flags["vscode_extension"], "true")
+        self.assertEqual(flags["neovim_plugin"], "false")
         self.assertEqual(flags["ord_tui"], "false")
+        self.assertEqual(flags["linux_rust"], "false")
+
+    def test_editors_neovim_triggers_neovim_plugin_scope_only(self) -> None:
+        flags = self._classify_paths(["editors/neovim/lua/ordinality/signs.lua"])
+        self.assertEqual(flags["neovim_plugin"], "true")
+        self.assertEqual(flags["vscode_extension"], "false")
+        self.assertEqual(flags["ord_tui"], "false")
+        self.assertEqual(flags["ord_mcp"], "false")
         self.assertEqual(flags["linux_rust"], "false")
 
     def test_pqvcs_cli_source_and_manifest_trigger_both_visual_tools(self) -> None:
@@ -103,6 +114,7 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
                 self.assertEqual(flags["ord_tui"], "true")
                 self.assertEqual(flags["ord_mcp"], "true")
                 self.assertEqual(flags["vscode_extension"], "true")
+                self.assertEqual(flags["neovim_plugin"], "true")
 
     def test_pqvcs_cli_tests_benches_and_examples_exclude_both_visual_tools(self) -> None:
         for path in (
@@ -116,6 +128,7 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
                 self.assertEqual(flags["ord_tui"], "false")
                 self.assertEqual(flags["ord_mcp"], "false")
                 self.assertEqual(flags["vscode_extension"], "false")
+                self.assertEqual(flags["neovim_plugin"], "false")
                 self.assertEqual(flags["linux_rust"], "true")
 
     def test_mixed_cli_test_and_source_triggers_both_visual_tools(self) -> None:
@@ -127,6 +140,7 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
         )
         self.assertEqual(flags["ord_tui"], "true")
         self.assertEqual(flags["vscode_extension"], "true")
+        self.assertEqual(flags["neovim_plugin"], "true")
 
     def test_pqvcs_cli_subcrates_trigger_both_visual_tools_scopes(self) -> None:
         for path in (
@@ -138,6 +152,7 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
                 flags = self._classify_paths([path])
                 self.assertEqual(flags["ord_tui"], "true")
                 self.assertEqual(flags["vscode_extension"], "true")
+                self.assertEqual(flags["neovim_plugin"], "true")
 
         for path in (
             "crates/pqvcs-cli-mutate/tests/switch_test.rs",
@@ -147,12 +162,14 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
                 flags = self._classify_paths([path])
                 self.assertEqual(flags["ord_tui"], "false")
                 self.assertEqual(flags["vscode_extension"], "false")
+                self.assertEqual(flags["neovim_plugin"], "false")
 
     def test_docs_only_skips_both_visual_tools(self) -> None:
         flags = self._classify_paths(["README.md", "docs/README.md"])
         self.assertEqual(flags["ord_tui"], "false")
         self.assertEqual(flags["ord_mcp"], "false")
         self.assertEqual(flags["vscode_extension"], "false")
+        self.assertEqual(flags["neovim_plugin"], "false")
 
         for path, exp_automation in (
             ("sidecars/ord-tui/README.md", "true"),
@@ -187,6 +204,9 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
         self.assertEqual(
             graph.closures["vscode_extension"], graph.closures["verify_proof_action"]
         )
+        self.assertEqual(
+            graph.closures["neovim_plugin"], graph.closures["verify_proof_action"]
+        )
         roots, non_root_deps = graph.closures["ord_tui"]
         self.assertEqual(roots, frozenset({"pqvcs-cli"}))
         self.assertGreaterEqual(len(non_root_deps), 21)
@@ -205,21 +225,23 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
                 self.assertEqual(in_proc["ord_tui"], "true")
                 self.assertEqual(in_proc["ord_mcp"], "true")
                 self.assertEqual(in_proc["vscode_extension"], "true")
+                self.assertEqual(in_proc["neovim_plugin"], "true")
 
         # Direct CLI smoke check for ci-scope-graph.py argument parsing and stdout formatting.
         cli_out = classify_graph_cli(["crates/pqvcs-cli-runtime/src/json.rs"])
         self.assertEqual(cli_out["ord_tui"], "true")
         self.assertEqual(cli_out["ord_mcp"], "true")
         self.assertEqual(cli_out["vscode_extension"], "true")
+        self.assertEqual(cli_out["neovim_plugin"], "true")
 
-        # Every non-dev transitive workspace dependency of pqvcs-cli triggers all three lanes.
+        # Every non-dev transitive workspace dependency of pqvcs-cli triggers all four lanes.
         for dep in sorted(non_root_deps):
             with self.subTest(transitive_dep=dep):
                 lanes = ci_scope_graph.classify_visual_tool_lanes_for_graph(
                     graph, [f"crates/{dep}/src/lib.rs"]
                 )
                 self.assertEqual(
-                    lanes, {"ord_tui": True, "ord_mcp": True, "vscode_extension": True}
+                    lanes, {"ord_tui": True, "ord_mcp": True, "vscode_extension": True, "neovim_plugin": True}
                 )
 
     def test_graph_closure_excludes_non_lib_test_paths_and_unrelated_crates(
@@ -243,13 +265,14 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
                     graph, [path]
                 )
                 self.assertEqual(
-                    lanes, {"ord_tui": False, "ord_mcp": False, "vscode_extension": False}
+                    lanes, {"ord_tui": False, "ord_mcp": False, "vscode_extension": False, "neovim_plugin": False}
                 )
 
         cli_out = classify_graph_cli(["crates/pqvcs-cli-runtime/tests/foo.rs"])
         self.assertEqual(cli_out["ord_tui"], "false")
         self.assertEqual(cli_out["ord_mcp"], "false")
         self.assertEqual(cli_out["vscode_extension"], "false")
+        self.assertEqual(cli_out["neovim_plugin"], "false")
 
         # Unclassified global path and empty input fail closed.
         for fail_closed_paths in ([], ["unclassified/global.txt"]):
@@ -258,7 +281,7 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
                     graph, fail_closed_paths
                 )
                 self.assertEqual(
-                    lanes, {"ord_tui": True, "ord_mcp": True, "vscode_extension": True}
+                    lanes, {"ord_tui": True, "ord_mcp": True, "vscode_extension": True, "neovim_plugin": True}
                 )
 
     def test_gha_pr_mode_graph_scoping_and_fail_closed_for_visual_tools(self) -> None:
@@ -336,21 +359,27 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
 
     def test_check_yml_wires_linux_ord_tui_and_linux_vscode_extension(self) -> None:
         text = CHECK_YML.read_text(encoding="utf-8")
-        self.assertIn("ord_tui: ${{ steps.scope.outputs.ord_tui }}", text)
-        self.assertIn(
-            "vscode_extension: ${{ steps.scope.outputs.vscode_extension }}",
-            text,
+        self.assertLess(
+            CHECK_YML.stat().st_size,
+            512_000,
+            ".github/workflows/check.yml must stay under GitHub Actions' 512,000-byte workflow size limit",
         )
+        neovim_wf = CHECK_YML.with_name("linux-neovim-plugin.yml")
+        neovim_text = neovim_wf.read_text(encoding="utf-8")
+        self.assertIn("ord_tui: ${{ steps.scope.outputs.ord_tui }}", text)
+        self.assertIn("vscode_extension: ${{ steps.scope.outputs.vscode_extension }}", text)
+        self.assertIn("neovim_plugin: ${{ steps.scope.outputs.neovim_plugin }}", text)
         self.assertIn("linux_ord_tui:", text)
         self.assertIn("linux_vscode_extension:", text)
+        self.assertIn("linux_neovim_plugin:", text)
+        self.assertIn("uses: ./.github/workflows/linux-neovim-plugin.yml", text)
+        self.assertIn("editors/neovim/tests/run.sh", neovim_text)
         self.assertIn("--manifest-path sidecars/ord-tui/Cargo.toml", text)
         self.assertIn("npm run package", text)
         self.assertIn("python3 -m zipfile -t", text)
         self.assertIn("SCOPE_ORD_TUI: ${{ needs.scope.outputs.ord_tui }}", text)
-        self.assertIn(
-            "SCOPE_VSCODE_EXTENSION: ${{ needs.scope.outputs.vscode_extension }}",
-            text,
-        )
+        self.assertIn("SCOPE_VSCODE_EXTENSION: ${{ needs.scope.outputs.vscode_extension }}", text)
+        self.assertIn("SCOPE_NEOVIM_PLUGIN: ${{ needs.scope.outputs.neovim_plugin }}", text)
 
         linux_build = extract_job_body(text, "linux_build")
         self.assertIn("uses: ./actions/batch-upload-artifacts", linux_build)
@@ -403,6 +432,20 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
                     "if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'",
                     body,
                 )
+
+        neovim_caller = extract_job_body(text, "linux_neovim_plugin")
+        self.assertIn("needs: [scope, linux_build]", neovim_caller)
+        self.assertIn("!cancelled()", neovim_caller)
+        self.assertIn("needs.scope.outputs.neovim_plugin == 'true'", neovim_caller)
+        self.assertIn("needs.linux_build.result == 'success'", neovim_caller)
+        self.assertIn("needs.scope.outputs.linux_rust != 'true'", neovim_caller)
+        self.assertIn("uses: ./.github/workflows/linux-neovim-plugin.yml", neovim_caller)
+        neovim_body = extract_job_body(neovim_text, "linux_neovim_plugin")
+        self.assertIn("name: linux-ord-binary", neovim_body)
+        self.assertIn("key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}", neovim_body)
+        self.assertIn("uses: ./actions/restore-aws-lc-prefix", neovim_body)
+        self.assertIn("uses: ./actions/setup-ci-tools", neovim_body)
+        self.assertIn("ORD_BUILD_COMMIT: ci-build", neovim_body)
 
         ord_tui_body = extract_job_body(text, "linux_ord_tui")
         self.assertIn("id: ord_tui_target_cache", ord_tui_body)
@@ -479,6 +522,7 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
             "SCOPE_SENTRY_SIDECAR": "false",
             "SCOPE_ORD_TUI": "false",
             "SCOPE_VSCODE_EXTENSION": "false",
+            "SCOPE_NEOVIM_PLUGIN": "false",
             "SCOPE_PULUMI": "false",
             "SCOPE_SITE": "false",
             "SCOPE_APPLIANCE_CONTAINER": "false",
@@ -505,6 +549,7 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
             "LINUX_SENTRY_SIDECAR_RESULT": "skipped",
             "LINUX_ORD_TUI_RESULT": "skipped",
             "LINUX_VSCODE_EXTENSION_RESULT": "skipped",
+            "LINUX_NEOVIM_PLUGIN_RESULT": "skipped",
         }
         cases = [
             (
@@ -526,6 +571,7 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
                     "SCOPE_LINUX_RUST": "true",
                     "SCOPE_ORD_TUI": "true",
                     "SCOPE_VSCODE_EXTENSION": "true",
+                    "SCOPE_NEOVIM_PLUGIN": "true",
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "success",
                     "LINUX_STATIC_RESULT": "success",
@@ -533,6 +579,7 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
                     "LINUX_CLI_SMOKE_RESULT": "success",
                     "LINUX_ORD_TUI_RESULT": "success",
                     "LINUX_VSCODE_EXTENSION_RESULT": "success",
+                    "LINUX_NEOVIM_PLUGIN_RESULT": "success",
                 },
                 0,
                 "verify=false",
@@ -570,6 +617,18 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
                     "SCOPE_VSCODE_EXTENSION": "true",
                     "LINUX_VSCODE_EXTENSION_RESULT": "skipped",
                 },
+                1,
+                None,
+            ),
+            (
+                "neovim_only_passes_with_linux_build_skipped",
+                {"SCOPE_NEOVIM_PLUGIN": "true", "LINUX_NEOVIM_PLUGIN_RESULT": "success"},
+                0,
+                "verify=false",
+            ),
+            (
+                "neovim_only_fails_when_skipped",
+                {"SCOPE_NEOVIM_PLUGIN": "true", "LINUX_NEOVIM_PLUGIN_RESULT": "skipped"},
                 1,
                 None,
             ),

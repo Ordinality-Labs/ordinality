@@ -84,17 +84,17 @@ pub(super) const LINUX_SYNCFS_DIR_THRESHOLD: usize = 4;
 /// sized to three-quarters of `DirFdCache` capacity (floor 1) so wave parent
 /// FDs stay hot between staging and commit without intra-wave LRU evictions.
 #[cfg(target_os = "linux")]
-fn syncfs_wave_max_dirs(dir_cache_cap: usize) -> usize {
+pub(super) fn syncfs_wave_max_dirs(dir_cache_cap: usize) -> usize {
     (dir_cache_cap.saturating_mul(3) / 4).max(1)
 }
 
 #[cfg(all(debug_assertions, target_os = "linux"))]
-fn configured_syncfs_wave_limits() -> (usize, usize) {
+pub(super) fn configured_syncfs_wave_limits() -> (usize, usize) {
     syncfs_hook::wave_limits().unwrap_or((SYNCFS_WAVE_MAX_BYTES, SYNCFS_WAVE_MAX_FILES))
 }
 
 #[cfg(all(not(debug_assertions), target_os = "linux"))]
-fn configured_syncfs_wave_limits() -> (usize, usize) {
+pub(super) fn configured_syncfs_wave_limits() -> (usize, usize) {
     (SYNCFS_WAVE_MAX_BYTES, SYNCFS_WAVE_MAX_FILES)
 }
 

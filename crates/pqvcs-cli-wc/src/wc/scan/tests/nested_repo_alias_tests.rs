@@ -27,7 +27,7 @@ fn run_scan(f: &Fixture, workers: usize) -> RevisionScan {
         GitWcRules::default(),
         None,
         true,
-        true,
+        crate::wc::tree::SnapshotRetention::FOR_STATUS,
         None,
         Some(workers),
         0,
@@ -148,7 +148,13 @@ fn aliased_nested_repositories_are_protected_across_serial_parallel_and_verify()
         );
         let tracked_key = format!("{dir}/tracked.txt");
         let untracked_key = format!("{dir}/untracked.txt");
-        let entries = &serial.snapshot_tree.as_ref().unwrap().entries;
+        let entries = serial
+            .snapshot_tree
+            .as_ref()
+            .unwrap()
+            .entries
+            .as_ref()
+            .unwrap();
         assert!(
             entries.get(tracked_key.as_bytes()).is_some(),
             "tracked entry {tracked_key} must be retained"

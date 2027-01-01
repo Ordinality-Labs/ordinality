@@ -1,7 +1,6 @@
 //! Git branch upstream-tracking config helpers: validation, setting, clearing,
 //! and renaming `[branch "<name>"]` sections in `.git/config`.
 
-use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::Path;
 
@@ -342,43 +341,6 @@ pub fn restore_branch_tracking_config(
         }
     }
     Ok(())
-}
-
-/// Lists sorted unique branch names that have `branch.<name>.remote` or
-/// `branch.<name>.merge` configured in local `.git/config`.
-///
-/// Preserves the zero-child-process fast path when `.git/config` has no `[branch ...]`
-/// sections.
-pub fn list_configured_branch_tracking_sections(git: &Git) -> Result<Vec<String>, CliError> {
-    if !has_any_branch_section(git.common_dir()) {
-        return Ok(Vec::new());
-    }
-    let out = git.run(
-        &[
-            OsStr::new("config"),
-            OsStr::new("--local"),
-            OsStr::new("--name-only"),
-            OsStr::new("--list"),
-            OsStr::new("-z"),
-        ],
-        b"",
-    )?;
-    let mut branches = BTreeSet::new();
-    for entry in out.split(|&b| b == 0) {
-        let Ok(name) = std::str::from_utf8(entry) else {
-            continue;
-        };
-        let Some(rest) = name.strip_prefix("branch.") else {
-            continue;
-        };
-        let Some((subsection, key)) = rest.rsplit_once('.') else {
-            continue;
-        };
-        if (key == "remote" || key == "merge") && !subsection.is_empty() {
-            branches.insert(subsection.to_owned());
-        }
-    }
-    Ok(branches.into_iter().collect())
 }
 
 fn unset_local_config_key(git: &Git, key: &str) -> Result<bool, CliError> {

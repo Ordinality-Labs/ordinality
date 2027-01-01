@@ -5,22 +5,23 @@
 //! `scripts/validate_artifact_schemas.py` without spawning `python3` or adding
 //! third-party dependencies.
 
-use std::collections::{BTreeMap, HashSet};
+mod parser;
+mod patterns;
+
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 
-const DRAFT_2020_12_SCHEMA_URI: &str = "https://json-schema.org/draft/2020-12/schema";
-const MAX_DEPTH: usize = 64;
+use self::parser::{json_equal, matches_type, parse_json_strict, JsonValue};
+use self::patterns::{is_supported_pattern, matches_pattern};
 
-const KNOWN_DRAFT_2020_12_KEYWORDS: &[&str] = &[
+const DRAFT_2020_12_SCHEMA_URI: &str = "https://json-schema.org/draft/2020-12/schema";
+
+const SUPPORTED_DRAFT_2020_12_KEYWORDS: &[&str] = &[
+    // Annotation keywords
     "$schema",
     "$id",
-    "$ref",
     "$defs",
-    "$anchor",
-    "$dynamicRef",
-    "$dynamicAnchor",
-    "$vocabulary",
     "$comment",
     "title",
     "description",
@@ -29,10 +30,11 @@ const KNOWN_DRAFT_2020_12_KEYWORDS: &[&str] = &[
     "readOnly",
     "writeOnly",
     "examples",
+    // Implemented validation keywords
+    "$ref",
     "type",
     "const",
     "enum",
-    "multipleOf",
     "maximum",
     "exclusiveMaximum",
     "minimum",
@@ -40,28 +42,36 @@ const KNOWN_DRAFT_2020_12_KEYWORDS: &[&str] = &[
     "maxLength",
     "minLength",
     "pattern",
-    "format",
     "items",
-    "prefixItems",
-    "contains",
     "maxItems",
     "minItems",
     "uniqueItems",
-    "maxContains",
-    "minContains",
     "properties",
-    "patternProperties",
     "additionalProperties",
-    "dependentRequired",
-    "dependentSchemas",
     "propertyNames",
     "required",
-    "maxProperties",
-    "minProperties",
     "allOf",
     "anyOf",
     "oneOf",
     "not",
+];
+
+const UNSUPPORTED_DRAFT_2020_12_KEYWORDS: &[&str] = &[
+    "$anchor",
+    "$dynamicRef",
+    "$dynamicAnchor",
+    "$vocabulary",
+    "multipleOf",
+    "format",
+    "prefixItems",
+    "contains",
+    "maxContains",
+    "minContains",
+    "patternProperties",
+    "dependentRequired",
+    "dependentSchemas",
+    "maxProperties",
+    "minProperties",
     "if",
     "then",
     "else",
@@ -72,367 +82,6 @@ const KNOWN_DRAFT_2020_12_KEYWORDS: &[&str] = &[
 const VALID_JSON_TYPES: &[&str] = &[
     "object", "array", "string", "integer", "number", "boolean", "null",
 ];
-
-#[derive(Debug, Clone)]
-enum JsonValue {
-    Null,
-    Bool(bool),
-    Int(i128),
-    Float(f64),
-    Str(String),
-    Array(Vec<JsonValue>),
-    Object(BTreeMap<String, JsonValue>),
-}
-
-impl JsonValue {
-    fn type_name(&self) -> &'static str {
-        match self {
-            Self::Null => "null",
-            Self::Bool(_) => "boolean",
-            Self::Int(_) => "integer",
-            Self::Float(_) => "number",
-            Self::Str(_) => "string",
-            Self::Array(_) => "array",
-            Self::Object(_) => "object",
-        }
-    }
-
-    fn as_object(&self) -> Option<&BTreeMap<String, JsonValue>> {
-        match self {
-            Self::Object(map) => Some(map),
-            _ => None,
-        }
-    }
-
-    fn as_array(&self) -> Option<&[JsonValue]> {
-        match self {
-            Self::Array(arr) => Some(arr),
-            _ => None,
-        }
-    }
-
-    fn as_str(&self) -> Option<&str> {
-        match self {
-            Self::Str(s) => Some(s),
-            _ => None,
-        }
-    }
-
-    fn as_int(&self) -> Option<i128> {
-        match self {
-            Self::Int(n) => Some(*n),
-            _ => None,
-        }
-    }
-
-    fn as_f64(&self) -> Option<f64> {
-        match self {
-            Self::Int(n) => Some(*n as f64),
-            Self::Float(f) => Some(*f),
-            _ => None,
-        }
-    }
-
-    fn is_schema_node(&self) -> bool {
-        matches!(self, Self::Object(_) | Self::Bool(_))
-    }
-}
-
-fn json_equal(left: &JsonValue, right: &JsonValue) -> bool {
-    match (left, right) {
-        (JsonValue::Null, JsonValue::Null) => true,
-        (JsonValue::Bool(a), JsonValue::Bool(b)) => a == b,
-        (JsonValue::Int(a), JsonValue::Int(b)) => a == b,
-        (JsonValue::Int(a), JsonValue::Float(b)) => (*a as f64) == *b,
-        (JsonValue::Float(a), JsonValue::Int(b)) => *a == (*b as f64),
-        (JsonValue::Float(a), JsonValue::Float(b)) => a == b,
-        (JsonValue::Str(a), JsonValue::Str(b)) => a == b,
-        (JsonValue::Array(a), JsonValue::Array(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| json_equal(x, y))
-        }
-        (JsonValue::Object(a), JsonValue::Object(b)) => {
-            a.len() == b.len()
-                && a.iter()
-                    .all(|(k, v)| b.get(k).is_some_and(|other| json_equal(v, other)))
-        }
-        _ => false,
-    }
-}
-
-fn matches_type(value: &JsonValue, expected: &str) -> Result<bool, String> {
-    match expected {
-        "object" => Ok(matches!(value, JsonValue::Object(_))),
-        "array" => Ok(matches!(value, JsonValue::Array(_))),
-        "string" => Ok(matches!(value, JsonValue::Str(_))),
-        "integer" => Ok(match value {
-            JsonValue::Int(_) => true,
-            JsonValue::Float(f) => f.is_finite() && f.fract() == 0.0,
-            _ => false,
-        }),
-        "number" => Ok(matches!(value, JsonValue::Int(_) | JsonValue::Float(_))),
-        "boolean" => Ok(matches!(value, JsonValue::Bool(_))),
-        "null" => Ok(matches!(value, JsonValue::Null)),
-        other => Err(format!("unsupported JSON Schema type: '{other}'")),
-    }
-}
-
-fn parse_json_strict(input: &str) -> Result<JsonValue, String> {
-    let mut parser = Parser {
-        bytes: input.as_bytes(),
-        pos: 0,
-    };
-    parser.skip_ws();
-    let value = parser.parse_value(0)?;
-    parser.skip_ws();
-    if parser.pos != parser.bytes.len() {
-        return Err(format!(
-            "trailing content after root JSON value at byte {}",
-            parser.pos
-        ));
-    }
-    Ok(value)
-}
-
-struct Parser<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl Parser<'_> {
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
-    }
-
-    fn bump(&mut self) -> Option<u8> {
-        let b = self.peek()?;
-        self.pos += 1;
-        Some(b)
-    }
-
-    fn skip_ws(&mut self) {
-        while matches!(self.peek(), Some(b' ' | b'\t' | b'\r' | b'\n')) {
-            self.pos += 1;
-        }
-    }
-
-    fn err(&self, msg: &str) -> String {
-        format!("JSON parse error at byte {}: {msg}", self.pos)
-    }
-
-    fn parse_value(&mut self, depth: usize) -> Result<JsonValue, String> {
-        if depth > MAX_DEPTH {
-            return Err(self.err("maximum JSON nesting depth exceeded"));
-        }
-        self.skip_ws();
-        match self.peek() {
-            Some(b'{') => self.parse_object(depth + 1),
-            Some(b'[') => self.parse_array(depth + 1),
-            Some(b'"') => self.parse_string().map(JsonValue::Str),
-            Some(b't') => self.expect_literal(b"true", JsonValue::Bool(true)),
-            Some(b'f') => self.expect_literal(b"false", JsonValue::Bool(false)),
-            Some(b'n') => self.expect_literal(b"null", JsonValue::Null),
-            Some(b'-' | b'0'..=b'9') => self.parse_number(),
-            Some(_) => Err(self.err("unexpected token")),
-            None => Err(self.err("unexpected end of input")),
-        }
-    }
-
-    fn expect_literal(&mut self, lit: &[u8], val: JsonValue) -> Result<JsonValue, String> {
-        for &expected in lit {
-            if self.bump() != Some(expected) {
-                return Err(self.err("unexpected literal"));
-            }
-        }
-        Ok(val)
-    }
-
-    fn parse_number(&mut self) -> Result<JsonValue, String> {
-        let start = self.pos;
-        if self.peek() == Some(b'-') {
-            self.pos += 1;
-        }
-        let first = self.bump().ok_or_else(|| self.err("expected digit"))?;
-        match first {
-            b'0' => {
-                if matches!(self.peek(), Some(b'0'..=b'9')) {
-                    return Err(self.err("leading zero in number"));
-                }
-            }
-            b'1'..=b'9' => {
-                while matches!(self.peek(), Some(b'0'..=b'9')) {
-                    self.pos += 1;
-                }
-            }
-            _ => return Err(self.err("expected digit")),
-        }
-        let mut is_float = false;
-        if self.peek() == Some(b'.') {
-            is_float = true;
-            self.pos += 1;
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return Err(self.err("expected digit after decimal point"));
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.pos += 1;
-            }
-        }
-        if matches!(self.peek(), Some(b'e' | b'E')) {
-            is_float = true;
-            self.pos += 1;
-            if matches!(self.peek(), Some(b'+' | b'-')) {
-                self.pos += 1;
-            }
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return Err(self.err("expected digit in exponent"));
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.pos += 1;
-            }
-        }
-        let text = std::str::from_utf8(&self.bytes[start..self.pos])
-            .map_err(|_| self.err("invalid UTF-8 in number"))?;
-        if is_float {
-            let value = text
-                .parse::<f64>()
-                .map_err(|_| self.err("invalid floating-point number"))?;
-            if !value.is_finite() {
-                return Err(self.err("non-finite floating-point number"));
-            }
-            Ok(JsonValue::Float(value))
-        } else {
-            text.parse::<i128>()
-                .map(JsonValue::Int)
-                .map_err(|_| self.err("integer out of range"))
-        }
-    }
-
-    fn parse_string(&mut self) -> Result<String, String> {
-        if self.bump() != Some(b'"') {
-            return Err(self.err("expected '\"'"));
-        }
-        let mut out = String::new();
-        loop {
-            let b = self.bump().ok_or_else(|| self.err("unterminated string"))?;
-            match b {
-                b'"' => return Ok(out),
-                b'\\' => {
-                    let esc = self.bump().ok_or_else(|| self.err("unterminated escape"))?;
-                    match esc {
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        b'/' => out.push('/'),
-                        b'b' => out.push('\u{0008}'),
-                        b'f' => out.push('\u{000C}'),
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
-                        b'u' => {
-                            let code = self.parse_hex4()?;
-                            let ch = if (0xD800..=0xDBFF).contains(&code) {
-                                if self.bump() != Some(b'\\') || self.bump() != Some(b'u') {
-                                    return Err(
-                                        self.err("expected low surrogate after high surrogate")
-                                    );
-                                }
-                                let low = self.parse_hex4()?;
-                                if !(0xDC00..=0xDFFF).contains(&low) {
-                                    return Err(self.err("invalid low surrogate"));
-                                }
-                                let combined = 0x10000u32
-                                    + (u32::from(code - 0xD800) << 10)
-                                    + u32::from(low - 0xDC00);
-                                char::from_u32(combined)
-                                    .ok_or_else(|| self.err("invalid unicode scalar"))?
-                            } else {
-                                char::from_u32(u32::from(code))
-                                    .ok_or_else(|| self.err("invalid unicode scalar"))?
-                            };
-                            out.push(ch);
-                        }
-                        _ => return Err(self.err("unknown escape sequence")),
-                    }
-                }
-                0x00..=0x1F => return Err(self.err("unescaped control character in string")),
-                _ => {
-                    let start = self.pos - 1;
-                    while let Some(next) = self.peek() {
-                        if next == b'"' || next == b'\\' || next < 0x20 {
-                            break;
-                        }
-                        self.pos += 1;
-                    }
-                    let text = std::str::from_utf8(&self.bytes[start..self.pos])
-                        .map_err(|_| self.err("invalid UTF-8 in string"))?;
-                    out.push_str(text);
-                }
-            }
-        }
-    }
-
-    fn parse_hex4(&mut self) -> Result<u16, String> {
-        let mut acc: u16 = 0;
-        for _ in 0..4 {
-            let b = self
-                .bump()
-                .ok_or_else(|| self.err("truncated \\u escape"))?;
-            let digit = match b {
-                b'0'..=b'9' => u16::from(b - b'0'),
-                b'a'..=b'f' => u16::from(b - b'a') + 10,
-                b'A'..=b'F' => u16::from(b - b'A') + 10,
-                _ => return Err(self.err("non-hex digit in \\u escape")),
-            };
-            acc = (acc << 4) | digit;
-        }
-        Ok(acc)
-    }
-
-    fn parse_array(&mut self, depth: usize) -> Result<JsonValue, String> {
-        let _ = self.bump();
-        let mut items = Vec::new();
-        self.skip_ws();
-        if self.peek() == Some(b']') {
-            self.pos += 1;
-            return Ok(JsonValue::Array(items));
-        }
-        loop {
-            items.push(self.parse_value(depth)?);
-            self.skip_ws();
-            match self.bump() {
-                Some(b',') => continue,
-                Some(b']') => return Ok(JsonValue::Array(items)),
-                _ => return Err(self.err("expected ',' or ']' in array")),
-            }
-        }
-    }
-
-    fn parse_object(&mut self, depth: usize) -> Result<JsonValue, String> {
-        let _ = self.bump();
-        let mut map = BTreeMap::new();
-        self.skip_ws();
-        if self.peek() == Some(b'}') {
-            self.pos += 1;
-            return Ok(JsonValue::Object(map));
-        }
-        loop {
-            self.skip_ws();
-            let key = self.parse_string()?;
-            self.skip_ws();
-            if self.bump() != Some(b':') {
-                return Err(self.err("expected ':' after object key"));
-            }
-            let val = self.parse_value(depth)?;
-            if map.insert(key.clone(), val).is_some() {
-                return Err(format!("duplicate JSON object key: '{key}'"));
-            }
-            self.skip_ws();
-            match self.bump() {
-                Some(b',') => continue,
-                Some(b'}') => return Ok(JsonValue::Object(map)),
-                _ => return Err(self.err("expected ',' or '}' in object")),
-            }
-        }
-    }
-}
 
 fn resolve_pointer<'a>(root: &'a JsonValue, ref_str: &str) -> Result<&'a JsonValue, String> {
     if ref_str == "#" {
@@ -462,6 +111,22 @@ fn resolve_pointer<'a>(root: &'a JsonValue, ref_str: &str) -> Result<&'a JsonVal
         }
     }
     Ok(current)
+}
+
+fn check_schema_keywords(
+    obj: &std::collections::BTreeMap<String, JsonValue>,
+    path: &str,
+    errors: &mut Vec<String>,
+) {
+    for key in obj.keys() {
+        if UNSUPPORTED_DRAFT_2020_12_KEYWORDS.contains(&key.as_str()) {
+            errors.push(format!(
+                "{path}: unsupported Draft 2020-12 keyword '{key}' (not enforced by this validator)"
+            ));
+        } else if !SUPPORTED_DRAFT_2020_12_KEYWORDS.contains(&key.as_str()) {
+            errors.push(format!("{path}: unknown Draft 2020-12 keyword '{key}'"));
+        }
+    }
 }
 
 fn validate_metaschema(schema: &JsonValue, source: &str) -> Vec<String> {
@@ -500,11 +165,7 @@ fn validate_schema_node(node: &JsonValue, root: &JsonValue, path: &str, errors: 
         errors.push(format!("{path}: schema must be an object or boolean"));
         return;
     };
-    for key in obj.keys() {
-        if !KNOWN_DRAFT_2020_12_KEYWORDS.contains(&key.as_str()) {
-            errors.push(format!("{path}: unknown Draft 2020-12 keyword '{key}'"));
-        }
-    }
+    check_schema_keywords(obj, path, errors);
     if let Some(ref_val) = obj.get("$ref") {
         match ref_val.as_str() {
             Some(ref_str) if ref_str.starts_with('#') => match resolve_pointer(root, ref_str) {
@@ -585,7 +246,7 @@ fn validate_schema_node(node: &JsonValue, root: &JsonValue, path: &str, errors: 
             }
         }
     }
-    for sub_kw in ["items", "additionalProperties", "not"] {
+    for sub_kw in ["items", "additionalProperties", "not", "propertyNames"] {
         if let Some(sub) = obj.get(sub_kw) {
             validate_schema_node(sub, root, &format!("{path}.{sub_kw}"), errors);
         }
@@ -614,11 +275,37 @@ fn validate_schema_node(node: &JsonValue, root: &JsonValue, path: &str, errors: 
             errors.push(format!("{path}.{nonneg_kw}: must be a nonnegative integer"));
         }
     }
+    if let (Some(min_len), Some(max_len)) = (
+        obj.get("minLength").and_then(JsonValue::as_int),
+        obj.get("maxLength").and_then(JsonValue::as_int),
+    ) && min_len > max_len
+    {
+        errors.push(format!("{path}: minLength exceeds maxLength"));
+    }
+    if let (Some(min_items), Some(max_items)) = (
+        obj.get("minItems").and_then(JsonValue::as_int),
+        obj.get("maxItems").and_then(JsonValue::as_int),
+    ) && min_items > max_items
+    {
+        errors.push(format!("{path}: minItems exceeds maxItems"));
+    }
     for num_kw in ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"] {
         if let Some(val) = obj.get(num_kw)
             && val.as_f64().is_none()
         {
             errors.push(format!("{path}.{num_kw}: must be a number"));
+        }
+    }
+    if let Some(pat_val) = obj.get("pattern") {
+        match pat_val.as_str() {
+            Some(pat) => {
+                if !is_supported_pattern(pat) {
+                    errors.push(format!(
+                        "{path}.pattern: unrecognized schema pattern '{pat}'"
+                    ));
+                }
+            }
+            None => errors.push(format!("{path}.pattern: must be a string")),
         }
     }
 }
@@ -641,6 +328,7 @@ fn validate_instance(
     };
 
     let mut errors = Vec::new();
+    check_schema_keywords(obj, path, &mut errors);
 
     if let Some(ref_val) = obj.get("$ref")
         && let Some(ref_str) = ref_val.as_str()
@@ -709,6 +397,18 @@ fn validate_instance(
             errors.push(format!(
                 "{path}: string length {char_len} > maxLength {max_len}"
             ));
+        }
+        if let Some(pat_val) = obj.get("pattern") {
+            match pat_val.as_str() {
+                Some(pat) => match matches_pattern(pat, s) {
+                    Ok(true) => {}
+                    Ok(false) => errors.push(format!(
+                        "{path}: string '{s}' does not match pattern '{pat}'"
+                    )),
+                    Err(err) => errors.push(format!("{path}: {err}")),
+                },
+                None => errors.push(format!("{path}.pattern: must be a string")),
+            }
         }
     }
 
@@ -795,6 +495,18 @@ fn validate_instance(
                         &format!("{path}.{key}"),
                     ));
                 }
+            }
+        }
+
+        if let Some(prop_names_schema) = obj.get("propertyNames") {
+            for key in map.keys() {
+                let key_val = JsonValue::Str(key.clone());
+                errors.extend(validate_instance(
+                    &key_val,
+                    prop_names_schema,
+                    root,
+                    &format!("{path}.<propertyName:'{key}'>"),
+                ));
             }
         }
 
@@ -951,4 +663,133 @@ fn m9_schema_rejects_duplicate_keys_and_mutated_invalid_artifacts() {
         validate_against_schema("docs/m9/schemas/rehearsal-v1.schema.json", bad_completion)
             .is_err()
     );
+}
+
+#[test]
+fn m9_schema_enforces_pattern_and_rejects_malformed_digests() {
+    let valid_digest = format!("sha384:{}", "a".repeat(96));
+    let base_pkg = concat!(
+        r#"{"schema":"ordinality.cli.v1","command":"rehearse package","ok":true,"data":{"#,
+        r#""schema":"pqvcs/repair-package/v1","advisory":true,"#,
+        r#""base":{"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tree":"sha384:bbbb","hash_algorithm":"sha384"},"#,
+        r#""candidate":{"source":"git-ref","name":"refs/heads/f2","head":"cccccccccccccccccccccccccccccccccccccccc","state":"rehearsed"},"#,
+        r#""conflicting_candidates":[],"conflicts":[],"wave":1,"wave_explanation":null,"suggested_order":[],"checks":[],"#,
+        r#""digests":{"hash_algorithm":"sha384","base_head":"sha384:1111","base_tree":"sha384:bbbb","candidate_head":"sha384:2222","conflicting_heads":[],"rehearsal_sha384":null,"resolution_bundle_sha384":"DIGEST"}}}"#
+    );
+    assert_valid_against_schema(
+        "docs/m9/schemas/repair-package-v1.schema.json",
+        &base_pkg.replace("DIGEST", &valid_digest),
+    );
+
+    for bad_digest in [
+        format!("sha384:{}", "A".repeat(96)),
+        format!("sha384:{}", "a".repeat(95)),
+        format!("sha512:{}", "a".repeat(128)),
+        "not-a-digest".to_owned(),
+    ] {
+        let errs = validate_against_schema(
+            "docs/m9/schemas/repair-package-v1.schema.json",
+            &base_pkg.replace("DIGEST", &bad_digest),
+        )
+        .unwrap_err();
+        assert!(
+            errs.iter().any(|e| e.contains("does not match pattern")),
+            "bad_digest={bad_digest} errs={errs:?}"
+        );
+    }
+}
+
+#[test]
+fn m9_schema_enforces_property_names_and_rejects_unrecognized_patterns_and_unsupported_keywords() {
+    // 1. propertyNames rejects keys that fail the propertyNames subschema.
+    let prop_names_schema = parse_json_strict(
+        r#"{
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "https://ordinality.local/test/property-names.schema.json",
+            "title": "PropertyNames test",
+            "type": "object",
+            "propertyNames": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]*$"
+            }
+        }"#,
+    )
+    .unwrap();
+    assert!(validate_metaschema(&prop_names_schema, "prop_names").is_empty());
+
+    let valid_obj = parse_json_strict(r#"{"good_key": 1, "also.valid-2": 2}"#).unwrap();
+    assert!(validate_instance(&valid_obj, &prop_names_schema, &prop_names_schema, "$").is_empty());
+
+    let bad_obj = parse_json_strict(r#"{"-bad-key": 1}"#).unwrap();
+    let prop_errs = validate_instance(&bad_obj, &prop_names_schema, &prop_names_schema, "$");
+    assert!(
+        prop_errs.iter().any(
+            |e| e.contains("<propertyName:'-bad-key'>") && e.contains("does not match pattern")
+        ),
+        "{prop_errs:?}"
+    );
+
+    // 2. Unrecognized pattern fails fast in both metaschema and instance validation.
+    let unknown_pat_schema = parse_json_strict(
+        r#"{
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "https://ordinality.local/test/unknown-pattern.schema.json",
+            "title": "Unknown pattern test",
+            "type": "string",
+            "pattern": "^custom-[0-9]+$"
+        }"#,
+    )
+    .unwrap();
+    let meta_pat_errs = validate_metaschema(&unknown_pat_schema, "unknown_pat");
+    assert!(
+        meta_pat_errs
+            .iter()
+            .any(|e| e.contains("unrecognized schema pattern")),
+        "{meta_pat_errs:?}"
+    );
+    let inst_pat_errs = validate_instance(
+        &parse_json_strict(r#""custom-123""#).unwrap(),
+        &unknown_pat_schema,
+        &unknown_pat_schema,
+        "$",
+    );
+    assert!(
+        inst_pat_errs
+            .iter()
+            .any(|e| e.contains("unrecognized schema pattern")),
+        "{inst_pat_errs:?}"
+    );
+
+    // 3. Unsupported Draft 2020-12 keywords are rejected rather than silently skipped.
+    for (kw, val) in [
+        ("format", r#""date-time""#),
+        ("multipleOf", "2"),
+        ("patternProperties", r#"{"^x-":{"type":"string"}}"#),
+        ("unevaluatedProperties", "false"),
+        ("if", r#"{"type":"string"}"#),
+    ] {
+        let raw = format!(
+            r#"{{
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "$id": "https://ordinality.local/test/unsupported.schema.json",
+                "title": "Unsupported keyword test",
+                "{kw}": {val}
+            }}"#
+        );
+        let schema = parse_json_strict(&raw).unwrap();
+        let meta_errs = validate_metaschema(&schema, "unsupported");
+        assert!(
+            meta_errs
+                .iter()
+                .any(|e| e.contains("unsupported Draft 2020-12 keyword") && e.contains(kw)),
+            "kw={kw} meta_errs={meta_errs:?}"
+        );
+        let inst_errs = validate_instance(&parse_json_strict("{}").unwrap(), &schema, &schema, "$");
+        assert!(
+            inst_errs
+                .iter()
+                .any(|e| e.contains("unsupported Draft 2020-12 keyword") && e.contains(kw)),
+            "kw={kw} inst_errs={inst_errs:?}"
+        );
+    }
 }

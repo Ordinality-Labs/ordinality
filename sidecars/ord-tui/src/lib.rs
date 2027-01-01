@@ -38,6 +38,7 @@ pub mod graph;
 mod graph_tests;
 pub mod keymap;
 mod keymap_help;
+mod keymap_hints;
 mod keymap_meta;
 pub mod modal;
 pub mod model;

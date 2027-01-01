@@ -36,6 +36,8 @@ pub(crate) const OPLOG_COMPACT_TEMP_PREFIX: &str = pqvcs_kernel::log::OPLOG_COMP
 pub(crate) const COMMIT_GRAPH_CACHE_TEMP_PREFIX: &str = "commit-graph.cache.tmp-";
 /// Prefix for atomic `.ord/tree-stats.cache` staging files.
 pub(crate) const TREE_STATS_CACHE_TEMP_PREFIX: &str = "tree-stats.cache.tmp-";
+/// Prefix for atomic `.ord/tree-stats.cache.journal` staging files.
+pub(crate) const TREE_STATS_CACHE_JOURNAL_TEMP_PREFIX: &str = "tree-stats.cache.journal.tmp-";
 /// Prefix for atomic `.ord/loose-objects.cache` staging files.
 pub(crate) const LOOSE_OBJECTS_CACHE_TEMP_PREFIX: &str = "loose-objects.cache.tmp-";
 /// Prefix for atomic `.ord/git/export-pending` staging files.
@@ -108,6 +110,10 @@ pub const REPO_TEMP_PATTERNS: &[RepoTempPattern] = &[
     RepoTempPattern {
         scope: RepoTempScope::RepoRoot,
         prefix: TREE_STATS_CACHE_TEMP_PREFIX,
+    },
+    RepoTempPattern {
+        scope: RepoTempScope::RepoRoot,
+        prefix: TREE_STATS_CACHE_JOURNAL_TEMP_PREFIX,
     },
     RepoTempPattern {
         scope: RepoTempScope::RepoRoot,
@@ -248,10 +254,8 @@ mod tests {
     #[test]
     fn alpha_suffix_is_lowercase_ascii_and_unique() {
         let (a, b) = (super::next_alpha_suffix(), super::next_alpha_suffix());
-        assert_ne!(a, b);
-        assert!(!a.is_empty());
-        assert!(a.bytes().all(|byte| byte.is_ascii_lowercase()));
-        assert!(b.bytes().all(|byte| byte.is_ascii_lowercase()));
+        assert!(a != b && !a.is_empty());
+        assert!(a.bytes().chain(b.bytes()).all(|c| c.is_ascii_lowercase()));
     }
 
     #[test]
@@ -312,6 +316,7 @@ mod tests {
             (S::RepoRoot, super::OPLOG_COMPACT_TEMP_PREFIX),
             (S::RepoRoot, super::COMMIT_GRAPH_CACHE_TEMP_PREFIX),
             (S::RepoRoot, super::TREE_STATS_CACHE_TEMP_PREFIX),
+            (S::RepoRoot, super::TREE_STATS_CACHE_JOURNAL_TEMP_PREFIX),
             (S::RepoRoot, super::LOOSE_OBJECTS_CACHE_TEMP_PREFIX),
             (S::Subdir("git"), super::GIT_EXPORT_PENDING_TEMP_PREFIX),
             (S::Subdir("git"), super::GIT_MAPPING_CACHE_TEMP_PREFIX),

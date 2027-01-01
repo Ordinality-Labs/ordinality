@@ -1,8 +1,8 @@
-//! The Smoke_Test in an Interim_Build (`--no-default-features`, issue #20).
+//! The Smoke_Test (Requirements 11.3 to 11.5, 14.3 to 14.5, 14.8). Task 5.8.
 //!
-//! `smoke.rs` stays its own binary for `--test smoke`, and the interim run
-//! selects only tests under a `backend_` module, so the default build still
-//! runs it once.
+//! Drives a built `pqvcs-sign` end to end in both default and interim
+//! (`--no-default-features`, issue #20) builds via
+//! `cargo test -p pqvcs-sign --test integration backend_smoke`.
 
 use std::path::{Path, PathBuf};
 
@@ -53,4 +53,12 @@ fn the_rfc_fixture_verifies_only_in_a_default_build() {
 #[test]
 fn a_changed_fixture_is_rejected() {
     smoke::a_changed_fixture_is_rejected(binary(), &fixtures_dir());
+}
+
+#[test]
+fn cli_command_exposes_pqvcs_sign_schema() {
+    let cmd = pqvcs_sign::cli_command();
+    assert_eq!(cmd.get_name(), "pqvcs-sign");
+    assert!(cmd.find_subcommand("sign").is_some());
+    assert!(cmd.find_subcommand("verify").is_some());
 }

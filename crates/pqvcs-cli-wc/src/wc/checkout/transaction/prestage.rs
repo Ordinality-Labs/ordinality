@@ -2,7 +2,7 @@
 //! (`syncfs(2)`), using [`DirFdCache`] and `openat`/`unlinkat` to enforce
 //! working-copy symlink containment.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::BorrowedFd;
@@ -10,22 +10,56 @@ use std::path::{Path, PathBuf};
 
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::repo::Repo;
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::EntryKind;
+use pqvcs_kernel::object::Blob;
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::KernelError;
 use rustix::fs::{openat, unlinkat, AtFlags, Mode as FsMode, OFlags};
 use rustix::io::Errno;
 
 use super::{PreStagedWrites, UpfrontPlan};
-use crate::wc::checkout::dir_cache::{self, DirFdCache, DirLookup};
+use crate::wc::checkout::dir_cache::{self, DirFdCache};
 use crate::wc::checkout::staging::PreparedWrite;
-use crate::wc::checkout::sync::{PendingSync, SYNCFS_WAVE_MAX_BYTES, SYNCFS_WAVE_MAX_FILES};
+use crate::wc::checkout::sync::{configured_syncfs_wave_limits, syncfs_wave_max_dirs, PendingSync};
 use crate::wc::checkout::{abs_path, ancestors, set_exec, split_last, temp_path_with, Staged};
 use crate::wc::portable::is_hfs_repository_alias;
-use crate::wc::state::PathState;
+use crate::wc::state::{Entry, PathState};
 use crate::wc::tree::CachedBlobs;
 
-/// Pre-stages eligible regular-file writes into temp files on Linux before
-/// Barrier 2 (`record_batch_coalesced_with_op_ids`'s `syncfs(2)`), without
-/// mutating any existing working-copy file or directory.
+/// Maximum number of eligible regular-file writes prefetched per
+/// [`ObjectStore::get_batch`] window during Barrier 2 pre-staging.
+const PRESTAGE_PREFETCH_CHUNK_SIZE: usize = 64;
+
+struct EligibleWrite<'a> {
+    path: &'a Vec<u8>,
+    entry: &'a Entry,
+    parent_rel: &'a [u8],
+    abs: PathBuf,
+}
+
+fn read_prestaged_bytes(
+    store: &dyn ObjectStore,
+    id: &ObjectId,
+    prefetched: &HashMap<&ObjectId, Vec<u8>>,
+) -> Result<Vec<u8>, KernelError> {
+    if let Some(encoded) = prefetched.get(id)
+        && encoded
+            .strip_prefix(Blob::TAG.name().as_bytes())
+            .is_some_and(|rest| rest.first() == Some(&0))
+    {
+        return Ok(Blob::decode(encoded)?.content);
+    }
+    pqvcs_kernel::chunk::read_file(store, id)
+}
+
+/// Pre-stages a bounded first wave of eligible regular-file writes into temp
+/// files on Linux before Barrier 2 (`record_batch_coalesced_with_op_ids`'s
+/// `syncfs(2)`), without mutating any existing working-copy file or directory.
+///
+/// Returns the warm [`DirFdCache`] so [`crate::wc::checkout::Ctx`] can reuse
+/// opened parent directory FDs across Steps 3 and 4.
 pub(super) fn pre_stage_writes_linux(
     repo: &Repo,
     upfront: &UpfrontPlan,
@@ -33,10 +67,30 @@ pub(super) fn pre_stage_writes_linux(
     nonce: &str,
     repo_dev: u64,
     out: &mut PreStagedWrites,
-) -> Result<(), CliError> {
+) -> Result<Option<DirFdCache>, CliError> {
+    pre_stage_writes_linux_with_store(
+        repo,
+        repo.store(),
+        upfront,
+        cached_blobs,
+        nonce,
+        repo_dev,
+        out,
+    )
+}
+
+pub(super) fn pre_stage_writes_linux_with_store(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    upfront: &UpfrontPlan,
+    cached_blobs: Option<&CachedBlobs>,
+    nonce: &str,
+    repo_dev: u64,
+    out: &mut PreStagedWrites,
+) -> Result<Option<DirFdCache>, CliError> {
     let writes = &upfront.precomputed.writes;
-    if writes.is_empty() || writes.len() > SYNCFS_WAVE_MAX_FILES {
-        return Ok(());
+    if writes.is_empty() {
+        return Ok(None);
     }
 
     let removals: HashSet<&[u8]> = upfront
@@ -47,109 +101,165 @@ pub(super) fn pre_stage_writes_linux(
         .collect();
     let folding = repo.config().name_folding();
     let mut seen_paths: HashSet<Vec<u8>> = HashSet::new();
-    let mut dir_cache = DirFdCache::new(repo.root(), dir_cache::DEFAULT_DIR_FD_CACHE_CAP, folding)?;
+    let mut dir_cache = DirFdCache::new(
+        repo.root(),
+        dir_cache::configured_dir_fd_cache_cap(),
+        folding,
+    )?;
+    let (max_bytes, max_files) = configured_syncfs_wave_limits();
+    let max_dirs = syncfs_wave_max_dirs(dir_cache.cap());
+    let mut wave_parents: HashSet<&[u8]> = HashSet::new();
+    let mut staged_files: usize = 0;
     let mut total_bytes: usize = 0;
     let mut seq: u64 = 1;
-    let store = repo.store();
+    let mut cursor: usize = 0;
+    let mut hit_limit = false;
 
-    for (path, entry) in writes {
-        // Record every visited path (or folded key) before any skip so
-        // descendants of skipped writes still trigger `ancestor_conflict`.
-        let ancestor_conflict = ancestors(path).any(|anc| {
-            removals.contains(anc)
-                || seen_paths.contains(anc)
-                || (folding.any() && seen_paths.contains(&folding.key(anc)))
-        });
-        seen_paths.insert(if folding.any() {
-            folding.key(path)
-        } else {
-            path.clone()
-        });
+    while cursor < writes.len() && !hit_limit && staged_files < max_files && total_bytes < max_bytes
+    {
+        let chunk_limit = PRESTAGE_PREFETCH_CHUNK_SIZE.min(max_files.saturating_sub(staged_files));
+        let mut chunk: Vec<EligibleWrite<'_>> = Vec::with_capacity(chunk_limit);
 
-        if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
-            continue;
-        }
-        if path.split(|&b| b == b'/').any(is_hfs_repository_alias) {
-            continue;
-        }
-        // Skip if any ancestor is being removed or written in this checkout.
-        if ancestor_conflict {
-            continue;
-        }
-        let (parent_rel, _) = split_last(path);
-        if !parent_rel.is_empty()
-            && upfront.verified_dir_devs.get(parent_rel).copied() != Some(repo_dev)
-        {
-            continue;
-        }
-        let Some(abs) = abs_path(repo.root(), path) else {
-            continue;
-        };
-        let parent_dev = match dir_cache.cached_dev(parent_rel) {
-            Ok(Some(dev)) => dev,
-            Ok(None) => {
-                if !matches!(
-                    dir_cache.resolve(repo.root(), parent_rel)?,
-                    DirLookup::Dir(_)
-                ) {
-                    continue;
-                }
-                match dir_cache.cached_dev(parent_rel) {
-                    Ok(Some(dev)) => dev,
-                    _ => continue,
-                }
+        while chunk.len() < chunk_limit {
+            let Some((path, entry)) = writes.get(cursor) else {
+                break;
+            };
+            cursor = cursor.saturating_add(1);
+
+            // Record every visited path (or folded key) before any skip so
+            // descendants of skipped writes still trigger `ancestor_conflict`.
+            let ancestor_conflict = ancestors(path).any(|anc| {
+                removals.contains(anc)
+                    || seen_paths.contains(anc)
+                    || (folding.any() && seen_paths.contains(&folding.key(anc)))
+            });
+            seen_paths.insert(if folding.any() {
+                folding.key(path)
+            } else {
+                path.clone()
+            });
+
+            if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
+                continue;
             }
-            Err(_) => continue,
-        };
-        if parent_dev != repo_dev {
-            continue;
+            if path.split(|&b| b == b'/').any(is_hfs_repository_alias) {
+                continue;
+            }
+            // Skip if any ancestor is being removed or written in this checkout.
+            if ancestor_conflict {
+                continue;
+            }
+            let (parent_rel, _) = split_last(path);
+            if !parent_rel.is_empty()
+                && upfront.verified_dir_devs.get(parent_rel).copied() != Some(repo_dev)
+            {
+                continue;
+            }
+            let Some(abs) = abs_path(repo.root(), path) else {
+                continue;
+            };
+            if !parent_rel.is_empty()
+                && !wave_parents.contains(parent_rel)
+                && wave_parents.len() >= max_dirs
+            {
+                hit_limit = true;
+                break;
+            }
+            if !parent_rel.is_empty() {
+                wave_parents.insert(parent_rel);
+            }
+            chunk.push(EligibleWrite {
+                path,
+                entry,
+                parent_rel,
+                abs,
+            });
         }
 
-        // Check cached planning blobs before reading from the object store.
-        let cached = cached_blobs.and_then(|blobs| blobs.get(&entry.target));
-        let owned_bytes;
-        let (bytes, was_hit): (&[u8], bool) = if let Some(ref b) = cached {
-            (b, true)
-        } else {
-            owned_bytes = pqvcs_kernel::chunk::read_file(store, &entry.target)?;
-            (&owned_bytes, false)
-        };
-        if total_bytes.saturating_add(bytes.len()) > SYNCFS_WAVE_MAX_BYTES {
+        if chunk.is_empty() {
             break;
         }
-        if was_hit {
-            dir_cache::note_blob_handoff_hit();
-        } else {
-            dir_cache::note_blob_handoff_miss();
-        }
 
-        let DirLookup::Dir(parent_fd) = dir_cache.resolve(repo.root(), parent_rel)? else {
-            continue;
+        // Batch-prefetch unique uncached target blobs for this bounded chunk.
+        let mut miss_ids: Vec<&ObjectId> = Vec::new();
+        let mut seen_ids: HashSet<&ObjectId> = HashSet::new();
+        for item in &chunk {
+            let is_cached =
+                cached_blobs.is_some_and(|blobs| blobs.get(&item.entry.target).is_some());
+            if !is_cached && seen_ids.insert(&item.entry.target) {
+                miss_ids.push(&item.entry.target);
+            }
+        }
+        let prefetched: HashMap<&ObjectId, Vec<u8>> = if miss_ids.is_empty() {
+            HashMap::new()
+        } else {
+            match store.get_batch(&miss_ids) {
+                Ok(payloads) if payloads.len() == miss_ids.len() => {
+                    miss_ids.into_iter().zip(payloads).collect()
+                }
+                _ => HashMap::new(),
+            }
         };
-        let temp = create_prestaged_temp(
-            parent_fd,
-            &abs,
-            bytes,
-            entry.kind == EntryKind::Executable,
-            nonce,
-            &mut seq,
-        )?;
-        total_bytes = total_bytes.saturating_add(bytes.len());
-        out.insert(
-            path.clone(),
-            PreparedWrite::Staged {
-                abs,
-                staged: Staged::Temp {
-                    temp,
-                    dir_link: false,
-                    state: PathState::Normal(entry.clone()),
+
+        for item in chunk {
+            let Some((parent_fd, parent_dev)) =
+                dir_cache.resolve_with_dev(repo.root(), item.parent_rel)?
+            else {
+                continue;
+            };
+            if parent_dev != repo_dev {
+                continue;
+            }
+
+            // Check cached planning blobs before reading from the object store.
+            let cached = cached_blobs.and_then(|blobs| blobs.get(&item.entry.target));
+            let owned_bytes;
+            let (bytes, was_hit): (&[u8], bool) = if let Some(ref b) = cached {
+                (b, true)
+            } else {
+                owned_bytes = read_prestaged_bytes(store, &item.entry.target, &prefetched)?;
+                (&owned_bytes, false)
+            };
+            if total_bytes.saturating_add(bytes.len()) > max_bytes {
+                hit_limit = true;
+                break;
+            }
+            if was_hit {
+                dir_cache::note_blob_handoff_hit();
+            } else {
+                dir_cache::note_blob_handoff_miss();
+            }
+
+            let temp = create_prestaged_temp(
+                parent_fd,
+                &item.abs,
+                bytes,
+                item.entry.kind == EntryKind::Executable,
+                nonce,
+                &mut seq,
+            )?;
+            staged_files = staged_files.saturating_add(1);
+            total_bytes = total_bytes.saturating_add(bytes.len());
+            out.insert(
+                item.path.clone(),
+                PreparedWrite::Staged {
+                    abs: item.abs,
+                    staged: Staged::Temp {
+                        temp,
+                        dir_link: false,
+                        state: PathState::Normal(item.entry.clone()),
+                    },
+                    pending_sync: PendingSync::None,
                 },
-                pending_sync: PendingSync::None,
-            },
-        );
+            );
+            if staged_files >= max_files || total_bytes >= max_bytes {
+                hit_limit = true;
+                break;
+            }
+        }
     }
 
-    Ok(())
+    Ok(Some(dir_cache))
 }
 
 pub(super) fn create_prestaged_temp(

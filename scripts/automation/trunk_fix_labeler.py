@@ -69,6 +69,7 @@ WORKFLOW_REQUIRED_CHECKS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("gitleaks.yml", "Gitleaks", ("Gitleaks secret scan",)),
     ("privacy-guard.yml", "Privacy Guard", ("Privacy & hygiene guard",)),
 )
+MAIN_REQUIRED_CHECKS: tuple[str, ...] = tuple(c for _, _, checks in WORKFLOW_REQUIRED_CHECKS for c in checks)
 
 FAILURE_CONCLUSIONS: frozenset[str] = frozenset(
     {"failure", "timed_out", "action_required", "startup_failure", "stale"}
@@ -142,7 +143,7 @@ class MainStatus:
     @property
     def failing_checks(self) -> list[str]:
         return [
-            name for name in EXPECTED_REQUIRED_CHECKS
+            name for name in MAIN_REQUIRED_CHECKS
             if name in self.checks and self.checks[name].is_failure
         ]
 
@@ -150,7 +151,7 @@ class MainStatus:
     def all_green(self) -> bool:
         return all(
             name in self.checks and self.checks[name].is_success
-            for name in EXPECTED_REQUIRED_CHECKS
+            for name in MAIN_REQUIRED_CHECKS
         )
 
     @property
@@ -365,15 +366,23 @@ def inspect_main_status(client: GitHubClient, *, branch: str = DEFAULT_BRANCH) -
     return MainStatus(branch=branch, checks=checks)
 
 
-def is_mergify_pr(pr: dict[str, Any]) -> bool:
-    """Return True if a PR is authored by Mergify or uses a Mergify merge-queue branch."""
+def is_same_repo_pr(pr: dict[str, Any], *, repo: str | None = None) -> bool:
+    """Return True iff the PR head repository matches the target repository."""
+    base_repo = (pr.get("base") or {}).get("repo") if isinstance(pr.get("base"), dict) else None
+    expected = (repo or (base_repo.get("full_name") if isinstance(base_repo, dict) else "") or "").strip().lower()
+    head_repo = (pr.get("head") or {}).get("repo") if isinstance(pr.get("head"), dict) else None
+    head_full = str(head_repo.get("full_name") or "").strip().lower() if isinstance(head_repo, dict) else ""
+    return bool(expected and head_full) and head_full == expected
+
+
+def is_mergify_pr(pr: dict[str, Any], *, repo: str | None = None) -> bool:
+    """Return True if a PR is authored by Mergify or uses a same-repo Mergify merge-queue branch."""
     user = pr.get("user")
-    login = str(user.get("login") or "").strip().lower() if isinstance(user, dict) else ""
-    if login in MERGIFY_LOGINS:
+    if isinstance(user, dict) and str(user.get("login") or "").strip().lower() in MERGIFY_LOGINS:
         return True
     head = pr.get("head")
     head_ref = str(head.get("ref") or "").strip() if isinstance(head, dict) else ""
-    return head_ref.startswith(MERGIFY_BRANCH_PREFIX)
+    return head_ref.startswith(MERGIFY_BRANCH_PREFIX) and is_same_repo_pr(pr, repo=repo)
 
 
 def pr_label_names(pr: dict[str, Any]) -> set[str]:
@@ -637,11 +646,11 @@ def reconcile_trunk_fix_labels(
             _record(pr, "skipped", "draft PR")
             continue
         if has_label(pr, HOLD_LABEL):
-            _record(pr, "skipped", f"carries {HOLD_LABEL} label")
-            continue
-        if is_mergify_pr(pr):
-            _record(pr, "skipped", "app/mergify batch PR")
-            continue
+            _record(pr, "skipped", f"carries {HOLD_LABEL} label"); continue
+        if not is_same_repo_pr(pr, repo=client.repo):
+            _record(pr, "skipped", "cross-repository fork PR"); continue
+        if is_mergify_pr(pr, repo=client.repo):
+            _record(pr, "skipped", "app/mergify batch PR"); continue
 
         head = pr.get("head")
         head_sha = str(head.get("sha") or "") if isinstance(head, dict) else ""
@@ -703,7 +712,7 @@ def format_step_summary(result: ReconcileResult) -> str:
         failing = ", ".join(f"`{name}`" for name in result.main_status.failing_checks)
         lines.append(f"- **Failing required checks:** {failing}")
     lines.extend(["", "### Required checks on `main`", "", "| Check | Workflow | Conclusion | Run |", "| --- | --- | --- | --- |"])
-    for check_name in EXPECTED_REQUIRED_CHECKS:
+    for check_name in MAIN_REQUIRED_CHECKS:
         status = result.main_status.checks.get(check_name)
         if status is None:
             lines.append(f"| `{check_name}` | - | `unknown` | - |")

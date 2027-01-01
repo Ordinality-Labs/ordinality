@@ -7,7 +7,6 @@
 //! - Never includes authorization headers or tokens in error messages.
 
 use std::fmt::Write as _;
-use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
@@ -18,8 +17,18 @@ use rustls::{ClientConnection, StreamOwned};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::forge::auth::ForgeAuth;
+use crate::forge::http_paginate::resolve_relative_url;
+use crate::forge::http_proxy::{establish_connect_tunnel, resolve_proxy_for, ProxyConfig};
+use crate::forge::http_retry::retry_delay_for;
+use crate::forge::http_tls::cached_tls_config;
+use crate::forge::http_wire::{read_response, summarize_error_body, write_request};
 use crate::forge::parse_forge_json;
 
+pub(crate) use super::http_paginate::{
+    fetch_paginated_dc_values, fetch_paginated_json_next_values, fetch_paginated_link_array,
+    fetch_paginated_link_field, parse_link_next, parse_next_page_header, set_query_param,
+    MAX_LIST_LIMIT, MAX_PAGINATION_PAGES,
+};
 pub(crate) use super::http_util::{git_checkout_head_branch, json_escape, url_encode, JsonExt};
 
 /// Optional environment variable overriding the forge API base URL (e.g. for mock servers).
@@ -27,9 +36,7 @@ pub(crate) const FORGE_API_BASE_ENV: &str = "ORD_FORGE_API_BASE";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_HEADER_BYTES: usize = 32 * 1024;
-const MAX_CHUNK_LINE_BYTES: usize = 1024;
-const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_REDIRECTS: usize = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HttpResponse {
@@ -39,6 +46,13 @@ pub(crate) struct HttpResponse {
 }
 
 impl HttpResponse {
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
     pub(crate) fn is_success(&self) -> bool {
         (200..300).contains(&self.status)
     }
@@ -188,70 +202,56 @@ impl ForgeHttpClient {
         accept: Option<&str>,
         extra_headers: &[(&str, &str)],
     ) -> Result<HttpResponse, CliError> {
-        let parsed = ParsedUrl::parse(url)?;
-        let accept_val = accept.unwrap_or("application/json");
-        let mut req = format!(
-            "{method} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: ordinality-ord/0.1\r\nAccept: {accept_val}\r\nConnection: close\r\n",
-            parsed.path_and_query, parsed.host_header
-        );
+        let mut current_url = url.to_owned();
+        let mut current_method = method;
+        let mut current_body = body;
+        let mut current_content_type = content_type;
+        let mut current_auth = auth;
+        let mut strip_sensitive = false;
+        let mut hops = 0usize;
 
-        if let Some(auth) = auth {
-            let (hdr_name, hdr_val) = auth.header();
-            if hdr_val.bytes().any(|b| b == b'\r' || b == b'\n') {
-                return Err(CliError::Forge(
-                    "forge authentication credential contains invalid control characters"
-                        .to_owned(),
-                ));
+        loop {
+            let parsed = ParsedUrl::parse(&current_url)?;
+            let resp = send_with_retry(
+                current_method,
+                &parsed,
+                current_auth,
+                current_body,
+                current_content_type,
+                accept,
+                extra_headers,
+                strip_sensitive,
+            )?;
+
+            if !is_redirect_status(resp.status) {
+                return Ok(resp);
             }
-            req.push_str(hdr_name);
-            req.push_str(": ");
-            req.push_str(&hdr_val);
-            req.push_str("\r\n");
-        }
-
-        for (name, val) in extra_headers {
-            if name.bytes().any(|b| b == b'\r' || b == b'\n' || b == b':')
-                || val.bytes().any(|b| b == b'\r' || b == b'\n')
-            {
-                return Err(CliError::Forge(
-                    "HTTP header contains invalid control characters".to_owned(),
-                ));
+            if hops >= MAX_REDIRECTS {
+                return Err(CliError::Forge(format!(
+                    "HTTP redirect limit exceeded (max {MAX_REDIRECTS} hops)"
+                )));
             }
-            req.push_str(name);
-            req.push_str(": ");
-            req.push_str(val);
-            req.push_str("\r\n");
-        }
-
-        if let Some(payload) = body {
-            let ct = content_type.unwrap_or("application/json");
-            let _ = write!(
-                req,
-                "Content-Type: {ct}\r\nContent-Length: {}\r\n",
-                payload.len()
-            );
-        } else if matches!(method, "POST" | "PUT" | "PATCH") {
-            req.push_str("Content-Length: 0\r\n");
-        }
-        req.push_str("\r\n");
-
-        let mut tcp = connect_tcp(&parsed.host, parsed.port)?;
-        if parsed.is_https {
-            let tls_config = cached_tls_config()?;
-            let server_name = ServerName::try_from(parsed.host.clone()).map_err(|_| {
+            let location = resp.header("location").ok_or_else(|| {
                 CliError::Forge(format!(
-                    "invalid TLS server name '{}'",
-                    escape(parsed.host.as_bytes())
+                    "HTTP {} redirect missing Location header",
+                    resp.status
                 ))
             })?;
-            let conn = ClientConnection::new(tls_config, server_name)
-                .map_err(|e| CliError::Forge(format!("TLS handshake init failed: {e}")))?;
-            let mut stream = StreamOwned::new(conn, tcp);
-            write_request(&mut stream, req.as_bytes(), body.map(str::as_bytes))?;
-            read_response(&mut stream, &parsed.host)
-        } else {
-            write_request(&mut tcp, req.as_bytes(), body.map(str::as_bytes))?;
-            read_response(&mut tcp, &parsed.host)
+            let (next_url, same_origin) = resolve_and_validate_redirect(&current_url, location)?;
+            if !same_origin {
+                current_auth = None;
+                strip_sensitive = true;
+            }
+            if resp.status == 303
+                && !current_method.eq_ignore_ascii_case("GET")
+                && !current_method.eq_ignore_ascii_case("HEAD")
+            {
+                current_method = "GET";
+                current_body = None;
+                current_content_type = None;
+            }
+            current_url = next_url;
+            hops = hops.saturating_add(1);
         }
     }
 
@@ -398,6 +398,202 @@ impl ForgeHttpClient {
     }
 }
 
+fn is_redirect_status(status: u16) -> bool {
+    matches!(status, 301 | 302 | 303 | 307 | 308)
+}
+
+/// Resolves `location` against `current_url`, refuses HTTPS -> HTTP downgrades,
+/// and returns `(resolved_url, is_same_origin)`.
+pub(crate) fn resolve_and_validate_redirect(
+    current_url: &str,
+    location: &str,
+) -> Result<(String, bool), CliError> {
+    let current = ParsedUrl::parse(current_url)?;
+    let next_url = resolve_relative_url(current_url, location)?;
+    let next = ParsedUrl::parse(&next_url)?;
+    if current.is_https && !next.is_https {
+        return Err(CliError::Forge(
+            "refusing HTTPS to HTTP redirect downgrade".to_owned(),
+        ));
+    }
+    Ok((next_url, is_same_origin(&current, &next)))
+}
+
+fn is_same_origin(a: &ParsedUrl, b: &ParsedUrl) -> bool {
+    a.is_https == b.is_https && a.host.eq_ignore_ascii_case(&b.host) && a.port == b.port
+}
+
+fn is_sensitive_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("authorization") || name.eq_ignore_ascii_case("private-token")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn send_with_retry(
+    method: &str,
+    parsed: &ParsedUrl,
+    auth: Option<&ForgeAuth>,
+    body: Option<&str>,
+    content_type: Option<&str>,
+    accept: Option<&str>,
+    extra_headers: &[(&str, &str)],
+    strip_sensitive: bool,
+) -> Result<HttpResponse, CliError> {
+    let mut attempt = 0usize;
+    loop {
+        let resp = send_once(
+            method,
+            parsed,
+            auth,
+            body,
+            content_type,
+            accept,
+            extra_headers,
+            strip_sensitive,
+        )?;
+        if let Some(delay) = retry_delay_for(method, &resp, attempt) {
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
+            }
+            attempt = attempt.saturating_add(1);
+            continue;
+        }
+        return Ok(resp);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn send_once(
+    method: &str,
+    parsed: &ParsedUrl,
+    auth: Option<&ForgeAuth>,
+    body: Option<&str>,
+    content_type: Option<&str>,
+    accept: Option<&str>,
+    extra_headers: &[(&str, &str)],
+    strip_sensitive: bool,
+) -> Result<HttpResponse, CliError> {
+    let proxy = resolve_proxy_for(parsed.is_https, &parsed.host, parsed.port)?;
+    let use_http_proxy_form = !parsed.is_https && proxy.is_some();
+    let req = format_http_request(
+        method,
+        parsed,
+        auth,
+        body,
+        content_type,
+        accept,
+        extra_headers,
+        strip_sensitive,
+        if use_http_proxy_form {
+            proxy.as_ref()
+        } else {
+            None
+        },
+    )?;
+
+    let mut tcp = match &proxy {
+        Some(p) => {
+            let mut stream = connect_tcp(&p.host, p.port)?;
+            if parsed.is_https {
+                establish_connect_tunnel(&mut stream, &parsed.host, parsed.port, p)?;
+            }
+            stream
+        }
+        None => connect_tcp(&parsed.host, parsed.port)?,
+    };
+
+    let no_body = method.eq_ignore_ascii_case("HEAD");
+    if parsed.is_https {
+        let tls_config = cached_tls_config()?;
+        let server_name = ServerName::try_from(parsed.host.clone()).map_err(|_| {
+            CliError::Forge(format!(
+                "invalid TLS server name '{}'",
+                escape(parsed.host.as_bytes())
+            ))
+        })?;
+        let conn = ClientConnection::new(tls_config, server_name)
+            .map_err(|e| CliError::Forge(format!("TLS handshake init failed: {e}")))?;
+        let mut stream = StreamOwned::new(conn, tcp);
+        write_request(&mut stream, req.as_bytes(), body.map(str::as_bytes))?;
+        read_response(&mut stream, &parsed.host, no_body)
+    } else {
+        write_request(&mut tcp, req.as_bytes(), body.map(str::as_bytes))?;
+        read_response(&mut tcp, &parsed.host, no_body)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn format_http_request(
+    method: &str,
+    parsed: &ParsedUrl,
+    auth: Option<&ForgeAuth>,
+    body: Option<&str>,
+    content_type: Option<&str>,
+    accept: Option<&str>,
+    extra_headers: &[(&str, &str)],
+    strip_sensitive: bool,
+    http_proxy: Option<&ProxyConfig>,
+) -> Result<String, CliError> {
+    let accept_val = accept.unwrap_or("application/json");
+    let target = if http_proxy.is_some() {
+        format!("http://{}{}", parsed.host_header, parsed.path_and_query)
+    } else {
+        parsed.path_and_query.clone()
+    };
+    let mut req = format!(
+        "{method} {target} HTTP/1.1\r\nHost: {}\r\nUser-Agent: ordinality-ord/0.1\r\nAccept: {accept_val}\r\nConnection: close\r\n",
+        parsed.host_header
+    );
+
+    if let Some(proxy_auth) = http_proxy.and_then(|p| p.auth.as_ref()) {
+        req.push_str("Proxy-Authorization: ");
+        req.push_str(&proxy_auth.header_value());
+        req.push_str("\r\n");
+    }
+
+    if let Some(auth) = auth {
+        let (hdr_name, hdr_val) = auth.header();
+        if hdr_val.bytes().any(|b| b == b'\r' || b == b'\n') {
+            return Err(CliError::Forge(
+                "forge authentication credential contains invalid control characters".to_owned(),
+            ));
+        }
+        req.push_str(hdr_name);
+        req.push_str(": ");
+        req.push_str(&hdr_val);
+        req.push_str("\r\n");
+    }
+
+    for (name, val) in extra_headers {
+        if strip_sensitive && is_sensitive_header(name) {
+            continue;
+        }
+        if name.bytes().any(|b| b == b'\r' || b == b'\n' || b == b':')
+            || val.bytes().any(|b| b == b'\r' || b == b'\n')
+        {
+            return Err(CliError::Forge(
+                "HTTP header contains invalid control characters".to_owned(),
+            ));
+        }
+        req.push_str(name);
+        req.push_str(": ");
+        req.push_str(val);
+        req.push_str("\r\n");
+    }
+
+    if let Some(payload) = body {
+        let ct = content_type.unwrap_or("application/json");
+        let _ = write!(
+            req,
+            "Content-Type: {ct}\r\nContent-Length: {}\r\n",
+            payload.len()
+        );
+    } else if matches!(method, "POST" | "PUT" | "PATCH") {
+        req.push_str("Content-Length: 0\r\n");
+    }
+    req.push_str("\r\n");
+    Ok(req)
+}
+
 fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, CliError> {
     let addrs: Vec<_> = (host, port)
         .to_socket_addrs()
@@ -434,276 +630,4 @@ fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, CliError> {
             .map(|e| e.to_string())
             .unwrap_or_else(|| "unknown error".to_owned())
     )))
-}
-
-fn write_request<W: Write>(
-    writer: &mut W,
-    header_bytes: &[u8],
-    body: Option<&[u8]>,
-) -> Result<(), CliError> {
-    writer
-        .write_all(header_bytes)
-        .map_err(|e| CliError::Forge(format!("HTTP write failed: {e}")))?;
-    if let Some(payload) = body {
-        writer
-            .write_all(payload)
-            .map_err(|e| CliError::Forge(format!("HTTP body write failed: {e}")))?;
-    }
-    writer
-        .flush()
-        .map_err(|e| CliError::Forge(format!("HTTP flush failed: {e}")))?;
-    Ok(())
-}
-
-fn read_response<R: Read>(reader: &mut R, host: &str) -> Result<HttpResponse, CliError> {
-    let mut raw = Vec::new();
-    let mut buf = [0u8; 4096];
-    let header_end = loop {
-        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos;
-        }
-        if raw.len() > MAX_HEADER_BYTES + 4 {
-            return Err(CliError::Forge(
-                "HTTP response headers exceeded 32 KiB".to_owned(),
-            ));
-        }
-        match reader.read(&mut buf) {
-            Ok(0) => {
-                return Err(CliError::Forge(
-                    "malformed HTTP response: missing header terminator".to_owned(),
-                ));
-            }
-            Ok(n) => {
-                if let Some(slice) = buf.get(..n) {
-                    raw.extend_from_slice(slice);
-                }
-            }
-            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) => return Err(CliError::Forge(format!("HTTP read failed: {e}"))),
-        }
-    };
-
-    let header_bytes = raw
-        .get(..header_end)
-        .ok_or_else(|| CliError::Forge("malformed HTTP headers".to_owned()))?;
-    let header_text = std::str::from_utf8(header_bytes)
-        .map_err(|_| CliError::Forge("HTTP headers are not valid UTF-8".to_owned()))?;
-    let leftover = raw.get(header_end.saturating_add(4)..).unwrap_or(&[]);
-
-    let mut lines = header_text.split("\r\n");
-    let status_line = lines
-        .next()
-        .ok_or_else(|| CliError::Forge("empty HTTP response".to_owned()))?;
-    let status = parse_status_code(status_line)?;
-
-    let mut headers = Vec::new();
-    let mut is_chunked = false;
-    let mut content_length: Option<usize> = None;
-    for line in lines {
-        if let Some((name, val)) = line.split_once(':') {
-            let key = name.trim().to_ascii_lowercase();
-            let value = val.trim().to_owned();
-            if key == "transfer-encoding" && value.to_ascii_lowercase().contains("chunked") {
-                is_chunked = true;
-            } else if key == "content-length" {
-                content_length = value.parse::<usize>().ok();
-            }
-            headers.push((key, value));
-        }
-    }
-
-    let body_bytes = if status == 204 || status == 304 {
-        Vec::new()
-    } else if is_chunked {
-        read_chunked(reader, leftover)?
-    } else if let Some(len) = content_length {
-        if len > MAX_BODY_BYTES {
-            return Err(CliError::Forge(format!(
-                "HTTP response from '{}' exceeded {MAX_BODY_BYTES} bytes",
-                escape(host.as_bytes())
-            )));
-        }
-        let mut body = Vec::with_capacity(len);
-        if let Some(slice) = leftover.get(..leftover.len().min(len)) {
-            body.extend_from_slice(slice);
-        }
-        while body.len() < len {
-            let want = len.saturating_sub(body.len()).min(buf.len());
-            let Some(dest) = buf.get_mut(..want) else {
-                break;
-            };
-            match reader.read(dest) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if let Some(slice) = buf.get(..n) {
-                        body.extend_from_slice(slice);
-                    }
-                }
-                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                Err(e) if e.kind() == ErrorKind::UnexpectedEof => break,
-                Err(e) => return Err(CliError::Forge(format!("HTTP read failed: {e}"))),
-            }
-        }
-        body
-    } else {
-        let mut body = leftover.to_vec();
-        let cap = (MAX_BODY_BYTES.saturating_sub(body.len())).saturating_add(1) as u64;
-        match Read::take(reader, cap).read_to_end(&mut body) {
-            Ok(_) => {}
-            Err(e) if e.kind() == ErrorKind::UnexpectedEof && !body.is_empty() => {}
-            Err(e) => return Err(CliError::Forge(format!("HTTP read failed: {e}"))),
-        }
-        if body.len() > MAX_BODY_BYTES {
-            return Err(CliError::Forge(format!(
-                "HTTP response from '{}' exceeded {MAX_BODY_BYTES} bytes",
-                escape(host.as_bytes())
-            )));
-        }
-        body
-    };
-
-    let body = String::from_utf8_lossy(&body_bytes).into_owned();
-    Ok(HttpResponse {
-        status,
-        headers,
-        body,
-    })
-}
-
-fn parse_status_code(status_line: &str) -> Result<u16, CliError> {
-    let mut parts = status_line.split_whitespace();
-    let version = parts
-        .next()
-        .ok_or_else(|| CliError::Forge("missing HTTP version".to_owned()))?;
-    if !version.starts_with("HTTP/1.") {
-        return Err(CliError::Forge(format!(
-            "unsupported HTTP version '{}'",
-            escape(version.as_bytes())
-        )));
-    }
-    let code_str = parts
-        .next()
-        .ok_or_else(|| CliError::Forge("missing HTTP status code".to_owned()))?;
-    code_str
-        .parse::<u16>()
-        .map_err(|_| CliError::Forge("invalid HTTP status code".to_owned()))
-}
-
-fn read_chunked<R: Read>(reader: &mut R, initial: &[u8]) -> Result<Vec<u8>, CliError> {
-    let mut pos = 0usize;
-    let mut out = Vec::new();
-    let read_byte = |reader: &mut R, pos: &mut usize| -> Result<Option<u8>, CliError> {
-        if let Some(&b) = initial.get(*pos) {
-            *pos = pos.saturating_add(1);
-            return Ok(Some(b));
-        }
-        let mut single = [0u8; 1];
-        loop {
-            match reader.read(&mut single) {
-                Ok(0) => return Ok(None),
-                Ok(_) => return Ok(Some(single[0])),
-                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Ok(None),
-                Err(e) => return Err(CliError::Forge(format!("HTTP read failed: {e}"))),
-            }
-        }
-    };
-
-    loop {
-        let mut line = Vec::new();
-        loop {
-            let Some(b) = read_byte(reader, &mut pos)? else {
-                return Err(CliError::Forge(
-                    "truncated chunked HTTP response".to_owned(),
-                ));
-            };
-            line.push(b);
-            if line.ends_with(b"\r\n") {
-                line.truncate(line.len().saturating_sub(2));
-                break;
-            }
-            if line.len() > MAX_CHUNK_LINE_BYTES {
-                return Err(CliError::Forge("malformed chunked HTTP body".to_owned()));
-            }
-        }
-        let size_str = std::str::from_utf8(&line)
-            .map_err(|_| CliError::Forge("invalid HTTP chunk size".to_owned()))?;
-        let hex = size_str.split(';').next().unwrap_or("").trim();
-        let chunk_len = usize::from_str_radix(hex, 16)
-            .map_err(|_| CliError::Forge("invalid HTTP chunk size".to_owned()))?;
-        if chunk_len == 0 {
-            break;
-        }
-        if out.len().saturating_add(chunk_len) > MAX_BODY_BYTES {
-            return Err(CliError::Forge(
-                "chunked HTTP response exceeded size limit".to_owned(),
-            ));
-        }
-        let mut remaining = chunk_len;
-        while remaining > 0 {
-            if pos < initial.len() {
-                let take = initial.len().saturating_sub(pos).min(remaining);
-                let end = pos.saturating_add(take);
-                if let Some(slice) = initial.get(pos..end) {
-                    out.extend_from_slice(slice);
-                }
-                pos = end;
-                remaining = remaining.saturating_sub(take);
-            } else {
-                let mut buf = [0u8; 8192];
-                let want = remaining.min(buf.len());
-                let Some(dest) = buf.get_mut(..want) else {
-                    break;
-                };
-                match reader.read(dest) {
-                    Ok(0) => return Err(CliError::Forge("truncated HTTP chunk".to_owned())),
-                    Ok(n) => {
-                        if let Some(slice) = buf.get(..n) {
-                            out.extend_from_slice(slice);
-                        }
-                        remaining = remaining.saturating_sub(n);
-                    }
-                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                    Err(e) => return Err(CliError::Forge(format!("HTTP read failed: {e}"))),
-                }
-            }
-        }
-        let _ = read_byte(reader, &mut pos)?;
-        let _ = read_byte(reader, &mut pos)?;
-    }
-    Ok(out)
-}
-
-use crate::forge::http_tls::cached_tls_config;
-
-fn summarize_error_body(body: &str) -> String {
-    let trimmed = body.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    if let Ok(val) = parse_forge_json(trimmed) {
-        for key in ["message", "error", "detail"] {
-            if let Some(msg) = val.get(key).and_then(JsonValue::as_str) {
-                return escape(msg.as_bytes());
-            }
-            if let Some(msg) = val
-                .get(key)
-                .and_then(|v| v.get("message"))
-                .and_then(JsonValue::as_str)
-            {
-                return escape(msg.as_bytes());
-            }
-        }
-        if let Some(first) = val
-            .get("errors")
-            .and_then(JsonValue::as_array)
-            .and_then(|arr| arr.first())
-            .and_then(|e| e.get("message"))
-            .and_then(JsonValue::as_str)
-        {
-            return escape(first.as_bytes());
-        }
-    }
-    let truncated: String = trimmed.chars().take(240).collect();
-    escape(truncated.as_bytes())
 }

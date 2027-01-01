@@ -97,8 +97,6 @@ CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "op restore": "Low-level operation-log state restore; superseded by ord undo/redo in prototype.",
     "pr close": "PR close mutation; emitted dynamically via action template in PR workbench preview.",
     "pr reopen": "Reopen closed PR; emitted dynamically via action template in PR workbench preview.",
-    "proof protect": "Low-level proof policy protection helper; terminal-first utility.",
-    "proof warrant": "Standalone agent warrant inspection; reflected via Agent Guardrails.",
     "rehearse package": "Offline rehearsal archive packaging; terminal-first export utility.",
     "shelve apply": "Named shelf apply alias; superseded by ord stash apply in Working Copy workbench preview.",
     "shelve drop": "Named shelf deletion; handled dynamically via prefix in Working Copy workbench preview.",

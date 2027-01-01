@@ -1,10 +1,30 @@
-//! Git ref helpers for `ord pr sync`.
+//! Git ref helpers for `ord pr sync` and `ord pr merge --stack`.
 
 use std::ffi::OsStr;
 
 use pqvcs_cli_git::git::remotes::current_attached_branch;
 
+use crate::error::CliError;
 use crate::git::binary::Git;
+
+/// Fetches `remote/trunk` with `--prune` and fast-forwards the local `trunk` ref when safe.
+/// Must be called without holding an Ordinality repository lock.
+pub(in crate::commands::pr) fn fetch_remote_trunk(
+    git: &Git,
+    remote: &str,
+    trunk: &str,
+) -> Result<Vec<String>, CliError> {
+    let fetch_args = [
+        OsStr::new("fetch"),
+        OsStr::new("--prune"),
+        OsStr::new(remote),
+        OsStr::new(trunk),
+    ];
+    let _ = git.run(&fetch_args, b"")?;
+    Ok(fast_forward_local_trunk(git, remote, trunk)
+        .into_iter()
+        .collect())
+}
 
 pub(super) fn fast_forward_local_trunk(git: &Git, remote: &str, trunk: &str) -> Option<String> {
     let remote_ref = format!("refs/remotes/{remote}/{trunk}");

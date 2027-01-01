@@ -45,6 +45,20 @@ pub(crate) fn agent_git_prefix_args(name: &str, extra_envs: &[&str]) -> Vec<OsSt
     args
 }
 
+pub(crate) fn agent_git_in_process_args(
+    name: &str,
+    command: Vec<OsString>,
+    extra_envs: &[&str],
+) -> pqvcs_cli::commands::agent::AgentArgs {
+    let mut args = pqvcs_cli::commands::agent::AgentArgs::for_command(command);
+    args.name = Some(name.to_owned());
+    args.hours = Some(1);
+    #[cfg(windows)]
+    args.disable_sandbox();
+    args.allow_env = agent_git_allow_env(extra_envs);
+    args
+}
+
 pub(crate) fn agent_git_helper_command(
     ord: &pqvcs_cli_test_support::OrdHarness,
     name: &str,

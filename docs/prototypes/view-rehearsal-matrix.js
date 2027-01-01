@@ -186,7 +186,7 @@
         if (active.length < 2) {
           tableEl.innerHTML =
             tableCaption +
-            '<tbody><tr><td style="padding: 20px;" class="text-muted">Select at least two ready candidates to rehearse pairwise merges.</td></tr></tbody>';
+            '<tbody><tr><td class="text-muted p-5">Select at least two ready candidates to rehearse pairwise merges.</td></tr></tbody>';
         } else {
           var headRow =
             '<thead><tr><th scope="col">Pair</th>' +
@@ -303,10 +303,10 @@
             ' line ' +
             escapeHtml(c0.line) +
             ', open in Conflict Resolver">' +
-            '<span class="mono" style="font-size: 12px; font-weight: 600;">' +
+            '<span class="mono text-xs font-semibold">' +
             escapeHtml(c0.path) +
             '</span> ' +
-            '<span class="mono text-muted" style="font-size: var(--text-xs);">line ' +
+            '<span class="mono text-muted text-xs">line ' +
             escapeHtml(c0.line) +
             ' \u2192</span>' +
             '</button>' +
@@ -338,7 +338,7 @@
                   '" aria-label="' +
                   escapeHtml(p) +
                   ' clean, inspect in Conflict Resolver">' +
-                  '<span class="mono" style="font-size: 12px;">' +
+                  '<span class="mono text-xs">' +
                   escapeHtml(p) +
                   '</span> <span class="badge badge-ok">clean \u2192</span></button>'
                 );

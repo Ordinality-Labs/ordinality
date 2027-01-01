@@ -597,8 +597,8 @@ mod git_tests {
         let oplog_path = f.repo.dir().join("oplog");
         let ckpt_before = std::fs::read(&ckpt_path).unwrap();
         assert!(
-            ckpt_before.starts_with(b"ORDIDX\x00\x05"),
-            "expected v5 opindex.cache magic"
+            ckpt_before.starts_with(b"ORDIDX\x00\x06"),
+            "expected v6 opindex.cache magic"
         );
 
         // Corrupt bytes inside frame 1 while keeping the final frame intact.
@@ -651,11 +651,11 @@ mod git_tests {
         let _ = snapshot(&mut f, ChangeId([52; 16]), b"snap-1");
 
         let ckpt_path = f.repo.dir().join("opindex.cache");
-        for legacy_version in [1u8, 2u8, 3u8, 4u8] {
+        for legacy_version in [1u8, 2u8, 3u8, 4u8, 5u8] {
             let mut legacy_ckpt = std::fs::read(&ckpt_path).unwrap();
             assert!(
-                legacy_ckpt.starts_with(b"ORDIDX\x00\x05"),
-                "expected v5 opindex.cache before downgrading to v{legacy_version}"
+                legacy_ckpt.starts_with(b"ORDIDX\x00\x06"),
+                "expected v6 opindex.cache before downgrading to v{legacy_version}"
             );
             legacy_ckpt[7] = legacy_version;
             std::fs::write(&ckpt_path, &legacy_ckpt).unwrap();
@@ -669,13 +669,13 @@ mod git_tests {
                 "open_read_only must not rewrite legacy v{legacy_version} opindex.cache"
             );
 
-            // Write open falls back to byte 0 once and rewrites the v5 cache format.
+            // Write open falls back to byte 0 once and rewrites the v6 cache format.
             let (rw, _) = OpIndex::open(&f.repo).unwrap();
             assert_eq!(rw.ops().len(), 2);
             let rewritten = std::fs::read(&ckpt_path).unwrap();
             assert!(
-                rewritten.starts_with(b"ORDIDX\x00\x05"),
-                "expected write open to rewrite v5 opindex.cache after v{legacy_version} fallback"
+                rewritten.starts_with(b"ORDIDX\x00\x06"),
+                "expected write open to rewrite v6 opindex.cache after v{legacy_version} fallback"
             );
         }
     }
@@ -723,7 +723,7 @@ mod git_tests {
 
         let ckpt_path = f.repo.dir().join("opindex.cache");
         let incremental_ckpt = std::fs::read(&ckpt_path).unwrap();
-        assert!(incremental_ckpt.starts_with(b"ORDIDX\x00\x05"));
+        assert!(incremental_ckpt.starts_with(b"ORDIDX\x00\x06"));
         let alg = f.repo.config().hash;
         let digest_start = 8 + 16 + 1 + 8;
         let digest_end = digest_start + alg.len();
@@ -735,7 +735,7 @@ mod git_tests {
         let (replayed, _) = OpIndex::open(&f.repo).unwrap();
         assert_eq!(replayed.ops().len(), 5);
         let replayed_ckpt = std::fs::read(&ckpt_path).unwrap();
-        assert!(replayed_ckpt.starts_with(b"ORDIDX\x00\x05"));
+        assert!(replayed_ckpt.starts_with(b"ORDIDX\x00\x06"));
         let replayed_offset = u64::from_le_bytes(replayed_ckpt[25..33].try_into().unwrap());
         let replayed_digest = replayed_ckpt[digest_start..digest_end].to_vec();
 
@@ -768,7 +768,7 @@ mod git_tests {
 
         let ckpt_path = f.repo.dir().join("opindex.cache");
         let before = std::fs::read(&ckpt_path).unwrap();
-        assert!(before.starts_with(b"ORDIDX\x00\x05"));
+        assert!(before.starts_with(b"ORDIDX\x00\x06"));
 
         // Sleep past the sub-second Unix racy-stat margin (10 ms).
         std::thread::sleep(std::time::Duration::from_millis(25));
@@ -786,7 +786,7 @@ mod git_tests {
         // `settled_prefix_*` while preserving `oplog_offset` and `chain_digest`.
         idx.settle_checkpoint_if_needed(&f.repo);
         let after = std::fs::read(&ckpt_path).unwrap();
-        assert!(after.starts_with(b"ORDIDX\x00\x05"));
+        assert!(after.starts_with(b"ORDIDX\x00\x06"));
         let alg = f.repo.config().hash;
         let digest_end = 8 + 16 + 1 + 8 + alg.len();
         assert_eq!(after[..digest_end], before[..digest_end]);
@@ -830,7 +830,7 @@ mod git_tests {
         let ckpt_path = f.repo.dir().join("opindex.cache");
         let oplog_path = f.repo.dir().join("oplog");
         let mut ckpt = std::fs::read(&ckpt_path).unwrap();
-        assert!(ckpt.starts_with(b"ORDIDX\x00\x05"));
+        assert!(ckpt.starts_with(b"ORDIDX\x00\x06"));
 
         // Replace `chain_digest` with a sentinel and mark `written_ns` settled
         // while keeping the `.ord/oplog` provenance stamp intact.

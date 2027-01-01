@@ -106,6 +106,26 @@ pub(in crate::wc::checkout) fn note_staged_file_fstat() {
 #[inline]
 pub(in crate::wc::checkout) fn note_staged_file_fstat() {}
 
+#[cfg(all(test, unix))]
+#[inline]
+pub(in crate::wc::checkout) fn note_unix_set_record_captured_hit() {
+    checkout_probe::note_unix_set_record_captured_hit();
+}
+
+#[cfg(all(not(test), unix))]
+#[inline]
+pub(in crate::wc::checkout) fn note_unix_set_record_captured_hit() {}
+
+#[cfg(all(test, unix))]
+#[inline]
+pub(in crate::wc::checkout) fn note_unix_set_record_stat() {
+    checkout_probe::note_unix_set_record_stat();
+}
+
+#[cfg(all(not(test), unix))]
+#[inline]
+pub(in crate::wc::checkout) fn note_unix_set_record_stat() {}
+
 #[cfg(all(test, windows))]
 #[inline]
 pub(in crate::wc::checkout) fn note_windows_set_record_captured_hit() {

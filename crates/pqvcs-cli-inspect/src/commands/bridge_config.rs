@@ -9,6 +9,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::PathBuf;
 
+use pqvcs_cli_git::{BridgeContext, BridgeContextGitExt};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitSyncRecord, ObjectFormat};
@@ -94,7 +95,21 @@ pub(crate) const fn format_name(format: ObjectFormat) -> &'static str {
 /// the expected [`BridgeConfig`] from signed `git_sync` records and read-only
 /// `.git` configuration.
 pub(crate) fn inspect_bridge_config(repo: &Repo, idx: Option<&OpIndex>) -> BridgeConfigInspection {
-    match colocate::read_config(repo) {
+    inspect_bridge_config_with_context(repo, idx, None)
+}
+
+/// Like [`inspect_bridge_config`], reusing and populating `bridge_ctx` when
+/// `.ord/git/config` is absent or valid so downstream checks avoid re-reading it.
+pub(crate) fn inspect_bridge_config_with_context(
+    repo: &Repo,
+    idx: Option<&OpIndex>,
+    bridge_ctx: Option<&mut BridgeContext>,
+) -> BridgeConfigInspection {
+    let read_result = match bridge_ctx {
+        Some(ctx) => ctx.bridge_config(repo),
+        None => colocate::read_config(repo),
+    };
+    match read_result {
         Ok(None) => BridgeConfigInspection::Absent,
         Ok(Some(cfg)) => BridgeConfigInspection::Valid(cfg),
         Err(err) => classify_invalid_bridge_config(repo, idx, err),

@@ -25,7 +25,7 @@ use crate::json;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::term::{format_timestamp, shortest_unique_prefixes, Style, MIN_UNIQUE_PREFIX};
-use crate::wc::tree::TreeCache;
+use crate::wc::tree::{TreeCache, TreeStatsIndex};
 
 const SECONDARY_LOCK_TIMEOUT: Duration = Duration::from_millis(250);
 const MAX_STATUS_SCANS: usize = 64;
@@ -62,6 +62,9 @@ pub(super) fn list_with_status(
     ctx: &RunContext,
 ) -> Result<(), CliError> {
     let active_by_ws = collect_active_runs_by_workspace(repo, idx)?;
+    let local_stats = TreeStatsIndex::load(repo);
+    let mut primary_tree_cache = TreeCache::new(repo.store());
+    primary_tree_cache.seed_stats_from_index(&local_stats);
     let mut rows = Vec::with_capacity(entries.len());
 
     for (scan_idx, (name, view_rev, current)) in entries.iter().enumerate() {
@@ -73,7 +76,16 @@ pub(super) fn list_with_status(
         let active_runs: Vec<String> = active_infos.iter().map(|r| r.run_id.clone()).collect();
 
         let inspection = if scan_idx < MAX_STATUS_SCANS {
-            inspect_workspace(repo, idx, name, view_rev, &change, active_infos)?
+            inspect_workspace(
+                repo,
+                idx,
+                name,
+                view_rev,
+                &change,
+                active_infos,
+                &local_stats,
+                &mut primary_tree_cache,
+            )?
         } else {
             WorkspaceInspection {
                 path: workspace_registry::read_workspace_root(repo.dir(), name)
@@ -83,7 +95,7 @@ pub(super) fn list_with_status(
                 unavailable_reason: Some("status scan limit reached".to_owned()),
                 dirty_count: 0,
                 out_of_scope_count: 0,
-                has_conflict: TreeCache::new(repo.store()).has_conflict(&change.tree)?,
+                has_conflict: primary_tree_cache.has_conflict(&change.tree)?,
                 stale: false,
             }
         };
@@ -259,6 +271,7 @@ struct WorkspaceInspection {
     stale: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn inspect_workspace(
     primary_repo: &Repo,
     idx: &OpIndex,
@@ -266,6 +279,8 @@ fn inspect_workspace(
     view_rev: &ObjectId,
     change: &Change,
     active_runs: &[ActiveRunInfo],
+    local_stats: &TreeStatsIndex,
+    primary_tree_cache: &mut TreeCache<'_>,
 ) -> Result<WorkspaceInspection, CliError> {
     let (path, opened_repo) = if name == primary_repo.workspace_name() {
         (Some(primary_repo.root().to_path_buf()), None)
@@ -274,7 +289,7 @@ fn inspect_workspace(
             Ok(Some(root)) => root,
             Ok(None) => {
                 return unavailable_inspection(
-                    primary_repo,
+                    primary_tree_cache,
                     None,
                     change,
                     format!("workspace '{name}' root is not registered"),
@@ -282,7 +297,7 @@ fn inspect_workspace(
             }
             Err(err) => {
                 return unavailable_inspection(
-                    primary_repo,
+                    primary_tree_cache,
                     None,
                     change,
                     format!("workspace '{name}' registry error: {err}"),
@@ -294,7 +309,7 @@ fn inspect_workspace(
                 "workspace root '{}' does not exist or is not a directory",
                 root.display()
             );
-            return unavailable_inspection(primary_repo, Some(root), change, reason);
+            return unavailable_inspection(primary_tree_cache, Some(root), change, reason);
         }
         match Repo::open_with_options(
             &root,
@@ -308,13 +323,13 @@ fn inspect_workspace(
                         "workspace root '{}' points to a different repository",
                         root.display()
                     );
-                    return unavailable_inspection(primary_repo, Some(root), change, reason);
+                    return unavailable_inspection(primary_tree_cache, Some(root), change, reason);
                 }
                 (Some(root), Some(ws_repo))
             }
             Err(err) => {
                 let reason = format!("cannot open workspace '{name}': {err}");
-                return unavailable_inspection(primary_repo, Some(root), change, reason);
+                return unavailable_inspection(primary_tree_cache, Some(root), change, reason);
             }
         }
     };
@@ -335,7 +350,7 @@ fn inspect_workspace(
         Ok(scan) => scan,
         Err(err) => {
             return unavailable_inspection(
-                primary_repo,
+                primary_tree_cache,
                 path,
                 change,
                 format!("failed to scan workspace: {err}"),
@@ -343,22 +358,25 @@ fn inspect_workspace(
         }
     };
 
-    let live_tree = if let Some((ref new_view, _)) = scan.changed {
-        let wc_id = target_repo.workspace_working_copy(new_view)?;
-        Change::decode(&overlay.get(wc_id)?)
-            .map_err(KernelError::from)?
-            .tree
-    } else {
-        change.tree.clone()
-    };
-
-    let mut tree_cache = TreeCache::new(&overlay);
-    let mut dirty_entries = BTreeMap::new();
-    tree_cache.diff_entries_into(&change.tree, &live_tree, &mut |p, e| {
-        dirty_entries.insert(p, e);
-    })?;
+    let (live_tree, dirty_entries, has_conflict, mut overlay_cache) =
+        if let Some((ref new_view, _)) = scan.changed {
+            let wc_id = target_repo.workspace_working_copy(new_view)?;
+            let live_tree = Change::decode(&overlay.get(wc_id)?)
+                .map_err(KernelError::from)?
+                .tree;
+            let mut tree_cache = TreeCache::new(&overlay);
+            tree_cache.seed_stats_from_index(local_stats);
+            let mut dirty_entries = BTreeMap::new();
+            tree_cache.diff_entries_into(&change.tree, &live_tree, &mut |p, e| {
+                dirty_entries.insert(p, e);
+            })?;
+            let has_conflict = tree_cache.has_conflict(&live_tree)?;
+            (live_tree, dirty_entries, has_conflict, Some(tree_cache))
+        } else {
+            let has_conflict = primary_tree_cache.has_conflict(&change.tree)?;
+            (change.tree.clone(), BTreeMap::new(), has_conflict, None)
+        };
     let dirty_count = u64::try_from(dirty_entries.len()).unwrap_or(u64::MAX);
-    let has_conflict = tree_cache.has_conflict(&live_tree)?;
 
     let mut out_of_scope_paths: BTreeSet<Vec<u8>> = BTreeSet::new();
     for run in active_runs {
@@ -376,10 +394,19 @@ fn inspect_workspace(
             if let Ok(before_change_bytes) = overlay.get(before_wc)
                 && let Ok(before_change) = Change::decode(&before_change_bytes)
             {
-                let _ =
-                    tree_cache.diff_entries_into(&before_change.tree, &live_tree, &mut |p, _| {
+                if let Some(c) = overlay_cache.as_mut() {
+                    let _ = c.diff_entries_into(&before_change.tree, &live_tree, &mut |p, _| {
                         run_paths.insert(p);
                     });
+                } else {
+                    let _ = primary_tree_cache.diff_entries_into(
+                        &before_change.tree,
+                        &live_tree,
+                        &mut |p, _| {
+                            run_paths.insert(p);
+                        },
+                    );
+                }
             }
         }
         let check_list: Vec<Vec<u8>> = run_paths.into_iter().collect();
@@ -406,12 +433,12 @@ fn inspect_workspace(
 }
 
 fn unavailable_inspection(
-    primary_repo: &Repo,
+    primary_tree_cache: &mut TreeCache<'_>,
     path: Option<PathBuf>,
     change: &Change,
     reason: String,
 ) -> Result<WorkspaceInspection, CliError> {
-    let has_conflict = TreeCache::new(primary_repo.store()).has_conflict(&change.tree)?;
+    let has_conflict = primary_tree_cache.has_conflict(&change.tree)?;
     Ok(WorkspaceInspection {
         path,
         available: false,

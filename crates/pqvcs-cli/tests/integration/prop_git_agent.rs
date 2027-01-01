@@ -14,7 +14,6 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::LazyLock;
 
-use pqvcs_cli::commands::agent::AgentArgs;
 use pqvcs_cli::commands::status::StatusArgs;
 use pqvcs_cli::commands::undo::UndoArgs;
 use pqvcs_cli::commands::RunContext;
@@ -439,10 +438,8 @@ fn run_agent_case(ord: &OrdHarness, plan: &Path) {
     ] {
         command.push(OsString::from(arg));
     }
-    let mut args = AgentArgs::for_command(command);
-    args.name = Some("prop14".to_owned());
-    args.hours = Some(1);
-    args.allow_env = crate::git_common::agent_git_allow_env(&["ORD_PROP14_PLAN"]);
+    let args =
+        crate::git_common::agent_git_in_process_args("prop14", command, &["ORD_PROP14_PLAN"]);
     let status = run_agent_in_process(ord, &args, |env| {
         env.set("ORD_PROP14_PLAN", plan);
     })

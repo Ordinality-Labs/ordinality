@@ -269,7 +269,7 @@ pub fn store_file_reader_with_prefix<R: io::Read>(
     let threshold = usize::try_from(CHUNK_THRESHOLD)
         .map_err(|_| KernelError::InvalidParams("chunk threshold exceeds usize"))?;
     let config = CdcConfig::from_params(params)?;
-    let mut cdc = ReaderCdc::with_prefix_and_min_buffer(reader, config, prefix, threshold);
+    let mut cdc = ReaderCdc::with_pooled_prefix_and_min_buffer(reader, config, prefix, threshold);
     cdc.fill_at_least(threshold)?;
     if cdc.buffered_len() < threshold {
         let content = cdc.buffered_slice();
