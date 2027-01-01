@@ -956,7 +956,7 @@ pub(crate) mod snapshot;
 #[cfg(test)]
 mod snapshot_reuse_tests;
 pub(crate) mod status_json;
-mod status_render;
+pub(crate) mod status_render;
 #[cfg(test)]
 mod tests;
 
