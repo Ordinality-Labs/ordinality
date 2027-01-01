@@ -415,16 +415,18 @@ class PruneTargetCacheClippyMixin:
 
         target = repo / "target"
         target.mkdir(parents=True)
-        prune_proc = self.run_script("--target", str(target), cwd=repo)
+        with mock.patch.object(mod, "sha256_file", side_effect=AssertionError("manifest write must not hash when blob_oid exists")):
+            prune_proc = self.run_script("--target", str(target), cwd=repo)
         self.assertEqual(prune_proc.returncode, 0, prune_proc.stdout + prune_proc.stderr)
 
         manifest_path = target / ".ci-source-mtimes.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         entry = manifest["files"]["crates/alpha/src/lib.rs"]
+        self.assertNotIn("sha256", entry)
         self.assertIn("blob_oid", entry)
         self.assertEqual(len(entry["blob_oid"]), 40)
         self.assertEqual(entry["size"], expected_size)
-        self.assertEqual(entry["sha256"], hashlib.sha256(tracked.read_bytes()).hexdigest())
+        self.assertEqual(entry["mtime_ns"], recorded_ns)
 
         # 1. Fast path restores mtime by (blob_oid, st_size) without calling sha256_file.
         fresh_ns = int((time.time() + 5.0) * 1_000_000_000)
@@ -447,11 +449,12 @@ class PruneTargetCacheClippyMixin:
         self.assertEqual(tracked.stat().st_mtime_ns, fresh_actual_ns)
 
         # 3. Legacy manifest lacking blob_oid/size falls back to sha256_file.
+        expected_sha256 = hashlib.sha256(tracked.read_bytes()).hexdigest()
         legacy_manifest = {
             "version": 1,
             "files": {
                 "crates/alpha/src/lib.rs": {
-                    "sha256": entry["sha256"],
+                    "sha256": expected_sha256,
                     "mtime_ns": recorded_ns,
                 }
             },
@@ -462,6 +465,47 @@ class PruneTargetCacheClippyMixin:
         self.assertEqual(restore_legacy.returncode, 0, restore_legacy.stdout + restore_legacy.stderr)
         mock_sha.assert_called_once()
         self.assertEqual(tracked.stat().st_mtime_ns, recorded_ns)
+
+    @unittest.skipUnless(shutil.which("git"), "manifest tests require git")
+    def test_restore_mtimes_skips_entries_missing_blob_identity_and_sha256(self) -> None:
+        from unittest import mock
+
+        from scripts import prune_target_cache as mod
+
+        repo = self.tmp_root / "missing-identity-repo"
+        (repo / "crates" / "alpha" / "src").mkdir(parents=True)
+        (repo / ".gitignore").write_text("/target/\n", encoding="utf-8")
+        tracked = repo / "crates" / "alpha" / "src" / "lib.rs"
+        tracked.write_text("pub fn skip_me() -> u32 { 3 }\n", encoding="utf-8")
+        self.init_git_repo(repo)
+        self.git_commit_all(repo, "initial")
+
+        target = repo / "target"
+        target.mkdir(parents=True)
+        manifest_path = target / ".ci-source-mtimes.json"
+
+        recorded_ns = 1_700_000_000_111_222_300
+        fresh_ns = int((time.time() + 5.0) * 1_000_000_000)
+        os.utime(tracked, ns=(fresh_ns, fresh_ns))
+        fresh_actual_ns = tracked.stat().st_mtime_ns
+        expected_size = tracked.stat().st_size
+
+        incomplete_entries = [
+            {"mtime_ns": recorded_ns},
+            {"blob_oid": "a" * 40, "mtime_ns": recorded_ns},
+            {"size": expected_size, "mtime_ns": recorded_ns},
+            {"blob_oid": "", "size": expected_size, "sha256": "", "mtime_ns": recorded_ns},
+        ]
+        for entry in incomplete_entries:
+            manifest_path.write_text(
+                json.dumps({"version": 1, "files": {"crates/alpha/src/lib.rs": entry}}) + "\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(mod, "sha256_file", side_effect=AssertionError("incomplete entry must not hash")):
+                proc = self.run_script("--restore-mtimes", "--target", str(target), cwd=repo)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("skipped", proc.stdout)
+            self.assertEqual(tracked.stat().st_mtime_ns, fresh_actual_ns)
 
     @unittest.skipUnless(shutil.which("git"), "manifest tests require git")
     def test_combined_restore_mtimes_and_prepare_executes_both_in_one_invocation(self) -> None:
