@@ -342,6 +342,30 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("EXIT cleanup trap" in e for e in errors), errors)
             self.assertTrue(any("cmd-json-output" in e for e in errors), errors)
             self.assertTrue(any("site/docs.html" in e and ".copy" in e for e in errors), errors)
+
+    def test_rejects_fallback_copy_inline_code_collision_and_unhardened_selector(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            try_html = site_copy / "try.html"
+            try_html.write_text(
+                try_html.read_text(encoding="utf-8")
+                .replace(' data-copy-target="macos-five-minute-demo-command"', "", 1)
+                .replace(' data-copy-target="qs-init-command"', "", 1),
+                encoding="utf-8",
+            )
+            site_js = site_copy / "site.js"
+            site_js.write_text(
+                site_js.read_text(encoding="utf-8").replace(
+                    "(block?.querySelector('code.step-code, pre > code') || block?.querySelector('code'))",
+                    "block?.querySelector('code')",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_copy_and_snippets(site_copy)
+            self.assertTrue(any("Copy macOS five-minute demo command" in e for e in errors), errors)
+            self.assertTrue(any("Copy step 1 ord init command" in e for e in errors), errors)
+            self.assertTrue(any("code.step-code, pre > code" in e for e in errors), errors)
     def test_rejects_missing_jsonld_slot_in_layout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
