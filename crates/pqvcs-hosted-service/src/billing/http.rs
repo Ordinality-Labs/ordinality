@@ -1,13 +1,15 @@
 //! Standalone HTTP/1.1 server for the isolated billing and ML-DSA-87
 //! license-signing service.
 
-use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex, PoisonError};
+use std::io::{ErrorKind, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use pqvcs_hosted_net::{
+    serve_accept_loop_with_reactor, CancellationToken, ParkedSession, WorkItem, WorkerOutcome,
+};
 use serde_json::{json, Value};
 
 use crate::license::current_time_ms;
@@ -18,21 +20,53 @@ use super::{
 };
 
 const MAX_BILLING_REQUEST_BYTES: usize = 256 * 1024;
-const MIN_HTTP_WORKERS: usize = 4;
-const MAX_HTTP_WORKERS: usize = 32;
-const WORKER_QUEUE_MULTIPLIER: usize = 4;
+const TOTAL_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const READ_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const MIN_BILLING_WORKERS: usize = 4;
+const MAX_BILLING_WORKERS: usize = 8;
+const MIN_BILLING_QUEUE_CAPACITY: usize = 16;
+const MAX_BILLING_QUEUE_CAPACITY: usize = 32;
+
+fn default_billing_worker_count() -> usize {
+    thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(MIN_BILLING_WORKERS)
+        .clamp(MIN_BILLING_WORKERS, MAX_BILLING_WORKERS)
+}
+
+fn default_billing_queue_capacity(worker_count: usize) -> usize {
+    worker_count
+        .saturating_mul(4)
+        .clamp(MIN_BILLING_QUEUE_CAPACITY, MAX_BILLING_QUEUE_CAPACITY)
+}
+
+/// Billing HTTP uses `Connection: close` and never parks idle connections.
+enum NoParkedSession {}
+
+impl ParkedSession for NoParkedSession {
+    fn tcp_stream(&self) -> &TcpStream {
+        match *self {}
+    }
+
+    fn close_clean(self) {
+        match self {}
+    }
+}
 
 /// Isolated HTTP server exposing `/v1/billing/*` endpoints.
 pub struct BillingHttpServer<S: StripeClient + 'static> {
     listener: TcpListener,
     service: Arc<BillingService<S>>,
-    allowed_origin: String,
+    allowed_origin: Arc<str>,
+    worker_count: usize,
+    queue_capacity: usize,
+    request_timeout: Duration,
 }
 
 /// Handle to a running background [`BillingHttpServer`].
 pub struct BillingHttpServerHandle {
     addr: SocketAddr,
-    stop: Arc<AtomicBool>,
+    cancel: CancellationToken,
     join: Option<JoinHandle<()>>,
 }
 
@@ -44,12 +78,7 @@ impl BillingHttpServerHandle {
 
     /// Stops the server and joins its listener and worker threads.
     pub fn shutdown(mut self) {
-        self.stop_and_join();
-    }
-
-    fn stop_and_join(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect(wake_addr(self.addr));
+        self.cancel.cancel();
         if let Some(handle) = self.join.take() {
             let _ = handle.join();
         }
@@ -58,7 +87,10 @@ impl BillingHttpServerHandle {
 
 impl Drop for BillingHttpServerHandle {
     fn drop(&mut self) {
-        self.stop_and_join();
+        self.cancel.cancel();
+        if let Some(handle) = self.join.take() {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -71,138 +103,84 @@ impl<S: StripeClient + 'static> BillingHttpServer<S> {
     ) -> Result<Self, String> {
         let listener = TcpListener::bind(bind_addr)
             .map_err(|err| format!("bind billing server on {bind_addr}: {err}"))?;
-        listener
-            .set_nonblocking(false)
-            .map_err(|err| format!("configure billing listener: {err}"))?;
+        let worker_count = default_billing_worker_count();
+        let queue_capacity = default_billing_queue_capacity(worker_count);
         Ok(Self {
             listener,
             service: Arc::new(service),
-            allowed_origin: allowed_origin.into(),
+            allowed_origin: Arc::from(allowed_origin.into()),
+            worker_count,
+            queue_capacity,
+            request_timeout: TOTAL_REQUEST_TIMEOUT,
         })
     }
 
-    /// Spawns the server on a background accept loop backed by a bounded
-    /// worker pool and returns its handle.
+    /// Configures a custom worker thread count and bounded pending-connection
+    /// queue capacity.
+    #[must_use]
+    pub fn with_worker_pool(mut self, worker_count: usize, queue_capacity: usize) -> Self {
+        self.worker_count = worker_count.max(1);
+        self.queue_capacity = queue_capacity.max(1);
+        self
+    }
+
+    /// Configures the wall-clock deadline enforced while reading a single HTTP
+    /// request.
+    #[must_use]
+    pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
+        self.request_timeout = timeout.max(Duration::from_millis(1));
+        self
+    }
+
+    /// Spawns the server on a background thread and returns its handle.
     pub fn spawn(self) -> Result<BillingHttpServerHandle, String> {
         let addr = self
             .listener
             .local_addr()
             .map_err(|err| format!("billing local_addr: {err}"))?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_flag = Arc::clone(&stop);
-        let service = self.service;
-        let allowed_origin = self.allowed_origin;
-        let listener = self.listener;
-        let pool = HttpWorkerPool::new(default_worker_count(), service, allowed_origin)?;
-        let join = thread::Builder::new()
-            .name("billing-http-accept".to_owned())
-            .spawn(move || {
-                for stream in listener.incoming() {
-                    if stop_flag.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    if let Ok(conn) = stream {
-                        if stop_flag.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        pool.dispatch(conn);
-                    }
-                }
-                pool.shutdown();
-            })
-            .map_err(|err| format!("spawn billing accept thread: {err}"))?;
+        let cancel = CancellationToken::new();
+        let worker_cancel = cancel.clone();
+        let join = thread::spawn(move || {
+            let _ = self.serve_loop(&worker_cancel);
+        });
         Ok(BillingHttpServerHandle {
             addr,
-            stop,
+            cancel,
             join: Some(join),
         })
     }
 
-    /// Runs the server in the foreground with a bounded worker pool until
-    /// process termination.
+    /// Runs the server in the foreground until process termination.
     pub fn serve_forever(self) -> Result<(), String> {
-        let pool = HttpWorkerPool::new(default_worker_count(), self.service, self.allowed_origin)?;
-        for conn in self.listener.incoming().flatten() {
-            pool.dispatch(conn);
-        }
-        pool.shutdown();
-        Ok(())
-    }
-}
-
-struct HttpWorkerPool {
-    sender: Option<mpsc::SyncSender<TcpStream>>,
-    workers: Vec<JoinHandle<()>>,
-}
-
-impl HttpWorkerPool {
-    fn new<S: StripeClient + 'static>(
-        worker_count: usize,
-        service: Arc<BillingService<S>>,
-        allowed_origin: String,
-    ) -> Result<Self, String> {
-        let count = worker_count.max(1);
-        let queue_capacity = count.saturating_mul(WORKER_QUEUE_MULTIPLIER);
-        let (tx, rx) = mpsc::sync_channel::<TcpStream>(queue_capacity);
-        let shared_rx = Arc::new(Mutex::new(rx));
-        let origin = Arc::new(allowed_origin);
-        let mut workers = Vec::with_capacity(count);
-        for idx in 0..count {
-            let rx_clone = Arc::clone(&shared_rx);
-            let svc_clone = Arc::clone(&service);
-            let origin_clone = Arc::clone(&origin);
-            let handle = thread::Builder::new()
-                .name(format!("billing-http-worker-{idx}"))
-                .spawn(move || loop {
-                    let next = {
-                        let guard = rx_clone.lock().unwrap_or_else(PoisonError::into_inner);
-                        guard.recv()
-                    };
-                    match next {
-                        Ok(mut stream) => {
-                            let _ = handle_connection(&mut stream, &svc_clone, &origin_clone);
-                        }
-                        Err(_) => break,
-                    }
-                })
-                .map_err(|err| format!("spawn billing worker thread {idx}: {err}"))?;
-            workers.push(handle);
-        }
-        Ok(Self {
-            sender: Some(tx),
-            workers,
-        })
+        let cancel = CancellationToken::new();
+        self.serve_loop(&cancel)
     }
 
-    fn dispatch(&self, stream: TcpStream) {
-        if let Some(tx) = &self.sender {
-            let _ = tx.send(stream);
-        }
-    }
-
-    fn shutdown(mut self) {
-        drop(self.sender.take());
-        for handle in self.workers.drain(..) {
-            let _ = handle.join();
-        }
-    }
-}
-
-fn default_worker_count() -> usize {
-    thread::available_parallelism()
-        .map(|n| n.get().clamp(MIN_HTTP_WORKERS, MAX_HTTP_WORKERS))
-        .unwrap_or(8)
-}
-
-fn wake_addr(addr: SocketAddr) -> SocketAddr {
-    match addr.ip() {
-        IpAddr::V4(ip) if ip.is_unspecified() => {
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), addr.port())
-        }
-        IpAddr::V6(ip) if ip.is_unspecified() => {
-            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), addr.port())
-        }
-        _ => addr,
+    fn serve_loop(self, cancel: &CancellationToken) -> Result<(), String> {
+        let service = self.service;
+        let allowed_origin = self.allowed_origin;
+        let request_timeout = self.request_timeout;
+        serve_accept_loop_with_reactor::<NoParkedSession, _>(
+            &self.listener,
+            cancel,
+            self.worker_count.max(1),
+            self.queue_capacity.max(1),
+            0,
+            move |work: WorkItem<NoParkedSession>, worker_cancel: &CancellationToken| match work {
+                WorkItem::New(mut stream) => {
+                    let _ = handle_connection(
+                        &mut stream,
+                        &service,
+                        &allowed_origin,
+                        request_timeout,
+                        worker_cancel,
+                    );
+                    WorkerOutcome::Done
+                }
+                WorkItem::Parked { session, .. } => match session {},
+            },
+        )
+        .map_err(|err| format!("billing accept loop: {err}"))
     }
 }
 
@@ -210,19 +188,50 @@ fn handle_connection<S: StripeClient>(
     stream: &mut TcpStream,
     service: &BillingService<S>,
     allowed_origin: &str,
+    request_timeout: Duration,
+    cancel: &CancellationToken,
 ) -> std::io::Result<()> {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    if stream.set_nonblocking(false).is_err() {
+        return Ok(());
+    }
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_write_timeout(Some(request_timeout.max(Duration::from_millis(100))));
+
+    let deadline = Instant::now() + request_timeout;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     let mut header_end = None;
     let mut content_length = 0usize;
+    let mut timed_out = false;
 
     while buf.len() < MAX_BILLING_REQUEST_BYTES {
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            timed_out = true;
+            break;
+        };
+        if remaining.is_zero() {
+            timed_out = true;
+            break;
+        }
+        let _ = stream.set_read_timeout(Some(remaining.min(READ_POLL_INTERVAL)));
         let n = match stream.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => n,
-            Err(_) => break,
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                if cancel.is_cancelled() {
+                    return Ok(());
+                }
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    break;
+                }
+                continue;
+            }
+            Err(_) => return Ok(()),
         };
         buf.extend_from_slice(&chunk[..n]);
         if header_end.is_none()
@@ -236,6 +245,19 @@ fn handle_connection<S: StripeClient>(
         {
             break;
         }
+    }
+
+    if cancel.is_cancelled() {
+        return Ok(());
+    }
+    if timed_out {
+        return write_json(
+            stream,
+            408,
+            "Request Timeout",
+            &json!({"error": "request timeout"}),
+            allowed_origin,
+        );
     }
 
     let Some(end) = header_end else {

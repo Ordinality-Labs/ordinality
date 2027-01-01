@@ -6,8 +6,8 @@ use serde_json::{json, Map, Value};
 use crate::protocol::ToolDefinition;
 
 use super::{
-    opt_bool, opt_str, opt_str_list, opt_u64, read_only_annotations, req_non_empty_str,
-    ToolArgsError,
+    mutation_annotations, opt_bool, opt_str, opt_str_list, opt_u64, read_only_annotations,
+    req_non_empty_str, ToolArgsError,
 };
 
 /// Read-only local inspection and repair-packaging tools.
@@ -134,6 +134,67 @@ pub(super) fn read_only_tools() -> Vec<ToolDefinition> {
             annotations: read_only_annotations("Rehearse Repair Package"),
         },
     ]
+}
+
+/// Guarded repair mutation tools paired with inspection commands.
+pub(super) fn mutation_tools() -> Vec<ToolDefinition> {
+    vec![ToolDefinition {
+        name: "ord_doctor_fix".to_owned(),
+        description: "Preview or apply deterministic lock and workspace metadata repairs (`ord doctor --fix --json`).".to_owned(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "dry_run": {
+                    "type": "boolean",
+                    "description": "Preview planned `ord doctor --fix` actions without modifying `.ord/` or `.git/` (`--dry-run`)."
+                },
+                "yes": {
+                    "type": "boolean",
+                    "description": "Apply `ord doctor --fix` without interactive confirmation (`--yes`). Required unless `dry_run` is true."
+                },
+                "strict": {
+                    "type": "boolean",
+                    "description": "Fail if any check error or orphan item remains (`--strict`)."
+                }
+            },
+            "additionalProperties": false
+        }),
+        annotations: mutation_annotations("Repair Repository Metadata", true, true),
+    }]
+}
+
+pub(super) fn build_doctor_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsError> {
+    let mut out = vec!["doctor".to_owned()];
+    if opt_bool(map, "strict")? {
+        out.push("--strict".to_owned());
+    }
+    Ok(out)
+}
+
+pub(super) fn build_doctor_fix_args(
+    map: &Map<String, Value>,
+) -> Result<Vec<String>, ToolArgsError> {
+    let dry_run = opt_bool(map, "dry_run")?;
+    let yes = opt_bool(map, "yes")?;
+    let strict = opt_bool(map, "strict")?;
+
+    if !dry_run && !yes {
+        return Err(ToolArgsError::InvalidParams(
+            "`ord_doctor_fix` requires `dry_run: true` (preview) or `yes: true` (apply)".to_owned(),
+        ));
+    }
+
+    let mut out = vec!["doctor".to_owned(), "--fix".to_owned()];
+    if strict {
+        out.push("--strict".to_owned());
+    }
+    if dry_run {
+        out.push("--dry-run".to_owned());
+    }
+    if yes {
+        out.push("--yes".to_owned());
+    }
+    Ok(out)
 }
 
 pub(super) fn build_range_diff_args(

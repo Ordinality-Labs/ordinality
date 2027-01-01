@@ -129,7 +129,7 @@ def run_cross_view_e2e(screenshots_dir: Path | None = None) -> None:
             missing_anchor_out = _run_cli(page, "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp")
             assert "REFUSED (EXIT 1)" in missing_anchor_out and "trust anchors are required" in missing_anchor_out
             missing_time_out = _run_cli(page, "ord proof verify --trust-anchors .ord/signers .ord/proofs/pcc_8f2a9c41.ocp")
-            assert "REFUSED (EXIT 1)" in missing_time_out and "AcwNotYetValid" in missing_time_out
+            assert "REFUSED (EXIT 1)" in missing_time_out and "ERR_ACW_NOT_YET_VALID" in missing_time_out
             proof_cli_out = _run_cli(page, "ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp")
             assert "REFUSED (EXIT 1)" in proof_cli_out, f"Unexpected ord proof output: {proof_cli_out}"
             assert "SHA384_TREE_HASH_MISMATCH" in proof_cli_out
@@ -171,7 +171,7 @@ def run_cross_view_e2e(screenshots_dir: Path | None = None) -> None:
             assert "(Reverted)" not in (page.locator("#card-4091-badge").text_content() or "")
 
             undo_json_refusal = _run_cli(page, "ord undo --run 8f2a --json")
-            assert "NeedsYes" in undo_json_refusal, f"Expected NeedsYes refusal: {undo_json_refusal}"
+            assert "confirmation_required" in undo_json_refusal, f"Expected confirmation_required refusal: {undo_json_refusal}"
             undo_prompt_out = _run_cli(page, "ord undo --run 8f2a")
             assert "Confirmation required" in undo_prompt_out, f"Expected confirmation prompt: {undo_prompt_out}"
             assert "(Reverted)" not in (page.locator("#card-4091-badge").text_content() or "")

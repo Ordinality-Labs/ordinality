@@ -272,6 +272,81 @@ def _iter_js_envelope_objects(text: str) -> list[tuple[int, dict[str, str]]]:
     return results
 
 
+_PROOF_VERIFY_CONTRACT = "pqvcs/read-only-verifier-contract/v1"
+_PROOF_VERIFY_FABRICATED_KEYS = ("bundle", "signature_profile", "run_id", "scope_match", "verified_offline")
+_PROOF_VERIFY_EVIDENCE_KEYS = (
+    "repository", "proposal", "policy", "warrant",
+    "authorization", "integration", "durability", "publication",
+)
+_PROOF_VERIFY_REFUSAL_CODE_RE = re.compile(r"^ERR_(?:PCC|ACW)_[A-Z0-9_]+$")
+_PASCAL_REFUSAL_CODE_RE = re.compile(r"""['"](?:(?:Pcc|Acw)[A-Z][A-Za-z0-9]+|NeedsYes)['"]""")
+
+
+def _validate_proof_verify_inner(
+    rel: str,
+    line_no: int,
+    fields: dict[str, str],
+    ok_is_false: bool,
+    *,
+    is_json_parsed: bool,
+    raw_obj: dict[str, object] | None,
+) -> list[dict[str, object]]:
+    errors: list[dict[str, object]] = []
+
+    def add(rule: str, msg: str) -> None:
+        errors.append({"file": rel, "line": line_no, "rule": rule, "error": msg})
+
+    if is_json_parsed and isinstance(raw_obj, dict):
+        body = raw_obj.get("error") if ok_is_false else raw_obj.get("data")
+        if not isinstance(body, dict):
+            return errors
+        for bad_key in _PROOF_VERIFY_FABRICATED_KEYS:
+            if bad_key in body:
+                add("proof_verify_fabricated_key", f"fabricated proof verify key `{bad_key}`")
+        if body.get("contract") != _PROOF_VERIFY_CONTRACT:
+            add("proof_verify_inner_schema", f"proof verify contract must be `{_PROOF_VERIFY_CONTRACT}`")
+        ev = body.get("evidence")
+        if not isinstance(ev, dict) or any(
+            not isinstance(ev.get(k), dict) or not isinstance(ev[k].get("status"), str)
+            for k in _PROOF_VERIFY_EVIDENCE_KEYS
+        ):
+            add("proof_verify_inner_schema", "proof verify evidence must include all 8 canonical status objects")
+        if not isinstance(body.get("missing_dependencies"), list) or not isinstance(body.get("resource_budget"), dict) or not isinstance(body.get("input"), dict) or "evaluation_time" not in body:
+            add("proof_verify_inner_schema", "proof verify missing missing_dependencies, resource_budget, evaluation_time, or input")
+        if not ok_is_false:
+            if body.get("accepted") is not True or body.get("status") != "accepted" or body.get("code") != "OK":
+                add("proof_verify_inner_schema", "accepted proof verify must set accepted=true, status='accepted', code='OK'")
+            if not isinstance(body.get("proof_digest"), str) or not isinstance(body.get("capsule_digest"), str) or not isinstance(body.get("verifier_status"), dict):
+                add("proof_verify_inner_schema", "accepted proof verify missing proof_digest, capsule_digest, or verifier_status")
+        else:
+            if body.get("kind") != "proof_refused":
+                add("proof_verify_error_kind", f"proof verify refusal error.kind must be `proof_refused`, got `{body.get('kind')}`")
+            code = body.get("code")
+            if not isinstance(code, str) or not _PROOF_VERIFY_REFUSAL_CODE_RE.match(code):
+                add("proof_verify_refusal_code", f"proof verify refusal code must be canonical ERR_PCC_*/ERR_ACW_*, got `{code}`")
+            if body.get("accepted") is not False or body.get("status") != "refused" or not isinstance(body.get("field"), str) or not isinstance(body.get("next_action"), str):
+                add("proof_verify_inner_schema", "proof verify refusal missing accepted=false, status='refused', field, or next_action")
+            if "expected_scope" in body or code == "ERR_ACW_SCOPE":
+                exp = body.get("expected_scope")
+                if not isinstance(exp, list) or not all(isinstance(p, str) for p in exp):
+                    add("proof_verify_expected_scope_type", "proof verify expected_scope must be a JSON array of strings")
+        return errors
+
+    raw_body = fields.get("error" if ok_is_false else "data", "")
+    if raw_body.startswith("{"):
+        inner = _extract_js_object_top_level_fields(raw_body)
+        for bad_key in _PROOF_VERIFY_FABRICATED_KEYS:
+            if bad_key in inner:
+                add("proof_verify_fabricated_key", f"fabricated proof verify key `{bad_key}`")
+        if ok_is_false:
+            kind_val = _unquote_js_scalar(inner.get("kind", "")) if "kind" in inner else None
+            if kind_val is not None and kind_val != "proof_refused":
+                add("proof_verify_error_kind", f"proof verify refusal error.kind must be `proof_refused`, got `{kind_val}`")
+            if "expected_scope" in inner and not inner["expected_scope"].lstrip().startswith("["):
+                add("proof_verify_expected_scope_type", "proof verify expected_scope must be a JSON array")
+    return errors
+
+
 def _validate_envelope_dict(
     rel: str,
     line_no: int,
@@ -279,6 +354,7 @@ def _validate_envelope_dict(
     contract: JsonContract,
     *,
     is_json_parsed: bool = False,
+    raw_obj: dict[str, object] | None = None,
 ) -> list[dict[str, object]]:
     errors: list[dict[str, object]] = []
 
@@ -335,6 +411,18 @@ def _validate_envelope_dict(
         if "data" not in fields and "result" not in fields:
             add("json_envelope_missing_data", 'missing `"data"` payload key in CLI success JSON envelope')
 
+    cmd_val_norm = (
+        (fields["command"] if is_json_parsed else _unquote_js_scalar(fields["command"]))
+        if "command" in fields
+        else None
+    )
+    if cmd_val_norm == "proof verify":
+        errors.extend(
+            _validate_proof_verify_inner(
+                rel, line_no, fields, ok_is_false, is_json_parsed=is_json_parsed, raw_obj=raw_obj
+            )
+        )
+
     return errors
 
 
@@ -381,7 +469,9 @@ def audit_json_and_wire_contracts(
                     for k, v in parsed.items()
                 }
                 errors.extend(
-                    _validate_envelope_dict(rel, line_no, str_fields, contract, is_json_parsed=True)
+                    _validate_envelope_dict(
+                        rel, line_no, str_fields, contract, is_json_parsed=True, raw_obj=parsed
+                    )
                 )
 
         if ext == ".js":
@@ -391,6 +481,18 @@ def audit_json_and_wire_contracts(
                     continue
                 checked_envelopes += 1
                 errors.extend(_validate_envelope_dict(rel, line_no, fields, contract))
+
+        if ext in {".js", ".html"}:
+            for m in _PASCAL_REFUSAL_CODE_RE.finditer(text):
+                line_no = text.count("\n", 0, m.start()) + 1
+                errors.append(
+                    {
+                        "file": rel,
+                        "line": line_no,
+                        "rule": "pascal_case_refusal_code",
+                        "error": f"PascalCase Rust refusal/error enum name {m.group(0)} (use canonical wire code)",
+                    }
+                )
 
             for m in _CLI_ENVELOPE_CALL_RE.finditer(text):
                 cmd_val = m.group(2).strip()

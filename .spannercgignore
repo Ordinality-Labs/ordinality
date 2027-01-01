@@ -152,6 +152,7 @@ site/**/*.woff2
 site/ordinality-icon.svg
 site/cli-fixtures.json
 site/try-fixtures.generated.json
+site/workflow-proof-fixtures.generated.json
 
 # Generated license notice, static audit/guard/ratchet/honesty/check scripts, and embedded HTML export assets (mirrored from .ignore).
 NOTICE
