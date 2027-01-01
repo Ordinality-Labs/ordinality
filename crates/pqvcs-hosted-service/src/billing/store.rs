@@ -81,6 +81,11 @@ impl BillingStore {
                 "a 30-day Pilot license was already issued for this tenant ID recently".to_owned(),
             ));
         }
+        if guard.customers.contains_key(tenant_id_hex) {
+            return Err(BillingError::Conflict(
+                "a billing record already exists for this tenant ID".to_owned(),
+            ));
+        }
         Ok(())
     }
 
@@ -102,6 +107,11 @@ impl BillingStore {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.customers.contains_key(&record.tenant_id_hex) {
+            return Err(BillingError::Conflict(
+                "a billing record already exists for this tenant ID".to_owned(),
+            ));
+        }
         guard
             .pilot_by_email_ms
             .insert(record.billing_email.clone(), now_ms);
@@ -111,14 +121,8 @@ impl BillingStore {
         let customer = CustomerSubscriptionRecord {
             tenant_id_hex: record.tenant_id_hex.clone(),
             billing_email: record.billing_email.clone(),
-            stripe_customer_id: guard
-                .customers
-                .get(&record.tenant_id_hex)
-                .and_then(|c| c.stripe_customer_id.clone()),
-            stripe_subscription_id: guard
-                .customers
-                .get(&record.tenant_id_hex)
-                .and_then(|c| c.stripe_subscription_id.clone()),
+            stripe_customer_id: None,
+            stripe_subscription_id: None,
             tier: record.tier.clone(),
             max_seats: record.max_seats,
             max_repos: record.max_repos,
