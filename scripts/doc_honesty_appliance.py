@@ -13,9 +13,9 @@ import unittest
 from pathlib import Path
 
 try:
-    from scripts import doc_honesty_onboarding as _onboarding
+    from scripts import doc_honesty_appliance_flags as _appliance_flags, doc_honesty_onboarding as _onboarding
 except ModuleNotFoundError:
-    import doc_honesty_onboarding as _onboarding  # type: ignore[import-not-found,no-redef]
+    import doc_honesty_appliance_flags as _appliance_flags, doc_honesty_onboarding as _onboarding  # type: ignore[import-not-found,no-redef]
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 scan_onboarding_hygiene = _onboarding.scan_onboarding_hygiene
@@ -257,6 +257,7 @@ def check_appliance_readme_path(repo_root: Path, rel_path: Path) -> list[str]:
     if rel_path == APPLIANCE_README_REL_PATH:
         violations.extend(check_appliance_enroll_credentials(repo_root))
         violations.extend(check_appliance_curl_tls_commands(repo_root))
+        violations.extend(_appliance_flags.check_appliance_cli_flags(repo_root, _iter_shell_commands))
     elif rel_path == HELM_APPLIANCE_README_REL_PATH:
         violations.extend(check_helm_upgrade_commands(repo_root))
     return violations
@@ -438,6 +439,7 @@ def scan_appliance_and_hosted(repo_root: Path) -> list[str]:
         *check_appliance_preview_disclaimer(repo_root),
         *check_appliance_enroll_credentials(repo_root),
         *check_appliance_curl_tls_commands(repo_root),
+        *_appliance_flags.check_appliance_cli_flags(repo_root, _iter_shell_commands),
         *check_helm_upgrade_commands(repo_root),
         *scan_cli_help_and_prototype_sources(repo_root),
         *scan_demo_contract_stdout(repo_root),

@@ -14,7 +14,7 @@
       <form id="portal-auth-form" class="billing-form" novalidate>
         <div class="form-field">
           <label for="portal-email">Billing owner email</label>
-          <input id="portal-email" name="email" type="email" autocomplete="email" placeholder="ops@company.com" required>
+          <input id="portal-email" name="email" type="email" autocomplete="email" placeholder="ops@ordinality.dev" required>
         </div>
         <div class="form-field">
           <label for="portal-tenant">Appliance Tenant ID (32-char hex)</label>
@@ -94,7 +94,7 @@
   --license-file ./license.txt \
   --admin-endpoint https://appliance.internal:8443 \
   --ca-cert /etc/ordinality/ca.der \
-  --admin-token-file /etc/ordinality/operator.secret</code></pre>
+  --admin-token-env PQVCS_ADMIN_TOKEN</code></pre>
         <button class="copy" type="button" aria-label="Copy remote license-install command" hidden>Copy</button>
         <span class="sr-only" role="status" aria-live="polite"></span>
       </div>
