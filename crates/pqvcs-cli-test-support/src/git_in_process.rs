@@ -26,6 +26,7 @@ pub fn isolate_git_env(ord: &OrdHarness) -> pqvcs_cli::test_env::EnvGuard {
     env.set("GIT_AUTHOR_EMAIL", "author@ord.invalid");
     env.set("GIT_COMMITTER_NAME", "Ord Test Committer");
     env.set("GIT_COMMITTER_EMAIL", "committer@ord.invalid");
+    env.set("ORD_DISABLE_GIT_CREDENTIAL_HELPER", "1");
     for variable in [
         "GIT_DIR",
         "GIT_WORK_TREE",

@@ -190,6 +190,13 @@ mod prod {
 #[cfg(not(any(test, debug_assertions)))]
 pub(crate) use prod::snapshot_test_hook;
 
+/// Returns `true` when an in-process forge CLI test hook is currently
+/// installed on this thread (always `false` in production release builds).
+#[cfg(not(any(test, debug_assertions)))]
+pub(crate) fn has_active_test_hook() -> bool {
+    false
+}
+
 /// Thread-local in-process forge CLI command interceptor for isolated tests.
 #[cfg(any(test, debug_assertions))]
 pub mod test_hook {
@@ -341,6 +348,12 @@ pub mod test_hook {
         }
     }
 
+    /// Returns `true` when an in-process forge CLI interceptor is active on the
+    /// calling thread.
+    pub(crate) fn is_active() -> bool {
+        INTERCEPTOR.with(|cell| cell.borrow().is_some())
+    }
+
     /// Captures the calling thread's active forge command interceptor.
     pub(crate) fn snapshot_test_hook() -> ForgeHookSnapshot {
         ForgeHookSnapshot {
@@ -373,6 +386,13 @@ pub mod test_hook {
 
 #[cfg(any(test, debug_assertions))]
 pub(crate) use test_hook::snapshot_test_hook;
+
+/// Returns `true` when an in-process forge CLI test hook is currently
+/// installed on this thread (always `false` in production release builds).
+#[cfg(any(test, debug_assertions))]
+pub(crate) fn has_active_test_hook() -> bool {
+    test_hook::is_active()
+}
 
 /// Formats a failed external forge CLI invocation (`gh`/`glab`), preserving the
 /// exit status and bounded, control-escaped multi-line stderr.

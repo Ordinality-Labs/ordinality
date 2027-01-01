@@ -176,6 +176,9 @@ fn resolve_env_auth(kind: ForgeKind) -> Option<ForgeAuth> {
 }
 
 fn resolve_git_credential(kind: ForgeKind, host: &str) -> Option<ForgeAuth> {
+    if crate::forge::runner::has_active_test_hook() {
+        return None;
+    }
     if matches!(
         non_empty_env(DISABLE_GIT_CREDENTIAL_HELPER_ENV).as_deref(),
         Some("1" | "true" | "TRUE" | "yes")
@@ -264,3 +267,7 @@ pub(crate) fn base64_encode(input: &[u8]) -> String {
     }
     out
 }
+
+#[cfg(test)]
+#[path = "auth_tests.rs"]
+mod tests;

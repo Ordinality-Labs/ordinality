@@ -56,6 +56,7 @@ where
         ("ORD_AGENT_RUN", None),
         ("ORD_TEST_INDEX_RETRY_MS", None),
         ("ORD_GIT", None),
+        ("ORD_DISABLE_GIT_CREDENTIAL_HELPER", Some(OsStr::new("1"))),
     ];
     env_entries.extend_from_slice(extra_env);
     ord.run_in_process_with_env(cwd, args, &env_entries)

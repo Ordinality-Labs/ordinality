@@ -19,6 +19,7 @@ use pqvcs_kernel::KernelError;
 use crate::git::binary::Git;
 use crate::git::mapping::Mapping;
 
+mod fast_read;
 mod tracking;
 mod tracking_history;
 mod upstream;
@@ -324,8 +325,16 @@ impl BranchRefOids {
 }
 
 /// Resolves all `refs/heads/*` (and, when `remote` is `Some`,
-/// `refs/remotes/<remote>/*`) commit OIDs in a single `git for-each-ref` call.
+/// `refs/remotes/<remote>/*`) commit OIDs, reading `RefStorage::Files`
+/// directly in-process and falling back to `git for-each-ref` otherwise.
 pub fn collect_branch_ref_oids(git: &Git, remote: Option<&str>) -> BranchRefOids {
+    if let Some(oids) = fast_read::fast_collect_branch_ref_oids(git, remote) {
+        return oids;
+    }
+    collect_branch_ref_oids_git(git, remote)
+}
+
+pub(crate) fn collect_branch_ref_oids_git(git: &Git, remote: Option<&str>) -> BranchRefOids {
     let remote_ref_dir = remote.map(|r| format!("refs/remotes/{r}"));
     let mut args: Vec<&OsStr> = vec![
         OsStr::new("for-each-ref"),
@@ -431,6 +440,13 @@ pub fn filter_pushable_stack_branches(
 
 /// Returns the currently attached local Git branch name (`refs/heads/<name>`), if any.
 pub fn current_attached_branch(git: &Git) -> Option<String> {
+    if let Some(branch) = fast_read::fast_current_attached_branch(git) {
+        return branch;
+    }
+    current_attached_branch_git(git)
+}
+
+pub(crate) fn current_attached_branch_git(git: &Git) -> Option<String> {
     let out = git
         .run(
             &[
@@ -454,6 +470,16 @@ pub fn resolve_push_remote(
     if let Some(remote) = explicit {
         return Ok(remote.to_owned());
     }
+    if let Some(resolved) = fast_read::fast_resolve_push_remote(git, current_branch) {
+        return resolved;
+    }
+    resolve_push_remote_git(git, current_branch)
+}
+
+pub(crate) fn resolve_push_remote_git(
+    git: &Git,
+    current_branch: Option<&str>,
+) -> Result<String, CliError> {
     if let Some(branch) = current_branch {
         let key = format!("branch.{branch}.remote");
         if let Ok(out) = git.run(
@@ -493,6 +519,13 @@ pub fn resolve_push_remote(
 
 /// Resolves the default trunk branch name for `remote` via `refs/remotes/<remote>/HEAD`.
 pub fn resolve_remote_trunk(git: &Git, remote: &str) -> Option<String> {
+    if let Some(trunk) = fast_read::fast_resolve_remote_trunk(git, remote) {
+        return trunk;
+    }
+    resolve_remote_trunk_git(git, remote)
+}
+
+pub(crate) fn resolve_remote_trunk_git(git: &Git, remote: &str) -> Option<String> {
     let head_ref = format!("refs/remotes/{remote}/HEAD");
     let out = git
         .run(

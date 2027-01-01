@@ -117,6 +117,23 @@ pub(crate) fn resolve_explicit_target(
     Ok(Some(target))
 }
 
+/// Resolves only the [`ForgeTarget`] from explicit overrides or a colocated
+/// Git repository without probing for a local push remote when `--forge` and
+/// `--repo` are both explicit.
+#[allow(dead_code)]
+pub(crate) fn resolve_target_from_git(
+    git: &Git,
+    overrides: &ForgeOverrides,
+) -> Result<ForgeTarget, CliError> {
+    if let Some(remote) = overrides.remote.as_deref() {
+        validate_remote_name(remote)?;
+    }
+    if let Some(target) = resolve_explicit_target(overrides)? {
+        return Ok(target);
+    }
+    resolve_from_git(git, overrides).map(|(target, _)| target)
+}
+
 /// Resolves a [`ForgeTarget`] from a colocated Git repository and optional
 /// overrides (`--forge`, `--remote`, `--repo`).
 pub(crate) fn resolve_from_git(
@@ -128,17 +145,20 @@ pub(crate) fn resolve_from_git(
     }
 
     if let Some(target) = resolve_explicit_target(overrides)? {
-        let remote_name = resolve_push_remote(
-            git,
-            overrides.remote.as_deref(),
-            current_attached_branch(git).as_deref(),
-        )
-        .ok();
+        let remote_name = if let Some(remote) = overrides.remote.as_deref() {
+            Some(remote.to_owned())
+        } else {
+            resolve_push_remote(git, None, current_attached_branch(git).as_deref()).ok()
+        };
         return Ok((target, remote_name));
     }
 
-    let current_branch = current_attached_branch(git);
-    let remote = resolve_push_remote(git, overrides.remote.as_deref(), current_branch.as_deref())?;
+    let remote = if let Some(remote) = overrides.remote.as_deref() {
+        remote.to_owned()
+    } else {
+        let current_branch = current_attached_branch(git);
+        resolve_push_remote(git, None, current_branch.as_deref())?
+    };
     validate_remote_name(&remote)?;
 
     let url_bytes = git.run(

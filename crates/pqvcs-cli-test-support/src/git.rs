@@ -40,7 +40,8 @@ pub fn isolate_git(command: &mut Command, ord: &OrdHarness) {
         .env("GIT_AUTHOR_NAME", "Ord Test Author")
         .env("GIT_AUTHOR_EMAIL", "author@ord.invalid")
         .env("GIT_COMMITTER_NAME", "Ord Test Committer")
-        .env("GIT_COMMITTER_EMAIL", "committer@ord.invalid");
+        .env("GIT_COMMITTER_EMAIL", "committer@ord.invalid")
+        .env("ORD_DISABLE_GIT_CREDENTIAL_HELPER", "1");
     for variable in [
         "GIT_DIR",
         "GIT_WORK_TREE",

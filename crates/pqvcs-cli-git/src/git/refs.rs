@@ -125,7 +125,7 @@ pub enum HeadLink {
     Detached(GitId),
 }
 
-fn byte_lines(data: &[u8]) -> Vec<&[u8]> {
+pub(crate) fn byte_lines(data: &[u8]) -> Vec<&[u8]> {
     let mut out = Vec::new();
     let mut parts = data.split(|&b| b == b'\n').peekable();
     while let Some(line) = parts.next() {
@@ -310,7 +310,7 @@ impl Default for LooseRefBudget {
 }
 
 impl LooseRefBudget {
-    pub(super) fn take_entry(&mut self) -> bool {
+    pub(crate) fn take_entry(&mut self) -> bool {
         let Some(remaining) = self.remaining_entries.checked_sub(1) else {
             return false;
         };
@@ -318,7 +318,7 @@ impl LooseRefBudget {
         true
     }
 
-    pub(super) fn allows_depth(&self, depth: usize) -> bool {
+    pub(crate) fn allows_depth(&self, depth: usize) -> bool {
         depth <= self.max_depth
     }
 }
