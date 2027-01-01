@@ -129,7 +129,7 @@ classify_paths() {
             esac
         else
             case "$path" in
-                .github/workflows/check.yml|artifacts/contract-vector-checkpoint/contract-vector-checkpoint.schema.json|artifacts/final-unresolved-items-register/final-unresolved-items-packet.schema.json|artifacts/public-release-gate/public-release-packet.schema.json|artifacts/verifier-admission-checkpoint/verifier-admission-packet.schema.json)
+                artifacts/contract-vector-checkpoint/contract-vector-checkpoint.schema.json|artifacts/final-unresolved-items-register/final-unresolved-items-packet.schema.json|artifacts/public-release-gate/public-release-packet.schema.json|artifacts/verifier-admission-checkpoint/verifier-admission-packet.schema.json)
                     linux_rust=true; windows_rust=true; macos_rust=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
                 artifacts/*/*.schema.json)
                     linux_rust=true; windows_rust=true; macos_rust=true; path_rust=true; path_local_rust=true ;;
@@ -160,7 +160,7 @@ classify_paths() {
                     windows_rust=true; path_rust=true; rust_compile=true ;;
                 .config/macos-shard-weights.json)
                     macos_rust=true; macos_specific=true; path_rust=true; rust_compile=true ;;
-                .config/nextest.toml|scripts/generate-firewall-graph.py|scripts/generate_firewall_graph.py|scripts/partition-nextest-archive.py|scripts/partition_nextest_archive.py|actions/batch-upload-artifacts/*|actions/cargo-registry-cache/*|actions/export-gha-cache-env/*|actions/restore-aws-lc-prefix/*|actions/setup-ci-tools/*|actions/setup-rust-toolchain/*)
+                .github/workflows/check.yml|.config/nextest.toml|scripts/generate-firewall-graph.py|scripts/generate_firewall_graph.py|scripts/partition-nextest-archive.py|scripts/partition_nextest_archive.py|actions/batch-upload-artifacts/*|actions/cargo-registry-cache/*|actions/export-gha-cache-env/*|actions/restore-aws-lc-prefix/*|actions/setup-ci-tools/*|actions/setup-rust-toolchain/*)
                     linux_rust=true; windows_rust=true; macos_rust=true; path_rust=true; rust_compile=true ;;
                 sidecars/sentry-telemetry/*)
                     sentry_sidecar=true ;;
@@ -448,7 +448,7 @@ _classify_stdin_block() {
                     case "$_flag" in linux_rust) wf_linux_rust=true ;; windows_rust) wf_windows_rust=true ;; macos_rust) wf_macos_rust=true ;; esac ;;
             esac
         done
-        [[ "$wf_linux_rust" == true || "$wf_windows_rust" == true || "$wf_macos_rust" == true ]] && { rust=true; rust_compile=true; local_rust=true; rust_workspace=true; local_rust_workspace=true; }
+        [[ "$wf_linux_rust" == true || "$wf_windows_rust" == true || "$wf_macos_rust" == true ]] && { rust=true; rust_compile=true; rust_workspace=true; }
     fi
     printf 'rust=%s\nrust_compile=%s\nlinux_rust=%s\nlinux_rust_static=%s\ncli_smoke=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nrust_workspace=%s\nlocal_rust=%s\nlocal_rust_workspace=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\nverify_provenance_action=%s\naction_cold=%s\nsentry_sidecar=%s\nord_tui=%s\nord_mcp=%s\nvscode_extension=%s\npulumi=%s\nsite=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\ncheck_workflow_scoped=%s\ncargo_lock_internal_only=%s\ncargo_lock_crates=%s\n' \
         "$rust" "$rust_compile" "$linux_rust" "$linux_rust_static" "$cli_smoke" "$windows_rust" "$macos_rust" "$macos_specific" "$rust_workspace" "$local_rust" "$local_rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$verify_provenance_action" "$action_cold" "$sentry_sidecar" "$ord_tui" "$ord_mcp" "$vscode_extension" "$pulumi" "$site" "$appliance_container" "$tier" "$affected_crates" "$check_workflow_scoped" "$cargo_lock_internal_only" "$cargo_lock_crates"

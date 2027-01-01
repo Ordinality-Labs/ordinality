@@ -394,14 +394,13 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
         )
         self.assertEqual(out["check_workflow_scoped"], "false")
         self.assertEqual(out["tier"], "high-risk-core")
+        self.assertEqual((out["local_rust"], out["local_rust_workspace"]), ("false", "false"))
         for expected_true in (
             "rust",
             "linux_rust",
             "windows_rust",
             "macos_rust",
             "rust_workspace",
-            "local_rust",
-            "local_rust_workspace",
             "prototype_browser",
             "deps",
             "actions",
