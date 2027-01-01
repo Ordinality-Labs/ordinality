@@ -872,11 +872,12 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                     s for s in steps if s.uses_raw and strip_yaml_scalar(s.uses_raw) == "./actions/restore-aws-lc-prefix"
                 ]
                 self.assertEqual(len(prefix_steps), 1)
-                self.assertEqual(prefix_steps[0].with_inputs.get("prefix-path"), "~/.cache/aws-lc-prefix-sidecar")
+                self.assertEqual(prefix_steps[0].with_inputs.get("prefix-path"), "~/.cache/aws-lc-prefix")
+                self.assertEqual(prefix_steps[0].with_inputs.get("retry-on-miss"), main_save)
                 self.assertEqual(prefix_steps[0].with_inputs.get("cargo-lock"), "sidecars/sentry-telemetry/Cargo.lock")
                 self.assertEqual(prefix_steps[0].with_inputs.get("cargo-toml"), "sidecars/sentry-telemetry/Cargo.toml")
                 self.assertEqual(prefix_steps[0].with_inputs.get("cargo-config"), ".cargo/config.toml")
-                self.assertNotIn("retry-on-miss", prefix_steps[0].with_inputs)
+                self.assertNotIn("aws-lc-prefix-sidecar", body)
                 self.assertIn("key: ${{ steps.aws_lc_prefix.outputs.key }}", body)
                 self.assertIn("--repo-root sidecars/sentry-telemetry", body)
                 self.assertIn("uses: ./actions/export-gha-cache-env", body)
@@ -885,7 +886,6 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 self.assertLess(body.index("- name: Export GitHub Actions cache env"), body.index("- name: Configure sccache"))
                 self.assertIn("if: runner.environment == 'github-hosted' && steps.sidecar_target_cache.outputs.cache-matched-key == ''", body)
                 self.assertIn("if: runner.environment != 'github-hosted' || steps.sidecar_target_cache.outputs.cache-matched-key == ''", body)
-
                 tgt_restore = [s for s in steps if s.name == "Restore sidecar target cache"]
                 tgt_save = [s for s in steps if s.name == "Save sidecar target cache"]
                 self.assertEqual(len(tgt_restore), 1)
