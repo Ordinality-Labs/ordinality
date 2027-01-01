@@ -521,7 +521,10 @@ const ALLOWED_PROSE_COMMAND_REFERENCES: &[(&str, &str)] = &[
         "ord agent",
     ),
     ("crates/pqvcs-cli-core/src/diagnostic.rs", "ord op abandon"),
-    ("crates/pqvcs-cli-core/src/error.rs", "ord op abandon"),
+    (
+        "crates/pqvcs-cli-core/src/error/format.rs",
+        "ord op abandon",
+    ),
     (
         "crates/pqvcs-cli-proof/src/commands/save/args.rs",
         "ord agent",
