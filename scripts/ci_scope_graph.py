@@ -253,7 +253,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/check_feature_parity.py",
     "scripts/test_check_feature_parity.py",
     "scripts/agent-workflows-doc-smoke.sh",
-    "scripts/generate_cli_fixtures.py", "scripts/generate_try_fixtures.py", "scripts/site_try_smoke.py",
+    "scripts/generate_cli_fixtures.py", "scripts/generate_try_fixtures.py", "scripts/try_companion_fixtures.py", "scripts/site_try_smoke.py",
     "scripts/tutorial-doc-smoke.sh",
     "sidecars/ord-mcp/*",
     "sidecars/ord-tui/*",

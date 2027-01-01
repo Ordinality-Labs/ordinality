@@ -577,6 +577,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/verify_wif_github_vars.py": ("test_verify_wif_github_vars",),
     "scripts/generate_cli_fixtures.py": ("test_generate_cli_fixtures",),
     "scripts/generate_try_fixtures.py": ("test_site_try_smoke",),
+    "scripts/try_companion_fixtures.py": ("test_site_try_smoke",),
     "scripts/site_try_smoke.py": ("test_site_try_smoke",),
     "site/cli-fixtures.json": ("test_generate_cli_fixtures", "test_site_audit"),
     "site/docs.html": ("test_site_try_smoke", "test_site_audit"),
