@@ -91,7 +91,9 @@ const repoDocEntries = [
   ['Git colocation guide', `${docs}/m3/README.md`, 'Using ord init beside .git with ord git sync and ord git mapping.'],
   ['Core format specification (DRAFT)', `${docs}/format-spec/README.md`, 'Unfrozen draft file format specification.'],
   ['Interactive browser walkthrough', `${origin}${walkthrough}`, 'Zero-install client-side walkthrough built from docs/prototypes/.'],
-  ['GitHub repository', repo, 'Source code, releases, ord-tui sidecar, and editors/vscode extension.']
+  ['MCP stdio server (ord-mcp)', `${repo}/blob/main/sidecars/ord-mcp/README.md`, 'Standalone local-first MCP JSON-RPC 2.0 server over stdio backed by ord --json.'],
+  ['Neovim plugin (editors/neovim)', `${repo}/blob/main/editors/neovim/README.md`, 'Dependency-light Neovim 0.10+ Lua plugin (ordinality.nvim) backed by ord --json.'],
+  ['GitHub repository', repo, 'Source code, releases, ord-tui, ord-mcp, editors/vscode, and editors/neovim companion tools.']
 ];
 const billingRoutes = new Set(['/pricing/', '/portal/']);
 const layout = read('layout.html');
