@@ -37,6 +37,26 @@ pub(crate) fn render_context_text(packet: &ContextPacket, style: Style) -> Strin
                 run.scope.join(", "),
                 run.deny_paths.join(", "),
             );
+            if let Some(ttl) = run.remaining_ttl.as_deref() {
+                let expired_suffix = if run.expired == Some(true) {
+                    " (expired)"
+                } else {
+                    ""
+                };
+                let _ = writeln!(out, "  ttl: {ttl}{expired_suffix}");
+            }
+            let fmt_cap = |used: u64, cap: Option<u64>, rem: Option<u64>| match (cap, rem) {
+                (Some(c), Some(r)) => format!("{used}/{c} (rem {r})"),
+                _ => format!("{used}/unbounded"),
+            };
+            let exceeded_suffix = if run.exceeded { " [EXCEEDED]" } else { "" };
+            let _ = writeln!(
+                out,
+                "  budget: files={} lines={} bytes={}{exceeded_suffix}",
+                fmt_cap(run.usage.files, run.max_files, run.headroom.files),
+                fmt_cap(run.usage.lines, run.max_lines, run.headroom.lines),
+                fmt_cap(run.usage.bytes, run.max_bytes, run.headroom.bytes),
+            );
         } else {
             let _ = writeln!(
                 out,
