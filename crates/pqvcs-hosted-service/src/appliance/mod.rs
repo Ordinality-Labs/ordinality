@@ -38,6 +38,8 @@ mod scim_api;
 mod scim_api_tests;
 mod scim_discovery;
 mod scim_groups;
+#[cfg(test)]
+mod scim_groups_tests;
 mod siem_forwarder;
 mod siem_transport;
 
