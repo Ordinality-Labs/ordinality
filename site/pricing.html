@@ -1,0 +1,195 @@
+<section class="wrap page-head">
+  <p class="eyebrow">Self-hosted licensing &middot; 100% offline appliances</p>
+  <h1>Transparent licensing for offline appliances</h1>
+  <p class="lead">Community is free under Apache-2.0. Self-serve Pilot and Team licenses are issued as ML-DSA-87 signed <code>license.txt</code> artifacts by our isolated billing service&mdash;your production appliance never phones home.</p>
+  <p class="fine">Already a billing owner? <a href="/portal/">Open the License Portal</a> to manage renewals, expand seats, or download signed licenses.</p>
+  <div id="pricing-checkout-banner" class="checkout-banner" role="status" aria-live="polite" hidden></div>
+</section>
+
+<section class="wrap band">
+  <div class="pricing-grid" aria-label="License tiers">
+    <article class="card pricing-card">
+      <div class="pricing-card-head">
+        <p class="eyebrow">Open core</p>
+        <h2>Community</h2>
+        <p class="price"><span class="price-amount">$0</span><span class="price-unit">forever &middot; Apache-2.0</span></p>
+      </div>
+      <ul class="pricing-features">
+        <li>Local <code>ord</code> CLI and Git colocation</li>
+        <li>Offline <code>ord proof verify &lt;proof.ocp&gt; --trust-anchors &lt;dir&gt;</code> and <code>pqvcs-sign</code></li>
+        <li><code>ord-tui</code> terminal inspector &amp; VS Code extension</li>
+        <li>Unlimited local repositories and contributors</li>
+      </ul>
+      <div class="pricing-cta">
+        <a class="button outline" href="/try/">Install Community</a>
+      </div>
+    </article>
+
+    <article class="card pricing-card">
+      <div class="pricing-card-head">
+        <p class="eyebrow">30-day evaluation</p>
+        <h2>Pilot</h2>
+        <p class="price"><span class="price-amount">$0</span><span class="price-unit">30 days &middot; work email</span></p>
+      </div>
+      <ul class="pricing-features">
+        <li>Automated 30-day ML-DSA-87 signed trial license</li>
+        <li>Up to 25 seats and 25 repositories</li>
+        <li>Full single-tenant appliance, OIDC/SAML &amp; SIEM export</li>
+        <li>Zero-downtime promotion to production Team or Enterprise</li>
+      </ul>
+      <div class="pricing-cta">
+        <a class="button outline" href="#pilot-trial">Request 30-day Pilot</a>
+      </div>
+    </article>
+
+    <article class="card pricing-card is-featured">
+      <div class="pricing-card-head">
+        <p class="eyebrow">Self-serve annual</p>
+        <h2>Team</h2>
+        <p class="price"><span class="price-amount">$49</span><span class="price-unit">/ seat / mo &middot; billed annually</span></p>
+      </div>
+      <ul class="pricing-features">
+        <li>1 to 50 seats and up to 50 repositories</li>
+        <li>Production <code>self-hosted-single-tenant</code> mode</li>
+        <li>Instant Stripe Checkout &amp; self-serve seat expansion</li>
+        <li>Zero-downtime hot reload via <code>PUT /v1/admin/license</code></li>
+      </ul>
+      <div class="pricing-cta">
+        <a class="button primary" href="#pricing-configurator">Configure Team plan</a>
+      </div>
+    </article>
+
+    <article class="card pricing-card">
+      <div class="pricing-card-head">
+        <p class="eyebrow">Custom contract</p>
+        <h2>Enterprise</h2>
+        <p class="price"><span class="price-amount">$99</span><span class="price-unit">/ seat / mo &middot; 50+ seats</span></p>
+      </div>
+      <ul class="pricing-features">
+        <li>Custom seat and repository quotas above 50</li>
+        <li>Air-gapped procurement and offline invoicing</li>
+        <li>Dedicated onboarding and support SLAs</li>
+        <li>Multi-year license terms and custom legal review</li>
+      </ul>
+      <div class="pricing-cta">
+        <a class="button outline" href="mailto:enterprise@ordinality.dev?subject=Ordinality%20Enterprise%20License">Contact enterprise@ordinality.dev</a>
+      </div>
+    </article>
+  </div>
+</section>
+
+<section class="wrap band" id="pricing-configurator" data-billing-api="https://billing.ordinality.dev">
+  <div class="configurator-grid">
+    <div class="card configurator-panel">
+      <p class="eyebrow">Self-serve Team checkout</p>
+      <h2>Configure seats and checkout</h2>
+      <p class="fine">Team licenses are billed annually at $49/seat/month ($588/seat/year) for up to 50 seats and 50 repositories. After payment, your signed <code>license.txt</code> is minted immediately and available in the <a href="/portal/">License Portal</a>.</p>
+
+      <form id="team-checkout-form" class="billing-form" novalidate>
+        <div class="form-row">
+          <div class="form-field">
+            <label for="team-seats">Seats (1&ndash;50)</label>
+            <div class="range-pair">
+              <input id="team-seats-range" type="range" min="1" max="50" value="10" aria-label="Seats slider">
+              <input id="team-seats" name="max_seats" type="number" min="1" max="50" value="10" required>
+            </div>
+          </div>
+          <div class="form-field">
+            <label for="team-repos">Repositories (1&ndash;50)</label>
+            <input id="team-repos" name="max_repos" type="number" min="1" max="50" value="10" required>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-field">
+            <label for="team-email">Billing owner email</label>
+            <input id="team-email" name="email" type="email" autocomplete="email" placeholder="ops@company.com" required>
+          </div>
+          <div class="form-field">
+            <label for="team-tenant">Appliance Tenant ID (32-char hex)</label>
+            <input id="team-tenant" name="tenant_id_hex" type="text" pattern="[0-9a-fA-F]{32}" maxlength="32" placeholder="00112233445566778899aabbccddeeff" required>
+          </div>
+        </div>
+
+        <div class="price-breakdown" aria-live="polite">
+          <div>
+            <span class="price-breakdown-label">Estimated annual total</span>
+            <strong id="team-annual-total">$5,880 / year</strong>
+          </div>
+          <span id="team-summary-breakdown" class="fine">10 seats &times; $49/mo &times; 12 months &middot; 10 repos</span>
+        </div>
+
+        <div class="form-actions">
+          <button type="submit" class="button primary" id="team-checkout-submit">Continue to Stripe Checkout</button>
+          <a class="button outline" href="/portal/">Manage existing subscription</a>
+        </div>
+        <p id="team-checkout-status" class="form-status" role="status" aria-live="polite"></p>
+      </form>
+    </div>
+
+    <div class="card configurator-panel" id="pilot-trial">
+      <p class="eyebrow">Automated 30-day evaluation</p>
+      <h2>Issue a 30-day Pilot license</h2>
+      <p class="fine">Enter your work email and appliance tenant ID to mint a signed 30-day Pilot license automatically. Consumer email domains are not eligible; requests are rate-limited per email and tenant.</p>
+
+      <form id="pilot-trial-form" class="billing-form" novalidate>
+        <div class="form-row">
+          <div class="form-field">
+            <label for="pilot-email">Work email</label>
+            <input id="pilot-email" name="work_email" type="email" autocomplete="email" placeholder="security@company.com" required>
+          </div>
+          <div class="form-field">
+            <label for="pilot-org">Organization</label>
+            <input id="pilot-org" name="organization" type="text" autocomplete="organization" placeholder="Acme Corp" required>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-field">
+            <label for="pilot-tenant">Appliance Tenant ID (32-char hex)</label>
+            <input id="pilot-tenant" name="tenant_id_hex" type="text" pattern="[0-9a-fA-F]{32}" maxlength="32" placeholder="00112233445566778899aabbccddeeff" required>
+          </div>
+          <div class="form-field form-field-split">
+            <div>
+              <label for="pilot-seats">Seats (1&ndash;25)</label>
+              <input id="pilot-seats" name="max_seats" type="number" min="1" max="25" value="10" required>
+            </div>
+            <div>
+              <label for="pilot-repos">Repos (1&ndash;25)</label>
+              <input id="pilot-repos" name="max_repos" type="number" min="1" max="25" value="10" required>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-actions">
+          <button type="submit" class="button primary" id="pilot-trial-submit">Issue 30-day Pilot license</button>
+        </div>
+        <p id="pilot-trial-status" class="form-status" role="status" aria-live="polite"></p>
+        <div id="pilot-result" class="issued-license-box" hidden>
+          <p class="fine">Signed Pilot license ready. Download <code>license.txt</code> and install it offline:</p>
+          <div class="form-actions">
+            <button type="button" class="button primary" id="pilot-download-btn">Download license.txt</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+</section>
+
+<section class="wrap band">
+  <h2>Offline &amp; zero-lock-in guarantees</h2>
+  <div class="grid three">
+    <article class="card">
+      <h3>Zero phone-home</h3>
+      <p>Production <code>self-hosted-single-tenant</code> appliances verify ML-DSA-87 license signatures locally against compiled-in vendor public keys. Appliances never connect to Stripe or Ordinality Labs.</p>
+    </article>
+    <article class="card">
+      <h3>Zero-downtime hot reload</h3>
+      <p>Apply renewals, seat expansions, or Pilot-to-Team promotions without restarting daemons using <code>pqvcs-appliance license-install</code> or <code>PUT /v1/admin/license</code>.</p>
+    </article>
+    <article class="card">
+      <h3>Permanent data export</h3>
+      <p>Even if a commercial license expires, read-only audit inspection, <code>pqvcs-appliance export</code>, and offline <code>ord proof verify &lt;proof.ocp&gt; --trust-anchors &lt;dir&gt;</code> remain permanently unlocked.</p>
+    </article>
+  </div>
+</section>

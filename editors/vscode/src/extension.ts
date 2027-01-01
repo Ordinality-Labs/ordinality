@@ -17,12 +17,17 @@ import {
   formatSwitchDryRunMessage,
   showMutationToast,
 } from "./dialogFormatting";
+import { showError } from "./errors";
 import { OrdinalityFileDecorationProvider } from "./fileDecorationProvider";
 import { registerWorkflowParityCommands } from "./gitCommands";
 import { registerHistoryUiProviders } from "./historyUiRegistration";
 import { InlineBlameController } from "./inlineBlame";
-import { OrdClient, OrdClientError } from "./ordClient";
+import { OrdClient } from "./ordClient";
 import { pickRevision } from "./pickers";
+import {
+  buildOpenDiffSpec,
+  inferChangeKindFromDecorations,
+} from "./providerHelpers";
 import {
   AgentRunTreeItem,
   AgentsTreeProvider,
@@ -52,7 +57,7 @@ import {
 import { registerScmCommands } from "./scmCommands";
 import { WorkspaceManager } from "./workspaceManager";
 
-export * from "./commandPreconditions";
+export { DEFAULT_EXECUTABLE_PATH, MANAGE_WORKSPACE_TRUST_ACTION, notifyCommandPreconditionFailure, resolveCommandPrecondition, resolveExecutablePath, type CommandPreconditionResult, type CommandTargetHint, type ExecutablePathResolution, type RepoClientResolver } from "./commandPreconditions";
 
 let warnedWorkspaceExecutablePath = false;
 
@@ -71,16 +76,6 @@ function createClientForDir(repoDir: string): OrdClient | undefined {
   }
   const lockTimeout = config.get<string>("lockTimeout", "5s");
   return new OrdClient({ executablePath, repoDir, lockTimeout });
-}
-
-function showError(err: unknown): void {
-  const message =
-    err instanceof OrdClientError
-      ? err.formatForUser()
-      : err instanceof Error
-        ? err.message
-        : String(err);
-  void vscode.window.showErrorMessage(message);
 }
 
 function notifyMutation(msg: string, repoRoot: string, hasConflicts = false): void {
@@ -344,9 +339,10 @@ export function activate(context: vscode.ExtensionContext): void {
           relPath = repoRoot
             ? path.relative(repoRoot, absPath).split(path.sep).join("/")
             : path.basename(absPath);
-          if (!changeKind && absPathOrState.decorations?.strikeThrough) {
-            changeKind = "deleted";
-          }
+          changeKind = inferChangeKindFromDecorations(
+            changeKind,
+            absPathOrState.decorations
+          );
         } else {
           void vscode.window.showInformationMessage(
             "Select a changed file in the Ordinality view to open a diff."
@@ -354,27 +350,13 @@ export function activate(context: vscode.ExtensionContext): void {
           return;
         }
 
-        const query = repoRoot
-          ? `rev=@-&repo=${encodeURIComponent(repoRoot)}`
-          : "rev=@-";
-        const baseUri = vscode.Uri.from({
-          scheme: REV_SCHEME,
-          path: `/${relPath}`,
-          query,
-        });
-        const isDeleted = changeKind === "deleted";
-        const workingUri = isDeleted
-          ? vscode.Uri.from({
-              scheme: REV_SCHEME,
-              path: `/${relPath}`,
-              query: repoRoot
-                ? `empty=1&repo=${encodeURIComponent(repoRoot)}`
-                : "empty=1",
-            })
-          : vscode.Uri.file(absPath);
-        const title = isDeleted
-          ? `${relPath} (@- ↔ Deleted)`
-          : `${relPath} (@- ↔ Working Copy)`;
+        const { baseUri, workingUri, title } = buildOpenDiffSpec(
+          REV_SCHEME,
+          absPath,
+          relPath,
+          repoRoot,
+          changeKind
+        );
         await vscode.commands.executeCommand(
           "vscode.diff",
           baseUri,

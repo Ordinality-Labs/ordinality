@@ -25,18 +25,6 @@ pub(super) fn shown_path(root: &Path, path: &Path, folding: NameFolding) -> Vec<
     bytes
 }
 
-/// Folds each `/`-separated component of `path` using `folding`.
-pub(super) fn folded_path_key(folding: NameFolding, path: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(path.len());
-    for (i, comp) in path.split(|&b| b == b'/').enumerate() {
-        if i > 0 {
-            out.push(b'/');
-        }
-        out.extend_from_slice(&folding.key(comp));
-    }
-    out
-}
-
 /// Resolves one `include` path against actual on-disk directory entries for
 /// volumes that fold names (case-insensitive or Unicode-normalizing): prefers
 /// an exact match per component and falls back to an unambiguous folded match.
@@ -170,7 +158,7 @@ pub(super) fn store_blob(store: &dyn ObjectStore, data: &[u8]) -> Result<ObjectI
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{fs, resolve_include_path, shown_path, NameFolding};
     use pqvcs_cli_core::wc::portable::Normalization;
 
     const STRICT: NameFolding = NameFolding {

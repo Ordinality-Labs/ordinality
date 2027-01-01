@@ -178,7 +178,7 @@ pub fn load_read_only_with_store<S: ObjectStore>(
 
 /// Like [`load_read_only_with_store`], reusing a pre-read `.ord/git/config`
 /// [`ObjectFormat`] when the caller already loaded [`BridgeConfig`](colocate::BridgeConfig).
-pub fn load_read_only_with_store_and_format<S: ObjectStore>(
+pub(crate) fn load_read_only_with_store_and_format<S: ObjectStore>(
     repo: &Repo,
     store: &S,
     idx: &OpIndex,
@@ -189,7 +189,7 @@ pub fn load_read_only_with_store_and_format<S: ObjectStore>(
 
 /// Like [`load`], reusing a pre-read `.ord/git/config` [`ObjectFormat`] when
 /// the caller already loaded [`BridgeConfig`](colocate::BridgeConfig).
-pub fn load_with_format(
+pub(crate) fn load_with_format(
     repo: &Repo,
     idx: &OpIndex,
     config_format: Option<ObjectFormat>,
@@ -237,10 +237,10 @@ fn load_cached_sync_point_inner(
     idx: &OpIndex,
     known_config_format: Option<Option<ObjectFormat>>,
 ) -> Result<Option<GitSyncRecord>, CliError> {
-    let entries = idx.git_sync_entries();
-    let Some((_, last_sync_id)) = entries.last() else {
+    let Some(last_sync_id) = idx.last_git_sync() else {
         return Ok(None);
     };
+    let sync_count = idx.git_sync_count();
     let config_format = match known_config_format {
         Some(fmt) => fmt,
         None => colocate::read_config(repo)?.map(|bridge| bridge.object_format),
@@ -252,7 +252,7 @@ fn load_cached_sync_point_inner(
     if !format_matches_config {
         return Ok(None);
     }
-    if usize::try_from(cached.sync_count).ok() == Some(entries.len())
+    if usize::try_from(cached.sync_count).ok() == Some(sync_count)
         && &cached.last_sync_id == last_sync_id
     {
         Ok(Some(cached.sync_point))
@@ -272,10 +272,10 @@ pub fn open_cache_reader(
     idx: &OpIndex,
     known_config_format: Option<Option<ObjectFormat>>,
 ) -> Result<Option<MappingCacheReader>, CliError> {
-    let entries = idx.git_sync_entries();
-    let Some((_, last_sync_id)) = entries.last() else {
+    let Some(last_sync_id) = idx.last_git_sync() else {
         return Ok(None);
     };
+    let sync_count = idx.git_sync_count();
     let config_format = match known_config_format {
         Some(fmt) => fmt,
         None => colocate::read_config(repo)?.map(|bridge| bridge.object_format),
@@ -287,7 +287,7 @@ pub fn open_cache_reader(
     if !format_matches_config {
         return Ok(None);
     }
-    if usize::try_from(header.sync_count).ok() == Some(entries.len())
+    if usize::try_from(header.sync_count).ok() == Some(sync_count)
         && &header.last_sync_id == last_sync_id
     {
         Ok(Some(MappingCacheReader::from_parts(
@@ -306,6 +306,7 @@ pub fn load_prefix(repo: &Repo, idx: &OpIndex, count: usize) -> Result<Mapping, 
     let prefix = entries.get(..count.min(entries.len())).unwrap_or(entries);
     let mut mapping = Mapping::empty();
     let mut expected_format = colocate::read_config(repo)?.map(|bridge| bridge.object_format);
+    let _ = seed_from_checkpoint(repo.store(), idx, &mut mapping, &mut expected_format)?;
     replay_entries(
         repo.store(),
         &mut mapping,
@@ -336,6 +337,7 @@ where
 {
     let mut mapping = Mapping::empty();
     let mut expected_format = colocate::read_config(repo)?.map(|bridge| bridge.object_format);
+    let _ = seed_from_checkpoint(store, idx, &mut mapping, &mut expected_format)?;
     replay_entries(
         store,
         &mut mapping,
@@ -348,6 +350,48 @@ where
     Ok(mapping)
 }
 
+fn seed_from_checkpoint<S: ObjectStore>(
+    store: &S,
+    idx: &OpIndex,
+    mapping: &mut Mapping,
+    expected_format: &mut Option<ObjectFormat>,
+) -> Result<bool, CliError> {
+    let Some(ckpt) = idx.checkpoint_state()? else {
+        return Ok(false);
+    };
+    if ckpt.git_sync_point.is_none() && ckpt.git_commit_records.is_empty() {
+        return Ok(false);
+    }
+    for commit_id in &ckpt.git_commit_records {
+        let bytes = store.get(commit_id)?;
+        let commit = GitCommitRecord::decode(&bytes).map_err(KernelError::from)?;
+        let change = Change::decode(&store.get(&commit.revision)?).map_err(KernelError::from)?;
+        validate::validate_commit_record(
+            commit_id,
+            &commit,
+            expected_format,
+            None,
+            &change,
+            mapping,
+            None,
+            None,
+        )
+        .map_err(|violation| CliError::GitData(violation.git_data_message()))?;
+        mapping.add_commit(commit_id, &commit);
+    }
+    if let Some(sync_id) = &ckpt.git_sync_point {
+        let sync = GitSyncRecord::decode(&store.get(sync_id)?).map_err(KernelError::from)?;
+        validate::check_object_format(
+            expected_format,
+            sync.format,
+            format!("git sync record {}", sync_id.render()),
+        )
+        .map_err(|violation| CliError::GitData(violation.git_data_message()))?;
+        mapping.sync_point = Some(sync);
+    }
+    Ok(true)
+}
+
 fn load_inner<S: ObjectStore>(
     repo: &Repo,
     store: &S,
@@ -357,13 +401,22 @@ fn load_inner<S: ObjectStore>(
 ) -> Result<Mapping, CliError> {
     let entries = idx.git_sync_entries();
     let Some((_, last_sync_id)) = entries.last() else {
-        return Ok(Mapping::empty());
+        if idx.checkpoint_state()?.is_none() {
+            return Ok(Mapping::empty());
+        }
+        let mut mapping = Mapping::empty();
+        let mut expected_format = match known_config_format {
+            Some(fmt) => fmt,
+            None => colocate::read_config(repo)?.map(|bridge| bridge.object_format),
+        };
+        let _ = seed_from_checkpoint(store, idx, &mut mapping, &mut expected_format)?;
+        return Ok(mapping);
     };
-    let can_write = allow_write && repo.lock_mode() == LockMode::Write;
     let config_format = match known_config_format {
         Some(fmt) => fmt,
         None => colocate::read_config(repo)?.map(|bridge| bridge.object_format),
     };
+    let can_write = allow_write && repo.lock_mode() == LockMode::Write;
 
     if let Some(cached) = read_cache(repo) {
         let format_matches_config = config_format.is_none_or(|fmt| {
@@ -403,6 +456,7 @@ fn load_inner<S: ObjectStore>(
 
     let mut mapping = Mapping::empty();
     let mut expected_format = config_format;
+    let _ = seed_from_checkpoint(store, idx, &mut mapping, &mut expected_format)?;
     replay_entries(
         store,
         &mut mapping,
@@ -417,6 +471,11 @@ fn load_inner<S: ObjectStore>(
     }
     Ok(mapping)
 }
+
+/// Maximum number of sync entries replayed per batched read window so very
+/// large histories cap peak in-memory decoded objects while keeping parallel
+/// pack reads effective.
+const REPLAY_ENTRY_WINDOW: usize = 512;
 
 #[allow(clippy::too_many_arguments)]
 fn replay_entries<S, FSync, FCommit>(
@@ -433,44 +492,158 @@ where
     FSync: FnMut(usize, Option<&GitSyncRecord>, &GitSyncRecord) -> Result<(), CliError>,
     FCommit: FnMut(&GitSyncRecord, &ObjectId, &GitCommitRecord) -> Result<(), CliError>,
 {
-    for (offset, (op_type, sync_id)) in entries.iter().enumerate() {
-        let sync = GitSyncRecord::decode(&store.get(sync_id)?).map_err(KernelError::from)?;
+    for (chunk_idx, window) in entries.chunks(REPLAY_ENTRY_WINDOW).enumerate() {
+        let window_start =
+            start_index.saturating_add(chunk_idx.saturating_mul(REPLAY_ENTRY_WINDOW));
+        replay_window(
+            store,
+            mapping,
+            expected_format,
+            window,
+            window_start,
+            &mut on_sync,
+            &mut on_commit,
+        )?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn replay_window<S, FSync, FCommit>(
+    store: &S,
+    mapping: &mut Mapping,
+    expected_format: &mut Option<ObjectFormat>,
+    window: &[(u64, ObjectId)],
+    window_start: usize,
+    on_sync: &mut FSync,
+    on_commit: &mut FCommit,
+) -> Result<(), CliError>
+where
+    S: ObjectStore,
+    FSync: FnMut(usize, Option<&GitSyncRecord>, &GitSyncRecord) -> Result<(), CliError>,
+    FCommit: FnMut(&GitSyncRecord, &ObjectId, &GitCommitRecord) -> Result<(), CliError>,
+{
+    if window.is_empty() {
+        return Ok(());
+    }
+
+    // Wave 1: batch-read and decode all GitSyncRecord objects in input order.
+    let sync_ids: Vec<&ObjectId> = window.iter().map(|(_, sync_id)| sync_id).collect();
+    let sync_payloads = store.get_batch(&sync_ids)?;
+    if sync_payloads.len() != sync_ids.len()
+        && let Some(&first_id) = sync_ids.first()
+    {
+        return Err(KernelError::Integrity(first_id.clone()).into());
+    }
+    let mut decoded_syncs = Vec::with_capacity(window.len());
+    for ((_, sync_id), raw) in window.iter().zip(sync_payloads) {
+        let sync = GitSyncRecord::decode(&raw).map_err(KernelError::from)?;
         validate::check_object_format(
             expected_format,
             sync.format,
             format!("git sync record {}", sync_id.render()),
         )
         .map_err(|violation| CliError::GitData(violation.git_data_message()))?;
-        let mut sync_git_ids = HashSet::new();
+        decoded_syncs.push(sync);
+    }
+
+    // Wave 2: batch-read all GitCommitRecord objects across decoded syncs.
+    let total_commits: usize = decoded_syncs
+        .iter()
+        .fold(0usize, |acc, sync| acc.saturating_add(sync.commits.len()));
+    let mut commit_ids: Vec<&ObjectId> = Vec::with_capacity(total_commits);
+    for sync in &decoded_syncs {
+        commit_ids.extend(sync.commits.iter());
+    }
+    let commit_payloads = if commit_ids.is_empty() {
+        Vec::new()
+    } else {
+        let payloads = store.get_batch(&commit_ids)?;
+        if payloads.len() != commit_ids.len()
+            && let Some(&first_id) = commit_ids.first()
+        {
+            return Err(KernelError::Integrity(first_id.clone()).into());
+        }
+        payloads
+    };
+
+    let mut commit_payloads_iter = commit_payloads.into_iter();
+    let mut decoded_commits_per_sync: Vec<Vec<GitCommitRecord>> =
+        Vec::with_capacity(decoded_syncs.len());
+    let mut sync_git_ids_per_sync: Vec<HashSet<GitId>> = Vec::with_capacity(decoded_syncs.len());
+    for ((op_type, _), sync) in window.iter().zip(&decoded_syncs) {
+        let mut sync_git_ids = HashSet::with_capacity(sync.commits.len());
         let mut decoded_commits = Vec::with_capacity(sync.commits.len());
         for commit_id in &sync.commits {
-            let bytes = store.get(commit_id)?;
+            let Some(bytes) = commit_payloads_iter.next() else {
+                return Err(KernelError::Integrity(commit_id.clone()).into());
+            };
             let commit = GitCommitRecord::decode(&bytes).map_err(KernelError::from)?;
             sync_git_ids.insert(commit.id.clone());
             decoded_commits.push(commit);
         }
-        validate::validate_sync_revisions(*op_type, &sync, &decoded_commits)
+        validate::validate_sync_revisions(*op_type, sync, &decoded_commits)
             .map_err(|violation| CliError::GitData(violation.git_data_message()))?;
+        decoded_commits_per_sync.push(decoded_commits);
+        sync_git_ids_per_sync.push(sync_git_ids);
+    }
+
+    // Wave 3: batch-read deduplicated Change objects across all decoded commits.
+    let mut seen_revisions: HashSet<&ObjectId> = HashSet::new();
+    let mut unique_revision_ids: Vec<&ObjectId> = Vec::new();
+    for commits in &decoded_commits_per_sync {
+        for commit in commits {
+            if seen_revisions.insert(&commit.revision) {
+                unique_revision_ids.push(&commit.revision);
+            }
+        }
+    }
+    let mut changes_by_revision: HashMap<&ObjectId, Change> =
+        HashMap::with_capacity(unique_revision_ids.len());
+    if !unique_revision_ids.is_empty() {
+        let change_payloads = store.get_batch(&unique_revision_ids)?;
+        if change_payloads.len() != unique_revision_ids.len()
+            && let Some(&first_id) = unique_revision_ids.first()
+        {
+            return Err(KernelError::Integrity(first_id.clone()).into());
+        }
+        for (&rev_id, bytes) in unique_revision_ids.iter().zip(change_payloads) {
+            let change = Change::decode(&bytes).map_err(KernelError::from)?;
+            changes_by_revision.insert(rev_id, change);
+        }
+    }
+
+    for (window_offset, (((op_type, _), sync), (decoded_commits, sync_git_ids))) in window
+        .iter()
+        .zip(decoded_syncs)
+        .zip(
+            decoded_commits_per_sync
+                .iter()
+                .zip(sync_git_ids_per_sync.iter()),
+        )
+        .enumerate()
+    {
         let expected_origin = validate::expected_origin(*op_type);
-        for (commit_id, commit) in sync.commits.iter().zip(&decoded_commits) {
-            let change =
-                Change::decode(&store.get(&commit.revision)?).map_err(KernelError::from)?;
+        for (commit_id, commit) in sync.commits.iter().zip(decoded_commits) {
+            let Some(change) = changes_by_revision.get(&commit.revision) else {
+                return Err(KernelError::Integrity(commit.revision.clone()).into());
+            };
             validate::validate_commit_record(
                 commit_id,
                 commit,
                 expected_format,
                 expected_origin,
-                &change,
+                change,
                 mapping,
                 None,
-                Some(&sync_git_ids),
+                Some(sync_git_ids),
             )
             .map_err(|violation| CliError::GitData(violation.git_data_message()))?;
             mapping.add_commit(commit_id, commit);
             on_commit(&sync, commit_id, commit)?;
         }
         on_sync(
-            start_index.saturating_add(offset),
+            window_start.saturating_add(window_offset),
             mapping.sync_point(),
             &sync,
         )?;

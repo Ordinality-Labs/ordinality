@@ -183,13 +183,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                         let creator = self.idx.creator(id);
                         let signer_key_id = creator.map(|op| hex::encode(op.signer.as_bytes()));
                         let agent_run = creator.and_then(|op| op.run.as_deref()).map(hex::encode);
-                        let trust_and_sig = self.sig_verifier.evaluate(
-                            self.repo,
-                            self.idx,
-                            &self.trust,
-                            creator,
-                            query.show_signature,
-                        );
+                        let trust_and_sig =
+                            self.evaluate_trust_and_sig(creator, query.show_signature);
                         let is_wc = working_copy == Some(id);
                         let has_conflict = conflict_by_rev.get(id).copied().unwrap_or(false);
                         let branches = branch_map.get(id).map_or(&[][..], Vec::as_slice);

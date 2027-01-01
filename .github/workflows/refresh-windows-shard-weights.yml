@@ -33,7 +33,8 @@ jobs:
     timeout-minutes: 20
     permissions:
       actions: read
-      contents: read
+      contents: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -247,13 +248,24 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Alert and fail on Windows PR publication fallback
+        if: steps.publish.outputs.fallback_artifacts == 'true'
+        shell: bash
+        env:
+          MAX_DELTA: ${{ steps.refresh.outputs.max_abs_delta_secs }}
+        run: |
+          set -euo pipefail
+          echo "::error title=Windows shard weights PR publication fallback::Weight drift (${MAX_DELTA}s) exceeded threshold, but automated PR publication fell back to artifact 'windows-shard-weights-refresh'. Configure SHARD_WEIGHTS_APP_ID and SHARD_WEIGHTS_APP_PRIVATE_KEY (contents: write, pull-requests: write) to restore automated PRs."
+          exit 1
+
   refresh_linux:
     name: Refresh .config/linux-shard-weights.json from main JUnit artifacts
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       actions: read
-      contents: read
+      contents: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -467,3 +479,245 @@ jobs:
             ${{ steps.refresh.outputs.drift_report }}
           if-no-files-found: error
           retention-days: 14
+
+      - name: Alert and fail on Linux PR publication fallback
+        if: steps.publish.outputs.fallback_artifacts == 'true'
+        shell: bash
+        env:
+          MAX_DELTA: ${{ steps.refresh.outputs.max_abs_delta_secs }}
+        run: |
+          set -euo pipefail
+          echo "::error title=Linux shard weights PR publication fallback::Weight drift (${MAX_DELTA}s) exceeded threshold, but automated PR publication fell back to artifact 'linux-shard-weights-refresh'. Configure SHARD_WEIGHTS_APP_ID and SHARD_WEIGHTS_APP_PRIVATE_KEY (contents: write, pull-requests: write) to restore automated PRs."
+          exit 1
+
+  refresh_macos:
+    name: Refresh .config/macos-shard-weights.json from main JUnit artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Download recent main macos-shard-junit artifacts
+        id: download
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAX_RUNS: ${{ inputs.max_runs || '3' }}
+        run: |
+          set -euo pipefail
+          junit_dir="${RUNNER_TEMP}/macos-shard-junits"
+          mkdir -p "$junit_dir"
+
+          mapfile -t run_ids < <(
+            gh api \
+              "repos/${GITHUB_REPOSITORY}/actions/workflows/check.yml/runs?branch=main&event=push&status=completed&per_page=30" \
+              --jq '.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure") | .id'
+          )
+
+          downloaded_runs=0
+          for run_id in "${run_ids[@]}"; do
+            [[ -n "$run_id" ]] || continue
+            if [[ "$downloaded_runs" -ge "$MAX_RUNS" ]]; then
+              break
+            fi
+
+            complete_shards="$(
+              gh api --paginate \
+                "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts?per_page=100" \
+                --jq '.artifacts[] | select(.expired == false) | .name | select(test("^macos-shard-junit-[1-4]$"))' \
+                2>/dev/null | sort -u | wc -l | tr -d ' ' || true
+            )"
+            if [[ "${complete_shards:-0}" -ne 4 ]]; then
+              continue
+            fi
+
+            dest="${junit_dir}/run-${run_id}"
+            mkdir -p "$dest"
+            if gh run download "$run_id" \
+              --repo "$GITHUB_REPOSITORY" \
+              --pattern "macos-shard-junit-*" \
+              --dir "$dest" 2>/dev/null; then
+              has_all_shards=true
+              for shard in 1 2 3 4; do
+                if [[ ! -d "${dest}/macos-shard-junit-${shard}" ]] || [[ -z "$(find "${dest}/macos-shard-junit-${shard}" -type f -name '*.xml' -print -quit)" ]]; then
+                  has_all_shards=false
+                  break
+                fi
+              done
+              if [[ "$has_all_shards" == "true" ]]; then
+                downloaded_runs=$((downloaded_runs + 1))
+              else
+                rm -rf "$dest"
+              fi
+            else
+              rm -rf "$dest"
+            fi
+          done
+
+          xml_count="$(find "$junit_dir" -type f -name '*.xml' | wc -l | tr -d ' ')"
+          echo "junit_dir=${junit_dir}" >> "$GITHUB_OUTPUT"
+          echo "downloaded_runs=${downloaded_runs}" >> "$GITHUB_OUTPUT"
+          echo "xml_count=${xml_count}" >> "$GITHUB_OUTPUT"
+          if [[ "$xml_count" -gt 0 ]]; then
+            echo "has_junits=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_junits=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "## macOS Shard Weights Refresh (SKIPPED)"
+              echo ""
+              echo "No complete \`macos-shard-junit-1..4\` XML artifact sets were found across recent completed \`main\` \`check.yml\` runs."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Regenerate macOS weights manifest and evaluate drift
+        id: refresh
+        if: steps.download.outputs.has_junits == 'true'
+        shell: bash
+        env:
+          JUNIT_DIR: ${{ steps.download.outputs.junit_dir }}
+          DRIFT_THRESHOLD_SECS: ${{ inputs.drift_threshold_secs || '5.0' }}
+          DOWNLOADED_RUNS: ${{ steps.download.outputs.downloaded_runs }}
+          XML_COUNT: ${{ steps.download.outputs.xml_count }}
+        run: |
+          set -euo pipefail
+          drift_report="${RUNNER_TEMP}/macos-shard-weights-drift.json"
+          python3 scripts/update-windows-shard-weights.py \
+            "$JUNIT_DIR" \
+            --platform macos \
+            --output .config/macos-shard-weights.json \
+            --skip-failed \
+            --drift-threshold-secs "$DRIFT_THRESHOLD_SECS" \
+            --drift-report "$drift_report"
+
+          python3 - "$drift_report" "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY" "$DOWNLOADED_RUNS" "$XML_COUNT" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          gh_out = Path(sys.argv[2])
+          gh_summary = Path(sys.argv[3])
+          runs = sys.argv[4]
+          xmls = sys.argv[5]
+
+          exceeded = bool(report.get("drift_exceeded", False))
+          max_delta = report.get("max_abs_delta_secs", 0.0)
+          changed = report.get("changed_keys", 0)
+          threshold = report.get("threshold_secs", 0.0)
+
+          with gh_out.open("a", encoding="utf-8") as fh:
+              fh.write(f"drift_exceeded={'true' if exceeded else 'false'}\n")
+              fh.write(f"max_abs_delta_secs={max_delta}\n")
+              fh.write(f"changed_keys={changed}\n")
+              fh.write(f"drift_report={sys.argv[1]}\n")
+
+          lines = [
+              "## macOS Shard Weights Refresh",
+              "",
+              f"- Aggregated **{xmls}** JUnit XML file(s) from **{runs}** recent `main` `check.yml` run(s).",
+              f"- Max absolute weight drift: **{max_delta}s** (threshold: **{threshold}s**, changed keys: **{changed}**).",
+              f"- Drift exceeds threshold: **{'yes' if exceeded else 'no'}**.",
+              "",
+          ]
+          top = report.get("top_changes") or []
+          if top:
+              lines.append("| Section | Key | Old (s) | New (s) | Delta (s) |")
+              lines.append("| --- | --- | ---: | ---: | ---: |")
+              for item in top[:10]:
+                  lines.append(
+                      f"| `{item['section']}` | `{item['key']}` | {item['old_secs']} | {item['new_secs']} | {item['delta_secs']:+.3f} |"
+                  )
+              lines.append("")
+          with gh_summary.open("a", encoding="utf-8") as fh:
+              fh.write("\n".join(lines))
+          PY
+
+      - name: Check GitHub App credentials for macOS PR publication
+        id: app_credentials
+        if: steps.download.outputs.has_junits == 'true' && steps.refresh.outputs.drift_exceeded == 'true' && inputs.dry_run != true
+        shell: bash
+        env:
+          HAS_APP_ID: ${{ secrets.SHARD_WEIGHTS_APP_ID != '' }}
+          HAS_APP_PRIVATE_KEY: ${{ secrets.SHARD_WEIGHTS_APP_PRIVATE_KEY != '' }}
+        run: |
+          set -euo pipefail
+          if [[ "$HAS_APP_ID" == "true" && "$HAS_APP_PRIVATE_KEY" == "true" ]]; then
+            echo "has_app_credentials=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_app_credentials=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Mint GitHub App token for macOS PR publication
+        id: app_token
+        if: >-
+          steps.download.outputs.has_junits == 'true' &&
+          steps.refresh.outputs.drift_exceeded == 'true' &&
+          inputs.dry_run != true &&
+          steps.app_credentials.outputs.has_app_credentials == 'true'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ secrets.SHARD_WEIGHTS_APP_ID }}
+          private-key: ${{ secrets.SHARD_WEIGHTS_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Open or update pull request when macOS drift exceeds threshold
+        id: publish
+        if: steps.download.outputs.has_junits == 'true' && steps.refresh.outputs.drift_exceeded == 'true' && inputs.dry_run != true
+        shell: bash
+        env:
+          APP_TOKEN: ${{ steps.app_token.outputs.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          MAX_DELTA: ${{ steps.refresh.outputs.max_abs_delta_secs }}
+          CHANGED_KEYS: ${{ steps.refresh.outputs.changed_keys }}
+          DOWNLOADED_RUNS: ${{ steps.download.outputs.downloaded_runs }}
+          XML_COUNT: ${{ steps.download.outputs.xml_count }}
+          DRIFT_THRESHOLD_SECS: ${{ inputs.drift_threshold_secs || '5.0' }}
+          DRIFT_REPORT: ${{ steps.refresh.outputs.drift_report }}
+        run: |
+          set -euo pipefail
+          pr_body_file="${RUNNER_TEMP}/macos-shard-weights-pr-body.md"
+          cat <<EOF > "$pr_body_file"
+          Automated refresh of \`.config/macos-shard-weights.json\` generated by \`scripts/update-windows-shard-weights.py --platform macos\`.
+
+          - Aggregated **${XML_COUNT}** \`macos-shard-junit-*\` XML artifact(s) from **${DOWNLOADED_RUNS}** recent completed \`main\` \`check.yml\` run(s).
+          - Max absolute weight drift: **${MAX_DELTA}s** (threshold: **${DRIFT_THRESHOLD_SECS}s**).
+          - Changed weight entries: **${CHANGED_KEYS}**.
+          EOF
+
+          python3 scripts/automation/publish_shard_weights_pr.py \
+            --manifest .config/macos-shard-weights.json \
+            --branch chore/refresh-macos-shard-weights \
+            --commit-message "chore(ci): refresh macos shard weights from recent main JUnit runs" \
+            --pr-title "chore(ci): refresh macOS shard weights (max drift ${MAX_DELTA}s)" \
+            --pr-body-file "$pr_body_file" \
+            --drift-report "$DRIFT_REPORT" \
+            --artifact-name macos-shard-weights-refresh
+
+      - name: Upload refreshed macOS weights and drift report on PR preflight fallback
+        if: steps.publish.outputs.fallback_artifacts == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-shard-weights-refresh
+          path: |
+            .config/macos-shard-weights.json
+            ${{ steps.refresh.outputs.drift_report }}
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Alert and fail on macOS PR publication fallback
+        if: steps.publish.outputs.fallback_artifacts == 'true'
+        shell: bash
+        env:
+          MAX_DELTA: ${{ steps.refresh.outputs.max_abs_delta_secs }}
+        run: |
+          set -euo pipefail
+          echo "::error title=macOS shard weights PR publication fallback::Weight drift (${MAX_DELTA}s) exceeded threshold, but automated PR publication fell back to artifact 'macos-shard-weights-refresh'. Configure SHARD_WEIGHTS_APP_ID and SHARD_WEIGHTS_APP_PRIVATE_KEY (contents: write, pull-requests: write) to restore automated PRs."
+          exit 1

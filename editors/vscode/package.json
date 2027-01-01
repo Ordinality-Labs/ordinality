@@ -38,6 +38,7 @@
     "onCommand:ordinality.stash",
     "onCommand:ordinality.abandon",
     "onCommand:ordinality.toggleInlineBlame",
+    "onCommand:ordinality.remoteMenu",
     "onCommand:ordinality.gitSync",
     "onCommand:ordinality.gitFetch",
     "onCommand:ordinality.gitPull",
@@ -344,6 +345,11 @@
         "icon": "$(comment)"
       },
       {
+        "command": "ordinality.remoteMenu",
+        "title": "Ordinality: Git Remote & Sync Menu",
+        "icon": "$(sync)"
+      },
+      {
         "command": "ordinality.gitSync",
         "title": "Ordinality: Sync Git Bridge",
         "icon": "$(sync)"
@@ -529,32 +535,7 @@
         {
           "command": "ordinality.stash",
           "when": "scmProvider == ordinality",
-          "group": "2_history@5"
-        },
-        {
-          "command": "ordinality.abandon",
-          "when": "scmProvider == ordinality",
-          "group": "2_history@6"
-        },
-        {
-          "command": "ordinality.merge",
-          "when": "scmProvider == ordinality",
-          "group": "2_history@7"
-        },
-        {
-          "command": "ordinality.split",
-          "when": "scmProvider == ordinality",
-          "group": "2_history@8"
-        },
-        {
-          "command": "ordinality.revert",
-          "when": "scmProvider == ordinality",
-          "group": "2_history@9"
-        },
-        {
-          "command": "ordinality.clean",
-          "when": "scmProvider == ordinality",
-          "group": "2_history@10"
+          "group": "2_history@3"
         },
         {
           "command": "ordinality.gitFetch",
@@ -572,24 +553,14 @@
           "group": "3_remote@3"
         },
         {
-          "command": "ordinality.gitPull",
+          "command": "ordinality.gitPush",
           "when": "scmProvider == ordinality",
           "group": "3_remote@4"
         },
         {
-          "command": "ordinality.gitPush",
-          "when": "scmProvider == ordinality",
-          "group": "3_remote@5"
-        },
-        {
           "command": "ordinality.gitSync",
           "when": "scmProvider == ordinality",
-          "group": "3_remote@6"
-        },
-        {
-          "command": "ordinality.gitColocate",
-          "when": "scmProvider == ordinality",
-          "group": "3_remote@7"
+          "group": "3_remote@5"
         }
       ],
       "scm/resourceState/context": [
@@ -821,13 +792,14 @@
     "compile": "tsc -p ./",
     "compile:test": "tsc -p tsconfig.test.json",
     "watch": "tsc -watch -p ./",
-    "test": "npm run compile:test && node --test out-test/test/ordClient.test.js out-test/test/executablePathScope.test.js out-test/test/multiRootScm.test.js out-test/test/extensionRuntime.test.js out-test/test/scmWorkflows.test.js out-test/test/scmToastActions.test.js out-test/test/inlineBlameProvenance.test.js out-test/test/inlineBlameHover.test.js out-test/test/revisionCommands.test.js out-test/test/recoveryAndDialogs.test.js out-test/test/cliContracts.test.js out-test/test/scopedRefresh.test.js out-test/test/gitAndWorkflowParity.test.js out-test/test/remoteAndPr.test.js out-test/test/conflictCodeLens.test.js out-test/test/fileDecorationProvider.test.js out-test/test/logMenusAndPickers.test.js out-test/test/repoOwnershipEvologSwitch.test.js out-test/test/preconditionsAndWelcomeViews.test.js out-test/test/timelineAndHistory.test.js out-test/test/commitGraph.test.js out-test/test/evologExpansionAndMenus.test.js",
+    "test": "npm run compile:test && node --test out-test/test/sharedHelpers.test.js out-test/test/ordClient.test.js out-test/test/executablePathScope.test.js out-test/test/multiRootScm.test.js out-test/test/extensionRuntime.test.js out-test/test/virtualDocumentErrors.test.js out-test/test/scmWorkflows.test.js out-test/test/scmToastActions.test.js out-test/test/inlineBlameProvenance.test.js out-test/test/inlineBlameHover.test.js out-test/test/revisionCommands.test.js out-test/test/recoveryAndDialogs.test.js out-test/test/cliContracts.test.js out-test/test/scopedRefresh.test.js out-test/test/gitAndWorkflowParity.test.js out-test/test/remoteAndPr.test.js out-test/test/conflictCodeLens.test.js out-test/test/multiSidedConflicts.test.js out-test/test/fileDecorationProvider.test.js out-test/test/logMenusAndPickers.test.js out-test/test/repoOwnershipEvologSwitch.test.js out-test/test/preconditionsAndWelcomeViews.test.js out-test/test/timelineAndHistory.test.js out-test/test/commitGraph.test.js out-test/test/commitGraphRefFilter.test.js out-test/test/commitGraphProviderSync.test.js out-test/test/commitGraphWebviewSync.test.js out-test/test/evologExpansionAndMenus.test.js",
     "package": "npm run compile && npx --no-install vsce package"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/vscode": "^1.85.0",
     "@vscode/vsce": "^4.1.1",
+    "ovsx": "0.10.10",
     "typescript": "^5.7.0"
   }
 }

@@ -1327,7 +1327,7 @@ fn temp_names_bound_multibyte_names_by_bytes() {
 #[test]
 fn retry_rescues_edits_saved_while_file_was_held_open() {
     use std::cell::RefCell;
-    use std::io::{Seek, SeekFrom};
+    use std::io::{Seek, SeekFrom, Write};
     use std::os::windows::fs::OpenOptionsExt;
     // FILE_SHARE_READ (1) | FILE_SHARE_WRITE (2), without FILE_SHARE_DELETE (4).
     const SHARE_RW: u32 = 1 | 2;
@@ -1377,7 +1377,7 @@ fn retry_rescues_edits_saved_while_file_was_held_open() {
 #[test]
 fn retry_remove_rescues_edits_saved_while_file_was_held_open() {
     use std::cell::RefCell;
-    use std::io::{Seek, SeekFrom};
+    use std::io::{Seek, SeekFrom, Write};
     use std::os::windows::fs::OpenOptionsExt;
     const SHARE_RW: u32 = 1 | 2;
 
@@ -2886,7 +2886,7 @@ fn macos_rejects_non_utf8_names_as_not_utf8_while_linux_allows_raw_bytes() {
         assert!(os_name_for_unix(b".git", false).is_none());
     }
 }
-
+mod dirty_dir_tracking_tests;
 mod prepass_tests;
 #[cfg(windows)]
 mod same_entry_tests;

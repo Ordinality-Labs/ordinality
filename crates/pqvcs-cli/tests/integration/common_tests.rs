@@ -391,36 +391,54 @@ mod test_dir_tests {
         let mut windows_shard_cases_per_shard = [0usize; 8];
         let mut priority_100_cases_per_shard = [0usize; 8];
 
-        for &(module, default_cases, offset, is_range) in SHARDED_PROPERTY_SCHEDULE {
+        for &(module, default_cases, shards, offset, is_range) in SHARDED_PROPERTY_SCHEDULE {
             assert!(
                 seen_modules.insert(module),
                 "duplicate module in SHARDED_PROPERTY_SCHEDULE: {module}"
             );
             assert_eq!(shard_offset(module), offset, "module={module}");
+            assert!(
+                shards % 8 == 0 && shards > 0,
+                "module {module} shard count {shards} must be a positive multiple of 8"
+            );
 
             let mut combined = Vec::new();
-            for shard in 0..8 {
+            let mut module_counts = Vec::with_capacity(shards);
+            for shard in 0..shards {
                 let count = if is_range {
-                    let range = shard_range_with_offset(default_cases, shard, 8, offset);
+                    let range = shard_range_with_offset(default_cases, shard, shards, offset);
                     let len = range.clone().count();
                     combined.extend(range);
                     len
                 } else {
-                    let indices = shard_indices_with_offset(default_cases, shard, 8, offset);
+                    let indices = shard_indices_with_offset(default_cases, shard, shards, offset);
                     let len = indices.len();
                     combined.extend(indices);
                     len
                 };
-                total_cases_per_shard[shard] += count;
+                module_counts.push(count);
+                let bucket = shard % 8;
+                total_cases_per_shard[bucket] += count;
                 if !matches!(module, "backend_prop_git_crash" | "prop_checkout_safety") {
-                    windows_shard_cases_per_shard[shard] += count;
+                    windows_shard_cases_per_shard[bucket] += count;
                 }
                 if matches!(
                     module,
                     "prop_git_export" | "prop_git_import" | "prop_git_no_panic" | "prop_git_smudge"
                 ) {
-                    priority_100_cases_per_shard[shard] += count;
+                    priority_100_cases_per_shard[bucket] += count;
                 }
+            }
+            let mod_min = *module_counts.iter().min().unwrap();
+            let mod_max = *module_counts.iter().max().unwrap();
+            assert!(
+                mod_max - mod_min <= 1,
+                "module {module} shard counts unbalanced across {shards} shards: {module_counts:?}"
+            );
+            if module == "prop_undo_run" {
+                assert_eq!(shards, 16);
+                assert_eq!(module_counts.iter().filter(|&&c| c == 7).count(), 4);
+                assert_eq!(module_counts.iter().filter(|&&c| c == 6).count(), 12);
             }
             combined.sort_unstable();
             let expected: Vec<u64> = (0..u64::from(default_cases)).collect();

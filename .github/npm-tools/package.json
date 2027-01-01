@@ -1,0 +1,11 @@
+{
+  "name": "ordinality-workflow-npm-tools",
+  "private": true,
+  "description": "Pinned npm CLI tools invoked by GitHub Actions automation workflows.",
+  "dependencies": {
+    "@google-cloud/spannercg": "0.1.19",
+    "@sourcegraph/scip-python": "0.6.8",
+    "@sourcegraph/scip-typescript": "0.6.2",
+    "wrangler": "4.177.0"
+  }
+}

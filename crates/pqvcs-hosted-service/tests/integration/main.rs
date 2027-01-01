@@ -22,6 +22,7 @@ mod m8_operations;
 mod m8_operator_fanout;
 mod m8_operators;
 mod m8_recovery;
+mod m8_self_serve_billing;
 mod m8_transactional_control_plane;
 mod operator_process;
 mod rollout_drill;

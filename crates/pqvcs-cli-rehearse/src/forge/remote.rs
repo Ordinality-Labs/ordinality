@@ -83,7 +83,7 @@ pub(crate) fn parse_remote_url(
         Some(kind) => kind,
         None => infer_forge_kind(host_only).ok_or_else(|| {
             CliError::Forge(format!(
-                "could not infer forge type from host '{}'; pass --forge github, gitlab, gitea, forgejo, or azure-devops",
+                "could not infer forge type from host '{}'; pass --forge github, gitlab, gitea, forgejo, azure-devops, bitbucket, or bitbucket-dc",
                 escape(host_only.as_bytes())
             ))
         })?,
@@ -224,6 +224,10 @@ fn infer_forge_kind(host: &str) -> Option<ForgeKind> {
         || lower.ends_with(".visualstudio.com")
     {
         Some(ForgeKind::AzureDevOps)
+    } else if lower == "bitbucket.org" {
+        Some(ForgeKind::Bitbucket)
+    } else if lower.contains("bitbucket") {
+        Some(ForgeKind::BitbucketDataCenter)
     } else {
         None
     }
@@ -237,6 +241,8 @@ fn is_default_host(kind: ForgeKind, host: &str) -> bool {
         ForgeKind::Gitea => lower == "gitea.com",
         ForgeKind::Forgejo => lower == "codeberg.org",
         ForgeKind::AzureDevOps => lower == "dev.azure.com",
+        ForgeKind::Bitbucket => lower == "bitbucket.org",
+        ForgeKind::BitbucketDataCenter => false,
     }
 }
 
@@ -246,6 +252,18 @@ fn normalize_forge_remote(
     cleaned_path: &str,
 ) -> (String, String) {
     let lower_host = host_only.to_ascii_lowercase();
+    if kind == ForgeKind::BitbucketDataCenter {
+        if let Some(stripped) = cleaned_path.strip_prefix("scm/") {
+            return (lower_host, stripped.to_owned());
+        }
+        let segs: Vec<&str> = cleaned_path.split('/').collect();
+        if segs.len() == 4 && segs.first() == Some(&"projects") && segs.get(2) == Some(&"repos") {
+            let project = segs.get(1).copied().unwrap_or_default();
+            let repo = segs.get(3).copied().unwrap_or_default();
+            return (lower_host, format!("{project}/{repo}"));
+        }
+        return (lower_host, cleaned_path.to_owned());
+    }
     if kind != ForgeKind::AzureDevOps {
         return (lower_host, cleaned_path.to_owned());
     }
@@ -279,7 +297,7 @@ fn normalize_forge_remote(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{parse_remote_url, parse_repo_spec, ForgeKind, ForgeTarget};
 
     #[test]
     fn parses_github_ssh_and_https_urls() {

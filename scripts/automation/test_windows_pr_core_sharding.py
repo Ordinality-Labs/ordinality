@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 try:
-    from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary
+    from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary, read_check_ps1_text
 except ModuleNotFoundError:
     from harness_helpers import write_stub_binary as _write_stub_binary
 
@@ -113,7 +113,12 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertNotIn("Build Windows PR core E5 nextest archive", build_body)
         self.assertNotIn("windows-pr-core-e5-archive", build_body)
         self.assertNotIn("windows-pr-core-e5-test-adapter", build_body)
-        self.assertNotIn("target/debug/pqvcs-e5-test-adapter.exe", build_body)
+        self.assertNotIn("pqvcs-e5-test-adapter.exe", build_body)
+        self.assertIn(
+            "      - name: Upload Windows ord binary\n"
+            "        if: needs.scope.outputs.ord_tui == 'true' || needs.scope.outputs.vscode_extension == 'true'\n",
+            build_body,
+        )
         self.assertNotIn("- name: Save target cache", build_body)
 
         shard_body = _job_body(workflow_text, "windows_pr_core_shard")
@@ -164,7 +169,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertIn("WINDOWS_PR_CORE_SHARD_RESULT: ${{ needs.windows_pr_core_shard.result }}", windows_gate)
 
     def test_check_ps1_pr_core_archive_and_weighted_sharding_contracts(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         self.assertIn('$isPrCoreArchiveBuild = ($CiBuild -and $CiPrCore -and $CiLane -eq "")', text)
         self.assertIn(
             "if (-not $isDeferred8WayArchiveShard -and -not $CiPrCore) {",
@@ -174,8 +179,10 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             '} elseif ($CiShard -ne 0 -and $CiLane -eq "" -and -not $CiPrCore -and -not $isDeferred8WayArchiveShard -and -not $hasPrecomputedFirewallGraph) {',
             text,
         )
+        self.assertIn('$prCoreTargetArgs = @("--tests")', text)
+        self.assertNotIn('$prCoreTargetArgs = @("--lib", "--tests")', text)
         self.assertIn(
-            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)',
+            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)',
             text,
         )
         self.assertIn(
@@ -192,7 +199,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         )
         self.assertIn('} elseif ($CiLane -eq "E5") {', text)
         self.assertIn(
-            'Invoke-NextestArchive "cargo nextest archive (Windows E5)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $e5Packages + @("--lib", "--tests") + $featureArgs)',
+            'Invoke-NextestArchive "cargo nextest archive (Windows E5)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $e5Packages + @("--tests") + $featureArgs)',
             text,
         )
         e5_archive_match = re.search(
@@ -248,7 +255,6 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             "prop_no_escape",
             "prop_roundtrip",
             "prop_undo",
-            "prop_undo_revision",
             "prop_undo_run",
             "prop_unmaterialized",
             "prop_verify",
@@ -262,6 +268,29 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
                 matching_overrides("pqvcs-cli", f"{mod}::case", "test-group"),
                 ["windows-ord-property"],
                 f"expected windows-ord-property test-group for pqvcs-cli::{mod}",
+            )
+        # Shorter prop_undo_revision falls back to inherited [profile.ci] priority 85
+        # while staying bounded in windows-ord-property.
+        self.assertEqual(
+            matching_overrides("pqvcs-cli", "prop_undo_revision::case", "priority"),
+            [],
+        )
+        self.assertEqual(
+            matching_overrides("pqvcs-cli", "prop_undo_revision::case", "test-group"),
+            ["windows-ord-property"],
+        )
+        # Slow Git property suites prop_git_agent and prop_git_drift are promoted to
+        # priority 100 while staying bounded in windows-subprocess-heavy.
+        for mod in ("prop_git_agent", "prop_git_drift"):
+            self.assertEqual(
+                matching_overrides("pqvcs-cli", f"{mod}::case", "priority"),
+                [100],
+                f"expected priority 100 override for pqvcs-cli::{mod}",
+            )
+            self.assertEqual(
+                matching_overrides("pqvcs-cli", f"{mod}::case", "test-group"),
+                ["windows-subprocess-heavy"],
+                f"expected windows-subprocess-heavy test-group for pqvcs-cli::{mod}",
             )
         self.assertEqual(
             matching_overrides("pqvcs-cli", "backend_prop_no_panic::case", "test-group"),
@@ -342,9 +371,19 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             ("pqvcs-cli", "cli_git_stale_gating::case"),
             ("pqvcs-cli", "cli_rehearse_workspace_merge::case"),
             ("pqvcs-cli", "m8_protected::case"),
+            ("pqvcs-cli-wc", "wc::scan::replay::tests::case"),
             ("pqvcs-cli-wc", "wc::scan::tests::parallel::case"),
+            ("pqvcs-cli-mutate", "commands::edit::tests::case"),
+            ("pqvcs-cli-inspect", "commands::log::git_tests::case"),
+            ("pqvcs-cli-inspect", "commands::log::git_tests::v3_cache_tests::case"),
+            ("pqvcs-cli-core", "wc::tree::diff_budget_tests::case"),
+            ("pqvcs-cli", "cli_monorepo_auto_sync::case"),
+            ("pqvcs-cli", "cli_promisor_sparse::case"),
+            ("pqvcs-cli", "cli_bundle_v2::case"),
+            ("pqvcs-cli", "cli::complete_resolve_fix_pr_tests::case"),
             ("pqvcs-cli-git", "git_objects_pack::case"),
             ("pqvcs-hosted-service", "m7_protected_journey::case"),
+            ("pqvcs-hosted-service", "daemon_concurrency::case"),
             ("pqvcs-kernel", "log_file_backend_tests::case"),
             ("pqvcs-cli-proof", "commands::proof_protect::case"),
             ("pqvcs-cli-proof", "commands::proof_verify::case"),
@@ -355,6 +394,20 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
                 f"expected priority >= 75 override for {pkg}::{test_name}, got {priorities}",
             )
 
+        # Priority-80 overrides for the slowest non-property tail tests win first-match evaluation.
+        for pkg, test_name in (
+            ("pqvcs-cli-wc", "wc::scan::replay::tests::case"),
+            ("pqvcs-cli-mutate", "commands::edit::tests::case"),
+            ("pqvcs-cli-inspect", "commands::log::git_tests::case"),
+            ("pqvcs-cli", "cli_monorepo_auto_sync::case"),
+            ("pqvcs-cli", "cli_promisor_sparse::case"),
+        ):
+            priorities = matching_overrides(pkg, test_name, "priority")
+            self.assertTrue(
+                priorities and priorities[0] == 80,
+                f"expected first-match priority 80 override for {pkg}::{test_name}, got {priorities}",
+            )
+
         # Subprocess-heavy non-property Git integration suites share the bounded test group.
         for pkg, test_name in (
             ("pqvcs-cli-git", "git_sync::part_2::case"),
@@ -362,6 +415,8 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             ("pqvcs-cli-git", "git_export::part_2::case"),
             ("pqvcs-cli", "git_commands::case"),
             ("pqvcs-cli", "cli_git_export::case"),
+            ("pqvcs-cli", "cli_monorepo_auto_sync::case"),
+            ("pqvcs-cli", "cli_promisor_sparse::case"),
             ("pqvcs-cli", "cli_submodule::case"),
             ("pqvcs-cli", "cli_git_colocate::case"),
             ("pqvcs-cli", "cli_git_import::case"),
@@ -451,14 +506,18 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertEqual(len(invocations), 2, invocations)
         self.assertEqual(invocations[0][:2], ["nextest", "archive"])
         self.assertIn("--zstd-level", invocations[0])
-        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "6")
-        self.assertIn("--lib", invocations[0])
+        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "1")
+        self.assertNotIn("--lib", invocations[0])
+        self.assertNotIn("--bin", invocations[0])
         self.assertIn("--tests", invocations[0])
-        self.assertIn("ord", invocations[0])
+        self.assertNotIn("ord", invocations[0])
         self.assertIn("pqvcs-kernel-store", invocations[0])
         self.assertIn("pqvcs-sign", invocations[0])
         self.assertNotIn("pqvcs-hosted-service", invocations[0])
         self.assertEqual(invocations[1][:2], ["nextest", "list"])
+        self.assertIn("--tests", invocations[1])
+        self.assertNotIn("--lib", invocations[1])
+        self.assertNotIn("--bin", invocations[1])
         self.assertIn("pqvcs-kernel-store", invocations[1])
         self.assertIn("not test(/prop_/)", invocations[1])
 

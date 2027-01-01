@@ -1,7 +1,6 @@
-//! Integration tests for `ord workspace` (`add`, `list`, `forget`,
-//! `update-stale`), `pqvcs/view/v3` encoding, concurrent `ord agent` runs
-//! across workspaces, stale workspace recovery, and colocated linked Git
-//! worktrees.
+//! Integration tests for `ord workspace` (`add`, `list`, `forget`, `update-stale`),
+//! `pqvcs/view/v3` encoding, concurrent `ord agent` runs across workspaces, stale
+//! workspace recovery, and colocated linked Git worktrees.
 
 #[cfg(unix)]
 use std::ffi::OsStr;
@@ -27,6 +26,7 @@ use pqvcs_cli_test_support::git::{ord_command, run_ord_in_process_with_env};
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 mod git_sync;
+mod rebase_conflicts;
 
 #[cfg(unix)]
 fn ord_cmd_in(ord: &OrdHarness, dir: &Path, args: &[&str]) -> Command {
@@ -157,41 +157,36 @@ fn concurrent_agent_runs_across_separate_workspaces_do_not_block_or_mix_attribut
 
     let dir1 = ord.work().to_path_buf();
     let dir2 = ws2.clone();
-    let mut cmd1 = ord_cmd_in(
-        &ord,
-        &dir1,
-        &[
-            "agent",
-            "--",
-            "sh",
-            "-c",
-            "printf ready > \"$ORD_TEST_READY\"; while [ ! -f \"$ORD_TEST_GO\" ]; do :; done; echo from-default > default_file.txt",
-        ],
-    );
-    cmd1.env("ORD_TEST_READY", &ready1)
-        .env("ORD_TEST_GO", &go)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let mut cmd2 = ord_cmd_in(
-        &ord,
-        &dir2,
-        &[
-            "agent",
-            "--",
-            "sh",
-            "-c",
-            "printf ready > \"$ORD_TEST_READY\"; while [ ! -f \"$ORD_TEST_GO\" ]; do :; done; echo from-agent2 > agent2_file.txt",
-        ],
-    );
-    cmd2.env("ORD_TEST_READY", &ready2)
-        .env("ORD_TEST_GO", &go)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+    let harness_dir = ord.dir().to_str().unwrap();
+    let spawn_barrier_agent = |dir: &Path, ready: &Path, out_file: &str, body: &str| {
+        let script = format!(
+            "printf ready > \"$ORD_TEST_READY\"; while [ ! -f \"$ORD_TEST_GO\" ]; do :; done; echo {body} > {out_file}"
+        );
+        let mut cmd = ord_cmd_in(
+            &ord,
+            dir,
+            &[
+                "agent",
+                "--allow-env=ORD_TEST_READY",
+                "--allow-env=ORD_TEST_GO",
+                "--allow-write",
+                harness_dir,
+                "--",
+                "sh",
+                "-c",
+                &script,
+            ],
+        );
+        cmd.env("ORD_TEST_READY", ready)
+            .env("ORD_TEST_GO", &go)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        cmd.spawn().unwrap()
+    };
 
-    let mut child1 = cmd1.spawn().unwrap();
-    let mut child2 = cmd2.spawn().unwrap();
+    let mut child1 = spawn_barrier_agent(&dir1, &ready1, "default_file.txt", "from-default");
+    let mut child2 = spawn_barrier_agent(&dir2, &ready2, "agent2_file.txt", "from-agent2");
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while !(ready1.exists() && ready2.exists()) {

@@ -7,41 +7,48 @@
 //! ```
 //!
 //! The frame code is shared with M2's Operation_Log in [`super::frames`]
-//! (M2 Requirement 4.7); this file keeps M1's tail rule unchanged.
+//! (M2 Requirement 4.7). `FileLogStorage` grows files in pre-zeroed extents
+//! (starting at 1 MiB and doubling up to [`DEFAULT_EXTENT_SIZE`] = 8 MiB, or
+//! fixed via [`FileLogStorage::open_with_extent_size`]) and opens every log
+//! with [`TailRule::M1Preallocated`].
 //!
-//! [`append`](LogStorage::append) writes the frame and calls `sync_data`
-//! before it returns, so an acknowledged entry is on stable storage.
+//! [`append`](LogStorage::append) writes the frame inside a pre-zeroed extent
+//! and calls `sync_data` before it returns, so an acknowledged entry is on
+//! stable storage.
 //!
-//! **Recovery.** [`FileLogStorage::open`] reads the frames in order. The bytes
-//! after the last good frame are an *unacknowledged tail* if they are any of:
+//! **Recovery.** [`FileLogStorage::open`] reads the frames in order. Under
+//! [`TailRule::M1Preallocated`]:
 //!
-//! - an incomplete frame;
-//! - a complete final frame that fails its CRC;
-//! - entirely zero bytes. Some filesystems leave a zero-filled tail after
-//!   power loss, and a zero-length frame has CRC32C 0, so it would otherwise
-//!   pass its CRC.
+//! - Trailing all-zero bytes after the last good frame are clean pre-allocated
+//!   space: zero discarded bytes, no sidecar, and no truncation.
+//! - An incomplete frame or a complete final frame that fails its CRC,
+//!   followed only by zero bytes to EOF, is an *unacknowledged tail*.
 //!
-//! **`open` never deletes bytes.** Before it truncates an unacknowledged
-//! tail, it copies the tail to a sidecar file next to the log, named
+//! **`open` never deletes non-zero bytes without a copy.** Before clearing an
+//! unacknowledged tail, it copies only the non-zero prefix (from the end of
+//! the last good frame through the last non-zero byte of the torn frame) to a
+//! sidecar file next to the log, named
 //! `<log file name>.discarded-<unix-ms>-<offset>` (`offset` is where the tail
 //! started; if that name is taken, the time is moved on by a millisecond until
 //! it is free). It syncs the sidecar and its directory, and only then
-//! truncates the log. If the sidecar can't be written, `open` returns the I/O
-//! error and leaves the log untouched. The tail is reported in [`OpenReport`].
-//! On Windows there is no portable way to sync a directory, so only the
-//! sidecar file itself is synced there.
+//! overwrites that torn span in place with zero bytes and calls `sync_data`
+//! without shrinking the file. If the sidecar can't be written, `open` returns
+//! the I/O error and leaves the log untouched. The tail is reported in
+//! [`OpenReport`]. On Windows there is no portable way to sync a directory, so
+//! only the sidecar file itself is synced there.
 //!
 //! A frame that fails its CRC but has non-zero bytes after it, or doesn't
-//! decode and isn't followed by an all-zero tail, is damage rather than a
-//! torn write. `open` returns [`KernelError::Corrupt`] with the frame's index
-//! and changes nothing: no truncation and no sidecar.
+//! decode and isn't followed only by zero bytes, is damage rather than a torn
+//! write. `open` returns [`KernelError::Corrupt`] with the frame's index and
+//! changes nothing: no zero-overwrite, no truncation, and no sidecar.
 //!
 //! CRC32C detects torn writes only. Integrity comes from the hash chain. A
 //! length prefix damaged in a non-final frame so that it points past the end
 //! of the file can't be told apart from a torn final frame, so it takes the
-//! tail path. The log is cut back to the frame before it, and the sidecar
-//! keeps every byte of the cut-off region. (M2's Operation_Log uses a
-//! stricter rule for this case; see [`super::frames`].)
+//! tail path: its non-zero bytes are copied to the sidecar and zeroed in place
+//! without shrinking the file. (M2's Operation_Log uses [`TailRule::Strict`],
+//! which rejects such tails and truncates accepted tails; see
+//! [`super::frames`].)
 use std::fs::File;
 use std::io::{self, BufReader, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -57,7 +64,7 @@ use crate::regular_file;
 const INITIAL_EXTENT_SIZE: u64 = 1024 * 1024;
 
 /// Default maximum pre-zeroed extent size for [`FileLogStorage`] (8 MiB).
-pub const DEFAULT_EXTENT_SIZE: u64 = 8 * 1024 * 1024;
+pub(crate) const DEFAULT_EXTENT_SIZE: u64 = 8 * 1024 * 1024;
 
 /// Policy for sizing pre-zeroed extents when growing a [`FileLogStorage`] file.
 #[derive(Debug, Clone, Copy)]
@@ -395,10 +402,11 @@ impl FileLogStorage {
     }
 }
 impl LogStorage for FileLogStorage {
-    /// Writes the frame and `sync_data`s it before returning. If the write or
-    /// the sync fails, the file is cut back to the last acknowledged frame and
-    /// that rollback is flushed. If rollback cannot establish the prefix, the
-    /// error is [`KernelError::AppendRollbackUncertain`], the in-memory log is
+    /// Writes the frame into the pre-allocated extent and `sync_data`s it
+    /// before returning. If the write or the sync fails, the written span is
+    /// overwritten with zeros and synced without shrinking the file (`i_size`).
+    /// If rollback cannot re-establish a clean zero tail, the error is
+    /// [`KernelError::AppendRollbackUncertain`], the in-memory log is
     /// unchanged, and further appends are refused with
     /// [`KernelError::AppendStateUncertain`] until the log is reopened.
     fn append(&mut self, stored: &StoredEntry) -> Result<(), KernelError> {

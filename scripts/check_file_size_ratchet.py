@@ -25,22 +25,23 @@ Tracked source files covered:
         `{crates,sidecars}/*/build.rs` excluding dedicated test files
         (`tests.rs`, `*_tests.rs`, or files inside any `tests/` directory).
       * Python files under `scripts/`, `docs/`, `.opencode/`, `editors/`,
-        `infra/`, and `actions/` excluding unit test files (`test_*.py` or
-        `*_test.py`).
+        `infra/`, `actions/`, and `site/` excluding unit test files (`test_*.py`
+        or `*_test.py`).
       * Shell, PowerShell, JavaScript, TypeScript, CSS, and HTML files
         (`.sh`, `.ps1`, `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.tsx`, `.css`,
         `.html`) under `scripts/`, `docs/`, `.opencode/`, `editors/`, `infra/`,
-        and `actions/` excluding test scripts/files.
+        `actions/`, and `site/` excluding test scripts/files.
   - Test files:
       * Rust files under `crates/*/tests/**/*.rs` and `sidecars/*/tests/**/*.rs`,
         plus `tests.rs`, `*_tests.rs`, and
         `{crates,sidecars}/*/{src,examples,benches}/**/tests/**/*.rs`.
       * Python test files (`test_*.py` or `*_test.py`) under `scripts/`, `docs/`,
-        `.opencode/`, `editors/`, `infra/`, and `actions/`.
-      * Test scripts/files (e.g. `selftest.sh`, `*-test.*`, `*_test.*`,
-        `test_*.*`, `test-*.*`, `*.test.*`, `*.spec.*`, or files under `tests/`)
-        with tracked script/web extensions under `scripts/`, `docs/`,
-        `.opencode/`, `editors/`, `infra/`, and `actions/`.
+        `.opencode/`, `editors/`, `infra/`, `actions/`, and `site/`.
+      * Test scripts/files (e.g. `selftest.sh`, `selftest-*.sh`, `selftest_*.sh`,
+        `*-test.*`, `*_test.*`, `test_*.*`, `test-*.*`, `*.test.*`, `*.spec.*`,
+        or files under `tests/`) with tracked script/web extensions under
+        `scripts/`, `docs/`, `.opencode/`, `editors/`, `infra/`, `actions/`,
+        and `site/`.
 """
 
 from __future__ import annotations
@@ -50,39 +51,43 @@ import json
 import os
 import re
 import sys
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
 try:
-    from scripts.guard_git import git_run, read_commit_blob, read_commit_blobs_batch
-    from scripts.rust_lexer import (
-        find_inline_test_module_spans as _find_inline_test_module_spans,
+    from scripts.guard_git import (
+        check_section_cap_increases,
+        list_changed_files_against_ref,
+        read_commit_blob,
+        read_commit_blobs_batch,
+        resolve_comparison_ref,
     )
+    from scripts.rust_lexer import find_inline_test_module_spans as _find_inline_test_module_spans
 except ModuleNotFoundError:
-    from guard_git import git_run, read_commit_blob, read_commit_blobs_batch
-    from rust_lexer import (
-        find_inline_test_module_spans as _find_inline_test_module_spans,
+    from guard_git import (
+        check_section_cap_increases,
+        list_changed_files_against_ref,
+        read_commit_blob,
+        read_commit_blobs_batch,
+        resolve_comparison_ref,
     )
+    from rust_lexer import find_inline_test_module_spans as _find_inline_test_module_spans
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BASELINE = ROOT / "scripts" / "file-size-ratchet-baseline.json"
 DEFAULT_MAX_LINES = 800
 DEFAULT_MAX_INLINE_TEST_LINES = 0
 RUST_ROOTS = ("crates", "sidecars")
-SCAN_ROOTS = ("crates", "sidecars", "editors", "infra", "actions", "scripts", "docs", ".opencode")
-SCRIPT_AND_WEB_ROOTS = ("scripts", "docs", ".opencode", "editors", "infra", "actions")
+SCAN_ROOTS = ("crates", "sidecars", "editors", "infra", "actions", "scripts", "docs", ".opencode", "site")
+SCRIPT_AND_WEB_ROOTS = ("scripts", "docs", ".opencode", "editors", "infra", "actions", "site")
 SCRIPT_AND_WEB_EXTENSIONS = (".sh", ".ps1", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".css", ".html")
 TRACKED_EXTENSIONS = (".rs", ".py", *SCRIPT_AND_WEB_EXTENSIONS)
-SKIP_DIRS = frozenset({".git", "target", "__pycache__", ".venv", "venv", "node_modules"})
+SKIP_DIRS = frozenset({".git", "target", "__pycache__", ".venv", "venv", "node_modules", "dist"})
 TEST_CFG_RE = re.compile(r"^cfg\s*\(\s*(?:test\s*\)\s*$|all\s*\((?:[^()]*,\s*)?test(?:\s*,|\s*\)))")
 _INLINE_TEST_CFG_PREFILTER_RE = re.compile(r"cfg[ \t\r\n]*\([^)]*\btest\b")
 # Fast prefilter for inline `mod <ident> {` blocks before invoking the Rust lexer.
 # Assumes no comment sits between `mod`, `<ident>`, and `{` (e.g., `mod tests /* ... */ {`).
 _INLINE_TEST_MOD_PREFILTER_RE = re.compile(r"mod[ \t\r\n]+[A-Za-z_][A-Za-z0-9_]*[ \t\r\n]*\{")
-_PARALLEL_SCAN_THRESHOLD = 64
-_MAX_SCAN_WORKERS = 2
-_SCAN_BATCH_SIZE = 256
 TIGHTEN_HINT = (
     "Run 'python3 scripts/check-file-size-ratchet.py --tighten-baseline' "
     "to lower caps and prune stale baseline entries."
@@ -113,7 +118,7 @@ def _is_script_or_web_test(parts: list[str], filename: str) -> bool:
     if "tests" in parts[1:-1]:
         return True
     stem = filename.rsplit(".", 1)[0]
-    if stem == "selftest":
+    if stem == "selftest" or stem.startswith(("selftest-", "selftest_")):
         return True
     if stem.startswith(("test_", "test-")):
         return True
@@ -214,20 +219,7 @@ def _collect_file_metrics(
     files: list[tuple[str, Path, str]],
 ) -> list[tuple[int, int]]:
     """Compute `(total_lines, inline_test_lines)` for `files` in original sorted order."""
-    if len(files) < _PARALLEL_SCAN_THRESHOLD:
-        return _count_file_metrics_batch(files)
-    max_workers = min(_MAX_SCAN_WORKERS, os.cpu_count() or 1, len(files))
-    if max_workers <= 1:
-        return _count_file_metrics_batch(files)
-    batches = [
-        files[i : i + _SCAN_BATCH_SIZE]
-        for i in range(0, len(files), _SCAN_BATCH_SIZE)
-    ]
-    metrics: list[tuple[int, int]] = []
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        for batch_metrics in executor.map(_count_file_metrics_batch, batches):
-            metrics.extend(batch_metrics)
-    return metrics
+    return _count_file_metrics_batch(files)
 
 
 def iter_source_files(
@@ -328,50 +320,59 @@ def _parse_baseline(data: bytes, path: Path) -> tuple[int, dict[str, int], dict[
 
 
 def _ratchet_caps(
-    root: Path, baseline_path: Path, base_ref: str, sections: tuple[dict[str, int], ...]
-) -> tuple[dict[str, int], ...]:
+    root: Path, baseline_path: Path, base_ref: str, sections: tuple[dict[str, int], ...],
+    *, max_lines: int = DEFAULT_MAX_LINES, max_lines_override: int | None = None,
+    check_slack: bool = False, explicit_base_ref: bool = True,
+    working_metrics: dict[str, tuple[int, int]] | None = None,
+) -> tuple[tuple[dict[str, int], ...], list[str]]:
     baseline_rel = baseline_path.relative_to(root).as_posix()
     prior_data = read_commit_blob(root, base_ref, baseline_rel)
     if prior_data is None:
-        raise ValueError(f"Baseline {baseline_rel} not found at {base_ref}")
-    _, *prior_sections = _parse_baseline(prior_data, baseline_path)
+        if explicit_base_ref:
+            raise ValueError(f"Baseline {baseline_rel} not found at {base_ref}")
+        return sections, []
+    prior_max, *prior_sections = _parse_baseline(prior_data, baseline_path)
+    cap_violations: list[str] = []
+    if max_lines_override is None and max_lines > prior_max:
+        cap_violations.append(
+            f"{baseline_rel}: max_lines increased from {prior_max} to {max_lines} relative to {base_ref}"
+        )
+    for section_name, section, prior in zip(
+        ("allowlist", "test_allowlist", "inline_test_allowlist"), sections, prior_sections
+    ):
+        cap_violations.extend(
+            check_section_cap_increases(section_name, section, prior, base_ref, unit="lines")
+        )
     compare_paths = {
         rel for section, prior in zip(sections, prior_sections)
-        for rel, cap in section.items() if prior.get(rel) == cap
+        for rel, cap in section.items() if rel in prior and (not check_slack or prior[rel] == cap)
     }
-    blobs = read_commit_blobs_batch(root, [(base_ref, rel) for rel in sorted(compare_paths)])
-    counts = {
-        rel: _count_blob_metrics(rel, raw, classify_source(rel) or "")
-        for (_, rel), raw in blobs.items()
-    }
+    counts: dict[str, tuple[int, int]] = {}
+    if compare_paths:
+        changed = list_changed_files_against_ref(root, base_ref) if working_metrics is not None else None
+        fetch_paths: list[str] = []
+        for rel in sorted(compare_paths):
+            if changed is not None and rel not in changed and working_metrics is not None and rel in working_metrics:
+                counts[rel] = working_metrics[rel]
+            else:
+                fetch_paths.append(rel)
+        if fetch_paths:
+            blobs = read_commit_blobs_batch(root, [(base_ref, rel) for rel in fetch_paths])
+            counts.update(
+                {rel: _count_blob_metrics(rel, raw, classify_source(rel) or "") for (_, rel), raw in blobs.items()}
+            )
     slack_sections = []
     for index, (section, prior) in enumerate(zip(sections, prior_sections)):
         slack_sections.append({rel: cap for rel, cap in section.items() if prior.get(rel) != cap})
         for rel, cap in section.items():
-            if prior.get(rel) == cap:
+            if rel in prior and (not check_slack or prior[rel] == cap):
                 section[rel] = min(cap, counts.get(rel, (0, 0))[int(index == 2)])
-    return tuple(slack_sections)
+    return tuple(slack_sections), cap_violations
 
 
 def _comparison_ref(root: Path, requested: str | None) -> tuple[str | None, bool]:
     """Return a comparison commit and whether a shallow checkout lacks one."""
-    if requested is not None:
-        args = ["rev-parse", "--verify", "--end-of-options", f"{requested}^{{commit}}"]
-        result = git_run(args, cwd=root, check=False)
-        if result.returncode:
-            raise ValueError(f"Cannot resolve file-size ratchet base ref {requested!r} in {root}")
-        return result.stdout.decode().strip(), False
-    if not (root / ".git").exists():
-        return None, False
-    for args in (
-        ["merge-base", "HEAD", "refs/remotes/origin/main"],
-        ["rev-parse", "--verify", "HEAD^1"],
-    ):
-        result = git_run(args, cwd=root, check=False)
-        if not result.returncode:
-            return result.stdout.decode().strip(), False
-    shallow = git_run(["rev-parse", "--is-shallow-repository"], cwd=root, check=False)
-    return None, shallow.stdout.strip() == b"true"
+    return resolve_comparison_ref(root, requested, label="file-size ratchet")
 
 
 def _save_baseline(
@@ -493,26 +494,33 @@ def check_ratchet(
     check_slack: bool = False,
     slack_tolerance: int = 0,
     base_ref: str | None = None,
+    explicit_base_ref: bool = True,
 ) -> RatchetResult:
     """Check production and test files (full workspace or explicit paths) against the ratchet baseline."""
     baseline_max, allowlist, test_allowlist, inline_test_allowlist = load_baseline(baseline_path)
     max_lines = max_lines_override if max_lines_override is not None else baseline_max
     recorded_sections = (allowlist, test_allowlist, inline_test_allowlist)
     slack_sections = recorded_sections
+    cap_violations: list[str] = []
+    files = iter_source_files(root, paths=paths)
+    file_metrics = _collect_file_metrics(files)
+    working_metrics = {rel: metrics for (rel, _full, _category), metrics in zip(files, file_metrics)}
     if base_ref is not None:
         effective_sections = tuple(section.copy() for section in recorded_sections)
-        slack_sections = _ratchet_caps(root, baseline_path, base_ref, effective_sections)
+        slack_sections, cap_violations = _ratchet_caps(
+            root, baseline_path, base_ref, effective_sections,
+            max_lines=max_lines, max_lines_override=max_lines_override,
+            check_slack=check_slack, explicit_base_ref=explicit_base_ref,
+            working_metrics=working_metrics,
+        )
         allowlist, test_allowlist, inline_test_allowlist = effective_sections
 
-    files = iter_source_files(root, paths=paths)
-    result = RatchetResult()
+    result = RatchetResult(violations=list(cap_violations))
     scanned_prod: dict[str, int] = {}
     scanned_test: dict[str, int] = {}
     scanned_inline: dict[str, int] = {}
 
-    for (rel, _full, category), (lines, inline_lines) in zip(
-        files, _collect_file_metrics(files)
-    ):
+    for (rel, _full, category), (lines, inline_lines) in zip(files, file_metrics):
         if category == "production":
             result.prod_checked += 1
             scanned_prod[rel] = lines
@@ -740,7 +748,7 @@ def main(argv: list[str]) -> int:
     try:
         base_ref, shallow = (
             _comparison_ref(root, args.base_ref)
-            if args.base_ref is not None or (args.check_slack and args.baseline is None)
+            if args.base_ref is not None or args.baseline is None
             else (None, False)
         )
         result = check_ratchet(
@@ -751,6 +759,7 @@ def main(argv: list[str]) -> int:
             check_slack=args.check_slack and not shallow,
             slack_tolerance=args.slack_tolerance,
             base_ref=base_ref,
+            explicit_base_ref=args.base_ref is not None,
         )
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"ERROR: failed to run file-size ratchet: {exc}", file=sys.stderr)

@@ -173,10 +173,3 @@ pub fn resolve_uri(uri: &str) -> Option<ResolvedResource> {
     }
     None
 }
-
-/// Resolves a static resource URI to the read-only `ord` CLI arguments to execute.
-pub fn resolve_uri_args(uri: &str) -> Option<Vec<String>> {
-    resolve_uri(uri)
-        .filter(|r| r.workspace.is_none())
-        .map(|r| r.ord_args)
-}

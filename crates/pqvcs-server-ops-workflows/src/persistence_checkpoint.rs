@@ -13,8 +13,7 @@
 use std::fmt;
 
 use crate::checkpoint_validation::{
-    collect_cases, fmt_incomplete, incomplete_any, push_invalid_fact, CheckpointCase,
-    IncompleteCheckpoint,
+    collect_cases, fmt_incomplete, push_invalid_fact, CheckpointCase, CheckpointIncomplete,
 };
 
 /// Schema/version identifier required on runner execution evidence.
@@ -40,10 +39,10 @@ pub const REQUIRED_TERMINAL_RECYCLE_REFUSAL: &str = "ERR_UNPUBLISHED_TERMINAL_OB
 /// Exact refusal expected at the bounded history horizon.
 pub const REQUIRED_HISTORY_HORIZON_REFUSAL: &str = "ERR_HISTORY_HORIZON_REACHED";
 /// Number of frames in the canonical adjacent land/seal group.
-pub const REQUIRED_LAND_GROUP_FRAMES: u64 = 2;
+pub(crate) const REQUIRED_LAND_GROUP_FRAMES: u64 = 2;
 /// Minimum distinct crash positions accepted as a matrix. Normal simulation
 /// closures normally exceed it; this floor rejects empty, short, or one-sided evidence.
-pub const MIN_CRASH_POSITIONS: u64 = 20;
+pub(crate) const MIN_CRASH_POSITIONS: u64 = 20;
 
 /// One canonical persistence-checkpoint case.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -298,59 +297,11 @@ pub struct PersistenceCheckpointExecution<'a> {
 }
 
 /// Classified checkpoint incompleteness.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PersistenceCheckpointIncomplete {
-    /// Execution schema is not supported.
-    pub wrong_schema_version: bool,
-    /// Canonical cases absent from the evidence.
-    pub missing_cases: Vec<&'static str>,
-    /// Cases supplied more than once.
-    pub duplicate_cases: Vec<&'static str>,
-    /// Cases whose observation variant does not match the declared case.
-    pub mismatched_observations: Vec<&'static str>,
-    /// Case-specific fact violations, rendered as `case:field`.
-    pub invalid_facts: Vec<String>,
-}
+pub type PersistenceCheckpointIncomplete = CheckpointIncomplete;
 
 impl CheckpointCase for PersistenceCase {
     fn id(self) -> &'static str {
         PersistenceCase::id(self)
-    }
-}
-
-impl IncompleteCheckpoint for PersistenceCheckpointIncomplete {
-    fn wrong_schema_version(&self) -> bool {
-        self.wrong_schema_version
-    }
-
-    fn missing_cases(&self) -> &[&'static str] {
-        &self.missing_cases
-    }
-
-    fn duplicate_cases(&self) -> &[&'static str] {
-        &self.duplicate_cases
-    }
-
-    fn mismatched_observations(&self) -> &[&'static str] {
-        &self.mismatched_observations
-    }
-
-    fn invalid_facts(&self) -> &[String] {
-        &self.invalid_facts
-    }
-
-    fn missing_cases_mut(&mut self) -> &mut Vec<&'static str> {
-        &mut self.missing_cases
-    }
-
-    fn duplicate_cases_mut(&mut self) -> &mut Vec<&'static str> {
-        &mut self.duplicate_cases
-    }
-}
-
-impl PersistenceCheckpointIncomplete {
-    fn any(&self) -> bool {
-        incomplete_any(self)
     }
 }
 

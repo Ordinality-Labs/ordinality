@@ -6,7 +6,6 @@ use std::fmt::Write as _;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use clap::Args;
 use pqvcs_cli_engine::commands::{open_index_read_only, RunContext};
 use pqvcs_cli_git::git::remotes::{current_attached_branch, resolve_remote_trunk};
 
@@ -24,7 +23,7 @@ use crate::forge::{
     adapter_for, validate_branch_name, validate_remote_name, CheckStatus, ForgeAdapter, ForgeTarget,
 };
 use crate::git::binary::Git;
-use crate::json::{self, Json};
+use crate::json::{self, JsonObject, JsonSink};
 use crate::repo::LockMode;
 
 /// Default polling interval in seconds for `ord pr checks --watch`.
@@ -47,40 +46,29 @@ pub(crate) const CHECKS_FAILED_EXIT_CODE: u8 = 1;
 pub(crate) const CHECKS_TIMEOUT_EXIT_CODE: u8 = 124;
 
 /// Arguments of `ord pr checks`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PrChecksArgs {
     /// Pull request or merge request number (inferred from current branch when omitted; conflicts with `--stack`).
-    #[arg(value_name = "NUMBER", conflicts_with = "stack")]
     pub number: Option<u64>,
     /// Aggregate CI checks for every branch in the local stack in bottom-to-top order.
-    #[arg(long, conflicts_with = "number")]
     pub stack: bool,
     /// Override the trunk / base branch for `--stack` (defaults to remote trunk or `main`).
-    #[arg(long, value_name = "BRANCH", requires = "stack")]
     pub base: Option<String>,
     /// Poll until no checks remain in the `pending` bucket or `--timeout` expires.
-    #[arg(long)]
     pub watch: bool,
     /// Polling interval in seconds when `--watch` is enabled (minimum 1s, default 10s).
-    #[arg(long, value_name = "SECONDS", default_value_t = DEFAULT_WATCH_INTERVAL_SECS)]
     pub interval: u64,
     /// Maximum wait time in seconds when `--watch` is enabled (default 1800s).
-    #[arg(long, value_name = "SECONDS", default_value_t = DEFAULT_WATCH_TIMEOUT_SECS)]
     pub timeout: u64,
     /// Stop watching immediately as soon as any check fails (used with `--watch`).
-    #[arg(long)]
     pub fail_fast: bool,
     /// Only show and evaluate required checks.
-    #[arg(long)]
     pub required: bool,
     /// Fetch bounded failure logs for checks in the `fail` bucket.
-    #[arg(long)]
     pub failed_logs: bool,
     /// Maximum bytes of failure log output retained per failing check (default 16384).
-    #[arg(long, value_name = "BYTES", default_value_t = DEFAULT_MAX_LOG_BYTES)]
     pub max_log_bytes: usize,
     /// Shared forge overrides.
-    #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
 }
 
@@ -186,20 +174,25 @@ fn checks_single(args: &PrChecksArgs, ctx: &RunContext) -> Result<(), CliError> 
     );
 
     if ctx.is_json() {
-        let rows = enriched.iter().map(check_with_log_to_json).collect();
-        let mut fields = vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("number", Json::Number(number)),
-            ("summary", summary.to_json()),
-            ("checks", Json::Array(rows)),
-        ];
-        if watch_outcome.watched {
-            fields.push(("watched", Json::Bool(true)));
-            fields.push(("timed_out", Json::Bool(watch_outcome.timed_out)));
-            fields.push(("polls", Json::Number(watch_outcome.polls)));
-        }
-        ctx.print_stdout(&json::success("pr checks", Json::Object(fields)))?;
+        let repo_arg = target.repo_arg();
+        json::print_success_stream(ctx, "pr checks", |w| {
+            w.object(|obj| {
+                obj.field_str("forge", target.kind.as_str());
+                obj.field_str("repo", &repo_arg);
+                obj.field_u64("number", number);
+                obj.field_object("summary", |s| summary.write_json(s));
+                obj.field_array("checks", |arr| {
+                    for item in &enriched {
+                        arr.object(|o| write_check_with_log_json(o, item));
+                    }
+                });
+                if watch_outcome.watched {
+                    obj.field_bool("watched", true);
+                    obj.field_bool("timed_out", watch_outcome.timed_out);
+                    obj.field_u64("polls", watch_outcome.polls);
+                }
+            });
+        })?;
     } else {
         let style = ctx.presentation().style();
         let mut out = String::new();
@@ -321,41 +314,39 @@ fn checks_stack(args: &PrChecksArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     if ctx.is_json() {
-        let entries_json: Vec<Json> = rows
-            .iter()
-            .map(|row| {
-                Json::Object(vec![
-                    ("position", Json::Number(row.position as u64)),
-                    ("head_ref", Json::text(&row.entry.head_ref)),
-                    ("base_ref", Json::text(&row.entry.base_ref)),
-                    ("is_current", Json::Bool(row.is_current)),
-                    ("number", row.number.map_or(Json::Null, Json::Number)),
-                    ("summary", row.summary.to_json()),
-                    (
-                        "checks",
-                        Json::Array(row.checks.iter().map(check_with_log_to_json).collect()),
-                    ),
-                ])
-            })
-            .collect();
-        let mut fields = vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("trunk", Json::text(&trunk)),
-            (
-                "branch",
-                current_branch.as_deref().map_or(Json::Null, Json::text),
-            ),
-            ("stack", Json::Bool(true)),
-            ("summary", aggregate.to_json()),
-            ("entries", Json::Array(entries_json)),
-        ];
-        if watch_outcome.watched {
-            fields.push(("watched", Json::Bool(true)));
-            fields.push(("timed_out", Json::Bool(watch_outcome.timed_out)));
-            fields.push(("polls", Json::Number(watch_outcome.polls)));
-        }
-        ctx.print_stdout(&json::success("pr checks", Json::Object(fields)))?;
+        let repo_arg = target.repo_arg();
+        json::print_success_stream(ctx, "pr checks", |w| {
+            w.object(|obj| {
+                obj.field_str("forge", target.kind.as_str());
+                obj.field_str("repo", &repo_arg);
+                obj.field_str("trunk", &trunk);
+                obj.field_opt_str("branch", current_branch.as_deref());
+                obj.field_bool("stack", true);
+                obj.field_object("summary", |s| aggregate.write_json(s));
+                obj.field_array("entries", |arr| {
+                    for row in &rows {
+                        arr.object(|o| {
+                            o.field_u64("position", row.position as u64);
+                            o.field_str("head_ref", &row.entry.head_ref);
+                            o.field_str("base_ref", &row.entry.base_ref);
+                            o.field_bool("is_current", row.is_current);
+                            o.field_opt_u64("number", row.number);
+                            o.field_object("summary", |s| row.summary.write_json(s));
+                            o.field_array("checks", |checks_arr| {
+                                for item in &row.checks {
+                                    checks_arr.object(|c| write_check_with_log_json(c, item));
+                                }
+                            });
+                        });
+                    }
+                });
+                if watch_outcome.watched {
+                    obj.field_bool("watched", true);
+                    obj.field_bool("timed_out", watch_outcome.timed_out);
+                    obj.field_u64("polls", watch_outcome.polls);
+                }
+            });
+        })?;
     } else {
         let style = ctx.presentation().style();
         let label = target.kind.short_label();
@@ -648,32 +639,96 @@ fn render_check_line(
     }
 }
 
-fn check_with_log_to_json(item: &CheckWithLog) -> Json {
-    let mut fields = vec![
-        ("name", Json::text(&item.check.name)),
-        ("state", Json::text(&item.check.state)),
-        ("bucket", Json::text(&item.check.bucket)),
-        ("url", Json::text(&item.check.url)),
-        (
-            "job_id",
-            item.check.job_id.as_deref().map_or(Json::Null, Json::text),
-        ),
-        (
-            "run_id",
-            item.check.run_id.as_deref().map_or(Json::Null, Json::text),
-        ),
-    ];
+fn write_check_with_log_json<S: JsonSink>(obj: &mut JsonObject<'_, S>, item: &CheckWithLog) {
+    obj.field_str("name", &item.check.name);
+    obj.field_str("state", &item.check.state);
+    obj.field_str("bucket", &item.check.bucket);
+    obj.field_str("url", &item.check.url);
+    obj.field_opt_str("job_id", item.check.job_id.as_deref());
+    obj.field_opt_str("run_id", item.check.run_id.as_deref());
     if let Some(log) = &item.log {
-        fields.push((
-            "failed_log",
-            Json::Object(vec![
-                ("content", Json::text(&log.content)),
-                ("truncated", Json::Bool(log.truncated)),
-                ("original_bytes", Json::Number(log.original_bytes as u64)),
-                ("returned_bytes", Json::Number(log.returned_bytes as u64)),
-                ("error", log.error.as_deref().map_or(Json::Null, Json::text)),
-            ]),
-        ));
+        obj.field_object("failed_log", |f| {
+            f.field_str("content", &log.content);
+            f.field_bool("truncated", log.truncated);
+            f.field_u64("original_bytes", log.original_bytes as u64);
+            f.field_u64("returned_bytes", log.returned_bytes as u64);
+            f.field_opt_str("error", log.error.as_deref());
+        });
     }
-    Json::Object(fields)
+}
+
+impl clap::Args for PrChecksArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::u64_arg("number").value_name("NUMBER").conflicts_with("stack").help("Pull request or merge request number (inferred from current branch when omitted; conflicts with `--stack`)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("stack").long("stack").conflicts_with("number").help("Aggregate CI checks for every branch in the local stack in bottom-to-top order"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::string("base").long("base").value_name("BRANCH").requires("stack").help("Override the trunk / base branch for `--stack` (defaults to remote trunk or `main`)"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("watch")
+                .long("watch")
+                .help("Poll until no checks remain in the `pending` bucket or `--timeout` expires"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::u64_arg("interval").long("interval").value_name("SECONDS").default_value({ static DEFAULT: std::sync::OnceLock<String> = std::sync::OnceLock::new(); DEFAULT.get_or_init(|| (DEFAULT_WATCH_INTERVAL_SECS).to_string()).as_str() }).help("Polling interval in seconds when `--watch` is enabled (minimum 1s, default 10s)"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::u64_arg("timeout")
+                .long("timeout")
+                .value_name("SECONDS")
+                .default_value({
+                    static DEFAULT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+                    DEFAULT
+                        .get_or_init(|| (DEFAULT_WATCH_TIMEOUT_SECS).to_string())
+                        .as_str()
+                })
+                .help("Maximum wait time in seconds when `--watch` is enabled (default 1800s)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("fail_fast")
+                .long("fail-fast")
+                .help("Stop watching immediately as soon as any check fails (used with `--watch`)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("required")
+                .long("required")
+                .help("Only show and evaluate required checks"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("failed_logs")
+                .long("failed-logs")
+                .help("Fetch bounded failure logs for checks in the `fail` bucket"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::usize_arg("max_log_bytes").long("max-log-bytes").value_name("BYTES").default_value({ static DEFAULT: std::sync::OnceLock<String> = std::sync::OnceLock::new(); DEFAULT.get_or_init(|| (DEFAULT_MAX_LOG_BYTES).to_string()).as_str() }).help("Maximum bytes of failure log output retained per failing check (default 16384)"));
+        cmd = <ForgeOverrideArgs as clap::Args>::augment_args(cmd);
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for PrChecksArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            number: pqvcs_cli_runtime::cli_args::take_opt(matches, "number")?,
+            stack: pqvcs_cli_runtime::cli_args::take_flag(matches, "stack"),
+            base: pqvcs_cli_runtime::cli_args::take_opt(matches, "base")?,
+            watch: pqvcs_cli_runtime::cli_args::take_flag(matches, "watch"),
+            interval: pqvcs_cli_runtime::cli_args::take_req(matches, "interval")?,
+            timeout: pqvcs_cli_runtime::cli_args::take_req(matches, "timeout")?,
+            fail_fast: pqvcs_cli_runtime::cli_args::take_flag(matches, "fail_fast"),
+            required: pqvcs_cli_runtime::cli_args::take_flag(matches, "required"),
+            failed_logs: pqvcs_cli_runtime::cli_args::take_flag(matches, "failed_logs"),
+            max_log_bytes: pqvcs_cli_runtime::cli_args::take_req(matches, "max_log_bytes")?,
+            overrides: <ForgeOverrideArgs as clap::FromArgMatches>::from_arg_matches_mut(matches)?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

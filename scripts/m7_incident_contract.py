@@ -271,7 +271,16 @@ def _artifact_errors(contract: dict[str, Any], repo: Path) -> list[str]:
     for label, relative in expected.items():
         _expect(errors, (repo / relative).is_file(), f"{label} missing")
     try:
-        source = (repo / "crates/pqvcs-server-hosted-ops/src/hosted_incident.rs").read_text(encoding="utf-8")
+        incident_root = repo / "crates/pqvcs-server-hosted-ops/src/hosted_incident.rs"
+        source_parts = [incident_root.read_text(encoding="utf-8")]
+        incident_dir = incident_root.with_suffix("")
+        if incident_dir.is_dir():
+            source_parts.extend(
+                path.read_text(encoding="utf-8")
+                for path in sorted(incident_dir.glob("*.rs"))
+                if path.name != "tests.rs"
+            )
+        source = "\n".join(source_parts)
         tests = (
             repo / "crates/pqvcs-server-hosted-ops/tests/unit/hosted_incident/part_1.rs"
         ).read_text(encoding="utf-8")

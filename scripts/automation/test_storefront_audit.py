@@ -390,14 +390,10 @@ class StorefrontAuditLogicTests(unittest.TestCase):
                 "github_api_get_paginated",
                 side_effect=lambda url, *, token, max_pages=50: [],
             ),
-            mock.patch.object(
-                storefront_audit, "check_homepage_url", return_value=(True, "HTTP 200")
-            ),
-            mock.patch.object(
-                storefront_audit, "check_walkthrough_url", return_value=(True, "HTTP 200")
-            ),
+            mock.patch.object(storefront_audit, "check_homepage_url", return_value=(True, "HTTP 200")),
+            mock.patch.object(storefront_audit, "check_walkthrough_url", return_value=(True, "HTTP 200")),
             mock.patch.object(storefront_audit, "check_domain_mx_records", return_value=(True, "3 MX record(s)")),
-            mock.patch.object(storefront_audit.site_audit, "find_live_site_drift", return_value=[]),
+            mock.patch.object(storefront_audit.site_audit, "find_site_drift", return_value=[]),
             redirect_stdout(io.StringIO()),
             redirect_stderr(io.StringIO()),
         ):
@@ -512,18 +508,10 @@ class StorefrontAuditLogicTests(unittest.TestCase):
             mock.patch.object(
                 storefront_audit, "github_api_get_paginated", side_effect=fake_paginated
             ),
-            mock.patch.object(
-                storefront_audit,
-                "check_homepage_url",
-                return_value=(True, "HTTP 200"),
-            ),
-            mock.patch.object(
-                storefront_audit,
-                "check_walkthrough_url",
-                return_value=(True, "HTTP 200"),
-            ),
+            mock.patch.object(storefront_audit, "check_homepage_url", return_value=(True, "HTTP 200")),
+            mock.patch.object(storefront_audit, "check_walkthrough_url", return_value=(True, "HTTP 200")),
             mock.patch.object(storefront_audit, "check_domain_mx_records", return_value=(True, "3 MX record(s)")),
-            mock.patch.object(storefront_audit.site_audit, "find_live_site_drift", return_value=[]),
+            mock.patch.object(storefront_audit.site_audit, "find_site_drift", return_value=[]),
             redirect_stdout(stdout_buf),
             redirect_stderr(stderr_buf),
         ):
@@ -563,18 +551,10 @@ class StorefrontAuditLogicTests(unittest.TestCase):
                     "github_api_get_paginated",
                     side_effect=fake_paginated_many,
                 ),
-                mock.patch.object(
-                    storefront_audit,
-                    "check_homepage_url",
-                    return_value=(True, "HTTP 200"),
-                ),
-                mock.patch.object(
-                    storefront_audit,
-                    "check_walkthrough_url",
-                    return_value=(True, "HTTP 200"),
-                ),
+                mock.patch.object(storefront_audit, "check_homepage_url", return_value=(True, "HTTP 200")),
+                mock.patch.object(storefront_audit, "check_walkthrough_url", return_value=(True, "HTTP 200")),
                 mock.patch.object(storefront_audit, "check_domain_mx_records", return_value=(True, "3 MX record(s)")),
-                mock.patch.object(storefront_audit.site_audit, "find_live_site_drift", return_value=[]),
+                mock.patch.object(storefront_audit.site_audit, "find_site_drift", return_value=[]),
                 redirect_stdout(stdout_buf),
                 redirect_stderr(stderr_buf),
             ):
@@ -767,7 +747,10 @@ class StorefrontRepositoryContractTests(unittest.TestCase):
         ]
         self.assertEqual(len(configs), 1)
         config = configs[0]
-        for event_name in ("push", "workflow_dispatch"):
+        for event_name, expected_a, expected_b in (
+            ("push", "repro-refs/heads/main", "repro-refs/heads/main"),
+            ("workflow_dispatch", "repro-5001", "repro-5002"),
+        ):
             with self.subTest(event_name=event_name):
                 ctx_a = {
                     "github.event_name": event_name,
@@ -781,14 +764,8 @@ class StorefrontRepositoryContractTests(unittest.TestCase):
                 }
                 self.assertFalse(wf_concurrency.eval_cancel_in_progress(config.cancel_in_progress, ctx_a))
                 self.assertFalse(wf_concurrency.eval_cancel_in_progress(config.cancel_in_progress, ctx_b))
-                self.assertEqual(
-                    wf_concurrency.eval_group(config.group, ctx_a),
-                    "repro-5001",
-                )
-                self.assertEqual(
-                    wf_concurrency.eval_group(config.group, ctx_b),
-                    "repro-5002",
-                )
+                self.assertEqual(wf_concurrency.eval_group(config.group, ctx_a), expected_a)
+                self.assertEqual(wf_concurrency.eval_group(config.group, ctx_b), expected_b)
 
 
 if __name__ == "__main__":

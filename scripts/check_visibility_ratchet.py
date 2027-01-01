@@ -9,15 +9,12 @@ Usage:
     python3 scripts/check-visibility-ratchet.py --write-baseline
 
 Fails when:
-  - any unpublished workspace library crate has more unreferenced `pub` items
-    than its recorded baseline budget (new crates default to a budget of 0), or
+  - any unpublished workspace library crate has more unreferenced or
+    own-test-only `pub` items than its recorded baseline budget (new crates
+    default to a budget of 0 for both), or
   - with `--check-slack`, any baseline crate is missing from the workspace or
-    its recorded `unreferenced_pub` budget exceeds the current count by more
-    than `--slack-tolerance` (default 0).
-
-Items referenced only by a crate's own `tests/`, `benches/`, or `examples/`
-directories are tracked separately under `own_test_only_pub` and do not block
-builds so teams can tighten them in later passes.
+    its recorded `unreferenced_pub` or `own_test_only_pub` budget exceeds the
+    current count by more than `--slack-tolerance` (default 0).
 """
 
 from __future__ import annotations
@@ -35,18 +32,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 try:
+    from scripts.guard_git import ratchet_visibility_caps, resolve_comparison_ref
     from scripts.rust_lexer import (
-        skip_balanced as _skip_balanced,
-        skip_item as _skip_item,
-        tokenize_rust as _shared_tokenize_rust,
-        tokenize_rust_structural as _tokenize_rust_structural,
+        skip_balanced as _skip_balanced, skip_item as _skip_item,
+        tokenize_rust as _shared_tokenize_rust, tokenize_rust_structural as _tokenize_rust_structural,
     )
 except ModuleNotFoundError:
+    from guard_git import ratchet_visibility_caps, resolve_comparison_ref
     from rust_lexer import (
-        skip_balanced as _skip_balanced,
-        skip_item as _skip_item,
-        tokenize_rust as _shared_tokenize_rust,
-        tokenize_rust_structural as _tokenize_rust_structural,
+        skip_balanced as _skip_balanced, skip_item as _skip_item,
+        tokenize_rust as _shared_tokenize_rust, tokenize_rust_structural as _tokenize_rust_structural,
     )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -96,6 +91,7 @@ class CrateAudit:
     external_pub: int = 0
     own_test_only_pub: int = 0
     unreferenced_pub: int = 0
+    own_test_only_items: list[PubItem] = field(default_factory=list)
     unreferenced_items: list[PubItem] = field(default_factory=list)
 
 
@@ -622,6 +618,7 @@ def audit_workspace(
                 audit.external_pub += 1
             elif item.name in own_test_idents:
                 audit.own_test_only_pub += 1
+                audit.own_test_only_items.append(item)
             else:
                 audit.unreferenced_pub += 1
                 audit.unreferenced_items.append(item)
@@ -631,8 +628,8 @@ def audit_workspace(
     return audits
 
 
-def load_baseline(path: Path) -> dict[str, dict[str, int]]:
-    raw = json.loads(path.read_text(encoding="utf-8"))
+def _parse_baseline(data: bytes, path: Path) -> dict[str, dict[str, int]]:
+    raw = json.loads(data)
     if not isinstance(raw, dict):
         raise ValueError(f"Baseline {path} must be a JSON object")
     crates_raw = raw.get("crates")
@@ -650,6 +647,10 @@ def load_baseline(path: Path) -> dict[str, dict[str, int]]:
             raise ValueError(f"Invalid own_test_only_pub for {crate_name} in {path}: {own_test!r}")
         parsed[crate_name] = {"unreferenced_pub": unref, "own_test_only_pub": own_test}
     return parsed
+
+
+def load_baseline(path: Path) -> dict[str, dict[str, int]]:
+    return _parse_baseline(path.read_bytes(), path)
 
 
 def _save_baseline(baseline_path: Path, crates: dict[str, dict[str, int]]) -> None:
@@ -676,31 +677,32 @@ def write_baseline(root: Path, baseline_path: Path, jobs: int | None = None) -> 
 
 
 def tighten_baseline(root: Path, baseline_path: Path, jobs: int | None = None) -> int:
-    """Lower existing per-crate unreferenced_pub caps and prune stale crates without ever raising caps."""
+    """Lower existing per-crate unreferenced_pub and own_test_only_pub caps and prune stale crates."""
     existing = load_baseline(baseline_path)
     audits = audit_workspace(root, jobs=jobs)
     updated: dict[str, dict[str, int]] = {}
-    removed = 0
-    lowered = 0
-    slack_removed = 0
+    removed = lowered = unref_slack = own_slack = 0
 
     for name, entry in sorted(existing.items()):
         if name not in audits:
             removed += 1
             continue
         cur = audits[name]
-        old_cap = entry["unreferenced_pub"]
-        new_cap = min(old_cap, cur.unreferenced_pub)
-        if new_cap < old_cap:
+        old_unref, old_own = entry["unreferenced_pub"], entry["own_test_only_pub"]
+        new_unref = min(old_unref, cur.unreferenced_pub)
+        new_own = min(old_own, cur.own_test_only_pub)
+        if new_unref < old_unref or new_own < old_own:
             lowered += 1
-            slack_removed += old_cap - new_cap
-        updated[name] = {"unreferenced_pub": new_cap, "own_test_only_pub": cur.own_test_only_pub}
+            unref_slack += old_unref - new_unref
+            own_slack += old_own - new_own
+        updated[name] = {"unreferenced_pub": new_unref, "own_test_only_pub": new_own}
 
     _save_baseline(baseline_path, updated)
     print(
         f"Tightened visibility ratchet baseline at {baseline_path}: "
-        f"removed {removed} stale crate(s), lowered {lowered} cap(s) "
-        f"(-{slack_removed} unreferenced pub slack); {len(updated)} crate entries remain."
+        f"removed {removed} stale crate(s), lowered {lowered} crate(s) "
+        f"(-{unref_slack} unreferenced, -{own_slack} own-test-only pub slack); "
+        f"{len(updated)} crate entries remain."
     )
     return 0
 
@@ -712,37 +714,44 @@ def check_ratchet(
     slack_tolerance: int = 0,
     jobs: int | None = None,
     paths: Sequence[Path | str] | None = None,
+    base_ref: str | None = None,
+    explicit_base_ref: bool = True,
 ) -> RatchetResult:
     """Check unpublished workspace library crates against the visibility ratchet baseline."""
     if paths and check_slack:
         raise ValueError("--check-slack cannot be combined with scoped file paths.")
     baseline = load_baseline(baseline_path)
     audits = audit_workspace(root, jobs=jobs, paths=paths, baseline_path=baseline_path)
-    result = RatchetResult(audits=audits)
+    effective_baseline = baseline
+    cap_violations: list[str] = []
+    if base_ref is not None:
+        effective_baseline, cap_violations = ratchet_visibility_caps(
+            root, baseline_path, base_ref, baseline, audits,
+            parse_baseline=_parse_baseline, extract_deps=_extract_manifest_deps,
+            audit_fn=audit_workspace, jobs=jobs, explicit_base_ref=explicit_base_ref,
+        )
+    result = RatchetResult(audits=audits, violations=list(cap_violations))
+
+    def _samples(items: list[PubItem]) -> str:
+        return ", ".join(f"{it.kind} {it.name} ({it.rel_path}:{it.lineno})" for it in items[:5])
 
     for name, audit in sorted(audits.items()):
-        if name not in baseline:
-            if audit.unreferenced_pub > 0:
-                samples = ", ".join(
-                    f"{it.kind} {it.name} ({it.rel_path}:{it.lineno})"
-                    for it in audit.unreferenced_items[:5]
-                )
-                result.violations.append(
-                    f"{name}: {audit.unreferenced_pub} unreferenced `pub` item(s) in new unpublished crate "
-                    f"(budget 0; narrow to `pub(crate)` or private). Sample: {samples}"
-                )
-            continue
-
-        cap = baseline[name]["unreferenced_pub"]
-        if audit.unreferenced_pub > cap:
-            samples = ", ".join(
-                f"{it.kind} {it.name} ({it.rel_path}:{it.lineno})"
-                for it in audit.unreferenced_items[:5]
-            )
-            result.violations.append(
-                f"{name}: {audit.unreferenced_pub} unreferenced `pub` item(s) exceeds baseline cap of {cap} "
-                f"(+{audit.unreferenced_pub - cap}; narrow new internal items to `pub(crate)`). Sample: {samples}"
-            )
+        entry = effective_baseline.get(name)
+        for label, actual, cap, items in (
+            ("unreferenced", audit.unreferenced_pub, 0 if entry is None else entry["unreferenced_pub"], audit.unreferenced_items),
+            ("own-test-only", audit.own_test_only_pub, 0 if entry is None else entry["own_test_only_pub"], audit.own_test_only_items),
+        ):
+            if actual > cap:
+                if entry is None:
+                    result.violations.append(
+                        f"{name}: {actual} {label} `pub` item(s) in new unpublished crate "
+                        f"(budget 0; narrow to `pub(crate)` or private). Sample: {_samples(items)}"
+                    )
+                else:
+                    result.violations.append(
+                        f"{name}: {actual} {label} `pub` item(s) exceeds baseline cap of {cap} "
+                        f"(+{actual - cap}; narrow new internal items to `pub(crate)`). Sample: {_samples(items)}"
+                    )
 
     if check_slack:
         for name, entry in sorted(baseline.items()):
@@ -751,13 +760,16 @@ def check_ratchet(
                     f"{name}: stale baseline entry no longer matches an unpublished workspace library crate"
                 )
                 continue
-            cap = entry["unreferenced_pub"]
-            cur = audits[name].unreferenced_pub
-            if cap - cur > slack_tolerance:
-                result.slack_violations.append(
-                    f"{name}: baseline cap {cap} exceeds current {cur} unreferenced `pub` item(s) by {cap - cur} "
-                    f"(slack tolerance {slack_tolerance})"
-                )
+            for key, label, cur in (
+                ("unreferenced_pub", "unreferenced", audits[name].unreferenced_pub),
+                ("own_test_only_pub", "own-test-only", audits[name].own_test_only_pub),
+            ):
+                cap = entry[key]
+                if cap - cur > slack_tolerance:
+                    result.slack_violations.append(
+                        f"{name}: baseline cap {cap} exceeds current {cur} {label} `pub` item(s) by {cap - cur} "
+                        f"(slack tolerance {slack_tolerance})"
+                    )
 
     return result
 
@@ -765,44 +777,22 @@ def check_ratchet(
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT, help="Repository root to scan.")
-    parser.add_argument(
-        "--baseline", type=Path, default=None,
-        help="Path to baseline JSON (defaults to <root>/scripts/visibility-ratchet-baseline.json).",
-    )
-    parser.add_argument(
-        "--check-slack", action="store_true",
-        help="Fail if any baseline entry is stale or has unused slack above --slack-tolerance.",
-    )
-    parser.add_argument(
-        "--slack-tolerance", type=int, default=0,
-        help="Maximum allowed slack per crate when --check-slack is enabled (default: 0).",
-    )
-    parser.add_argument(
-        "--tighten-baseline", action="store_true",
-        help="Lower existing per-crate caps and remove stale entries without ever raising caps.",
-    )
-    parser.add_argument(
-        "--write-baseline", action="store_true",
-        help="Regenerate the baseline JSON from current workspace counts.",
-    )
+    parser.add_argument("--baseline", type=Path, default=None, help="Path to baseline JSON (defaults to <root>/scripts/visibility-ratchet-baseline.json).")
+    parser.add_argument("--base-ref", help="Git comparison commit in --root (defaults to the merge base with origin/main or HEAD^1).")
+    parser.add_argument("--check-slack", action="store_true", help="Fail if any baseline entry is stale or has unused slack above --slack-tolerance.")
+    parser.add_argument("--slack-tolerance", type=int, default=0, help="Maximum allowed slack per crate when --check-slack is enabled (default: 0).")
+    parser.add_argument("--tighten-baseline", action="store_true", help="Lower existing per-crate caps and remove stale entries without ever raising caps.")
+    parser.add_argument("--write-baseline", action="store_true", help="Regenerate the baseline JSON from current workspace counts.")
     parser.add_argument("--report", action="store_true", help="Print per-crate visibility breakdown.")
-    parser.add_argument(
-        "--jobs", type=int, default=_default_jobs(),
-        help="Number of worker processes for per-crate scanning (default: min(cpu_count, 8); 1 for serial).",
-    )
-    parser.add_argument(
-        "paths", nargs="*", type=Path,
-        help="Optional changed file paths to scope the audit to owning crates.",
-    )
+    parser.add_argument("--jobs", type=int, default=_default_jobs(), help="Number of worker processes for per-crate scanning (default: min(cpu_count, 8); 1 for serial).")
+    parser.add_argument("paths", nargs="*", type=Path, help="Optional changed file paths to scope the audit to owning crates.")
     return parser.parse_args(argv)
 
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
     root = args.root.resolve()
-    baseline_path = (
-        args.baseline.resolve() if args.baseline is not None else (root / "scripts" / "visibility-ratchet-baseline.json")
-    )
+    baseline_path = args.baseline.resolve() if args.baseline is not None else (root / "scripts" / "visibility-ratchet-baseline.json")
 
     if args.slack_tolerance < 0:
         print("ERROR: --slack-tolerance must be >= 0.", file=sys.stderr)
@@ -813,17 +803,15 @@ def main(argv: list[str]) -> int:
     if args.write_baseline and args.tighten_baseline:
         print("ERROR: --write-baseline and --tighten-baseline cannot be combined.", file=sys.stderr)
         return 2
+    if args.base_ref is not None and (args.write_baseline or args.tighten_baseline or args.baseline is not None):
+        print("ERROR: --base-ref cannot be combined with baseline overrides or writes.", file=sys.stderr)
+        return 2
     if args.paths and (args.write_baseline or args.tighten_baseline or args.check_slack):
-        print(
-            "ERROR: scoped file paths cannot be combined with --write-baseline, "
-            "--tighten-baseline, or --check-slack.",
-            file=sys.stderr,
-        )
+        print("ERROR: scoped file paths cannot be combined with --write-baseline, --tighten-baseline, or --check-slack.", file=sys.stderr)
         return 2
 
     if args.write_baseline:
         return write_baseline(root, baseline_path, jobs=args.jobs)
-
     if args.tighten_baseline:
         if not baseline_path.is_file():
             print(f"ERROR: visibility ratchet baseline not found: {baseline_path}", file=sys.stderr)
@@ -833,16 +821,21 @@ def main(argv: list[str]) -> int:
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             print(f"ERROR: failed to tighten visibility ratchet baseline: {exc}", file=sys.stderr)
             return 1
-
     if not baseline_path.is_file():
         print(f"ERROR: visibility ratchet baseline not found: {baseline_path}", file=sys.stderr)
         return 1
 
     try:
+        base_ref, shallow = (
+            resolve_comparison_ref(root, args.base_ref, label="visibility ratchet")
+            if args.base_ref is not None or args.baseline is None
+            else (None, False)
+        )
         result = check_ratchet(
-            root, baseline_path, check_slack=args.check_slack,
+            root, baseline_path, check_slack=args.check_slack and not shallow,
             slack_tolerance=args.slack_tolerance, jobs=args.jobs,
-            paths=args.paths or None,
+            paths=args.paths or None, base_ref=base_ref,
+            explicit_base_ref=args.base_ref is not None,
         )
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"ERROR: failed to run visibility ratchet: {exc}", file=sys.stderr)
@@ -872,7 +865,7 @@ def main(argv: list[str]) -> int:
     total_own = sum(a.own_test_only_pub for a in result.audits.values())
     print(
         f"Visibility ratchet passed ({len(result.audits)} unpublished crates checked; "
-        f"{total_unref} unreferenced pub within baseline, {total_own} own-test-only pub tracked)."
+        f"{total_unref} unreferenced pub and {total_own} own-test-only pub within baseline)."
     )
     return 0
 

@@ -61,6 +61,7 @@ pub(super) fn validate_pref_value(
         PrefKey::MergeTool => mergetool::validate_tool(value, existing_tool_cmd),
         PrefKey::MergeToolCmd => mergetool::validate_tool_cmd(value),
         PrefKey::MergeReuseResolutions
+        | PrefKey::RebaseAutoSquash
         | PrefKey::GitAutoSyncLfs
         | PrefKey::GitAutoSyncSubmodules => {
             if pqvcs_cli_core::repo::parse_bool_setting(value).is_none() {
@@ -92,6 +93,12 @@ pub(super) fn validate_pref_value(
         | PrefKey::AgentRemoteActions
         | PrefKey::AgentDefaultScope
         | PrefKey::AgentDenyPaths
+        | PrefKey::AgentSandbox
+        | PrefKey::AgentNetwork
+        | PrefKey::AgentNetworkAllowlist
+        | PrefKey::AgentAllowRead
+        | PrefKey::AgentAllowWrite
+        | PrefKey::AgentAllowEnv
         | PrefKey::AgentDefaultMaxFiles
         | PrefKey::AgentDefaultMaxLines
         | PrefKey::AgentDefaultMaxBytes

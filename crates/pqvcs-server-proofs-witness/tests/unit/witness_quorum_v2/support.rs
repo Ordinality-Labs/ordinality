@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use aws_lc_rs::digest;
 use pqvcs_server_error::error::StorageFailure;
 use pqvcs_server_foundation::config::{Profile, ProfileSet};
@@ -8,6 +6,7 @@ use pqvcs_server_foundation::storage::{
     BoundedReadError, CreateExclusiveOutcome, FenceToken, PublishMode, PublishReceipt, StorageFs,
     StorageObjectMetadata, StoragePath,
 };
+use pqvcs_server_foundation_test_support::MockFloorFs;
 use pqvcs_server_identity::checkpoint_v2::{self, CheckpointKind, CheckpointPin};
 use pqvcs_server_identity::identity_replay::KeyIdDerivation;
 use pqvcs_server_ops_core::envelope_v2::NativeHash;
@@ -668,7 +667,7 @@ pub(super) enum Op {
 }
 
 pub(super) struct RecordingFloorFs {
-    objects: BTreeMap<StoragePath, (Vec<u8>, u64, u64)>,
+    inner: MockFloorFs,
     pub(super) create_single_calls: Vec<StoragePath>,
     pub(super) create_batch_calls: Vec<Vec<StoragePath>>,
     pub(super) sync_dir_calls: Vec<StoragePath>,
@@ -681,7 +680,7 @@ pub(super) struct RecordingFloorFs {
 impl RecordingFloorFs {
     pub(super) fn new() -> Self {
         Self {
-            objects: BTreeMap::new(),
+            inner: MockFloorFs::new(),
             create_single_calls: Vec::new(),
             create_batch_calls: Vec::new(),
             sync_dir_calls: Vec::new(),
@@ -702,7 +701,7 @@ impl RecordingFloorFs {
     }
 
     pub(super) fn insert_raw(&mut self, path: StoragePath, bytes: Vec<u8>) {
-        self.objects.insert(path, (bytes, 1, 1));
+        self.inner.objects.insert(path, (bytes, 1, 1));
     }
 }
 
@@ -713,17 +712,7 @@ impl StorageFs for RecordingFloorFs {
         offset: u64,
         buf: &mut [u8],
     ) -> Result<usize, StorageFailure> {
-        let Some((bytes, _, _)) = self.objects.get(path) else {
-            return Err(StorageFailure::NotFound);
-        };
-        let start = usize::try_from(offset).unwrap_or(bytes.len());
-        if start >= bytes.len() {
-            return Ok(0);
-        }
-        let slice = &bytes[start..];
-        let n = slice.len().min(buf.len());
-        buf[..n].copy_from_slice(&slice[..n]);
-        Ok(n)
+        self.inner.read_at(path, offset, buf)
     }
 
     fn read_object_bounded(
@@ -738,7 +727,7 @@ impl StorageFs for RecordingFloorFs {
         if max_bytes == 0 {
             return Err(BoundedReadError::ZeroReadBound);
         }
-        let Some((bytes, _, _)) = self.objects.get(path) else {
+        let Some((bytes, _, _)) = self.inner.objects.get(path) else {
             return Err(BoundedReadError::NotFoundAtStart);
         };
         let start = usize::try_from(start_offset).unwrap_or(bytes.len());
@@ -758,22 +747,12 @@ impl StorageFs for RecordingFloorFs {
     }
 
     fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
-        let Some((_, generation, fence)) = self.objects.get(path) else {
-            return Err(StorageFailure::NotFound);
-        };
-        Ok(StorageObjectMetadata {
-            generation: *generation,
-            fence: FenceToken::new(*fence),
-        })
+        self.inner.stat(path)
     }
 
     fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
         self.create_single_calls.push(path.clone());
-        if self.objects.contains_key(path) {
-            return Err(StorageFailure::AlreadyExists);
-        }
-        self.objects.insert(path.clone(), (bytes.to_vec(), 1, 1));
-        Ok(())
+        self.inner.create_exclusive(path, bytes)
     }
 
     fn create_exclusive_batch(
@@ -783,20 +762,8 @@ impl StorageFs for RecordingFloorFs {
         let batch_paths: Vec<StoragePath> = items.iter().map(|(p, _)| (*p).clone()).collect();
         self.create_batch_calls.push(batch_paths.clone());
         self.ops.push(Op::CreateBatch(batch_paths));
-        let mut outcomes = Vec::with_capacity(items.len());
-        for (path, bytes) in items {
-            if self.objects.contains_key(*path) {
-                outcomes.push(CreateExclusiveOutcome::AlreadyExists);
-            } else {
-                self.objects
-                    .insert((*path).clone(), ((*bytes).to_vec(), 1, 1));
-                outcomes.push(CreateExclusiveOutcome::Created);
-            }
-        }
-        if self.truncate_outcomes {
-            outcomes.pop();
-        }
-        Ok(outcomes)
+        self.inner.truncate_outcomes = self.truncate_outcomes;
+        self.inner.create_exclusive_batch(items)
     }
 
     fn publish(
@@ -805,50 +772,19 @@ impl StorageFs for RecordingFloorFs {
         bytes: &[u8],
         mode: PublishMode,
     ) -> Result<PublishReceipt, StorageFailure> {
-        let (generation, fence) = match mode {
-            PublishMode::NoReplace => {
-                if self.objects.contains_key(path) {
-                    return Err(StorageFailure::AlreadyExists);
-                }
-                (1, 1)
-            }
-            PublishMode::ReplaceExpected { generation, fence } => {
-                let Some((_, g, f)) = self.objects.get(path) else {
-                    return Err(StorageFailure::NotFound);
-                };
-                if *g != generation {
-                    return Err(StorageFailure::GenerationMismatch {
-                        expected: generation,
-                        actual: *g,
-                    });
-                }
-                if *f != fence.get() {
-                    return Err(StorageFailure::FenceMismatch {
-                        expected: fence.get(),
-                        actual: *f,
-                    });
-                }
-                (generation + 1, fence.get() + 1)
-            }
-        };
-        self.objects
-            .insert(path.clone(), (bytes.to_vec(), generation, fence));
-        Ok(PublishReceipt {
-            generation,
-            fence: FenceToken::new(fence),
-        })
+        self.inner.publish(path, bytes, mode)
     }
 
     fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
         self.sync_dir_calls.push(path.clone());
-        Ok(())
+        self.inner.sync_dir(path)
     }
 
     fn sync_dirs(&mut self, paths: &[&StoragePath]) -> Result<(), StorageFailure> {
         let dirs: Vec<StoragePath> = paths.iter().map(|p| (*p).clone()).collect();
         self.sync_dirs_calls.push(dirs.clone());
         self.ops.push(Op::SyncDirs(dirs));
-        Ok(())
+        self.inner.sync_dirs(paths)
     }
 
     fn list_prefix(
@@ -858,7 +794,7 @@ impl StorageFs for RecordingFloorFs {
     ) -> Result<Option<Vec<StoragePath>>, StorageFailure> {
         let prefix_segs: Vec<&[u8]> = prefix.segments().collect();
         let mut matched = Vec::new();
-        for key in self.objects.keys() {
+        for key in self.inner.objects.keys() {
             let key_segs: Vec<&[u8]> = key.segments().collect();
             if key_segs.len() >= prefix_segs.len() && key_segs[..prefix_segs.len()] == prefix_segs {
                 if matched.len() >= max_entries {
@@ -873,9 +809,6 @@ impl StorageFs for RecordingFloorFs {
 
 impl FloorStorageFs for RecordingFloorFs {
     fn object_metadata(&self, path: &StoragePath) -> Result<(u64, FenceToken), StorageFailure> {
-        let Some((_, generation, fence)) = self.objects.get(path) else {
-            return Err(StorageFailure::NotFound);
-        };
-        Ok((*generation, FenceToken::new(*fence)))
+        self.inner.object_metadata(path)
     }
 }

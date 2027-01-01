@@ -1,6 +1,8 @@
 import * as vscode from "vscode";
+import { showError } from "./errors";
 import type { RepoClientResolver } from "./extension";
-import { OrdClient, OrdClientError } from "./ordClient";
+import { OrdClient } from "./ordClient";
+import { withCancellableProgress } from "./progress";
 import { PrTreeItem, PrTreeProvider } from "./prProvider";
 import { RepoTargetHint, WorkspaceManager } from "./workspaceManager";
 
@@ -10,44 +12,6 @@ export interface RemoteCommandsDeps {
   resolveRepoClient: RepoClientResolver;
   refreshAll: (repoRoot?: string) => void;
   prProvider: PrTreeProvider;
-}
-
-function showError(err: unknown): void {
-  const message =
-    err instanceof OrdClientError
-      ? err.formatForUser()
-      : err instanceof Error
-        ? err.message
-        : String(err);
-  void vscode.window.showErrorMessage(message);
-}
-
-async function withCancellableProgress<T>(
-  title: string,
-  task: (signal: AbortSignal) => Promise<T>
-): Promise<T> {
-  if (typeof vscode.window.withProgress !== "function") {
-    const controller = new AbortController();
-    return task(controller.signal);
-  }
-  return vscode.window.withProgress(
-    {
-      location: vscode.ProgressLocation.Notification,
-      title,
-      cancellable: true,
-    },
-    async (_progress, token) => {
-      const controller = new AbortController();
-      const sub = token.onCancellationRequested(() => {
-        controller.abort();
-      });
-      try {
-        return await task(controller.signal);
-      } finally {
-        sub.dispose();
-      }
-    }
-  );
 }
 
 async function resolvePrNumber(
@@ -84,6 +48,67 @@ export function registerRemoteCommands(
   const resolveClient = (target?: RepoTargetHint) => resolveRepoClient(target);
 
   return [
+    vscode.commands.registerCommand(
+      "ordinality.remoteMenu",
+      async (target?: string | vscode.SourceControl) => {
+        const resolved = await resolveClient(target);
+        if (!resolved) {
+          return;
+        }
+        const picked = await vscode.window.showQuickPick(
+          [
+            {
+              label: "$(sync) Sync Git Bridge",
+              description: "ord git sync",
+              detail: "Import/export refs and commits with the colocated Git bridge",
+              command: "ordinality.gitSync",
+            },
+            {
+              label: "$(cloud-download) Fetch from Remote",
+              description: "ord git fetch --prune",
+              detail: "Fetch remote refs and import new commits",
+              command: "ordinality.gitFetch",
+            },
+            {
+              label: "$(repo-pull) Pull Current Branch",
+              description: "ord pull",
+              detail: "Preview and pull updates for the current branch",
+              command: "ordinality.pull",
+            },
+            {
+              label: "$(layers) Pull Stack",
+              description: "ord pull --stack",
+              detail: "Preview and pull/rebase the current branch stack",
+              command: "ordinality.pullStack",
+            },
+            {
+              label: "$(repo-pull) Git Pull (Choose Strategy)",
+              description: "ord git pull",
+              detail: "Preview and pull using --ff-only, --rebase, or --merge",
+              command: "ordinality.gitPull",
+            },
+            {
+              label: "$(cloud-upload) Push to Remote",
+              description: "ord git push",
+              detail: "Preview and push commits to the Git remote",
+              command: "ordinality.gitPush",
+            },
+            {
+              label: "$(link) Git Colocate",
+              description: "ord git colocate",
+              detail: "Enable Git colocation for this Ordinality repository",
+              command: "ordinality.gitColocate",
+            },
+          ],
+          { placeHolder: "Select a Git remote or sync action" }
+        );
+        if (!picked) {
+          return;
+        }
+        await vscode.commands.executeCommand(picked.command, resolved.repoRoot);
+      }
+    ),
+
     vscode.commands.registerCommand(
       "ordinality.gitFetch",
       async (target?: string | vscode.SourceControl) => {

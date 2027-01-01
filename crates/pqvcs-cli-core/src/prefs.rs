@@ -27,6 +27,9 @@ mod diff;
 mod fix;
 mod io;
 mod layered;
+#[cfg(test)]
+mod rebase_tests;
+mod sandbox;
 mod template;
 mod template_preset;
 pub use agent::{
@@ -58,6 +61,11 @@ pub use io::{
     global_preferences_path, local_preferences_path, read_local_preferences_if_exists,
     read_preferences_if_exists, write_preferences,
 };
+pub use sandbox::{
+    parse_agent_env_list, parse_agent_host_list, parse_agent_path_list, validate_env_var_name,
+    validate_network_host_entry, validate_sandbox_path_entry, NetworkPolicy, SandboxMode,
+};
+use sandbox::{DEFAULT_AGENT_NETWORK_STR, DEFAULT_AGENT_SANDBOX_STR};
 pub use template::{
     LogPlaceholder, LogTemplate, TemplateExpr, TemplateSegment, TemplateStyle,
     ALL_LOG_PLACEHOLDER_NAMES,
@@ -261,6 +269,8 @@ pub enum PrefKey {
     MergeToolCmd,
     /// Whether automatic replay of cached conflict resolutions is enabled (`merge.reuse_resolutions`).
     MergeReuseResolutions,
+    /// Whether interactive rebase automatically reorders `fixup!`/`squash!` commits (`rebase.auto_squash`).
+    RebaseAutoSquash,
     /// Opt-in automatic `git lfs pull` after `ord switch` and `ord pull` (`git.auto_sync_lfs`).
     GitAutoSyncLfs,
     /// Opt-in automatic `git submodule update --init --recursive` after `ord switch` and `ord pull` (`git.auto_sync_submodules`).
@@ -291,6 +301,18 @@ pub enum PrefKey {
     AgentDefaultScope,
     /// Baseline denied repository-relative path globs (`agent.deny_paths`).
     AgentDenyPaths,
+    /// Default OS sandbox mode (`agent.sandbox`: `strict`, `workspace`, or `off`).
+    AgentSandbox,
+    /// Default outbound network policy (`agent.network`: `off`, `allowlist`, or `host`).
+    AgentNetwork,
+    /// Allowed outbound hosts for `allowlist` network mode (`agent.network_allowlist`).
+    AgentNetworkAllowlist,
+    /// Additional readable host paths for sandboxed runs (`agent.allow_read`).
+    AgentAllowRead,
+    /// Additional writable host paths for sandboxed runs (`agent.allow_write`).
+    AgentAllowWrite,
+    /// Additional inherited environment variable names for sandboxed runs (`agent.allow_env`).
+    AgentAllowEnv,
     /// Default maximum changed files per agent run (`agent.default_max_files`).
     AgentDefaultMaxFiles,
     /// Default maximum added + deleted lines per agent run (`agent.default_max_lines`).
@@ -386,6 +408,10 @@ impl PrefKey {
             "preference: automatically reuse cached conflict resolutions",
         ),
         (
+            "rebase.auto_squash",
+            "preference: automatically reorder fixup!/squash! commits in interactive rebase",
+        ),
+        (
             "git.auto_sync_lfs",
             "preference: opt-in automatic git lfs pull after switch/pull",
         ),
@@ -443,6 +469,30 @@ impl PrefKey {
             "preference: denied repository-relative path globs",
         ),
         (
+            "agent.sandbox",
+            "preference: default OS sandbox mode (strict, workspace, or off)",
+        ),
+        (
+            "agent.network",
+            "preference: default outbound network policy (off, allowlist, or host)",
+        ),
+        (
+            "agent.network_allowlist",
+            "preference: allowed outbound hosts for allowlist network mode",
+        ),
+        (
+            "agent.allow_read",
+            "preference: extra readable host paths for sandboxed agent runs",
+        ),
+        (
+            "agent.allow_write",
+            "preference: extra writable host paths for sandboxed agent runs",
+        ),
+        (
+            "agent.allow_env",
+            "preference: extra inherited environment variables for sandboxed agent runs",
+        ),
+        (
             "agent.default_max_files",
             "preference: default maximum changed files per agent run",
         ),
@@ -480,6 +530,7 @@ impl PrefKey {
             "merge.tool" => Ok(Self::MergeTool),
             "merge.tool_cmd" => Ok(Self::MergeToolCmd),
             "merge.reuse_resolutions" => Ok(Self::MergeReuseResolutions),
+            "rebase.auto_squash" => Ok(Self::RebaseAutoSquash),
             "git.auto_sync_lfs" => Ok(Self::GitAutoSyncLfs),
             "git.auto_sync_submodules" => Ok(Self::GitAutoSyncSubmodules),
             "log.default_revset" => Ok(Self::LogDefaultRevset),
@@ -495,6 +546,12 @@ impl PrefKey {
             "agent.remote_actions" => Ok(Self::AgentRemoteActions),
             "agent.default_scope" => Ok(Self::AgentDefaultScope),
             "agent.deny_paths" => Ok(Self::AgentDenyPaths),
+            "agent.sandbox" => Ok(Self::AgentSandbox),
+            "agent.network" => Ok(Self::AgentNetwork),
+            "agent.network_allowlist" => Ok(Self::AgentNetworkAllowlist),
+            "agent.allow_read" => Ok(Self::AgentAllowRead),
+            "agent.allow_write" => Ok(Self::AgentAllowWrite),
+            "agent.allow_env" => Ok(Self::AgentAllowEnv),
             "agent.default_max_files" => Ok(Self::AgentDefaultMaxFiles),
             "agent.default_max_lines" => Ok(Self::AgentDefaultMaxLines),
             "agent.default_max_bytes" => Ok(Self::AgentDefaultMaxBytes),
@@ -561,6 +618,7 @@ impl PrefKey {
             Self::MergeTool => "merge.tool".to_owned(),
             Self::MergeToolCmd => "merge.tool_cmd".to_owned(),
             Self::MergeReuseResolutions => "merge.reuse_resolutions".to_owned(),
+            Self::RebaseAutoSquash => "rebase.auto_squash".to_owned(),
             Self::GitAutoSyncLfs => "git.auto_sync_lfs".to_owned(),
             Self::GitAutoSyncSubmodules => "git.auto_sync_submodules".to_owned(),
             Self::LogDefaultRevset => "log.default_revset".to_owned(),
@@ -576,6 +634,12 @@ impl PrefKey {
             Self::AgentRemoteActions => "agent.remote_actions".to_owned(),
             Self::AgentDefaultScope => "agent.default_scope".to_owned(),
             Self::AgentDenyPaths => "agent.deny_paths".to_owned(),
+            Self::AgentSandbox => "agent.sandbox".to_owned(),
+            Self::AgentNetwork => "agent.network".to_owned(),
+            Self::AgentNetworkAllowlist => "agent.network_allowlist".to_owned(),
+            Self::AgentAllowRead => "agent.allow_read".to_owned(),
+            Self::AgentAllowWrite => "agent.allow_write".to_owned(),
+            Self::AgentAllowEnv => "agent.allow_env".to_owned(),
             Self::AgentDefaultMaxFiles => "agent.default_max_files".to_owned(),
             Self::AgentDefaultMaxLines => "agent.default_max_lines".to_owned(),
             Self::AgentDefaultMaxBytes => "agent.default_max_bytes".to_owned(),
@@ -603,7 +667,9 @@ impl PrefKey {
             Self::DiffSideBySideOverflow => Some(DEFAULT_DIFF_SIDE_BY_SIDE_OVERFLOW_STR),
             Self::DiffSyntax => Some(DEFAULT_DIFF_SYNTAX_STR),
             Self::MergeReuseResolutions => Some(DEFAULT_MERGE_REUSE_RESOLUTIONS_STR),
-            Self::GitAutoSyncLfs | Self::GitAutoSyncSubmodules => Some("false"),
+            Self::RebaseAutoSquash | Self::GitAutoSyncLfs | Self::GitAutoSyncSubmodules => {
+                Some("false")
+            }
             Self::LogDefaultRevset => Some(DEFAULT_LOG_REVSET),
             Self::AgentDefaultName => Some(DEFAULT_AGENT_NAME),
             Self::AgentDefaultHours => Some(DEFAULT_AGENT_HOURS_STR),
@@ -611,6 +677,8 @@ impl PrefKey {
             Self::AgentOnScopeViolation => Some(DEFAULT_AGENT_ON_SCOPE_VIOLATION_STR),
             Self::AgentRemoteActions => Some(DEFAULT_AGENT_REMOTE_ACTIONS_STR),
             Self::AgentDefaultScope => Some(DEFAULT_AGENT_SCOPE),
+            Self::AgentSandbox => Some(DEFAULT_AGENT_SANDBOX_STR),
+            Self::AgentNetwork => Some(DEFAULT_AGENT_NETWORK_STR),
             _ => None,
         }
     }
@@ -701,131 +769,7 @@ pub struct Preferences {
     conditionals: Vec<ConditionalBlock>,
 }
 
-impl Preferences {
-    /// An empty preference set.
-    pub fn new() -> Self {
-        Self {
-            entries: BTreeMap::new(),
-            conditionals: Vec::new(),
-        }
-    }
-
-    /// Whether no top-level or conditional preference entries are set.
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.conditionals.is_empty()
-    }
-
-    /// Looks up `key` in the top-level layer.
-    pub fn get(&self, key: &PrefKey) -> Option<&str> {
-        self.entries.get(key).map(String::as_str)
-    }
-
-    /// Inserts or updates `key` with `value` in the top-level layer after raw
-    /// and domain validation.
-    pub fn set(&mut self, key: PrefKey, value: String) -> Result<(), CliError> {
-        let key_str = key.as_key_string();
-        validate_raw_value(&key_str, &value)?;
-        validate_agent_pref_value(&key, &value)?;
-        validate_fix_pref_value(&key, &value)?;
-        self.entries.insert(key, value);
-        Ok(())
-    }
-
-    /// Removes `key` from the top-level layer, returning its previous value if present.
-    pub fn unset(&mut self, key: &PrefKey) -> Option<String> {
-        self.entries.remove(key)
-    }
-
-    /// Iterates over all top-level entries in deterministic sorted order.
-    pub fn iter(&self) -> impl Iterator<Item = (&PrefKey, &str)> {
-        self.entries.iter().map(|(k, v)| (k, v.as_str()))
-    }
-
-    /// Conditional `[when.*]` blocks in file order.
-    pub fn conditionals(&self) -> &[ConditionalBlock] {
-        &self.conditionals
-    }
-
-    /// Renders top-level entries in deterministic sorted `key = value\n` format,
-    /// followed by any conditional `[when.*]` blocks in file order.
-    pub fn render(&self) -> String {
-        let mut out = String::new();
-        for (key, value) in &self.entries {
-            out.push_str(&key.as_key_string());
-            out.push_str(" = ");
-            out.push_str(value);
-            out.push('\n');
-        }
-        for block in &self.conditionals {
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            out.push_str(&block.condition().render_header());
-            out.push('\n');
-            for (key, value) in block.iter() {
-                out.push_str(&key.as_key_string());
-                out.push_str(" = ");
-                out.push_str(value);
-                out.push('\n');
-            }
-        }
-        out
-    }
-
-    /// Strictly parses UTF-8 preference file bytes without panicking.
-    pub fn parse(bytes: &[u8]) -> Result<Self, CliError> {
-        let Ok(text) = std::str::from_utf8(bytes) else {
-            return Err(bad("preferences", "not UTF-8"));
-        };
-        if text.is_empty() {
-            return Ok(Self::new());
-        }
-        let body = text.strip_suffix('\n').unwrap_or(text);
-        let mut entries = BTreeMap::new();
-        let mut conditionals: Vec<ConditionalBlock> = Vec::new();
-        for raw_line in body.split('\n') {
-            let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
-            if trimmed.starts_with('[') {
-                let condition = ScopeCondition::parse_header(trimmed)?;
-                conditionals.push(ConditionalBlock::new(condition));
-                continue;
-            }
-            let Some((raw_key, value)) = line.split_once(" = ") else {
-                return Err(bad(line, "expected 'key = value'"));
-            };
-            let key = PrefKey::parse(raw_key).map_err(|err| match err {
-                CliError::ConfigUnknownKey(unknown) => bad(&unknown, "unknown preference key"),
-                other => other,
-            })?;
-            validate_raw_value(raw_key, value)?;
-            validate_agent_pref_value(&key, value)?;
-            validate_fix_pref_value(&key, value)?;
-            if let Some(active) = conditionals.last_mut() {
-                if active.insert_parsed(key, value.to_owned()).is_some() {
-                    return Err(bad(raw_key, "duplicate key"));
-                }
-            } else if entries.insert(key, value.to_owned()).is_some() {
-                return Err(bad(raw_key, "duplicate key"));
-            }
-        }
-        Ok(Self {
-            entries,
-            conditionals,
-        })
-    }
-}
-
-/// Merged view of user-global, matching conditional, and repository-local preferences.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LayeredPreferences {
-    pub(super) global: Preferences,
-    pub(super) matching_conditionals: Vec<ConditionalBlock>,
-    pub(super) local: Preferences,
-}
+pub use layered::LayeredPreferences;
 
 /// Splits a command alias value into `ord` argument tokens without invoking a
 /// shell, using the target OS's quoting rules.

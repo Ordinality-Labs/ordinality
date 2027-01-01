@@ -1,9 +1,10 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { showMutationToast } from "./dialogFormatting";
+import { showError } from "./errors";
 import type { RepoClientResolver } from "./extension";
 import { InlineBlameController } from "./inlineBlame";
-import { OrdClient, OrdClientError } from "./ordClient";
+import { OrdClient } from "./ordClient";
 import { pickRevision } from "./pickers";
 import {
   CONFLICT_SCHEME,
@@ -12,7 +13,7 @@ import {
   REV_SCHEME,
   StatusChangeTreeItem,
 } from "./providers";
-import { StashEntry } from "./types";
+import { ResolveConflict, StashEntry } from "./types";
 import { WorkspaceManager } from "./workspaceManager";
 
 export interface ScmCommandsDeps {
@@ -22,16 +23,6 @@ export interface ScmCommandsDeps {
   resolveRepoClient: RepoClientResolver;
   refreshAll: (repoRoot?: string) => void;
   inlineBlame: InlineBlameController;
-}
-
-function showError(err: unknown): void {
-  const message =
-    err instanceof OrdClientError
-      ? err.formatForUser()
-      : err instanceof Error
-        ? err.message
-        : String(err);
-  void vscode.window.showErrorMessage(message);
 }
 
 function resolveFileTarget(
@@ -103,11 +94,233 @@ export function makeConflictSideUri(
   });
 }
 
+const MULTI_SIDE_KEY_RE = /^(side|base)-([1-9]\d*)$/;
+
+export interface MultiSidedOption {
+  side: `side-${number}` | `base-${number}`;
+  label?: string;
+  detail?: string;
+  kind?: string;
+}
+
+export interface OpenConflictMergeOptions {
+  client?: OrdClient;
+  conflict?: ResolveConflict;
+  availableSides?: readonly string[];
+}
+
+function isMultiSideKey(
+  value: string
+): value is `side-${number}` | `base-${number}` {
+  return MULTI_SIDE_KEY_RE.test(value);
+}
+
+function compareMultiSideKeys(a: string, b: string): number {
+  const ma = MULTI_SIDE_KEY_RE.exec(a);
+  const mb = MULTI_SIDE_KEY_RE.exec(b);
+  if (!ma || !mb) {
+    return a.localeCompare(b);
+  }
+  const groupA = ma[1] === "side" ? 0 : 1;
+  const groupB = mb[1] === "side" ? 0 : 1;
+  if (groupA !== groupB) {
+    return groupA - groupB;
+  }
+  return Number.parseInt(ma[2], 10) - Number.parseInt(mb[2], 10);
+}
+
+export function isMultiSidedConflict(
+  conflict?: ResolveConflict,
+  availableSides?: readonly string[]
+): boolean {
+  if (availableSides?.some((s) => isMultiSideKey(s))) {
+    return true;
+  }
+  if (!conflict) {
+    return false;
+  }
+  if (conflict.multi_sided) {
+    return true;
+  }
+  if (conflict.sides) {
+    let addCount = 0;
+    for (const side of conflict.sides) {
+      if (isMultiSideKey(side.role)) {
+        return true;
+      }
+      if (side.role === "add") {
+        addCount += 1;
+      }
+    }
+    if (addCount > 2) {
+      return true;
+    }
+  }
+  if (conflict.hunks?.some((h) => h.available_sides.some((s) => isMultiSideKey(s)))) {
+    return true;
+  }
+  return false;
+}
+
+export function extractMultiSides(
+  conflict?: ResolveConflict,
+  availableSides?: readonly string[],
+  hunkIndex?: number
+): MultiSidedOption[] {
+  const metaBySide = new Map<
+    `side-${number}` | `base-${number}`,
+    { label?: string; detail?: string; kind?: string }
+  >();
+
+  if (conflict?.sides) {
+    let addIdx = 0;
+    let baseIdx = 0;
+    for (const s of conflict.sides) {
+      let key: `side-${number}` | `base-${number}` | undefined;
+      if (isMultiSideKey(s.role)) {
+        key = s.role;
+      } else if (s.role === "add") {
+        addIdx += 1;
+        key = `side-${addIdx}`;
+      } else if (s.role === "base") {
+        baseIdx += 1;
+        key = `base-${baseIdx}`;
+      }
+      if (key) {
+        metaBySide.set(key, {
+          label: s.label || undefined,
+          detail: s.detail ?? undefined,
+          kind: s.kind || undefined,
+        });
+      }
+    }
+  }
+
+  const keys = new Set<`side-${number}` | `base-${number}`>();
+  if (availableSides) {
+    for (const s of availableSides) {
+      if (isMultiSideKey(s)) {
+        keys.add(s);
+      }
+    }
+  }
+
+  if (keys.size === 0 && hunkIndex !== undefined && conflict?.hunks) {
+    const hunk = conflict.hunks.find((h) => h.index === hunkIndex);
+    if (hunk) {
+      for (const s of hunk.available_sides) {
+        if (isMultiSideKey(s)) {
+          keys.add(s);
+        }
+      }
+    }
+  }
+
+  if (keys.size === 0 && metaBySide.size > 0 && isMultiSidedConflict(conflict, availableSides)) {
+    for (const key of metaBySide.keys()) {
+      keys.add(key);
+    }
+  }
+
+  if (keys.size === 0 && conflict?.hunks) {
+    for (const hunk of conflict.hunks) {
+      for (const s of hunk.available_sides) {
+        if (isMultiSideKey(s)) {
+          keys.add(s);
+        }
+      }
+    }
+  }
+
+  return Array.from(keys)
+    .sort(compareMultiSideKeys)
+    .map((side) => {
+      const meta = metaBySide.get(side);
+      return {
+        side,
+        label: meta?.label,
+        detail: meta?.detail,
+        kind: meta?.kind,
+      };
+    });
+}
+
+export async function pickAndDiffConflictSides(
+  repoRoot: string,
+  relPath: string,
+  sides: readonly MultiSidedOption[]
+): Promise<void> {
+  if (sides.length < 2) {
+    void vscode.window.showInformationMessage(
+      `Cannot compare sides for '${relPath}': fewer than two conflict sides are available.`
+    );
+    return;
+  }
+
+  const formatPickItem = (opt: MultiSidedOption) => {
+    const descParts: string[] = [];
+    if (opt.label && opt.label.replace(/\s+/g, "-").toLowerCase() !== opt.side) {
+      descParts.push(opt.label);
+    }
+    if (opt.kind) {
+      descParts.push(opt.kind);
+    }
+    return {
+      label: opt.side,
+      description: descParts.length > 0 ? descParts.join(" · ") : undefined,
+      detail: opt.detail,
+      side: opt.side,
+    };
+  };
+
+  const left = await vscode.window.showQuickPick(sides.map(formatPickItem), {
+    placeHolder: `Select left side to compare in ${relPath}`,
+  });
+  if (!left) {
+    return;
+  }
+
+  const remaining = sides.filter((opt) => opt.side !== left.side);
+  const right = await vscode.window.showQuickPick(remaining.map(formatPickItem), {
+    placeHolder: `Select right side to compare against ${left.side} in ${relPath}`,
+  });
+  if (!right) {
+    return;
+  }
+
+  const leftUri = makeConflictSideUri(repoRoot, relPath, left.side);
+  const rightUri = makeConflictSideUri(repoRoot, relPath, right.side);
+  await vscode.commands.executeCommand(
+    "vscode.diff",
+    leftUri,
+    rightUri,
+    `${relPath} (${left.side} ↔ ${right.side})`
+  );
+}
+
 export async function openThreeWayMergeOrDiff(
   repoRoot: string,
   relPath: string,
-  absPath: string
+  absPath: string,
+  options?: OpenConflictMergeOptions
 ): Promise<void> {
+  let conflict = options?.conflict;
+  const availableSides = options?.availableSides;
+  if (!isMultiSidedConflict(conflict, availableSides) && !conflict && options?.client) {
+    try {
+      const list = await options.client.conflicts();
+      conflict = list.conflicts.find((c) => c.path === relPath);
+    } catch {
+      // Best-effort lookup; fall through to standard 2-sided flow if unavailable.
+    }
+  }
+
+  if (isMultiSidedConflict(conflict, availableSides)) {
+    const multiSides = extractMultiSides(conflict, availableSides);
+    await pickAndDiffConflictSides(repoRoot, relPath, multiSides);
+    return;
+  }
+
   const baseUri = makeConflictSideUri(repoRoot, relPath, "after");
   const currentUri = makeConflictSideUri(repoRoot, relPath, "current");
   const otherUri = makeConflictSideUri(repoRoot, relPath, "before");
@@ -363,7 +576,11 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
         await openThreeWayMergeOrDiff(
           resolved.repoRoot,
           resolved.relPath,
-          resolved.absPath
+          resolved.absPath,
+          {
+            client: deps.getClient(resolved.repoRoot),
+            conflict: target instanceof ConflictTreeItem ? target.conflict : undefined,
+          }
         );
       }
     ),

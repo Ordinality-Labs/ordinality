@@ -8,7 +8,21 @@ use pqvcs_kernel::KernelError;
 use pqvcs_kernel_store::FsStoreBatch;
 use pqvcs_keystore::KeyStore;
 
-use super::super::editor::resolve_editor_for_repo;
+use super::super::editor::{resolve_interactive_editor_for_repo, InteractiveEditor};
+
+pub(super) fn resolve_save_editor(
+    repo: &Repo,
+    ctx: &RunContext,
+    is_terminal: bool,
+) -> Result<InteractiveEditor, CliError> {
+    resolve_interactive_editor_for_repo(
+        repo,
+        ctx,
+        is_terminal,
+        "ord save",
+        "pass '-m <MESSAGE>' or '-F <PATH>' to provide a save message without launching an editor",
+    )
+}
 use super::super::file_diff::hunk_select::{build_candidates, prompt_select_hunks, HunkSelection};
 use super::super::integrate::load_change;
 use super::super::{open_index_read_only, RunContext};
@@ -28,6 +42,7 @@ pub(super) fn prompt_save_hunk_selection<'a>(
     args: &SaveArgs,
     ctx: &RunContext,
     key_store: &'a KeyStore,
+    is_terminal: bool,
     input: &mut dyn BufRead,
 ) -> Result<(HunkSelection, PreEditorScan, ObjectId, VerifiedKeyStore<'a>), CliError> {
     let (candidates, pre_scan, pre_tree, verified_key_store, editor) = {
@@ -87,7 +102,13 @@ pub(super) fn prompt_save_hunk_selection<'a>(
             wc_state_stamp,
             wc_journal_stamp,
         };
-        let editor = resolve_editor_for_repo(&repo);
+        let editor = resolve_interactive_editor_for_repo(
+            &repo,
+            ctx,
+            is_terminal,
+            "ord save -p/--patch",
+            "omit '-p'/'--patch' or pass explicit file paths to save non-interactively",
+        );
         (
             candidates,
             pre_scan,

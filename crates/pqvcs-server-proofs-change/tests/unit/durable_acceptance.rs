@@ -8,7 +8,7 @@ use pqvcs_wire::sha384;
 
 use std::collections::BTreeMap;
 
-use pqvcs_server_foundation::storage::FenceToken;
+use pqvcs_server_foundation_test_support::MockFloorFs;
 use pqvcs_server_proofs_change::change_proof::durability_digest;
 use pqvcs_server_proofs_change::durable_acceptance::{
     capture_durable_acceptance, decode_acceptance_record, encode_acceptance_record,
@@ -16,174 +16,18 @@ use pqvcs_server_proofs_change::durable_acceptance::{
     DurableAcceptanceInput, DurableAcceptancePaths,
 };
 
-#[derive(Debug, Clone)]
-struct StoredObject {
-    bytes: Vec<u8>,
-    generation: u64,
-    fence: u64,
+fn durable_storage() -> MockFloorFs {
+    let mut fs = MockFloorFs::new();
+    fs.max_read_bytes = Some(17);
+    fs.eof_out_of_range = true;
+    fs.initial_publish_fence = Some(201);
+    fs.record_events = true;
+    fs.track_bytes_read = true;
+    fs
 }
 
-#[derive(Debug, Default)]
-struct MemoryStorage {
-    objects: BTreeMap<StoragePath, StoredObject>,
-    events: Vec<String>,
-    bytes_read: BTreeMap<StoragePath, usize>,
-    fail_sync: Option<StoragePath>,
-    race_once: bool,
-    race_head: Option<StoragePath>,
-    race_bytes: Vec<u8>,
-}
-
-impl MemoryStorage {
-    fn event(&mut self, kind: &str, path: &StoragePath) {
-        self.events.push(format!(
-            "{kind}:{}",
-            String::from_utf8_lossy(&path.as_bytes())
-        ));
-    }
-
-    fn event_count(&self, kind: &str, path: &StoragePath) -> usize {
-        let needle = format!("{kind}:{}", String::from_utf8_lossy(&path.as_bytes()));
-        self.events.iter().filter(|event| **event == needle).count()
-    }
-
-    fn bytes_read_for(&self, path: &StoragePath) -> usize {
-        self.bytes_read.get(path).copied().unwrap_or(0)
-    }
-
-    fn head_bytes(&self, path: &StoragePath) -> Vec<u8> {
-        self.objects.get(path).unwrap().bytes.clone()
-    }
-}
-
-impl StorageFs for MemoryStorage {
-    fn max_read_bytes(&self) -> usize {
-        17
-    }
-
-    fn read_at(
-        &mut self,
-        path: &StoragePath,
-        offset: u64,
-        buf: &mut [u8],
-    ) -> Result<usize, StorageFailure> {
-        if offset == 0 {
-            self.event("read_start", path);
-        }
-        let object = self.objects.get(path).ok_or(StorageFailure::NotFound)?;
-        let offset = usize::try_from(offset).map_err(|_| StorageFailure::OutOfRange)?;
-        if offset >= object.bytes.len() {
-            return Err(StorageFailure::OutOfRange);
-        }
-        let count = buf.len().min(object.bytes.len() - offset);
-        buf[..count].copy_from_slice(&object.bytes[offset..offset + count]);
-        *self.bytes_read.entry(path.clone()).or_default() += count;
-        Ok(count)
-    }
-
-    fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
-        let object = self.objects.get(path).ok_or(StorageFailure::NotFound)?;
-        Ok(StorageObjectMetadata {
-            generation: object.generation,
-            fence: FenceToken::new(object.fence),
-        })
-    }
-
-    fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
-        self.event("create", path);
-        if self.objects.contains_key(path) {
-            return Err(StorageFailure::AlreadyExists);
-        }
-        self.objects.insert(
-            path.clone(),
-            StoredObject {
-                bytes: bytes.to_vec(),
-                generation: 1,
-                fence: 101,
-            },
-        );
-        Ok(())
-    }
-
-    fn publish(
-        &mut self,
-        path: &StoragePath,
-        bytes: &[u8],
-        mode: PublishMode,
-    ) -> Result<PublishReceipt, StorageFailure> {
-        if self.race_once
-            && self.race_head.as_ref().is_some_and(|head| head == path)
-            && bytes != self.race_bytes.as_slice()
-        {
-            self.race_once = false;
-            let race_mode = match self.objects.get(path) {
-                Some(current) => PublishMode::ReplaceExpected {
-                    generation: current.generation,
-                    fence: FenceToken::new(current.fence),
-                },
-                None => PublishMode::NoReplace,
-            };
-            let race_bytes = self.race_bytes.clone();
-            self.publish(path, &race_bytes, race_mode)?;
-        }
-        self.event("publish", path);
-        let current = self.objects.get(path).cloned();
-        match (mode, current) {
-            (PublishMode::NoReplace, Some(_)) => Err(StorageFailure::AlreadyExists),
-            (PublishMode::ReplaceExpected { generation, fence }, Some(current)) => {
-                if current.generation != generation {
-                    return Err(StorageFailure::GenerationMismatch {
-                        expected: generation,
-                        actual: current.generation,
-                    });
-                }
-                if current.fence != fence.get() {
-                    return Err(StorageFailure::FenceMismatch {
-                        expected: fence.get(),
-                        actual: current.fence,
-                    });
-                }
-                let generation = current.generation + 1;
-                let fence = current.fence + 1;
-                self.objects.insert(
-                    path.clone(),
-                    StoredObject {
-                        bytes: bytes.to_vec(),
-                        generation,
-                        fence,
-                    },
-                );
-                Ok(PublishReceipt {
-                    generation,
-                    fence: FenceToken::new(fence),
-                })
-            }
-            (PublishMode::ReplaceExpected { .. }, None) => Err(StorageFailure::NotFound),
-            (PublishMode::NoReplace, None) => {
-                self.objects.insert(
-                    path.clone(),
-                    StoredObject {
-                        bytes: bytes.to_vec(),
-                        generation: 1,
-                        fence: 201,
-                    },
-                );
-                Ok(PublishReceipt {
-                    generation: 1,
-                    fence: FenceToken::new(201),
-                })
-            }
-        }
-    }
-
-    fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
-        self.event("sync", path);
-        if self.fail_sync.as_ref().is_some_and(|failed| failed == path) {
-            Err(StorageFailure::Timeout)
-        } else {
-            Ok(())
-        }
-    }
+fn head_bytes(storage: &MockFloorFs, path: &StoragePath) -> Vec<u8> {
+    storage.bytes(path).unwrap().to_vec()
 }
 
 fn paths() -> DurableAcceptancePaths {
@@ -205,7 +49,7 @@ fn input(position: u64, operation: &[u8]) -> DurableAcceptanceInput {
 }
 
 fn capture(
-    storage: &mut MemoryStorage,
+    storage: &mut MockFloorFs,
     paths: &DurableAcceptancePaths,
     input: &DurableAcceptanceInput,
 ) -> Result<CapturedDurableAcceptance, DurableAcceptanceError> {
@@ -215,7 +59,7 @@ fn capture(
 #[test]
 fn storage_durable_acceptance_first_capture_returns_complete_receipts() {
     let paths = paths();
-    let mut storage = MemoryStorage::default();
+    let mut storage = durable_storage();
     let input = input(9, b"operation-one");
 
     let captured = capture(&mut storage, &paths, &input).unwrap();
@@ -257,7 +101,7 @@ fn storage_durable_acceptance_first_capture_returns_complete_receipts() {
         Some(durability_digest(&captured.record).unwrap().as_slice())
     );
 
-    let head_bytes = storage.head_bytes(&paths.acceptance_head);
+    let head_bytes = head_bytes(&storage, &paths.acceptance_head);
     assert_eq!(sha384(&head_bytes).to_vec(), facts.published_reread);
     let decoded = decode_acceptance_record(&head_bytes).unwrap();
     assert_eq!(decoded.operation_bytes, b"operation-one".to_vec());
@@ -290,14 +134,10 @@ fn storage_durable_acceptance_first_capture_returns_complete_receipts() {
 #[test]
 fn storage_durable_acceptance_exact_retry_returns_original_receipt_without_republish() {
     let paths = paths();
-    let mut storage = MemoryStorage::default();
+    let mut storage = durable_storage();
     let input = input(9, b"operation-one");
     let first = capture(&mut storage, &paths, &input).unwrap().facts;
-    let first_generation = storage
-        .objects
-        .get(&paths.acceptance_head)
-        .unwrap()
-        .generation;
+    let first_generation = storage.objects.get(&paths.acceptance_head).unwrap().1;
     let publish_count = storage.event_count("publish", &paths.acceptance_head);
 
     let retry = capture(&mut storage, &paths, &input).unwrap().facts;
@@ -317,11 +157,7 @@ fn storage_durable_acceptance_exact_retry_returns_original_receipt_without_repub
         publish_count
     );
     assert_eq!(
-        storage
-            .objects
-            .get(&paths.acceptance_head)
-            .unwrap()
-            .generation,
+        storage.objects.get(&paths.acceptance_head).unwrap().1,
         first_generation
     );
 }
@@ -329,7 +165,7 @@ fn storage_durable_acceptance_exact_retry_returns_original_receipt_without_repub
 #[test]
 fn storage_durable_acceptance_stale_writer_loses_generation_fence_race() {
     let paths = paths();
-    let mut storage = MemoryStorage::default();
+    let mut storage = durable_storage();
     let first = input(1, b"operation-one");
     capture(&mut storage, &paths, &first).unwrap();
 
@@ -337,9 +173,7 @@ fn storage_durable_acceptance_stale_writer_loses_generation_fence_race() {
     let winner_writer = vec![8u8; 48];
     let winner_record =
         encode_acceptance_record(&winner_writer, 2, b"winner-operation", &[]).unwrap();
-    storage.race_once = true;
-    storage.race_head = Some(paths.acceptance_head.clone());
-    storage.race_bytes = winner_record.clone();
+    storage.publish_race_once = Some((paths.acceptance_head.clone(), winner_record.clone()));
 
     let error = capture(&mut storage, &paths, &loser).unwrap_err();
 
@@ -347,18 +181,16 @@ fn storage_durable_acceptance_stale_writer_loses_generation_fence_race() {
         error,
         DurableAcceptanceError::StaleWriter(StorageFailure::GenerationMismatch { .. })
     ));
-    assert_eq!(storage.head_bytes(&paths.acceptance_head), winner_record);
-    let decoded = decode_acceptance_record(&storage.head_bytes(&paths.acceptance_head)).unwrap();
+    assert_eq!(head_bytes(&storage, &paths.acceptance_head), winner_record);
+    let decoded = decode_acceptance_record(&head_bytes(&storage, &paths.acceptance_head)).unwrap();
     assert_eq!(decoded.operation_bytes, b"winner-operation".to_vec());
 }
 
 #[test]
 fn storage_durable_acceptance_pre_publish_sync_failure_leaves_head_untouched() {
     let paths = paths();
-    let mut storage = MemoryStorage {
-        fail_sync: Some(paths.objects_prefix.clone()),
-        ..Default::default()
-    };
+    let mut storage = durable_storage();
+    storage.fail_sync_dir_once = Some((paths.objects_prefix.clone(), StorageFailure::Timeout));
     let input = input(1, b"operation-one");
 
     let error = capture(&mut storage, &paths, &input).unwrap_err();
@@ -381,10 +213,8 @@ fn storage_durable_acceptance_pre_publish_sync_failure_leaves_head_untouched() {
 fn storage_durable_acceptance_post_publish_sync_failure_is_indeterminate_then_exact_retry_converges(
 ) {
     let paths = paths();
-    let mut storage = MemoryStorage {
-        fail_sync: Some(paths.acceptance_head.parent()),
-        ..Default::default()
-    };
+    let mut storage = durable_storage();
+    storage.fail_sync_dir_once = Some((paths.acceptance_head.parent(), StorageFailure::Timeout));
     let input = input(1, b"operation-one");
 
     let error = capture(&mut storage, &paths, &input).unwrap_err();
@@ -398,7 +228,6 @@ fn storage_durable_acceptance_post_publish_sync_failure_is_indeterminate_then_ex
     ));
     assert!(storage.stat(&paths.acceptance_head).is_ok());
 
-    storage.fail_sync = None;
     let publish_count = storage.event_count("publish", &paths.acceptance_head);
     let retry = capture(&mut storage, &paths, &input).unwrap().facts;
     assert_eq!(retry.outcome, PccDurabilityOutcome::ExactRetry);
@@ -412,7 +241,7 @@ fn storage_durable_acceptance_post_publish_sync_failure_is_indeterminate_then_ex
 #[test]
 fn storage_durable_acceptance_conflicting_staged_bytes_fail_before_publication() {
     let paths = paths();
-    let mut storage = MemoryStorage::default();
+    let mut storage = durable_storage();
     let input = input(1, b"operation-one");
     let operation_id = sha384(&input.operation_bytes);
     let staged_path = paths.staged_path(&operation_id).unwrap();
@@ -436,7 +265,7 @@ fn storage_durable_acceptance_conflicting_staged_bytes_fail_before_publication()
 #[test]
 fn storage_durable_acceptance_regressed_position_is_refused_without_publication() {
     let paths = paths();
-    let mut storage = MemoryStorage::default();
+    let mut storage = durable_storage();
     capture(&mut storage, &paths, &input(7, b"operation-one")).unwrap();
     let stale_position = input(7, b"operation-two");
 
@@ -455,10 +284,8 @@ fn storage_durable_acceptance_regressed_position_is_refused_without_publication(
 #[test]
 fn storage_durable_acceptance_without_objects_does_not_require_unused_object_directory() {
     let paths = paths();
-    let mut storage = MemoryStorage {
-        fail_sync: Some(paths.objects_prefix.clone()),
-        ..Default::default()
-    };
+    let mut storage = durable_storage();
+    storage.fail_sync_dir_once = Some((paths.objects_prefix.clone(), StorageFailure::Timeout));
     let mut input = input(1, b"operation-without-objects");
     input.object_bytes.clear();
 
@@ -477,13 +304,13 @@ fn storage_durable_acceptance_capacity_bound_accepts_last_object_and_refuses_nex
         ..Default::default()
     };
 
-    let mut exact_storage = MemoryStorage::default();
+    let mut exact_storage = durable_storage();
     let exact_input = input(1, b"capacity-exact");
     capture_durable_acceptance(&mut exact_storage, &paths, &exact_input, &budget).unwrap();
 
     let mut over_input = input(1, b"capacity-over");
     over_input.object_bytes.push(b"third".to_vec());
-    let mut over_storage = MemoryStorage::default();
+    let mut over_storage = durable_storage();
     let error =
         capture_durable_acceptance(&mut over_storage, &paths, &over_input, &budget).unwrap_err();
 
@@ -501,9 +328,9 @@ fn storage_durable_acceptance_capacity_bound_accepts_last_object_and_refuses_nex
 #[test]
 fn storage_durable_acceptance_fresh_capture_reads_objects_and_staged_once_after_sync() {
     let paths = paths();
-    let mut storage = MemoryStorage::default();
+    let mut storage = durable_storage();
     let mut input = input(1, b"operation-single-reread");
-    // Use multi-chunk payloads (> MemoryStorage::max_read_bytes() == 17) to exercise buffer reuse.
+    // Use multi-chunk payloads (> max_read_bytes == 17) to exercise buffer reuse.
     input.object_bytes = vec![vec![0x11; 64], vec![0x22; 100], Vec::new()];
 
     let captured = capture(&mut storage, &paths, &input).unwrap();
@@ -543,7 +370,7 @@ fn storage_durable_acceptance_fresh_capture_reads_objects_and_staged_once_after_
 
     let operation_id = sha384(&input.operation_bytes);
     let staged_path = paths.staged_path(&operation_id).unwrap();
-    let head_bytes = storage.head_bytes(&paths.acceptance_head);
+    let head_bytes = head_bytes(&storage, &paths.acceptance_head);
     assert_eq!(storage.event_count("read_start", &staged_path), 1);
     assert_eq!(storage.bytes_read_for(&staged_path), head_bytes.len());
     let staged_read_index = storage
@@ -567,7 +394,7 @@ fn storage_durable_acceptance_conflicting_existing_bytes_fail_before_sync_dir() 
     let input = input(1, b"operation-conflict-before-sync");
 
     // 1. Conflicting payload object (same length, different bytes) fails before sync:objects.
-    let mut storage = MemoryStorage::default();
+    let mut storage = durable_storage();
     let first_obj_id = sha384(&input.object_bytes[0]);
     let first_obj_path = paths.object_path(&first_obj_id).unwrap();
     storage
@@ -582,7 +409,7 @@ fn storage_durable_acceptance_conflicting_existing_bytes_fail_before_sync_dir() 
     assert_eq!(storage.event_count("publish", &paths.acceptance_head), 0);
 
     // 2. Oversized existing payload object triggers BoundsExceeded -> ConflictingBytes before sync:objects.
-    let mut storage = MemoryStorage::default();
+    let mut storage = durable_storage();
     let mut oversized = input.object_bytes[0].clone();
     oversized.extend_from_slice(b"-extra-trailing-bytes");
     storage
@@ -597,7 +424,7 @@ fn storage_durable_acceptance_conflicting_existing_bytes_fail_before_sync_dir() 
     assert_eq!(storage.event_count("publish", &paths.acceptance_head), 0);
 
     // 3. Conflicting existing staged record fails before sync:staged.
-    let mut storage = MemoryStorage::default();
+    let mut storage = durable_storage();
     let operation_id = sha384(&input.operation_bytes);
     let staged_path = paths.staged_path(&operation_id).unwrap();
     storage
@@ -614,7 +441,7 @@ fn storage_durable_acceptance_conflicting_existing_bytes_fail_before_sync_dir() 
 
 #[derive(Debug)]
 struct WideBatchStorage {
-    inner: MemoryStorage,
+    inner: MockFloorFs,
     max_read_bytes: usize,
     read_calls: BTreeMap<StoragePath, usize>,
     batch_calls: usize,
@@ -624,7 +451,7 @@ struct WideBatchStorage {
 impl WideBatchStorage {
     fn new(max_read_bytes: usize) -> Self {
         Self {
-            inner: MemoryStorage::default(),
+            inner: durable_storage(),
             max_read_bytes,
             read_calls: BTreeMap::new(),
             batch_calls: 0,
@@ -735,7 +562,7 @@ fn storage_durable_acceptance_widens_rereads_and_batches_payload_creates() {
 
 #[derive(Debug, Default)]
 struct CountingAcceptanceStorage {
-    inner: MemoryStorage,
+    inner: MockFloorFs,
     create_single_calls: usize,
     create_batch_calls: usize,
     create_batch_lens: Vec<usize>,

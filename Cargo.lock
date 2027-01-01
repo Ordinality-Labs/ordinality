@@ -176,7 +176,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3"
 dependencies = [
  "clap_builder",
- "clap_derive",
 ]
 
 [[package]]
@@ -201,18 +200,6 @@ dependencies = [
  "clap_lex",
  "is_executable",
  "shlex",
-]
-
-[[package]]
-name = "clap_derive"
-version = "4.6.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b4c174f11f949b9ca8c60580925e282b9cbd5454750e506f08648b2038080cd7"
-dependencies = [
- "heck",
- "proc-macro2",
- "quote",
- "syn",
 ]
 
 [[package]]
@@ -486,12 +473,6 @@ dependencies = [
  "r-efi",
  "rand_core",
 ]
-
-[[package]]
-name = "heck"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hex"
@@ -888,7 +869,6 @@ dependencies = [
  "aws-lc-rs",
  "clap",
  "clap_complete",
- "clap_mangen",
  "hex",
  "libc",
  "pqvcs-cli-agent",
@@ -937,6 +917,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pqvcs-cli-assets"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "clap_mangen",
+ "pqvcs-cli",
+]
+
+[[package]]
 name = "pqvcs-cli-bridge-api"
 version = "0.1.0"
 dependencies = [
@@ -957,6 +946,7 @@ dependencies = [
  "pqvcs-kernel-test-support",
  "pqvcs-keystore",
  "pqvcs-path-guard",
+ "pqvcs-platform-signers",
  "pqvcs-wire-proofs",
  "rustix",
  "thiserror",
@@ -1087,6 +1077,7 @@ dependencies = [
  "pqvcs-kernel-test-support",
  "pqvcs-proof-verifier",
  "pqvcs-wire-proofs",
+ "rustls",
 ]
 
 [[package]]
@@ -1381,6 +1372,7 @@ dependencies = [
  "pqvcs-server-concealment",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
+ "pqvcs-server-foundation-test-support",
  "pqvcs-server-governance",
  "pqvcs-server-hosted-types",
  "pqvcs-server-identity",
@@ -1415,12 +1407,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "pqvcs-server-foundation-test-support"
+version = "0.1.0"
+dependencies = [
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+]
+
+[[package]]
 name = "pqvcs-server-governance"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
+ "pqvcs-server-foundation-test-support",
  "pqvcs-server-identity",
  "pqvcs-server-ops",
  "pqvcs-server-qualification",
@@ -1445,6 +1446,7 @@ dependencies = [
  "aws-lc-rs",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
+ "pqvcs-server-foundation-test-support",
  "pqvcs-server-hosted-types",
  "pqvcs-server-identity",
  "pqvcs-server-ops-core",
@@ -1532,6 +1534,7 @@ dependencies = [
  "crc32c",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
+ "pqvcs-server-foundation-test-support",
  "pqvcs-server-ops-core",
  "pqvcs-wire",
  "pqvcs-wire-test-support",
@@ -1555,6 +1558,7 @@ dependencies = [
  "aws-lc-rs",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
+ "pqvcs-server-foundation-test-support",
  "pqvcs-server-identity",
  "pqvcs-server-ops-core",
  "pqvcs-server-proofs-core",
@@ -1570,6 +1574,7 @@ version = "0.1.0"
 dependencies = [
  "pqvcs-server-error",
  "pqvcs-server-foundation",
+ "pqvcs-server-foundation-test-support",
  "pqvcs-server-identity",
  "pqvcs-server-ops-core",
  "pqvcs-server-proofs-core",
@@ -1614,6 +1619,7 @@ dependencies = [
  "aws-lc-rs",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
+ "pqvcs-server-foundation-test-support",
  "pqvcs-server-identity",
  "pqvcs-server-ops-core",
  "pqvcs-server-proofs-change",
@@ -1706,6 +1712,7 @@ dependencies = [
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-platform-signers",
+ "pqvcs-sign-cli-schema",
  "pqvcs-sign-test-support",
  "proptest",
  "rcgen",
@@ -1723,7 +1730,14 @@ dependencies = [
  "clap",
  "clap_complete",
  "clap_mangen",
- "pqvcs-sign",
+ "pqvcs-sign-cli-schema",
+]
+
+[[package]]
+name = "pqvcs-sign-cli-schema"
+version = "0.1.0"
+dependencies = [
+ "clap",
 ]
 
 [[package]]

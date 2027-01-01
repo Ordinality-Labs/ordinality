@@ -38,7 +38,7 @@
       "additionalProperties": false,
       "required": ["source", "name", "head", "wave", "paths", "reason"],
       "properties": {
-        "source": {"enum": ["explicit", "ord-branch", "ord-workspace", "git-ref", "github-pr", "gitlab-mr", "gitea-pr", "forgejo-pr", "azure-devops-pr"]},
+        "source": {"enum": ["explicit", "ord-branch", "ord-workspace", "git-ref", "github-pr", "gitlab-mr", "gitea-pr", "forgejo-pr", "azure-devops-pr", "bitbucket-pr", "bitbucket-dc-pr"]},
         "name": {"type": "string", "minLength": 1},
         "head": {"type": "string", "minLength": 1},
         "wave": {"type": ["integer", "null"], "minimum": 1},
@@ -90,7 +90,7 @@
           "additionalProperties": false,
           "required": ["source", "name", "head", "state"],
           "properties": {
-            "source": {"enum": ["explicit", "ord-branch", "ord-workspace", "git-ref", "github-pr", "gitlab-mr", "gitea-pr", "forgejo-pr", "azure-devops-pr"]},
+            "source": {"enum": ["explicit", "ord-branch", "ord-workspace", "git-ref", "github-pr", "gitlab-mr", "gitea-pr", "forgejo-pr", "azure-devops-pr", "bitbucket-pr", "bitbucket-dc-pr"]},
             "name": {"type": "string", "minLength": 1},
             "head": {"type": "string", "minLength": 1},
             "state": {"enum": ["rehearsed", "conflicts-with-base"]}

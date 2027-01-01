@@ -213,6 +213,151 @@ fn leaf_working_copy_snapshot_takes_single_revision_fast_path() {
 }
 
 #[test]
+fn dirty_leaf_scan_with_deep_multi_ref_history_does_zero_historical_change_reads() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    use pqvcs_cli_core::commit_graph::CommitGraphCache;
+    use pqvcs_kernel::KernelError;
+
+    struct CountingStore<'a, S: ObjectStore + ?Sized> {
+        inner: &'a S,
+        gets: AtomicUsize,
+        read_ids: Mutex<Vec<ObjectId>>,
+    }
+
+    impl<S: ObjectStore + ?Sized> ObjectStore for CountingStore<'_, S> {
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.gets.fetch_add(1, Ordering::Relaxed);
+            self.read_ids.lock().unwrap().push(id.clone());
+            self.inner.get(id)
+        }
+
+        fn put(&self, bytes: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(bytes)
+        }
+
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+    }
+
+    const HISTORY_DEPTH: usize = 2_000;
+
+    let mut f = setup();
+    let (init_rev, init_change) = current_change(&f);
+    let empty_tree = init_change.tree.clone();
+
+    // Build 2,000 historical commits with multiple older branches and release tags.
+    let mut prev = init_rev;
+    let mut historical_ids = std::collections::HashSet::new();
+    let mut branches = Vec::new();
+    let mut tags = Vec::new();
+    for seq in 1..=HISTORY_DEPTH {
+        let change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: vec![prev],
+            predecessors: Vec::new(),
+            tree: empty_tree.clone(),
+            description: format!("hist {seq}").into_bytes(),
+            time: seq as u64,
+        };
+        prev = f.repo.store().put(&change.encode().unwrap()).unwrap();
+        historical_ids.insert(prev.clone());
+        if seq % 250 == 0 {
+            tags.push((format!("v{seq}").into_bytes(), prev.clone()));
+            let side = Change {
+                id: ChangeId::random().unwrap(),
+                parents: vec![prev.clone()],
+                predecessors: Vec::new(),
+                tree: empty_tree.clone(),
+                description: format!("side {seq}").into_bytes(),
+                time: (seq + 10_000) as u64,
+            };
+            let side_id = f.repo.store().put(&side.encode().unwrap()).unwrap();
+            historical_ids.insert(side_id.clone());
+            branches.push((format!("branch-{seq}").into_bytes(), side_id));
+        }
+    }
+
+    // Create a leaf `@` above the trunk tip, plus a `main` branch at trunk tip.
+    let leaf_wc_change = Change {
+        id: ChangeId::random().unwrap(),
+        parents: vec![prev.clone()],
+        predecessors: Vec::new(),
+        tree: empty_tree,
+        description: Vec::new(),
+        time: 50_000,
+    };
+    let leaf_wc_id = f
+        .repo
+        .store()
+        .put(&leaf_wc_change.encode().unwrap())
+        .unwrap();
+    branches.push((b"main".to_vec(), prev));
+    branches.sort_by(|a, b| a.0.cmp(&b.0));
+    tags.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let view = View::new_with_workspaces(leaf_wc_id.clone(), branches, tags, Vec::new()).unwrap();
+    record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::SWITCH,
+        &view,
+        &[],
+        None,
+    )
+    .unwrap();
+    assert!(
+        CommitGraphCache::path(&f.repo).is_file(),
+        "committed mutation must persist .ord/commit-graph.cache"
+    );
+
+    // Dirty the working copy and run a scan through a counting ObjectStore.
+    write(&f, "dirty.txt", b"new content\n");
+    let counting = CountingStore {
+        inner: f.repo.store(),
+        gets: AtomicUsize::new(0),
+        read_ids: Mutex::new(Vec::new()),
+    };
+
+    let scan = crate::wc::scan::scan_revision_with_store(
+        &f.repo,
+        &f.idx,
+        &[],
+        &counting,
+        pqvcs_cli_core::wc::GitWcRules::default(),
+    )
+    .unwrap();
+    assert!(
+        scan.changed.is_some(),
+        "dirty working-copy scan must produce a changed view"
+    );
+    assert_eq!(
+        scan.created_revisions().len(),
+        1,
+        "leaf-@ dirty scan must take the single-revision fast path"
+    );
+
+    let read_ids = counting.read_ids.lock().unwrap();
+    let historical_reads: Vec<&ObjectId> = read_ids
+        .iter()
+        .filter(|id| historical_ids.contains(*id))
+        .collect();
+    assert!(
+        historical_reads.is_empty(),
+        "leaf-@ dirty scan must perform 0 historical Change reads, but read {} historical objects",
+        historical_reads.len()
+    );
+    assert!(
+        counting.gets.load(Ordering::Relaxed) <= 8,
+        "leaf-@ dirty scan must perform O(1) store reads, got {}",
+        counting.gets.load(Ordering::Relaxed)
+    );
+}
+
+#[test]
 fn replay_uses_warmed_tree_cache_hits_conflict_summaries_and_persists_records() {
     let mut f = setup();
 

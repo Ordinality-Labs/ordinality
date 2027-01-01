@@ -1,30 +1,10 @@
 import type * as vscode from "vscode";
+import { normalizeTimestampMs, shortId } from "./formatting";
 import { OrdClient } from "./ordClient";
 import { REV_SCHEME } from "./providers";
 import { LogRevision } from "./types";
 
 const DEFAULT_HISTORY_LIMIT = 50;
-
-function shortId(id: string, len = 8): string {
-  const colonIdx = id.indexOf(":");
-  const body = colonIdx >= 0 ? id.slice(colonIdx + 1) : id;
-  return body.length > len ? body.slice(0, len) : body;
-}
-
-function normalizeTimestampMs(epochTime?: number | null, fallbackIso?: string): number {
-  if (typeof epochTime === "number" && Number.isFinite(epochTime) && epochTime > 0) {
-    return epochTime >= 1_000_000_000 && epochTime < 100_000_000_000
-      ? epochTime * 1000
-      : epochTime;
-  }
-  if (fallbackIso) {
-    const parsed = Date.parse(fallbackIso);
-    if (Number.isFinite(parsed)) {
-      return parsed;
-    }
-  }
-  return 0;
-}
 
 export interface SourceControlHistoryItemRef {
   readonly id: string;

@@ -12,8 +12,6 @@
 //! `alias.<name>`, `revset-alias.<name>`) live in separate user-global and
 //! repository-local preference files written atomically.
 
-use clap::{Args, Subcommand};
-
 use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -38,7 +36,7 @@ use storage::{write_storage_entry, write_storage_fields, ConfigKey, ALL_STORAGE_
 use validate::validate_pref_value;
 
 /// Subcommands of `ord config`.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub enum ConfigCommand {
     /// List configuration keys and values.
     List(ConfigListArgs),
@@ -89,90 +87,71 @@ impl ConfigScope {
 }
 
 /// Arguments of `ord config list`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct ConfigListArgs {
     /// Operate on user-global preferences (works outside a repository).
-    #[arg(long, conflicts_with = "local")]
     pub global: bool,
     /// Operate on repository-local configuration and preferences.
-    #[arg(long, conflicts_with_all = ["global", "when_path", "when_remote"])]
     pub local: bool,
     /// Operate on a `[when.path "<PREFIX>"]` conditional block in user-global preferences.
-    #[arg(long = "when-path", value_name = "PREFIX", conflicts_with_all = ["local", "when_remote"])]
     pub when_path: Option<String>,
     /// Operate on a `[when.remote "<PATTERN>"]` conditional block in user-global preferences.
-    #[arg(long = "when-remote", value_name = "PATTERN", conflicts_with_all = ["local", "when_path"])]
     pub when_remote: Option<String>,
 }
 
 /// Arguments of `ord config get`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct ConfigGetArgs {
     /// Configuration or preference key to read.
     pub key: String,
     /// Operate on user-global preferences (works outside a repository).
-    #[arg(long, conflicts_with = "local")]
     pub global: bool,
     /// Operate on repository-local configuration and preferences.
-    #[arg(long, conflicts_with_all = ["global", "when_path", "when_remote"])]
     pub local: bool,
     /// Operate on a `[when.path "<PREFIX>"]` conditional block in user-global preferences.
-    #[arg(long = "when-path", value_name = "PREFIX", conflicts_with_all = ["local", "when_remote"])]
     pub when_path: Option<String>,
     /// Operate on a `[when.remote "<PATTERN>"]` conditional block in user-global preferences.
-    #[arg(long = "when-remote", value_name = "PATTERN", conflicts_with_all = ["local", "when_path"])]
     pub when_remote: Option<String>,
 }
 
 /// Arguments of `ord config set`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct ConfigSetArgs {
     /// Configuration or preference key to update.
     pub key: String,
     /// New value for the key.
-    #[arg(allow_hyphen_values = true)]
     pub value: String,
     /// Write to user-global preferences (works outside a repository).
-    #[arg(long, conflicts_with = "local")]
     pub global: bool,
     /// Write to repository-local configuration or preferences.
-    #[arg(long, conflicts_with_all = ["global", "when_path", "when_remote"])]
     pub local: bool,
     /// Write to a `[when.path "<PREFIX>"]` conditional block in user-global preferences.
-    #[arg(long = "when-path", value_name = "PREFIX", conflicts_with_all = ["local", "when_remote"])]
     pub when_path: Option<String>,
     /// Write to a `[when.remote "<PATTERN>"]` conditional block in user-global preferences.
-    #[arg(long = "when-remote", value_name = "PATTERN", conflicts_with_all = ["local", "when_path"])]
     pub when_remote: Option<String>,
 }
 
 /// Arguments of `ord config unset`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct ConfigUnsetArgs {
     /// Configuration key to reset or preference key to remove.
     pub key: String,
     /// Remove from user-global preferences (works outside a repository).
-    #[arg(long, conflicts_with = "local")]
     pub global: bool,
     /// Remove from repository-local configuration or preferences.
-    #[arg(long, conflicts_with_all = ["global", "when_path", "when_remote"])]
     pub local: bool,
     /// Remove from a `[when.path "<PREFIX>"]` conditional block in user-global preferences.
-    #[arg(long = "when-path", value_name = "PREFIX", conflicts_with_all = ["local", "when_remote"])]
     pub when_path: Option<String>,
     /// Remove from a `[when.remote "<PATTERN>"]` conditional block in user-global preferences.
-    #[arg(long = "when-remote", value_name = "PATTERN", conflicts_with_all = ["local", "when_path"])]
     pub when_remote: Option<String>,
 }
 
 /// Arguments of `ord config path`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct ConfigPathArgs {
     /// Print the user-global preferences file path (works outside a repository).
-    #[arg(long, conflicts_with = "local")]
     pub global: bool,
     /// Print the repository-local preferences file path.
-    #[arg(long, conflicts_with = "global")]
     pub local: bool,
 }
 
@@ -365,16 +344,15 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         }
         ConfigScope::Local => {
-            let repo = ctx.open_repo_without_oplog_check(LockMode::Read)?;
-            let cfg = repo.config();
-            let local_prefs = load_local_preferences(ctx, repo.dir())?;
+            let (repo_dir, cfg) = ctx.read_repo_config()?;
+            let local_prefs = load_local_preferences(ctx, &repo_dir)?;
             if ctx.is_json() {
                 json::print_success_stream(ctx, "config list", |w| {
                     w.object(|obj| {
-                        write_storage_fields(obj, cfg);
+                        write_storage_fields(obj, &cfg);
                         obj.field_array("entries", |arr| {
                             for key in ALL_STORAGE_KEYS {
-                                arr.object(|entry| write_storage_entry(entry, key, cfg));
+                                arr.object(|entry| write_storage_entry(entry, key, &cfg));
                             }
                             for (key, value) in local_prefs.iter() {
                                 arr.object(|entry| {
@@ -393,7 +371,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                 })
             } else {
                 let mut out = String::new();
-                append_rendered_storage_entries(&mut out, cfg, None, style);
+                append_rendered_storage_entries(&mut out, &cfg, None, style);
                 for (key, value) in local_prefs.iter() {
                     append_config_entry(&mut out, &key.as_key_string(), value, None, style);
                 }
@@ -401,17 +379,16 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         }
         ConfigScope::Auto => {
-            let repo = ctx.open_repo_without_oplog_check(LockMode::Read)?;
-            let cfg = repo.config();
-            let layered = ctx.layered_preferences(Some(repo.dir()))?;
+            let (repo_dir, cfg) = ctx.read_repo_config()?;
+            let layered = ctx.layered_preferences(Some(&repo_dir))?;
             let pref_entries = layered.effective_entries();
             if ctx.is_json() {
                 json::print_success_stream(ctx, "config list", |w| {
                     w.object(|obj| {
-                        write_storage_fields(obj, cfg);
+                        write_storage_fields(obj, &cfg);
                         obj.field_array("entries", |arr| {
                             for key in ALL_STORAGE_KEYS {
-                                arr.object(|entry| write_storage_entry(entry, key, cfg));
+                                arr.object(|entry| write_storage_entry(entry, key, &cfg));
                             }
                             for (key, value, src_scope) in &pref_entries {
                                 arr.object(|entry| {
@@ -424,7 +401,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                 })
             } else {
                 let mut out = String::new();
-                append_rendered_storage_entries(&mut out, cfg, Some(&PrefScope::Repo), style);
+                append_rendered_storage_entries(&mut out, &cfg, Some(&PrefScope::Repo), style);
                 for (key, value, src_scope) in pref_entries {
                     append_config_entry(&mut out, &key, &value, Some(&src_scope), style);
                 }
@@ -448,13 +425,12 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
                 "repository storage config keys are not available in --global or conditional scope",
             ));
         }
-        let repo = ctx.open_repo_without_oplog_check(LockMode::Read)?;
-        let cfg = repo.config();
+        let (_, cfg) = ctx.read_repo_config()?;
         if ctx.is_json() {
             return json::print_success_stream(ctx, "config get", |w| {
                 w.object(|obj| {
                     obj.field_str("key", key.as_str());
-                    key.write_json_field(obj, "value", cfg);
+                    key.write_json_field(obj, "value", &cfg);
                     obj.field_bool("mutable", key.is_mutable());
                     if scope == ConfigScope::Local {
                         obj.field_str("scope", PrefScope::Repo.as_str());
@@ -462,7 +438,7 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
                 });
             });
         }
-        let line = format!("{}\n", key.format_value(cfg));
+        let line = format!("{}\n", key.format_value(&cfg));
         return super::log::print(&line, ctx);
     }
 
@@ -891,3 +867,5 @@ fn path(args: &ConfigPathArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 #[cfg(test)]
 mod tests;
+
+mod cli_args;

@@ -56,25 +56,27 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             linux_build,
         )
         self.assertIn('scripts/check.sh --ci-build --scope-e5 "${SCOPE_E5}"', linux_build)
-        upload_linux_e5_match = re.search(
-            r"^      - name: Upload Linux E5 test adapter\n(.*?)(?=^      - |\Z)",
+        upload_linux_batch_match = re.search(
+            r"^      - name: Upload Linux build artifacts\n(.*?)(?=^      - |\Z)",
             linux_build,
             flags=re.MULTILINE | re.DOTALL,
         )
-        self.assertIsNotNone(upload_linux_e5_match, "missing Upload Linux E5 test adapter step in linux_build")
-        assert upload_linux_e5_match is not None
+        self.assertIsNotNone(upload_linux_batch_match, "missing Upload Linux build artifacts step in linux_build")
+        assert upload_linux_batch_match is not None
+        self.assertIn('"name": "linux-e5-test-adapter"', upload_linux_batch_match.group(1))
         self.assertIn(
-            "if: needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true'",
-            upload_linux_e5_match.group(1),
+            '"enabled": ${{ needs.scope.outputs.e5 == \'true\' || needs.scope.outputs.binary_replay == \'true\' }}',
+            upload_linux_batch_match.group(1),
         )
 
         linux_e5 = self._extract_check_workflow_job_body(workflow_text, "linux_e5")
         for expected in (
             "needs: [scope, linux_build]",
             "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && ((needs.scope.outputs.linux_rust == 'true' && (needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true') && needs.linux_build.result == 'success') || (needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true'))\"",
-            "name: linux-nextest-archive",
+            "name: linux-nextest-helpers",
+            "name: linux-e5-nextest-archive",
             "name: linux-e5-test-adapter",
-            'scripts/check.sh --ci-lane E5 --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst"',
+            'scripts/check.sh --ci-lane E5 --archive-file "${RUNNER_TEMP}/linux-e5-nextest-archive.tar.zst"',
             "id: ord_cache_key",
             "scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli",
             "id: ord_cache",
@@ -118,15 +120,16 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
         )
         self.assertNotIn("needs.scope.outputs.cache_pruning == 'true'\n", windows_build)
         upload_archive_match = re.search(
-            r"^      - name: Upload Windows nextest archive\n(.*?)(?=^      - |\Z)",
+            r"^      - name: Upload Windows build artifacts\n(.*?)(?=^      - |\Z)",
             windows_build,
             flags=re.MULTILINE | re.DOTALL,
         )
         self.assertIsNotNone(
             upload_archive_match,
-            "missing Upload Windows nextest archive step in windows_build",
+            "missing Upload Windows build artifacts step in windows_build",
         )
         assert upload_archive_match is not None
+        self.assertIn('"name": "windows-nextest-archive-shard-1"', upload_archive_match.group(1))
         self.assertIn(
             "if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')",
             upload_archive_match.group(1),
@@ -189,21 +192,43 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
         for expected in (
             "SCOPE_E5: ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }}",
             './scripts/check.ps1 -CiBuild -ScopeE5 "$env:SCOPE_E5"',
-            "- name: Upload Windows E5 test adapter",
-            "name: windows-e5-test-adapter",
-            "path: target/debug/pqvcs-e5-test-adapter.exe",
+            "- name: Upload Windows build artifacts",
+            '"name": "windows-e5-test-adapter"',
+            '"paths": ["target/debug/pqvcs-e5-test-adapter.exe"]',
         ):
             self.assertIn(expected, windows_build)
-        upload_windows_e5_match = re.search(
-            r"^      - name: Upload Windows E5 test adapter\n(.*?)(?=^      - |\Z)",
+        upload_windows_batch_match = re.search(
+            r"^      - name: Upload Windows build artifacts\n(.*?)(?=^      - |\Z)",
             windows_build,
             flags=re.MULTILINE | re.DOTALL,
         )
-        self.assertIsNotNone(upload_windows_e5_match, "missing Upload Windows E5 test adapter step in windows_build")
-        assert upload_windows_e5_match is not None
+        self.assertIsNotNone(upload_windows_batch_match, "missing Upload Windows build artifacts step in windows_build")
+        assert upload_windows_batch_match is not None
         self.assertIn(
-            "if: (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && (needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true')",
-            upload_windows_e5_match.group(1),
+            "if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')",
+            upload_windows_batch_match.group(1),
+        )
+        self.assertIn(
+            '"enabled": ${{ needs.scope.outputs.e5 == \'true\' || needs.scope.outputs.binary_replay == \'true\' }}',
+            upload_windows_batch_match.group(1),
+        )
+        linux_build = self._extract_check_workflow_job_body(
+            workflow_text, "linux_build"
+        )
+        upload_linux_qual_match = re.search(
+            r"^      - name: Upload Linux build artifacts\n(.*?)(?=^      - |\Z)",
+            linux_build,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(
+            upload_linux_qual_match,
+            "missing Upload Linux build artifacts step in linux_build",
+        )
+        assert upload_linux_qual_match is not None
+        self.assertIn('"name": "linux-qualification-adapter"', upload_linux_qual_match.group(1))
+        self.assertIn(
+            '"enabled": ${{ needs.scope.outputs.linux_fault == \'true\' && needs.scope.outputs.linux_no_default == \'true\' }}',
+            upload_linux_qual_match.group(1),
         )
         windows_e5 = self._extract_check_workflow_job_body(
             workflow_text, "windows_e5"
@@ -212,7 +237,8 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             "name: check (windows E5)",
             "needs: [scope, windows_build]",
             "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && (needs.windows_build.result == 'success' || needs.windows_build.result == 'skipped') && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')\"",
-            "name: windows-nextest-archive",
+            "name: windows-nextest-helpers",
+            "name: windows-e5-nextest-archive",
             "if: needs.windows_build.result == 'success'",
             "name: windows-e5-test-adapter",
             "- name: Download Windows ord binary",
@@ -226,14 +252,27 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             "        env:\n"
             "          PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}\\adapter\\pqvcs-e5-test-adapter.exe\n"
             "          ORD_M8_REPLAY_BIN: ${{ runner.temp }}\\ord-bin\\ord.exe\n"
-            '        run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\\windows-nextest-archive.tar.zst"',
+            '        run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\\windows-e5-nextest-archive.tar.zst"',
+            "key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}",
+            "- name: Stage cached ord binary (standalone)",
+            "ORD_M8_REPLAY_BIN=$replayBin",
             "key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-",
             "      - name: Run Windows E5 checks (standalone)\n"
-            "        if: needs.windows_build.result != 'success'\n"
+            "        if: needs.windows_build.result != 'success' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true'\n"
             "        shell: pwsh\n"
             '        run: ./scripts/check.ps1 -CiLane E5 -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"',
+            "- name: Build ord binary (standalone binary replay)",
+            "run: cargo build --locked -q -p pqvcs-cli --bin ord",
+            "- name: Save ord binary cache (standalone binary replay)",
+            "- name: Run Windows E5 binary replay (standalone)",
+            "python -m unittest docs/m8/test_qualification_cases.py",
         ):
             self.assertIn(expected, windows_e5)
+        self.assertLess(
+            windows_e5.index("- name: Stage cached ord binary (standalone)"),
+            windows_e5.index("- name: Restore target cache"),
+            "windows_e5 must stage cached ord.exe before Restore target cache",
+        )
         for forbidden in (
             "windows_pr_core_build",
             "windows-pr-core-e5-archive",

@@ -27,6 +27,18 @@ pub enum AgentProfileField {
     Scope,
     /// Comma-separated denied repository-relative path globs (`deny_paths`).
     DenyPaths,
+    /// OS sandboxing mode (`sandbox`: `strict`, `workspace`, or `off`).
+    Sandbox,
+    /// Outbound network policy (`network`: `off`, `allowlist`, or `host`).
+    Network,
+    /// Comma-separated allowed outbound hosts (`network_allowlist`).
+    NetworkAllowlist,
+    /// Comma-separated extra readable host paths (`allow_read`).
+    AllowRead,
+    /// Comma-separated extra writable host paths (`allow_write`).
+    AllowWrite,
+    /// Comma-separated extra inherited environment variable names (`allow_env`).
+    AllowEnv,
     /// Maximum changed files allowed in a run (`max_files`).
     MaxFiles,
     /// Maximum added + deleted lines across regular files allowed in a run (`max_lines`).
@@ -47,6 +59,12 @@ impl AgentProfileField {
             "remote_actions" => Some(Self::RemoteActions),
             "scope" => Some(Self::Scope),
             "deny_paths" => Some(Self::DenyPaths),
+            "sandbox" => Some(Self::Sandbox),
+            "network" => Some(Self::Network),
+            "network_allowlist" => Some(Self::NetworkAllowlist),
+            "allow_read" => Some(Self::AllowRead),
+            "allow_write" => Some(Self::AllowWrite),
+            "allow_env" => Some(Self::AllowEnv),
             "max_files" => Some(Self::MaxFiles),
             "max_lines" => Some(Self::MaxLines),
             "max_bytes" => Some(Self::MaxBytes),
@@ -65,6 +83,12 @@ impl AgentProfileField {
             Self::RemoteActions => "remote_actions",
             Self::Scope => "scope",
             Self::DenyPaths => "deny_paths",
+            Self::Sandbox => "sandbox",
+            Self::Network => "network",
+            Self::NetworkAllowlist => "network_allowlist",
+            Self::AllowRead => "allow_read",
+            Self::AllowWrite => "allow_write",
+            Self::AllowEnv => "allow_env",
             Self::MaxFiles => "max_files",
             Self::MaxLines => "max_lines",
             Self::MaxBytes => "max_bytes",
@@ -540,6 +564,47 @@ pub fn validate_agent_pref_value(key: &PrefKey, value: &str) -> Result<(), CliEr
             let _ = parse_agent_pattern_list(&key_str, value)?;
             Ok(())
         }
+        PrefKey::AgentSandbox
+        | PrefKey::AgentProfile {
+            field: AgentProfileField::Sandbox,
+            ..
+        } => {
+            let _ = super::SandboxMode::parse_pref(&key_str, value)?;
+            Ok(())
+        }
+        PrefKey::AgentNetwork
+        | PrefKey::AgentProfile {
+            field: AgentProfileField::Network,
+            ..
+        } => {
+            let _ = super::NetworkPolicy::parse_pref(&key_str, value)?;
+            Ok(())
+        }
+        PrefKey::AgentNetworkAllowlist
+        | PrefKey::AgentProfile {
+            field: AgentProfileField::NetworkAllowlist,
+            ..
+        } => {
+            let _ = super::parse_agent_host_list(&key_str, value)?;
+            Ok(())
+        }
+        PrefKey::AgentAllowRead
+        | PrefKey::AgentAllowWrite
+        | PrefKey::AgentProfile {
+            field: AgentProfileField::AllowRead | AgentProfileField::AllowWrite,
+            ..
+        } => {
+            let _ = super::parse_agent_path_list(&key_str, value)?;
+            Ok(())
+        }
+        PrefKey::AgentAllowEnv
+        | PrefKey::AgentProfile {
+            field: AgentProfileField::AllowEnv,
+            ..
+        } => {
+            let _ = super::parse_agent_env_list(&key_str, value)?;
+            Ok(())
+        }
         PrefKey::AgentDefaultMaxFiles
         | PrefKey::AgentProfile {
             field: AgentProfileField::MaxFiles,
@@ -581,6 +646,7 @@ pub fn validate_agent_pref_value(key: &PrefKey, value: &str) -> Result<(), CliEr
         | PrefKey::MergeTool
         | PrefKey::MergeToolCmd
         | PrefKey::MergeReuseResolutions
+        | PrefKey::RebaseAutoSquash
         | PrefKey::GitAutoSyncLfs
         | PrefKey::GitAutoSyncSubmodules
         | PrefKey::LogDefaultRevset

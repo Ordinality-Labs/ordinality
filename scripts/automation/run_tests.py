@@ -35,17 +35,14 @@ from typing import Any
 
 AUTOMATION_DIR = Path(__file__).resolve().parent
 CARGO_METADATA_ENV_VAR = "ORD_AUTOMATION_CARGO_METADATA_FILE"
+CI_SCOPE_FIXTURES_ENV_VAR = "ORD_AUTOMATION_CI_SCOPE_FIXTURES_DIR"
 PARALLEL_RUNNER_ENV_VAR = "ORD_AUTOMATION_PARALLEL_RUNNER"
 ISOLATED_TIMING_SUFFIXES = (
     ".test_live_repo_compact_build_median_latency_under_80ms",
     ".test_live_repo_compact_cli_median_latency_under_80ms",
 )
 CARGO_METADATA_MODULES: frozenset[str] = frozenset(
-    {
-        "test_check_ps1",
-        "test_enterprise_license_manifests",
-        "test_githooks_worker",
-    }
+    {"test_check_ps1", "test_enterprise_license_manifests", "test_githooks_worker"}
 )
 MAX_AUTOMATION_MODULES_OUTPUT_LEN = 4096
 
@@ -58,7 +55,6 @@ try:
         PREFIX_PATH_MODULES,
     )
     from scripts.automation.run_tests_batching import (
-        _CARGO_TEST_WEIGHT,
         _DEFAULT_TEST_WEIGHT,
         _MAX_BATCH_CHUNK,
         _MAX_FAST_BATCH_CHUNK,
@@ -80,7 +76,6 @@ except ModuleNotFoundError:
         PREFIX_PATH_MODULES,
     )
     from run_tests_batching import (
-        _CARGO_TEST_WEIGHT,
         _DEFAULT_TEST_WEIGHT,
         _MAX_BATCH_CHUNK,
         _MAX_FAST_BATCH_CHUNK,
@@ -93,6 +88,13 @@ except ModuleNotFoundError:
         _module_name,
         _test_weight,
     )
+
+CI_SCOPE_FIXTURE_MODULES: frozenset[str] = frozenset(
+    (*CI_SCOPE_MODULES, "test_ci_scope_push_doctest", "test_ci_scope_sentry_sidecar", "test_windows_secondary_sharding")
+)
+TRACKED_NON_CRATE_SCOPE_MODULES: frozenset[str] = frozenset(
+    {"test_ci_scope", "test_ci_scope_workflow_contracts"}
+)
 
 
 def normalize_repo_path(raw: str) -> str:
@@ -350,6 +352,53 @@ def _needs_cargo_metadata(batches: Sequence[Sequence[str]]) -> bool:
     )
 
 
+def _needs_ci_scope_fixtures(batches: Sequence[Sequence[str]]) -> bool:
+    """Return True if any scheduled test ID belongs to a CI scope fixture consumer."""
+    return any(
+        _module_name(test_id) in CI_SCOPE_FIXTURE_MODULES
+        for batch in batches
+        for test_id in batch
+    )
+
+
+def _needs_tracked_non_crate_scopes(batches: Sequence[Sequence[str]]) -> bool:
+    """Return True if any scheduled test ID belongs to a tracked non-crate scope consumer."""
+    return any(
+        _module_name(test_id) in TRACKED_NON_CRATE_SCOPE_MODULES
+        for batch in batches
+        for test_id in batch
+    )
+
+
+def _is_valid_ci_scope_fixtures_dir(path: Path) -> bool:
+    try:
+        from scripts.automation.ci_scope_shared_fixtures import load_shared_ci_scope_fixtures_manifest
+    except ModuleNotFoundError:
+        try:
+            from ci_scope_shared_fixtures import load_shared_ci_scope_fixtures_manifest
+        except ModuleNotFoundError:
+            return False
+    return load_shared_ci_scope_fixtures_manifest(path) is not None
+
+
+def _precompute_ci_scope_fixtures(
+    *,
+    workers: int = 1,
+    include_tracked_non_crate_scopes: bool = True,
+) -> Path | None:
+    try:
+        from scripts.automation.ci_scope_shared_fixtures import precompute_shared_ci_scope_fixtures
+    except ModuleNotFoundError:
+        try:
+            from ci_scope_shared_fixtures import precompute_shared_ci_scope_fixtures
+        except ModuleNotFoundError:
+            return None
+    return precompute_shared_ci_scope_fixtures(
+        workers=workers,
+        include_tracked_non_crate_scopes=include_tracked_non_crate_scopes,
+    )
+
+
 def _is_readable_nonempty_file(path: Path) -> bool:
     try:
         with path.open("rb") as handle:
@@ -382,31 +431,14 @@ def _precompute_cargo_metadata(repo_root: Path) -> Path | None:
         preinstalled_tc = _resolve_preinstalled_rustup_toolchain()
         if preinstalled_tc:
             env["RUSTUP_TOOLCHAIN"] = preinstalled_tc
-    base_cmd = [
-        real_cargo,
-        "metadata",
-        "--locked",
-        "--format-version",
-        "1",
-        "--all-features",
-    ]
+    base_cmd = [real_cargo, "metadata", "--locked", "--format-version", "1", "--all-features"]
     try:
         proc = subprocess.run(
-            [*base_cmd, "--offline"],
-            cwd=repo_root,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
+            [*base_cmd, "--offline"], cwd=repo_root, env=env, capture_output=True, text=True, check=False
         )
         if proc.returncode != 0:
             proc = subprocess.run(
-                base_cmd,
-                cwd=repo_root,
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
+                base_cmd, cwd=repo_root, env=env, capture_output=True, text=True, check=False
             )
     except OSError:
         return None
@@ -614,6 +646,25 @@ def main(argv: list[str] | None = None) -> int:
         if shared_metadata_path is not None:
             os.environ[CARGO_METADATA_ENV_VAR] = str(shared_metadata_path)
 
+    shared_ci_scope_fixtures_dir: Path | None = None
+    previous_ci_scope_fixtures_env = os.environ.get(CI_SCOPE_FIXTURES_ENV_VAR)
+    has_existing_ci_scope_fixtures = bool(
+        previous_ci_scope_fixtures_env
+        and _is_valid_ci_scope_fixtures_dir(Path(previous_ci_scope_fixtures_env))
+    )
+    if (
+        workers > 1
+        and batches
+        and not has_existing_ci_scope_fixtures
+        and _needs_ci_scope_fixtures(batches)
+    ):
+        shared_ci_scope_fixtures_dir = _precompute_ci_scope_fixtures(
+            workers=workers,
+            include_tracked_non_crate_scopes=_needs_tracked_non_crate_scopes(batches),
+        )
+        if shared_ci_scope_fixtures_dir is not None:
+            os.environ[CI_SCOPE_FIXTURES_ENV_VAR] = str(shared_ci_scope_fixtures_dir)
+
     previous_parallel_runner_env = os.environ.get(PARALLEL_RUNNER_ENV_VAR)
     set_parallel_runner_env = workers > 1 and len(batches) + len(isolated_test_ids) > 1
     if set_parallel_runner_env:
@@ -636,6 +687,12 @@ def main(argv: list[str] | None = None) -> int:
                 os.environ.pop(PARALLEL_RUNNER_ENV_VAR, None)
             else:
                 os.environ[PARALLEL_RUNNER_ENV_VAR] = previous_parallel_runner_env
+        if shared_ci_scope_fixtures_dir is not None:
+            if previous_ci_scope_fixtures_env is None:
+                os.environ.pop(CI_SCOPE_FIXTURES_ENV_VAR, None)
+            else:
+                os.environ[CI_SCOPE_FIXTURES_ENV_VAR] = previous_ci_scope_fixtures_env
+            shutil.rmtree(shared_ci_scope_fixtures_dir, ignore_errors=True)
         if shared_metadata_path is not None:
             if previous_metadata_env is None:
                 os.environ.pop(CARGO_METADATA_ENV_VAR, None)

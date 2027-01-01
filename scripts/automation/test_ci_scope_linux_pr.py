@@ -1,0 +1,577 @@
+"""Unit, integration, CLI, and workflow contract tests for scoped Linux PR builds and shards."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+from scripts import ci_scope_graph
+from scripts.ci_scope_graph_cache import compute_linux_shard_count, format_shard_matrix
+
+try:
+    from scripts.automation.ci_scope_test_support import CiScopeTestBase
+    from scripts.automation.harness_helpers import git
+except ModuleNotFoundError:
+    from ci_scope_test_support import CiScopeTestBase
+    from harness_helpers import git
+
+ROOT = Path(__file__).resolve().parents[2]
+GRAPH_HELPER = ROOT / "scripts" / "ci-scope-graph.py"
+CHECK_SH = ROOT / "scripts" / "check.sh"
+CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
+WEIGHTS_PATH = ROOT / ".config" / "linux-shard-weights.json"
+
+
+def _extract_job_body(workflow_text: str, job_name: str) -> str:
+    match = re.search(rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [a-zA-Z0-9_-]+:\n|\Z)", workflow_text, flags=re.MULTILINE | re.DOTALL)
+    assert match is not None, f"missing job {job_name}"
+    return match.group(1)
+
+
+class LinuxPrScopeGraphTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.graph = ci_scope_graph.load_workspace_graph(ROOT)
+
+    def test_localized_crate_closures_and_e5_fail_closed(self) -> None:
+        bench_plan = ci_scope_graph.compute_linux_test_plan(ROOT, ["crates/pqvcs-bench/src/lib.rs"], graph=self.graph)
+        self.assertFalse(bench_plan.fail_closed)
+        self.assertEqual(bench_plan.packages, ("pqvcs-bench",))
+        self.assertEqual(bench_plan.shard_count, 1)
+        self.assertEqual(bench_plan.shard_matrix, "[1]")
+
+        cli_plan = ci_scope_graph.compute_linux_test_plan(ROOT, ["crates/pqvcs-cli/src/lib.rs"], graph=self.graph)
+        self.assertFalse(cli_plan.fail_closed)
+        self.assertEqual(cli_plan.packages, ("pqvcs-cli", "pqvcs-cli-assets", "pqvcs-cli-test-support"))
+        self.assertIn("pqvcs-cli", cli_plan.packages)
+        expected_cli_shards = compute_linux_shard_count(cli_plan.packages, weights_path=WEIGHTS_PATH)
+        self.assertGreaterEqual(expected_cli_shards, 1)
+        self.assertLessEqual(expected_cli_shards, 4)
+        self.assertEqual(cli_plan.shard_count, expected_cli_shards)
+        self.assertEqual(cli_plan.shard_matrix, format_shard_matrix(expected_cli_shards))
+
+        for rel_path, expected_pkg in (
+            ("crates/pqvcs-evidence-gate-adapter/src/lib.rs", "pqvcs-evidence-gate-adapter"),
+            ("crates/pqvcs-hosted-service/src/lib.rs", "pqvcs-hosted-service"),
+            ("crates/pqvcs-server-sim/src/lib.rs", "pqvcs-server-sim"),
+        ):
+            with self.subTest(path=rel_path):
+                plan = ci_scope_graph.compute_linux_test_plan(ROOT, [rel_path], graph=self.graph)
+                self.assertFalse(plan.fail_closed)
+                self.assertIn(expected_pkg, plan.packages)
+                self.assertGreaterEqual(plan.shard_count, 1)
+                self.assertLessEqual(plan.shard_count, 4)
+
+        e5_plan = ci_scope_graph.compute_linux_test_plan(ROOT, ["crates/pqvcs-server-admission/src/lib.rs"], graph=self.graph)
+        self.assertTrue(e5_plan.fail_closed)
+        self.assertEqual(e5_plan.packages, ())
+        self.assertEqual(e5_plan.shard_count, 4)
+        self.assertEqual(e5_plan.shard_matrix, "[1,2,3,4]")
+
+    def test_runtime_fixture_seeds_consumer_reverse_closure(self) -> None:
+        plan = ci_scope_graph.compute_linux_test_plan(ROOT, ["docs/m9/schemas/sample.json"], graph=self.graph)
+        self.assertFalse(plan.fail_closed)
+        self.assertEqual(plan.packages, ("pqvcs-cli", "pqvcs-cli-assets", "pqvcs-cli-test-support"))
+
+    def test_fail_closed_paths_return_workspace_four_shards(self) -> None:
+        cases = (
+            ("empty", []),
+            ("cargo_toml", ["Cargo.toml"]),
+            ("cargo_lock", ["Cargo.lock"]),
+            ("check_sh", ["scripts/check.sh"]),
+            ("nextest_toml", [".config/nextest.toml"]),
+            ("unclassified", ["unclassified/top_level.txt"]),
+            ("unknown_crate", ["crates/no-such-crate/src/lib.rs"]),
+            ("non_rust_only", ["README.md"]),
+        )
+        for label, paths in cases:
+            with self.subTest(case=label):
+                plan = ci_scope_graph.compute_linux_test_plan(ROOT, paths, graph=self.graph)
+                self.assertTrue(plan.fail_closed)
+                self.assertEqual(plan.packages, ())
+                self.assertEqual(plan.shard_count, 4)
+                self.assertEqual(plan.shard_matrix, "[1,2,3,4]")
+
+    def test_shard_count_scales_by_package_count_and_weight(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            weights_file = Path(td) / "weights.json"
+            weights_file.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "module_weights_secs": {
+                            "crate-a::t1": 5.0,
+                            "crate-b::t1": 20.0,
+                            "crate-c::t1": 50.0,
+                            "crate-d::t1": 100.0,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(compute_linux_shard_count(("crate-a",), weights_path=weights_file), 1)
+            self.assertEqual(compute_linux_shard_count(("crate-a", "crate-b"), weights_path=weights_file), 2)
+            self.assertEqual(compute_linux_shard_count(("crate-a", "crate-b", "crate-c"), weights_path=weights_file), 3)
+            self.assertEqual(
+                compute_linux_shard_count(("crate-a", "crate-b", "crate-c", "crate-d"), weights_path=weights_file), 4
+            )
+            # Package-count scaling also expands even when weights are absent.
+            self.assertEqual(compute_linux_shard_count([f"pkg-{i}" for i in range(9)], weights_path=weights_file), 2)
+            self.assertEqual(compute_linux_shard_count([f"pkg-{i}" for i in range(21)], weights_path=weights_file), 3)
+            self.assertEqual(compute_linux_shard_count([f"pkg-{i}" for i in range(41)], weights_path=weights_file), 4)
+            # Empty package list fails closed to 4 shards.
+            self.assertEqual(compute_linux_shard_count((), weights_path=weights_file), 4)
+
+    def test_cli_subprocess_emits_linux_test_plan_fields(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ROOT)],
+            input="crates/pqvcs-bench/src/lib.rs\n",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        parsed = dict(line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line)
+        self.assertEqual(parsed["linux_test_packages"], "pqvcs-bench")
+        self.assertEqual(parsed["linux_shard_matrix"], "[1]")
+        self.assertEqual(parsed["linux_shard_count"], "1")
+
+
+class CiScopeLinuxPrIntegrationTest(CiScopeTestBase):
+    def test_ci_scope_scopes_localized_pr_and_forces_workspace_on_protected_flows(self) -> None:
+        repo, base = self.init_workspace_repo()
+        git(repo, "checkout", "-B", "pr-bench", base)
+        bench_file = repo / "crates" / "pqvcs-bench" / "src" / "lib.rs"
+        bench_file.parent.mkdir(parents=True, exist_ok=True)
+        bench_file.write_text("// bench edit\n", encoding="utf-8")
+        git(repo, "add", "crates/pqvcs-bench/src/lib.rs")
+        git(repo, "commit", "-m", "edit pqvcs-bench")
+        head_bench = git(repo, "rev-parse", "HEAD")
+
+        pr_out = self.run_gha_mode(
+            repo, {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": head_bench}, mode="check", include_metadata=True
+        )
+        self.assertEqual(pr_out["linux_test_packages"], "pqvcs-bench")
+        self.assertEqual(pr_out["linux_shard_matrix"], "[1]")
+        self.assertEqual(pr_out["linux_shard_count"], "1")
+
+        protected_envs = (
+            ("main_push", {"EVENT_NAME": "push", "REF_NAME": "main", "BASE_SHA": base, "HEAD_SHA": head_bench}),
+            ("merge_group", {"EVENT_NAME": "merge_group", "BASE_SHA": base, "HEAD_SHA": head_bench}),
+            ("workflow_dispatch", {"EVENT_NAME": "workflow_dispatch", "BASE_SHA": base, "HEAD_SHA": head_bench}),
+            (
+                "mergify_queue",
+                {"EVENT_NAME": "pull_request", "HEAD_REF": "mergify/merge-queue/main/pr-42", "BASE_SHA": base, "HEAD_SHA": head_bench},
+            ),
+            ("full_ci", {"EVENT_NAME": "pull_request", "FULL_CI": "true", "BASE_SHA": base, "HEAD_SHA": head_bench}),
+        )
+        for label, env_vars in protected_envs:
+            with self.subTest(protected=label):
+                out = self.run_gha_mode(repo, env_vars, mode="check", include_metadata=True)
+                self.assertEqual(out["linux_test_packages"], "workspace")
+                self.assertEqual(out["linux_shard_matrix"], "[1,2,3,4]")
+                self.assertEqual(out["linux_shard_count"], "4")
+
+        # Mixed visual-tool + unrelated crate PR fails closed to workspace so linux-ord-binary is uploaded.
+        git(repo, "checkout", "-B", "pr-bench-tui", head_bench)
+        tui_file = repo / "sidecars" / "ord-tui" / "src" / "main.rs"
+        tui_file.parent.mkdir(parents=True, exist_ok=True)
+        tui_file.write_text("// tui edit\n", encoding="utf-8")
+        git(repo, "add", "sidecars/ord-tui/src/main.rs")
+        git(repo, "commit", "-m", "edit ord-tui alongside bench")
+        head_mixed = git(repo, "rev-parse", "HEAD")
+        mixed_out = self.run_gha_mode(
+            repo, {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": head_mixed}, mode="check", include_metadata=True
+        )
+        self.assertEqual(mixed_out["ord_tui"], "true")
+        self.assertEqual(mixed_out["linux_test_packages"], "workspace")
+        self.assertEqual(mixed_out["linux_shard_matrix"], "[1,2,3,4]")
+        self.assertEqual(mixed_out["linux_shard_count"], "4")
+
+        # Fail-closed file edits (cache_pruning, Cargo.toml, scripts/check.sh, E5 crate).
+        fail_closed_edits = (
+            ("cache_pruning", "scripts/prune-target-cache.py", "# prune\n"),
+            ("check_sh", "scripts/check.sh", "# check\n"),
+            ("e5_crate", "crates/pqvcs-server-admission/src/lib.rs", "// admission\n"),
+        )
+        for label, rel_path, content in fail_closed_edits:
+            with self.subTest(edit=label):
+                git(repo, "checkout", "-B", f"pr-{label}", base)
+                target = repo / rel_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+                git(repo, "add", rel_path)
+                git(repo, "commit", "-m", f"edit {rel_path}")
+                head_sha = git(repo, "rev-parse", "HEAD")
+                out = self.run_gha_mode(
+                    repo, {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": head_sha}, mode="check", include_metadata=True
+                )
+                self.assertEqual(out["linux_test_packages"], "workspace")
+                self.assertEqual(out["linux_shard_matrix"], "[1,2,3,4]")
+                self.assertEqual(out["linux_shard_count"], "4")
+
+    def test_ci_scope_keeps_scoped_linux_pr_when_pqvcs_cli_is_in_closure(self) -> None:
+        repo, base = self.init_workspace_repo()
+        graph = ci_scope_graph.load_workspace_graph(ROOT)
+        downstream_flags = (
+            "verify_proof_action",
+            "verify_provenance_action",
+            "ord_tui",
+            "ord_mcp",
+            "vscode_extension",
+        )
+        cases = (
+            ("pqvcs-cli", "crates/pqvcs-cli/src/lib.rs", 3),
+            ("pqvcs-cli-core", "crates/pqvcs-cli-core/src/lib.rs", 15),
+            ("pqvcs-platform-signers", "crates/pqvcs-platform-signers/src/lib.rs", 18),
+            ("pqvcs-kernel", "crates/pqvcs-kernel/src/lib.rs", 30),
+        )
+        last_head = base
+        for label, rel_path, expected_pkg_count in cases:
+            with self.subTest(crate=label):
+                git(repo, "checkout", "-B", f"pr-{label}", base)
+                target = repo / rel_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(f"// edit {label}\n", encoding="utf-8")
+                git(repo, "add", rel_path)
+                git(repo, "commit", "-m", f"edit {label}")
+                head_sha = git(repo, "rev-parse", "HEAD")
+                last_head = head_sha
+
+                expected_plan = ci_scope_graph.compute_linux_test_plan(repo, [rel_path], graph=graph)
+                self.assertFalse(expected_plan.fail_closed)
+                self.assertEqual(len(expected_plan.packages), expected_pkg_count)
+                self.assertIn("pqvcs-cli", expected_plan.packages)
+                self.assertLess(expected_plan.shard_count, 4)
+
+                pr_out = self.run_gha_mode(
+                    repo,
+                    {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": head_sha},
+                    mode="check",
+                    include_metadata=True,
+                )
+                self.assertEqual(pr_out["linux_test_packages"], ",".join(expected_plan.packages))
+                self.assertNotEqual(pr_out["linux_test_packages"], "workspace")
+                self.assertIn("pqvcs-cli", pr_out["linux_test_packages"].split(","))
+                self.assertEqual(len(pr_out["linux_test_packages"].split(",")), expected_pkg_count)
+                self.assertEqual(pr_out["linux_shard_count"], str(expected_plan.shard_count))
+                self.assertEqual(pr_out["linux_shard_matrix"], expected_plan.shard_matrix)
+                for flag in downstream_flags:
+                    self.assertEqual(pr_out[flag], "true", f"{label}: expected {flag}=true")
+
+        for label, env_vars in (
+            ("main_push", {"EVENT_NAME": "push", "REF_NAME": "main", "BASE_SHA": base, "HEAD_SHA": last_head}),
+            (
+                "mergify_queue",
+                {"EVENT_NAME": "pull_request", "HEAD_REF": "mergify/merge-queue/main/pr-99", "BASE_SHA": base, "HEAD_SHA": last_head},
+            ),
+            ("full_ci", {"EVENT_NAME": "pull_request", "FULL_CI": "true", "BASE_SHA": base, "HEAD_SHA": last_head}),
+        ):
+            with self.subTest(protected=label):
+                out = self.run_gha_mode(repo, env_vars, mode="check", include_metadata=True)
+                self.assertEqual(out["linux_test_packages"], "workspace")
+                self.assertEqual(out["linux_shard_matrix"], "[1,2,3,4]")
+                self.assertEqual(out["linux_shard_count"], "4")
+
+
+@unittest.skipIf(os.name == "nt", "scripts/check.sh requires POSIX bash")
+class CheckShLinuxPrCliTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+        self.repo = self.tmp / "repo"
+        self.bin_dir = self.tmp / "bin"
+        self.target_dir = self.tmp / "target"
+        self.log_file = self.tmp / "invocations.log"
+        (self.repo / "scripts").mkdir(parents=True)
+        (self.repo / ".config").mkdir(parents=True)
+        self.bin_dir.mkdir(parents=True)
+        (self.target_dir / "debug").mkdir(parents=True)
+        shutil.copy2(CHECK_SH, self.repo / "scripts" / "check.sh")
+        shutil.copy2(CHECK_SH.parent / "cargo-tee-active-units.sh", self.repo / "scripts" / "cargo-tee-active-units.sh")
+        shutil.copytree(CHECK_SH.parent / "check_sh", self.repo / "scripts" / "check_sh")
+        shutil.copy2(WEIGHTS_PATH, self.repo / ".config" / "linux-shard-weights.json")
+        (self.repo / "scripts" / "cargo-env.sh").write_text("restore_sparse_registry_config() { :; }\n", encoding="utf-8")
+        (self.repo / ".config" / "nextest-archive-bins.txt").write_text("ord\n", encoding="utf-8")
+
+        # Stub cargo, cargo-nextest, and pqvcs-feature-qualification-adapter.
+        cargo_stub = textwrap.dedent(
+            """\
+            #!/bin/sh
+            set -eu
+            printf 'cargo|%s\\n' "$*" >> "$ORD_STUB_LOG"
+            case "$*" in
+              *"nextest archive"*)
+                prev=""
+                for a in "$@"; do
+                  if [ "$prev" = "--archive-file" ]; then
+                    mkdir -p "$(dirname "$a")"
+                    tar -cf "$a" -T /dev/null
+                    break
+                  fi
+                  prev="$a"
+                done
+                ;;
+              *"nextest list"*)
+                printf '{"rust-suites":{}}\\n'
+                ;;
+            esac
+            exit 0
+            """
+        )
+        for name in ("cargo", "cargo-nextest"):
+            stub_path = self.bin_dir / name
+            stub_path.write_text(cargo_stub, encoding="utf-8")
+            stub_path.chmod(0o755)
+
+        adapter_stub = textwrap.dedent(
+            """\
+            #!/bin/sh
+            set -eu
+            printf 'adapter|%s\\n' "$*" >> "$ORD_STUB_LOG"
+            exit 0
+            """
+        )
+        adapter_path = self.target_dir / "debug" / "pqvcs-feature-qualification-adapter"
+        adapter_path.write_text(adapter_stub, encoding="utf-8")
+        adapter_path.chmod(0o755)
+
+    def tearDown(self) -> None:
+        self._td.cleanup()
+
+    def _run_check(self, args: list[str], extra_env: dict[str, str] | None = None) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+        if self.log_file.exists():
+            self.log_file.unlink()
+        env = os.environ.copy()
+        env["PATH"] = f"{self.bin_dir}:{env.get('PATH', '')}"
+        env["CARGO_TARGET_DIR"] = str(self.target_dir)
+        env["ORD_STUB_LOG"] = str(self.log_file)
+        if extra_env:
+            env.update(extra_env)
+        proc = subprocess.run(
+            ["bash", str(self.repo / "scripts" / "check.sh"), *args],
+            cwd=self.repo,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        lines = self.log_file.read_text(encoding="utf-8").splitlines() if self.log_file.exists() else []
+        return proc, lines
+
+    def test_ci_build_scoped_packages_uses_dash_p_and_excludes_adapters(self) -> None:
+        archive = self.tmp / "out" / "tests.tar.zst"
+        test_list = self.tmp / "out" / "list.json"
+        proc, lines = self._run_check(
+            [
+                "--ci-build",
+                "--archive-file",
+                str(archive),
+                "--test-list-json",
+                str(test_list),
+                "--scope-e5",
+                "false",
+                "--packages",
+                "pqvcs-bench,pqvcs-e5-test-adapter,pqvcs-feature-qualification-adapter",
+            ]
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        archive_calls = [line for line in lines if "nextest archive" in line]
+        list_calls = [line for line in lines if "nextest list" in line]
+        self.assertEqual(len(archive_calls), 1, lines)
+        self.assertEqual(len(list_calls), 1, lines)
+        for call in archive_calls + list_calls:
+            self.assertIn("-p pqvcs-bench", call)
+            self.assertNotIn("--workspace", call)
+            self.assertNotIn("--exclude", call)
+            self.assertNotIn("pqvcs-e5-test-adapter", call)
+            self.assertNotIn("pqvcs-feature-qualification-adapter", call)
+        self.assertFalse(any("-p pqvcs-cli --bin ord" in line for line in lines), lines)
+
+    def test_ci_build_builds_ord_when_pqvcs_cli_in_scope_and_missing(self) -> None:
+        archive = self.tmp / "out" / "cli.tar.zst"
+        ord_path = self.target_dir / "debug" / "ord"
+        if ord_path.exists():
+            ord_path.unlink()
+
+        proc, lines = self._run_check(
+            [
+                "--ci-build",
+                "--archive-file",
+                str(archive),
+                "--scope-e5",
+                "false",
+                "--packages",
+                "pqvcs-cli,pqvcs-cli-assets,pqvcs-cli-test-support",
+            ]
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(any("build --locked -p pqvcs-cli --bin ord" in line for line in lines), lines)
+
+        active_units = self.tmp / "out" / "active-units.jsonl"
+        proc_units, lines_units = self._run_check(
+            [
+                "--ci-build",
+                "--archive-file",
+                str(archive),
+                "--scope-e5",
+                "false",
+                "--packages",
+                "pqvcs-cli,pqvcs-cli-assets,pqvcs-cli-test-support",
+            ],
+            extra_env={"CARGO_ACTIVE_UNITS_FILE": str(active_units)},
+        )
+        self.assertEqual(proc_units.returncode, 0, proc_units.stdout + proc_units.stderr)
+        self.assertTrue(
+            any("build --locked --message-format=json-render-diagnostics -p pqvcs-cli --bin ord" in line for line in lines_units),
+            lines_units,
+        )
+        self.assertTrue(active_units.exists())
+
+        ord_path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        ord_path.chmod(0o755)
+        proc_present, lines_present = self._run_check(
+            [
+                "--ci-build",
+                "--archive-file",
+                str(archive),
+                "--scope-e5",
+                "false",
+                "--packages",
+                "pqvcs-cli,pqvcs-cli-assets,pqvcs-cli-test-support",
+            ]
+        )
+        self.assertEqual(proc_present.returncode, 0, proc_present.stdout + proc_present.stderr)
+        self.assertFalse(any("-p pqvcs-cli --bin ord" in line for line in lines_present), lines_present)
+
+    def test_ci_build_adds_allowlisted_binary_provider_packages_to_archive_only(self) -> None:
+        # Install the real allowlist helper and minimal synthetic crates so helpers.sh resolves
+        # pqvcs-test-git-shim as the provider for binaries referenced by pqvcs-cli.
+        shutil.copy2(ROOT / "scripts" / "check-archive-bin-allowlist.py", self.repo / "scripts" / "check-archive-bin-allowlist.py")
+        shutil.copy2(ROOT / "scripts" / "check_archive_bin_allowlist.py", self.repo / "scripts" / "check_archive_bin_allowlist.py")
+        (self.repo / ".config" / "nextest-archive-bins.txt").write_text("ord\nfake_git\n", encoding="utf-8")
+
+        cli_dir = self.repo / "crates" / "pqvcs-cli"
+        (cli_dir / "src").mkdir(parents=True)
+        (cli_dir / "tests").mkdir(parents=True)
+        (cli_dir / "Cargo.toml").write_text(
+            '[package]\nname = "pqvcs-cli"\nversion = "0.1.0"\n\n[[bin]]\nname = "ord"\npath = "src/main.rs"\n',
+            encoding="utf-8",
+        )
+        (cli_dir / "src" / "main.rs").write_text("fn main() {}\n", encoding="utf-8")
+        (cli_dir / "tests" / "it.rs").write_text(
+            'const _ORD: &str = env!("CARGO_BIN_EXE_ord");\nconst _SHIM: &str = test_git_shim("fake_git");\n',
+            encoding="utf-8",
+        )
+
+        shim_dir = self.repo / "crates" / "pqvcs-test-git-shim"
+        (shim_dir / "src").mkdir(parents=True)
+        (shim_dir / "tests").mkdir(parents=True)
+        (shim_dir / "Cargo.toml").write_text(
+            '[package]\nname = "pqvcs-test-git-shim"\nversion = "0.1.0"\n\n[[bin]]\nname = "fake_git"\npath = "src/main.rs"\n',
+            encoding="utf-8",
+        )
+        (shim_dir / "src" / "main.rs").write_text("fn main() {}\n", encoding="utf-8")
+        (shim_dir / "tests" / "bins.rs").write_text("#[test] fn smoke() {}\n", encoding="utf-8")
+
+        archive = self.tmp / "out" / "cli-with-providers.tar.zst"
+        test_list = self.tmp / "out" / "cli-with-providers-list.json"
+        proc, lines = self._run_check(
+            [
+                "--ci-build",
+                "--archive-file",
+                str(archive),
+                "--test-list-json",
+                str(test_list),
+                "--scope-e5",
+                "false",
+                "--packages",
+                "pqvcs-cli",
+            ]
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        archive_calls = [line for line in lines if "nextest archive" in line]
+        list_calls = [line for line in lines if "nextest list" in line]
+        self.assertEqual(len(archive_calls), 1, lines)
+        self.assertEqual(len(list_calls), 1, lines)
+        self.assertIn("-p pqvcs-cli -p pqvcs-test-git-shim", archive_calls[0])
+        self.assertIn("-p pqvcs-cli", list_calls[0])
+        self.assertNotIn("pqvcs-test-git-shim", list_calls[0])
+
+    def test_ci_build_workspace_packages_keeps_workspace_and_excludes(self) -> None:
+        archive = self.tmp / "out" / "ws.tar.zst"
+        test_list = self.tmp / "out" / "ws-list.json"
+        proc, lines = self._run_check(
+            ["--ci-build", "--archive-file", str(archive), "--test-list-json", str(test_list), "--packages", "workspace"]
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        archive_calls = [line for line in lines if "nextest archive" in line]
+        self.assertEqual(len(archive_calls), 1, lines)
+        self.assertIn("--workspace --exclude pqvcs-e5-test-adapter --exclude pqvcs-feature-qualification-adapter", archive_calls[0])
+
+    def test_ci_shard_skips_production_refusals_when_scoped_and_runs_on_workspace(self) -> None:
+        evidence_dir = self.tmp / "ev"
+        proc_scoped, lines_scoped = self._run_check(
+            ["--ci-shard", "1", "--ci-shard-count", "2", "--packages", "pqvcs-bench", "--evidence-dir", str(evidence_dir)]
+        )
+        self.assertEqual(proc_scoped.returncode, 0, proc_scoped.stdout + proc_scoped.stderr)
+        self.assertTrue(any("--lane DefaultWorkspace" in line and "--partition weighted:1/2" in line for line in lines_scoped), lines_scoped)
+        self.assertFalse(any("--lane ProductionRefusals" in line for line in lines_scoped), lines_scoped)
+        self.assertIn("ProductionRefusals) (skipped; outside scoped package closure)", proc_scoped.stdout)
+
+        proc_ws, lines_ws = self._run_check(
+            ["--ci-shard", "1", "--ci-shard-count", "4", "--packages", "workspace", "--evidence-dir", str(evidence_dir)]
+        )
+        self.assertEqual(proc_ws.returncode, 0, proc_ws.stdout + proc_ws.stderr)
+        self.assertTrue(any("--lane DefaultWorkspace" in line and "--partition weighted:1/4" in line for line in lines_ws), lines_ws)
+        self.assertTrue(any("--lane ProductionRefusals" in line for line in lines_ws), lines_ws)
+
+    def test_packages_rejected_without_ci_build_or_ci_shard(self) -> None:
+        proc, _ = self._run_check(["--packages", "pqvcs-bench", "--compile-only"])
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("--packages requires --ci-build or --ci-shard", proc.stderr)
+
+
+class CheckWorkflowLinuxPrContractTest(unittest.TestCase):
+    def test_check_workflow_wires_scoped_linux_build_shards_cli_smoke_and_aggregator(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+
+        scope_body = _extract_job_body(workflow_text, "scope")
+        for output_name in ("linux_test_packages", "linux_shard_matrix", "linux_shard_count"):
+            self.assertIn(f"{output_name}: ${{{{ steps.scope.outputs.{output_name} }}}}", scope_body)
+
+        linux_build = _extract_job_body(workflow_text, "linux_build")
+        self.assertIn("LINUX_TEST_PACKAGES:", linux_build)
+        self.assertIn('--packages "${LINUX_TEST_PACKAGES}"', linux_build)
+        self.assertIn(
+            '"enabled": ${{ needs.scope.outputs.linux_test_packages == \'workspace\' || contains(format(\',{0},\', needs.scope.outputs.linux_test_packages), \',pqvcs-cli,\') }}',
+            linux_build,
+        )
+        self.assertIn("- name: Save target cache", linux_build)
+        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", linux_build.split("- name: Save target cache", 1)[1].splitlines()[1])
+
+        linux_shard = _extract_job_body(workflow_text, "linux_shard")
+        self.assertIn("shard: ${{ fromJSON(needs.scope.outputs.linux_shard_matrix || '[1,2,3,4]') }}", linux_shard)
+        self.assertIn("LINUX_SHARD_COUNT: ${{ needs.scope.outputs.linux_shard_count || '4' }}", linux_shard)
+        self.assertIn("LINUX_TEST_PACKAGES: ${{ needs.scope.outputs.linux_test_packages || 'workspace' }}", linux_shard)
+        self.assertIn('--ci-shard-count "${LINUX_SHARD_COUNT}"', linux_shard)
+        self.assertIn('--packages "${LINUX_TEST_PACKAGES}"', linux_shard)
+
+        linux_agg = _extract_job_body(workflow_text, "linux")
+        self.assertIn("SCOPE_LINUX_TEST_PACKAGES: ${{ needs.scope.outputs.linux_test_packages }}", linux_agg)
+        self.assertIn(
+            'if [[ "$SCOPE_LINUX_TEST_PACKAGES" == "workspace" && "$SCOPE_LINUX_FAULT" == "true" && "$SCOPE_LINUX_NO_DEFAULT" == "true" ]]; then',
+            linux_agg,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

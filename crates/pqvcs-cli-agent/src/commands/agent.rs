@@ -20,14 +20,11 @@ use std::fs;
 use std::fs::{File, OpenOptions};
 use std::io;
 
-use clap::Subcommand;
-use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, View};
-use pqvcs_kernel::object::{check_object, Blob, FileManifest, ObjectKind};
 use pqvcs_kernel::record::{
     op_type, ActionType, DelegationRecord, DelegationScope, LocalOperationRecord, SignedRecord,
 };
@@ -38,6 +35,7 @@ use pqvcs_keystore::KeyStore;
 
 mod args;
 mod checkpoint;
+mod cli_args;
 mod close;
 mod compare;
 mod isolated;
@@ -62,12 +60,10 @@ use close::{
 #[cfg(test)]
 use close::{end_run, finalize_after_child_exit};
 use compare::agent_compare;
-#[cfg(test)]
-use isolated::spawn_child;
 use list::{format_duration, style_run_status};
 use metadata::{
     exit_code_for_metadata, format_run_status_label, read_run_metadata, write_metadata_json,
-    write_metadata_lines, write_run_metadata, RunMetadata,
+    write_metadata_lines, write_run_metadata, write_sandbox_metadata_lines, RunMetadata,
 };
 use policy::{agent_policy, check_args, resolve_agent_policy, CliPolicyOverrides};
 pub(crate) use pqvcs_cli_engine::commands::agent_scope as scope;
@@ -115,7 +111,7 @@ use crate::wc::state::{Entry, PathState, WcState};
 use crate::wc::tree::{TreeCache, TreeDiffEntry};
 
 /// Subcommands of `ord agent`.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub enum AgentCommand {
     /// List recorded agent runs.
     List(AgentListArgs),
@@ -196,6 +192,9 @@ fn run_agent(
     let caller_repo = ctx.open_repo(LockMode::Write)?;
     let layered = LayeredPreferences::load(Some(caller_repo.dir()))?;
     let policy = resolve_agent_policy(&layered, &CliPolicyOverrides::from_args(args))?;
+    let sb_policy = &policy.sandbox_policy;
+    let sandbox_backend =
+        crate::sandbox::probe_sandbox_backend(sb_policy.sandbox, sb_policy.network)?;
     let (program, operands) = args
         .command
         .split_first()
@@ -260,6 +259,26 @@ fn run_agent(
     publish_delegation(&repo, &run, &signed, device_key.public())?;
     let active = isolated::create_locked_active(&repo, &run)?;
     let budget_caps = policy.budget();
+    let sandbox_temp_dir = if sb_policy.sandbox.is_enabled() {
+        crate::sandbox::create_sandbox_temp_dir(&run)?
+    } else {
+        std::env::temp_dir()
+    };
+    let sandbox_config = crate::sandbox::SandboxConfig {
+        mode: sb_policy.sandbox,
+        network: sb_policy.network,
+        network_allowlist: sb_policy.network_allowlist.clone(),
+        workspace_root: repo.root().to_path_buf(),
+        repo_dir: repo.dir().to_path_buf(),
+        git_dir: isolated::resolve_colocated_git_dir(repo.root()),
+        key_store_dir: verified_key_store.store().dir().to_path_buf(),
+        deny_paths: crate::sandbox::extract_concrete_deny_paths(repo.root(), &deny_paths),
+        allow_read: crate::sandbox::resolve_allow_paths(repo.root(), &sb_policy.allow_read),
+        allow_write: crate::sandbox::resolve_allow_paths(repo.root(), &sb_policy.allow_write),
+        allow_env: sb_policy.allow_env.clone(),
+        temp_dir: sandbox_temp_dir,
+        budget: budget_caps,
+    };
     let mut run_metadata = RunMetadata {
         description: args.message.clone(),
         command: Some(
@@ -273,6 +292,9 @@ fn run_agent(
         max_files: budget_caps.max_files,
         max_lines: budget_caps.max_lines,
         max_bytes: budget_caps.max_bytes,
+        sandbox_mode: Some(sb_policy.sandbox.as_str().to_owned()),
+        sandbox_backend: Some(sandbox_backend.as_str().to_owned()),
+        network_policy: Some(sb_policy.network.as_str().to_owned()),
         ..RunMetadata::default()
     };
     write_run_metadata(&repo, &run, &run_metadata)?;
@@ -305,35 +327,43 @@ fn run_agent(
         .as_ref()
         .map(|(_, root)| root.as_path())
         .or_else(|| ctx.child_dir());
-    let mut child =
-        match isolated::spawn_child(&resolved, operands, &run, secret, act, budget_caps, dir) {
-            Ok(child) => {
-                drop(device);
-                child
-            }
-            Err(launch) => {
-                if SystemClock.now() < expiry {
-                    match end_unlaunched_run(&repo, &mut idx, &agent) {
-                        Ok(()) => {}
-                        Err(CliError::AgentWindow) => delegation_expired(None),
-                        Err(e) => write_warning(&format!("could not end the agent run: {e}")),
-                    }
-                } else {
-                    delegation_expired(None);
+    let mut child = match isolated::spawn_child(
+        &resolved,
+        operands,
+        &run,
+        secret,
+        act,
+        dir,
+        &sandbox_config,
+        sandbox_backend,
+    ) {
+        Ok(child) => {
+            drop(device);
+            child
+        }
+        Err(launch) => {
+            if SystemClock.now() < expiry {
+                match end_unlaunched_run(&repo, &mut idx, &agent) {
+                    Ok(()) => {}
+                    Err(CliError::AgentWindow) => delegation_expired(None),
+                    Err(e) => write_warning(&format!("could not end the agent run: {e}")),
                 }
-                drop(agent);
-                drop(active);
-                drop(idx);
-                drop(repo);
-                isolated::cleanup_isolated_workspace_on_launch_error(
-                    ctx,
-                    &device,
-                    isolated_workspace.as_ref(),
-                );
-                drop(device);
-                return Err(launch);
+            } else {
+                delegation_expired(None);
             }
-        };
+            drop(agent);
+            drop(active);
+            drop(idx);
+            drop(repo);
+            isolated::cleanup_isolated_workspace_on_launch_error(
+                ctx,
+                &device,
+                isolated_workspace.as_ref(),
+            );
+            drop(device);
+            return Err(launch);
+        }
+    };
     drop(idx);
     drop(repo);
     let signal_guard = if install_signal_guard {
@@ -455,6 +485,9 @@ struct RunSummary {
     description: Option<String>,
     command: Option<Vec<String>>,
     exit_code: Option<i32>,
+    sandbox_mode: Option<String>,
+    sandbox_backend: Option<String>,
+    network_policy: Option<String>,
 }
 
 /// Net file-level action for a path touched during an agent run.
@@ -858,6 +891,13 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         summary.exit_code,
         style,
     );
+    write_sandbox_metadata_lines(
+        &mut out,
+        summary.sandbox_mode.as_deref(),
+        summary.sandbox_backend.as_deref(),
+        summary.network_policy.as_deref(),
+        style,
+    );
     write_scope_lines(&mut out, scope_patterns.as_ref(), style);
     let _ = writeln!(
         out,
@@ -1037,6 +1077,9 @@ fn write_run_summary_fields<S: JsonSink>(obj: &mut JsonObject<'_, S>, summary: &
         summary.command.as_deref(),
         summary.exit_code,
     );
+    obj.field_opt_str("sandbox", summary.sandbox_mode.as_deref());
+    obj.field_opt_str("sandbox_backend", summary.sandbox_backend.as_deref());
+    obj.field_opt_str("network", summary.network_policy.as_deref());
 }
 
 fn run_is_undone(idx: &OpIndex, start_op: &ObjectId) -> bool {
@@ -1118,6 +1161,9 @@ fn summarize_run_with_precomputed(
         description: metadata.description,
         command: metadata.command,
         exit_code: metadata.exit_code,
+        sandbox_mode: metadata.sandbox_mode,
+        sandbox_backend: metadata.sandbox_backend,
+        network_policy: metadata.network_policy,
     })
 }
 
@@ -1241,76 +1287,8 @@ fn is_regular_file(entry: &Entry) -> bool {
     matches!(entry.kind, EntryKind::File | EntryKind::Executable)
 }
 
-fn compute_line_diffstat(
-    store: &dyn ObjectStore,
-    old_id: Option<&ObjectId>,
-    new_id: Option<&ObjectId>,
-) -> Result<DiffStat, CliError> {
-    let old_bytes = match old_id {
-        Some(id) => match read_blob_for_diffstat(store, id)? {
-            Some(bytes) => Some(bytes),
-            None => return Ok(DiffStat::Unavailable),
-        },
-        None => None,
-    };
-    let new_bytes = match new_id {
-        Some(id) => match read_blob_for_diffstat(store, id)? {
-            Some(bytes) => Some(bytes),
-            None => return Ok(DiffStat::Unavailable),
-        },
-        None => None,
-    };
-
-    if old_bytes
-        .as_deref()
-        .is_some_and(diff::is_binary_or_non_utf8)
-        || new_bytes
-            .as_deref()
-            .is_some_and(diff::is_binary_or_non_utf8)
-    {
-        return Ok(DiffStat::Binary);
-    }
-
-    let old_lines = old_bytes
-        .as_deref()
-        .map_or_else(Vec::new, diff::split_lines);
-    let new_lines = new_bytes
-        .as_deref()
-        .map_or_else(Vec::new, diff::split_lines);
-    let matched = if old_lines.is_empty() || new_lines.is_empty() {
-        0
-    } else {
-        super::file_diff::match_lines(&old_lines, &new_lines).len()
-    };
-    let added = u64::try_from(new_lines.len().saturating_sub(matched)).unwrap_or(u64::MAX);
-    let removed = u64::try_from(old_lines.len().saturating_sub(matched)).unwrap_or(u64::MAX);
-    Ok(DiffStat::Lines { added, removed })
-}
-
-fn read_blob_for_diffstat(
-    store: &dyn ObjectStore,
-    id: &ObjectId,
-) -> Result<Option<Vec<u8>>, CliError> {
-    let encoded = store.get(id)?;
-    match check_object(&encoded).map_err(KernelError::from)? {
-        ObjectKind::Blob => {
-            let blob = Blob::decode(&encoded).map_err(KernelError::from)?;
-            if u64::try_from(blob.content.len()).unwrap_or(u64::MAX) > MAX_DIFFSTAT_BYTES {
-                return Ok(None);
-            }
-            Ok(Some(blob.content))
-        }
-        ObjectKind::FileManifest => {
-            let manifest = FileManifest::decode(&encoded).map_err(KernelError::from)?;
-            if manifest.total_length > MAX_DIFFSTAT_BYTES {
-                return Ok(None);
-            }
-            let bytes = read_file(store, id)?;
-            Ok(Some(bytes))
-        }
-        _ => Ok(None),
-    }
-}
+mod diffstat;
+use diffstat::compute_line_diffstat;
 
 /// Collects chronological operations belonging to an agent run for `ord agent show`.
 fn run_timeline(

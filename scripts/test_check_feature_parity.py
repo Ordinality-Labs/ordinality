@@ -6,7 +6,9 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -458,9 +460,210 @@ class CheckFeatureParityTests(unittest.TestCase):
             self.assertIn("pqvcs-bad", stderr.getvalue())
             self.assertIn("pqvcs-kernel/default", stderr.getvalue())
 
+    def test_resolve_tree_features_offline_uses_isolated_cargo_home_and_cleans_up(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "cargo-home"
+            (fake_home / "registry").mkdir(parents=True)
+            (fake_home / "git").mkdir()
+            (fake_home / "config.toml").write_text("[net]\noffline = true\n", encoding="utf-8")
+            (fake_home / "config").write_text("# legacy config\n", encoding="utf-8")
+            (fake_home / ".package-cache").write_text("shared-lock", encoding="utf-8")
+            (fake_home / "credentials.toml").write_text("secret", encoding="utf-8")
+
+            observed_homes: list[Path] = []
+
+            def fake_run(
+                cmd: list[str],
+                *,
+                cwd: Path,
+                env: dict[str, str] | None,
+                text: bool,
+                capture_output: bool,
+                check: bool,
+            ) -> subprocess.CompletedProcess[str]:
+                self.assertIn("--offline", cmd)
+                self.assertIsNotNone(env)
+                assert env is not None
+                isolated = Path(env["CARGO_HOME"])
+                observed_homes.append(isolated)
+                self.assertNotEqual(isolated.resolve(), fake_home.resolve())
+                self.assertTrue(isolated.is_dir())
+                for entry in ("registry", "git", "config.toml", "config"):
+                    link_path = isolated / entry
+                    self.assertTrue(link_path.is_symlink(), f"expected symlink for {entry}")
+                    self.assertEqual(link_path.resolve(), (fake_home / entry).resolve())
+                self.assertFalse((isolated / ".package-cache").exists())
+                self.assertFalse((isolated / "credentials.toml").exists())
+                (isolated / ".package-cache").write_text("isolated-lock", encoding="utf-8")
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    stdout="libc v0.2.191\tdefault,std\n",
+                    stderr="",
+                )
+
+            with (
+                mock.patch.dict(os.environ, {"CARGO_HOME": str(fake_home)}),
+                mock.patch.object(subprocess, "run", side_effect=fake_run),
+            ):
+                parsed = CHECKER.resolve_tree_features(ROOT, ["--workspace"], offline=True)
+
+            self.assertEqual(parsed, {"libc v0.2.191": {"default", "std"}})
+            self.assertEqual(len(observed_homes), 1)
+            self.assertFalse(observed_homes[0].exists(), "isolated CARGO_HOME must be removed after exit")
+            self.assertTrue((fake_home / "registry").is_dir())
+            self.assertEqual((fake_home / ".package-cache").read_text(encoding="utf-8"), "shared-lock")
+
+    def test_resolve_tree_features_offline_cleans_up_isolated_cargo_home_on_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "cargo-home"
+            (fake_home / "registry").mkdir(parents=True)
+            observed_homes: list[Path] = []
+
+            def fake_run(
+                cmd: list[str],
+                *,
+                cwd: Path,
+                env: dict[str, str] | None,
+                text: bool,
+                capture_output: bool,
+                check: bool,
+            ) -> subprocess.CompletedProcess[str]:
+                self.assertIsNotNone(env)
+                assert env is not None
+                isolated = Path(env["CARGO_HOME"])
+                observed_homes.append(isolated)
+                self.assertTrue(isolated.is_dir())
+                return subprocess.CompletedProcess(cmd, 101, stdout="", stderr="offline cache miss")
+
+            with (
+                mock.patch.dict(os.environ, {"CARGO_HOME": str(fake_home)}),
+                mock.patch.object(subprocess, "run", side_effect=fake_run),
+            ):
+                with self.assertRaises(RuntimeError):
+                    CHECKER.resolve_tree_features(ROOT, ["--workspace"], offline=True)
+
+            self.assertEqual(len(observed_homes), 1)
+            self.assertFalse(observed_homes[0].exists(), "isolated CARGO_HOME must be removed on failure")
+
+    def test_resolve_tree_features_online_fallback_uses_inherited_cargo_home(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "cargo-home"
+            (fake_home / "registry").mkdir(parents=True)
+            meta_path = Path(tmp) / "meta.json"
+            meta_path.write_text(
+                json.dumps(
+                    {
+                        "workspace_members": ["id-a"],
+                        "packages": [{"id": "id-a", "name": "crate-a"}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            calls: list[tuple[list[str], dict[str, str] | None]] = []
+
+            def fake_run(
+                cmd: list[str],
+                *,
+                cwd: Path,
+                env: dict[str, str] | None,
+                text: bool,
+                capture_output: bool,
+                check: bool,
+            ) -> subprocess.CompletedProcess[str]:
+                calls.append((cmd, env))
+                if "--offline" in cmd:
+                    return subprocess.CompletedProcess(cmd, 101, stdout="", stderr="offline failed")
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    stdout="libc v0.2.191\tdefault,std\n",
+                    stderr="",
+                )
+
+            with (
+                mock.patch.dict(os.environ, {"CARGO_HOME": str(fake_home)}),
+                mock.patch.object(subprocess, "run", side_effect=fake_run),
+            ):
+                members, drops, unforwarded = CHECKER.check_workspace_feature_parity(
+                    ROOT,
+                    metadata_path=meta_path,
+                    jobs=1,
+                )
+
+            self.assertEqual(members, ["crate-a"])
+            self.assertEqual(drops, [])
+            self.assertEqual(unforwarded, [])
+            self.assertEqual(len(calls), 3)
+            # First call: offline workspace probe used isolated CARGO_HOME.
+            self.assertIn("--offline", calls[0][0])
+            self.assertIsNotNone(calls[0][1])
+            assert calls[0][1] is not None
+            self.assertFalse(Path(calls[0][1]["CARGO_HOME"]).exists())
+            # Second and third calls: online fallback used inherited CARGO_HOME (env=None).
+            self.assertNotIn("--offline", calls[1][0])
+            self.assertIsNone(calls[1][1])
+            self.assertNotIn("--offline", calls[2][0])
+            self.assertIsNone(calls[2][1])
+
+    def test_resolve_tree_features_offline_falls_back_on_symlink_oserror(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "cargo-home"
+            (fake_home / "registry").mkdir(parents=True)
+            created_dirs: list[Path] = []
+            real_mkdtemp = tempfile.mkdtemp
+
+            def tracking_mkdtemp(*args: object, **kwargs: object) -> str:
+                path_str = real_mkdtemp(*args, **kwargs)
+                created_dirs.append(Path(path_str))
+                return path_str
+
+            captured_envs: list[dict[str, str] | None] = []
+
+            def fake_run(
+                cmd: list[str],
+                *,
+                cwd: Path,
+                env: dict[str, str] | None,
+                text: bool,
+                capture_output: bool,
+                check: bool,
+            ) -> subprocess.CompletedProcess[str]:
+                captured_envs.append(env)
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    stdout="libc v0.2.191\tdefault,std\n",
+                    stderr="",
+                )
+
+            with (
+                mock.patch.dict(os.environ, {"CARGO_HOME": str(fake_home)}),
+                mock.patch.object(tempfile, "mkdtemp", side_effect=tracking_mkdtemp),
+                mock.patch.object(Path, "symlink_to", side_effect=OSError("symlinks restricted")),
+                mock.patch.object(subprocess, "run", side_effect=fake_run),
+            ):
+                parsed = CHECKER.resolve_tree_features(ROOT, ["--workspace"], offline=True)
+
+            self.assertEqual(parsed, {"libc v0.2.191": {"default", "std"}})
+            self.assertEqual(captured_envs, [None])
+            self.assertEqual(len(created_dirs), 1)
+            self.assertFalse(
+                created_dirs[0].exists(),
+                "partially created temp CARGO_HOME must be removed after symlink OSError",
+            )
+
     def test_check_sh_invokes_feature_parity_guard_in_ci_static(self) -> None:
-        for script_name in ("check.sh", "check.ps1"):
-            script_text = (ROOT / "scripts" / script_name).read_text(encoding="utf-8")
+        for script_name, helper_dir, helper_glob in (
+            ("check.sh", "check_sh", "*.sh"),
+            ("check.ps1", "check_ps1", "*.ps1"),
+        ):
+            parts = [(ROOT / "scripts" / script_name).read_text(encoding="utf-8")]
+            parts.extend(
+                p.read_text(encoding="utf-8")
+                for p in sorted((ROOT / "scripts" / helper_dir).glob(helper_glob))
+            )
+            script_text = "\n".join(parts)
             self.assertIn("scripts/check-feature-parity.py", script_text, script_name)
             self.assertIn("scripts/test_check_feature_parity.py", script_text, script_name)
 

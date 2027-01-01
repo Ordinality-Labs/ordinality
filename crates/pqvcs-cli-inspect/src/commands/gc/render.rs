@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 
 use super::GcSummary;
+#[cfg(test)]
 use crate::commands::orphan::OrphanItem;
 use crate::display::escape;
 use crate::json::{self, Json};
@@ -30,6 +31,14 @@ pub fn render(summary: &GcSummary, style: Style) -> String {
             style.header("dry-run:"),
             summary.reachable_objects,
         );
+        if summary.ops_pruned > 0 {
+            let _ = writeln!(
+                out,
+                "  {} {} operation(s)",
+                style.header("prune-ops:"),
+                summary.ops_pruned,
+            );
+        }
         let _ = writeln!(
             out,
             "  {} {} objects ({})",
@@ -78,6 +87,14 @@ pub fn render(summary: &GcSummary, style: Style) -> String {
             .saturating_sub(summary.metadata_files_after);
         let mut out = String::new();
         let _ = writeln!(out, "{} compacted repository", style.ok("gc:"));
+        if summary.ops_pruned > 0 {
+            let _ = writeln!(
+                out,
+                "  {} {} operation(s)",
+                style.header("pruned-ops:"),
+                summary.ops_pruned,
+            );
+        }
         let _ = writeln!(
             out,
             "  {} {} objects ({} -> {})",
@@ -135,6 +152,7 @@ pub(crate) fn write_summary_json<S: json::JsonSink>(
 ) {
     w.object(|obj| {
         obj.field_bool("dry_run", summary.dry_run);
+        obj.field_u64("ops_pruned", summary.ops_pruned);
         obj.field_u64("reachable_objects", summary.reachable_objects);
         obj.field_u64("packed_objects", summary.packed_objects);
         obj.field_u64(
@@ -169,20 +187,7 @@ pub(crate) fn write_summary_json<S: json::JsonSink>(
         obj.field_bool("guard_blocked", summary.guard_blocked);
         obj.field_array("blocking_orphans", |arr| {
             for item in &summary.blocking_orphans {
-                arr.object(|o| {
-                    o.field_str("class", item.class.as_str());
-                    o.field_str("id", &item.id);
-                    o.field_str("summary", &item.summary);
-                    o.field_bool("reachable_elsewhere", item.reachable_elsewhere);
-                    o.field_array("reachability_locations", |locs| {
-                        for loc in &item.reachability_locations {
-                            locs.str(loc);
-                        }
-                    });
-                    o.field_opt_str("recovery_command", item.recovery.command.as_deref());
-                    o.field_str("recovery_guidance", &item.recovery.guidance);
-                    o.field_bool("blocks_gc", item.blocks_gc);
-                });
+                arr.object(|o| item.write_json(o));
             }
         });
         obj.field_opt_str("rescued_revision", summary.rescued_revision.as_deref());
@@ -193,6 +198,7 @@ pub(crate) fn write_summary_json<S: json::JsonSink>(
 pub fn summary_json(summary: &GcSummary) -> Json {
     Json::Object(vec![
         ("dry_run", Json::Bool(summary.dry_run)),
+        ("ops_pruned", Json::Number(summary.ops_pruned)),
         ("reachable_objects", Json::Number(summary.reachable_objects)),
         ("packed_objects", Json::Number(summary.packed_objects)),
         (
@@ -264,7 +270,29 @@ pub fn summary_json(summary: &GcSummary) -> Json {
                 summary
                     .blocking_orphans
                     .iter()
-                    .map(OrphanItem::to_json)
+                    .map(|item| {
+                        Json::Object(vec![
+                            ("class", Json::text(item.class.as_str())),
+                            ("id", Json::text(&item.id)),
+                            ("summary", Json::text(&item.summary)),
+                            ("reachable_elsewhere", Json::Bool(item.reachable_elsewhere)),
+                            (
+                                "reachability_locations",
+                                Json::Array(
+                                    item.reachability_locations
+                                        .iter()
+                                        .map(|loc| Json::text(loc.as_str()))
+                                        .collect(),
+                                ),
+                            ),
+                            (
+                                "recovery_command",
+                                Json::opt_text(item.recovery.command.as_deref()),
+                            ),
+                            ("recovery_guidance", Json::text(&item.recovery.guidance)),
+                            ("blocks_gc", Json::Bool(item.blocks_gc)),
+                        ])
+                    })
                     .collect(),
             ),
         ),
@@ -287,6 +315,7 @@ mod tests {
     fn sample_summary(dry_run: bool) -> GcSummary {
         GcSummary {
             dry_run,
+            ops_pruned: 0,
             reachable_objects: 42,
             packed_objects: 10,
             packed_uncompressed_bytes: 1536,
@@ -320,11 +349,7 @@ mod tests {
             } else {
                 Vec::new()
             },
-            rescued_revision: if dry_run {
-                None
-            } else {
-                Some("deadbeef\x1b[31m".to_owned())
-            },
+            rescued_revision: (!dry_run).then(|| "deadbeef\x1b[31m".to_owned()),
         }
     }
 

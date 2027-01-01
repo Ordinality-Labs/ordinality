@@ -4,6 +4,9 @@
 //! implementation (Requirement 3.7). Neither has a delete, update or overwrite
 //! operation (Requirement 3.6).
 
+mod async_batch;
+#[cfg(test)]
+mod async_batch_tests;
 mod batch_pool;
 #[doc(hidden)]
 pub mod memory;
@@ -370,7 +373,7 @@ pub fn worker_budget(max_workers: usize) -> usize {
 
 /// Returns the bounded parallel worker count for this host.
 #[doc(hidden)]
-pub fn available_parallel_workers() -> usize {
+pub(crate) fn available_parallel_workers() -> usize {
     worker_budget(MAX_PARALLEL_WORKERS)
 }
 

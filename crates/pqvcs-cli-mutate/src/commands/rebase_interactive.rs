@@ -6,7 +6,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 mod output;
-use output::{collect_live_conflicts, format_finished_rebase_json};
+use output::{
+    collect_live_conflicts, format_aborted_rebase_json, format_finished_rebase_json,
+    format_forced_abort_json, format_paused_edit_json,
+};
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -15,11 +18,10 @@ use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use super::editor::{prompt_message_with, resolve_interactive_editor_for_repo};
+use super::editor::{prompt_message_with, resolve_scripted_or_interactive_editor_for_repo};
 use super::integrate::{after_snapshot, load_change, load_current_view, parents_tree, rev_prefix};
 use super::rebase::{
     format_auto_resolved_summary, format_rebase_summary, replay_revision_with_cache, RebaseArgs,
-    REBASE_JSON_SCHEMA,
 };
 use super::rebase_state::{
     load_state, refuse_rebase_in_progress, remove_state, remove_state_force, save_state,
@@ -30,7 +32,6 @@ use super::undo::refuse_git_in_progress;
 use super::RunContext;
 use crate::error::CliError;
 use crate::helpers::load_view;
-use crate::json;
 use crate::keys::LazySigner;
 use crate::ops::PendingOp;
 use crate::repo::LockMode;
@@ -212,16 +213,7 @@ fn abort_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
             remove_state_force(&repo)?;
             let warning = "removed unreadable .ord/rebase-state; your working copy was left unchanged — run 'ord status' to inspect working-copy files or 'ord undo' to review history";
             if ctx.is_json() {
-                let out = json::success_stream("rebase", 256, |w| {
-                    w.object(|obj| {
-                        obj.field_str("schema", REBASE_JSON_SCHEMA);
-                        obj.field_bool("aborted", true);
-                        obj.field_bool("forced", true);
-                        obj.field_bool("working_copy_unchanged", true);
-                        obj.field_str("warning", warning);
-                    });
-                });
-                return write_stdout(ctx, &out);
+                return write_stdout(ctx, &format_forced_abort_json(warning));
             }
             ctx.write_warning(warning);
             return write_stdout(ctx, "aborted interactive rebase\n");
@@ -275,20 +267,7 @@ fn abort_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     remove_state(&repo)?;
     if ctx.is_json() {
-        let out = json::success_stream("rebase", 256, |w| {
-            w.object(|obj| {
-                obj.field_str("schema", REBASE_JSON_SCHEMA);
-                obj.field_bool("dry_run", false);
-                obj.field_bool("noop", false);
-                obj.field_bool("aborted", true);
-                obj.field_str("state", "aborted");
-                obj.field_str("op_id", &op.render());
-                obj.field_u64("rebased_count", 0);
-                obj.field_str("working_copy", &original_wc_rev.render());
-                obj.field_array("created_revisions", |_| {});
-                obj.field_array("conflicts", |_| {});
-            });
-        });
+        let out = format_aborted_rebase_json(&op, &original_wc_rev);
         return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
             .and_then(|()| write_stdout(ctx, &out))
             .map_err(|source| CliError::RecordedThenFailed {
@@ -446,7 +425,7 @@ fn execute_todo_state(
                 &mut cached_trees,
                 &mut auto_resolved_paths,
             )? {
-                pause_rebase(&state, disk_tree, force, ctx)?;
+                pause_rebase(&state, disk_tree, cached_trees, force, ctx)?;
                 return Err(match conflict {
                     BatchConflict::Pick(final_id) => CliError::Integrate(format!(
                         "conflict while rebasing {}; resolve conflicts and run 'ord rebase --continue' or 'ord rebase --abort'",
@@ -504,7 +483,7 @@ fn execute_todo_state(
                     cached_trees = Some(exported);
                     let new_change = load_change(repo.store(), &new_id)?;
                     let spec = if is_reword {
-                        Some(resolve_interactive_editor_for_repo(
+                        Some(resolve_scripted_or_interactive_editor_for_repo(
                             &repo,
                             ctx,
                             ctx.stdin_is_interactive(),
@@ -537,41 +516,25 @@ fn execute_todo_state(
                 state.created.push(final_id.clone());
 
                 if !conflicts.is_empty() {
-                    pause_rebase(&state, disk_tree, force, ctx)?;
+                    pause_rebase(&state, disk_tree, cached_trees, force, ctx)?;
                     return Err(CliError::Integrate(format!(
                         "conflict while rebasing {}; resolve conflicts and run 'ord rebase --continue' or 'ord rebase --abort'",
                         rev_prefix(&final_id)
                     )));
                 }
                 if is_edit {
-                    let op = pause_rebase(&state, disk_tree, force, ctx)?;
+                    let op = pause_rebase(&state, disk_tree, cached_trees, force, ctx)?;
                     auto_resolved_paths.sort();
                     auto_resolved_paths.dedup();
                     if ctx.is_json() {
-                        let out = json::success_stream("rebase", 384, |w| {
-                            w.object(|obj| {
-                                obj.field_str("schema", REBASE_JSON_SCHEMA);
-                                obj.field_bool("dry_run", false);
-                                obj.field_bool("noop", false);
-                                obj.field_bool("paused", true);
-                                obj.field_str("state", "paused");
-                                obj.field_str("op_id", &op.render());
-                                obj.field_u64("rebased_count", state.created.len() as u64);
-                                obj.field_str("working_copy", &final_id.render());
-                                obj.field_u64("remaining_steps", state.remaining.len() as u64);
-                                obj.field_array("created_revisions", |arr| {
-                                    for rev in &state.created {
-                                        arr.str(&rev.render());
-                                    }
-                                });
-                                obj.field_array("conflicts", |_| {});
-                                obj.field_array("auto_resolved", |arr| {
-                                    for p in &auto_resolved_paths {
-                                        arr.str(&String::from_utf8_lossy(p));
-                                    }
-                                });
-                            });
-                        });
+                        let out = format_paused_edit_json(
+                            &op,
+                            state.created.len(),
+                            &final_id,
+                            state.remaining.len(),
+                            &state.created,
+                            &auto_resolved_paths,
+                        );
                         return write_stdout(ctx, &out);
                     }
                     let mut out = format_auto_resolved_summary(
@@ -652,7 +615,7 @@ fn execute_todo_state(
                     } else {
                         format!("{prev_msg}\n\n{src_msg}")
                     };
-                    let spec = resolve_interactive_editor_for_repo(
+                    let spec = resolve_scripted_or_interactive_editor_for_repo(
                         &repo,
                         ctx,
                         ctx.stdin_is_interactive(),
@@ -689,7 +652,7 @@ fn execute_todo_state(
                 state.created.push(folded_id.clone());
 
                 if !conflicts.is_empty() {
-                    pause_rebase(&state, disk_tree, force, ctx)?;
+                    pause_rebase(&state, disk_tree, cached_trees, force, ctx)?;
                     return Err(CliError::Integrate(format!(
                         "conflict while squashing into {}; resolve conflicts and run 'ord rebase --continue' or 'ord rebase --abort'",
                         rev_prefix(&folded_id)
@@ -699,11 +662,16 @@ fn execute_todo_state(
             TodoStep::Exec(cmd) => {
                 // Materialize `state.current_head`'s tree into the working copy,
                 // then release all repository locks before running the command.
-                let work_root =
-                    materialize_tree_for_exec(&state.current_head, &mut disk_tree, force, ctx)?;
+                let work_root = materialize_tree_for_exec(
+                    &state.current_head,
+                    &mut disk_tree,
+                    &mut cached_trees,
+                    force,
+                    ctx,
+                )?;
                 let status = run_shell_command(&work_root, &cmd)?;
                 if !status.success() {
-                    pause_rebase(&state, disk_tree, force, ctx)?;
+                    pause_rebase(&state, disk_tree, cached_trees, force, ctx)?;
                     return Err(CliError::RebaseExecFailed {
                         command: cmd,
                         status: status.code(),
@@ -718,12 +686,20 @@ fn execute_todo_state(
 
     auto_resolved_paths.sort();
     auto_resolved_paths.dedup();
-    finish_interactive_rebase(state, disk_tree, force, &auto_resolved_paths, ctx)
+    finish_interactive_rebase(
+        state,
+        disk_tree,
+        cached_trees,
+        force,
+        &auto_resolved_paths,
+        ctx,
+    )
 }
 
 fn materialize_tree_for_exec(
     head_id: &ObjectId,
     disk_tree: &mut Option<ObjectId>,
+    cached_trees: &mut Option<CachedTrees>,
     force: bool,
     ctx: &RunContext,
 ) -> Result<PathBuf, CliError> {
@@ -739,7 +715,16 @@ fn materialize_tree_for_exec(
     let target_tree = load_change(repo.store(), head_id)?.tree;
     if *from_tree != target_tree {
         checkout::begin(&repo, from_tree, &target_tree)?;
-        checkout::checkout(&repo, &mut idx, &signer, from_tree, &target_tree)?;
+        let (_, _, exported_trees) = checkout::checkout_with_state(
+            &repo,
+            &mut idx,
+            &signer,
+            from_tree,
+            &target_tree,
+            None,
+            cached_trees.take(),
+        )?;
+        *cached_trees = Some(exported_trees);
         *disk_tree = Some(target_tree);
     }
     Ok(repo.root().to_path_buf())
@@ -758,6 +743,7 @@ fn run_shell_command(work_root: &Path, cmd: &str) -> Result<std::process::ExitSt
 fn pause_rebase(
     state: &RebaseState,
     disk_tree: Option<ObjectId>,
+    cached_trees: Option<CachedTrees>,
     force: bool,
     ctx: &RunContext,
 ) -> Result<ObjectId, CliError> {
@@ -798,7 +784,7 @@ fn pause_rebase(
             }],
             batch: Some(batch),
             wc_state: None,
-            cached_trees: None,
+            cached_trees,
             head_transition: None,
             skip_checkout: !needs_checkout,
         },
@@ -816,6 +802,7 @@ fn pause_rebase(
 fn finish_interactive_rebase(
     mut state: RebaseState,
     disk_tree: Option<ObjectId>,
+    cached_trees: Option<CachedTrees>,
     force: bool,
     auto_resolved_paths: &[Vec<u8>],
     ctx: &RunContext,
@@ -884,7 +871,7 @@ fn finish_interactive_rebase(
             }],
             batch: Some(batch),
             wc_state: None,
-            cached_trees: None,
+            cached_trees,
             head_transition: None,
             skip_checkout: !needs_checkout,
         },

@@ -12,7 +12,7 @@ try:
     from scripts.automation.check_ps1_partitioner_test import CheckPs1PartitionerModelingMixin
     from scripts.automation.check_ps1_pr_core_parity_test import CheckPs1PrCoreParityMixin
     from scripts.automation.check_ps1_worker_mode_test import CheckPs1WorkerModeMixin
-    from scripts.automation.harness_helpers import nextest_archive_stub_scripts as _nextest_archive_stub_scripts, write_stub_binary as _write_stub_binary
+    from scripts.automation.harness_helpers import nextest_archive_stub_scripts as _nextest_archive_stub_scripts, write_stub_binary as _write_stub_binary, read_check_ps1_text
 except ModuleNotFoundError:
     from check_ps1_fault_workers_test import CheckPs1FaultWorkersMixin
     from check_ps1_notice_parity_test import CheckPs1NoticeParityMixin
@@ -94,12 +94,12 @@ class CheckPs1ActiveUnitsTest(
         )
 
     def test_check_ps1_declares_named_active_units_parameter_and_recorder(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         self.assertIn('[string]$ActiveUnitsFile = ""', text)
         self.assertIn("function Record-CargoJsonUnits", text)
 
     def test_check_ps1_clippy_bypasses_rustc_wrapper_while_preserving_build_wrapper(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         self.assertIn('$clippyWrapperArgs = @("--config", "build.rustc-wrapper=\'\'")', text); self.assertIn("function Invoke-WithoutRustcWrapper([scriptblock]$cmd)", text)
         clippy_lines = [line for line in text.splitlines() if "cargo clippy " in line and "Write-Host" not in line and not line.lstrip().startswith("#")]
         self.assertGreaterEqual(len(clippy_lines), 10, clippy_lines)
@@ -112,23 +112,23 @@ class CheckPs1ActiveUnitsTest(
         self.assertIn("cargo build @cargoWrapperArgs --locked", text)
 
     def test_check_ps1_ci_build_uses_zstd_level_6_for_nextest_archives(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         for needle in (
             '$ciArchiveExcludeArgs = @("--exclude", "pqvcs-e5-test-adapter", "--exclude", "pqvcs-feature-qualification-adapter")',
             '$archiveTargetArgs = @("--tests")',
             "cargo-tee-active-units.cmd",
             "cargo-tee-active-units.sh",
             "cargo-nextest nextest archive @archiveArgs",
-            'Invoke-NextestArchive "cargo nextest archive" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + @("--workspace") + $ciArchiveExcludeArgs + $archiveTargetArgs + $featureArgs)',
+            '$nextestZstdLevelRaw = if ([string]::IsNullOrWhiteSpace($env:ORD_NEXTEST_ZSTD_LEVEL)) { "1" } else { $env:ORD_NEXTEST_ZSTD_LEVEL.Trim() }', 'Invoke-NextestArchive "cargo nextest archive" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + @("--workspace") + $ciArchiveExcludeArgs + $archiveTargetArgs + $featureArgs)',
             "cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace @e5ExcludeArgs @archiveTargetArgs @featureArgs --message-format json",
             'Record-CargoJsonUnits "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter }',
             'Step "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked -p pqvcs-e5-test-adapter }',
             "PQVCS_E5_TEST_ADAPTER_BIN",
             'Invoke-E5TestAdapter ($e5AdapterArgs + @("--archive-file", $ArchiveFile, "--extract-to", $e5ExtractDir))',
             '"--exclude", "pqvcs-e5-test-adapter"', '"--exclude", "pqvcs-feature-qualification-adapter"', "Invoke-AdapterLibTests",
-            'Invoke-NextestArchive "cargo nextest archive (fault injection)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + @("-p", "pqvcs-cli", "--features", "fault-injection", "--test", "fault_integration"))',
-            'Invoke-NextestArchive "cargo nextest archive (no default features, lib)" (@("--archive-file", $noDefaultLibArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interimLib + @("--lib"))',
-            'Invoke-NextestArchive "cargo nextest archive (no default features, integration)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interimTests + @("--test", "integration", "--test", "unit_backend", "--test", "backend_integration"))',
+            'Invoke-NextestArchive "cargo nextest archive (fault injection)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + @("-p", "pqvcs-cli", "--features", "fault-injection", "--test", "fault_integration"))',
+            'Invoke-NextestArchive "cargo nextest archive (no default features, lib)" (@("--archive-file", $noDefaultLibArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $interimLib + @("--lib"))',
+            'Invoke-NextestArchive "cargo nextest archive (no default features, integration)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $interimTests + @("--test", "integration", "--test", "unit_backend", "--test", "backend_integration"))',
         ):
             self.assertIn(needle, text)
         ci_build_end = text.index("} elseif ($CiStatic) {")
@@ -142,7 +142,7 @@ class CheckPs1ActiveUnitsTest(
             self.assertNotIn(removed, ci_build_block)
 
     def test_check_ps1_declares_precomputed_test_list_json_parameter(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         self.assertIn('[string]$TestListJson = ""', text)
         self.assertIn('Step "cargo nextest list (precomputed windows shard list)"', text)
         self.assertIn('$listJson = [IO.File]::ReadAllText($TestListJson)', text)
@@ -152,7 +152,7 @@ class CheckPs1ActiveUnitsTest(
         )
 
     def test_check_ps1_e5_binary_conformance_builds_ord_and_records_active_units(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         self.assertIn(
             'Record-CargoJsonUnits "cargo build (pqvcs-cli)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-cli --bin ord }',
             text,
@@ -164,18 +164,18 @@ class CheckPs1ActiveUnitsTest(
         self.assertIn("$env:ORD_M8_REPLAY_BIN = $ordCandidate", text)
 
     def test_check_ps1_decouples_doctests_from_e5_via_ci_doctests(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         for needle in ("[switch]$CiDoctests", 'DocTests = "doctests"', 'if ($CiDoctests) { return ($owner -eq "doctests") }', '} elseif ($CiDoctests) {'):
             self.assertIn(needle, text)
         self.assertNotIn('DocTests = "lane:E5"', text)
 
     def test_check_ps1_declares_ci_pr_core_mode_with_core_crates_and_proptest_cases(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         for needle in (
-            "[switch]$CiPrCore",
+            "[switch]$CiPrCore", '$prCoreTargetArgs = @("--tests")',
             "$isPrCoreArchiveBuild = ($CiBuild -and $CiPrCore -and $CiLane -eq \"\")",
             'if ($CiPrCore -and -not $env:PROPTEST_CASES) { $env:PROPTEST_CASES = "32" }',
-            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)',
+            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)',
             "} elseif ($CiPrCore) {",
             'Step-TestRun "cargo nextest run (archive, Windows PR core crates)$prCoreShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @prCorePartitionArgs -E "not test(/prop_/)" }',
             '"-p", "pqvcs-kernel"', '"-p", "pqvcs-kernel-store"', '"-p", "pqvcs-keystore"', '"-p", "pqvcs-sign"',
@@ -217,14 +217,13 @@ class CheckPs1ActiveUnitsTest(
         self.assertEqual(len(invocations), 3, invocations)
         self.assertEqual(invocations[0][:1], ["metadata"])
         self.assertEqual(invocations[1][:3], ["test", "--no-run", "--message-format=json"])
-        self.assertEqual(invocations[1][invocations[1].index("--zstd-level") + 1], "6")
-        self.assertIn("--lib", invocations[1])
-        self.assertIn("--tests", invocations[1])
-        self.assertIn("ord", invocations[1])
-        self.assertIn("pqvcs-sign", invocations[1])
-        self.assertNotIn("pqvcs-hosted-service", invocations[1])
-        self.assertIn("pqvcs-test-git-shim", invocations[1])
+        self.assertEqual(invocations[1][invocations[1].index("--zstd-level") + 1], "1")
+        for flag in ("--lib", "--bin", "ord", "pqvcs-hosted-service"):
+            self.assertNotIn(flag, invocations[1])
+        for flag in ("--tests", "pqvcs-sign", "pqvcs-test-git-shim"):
+            self.assertIn(flag, invocations[1])
         self.assertEqual(invocations[2][:2], ["nextest", "list"])
+        self.assertIn("--tests", invocations[2]); self.assertNotIn("--lib", invocations[2]); self.assertNotIn("--bin", invocations[2])
         self.assertEqual(invocations[2][invocations[2].index("-E") + 1], "not test(/prop_/)")
         self.assertEqual(len([c for c in invocations if c[:1] == ["test"]]), 1, invocations)
         self.assertNotIn('"packages"', active_units_path.read_text(encoding="utf-8"))
@@ -291,7 +290,7 @@ class CheckPs1ActiveUnitsTest(
         self.assertEqual(invocations[0][:1], ["metadata"])
         self.assertEqual(invocations[1][:3], ["test", "--no-run", "--message-format=json"])
         self.assertIn("--zstd-level", invocations[1])
-        self.assertEqual(invocations[1][invocations[1].index("--zstd-level") + 1], "6")
+        self.assertEqual(invocations[1][invocations[1].index("--zstd-level") + 1], "1")
         self.assertEqual(invocations[2], ["build", "--locked", "--message-format=json", "-p", "pqvcs-e5-test-adapter"])
         self.assertEqual(len([c for c in invocations if c[:1] == ["test"]]), 1, invocations)
 
@@ -360,7 +359,7 @@ class CheckPs1ActiveUnitsTest(
         self.assertEqual(invocations[0][:1], ["metadata"])
         self.assertEqual(invocations[1][:3], ["test", "--no-run", "--message-format=json"])
         self.assertIn("--zstd-level", invocations[1])
-        self.assertEqual(invocations[1][invocations[1].index("--zstd-level") + 1], "6")
+        self.assertEqual(invocations[1][invocations[1].index("--zstd-level") + 1], "1")
         self.assertIn("fault-injection", invocations[1])
         self.assertEqual(len([c for c in invocations if c[:1] == ["test"]]), 1, invocations)
 
@@ -393,7 +392,7 @@ class CheckPs1ActiveUnitsTest(
         self.assertEqual(len(invocations), 2, invocations)
         self.assertEqual(invocations[0][:2], ["nextest", "archive"])
         self.assertIn("--zstd-level", invocations[0])
-        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "6")
+        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "1")
         self.assertEqual(invocations[1], ["build", "--locked", "-p", "pqvcs-e5-test-adapter"])
         self.assertTrue(all("--message-format=json" not in cmd for cmd in invocations), invocations)
 
@@ -642,7 +641,7 @@ class CheckPs1WindowsShardBinPackingTest(CheckPs1PartitionerModelingMixin, unitt
         )
 
     def test_check_ps1_declares_bin_packing_functions(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         self.assertIn("function Get-WindowsShardWeights", text)
         self.assertIn("function Get-WindowsShardTestGroupConfig", text)
         self.assertIn("function Resolve-WindowsShardTestGroup", text)
@@ -652,7 +651,7 @@ class CheckPs1WindowsShardBinPackingTest(CheckPs1PartitionerModelingMixin, unitt
         self.assertIn('[string]$JunitOutput = ""', text)
 
     def test_check_ps1_unpins_toolchain_tests_fails_closed_without_firewall_graph_and_uses_direct_cargo_nextest(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         self.assertIn('$isPrebuiltArchiveRun = ($ArchiveFile -ne "" -and -not $CiBuild)', text)
         self.assertIn("if (-not $originalLinker -and -not $isPrebuiltArchiveRun)", text)
         self.assertNotIn("$isToolchainPinned", text)

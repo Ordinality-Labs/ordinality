@@ -12,6 +12,8 @@
 //! one run covers the read of Git's exclude files and the hiding of `.ord` at
 //! once.
 
+mod templates;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,9 +22,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use pqvcs_cli::commands::status::StatusArgs;
 use proptest::prelude::*;
 
-use pqvcs_cli_test_support::git::{append_git_config, init_git, RepoTemplate};
-use pqvcs_cli_test_support::git::{git_stdin, init_default_in_process, status_output_in_process};
+use pqvcs_cli_test_support::git::{git_stdin, status_output_in_process};
 use pqvcs_cli_test_support::{self as common, OrdHarness};
+
+use self::templates::IgnoreTemplates;
 
 const CASES: u32 = 100;
 
@@ -394,47 +397,6 @@ fn default_excludes(ord: &OrdHarness) -> PathBuf {
     ord.dir().join(".config").join("git").join("ignore")
 }
 
-/// Formats a value as a double-quoted Git config string, escaping backslashes
-/// and quotes so Windows paths and special characters round-trip cleanly.
-fn git_config_quote(value: &str) -> String {
-    let mut quoted = String::with_capacity(value.len() + 2);
-    quoted.push('"');
-    for ch in value.chars() {
-        match ch {
-            '\\' => quoted.push_str("\\\\"),
-            '"' => quoted.push_str("\\\""),
-            '\n' => quoted.push_str("\\n"),
-            '\t' => quoted.push_str("\\t"),
-            _ => quoted.push(ch),
-        }
-    }
-    quoted.push('"');
-    quoted
-}
-
-fn excludes_config_entry(file: &Path) -> String {
-    let value = file.to_string_lossy();
-    format!("\n[core]\n\texcludesFile = {}\n", git_config_quote(&value))
-}
-
-/// Points `core.excludesFile` in `.git/config` or `$XDG_CONFIG_HOME/git/config`
-/// at a file beside the work tree, so that the Snapshot never sees the file
-/// itself, and fills that file.
-fn write_scoped(ord: &OrdHarness, global: bool, name: &str, lines: &[String], endings: Endings) {
-    let file = ord.dir().join(format!("{name}-excludes"));
-    write_patterns(&file, lines, endings);
-    let entry = excludes_config_entry(&file);
-    if global {
-        let config_path = ord.dir().join(".config").join("git").join("config");
-        if let Some(parent) = config_path.parent() {
-            fs::create_dir_all(parent).expect("create isolated XDG git config directory");
-        }
-        fs::write(&config_path, entry).expect("write isolated XDG git config");
-    } else {
-        append_git_config(ord, &entry);
-    }
-}
-
 fn write_ignore_files(ord: &OrdHarness, case: &Case) {
     let endings = case.endings;
     let root = ord.work().join(".gitignore");
@@ -449,12 +411,14 @@ fn write_ignore_files(ord: &OrdHarness, case: &Case) {
     write_patterns(&info, &case.info, endings);
     match &case.excludes {
         Excludes::Absent => {}
-        Excludes::Default(lines) => write_patterns(&default_excludes(ord), lines, endings),
-        Excludes::Local(lines) => write_scoped(ord, false, "local", lines, endings),
-        Excludes::Global(lines) => write_scoped(ord, true, "global", lines, endings),
-        Excludes::Off(lines) => {
+        Excludes::Default(lines) | Excludes::Off(lines) => {
             write_patterns(&default_excludes(ord), lines, endings);
-            append_git_config(ord, "\n[core]\n\texcludesFile = \"\"\n");
+        }
+        Excludes::Local(lines) => {
+            write_patterns(&ord.dir().join("local-excludes"), lines, endings);
+        }
+        Excludes::Global(lines) => {
+            write_patterns(&ord.dir().join("global-excludes"), lines, endings);
         }
     }
 }
@@ -469,11 +433,11 @@ fn write_file(ord: &OrdHarness, path: &str) {
 
 fn run_case(
     case: &Case,
-    template: &RepoTemplate,
+    templates: &IgnoreTemplates,
     ignored_count: &AtomicUsize,
     recorded_count: &AtomicUsize,
 ) -> Result<(), TestCaseError> {
-    let ord = template.instantiate("git-ignore-prop");
+    let ord = templates.instantiate(&case.excludes);
 
     write_ignore_files(&ord, case);
     for path in &case.paths {
@@ -549,22 +513,11 @@ fn ignore_rules_match_git_shard(shard: usize) {
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
-    let template = RepoTemplate::new("git-ignore-template", |ord| {
-        init_git(ord, "false");
-        // Pin case folding off, so that neither side's answer can depend on the
-        // disk; every generated name is lower case, so this changes no name.
-        append_git_config(ord, "\n[core]\n\tignorecase = false\n");
-
-        init_default_in_process(ord);
-
-        let mark = ord.work().join(".ord").join("git");
-        fs::create_dir_all(&mark).expect("create .ord/git");
-        fs::write(mark.join("config"), MARK_CONFIG).expect("write .ord/git/config");
-    });
+    let templates = IgnoreTemplates::new(false);
     let ignored = AtomicUsize::new(0);
     let recorded = AtomicUsize::new(0);
     common::run_property_shard(count, IGNORE_SHARD_SEEDS[shard], case, |case| {
-        run_case(case, &template, &ignored, &recorded)
+        run_case(case, &templates, &ignored, &recorded)
     })
     .unwrap_or_else(|failure| panic!("{failure}"));
     // The generator must reach both answers often, so that neither half of the
@@ -789,20 +742,11 @@ fn mixed_case() -> impl Strategy<Value = Case> {
 #[test]
 fn ignore_rules_match_git_ignorecase_true() {
     let count = common::cases(24);
-    let template = RepoTemplate::new("git-ignore-ci-template", |ord| {
-        init_git(ord, "false");
-        append_git_config(ord, "\n[core]\n\tignorecase = true\n");
-
-        init_default_in_process(ord);
-
-        let mark = ord.work().join(".ord").join("git");
-        fs::create_dir_all(&mark).expect("create .ord/git");
-        fs::write(mark.join("config"), MARK_CONFIG).expect("write .ord/git/config");
-    });
+    let templates = IgnoreTemplates::new(true);
     let ignored = AtomicUsize::new(0);
     let recorded = AtomicUsize::new(0);
     common::run_property_shard(count, 0x91e4_7b20_c5a3_8d6f, mixed_case, |case| {
-        run_case(case, &template, &ignored, &recorded)
+        run_case(case, &templates, &ignored, &recorded)
     })
     .unwrap_or_else(|failure| panic!("{failure}"));
     if std::env::var_os("ORD_TEST_SEEDS").is_none() && count >= 8 {

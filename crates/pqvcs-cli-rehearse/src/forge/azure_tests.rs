@@ -3,7 +3,7 @@ use super::azure_api::{
     build_log_content_args, build_logs_list_args, build_policy_list_args,
     build_pr_iteration_changes_args, build_pr_iterations_args, build_pr_statuses_args,
     build_pr_threads_list_args, build_reviewer_list_args, inline_thread_payload,
-    reply_thread_payload, resolve_thread_payload, TempPayloadFile,
+    reply_thread_payload, resolve_thread_payload,
 };
 use super::azure_parse::{
     extract_build_id_from_url, parse_az_build_log_content, parse_az_iteration_changes_to_diff,
@@ -28,7 +28,7 @@ fn sample_target() -> ForgeTarget {
 fn plans_az_commands_and_enforces_capabilities() {
     let target = sample_target();
     assert_eq!(
-        AzureDevOpsAdapter.capabilities(),
+        AzureDevOpsAdapter.capabilities(&target),
         ForgeCapabilities {
             checks: true,
             reviews: true,
@@ -351,106 +351,5 @@ fn parses_az_iterations_diff_and_build_logs() {
     assert_eq!(
         parse_az_build_log_content(log_json).unwrap(),
         "line 1\nerror: test failed\n"
-    );
-}
-
-#[test]
-fn temp_payload_file_uses_private_randomized_dir_and_cleans_up_on_drop() {
-    let first_body = r#"{"comments":[{"content":"first"}]}"#;
-    let second_body = r#"{"comments":[{"content":"second"}]}"#;
-
-    let first = TempPayloadFile::create(first_body).unwrap();
-    let second = TempPayloadFile::create(second_body).unwrap();
-
-    let first_path = std::path::PathBuf::from(first.as_str());
-    let second_path = std::path::PathBuf::from(second.as_str());
-    let first_dir = first_path.parent().unwrap().to_path_buf();
-    let second_dir = second_path.parent().unwrap().to_path_buf();
-
-    assert_eq!(first_path.file_name().unwrap(), "payload.json");
-    assert_eq!(second_path.file_name().unwrap(), "payload.json");
-    assert_ne!(first_dir, second_dir);
-    assert_ne!(first_path, second_path);
-
-    let pid_prefix = format!("ord-az-payload-{}-", std::process::id());
-    let first_dir_name = first_dir.file_name().unwrap().to_string_lossy();
-    let second_dir_name = second_dir.file_name().unwrap().to_string_lossy();
-    assert!(first_dir_name.starts_with(&pid_prefix), "{first_dir_name}");
-    assert!(
-        second_dir_name.starts_with(&pid_prefix),
-        "{second_dir_name}"
-    );
-    assert_eq!(first_dir_name.len(), pid_prefix.len() + 32);
-    assert_eq!(second_dir_name.len(), pid_prefix.len() + 32);
-
-    assert_eq!(std::fs::read_to_string(&first_path).unwrap(), first_body);
-    assert_eq!(std::fs::read_to_string(&second_path).unwrap(), second_body);
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let first_dir_mode = std::fs::metadata(&first_dir).unwrap().permissions().mode() & 0o777;
-        let first_file_mode = std::fs::metadata(&first_path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(first_dir_mode, 0o700);
-        assert_eq!(first_file_mode, 0o600);
-    }
-
-    drop(first);
-    assert!(!first_path.exists());
-    assert!(!first_dir.exists());
-    assert!(second_path.exists());
-    assert!(second_dir.exists());
-
-    drop(second);
-    assert!(!second_path.exists());
-    assert!(!second_dir.exists());
-}
-
-#[cfg(unix)]
-#[test]
-fn temp_payload_file_does_not_follow_predictable_symlink() {
-    use std::os::unix::fs::symlink;
-
-    struct CleanupFile(std::path::PathBuf);
-    impl Drop for CleanupFile {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
-
-    struct CleanupDir(std::path::PathBuf);
-    impl Drop for CleanupDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    let pid = std::process::id();
-    let canary_dir =
-        std::env::temp_dir().join(format!("ord-az-canary-{pid}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&canary_dir);
-    std::fs::create_dir_all(&canary_dir).unwrap();
-    let _canary_dir_guard = CleanupDir(canary_dir.clone());
-
-    let canary_file = canary_dir.join("canary.txt");
-    std::fs::write(&canary_file, "ORIGINAL_CANARY_CONTENT").unwrap();
-
-    let predictable_link = std::env::temp_dir().join(format!("ord-az-payload-{pid}-0.json"));
-    let _ = std::fs::remove_file(&predictable_link);
-    symlink(&canary_file, &predictable_link).unwrap();
-    let _link_guard = CleanupFile(predictable_link.clone());
-
-    let payload = TempPayloadFile::create("CANARY_OVERWRITE_MARKER").unwrap();
-    let payload_path = std::path::PathBuf::from(payload.as_str());
-
-    assert_ne!(payload_path, predictable_link);
-    assert_eq!(
-        std::fs::read_to_string(&canary_file).unwrap(),
-        "ORIGINAL_CANARY_CONTENT"
-    );
-    assert_eq!(
-        std::fs::read_to_string(&payload_path).unwrap(),
-        "CANARY_OVERWRITE_MARKER"
     );
 }

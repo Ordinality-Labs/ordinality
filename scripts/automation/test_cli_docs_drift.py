@@ -700,6 +700,99 @@ Preferences: `core.editor`, `ui.color`, `agent.profile.<name>.<name|ttl>`, `alia
                     f"Expected missing `{sample_flag}` error for `ord {cmd}`, got: {errs}",
                 )
 
+    def test_reverse_primary_flags_covers_restore_squash_and_split(self) -> None:
+        for cmd in ("restore", "squash", "split"):
+            self.assertIn(cmd, drift.REVERSE_FLAG_PARITY_COMMANDS)
+
+        _, commands = parity.load_clap_cli_schema(
+            (ROOT / "crates" / "pqvcs-cli" / "src" / "cli.rs",),
+            coverage._resolve_command_source_dirs(ROOT / "crates" / "pqvcs-cli" / "src" / "commands"),
+        )
+        for cmd, sample_flag in (
+            ("restore", "--patch"),
+            ("restore", "--hunk"),
+            ("restore", "--expected-tree"),
+            ("restore", "--dry-run"),
+            ("squash", "--patch"),
+            ("squash", "--hunk"),
+            ("squash", "--expected-tree"),
+            ("split", "--patch"),
+            ("split", "--hunk"),
+            ("split", "--expected-tree"),
+        ):
+            with self.subTest(cmd=cmd, sample_flag=sample_flag):
+                self.assertIn(sample_flag, commands[cmd].primary_longs)
+                errs = drift.check_reverse_primary_flags(
+                    {cmd: [f"### `ord {cmd}`\n\nNo flags documented here.\n"]},
+                    commands,
+                    checked_commands=(cmd,),
+                )
+                self.assertTrue(
+                    any(sample_flag in e for e in errs),
+                    f"Expected missing `{sample_flag}` error for `ord {cmd}`, got: {errs}",
+                )
+
+    def test_ord_tui_cli_flags_coverage_and_scope_planning(self) -> None:
+        tui_cli = ROOT / "sidecars" / "ord-tui" / "src" / "cli.rs"
+        tui_readme = ROOT / "sidecars" / "ord-tui" / "README.md"
+        flags = drift.extract_ord_tui_cli_flags(tui_cli)
+        for expected in ("--repo", "--ord-bin", "--lock-timeout", "--proof", "--config", "--no-mouse", "--version", "--json"):
+            self.assertIn(expected, flags)
+        self.assertEqual(drift.check_ord_tui_cli_flags(tui_cli, tui_readme), [])
+
+        for changed in ("sidecars/ord-tui/src/cli.rs", "sidecars/ord-tui/README.md"):
+            scope = drift.plan_cli_docs_scope([changed])
+            self.assertTrue(scope.check_ord_tui, changed)
+            self.assertFalse(scope.load_ord_full, changed)
+            self.assertFalse(scope.check_guides, changed)
+            self.assertEqual(coverage.main(["--changed-files", changed]), 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            tmp_cli = tmp_root / "sidecars" / "ord-tui" / "src" / "cli.rs"
+            tmp_readme = tmp_root / "sidecars" / "ord-tui" / "README.md"
+            tmp_cli.parent.mkdir(parents=True, exist_ok=True)
+            tmp_cli.write_text(tui_cli.read_text(encoding="utf-8"), encoding="utf-8")
+            tmp_readme.write_text(
+                tui_readme.read_text(encoding="utf-8").replace("--config", ""),
+                encoding="utf-8",
+            )
+            errs = drift.check_ord_tui_cli_flags(tmp_cli, tmp_readme)
+            self.assertTrue(
+                any("`--config`" in e for e in errs),
+                f"Expected missing `--config` error, got: {errs}",
+            )
+            scoped = coverage.check_coverage_details(
+                root=tmp_root,
+                changed_files=["sidecars/ord-tui/README.md"],
+            )
+            self.assertTrue(
+                any("`--config`" in e for e in scoped.errors),
+                f"Expected scoped missing `--config` error, got: {scoped.errors}",
+            )
+
+    def test_plan_cli_docs_scope_routes_editor_and_helm_readmes(self) -> None:
+        expected_new_docs = (
+            "deploy/helm/ordinality-appliance/README.md",
+            "editors/vscode/README.md",
+            "editors/neovim/README.md",
+        )
+        coverage_rel_paths = {
+            p.relative_to(ROOT).as_posix() for p in coverage.EXTRA_CLI_DOCS
+        }
+        self.assertEqual(coverage_rel_paths, set(drift._EXTRA_CLI_DOC_REL_PATHS))
+        for rel in expected_new_docs:
+            with self.subTest(path=rel):
+                self.assertIn(rel, coverage_rel_paths)
+                self.assertIn(rel, drift._EXTRA_CLI_DOC_REL_PATHS)
+                scope = drift.plan_cli_docs_scope([rel])
+                self.assertTrue(scope.load_ord_full)
+                self.assertTrue(scope.load_ord_top_level)
+                self.assertEqual(scope.check_extra_docs, (rel,))
+                self.assertFalse(scope.check_guides)
+                self.assertFalse(scope.check_readme)
+                self.assertFalse(scope.check_pqvcs_sign)
+
 
 if __name__ == "__main__":
     unittest.main()

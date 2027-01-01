@@ -3,7 +3,6 @@
 
 use std::path::PathBuf;
 
-use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -47,65 +46,31 @@ pub use pqvcs_cli_engine::commands::undo_helpers::{
 
 /// Arguments of `ord undo`, shared with `ord undo --run`, `ord undo --revision`,
 /// and `ord undo --op <OP> --selective`.
-#[derive(Debug, Args)]
-#[command(
-    group(clap::ArgGroup::new("confirmable_undo").args(["selective", "run", "revision"])),
-    group(clap::ArgGroup::new("path_scoped_undo").args(["run", "revision"])),
-)]
+#[derive(Debug)]
 pub struct UndoArgs {
     /// Undo this Operation (an Op_ID prefix) instead of the latest one.
-    #[arg(long, conflicts_with_all = ["run", "revision"])]
     pub op: Option<String>,
     /// Undo only the target operation's file changes via 3-way merge, keeping newer operations.
-    #[arg(
-        long,
-        requires = "op",
-        conflicts_with_all = ["run", "revision"],
-    )]
     pub selective: bool,
     /// Undo one agent run's file changes (a Run_ID prefix).
-    #[arg(long, conflicts_with_all = ["op", "revision"])]
     pub run: Option<String>,
     /// Undo a single revision's file changes via 3-way merge, keeping later edits.
-    #[arg(
-        short = 'r',
-        long,
-        value_name = "REV",
-        conflicts_with_all = ["op", "run"],
-    )]
     pub revision: Option<String>,
     /// Parent index (1-based) to reverse against when --revision names a merge revision.
-    #[arg(long, value_name = "N", requires = "revision", conflicts_with_all = ["op", "run"])]
     pub parent: Option<usize>,
     /// Apply an undo by agent run, revision, or selective undo without asking.
-    #[arg(short = 'y', long, requires = "confirmable_undo")]
     pub yes: bool,
     /// Allow undo during an active Git operation (overrides the Git-operation guard).
-    #[arg(short = 'f', long)]
     pub force: bool,
     /// Show what undo would change without modifying the repository or working copy.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Show per-file diffstat for the undo preview or summary.
-    #[arg(long)]
     pub stat: bool,
     /// Show unified patches for the undo preview or summary.
-    #[arg(short = 'p', long)]
     pub patch: bool,
     /// Exclude these file or directory paths when undoing an agent run or revision.
-    #[arg(
-        long = "exclude",
-        value_name = "PATH",
-        requires = "path_scoped_undo",
-        conflicts_with = "op"
-    )]
     pub exclude: Vec<PathBuf>,
     /// Undo only these file or directory paths from the agent run or revision.
-    #[arg(
-        value_name = "PATH",
-        requires = "path_scoped_undo",
-        conflicts_with = "op"
-    )]
     pub paths: Vec<PathBuf>,
 }
 
@@ -609,6 +574,127 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         ctx.print_human(&out)
     })
+}
+
+impl clap::Args for UndoArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.group(clap::ArgGroup::new("confirmable_undo").args([
+            "selective",
+            "run",
+            "revision",
+        ]));
+        cmd = cmd.group(clap::ArgGroup::new("path_scoped_undo").args(["run", "revision"]));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("op")
+                .long("op")
+                .value_name("OP")
+                .conflicts_with_all(["run", "revision"])
+                .help("Undo this Operation (an Op_ID prefix) instead of the latest one"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("selective").long("selective").conflicts_with_all(["run", "revision"]).requires("op").help("Undo only the target operation's file changes via 3-way merge, keeping newer operations"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("run")
+                .long("run")
+                .value_name("RUN")
+                .conflicts_with_all(["op", "revision"])
+                .help("Undo one agent run's file changes (a Run_ID prefix)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("revision")
+                .short('r')
+                .long("revision")
+                .value_name("REV")
+                .conflicts_with_all(["op", "run"])
+                .help("Undo a single revision's file changes via 3-way merge, keeping later edits"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::usize_arg("parent").long("parent").value_name("N").conflicts_with_all(["op", "run"]).requires("revision").help("Parent index (1-based) to reverse against when --revision names a merge revision"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("yes")
+                .short('y')
+                .long("yes")
+                .requires("confirmable_undo")
+                .help("Apply an undo by agent run, revision, or selective undo without asking"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("force")
+                .short('f')
+                .long("force")
+                .help(
+                    "Allow undo during an active Git operation (overrides the Git-operation guard)",
+                ),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("dry_run")
+                .short('n')
+                .long("dry-run")
+                .help(
+                    "Show what undo would change without modifying the repository or working copy",
+                ),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("stat")
+                .long("stat")
+                .help("Show per-file diffstat for the undo preview or summary"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("patch")
+                .short('p')
+                .long("patch")
+                .help("Show unified patches for the undo preview or summary"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::paths("exclude")
+                .long("exclude")
+                .value_name("PATH")
+                .conflicts_with("op")
+                .requires("path_scoped_undo")
+                .help(
+                    "Exclude these file or directory paths when undoing an agent run or revision",
+                ),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::paths("paths")
+                .num_args(0..)
+                .value_name("PATH")
+                .conflicts_with("op")
+                .requires("path_scoped_undo")
+                .help("Undo only these file or directory paths from the agent run or revision"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for UndoArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            op: pqvcs_cli_runtime::cli_args::take_opt(matches, "op")?,
+            selective: pqvcs_cli_runtime::cli_args::take_flag(matches, "selective"),
+            run: pqvcs_cli_runtime::cli_args::take_opt(matches, "run")?,
+            revision: pqvcs_cli_runtime::cli_args::take_opt(matches, "revision")?,
+            parent: pqvcs_cli_runtime::cli_args::take_opt(matches, "parent")?,
+            yes: pqvcs_cli_runtime::cli_args::take_flag(matches, "yes"),
+            force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            stat: pqvcs_cli_runtime::cli_args::take_flag(matches, "stat"),
+            patch: pqvcs_cli_runtime::cli_args::take_flag(matches, "patch"),
+            exclude: pqvcs_cli_runtime::cli_args::take_vec(matches, "exclude")?,
+            paths: pqvcs_cli_runtime::cli_args::take_vec(matches, "paths")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

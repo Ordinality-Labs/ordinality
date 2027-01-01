@@ -15,6 +15,8 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
+#[cfg(test)]
+mod batch_writers_tests;
 mod checkpoint_common;
 pub mod cli_parity;
 pub mod closure_checkpoint;

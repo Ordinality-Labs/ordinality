@@ -6,7 +6,6 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use clap::{Args, ValueEnum};
 use pqvcs_cli_core::executable::resolve_executable;
 use pqvcs_cli_core::helpers::strip_windows_verbatim_prefix;
 use pqvcs_cli_git::git::binary::Git;
@@ -22,7 +21,7 @@ const KEY_TYPE_ED25519: &str = "ssh-ed25519";
 const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// Git signing mode configured by `ord git setup-signing`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum SetupSigningFormat {
     /// Forge-compatible OpenSSH `SSHSIG` commit/tag signatures via `gpg.ssh.program`.
     #[default]
@@ -41,28 +40,21 @@ impl SetupSigningFormat {
 }
 
 /// Arguments of `ord git setup-signing`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct SetupSigningArgs {
     /// Write Git configuration to the user's global `~/.gitconfig` instead of the current repository.
-    #[arg(long)]
     pub global: bool,
     /// Show the planned key paths and `git config` settings without modifying files or Git configuration.
-    #[arg(short = 'n', long = "dry-run")]
     pub dry_run: bool,
     /// Path to an existing OpenSSH Ed25519 private key, or where a new key should be generated.
-    #[arg(long = "ssh-key", value_name = "PATH")]
     pub ssh_key: Option<PathBuf>,
     /// Path to the OpenSSH `allowed_signers` file to create or update.
-    #[arg(long = "allowed-signers", value_name = "PATH")]
     pub allowed_signers: Option<PathBuf>,
     /// Signer principal (email or identity) recorded in `allowed_signers` (defaults to `git config user.email`).
-    #[arg(long, value_name = "IDENTITY")]
     pub principal: Option<String>,
     /// Path to the `pqvcs-sign` executable for `gpg.ssh.program` (auto-detected if omitted).
-    #[arg(long, value_name = "PATH")]
     pub program: Option<PathBuf>,
     /// Signing format (`ssh` for forge-verified SSHSIG, or `dual` to also emit companion `.pqsig` files).
-    #[arg(long, value_enum, default_value_t = SetupSigningFormat::Ssh, value_name = "FMT")]
     pub(crate) format: SetupSigningFormat,
 }
 
@@ -165,22 +157,73 @@ fn encode_openssh_ed25519_private_key(
     Ok(format!("{OPENSSH_KEY_BEGIN}\n{body}\n{OPENSSH_KEY_END}\n"))
 }
 
+#[cfg(any(windows, test))]
+fn resolve_actual_file_name(path: &Path) -> PathBuf {
+    let Some(target_name) = path.file_name() else {
+        return path.to_path_buf();
+    };
+    let Some(parent) = path.parent() else {
+        return path.to_path_buf();
+    };
+    let search_dir = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    let Ok(entries) = fs::read_dir(search_dir) else {
+        return path.to_path_buf();
+    };
+    let target_str = target_name.to_string_lossy();
+    let mut case_insensitive_match = None;
+    for entry in entries.flatten() {
+        let candidate = entry.file_name();
+        if candidate == target_name {
+            return path.to_path_buf();
+        }
+        if case_insensitive_match.is_none()
+            && candidate
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&target_str)
+        {
+            case_insensitive_match = Some(candidate);
+        }
+    }
+    match case_insensitive_match {
+        Some(actual_name) if parent.as_os_str().is_empty() => PathBuf::from(actual_name),
+        Some(actual_name) => parent.join(actual_name),
+        None => path.to_path_buf(),
+    }
+}
+
+fn finalize_resolved_program(path: &Path) -> PathBuf {
+    let stripped = strip_windows_verbatim_prefix(path);
+    #[cfg(windows)]
+    {
+        resolve_actual_file_name(&stripped)
+    }
+    #[cfg(not(windows))]
+    {
+        stripped.into_owned()
+    }
+}
+
 fn detect_pqvcs_sign_program(explicit: Option<&Path>, cwd: &Path) -> PathBuf {
     if let Some(p) = explicit {
-        let resolved =
-            resolve_executable(p.as_os_str(), Some(cwd)).unwrap_or_else(|| p.to_path_buf());
-        return strip_windows_verbatim_prefix(&resolved).into_owned();
+        return match resolve_executable(p.as_os_str(), Some(cwd)) {
+            Some(resolved) => finalize_resolved_program(&resolved),
+            None => strip_windows_verbatim_prefix(p).into_owned(),
+        };
     }
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
         let sibling = dir.join("pqvcs-sign");
         if let Some(resolved) = resolve_executable(sibling.as_os_str(), None) {
-            return strip_windows_verbatim_prefix(&resolved).into_owned();
+            return finalize_resolved_program(&resolved);
         }
     }
     if let Some(resolved) = resolve_executable(OsStr::new("pqvcs-sign"), Some(cwd)) {
-        return strip_windows_verbatim_prefix(&resolved).into_owned();
+        return finalize_resolved_program(&resolved);
     }
     PathBuf::from("pqvcs-sign")
 }
@@ -400,6 +443,69 @@ pub(super) fn setup_signing(args: &SetupSigningArgs, ctx: &RunContext) -> Result
     }
     out.push_str("Add the public_key above as a Signing Key in GitHub/GitLab to display Verified commit badges.\n");
     crate::commands::save::write_stdout(ctx, &out)
+}
+
+impl clap::ValueEnum for SetupSigningFormat {
+    fn value_variants<'a>() -> &'a [Self] {
+        &[Self::Ssh, Self::Dual]
+    }
+
+    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
+        Some(match self {
+            Self::Ssh => clap::builder::PossibleValue::new("ssh").help(
+                "Forge-compatible OpenSSH `SSHSIG` commit/tag signatures via `gpg.ssh.program`",
+            ),
+            Self::Dual => clap::builder::PossibleValue::new("dual").help(
+                "Dual mode: OpenSSH `SSHSIG` for Git/forge badges plus companion `.pqsig` files",
+            ),
+        })
+    }
+}
+
+impl clap::Args for SetupSigningArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("global").long("global").help("Write Git configuration to the user's global `~/.gitconfig` instead of the current repository"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("dry_run").short('n').long("dry-run").help("Show the planned key paths and `git config` settings without modifying files or Git configuration"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::path("ssh_key").long("ssh-key").value_name("PATH").help("Path to an existing OpenSSH Ed25519 private key, or where a new key should be generated"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::path("allowed_signers")
+                .long("allowed-signers")
+                .value_name("PATH")
+                .help("Path to the OpenSSH `allowed_signers` file to create or update"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::string("principal").long("principal").value_name("IDENTITY").help("Signer principal (email or identity) recorded in `allowed_signers` (defaults to `git config user.email`)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::path("program").long("program").value_name("PATH").help("Path to the `pqvcs-sign` executable for `gpg.ssh.program` (auto-detected if omitted)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::value_enum::<SetupSigningFormat>("format").long("format").value_name("FMT").default_value({ static DEFAULT: std::sync::OnceLock<String> = std::sync::OnceLock::new(); DEFAULT.get_or_init(|| clap::ValueEnum::to_possible_value(&(SetupSigningFormat::Ssh)).map(|v| v.get_name().to_owned()).unwrap_or_default()).as_str() }).help("Signing format (`ssh` for forge-verified SSHSIG, or `dual` to also emit companion `.pqsig` files)"));
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for SetupSigningArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            global: pqvcs_cli_runtime::cli_args::take_flag(matches, "global"),
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            ssh_key: pqvcs_cli_runtime::cli_args::take_opt(matches, "ssh_key")?,
+            allowed_signers: pqvcs_cli_runtime::cli_args::take_opt(matches, "allowed_signers")?,
+            principal: pqvcs_cli_runtime::cli_args::take_opt(matches, "principal")?,
+            program: pqvcs_cli_runtime::cli_args::take_opt(matches, "program")?,
+            format: pqvcs_cli_runtime::cli_args::take_req(matches, "format")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

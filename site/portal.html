@@ -1,0 +1,103 @@
+<section class="wrap page-head">
+  <p class="eyebrow">Customer license portal</p>
+  <h1>Manage subscriptions &amp; download signed licenses</h1>
+  <p class="lead">Sign in with your billing owner email and appliance tenant ID to launch the Stripe Customer Portal for renewals or seat updates, and download signed ML-DSA-87 <code>license.txt</code> artifacts.</p>
+  <p class="fine">Need a new license? <a href="/pricing/">Compare Pilot, Team, and Enterprise plans</a> or email <a href="mailto:enterprise@ordinality.dev">enterprise@ordinality.dev</a> for custom Enterprise agreements.</p>
+  <div id="portal-checkout-banner" class="checkout-banner" role="status" aria-live="polite" hidden></div>
+</section>
+
+<section class="wrap band" id="license-portal" data-billing-api="https://billing.ordinality.dev">
+  <div class="portal-grid">
+    <div class="card configurator-panel">
+      <p class="eyebrow">Step 1 &middot; Billing owner authentication</p>
+      <h2>Sign in to your tenant</h2>
+      <form id="portal-auth-form" class="billing-form" novalidate>
+        <div class="form-field">
+          <label for="portal-email">Billing owner email</label>
+          <input id="portal-email" name="email" type="email" autocomplete="email" placeholder="ops@company.com" required>
+        </div>
+        <div class="form-field">
+          <label for="portal-tenant">Appliance Tenant ID (32-char hex)</label>
+          <input id="portal-tenant" name="tenant_id_hex" type="text" pattern="[0-9a-fA-F]{32}" maxlength="32" placeholder="00112233445566778899aabbccddeeff" required>
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="button primary" id="portal-auth-submit">Sign in</button>
+          <button type="button" class="button outline" id="portal-logout-btn" hidden>Sign out</button>
+        </div>
+        <p id="portal-auth-status" class="form-status" role="status" aria-live="polite"></p>
+      </form>
+    </div>
+
+    <div class="card configurator-panel" id="portal-subscription-panel">
+      <p class="eyebrow">Step 2 &middot; Billing &amp; seat expansion</p>
+      <h2>Stripe Customer Portal</h2>
+      <p class="fine">Adjust Team seats (up to 50), update payment methods, download invoices, or manage annual renewals. Stripe webhooks automatically mint a fresh ML-DSA-87 <code>license.txt</code> below.</p>
+      <div class="form-actions">
+        <button type="button" class="button primary" id="portal-stripe-btn" disabled>Open Stripe Customer Portal</button>
+        <button type="button" class="button outline" id="portal-refresh-btn" disabled>Refresh license list</button>
+      </div>
+      <p id="portal-session-status" class="form-status" role="status" aria-live="polite"></p>
+    </div>
+  </div>
+
+  <div class="card portal-licenses-card" id="portal-licenses-panel">
+    <div class="portal-licenses-head">
+      <div>
+        <p class="eyebrow">Step 3 &middot; Signed offline artifacts</p>
+        <h2>Issued <code>license.txt</code> files</h2>
+      </div>
+      <span id="portal-license-count" class="try-status-pill">Sign in to view</span>
+    </div>
+    <div class="portal-table-wrap">
+      <table class="portal-table" aria-label="Issued appliance licenses">
+        <thead>
+          <tr>
+            <th scope="col">License ID</th>
+            <th scope="col">Tier</th>
+            <th scope="col">Quotas</th>
+            <th scope="col">Expires (UTC)</th>
+            <th scope="col">Source</th>
+            <th scope="col">Artifact</th>
+          </tr>
+        </thead>
+        <tbody id="portal-licenses-tbody">
+          <tr>
+            <td colspan="6" class="fine">Authenticate above to list and download ML-DSA-87 signed licenses for your tenant.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="wrap band">
+  <h2>Zero-downtime offline installation</h2>
+  <p class="lead">Install a downloaded <code>license.txt</code> on your air-gapped or private-network appliance without restarting daemons.</p>
+
+  <div class="grid two">
+    <div class="card">
+      <h3>Local file replacement or Pilot promotion</h3>
+      <div class="snippet">
+        <pre><code>pqvcs-appliance license-install \
+  --license-file ./license.txt \
+  --appliance-dir /var/lib/ordinality \
+  --promote-production</code></pre>
+        <button class="copy" type="button" aria-label="Copy local license-install command" hidden>Copy</button>
+        <span class="sr-only" role="status" aria-live="polite"></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Remote hot reload over HTTPS (PUT /v1/admin/license)</h3>
+      <div class="snippet">
+        <pre><code>pqvcs-appliance license-install \
+  --license-file ./license.txt \
+  --admin-endpoint https://appliance.internal:8443 \
+  --ca-cert /etc/ordinality/ca.der \
+  --admin-token-file /etc/ordinality/operator.secret</code></pre>
+        <button class="copy" type="button" aria-label="Copy remote license-install command" hidden>Copy</button>
+        <span class="sr-only" role="status" aria-live="polite"></span>
+      </div>
+    </div>
+  </div>
+</section>

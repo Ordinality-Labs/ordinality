@@ -134,27 +134,52 @@ publish.workspace = true
             self.assertIn("alpha", result.violations[0])
             self.assertEqual(MOD.main(["--root", str(root), "--baseline", str(baseline)]), 1)
 
-    def test_own_test_only_pub_does_not_block_build(self) -> None:
+    def test_own_test_only_pub_exceeding_cap_fails_ratchet_and_slack_tightens(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = self._make_workspace(Path(td))
             baseline = root / "scripts" / "visibility-ratchet-baseline.json"
             self.assertEqual(MOD.write_baseline(root, baseline), 0)
 
-            # Adding a pub fn referenced by alpha/tests/ does not increase unreferenced_pub.
+            # Adding a pub fn referenced only by alpha/tests/ must fail the own_test_only_pub cap.
             lib_rs = root / "crates/alpha/src/lib.rs"
+            original_lib = lib_rs.read_text(encoding="utf-8")
             lib_rs.write_text(
-                lib_rs.read_text(encoding="utf-8") + "\npub fn another_test_helper() {}\n",
+                original_lib + "\npub fn another_test_helper() {}\n",
                 encoding="utf-8",
             )
             test_rs = root / "crates/alpha/tests/integration.rs"
+            original_test = test_rs.read_text(encoding="utf-8")
             test_rs.write_text(
-                test_rs.read_text(encoding="utf-8")
+                original_test
                 + "\n#[test]\nfn uses_another() { alpha::another_test_helper(); }\n",
                 encoding="utf-8",
             )
             result = MOD.check_ratchet(root, baseline)
-            self.assertEqual(result.violations, [])
+            self.assertEqual(len(result.violations), 1)
+            self.assertIn("own-test-only `pub` item(s) exceeds baseline cap of 3", result.violations[0])
             self.assertEqual(result.audits["alpha"].own_test_only_pub, 4)
+
+            # Narrowing own_test_helper triggers own_test_only_pub slack until tightened.
+            lib_rs.write_text(
+                original_lib.replace("pub fn own_test_helper() {}", "pub(crate) fn own_test_helper() {}"),
+                encoding="utf-8",
+            )
+            test_rs.write_text(
+                original_test.replace("    alpha::own_test_helper();\n", ""),
+                encoding="utf-8",
+            )
+            slack_res = MOD.check_ratchet(root, baseline, check_slack=True, slack_tolerance=0)
+            self.assertEqual(slack_res.violations, [])
+            self.assertEqual(len(slack_res.slack_violations), 1)
+            self.assertIn("own-test-only `pub`", slack_res.slack_violations[0])
+
+            self.assertEqual(MOD.tighten_baseline(root, baseline), 0)
+            data = json.loads(baseline.read_text(encoding="utf-8"))
+            self.assertEqual(data["crates"]["alpha"]["own_test_only_pub"], 2)
+            self.assertEqual(
+                MOD.check_ratchet(root, baseline, check_slack=True, slack_tolerance=0).all_violations,
+                [],
+            )
 
     def test_tighten_baseline_lowers_caps_and_check_slack_detects_slack(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -495,6 +520,86 @@ publish.workspace = true
                         "crates/core-lib/src/lib.rs",
                     ])
                     self.assertEqual(rc, 2)
+
+    @staticmethod
+    def _git(root: Path, *args: str) -> str:
+        import subprocess
+
+        proc = subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                *args,
+            ],
+            cwd=root,
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        return proc.stdout.strip()
+
+    def test_git_base_ref_blocks_regrowth_and_cap_increases_and_falls_back_when_shallow(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            root = tmp_path / "repo"
+            root.mkdir()
+            self._make_workspace(root)
+            self._git(root, "init", "-q", "-b", "main")
+            baseline = root / "scripts" / "visibility-ratchet-baseline.json"
+            self.assertEqual(MOD.write_baseline(root, baseline, jobs=1), 0)
+            self._git(root, "add", "-A")
+            self._git(root, "commit", "-qm", "initial")
+
+            # Narrow unreferenced_fn in alpha (1 -> 0) without editing baseline.
+            lib_rs = root / "crates/alpha/src/lib.rs"
+            lib_rs.write_text(
+                lib_rs.read_text(encoding="utf-8").replace(
+                    "pub fn unreferenced_fn() {}", "pub(crate) fn unreferenced_fn() {}"
+                ),
+                encoding="utf-8",
+            )
+            self._git(root, "add", "-A")
+            self._git(root, "commit", "-qm", "narrow unreferenced_fn without baseline edit")
+            self._git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+            # PR mode (without --check-slack) passes without editing baseline.
+            self.assertEqual(MOD.main(["--root", str(root), "--base-ref", "HEAD^1", "--jobs", "1"]), 0)
+
+            # Regrowing alpha's unreferenced_pub (0 -> 1) fails against --base-ref even though JSON cap is 1.
+            lib_rs.write_text(
+                lib_rs.read_text(encoding="utf-8") + "\npub fn regrown_unreferenced() {}\n",
+                encoding="utf-8",
+            )
+            self._git(root, "add", "-A")
+            self._git(root, "commit", "-qm", "regrow unreferenced pub")
+            res = MOD.check_ratchet(root, baseline, jobs=1, base_ref="HEAD^1")
+            self.assertEqual(len(res.violations), 1)
+            self.assertIn("exceeds baseline cap of 0 (+1", res.violations[0])
+            self.assertEqual(MOD.main(["--root", str(root), "--base-ref", "HEAD^1", "--jobs", "1"]), 1)
+
+            # Raising a baseline cap above base commit fails even when crate has 0 unreferenced_pub.
+            lib_rs.write_text(
+                lib_rs.read_text(encoding="utf-8").replace("\npub fn regrown_unreferenced() {}\n", ""),
+                encoding="utf-8",
+            )
+            data = json.loads(baseline.read_text(encoding="utf-8"))
+            data["crates"]["alpha"]["unreferenced_pub"] = 3
+            baseline.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+            res_raise = MOD.check_ratchet(root, baseline, jobs=1, base_ref="HEAD^1")
+            self.assertTrue(any("cap increased from 1 to 3" in v for v in res_raise.violations))
+
+            # Shallow checkout falls back cleanly to recorded JSON caps without crashing.
+            shallow = tmp_path / "shallow"
+            self._git(tmp_path, "clone", "--depth", "1", root.as_uri(), str(shallow))
+            self.assertEqual(MOD.main(["--root", str(shallow), "--jobs", "1"]), 0)
+            self.assertEqual(
+                MOD.main(["--root", str(shallow), "--base-ref", "HEAD^1", "--jobs", "1"]), 1
+            )
 
 
 if __name__ == "__main__":

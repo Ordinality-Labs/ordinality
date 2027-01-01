@@ -14,7 +14,7 @@ try:
     from scripts.automation.check_static_flush_bg_step_test import CheckShFlushBgStepMixin
     from scripts.automation.check_static_script_only_test import CheckShCiStaticScriptOnlyMixin
     from scripts.automation.check_static_workers_contract_test import CheckStaticWorkersContractMixin
-    from scripts.automation.harness_helpers import nextest_archive_stub_scripts as _nextest_archive_stub_scripts, write_stub_binary as _write_python_stub_binary
+    from scripts.automation.harness_helpers import nextest_archive_stub_scripts as _nextest_archive_stub_scripts, write_stub_binary as _write_python_stub_binary, copy_check_ps1, copy_check_sh
 except ModuleNotFoundError:
     from check_static_async_metadata_test import CheckShCiStaticAsyncMetadataMixin
     from check_static_flush_bg_step_test import CheckShFlushBgStepMixin
@@ -120,7 +120,7 @@ class CheckShCiStaticBehaviorTest(
         (repo / ".config").mkdir(parents=True)
         (repo / "docs" / "m8").mkdir(parents=True)
         check_sh_copy = repo / "scripts" / "check.sh"
-        shutil.copy2(CHECK_SH, check_sh_copy)
+        copy_check_sh(CHECK_SH, check_sh_copy)
         check_sh_copy.chmod(0o755)
         tee_sh_copy = repo / "scripts" / "cargo-tee-active-units.sh"
         shutil.copy2(ROOT / "scripts" / "cargo-tee-active-units.sh", tee_sh_copy)
@@ -397,7 +397,7 @@ class CheckShCiStaticBehaviorTest(
     def test_check_ps1_ci_static_scopes_clippy_and_skips_os_independent_workers(self) -> None:
         repo, bin_dir, target_dir, py_log = self._prepare_synthetic_repo()
         check_ps1_copy = repo / "scripts" / "check.ps1"
-        shutil.copy2(CHECK_PS1, check_ps1_copy)
+        copy_check_ps1(CHECK_PS1, check_ps1_copy)
 
         def run_ps1(extra_args: list[str]) -> subprocess.CompletedProcess[str]:
             if py_log.exists():
@@ -427,7 +427,7 @@ class CheckShCiStaticBehaviorTest(
                 proc = run_ps1(extra_args)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn("Windows CI static checks passed.", proc.stdout)
-                self.assertEqual([json.loads(l)["args"] for l in py_log.read_text(encoding="utf-8").splitlines() if l.strip()], [["scripts/update-third-party-notice.py", "--check"]], proc.stdout)
+                self.assertEqual([json.loads(l)["args"] for l in py_log.read_text(encoding="utf-8").splitlines() if l.strip()] if py_log.exists() else [], [], proc.stdout)
                 for flag, step_label, closure in (
                     (expect_fault, "cargo clippy (fault-injection)", "fault"),
                     (expect_no_default, "cargo clippy (no default features)", "no_default"),

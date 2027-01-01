@@ -19,7 +19,7 @@ def assert_windows_and_macos_ui_cache_and_sccache_parity(
     ):
         with test_case.subTest(builder=build_job):
             body = test_case._extract_check_workflow_job_body(workflow_text, build_job)
-            test_case.assertIn(f"name: {artifact_name}", body)
+            test_case.assertIn(f'"name": "{artifact_name}"', body)
             test_case.assertIn(f"shell: {shell_name}", body)
             test_case.assertIn(f"{py_cmd} {closure_cmd}", body)
             test_case.assertIn("id: ord_replay_key", body)

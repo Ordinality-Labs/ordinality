@@ -21,7 +21,7 @@ use pqvcs_kernel::identity::KeyState;
 use pqvcs_kernel::log::ServerEnvelope;
 use pqvcs_keystore::KeyStoreError;
 
-use super::Cli;
+use super::{Cli, Command};
 
 fn dummy_object_id() -> ObjectId {
     ObjectId::of_encoded(HashAlgorithm::Sha384, b"hint-guard")
@@ -44,7 +44,7 @@ fn dummy_envelope() -> Box<ServerEnvelope> {
 }
 
 /// Extracts quoted `ord ...` commands delimited by single quotes or backticks.
-fn extract_quoted_ord_commands(text: &str) -> Vec<String> {
+pub(super) fn extract_quoted_ord_commands(text: &str) -> Vec<String> {
     let mut commands = Vec::new();
     let bytes = text.as_bytes();
     let mut i = 0;
@@ -58,11 +58,10 @@ fn extract_quoted_ord_commands(text: &str) -> Vec<String> {
             }
             if end < bytes.len() {
                 let candidate = &text[start..end];
-                if candidate == "ord" || candidate.starts_with("ord ") {
-                    // Ignore bare `'ord'` tool-name references (not command invocations).
-                    if candidate.starts_with("ord ") {
-                        commands.push(candidate.to_owned());
-                    }
+                // Ignore JS string concatenation fragments like `'ord diff -r ' + safeRev`.
+                let is_concat_fragment = text[end + 1..].trim_start().starts_with('+');
+                if !is_concat_fragment && candidate.starts_with("ord ") {
+                    commands.push(candidate.to_owned());
                 }
                 i = end + 1;
                 continue;
@@ -73,69 +72,199 @@ fn extract_quoted_ord_commands(text: &str) -> Vec<String> {
     commands
 }
 
-/// Splits a shell-like command line into argv tokens, respecting single quotes
-/// and substituting synthetic values for `<placeholder>` tokens.
+/// Replaces Rust format expressions (`{}`, `{ident}`, `{ident:...}`) in a
+/// command template with synthetic values while unescaping `{{` and `}}`.
+fn substitute_format_expressions(command: &str) -> String {
+    let mut out = String::with_capacity(command.len());
+    let chars: Vec<char> = command.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '{' => {
+                if i + 1 < chars.len() && chars[i + 1] == '{' {
+                    out.push('{');
+                    i += 2;
+                    continue;
+                }
+                let mut end = i + 1;
+                while end < chars.len() && chars[end] != '}' {
+                    end += 1;
+                }
+                if end < chars.len() {
+                    let expr: String = chars[i + 1..end].iter().collect();
+                    out.push_str(substitute_format_expr(&expr));
+                    i = end + 1;
+                    continue;
+                }
+                out.push('{');
+                i += 1;
+            }
+            '}' => {
+                if i + 1 < chars.len() && chars[i + 1] == '}' {
+                    out.push('}');
+                    i += 2;
+                    continue;
+                }
+                out.push('}');
+                i += 1;
+            }
+            other => {
+                out.push(other);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn substitute_format_expr(expr: &str) -> &'static str {
+    let name = expr.split(':').next().unwrap_or("").trim();
+    if name.contains("path")
+        || name.contains("file")
+        || name.contains("escaped")
+        || name.contains("quoted")
+    {
+        "file.txt"
+    } else if name.contains("prefix")
+        || name.contains("short")
+        || name.contains("rev")
+        || name.contains("change")
+    {
+        "abcd1234"
+    } else if name.contains("side") {
+        "ours"
+    } else {
+        "value"
+    }
+}
+
+/// Splits a shell-like command line into argv tokens, respecting single and
+/// double quotes and substituting synthetic values for format expressions and
+/// `<placeholder>` tokens.
 fn tokenize_and_fill_placeholders(command: &str) -> Vec<String> {
+    let expanded = substitute_format_expressions(command);
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut in_single_quote = false;
-    for ch in command.chars() {
+    let mut in_double_quote = false;
+    for ch in expanded.chars() {
         match ch {
-            '\'' => in_single_quote = !in_single_quote,
-            c if c.is_ascii_whitespace() && !in_single_quote => {
+            '\'' if !in_double_quote => in_single_quote = !in_single_quote,
+            '"' if !in_single_quote => in_double_quote = !in_double_quote,
+            c if c.is_ascii_whitespace() && !in_single_quote && !in_double_quote => {
                 if !current.is_empty() {
-                    tokens.push(substitute_placeholder(&current));
+                    if let Some(tok) = substitute_placeholder(&current) {
+                        tokens.push(tok);
+                    }
                     current.clear();
                 }
             }
             other => current.push(other),
         }
     }
-    if !current.is_empty() {
-        tokens.push(substitute_placeholder(&current));
+    if !current.is_empty()
+        && let Some(tok) = substitute_placeholder(&current)
+    {
+        tokens.push(tok);
     }
     tokens
 }
 
-fn substitute_placeholder(token: &str) -> String {
+fn substitute_placeholder(token: &str) -> Option<String> {
+    if token.starts_with('[') && token.ends_with(']') {
+        let inner = &token[1..token.len() - 1];
+        if inner.starts_with('-') {
+            // Optional flag choice like `[--global|--local]`: omit optional flag.
+            return None;
+        }
+    }
     if token.starts_with('<') && token.ends_with('>') {
-        match token {
-            "<path>" | "<PATH>" | "<file>" | "<dest>" => "file.txt".to_owned(),
-            "<dir>" => ".".to_owned(),
-            "<rev>" => "@-".to_owned(),
-            "<N>" => "1".to_owned(),
+        let inner = &token[1..token.len() - 1];
+        if inner.contains('|') {
+            let alts: Vec<&str> = inner
+                .split('|')
+                .map(str::trim)
+                .filter(|alt| !alt.is_empty() && *alt != "...")
+                .collect();
+            if alts.contains(&"list") {
+                return Some("list".to_owned());
+            }
+            if let Some(first) = alts.first() {
+                return Some((*first).to_owned());
+            }
+        }
+        let replacement = match token {
+            "<path>" | "<PATH>" | "<file>" | "<dest>" | "<DEST>" => "file.txt".to_owned(),
+            "<dir>" | "<DIR>" => ".".to_owned(),
+            "<rev>" | "<REV>" => "@-".to_owned(),
+            "<N>" | "<n>" => "1".to_owned(),
             "<prefix>" => "abcd1234".to_owned(),
             "<command>" => "true".to_owned(),
-            "<side>" => "ours".to_owned(),
+            "<side>" | "<SIDE>" => "ours".to_owned(),
             "<digest>" => "0".repeat(96),
             "<key-id>" => "0123456789abcdef".to_owned(),
             "<preset>" => "vimdiff".to_owned(),
-            "<message>" => "msg".to_owned(),
+            "<message>" | "<MESSAGE>" => "msg".to_owned(),
+            "<key>" | "<KEY>" => "user.name".to_owned(),
+            "<value>" | "<VALUE>" => "value".to_owned(),
             _ => "value".to_owned(),
+        };
+        return Some(replacement);
+    }
+    Some(token.to_owned())
+}
+
+/// Validates cross-argument requirements enforced outside clap (for example,
+/// `apply_resolution` in `crates/pqvcs-cli-mutate/src/commands/resolve.rs`).
+fn validate_parsed_command(label: &str, command: &str, cli: &Cli) -> Result<(), String> {
+    if let Command::Resolve(args) = &cli.command {
+        if args.mark_resolved && !args.all && args.paths.is_empty() {
+            return Err(format!(
+                "{label}: recovery hint command {command:?} uses --mark-resolved without a path or --all"
+            ));
         }
-    } else {
-        token.to_owned()
+        if args.take.is_some() && !args.all && args.paths.is_empty() {
+            return Err(format!(
+                "{label}: recovery hint command {command:?} uses --take without a path or --all"
+            ));
+        }
+        if args.all && !args.paths.is_empty() {
+            return Err(format!(
+                "{label}: recovery hint command {command:?} combines --all with explicit path arguments"
+            ));
+        }
+        if args.hunk.is_some() && args.paths.len() != 1 {
+            return Err(format!(
+                "{label}: recovery hint command {command:?} uses --hunk without exactly one path"
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn check_command_valid(label: &str, command: &str) -> Result<(), String> {
+    let argv = tokenize_and_fill_placeholders(command);
+    if argv.first().map(String::as_str) != Some("ord") {
+        return Err(format!(
+            "{label}: expected command starting with 'ord', got {argv:?}"
+        ));
+    }
+    let os_argv: Vec<std::ffi::OsString> = argv.iter().map(std::ffi::OsString::from).collect();
+    if argv == ["ord", "help", "--all"] || super::help_topic_text(&os_argv[1..]).is_some() {
+        return Ok(());
+    }
+    match Cli::try_parse_from(&argv) {
+        Ok(cli) => validate_parsed_command(label, command, &cli),
+        Err(err) if err.kind() == ClapErrorKind::DisplayHelp => Ok(()),
+        Err(err) => Err(format!(
+            "{label}: recovery hint command {command:?} (argv={argv:?}) failed clap parsing:\n{err}"
+        )),
     }
 }
 
 fn assert_command_parses(label: &str, command: &str) {
-    let argv = tokenize_and_fill_placeholders(command);
-    assert!(
-        argv.first().map(String::as_str) == Some("ord"),
-        "{label}: expected command starting with 'ord', got {argv:?}"
-    );
-    let os_argv: Vec<std::ffi::OsString> = argv.iter().map(std::ffi::OsString::from).collect();
-    if super::help_topic_text(&os_argv[1..]).is_some() {
-        return;
-    }
-    match Cli::try_parse_from(&argv) {
-        Ok(_) => {}
-        Err(err) if err.kind() == ClapErrorKind::DisplayHelp => {}
-        Err(err) => {
-            panic!(
-                "{label}: recovery hint command {command:?} (argv={argv:?}) failed clap parsing:\n{err}"
-            );
-        }
+    if let Err(msg) = check_command_valid(label, command) {
+        panic!("{msg}");
     }
 }
 

@@ -259,6 +259,8 @@ class CiScopeToolchainContractsMixin:
         self.assertIn("steps.rust_toolchain_win.outputs.toolchain_dir != '' || steps.rust_toolchain.outputs.toolchain_dir != ''", restore_step)
         self.assertIn("path: ${{ steps.rust_toolchain_win.outputs.toolchain_dir || steps.rust_toolchain.outputs.toolchain_dir }}", restore_step)
         self.assertIn("key: rust-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}", restore_step)
+        self.assertIn("inputs.extra_components != ''", restore_step)
+        self.assertIn("extra_components_key", restore_step)
 
         save_step = steps_by_name["Save pinned Rust toolchain cache"]
         self.assertIn("steps.rust_toolchain_win.outputs.toolchain_dir != '' || steps.rust_toolchain.outputs.toolchain_dir != ''", save_step)
@@ -321,6 +323,7 @@ class CiScopeToolchainContractsMixin:
                         "doctest": "false",
                         "sign_action": "false",
                         "verify_proof_action": "false",
+                        "verify_provenance_action": "false",
                         "ord_tui": "false",
                         "ord_mcp": "false",
                         "vscode_extension": "false",

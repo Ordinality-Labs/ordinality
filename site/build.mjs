@@ -1,9 +1,23 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { gzipSync } from 'node:zlib';
-import { minifyCss, minifyJs } from './minify.mjs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { routeToPublicPath } from './assets_shim.mjs';
+import { buildLlmsFullTxt, buildLlmsTxt } from './build_llms.mjs';
+import { writeStandalonePrototypes } from './build_standalone.mjs';
+import {
+  packageWorkbenchIndex,
+  prerenderInitialWorkingCopy,
+  workbenchCoreCssFiles,
+  workbenchCoreJsFiles,
+  workbenchLazyChunks,
+  workbenchLazyCssChunks
+} from './build_workbench.mjs';
+import { minifyCss, minifyHtml, minifyJs } from './minify.mjs';
 
 const file = name => new URL(name, import.meta.url);
+const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const read = name => readFileSync(file(name), 'utf8');
 const origin = 'https://ordinality.dev';
 const repo = 'https://github.com/Ordinality-Labs/ordinality';
@@ -14,53 +28,104 @@ const walkthrough = '/workbench/';
 const navItems = [
   ['/how-it-works/', 'How it works'],
   ['/try/', 'Try it'],
+  ['/pricing/', 'Pricing'],
   ['/docs/', 'Docs'],
+  ['/status/', 'Status'],
   ['/workbench/', 'Workbench']
 ];
 const pages = [
   ['/', 'home', "Ordinality | Verifiable VCS for humans and coding agents",
     "See what you and your coding agent changed, undo a single task cleanly, and share a signed verifiable record of the work with any reviewer.",
     'website',
-    "Ordinality social card: verifiable version control for humans and coding agents."],
+    "Ordinality social card: verifiable version control for humans and coding agents.",
+    true],
   ['/how-it-works/', 'workflow', "How Ordinality works | From snapshot to signed history",
     "Follow a dashboard update through signed saves, an agent run and a selective undo. See how a reviewer checks a change from a single file.",
     'article',
-    "How Ordinality works: trace signed snapshots, coding agent runs, selective undo, and proof verification."],
+    "How Ordinality works: trace signed snapshots, coding agent runs, selective undo, and proof verification.",
+    true],
   ['/try/', 'try', "Try Ordinality | Prebuilt binaries, installers, container",
     "Install Ordinality 0.1.0 preview on macOS, Linux, or Windows via prebuilt binaries, installer scripts, the GHCR container, or Cargo source.",
     'article',
-    "Try Ordinality 0.1.0 early developer preview on macOS, Linux, and Windows."],
+    "Try Ordinality 0.1.0 early developer preview on macOS, Linux, and Windows.",
+    true],
+  ['/pricing/', 'pricing', "Pricing | Ordinality self-hosted licensing",
+    "Compare Ordinality Community (Apache-2.0), 30-day Pilot trials, self-serve Team ($49/seat/mo annual), and Enterprise offline licensing.",
+    'article',
+    "Ordinality pricing: Community, 30-day Pilot, self-serve Team, and Enterprise offline appliance tiers.",
+    true],
+  ['/portal/', 'portal', "License portal | Ordinality",
+    "Authenticate as an Ordinality billing owner to manage Stripe renewals and seat updates and download ML-DSA-87 signed offline license.txt artifacts.",
+    'article',
+    "Ordinality license portal: manage Stripe renewals, seat updates, and ML-DSA-87 offline license downloads.",
+    true],
   ['/docs/', 'docs', "Ordinality docs | Guides, Git colocation, and proof tools",
     "Browse repository docs, built-in browser walkthrough, Git colocation and proof guides, ord-tui, editors/vscode, and draft format specs.",
     'article',
-    "Ordinality documentation covering guides, Git colocation, verifiable proofs, and developer tools."],
+    "Ordinality documentation covering guides, Git colocation, verifiable proofs, and developer tools.",
+    true],
   ['/status/', 'status', "Project status | Ordinality",
     "Ordinality 0.1.0 early developer preview status for macOS, Linux, and Windows: Git colocation, ord-tui, VS Code, and draft format limits.",
     'article',
-    "Ordinality 0.1.0 project status for macOS, Linux, Windows, and draft format preview boundaries."]
+    "Ordinality 0.1.0 project status for macOS, Linux, Windows, and draft format preview boundaries.",
+    true]
+];
+const repoDocEntries = [
+  ['Repository documentation index', `${docs}/index.md`, 'Repository documentation covering tutorials, CLI reference, Git colocation, proofs, and draft file formats.'],
+  ['Five-minute onboarding tutorial', `${docs}/guides/tutorial.md`, 'Step-by-step guide to initializing a repository and recording signed changes.'],
+  ['Five-minute proof demo', `${docs}/guides/five-minute-demo.md`, 'End-to-end demonstration of creating and verifying portable .ocp proof bundles offline.'],
+  ['CLI command reference', `${docs}/reference/cli-commands.md`, 'Reference for ord commands, flags, and ordinality.cli.v1 JSON envelopes.'],
+  ['Local CLI guide', `${docs}/m2/README.md`, 'Local history, agent runs, and selective undo guide.'],
+  ['Git colocation guide', `${docs}/m3/README.md`, 'Using ord init beside .git with ord git sync and ord git mapping.'],
+  ['Core format specification (DRAFT)', `${docs}/format-spec/README.md`, 'Unfrozen draft file format specification.'],
+  ['Interactive browser walkthrough', `${origin}${walkthrough}`, 'Zero-install client-side walkthrough built from docs/prototypes/.'],
+  ['GitHub repository', repo, 'Source code, releases, ord-tui sidecar, and editors/vscode extension.']
 ];
 const layout = read('layout.html');
-const cliFixturesRaw = read('cli-fixtures.json');
-const cliFixtures = JSON.parse(cliFixturesRaw);
-const initFixture = cliFixtures.init;
-if (!initFixture || typeof initFixture !== 'object') {
-  throw new Error('site/cli-fixtures.json must define an "init" fixture');
+const tokensCss = read('../docs/prototypes/tokens.css');
+const controlStatesCss = read('../docs/prototypes/control-states.css');
+const siteCss = `${read('site.css')}\n${read('site-sandbox.css')}\n${read('site-portal.css')}`;
+const siteCssInlined = siteCss.replace(/@import\s+["']\.\/control-states\.css["'];\s*/g, '');
+const inlineStyles = `<style>${minifyCss(`${tokensCss}\n${controlStatesCss}\n${siteCssInlined}`)}</style>`;
+const inlineCss = inlineStyles.slice('<style>'.length, -'</style>'.length);
+const inlineScriptMatch = layout.match(/<script>([\s\S]*?)<\/script>/);
+const cspHashes = {
+  styleHash: `'sha256-${createHash('sha256').update(inlineCss).digest('base64')}'`,
+  ...(inlineScriptMatch
+    ? { scriptHash: `'sha256-${createHash('sha256').update(inlineScriptMatch[1]).digest('base64')}'` }
+    : {})
+};
+const tryFixtures = JSON.parse(read('try-fixtures.generated.json'));
+const initFixture = tryFixtures.init;
+if (!initFixture || !initFixture.json) {
+  throw new Error('site/try-fixtures.generated.json is missing the required init JSON fixture.');
 }
 function expandDocsLinks(html) {
-  if (docsIsRepoBlob) return html.replaceAll('{{docs}}', docs);
+  if (docsIsRepoBlob) {
+    return html.replace(/\{\{docs\}\}\/([^\s"'<>]*)/g, (_, relPath) => {
+      const [, pathPart, suffix] = relPath.match(/^([^#?]*)(.*)$/);
+      if (!pathPart || pathPart === 'index.md') return `${docs}/README.md${suffix}`;
+      return `${docs}/${relPath}`;
+    }).replaceAll('{{docs}}', docs);
+  }
   return html.replace(/\{\{docs\}\}\/([^\s"'<>]*)/g, (_, relPath) => {
-    if (!relPath || relPath === 'index.md') return `${docs}/`;
-    if (relPath.endsWith('/README.md')) return `${docs}/${relPath.slice(0, -'README.md'.length)}index.html`;
-    if (relPath.endsWith('.md')) return `${docs}/${relPath.slice(0, -3)}.html`;
+    const [, pathPart, suffix] = relPath.match(/^([^#?]*)(.*)$/);
+    if (!pathPart || pathPart === 'index.md' || pathPart === 'README.md') return `${docs}/${suffix}`;
+    if (pathPart.endsWith('/README.md')) return `${docs}/${pathPart.slice(0, -'README.md'.length)}index.html${suffix}`;
+    if (pathPart.endsWith('.md')) return `${docs}/${pathPart.slice(0, -3)}.html${suffix}`;
     return `${docs}/${relPath}`;
   }).replaceAll('{{docs}}', docs);
 }
-const escapeHtmlText = text =>
-  String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-const tryInitOk = initFixture.json?.ok ? 'ok: true' : 'ok: false';
-const tryInitJson = JSON.stringify(initFixture.json, null, 2);
-const blobs = {};
-const routes = {};
+const escapeHtmlText = value => String(value)
+  .replaceAll('&', '&amp;')
+  .replaceAll('<', '&lt;')
+  .replaceAll('>', '&gt;');
+const tryInitStatusHtml = escapeHtmlText(initFixture.status);
+const tryInitDiffHtml = escapeHtmlText(initFixture.diff);
+const tryInitJsonPillHtml = escapeHtmlText(initFixture.json_pill || 'ok: true');
+const tryInitJsonHtml = escapeHtmlText(JSON.stringify(initFixture.json, null, 2));
+const manifest = {};
+const publicFiles = new Map();
 const assetUrls = new Map();
 const workbenchAssetUrls = new Map();
 
@@ -134,49 +199,72 @@ function renderJsonLd(graph) {
   return `  <script type="application/ld+json">${payload}</script>\n`;
 }
 
+const homeDescription = pages[0][3];
+
+function canonicalOrganizationNode() {
+  return {
+    '@type': 'Organization',
+    '@id': `${origin}/#organization`,
+    name: 'Ordinality Labs',
+    url: `${origin}/`,
+    logo: {
+      '@type': 'ImageObject',
+      url: `${origin}/assets/ordinality-logo.png`,
+      width: 512,
+      height: 512
+    },
+    sameAs: [repo]
+  };
+}
+
+function canonicalWebsiteNode(description = homeDescription) {
+  return {
+    '@type': 'WebSite',
+    '@id': `${origin}/#website`,
+    url: `${origin}/`,
+    name: 'Ordinality',
+    description,
+    publisher: { '@id': `${origin}/#organization` },
+    inLanguage: 'en'
+  };
+}
+
+function canonicalSoftwareNode() {
+  return {
+    '@type': ['SoftwareApplication', 'SoftwareSourceCode'],
+    '@id': `${origin}/#software`,
+    name: 'Ordinality',
+    applicationCategory: 'DeveloperApplication',
+    operatingSystem: 'macOS, Linux, Windows',
+    softwareVersion: '0.1.0',
+    url: `${origin}/`,
+    downloadUrl: `${repo}/releases`,
+    codeRepository: repo,
+    license: `${repo}/blob/main/LICENSE`,
+    description: 'Local-first 0.1.0 early developer preview version control for humans and coding agents with signed history, selective undo, Git colocation, and offline proof verification.',
+    author: { '@id': `${origin}/#organization` },
+    publisher: { '@id': `${origin}/#organization` },
+    offers: {
+      '@type': 'Offer',
+      price: '0',
+      priceCurrency: 'USD'
+    }
+  };
+}
+
+function canonicalSiteEntities(websiteDescription = homeDescription) {
+  return [
+    canonicalOrganizationNode(),
+    canonicalWebsiteNode(websiteDescription),
+    canonicalSoftwareNode()
+  ];
+}
+
 function buildRouteJsonLd(path, title, description, mainHtml) {
   if (path === '/404.html') return '';
   const url = `${origin}${path}`;
   if (path === '/') {
-    return renderJsonLd([
-      {
-        '@type': 'Organization',
-        '@id': `${origin}/#organization`,
-        name: 'Ordinality Labs',
-        url: `${origin}/`,
-        logo: `${origin}/assets/ordinality-icon.svg`,
-        sameAs: [repo]
-      },
-      {
-        '@type': 'WebSite',
-        '@id': `${origin}/#website`,
-        url: `${origin}/`,
-        name: 'Ordinality',
-        description,
-        publisher: { '@id': `${origin}/#organization` },
-        inLanguage: 'en'
-      },
-      {
-        '@type': 'SoftwareApplication',
-        '@id': `${origin}/#software`,
-        name: 'Ordinality',
-        applicationCategory: 'DeveloperApplication',
-        operatingSystem: 'macOS, Linux, Windows',
-        softwareVersion: '0.1.0',
-        url: `${origin}/`,
-        downloadUrl: `${repo}/releases`,
-        codeRepository: repo,
-        license: `${repo}/blob/main/LICENSE`,
-        description: 'Local-first 0.1.0 early developer preview version control for humans and coding agents with signed history, selective undo, Git colocation, and offline proof verification.',
-        author: { '@id': `${origin}/#organization` },
-        publisher: { '@id': `${origin}/#organization` },
-        offers: {
-          '@type': 'Offer',
-          price: '0',
-          priceCurrency: 'USD'
-        }
-      }
-    ]);
+    return renderJsonLd(canonicalSiteEntities(description));
   }
   if (path === '/how-it-works/') {
     return renderJsonLd([
@@ -258,6 +346,7 @@ function buildRouteJsonLd(path, title, description, mainHtml) {
   }
   if (path === '/docs/') {
     return renderJsonLd([
+      ...canonicalSiteEntities(),
       {
         '@type': 'TechArticle',
         '@id': `${url}#article`,
@@ -282,6 +371,39 @@ function buildRouteJsonLd(path, title, description, mainHtml) {
       breadcrumb('Docs', url)
     ]);
   }
+  if (path === '/pricing/') {
+    return renderJsonLd([
+      {
+        '@type': 'OfferCatalog',
+        '@id': `${url}#catalog`,
+        name: title,
+        description,
+        url,
+        itemListElement: [
+          { '@type': 'Offer', name: 'Community', price: '0', priceCurrency: 'USD', url: `${origin}/try/` },
+          { '@type': 'Offer', name: 'Pilot (30-day evaluation)', price: '0', priceCurrency: 'USD', url: `${url}#pilot-trial` },
+          { '@type': 'Offer', name: 'Team (per seat / month, billed annually)', price: '49', priceCurrency: 'USD', url: `${url}#pricing-configurator` },
+          { '@type': 'Offer', name: 'Enterprise (per seat / month, custom annual)', price: '99', priceCurrency: 'USD', url: 'mailto:enterprise@ordinality.dev' }
+        ]
+      },
+      breadcrumb('Pricing', url)
+    ]);
+  }
+  if (path === '/portal/') {
+    return renderJsonLd([
+      ...canonicalSiteEntities(),
+      {
+        '@type': 'WebPage',
+        '@id': `${url}#webpage`,
+        name: title,
+        description,
+        url,
+        inLanguage: 'en',
+        isPartOf: { '@id': `${origin}/#website` }
+      },
+      breadcrumb('License portal', url)
+    ]);
+  }
   if (path === '/status/') {
     return renderJsonLd([
       {
@@ -302,6 +424,7 @@ function buildRouteJsonLd(path, title, description, mainHtml) {
 function buildWorkbenchJsonLd() {
   const url = `${origin}/workbench/`;
   return renderJsonLd([
+    ...canonicalSiteEntities(),
     {
       '@type': 'WebApplication',
       '@id': `${url}#app`,
@@ -311,6 +434,11 @@ function buildWorkbenchJsonLd() {
       operatingSystem: 'Any (Web Browser)',
       browserRequirements: 'Requires JavaScript',
       isAccessibleForFree: true,
+      offers: {
+        '@type': 'Offer',
+        price: '0',
+        priceCurrency: 'USD'
+      },
       description: 'Interactive 12-view client-side Ordinality workbench backed by local static fixtures modeled on ord CLI output, with no daemon or server required.',
       publisher: { '@id': `${origin}/#organization` },
       isPartOf: { '@id': `${origin}/#website` },
@@ -320,21 +448,20 @@ function buildWorkbenchJsonLd() {
   ]);
 }
 
-function storeBlob(content) {
-  const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
-  const hash = createHash('sha256').update(buf).digest('hex').slice(0, 16);
-  if (!Object.hasOwn(blobs, hash)) {
-    const gz = gzipSync(buf, { level: 9 });
-    blobs[hash] = [gz.toString('base64'), gz.byteLength];
-  }
-  return { hash, length: buf.byteLength };
+function renderNav(activePath) {
+  return navItems.map(([href, label]) =>
+    `<li><a href="${href}"${activePath === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
+}
+function renderMasthead(activePath) {
+  const match = layout.match(/<header class="masthead sticky">[\s\S]*?<\/header>/);
+  if (!match) throw new Error('Missing canonical <header class="masthead sticky"> in site/layout.html');
+  return match[0]
+    .replaceAll('{{nav}}', renderNav(activePath))
+    .replaceAll('{{repo}}', repo);
 }
 
-function add(path, type, content, immutable = false) {
-  const mime = typeof content === 'string' ? `${type}; charset=utf-8` : type;
-  const { hash, length } = storeBlob(content);
-  routes[path] = [mime, hash, length, immutable ? 1 : 0];
-  return { mime, hash, length };
+function hashBuffer(buf) {
+  return createHash('sha256').update(buf).digest('hex').slice(0, 16);
 }
 
 function fingerprintPath(path, hash) {
@@ -342,28 +469,55 @@ function fingerprintPath(path, hash) {
   return `${path.slice(0, dot)}.${hash}${path.slice(dot)}`;
 }
 
-function addStatic(path, type, content, urlMap) {
-  const mime = typeof content === 'string' ? `${type}; charset=utf-8` : type;
-  const { hash, length } = storeBlob(content);
+function addText(path, type, content, immutable = false) {
+  const mime = `${type}; charset=utf-8`;
+  const processed =
+    type === 'text/css'
+      ? minifyCss(content)
+      : type === 'text/html'
+        ? minifyHtml(content)
+        : content;
+  const buf = Buffer.from(processed, 'utf8');
+  const hash = hashBuffer(buf);
+  manifest[path] = [mime, buf.byteLength, hash, immutable ? 1 : 0];
+  publicFiles.set(path, buf);
+  return { mime, hash, length: buf.byteLength };
+}
+
+function addStaticText(path, type, content, urlMap) {
+  const mime = `${type}; charset=utf-8`;
+  const processed = type === 'text/css' ? minifyCss(content) : content;
+  const buf = Buffer.from(processed, 'utf8');
+  const hash = hashBuffer(buf);
   const fingerprinted = fingerprintPath(path, hash);
-  routes[fingerprinted] = [mime, hash, length, 1];
-  routes[path] = [mime, hash, length, 0];
+  manifest[fingerprinted] = [mime, buf.byteLength, hash, 1];
+  publicFiles.set(fingerprinted, buf);
   urlMap.set(path, fingerprinted);
   return fingerprinted;
 }
 
-addStatic('/assets/tokens.css', 'text/css', read('../docs/prototypes/tokens.css'), assetUrls);
-addStatic('/assets/control-states.css', 'text/css', read('../docs/prototypes/control-states.css'), assetUrls);
-addStatic('/assets/site.css', 'text/css', read('site.css'), assetUrls);
-const siteJsSource = read('site.js');
-const fixturePlaceholder = '/*__CLI_FIXTURES__*/ {}';
-if (!siteJsSource.includes(fixturePlaceholder)) {
-  throw new Error('site/site.js missing /*__CLI_FIXTURES__*/ {} placeholder');
+function addStaticBinary(path, type, content, urlMap) {
+  const hash = hashBuffer(content);
+  const fingerprinted = fingerprintPath(path, hash);
+  manifest[fingerprinted] = [type, content.byteLength, hash, 1];
+  publicFiles.set(fingerprinted, content);
+  urlMap.set(path, fingerprinted);
+  return fingerprinted;
 }
-const siteJsBundled = siteJsSource.replace(fixturePlaceholder, JSON.stringify(cliFixtures));
-addStatic('/assets/site.js', 'text/javascript', siteJsBundled, assetUrls);
-addStatic('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'), assetUrls);
-addStatic('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')), assetUrls);
+
+addStaticText('/assets/tokens.css', 'text/css', tokensCss, assetUrls);
+addStaticText('/assets/control-states.css', 'text/css', controlStatesCss, assetUrls);
+addStaticText('/assets/site.css', 'text/css', siteCss, assetUrls);
+const siteJsSource = `${read('site.js')}\n${read('site-pages.js')}`;
+const fixturesMarker = '/*__TRY_CLI_FIXTURES__*/ {}';
+if (!siteJsSource.includes(fixturesMarker)) {
+  throw new Error('site/site.js is missing the /*__TRY_CLI_FIXTURES__*/ {} placeholder.');
+}
+const siteJsBundled = siteJsSource.replace(fixturesMarker, () => JSON.stringify(tryFixtures));
+addStaticText('/assets/site.js', 'text/javascript', minifyJs(siteJsBundled, 'site.js'), assetUrls);
+addStaticText('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'), assetUrls);
+addStaticBinary('/assets/ordinality-logo.png', 'image/png', readFileSync(file('ordinality-logo.png')), assetUrls);
+addStaticBinary('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')), assetUrls);
 
 function rewriteAssetRefs(html) {
   let out = html;
@@ -372,10 +526,37 @@ function rewriteAssetRefs(html) {
   }
   return out;
 }
-
-function renderPage(path, id, title, description, ogType = '', ogImageAlt = '') {
-  const nav = navItems.map(([href, label]) =>
-    `<li><a href="${href}"${path === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
+function formatUtcDate(ms) {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+function lastModDate(relPaths) {
+  const existing = relPaths.filter(rel => existsSync(new URL(rel, `file://${repoRoot}`)));
+  const candidates = existing.length > 0 ? existing : relPaths;
+  try {
+    const raw = execFileSync(
+      'git',
+      ['log', '-1', '--format=%ct', '--', ...candidates],
+      { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+    ).trim();
+    if (/^\d+$/.test(raw)) {
+      return formatUtcDate(Number(raw) * 1000);
+    }
+  } catch {
+    // Fall through to SOURCE_DATE_EPOCH or source file mtime when Git history is unavailable.
+  }
+  const sourceDateEpoch = process.env.SOURCE_DATE_EPOCH?.trim();
+  if (sourceDateEpoch && /^\d+$/.test(sourceDateEpoch)) {
+    return formatUtcDate(Number(sourceDateEpoch) * 1000);
+  }
+  let latestMs = 0;
+  for (const rel of existing) {
+    const mtimeMs = statSync(new URL(rel, `file://${repoRoot}`)).mtimeMs;
+    if (mtimeMs > latestMs) latestMs = mtimeMs;
+  }
+  return formatUtcDate(latestMs || Date.now());
+}
+function renderPage(path, id, title, description, ogType = '', ogImageAlt = '', interactive = false) {
+  const nav = renderNav(path);
   const bodyClass = id === '404' ? 'not-found' : id;
   const escapedTitle = escapeHtmlAttr(title);
   const escapedDescription = escapeHtmlAttr(description);
@@ -407,12 +588,13 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '') 
     .replaceAll('{{walkthrough}}', walkthrough);
   if (id === 'try') {
     mainHtml = mainHtml
-      .replaceAll('{{try_init_status}}', escapeHtmlText(initFixture.status))
-      .replaceAll('{{try_init_diff}}', escapeHtmlText(initFixture.diff))
-      .replaceAll('{{try_init_ok}}', escapeHtmlText(tryInitOk))
-      .replaceAll('{{try_init_json}}', escapeHtmlText(tryInitJson));
+      .replaceAll('{{try_init_status}}', () => tryInitStatusHtml)
+      .replaceAll('{{try_init_diff}}', () => tryInitDiffHtml)
+      .replaceAll('{{try_init_json_pill}}', () => tryInitJsonPillHtml)
+      .replaceAll('{{try_init_json}}', () => tryInitJsonHtml);
   }
   const jsonld = buildRouteJsonLd(path, title, description, mainHtml);
+  const scripts = interactive ? '\n  <script defer src="/assets/site.js"></script>' : '';
   const parts = {
     id: bodyClass,
     nav,
@@ -424,25 +606,28 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '') 
     docs,
     walkthrough,
     seoHead,
+    styles: inlineStyles,
+    scripts,
     jsonld,
     main: mainHtml
   };
   return rewriteAssetRefs(layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]));
 }
-for (const [path, id, title, description, ogType, ogImageAlt] of pages) {
-  add(path, 'text/html', renderPage(path, id, title, description, ogType, ogImageAlt));
+const renderedPages = [];
+for (const [path, id, title, description, ogType, ogImageAlt, interactive] of pages) {
+  const html = renderPage(path, id, title, description, ogType, ogImageAlt, interactive);
+  addText(path, 'text/html', html);
+  renderedPages.push({ path, id, title, description, html });
 }
-add('/404.html', 'text/html', renderPage(
+addText('/404.html', 'text/html', renderPage(
   '/404.html',
   '404',
   'Page not found | Ordinality',
   'The requested page could not be found on ordinality.dev.'
 ));
-add('/robots.txt', 'text/plain', `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`);
-add('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${[...pages.map(([path]) => path), '/workbench/'].map(path => `  <url><loc>${origin}${path}</loc></url>`).join('\n')}
-</urlset>`);
+addText('/robots.txt', 'text/plain', `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`);
+addText('/llms.txt', 'text/plain', buildLlmsTxt({ origin, pages, repoDocEntries }));
+addText('/llms-full.txt', 'text/plain', buildLlmsFullTxt({ origin, repo, docs, walkthrough, pages, renderedPages }));
 
 // Bundle runtime /workbench/ core CSS, deferred core JS, and lazy view/fixture chunks
 // with content-hashed immutable URLs. Legacy standalone prototype HTML files
@@ -451,87 +636,37 @@ ${[...pages.map(([path]) => path), '/workbench/'].map(path => `  <url><loc>${ori
 const protoDir = new URL('../docs/prototypes/', import.meta.url);
 const readProto = name => readFileSync(new URL(name, protoDir), 'utf8');
 
-const workbenchCoreCssFiles = [
-  'tokens.css',
-  'styles.css',
-  'workbench-views.css',
-  'workbench-layout.css',
-  'walkthrough-chrome.css',
-  'pr-workbench.css',
-  'workbench-controls.css',
-  'workbench-extensions.css',
-  'workbench-agent-rehearsal.css',
-  'interactive-readouts.css'
-];
-
-const workbenchCoreJsFiles = [
-  'cli-envelope.js',
-  'ord-cli-builders.js',
-  'live-announcer.js',
-  'focus-manager.js',
-  'aria-state.js',
-  'keyboard-widgets.js',
-  'command-router.js',
-  'home-fixtures.js',
-  'hunk-patch-engine.js',
-  'hunk-selection.js',
-  'workbench-branches-history.js',
-  'workbench-controls.js',
-  'home-workbench.js',
-  'fixtures.js',
-  'repo-fixtures.js',
-  'shell-bus.js',
-  'shell-state-cache.js',
-  'resolver-receipt.js',
-  'action-log-controls.js',
-  'app.js',
-  'workbench-extensions.js'
-];
-
-const workbenchLazyChunks = {
-  'pr-workbench': [
-    'pr-fixtures.js',
-    'pr-workbench-comments.js',
-    'pr-workbench-cli.js',
-    'pr-workbench.js'
-  ],
-  'view-agent-ops': [
-    'view-agent-controls.js',
-    'view-agent-ops.js'
-  ],
-  'view-trust-hosted': [
-    'view-trust-hosted-controls.js',
-    'view-trust-hosted.js'
-  ],
-  'cli-drawer': [
-    'cli-drawer.js'
-  ],
-  'workbench-controls-cmds': [
-    'repo-doctor.js',
-    'workbench-controls-cmds.js'
-  ],
-  'repo-fixtures-auth-v2': [
-    'repo-fixtures-auth-v2.js'
-  ],
-  'repo-fixtures-core-sdk': [
-    'repo-fixtures-core-sdk.js'
-  ]
-};
-if (existsSync(protoDir)) {
-  const coreCssRaw = workbenchCoreCssFiles
-    .map(name => readProto(name).replaceAll('@import "./tokens.css";', ''))
-    .join('\n');
-  const coreCssUrl = addStatic(
+if (existsSync(new URL('index.html', protoDir))) {
+  const coreCssRaw = [
+    ...workbenchCoreCssFiles.map(name =>
+      readProto(name).replaceAll('@import "./tokens.css";', '').replaceAll('@import "./control-states.css";', '')
+    ),
+    read('workbench-masthead.css')
+  ].join('\n');
+  const coreCssUrl = addStaticText(
     '/workbench/workbench-core.css',
     'text/css',
-    minifyCss(coreCssRaw),
+    coreCssRaw,
     workbenchAssetUrls
   );
+
+  const styleUrlMap = {};
+  for (const [styleName, files] of Object.entries(workbenchLazyCssChunks)) {
+    const styleRaw = files
+      .map(name => readProto(name).replaceAll('@import "./tokens.css";', '').replaceAll('@import "./control-states.css";', ''))
+      .join('\n');
+    styleUrlMap[styleName] = addStaticText(
+      `/workbench/chunks/${styleName}.css`,
+      'text/css',
+      styleRaw,
+      workbenchAssetUrls
+    );
+  }
 
   const chunkUrlMap = {};
   for (const [chunkName, files] of Object.entries(workbenchLazyChunks)) {
     const chunkRaw = files.map(name => `${readProto(name)}\n;`).join('\n');
-    chunkUrlMap[chunkName] = addStatic(
+    chunkUrlMap[chunkName] = addStaticText(
       `/workbench/chunks/${chunkName}.js`,
       'text/javascript',
       minifyJs(chunkRaw, `chunks/${chunkName}.js`),
@@ -539,11 +674,11 @@ if (existsSync(protoDir)) {
     );
   }
 
-  const chunkLoaderSnippet = `(function(global){'use strict';var CHUNKS=${JSON.stringify(chunkUrlMap)};var inflight=Object.create(null);var loaded=Object.create(null);function loadChunk(name){if(loaded[name])return Promise.resolve();if(inflight[name])return inflight[name];var url=CHUNKS[name];if(!url)return Promise.resolve();inflight[name]=new Promise(function(resolve,reject){var s=document.createElement('script');s.src=url;s.async=true;s.onload=function(){loaded[name]=true;resolve();};s.onerror=function(){delete inflight[name];reject(new Error('Failed to load workbench chunk: '+name));};document.head.appendChild(s);});return inflight[name];}global.OrdWorkbenchLoader={chunks:CHUNKS,loadChunk:loadChunk,isLoaded:function(name){return Boolean(loaded[name]);}};})(window);\n`;
+  const chunkLoaderSnippet = `(function(global){'use strict';var CHUNKS=${JSON.stringify(chunkUrlMap)};var STYLES=${JSON.stringify(styleUrlMap)};var inflight=Object.create(null);var loaded=Object.create(null);var styleInflight=Object.create(null);var styleLoaded=Object.create(null);function loadChunk(name){if(loaded[name])return Promise.resolve();if(inflight[name])return inflight[name];var url=CHUNKS[name];if(!url)return Promise.resolve();inflight[name]=new Promise(function(resolve,reject){var s=document.createElement('script');s.src=url;s.async=true;s.onload=function(){loaded[name]=true;resolve();};s.onerror=function(){delete inflight[name];reject(new Error('Failed to load workbench chunk: '+name));};document.head.appendChild(s);});return inflight[name];}function loadStyle(name){if(styleLoaded[name])return Promise.resolve();if(styleInflight[name])return styleInflight[name];var url=STYLES[name];if(!url)return Promise.resolve();styleInflight[name]=new Promise(function(resolve,reject){var l=document.createElement('link');l.rel='stylesheet';l.href=url;l.onload=function(){styleLoaded[name]=true;resolve();};l.onerror=function(){delete styleInflight[name];reject(new Error('Failed to load workbench style: '+name));};document.head.appendChild(l);});return styleInflight[name];}global.OrdWorkbenchLoader={chunks:CHUNKS,styles:STYLES,loadChunk:loadChunk,loadStyle:loadStyle,isLoaded:function(name){return Boolean(loaded[name]);},isStyleLoaded:function(name){return Boolean(styleLoaded[name]);}};})(window);\n`;
 
   const coreJsRaw =
     chunkLoaderSnippet + workbenchCoreJsFiles.map(name => `${readProto(name)}\n;`).join('\n');
-  const coreJsUrl = addStatic(
+  const coreJsUrl = addStaticText(
     '/workbench/workbench-core.js',
     'text/javascript',
     minifyJs(coreJsRaw, 'workbench-core.js'),
@@ -551,67 +686,71 @@ if (existsSync(protoDir)) {
   );
 
   const rawIndexHtml = readProto('index.html');
-  const stylesheetRe = /\s*<link\s+rel="stylesheet"\s+href="\.\/[^"]+\.css"\s*>/g;
-  const scriptRe = /\s*<script\s+src="\.\/[^"]+\.js"><\/script>/g;
-  let coreCssInserted = false;
-  let coreJsInserted = false;
-
-  const workbenchTitle = 'Ordinality Workbench | Interactive browser walkthrough';
-  const workbenchDescription =
-    'Explore Ordinality in your browser: inspect working-copy changes, review signed agent runs, try selective undo, and verify proofs in an interactive walkthrough.';
-  const workbenchHead = [
-    `<title>${workbenchTitle}</title>`,
-    `  <meta name="description" content="${workbenchDescription}">`,
-    '  <meta name="theme-color" content="#F8FAFC">',
-    `  <link rel="canonical" href="${origin}/workbench/">`,
-    '  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">',
-    '  <meta property="og:type" content="website">',
-    '  <meta property="og:site_name" content="Ordinality">',
-    `  <meta property="og:url" content="${origin}/workbench/">`,
-    `  <meta property="og:title" content="${workbenchTitle}">`,
-    `  <meta property="og:description" content="${workbenchDescription}">`,
-    `  <meta property="og:image" content="${origin}/assets/social.jpg">`,
-    '  <meta property="og:image:width" content="1200">',
-    '  <meta property="og:image:height" content="630">',
-    '  <meta property="og:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">',
-    '  <meta name="twitter:card" content="summary_large_image">',
-    `  <meta name="twitter:title" content="${workbenchTitle}">`,
-    `  <meta name="twitter:description" content="${workbenchDescription}">`,
-    `  <meta name="twitter:image" content="${origin}/assets/social.jpg">`,
-    '  <meta name="twitter:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">'
-  ].join('\n');
-
-  const bundledHtml = rewriteAssetRefs(
-    rawIndexHtml
-      .replace(/<title>[^<]*<\/title>/, workbenchHead)
-      .replace('</head>', `${buildWorkbenchJsonLd()}</head>`)
-      .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
-      .replaceAll('href="TryIt.html"', 'href="/try/"')
-      .replace(stylesheetRe, () => {
-        if (coreCssInserted) return '';
-        coreCssInserted = true;
-        return `\n  <link rel="stylesheet" href="${coreCssUrl}">`;
-      })
-      .replace(scriptRe, () => {
-        if (coreJsInserted) return '';
-        coreJsInserted = true;
-        return `\n  <script src="${coreJsUrl}" defer></script>`;
-      })
-  );
-
-  if (!coreCssInserted || !coreJsInserted) {
-    throw new Error('Failed to rewrite workbench core stylesheet or script tags in docs/prototypes/index.html');
-  }
-  if (/href=["']index\.html(?:#[^"']*)?["']/.test(bundledHtml)) {
-    throw new Error('docs/prototypes/index.html contains non-canonical index.html workbench link(s); use hash routes instead.');
-  }
-  add('/workbench/', 'text/html', bundledHtml);
+  const ssrInit = prerenderInitialWorkingCopy({ readProto, escapeHtmlAttr, escapeHtmlText });
+  addText('/workbench/', 'text/html', packageWorkbenchIndex({
+    rawHtml: rawIndexHtml,
+    coreCssUrl,
+    coreJsUrl,
+    ssrInit,
+    origin,
+    renderMasthead,
+    buildWorkbenchJsonLd,
+    escapeHtmlAttr,
+    escapeHtmlText,
+    rewriteAssetRefs,
+    minifyHtml
+  }));
 }
 
-// The live Worker serves an explicit asset map, not the workspace directory.
-mkdirSync(file('dist/'), { recursive: true });
-writeFileSync(
-  file('dist/worker.mjs'),
-  `${read('handler.mjs')}\nconst data=${JSON.stringify({ blobs, routes })};\nexport const routes=Object.fromEntries(Object.entries(data.routes).map(([path,[type]])=>[path,type]));\nexport default createHandler(data);\n`
-);
-console.log('Packaged', Object.keys(routes).join(' '));
+const workbenchSourcePaths = [
+  'docs/prototypes/index.html',
+  ...workbenchCoreCssFiles.map(name => `docs/prototypes/${name}`),
+  ...Object.values(workbenchLazyCssChunks).flat().map(name => `docs/prototypes/${name}`),
+  ...workbenchCoreJsFiles.map(name => `docs/prototypes/${name}`),
+  ...Object.values(workbenchLazyChunks).flat().map(name => `docs/prototypes/${name}`)
+];
+const sitemapRoutes = [
+  ...pages.map(([path, id]) => [path, [`site/${id}.html`, 'site/layout.html']]),
+  ['/workbench/', workbenchSourcePaths]
+];
+addText('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${sitemapRoutes.map(([path, sources]) => `  <url><loc>${origin}${path}</loc><lastmod>${lastModDate(sources)}</lastmod></url>`).join('\n')}
+</urlset>`);
+
+// The live Worker serves an explicit route manifest backed by Cloudflare Workers Static Assets.
+if (process.env.ORD_SKIP_WORKER_WRITE !== '1') {
+  const distDir = fileURLToPath(file('dist/'));
+  const publicDir = resolve(distDir, 'public');
+  rmSync(publicDir, { recursive: true, force: true });
+  mkdirSync(publicDir, { recursive: true });
+  for (const [route, buf] of publicFiles) {
+    const outPath = resolve(publicDir, routeToPublicPath(route));
+    mkdirSync(dirname(outPath), { recursive: true });
+    writeFileSync(outPath, buf);
+  }
+  const assetRedirects = Object.fromEntries(assetUrls);
+  const handlerSource = minifyJs(read('handler.mjs'), 'handler.mjs', { isModule: true });
+  writeFileSync(
+    file('dist/worker.mjs'),
+    `${handlerSource}\nconst manifest=${JSON.stringify(manifest)};\nexport const cspHashes=${JSON.stringify(cspHashes)};\nexport const routes=Object.fromEntries(Object.entries(manifest).map(([path,[type]])=>[path,type]));\nexport const assetRedirects=${JSON.stringify(assetRedirects)};\nexport default createHandler(manifest, cspHashes, assetRedirects);\n`
+  );
+  console.log('Packaged', Object.keys(manifest).join(' '));
+}
+
+writeStandalonePrototypes({
+  read,
+  layout,
+  protoDir,
+  origin,
+  repo,
+  docs,
+  siteCssInlined,
+  siteJsBundled,
+  tryInitStatusHtml,
+  tryInitDiffHtml,
+  tryInitJsonPillHtml,
+  tryInitJsonHtml,
+  escapeHtmlAttr,
+  expandDocsLinks
+});

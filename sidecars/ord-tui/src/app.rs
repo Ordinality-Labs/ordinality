@@ -9,7 +9,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app_mouse::MouseState;
 use crate::client::OrdClient;
-use crate::keymap::Keymap;
+use crate::graph::GraphRow;
+use crate::keymap::{Action, Keymap};
 use crate::modal::ActiveModal;
 use crate::model::{
     AgentListData, AgentShowData, BlameData, DiffData, EvologData, FileListData, LogData,
@@ -20,6 +21,7 @@ use crate::model_remote::{
     PrChecksData, PrCommentsData, PrListData, PrReadinessData, PrStackStatusData, PrStatusData,
     PrViewData,
 };
+use crate::pane_search::PaneSearchState;
 use crate::theme::Theme;
 use crate::worker::{CancelSlot, RequestId, WorkerHandle};
 
@@ -204,6 +206,7 @@ pub struct App {
     pub tab_states: [TabLoadState; Tab::ALL.len()],
     pub tab_filters: [String; Tab::ALL.len()],
     pub filter_editing: bool,
+    pub pane_searches: [PaneSearchState; Tab::ALL.len()],
     pub viewport_height: Cell<u16>,
     pub(crate) mouse: MouseState,
     pub(crate) pending_clipboard: Option<String>,
@@ -213,7 +216,7 @@ pub struct App {
     pub status_scroll: u16,
 
     pub log: LogData,
-    pub log_graph_prefixes: Vec<String>,
+    pub log_graph_prefixes: Vec<GraphRow>,
     pub log_selected: usize,
     pub log_scroll: u16,
     pub log_revset: Option<String>,
@@ -358,6 +361,7 @@ impl App {
             tab_states: [TabLoadState::Unloaded; Tab::ALL.len()],
             tab_filters: std::array::from_fn(|_| String::new()),
             filter_editing: false,
+            pane_searches: std::array::from_fn(|_| PaneSearchState::default()),
             viewport_height: Cell::new(20),
             mouse: MouseState::new(),
             pending_clipboard: None,
@@ -580,6 +584,8 @@ impl App {
         self.active_tab = tab;
         self.focused_pane = PaneFocus::Left;
         self.filter_editing = false;
+        self.stop_pane_search_editing();
+        self.clear_cached_pane_scroll_bounds();
         self.ensure_tab_loaded(tab);
     }
 
@@ -619,11 +625,6 @@ impl App {
         self.refresh_tab(self.active_tab);
     }
 
-    /// Marks all tabs dirty and refreshes the currently active tab in the background.
-    pub fn refresh_all(&mut self) {
-        self.invalidate_and_refresh_active();
-    }
-
     /// Handles a single keyboard event.
     pub fn handle_key(&mut self, key: KeyEvent) {
         if key.modifiers.contains(KeyModifiers::CONTROL)
@@ -655,6 +656,28 @@ impl App {
         if self.filter_editing {
             self.handle_filter_key(key);
             return;
+        }
+
+        if self.pane_search_editing() {
+            self.handle_pane_search_key(key);
+            return;
+        }
+
+        if self.active_tab.is_split() && self.focused_pane == PaneFocus::Right {
+            if self.keymap.matches_action(key, Action::PaneSearch) {
+                self.start_pane_search();
+                return;
+            }
+            if self.has_active_pane_search() {
+                if self.keymap.matches_action(key, Action::SearchNext) {
+                    self.step_pane_search_next();
+                    return;
+                }
+                if self.keymap.matches_action(key, Action::SearchPrev) {
+                    self.step_pane_search_prev();
+                    return;
+                }
+            }
         }
 
         if let Some(action) = self.keymap.resolve(key, self.active_tab) {

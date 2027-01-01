@@ -329,8 +329,9 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
         )
 
         linux_build = extract_job_body(text, "linux_build")
-        self.assertIn("name: linux-ord-binary", linux_build)
-        self.assertIn("path: target/debug/ord", linux_build)
+        self.assertIn("uses: ./actions/batch-upload-artifacts", linux_build)
+        self.assertIn('"name": "linux-ord-binary"', linux_build)
+        self.assertIn('"paths": ["target/debug/ord"]', linux_build)
         self.assertIn("scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli", linux_build)
         self.assertIn("lookup-only: true", linux_build)
         self.assertIn("key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_replay_key.outputs.hash }}", linux_build)
@@ -560,18 +561,24 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
     def test_check_yml_wires_windows_and_macos_visual_tools(self) -> None:
         text = CHECK_YML.read_text(encoding="utf-8")
 
-        for build_job, artifact_name, bin_path in (
-            ("windows_build", "windows-ord-binary", "target/debug/ord.exe"),
-            ("windows_pr_core_build", "windows-ord-binary", "target/debug/ord.exe"),
-            ("macos_build", "macos-ord-binary", "target/debug/ord"),
-            ("macos_pr_core_build", "macos-ord-binary", "target/debug/ord"),
+        for build_job, artifact_name, bin_path, is_batch in (
+            ("windows_build", "windows-ord-binary", "target/debug/ord.exe", True),
+            ("windows_pr_core_build", "windows-ord-binary", "target/debug/ord.exe", False),
+            ("macos_build", "macos-ord-binary", "target/debug/ord", True),
+            ("macos_pr_core_build", "macos-ord-binary", "target/debug/ord", False),
         ):
             with self.subTest(builder=build_job):
                 builder_body = extract_job_body(text, build_job)
-                self.assertIn(f"name: {artifact_name}", builder_body)
-                self.assertIn(f"path: {bin_path}", builder_body)
-                self.assertIn("retention-days: 1", builder_body)
-                self.assertIn("if-no-files-found: error", builder_body)
+                if is_batch:
+                    self.assertIn("uses: ./actions/batch-upload-artifacts", builder_body)
+                    self.assertIn(f'"name": "{artifact_name}"', builder_body)
+                    self.assertIn(f'"paths": ["{bin_path}"]', builder_body)
+                    self.assertIn('"retentionDays": 1', builder_body)
+                else:
+                    self.assertIn(f"name: {artifact_name}", builder_body)
+                    self.assertIn(f"path: {bin_path}", builder_body)
+                    self.assertIn("retention-days: 1", builder_body)
+                    self.assertIn("if-no-files-found: error", builder_body)
 
         for linux_ui_job in ("linux_ord_tui", "linux_vscode_extension"):
             with self.subTest(job=linux_ui_job):
@@ -598,7 +605,7 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
                 self.assertIn("uses: ./actions/cargo-registry-cache", body)
                 self.assertIn("- name: Restore target cache", body)
                 self.assertIn(f"key: {cache_prefix}", body)
-                self.assertEqual(len(re.findall(rf"^\s{{12}}{re.escape(cache_prefix)}", body, flags=re.MULTILINE)), 6)
+                self.assertEqual(len(re.findall(rf"^\s{{12}}{re.escape(cache_prefix)}", body, flags=re.MULTILINE)), 8)
                 if cache_prefix == "rust-target-macosbuild-":
                     self.assertNotIn("rust-target-build-", body)
                 else:

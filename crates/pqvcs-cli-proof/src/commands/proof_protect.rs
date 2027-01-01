@@ -5,7 +5,6 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use clap::Args;
 use pqvcs_wire_proofs::change_proof::{
     self, missing_dependencies, MissingDependency, PCC_V2_MAX_BYTES,
 };
@@ -17,36 +16,27 @@ use crate::protected_compose::{compose_protected_v2, ProtectedComposeInput};
 use crate::CliError;
 
 /// Arguments of `ord proof protect`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct ProofProtectArgs {
     /// Verified canonical v1 proof produced by `ord proof create`.
     pub proof: PathBuf,
     /// Canonical witness evidence descriptor (`witnessevidence/v1`).
-    #[arg(long)]
     pub descriptor: PathBuf,
     /// Canonical witness/intake reconciliation state.
-    #[arg(long)]
     pub reconciliation: PathBuf,
     /// Explicit logical evaluation time in milliseconds.
-    #[arg(long)]
     pub evaluation_time: u64,
     /// Content-addressed evidence object root; repeat for disjoint roots.
-    #[arg(long = "object-root")]
     pub object_roots: Vec<PathBuf>,
     /// Explicit trusted signer public key file or directory (such as `.ord/signers`); repeatable.
-    #[arg(long = "trust-anchors", value_name = "PATH")]
     pub trust_anchors: Vec<PathBuf>,
     /// Optional read-only repository path whose `.ord/signers` directory supplies trust anchors.
-    #[arg(long = "repo", value_name = "PATH")]
     pub repo: Option<PathBuf>,
     /// Output path for the protected v2 proof; must not already exist.
-    #[arg(short = 'o', long, value_name = "PATH")]
     pub output: PathBuf,
     /// Pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`).
-    #[arg(long = "witness-trust-anchors", value_name = "PATH")]
     pub witness_trust_anchors: Option<PathBuf>,
     /// Compose non-strict protected evidence when policy permits it.
-    #[arg(long)]
     pub non_strict_witness: bool,
 }
 
@@ -161,6 +151,103 @@ pub fn protect(args: &ProofProtectArgs, ctx: &RunContext) -> Result<(), CliError
         ctx.print_human("protected proof written\n")?;
     }
     Ok(())
+}
+
+impl clap::Args for ProofProtectArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::path("proof")
+                .required(true)
+                .value_name("PROOF")
+                .help("Verified canonical v1 proof produced by `ord proof create`"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::path("descriptor")
+                .long("descriptor")
+                .required(true)
+                .value_name("DESCRIPTOR")
+                .help("Canonical witness evidence descriptor (`witnessevidence/v1`)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::path("reconciliation")
+                .long("reconciliation")
+                .required(true)
+                .value_name("RECONCILIATION")
+                .help("Canonical witness/intake reconciliation state"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::u64_arg("evaluation_time")
+                .long("evaluation-time")
+                .required(true)
+                .value_name("EVALUATION_TIME")
+                .help("Explicit logical evaluation time in milliseconds"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::paths("object_roots")
+                .long("object-root")
+                .value_name("OBJECT_ROOTS")
+                .help("Content-addressed evidence object root; repeat for disjoint roots"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::paths("trust_anchors").long("trust-anchors").value_name("PATH").help("Explicit trusted signer public key file or directory (such as `.ord/signers`); repeatable"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::path("repo").long("repo").value_name("PATH").help("Optional read-only repository path whose `.ord/signers` directory supplies trust anchors"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::path("output")
+                .short('o')
+                .long("output")
+                .required(true)
+                .value_name("PATH")
+                .help("Output path for the protected v2 proof; must not already exist"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::path("witness_trust_anchors")
+                .long("witness-trust-anchors")
+                .value_name("PATH")
+                .help("Pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("non_strict_witness")
+                .long("non-strict-witness")
+                .help("Compose non-strict protected evidence when policy permits it"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for ProofProtectArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            proof: pqvcs_cli_runtime::cli_args::take_req(matches, "proof")?,
+            descriptor: pqvcs_cli_runtime::cli_args::take_req(matches, "descriptor")?,
+            reconciliation: pqvcs_cli_runtime::cli_args::take_req(matches, "reconciliation")?,
+            evaluation_time: pqvcs_cli_runtime::cli_args::take_req(matches, "evaluation_time")?,
+            object_roots: pqvcs_cli_runtime::cli_args::take_vec(matches, "object_roots")?,
+            trust_anchors: pqvcs_cli_runtime::cli_args::take_vec(matches, "trust_anchors")?,
+            repo: pqvcs_cli_runtime::cli_args::take_opt(matches, "repo")?,
+            output: pqvcs_cli_runtime::cli_args::take_req(matches, "output")?,
+            witness_trust_anchors: pqvcs_cli_runtime::cli_args::take_opt(
+                matches,
+                "witness_trust_anchors",
+            )?,
+            non_strict_witness: pqvcs_cli_runtime::cli_args::take_flag(
+                matches,
+                "non_strict_witness",
+            ),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

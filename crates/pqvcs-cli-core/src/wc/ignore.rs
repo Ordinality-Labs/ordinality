@@ -25,15 +25,15 @@ mod pattern;
 pub use diagnostic::{IgnoreRuleMatch, IgnoreTracer};
 
 #[cfg(test)]
+use crate::git_config_parse::{strip_comment, unquote};
+#[cfg(test)]
 use crate::wc::MAX_GIT_CONFIG_BYTES;
 #[cfg(all(test, windows))]
 use git_excludes::system_config_file;
 #[cfg(all(test, unix))]
 use git_excludes::ExcludesSetting;
 #[cfg(test)]
-use git_excludes::{
-    configured_excludes_file, default_excludes_file, strip_comment, unquote, user_excludes_file,
-};
+use git_excludes::{configured_excludes_file, default_excludes_file, user_excludes_file};
 use pattern::{file_patterns, FoldedBytes, Pattern, PatternKind, SegMatcher, SegsBuf};
 
 /// Which of Git's repository-wide exclude files a pattern came from.

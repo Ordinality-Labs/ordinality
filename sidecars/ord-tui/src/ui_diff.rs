@@ -11,10 +11,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, ListItem, Paragraph, Wrap};
 use ratatui::Frame;
 
-use crate::app::{App, Tab, TabLoadState};
+use crate::app::{App, PaneFocus, Tab, TabLoadState};
+use crate::pane_search::{append_search_title, highlight_lines_for_search, PaneSearchState};
 use crate::sanitize::{sanitize_code_line, sanitize_display};
 use crate::theme::Theme;
-use crate::ui::{clamp_scroll_offset, pane_block, render_vertical_scrollbar};
+use crate::ui::{clamp_scroll_offset, pane_block, pane_max_scroll, render_vertical_scrollbar};
+use crate::ui_modals::wrapped_lines_rows;
 use crate::ui_syntax::{
     detect_language, highlight_change_line, highlight_context_line, highlight_intraline_line,
     Language,
@@ -116,19 +118,32 @@ pub(crate) fn build_code_paragraph<'a>(
     }
 }
 
-/// Renders a scrollable code pane with clamped vertical scroll and a vertical scrollbar.
+/// Renders a scrollable code pane with clamped vertical scroll, optional search
+/// match highlighting, and a vertical scrollbar.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_code_pane<'a>(
     frame: &mut Frame<'_>,
+    app: &App,
+    pane: PaneFocus,
     area: Rect,
     title: impl Into<Line<'a>>,
     lines: Vec<Line<'a>>,
     scroll: (u16, u16),
     wrap_code: bool,
-    focused: bool,
-    theme: &Theme,
+    search: Option<&PaneSearchState>,
 ) {
-    let content_len = lines.len();
+    let focused = app.focused_pane == pane;
+    let theme = &app.theme;
+    let lines = highlight_lines_for_search(lines, search, theme);
+    let title = append_search_title(title, search, theme);
+    let content_len = if wrap_code {
+        let inner_width = area.width.saturating_sub(2).max(1);
+        wrapped_lines_rows(&lines, inner_width)
+    } else {
+        lines.len()
+    };
+    let max_scroll = pane_max_scroll(content_len, area);
+    app.set_cached_pane_max_scroll(pane, max_scroll);
     let vscroll = clamp_scroll_offset(scroll.0, content_len, area);
     let widget = build_code_paragraph(
         lines,
@@ -277,6 +292,37 @@ pub(crate) fn hunk_line_offsets(patch: &str) -> Vec<u16> {
         .filter(|(_, line)| line.starts_with("@@"))
         .map(|(idx, _)| idx.min(usize::from(u16::MAX)) as u16)
         .collect()
+}
+
+/// Returns the 0-based visual row offsets of `@@` hunk headers in `patch`.
+///
+/// When `wrap_code` is `true`, offsets are computed from `styled_lines` at
+/// `inner_width` using [`wrapped_lines_rows`]. When `wrap_code` is `false`,
+/// this falls back to logical [`hunk_line_offsets`].
+pub(crate) fn hunk_row_offsets(
+    patch: &str,
+    styled_lines: &[Line<'_>],
+    wrap_code: bool,
+    inner_width: u16,
+) -> Vec<u16> {
+    let logical_offsets = hunk_line_offsets(patch);
+    if !wrap_code {
+        return logical_offsets;
+    }
+    let width = inner_width.max(1);
+    let mut visual_row = 0usize;
+    let mut prev_idx = 0usize;
+    let mut out = Vec::with_capacity(logical_offsets.len());
+    for logical_off in logical_offsets {
+        let idx = usize::from(logical_off).min(styled_lines.len());
+        if idx > prev_idx {
+            visual_row =
+                visual_row.saturating_add(wrapped_lines_rows(&styled_lines[prev_idx..idx], width));
+            prev_idx = idx;
+        }
+        out.push(u16::try_from(visual_row).unwrap_or(u16::MAX));
+    }
+    out
 }
 
 /// Converts a raw unified patch string into styled Ratatui [`Line`]s with

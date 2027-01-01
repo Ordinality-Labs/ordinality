@@ -1,5 +1,5 @@
-import * as path from "node:path";
 import type * as vscode from "vscode";
+import { toPosixRepoRelative } from "./paths";
 import type { ResolveConflictAction } from "./recoveryCommands";
 
 export type ConflictBlockKind = "undo-run" | "merge" | "rebase" | "multi";
@@ -238,14 +238,6 @@ function getDocumentLines(document: vscode.TextDocument): string[] {
   return [];
 }
 
-function toPosixRepoRelative(repoRoot: string, fsPath: string): string | undefined {
-  const rel = path.relative(repoRoot, fsPath);
-  if (!rel || rel === "." || rel.startsWith("..") || path.isAbsolute(rel)) {
-    return undefined;
-  }
-  return rel.split(path.sep).join("/");
-}
-
 function createRange(vscodeApi: typeof vscode, line: number): vscode.Range {
   if (typeof vscodeApi.Range === "function") {
     return new vscodeApi.Range(line, 0, line, 0);
@@ -328,68 +320,92 @@ export class ConflictCodeLensProvider
     for (const block of blocks) {
       const range = createRange(this.vscodeApi, block.startLine);
 
-      lenses.push(
-        createCodeLens(this.vscodeApi, range, {
-          title: "Open 3-Way Merge",
-          command: "ordinality.openConflictMerge",
-          arguments: [fsPath, relPath, repoRoot],
-        })
-      );
-
-      if (block.kind === "undo-run") {
-        const sides: Array<{ title: string; action: ResolveConflictAction }> = [
-          { title: "Take Current", action: "current" },
-          { title: "Take Before", action: "before" },
-        ];
-        if (block.availableSides.includes("after")) {
-          sides.push({ title: "Take After", action: "after" });
-        }
-        for (const side of sides) {
-          lenses.push(
-            createCodeLens(this.vscodeApi, range, {
-              title: side.title,
-              command: "ordinality.resolveConflict",
-              arguments: [
-                fsPath,
-                relPath,
-                repoRoot,
-                side.action,
-                block.hunkIndex,
-              ],
-            })
-          );
-        }
-      } else if (block.kind === "merge" || block.kind === "rebase") {
-        const sides: Array<{ title: string; action: ResolveConflictAction }> = [
-          { title: "Take Ours", action: "ours" },
-          { title: "Take Theirs", action: "theirs" },
-        ];
-        if (block.availableSides.includes("base")) {
-          sides.push({ title: "Take Base", action: "base" });
-        }
-        for (const side of sides) {
-          lenses.push(
-            createCodeLens(this.vscodeApi, range, {
-              title: side.title,
-              command: "ordinality.resolveConflict",
-              arguments: [
-                fsPath,
-                relPath,
-                repoRoot,
-                side.action,
-                block.hunkIndex,
-              ],
-            })
-          );
-        }
+      if (block.kind === "multi") {
+        const availableSides = [...block.availableSides];
+        lenses.push(
+          createCodeLens(this.vscodeApi, range, {
+            title: "Pick Side to Take",
+            command: "ordinality.resolveConflict",
+            arguments: [
+              fsPath,
+              relPath,
+              repoRoot,
+              undefined,
+              block.hunkIndex,
+              availableSides,
+            ],
+          })
+        );
+        lenses.push(
+          createCodeLens(this.vscodeApi, range, {
+            title: "Compare Sides",
+            command: "ordinality.resolveConflict",
+            arguments: [
+              fsPath,
+              relPath,
+              repoRoot,
+              "diff",
+              block.hunkIndex,
+              availableSides,
+            ],
+          })
+        );
       } else {
         lenses.push(
           createCodeLens(this.vscodeApi, range, {
-            title: "Resolve Conflict",
-            command: "ordinality.resolveConflict",
-            arguments: [fsPath, relPath, repoRoot, undefined, block.hunkIndex],
+            title: "Open 3-Way Merge",
+            command: "ordinality.openConflictMerge",
+            arguments: [fsPath, relPath, repoRoot],
           })
         );
+
+        if (block.kind === "undo-run") {
+          const sides: Array<{ title: string; action: ResolveConflictAction }> = [
+            { title: "Take Current", action: "current" },
+            { title: "Take Before", action: "before" },
+          ];
+          if (block.availableSides.includes("after")) {
+            sides.push({ title: "Take After", action: "after" });
+          }
+          for (const side of sides) {
+            lenses.push(
+              createCodeLens(this.vscodeApi, range, {
+                title: side.title,
+                command: "ordinality.resolveConflict",
+                arguments: [
+                  fsPath,
+                  relPath,
+                  repoRoot,
+                  side.action,
+                  block.hunkIndex,
+                ],
+              })
+            );
+          }
+        } else {
+          const sides: Array<{ title: string; action: ResolveConflictAction }> = [
+            { title: "Take Ours", action: "ours" },
+            { title: "Take Theirs", action: "theirs" },
+          ];
+          if (block.availableSides.includes("base")) {
+            sides.push({ title: "Take Base", action: "base" });
+          }
+          for (const side of sides) {
+            lenses.push(
+              createCodeLens(this.vscodeApi, range, {
+                title: side.title,
+                command: "ordinality.resolveConflict",
+                arguments: [
+                  fsPath,
+                  relPath,
+                  repoRoot,
+                  side.action,
+                  block.hunkIndex,
+                ],
+              })
+            );
+          }
+        }
       }
 
       lenses.push(

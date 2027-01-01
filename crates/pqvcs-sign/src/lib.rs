@@ -69,7 +69,7 @@ pub use revocation::{
 /// packaging tools can generate shell completions and manual pages without
 /// linking `clap_complete` or `clap_mangen` into `pqvcs-sign`.
 pub fn cli_command() -> clap::Command {
-    cli::build_cli_command()
+    pqvcs_sign_cli_schema::build_cli_command()
 }
 
 /// Runs the `pqvcs-sign` CLI binary using process arguments and returns its exit code.
