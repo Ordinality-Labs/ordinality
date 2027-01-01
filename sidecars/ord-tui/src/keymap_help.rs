@@ -2,6 +2,45 @@
 
 use crate::keymap::{Action, Keymap};
 
+fn compact_title(title: &str) -> String {
+    let trimmed = title
+        .strip_prefix("Agent: ")
+        .or_else(|| title.strip_prefix("Workspaces: "))
+        .or_else(|| title.strip_prefix("Workspace: "))
+        .or_else(|| title.strip_prefix("Git: "))
+        .or_else(|| title.strip_prefix("PR: "))
+        .or_else(|| title.strip_prefix("Remote: "))
+        .unwrap_or(title);
+    let base = trimmed.split(" (").next().unwrap_or(trimmed);
+    base.replace("Save Working Copy", "Save (ord save --non-interactive)")
+        .replace("Edit Revision Description", "Describe")
+        .replace("Last Operation", "Op")
+        .replace("Redo Operation", "Redo")
+        .replace("File or Selected Hunks", "File/Hunks")
+        .replace("Revision or Selected Hunks", "Rev/Hunks")
+        .replace("Restore Selected Operation", "Restore Op (ord op restore)")
+        .replace("Untracked Files", "Untracked")
+        .replace("Open Stash Menu", "Stash")
+        .replace("Selected Conflict ", "")
+        .replace("Conflict File ", "")
+        .replace("Conflict Side for File", "Side")
+        .replace("Conflict ", "")
+        .replace("Toggle Live Watch Stream", "Watch")
+        .replace("Toggle Watch Filter", "Filter")
+        .replace("Clear Watch Events", "Clear")
+        .replace(" Stale Workspaces", " Stale")
+        .replace(" Stale Workspace", " Stale")
+        .replace(" Workspace", "")
+        .replace(" Remote", "")
+        .replace(" Selected PR", " PR")
+        .replace(" Pull Request", " PR")
+        .replace(" Readiness", "")
+        .replace(" Winning Run", "")
+        .replace(" Two Runs", "")
+        .replace(" Dead Run", "")
+        .replace(" Run", "")
+}
+
 impl Keymap {
     fn join_labels(&self, actions: &[Action]) -> String {
         actions
@@ -25,88 +64,95 @@ impl Keymap {
         }
     }
 
-    /// Generates dynamic `?` help overlay lines reflecting the active keybindings.
+    fn format_catalog_chunks(
+        &self,
+        category: &str,
+        short_label: &str,
+        chunk_size: usize,
+        out: &mut Vec<String>,
+    ) {
+        let actions: Vec<Action> = Action::ALL
+            .iter()
+            .copied()
+            .filter(|a| a.meta().category == category)
+            .collect();
+        for chunk in actions.chunks(chunk_size) {
+            let keys = self.join_labels(chunk);
+            let titles = chunk
+                .iter()
+                .map(|&a| compact_title(a.meta().title))
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push(format!("  {keys:<24} : {short_label}: {titles}"));
+        }
+    }
+
+    /// Generates compact, dynamic `?` help overlay lines from the shared [`Action::ALL`] /
+    /// [`Action::meta`] catalog so help rows and command palette entries stay aligned and
+    /// reflect active keybindings without overflowing standard terminals.
     pub fn help_entries(&self) -> Vec<String> {
         let row = |keys: String, desc: &str| format!("  {keys:<24} : {desc}");
-        vec![
+        let mut lines = vec![
             row(
                 format!(
                     "1..9, 0, - / {} / {}",
                     self.label(Action::PrevTab),
-                    self.label(Action::NextTab)
+                    self.label(Action::NextTab),
                 ),
-                "Switch tabs (9:PRs opt-in forge, 0:Workspaces, -:Oplog)",
+                "Switch tabs (Status..PRs, - = Ops)",
+            ),
+            row(
+                self.join_labels(&[
+                    Action::CommandPalette,
+                    Action::SwitchTheme,
+                    Action::AdHocCommand,
+                ]),
+                &format!(
+                    "{} / {} / {}",
+                    compact_title(Action::CommandPalette.meta().title),
+                    compact_title(Action::SwitchTheme.meta().title),
+                    compact_title(Action::AdHocCommand.meta().title),
+                ),
             ),
             row(
                 format!(
-                    "{} (Workspaces)",
-                    self.join_labels(&[
-                        Action::WatchToggle,
-                        Action::WatchFilterToggle,
-                        Action::WatchClear,
-                    ])
+                    "{} | {} / {}",
+                    self.pair_labels(Action::MoveDown, Action::MoveUp),
+                    self.label(Action::HalfPageDown),
+                    self.label(Action::HalfPageUp),
                 ),
-                "Toggle live watch / All vs Selected / Clear stream",
-            ),
-            row(
-                self.bindings_for(Action::TogglePane)
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(" / "),
-                "Toggle focus between left and right panes",
-            ),
-            row(
-                self.join_labels(&[Action::MoveDown, Action::MoveUp]),
-                "Move selection or scroll focused detail pane",
-            ),
-            row(
-                self.join_labels(&[Action::JumpTop, Action::JumpBottom]),
-                "Jump to top / bottom of focused pane",
+                &format!(
+                    "Move / half-page ({}/{}, {}/{}: top/bottom)",
+                    self.label(Action::PageUp),
+                    self.label(Action::PageDown),
+                    self.label(Action::JumpTop),
+                    self.label(Action::JumpBottom),
+                ),
             ),
             row(
                 format!(
                     "{} / {}",
-                    self.label(Action::HalfPageDown),
-                    self.label(Action::HalfPageUp)
-                ),
-                &format!(
-                    "Scroll half-page down / up ({}/{}: 10 lines)",
-                    self.label(Action::PageUp),
-                    self.label(Action::PageDown)
-                ),
-            ),
-            row(
-                self.join_labels(&[Action::PrevBlock, Action::NextBlock]),
-                "Jump prev / next hunk (Diff) or conflict block (Conflicts)",
-            ),
-            row(
-                format!(
-                    "{} / {} (Diff)",
-                    self.label(Action::ToggleHunk),
-                    self.label(Action::ClearHunks)
-                ),
-                &format!(
-                    "Toggle / clear hunk selection ({}: Restore, {}: Split, {}: Squash)",
-                    self.label(Action::Restore),
-                    self.label(Action::Split),
-                    self.label(Action::Squash),
-                ),
-            ),
-            row(
-                format!(
-                    "{}, {}",
                     self.pair_labels(Action::ScrollLeft, Action::ScrollRight),
                     self.label(Action::ResetHScroll),
                 ),
-                "Pan horizontally / reset col 0 (Diff & Blame, wrap off)",
+                &format!(
+                    "Pan / reset | {} / {}: hunk | {} (on Diff / Blame): wrap",
+                    self.label(Action::PrevBlock),
+                    self.label(Action::NextBlock),
+                    self.label(Action::ToggleWrap),
+                ),
             ),
             row(
-                format!("{} (on Diff / Blame)", self.label(Action::ToggleWrap)),
-                &format!(
-                    "Toggle code wrapping | {}: Diff layout (unified / split)",
-                    self.label(Action::ToggleDiffLayout)
+                format!(
+                    "{} | {}",
+                    self.bindings_for(Action::TogglePane)
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(" / "),
+                    self.join_labels(&[Action::Activate, Action::OpenBlame, Action::OpenEvolog]),
                 ),
+                "Toggle pane | Activate | Blame | Evolog",
             ),
             row(
                 format!(
@@ -118,153 +164,65 @@ impl Keymap {
                 ),
                 &format!(
                     "Filter (`{}`: `ord log -r`) | Right pane search / next / prev",
-                    self.label(Action::LogRevset)
+                    self.label(Action::LogRevset),
                 ),
-            ),
-            row(
-                self.join_labels(&[Action::Activate, Action::OpenBlame, Action::OpenEvolog]),
-                "Diff/PR detail/Oplog restore | Blame | Evolog",
-            ),
-            row(
-                self.join_labels(&[
-                    Action::Save,
-                    Action::Describe,
-                    Action::BranchSwitch,
-                    Action::BranchCreate,
-                    Action::BranchDelete,
-                    Action::Restore,
-                ]),
-                "Save (`ord save --non-interactive`) / Describe / Branch / Restore",
             ),
             row(
                 format!(
-                    "{} (Log)",
-                    self.join_labels(&[Action::Squash, Action::Rebase, Action::Abandon])
+                    "{} / {} / {} (Diff)",
+                    self.label(Action::ToggleHunk),
+                    self.label(Action::ClearHunks),
+                    self.label(Action::ToggleDiffLayout),
                 ),
-                "Dry-run Squash / Rebase / Abandon revision",
-            ),
-            row(
-                format!(
-                    "{} (Conflicts)",
-                    self.join_labels(&[
-                        Action::ConflictResolveHunk,
-                        Action::ConflictNextHunk,
-                        Action::ConflictPrevHunk,
-                        Action::ConflictTakeFile,
-                        Action::ConflictMarkResolved,
-                    ])
+                &format!(
+                    "Hunk select / clear | {}: Diff layout (unified / split)",
+                    self.label(Action::ToggleDiffLayout),
                 ),
-                "Resolve hunk / next / prev / take file / mark resolved",
             ),
-            row(
-                format!("{} (Oplog)", self.label(Action::OpRestore)),
-                "Dry-run restore selected operation (`ord op restore`)",
+        ];
+
+        // Emit all domain categories directly from `Action::ALL` / `Action::meta()`.
+        self.format_catalog_chunks("Working Copy & History", "History", 6, &mut lines);
+        self.format_catalog_chunks("Conflicts", "Conflicts", 5, &mut lines);
+        self.format_catalog_chunks("Agents", "Agents", 6, &mut lines);
+        self.format_catalog_chunks("Workspaces", "Workspaces", 5, &mut lines);
+        self.format_catalog_chunks("Remote & Git", "Remote", 5, &mut lines);
+        self.format_catalog_chunks("Pull Requests", "PRs", 5, &mut lines);
+
+        // Pin tools/clipboard, mouse, error inspector, and quit at the bottom of the help overlay.
+        lines.push(row(
+            self.join_labels(&[
+                Action::OpenEditor,
+                Action::CancelOrClear,
+                Action::CancelRemote,
+            ]),
+            "Open $EDITOR | Cancel/clear | Cancel remote",
+        ));
+        lines.push(row(
+            self.bindings_for(Action::CopyIdentifier)
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" / "),
+            Action::CopyIdentifier.meta().title,
+        ));
+        lines.push(row(
+            "Mouse / Alt+m / F2".to_owned(),
+            "Click/wheel scroll & focus | Alt+m/F2/--no-mouse: toggle",
+        ));
+        lines.push(row(
+            self.join_labels(&[Action::Refresh, Action::Help, Action::ErrorInspector]),
+            &format!(
+                "{} / {} / {}",
+                Action::Refresh.meta().title,
+                Action::Help.meta().title,
+                Action::ErrorInspector.meta().title,
             ),
-            row(
-                self.join_labels(&[Action::Undo, Action::Redo]),
-                "Dry-run Undo (or Agent run undo) / Redo",
-            ),
-            row(
-                self.join_labels(&[
-                    Action::RemoteFetch,
-                    Action::RemotePull,
-                    Action::RemotePush,
-                    Action::GitSync,
-                    Action::GitMenu,
-                ]),
-                "Remote Fetch / Pull / Push / Git Sync / Git menu (Esc or Ctrl+x cancels)",
-            ),
-            row(
-                format!(
-                    "{} (Status/Log), {}",
-                    self.join_labels(&[
-                        Action::Stash,
-                        Action::Merge,
-                        Action::Split,
-                        Action::Revert,
-                    ]),
-                    self.label(Action::Clean),
-                ),
-                "Stash | Dry-run Merge / Split / Revert / Clean (Status)",
-            ),
-            row(
-                format!(
-                    "{} (9:PRs)",
-                    self.join_labels(&[
-                        Action::PrCheck,
-                        Action::PrSync,
-                        Action::PrCheckout,
-                        Action::PrCreate,
-                        Action::PrReady,
-                    ])
-                ),
-                "Offline Check / Stack Sync / Checkout / Create / Ready",
-            ),
-            row(
-                self.label(Action::ErrorInspector),
-                "Open Error Inspector (full error messages, hints & history)",
-            ),
-            row(
-                self.bindings_for(Action::CopyIdentifier)
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(" / "),
-                "Copy selected identifier to clipboard (OSC 52)",
-            ),
-            row(
-                "Mouse / Alt+m / F2".to_owned(),
-                "Click/wheel scroll & focus | Alt+m/F2/--no-mouse: toggle",
-            ),
-            row(
-                self.join_labels(&[
-                    Action::Refresh,
-                    Action::Help,
-                    Action::CancelOrClear,
-                    Action::CancelRemote,
-                ]),
-                "Refresh (forge on 9:PRs) / Help / Cancel remote / Clear",
-            ),
-            row(
-                format!("{} / Ctrl+c", self.label(Action::Quit)),
-                "Quit (Ctrl+c is non-remappable emergency exit in all modes)",
-            ),
-            row(
-                self.join_labels(&[
-                    Action::CommandPalette,
-                    Action::AdHocCommand,
-                    Action::OpenEditor,
-                ]),
-                "Command Palette / Ad-hoc `:` command / Open file in $EDITOR",
-            ),
-            row(
-                format!(
-                    "{} (7:Agents)",
-                    self.join_labels(&[
-                        Action::AgentDiff,
-                        Action::AgentCheckpoint,
-                        Action::AgentRollback,
-                        Action::AgentCompare,
-                        Action::AgentPromote,
-                        Action::AgentClose,
-                    ])
-                ),
-                "Agent Diff / Checkpoint / Rollback / Compare / Promote / Close",
-            ),
-            row(
-                format!(
-                    "{} (0:Workspaces)",
-                    self.join_labels(&[
-                        Action::WorkspaceAdd,
-                        Action::WorkspaceRename,
-                        Action::WorkspaceRemove,
-                        Action::WorkspaceForget,
-                        Action::WorkspacePrune,
-                        Action::WorkspaceUpdateStale,
-                    ])
-                ),
-                "Workspace Add / Rename / Remove / Forget / Prune / Update Stale",
-            ),
-        ]
+        ));
+        lines.push(row(
+            format!("{} / Ctrl+c", self.label(Action::Quit)),
+            "Quit (Ctrl+c is non-remappable emergency exit in all modes)",
+        ));
+        lines
     }
 }

@@ -699,22 +699,20 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
     def test_appliance_container_scope_and_workflow_contract(self) -> None:
         from ci_scope_pulumi_test import LINUX_GATE_BASE_ENV
 
-        for path in (
-            "deploy/appliance/Dockerfile",
-            "deploy/appliance/docker-compose.yml",
-            "deploy/appliance/.env.example",
-            "deploy/appliance/README.md",
-        ):
+        for path in ("deploy/appliance/Dockerfile", "deploy/appliance/docker-compose.yml", "deploy/appliance/.env.example"):
             with self.subTest(appliance_path=path):
                 out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
-                self.assertEqual(out["appliance_container"], "true")
-                self.assertEqual(out["automation"], "true")
+                self.assertEqual((out["appliance_container"], out["automation"]), ("true", "true"))
                 for key in ("rust", "linux_rust", "windows_rust", "macos_rust"):
                     self.assertEqual(out[key], "false")
 
                 codeql_out = self.run_classify_stdin(f"{path}\n", mode="codeql", include_metadata=True)
                 for key in ("rust", "linux_rust", "windows_rust", "macos_rust"):
                     self.assertEqual(codeql_out[key], "false")
+
+        readme_out = self.run_classify_stdin("deploy/appliance/README.md\n", mode="check", include_metadata=True)
+        self.assertEqual((readme_out["appliance_container"], readme_out["automation"], readme_out["docs_static"]), ("false", "true", "true"))
+        self.assertEqual([readme_out[k] for k in ("rust", "linux_rust", "windows_rust", "macos_rust")], ["false"] * 4)
 
         dockerignore_out = self.run_classify_stdin(".dockerignore\n", mode="check", include_metadata=True)
         self.assertEqual(dockerignore_out["appliance_container"], "true")

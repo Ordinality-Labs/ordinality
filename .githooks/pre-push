@@ -263,12 +263,20 @@ run_site_parity_checks() {
     fi
 
     if [ -f "site/site_audit.py" ]; then
-        step "Site parity audit (site/site_audit.py)" without_hook_git_environment "$python_bin" site/site_audit.py
+        if [ "${site_worker_built:-false}" = "true" ]; then
+            step "Site parity audit (site/site_audit.py --reuse-build)" without_hook_git_environment "$python_bin" site/site_audit.py --reuse-build
+        else
+            step "Site parity audit (site/site_audit.py)" without_hook_git_environment "$python_bin" site/site_audit.py
+        fi
     fi
     if { [ "$site_scope_full" = "true" ] || [ "$site_has_site_files" = "true" ]; } && [ -d "site" ]; then
         for _site_test in site/test_*.py; do
             if [ -f "$_site_test" ]; then
-                step "Site unit tests (site/test_*.py)" without_hook_git_environment "$python_bin" -m unittest discover -s site -p 'test_*.py'
+                if [ -f "site/run_tests.py" ]; then
+                    step "Site unit tests (site/run_tests.py)" without_hook_git_environment "$python_bin" site/run_tests.py
+                else
+                    step "Site unit tests (site/test_*.py)" without_hook_git_environment "$python_bin" -m unittest discover -s site -p 'test_*.py'
+                fi
                 break
             fi
         done
@@ -283,6 +291,7 @@ run_site_parity_checks() {
 
 run_site_checks() {
     classify_site_pre_push_scope
+    site_worker_built=false
     if [ "$site_docs_only" != "true" ]; then
         if [ -f "site/build.mjs" ]; then
             if ! command -v node >/dev/null 2>&1; then
@@ -292,6 +301,7 @@ run_site_checks() {
                 exit 1
             fi
             step "Site Worker build (site/build.mjs)" without_hook_git_environment_command "$python_bin" node site/build.mjs
+            site_worker_built=true
             step "Site Worker smoke check (site/smoke.mjs)" without_hook_git_environment_command "$python_bin" node site/smoke.mjs
         fi
     fi
@@ -333,13 +343,49 @@ run_ord_tui_checks() {
     if [ ! -f "sidecars/ord-tui/Cargo.toml" ]; then
         return 0
     fi
-    step "ord-tui cargo fmt --check" without_hook_git_environment_command "$python_bin" cargo fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check
-    step "ord-tui cargo clippy" without_hook_git_environment_command "$python_bin" cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
-    if command -v cargo-nextest >/dev/null 2>&1; then
-        step "ord-tui cargo nextest run" without_hook_git_environment_command "$python_bin" cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml
+    if [ "$ord_tui_full" = "true" ]; then
+        step "ord-tui cargo fmt --check" without_hook_git_environment_command "$python_bin" cargo fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check
+        step "ord-tui cargo clippy" without_hook_git_environment_command "$python_bin" cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
+        if command -v cargo-nextest >/dev/null 2>&1; then
+            step "ord-tui cargo nextest run" without_hook_git_environment_command "$python_bin" cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml
+        else
+            step "ord-tui cargo test" without_hook_git_environment_command "$python_bin" cargo test --locked --manifest-path sidecars/ord-tui/Cargo.toml
+        fi
     else
-        step "ord-tui cargo test" without_hook_git_environment_command "$python_bin" cargo test --locked --manifest-path sidecars/ord-tui/Cargo.toml
+        if command -v cargo-nextest >/dev/null 2>&1; then
+            step "ord-tui cargo nextest run" without_hook_git_environment_command "$python_bin" cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml \
+                --test git_and_workflow_parity \
+                --test hunks_theme_config \
+                --test integration \
+                --test lazy_and_terminal \
+                --test modal_guards \
+                --test mutations \
+                --test workspaces_supervision \
+                --test write_modals
+        else
+            step "ord-tui cargo test" without_hook_git_environment_command "$python_bin" cargo test --locked --manifest-path sidecars/ord-tui/Cargo.toml \
+                --test git_and_workflow_parity \
+                --test hunks_theme_config \
+                --test integration \
+                --test lazy_and_terminal \
+                --test modal_guards \
+                --test mutations \
+                --test workspaces_supervision \
+                --test write_modals
+        fi
     fi
+}
+
+has_pushed_ord_tui_files() {
+    case "
+${pushed_changed_files}
+" in
+        *"
+sidecars/ord-tui/"*)
+            return 0
+            ;;
+    esac
+    return 1
 }
 
 has_pushed_scripts_python_files() {
@@ -354,15 +400,15 @@ has_pushed_scripts_python_files() {
 }
 
 has_pushed_vscode_extension_files() {
-    case "
-${pushed_changed_files}
-" in
-        *"
-editors/vscode/"*)
-            return 0
-            ;;
-    esac
-    return 1
+    printf '%s\n' "$pushed_changed_files" | (
+        while IFS= read -r _path; do
+            case "$_path" in
+                editors/vscode/*.md) ;;
+                editors/vscode/*) exit 0 ;;
+            esac
+        done
+        exit 1
+    )
 }
 
 verify_vscode_vsix() {
@@ -464,7 +510,7 @@ hook_cr="$(printf '\r')"
 hook_tab="$(printf '\t')"
 
 reset_parsed_scope() {
-    parsed_rust=""; parsed_linux_rust=""; parsed_windows_rust=""; parsed_rust_workspace=""
+    parsed_rust=""; parsed_linux_rust=""; parsed_linux_rust_static=""; parsed_windows_rust=""; parsed_rust_workspace=""
     parsed_local_rust=""; parsed_local_rust_workspace=""
     parsed_deps=""; parsed_action_pins=""; parsed_automation=""; parsed_m8_lab=""
     parsed_docs_static=""; parsed_binary_replay=""; parsed_sentry_sidecar=""
@@ -482,6 +528,8 @@ apply_parsed_scope() {
     fi
     if [ "${parsed_local_rust:-true}" = "false" ]; then
         host_rust=false
+    elif [ "$parsed_linux_rust_static" = "true" ]; then
+        host_rust=true
     elif is_windows_host; then
         host_rust="${parsed_windows_rust:-${parsed_local_rust:-$parsed_rust}}"
     else
@@ -550,6 +598,7 @@ parse_scope_line() {
     case "$1" in
         rust=true|rust=false) parsed_rust="${1#rust=}" ;;
         linux_rust=true|linux_rust=false) parsed_linux_rust="${1#linux_rust=}" ;;
+        linux_rust_static=true|linux_rust_static=false) parsed_linux_rust_static="${1#linux_rust_static=}" ;;
         windows_rust=true|windows_rust=false) parsed_windows_rust="${1#windows_rust=}" ;;
         rust_workspace=true|rust_workspace=false) parsed_rust_workspace="${1#rust_workspace=}" ;;
         local_rust=true|local_rust=false) parsed_local_rust="${1#local_rust=}" ;;
@@ -1599,6 +1648,10 @@ wait_and_flush_visual_bg_pids() {
     flush_visual_bg_step "$pid_sentry_sidecar" "Sentry sidecar checks" "$pre_push_tmp/sentry_sidecar" "$rc_sentry_sidecar"
     flush_visual_bg_step "$pid_ord_tui" "ord-tui sidecar checks" "$pre_push_tmp/ord_tui" "$rc_ord_tui"
     flush_visual_bg_step "$pid_vscode_extension" "VS Code extension checks" "$pre_push_tmp/vscode_extension" "$rc_vscode_extension"
+    pid_pulumi=""
+    pid_sentry_sidecar=""
+    pid_ord_tui=""
+    pid_vscode_extension=""
     return "$visual_batch_rc"
 }
 
@@ -1609,6 +1662,14 @@ fi
 
 if [ -n "$py_bg_pids" ] && [ "$defer_py_bg_wait" = "false" ]; then
     wait_and_flush_py_bg_pids || exit $?
+fi
+
+ord_tui_full=false
+if [ "${ORD_FULL_PREPUSH:-0}" = "1" ] \
+    || [ "$rust_fail_open" = "true" ] \
+    || [ "$privacy_fail_open" = "true" ] \
+    || has_pushed_ord_tui_files; then
+    ord_tui_full=true
 fi
 
 vscode_extension_strict=false
@@ -1656,14 +1717,18 @@ elif [ "$will_run_vscode_extension" = "true" ] \
     will_need_ord_cli=true
 fi
 
-if [ "$will_need_ord_cli" = "true" ]; then
+defer_cli_visual_checks=false
+if [ "$needs_rust" = "true" ] && [ "${ORD_FULL_PREPUSH:-0}" != "1" ]; then
+    defer_cli_visual_checks=true
+fi
+
+if [ "$defer_cli_visual_checks" = "false" ] && [ "$will_need_ord_cli" = "true" ]; then
     ensure_ord_cli_built
 fi
 
 if [ "$will_run_pulumi" = "true" ] \
     || [ "$will_run_sentry_sidecar" = "true" ] \
-    || [ "$will_run_ord_tui" = "true" ] \
-    || [ "$will_run_vscode_extension" = "true" ]; then
+    || { [ "$defer_cli_visual_checks" = "false" ] && { [ "$will_run_ord_tui" = "true" ] || [ "$will_run_vscode_extension" = "true" ]; }; }; then
     ensure_pre_push_tmp
 fi
 
@@ -1679,16 +1744,18 @@ if [ "$will_run_sentry_sidecar" = "true" ]; then
     visual_bg_pids="${visual_bg_pids:+$visual_bg_pids }$pid_sentry_sidecar"
 fi
 
-if [ "$will_run_ord_tui" = "true" ]; then
-    start_bg_step "$pre_push_tmp/ord_tui" run_ord_tui_checks
-    pid_ord_tui="$bg_step_pid"
-    visual_bg_pids="${visual_bg_pids:+$visual_bg_pids }$pid_ord_tui"
-fi
+if [ "$defer_cli_visual_checks" = "false" ]; then
+    if [ "$will_run_ord_tui" = "true" ]; then
+        start_bg_step "$pre_push_tmp/ord_tui" run_ord_tui_checks
+        pid_ord_tui="$bg_step_pid"
+        visual_bg_pids="${visual_bg_pids:+$visual_bg_pids }$pid_ord_tui"
+    fi
 
-if [ "$will_run_vscode_extension" = "true" ]; then
-    start_bg_step "$pre_push_tmp/vscode_extension" run_vscode_extension_checks
-    pid_vscode_extension="$bg_step_pid"
-    visual_bg_pids="${visual_bg_pids:+$visual_bg_pids }$pid_vscode_extension"
+    if [ "$will_run_vscode_extension" = "true" ]; then
+        start_bg_step "$pre_push_tmp/vscode_extension" run_vscode_extension_checks
+        pid_vscode_extension="$bg_step_pid"
+        visual_bg_pids="${visual_bg_pids:+$visual_bg_pids }$pid_vscode_extension"
+    fi
 fi
 
 if [ "$needs_rust" = "false" ]; then
@@ -1858,4 +1925,25 @@ if [ "$py_bg_rc" -ne 0 ]; then
 fi
 if [ "$visual_bg_rc" -ne 0 ]; then
     exit "$visual_bg_rc"
+fi
+
+if [ "$defer_cli_visual_checks" = "true" ] \
+    && { [ "$will_run_ord_tui" = "true" ] || [ "$will_run_vscode_extension" = "true" ]; }; then
+    if [ "$will_need_ord_cli" = "true" ]; then
+        ensure_ord_cli_built
+    fi
+    ensure_pre_push_tmp
+    if [ "$will_run_ord_tui" = "true" ]; then
+        start_bg_step "$pre_push_tmp/ord_tui" run_ord_tui_checks
+        pid_ord_tui="$bg_step_pid"
+        visual_bg_pids="${visual_bg_pids:+$visual_bg_pids }$pid_ord_tui"
+    fi
+    if [ "$will_run_vscode_extension" = "true" ]; then
+        start_bg_step "$pre_push_tmp/vscode_extension" run_vscode_extension_checks
+        pid_vscode_extension="$bg_step_pid"
+        visual_bg_pids="${visual_bg_pids:+$visual_bg_pids }$pid_vscode_extension"
+    fi
+    if [ -n "$visual_bg_pids" ]; then
+        wait_and_flush_visual_bg_pids || exit $?
+    fi
 fi

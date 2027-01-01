@@ -3,24 +3,23 @@
 //! No variant holds key material, and no message echoes secret input
 //! (Requirements 2.9, 16.4).
 
+use std::error::Error;
+use std::fmt;
 use std::path::PathBuf;
 
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::{ArtifactError, KernelError};
 
 /// Why a command failed.
-#[derive(thiserror::Error, Debug)]
+#[derive(Debug)]
 pub enum ToolError {
     /// A kernel operation failed, including every secret-key error.
-    #[error("{0}")]
-    Kernel(#[from] KernelError),
+    Kernel(KernelError),
     /// Verification or decoding of a Signature_File failed, with one typed
     /// reason (Requirement 9.8).
-    #[error("{}", verify_reason(.0))]
-    Verify(#[from] ArtifactError),
+    Verify(ArtifactError),
     /// The Key_Store or a key file can't be used: unreadable, damaged, already
     /// exists, bad permissions, wrong owner, or no location found.
-    #[error("{}: {reason}", path.display())]
     KeyStore {
         /// The file or directory concerned.
         path: PathBuf,
@@ -28,21 +27,8 @@ pub enum ToolError {
         reason: &'static str,
     },
     /// `CI` is set, no key was supplied and no laptop key exists (Requirement 3.9).
-    #[error(
-        "CI is set and no signing key was supplied: run `pqvcs-sign setup-ci --repo <owner/name>` \
-         and pass the key in PQVCS_SIGNING_KEY or with --key-file"
-    )]
     CiNeedsKey,
     /// `--profile` differs from the key's profile (Requirement 3.8).
-    #[error(
-        "this key has the {} profile, but --profile asked for {}. A key's profile is fixed \
-         when the key is created; to sign with the {} profile, make a key with \
-         `pqvcs-sign keygen --out <file> --profile {}` and pass it with --key-file <file>",
-        crate::keys::profile_name(*.key),
-        crate::keys::profile_name(*.asked),
-        crate::keys::profile_name(*.asked),
-        crate::keys::profile_name(*.asked)
-    )]
     ProfileFixed {
         /// The existing key's profile.
         key: Profile,
@@ -50,40 +36,21 @@ pub enum ToolError {
         asked: Profile,
     },
     /// The Actions secret already exists and `--replace` was not given (Requirement 4.10).
-    #[error(
-        "The secret {name} already exists. Replacing it destroys the old signing key for good, \
-         and everyone who pinned its Key_ID will reject new releases until they pin the new \
-         one. Run again with --replace to do that."
-    )]
     SecretExists {
         /// The secret's name.
         name: String,
     },
     /// `gh` is missing or failed. Never includes the secret.
-    #[error("gh: {0}")]
     Gh(String),
     /// A Signature_File already exists at an output path and `--force` was not given.
-    #[error("{} already exists; use --force to replace it", .0.display())]
     OutputExists(PathBuf),
     /// Two inputs would write the same Signature_File.
-    #[error(
-        "two inputs would write the same signature file {}, or it is one of the inputs",
-        .0.display()
-    )]
     OutputCollision(PathBuf),
     /// Signing without `--force` needs hard links, which this filesystem lacks.
-    #[error(
-        "{}: this filesystem has no hard links; use --force or another --out-dir",
-        .0.display()
-    )]
     NoHardLinks(PathBuf),
     /// An output or key file was linked or renamed into place, but the
     /// directory flush failed. It may be present after a crash, so callers
     /// must not treat the operation as simply unpublished.
-    #[error(
-        "{} was published, but its directory could not be synchronized; durability is uncertain ({source})",
-        path.display()
-    )]
     PublicationUncertain {
         /// The file concerned.
         path: PathBuf,
@@ -91,10 +58,8 @@ pub enum ToolError {
         source: std::io::Error,
     },
     /// An input is not a regular file (Requirement 5.6).
-    #[error("{} is not a regular file", .0.display())]
     NotRegularFile(PathBuf),
     /// An I/O error on a named path.
-    #[error("{}: {source}", path.display())]
     Io {
         /// The path concerned.
         path: PathBuf,
@@ -102,7 +67,6 @@ pub enum ToolError {
         source: std::io::Error,
     },
     /// A `--key-file` for verification is oversized, malformed, empty, or not valid UTF-8.
-    #[error("{}: {reason}", path.display())]
     KeyFile {
         /// The key file concerned.
         path: PathBuf,
@@ -110,7 +74,6 @@ pub enum ToolError {
         reason: String,
     },
     /// A `--sig-dir` for verification is missing, unreadable, or not a directory.
-    #[error("{}: {reason}", path.display())]
     SigDir {
         /// The signature directory path concerned.
         path: PathBuf,
@@ -119,7 +82,6 @@ pub enum ToolError {
     },
     /// Batch signing failed after planning succeeded, carrying partial progress
     /// for structured JSON error reporting.
-    #[error("{source}")]
     BatchSign {
         /// The input file whose signing failed.
         failed: PathBuf,
@@ -134,11 +96,6 @@ pub enum ToolError {
     },
     /// Batch verification failed for one or more files, carrying per-file
     /// results for structured JSON error reporting.
-    #[error(
-        "{} of {} files failed verification",
-        failed.len(),
-        verified.len().saturating_add(failed.len())
-    )]
     BatchVerify {
         /// Input files that passed verification.
         verified: Vec<PathBuf>,
@@ -146,7 +103,6 @@ pub enum ToolError {
         failed: Vec<(PathBuf, ToolError)>,
     },
     /// A `--revocation-file` is unreadable, oversized, malformed, or has an invalid signature.
-    #[error("revocation manifest {}: {reason}", path.display())]
     RevocationManifest {
         /// The revocation manifest path concerned.
         path: PathBuf,
@@ -154,7 +110,6 @@ pub enum ToolError {
         reason: String,
     },
     /// The signing key was revoked in the supplied revocation manifest.
-    #[error("{}", key_revoked_message(.key_id, .reason, .replacement.as_deref()))]
     KeyRevoked {
         /// The revoked Key_ID (96 lowercase hex characters).
         key_id: String,
@@ -164,23 +119,119 @@ pub enum ToolError {
         replacement: Option<String>,
     },
     /// Offline or online OIDC attestation, discovery, or JWKS verification failed.
-    #[error("oidc verification failed: {0}")]
     OidcVerification(String),
     /// Transparency log submission, checkpoint, or Merkle inclusion proof verification failed.
-    #[error("transparency log verification failed: {0}")]
     TlogVerification(String),
     /// A pluggable signer backend (native OS keychain on macOS Keychain / Linux Secret Service / Windows Credential Manager, native PKCS#11 via `cryptoki` with `--features pkcs11` or `PQVCS_PKCS11_HELPER`, or native HTTPS / proxy / helper cloud KMS) failed.
-    #[error("signer backend failed: {0}")]
     SignerBackend(String),
     /// A Git signing or verification operation failed.
-    #[error("git-signer: {0}")]
     GitSigner(String),
     /// A `.pqbundle` file is unreadable, oversized, malformed, or incompatible.
-    #[error("bundle error: {0}")]
     Bundle(String),
     /// DSSE or in-toto attestation creation or verification failed.
-    #[error("attestation verification failed: {0}")]
     Attestation(String),
+}
+
+impl fmt::Display for ToolError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Kernel(err) => write!(f, "{err}"),
+            Self::Verify(err) => write!(f, "{}", verify_reason(err)),
+            Self::KeyStore { path, reason } => write!(f, "{}: {reason}", path.display()),
+            Self::CiNeedsKey => f.write_str(
+                "CI is set and no signing key was supplied: run `pqvcs-sign setup-ci --repo <owner/name>` \
+                 and pass the key in PQVCS_SIGNING_KEY or with --key-file",
+            ),
+            Self::ProfileFixed { key, asked } => write!(
+                f,
+                "this key has the {} profile, but --profile asked for {}. A key's profile is fixed \
+                 when the key is created; to sign with the {} profile, make a key with \
+                 `pqvcs-sign keygen --out <file> --profile {}` and pass it with --key-file <file>",
+                crate::keys::profile_name(*key),
+                crate::keys::profile_name(*asked),
+                crate::keys::profile_name(*asked),
+                crate::keys::profile_name(*asked),
+            ),
+            Self::SecretExists { name } => write!(
+                f,
+                "The secret {name} already exists. Replacing it destroys the old signing key for good, \
+                 and everyone who pinned its Key_ID will reject new releases until they pin the new \
+                 one. Run again with --replace to do that."
+            ),
+            Self::Gh(msg) => write!(f, "gh: {msg}"),
+            Self::OutputExists(path) => {
+                write!(f, "{} already exists; use --force to replace it", path.display())
+            }
+            Self::OutputCollision(path) => write!(
+                f,
+                "two inputs would write the same signature file {}, or it is one of the inputs",
+                path.display()
+            ),
+            Self::NoHardLinks(path) => write!(
+                f,
+                "{}: this filesystem has no hard links; use --force or another --out-dir",
+                path.display()
+            ),
+            Self::PublicationUncertain { path, source } => write!(
+                f,
+                "{} was published, but its directory could not be synchronized; durability is uncertain ({source})",
+                path.display()
+            ),
+            Self::NotRegularFile(path) => write!(f, "{} is not a regular file", path.display()),
+            Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
+            Self::KeyFile { path, reason } => write!(f, "{}: {reason}", path.display()),
+            Self::SigDir { path, reason } => write!(f, "{}: {reason}", path.display()),
+            Self::BatchSign { source, .. } => write!(f, "{source}"),
+            Self::BatchVerify { verified, failed } => write!(
+                f,
+                "{} of {} files failed verification",
+                failed.len(),
+                verified.len().saturating_add(failed.len())
+            ),
+            Self::RevocationManifest { path, reason } => {
+                write!(f, "revocation manifest {}: {reason}", path.display())
+            }
+            Self::KeyRevoked {
+                key_id,
+                reason,
+                replacement,
+            } => write!(
+                f,
+                "{}",
+                key_revoked_message(key_id, reason, replacement.as_deref())
+            ),
+            Self::OidcVerification(msg) => write!(f, "oidc verification failed: {msg}"),
+            Self::TlogVerification(msg) => write!(f, "transparency log verification failed: {msg}"),
+            Self::SignerBackend(msg) => write!(f, "signer backend failed: {msg}"),
+            Self::GitSigner(msg) => write!(f, "git-signer: {msg}"),
+            Self::Bundle(msg) => write!(f, "bundle error: {msg}"),
+            Self::Attestation(msg) => write!(f, "attestation verification failed: {msg}"),
+        }
+    }
+}
+
+impl Error for ToolError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Kernel(err) => Some(err),
+            Self::Verify(err) => Some(err),
+            Self::PublicationUncertain { source, .. } | Self::Io { source, .. } => Some(source),
+            Self::BatchSign { source, .. } => Some(source.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+impl From<KernelError> for ToolError {
+    fn from(err: KernelError) -> Self {
+        Self::Kernel(err)
+    }
+}
+
+impl From<ArtifactError> for ToolError {
+    fn from(err: ArtifactError) -> Self {
+        Self::Verify(err)
+    }
 }
 
 impl ToolError {
