@@ -94,12 +94,15 @@
         if (reqRevset && kt.provenanceByRevset[reqRevset]) {
           state.selectedProvenanceRevset = reqRevset;
         }
-        var prov = kt.provenanceByRevset[state.selectedProvenanceRevset] || kt.provenanceByRevset[provKeys[0]];
+        var targetRevset = state.selectedProvenanceRevset || provKeys[0] || 'main..@';
+        var prov = kt.provenanceByRevset[targetRevset] || kt.provenanceByRevset[provKeys[0]] || {};
         renderKeyTrustBlame();
         return {
-          output: cliEnvelope('provenance', { revset: state.selectedProvenanceRevset, provenance: prov }),
+          output: window.OrdCliEnvelope.buildProvenance(
+            Object.assign({ revset: targetRevset, keys: kt.keys }, prov)
+          ),
           exitCode: 0,
-          announcement: 'ord provenance exited 0 for ' + state.selectedProvenanceRevset + '.'
+          announcement: 'ord provenance exited 0 for ' + targetRevset + '.'
         };
       }
 
@@ -148,11 +151,11 @@
         renderKeyTrustBlame();
         return {
           output: jsonFlag
-            ? cliEnvelope('key trust', {
-                key_id: trustKey.short_id,
+            ? window.OrdCliEnvelope.buildKeyTrust({
+                key_id: trustKey.key_id || trustKey.short_id,
                 scope: trustKey.scope,
-                trusted: true,
-                label: trustKey.label
+                label: trustKey.label,
+                installed_in_repository: trustKey.in_repository !== undefined ? Boolean(trustKey.in_repository) : true
               })
             : 'trusted ' + trustKey.short_id + ' (' + trustKey.label + ', scope: ' + trustKey.scope + ')',
           exitCode: 0,
@@ -187,10 +190,9 @@
         renderKeyTrustBlame();
         return {
           output: jsonFlag
-            ? cliEnvelope('key untrust', {
-                key_id: untrustKey.short_id,
-                scope: untrustKey.scope,
-                trusted: false
+            ? window.OrdCliEnvelope.buildKeyUntrust({
+                key_id: untrustKey.key_id || untrustKey.short_id,
+                scope: untrustKey.scope || (localFlag ? 'local' : 'global')
               })
             : 'untrusted ' + untrustKey.short_id + ' (' + untrustKey.label + ', scope: none)',
           exitCode: 0,
@@ -202,12 +204,20 @@
         var rotLabel = readFlag(rest, ['--label']);
         var active = kt.keys.find(function (k) { return k.active_device; }) || kt.keys[0];
         var nextLabel = rotLabel || (active ? active.label + '-rotated' : 'device-key');
+        var prevKeyId = active ? (active.key_id || active.short_id) : null;
+        var nextKeyId = active && active.key_id
+          ? ('f4a111e9c2a8' + active.key_id.slice(12))
+          : 'f4a111e9c2a849c1b802e4d1a093f847';
         renderKeyTrustBlame();
         return {
-          output: cliEnvelope('key rotate', {
-            active_key: active ? active.short_id : null,
+          output: window.OrdCliEnvelope.buildKeyRotate({
+            key_id: nextKeyId,
+            previous_key_id: prevKeyId,
+            archive_entry: prevKeyId ? ('archive-' + String(prevKeyId).slice(0, 12)) : null,
             label: nextLabel,
-            scope: localFlag ? 'local' : 'global'
+            scope: localFlag ? 'local' : 'global',
+            installed_in_repository: active && active.in_repository !== undefined ? Boolean(active.in_repository) : true,
+            key_store_dir: '~/.config/ordinality/keys'
           }),
           exitCode: 0,
           announcement: 'ord key rotate exited 0 for ' + nextLabel + '.'
@@ -222,6 +232,7 @@
           return { output: missRev, exitCode: 1, announcement: missRev, isError: true };
         }
         var reason = readFlag(rest, ['--reason']) || 'lost-device';
+        var revScope = localFlag ? 'local' : 'global';
         if (!revKey.active_device) {
           revKey.revoked = true;
           revKey.trusted = false;
@@ -230,7 +241,12 @@
         }
         renderKeyTrustBlame();
         return {
-          output: cliEnvelope('key revoke', { key_id: revKey.short_id, label: revKey.label, revoked: revKey.revoked, reason: reason }),
+          output: window.OrdCliEnvelope.buildKeyRevoke({
+            key_id: revKey.key_id || revKey.short_id,
+            scope: revScope,
+            revoked: revKey.revoked,
+            reason: reason
+          }),
           exitCode: 0,
           announcement: 'ord key revoke exited 0 for ' + revKey.short_id + '.'
         };
@@ -241,9 +257,16 @@
         var lblKey = findKeyByToken(state, kt, lblTok);
         var newLbl = readFlag(rest, ['--label']);
         if (lblKey && newLbl) lblKey.label = newLbl;
+        var lblScope = localFlag
+          ? 'local'
+          : (lblKey && lblKey.scope && lblKey.scope !== 'none' ? lblKey.scope : 'global');
         renderKeyTrustBlame();
         return {
-          output: cliEnvelope('key label', { key_id: lblKey ? lblKey.short_id : null, label: lblKey ? lblKey.label : newLbl }),
+          output: window.OrdCliEnvelope.buildKeyLabel({
+            key_id: lblKey ? (lblKey.key_id || lblKey.short_id) : '',
+            label: lblKey ? lblKey.label : (newLbl || ''),
+            scope: lblScope
+          }),
           exitCode: 0,
           announcement: 'ord key label exited 0.'
         };

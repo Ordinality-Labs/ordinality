@@ -445,6 +445,134 @@
   function buildKeyListData(keys) { return { keys: Array.isArray(keys) ? keys : (keys && Array.isArray(keys.keys) ? keys.keys : []) }; }
   function buildKeyList(keys, options) { return cliEnvelope('key list', buildKeyListData(keys), options); }
 
+  var PROVENANCE_ADVISORY_NOTE = "Git author fields and Git trailers are advisory claims until verified offline by 'ord verify' or 'ord proof verify'.";
+
+  function provenanceTrustStatus(trusted, revoked, explicit) {
+    return typeof explicit === 'string' && explicit.length > 0 ? explicit : (revoked ? 'revoked' : (trusted ? 'trusted' : 'untrusted'));
+  }
+
+  function normalizeProvenanceRevisions(revs, seed, label) {
+    if (Array.isArray(revs)) {
+      return revs.map(function (r, idx) {
+        var it = r && typeof r === 'object' ? r : {}, revId = String(it.revision_id || (seed + '0000' + (idx + 1)));
+        return { change_id_prefix: String(it.change_id_prefix || shortPrefix(it.change_id || ('chg' + seed + (idx + 1)), 8)), revision_prefix: String(it.revision_prefix || shortPrefix(revId, 8)), revision_id: revId, description: String(it.description || '') };
+      });
+    }
+    var count = typeof revs === 'number' && revs > 0 ? Math.floor(revs) : 0, out = [];
+    for (var i = 0; i < count; i += 1) {
+      var seq = String(i + 1), revHex = String(seed || 'rev00000').slice(0, 8) + '0000000' + seq;
+      out.push({ change_id_prefix: ('chg' + String(seed || '00000').slice(0, 4) + seq).slice(0, 8), revision_prefix: shortPrefix(revHex, 8), revision_id: revHex, description: label ? ('signed by ' + label + ' (#' + seq + ')') : ('revision #' + seq) });
+    }
+    return out;
+  }
+
+  function findProvenanceKey(keys, item) {
+    if (!Array.isArray(keys) || !item) return null;
+    for (var i = 0; i < keys.length; i += 1) {
+      var k = keys[i];
+      if (k && ((item.key_id && k.key_id === item.key_id) || (item.key_short && k.short_id === item.key_short) || (item.key_id_prefix && (k.short_id === item.key_id_prefix || (k.key_id && k.key_id.indexOf(item.key_id_prefix) === 0))) || (item.label && k.label === item.label))) return k;
+    }
+    return null;
+  }
+
+  function buildProvenanceData(input) {
+    var src = input || {}, keys = Array.isArray(src.keys) ? src.keys : [], activeKey = null;
+    for (var ki = 0; ki < keys.length; ki += 1) { if (keys[ki] && keys[ki].active_device) { activeKey = keys[ki]; break; } }
+    var humanSigners = arrVal(src.human_signers).map(function (h) {
+      var it = h || {}, m = findProvenanceKey(keys, it);
+      var keyId = String(it.key_id || (m && m.key_id) || it.key_short || ''), pfx = String(it.key_id_prefix || it.key_short || shortPrefix(keyId, 12) || '');
+      var label = it.label !== undefined ? it.label : (m ? optVal(m.label) : null);
+      var revoked = it.revoked !== undefined ? Boolean(it.revoked) : Boolean(m && m.revoked);
+      var trusted = it.trusted !== undefined ? Boolean(it.trusted) : (m ? Boolean(m.trusted) : !revoked);
+      var revs = normalizeProvenanceRevisions(it.revisions, pfx || 'human000', label || pfx);
+      return {
+        key_id: keyId, key_id_prefix: pfx,
+        is_local_device: it.is_local_device !== undefined ? Boolean(it.is_local_device) : Boolean(m && m.active_device),
+        label: label, trusted: trusted, revoked: revoked,
+        revocation_reason: it.revocation_reason !== undefined ? it.revocation_reason : (m ? optVal(m.revocation_reason) : null),
+        trust_status: provenanceTrustStatus(trusted, revoked, it.trust_status),
+        revision_count: typeof it.revision_count === 'number' ? it.revision_count : revs.length,
+        changed_files: Array.isArray(it.changed_files) ? it.changed_files.map(String) : strArr(it.files), revisions: revs
+      };
+    });
+    var agentRuns = arrVal(src.agent_runs).map(function (a) {
+      var it = a || {}, runId = String(it.run_id || it.run_prefix || ''), runPfx = String(it.run_id_prefix || it.run_prefix || shortPrefix(runId, 8) || '');
+      var agentKeyId = String(it.key_id || ('agent_' + (runPfx || '00000000'))), ds = it.delegator && typeof it.delegator === 'object' ? it.delegator : null;
+      var dk = ds ? optVal(ds.key_id) : (activeKey ? optVal(activeKey.key_id) : null);
+      var dRev = ds ? Boolean(ds.revoked) : Boolean(activeKey && activeKey.revoked);
+      var dTr = ds && ds.trusted !== undefined ? Boolean(ds.trusted) : (activeKey ? Boolean(activeKey.trusted) : !dRev);
+      var revs = normalizeProvenanceRevisions(it.revisions, runPfx || 'agent000', it.workload || runPfx);
+      return {
+        run_id: runId, run_id_prefix: runPfx, key_id: agentKeyId, key_id_prefix: String(it.key_id_prefix || shortPrefix(agentKeyId, 12) || ''),
+        workload: optVal(it.workload),
+        delegator: {
+          key_id: dk, key_id_prefix: ds ? (ds.key_id_prefix !== undefined ? ds.key_id_prefix : shortPrefix(dk, 12)) : (activeKey ? optVal(activeKey.short_id || shortPrefix(activeKey.key_id, 12)) : null),
+          label: ds ? optVal(ds.label) : (activeKey ? optVal(activeKey.label) : null), trusted: dTr, revoked: dRev,
+          revocation_reason: ds ? optVal(ds.revocation_reason) : (activeKey ? optVal(activeKey.revocation_reason) : null),
+          trust_status: provenanceTrustStatus(dTr, dRev, ds && ds.trust_status)
+        },
+        revision_count: typeof it.revision_count === 'number' ? it.revision_count : revs.length,
+        changed_files: Array.isArray(it.changed_files) ? it.changed_files.map(String) : strArr(it.files), revisions: revs
+      };
+    });
+    var hRevs = humanSigners.reduce(function (a, g) { return a + (Number(g.revision_count) || 0); }, 0);
+    var aRevs = agentRuns.reduce(function (a, g) { return a + (Number(g.revision_count) || 0); }, 0);
+    var tRevs = hRevs + aRevs, vs = src.verification && typeof src.verification === 'object' ? src.verification : {}, ss = src.summary && typeof src.summary === 'object' ? src.summary : {};
+    return {
+      revset: String(src.revset || 'main..@'),
+      verification: {
+        status: String(vs.status || 'verified'),
+        operations: typeof vs.operations === 'number' ? vs.operations : tRevs,
+        signers: typeof vs.signers === 'number' ? vs.signers : (humanSigners.length + agentRuns.length),
+        objects: typeof vs.objects === 'number' ? vs.objects : (tRevs * 3),
+        unknown_kind_objects: typeof vs.unknown_kind_objects === 'number' ? vs.unknown_kind_objects : 0,
+        unrecovered_tail_bytes: typeof vs.unrecovered_tail_bytes === 'number' ? vs.unrecovered_tail_bytes : 0
+      },
+      warnings: strArr(src.warnings), advisory_note: String(src.advisory_note || PROVENANCE_ADVISORY_NOTE),
+      summary: {
+        total_revisions: typeof ss.total_revisions === 'number' ? ss.total_revisions : tRevs,
+        human_revisions: typeof ss.human_revisions === 'number' ? ss.human_revisions : hRevs,
+        agent_revisions: typeof ss.agent_revisions === 'number' ? ss.agent_revisions : aRevs,
+        human_signers: typeof ss.human_signers === 'number' ? ss.human_signers : humanSigners.length,
+        agent_runs: typeof ss.agent_runs === 'number' ? ss.agent_runs : agentRuns.length
+      },
+      human_signers: humanSigners, agent_runs: agentRuns
+    };
+  }
+  function buildProvenance(input, options) { return cliEnvelope('provenance', buildProvenanceData(input), options); }
+
+  function buildKeyTrustData(input) {
+    var s = input || {};
+    var installed = s.installed_in_repository !== undefined ? Boolean(s.installed_in_repository) : (s.in_repository !== undefined ? Boolean(s.in_repository) : true);
+    return { key_id: String(s.key_id || ''), scope: String(s.scope || 'global'), trusted: true, label: optVal(s.label), installed_in_repository: installed };
+  }
+  function buildKeyTrust(input, options) { return cliEnvelope('key trust', buildKeyTrustData(input), options); }
+
+  function buildKeyUntrustData(input) {
+    var s = input || {};
+    return { key_id: String(s.key_id || ''), scope: String(s.scope || 'global'), trusted: false };
+  }
+  function buildKeyUntrust(input, options) { return cliEnvelope('key untrust', buildKeyUntrustData(input), options); }
+
+  function buildKeyRotateData(input) {
+    var s = input || {};
+    var installed = s.installed_in_repository !== undefined ? Boolean(s.installed_in_repository) : (s.in_repository !== undefined ? Boolean(s.in_repository) : true);
+    return { key_id: String(s.key_id || ''), previous_key_id: optVal(s.previous_key_id), archive_entry: optVal(s.archive_entry), label: optVal(s.label), scope: optVal(s.scope), installed_in_repository: installed, key_store_dir: String(s.key_store_dir || '~/.config/ordinality/keys') };
+  }
+  function buildKeyRotate(input, options) { return cliEnvelope('key rotate', buildKeyRotateData(input), options); }
+
+  function buildKeyRevokeData(input) {
+    var s = input || {};
+    return { key_id: String(s.key_id || ''), scope: String(s.scope || 'global'), revoked: s.revoked !== undefined ? Boolean(s.revoked) : true, reason: optVal(s.reason) };
+  }
+  function buildKeyRevoke(input, options) { return cliEnvelope('key revoke', buildKeyRevokeData(input), options); }
+
+  function buildKeyLabelData(input) {
+    var s = input || {};
+    return { key_id: String(s.key_id || ''), label: String(s.label || ''), scope: String(s.scope || 'global') };
+  }
+  function buildKeyLabel(input, options) { return cliEnvelope('key label', buildKeyLabelData(input), options); }
+
   function buildHostedData(subcommand, input) {
     var cmd = 'hosted ' + String(subcommand || 'status').trim();
     var src = input && typeof input === 'object' ? Object.assign({}, input) : {};
@@ -646,6 +774,12 @@
     buildAbsorbData: buildAbsorbData, buildAbsorb: buildAbsorb,
     buildRebaseData: buildRebaseData, buildRebase: buildRebase,
     buildKeyListData: buildKeyListData, buildKeyList: buildKeyList,
+    buildProvenanceData: buildProvenanceData, buildProvenance: buildProvenance,
+    buildKeyTrustData: buildKeyTrustData, buildKeyTrust: buildKeyTrust,
+    buildKeyUntrustData: buildKeyUntrustData, buildKeyUntrust: buildKeyUntrust,
+    buildKeyRotateData: buildKeyRotateData, buildKeyRotate: buildKeyRotate,
+    buildKeyRevokeData: buildKeyRevokeData, buildKeyRevoke: buildKeyRevoke,
+    buildKeyLabelData: buildKeyLabelData, buildKeyLabel: buildKeyLabel,
     buildHostedData: buildHostedData, buildHosted: buildHosted,
     buildAgentCompareData: buildAgentCompareData, buildAgentCompare: buildAgentCompare,
     buildAgentPromoteData: buildAgentPromoteData, buildAgentPromote: buildAgentPromote,
