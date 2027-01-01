@@ -81,8 +81,7 @@ fn native_pre_save_hook_runs_before_write_lock_and_formats_before_snapshot() {
     );
     write_executable_hook(&hook, &unix_script, &windows_script);
 
-    // Subprocess required so inherited hook stdout (`hook-ran-ok`) is captured.
-    let out = ok(ord.run(["save", "-m", "formatted save"]));
+    let out = ok(ord.run_in_process(["save", "-m", "formatted save"]));
     assert!(stdout(&out).contains("hook-ran-ok"), "{}", stdout(&out));
     assert!(stdout(&out).contains("saved "), "{}", stdout(&out));
 
@@ -107,8 +106,7 @@ fn failing_pre_save_hook_aborts_save_and_leaves_oplog_unchanged() {
         "@echo off\r\necho lint failed on a.txt 1>&2\r\nexit /b 1\r\n",
     );
 
-    // Subprocess required so inherited hook stderr (`lint failed on a.txt`) is captured.
-    let out = ord.run(["save", "-m", "should fail"]);
+    let out = ord.run_in_process(["save", "-m", "should fail"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(
         stderr(&out).contains("lint failed on a.txt"),
@@ -131,8 +129,7 @@ fn configured_pre_save_hook_runs_and_can_be_unset() {
     ok(ord.run_in_process(["config", "set", "pre_save_hook", fail_cmd]));
 
     let ops_before = op_types(&ord);
-    // Subprocess required so inherited hook stderr (`config-check-failed`) is captured.
-    let out = ord.run(["save", "-m", "blocked by config"]);
+    let out = ord.run_in_process(["save", "-m", "blocked by config"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(
         stderr(&out).contains("config-check-failed"),
@@ -733,8 +730,7 @@ fn save_runs_pre_save_commit_msg_and_post_save_in_order_and_warns_on_post_save_f
     ]));
     write(&ord, "file.txt", b"v2\n");
     let ops_before = op_types(&ord);
-    // Subprocess required so inherited hook stderr (`bad-msg`) is captured.
-    let failed = ord.run(["save", "-m", "rejected"]);
+    let failed = ord.run_in_process(["save", "-m", "rejected"]);
     assert_eq!(failed.status.code(), Some(1));
     assert!(
         stderr(&failed).contains("commit-msg hook"),
