@@ -11,7 +11,7 @@ use crate::protocol::{
     PROTOCOL_VERSION_2025_06_18, RESOURCE_NOT_FOUND,
 };
 use crate::server::{classify_resource_read_error, CapabilityPolicy};
-use crate::tools::{build_ord_args, catalog, ToolArgsError};
+use crate::tools::{build_tool_invocation, catalog, ToolArgsError};
 use crate::toolsets::{
     Toolset, ToolsetMask, AGENT_TOOLS, CORE_TOOLS, INSPECT_TOOLS, MUTATE_TOOLS, PR_TOOLS,
 };
@@ -97,10 +97,11 @@ fn capability_policy_composes_toolsets_with_read_only_and_local_only() {
 #[test]
 fn ord_file_show_builds_expected_cli_args_and_validates_inputs() {
     assert_eq!(
-        build_ord_args(
+        build_tool_invocation(
             "ord_file_show",
             Some(&json!({ "path": "src/lib.rs", "revision": "@-", "max_bytes": 4096 }))
-        ),
+        )
+        .map(|inv| inv.args),
         Ok(vec![
             "file".to_owned(),
             "show".to_owned(),
@@ -114,11 +115,11 @@ fn ord_file_show_builds_expected_cli_args_and_validates_inputs() {
     );
 
     assert!(matches!(
-        build_ord_args("ord_file_show", Some(&json!({}))),
+        build_tool_invocation("ord_file_show", Some(&json!({}))),
         Err(ToolArgsError::InvalidParams(_))
     ));
     assert!(matches!(
-        build_ord_args(
+        build_tool_invocation(
             "ord_file_show",
             Some(&json!({ "path": "a.txt", "max_bytes": 0 }))
         ),

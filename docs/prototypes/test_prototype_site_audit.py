@@ -94,9 +94,9 @@ class PrototypeSiteAuditTest(unittest.TestCase):
             layout = site_copy / "layout.html"
             layout.write_text(
                 layout.read_text(encoding="utf-8").replace(
-                    '<link rel="stylesheet" href="/assets/tokens.css">',
+                    "{{styles}}",
                     '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter">\n'
-                    '  <link rel="stylesheet" href="/assets/tokens.css">',
+                    "  {{styles}}",
                 ),
                 encoding="utf-8",
             )
@@ -111,10 +111,7 @@ class PrototypeSiteAuditTest(unittest.TestCase):
             site_copy = self._copy_site(tmp)
             layout = site_copy / "layout.html"
             layout.write_text(
-                layout.read_text(encoding="utf-8").replace(
-                    '  <link rel="stylesheet" href="/assets/tokens.css">\n',
-                    "",
-                ),
+                layout.read_text(encoding="utf-8").replace("{{styles}}", ""),
                 encoding="utf-8",
             )
             css = site_copy / "site.css"
@@ -126,6 +123,23 @@ class PrototypeSiteAuditTest(unittest.TestCase):
             self.assertFalse(report["passed"])
             self.assertTrue(any("tokens.css" in err for err in report["errors"]))
             self.assertTrue(any("duplicates canonical" in err for err in report["errors"]))
+
+    def test_rejects_drifted_cli_flags_and_json_envelope_in_site_assets_audit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site(tmp)
+            site_js = site_copy / "site.js"
+            site_js.write_text(
+                site_js.read_text(encoding="utf-8")
+                + "\nconst driftedSiteDemo = {\n"
+                + "  cmd: 'ord proof warrant --allow --json',\n"
+                + "  out: '{\"schema_version\":\"ordinality.cli.v1\",\"command\":\"proof.warrant\",\"result\":{}}'\n"
+                + "};\n",
+                encoding="utf-8",
+            )
+            report = audit_site_assets(site_copy, PROTOTYPE_DIR / "tokens.css", EXTERNAL_CDN_PATTERNS)
+            self.assertFalse(report["passed"])
+            self.assertTrue(any("--allow" in err for err in report["errors"]), report["errors"])
+            self.assertTrue(any("schema_version" in err for err in report["errors"]), report["errors"])
 
     def test_cli_site_only_flag_passes_and_emits_json(self) -> None:
         import json
@@ -200,6 +214,30 @@ class PrototypeSiteAuditTest(unittest.TestCase):
         errors = audit_core_suite_structure(html_text, app_js_text, missing_al_css)
         self.assertEqual(len(errors), 1, errors)
         self.assertIn(".al-workbench-grid", errors[0])
+
+    def test_standalone_prototypes_reject_drift_and_homebrew_leaks(self) -> None:
+        from docs.prototypes.prototype_site_audit import audit_standalone_prototypes
+
+        self.assertEqual(
+            audit_standalone_prototypes(SITE_DIR, PROTOTYPE_DIR, EXTERNAL_CDN_PATTERNS),
+            [],
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            proto_copy = tmp_root / "prototypes"
+            proto_copy.mkdir()
+            for name in ("HowItWorks.html", "TryIt.html"):
+                shutil.copy2(PROTOTYPE_DIR / name, proto_copy / name)
+            try_path = proto_copy / "TryIt.html"
+            try_path.write_text(
+                try_path.read_text(encoding="utf-8")
+                + "\n<!-- drifted -->\n<pre><code>brew install ordinality</code></pre>\n",
+                encoding="utf-8",
+            )
+            errors = audit_standalone_prototypes(SITE_DIR, proto_copy, EXTERNAL_CDN_PATTERNS)
+            self.assertTrue(any("drifted from site/build.mjs" in err for err in errors), errors)
+            self.assertTrue(any("copyable Homebrew command" in err for err in errors), errors)
 
 
 if __name__ == "__main__":

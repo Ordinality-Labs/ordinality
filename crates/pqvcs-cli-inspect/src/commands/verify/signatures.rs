@@ -33,7 +33,7 @@ impl<'a> Verify<'a> {
         ),
         CliError,
     > {
-        if pqvcs_kernel::store::worker_budget(2) <= 1 || ops.len() < OVERLAP_OP_THRESHOLD {
+        if ops.len() < OVERLAP_OP_THRESHOLD || pqvcs_kernel::store::worker_budget(2) <= 1 {
             self.run_checks_sequential(ops, keys)
         } else {
             self.run_checks_overlapped(ops, keys)
@@ -334,24 +334,68 @@ pub(super) fn enforce_trust_policy(
 }
 
 /// Arguments of `ord verify`.
-#[derive(Debug, clap::Args)]
+#[derive(Debug)]
 pub struct VerifyArgs {
     /// Fail with exit code 1 if any verified device signer or agent delegator is not locally trusted.
-    #[arg(long = "trusted-only")]
     pub trusted_only: bool,
     /// Fail with exit code 1 if any verified device signer or agent delegator is revoked.
-    #[arg(long = "fail-on-revoked")]
     pub fail_on_revoked: bool,
     /// Evaluate only the repository-local trust store without loading the user-global key store.
-    #[arg(long = "local-trust-only")]
     pub local_trust_only: bool,
     /// Salvage a verified operation-log prefix when a mid-file oplog frame is corrupt.
-    #[arg(long)]
     pub repair: bool,
     /// Preview what `ord verify --repair` would do without modifying `.ord/` or the working copy.
-    #[arg(short = 'n', long, requires = "repair")]
     pub dry_run: bool,
     /// Apply `ord verify --repair` without asking for interactive confirmation.
-    #[arg(long, requires = "repair")]
     pub yes: bool,
+}
+
+impl clap::Args for VerifyArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("trusted_only").long("trusted-only").help("Fail with exit code 1 if any verified device signer or agent delegator is not locally trusted"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("fail_on_revoked").long("fail-on-revoked").help("Fail with exit code 1 if any verified device signer or agent delegator is revoked"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("local_trust_only").long("local-trust-only").help("Evaluate only the repository-local trust store without loading the user-global key store"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("repair")
+                .long("repair")
+                .help(
+                "Salvage a verified operation-log prefix when a mid-file oplog frame is corrupt",
+            ),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("dry_run").short('n').long("dry-run").requires("repair").help("Preview what `ord verify --repair` would do without modifying `.ord/` or the working copy"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("yes")
+                .long("yes")
+                .requires("repair")
+                .help("Apply `ord verify --repair` without asking for interactive confirmation"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for VerifyArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            trusted_only: pqvcs_cli_runtime::cli_args::take_flag(matches, "trusted_only"),
+            fail_on_revoked: pqvcs_cli_runtime::cli_args::take_flag(matches, "fail_on_revoked"),
+            local_trust_only: pqvcs_cli_runtime::cli_args::take_flag(matches, "local_trust_only"),
+            repair: pqvcs_cli_runtime::cli_args::take_flag(matches, "repair"),
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            yes: pqvcs_cli_runtime::cli_args::take_flag(matches, "yes"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

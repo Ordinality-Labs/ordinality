@@ -95,6 +95,7 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
             "actions/verify-provenance/action.yml",
             "actions/verify-provenance/run.sh",
             "actions/fetch-preview-binary.sh",
+            "actions/verify-common.sh",
             "scripts/fetch-release-binary.sh",
             "Cargo.toml",
             "Cargo.lock",
@@ -109,6 +110,14 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
                 if path.startswith("actions/verify-provenance/"):
                     self.assertEqual(out["automation"], "true", f"{path} should set automation=true")
                     self.assertEqual(out["verify_provenance_action"], "true", f"{path} should set verify_provenance_action=true")
+                if path == "actions/verify-common.sh":
+                    self.assertEqual(out["automation"], "true")
+                    self.assertEqual(out["verify_proof_action"], "true")
+                    self.assertEqual(out["verify_provenance_action"], "true")
+                    self.assertEqual(out["sign_action"], "false")
+                    self.assertEqual(out["linux_rust"], "false")
+                    self.assertEqual(out["windows_rust"], "false")
+                    self.assertEqual(out["macos_rust"], "false")
 
         # Fail-closed on empty diff
         empty_out = self.run_classify_stdin("", mode="check", include_metadata=True)

@@ -37,7 +37,7 @@ impl TopCommand {
                 "Conservatively fold unambiguous hunks into their originating ancestor revisions"
             }
             Self::Fix => "Format matching files across mutable revisions in one signed operation",
-            Self::Split => "Partition a revision into two sequential revisions by path",
+            Self::Split => "Partition a revision into two sequential revisions by path or hunk",
             Self::Abandon => {
                 "Remove revisions from the active history and reparent their children"
             }
@@ -84,7 +84,7 @@ impl TopCommand {
             }
             Self::Sparse => "Manage Git sparse-checkout patterns in a colocated repository",
             Self::Pr => {
-                "Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab"
+                "Check readiness and manage pull/merge requests across GitHub, GitLab, Gitea, Forgejo, and Azure DevOps (gh, glab, tea, az)"
             }
             Self::File => "Inspect files at any revision without modifying the working copy",
             Self::Blame => {

@@ -197,6 +197,7 @@ pub struct App {
     pub show_error_inspector: bool,
     pub error_inspector_scroll: u16,
     pub(crate) error_inspector_max_scroll: Cell<Option<u16>>,
+    pub(crate) confirm_max_scroll: Cell<Option<u16>>,
     pub banner: Option<Banner>,
     pub error_history: VecDeque<RecordedError>,
     pub fatal_error_locked: bool,
@@ -309,6 +310,7 @@ pub struct App {
     pub(crate) latest_pr_comments_req: Option<RequestId>,
     pub(crate) latest_pr_check_req: Option<RequestId>,
     pub(crate) latest_pr_action_req: Option<RequestId>,
+    pub(crate) pending_pr_ready_number: Option<u64>,
     pub(crate) latest_modal_read_req: Option<RequestId>,
     pub(crate) active_write_mutation: Option<RequestId>,
     pub spinner_tick: u64,
@@ -353,6 +355,7 @@ impl App {
             show_error_inspector: false,
             error_inspector_scroll: 0,
             error_inspector_max_scroll: Cell::new(None),
+            confirm_max_scroll: Cell::new(None),
             banner: None,
             error_history: VecDeque::new(),
             fatal_error_locked: false,
@@ -452,6 +455,7 @@ impl App {
             latest_pr_comments_req: None,
             latest_pr_check_req: None,
             latest_pr_action_req: None,
+            pending_pr_ready_number: None,
             latest_modal_read_req: None,
             active_write_mutation: None,
             spinner_tick: 0,
@@ -623,11 +627,6 @@ impl App {
         self.pane_error_counts = [0; Tab::ALL.len()];
         self.mark_all_tabs_dirty();
         self.refresh_tab(self.active_tab);
-    }
-
-    /// Marks all tabs dirty and refreshes the currently active tab in the background.
-    pub fn refresh_all(&mut self) {
-        self.invalidate_and_refresh_active();
     }
 
     /// Handles a single keyboard event.

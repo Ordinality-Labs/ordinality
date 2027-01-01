@@ -643,7 +643,7 @@ impl NestedChild {
             Self::RehearsePairs => "Merge every candidate onto one base, then every pair, in memory. Writes nothing",
             Self::RehearsePlan => "Run the full read-only rehearsal pipeline (pairs, bounded groups, conflict graph, and verified repair waves) in one in-memory overlay",
             Self::RehearsePackage => "Emit a digest-bound, advice-only repair package for one conflicted candidate (`pqvcs/repair-package/v1` JSON or plain text)",
-            Self::RehearsePr => "Inspect one pull request or merge request's metadata and diff via `gh`/`glab` (read-only)",
+            Self::RehearsePr => "Inspect one pull request or merge request's metadata and diff via `gh`, `glab`, `tea`, or `az` (read-only)",
             Self::WorkspaceAdd => "Add a new secondary workspace (and linked Git worktree when colocated)",
             Self::WorkspaceList => "List workspaces tracked in the repository View",
             Self::WorkspaceRoot => "Print the root directory path of the current or named workspace",

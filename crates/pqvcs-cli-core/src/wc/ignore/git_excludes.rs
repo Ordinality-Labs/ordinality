@@ -7,6 +7,9 @@ use std::path::PathBuf;
 
 use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
 
+use crate::git_config_parse::{
+    logical_lines, split_key_value, strip_comment, unquote, worktree_config_enabled,
+};
 use crate::wc::MAX_GIT_CONFIG_BYTES;
 
 /// What Git's configuration says about `core.excludesFile`.
@@ -57,6 +60,8 @@ fn configured_excludes_file_with_dirs(
 ) -> Option<ExcludesSetting> {
     let mut value = None;
     let files = config_files(git_dirs);
+    let repo_config_path = git_dirs.map(crate::git_dirs::ResolvedGitDirs::config_path);
+    let mut load_worktree_config = false;
     for (file, follow_symlinks) in &files {
         let read = if *follow_symlinks {
             read_bounded_following_symlinks(file, MAX_GIT_CONFIG_BYTES)
@@ -69,6 +74,18 @@ fn configured_excludes_file_with_dirs(
         if let Some(setting) = excludes_value(&contents) {
             value = Some(setting);
         }
+        if repo_config_path.as_deref() == Some(file.as_path()) && worktree_config_enabled(&contents)
+        {
+            load_worktree_config = true;
+        }
+    }
+    if load_worktree_config
+        && let Some(git_dirs) = git_dirs
+        && let Ok(BoundedFile::Bytes(contents)) =
+            read_bounded(&git_dirs.worktree_config_path(), MAX_GIT_CONFIG_BYTES)
+        && let Some(setting) = excludes_value(&contents)
+    {
+        value = Some(setting);
     }
     value
 }
@@ -177,86 +194,6 @@ fn excludes_value(contents: &[u8]) -> Option<ExcludesSetting> {
     found
 }
 
-/// The file's lines, a line ending in `\` joined to the next one.
-fn logical_lines(text: &str) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut joined = String::new();
-    for raw in text.lines() {
-        let line = raw.trim_end();
-        match line.strip_suffix('\\') {
-            Some(head) => joined.push_str(head),
-            None => {
-                joined.push_str(line);
-                lines.push(std::mem::take(&mut joined));
-            }
-        }
-    }
-    if !joined.is_empty() {
-        lines.push(joined);
-    }
-    lines
-}
-
-/// Splits one configuration line at its `=`, or else at its first run of
-/// whitespace, into the key and the value after it.
-fn split_key_value(line: &str) -> (&str, Option<&str>) {
-    if let Some(i) = line.find('=') {
-        let key = line.get(..i).unwrap_or_default().trim_end();
-        let value = line.get(i.saturating_add(1)..).unwrap_or_default();
-        return (key, Some(value));
-    }
-    match line.split_once(char::is_whitespace) {
-        Some((key, value)) => (key, Some(value)),
-        None => (line, None),
-    }
-}
-
-/// Drops a trailing comment: a `#` or `;` that starts the value or follows
-/// whitespace, outside double quotes.
-pub(super) fn strip_comment(value: &str) -> &str {
-    let mut quoted = false;
-    let mut escaped = false;
-    let mut after_space = true;
-    for (i, c) in value.char_indices() {
-        if escaped {
-            escaped = false;
-        } else if quoted && c == '\\' {
-            escaped = true;
-        } else if c == '"' {
-            quoted = !quoted;
-        } else if !quoted && after_space && (c == '#' || c == ';') {
-            return value.get(..i).unwrap_or(value);
-        }
-        after_space = c.is_whitespace();
-    }
-    value
-}
-
-/// Removes Git's double quotes around a value and the escapes inside them.
-pub(super) fn unquote(value: &str) -> String {
-    let Some(inner) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) else {
-        return value.to_string();
-    };
-    let mut out = String::with_capacity(inner.len());
-    let mut escaped = false;
-    for c in inner.chars() {
-        if escaped {
-            out.push(match c {
-                'n' => '\n',
-                't' => '\t',
-                'b' => '\u{8}',
-                other => other,
-            });
-            escaped = false;
-        } else if c == '\\' {
-            escaped = true;
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 /// An absolute path for a configured one, with a leading `~` made the user's
 /// home directory.
 fn expand_tilde(value: &str) -> PathBuf {
@@ -271,3 +208,6 @@ fn expand_tilde(value: &str) -> PathBuf {
         None => PathBuf::from(value),
     }
 }
+
+#[cfg(test)]
+mod tests;

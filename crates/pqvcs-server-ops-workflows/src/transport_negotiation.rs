@@ -23,7 +23,7 @@ pub const ALPN_H2: &[u8] = b"h2";
 pub const ALPN_HTTP11: &[u8] = b"http/1.1";
 /// HTTP status for every transport refusal.
 #[doc(hidden)]
-pub const DOWNGRADE_STATUS: u16 = 426;
+pub(crate) const DOWNGRADE_STATUS: u16 = 426;
 
 /// The pinned transport policy.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -7,7 +7,6 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use clap::Args;
 use pqvcs_cli_core::keys::{device_signer, ensure_signer_file};
 use pqvcs_cli_core::ops::{invalidate_checkpoint_cache, IndexedOp, OpIndex};
 use pqvcs_cli_core::repo::{LockMode, LockProbeStatus, Repo};
@@ -38,22 +37,17 @@ use crate::op_resolve::resolve_op_or_latest;
 use crate::revset::{self, DateBound};
 
 /// Arguments of `ord op abandon`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct OpAbandonArgs {
     /// Operation range to abandon (prefix before `<OP>`, `..<OP>`, or through `..=<OP>`).
-    #[arg(value_name = "RANGE")]
     pub range: Option<String>,
     /// Abandon operations strictly older than this UTC date/time or relative duration (e.g. `2026-12-01`, `30d`).
-    #[arg(long, value_name = "DATE")]
     pub before: Option<String>,
     /// Keep at most the most recent `COUNT` operations, abandoning older ones.
-    #[arg(long, value_name = "COUNT")]
     pub keep: Option<usize>,
     /// Preview which operations would be pruned without acquiring a write lock or modifying `.ord/oplog`.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Override open agent run, active stash, and blocking orphan guards (human-only; refused inside `ord agent` runs).
-    #[arg(long)]
     pub force: bool,
 }
 
@@ -105,16 +99,14 @@ fn validate_selector(args: &OpAbandonArgs) -> Result<AbandonSelector, CliError> 
         .saturating_add(usize::from(args.before.is_some()))
         .saturating_add(usize::from(args.keep.is_some()));
     if count == 0 {
-        return Err(KernelError::InvalidParams(
-            "specify an operation range, --before <DATE>, or --keep <COUNT>",
-        )
-        .into());
+        return Err(CliError::InvalidUsage(
+            "specify an operation range, --before <DATE>, or --keep <COUNT>".to_owned(),
+        ));
     }
     if count > 1 {
-        return Err(KernelError::InvalidParams(
-            "specify only one of RANGE, --before <DATE>, or --keep <COUNT>",
-        )
-        .into());
+        return Err(CliError::InvalidUsage(
+            "specify only one of RANGE, --before <DATE>, or --keep <COUNT>".to_owned(),
+        ));
     }
     if let Some(range) = &args.range {
         Ok(AbandonSelector::Range(range.clone()))
@@ -123,7 +115,9 @@ fn validate_selector(args: &OpAbandonArgs) -> Result<AbandonSelector, CliError> 
     } else if let Some(keep) = args.keep {
         Ok(AbandonSelector::Keep(keep))
     } else {
-        Err(KernelError::InvalidParams("missing abandon selector").into())
+        Err(CliError::InvalidUsage(
+            "missing abandon selector".to_owned(),
+        ))
     }
 }
 
@@ -287,7 +281,9 @@ pub(crate) fn resolve_cutoff(
 fn resolve_range_cutoff(idx: &OpIndex, spec: &str) -> Result<usize, CliError> {
     let trimmed = spec.trim();
     if trimmed.is_empty() {
-        return Err(KernelError::InvalidParams("operation range cannot be empty").into());
+        return Err(CliError::InvalidUsage(
+            "operation range cannot be empty".to_owned(),
+        ));
     }
     if let Some((left, right)) = trimmed.split_once("..=") {
         ensure_prefix_start(idx, left)?;
@@ -313,10 +309,10 @@ fn ensure_prefix_start(idx: &OpIndex, left: &str) -> Result<(), CliError> {
     }
     let start = resolve_op_or_latest(idx, trimmed)?;
     if start.position != 0 {
-        return Err(KernelError::InvalidParams(
-            "only prefix ranges starting at the beginning of the operation log can be abandoned",
-        )
-        .into());
+        return Err(CliError::InvalidUsage(
+            "only prefix ranges starting at the beginning of the operation log can be abandoned"
+                .to_owned(),
+        ));
     }
     Ok(())
 }

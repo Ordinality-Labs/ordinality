@@ -12,7 +12,7 @@ path = "src/main.rs"
 bench = false
 
 [dependencies]
-pqvcs-sign = { path = "../pqvcs-sign" }
+pqvcs-sign-cli-schema = { path = "../pqvcs-sign-cli-schema" }
 clap.workspace = true
 clap_complete.workspace = true
 clap_mangen.workspace = true

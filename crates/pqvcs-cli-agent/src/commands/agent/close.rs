@@ -6,7 +6,6 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, BufRead, Write as _};
 use std::path::PathBuf;
 
-use clap::Args;
 use pqvcs_cli_core::keys::{
     device_signer_verified, ensure_key_store_outside_repo, existing_device_signer_verified,
     KeyStoreProvider,
@@ -42,20 +41,13 @@ mod budget;
 use budget::{format_scope_violation_diffstat, record_scan_with_blast_radius};
 
 /// Arguments of `ord agent close`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct AgentCloseArgs {
     /// The dead agent run to close (a Run_ID hex prefix).
-    #[arg(
-        value_name = "PREFIX",
-        conflicts_with = "all",
-        required_unless_present = "all"
-    )]
     pub run: Option<String>,
     /// Close all dead agent runs.
-    #[arg(long, conflicts_with = "run")]
     pub all: bool,
     /// Snapshot the current working copy into `RUN_CLOSED` instead of recording a zero-revision close.
-    #[arg(long)]
     pub snapshot: bool,
 }
 
@@ -847,7 +839,7 @@ pub(super) fn delegation_expired(child_exit: Option<i32>) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{close_dead_runs_with, current_view, op_type, record, wc, Signer};
     use crate::ops::test_support::{fixture, init};
     use pqvcs_cli_core::wc::state::{self, WcState};
     use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -935,3 +927,5 @@ mod tests {
 
 #[cfg(test)]
 mod prompt_tests;
+
+mod cli_args;

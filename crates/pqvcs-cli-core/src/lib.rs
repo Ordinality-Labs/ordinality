@@ -18,6 +18,7 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
+pub mod agent_policy;
 pub mod command_tokens;
 pub mod commit_graph;
 pub mod diag;
@@ -28,6 +29,7 @@ mod display_tests;
 pub mod env;
 pub mod error;
 pub mod executable;
+pub(crate) mod git_config_parse;
 pub mod git_dirs;
 pub mod head;
 pub mod helpers;

@@ -14,6 +14,8 @@ import unittest
 from dataclasses import dataclass
 from pathlib import Path
 
+import deploy_alert_issue
+
 SITE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SITE_DIR.parent
 LIVE_PARITY_SCRIPT = SITE_DIR / "live_parity.mjs"
@@ -66,7 +68,7 @@ def _route_to_public_path(route: str) -> Path:
     return PUBLIC_DIR / normalized
 
 
-def _load_worker_assets() -> dict[str, _AssetEntry]:
+def _load_worker_assets() -> tuple[dict[str, _AssetEntry], dict[str, str]]:
     subprocess.run(["node", str(BUILD_SCRIPT)], cwd=str(REPO_ROOT), check=True, capture_output=True)
     source = WORKER_BUNDLE.read_text(encoding="utf-8")
     marker = "\nconst manifest="
@@ -85,15 +87,25 @@ def _load_worker_assets() -> dict[str, _AssetEntry]:
             etag=f'"{digest}"' if digest else "",
             cache_control=cache_control,
         )
-    return assets
+    redir_marker = "\nexport const assetRedirects="
+    redir_start = source.index(redir_marker) + len(redir_marker)
+    redir_end = source.index(";\nexport default ", redir_start)
+    asset_redirects: dict[str, str] = json.loads(source[redir_start:redir_end])
+    return assets, asset_redirects
 
 
 class _LocalWorkerServer:
     """Minimal HTTP server mirroring site/handler.mjs with injectable faults."""
 
-    def __init__(self, assets: dict[str, _AssetEntry], overrides: dict | None = None) -> None:
+    def __init__(
+        self,
+        assets: dict[str, _AssetEntry],
+        overrides: dict | None = None,
+        asset_redirects: dict[str, str] | None = None,
+    ) -> None:
         self.assets = assets
         self.overrides = overrides or {}
+        self.redirects = {**REDIRECTS, **(asset_redirects or {})}
         self.request_counts: dict[str, int] = {}
         self._lock = threading.Lock()
         server_ref = self
@@ -125,8 +137,8 @@ class _LocalWorkerServer:
 
                 index_target = path[: -len("index.html")] if path.endswith("/index.html") else None
                 redirect_target = (
-                    REDIRECTS[path]
-                    if path in REDIRECTS
+                    server_ref.redirects[path]
+                    if path in server_ref.redirects
                     else index_target
                     if index_target and index_target in server_ref.assets
                     else f"{path}/"
@@ -189,7 +201,7 @@ class _LocalWorkerServer:
 class LiveParityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.assets = _load_worker_assets()
+        cls.assets, cls.asset_redirects = _load_worker_assets()
 
     def _run_parity(
         self,
@@ -222,11 +234,12 @@ class LiveParityTests(unittest.TestCase):
     def test_full_parity_passes_against_local_worker_mirror(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             summary_path = Path(tmp) / "summary.md"
-            with _LocalWorkerServer(self.assets) as server:
+            with _LocalWorkerServer(self.assets, asset_redirects=self.asset_redirects) as server:
                 proc = self._run_parity(server.origin, summary_path=summary_path)
             self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
             report = json.loads(proc.stdout)
             self.assertTrue(report["passed"])
+            self.assertEqual(report["totalRoutes"], 42)
             self.assertEqual(report["totalRoutes"], len(self.assets) - 1)
             self.assertEqual(report["matchedRoutes"], report["totalRoutes"])
             self.assertEqual(report["conditionalTotal"], report["totalRoutes"])
@@ -234,8 +247,8 @@ class LiveParityTests(unittest.TestCase):
             self.assertEqual(report["sitemapUrls"], 8)
             self.assertEqual(report["expectedSitemapUrls"], 8)
             self.assertTrue(report["sitemapOk"])
-            self.assertEqual(report["redirectsTotal"], 21)
-            self.assertEqual(report["redirectsPassed"], 21)
+            self.assertEqual(report["redirectsTotal"], 28)
+            self.assertEqual(report["redirectsPassed"], 28)
             self.assertEqual(report["originRedirectsTotal"], 0)
             self.assertTrue(report["headersOk"])
             self.assertTrue(report["notFoundPassed"])
@@ -243,7 +256,7 @@ class LiveParityTests(unittest.TestCase):
             self.assertIn("Live Site Route Parity (PASS)", summary)
             self.assertIn(f"{report['totalRoutes']}/{report['totalRoutes']}", summary)
             self.assertIn("Conditional 304 probes", summary)
-            self.assertIn("21/21", summary)
+            self.assertIn("28/28", summary)
             self.assertIn("Security & cache headers", summary)
 
     def test_mismatched_route_hash_fails_and_writes_step_summary(self) -> None:
@@ -252,7 +265,7 @@ class LiveParityTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as tmp:
             summary_path = Path(tmp) / "summary.md"
-            with _LocalWorkerServer(self.assets, overrides=overrides) as server:
+            with _LocalWorkerServer(self.assets, overrides=overrides, asset_redirects=self.asset_redirects) as server:
                 proc = self._run_parity(server.origin, summary_path=summary_path)
             self.assertNotEqual(proc.returncode, 0)
             report = json.loads(proc.stdout)
@@ -266,19 +279,20 @@ class LiveParityTests(unittest.TestCase):
             self.assertIn("sha256", summary)
 
     def test_missing_asset_fails_and_lists_route_in_step_summary(self) -> None:
+        tokens_css = self.asset_redirects["/assets/tokens.css"]
         overrides = {
-            "/assets/tokens.css": (404, {"Content-Type": "text/plain; charset=utf-8"}, b"Not Found"),
+            tokens_css: (404, {"Content-Type": "text/plain; charset=utf-8"}, b"Not Found"),
         }
         with tempfile.TemporaryDirectory() as tmp:
             summary_path = Path(tmp) / "summary.md"
-            with _LocalWorkerServer(self.assets, overrides=overrides) as server:
+            with _LocalWorkerServer(self.assets, overrides=overrides, asset_redirects=self.asset_redirects) as server:
                 proc = self._run_parity(server.origin, summary_path=summary_path)
             self.assertNotEqual(proc.returncode, 0)
             report = json.loads(proc.stdout)
             self.assertFalse(report["passed"])
-            self.assertTrue(any(f["path"] == "/assets/tokens.css" for f in report["failures"]))
+            self.assertTrue(any(f["path"] == tokens_css for f in report["failures"]))
             summary = summary_path.read_text(encoding="utf-8")
-            self.assertIn("`/assets/tokens.css`", summary)
+            self.assertIn(f"`{tokens_css}`", summary)
             self.assertIn("status 404 != 200", summary)
 
     def test_bad_redirect_and_plain_text_404_fail(self) -> None:
@@ -288,7 +302,7 @@ class LiveParityTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as tmp:
             summary_path = Path(tmp) / "summary.md"
-            with _LocalWorkerServer(self.assets, overrides=overrides) as server:
+            with _LocalWorkerServer(self.assets, overrides=overrides, asset_redirects=self.asset_redirects) as server:
                 proc = self._run_parity(server.origin, summary_path=summary_path)
             self.assertNotEqual(proc.returncode, 0)
             report = json.loads(proc.stdout)
@@ -314,7 +328,7 @@ class LiveParityTests(unittest.TestCase):
                 asset.body,
             ),
         }
-        with _LocalWorkerServer(self.assets, overrides=overrides) as server:
+        with _LocalWorkerServer(self.assets, overrides=overrides, asset_redirects=self.asset_redirects) as server:
             proc = self._run_parity(server.origin)
         self.assertNotEqual(proc.returncode, 0)
         report = json.loads(proc.stdout)
@@ -353,7 +367,7 @@ class LiveParityTests(unittest.TestCase):
                 revalidated_asset.body,
             ),
         }
-        with _LocalWorkerServer(self.assets, overrides=overrides) as server:
+        with _LocalWorkerServer(self.assets, overrides=overrides, asset_redirects=self.asset_redirects) as server:
             proc = self._run_parity(server.origin)
         self.assertNotEqual(proc.returncode, 0)
         report = json.loads(proc.stdout)
@@ -382,7 +396,11 @@ class LiveParityTests(unittest.TestCase):
                 asset.body,
             )
 
-        with _LocalWorkerServer(self.assets, overrides={"/how-it-works/": ignore_inm}) as server:
+        with _LocalWorkerServer(
+            self.assets,
+            overrides={"/how-it-works/": ignore_inm},
+            asset_redirects=self.asset_redirects,
+        ) as server:
             proc = self._run_parity(server.origin)
         self.assertNotEqual(proc.returncode, 0)
         report = json.loads(proc.stdout)
@@ -405,7 +423,7 @@ class LiveParityTests(unittest.TestCase):
                 not_found.body,
             ),
         }
-        with _LocalWorkerServer(self.assets, overrides=overrides) as server:
+        with _LocalWorkerServer(self.assets, overrides=overrides, asset_redirects=self.asset_redirects) as server:
             proc = self._run_parity(server.origin)
         self.assertNotEqual(proc.returncode, 0)
         report = json.loads(proc.stdout)
@@ -441,7 +459,7 @@ class LiveParityTests(unittest.TestCase):
             ),
             "/how-it-works/index.html": (404, {"Content-Type": "text/plain"}, b"Not Found"),
         }
-        with _LocalWorkerServer(self.assets, overrides=overrides) as server:
+        with _LocalWorkerServer(self.assets, overrides=overrides, asset_redirects=self.asset_redirects) as server:
             proc = self._run_parity(server.origin)
         self.assertNotEqual(proc.returncode, 0)
         report = json.loads(proc.stdout)
@@ -482,7 +500,11 @@ class LiveParityTests(unittest.TestCase):
                 asset.body,
             )
 
-        with _LocalWorkerServer(self.assets, overrides={"/": serve_weak_etag}) as server:
+        with _LocalWorkerServer(
+            self.assets,
+            overrides={"/": serve_weak_etag},
+            asset_redirects=self.asset_redirects,
+        ) as server:
             proc = self._run_parity(server.origin)
         self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
         report = json.loads(proc.stdout)
@@ -495,7 +517,11 @@ class LiveParityTests(unittest.TestCase):
                 return (200, {"Content-Type": "text/html; charset=utf-8"}, b"<!doctype html><p>old</p>")
             return None
 
-        with _LocalWorkerServer(self.assets, overrides={"/status/": flaky_status}) as server:
+        with _LocalWorkerServer(
+            self.assets,
+            overrides={"/status/": flaky_status},
+            asset_redirects=self.asset_redirects,
+        ) as server:
             proc = self._run_parity(server.origin, retries=2, retry_delay_ms=10)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         report = json.loads(proc.stdout)
@@ -534,6 +560,13 @@ class LiveParityTests(unittest.TestCase):
             "type: boolean",
             "default: false",
             "inputs.dry_run",
+            "::error title=Missing production-site deployment secret(s)::",
+            "site/README.md",
+            "deploy-alert:",
+            "issues: write",
+            "site/deploy_alert_issue.py",
+            "needs.deploy.result",
+            "needs.scheduled-parity.result",
         ):
             self.assertIn(expected, text, f"missing {expected!r} in site-deploy.yml")
         # Ensure no raw 32-hex Cloudflare account or zone IDs appear in the workflow.
@@ -595,6 +628,109 @@ class LiveParityTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
+
+    def test_deploy_workflow_preflight_writes_remediation_summary_and_annotation(self) -> None:
+        match = re.search(r"(missing_secrets=\(\).*?exit 1\n\s+fi)", DEPLOY_WORKFLOW.read_text(encoding="utf-8"), re.DOTALL)
+        self.assertIsNotNone(match, "missing per-secret pre-flight check in site-deploy.yml")
+        preflight_script = "set -euo pipefail\n" + match.group(1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            summary_path = Path(tmp) / "step-summary.md"
+            proc = subprocess.run(
+                ["bash", "-c", preflight_script],
+                env={
+                    "PATH": os.environ.get("PATH", ""),
+                    "CLOUDFLARE_API_TOKEN": "",
+                    "CLOUDFLARE_ACCOUNT_ID": "super-secret-account-value",
+                    "GITHUB_STEP_SUMMARY": str(summary_path),
+                    "GITHUB_SERVER_URL": "https://github.com",
+                    "GITHUB_REPOSITORY": "Ordinality-Labs/ordinality",
+                    "GITHUB_SHA": "1c1761d34",
+                },
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("::error title=Missing production-site deployment secret(s)::", proc.stdout)
+            self.assertIn("CLOUDFLARE_API_TOKEN", proc.stdout)
+            self.assertNotIn("super-secret-account-value", proc.stdout + proc.stderr)
+            self.assertNotIn("CLOUDFLARE_ACCOUNT_ID", proc.stdout + proc.stderr)
+
+            summary = summary_path.read_text(encoding="utf-8")
+            for expected in ("CLOUDFLARE_API_TOKEN", "production-site", "site/README.md", "Workers Scripts: Edit", "Zone Routes: Edit", "dry_run: false"):
+                self.assertIn(expected, summary)
+            self.assertNotIn("super-secret-account-value", summary)
+            self.assertNotIn("CLOUDFLARE_ACCOUNT_ID", summary)
+
+            ok_summary = Path(tmp) / "ok-summary.md"
+            ok_proc = subprocess.run(
+                ["bash", "-c", preflight_script],
+                env={"PATH": os.environ.get("PATH", ""), "CLOUDFLARE_API_TOKEN": "dummy-token", "CLOUDFLARE_ACCOUNT_ID": "dummy-account", "GITHUB_STEP_SUMMARY": str(ok_summary)},
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
+            self.assertFalse(ok_summary.exists())
+
+    def test_deploy_alert_issue_reconciles_failures_without_duplicates(self) -> None:
+        calls: list[tuple[str, str, dict[str, object] | None]] = []
+
+        def fake_request(method: str, url: str, *, token: str, payload=None):
+            self.assertEqual(token, "fake-token")
+            calls.append((method, url, payload))
+            return {"number": 412} if method == "POST" and url.endswith("/issues") else {}
+
+        repo, api = "Ordinality-Labs/ordinality", "https://api.github.com"
+        marker = deploy_alert_issue.ISSUE_MARKER
+
+        # 1. Initial deploy failure ignores PRs with the marker and creates one tracking issue.
+        created = deploy_alert_issue.reconcile_alert_issue(
+            repo, "failure", "skipped", api_url=api, token="fake-token", event_name="push", commit_sha="1c1761d34",
+            run_url="https://github.com/Ordinality-Labs/ordinality/actions/runs/53038566993",
+            list_open_issues_fn=lambda _u, *, token: [{"number": 99, "state": "open", "pull_request": {}, "body": marker}],
+            request_fn=fake_request,
+        )
+        self.assertEqual((created.action, created.issue_numbers, created.failed_jobs), ("created", (412,), ("deploy",)))
+        self.assertEqual([(m, u) for m, u, _ in calls], [("POST", f"{api}/repos/{repo}/issues")])
+        body = str((calls[0][2] or {}).get("body", ""))
+        for expected in (marker, "`deploy`", "site/README.md", "53038566993"):
+            self.assertIn(expected, body)
+
+        # 2. Subsequent scheduled-parity failure updates the canonical issue in-place (no duplicate).
+        calls.clear()
+        updated = deploy_alert_issue.reconcile_alert_issue(
+            repo, "skipped", "failure", api_url=api, token="fake-token", event_name="schedule",
+            run_url="https://github.com/Ordinality-Labs/ordinality/actions/runs/53038570000",
+            list_open_issues_fn=lambda _u, *, token: [
+                {"number": 412, "state": "open", "body": marker},
+                {"number": 410, "state": "closed", "body": marker},
+            ],
+            request_fn=fake_request,
+        )
+        self.assertEqual((updated.action, updated.issue_numbers, updated.failed_jobs), ("updated", (412,), ("scheduled-parity",)))
+        self.assertEqual([(m, u) for m, u, _ in calls], [("PATCH", f"{api}/repos/{repo}/issues/412")])
+        self.assertIn("`scheduled-parity`", str((calls[0][2] or {}).get("body", "")))
+
+        # 3. Subsequent healthy deploy run posts resolution comment and closes the open tracking issue.
+        calls.clear()
+        closed = deploy_alert_issue.reconcile_alert_issue(
+            repo, "success", "skipped", api_url=api, token="fake-token", event_name="workflow_dispatch",
+            run_url="https://github.com/Ordinality-Labs/ordinality/actions/runs/53038580000",
+            list_open_issues_fn=lambda _u, *, token: [{"number": 412, "state": "open", "body": marker}],
+            request_fn=fake_request,
+        )
+        self.assertEqual((closed.action, closed.issue_numbers), ("closed", (412,)))
+        self.assertEqual([(m, u) for m, u, _ in calls], [
+            ("POST", f"{api}/repos/{repo}/issues/412/comments"),
+            ("PATCH", f"{api}/repos/{repo}/issues/412"),
+        ])
+        self.assertEqual((calls[1][2] or {}).get("state"), "closed")
+
+        # 4. Healthy run with no open tracking issue is a no-op.
+        calls.clear()
+        noop = deploy_alert_issue.reconcile_alert_issue(
+            repo, "success", "skipped", api_url=api, token="fake-token",
+            list_open_issues_fn=lambda _u, *, token: [], request_fn=fake_request,
+        )
+        self.assertEqual((noop.action, calls), ("noop", []))
 
     def test_site_readme_documents_production_environment_and_rotation(self) -> None:
         readme_text = (SITE_DIR / "README.md").read_text(encoding="utf-8")

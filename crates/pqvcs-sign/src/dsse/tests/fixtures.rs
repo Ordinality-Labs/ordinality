@@ -397,7 +397,10 @@ pub(super) fn make_args(
     VerifyAttestationArgs {
         file: file.to_path_buf(),
         bundle: bundle.to_path_buf(),
-        keys,
+        keys: keys
+            .into_iter()
+            .map(|k| pqvcs_sign_cli_schema::KeyIdArg(*k.as_bytes()))
+            .collect(),
         key_files: Vec::new(),
         predicate_type: None,
         name: None,

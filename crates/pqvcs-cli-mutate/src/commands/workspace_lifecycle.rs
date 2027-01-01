@@ -4,7 +4,6 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use clap::Args;
 use pqvcs_cli_core::workspace_registry;
 use pqvcs_cli_engine::commands::workspace::{
     primary_root, remove_workspace, RemoveWorkspaceOptions,
@@ -28,40 +27,34 @@ use crate::ops::record;
 use crate::repo::{LockMode, Repo};
 
 /// Arguments of `ord workspace root`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct WorkspaceRootArgs {
     /// Workspace name to query (defaults to the current workspace).
-    #[arg(value_name = "NAME")]
     pub name: Option<String>,
 }
 
 /// Arguments of `ord workspace rename`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct WorkspaceRenameArgs {
     /// Current name of the secondary workspace to rename.
-    #[arg(value_name = "OLD")]
     pub old_name: String,
     /// New name for the secondary workspace.
-    #[arg(value_name = "NEW")]
     pub new_name: String,
 }
 
 /// Arguments of `ord workspace remove`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct WorkspaceRemoveArgs {
     /// Name of the secondary workspace to remove.
-    #[arg(value_name = "NAME")]
     pub name: String,
     /// Remove even if the workspace has unsaved edits or an active bisect/rebase session.
-    #[arg(short = 'f', long)]
     pub force: bool,
 }
 
 /// Arguments of `ord workspace prune`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct WorkspacePruneArgs {
     /// Preview stale workspaces that would be pruned without modifying state.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
 }
 
@@ -125,7 +118,7 @@ pub(super) fn rename(args: &WorkspaceRenameArgs, ctx: &RunContext) -> Result<(),
         )));
     }
 
-    let repo = ctx.open_repo(LockMode::Write)?;
+    let mut repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = crate::keys::device_key_store()?;
     let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
@@ -152,13 +145,10 @@ pub(super) fn rename(args: &WorkspaceRenameArgs, ctx: &RunContext) -> Result<(),
         )));
     }
 
-    let fallback_root = if repo.workspace_name() == args.old_name {
-        Some(repo.root())
-    } else {
-        None
-    };
+    let renaming_active = repo.workspace_name() == args.old_name;
+    let fallback_root = renaming_active.then(|| repo.root().to_path_buf());
     let recorded_root = workspace_registry::read_workspace_root(repo.dir(), &args.old_name)?
-        .or_else(|| fallback_root.map(Path::to_path_buf));
+        .or_else(|| fallback_root.clone());
 
     let next_view = view
         .without_workspace(args.old_name.as_bytes())?
@@ -172,25 +162,26 @@ pub(super) fn rename(args: &WorkspaceRenameArgs, ctx: &RunContext) -> Result<(),
         &[],
         None,
     )?;
+    let resolved_signer = signer.into_resolved()?;
 
     let post = (|| -> Result<(), CliError> {
         let updated_root = workspace_registry::rename_workspace_root(
             repo.dir(),
             &args.old_name,
             &args.new_name,
-            fallback_root,
+            fallback_root.as_deref(),
         )?;
-        let pointer_ws_dir = if repo.workspace_name() == args.old_name {
-            Some(repo.workspace_dir().to_path_buf())
+        if renaming_active {
+            repo.rename_active_workspace(&args.new_name)?;
         } else {
-            updated_root
+            let pointer_ws_dir = updated_root
                 .as_deref()
                 .or(recorded_root.as_deref())
                 .map(|root| root.join(".ord"))
-                .filter(|dir| dir.is_dir())
-        };
-        if let Some(ws_ord_dir) = pointer_ws_dir {
-            Repo::write_workspace_pointer(&ws_ord_dir, &args.new_name, repo.dir())?;
+                .filter(|dir| dir.is_dir());
+            if let Some(ws_ord_dir) = pointer_ws_dir {
+                Repo::write_workspace_pointer(&ws_ord_dir, &args.new_name, repo.dir())?;
+            }
         }
         if ctx.is_json() {
             let path_str = updated_root
@@ -215,16 +206,7 @@ pub(super) fn rename(args: &WorkspaceRenameArgs, ctx: &RunContext) -> Result<(),
             );
             ctx.print_human(&output)?;
         }
-        if repo.workspace_name() == args.old_name {
-            // Re-open with the updated workspace pointer name so bridge sync
-            // records the renamed workspace cleanly.
-            drop(idx);
-            let renamed_repo = Repo::open(repo.root(), LockMode::Write)?;
-            let mut renamed_idx = super::open_index_write(&renamed_repo)?;
-            super::finish_with_context(&renamed_repo, &mut renamed_idx, &signer, Some(&mut bridge))
-        } else {
-            super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
-        }
+        super::finish_with_context(&repo, &mut idx, &resolved_signer, Some(&mut bridge))
     })();
 
     post.map_err(|source| CliError::RecordedThenFailed {
@@ -512,4 +494,148 @@ fn load_view(repo: &Repo, id: &ObjectId) -> Result<View, CliError> {
 
 fn format_object_id(id: &ObjectId) -> String {
     format!("{}:{}", id.alg().name(), hex::encode(id.digest()))
+}
+
+impl clap::Args for WorkspaceRootArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("name")
+                .value_name("NAME")
+                .help("Workspace name to query (defaults to the current workspace)"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for WorkspaceRootArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            name: pqvcs_cli_runtime::cli_args::take_opt(matches, "name")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for WorkspaceRenameArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("old_name")
+                .required(true)
+                .value_name("OLD")
+                .help("Current name of the secondary workspace to rename"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("new_name")
+                .required(true)
+                .value_name("NEW")
+                .help("New name for the secondary workspace"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for WorkspaceRenameArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            old_name: pqvcs_cli_runtime::cli_args::take_req(matches, "old_name")?,
+            new_name: pqvcs_cli_runtime::cli_args::take_req(matches, "new_name")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for WorkspaceRemoveArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("name")
+                .required(true)
+                .value_name("NAME")
+                .help("Name of the secondary workspace to remove"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("force").short('f').long("force").help("Remove even if the workspace has unsaved edits or an active bisect/rebase session"));
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for WorkspaceRemoveArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            name: pqvcs_cli_runtime::cli_args::take_req(matches, "name")?,
+            force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for WorkspacePruneArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("dry_run")
+                .short('n')
+                .long("dry-run")
+                .help("Preview stale workspaces that would be pruned without modifying state"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for WorkspacePruneArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

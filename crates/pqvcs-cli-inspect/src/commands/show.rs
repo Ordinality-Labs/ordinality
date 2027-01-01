@@ -9,7 +9,6 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::history::View;
@@ -44,78 +43,35 @@ use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store_scoped;
 
 /// Arguments of `ord show`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct ShowArgs {
     /// Revision or revset expression to inspect (defaults to `@`).
-    #[arg(value_name = "REV")]
     pub revision: Option<String>,
     /// Number of unchanged context lines around each unified diff hunk (defaults to `diff.context` or 3).
-    #[arg(short = 'U', long = "context", value_name = "N")]
     pub context: Option<usize>,
     /// Show per-file change kinds and line counts instead of unified hunks.
-    #[arg(long)]
     pub stat: bool,
     /// Show inline word-level diffs (`[-removed-]{+added+}`) instead of whole-line hunks.
-    #[arg(long = "word-diff", conflicts_with = "stat")]
     pub word_diff: bool,
     /// Control built-in syntax highlighting on terminal diffs (`auto`, `always`, or `never`; defaults to `diff.syntax` or `auto`).
-    #[arg(long = "syntax", value_name = "MODE")]
     pub(crate) syntax: Option<SyntaxChoice>,
     /// Show changes in a built-in two-column side-by-side layout (falls back to unified below 60 columns).
-    #[arg(
-        short = 'y',
-        long = "side-by-side",
-        conflicts_with_all = ["unified", "stat", "word_diff"]
-    )]
     pub side_by_side: bool,
     /// Show changes in single-column unified layout (overrides `diff.layout=side-by-side`).
-    #[arg(
-        long = "unified",
-        conflicts_with_all = ["side_by_side", "stat", "word_diff"]
-    )]
     pub unified: bool,
     /// Target terminal width in columns for side-by-side output (defaults to `COLUMNS`, terminal width, or 80).
-    #[arg(
-        long = "width",
-        value_name = "COLS",
-        conflicts_with_all = ["unified", "stat", "word_diff"]
-    )]
     pub width: Option<usize>,
     /// Control how long lines overflow side-by-side panes (`wrap` or `truncate`; defaults to `diff.side_by_side_overflow` or `wrap`).
-    #[arg(
-        long = "overflow",
-        value_name = "MODE",
-        conflicts_with_all = ["unified", "stat", "word_diff"]
-    )]
     pub(crate) overflow: Option<OverflowChoice>,
     /// Detect renamed files (optional similarity percentage 0..=100, default 50).
-    #[arg(
-        short = 'M',
-        long = "find-renames",
-        value_name = "PERCENT",
-        num_args = 0..=1,
-        default_missing_value = "50",
-        value_parser = clap::value_parser!(u8).range(0..=100)
-    )]
     pub find_renames: Option<u8>,
     /// Detect copied files as well as renames (optional similarity percentage 0..=100, default 50).
-    #[arg(
-        short = 'c',
-        long = "find-copies",
-        value_name = "PERCENT",
-        num_args = 0..=1,
-        default_missing_value = "50",
-        value_parser = clap::value_parser!(u8).range(0..=100)
-    )]
     pub find_copies: Option<u8>,
     /// Cryptographically verify the creator operation signature and agent delegation chain.
-    #[arg(long = "show-signature")]
     pub show_signature: bool,
     /// Whitespace-ignoring diff flags.
-    #[command(flatten)]
     pub(crate) whitespace: DiffWhitespaceArgs,
     /// Limit diff output to these file or directory paths.
-    #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
 }
 
@@ -161,16 +117,14 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         DiffLayoutMode::Unified
     };
     if args.width.is_some() && layout_pref != DiffLayoutMode::SideBySide {
-        return Err(KernelError::InvalidParams(
-            "--width requires --side-by-side or diff.layout=side-by-side",
-        )
-        .into());
+        return Err(CliError::InvalidUsage(
+            "--width requires --side-by-side or diff.layout=side-by-side".to_owned(),
+        ));
     }
     if args.overflow.is_some() && layout_pref != DiffLayoutMode::SideBySide {
-        return Err(KernelError::InvalidParams(
-            "--overflow requires --side-by-side or diff.layout=side-by-side",
-        )
-        .into());
+        return Err(CliError::InvalidUsage(
+            "--overflow requires --side-by-side or diff.layout=side-by-side".to_owned(),
+        ));
     }
     let syntax_mode = if ctx.is_json() {
         DiffSyntaxMode::Auto
@@ -619,4 +573,83 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     writer.finish()
+}
+
+impl clap::Args for ShowArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("revision")
+                .value_name("REV")
+                .help("Revision or revset expression to inspect (defaults to `@`)"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::usize_arg("context").short('U').long("context").value_name("N").help("Number of unchanged context lines around each unified diff hunk (defaults to `diff.context` or 3)"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("stat")
+                .long("stat")
+                .help("Show per-file change kinds and line counts instead of unified hunks"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("word_diff").long("word-diff").conflicts_with("stat").help("Show inline word-level diffs (`[-removed-]{+added+}`) instead of whole-line hunks"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::value_enum::<SyntaxChoice>("syntax").long("syntax").value_name("MODE").help("Control built-in syntax highlighting on terminal diffs (`auto`, `always`, or `never`; defaults to `diff.syntax` or `auto`)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("side_by_side").short('y').long("side-by-side").conflicts_with_all(["unified", "stat", "word_diff"]).help("Show changes in a built-in two-column side-by-side layout (falls back to unified below 60 columns)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("unified").long("unified").conflicts_with_all(["side_by_side", "stat", "word_diff"]).help("Show changes in single-column unified layout (overrides `diff.layout=side-by-side`)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::usize_arg("width").long("width").value_name("COLS").conflicts_with_all(["unified", "stat", "word_diff"]).help("Target terminal width in columns for side-by-side output (defaults to `COLUMNS`, terminal width, or 80)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::value_enum::<OverflowChoice>("overflow").long("overflow").value_name("MODE").conflicts_with_all(["unified", "stat", "word_diff"]).help("Control how long lines overflow side-by-side panes (`wrap` or `truncate`; defaults to `diff.side_by_side_overflow` or `wrap`)"));
+        cmd = cmd.arg(
+            clap::Arg::new("find_renames")
+                .value_parser(clap::builder::RangedU64ValueParser::<u8>::new().range(0..=100))
+                .short('M')
+                .long("find-renames")
+                .value_name("PERCENT")
+                .num_args(0..=1)
+                .default_missing_value("50")
+                .help("Detect renamed files (optional similarity percentage 0..=100, default 50)"),
+        );
+        cmd = cmd.arg(clap::Arg::new("find_copies").value_parser(clap::builder::RangedU64ValueParser::<u8>::new().range(0..=100)).short('c').long("find-copies").value_name("PERCENT").num_args(0..=1).default_missing_value("50").help("Detect copied files as well as renames (optional similarity percentage 0..=100, default 50)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("show_signature").long("show-signature").help("Cryptographically verify the creator operation signature and agent delegation chain"));
+        cmd = <DiffWhitespaceArgs as clap::Args>::augment_args(cmd);
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::paths("paths")
+                .num_args(0..)
+                .value_name("PATH")
+                .help("Limit diff output to these file or directory paths"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for ShowArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            revision: pqvcs_cli_runtime::cli_args::take_opt(matches, "revision")?,
+            context: pqvcs_cli_runtime::cli_args::take_opt(matches, "context")?,
+            stat: pqvcs_cli_runtime::cli_args::take_flag(matches, "stat"),
+            word_diff: pqvcs_cli_runtime::cli_args::take_flag(matches, "word_diff"),
+            syntax: pqvcs_cli_runtime::cli_args::take_opt(matches, "syntax")?,
+            side_by_side: pqvcs_cli_runtime::cli_args::take_flag(matches, "side_by_side"),
+            unified: pqvcs_cli_runtime::cli_args::take_flag(matches, "unified"),
+            width: pqvcs_cli_runtime::cli_args::take_opt(matches, "width")?,
+            overflow: pqvcs_cli_runtime::cli_args::take_opt(matches, "overflow")?,
+            find_renames: pqvcs_cli_runtime::cli_args::take_opt(matches, "find_renames")?,
+            find_copies: pqvcs_cli_runtime::cli_args::take_opt(matches, "find_copies")?,
+            show_signature: pqvcs_cli_runtime::cli_args::take_flag(matches, "show_signature"),
+            whitespace: <DiffWhitespaceArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                matches,
+            )?,
+            paths: pqvcs_cli_runtime::cli_args::take_vec(matches, "paths")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

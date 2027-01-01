@@ -15,8 +15,8 @@ try:
     from scripts.automation.harness_helpers import (
         git as _git,
         parse_kv as _parse_kv,
-        write_stub_binary as _write_stub_binary,
-    )
+        write_stub_binary as _write_stub_binary, read_check_ps1_text,
+)
 except ModuleNotFoundError:
     from ci_scope_test_support import CiScopeTestBase
     from harness_helpers import (
@@ -84,7 +84,7 @@ class CheckPs1SecondaryShardingTest(unittest.TestCase):
         )
 
     def test_check_ps1_declares_secondary_lane_archive_build_and_sharding_contracts(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         self.assertIn(
             '$isArchiveCapableLane = ($CiLane -eq "FaultTests" -or $CiLane -eq "NoDefaultTests")',
             text,

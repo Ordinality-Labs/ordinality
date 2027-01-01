@@ -3,7 +3,6 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use clap::Args;
 use pqvcs_cli_core::workspace_registry;
 use pqvcs_cli_engine::commands::workspace::primary_root;
 use pqvcs_kernel::encoding::Canonical;
@@ -22,10 +21,9 @@ const SECONDARY_LOCK_TIMEOUT: Duration = Duration::from_millis(250);
 const STALE_REASON: &str = "working copy is stale; run `ord workspace update-stale`";
 
 /// Arguments of `ord workspace resolve`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct WorkspaceResolveArgs {
     /// Registered workspace name to resolve.
-    #[arg(value_name = "NAME")]
     pub name: String,
 }
 
@@ -287,5 +285,39 @@ fn same_primary_dir(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(ca), Ok(cb)) => ca == cb,
         _ => false,
+    }
+}
+
+impl clap::Args for WorkspaceResolveArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("name")
+                .required(true)
+                .value_name("NAME")
+                .help("Registered workspace name to resolve"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for WorkspaceResolveArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            name: pqvcs_cli_runtime::cli_args::take_req(matches, "name")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
     }
 }

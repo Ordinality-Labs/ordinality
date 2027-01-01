@@ -451,22 +451,10 @@ done
 if [ -n "${{GH_API_LOG:-}}" ]; then
     printf '%s\\n' "$endpoint" >> "$GH_API_LOG"
 fi
-entry_json="$("{jq_bin}" -c --arg ep "$endpoint" '(to_entries | map(select(.key as $k | $ep | startswith($k))) | sort_by(.key | length) | reverse | .[0].value) // null' "$GH_API_CONFIG")"
-if [ "$entry_json" = "null" ] || [ -z "$entry_json" ]; then
-    exit 1
-fi
-case "$entry_json" in
-    *'"exit_code"'*)
-        exit_code="$(printf '%s' "$entry_json" | "{jq_bin}" -r '.exit_code // 0')"
-        if [ "$exit_code" != "0" ]; then
-            exit "$exit_code"
-        fi
-        ;;
-esac
 if [ -n "$jq_expr" ]; then
-    printf '%s' "$entry_json" | "{jq_bin}" -r "(.json // {{}}) | ($jq_expr)"
+    exec "{jq_bin}" -r --arg __gh_ep "$endpoint" "((to_entries | map(select(.key as \\$__gh_k | \\$__gh_ep | startswith(\\$__gh_k))) | sort_by(.key | length) | reverse | .[0].value) // null) as \\$__gh_entry | if \\$__gh_entry == null then (\\"\\" | halt_error(1)) elif ((\\$__gh_entry.exit_code // 0) != 0) then (\\"\\" | halt_error((\\$__gh_entry.exit_code | tonumber))) else ((\\$__gh_entry.json // {{}}) | ($jq_expr)) end" "$GH_API_CONFIG"
 else
-    printf '%s' "$entry_json" | "{jq_bin}" -r '.json // {{}}'
+    exec "{jq_bin}" -r --arg __gh_ep "$endpoint" '((to_entries | map(select(.key as $__gh_k | $__gh_ep | startswith($__gh_k))) | sort_by(.key | length) | reverse | .[0].value) // null) as $__gh_entry | if $__gh_entry == null then ("" | halt_error(1)) elif (($__gh_entry.exit_code // 0) != 0) then ("" | halt_error(($__gh_entry.exit_code | tonumber))) else ($__gh_entry.json // {{}}) end' "$GH_API_CONFIG"
 fi
 """,
             )

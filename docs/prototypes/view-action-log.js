@@ -73,9 +73,11 @@
       var actor = entry.actor || entry.actorType || 'human';
       var node = entry.node || entry.delegationNode || 'root';
       var matchesActor =
-        window.OrdCliDrawer && typeof window.OrdCliDrawer.matchesAuthorFilter === 'function'
-          ? window.OrdCliDrawer.matchesAuthorFilter(entry, actor, node, state.actionLogFilter)
-          : matchesAuthorFilterFallback(entry, actor, node, state.actionLogFilter);
+        window.OrdWorkbenchCoreHelpers && typeof window.OrdWorkbenchCoreHelpers.matchesAuthorFilter === 'function'
+          ? window.OrdWorkbenchCoreHelpers.matchesAuthorFilter(entry, actor, node, state.actionLogFilter)
+          : window.OrdCliDrawer && typeof window.OrdCliDrawer.matchesAuthorFilter === 'function'
+            ? window.OrdCliDrawer.matchesAuthorFilter(entry, actor, node, state.actionLogFilter)
+            : matchesAuthorFilterFallback(entry, actor, node, state.actionLogFilter);
       var matchesNode =
         state.actionLogNode === 'all' ||
         state.actionLogNode === 'root' ||

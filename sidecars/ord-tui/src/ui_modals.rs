@@ -60,26 +60,12 @@ fn render_modal_shell(
     }
 }
 
-/// Renders the currently active modal overlay centered over the terminal area.
-pub fn render_modal(frame: &mut Frame<'_>, modal: &ActiveModal, spinner_tick: u64) {
-    let picker_offset = Cell::new(0);
-    let mut cache = LayoutCache::default();
-    let theme = Theme::dark();
-    render_modal_with_cache(
-        frame,
-        modal,
-        spinner_tick,
-        &picker_offset,
-        &mut cache,
-        &theme,
-    );
-}
-
 pub(crate) fn render_modal_with_cache(
     frame: &mut Frame<'_>,
     modal: &ActiveModal,
     spinner_tick: u64,
     picker_offset: &Cell<usize>,
+    confirm_max_scroll: &Cell<Option<u16>>,
     cache: &mut LayoutCache,
     theme: &Theme,
 ) {
@@ -91,7 +77,9 @@ pub(crate) fn render_modal_with_cache(
         ActiveModal::Picker(picker) => {
             render_picker_modal(frame, picker, picker_offset, cache, theme);
         }
-        ActiveModal::Confirm(confirm) => render_confirm_modal(frame, confirm, cache, theme),
+        ActiveModal::Confirm(confirm) => {
+            render_confirm_modal(frame, confirm, confirm_max_scroll, cache, theme);
+        }
     }
 }
 
@@ -314,6 +302,7 @@ fn render_picker_modal(
 fn render_confirm_modal(
     frame: &mut Frame<'_>,
     modal: &ConfirmModal,
+    max_scroll_cell: &Cell<Option<u16>>,
     cache: &mut LayoutCache,
     theme: &Theme,
 ) {
@@ -365,8 +354,14 @@ fn render_confirm_modal(
             }
         })
         .collect();
+    let body_width = shell.body.width.max(1);
+    let viewport_height = usize::from(shell.body.height.max(1));
+    let total_rows = wrapped_lines_rows(&body_lines, body_width);
+    let max_scroll = u16::try_from(total_rows.saturating_sub(viewport_height)).unwrap_or(u16::MAX);
+    max_scroll_cell.set(Some(max_scroll));
+    let effective_scroll = modal.scroll.min(max_scroll);
     let body = Paragraph::new(body_lines)
-        .scroll((modal.scroll, 0))
+        .scroll((effective_scroll, 0))
         .wrap(Wrap { trim: false });
     frame.render_widget(body, shell.body);
 
@@ -375,15 +370,6 @@ fn render_confirm_modal(
         Style::default().fg(theme.accent),
     )));
     frame.render_widget(footer, shell.footer);
-}
-
-/// Renders the global keybinding help overlay.
-pub fn render_help_modal(frame: &mut Frame<'_>) {
-    let mut cache = LayoutCache::default();
-    let max_scroll = Cell::new(None);
-    let theme = Theme::dark();
-    let keymap = Keymap::default();
-    render_help_modal_with_cache(frame, 0, &max_scroll, &mut cache, &theme, &keymap);
 }
 
 pub(crate) fn render_help_modal_with_cache(

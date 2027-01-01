@@ -337,9 +337,15 @@ class RequiredChecksContractTest(unittest.TestCase):
                     restore_entries[0].endswith(f"${{{{ {manifest_hash} }}}}-{bucket_expr}-"),
                     f"{CHECK_WORKFLOW.name} job {job_id!r} first restore-key must end with manifest hash and cache bucket: {restore_entries[0]}",
                 )
-            expected_linker_hash = "steps.windows_linker.outputs.rustflags_hash" if job_id.startswith("windows_") else None
+            expected_linker_hash = (
+                "steps.windows_linker.outputs.rustflags_hash"
+                if (job_id.startswith("windows_") and job_id != "windows_static")
+                else None
+            )
             if expected_linker_hash is not None:
                 self.assertIn(expected_linker_hash, restore_entries[0], f"{CHECK_WORKFLOW.name} job {job_id!r} first restore-key must include {expected_linker_hash}: {restore_entries[0]}")
+            elif job_id == "windows_static":
+                self.assertNotIn("steps.windows_linker.outputs.rustflags_hash", restore_entries[0])
 
             job_text = "\n".join(job_block)
             for key_value in primary_keys:
@@ -354,6 +360,8 @@ class RequiredChecksContractTest(unittest.TestCase):
                     self.assertIn(pruner_hash, key_value, f"{CHECK_WORKFLOW.name} job {job_id!r} must hash both pruner scripts in its primary key: {key_value}")
                     if expected_linker_hash is not None:
                         self.assertIn(expected_linker_hash, key_value, f"{CHECK_WORKFLOW.name} job {job_id!r} must include {expected_linker_hash} in its primary key: {key_value}")
+                    elif job_id == "windows_static":
+                        self.assertNotIn("steps.windows_linker.outputs.rustflags_hash", key_value)
                     if job_id in {
                         "linux_secondary",
                         "windows_secondary_fault_build",

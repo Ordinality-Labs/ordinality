@@ -14,13 +14,48 @@ use super::super::types::{Source, State};
 use super::{escape_html, escape_json_string, render_html};
 use crate::commands::rehearse::{PairsFormat, PlanFormat, RehearseCommand};
 
-#[derive(Debug, Parser)]
+#[derive(Debug)]
 struct TestCli {
-    #[arg(long, global = true)]
+    #[allow(dead_code)]
     json: bool,
-    #[command(subcommand)]
     cmd: RehearseCommand,
 }
+
+impl clap::CommandFactory for TestCli {
+    fn command() -> clap::Command {
+        <RehearseCommand as clap::Subcommand>::augment_subcommands(
+            clap::Command::new("ord").subcommand_required(true).arg(
+                pqvcs_cli_runtime::cli_args::flag("json")
+                    .long("json")
+                    .global(true),
+            ),
+        )
+    }
+
+    fn command_for_update() -> clap::Command {
+        Self::command()
+    }
+}
+
+impl clap::FromArgMatches for TestCli {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            json: pqvcs_cli_runtime::cli_args::take_flag(matches, "json"),
+            cmd: <RehearseCommand as clap::FromArgMatches>::from_arg_matches_mut(matches)?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Parser for TestCli {}
 
 fn sample_pairs_rehearsal() -> Rehearsal {
     Rehearsal {

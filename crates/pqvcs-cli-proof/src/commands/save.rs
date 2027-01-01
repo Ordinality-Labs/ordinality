@@ -127,9 +127,7 @@ fn save_with_terminal_and_input(
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
-    if args.no_rebase && !args.amend {
-        return Err(KernelError::InvalidParams("--no-rebase requires --amend").into());
-    }
+    dry_run::validate_no_rebase(args)?;
     let fixup_target = fixup::validate_fixup_args(args)?;
     args.message.validate(args.patch, "ord save -p/--patch")?;
     if args.dry_run {
@@ -758,15 +756,15 @@ fn save_with_terminal_and_input(
             proof::ProofSnapshotError::Cli(error) => error,
             error => CliError::Proof(error.to_string()),
         })?;
-        let (path, warrant_id) = agent_proof::create_agent_proof(
+        agent_proof::create_agent_proof(
             &repo,
             &batch,
             resolved,
             signer.ensure_verified_key_store()?,
             &snapshot,
             ctx,
-        )?;
-        (Some(path), Some(warrant_id))
+        )?
+        .unzip()
     } else {
         (None, None)
     };

@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
+import html as html_lib
+import json
+import os
 import re
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SITE_DIR = REPO_ROOT / "site"
-TOKENS_CSS = Path(__file__).resolve().parent / "tokens.css"
+PROTOTYPE_DIR = Path(__file__).resolve().parent
+TOKENS_CSS = PROTOTYPE_DIR / "tokens.css"
+
+_FORBIDDEN_HOMEBREW_CODE_RE = re.compile(r"<pre><code>[^<]*\bbrew\s+(?:tap|install)\b", re.IGNORECASE)
 
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _ROOT_BLOCK_RE = re.compile(r":root\s*\{([^}]*)\}", re.DOTALL)
@@ -77,10 +86,193 @@ def _collect_site_source_files(site_dir: Path) -> list[Path]:
     return files
 
 
+def _run_cli_contract_audit(
+    scope: str,
+    target_dir: Path,
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, object]:
+    rel_prefix = "site/" if scope == "site" else "docs/prototypes/"
+    try:
+        from scripts.cli_contract_audit import audit_directory
+
+        return audit_directory(target_dir, repo_root=repo_root, rel_prefix=rel_prefix)
+    except ModuleNotFoundError:
+        verifier = repo_root / "scripts" / "cli_contract_audit.py"
+        if not verifier.is_file():
+            return {
+                "passed": False,
+                "error_count": 1,
+                "errors": [{"file": "scripts/cli_contract_audit.py", "line": 1, "error": f"missing shared verifier: {verifier}"}],
+            }
+        dir_flag = "--site-dir" if scope == "site" else "--prototype-dir"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(verifier),
+                "--scope",
+                scope,
+                dir_flag,
+                str(target_dir),
+                "--repo-root",
+                str(repo_root),
+                "--json",
+            ],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        try:
+            payload = json.loads(proc.stdout)
+        except json.JSONDecodeError as exc:
+            return {
+                "passed": False,
+                "error_count": 1,
+                "errors": [{"file": rel_prefix, "line": 1, "error": f"cli_contract_audit failed (exit {proc.returncode}): {exc}"}],
+            }
+        return payload.get("targets", {}).get(scope, payload)
+
+
+def _run_site_cli_contract_audit(site_dir: Path, repo_root: Path = REPO_ROOT) -> dict[str, object]:
+    return _run_cli_contract_audit("site", site_dir, repo_root=repo_root)
+
+
+def audit_prototype_cli_contract(prototype_dir: Path, repo_root: Path = REPO_ROOT) -> dict[str, object]:
+    return _run_cli_contract_audit("prototypes", prototype_dir, repo_root=repo_root)
+
+
+def _extract_element_text_by_id(html_text: str, element_id: str) -> str | None:
+    pattern = re.compile(
+        rf'<(?P<tag>[a-z0-9-]+)\b[^>]*\bid=["\']{re.escape(element_id)}["\'][^>]*>(?P<body>[\s\S]*?)</(?P=tag)>',
+        re.IGNORECASE,
+    )
+    match = pattern.search(html_text)
+    if not match:
+        return None
+    return html_lib.unescape(re.sub(r"<[^>]+>", "", match.group("body"))).strip()
+
+
+def _validate_cli_v1_json_block(raw_text: str | None, label: str) -> list[str]:
+    if not raw_text:
+        return [f"{label}: missing initial ordinality.cli.v1 JSON payload"]
+    try:
+        payload = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        return [f"{label}: invalid JSON payload: {exc}"]
+    if not isinstance(payload, dict):
+        return [f"{label}: JSON payload must be an object"]
+    errors: list[str] = []
+    if "schema_version" in payload:
+        errors.append(f"{label}: forbidden legacy key 'schema_version'")
+    if "result" in payload:
+        errors.append(f"{label}: forbidden legacy key 'result'")
+    if payload.get("schema") != "ordinality.cli.v1":
+        errors.append(f"{label}: expected schema='ordinality.cli.v1', got {payload.get('schema')!r}")
+    if not isinstance(payload.get("command"), str) or not payload["command"].strip():
+        errors.append(f"{label}: 'command' must be a non-empty string")
+    ok = payload.get("ok")
+    if not isinstance(ok, bool):
+        errors.append(f"{label}: 'ok' must be a boolean")
+    elif ok:
+        if not isinstance(payload.get("data"), dict):
+            errors.append(f"{label}: 'data' must be an object when ok is true")
+    else:
+        if not isinstance(payload.get("error"), dict):
+            errors.append(f"{label}: 'error' must be an object when ok is false")
+    return errors
+
+
+def audit_standalone_prototypes(
+    site_dir: Path = SITE_DIR,
+    prototype_dir: Path | None = None,
+    external_cdn_patterns: tuple[tuple[str, re.Pattern[str]], ...] = SITE_EXTERNAL_CDN_PATTERNS,
+) -> list[str]:
+    """Verify docs/prototypes/HowItWorks.html and TryIt.html match site/build.mjs output."""
+    proto_dir = prototype_dir if prototype_dir is not None else (site_dir.parent / "docs" / "prototypes")
+    if not proto_dir.is_dir():
+        if site_dir.resolve() == SITE_DIR.resolve():
+            return ["missing docs/prototypes directory for standalone prototype check"]
+        return []
+
+    build_mjs = site_dir / "build.mjs"
+    if not build_mjs.is_file():
+        return ["site/build.mjs: missing build script"]
+
+    errors: list[str] = []
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_out = Path(tmpdir)
+        env = dict(os.environ)
+        env["ORD_STANDALONE_OUT_DIR"] = str(tmp_out)
+        env["ORD_SKIP_WORKER_WRITE"] = "1"
+        proc = subprocess.run(
+            ["node", str(build_mjs)],
+            cwd=str(site_dir.parent),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout).strip()
+            return [f"site/build.mjs standalone build failed (exit {proc.returncode}): {detail}"]
+
+        for file_name in ("HowItWorks.html", "TryIt.html"):
+            expected_path = tmp_out / file_name
+            committed_path = proto_dir / file_name
+            if not expected_path.is_file():
+                errors.append(f"site/build.mjs: did not emit standalone {file_name}")
+                continue
+            if not committed_path.is_file():
+                errors.append(f"docs/prototypes/{file_name}: missing generated standalone prototype")
+                continue
+
+            expected_text = expected_path.read_text(encoding="utf-8")
+            committed_text = committed_path.read_text(encoding="utf-8")
+            if committed_text != expected_text:
+                errors.append(
+                    f"docs/prototypes/{file_name}: drifted from site/build.mjs standalone output (run `node site/build.mjs`)"
+                )
+
+            for line_no, line in enumerate(committed_text.splitlines(), start=1):
+                for rule, pattern in external_cdn_patterns:
+                    if pattern.search(line):
+                        errors.append(f"docs/prototypes/{file_name}:{line_no}: {rule}")
+                for rule, pattern in SITE_HTML_CLUTTER_PATTERNS:
+                    if pattern.search(line):
+                        errors.append(f"docs/prototypes/{file_name}:{line_no}: {rule}")
+
+            if file_name == "TryIt.html":
+                lower = committed_text.lower()
+                if _FORBIDDEN_HOMEBREW_CODE_RE.search(committed_text):
+                    errors.append(
+                        "docs/prototypes/TryIt.html: advertises copyable Homebrew commands for 0.1.0 preview"
+                    )
+                if "homebrew" in lower and "numbered stable releases" not in lower:
+                    errors.append(
+                        "docs/prototypes/TryIt.html: Homebrew mention must be scoped to numbered stable releases"
+                    )
+                errors.extend(
+                    _validate_cli_v1_json_block(
+                        _extract_element_text_by_id(committed_text, "cmd-json-output"),
+                        "docs/prototypes/TryIt.html#cmd-json-output",
+                    )
+                )
+            elif file_name == "HowItWorks.html":
+                errors.extend(
+                    _validate_cli_v1_json_block(
+                        _extract_element_text_by_id(committed_text, "wf-proof-json"),
+                        "docs/prototypes/HowItWorks.html#wf-proof-json",
+                    )
+                )
+
+    return errors
+
+
 def audit_site_assets(
     site_dir: Path = SITE_DIR,
     tokens_path: Path = TOKENS_CSS,
     external_cdn_patterns: tuple[tuple[str, re.Pattern[str]], ...] = SITE_EXTERNAL_CDN_PATTERNS,
+    prototype_dir: Path | None = None,
 ) -> dict[str, object]:
     """Audit public site/ HTML, CSS, and JS for zero clutter, zero CDN loads, and shared tokens.css."""
     errors: list[str] = []
@@ -124,6 +316,7 @@ def audit_site_assets(
 
     # Shared tokens.css bundling and ordering checks
     build_mjs = site_dir / "build.mjs"
+    build_text = ""
     if not build_mjs.is_file():
         errors.append("site/build.mjs: missing build script")
     else:
@@ -145,8 +338,20 @@ def audit_site_assets(
         tokens_pos = layout_text.find('href="/assets/tokens.css"')
         controls_pos = layout_text.find('href="/assets/control-states.css"')
         site_pos = layout_text.find('href="/assets/site.css"')
-        if tokens_pos == -1:
-            errors.append('site/layout.html: missing <link rel="stylesheet" href="/assets/tokens.css">')
+        if "{{styles}}" in layout_text:
+            if build_text:
+                inline_match = re.search(
+                    r"<style>\$\{[^\n]*tokensCss[^\n]*controlStatesCss[^\n]*siteCss[^\n]*\}</style>",
+                    build_text,
+                )
+                if not inline_match:
+                    errors.append(
+                        "site/build.mjs: inline {{styles}} must include tokens.css before control-states.css and site.css"
+                    )
+        elif tokens_pos == -1:
+            errors.append(
+                'site/layout.html: missing {{styles}} placeholder or <link rel="stylesheet" href="/assets/tokens.css">'
+            )
         elif controls_pos == -1:
             errors.append('site/layout.html: missing <link rel="stylesheet" href="/assets/control-states.css">')
         elif site_pos == -1:
@@ -167,12 +372,25 @@ def audit_site_assets(
                 + ", ".join(duplicated)
             )
 
+    cli_contract_report = _run_site_cli_contract_audit(site_dir)
+    for err in cli_contract_report.get("errors", []):  # type: ignore[union-attr]
+        errors.append(f"{err['file']}:{err['line']}: {err['error']}")
+
+    errors.extend(
+        audit_standalone_prototypes(
+            site_dir=site_dir,
+            prototype_dir=prototype_dir,
+            external_cdn_patterns=external_cdn_patterns,
+        )
+    )
+
     return {
         "passed": len(errors) == 0,
         "files_checked": len(files),
         "error_count": len(errors),
         "errors": errors,
         "hits": hits,
+        "cli_contract": cli_contract_report,
     }
 
 
@@ -197,3 +415,20 @@ def run_site_only_audit(
         print(f"AUDIT FAILED: Prototype site audit failed: {report['error_count']} error(s)", file=sys.stderr)
         return 1
     return 0
+
+
+def main() -> int:
+    import sys
+
+    report = audit_site_assets()
+    if report["passed"]:
+        print(f"PROTOTYPE SITE AUDIT: PASS ({report['files_checked']} site source files + standalone prototypes)")
+        return 0
+    for err in report["errors"]:
+        print(f"  FAIL: {err}", file=sys.stderr)
+    print(f"PROTOTYPE SITE AUDIT FAILED: {report['error_count']} error(s)", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

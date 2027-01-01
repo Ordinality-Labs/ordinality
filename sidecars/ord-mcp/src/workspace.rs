@@ -82,17 +82,6 @@ pub fn validate_workspace_name(name: &str, command: &str) -> Result<(), ClientEr
     Ok(())
 }
 
-/// Resolves a registered workspace name to its validated canonical directory using
-/// `ord workspace resolve <NAME> --json` against the immutable startup `client`.
-pub fn resolve_workspace_dir(
-    client: &OrdClient,
-    workspace_name: &str,
-    handle: &Arc<ProcessHandle>,
-    command: &str,
-) -> Result<PathBuf, ClientError> {
-    resolve_workspace_dir_with_options(client, workspace_name, handle, command, false)
-}
-
 /// Resolves a registered workspace name to its validated canonical directory.
 ///
 /// When `allow_stale` is `true` (used exclusively for `ord_workspace_update_stale`),

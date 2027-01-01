@@ -643,20 +643,9 @@ impl OrdClient {
         self.call_json_owned(&args)
     }
 
-    /// List local branches (`ord branch list --json`).
-    pub fn branch_list(&self) -> Result<BranchListData, ClientError> {
-        self.call_json(&["branch", "list"])
-    }
-
     /// Undo the latest operation (`ord undo [--dry-run] --json`).
     pub fn undo(&self, dry_run: bool) -> Result<UndoOpData, ClientError> {
         let args = build_undo_args(dry_run);
-        self.call_json_owned(&args)
-    }
-
-    /// Operation log (`ord op log -n <limit> --json`).
-    pub fn op_log(&self, limit: usize) -> Result<OpLogData, ClientError> {
-        let args = build_op_log_args(limit);
         self.call_json_owned(&args)
     }
 
@@ -754,7 +743,7 @@ pub fn parse_envelope<T: DeserializeOwned>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::parse_envelope;
     use crate::model::StatusData;
 
     #[test]

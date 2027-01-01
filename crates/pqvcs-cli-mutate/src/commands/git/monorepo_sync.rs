@@ -3,7 +3,6 @@
 
 use std::ffi::OsStr;
 
-use clap::{Args, Subcommand};
 use pqvcs_cli_git::git::config::{find_and_read, find_and_read_read_only, FoundGitConfig};
 use pqvcs_cli_git::git::promisor::{
     collect_promisor_entries_in_tree, hydrate_promisor_entries, rewrite_tree_with_replacements,
@@ -12,7 +11,6 @@ use pqvcs_cli_git::git::sparse_match::SparseCheckoutMatcher;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::KernelError;
 
 use super::{find_checked_git, open_write, run_git_interactive};
 use crate::commands::RunContext;
@@ -25,24 +23,23 @@ pub(super) fn validate_filter_spec(spec: &str) -> Result<(), CliError> {
         || spec.starts_with('-')
         || spec.bytes().any(|b| b.is_ascii_whitespace() || b == 0)
     {
-        return Err(KernelError::InvalidParams(
-            "filter spec must be non-empty, not start with '-', and contain no whitespace",
-        )
-        .into());
+        return Err(CliError::InvalidUsage(
+            "filter spec must be non-empty, not start with '-', and contain no whitespace"
+                .to_owned(),
+        ));
     }
     Ok(())
 }
 
 /// Arguments of `ord git lfs`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct LfsArgs {
     /// Git LFS subcommand to run.
-    #[command(subcommand)]
     pub command: LfsCommand,
 }
 
 /// Subcommands of `ord git lfs`.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub enum LfsCommand {
     /// Download and check out Git LFS objects, then sync Ordinality.
     Pull(GitPassthroughArgs),
@@ -59,7 +56,6 @@ pub enum LfsCommand {
     /// Stop tracking path patterns with Git LFS in `.gitattributes`, then sync Ordinality.
     Untrack(GitPassthroughArgs),
     /// List Git LFS-tracked files in the working tree.
-    #[command(name = "ls-files")]
     LsFiles(GitPassthroughArgs),
     /// Migrate repository files or history to/from Git LFS, then sync Ordinality.
     Migrate(GitPassthroughArgs),
@@ -68,15 +64,14 @@ pub enum LfsCommand {
 }
 
 /// Arguments of `ord git submodule`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct SubmoduleArgs {
     /// Git submodule subcommand to run.
-    #[command(subcommand)]
     pub command: SubmoduleCommand,
 }
 
 /// Subcommands of `ord git submodule`.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub enum SubmoduleCommand {
     /// Initialize recorded submodules, then sync Ordinality.
     Init(GitPassthroughArgs),
@@ -93,15 +88,13 @@ pub enum SubmoduleCommand {
     /// Evaluate an arbitrary shell command in each checked-out submodule, then sync Ordinality.
     Foreach(GitPassthroughArgs),
     /// Update the recorded URL of a submodule, then sync Ordinality.
-    #[command(name = "set-url")]
     SetUrl(GitPassthroughArgs),
 }
 
 /// Trailing arguments forwarded directly to a delegated Git subcommand.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct GitPassthroughArgs {
     /// Additional arguments forwarded directly to Git.
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub args: Vec<String>,
 }
 
@@ -268,4 +261,340 @@ pub(crate) fn trees_eq(
 
 pub(crate) fn wc_trees_eq(repo: &Repo, old: &ObjectId, new: &ObjectId) -> Result<bool, CliError> {
     trees_eq(repo, repo.store(), old, new)
+}
+
+impl clap::Args for LfsArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = <LfsCommand as clap::Subcommand>::augment_subcommands(cmd).subcommand_required(true);
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for LfsArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            command: <LfsCommand as clap::FromArgMatches>::from_arg_matches_mut(matches)?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Subcommand for LfsCommand {
+    fn augment_subcommands(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.subcommand(<GitPassthroughArgs as clap::Args>::augment_args(
+            clap::Command::new("pull")
+                .about("Download and check out Git LFS objects, then sync Ordinality"),
+        ));
+        cmd = cmd.subcommand(<GitPassthroughArgs as clap::Args>::augment_args(
+            clap::Command::new("fetch")
+                .about("Download Git LFS objects without modifying the working tree"),
+        ));
+        cmd = cmd.subcommand(<GitPassthroughArgs as clap::Args>::augment_args(
+            clap::Command::new("push").about("Upload Git LFS objects to a Git remote"),
+        ));
+        cmd = cmd.subcommand(<GitPassthroughArgs as clap::Args>::augment_args(
+            clap::Command::new("checkout").about(
+                "Populate working-tree files from local Git LFS storage, then sync Ordinality",
+            ),
+        ));
+        cmd = cmd.subcommand(<GitPassthroughArgs as clap::Args>::augment_args(
+            clap::Command::new("status").about("Show Git LFS status for the working tree"),
+        ));
+        cmd = cmd.subcommand(<GitPassthroughArgs as clap::Args>::augment_args(
+            clap::Command::new("track").about(
+                "Track path patterns with Git LFS in `.gitattributes`, then sync Ordinality",
+            ),
+        ));
+        cmd = cmd.subcommand(<GitPassthroughArgs as clap::Args>::augment_args(clap::Command::new("untrack").about("Stop tracking path patterns with Git LFS in `.gitattributes`, then sync Ordinality")));
+        cmd = cmd.subcommand(<GitPassthroughArgs as clap::Args>::augment_args(
+            clap::Command::new("ls-files").about("List Git LFS-tracked files in the working tree"),
+        ));
+        cmd = cmd.subcommand(<GitPassthroughArgs as clap::Args>::augment_args(
+            clap::Command::new("migrate")
+                .about("Migrate repository files or history to/from Git LFS, then sync Ordinality"),
+        ));
+        cmd = cmd.subcommand(<GitPassthroughArgs as clap::Args>::augment_args(
+            clap::Command::new("prune")
+                .about("Prune old and unreferenced local Git LFS object files"),
+        ));
+        cmd
+    }
+
+    fn augment_subcommands_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_subcommands(cmd)
+    }
+
+    fn has_subcommand(name: &str) -> bool {
+        matches!(
+            name,
+            "pull"
+                | "fetch"
+                | "push"
+                | "checkout"
+                | "status"
+                | "track"
+                | "untrack"
+                | "ls-files"
+                | "migrate"
+                | "prune"
+        )
+    }
+}
+
+impl clap::FromArgMatches for LfsCommand {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        let Some((name, mut sub_matches)) = matches.remove_subcommand() else {
+            return Err(pqvcs_cli_runtime::cli_args::missing_subcommand());
+        };
+        let _ = &mut sub_matches;
+        match name.as_str() {
+            "pull" => Ok(Self::Pull(
+                <GitPassthroughArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            "fetch" => Ok(Self::Fetch(
+                <GitPassthroughArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            "push" => Ok(Self::Push(
+                <GitPassthroughArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            "checkout" => Ok(Self::Checkout(
+                <GitPassthroughArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            "status" => Ok(Self::Status(
+                <GitPassthroughArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            "track" => Ok(Self::Track(
+                <GitPassthroughArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            "untrack" => Ok(Self::Untrack(
+                <GitPassthroughArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            "ls-files" => Ok(Self::LsFiles(
+                <GitPassthroughArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            "migrate" => Ok(Self::Migrate(
+                <GitPassthroughArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            "prune" => Ok(Self::Prune(
+                <GitPassthroughArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            _ => Err(pqvcs_cli_runtime::cli_args::unknown_subcommand(&name)),
+        }
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for SubmoduleArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = <SubmoduleCommand as clap::Subcommand>::augment_subcommands(cmd)
+            .subcommand_required(true);
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for SubmoduleArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            command: <SubmoduleCommand as clap::FromArgMatches>::from_arg_matches_mut(matches)?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Subcommand for SubmoduleCommand {
+    fn augment_subcommands(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.subcommand(<GitPassthroughArgs as clap::Args>::augment_args(
+            clap::Command::new("init")
+                .about("Initialize recorded submodules, then sync Ordinality"),
+        ));
+        cmd = cmd.subcommand(<GitPassthroughArgs as clap::Args>::augment_args(
+            clap::Command::new("update").about(
+                "Update registered submodules to match recorded commits, then sync Ordinality",
+            ),
+        ));
+        cmd = cmd.subcommand(<GitPassthroughArgs as clap::Args>::augment_args(
+            clap::Command::new("sync")
+                .about("Synchronize submodules' remote URL configuration, then sync Ordinality"),
+        ));
+        cmd = cmd.subcommand(<GitPassthroughArgs as clap::Args>::augment_args(
+            clap::Command::new("status").about("Show the status of submodules"),
+        ));
+        cmd = cmd.subcommand(<GitPassthroughArgs as clap::Args>::augment_args(
+            clap::Command::new("add").about("Add a new Git submodule, then sync Ordinality"),
+        ));
+        cmd = cmd.subcommand(<GitPassthroughArgs as clap::Args>::augment_args(
+            clap::Command::new("deinit")
+                .about("Unregister submodules from the working tree, then sync Ordinality"),
+        ));
+        cmd = cmd.subcommand(<GitPassthroughArgs as clap::Args>::augment_args(clap::Command::new("foreach").about("Evaluate an arbitrary shell command in each checked-out submodule, then sync Ordinality")));
+        cmd = cmd.subcommand(<GitPassthroughArgs as clap::Args>::augment_args(
+            clap::Command::new("set-url")
+                .about("Update the recorded URL of a submodule, then sync Ordinality"),
+        ));
+        cmd
+    }
+
+    fn augment_subcommands_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_subcommands(cmd)
+    }
+
+    fn has_subcommand(name: &str) -> bool {
+        matches!(
+            name,
+            "init" | "update" | "sync" | "status" | "add" | "deinit" | "foreach" | "set-url"
+        )
+    }
+}
+
+impl clap::FromArgMatches for SubmoduleCommand {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        let Some((name, mut sub_matches)) = matches.remove_subcommand() else {
+            return Err(pqvcs_cli_runtime::cli_args::missing_subcommand());
+        };
+        let _ = &mut sub_matches;
+        match name.as_str() {
+            "init" => Ok(Self::Init(
+                <GitPassthroughArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            "update" => Ok(Self::Update(
+                <GitPassthroughArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            "sync" => Ok(Self::Sync(
+                <GitPassthroughArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            "status" => Ok(Self::Status(
+                <GitPassthroughArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            "add" => Ok(Self::Add(
+                <GitPassthroughArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            "deinit" => Ok(Self::Deinit(
+                <GitPassthroughArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            "foreach" => Ok(Self::Foreach(
+                <GitPassthroughArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            "set-url" => Ok(Self::SetUrl(
+                <GitPassthroughArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            _ => Err(pqvcs_cli_runtime::cli_args::unknown_subcommand(&name)),
+        }
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for GitPassthroughArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::strings("args")
+                .num_args(0..)
+                .value_name("ARGS")
+                .trailing_var_arg(true)
+                .allow_hyphen_values(true)
+                .help("Additional arguments forwarded directly to Git"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for GitPassthroughArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            args: pqvcs_cli_runtime::cli_args::take_vec(matches, "args")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

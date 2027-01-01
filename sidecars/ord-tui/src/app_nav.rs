@@ -270,6 +270,7 @@ impl App {
             Tab::Diff => {
                 self.diff_scroll = 0;
                 self.diff_hscroll = 0;
+                self.diff_focused_hunk = 0;
             }
             Tab::Blame => {
                 self.blame_hscroll = 0;
@@ -278,13 +279,32 @@ impl App {
                 }
             }
             Tab::Conflicts => {
+                self.conflict_hunk_selected = 0;
                 self.conflict_scroll = 0;
                 self.schedule_conflict_preview_debounce();
             }
             Tab::Agents => {
                 self.schedule_agent_detail_debounce();
             }
-            Tab::PullRequests => self.pr_scroll = 0,
+            Tab::PullRequests => {
+                self.pr_scroll = 0;
+                let selected_num = self.selected_pr().map(|p| p.number);
+                let mismatched = self
+                    .pr_detail
+                    .as_ref()
+                    .is_some_and(|d| selected_num != Some(d.number))
+                    || self
+                        .pr_checks
+                        .as_ref()
+                        .is_some_and(|c| selected_num != Some(c.number))
+                    || self
+                        .pr_comments
+                        .as_ref()
+                        .is_some_and(|c| selected_num != Some(c.number));
+                if mismatched || selected_num.is_none() {
+                    self.clear_pr_selection_details();
+                }
+            }
             Tab::Oplog => {
                 self.oplog_scroll = 0;
                 self.schedule_oplog_detail_debounce();
@@ -561,6 +581,7 @@ impl App {
             Tab::Conflicts => {
                 if next != self.conflict_selected {
                     self.conflict_selected = next;
+                    self.conflict_hunk_selected = 0;
                     self.conflict_scroll = 0;
                     self.clear_cached_pane_scroll_bounds();
                     self.schedule_conflict_preview_debounce();
@@ -579,6 +600,7 @@ impl App {
                 if next != self.pr_selected {
                     self.pr_selected = next;
                     self.pr_scroll = 0;
+                    self.clear_pr_selection_details();
                     self.clear_cached_pane_scroll_bounds();
                 }
             }
@@ -609,6 +631,7 @@ impl App {
             if let Some(scroll) = self.focused_scroll_mut() {
                 *scroll = scroll.saturating_add(1).min(max_scroll);
             }
+            self.sync_diff_focused_hunk_to_scroll();
         } else {
             self.move_list_by(1);
         }
@@ -621,6 +644,7 @@ impl App {
                 let clamped = cached_max.map_or(*scroll, |max| (*scroll).min(max));
                 *scroll = clamped.saturating_sub(1);
             }
+            self.sync_diff_focused_hunk_to_scroll();
         } else {
             self.move_list_by(-1);
         }
@@ -631,6 +655,7 @@ impl App {
             if let Some(scroll) = self.focused_scroll_mut() {
                 *scroll = 0;
             }
+            self.sync_diff_focused_hunk_to_scroll();
         } else {
             let len = self.active_list_len(self.active_tab);
             if len > 0 {
@@ -645,6 +670,7 @@ impl App {
             if let Some(scroll) = self.focused_scroll_mut() {
                 *scroll = target;
             }
+            self.sync_diff_focused_hunk_to_scroll();
         } else {
             let len = self.active_list_len(self.active_tab);
             if len > 0 {
@@ -661,6 +687,7 @@ impl App {
             if let Some(scroll) = self.focused_scroll_mut() {
                 *scroll = scroll.saturating_add(delta).min(max_scroll);
             }
+            self.sync_diff_focused_hunk_to_scroll();
         } else {
             self.move_list_by(step as isize);
         }
@@ -675,6 +702,7 @@ impl App {
                 let clamped = cached_max.map_or(*scroll, |max| (*scroll).min(max));
                 *scroll = clamped.saturating_sub(delta);
             }
+            self.sync_diff_focused_hunk_to_scroll();
         } else {
             self.move_list_by(-(step as isize));
         }
@@ -685,6 +713,7 @@ impl App {
         if let Some(scroll) = self.detail_scroll_mut() {
             *scroll = scroll.saturating_add(lines).min(max_scroll);
         }
+        self.sync_diff_focused_hunk_to_scroll();
     }
 
     pub(crate) fn scroll_detail_up(&mut self, lines: u16) {
@@ -693,6 +722,7 @@ impl App {
             let clamped = cached_max.map_or(*scroll, |max| (*scroll).min(max));
             *scroll = clamped.saturating_sub(lines);
         }
+        self.sync_diff_focused_hunk_to_scroll();
     }
 
     pub(crate) fn activate_selected(&mut self) {

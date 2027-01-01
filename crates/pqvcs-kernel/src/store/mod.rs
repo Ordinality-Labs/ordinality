@@ -21,6 +21,7 @@ pub use pool::BatchWorkerPool;
 use std::ffi::OsStr;
 use std::io;
 use std::num::NonZeroUsize;
+use std::sync::OnceLock;
 
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
@@ -322,6 +323,51 @@ pub fn verified(id: &ObjectId, bytes: Vec<u8>) -> Result<Vec<u8>, KernelError> {
 /// even when `NEXTEST` is set.
 const WORKER_BUDGET_OVERRIDE_ENV: &str = "ORD_TEST_WORKERS";
 
+static HOST_PARALLELISM: OnceLock<usize> = OnceLock::new();
+
+/// Returns the host's available CPU parallelism (at least `1`), cached once
+/// per process so repeated worker-budget and batch-sizing queries avoid
+/// re-walking Linux cgroup files or querying OS scheduler APIs.
+pub(crate) fn host_parallelism() -> usize {
+    *HOST_PARALLELISM.get_or_init(|| {
+        std::thread::available_parallelism()
+            .map(NonZeroUsize::get)
+            .unwrap_or(1)
+    })
+}
+
+/// Returns whether the process-level host parallelism cache has been probed.
+#[doc(hidden)]
+pub fn is_host_parallelism_initialized() -> bool {
+    HOST_PARALLELISM.get().is_some()
+}
+
+fn worker_budget_from_with(
+    max_workers: usize,
+    override_var: Option<&OsStr>,
+    nextest_var: Option<&OsStr>,
+    available_parallelism: impl FnOnce() -> Option<NonZeroUsize>,
+) -> usize {
+    let cap = max_workers.max(1);
+    if let Some(override_count) = override_var
+        .and_then(OsStr::to_str)
+        .and_then(|text| text.trim().parse::<usize>().ok())
+        .filter(|&count| count > 0)
+    {
+        return override_count.min(cap);
+    }
+    if nextest_var.is_some_and(|value| !value.is_empty()) {
+        return 1;
+    }
+    if cap <= 1 {
+        return 1;
+    }
+    available_parallelism()
+        .map(NonZeroUsize::get)
+        .unwrap_or(1)
+        .clamp(1, cap)
+}
+
 /// Pure worker-budget calculation for bounded parallel production pools.
 ///
 /// Precedence:
@@ -337,21 +383,9 @@ pub fn worker_budget_from(
     nextest_var: Option<&OsStr>,
     available_parallelism: Option<NonZeroUsize>,
 ) -> usize {
-    let cap = max_workers.max(1);
-    if let Some(override_count) = override_var
-        .and_then(OsStr::to_str)
-        .and_then(|text| text.trim().parse::<usize>().ok())
-        .filter(|&count| count > 0)
-    {
-        return override_count.min(cap);
-    }
-    if nextest_var.is_some_and(|value| !value.is_empty()) {
-        return 1;
-    }
-    available_parallelism
-        .map(NonZeroUsize::get)
-        .unwrap_or(1)
-        .clamp(1, cap)
+    worker_budget_from_with(max_workers, override_var, nextest_var, || {
+        available_parallelism
+    })
 }
 
 /// Returns the bounded parallel worker budget for this process, capped at
@@ -359,21 +393,21 @@ pub fn worker_budget_from(
 ///
 /// Honors positive `ORD_TEST_WORKERS` overrides, drops to `1` when `NEXTEST`
 /// is non-empty so sharded `cargo-nextest` runs do not oversubscribe CPU
-/// slots, and otherwise clamps [`std::thread::available_parallelism`] to
-/// `1..=max_workers`.
+/// slots, and otherwise clamps cached [`std::thread::available_parallelism`]
+/// to `1..=max_workers`.
 #[doc(hidden)]
 pub fn worker_budget(max_workers: usize) -> usize {
-    worker_budget_from(
+    worker_budget_from_with(
         max_workers,
         std::env::var_os(WORKER_BUDGET_OVERRIDE_ENV).as_deref(),
         std::env::var_os("NEXTEST").as_deref(),
-        std::thread::available_parallelism().ok(),
+        || NonZeroUsize::new(host_parallelism()),
     )
 }
 
 /// Returns the bounded parallel worker count for this host.
 #[doc(hidden)]
-pub fn available_parallel_workers() -> usize {
+pub(crate) fn available_parallel_workers() -> usize {
     worker_budget(MAX_PARALLEL_WORKERS)
 }
 

@@ -15,7 +15,6 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
 
-use clap::Args;
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::record::op_type;
@@ -30,7 +29,7 @@ use crate::error::CliError;
 use crate::git::binary::Git;
 use crate::json::{self, JsonObject, JsonSink};
 use crate::keys::ensure_key_store_outside_repo;
-use crate::prefs::{global_preferences_path, LayeredPreferences, PrefKey};
+use crate::prefs::{global_preferences_path, PrefKey};
 use crate::repo::{LockProbeStatus, Repo};
 use crate::term::Style;
 use pqvcs_cli_runtime::term::ProgressReporter;
@@ -39,19 +38,15 @@ use pqvcs_cli_runtime::term::ProgressReporter;
 pub(crate) const DOCTOR_PAYLOAD_SCHEMA: &str = "ordinality.doctor.v1";
 
 /// Arguments of `ord doctor`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct DoctorArgs {
     /// Exit with status 1 if any check error or orphan item is found.
-    #[arg(long)]
     strict: bool,
     /// Automatically repair safe, deterministic lock and workspace metadata issues.
-    #[arg(long)]
     fix: bool,
     /// Preview planned `ord doctor --fix` actions without modifying `.ord/` or `.git/`.
-    #[arg(short = 'n', long, requires = "fix")]
     dry_run: bool,
     /// Apply `ord doctor --fix` without asking for interactive confirmation.
-    #[arg(long, requires = "fix")]
     yes: bool,
 }
 
@@ -184,7 +179,7 @@ pub(crate) fn collect_diagnostics(
     if let Some(p) = progress.as_deref_mut() {
         p.phase("opening repository...");
     }
-    match Repo::open_read_only_nonblocking(work_dir) {
+    match ctx.open_repo_read_only_nonblocking() {
         Err(CliError::NoRepository) => {
             checks.push(DoctorCheck {
                 name: "repository",
@@ -385,7 +380,7 @@ pub(crate) fn collect_diagnostics(
     if let Some(p) = progress.as_deref_mut() {
         p.phase("loading preferences...");
     }
-    match LayeredPreferences::load(discovered_repo_dir.as_deref()) {
+    match ctx.layered_preferences(discovered_repo_dir.as_deref()) {
         Ok(layered) => {
             let count = layered.effective_entries().len();
             let has_name = layered.configured_get(&PrefKey::UserName).is_some();
@@ -803,3 +798,5 @@ mod tests {
         assert!(plain.contains("next: delete '\\x1b[31m.git/index.lock'"));
     }
 }
+
+mod cli_args;

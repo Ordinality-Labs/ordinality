@@ -238,6 +238,6 @@ pub trait LogStorage {
 
 /// The error for an entry index outside the log.
 #[doc(hidden)]
-pub fn index_out_of_range() -> KernelError {
+pub(crate) fn index_out_of_range() -> KernelError {
     KernelError::InvalidParams("log index out of range")
 }

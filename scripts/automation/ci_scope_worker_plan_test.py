@@ -350,7 +350,7 @@ class CiScopeWorkerPlanMixin:
             if graph._matches_any(p, graph.NON_SECONDARY_CI_CONFIG_PATTERNS)
             and not graph._matches_any(p, graph.WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS)
         )
-        self.assertEqual(len(expected_ci_only_paths), 26)
+        self.assertEqual(len(expected_ci_only_paths), 35)
 
         actual_local_rust_false_ci_paths: list[str] = []
         for path, scoped in tracked_scopes.items():
@@ -406,9 +406,9 @@ class CiScopeWorkerPlanMixin:
             ("deploy/helm/ordinality-appliance/Chart.yaml", "automation", "false"),
             ("editors/vscode/package.json", "docs", "false"),
             ("sidecars/ord-tui/src/main.rs", "docs", "true"),
-            ("sidecars/ord-tui/Cargo.toml", "docs", "true"),
+            ("sidecars/ord-tui/Cargo.toml", "automation", "true"),
             ("sidecars/ord-tui/Cargo.lock", "docs", "true"),
-            ("sidecars/ord-tui/README.md", "docs", "false"),
+            ("sidecars/ord-tui/README.md", "automation", "false"),
         )
         for path, expected_tier, expected_codeql_rust in allowlisted_cases:
             with self.subTest(allowlisted_path=path):

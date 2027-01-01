@@ -38,14 +38,19 @@ class SelectWorkflowContractsTest(unittest.TestCase):
         self.assertIn("test_ci_scope_workflow_contracts", selected_mapped_plus_unmapped)
         self.assertIn("test_agent_navigation_hygiene", selected_mapped_plus_unmapped)
 
-        # Allowlisted site/* paths alongside mapped paths must not spuriously add workflow contracts.
+        # Allowlisted site/* paths alongside mapped paths must select file-size ratchet without adding workflow contracts.
         selected_site_plus_agents = run_tests.select_modules_for_paths(
             ["AGENTS.md", "site/build.mjs"],
             discovered,
         )
         self.assertEqual(
             selected_site_plus_agents,
-            ["test_agent_navigation_hygiene", "test_site_audit", "test_stitch_snapshot"],
+            [
+                "test_agent_navigation_hygiene",
+                "test_file_size_ratchet",
+                "test_site_audit",
+                "test_stitch_snapshot",
+            ],
         )
 
         # Crate paths alongside mapped paths must not spuriously add workflow contracts.

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import { runBillingPortalSandboxSmoke, runStatusSandboxSmoke } from './smoke_redirects.mjs';
 
 const VOID_TAGS = new Set([
   'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
@@ -310,6 +311,7 @@ function loadPageIntoVm(html, siteJs, overrides = {}) {
     window: { getSelection: () => null },
     navigator: { userAgent: 'Linux', clipboard: { writeText: async () => {} } },
     CustomEvent: MiniEvent,
+    URLSearchParams,
     setTimeout: () => 0,
     clearTimeout: () => {},
     ...overrides
@@ -324,14 +326,20 @@ async function fetchText(worker, origin, path, env) {
   return res.text();
 }
 
-export async function runSandboxSmoke(worker, origin, env) {
-  const [workflowHtml, tryHtml, docsHtml, statusHtml, siteJs] = await Promise.all([
+export async function runSandboxSmoke(worker, origin, env, routes = null) {
+  const [workflowHtml, tryHtml, docsHtml, statusHtml, pricingHtml, portalHtml] = await Promise.all([
     fetchText(worker, origin, '/how-it-works/', env),
     fetchText(worker, origin, '/try/', env),
     fetchText(worker, origin, '/docs/', env),
     fetchText(worker, origin, '/status/', env),
-    fetchText(worker, origin, '/assets/site.js', env)
+    fetchText(worker, origin, '/pricing/', env),
+    fetchText(worker, origin, '/portal/', env)
   ]);
+  const siteJsPath =
+    (routes && Object.keys(routes).find(p => /^\/assets\/site\.[0-9a-f]{16}\.js$/.test(p))) ||
+    workflowHtml.match(/\/assets\/site\.[0-9a-f]{16}\.js/)?.[0];
+  assert.ok(siteJsPath, 'Could not resolve fingerprinted /assets/site.<hash>.js path from routes manifest');
+  const siteJs = await fetchText(worker, origin, siteJsPath, env);
 
   assert.match(workflowHtml, /<noscript>[\s\S]*Workflow summary:/i, '/how-it-works/ must preserve <noscript> fallback');
   assert.match(tryHtml, /<noscript>[\s\S]*command guides/i, '/try/ must preserve <noscript> fallback');
@@ -450,7 +458,25 @@ export async function runSandboxSmoke(worker, origin, env) {
     proofCardVerifyBtn.click();
     assert.equal(renderCount, 1, 'Disabled Verify change.ocp buttons must not re-render on repeated clicks');
 
-    // Tamper digest updates Action Log, Offline Proofs, and proof card to Rejected (ERR_PCC_DIGEST_MISMATCH)
+    // Signature profile selector & ordinality.cli.v1 JSON preview
+    const proofJson = doc.getElementById('wf-proof-json');
+    const proofSig = doc.getElementById('wf-proof-sig');
+    const strictBtn = doc.getElementById('wf-profile-strict');
+    assert.ok(proofJson, 'Missing #wf-proof-json readout');
+    const initialEnv = JSON.parse(proofJson.textContent);
+    assert.equal(initialEnv.schema, 'ordinality.cli.v1');
+    assert.equal(initialEnv.command, 'proof verify');
+    assert.equal(initialEnv.ok, true);
+    assert.equal(initialEnv.data.signature_profile, 'composite-mldsa87-p384');
+
+    strictBtn.click();
+    assert.equal(strictBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(proofSig.textContent, 'ML-DSA-87 (Strict)');
+    const strictEnv = JSON.parse(proofJson.textContent);
+    assert.equal(strictEnv.schema, 'ordinality.cli.v1');
+    assert.equal(strictEnv.data.signature_profile, 'mldsa87-strict');
+
+    // Tamper digest updates Action Log, Offline Proofs, JSON preview, and proof card to Rejected (ERR_PCC_DIGEST_MISMATCH)
     proofTamperBtn.click();
     assert.match(cliOutput.textContent, /Proof change\.ocp: Rejected \(ERR_PCC_DIGEST_MISMATCH\)/);
     assert.ok(cliOutput.querySelector('.cli-error'), 'Tamper Action Log proof status must use .cli-error');
@@ -460,8 +486,12 @@ export async function runSandboxSmoke(worker, origin, env) {
     assert.equal(proofCardVerifyBtn.disabled, false, 'Card verify button must re-enable in tamper mode');
     assert.equal(verifyProofBtn.textContent, 'Verify change.ocp');
     assert.equal(proofCardVerifyBtn.textContent, 'Verify change.ocp');
+    const tamperEnv = JSON.parse(proofJson.textContent);
+    assert.equal(tamperEnv.schema, 'ordinality.cli.v1');
+    assert.equal(tamperEnv.ok, false);
+    assert.equal(tamperEnv.error.kind, 'DIGEST_MISMATCH');
 
-    // Scope mismatch updates Action Log, Offline Proofs, and proof card to Rejected (ERR_ACW_SCOPE)
+    // Scope mismatch updates Action Log, Offline Proofs, JSON preview, and proof card to Rejected (ERR_ACW_SCOPE)
     proofScopeBtn.click();
     assert.match(cliOutput.textContent, /Proof change\.ocp: Rejected \(ERR_ACW_SCOPE\)/);
     assert.ok(cliOutput.querySelector('.cli-error'), 'Scope Action Log proof status must use .cli-error');
@@ -469,6 +499,10 @@ export async function runSandboxSmoke(worker, origin, env) {
     assert.match(proofVerdict.textContent, /ERR_ACW_SCOPE/);
     assert.equal(verifyProofBtn.disabled, false);
     assert.equal(proofCardVerifyBtn.disabled, false);
+    const scopeEnv = JSON.parse(proofJson.textContent);
+    assert.equal(scopeEnv.schema, 'ordinality.cli.v1');
+    assert.equal(scopeEnv.ok, false);
+    assert.equal(scopeEnv.error.kind, 'SCOPE_VIOLATION');
 
     // Clicking the inline #wf-proof-verify button re-verifies in a single renderWorkflow() pass
     const beforeCardVerifyCount = renderCount;
@@ -527,7 +561,7 @@ export async function runSandboxSmoke(worker, origin, env) {
     assert.equal(jsonPill.textContent, 'ok: true');
     assert.ok(jsonPill.classList.contains('is-ok'));
     assert.ok(!outputContainer.classList.contains('is-ready'));
-    assert.match(diffOutput.textContent, /Initialized Git-colocated repository/);
+    assert.match(diffOutput.textContent, /initialized ord repository[\s\S]*git colocation: active/);
     assert.match(jsonOutput.textContent, /"command": "init"/);
     assert.equal(diffCopyBtn.disabled, false, 'Diff output Copy button must be enabled after run');
     assert.equal(jsonCopyBtn.disabled, false, 'JSON output Copy button must be enabled after run');
@@ -560,7 +594,7 @@ export async function runSandboxSmoke(worker, origin, env) {
     // Run undo -> reveals undo output while agent remains unrun
     runCmdBtn.click();
     assert.equal(statusPill.textContent, 'dry-run · 1 revert');
-    assert.match(diffOutput.textContent, /Selective undo plan for run 8f2a/);
+    assert.match(diffOutput.textContent, /revert charts\/Sales\.tsx/);
     assert.match(jsonOutput.textContent, /"command": "undo"/);
     assert.equal(diffCopyBtn.disabled, false, 'Diff output Copy button must enable after running undo');
     assert.equal(jsonCopyBtn.disabled, false, 'JSON output Copy button must enable after running undo');
@@ -606,11 +640,11 @@ export async function runSandboxSmoke(worker, origin, env) {
     agentBtn.click();
     runCmdBtn.click();
     assert.equal(statusPill.textContent, 'run 8f2a · scoped');
-    assert.equal(jsonPill.textContent, 'no --json', 'agent must display no --json pill');
+    assert.equal(jsonPill.textContent, '--json unsupported', 'agent must display --json unsupported pill');
     assert.ok(!jsonPill.classList.contains('is-ok'), 'agent pill must not have is-ok');
-    assert.match(jsonOutput.textContent, /Plain-text output only/, 'agent must display plain-text notice');
+    assert.match(jsonOutput.textContent, /do not support --json output/, 'agent must display unsupported --json notice');
 
-    // Proofs family -> proof-warrant and proof-protect use --output, never --out
+    // Proofs family -> proof-warrant and proof-protect use --output, never --out, and emit plain-text help only
     familyBtns[2].click();
     for (const cmdName of ['proof-warrant', 'proof-protect']) {
       const btn = byCmd(cmdName);
@@ -619,10 +653,21 @@ export async function runSandboxSmoke(worker, origin, env) {
       runCmdBtn.click();
       assert.match(diffOutput.textContent, /--output\s+/, `${cmdName} fixture must print --output`);
       assert.ok(!/--out\s+/.test(diffOutput.textContent), `${cmdName} fixture must not print --out`);
-      assert.equal(jsonPill.textContent, 'ok: true', `${cmdName} must display ok: true pill`);
-      assert.ok(jsonPill.classList.contains('is-ok'), `${cmdName} pill must have is-ok`);
+      assert.equal(jsonPill.textContent, 'plain text', `${cmdName} (--help) must display plain text pill`);
+      assert.ok(!jsonPill.classList.contains('is-ok'), `${cmdName} (--help) pill must not have is-ok`);
+      assert.match(jsonOutput.textContent, /Plain-text usage output/, `${cmdName} (--help) must display plain-text usage notice`);
     }
     assert.match(byCmd('proof-warrant').dataset.note, /--output/, 'proof-warrant note must reference --output');
+
+    // History family -> restore --help emits plain-text notice only (no --json)
+    familyBtns[0].click();
+    const restoreBtn = byCmd('restore');
+    assert.ok(restoreBtn, 'Missing command button for restore');
+    restoreBtn.click();
+    runCmdBtn.click();
+    assert.equal(jsonPill.textContent, 'plain text', 'restore (--help) must display plain text pill');
+    assert.ok(!jsonPill.classList.contains('is-ok'), 'restore (--help) pill must not have is-ok');
+    assert.match(jsonOutput.textContent, /Plain-text usage output/, 'restore (--help) must display plain-text usage notice');
   }
 
   // 3. /try/ clipboard fallback error class & 4-second reset handling
@@ -706,9 +751,9 @@ export async function runSandboxSmoke(worker, origin, env) {
 
     // Run all 3 fixture cards and verify both Text and JSON outputs
     for (const [cmdId, expectedDiff, expectedCmd] of [
-      ['who', /charts\/Sales\.tsx/, /"command": "who"/],
-      ['proof-verify', /Offline verification of change\.ocp/, /"command": "proof verify"/],
-      ['git-mapping', /refs\/heads\/main/, /"command": "git mapping"/]
+      ['who', /Try line chart/, /"command": "who"/],
+      ['proof-verify', /proof accepted/, /"command": "proof verify"/],
+      ['git-mapping', /sha384:/, /"command": "git mapping"/]
     ]) {
       const card = cards.find(c => c.dataset.fixtureCmd === cmdId);
       assert.ok(card, `/docs/ missing fixture card for ${cmdId}`);
@@ -739,38 +784,8 @@ export async function runSandboxSmoke(worker, origin, env) {
   }
 
   // 5. /status/ capability probes and platform/signature profile selectors
-  {
-    const doc = loadPageIntoVm(statusHtml, siteJs);
-    const probeBtns = doc.querySelectorAll('.capability-probe[data-probe-cmd]');
-    const platformBtns = doc.querySelectorAll('[data-status-platform]');
-    const profileBtns = doc.querySelectorAll('[data-status-profile]');
-    const caveats = doc.querySelectorAll('.limitations dl div[data-caveat-id]');
-    const summary = doc.getElementById('status-readiness-summary');
+  runStatusSandboxSmoke(loadPageIntoVm(statusHtml, siteJs));
 
-    assert.equal(probeBtns.length, 5, '/status/ must expose 5 capability probe buttons');
-    assert.equal(platformBtns.length, 3, '/status/ must expose 3 platform buttons');
-    assert.equal(profileBtns.length, 2, '/status/ must expose 2 signature profile buttons');
-    assert.equal(caveats.length, 5, '/status/ must preserve all 5 limitation caveats');
-
-    for (const btn of probeBtns) {
-      const panel = doc.getElementById(btn.getAttribute('aria-controls'));
-      assert.ok(panel, `Missing probe panel for ${btn.dataset.probeCmd}`);
-      assert.equal(panel.hidden, true);
-      btn.click();
-      assert.equal(panel.hidden, false, `Probe ${btn.dataset.probeCmd} should expand on click`);
-      assert.equal(btn.getAttribute('aria-expanded'), 'true');
-      assert.ok(panel.querySelector('[data-probe-text]').textContent.length > 0);
-      assert.match(panel.querySelector('[data-probe-json]').textContent, /"schema": "ordinality\.cli\.v1"/);
-    }
-
-    // Select Strict ML-DSA-87 and verify compliance caveat is highlighted while all 5 stay visible
-    const strictBtn = profileBtns.find(b => b.dataset.statusProfile === 'strict');
-    strictBtn.click();
-    const complianceCaveat = caveats.find(c => c.dataset.caveatId === 'compliance');
-    assert.ok(complianceCaveat.classList.contains('is-highlighted'), 'Strict ML-DSA-87 must highlight compliance caveat');
-    assert.match(summary.textContent, /Strict ML-DSA-87/);
-    for (const item of caveats) {
-      assert.equal(item.hidden, false, 'All 5 FAQ limitations must stay visible');
-    }
-  }
+  // 6. /pricing/ and /portal/ forms, validation, connectivity errors, and Stripe return banners
+  await runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, pricingHtml, portalHtml, siteJs });
 }
