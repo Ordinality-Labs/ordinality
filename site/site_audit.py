@@ -626,6 +626,40 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
                 "site/site.css: @media (max-width: 38rem) must stack .availability table rows with display: block"
             )
 
+    portal_css_path = site_dir / "site-portal.css"
+    if not portal_css_path.is_file():
+        errors.append("missing site/site-portal.css")
+    else:
+        portal_blocks = _extract_media_blocks(portal_css_path.read_text(encoding="utf-8"))
+        portal_36rem_indices: list[int] = []
+        portal_collapsed_36rem: set[str] = set()
+        for idx, (query, body) in enumerate(portal_blocks):
+            if "(max-width: 36rem)" in query:
+                portal_36rem_indices.append(idx)
+                for rule_match in re.finditer(r"([^{}]+)\{([^{}]*)\}", body):
+                    decls = re.sub(r"\s+", " ", rule_match.group(2)).strip()
+                    if re.search(
+                        r"\bgrid-template-columns\s*:\s*(?:1fr|minmax\(\s*0\s*,\s*1fr\s*\))(?:\s*;|\s*$)",
+                        decls,
+                    ):
+                        portal_collapsed_36rem.update(
+                            re.sub(r"\s+", " ", sel.strip())
+                            for sel in rule_match.group(1).split(",")
+                        )
+            elif "(max-width: 60rem)" in query and portal_36rem_indices:
+                if re.search(r"\.(?:pricing-grid|form-field-split)\b", body):
+                    errors.append(
+                        "site/site-portal.css: @media (max-width: 60rem) defines .pricing-grid or .form-field-split after @media (max-width: 36rem), overriding narrow mobile reflow"
+                    )
+        if not portal_36rem_indices:
+            errors.append("site/site-portal.css: missing @media (max-width: 36rem) mobile reflow block")
+        else:
+            for sel in (".pricing-grid", ".form-field-split"):
+                if sel not in portal_collapsed_36rem:
+                    errors.append(
+                        f"site/site-portal.css: @media (max-width: 36rem) must collapse {sel} to grid-template-columns: 1fr"
+                    )
+
     wb_css_paths = [
         site_dir.parent / "docs" / "prototypes" / "workbench-layout.css",
         site_dir.parent / "docs" / "prototypes" / "workbench-extensions.css",
@@ -694,7 +728,12 @@ def audit_control_border_contrast_check(site_dir: Path) -> list[str]:
     return audit_control_border_contrast(
         tokens_path.read_text(encoding="utf-8"),
         css_sources,
-        required_selectors=(".history-item",),
+        required_selectors=(
+            ".history-item",
+            '.form-field input[type="text"]',
+            '.form-field input[type="email"]',
+            '.form-field input[type="number"]',
+        ),
     )
 
 
