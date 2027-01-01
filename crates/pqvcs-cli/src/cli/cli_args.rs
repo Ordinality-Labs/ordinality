@@ -618,9 +618,9 @@ impl clap::FromArgMatches for Command {
             "version" => Ok(Self::Version(
                 <VersionArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
             )),
-            "agent" => Ok(Self::Agent(
+            "agent" => Ok(Self::Agent(Box::new(
                 <AgentArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
-            )),
+            ))),
             "hosted" => Ok(Self::Hosted(Box::new(
                 <HostedCommand as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
             ))),
