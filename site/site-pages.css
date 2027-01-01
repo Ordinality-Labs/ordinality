@@ -1,10 +1,5 @@
 /* Page-specific styles for /docs/ and /status/ interactive fixtures and filters */
-.fixture-format[aria-pressed="true"] {
-  background: var(--cobalt-tint);
-  border-color: var(--cobalt-border);
-  color: var(--cobalt);
-}
-
+@layer site-base {
 /* Workbench 12-View Launch Grid (/docs/#workbench-views) */
 .wb-views-panel {
   display: flex;
@@ -37,13 +32,6 @@
   background: var(--panel);
   color: var(--ink-secondary);
   font: 500 var(--text-sm)/1.2 var(--font-sans);
-}
-.wb-views-cats .filter-btn[aria-pressed="true"],
-.status-filter-cats .filter-btn[aria-pressed="true"] {
-  background: var(--cobalt-tint);
-  border-color: var(--cobalt-border);
-  color: var(--cobalt);
-  font-weight: 600;
 }
 .wb-views-count {
   font: 500 var(--text-sm)/1.2 var(--font-mono);
@@ -152,4 +140,5 @@
 
 @media (max-width: 44rem) {
   .directory ul.wb-view-grid { grid-template-columns: 1fr }
+}
 }

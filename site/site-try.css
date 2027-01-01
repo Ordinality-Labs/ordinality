@@ -1,4 +1,5 @@
 /* Stateful /try/ browser simulator and runnable quickstart styles */
+@layer site-base {
 .example-cmd-box {
   display: flex;
   align-items: center;
@@ -225,4 +226,5 @@
   .example-hint { display: none }
   .try-guided-strip { align-items: flex-start }
   .step-row { padding: var(--space-3) }
+}
 }
