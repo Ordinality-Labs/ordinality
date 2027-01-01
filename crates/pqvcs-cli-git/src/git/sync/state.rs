@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState, ObjectFormat};
+use pqvcs_kernel::git::{GitId, GitObjectType, GitSyncRecord, HeadState, ObjectFormat};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
 use pqvcs_kernel::record::op_type;
@@ -309,6 +309,11 @@ pub fn logical_sync_state(
     for name in &interference.refs {
         let value = source.and_then(|state| state.refs.get(name));
         set_logical_ref(&mut logical, name, value);
+        if let Some(raw) = source.and_then(|state| state.raw_tag_oids.get(name)) {
+            logical.raw_tag_oids.insert(name.clone(), raw.clone());
+        } else {
+            logical.raw_tag_oids.remove(name);
+        }
     }
     if interference.head
         && let Some(source) = source
@@ -333,7 +338,7 @@ pub(super) fn marker_observed_state(marker: &Marker) -> Option<GitState> {
         head,
         head_commit: marker.before_head_commit.clone().flatten(),
         refs,
-        raw_tag_oids: BTreeMap::new(),
+        raw_tag_oids: marker.before_raw_tags.clone().unwrap_or_default(),
         skipped_non_commit_tags: Vec::new(),
     })
 }
@@ -381,6 +386,83 @@ pub(super) fn planned_refs(
         }
     }
     refs
+}
+
+pub(super) fn planned_raw_tag_oids(
+    observed: &GitState,
+    updates: &[RefUpdate],
+    peeled_targets: &BTreeMap<Vec<u8>, GitId>,
+) -> BTreeMap<Vec<u8>, GitId> {
+    let mut raw_tag_oids = observed.raw_tag_oids.clone();
+    for update in updates {
+        raw_tag_oids.remove(&update.name);
+        if let Some(new) = &update.new
+            && peeled_targets.contains_key(&update.name)
+        {
+            raw_tag_oids.insert(update.name.clone(), new.clone());
+        }
+    }
+    raw_tag_oids
+}
+
+pub(super) type MarkerRefSnapshot = (
+    BTreeMap<Vec<u8>, Option<GitId>>,
+    Option<BTreeMap<Vec<u8>, GitId>>,
+    Option<BTreeMap<Vec<u8>, GitId>>,
+);
+
+pub(super) fn build_marker_refs(
+    observed: &GitState,
+    updates: &[RefUpdate],
+    peeled_targets: &BTreeMap<Vec<u8>, GitId>,
+) -> MarkerRefSnapshot {
+    let mut before: BTreeMap<Vec<u8>, Option<GitId>> = observed
+        .refs
+        .iter()
+        .map(|(name, value)| (name.clone(), Some(value.clone())))
+        .collect();
+    for update in updates {
+        before
+            .entry(update.name.clone())
+            .or_insert_with(|| update.old.clone());
+    }
+    let before_raw_tags =
+        (!observed.raw_tag_oids.is_empty()).then(|| observed.raw_tag_oids.clone());
+    let planned_raw = planned_raw_tag_oids(observed, updates, peeled_targets);
+    let planned_raw_tags = (!planned_raw.is_empty()).then_some(planned_raw);
+    (before, before_raw_tags, planned_raw_tags)
+}
+
+pub(super) fn before_raw_ref(
+    marker: &Marker,
+    name: &[u8],
+    before_peeled: Option<&GitId>,
+) -> Option<GitId> {
+    before_peeled.map(|peeled| {
+        marker
+            .before_raw_tags
+            .as_ref()
+            .and_then(|tags| tags.get(name))
+            .cloned()
+            .unwrap_or_else(|| peeled.clone())
+    })
+}
+
+pub(super) fn planned_raw_ref(
+    marker: &Marker,
+    planned_refs: &BTreeMap<Vec<u8>, GitId>,
+    name: &[u8],
+) -> Option<(GitId, GitObjectType)> {
+    planned_refs.get(name).map(|commit_id| {
+        marker
+            .planned_raw_tags
+            .as_ref()
+            .and_then(|tags| tags.get(name))
+            .map_or_else(
+                || (commit_id.clone(), GitObjectType::Commit),
+                |tag_id| (tag_id.clone(), GitObjectType::Tag),
+            )
+    })
 }
 
 fn ref_error(error: RefError) -> CliError {
@@ -439,6 +521,12 @@ fn recovery_ref_keys(
     let mut keys = BTreeSet::new();
     if let Some(before_refs) = &marker.before_refs {
         keys.extend(before_refs.keys().cloned());
+        if let Some(tags) = &marker.before_raw_tags {
+            keys.extend(tags.keys().cloned());
+        }
+        if let Some(tags) = &marker.planned_raw_tags {
+            keys.extend(tags.keys().cloned());
+        }
     } else {
         if let Some(previous) = previous {
             keys.extend(previous.refs().iter().map(|(name, _)| name.clone()));
@@ -499,10 +587,22 @@ pub(super) fn detect_interference_for_workspace(
     let mut keys = recovery_ref_keys(previous, marker, planned);
     keys.extend(current.refs.keys().cloned());
     let mut interference = Interference::default();
+    let compare_raw = marker.before_refs.is_some();
     for name in keys {
-        let before = recovery_before_ref(previous, marker, &name);
-        let target = planned_refs.get(&name).cloned();
-        let now = current.refs.get(&name).cloned();
+        let before_peeled = recovery_before_ref(previous, marker, &name);
+        let (before, target, now) = if compare_raw {
+            (
+                before_raw_ref(marker, &name, before_peeled.as_ref()),
+                planned_raw_ref(marker, &planned_refs, &name).map(|(id, _)| id),
+                current.raw_ref_oid(&name).cloned(),
+            )
+        } else {
+            (
+                before_peeled,
+                planned_refs.get(&name).cloned(),
+                current.refs.get(&name).cloned(),
+            )
+        };
         if now != target && now != before {
             interference.refs.insert(name);
         }
