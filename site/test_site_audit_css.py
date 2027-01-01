@@ -222,6 +222,44 @@ class SiteAuditCssTests(unittest.TestCase):
             self.assertTrue(any("missing .system-picker responsive rule" in e for e in errors), errors)
             self.assertTrue(any("missing .system-picker button responsive rule" in e for e in errors), errors)
 
+    def test_css_layer_order_passes_on_repo_and_rejects_unlayered_regressions(self) -> None:
+        self.assertEqual(site_audit.audit_css_layer_order(site_audit.SITE_DIR), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            bundles_js = site_copy / "build_bundles.mjs"
+            original_bundles = bundles_js.read_text(encoding="utf-8")
+            bundles_js.write_text(
+                original_bundles.replace("@layer site-base, control-states, site-overrides;", "", 1),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_css_layer_order(site_copy)
+            self.assertTrue(any("build_bundles.mjs" in e and "@layer site-base, control-states, site-overrides;" in e for e in errors), errors)
+            bundles_js.write_text(original_bundles, encoding="utf-8")
+
+            sandbox_css = site_copy / "site-sandbox.css"
+            original_sandbox = sandbox_css.read_text(encoding="utf-8")
+            sandbox_css.write_text(
+                original_sandbox + "\n.status-choice { background: var(--panel); color: var(--ink-secondary); }\n",
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_css_layer_order(site_copy)
+            self.assertTrue(any("site/site-sandbox.css: unlayered top-level CSS rule" in e for e in errors), errors)
+            sandbox_css.write_text(original_sandbox, encoding="utf-8")
+
+            pages_css = site_copy / "site-pages.css"
+            original_pages = pages_css.read_text(encoding="utf-8")
+            pages_css.write_text(
+                original_pages.replace(
+                    ".wb-views-count {",
+                    '.wb-views-cats .filter-btn[aria-pressed="true"] { color: var(--cobalt); }\n.wb-views-count {',
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_css_layer_order(site_copy)
+            self.assertTrue(any("redundant filter-btn [aria-pressed] override" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

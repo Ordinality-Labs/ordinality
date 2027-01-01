@@ -114,7 +114,7 @@ const {
   siteChartCss: read('site-chart.css'),
   sitePortalCss: read('site-portal.css'),
   layout,
-  wrapInlineStyle: siteCss => `<style>${minifyCss(`${tokensCss}\n${controlStatesCss}\n${siteCss}`)}</style>`
+  wrapInlineStyle: siteCss => `<style>${minifyCss(`@layer site-base, control-states, site-overrides;\n${tokensCss}\n${controlStatesCss}\n${siteCss}`)}</style>`
 });
 const tryFixtures = JSON.parse(read('try-fixtures.generated.json'));
 const initFixture = tryFixtures.init;

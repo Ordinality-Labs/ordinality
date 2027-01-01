@@ -1,3 +1,4 @@
+@layer site-base {
 /* @css-docs-start */
 /* Docs Directory */
 .docs .intro { padding-bottom: var(--space-5) }
@@ -496,11 +497,6 @@
   gap: var(--space-0-5);
 }
 .history-item:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--control-hover-bg); border-color: var(--control-border-hover) }
-.history-item.is-selected, .history-item[aria-pressed="true"] {
-  background: var(--cobalt-tint);
-  border-color: var(--accent-border);
-  border-left-color: var(--cobalt);
-}
 .history-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3) }
 .history-title { font-size: var(--text-base); font-weight: 600; color: var(--ink) }
 .history-badge {
@@ -539,7 +535,6 @@
 .sandbox-btn.primary:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--cobalt-hover); border-color: var(--cobalt-hover) }
 .sandbox-btn.outline { border: 1px solid var(--control-border); color: var(--ink); background: var(--panel) }
 .sandbox-btn.outline:hover:not(:disabled):not([aria-disabled="true"]) { border-color: var(--control-border-hover); background: var(--control-hover-bg) }
-.sandbox-btn:disabled { cursor: not-allowed; background: var(--ok-tint); border-color: var(--ok-border); color: var(--ok) }
 /* @css-workflow-start */
 .sandbox-preview {
   display: flex;
@@ -773,8 +768,20 @@
   nav ul, footer .fine { font-size: var(--text-md) }
   .github { padding-inline: var(--space-2-5) }
 }
+}
 
+@layer site-overrides {
+/* @css-workflow-start */
+.history-item.is-selected, .history-item[aria-pressed="true"] {
+  background: var(--cobalt-tint);
+  border-color: var(--accent-border);
+  border-left-color: var(--cobalt);
+  color: var(--ink);
+}
+/* @css-workflow-end */
+.sandbox-btn:disabled { cursor: not-allowed; background: var(--ok-tint); border-color: var(--ok-border); color: var(--ok) }
 @media (forced-colors: active) {
   button, .btn { border: 1px solid ButtonText }
   [aria-pressed="true"], [aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -3px }
+}
 }

@@ -1,4 +1,5 @@
 /* Interactive sales chart and live diff inspector (/how-it-works/) */
+@layer site-base {
 .sales-svg { width: 100%; max-height: 195px; height: auto; color: var(--cobalt); overflow: visible }
 .sales-grid line { stroke: var(--hairline); stroke-width: 1 }
 .sales-guide { stroke: var(--ink-subtle); stroke-width: 1; stroke-dasharray: 3 3; pointer-events: none }
@@ -52,3 +53,4 @@
   flex-shrink: 0;
 }
 .sales-note { margin-top: var(--space-2); font-size: var(--text-md); font-weight: 500; color: var(--ok); max-width: none }
+}
