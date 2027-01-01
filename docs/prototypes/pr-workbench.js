@@ -656,7 +656,7 @@
       } else if (state.previewMode === 'merge') {
         var mergeTrust = global.OrdPrWorkbenchCli && global.OrdPrWorkbenchCli.evaluatePrProofTrust ? global.OrdPrWorkbenchCli.evaluatePrProofTrust(pr) : { refused: false };
         if (mergeTrust.refused) {
-          emitPr(cmd, 'merge', { forge: forge.id, action: 'merge_refused', number: pr.number, status: 'refused', reason: 'proof signer ' + mergeTrust.signerLabel + ' ' + mergeTrust.stateWord, objects_written: 0 });
+          setOutput(cmd, global.OrdCliEnvelope.cliErrorEnvelope('pr merge', 'merge_refused', 'merge refused for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + ': proof signer ' + mergeTrust.signerLabel + ' ' + mergeTrust.stateWord, 'Trust or re-sign ' + (pr.proofPath || 'the attached proof bundle') + ' before merging.', { pretty: true }));
           announce('Merge blocked for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + ': proof signer ' + mergeTrust.stateWord + '.');
         } else {
           emitPr(cmd, 'merge', { forge: forge.id, action: 'merge_dry_run', number: pr.number, target_base: pr.base, rehearsal_clean: pr.rehearsal.clean, objects_written: 0 });
