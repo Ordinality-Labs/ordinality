@@ -8,6 +8,7 @@ on:
       - Gitleaks
     types:
       - completed
+    branches: [main]
   workflow_dispatch:
     inputs:
       dry_run:
@@ -36,7 +37,7 @@ concurrency:
 jobs:
   label-trunk-fix:
     name: Reconcile trunk-fix priority labels
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion != 'cancelled'
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion != 'cancelled')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
