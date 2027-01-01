@@ -25,7 +25,11 @@ try:
     )
     from scripts.automation.githooks_warm_python import get_warm_python_dispatcher
     from scripts.automation.harness_helpers import (
+        commit_files,
+        fast_import_branches,
         git,
+        read_ref_sha,
+        with_hook_git_env,
         write_executable as _write_executable,
         write_text,
     )
@@ -42,7 +46,11 @@ except ModuleNotFoundError:
     )
     from githooks_warm_python import get_warm_python_dispatcher
     from harness_helpers import (
+        commit_files,
+        fast_import_branches,
         git,
+        read_ref_sha,
+        with_hook_git_env,
         write_executable as _write_executable,
         write_text,
     )
@@ -593,7 +601,7 @@ class GitHooksTestBase(unittest.TestCase):
     def commit_staged_rename(self):
         old_sha = self.init_rename_repo()
         git(self.repo, "commit", "-m", "move policy into docs")
-        new_sha = git(self.repo, "rev-parse", "HEAD")
+        new_sha = read_ref_sha(self.repo)
         self.copy_hook_support()
         write_executable(
             self.repo / "scripts" / "check.sh",
@@ -788,10 +796,3 @@ def make_standalone_minimal_path(tmp_root: Path, name: str, *, include_npm: bool
         write_sidecar_cargo_stub(bin_dir)
         write_executable(bin_dir / "cargo-deny", "#!/bin/sh\nexit 0\n")
     return bin_dir
-
-
-def with_hook_git_env(env: dict[str, str], repo: Path) -> dict[str, str]:
-    env["GIT_DIR"] = str(repo / ".git")
-    env["GIT_WORK_TREE"] = str(repo)
-    env["GIT_INDEX_FILE"] = str(repo / ".git" / "index")
-    return env

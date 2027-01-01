@@ -10,7 +10,10 @@ mod checks_watch;
 mod checks_watch_tests;
 mod comments;
 mod create;
+mod create_render;
 mod lifecycle;
+mod merge;
+mod owners;
 mod proof;
 mod provenance;
 #[cfg(test)]
@@ -47,6 +50,7 @@ pub use self::comments::PrCommentsArgs;
 pub use self::lifecycle::{
     PrCloseArgs, PrDiffArgs, PrEditArgs, PrReadyArgs, PrReopenArgs, PrStatusArgs,
 };
+pub use self::owners::changed_paths_for_branch_pair;
 pub use self::proof::{check_proof_for_branch, ProofCheckOutcome};
 pub use self::provenance::{create_with_provenance, sync_with_provenance, ProvenanceRenderer};
 pub use self::stack::{
@@ -147,6 +151,8 @@ pub struct PrCheckArgs {
     pub fail_on_revoked: bool,
     /// Evaluate only the repository-local trust store without loading the user-global key store.
     pub local_trust_only: bool,
+    /// Fail readiness (`blocked`) if any changed path in `base..head` has no declared `CODEOWNERS`.
+    pub require_owners: bool,
 }
 
 /// Shared forge override flags for self-hosted and multi-forge instances.
@@ -230,6 +236,8 @@ pub struct PrCreateArgs {
     pub draft: bool,
     /// Request review from user(s) or team(s) (may be repeated).
     pub reviewers: Vec<String>,
+    /// Automatically resolve per-branch reviewers from repository `CODEOWNERS`.
+    pub auto_reviewers: bool,
     /// Assign user(s) to the request (may be repeated).
     pub assignees: Vec<String>,
     /// Add label(s) to the request (may be repeated).
@@ -351,7 +359,7 @@ pub fn pr(command: &PrCommand, ctx: &RunContext) -> Result<(), CliError> {
         PrCommand::Review(args) => review(args, ctx),
         PrCommand::Reply(args) => threads::reply(args, ctx),
         PrCommand::ResolveThread(args) => threads::resolve_thread(args, ctx),
-        PrCommand::Merge(args) => merge(args, ctx),
+        PrCommand::Merge(args) => merge::merge(args, ctx),
     }
 }
 
@@ -710,10 +718,6 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         ctx.print_human(&out)
     }
-}
-
-fn merge(args: &PrMergeArgs, ctx: &RunContext) -> Result<(), CliError> {
-    stack_merge::merge_single_or_stack(args, ctx)
 }
 
 mod cli_args;

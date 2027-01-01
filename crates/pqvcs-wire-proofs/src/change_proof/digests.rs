@@ -615,6 +615,21 @@ pub(super) fn check_protected_v2_evidence(
             MissingDependency::WitnessEvidence,
         ])));
     };
+    check_protected_v2_witness_time_inner(
+        reconciliation,
+        evaluation_time,
+        descriptor.roster_digest,
+        descriptor.epoch,
+    )?;
+    Ok(())
+}
+
+fn check_protected_v2_witness_time_inner(
+    reconciliation: &[u8],
+    evaluation_time: u64,
+    roster_digest: Digest384,
+    epoch: u64,
+) -> Result<(), PccRefusal> {
     let now =
         pqvcs_wire::time::TimeIntervalMs::new(evaluation_time, evaluation_time).map_err(|_| {
             refusal(
@@ -625,8 +640,8 @@ pub(super) fn check_protected_v2_evidence(
     let evaluation = crate::witness_intake_reconciliation::evaluate_canonical_state_bytes(
         reconciliation,
         now,
-        descriptor.roster_digest,
-        descriptor.epoch,
+        roster_digest,
+        epoch,
     )
     .map_err(|_| {
         refusal(
@@ -634,8 +649,47 @@ pub(super) fn check_protected_v2_evidence(
             "publication.witnessIntakeReconciliation",
         )
     })?;
-    check_witness_intake_reconciliation(reconciliation, Some(&evaluation))?;
-    Ok(())
+    check_witness_intake_reconciliation(reconciliation, Some(&evaluation))
+}
+
+pub(crate) fn check_protected_v2_witness_time(
+    envelope: &ProofEnvelope,
+    evaluation_time: u64,
+) -> Result<(), PccRefusal> {
+    if envelope.version != ProofVersion::V2 {
+        return Ok(());
+    }
+    let descriptor_bytes = bytes_field(
+        envelope,
+        RecordKind::Publication,
+        13,
+        "publication.evidenceDescriptor",
+    )?;
+    let descriptor = crate::protected_proof::WitnessEvidenceDescriptor::decode(descriptor_bytes)
+        .map_err(|_| {
+            refusal(
+                RefusalCode::PccNoncanonical,
+                "publication.evidenceDescriptor",
+            )
+        })?;
+    let reconciliation = bytes_field(
+        envelope,
+        RecordKind::Publication,
+        15,
+        "publication.witnessIntakeReconciliation",
+    )?;
+    if reconciliation.is_empty() {
+        return Err(refusal(
+            RefusalCode::PccWitnessRequired,
+            "publication.witnessIntakeReconciliation",
+        ));
+    }
+    check_protected_v2_witness_time_inner(
+        reconciliation,
+        evaluation_time,
+        descriptor.roster_digest,
+        descriptor.epoch,
+    )
 }
 
 /// Returns the exact canonical record body used as a digest preimage after

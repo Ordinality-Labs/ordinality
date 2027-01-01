@@ -418,6 +418,9 @@ fn lazy_find_you_skips_limit_zero_and_non_signer_templates_and_runs_once_for_sig
         follow: false,
         find_renames: None,
         show_signature: false,
+        shortlog: false,
+        summary: false,
+        numbered: false,
         json: false,
         paths: &[],
         line_ranges: &[],
@@ -511,7 +514,6 @@ fn log_skips_preferences_when_unused_and_honors_configured_defaults_and_aliases(
     use pqvcs_kernel::record::op_type;
     use pqvcs_kernel::store::ObjectStore;
 
-    use super::super::diff::DiffWhitespaceArgs;
     use super::super::RunContext;
     use super::{log, LogArgs, LogFormat};
     use crate::env::EnvGuard;
@@ -599,8 +601,7 @@ fn log_skips_preferences_when_unused_and_honors_configured_defaults_and_aliases(
         follow: false,
         find_renames: None,
         show_signature: false,
-        whitespace: DiffWhitespaceArgs::default(),
-        paths: Vec::new(),
+        ..LogArgs::default()
     };
 
     let run_log = |args: &LogArgs, json: bool| -> Result<String, crate::error::CliError> {
