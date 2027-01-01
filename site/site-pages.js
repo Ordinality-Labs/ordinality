@@ -91,6 +91,12 @@ if (byId('docs-quick-filter')) {
   }
 }
 
+function resolveDefaultFormat(el, cmdText) {
+  const explicit = (el?.dataset?.defaultFormat || '').trim().toLowerCase();
+  if (explicit === 'json' || explicit === 'text') return explicit;
+  return /(?:^|\s)--json(?:\s|$)/.test(String(cmdText || '')) ? 'json' : 'text';
+}
+
 for (const card of document.querySelectorAll('.fixture-card[data-fixture-cmd]')) {
   const cmdId = card.dataset.fixtureCmd;
   const runBtn = card.querySelector('[data-fixture-run]');
@@ -99,13 +105,17 @@ for (const card of document.querySelectorAll('.fixture-card[data-fixture-cmd]'))
   const textPre = card.querySelector('[data-fixture-text]');
   const jsonPre = card.querySelector('[data-fixture-json]');
   const statusBadge = card.querySelector('[data-fixture-status]');
-  let activeFormat = 'text';
-  let hasRun = false;
+  const liveEl = card.querySelector('.fixture-live');
+  const cmdText = (card.querySelector('.fixture-cmd')?.textContent || cmdId || '').trim();
+  let activeFormat = resolveDefaultFormat(card, cmdText);
+
+  for (const btn of formatBtns) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.format === activeFormat));
+  }
 
   function renderFixtureCard() {
     const fx = getCliFixtures()[cmdId];
     if (!fx) return;
-    hasRun = true;
     if (outputBox) outputBox.hidden = false;
     if (textPre) {
       textPre.textContent = fx.diff;
@@ -128,6 +138,10 @@ for (const card of document.querySelectorAll('.fixture-card[data-fixture-cmd]'))
     for (const btn of formatBtns) {
       btn.setAttribute('aria-pressed', String(btn.dataset.format === activeFormat));
     }
+    if (liveEl) {
+      liveEl.classList.remove('is-error');
+      liveEl.textContent = `Loaded ${activeFormat.toUpperCase()} output for ${cmdText}.`;
+    }
   }
 
   if (runBtn) {
@@ -136,14 +150,39 @@ for (const card of document.querySelectorAll('.fixture-card[data-fixture-cmd]'))
   for (const btn of formatBtns) {
     btn.addEventListener('click', () => {
       activeFormat = btn.dataset.format || 'text';
-      for (const b of formatBtns) {
-        b.setAttribute('aria-pressed', String(b === btn));
-      }
-      if (hasRun) {
-        renderFixtureCard();
-      } else {
-        renderFixtureCard();
-      }
+      renderFixtureCard();
+    });
+  }
+}
+
+if (byId('wb-views-filter')) {
+  const wbCatBtns = [...document.querySelectorAll('#wb-views-filter [data-wb-cat]')];
+  const wbItems = [...document.querySelectorAll('#workbench-views .wb-view-grid li[data-wb-category]')];
+  const wbStatus = byId('wb-views-status');
+  const totalViews = wbItems.length;
+  let activeWbCat = 'all';
+
+  function applyWbViewsFilter() {
+    let visible = 0;
+    for (const item of wbItems) {
+      const match = activeWbCat === 'all' || item.dataset.wbCategory === activeWbCat;
+      item.hidden = !match;
+      if (match) visible += 1;
+    }
+    for (const btn of wbCatBtns) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.wbCat === activeWbCat));
+    }
+    if (wbStatus) {
+      wbStatus.textContent = activeWbCat === 'all'
+        ? `${totalViews} views`
+        : `Showing ${visible} of ${totalViews} views`;
+    }
+  }
+
+  for (const btn of wbCatBtns) {
+    btn.addEventListener('click', () => {
+      activeWbCat = btn.dataset.wbCat || 'all';
+      applyWbViewsFilter();
     });
   }
 }
@@ -156,9 +195,15 @@ for (const probeBtn of document.querySelectorAll('.capability-probe[data-probe-c
   const statusEl = panel.querySelector('[data-probe-status]');
   const textPre = panel.querySelector('[data-probe-text]');
   const jsonPre = panel.querySelector('[data-probe-json]');
+  const liveEl = panel.querySelector('.probe-live');
   const formatBtns = [...panel.querySelectorAll('[data-format]')];
-  let activeFormat = 'text';
+  const cmdText = (probeBtn.dataset.probeCli || panel.querySelector('.probe-cmd')?.textContent || cmdId || '').trim();
+  let activeFormat = resolveDefaultFormat(probeBtn, cmdText);
   let open = false;
+
+  for (const btn of formatBtns) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.format === activeFormat));
+  }
 
   function renderProbe() {
     const fx = getCliFixtures()[cmdId];
@@ -180,6 +225,10 @@ for (const probeBtn of document.querySelectorAll('.capability-probe[data-probe-c
     for (const btn of formatBtns) {
       btn.setAttribute('aria-pressed', String(btn.dataset.format === activeFormat));
     }
+    if (liveEl) {
+      liveEl.classList.remove('is-error');
+      liveEl.textContent = `Loaded ${activeFormat.toUpperCase()} output for ${cmdText}.`;
+    }
   }
 
   probeBtn.addEventListener('click', () => {
@@ -200,6 +249,36 @@ for (const probeBtn of document.querySelectorAll('.capability-probe[data-probe-c
 }
 
 /* @status-only-start */
+if (byId('status-capability-filter')) {
+  const statusCatBtns = [...document.querySelectorAll('#status-capability-filter [data-status-cat]')];
+  const capabilityRows = [...document.querySelectorAll('.availability tbody tr[data-status-category]')];
+  const countEl = byId('status-capability-count');
+  const totalRows = capabilityRows.length;
+  let activeStatusCat = 'all';
+
+  function applyStatusCategoryFilter() {
+    let visible = 0;
+    for (const row of capabilityRows) {
+      const match = activeStatusCat === 'all' || row.dataset.statusCategory === activeStatusCat;
+      row.hidden = !match;
+      if (match) visible += 1;
+    }
+    for (const btn of statusCatBtns) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.statusCat === activeStatusCat));
+    }
+    if (countEl) {
+      countEl.textContent = `Showing ${visible} of ${totalRows} local capabilit${totalRows === 1 ? 'y' : 'ies'}`;
+    }
+  }
+
+  for (const btn of statusCatBtns) {
+    btn.addEventListener('click', () => {
+      activeStatusCat = btn.dataset.statusCat || 'all';
+      applyStatusCategoryFilter();
+    });
+  }
+}
+
 if (byId('status-profile-controls')) {
   const platformBtns = [...document.querySelectorAll('[data-status-platform]')];
   const profileBtns = [...document.querySelectorAll('[data-status-profile]')];

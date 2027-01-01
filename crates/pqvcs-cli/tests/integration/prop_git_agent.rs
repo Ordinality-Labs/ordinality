@@ -650,18 +650,9 @@ fn run_case(case: u64, template: &Template) {
     undo_run_in_process(
         &ord,
         &UndoArgs {
-            op: None,
-            selective: false,
             run: Some(run_hex),
-            revision: None,
-            parent: None,
             yes: true,
-            force: false,
-            dry_run: false,
-            patch: false,
-            stat: false,
-            paths: Vec::new(),
-            exclude: Vec::new(),
+            ..UndoArgs::default()
         },
     );
     assert_eq!(
@@ -683,26 +674,26 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 }
 
 fn agent_runs_cover_git_commits_shard(shard: usize) {
-    let cases = pqvcs_cli_test_support::shard_indices_with_offset(
+    let range = pqvcs_cli_test_support::shard_range_with_offset(
         pqvcs_cli_test_support::cases(100),
         shard,
         8,
         pqvcs_cli_test_support::shard_offset("prop_git_agent"),
     );
-    if cases.is_empty() {
+    if range.is_empty() {
         return;
     }
     let template_ref = template();
-    let next = std::sync::atomic::AtomicUsize::new(0);
+    let next = std::sync::atomic::AtomicU64::new(range.start);
     let failures = std::sync::Mutex::new(Vec::new());
-    let worker_count = pqvcs_cli_test_support::workers().min(cases.len());
+    let worker_count = pqvcs_cli_test_support::workers().min(range.clone().count());
     std::thread::scope(|scope| {
         for _ in 0..worker_count {
             scope.spawn(|| loop {
-                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some(&case) = cases.get(index) else {
+                let case = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if case >= range.end {
                     break;
-                };
+                }
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     run_case(case, template_ref)
                 }));

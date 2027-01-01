@@ -87,7 +87,7 @@ const layout = read('layout.html');
 const tokensCss = read('../docs/prototypes/tokens.css');
 const controlStatesCss = read('../docs/prototypes/control-states.css');
 const sitePortalCss = read('site-portal.css');
-const siteCss = `${read('site.css')}\n${read('site-sandbox.css')}\n${read('site-try.css')}\n${read('site-chart.css')}`;
+const siteCss = `${read('site.css')}\n${read('site-sandbox.css')}\n${read('site-pages.css')}\n${read('site-try.css')}\n${read('site-chart.css')}`;
 const siteCssInlined = siteCss.replace(/@import\s+["']\.\/control-states\.css["'];\s*/g, '');
 const billingSiteCssInlined = `${siteCssInlined}\n${sitePortalCss}`.replace(
   /@import\s+["']\.\/control-states\.css["'];\s*/g,
