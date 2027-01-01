@@ -124,13 +124,13 @@ pub(crate) fn render_html(result: &Rehearsal) -> String {
     out.push_str(CSS);
     out.push_str("</style>\n</head>\n<body>\n");
 
-    // 52px single-row desktop topbar
+    // Responsive flat topbar (single-row at 1280px, wraps cleanly at 320px)
     out.push_str("<header class=\"topbar\">\n");
     out.push_str("  <div class=\"topbar-left\">\n");
     out.push_str("    <h1 class=\"brand-title\">Ordinality Merge Rehearsal</h1>\n");
     let _ = writeln!(
         out,
-        "    <span class=\"meta-pill\" title=\"Pinned base: {base_full_short}\">base: {base_short} &middot; {cand_count} {cand_word}</span>"
+        "    <span class=\"meta-pill\" title=\"Pinned base: {base_full_short} ({cand_count} {cand_word})\">base: {base_short} &middot; {cand_count}</span>"
     );
     if let Completion::Incomplete(reason) = &result.completion {
         let escaped_reason = escape_html(reason);
@@ -166,10 +166,10 @@ pub(crate) fn render_html(result: &Rehearsal) -> String {
     );
     out.push_str("  </nav>\n");
 
-    // Right controls: search, match count, zoom/fit, theme, help
+    // Right controls: search, match count, zoom/fit, shortcuts toggle, theme, help
     out.push_str("  <div class=\"topbar-right\">\n");
     out.push_str("    <div class=\"search-wrap\">\n");
-    out.push_str("      <input id=\"candidate-search\" class=\"search-input\" type=\"search\" placeholder=\"Filter candidate or path...\" title=\"Press / to focus search\" aria-label=\"Filter candidate or path\">\n");
+    out.push_str("      <input id=\"candidate-search\" class=\"search-input\" type=\"search\" placeholder=\"Filter...\" title=\"Press / to focus search\" aria-label=\"Filter candidate or path\">\n");
     out.push_str("    </div>\n");
     let _ = writeln!(
         out,
@@ -181,6 +181,7 @@ pub(crate) fn render_html(result: &Rehearsal) -> String {
     out.push_str("      <button id=\"zoom-in\" type=\"button\" class=\"ctrl-btn\" title=\"Zoom in (+)\" aria-label=\"Zoom in\">+</button>\n");
     out.push_str("      <button id=\"zoom-fit\" type=\"button\" class=\"ctrl-btn\" title=\"Fit to viewport (f)\" aria-label=\"Fit to viewport\">Fit</button>\n");
     out.push_str("    </div>\n");
+    out.push_str("    <button id=\"shortcuts-toggle\" type=\"button\" class=\"ctrl-btn\" title=\"Toggle single-key shortcuts\" aria-pressed=\"true\" aria-label=\"Keys: single-key shortcuts on\">Keys</button>\n");
     out.push_str("    <button id=\"theme-toggle\" type=\"button\" class=\"ctrl-btn\" title=\"Cycle theme (auto, light, dark)\" aria-label=\"Theme: auto\">Theme</button>\n");
     out.push_str("    <button id=\"help-toggle\" type=\"button\" class=\"ctrl-btn\" title=\"Keyboard shortcuts (?)\" aria-label=\"Keyboard shortcuts\" aria-expanded=\"false\" aria-controls=\"shortcut-guide\">?</button>\n");
     out.push_str("  </div>\n");
