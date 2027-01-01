@@ -311,10 +311,45 @@
   },
   "agent": {
     "status": "run 8f2a · scoped",
-    "diff": "saved kxyzkkkn (0 added, 1 modified, 0 deleted): Try line chart",
-    "json": null,
-    "json_pill": "--json unsupported",
-    "json_text": "Direct `ord agent` runs do not support --json output (json_unsupported).\nRe-run without '--json' for human-readable or raw output."
+    "diff": "saved kxyzkkkn (0 added, 1 modified, 0 deleted): Try line chart\nagent run 8f2a0000 (ended)\n  next: ord agent show 8f2a0000 | ord agent diff 8f2a0000 | ord undo --run 8f2a0000",
+    "json": {
+      "schema": "ordinality.cli.v1",
+      "command": "agent",
+      "ok": true,
+      "data": {
+        "run_id": "8f2a0000000000000000000000000001",
+        "workload": "local:agent",
+        "status": "ended",
+        "started_at": "2026-01-15T12:00:00Z",
+        "ended_at": "2026-01-15T12:00:00Z",
+        "start_op": "sha384:a1b2c3d40012000000000000000000000000000000000000000000000000000000000000000000000000000000000012",
+        "end_op": "sha384:a1b2c3d40014000000000000000000000000000000000000000000000000000000000000000000000000000000000014",
+        "operations": 5,
+        "undone": false,
+        "duration_secs": 0,
+        "description": null,
+        "command": [
+          "sh",
+          "-c",
+          "printf \"export function SalesChart() {\\\\n  return <LineChart />;\\\\n}\\\\n\" > charts/Sales.tsx && \"ord\" save -m \"Try line chart\""
+        ],
+        "exit_code": 0,
+        "sandbox": "workspace",
+        "sandbox_backend": "linux-landlock-userns",
+        "network": "off",
+        "run_prefix": "8f2a0000",
+        "isolated": false,
+        "workspace": null,
+        "workspace_path": null,
+        "next_commands": {
+          "show": "ord agent show 8f2a0000",
+          "diff": "ord agent diff 8f2a0000",
+          "undo": "ord undo --run 8f2a0000",
+          "promote": null
+        }
+      }
+    },
+    "json_pill": "ok: true"
   },
   "agent-list": {
     "status": "1 recorded run",

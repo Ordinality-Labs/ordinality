@@ -470,9 +470,34 @@ pub(crate) fn create_sandbox_temp_dir(run: &[u8; 16]) -> Result<PathBuf, CliErro
     Ok(fs::canonicalize(&dir).unwrap_or(dir))
 }
 
+/// Duplicates the current process's standard error handle as a child [`Stdio`]
+/// so child standard output can be redirected to stderr in `--json` mode.
+pub(super) fn stderr_stdio() -> io::Result<std::process::Stdio> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd as _;
+        io::stderr()
+            .as_fd()
+            .try_clone_to_owned()
+            .map(std::process::Stdio::from)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle as _;
+        io::stderr()
+            .as_handle()
+            .try_clone_to_owned()
+            .map(std::process::Stdio::from)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        Ok(std::process::Stdio::inherit())
+    }
+}
+
 /// Spawns `program` with `operands` under the resolved [`SandboxConfig`] and
 /// probed [`SandboxBackend`].
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)]
 pub(crate) fn spawn_sandboxed(
     program: &OsStr,
     operands: &[OsString],
@@ -483,10 +508,41 @@ pub(crate) fn spawn_sandboxed(
     config: &SandboxConfig,
     backend: SandboxBackend,
 ) -> Result<SandboxedChild, CliError> {
+    spawn_sandboxed_with_stdio(
+        program,
+        operands,
+        run,
+        secret,
+        on_scope_violation,
+        child_dir,
+        config,
+        backend,
+        false,
+    )
+}
+
+/// Spawns `program` with `operands` under the resolved [`SandboxConfig`] and
+/// probed [`SandboxBackend`], optionally redirecting child stdout to stderr
+/// (used when `--json` is active so child output cannot corrupt the JSON envelope).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_sandboxed_with_stdio(
+    program: &OsStr,
+    operands: &[OsString],
+    run: &[u8; 16],
+    secret: SecretKey,
+    on_scope_violation: ScopeViolationAction,
+    child_dir: Option<&Path>,
+    config: &SandboxConfig,
+    backend: SandboxBackend,
+    redirect_stdout_to_stderr: bool,
+) -> Result<SandboxedChild, CliError> {
     if !config.mode.is_enabled() || backend == SandboxBackend::None {
         let mut cmd = crate::executable::command_for_script(program, child_dir)
             .map_err(|e| CliError::io(Path::new(program), e))?;
         cmd.args(operands);
+        if redirect_stdout_to_stderr {
+            cmd.stdout(stderr_stdio().map_err(|e| CliError::io(Path::new(program), e))?);
+        }
         env::apply_unconfined_run_env(&mut cmd, run, &secret, on_scope_violation, config.budget)?;
         #[cfg(unix)]
         {
@@ -526,6 +582,7 @@ pub(crate) fn spawn_sandboxed(
             child_dir,
             config,
             backend,
+            redirect_stdout_to_stderr,
         )
     }
     #[cfg(target_os = "macos")]
@@ -540,6 +597,7 @@ pub(crate) fn spawn_sandboxed(
             config,
             backend,
             allowlist_proxy,
+            redirect_stdout_to_stderr,
         )
     }
     #[cfg(windows)]
@@ -554,6 +612,7 @@ pub(crate) fn spawn_sandboxed(
             config,
             backend,
             allowlist_proxy,
+            redirect_stdout_to_stderr,
         )
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
