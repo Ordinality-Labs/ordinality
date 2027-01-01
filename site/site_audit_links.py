@@ -125,6 +125,38 @@ def _extract_status_limitations_pairs(status_path: Path) -> list[tuple[str, str]
     return pairs
 
 
+def _resolve_existing_worker_bundle(site_dir: Path) -> tuple[Path | None, list[str]]:
+    worker_path = site_dir / "dist" / "worker.mjs"
+    if not worker_path.is_file():
+        return None, [
+            "site/dist/worker.mjs is missing (run `node site/build.mjs` before passing --reuse-build)"
+        ]
+    public_dir = site_dir / "dist" / "public"
+    if not public_dir.is_dir():
+        return None, [
+            "site/dist/public/ is missing (run `node site/build.mjs` before passing --reuse-build)"
+        ]
+    return worker_path, []
+
+
+def _extract_worker_manifest_keys(worker_source: str) -> tuple[set[str], list[str]]:
+    manifest_marker = "\nconst manifest="
+    start_idx = worker_source.find(manifest_marker)
+    if start_idx == -1:
+        return set(), ["site/dist/worker.mjs: missing `const manifest=` declaration"]
+    start_idx += len(manifest_marker)
+    end_idx = worker_source.find(";\nexport ", start_idx)
+    if end_idx == -1:
+        return set(), ["site/dist/worker.mjs: unterminated `const manifest=` declaration"]
+    try:
+        manifest = json.loads(worker_source[start_idx:end_idx])
+    except json.JSONDecodeError as exc:
+        return set(), [f"site/dist/worker.mjs: invalid manifest JSON ({exc})"]
+    if not isinstance(manifest, dict):
+        return set(), ["site/dist/worker.mjs: manifest must be a JSON object"]
+    return {str(key) for key in manifest}, []
+
+
 def _build_worker_bundle(site_dir: Path) -> tuple[Path | None, str, list[str]]:
     build_script = site_dir / "build.mjs"
     if not build_script.is_file():

@@ -84,3 +84,88 @@ fn encode_rejects_invalid_names_duplicates_and_bounds() {
     ];
     assert!(encode_checkpoints(&dup).is_err());
 }
+
+#[test]
+fn new_checkpoint_name_rejects_reserved_subcommands() {
+    for reserved in ["list", "show", "diff"] {
+        assert!(
+            validate_new_checkpoint_name(reserved).is_err(),
+            "expected reserved name '{reserved}' to be rejected"
+        );
+    }
+    assert!(validate_new_checkpoint_name("show-1").is_ok());
+    assert!(validate_new_checkpoint_name("diff_v2").is_ok());
+}
+
+#[test]
+fn cli_args_parse_checkpoint_show_and_diff() {
+    use clap::{Args as _, FromArgMatches as _};
+
+    let cmd = AgentCheckpointArgs::augment_args(clap::Command::new("checkpoint"));
+
+    let m = cmd
+        .clone()
+        .try_get_matches_from([
+            "checkpoint",
+            "show",
+            "step-1",
+            "--run",
+            "abcd",
+            "--stat",
+            "--patch",
+        ])
+        .unwrap();
+    let parsed = AgentCheckpointArgs::from_arg_matches(&m).unwrap();
+    match parsed.subcommand {
+        Some(AgentCheckpointCommand::Show(s)) => {
+            assert_eq!(s.name, "step-1");
+            assert_eq!(s.run.as_deref(), Some("abcd"));
+            assert!(s.stat);
+            assert!(s.patch);
+        }
+        other => panic!("expected Show, got {other:?}"),
+    }
+
+    let m = cmd
+        .clone()
+        .try_get_matches_from([
+            "checkpoint",
+            "diff",
+            "step-1",
+            "step-2",
+            "--run",
+            "abcd",
+            "--stat",
+            "--",
+            "src/lib.rs",
+            "README.md",
+        ])
+        .unwrap();
+    let parsed = AgentCheckpointArgs::from_arg_matches(&m).unwrap();
+    match parsed.subcommand {
+        Some(AgentCheckpointCommand::Diff(d)) => {
+            assert_eq!(d.from, "step-1");
+            assert_eq!(d.to.as_deref(), Some("step-2"));
+            assert_eq!(d.run.as_deref(), Some("abcd"));
+            assert!(d.stat);
+            assert_eq!(
+                d.paths,
+                vec![PathBuf::from("src/lib.rs"), PathBuf::from("README.md")]
+            );
+        }
+        other => panic!("expected Diff, got {other:?}"),
+    }
+
+    let m = cmd
+        .try_get_matches_from(["checkpoint", "diff", "step-1", "--", "src/lib.rs"])
+        .unwrap();
+    let parsed = AgentCheckpointArgs::from_arg_matches(&m).unwrap();
+    match parsed.subcommand {
+        Some(AgentCheckpointCommand::Diff(d)) => {
+            assert_eq!(d.from, "step-1");
+            assert_eq!(d.to, None);
+            assert_eq!(d.paths, vec![PathBuf::from("src/lib.rs")]);
+        }
+        other => panic!("expected Diff with omitted <to>, got {other:?}"),
+    }
+}

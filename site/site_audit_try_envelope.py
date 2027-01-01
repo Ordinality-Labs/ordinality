@@ -14,7 +14,9 @@ _PROOF_VERIFY_EVIDENCE_KEYS = (
 _PROOF_VERIFY_REFUSAL_CODE_RE = re.compile(r"^ERR_(?:PCC|ACW)_[A-Z0-9_]+$")
 
 
-def _validate_cli_v1_envelope(payload: Any, label: str) -> list[str]:
+def _validate_cli_v1_envelope(
+    payload: Any, label: str, *, expected_schema: str = "ordinality.cli.v1"
+) -> list[str]:
     errors: list[str] = []
     if not isinstance(payload, dict):
         return [f"{label}: JSON payload must be an object"]
@@ -24,9 +26,9 @@ def _validate_cli_v1_envelope(payload: Any, label: str) -> list[str]:
     if "result" in payload:
         errors.append(f"{label}: forbidden legacy top-level key 'result' (use 'data' or 'error')")
 
-    if payload.get("schema") != "ordinality.cli.v1":
+    if payload.get("schema") != expected_schema:
         errors.append(
-            f"{label}: expected schema='ordinality.cli.v1', got {payload.get('schema')!r}"
+            f"{label}: expected schema={expected_schema!r}, got {payload.get('schema')!r}"
         )
 
     command = payload.get("command")
