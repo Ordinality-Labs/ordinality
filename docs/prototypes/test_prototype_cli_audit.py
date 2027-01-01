@@ -484,7 +484,7 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
 
         index_html = (PROTOTYPE_DIR / "index.html").read_text(encoding="utf-8")
         self.assertIn(
-            'data-ord-cmd="ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers"',
+            'data-ord-cmd="ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --evaluation-time 1797868330"',
             index_html,
         )
 
@@ -705,6 +705,29 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
             err_text = "\n".join(str(e.get("error", "")) for e in bad_report["errors"])
             self.assertIn("does not support `--json`", err_text)
             self.assertIn("unknown flag `--actor`", err_text)
+
+    def test_rejects_warranted_proof_verify_missing_evaluation_time(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "fixtures-offline-proofs.js").write_text(
+                "var patch = { proofBundles: [{ filePath: '.ord/proofs/pcc_8f2a9c41.ocp', acwId: 'acw_4092_8f2a' }] };\n",
+                encoding="utf-8",
+            )
+            (tmp / "index.html").write_text(
+                '<button data-ord-cmd="ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers">verify</button>\n',
+                encoding="utf-8",
+            )
+            bad_report = audit_cli_commands(tmp)
+            self.assertFalse(bad_report["passed"])
+            err_text = "\n".join(str(e.get("error", "")) for e in bad_report["errors"])
+            self.assertIn("requires `--evaluation-time`", err_text)
+
+            (tmp / "index.html").write_text(
+                '<button data-ord-cmd="ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --evaluation-time 1797868330">verify</button>\n',
+                encoding="utf-8",
+            )
+            good_report = audit_cli_commands(tmp)
+            self.assertTrue(good_report["passed"], good_report)
 
 
 if __name__ == "__main__":
