@@ -155,13 +155,14 @@ header.masthead .github:hover {
 
 @media (max-width: 960px) {
   :root {
-    --doctor-drawer-top: 120px;
+    --doctor-drawer-top: var(--sticky-header-height);
   }
 }
 
 @media (max-width: 54rem) {
   :root {
-    --doctor-drawer-top: 170px;
+    --sticky-header-scroll-padding: 116px;
+    --doctor-drawer-top: var(--masthead-height, 98px);
   }
   header.masthead.sticky {
     height: auto;
@@ -171,8 +172,8 @@ header.masthead .github:hover {
     display: grid;
     grid-template-columns: auto 1fr;
     align-items: center;
-    padding-block: 0.65rem;
-    gap: 0.35rem 1rem;
+    padding-block: 0.5rem 0.25rem;
+    gap: 0.25rem 1rem;
   }
   header.masthead .masthead-left {
     display: contents;
@@ -184,22 +185,41 @@ header.masthead .github:hover {
     grid-column: 1 / -1;
     grid-row: 2;
     width: 100%;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  header.masthead nav::-webkit-scrollbar {
+    display: none;
   }
   header.masthead nav ul {
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     justify-content: flex-start;
-    gap: 0 1.25rem;
+    gap: 0 1rem;
     font-size: 0.875rem;
+  }
+  header.masthead nav li {
+    flex: 0 0 auto;
   }
   header.masthead nav a {
     min-width: 2.75rem;
     min-height: 2.75rem;
+    white-space: nowrap;
+    padding-inline: 0.25rem;
   }
 }
 
 @media (max-width: 36rem) {
+  header.masthead .wrap {
+    padding-inline: 0.75rem;
+  }
   header.masthead nav ul {
     justify-content: space-between;
     gap: 0 0.25rem;
+    font-size: 0.75rem;
+  }
+  header.masthead nav a {
+    min-width: var(--target-size-min);
+    padding-inline: 0;
   }
 }

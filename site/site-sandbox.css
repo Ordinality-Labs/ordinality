@@ -700,19 +700,21 @@
 }
 
 @media (max-width: 54rem) {
-  :root { --sticky-header-scroll-padding: 120px }
+  :root { --sticky-header-scroll-padding: 116px }
   .masthead-inner {
     display: grid;
     grid-template-columns: auto 1fr;
     align-items: center;
-    padding-block: var(--space-2-5);
-    gap: var(--space-1-5) var(--space-4);
+    padding-block: var(--space-2) var(--space-1);
+    gap: var(--space-1) var(--space-4);
   }
   .masthead-left { display: contents }
   .github { justify-self: end }
-  nav { grid-column: 1 / -1; grid-row: 2; width: 100% }
-  nav ul { flex-wrap: wrap; justify-content: flex-start; gap: 0 var(--space-5); font-size: var(--text-base) }
-  nav a { min-width: 2.75rem; min-height: 2.75rem }
+  nav { grid-column: 1 / -1; grid-row: 2; width: 100%; min-width: 0; overflow-x: auto; scrollbar-width: none }
+  nav::-webkit-scrollbar { display: none }
+  nav ul { flex-wrap: nowrap; justify-content: flex-start; gap: 0 var(--space-4); font-size: var(--text-base) }
+  nav li { flex: 0 0 auto }
+  nav a { min-width: 2.75rem; min-height: 2.75rem; white-space: nowrap; padding-inline: var(--space-1) }
   .copy { min-width: 2.75rem; min-height: 2.75rem }
   .split { grid-template-columns: 1fr; gap: var(--space-7) }
   .workflow-intro { flex-direction: column; align-items: flex-start; gap: var(--space-3) }
@@ -728,6 +730,11 @@
 }
 
 @media (max-width: 38rem) {
+  .sandbox-topbar { padding: var(--space-1) var(--space-3); gap: var(--space-1) var(--space-3) }
+  .sandbox-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: var(--space-3); width: 100%; min-width: 0 }
+  .sandbox-tabs::-webkit-scrollbar { display: none }
+  .sandbox-tabs [role="tab"] { flex: 0 0 auto; white-space: nowrap; min-height: 2.25rem; padding: var(--space-1) 0; font-size: var(--text-md) }
+  .sandbox-open-link { min-height: 2rem; font-size: var(--text-sm) }
   .hero-preview-foot { flex-direction: column }
   .build, .explorer, .limitations, .status-next { padding: var(--space-5) }
   .setup-tabs { display: flex; width: 100%; gap: var(--space-1) }
@@ -761,7 +768,9 @@
 }
 
 @media (max-width: 36rem) {
-  nav ul { justify-content: space-between; gap: 0 var(--space-1) }
+  .masthead .wrap { padding-inline: var(--space-3) }
+  nav ul { justify-content: space-between; gap: 0 var(--space-1); font-size: var(--text-xs) }
+  nav a { min-width: var(--target-size-min); padding-inline: 0 }
   .intro, .hero .intro { padding-block: var(--space-7) var(--space-6) }
   .intro:not(.workflow-intro) h1, .hero h1 { font-size: var(--text-display-mobile) }
   .btn { padding: var(--space-2-5) var(--space-4); font-size: var(--text-base) }

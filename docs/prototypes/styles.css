@@ -1160,6 +1160,10 @@ button.badge.badge-danger { border-color: var(--danger-border); }
   font-weight: 600;
 }
 
+.dag-pan-cue {
+  display: none;
+}
+
 .svg-dag-container {
   width: 100%;
   border: 1px solid var(--hairline);
@@ -1249,4 +1253,21 @@ input[type="range"].timeline-scrubber::-moz-range-thumb {
   flex-shrink: 0;
   width: 124px;
   text-align: right;
+}
+
+@media (max-width: 44rem) {
+  .dag-pan-cue {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--ink-subtle);
+    padding: 0 var(--space-0-5);
+  }
+
+  .dag-svg {
+    min-width: 38rem;
+    height: 6.5rem;
+  }
 }
