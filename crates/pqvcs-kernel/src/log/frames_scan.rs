@@ -19,10 +19,10 @@ use super::frames_resume::{refill_chunk_buf, RawFrameSpan, PARALLEL_PROCESS_THRE
 /// Target chunk size for zero-copy sequential log scans (2 MiB).
 const SCAN_CHUNK_BYTES: usize = 2 * 1024 * 1024;
 
-/// Minimum batch bytes before fanning out CRC32C verification across worker
-/// threads. Below 1 MiB, single-threaded hardware CRC32C (~14 GiB/s) finishes
-/// faster than waking worker threads.
-const PARALLEL_CRC_MIN_BYTES: usize = 1024 * 1024;
+/// Minimum remaining bytes before two-pass chunked parallel scan (above 1 MiB extents).
+const PARALLEL_CRC_MIN_BYTES: usize = 2 * 1024 * 1024;
+/// Minimum batch bytes inside a `SCAN_CHUNK_BYTES` chunk before fanning out.
+const PARALLEL_CRC_BATCH_MIN_BYTES: usize = 1024 * 1024;
 
 thread_local! {
     /// Reusable chunk read buffer to avoid repeated >128 KiB `mmap`/`munmap`
@@ -30,12 +30,12 @@ thread_local! {
     static SCAN_CHUNK_BUF: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
 }
 
-struct ScanBufGuard {
-    buf: Vec<u8>,
+pub(super) struct ScanBufGuard {
+    pub(super) buf: Vec<u8>,
 }
 
 impl ScanBufGuard {
-    fn take() -> Self {
+    pub(super) fn take() -> Self {
         let buf = SCAN_CHUNK_BUF.with(Cell::take);
         Self { buf }
     }
@@ -206,7 +206,7 @@ fn shrink_oversized_chunk_buf(buf: &mut Vec<u8>, buf_cursor: &mut usize, buf_len
 }
 
 fn scan_batch_workers(frame_count: usize, batch_bytes: usize) -> usize {
-    if frame_count >= PARALLEL_PROCESS_THRESHOLD && batch_bytes >= PARALLEL_CRC_MIN_BYTES {
+    if frame_count >= PARALLEL_PROCESS_THRESHOLD && batch_bytes >= PARALLEL_CRC_BATCH_MIN_BYTES {
         crate::store::worker_budget(frame_count)
     } else {
         1
@@ -308,7 +308,7 @@ fn scan_from_single_pass<T>(
         let expected_crc = u32::from_be_bytes(crc_bytes);
         let frame_end = pos.saturating_add(size);
 
-        let crc_ok = crc32c::crc32c(body) == expected_crc;
+        let crc_ok = crate::crc32c(body) == expected_crc;
         if !crc_ok {
             if frame_end == file_len {
                 break;
@@ -405,7 +405,7 @@ fn process_batch_sequential<T>(
         let body = buf
             .get(span.body_start..span.body_end)
             .ok_or(KernelError::Corrupt { index })?;
-        let crc_ok = crc32c::crc32c(body) == span.expected_crc;
+        let crc_ok = crate::crc32c(body) == span.expected_crc;
         if !crc_ok {
             if span.frame_end == file_len {
                 return Ok(BatchStep::Stop);
@@ -473,7 +473,7 @@ fn verify_crc_batch_parallel(
             }
             let ok = buf
                 .get(span.body_start..span.body_end)
-                .is_some_and(|body| crc32c::crc32c(body) == span.expected_crc);
+                .is_some_and(|body| crate::crc32c(body) == span.expected_crc);
             *slot = ok;
             if !ok {
                 first_bad.fetch_min(idx, Ordering::Relaxed);
@@ -513,7 +513,7 @@ fn eval_decode_batch_parallel<T: Send>(
                 break;
             }
             let outcome = match buf.get(span.body_start..span.body_end) {
-                Some(body) if crc32c::crc32c(body) == span.expected_crc => match decode(body) {
+                Some(body) if crate::crc32c(body) == span.expected_crc => match decode(body) {
                     Some(val) => ParallelDecodeOutcome::Valid(val),
                     None => ParallelDecodeOutcome::BadDecode,
                 },
