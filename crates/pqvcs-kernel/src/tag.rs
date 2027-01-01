@@ -5,7 +5,13 @@
 //! metadata, a native post-quantum signature, or preserved raw Git tag bytes
 //! for byte-exact colocated re-export.
 
-use crate::crypto::{verify_signature, KeyId, KeyPair, PublicKey, Signature};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::crypto::{
+    verify_batch, KeyId, KeyPair, ParsedVerifyKey, PublicKey, SigAlgorithm, VerifyTask,
+    VerifyWorkerPool,
+};
 use crate::encoding::{Canonical, Decoder, DomainTag, Encoder};
 use crate::error::{DecodeError, KernelError, SigError};
 use crate::hash::ObjectId;
@@ -44,6 +50,13 @@ pub struct Tag {
 
 fn invalid(field: &'static str) -> DecodeError {
     DecodeError::InvalidValue { field }
+}
+
+fn matches_parsed_key(sig: &TagSignature, key: &ParsedVerifyKey) -> bool {
+    key.key_id() == sig.signer
+        && sig.header.profile == key.alg().profile()
+        && sig.header.alg == key.alg()
+        && key.matches_component_key_ids(&sig.header.component_key_ids)
 }
 
 impl Tag {
@@ -98,10 +111,29 @@ impl Tag {
     /// signature, or [`KernelError::Signature`] if the key does not match the
     /// signed header/signer or the cryptographic signature is invalid.
     pub fn verify_signature(&self, pk: &PublicKey) -> Result<(), KernelError> {
+        if self.signature.is_none() {
+            return Err(KernelError::InvalidParams("tag has no native signature"));
+        }
+        let parsed = ParsedVerifyKey::from_public_key(pk);
+        self.verify_signature_with_parsed_key(&parsed)
+    }
+
+    /// Verifies the embedded native [`TagSignature`] offline against a
+    /// pre-parsed [`ParsedVerifyKey`], reusing parsed cryptographic key handles
+    /// and thread-local [`VerifyScratch`](crate::crypto::VerifyScratch) without
+    /// cloning signature bytes.
+    ///
+    /// Returns [`KernelError::InvalidParams`] if the tag carries no native
+    /// signature, or [`KernelError::Signature`] if the key does not match the
+    /// signed header/signer or the cryptographic signature is invalid.
+    pub fn verify_signature_with_parsed_key(
+        &self,
+        key: &ParsedVerifyKey,
+    ) -> Result<(), KernelError> {
         let Some(sig) = &self.signature else {
             return Err(KernelError::InvalidParams("tag has no native signature"));
         };
-        if pk.key_id() != sig.signer || SignedHeader::for_key(pk) != sig.header {
+        if !matches_parsed_key(sig, key) {
             return Err(SigError::KeyIdMismatch.into());
         }
         let payload = Self::signing_payload(
@@ -111,9 +143,96 @@ impl Tag {
             self.time,
             &self.message,
         )?;
-        let signature = Signature::new(sig.header.alg, sig.signature.clone());
-        verify_signature(pk, &payload, &signature)?;
+        VerifyWorkerPool::verify_one(key, &payload, sig.header.alg, &sig.signature)?;
         Ok(())
+    }
+
+    /// Verifies a batch of native [`TagSignature`]s in parallel, deduplicating
+    /// public keys into reusable [`ParsedVerifyKey`] handles and returning one
+    /// outcome per input pair in exact input order.
+    ///
+    /// Empty and single-tag batches execute inline via [`verify_batch`] without
+    /// spawning worker threads.
+    pub fn verify_signatures_batch(items: &[(&Tag, &PublicKey)]) -> Vec<Result<(), KernelError>> {
+        if items.is_empty() {
+            return Vec::new();
+        }
+        struct PendingTag<'a> {
+            index: usize,
+            key: Arc<ParsedVerifyKey>,
+            payload: Vec<u8>,
+            alg: SigAlgorithm,
+            signature: &'a [u8],
+        }
+
+        let mut results: Vec<Option<Result<(), KernelError>>> = Vec::with_capacity(items.len());
+        results.resize_with(items.len(), || None);
+        let mut key_cache: HashMap<KeyId, Arc<ParsedVerifyKey>> = HashMap::new();
+        let mut pending: Vec<PendingTag<'_>> = Vec::with_capacity(items.len());
+
+        for (index, &(tag, pk)) in items.iter().enumerate() {
+            let Some(sig) = &tag.signature else {
+                if let Some(slot) = results.get_mut(index) {
+                    *slot = Some(Err(KernelError::InvalidParams(
+                        "tag has no native signature",
+                    )));
+                }
+                continue;
+            };
+            let parsed_key = key_cache
+                .entry(pk.key_id())
+                .or_insert_with(|| Arc::new(ParsedVerifyKey::from_public_key(pk)));
+            if !matches_parsed_key(sig, parsed_key) {
+                if let Some(slot) = results.get_mut(index) {
+                    *slot = Some(Err(SigError::KeyIdMismatch.into()));
+                }
+                continue;
+            }
+            let payload = match Self::signing_payload(
+                &sig.header,
+                &tag.target,
+                &tag.tagger,
+                tag.time,
+                &tag.message,
+            ) {
+                Ok(p) => p,
+                Err(err) => {
+                    if let Some(slot) = results.get_mut(index) {
+                        *slot = Some(Err(err));
+                    }
+                    continue;
+                }
+            };
+            pending.push(PendingTag {
+                index,
+                key: Arc::clone(parsed_key),
+                payload,
+                alg: sig.header.alg,
+                signature: &sig.signature,
+            });
+        }
+
+        let tasks: Vec<VerifyTask<'_>> = pending
+            .iter()
+            .map(|item| VerifyTask {
+                key: &item.key,
+                payload: &item.payload,
+                alg: item.alg,
+                signature: item.signature,
+            })
+            .collect();
+        let sig_results = verify_batch(&tasks);
+
+        for (item, sig_res) in pending.into_iter().zip(sig_results) {
+            if let Some(slot) = results.get_mut(item.index) {
+                *slot = Some(sig_res.map_err(KernelError::from));
+            }
+        }
+
+        results
+            .into_iter()
+            .map(|slot| slot.unwrap_or_else(|| Err(SigError::Malformed.into())))
+            .collect()
     }
 }
 
