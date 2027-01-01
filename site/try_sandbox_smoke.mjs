@@ -286,14 +286,14 @@ export function runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs 
   tabPrebuilt.click();
   assert.equal(buildPicker.hidden, false);
 
-  // 12. Agent and proof non-JSON flag contracts preserved
+  // 12. Agent JSON and proof plain-text flag contracts preserved
   familyBtns[1].click();
   byCmd('agent').click();
   runCmdBtn.click();
   assert.equal(statusPill.textContent, 'run 8f2a · scoped');
-  assert.equal(jsonPill.textContent, '--json unsupported');
-  assert.ok(!jsonPill.classList.contains('is-ok'));
-  assert.match(jsonOutput.textContent, /do not support --json output/);
+  assert.equal(jsonPill.textContent, 'ok: true');
+  assert.ok(jsonPill.classList.contains('is-ok'));
+  assert.match(jsonOutput.textContent, /"command":\s*"agent"/);
 
   familyBtns[2].click();
   for (const cmdName of ['proof-warrant', 'proof-protect']) {
