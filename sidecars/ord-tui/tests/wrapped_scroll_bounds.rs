@@ -349,6 +349,15 @@ fn wrapped_scroll_reaches_bottom_across_all_ten_tabs_in_narrow_terminal() {
         let mut app = App::new_offline(dummy_client(), None);
         app.active_tab = Tab::PullRequests;
         app.focused_pane = PaneFocus::Right;
+        app.pr_list.requests.push(ord_tui::model_remote::PrSummary {
+            number: 99,
+            title: "Wrapped PR".to_owned(),
+            state: "OPEN".to_owned(),
+            author: "alice".to_owned(),
+            head_ref: "feat/wrap".to_owned(),
+            base_ref: "main".to_owned(),
+            ..ord_tui::model_remote::PrSummary::default()
+        });
         app.pr_detail = Some(PrViewData {
             number: 99,
             title: "Wrapped PR".to_owned(),
