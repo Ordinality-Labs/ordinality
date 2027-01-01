@@ -650,27 +650,11 @@ pub(crate) fn spawn(
     };
 
     let mut allowed_paths = Vec::new();
-    for rw in [&config.workspace_root, &config.repo_dir, &config.temp_dir] {
-        grant_dir_acl(
-            rw,
-            &appcontainer_sid,
-            AclMode::GrantReadWrite,
-            config.mode,
-            &mut guard,
-            &mut allowed_paths,
-        )?;
-    }
-    if let Some(git_dir) = &config.git_dir {
-        grant_dir_acl(
-            git_dir,
-            &appcontainer_sid,
-            AclMode::GrantReadWrite,
-            config.mode,
-            &mut guard,
-            &mut allowed_paths,
-        )?;
-    }
-    for rw in &config.allow_write {
+    let rw_dirs = [&config.workspace_root, &config.repo_dir, &config.temp_dir]
+        .into_iter()
+        .chain(config.git_dir.iter())
+        .chain(config.allow_write.iter());
+    for rw in rw_dirs {
         grant_dir_acl(
             rw,
             &appcontainer_sid,
@@ -717,15 +701,16 @@ pub(crate) fn spawn(
         guard.record_acl_path(&resolved);
     }
 
-    let mut launch = prepare_windows_launch(program, operands, child_dir)?;
+    let effective_cwd = child_dir.unwrap_or(&config.workspace_root);
+    let mut launch = prepare_windows_launch(program, operands, Some(effective_cwd))?;
 
-    // Best-effort read/execute ACL on user-owned child executables and batch
-    // shims outside `%SystemRoot%` (e.g. test binaries, `.cmd` shims, or
-    // user-installed CLI tools), plus their containing directory when not
-    // already directly granted, unless the path is explicitly denied. System
-    // binaries under `C:\Windows\System32` already grant `ALL APPLICATION PACKAGES` RX.
+    // Best-effort RX ACL on user-owned child executables/shims outside
+    // `%SystemRoot%` and `allowed_paths` (plus parent dir), unless denied.
     for exe_path in &launch.exec_paths {
-        if is_under_system_root(exe_path) || path_within_any(exe_path, &deny_targets) {
+        if is_under_system_root(exe_path)
+            || path_within_any(exe_path, &deny_targets)
+            || path_within_any(exe_path, &allowed_paths)
+        {
             continue;
         }
         let canon_exe = canonical_win32_path(exe_path);
@@ -735,6 +720,7 @@ pub(crate) fn spawn(
         }
         if let Some(parent) = canon_exe.parent()
             && !is_under_system_root(parent)
+            && !path_within_any(parent, &allowed_paths)
             && !guard
                 .acl_paths
                 .iter()
@@ -784,7 +770,7 @@ pub(crate) fn spawn(
     let child = spawn_in_appcontainer(
         &mut launch,
         &env_block,
-        child_dir,
+        Some(effective_cwd),
         &appcontainer_sid,
         &capability_sids,
         job_ref,

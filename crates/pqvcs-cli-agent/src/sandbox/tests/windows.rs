@@ -286,3 +286,104 @@ fn windows_appcontainer_fails_closed_for_network_allowlist() {
         }
     ));
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_appcontainer_runs_cmd_batch_shim_with_default_workspace_cwd() {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    use pqvcs_cli_core::prefs::{NetworkPolicy, SandboxMode};
+    use pqvcs_kernel::crypto::{KeyPair, Profile};
+
+    use super::super::{probe_sandbox_backend, spawn_sandboxed, SandboxBackend, SandboxConfig};
+    use crate::prefs::ScopeViolationAction;
+
+    struct TempDirGuard(PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let backend = probe_sandbox_backend(SandboxMode::Workspace, NetworkPolicy::Off).unwrap();
+    assert_eq!(backend, SandboxBackend::WindowsAppContainer);
+
+    let base = std::env::temp_dir().join(format!(
+        "ord-win-appcontainer-batch-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    let workspace_root = base.join("work");
+    let repo_dir = workspace_root.join(".ord");
+    let bin_dir = base.join("shim-bin");
+    let key_store_dir = base.join("keystore");
+    let temp_dir = base.join("tmp");
+    for d in [
+        &workspace_root,
+        &repo_dir,
+        &bin_dir,
+        &key_store_dir,
+        &temp_dir,
+    ] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let _cleanup = TempDirGuard(base.clone());
+
+    let shim = bin_dir.join("test-shim.cmd");
+    std::fs::write(
+        &shim,
+        "@echo off\r\n> \"..\\shim-args.txt\" echo %~1^|%~2\r\n> \"shim-output.txt\" echo from-shim\r\n",
+    )
+    .unwrap();
+
+    let cfg = SandboxConfig {
+        mode: SandboxMode::Workspace,
+        network: NetworkPolicy::Off,
+        network_allowlist: Vec::new(),
+        workspace_root: workspace_root.clone(),
+        repo_dir,
+        git_dir: None,
+        key_store_dir,
+        deny_paths: Vec::new(),
+        allow_read: Vec::new(),
+        allow_write: vec![base.clone()],
+        allow_env: Vec::new(),
+        temp_dir,
+        budget: Default::default(),
+    };
+
+    let (_, secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
+    let run = [0x5Au8; 16];
+    let args = [OsString::from("alpha"), OsString::from("beta gamma")];
+
+    let mut child = spawn_sandboxed(
+        shim.as_os_str(),
+        &args,
+        &run,
+        secret,
+        ScopeViolationAction::Keep,
+        None,
+        &cfg,
+        backend,
+    )
+    .unwrap();
+    let status = child.wait().unwrap();
+    assert!(
+        status.success(),
+        "AppContainer .cmd batch shim failed with exit code {:?}",
+        status.code()
+    );
+    assert_eq!(
+        std::fs::read_to_string(base.join("shim-args.txt"))
+            .unwrap()
+            .trim(),
+        "alpha|beta gamma"
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace_root.join("shim-output.txt"))
+            .unwrap()
+            .trim(),
+        "from-shim"
+    );
+}
