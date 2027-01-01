@@ -405,7 +405,7 @@
     if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.setRepository === 'function') {
       window.OrdPrWorkbench.setRepository(resolvedRepoId, { silent: true, workspaceName: targetWs, force: Boolean(opts.forceFresh) });
     }
-    renderAll(); syncMobileContextPill(); if (opts.updateHash) window.history.replaceState(null, '', serializeHashRoute(state.activeView));
+    renderAll(); if (window.OrdMobileChrome) window.OrdMobileChrome.syncMobileContextPill(state, VIEW_LABELS); if (opts.updateHash) window.history.replaceState(null, '', serializeHashRoute(state.activeView));
     if (!cached && shellBus.registerAppBaseline) { shellBus.registerAppBaseline(resolvedRepoId, targetWs, state); if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); }
     if (!opts.silent) announceStatus('Switched repository to ' + state.data.repo.name + ' on ' + state.data.repo.branch + ' in ' + (VIEW_LABELS[state.activeView] || state.activeView) + '.');
   }
@@ -451,8 +451,7 @@
       var prStyles = viewName === 'pr-workbench' ? ['workbench-views', 'pr-workbench'] : [];
       coreHelpers.loadChunkWithRecovery(prChunks, { styles: prStyles, errorKey: 'pr-workbench', label: viewName === 'pr-workbench' ? 'Pull Requests workbench' : 'Git Bridge PR tools', isStale: function () { return prToken !== viewSwitchToken; }, container: function () { return document.querySelector('#view-' + viewName + ' .workbench-container') || document.getElementById('view-' + viewName); }, onLoaded: function () { if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.setRepository === 'function') window.OrdPrWorkbench.setRepository(state.repoId, { silent: true, workspaceName: state.activeWorkspaceName || 'default' }); if (prToken === viewSwitchToken && state.activeView === 'pr-workbench' && window.OrdPrWorkbench && window.OrdPrWorkbench.render) window.OrdPrWorkbench.render(); if (prToken === viewSwitchToken && state.activeView === 'git-bridge') renderGitBridge(); }, onRetry: function () { switchView(viewName, false, { silent: true }); } });
     } else { viewSwitchToken += 1; }
-    renderViewByName(viewName);
-    syncMobileContextPill();
+    renderViewByName(viewName); if (window.OrdMobileChrome) window.OrdMobileChrome.syncMobileContextPill(state, VIEW_LABELS);
     if (cliDrawerModule && typeof cliDrawerModule.renderQuickChips === 'function') cliDrawerModule.renderQuickChips();
     if (VIEW_TITLES[viewName]) document.title = VIEW_TITLES[viewName];
     if (updateHash !== false) {
@@ -1160,61 +1159,9 @@
     var syncAfterUi = function () { Promise.resolve().then(function () { if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); }); };
     mainEl.addEventListener('click', syncAfterUi); mainEl.addEventListener('change', syncAfterUi);
   }
-  function formatShortRepoLabel(repoId) {
-    var raw = String(repoId || '').trim();
-    if (!raw) return 'app-repo@main';
-    var slashIdx = raw.indexOf('/');
-    var atIdx = raw.indexOf('@');
-    if (slashIdx !== -1 && (atIdx === -1 || slashIdx < atIdx)) {
-      return raw.slice(slashIdx + 1);
-    }
-    return raw;
-  }
-
-  function syncMobileContextPill() {
-    var viewEl = document.getElementById('workbench-context-view');
-    var repoEl = document.getElementById('workbench-context-repo');
-    var viewLabel = VIEW_LABELS[state.activeView] || state.activeView || 'Working Copy';
-    var shortRepo = formatShortRepoLabel(state.repoId);
-    if (viewEl) viewEl.textContent = viewLabel;
-    if (repoEl) {
-      repoEl.textContent = shortRepo;
-      repoEl.title = state.repoId || shortRepo;
-    }
-  }
-
-  function initStickyMastheadObserver() {
-    var masthead = document.querySelector('header.masthead');
-    if (!masthead || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return;
-    var root = document.documentElement;
-    var syncMastheadMetrics = function () {
-      if (!root || !root.style || typeof masthead.getBoundingClientRect !== 'function') return;
-      var pos = window.getComputedStyle(masthead).position;
-      if (pos !== 'sticky' && pos !== 'fixed') {
-        root.style.removeProperty('--sticky-header-offset');
-        root.style.removeProperty('--masthead-height');
-        return;
-      }
-      var height = Math.ceil(masthead.getBoundingClientRect().height);
-      if (height > 0) {
-        root.style.setProperty('--masthead-height', height + 'px');
-        root.style.setProperty('--sticky-header-offset', (height + 15) + 'px');
-      }
-    };
-    syncMastheadMetrics();
-    if (typeof ResizeObserver === 'function') {
-      new ResizeObserver(syncMastheadMetrics).observe(masthead);
-    }
-    if (typeof window.addEventListener === 'function') {
-      window.addEventListener('resize', syncMastheadMetrics);
-    }
-  }
-
-  wireEvents();
-  initStickyMastheadObserver();
+  wireEvents(); if (window.OrdMobileChrome) window.OrdMobileChrome.initStickyMastheadObserver();
   if (window.location.hash) applyHashRoute(window.location.hash);
   else renderActiveView();
-  syncMobileContextPill();
-  if (VIEW_TITLES[state.activeView]) document.title = VIEW_TITLES[state.activeView];
+  if (window.OrdMobileChrome) window.OrdMobileChrome.syncMobileContextPill(state, VIEW_LABELS); if (VIEW_TITLES[state.activeView]) document.title = VIEW_TITLES[state.activeView];
   if (shellBus.registerAppBaseline) { shellBus.registerAppBaseline(state.repoId, state.activeWorkspaceName || 'default', state); shellBus.updateHeaderIndicators(state); }
 })();

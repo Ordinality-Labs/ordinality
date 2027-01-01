@@ -37,6 +37,7 @@ export const workbenchCoreJsFiles = [
   'fixtures.js',
   'repo-fixtures.js',
   'shell-bus.js',
+  'workbench-mobile-chrome.js',
   'app.js'
 ];
 
