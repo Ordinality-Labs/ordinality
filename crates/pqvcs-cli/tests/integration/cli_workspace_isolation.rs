@@ -7,13 +7,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use pqvcs_cli_core::helpers::strip_windows_verbatim_prefix;
 #[cfg(unix)]
-use pqvcs_cli_test_support::git::run_ord_in_process_with_env;
-use pqvcs_cli_test_support::git::{
-    colocated_repo, git_ok, ok_ord_in_process, ok_ord_in_process_in, run_ord_in_process,
-    run_ord_in_process_in,
+use crate::in_process_runner::run_ord_in_process_with_env;
+use crate::in_process_runner::{
+    ok_ord_in_process, ok_ord_in_process_in, run_ord_in_process, run_ord_in_process_in,
 };
+use pqvcs_cli_core::helpers::strip_windows_verbatim_prefix;
+use pqvcs_cli_test_support::git::{colocated_repo, git_ok};
 #[cfg(unix)]
 use pqvcs_cli_test_support::ok_output;
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};

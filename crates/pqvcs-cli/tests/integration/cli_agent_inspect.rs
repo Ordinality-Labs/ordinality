@@ -1,11 +1,11 @@
 //! CLI integration tests for `ord agent list` and `ord agent show`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs::{self, File, OpenOptions};
 
 use pqvcs_cli::keys::{publish_delegation, Signer};
 use pqvcs_cli::ops::{record, OpIndex};
-use pqvcs_cli::repo::Repo;
-use pqvcs_cli::wc::scan;
+use pqvcs_cli::{repo::Repo, wc::scan};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::KeyPair;
 use pqvcs_kernel::encoding::Canonical;

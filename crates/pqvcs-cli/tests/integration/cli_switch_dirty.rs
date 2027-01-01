@@ -8,7 +8,7 @@ use std::process::Output;
 use pqvcs_cli::head::{self, LocalHead};
 use pqvcs_cli::repo::{LockMode, Repo};
 
-use pqvcs_cli_test_support::git::{ok_ord_in_process, run_ord_in_process};
+use crate::in_process_runner::{ok_ord_in_process, run_ord_in_process};
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {

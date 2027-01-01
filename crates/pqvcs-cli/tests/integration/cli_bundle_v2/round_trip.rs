@@ -1,3 +1,4 @@
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli_test_support::ok_output as ok;

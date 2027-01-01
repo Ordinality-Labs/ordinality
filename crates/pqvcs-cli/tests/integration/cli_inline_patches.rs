@@ -1,6 +1,7 @@
 //! Integration tests for inline unified patches (`-p`/`--patch`) and colored
 //! `--stat` output across `ord log`, `ord evolog`, `ord op show`, and `ord op diff`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli::ops::OpIndex;

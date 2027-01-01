@@ -4,11 +4,10 @@
 
 use std::fs;
 
+use crate::in_process_runner::{ok_ord_in_process, ok_ord_in_process_in};
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
-use pqvcs_cli_test_support::git::{
-    colocated_repo, git_ok, ok_ord_in_process, ok_ord_in_process_in,
-};
+use pqvcs_cli_test_support::git::{colocated_repo, git_ok};
 use pqvcs_cli_test_support::{stderr, stdout};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::store::ObjectStore;

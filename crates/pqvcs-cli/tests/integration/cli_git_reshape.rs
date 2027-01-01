@@ -4,9 +4,8 @@
 use pqvcs_kernel::history::Change;
 
 use crate::cli_git_colocate::git_ok;
-use pqvcs_cli_test_support::git::{
-    colocated_repo, colocated_with_bare_origin, ok_ord_in_process as ok_ord,
-};
+use crate::in_process_runner::ok_ord_in_process as ok_ord;
+use pqvcs_cli_test_support::git::{colocated_repo, colocated_with_bare_origin};
 use pqvcs_cli_test_support::{current_view, inspect_read_only, load_change, text, write_work};
 
 fn obj_hex(id: &pqvcs_kernel::hash::ObjectId) -> String {

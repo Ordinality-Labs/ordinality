@@ -7,6 +7,8 @@
 //! library API so the generated operations have exact shapes. `ord save`
 //! itself is driven as the compiled CLI.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
+
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};

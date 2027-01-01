@@ -2,6 +2,7 @@
 //! `ord bundle list-refs`, atomic multi-ref import, `--prefix`, `--no-refs`,
 //! `--no-tags`, conflict refusal, revoked tag signers, and `v1` compatibility.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};

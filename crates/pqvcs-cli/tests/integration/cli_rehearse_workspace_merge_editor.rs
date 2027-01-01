@@ -1,6 +1,7 @@
 //! Interactive editor and non-interactive guard integration tests for
 //! `ord merge --from-rehearsal <PATH> --wave <N>`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

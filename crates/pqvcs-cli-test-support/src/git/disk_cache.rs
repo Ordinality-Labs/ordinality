@@ -3,7 +3,7 @@
 //!
 //! Under one-test-per-process runners such as `cargo nextest`, process-local
 //! `OnceLock<RepoTemplate>` caches rebuild every template in every worker.
-//! This module caches published templates under `pqvcs_cli::test_tmp::temp_root()`,
+//! This module caches published templates under `pqvcs_cli_core::test_tmp::temp_root()`,
 //! keyed by template name, schema version, current test executable metadata,
 //! and resolved Git version. Concurrent workers coordinate via a
 //! per-fingerprint lockfile and atomic directory publish, keeping published
@@ -25,7 +25,8 @@ use pqvcs_keystore::device_entry_name;
 
 use super::config_cache::rebase_config_cache_in_place;
 use super::{
-    git_executable, git_version_text, init_colocated_in_process, ok_ord_in_process, RepoTemplate,
+    git_executable, git_version_text, init_colocated_in_process, save_message_in_process,
+    RepoTemplate,
 };
 use crate::{key_store, shared_keys, OrdHarness};
 
@@ -147,7 +148,7 @@ fn cache_user_tag() -> String {
 
 /// Returns the root directory storing cross-process cached Git test templates.
 pub(crate) fn cache_root() -> PathBuf {
-    pqvcs_cli::test_tmp::temp_root()
+    pqvcs_cli_core::test_tmp::temp_root()
         .join(format!("pqvcs-cli-git-template-cache-{}", cache_user_tag()))
 }
 
@@ -476,7 +477,7 @@ pub fn colocated_with_save_repo(name: &str) -> OrdHarness {
             cached_repo_template("shared-colocated-saved-repo", |ord| {
                 init_colocated_in_process(ord);
                 fs::write(ord.work().join("note.txt"), b"first\n").unwrap();
-                ok_ord_in_process(ord, &["save", "-m", "first"]);
+                save_message_in_process(ord, "first", false);
             })
         })
         .instantiate(name)

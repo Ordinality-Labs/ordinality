@@ -1,5 +1,6 @@
 //! CLI integration tests for `ord revert` (and its `ord backout` alias).
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli::keys::device_signer;

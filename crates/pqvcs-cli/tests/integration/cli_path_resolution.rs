@@ -1,6 +1,7 @@
 //! Integration tests for unified repository path resolution and user-facing
 //! path diagnostics across daily CLI commands.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::path::Path;
 
 use pqvcs_cli_core::error::InvalidPathReason;
