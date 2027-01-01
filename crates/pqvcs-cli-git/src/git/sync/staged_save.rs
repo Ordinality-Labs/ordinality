@@ -26,13 +26,14 @@ use super::fault;
 #[cfg(target_os = "linux")]
 use super::marker::StagedExportMarker;
 use super::{
-    apply_refs_and_head_with_barrier, build_sync_record, copy_state, copy_updates,
-    derive_post_export_state, export_with_context, first_sync_has_unreconciled_commit,
-    import_interference_if_needed, mark_plan_with_cache, perform_index_update_with_barrier,
-    planned_interference, planned_refs, print_warning, record_export_operation_with_barrier,
-    remove_marker_coalesced, resolve_git_and_config, same_git_state, state_from_sync, store,
-    store_in, write_marker, write_marker_with_durability, ApplyRefsError, ApplyRefsOutcome,
-    BridgeContext, IndexUpdateOutcome, Interference, MarkPlan, Marker,
+    apply_refs_and_head_with_barrier, build_marker_refs, build_sync_record, copy_state,
+    copy_updates, derive_post_export_state, export_with_context,
+    first_sync_has_unreconciled_commit, import_interference_if_needed, mark_plan_with_cache,
+    perform_index_update_with_barrier, planned_interference, planned_refs, print_warning,
+    record_export_operation_with_barrier, remove_marker_coalesced, resolve_git_and_config,
+    same_git_state, state_from_sync, store, store_in, write_marker, write_marker_with_durability,
+    ApplyRefsError, ApplyRefsOutcome, BridgeContext, IndexUpdateOutcome, Interference, MarkPlan,
+    Marker,
 };
 use crate::bridge_context::BridgeContextGitExt;
 
@@ -858,20 +859,8 @@ pub fn try_stage_save_export(
     let planned_id = store_in(batch, &planned)?;
     let index_base_commit = report.observed.head_commit().cloned();
     let from = idx.git_syncs().last().cloned();
-    let before_refs = {
-        let mut before: BTreeMap<Vec<u8>, Option<GitId>> = report
-            .observed
-            .refs
-            .iter()
-            .map(|(name, value)| (name.clone(), Some(value.clone())))
-            .collect();
-        for update in &updates {
-            before
-                .entry(update.name.clone())
-                .or_insert_with(|| update.old.clone());
-        }
-        before
-    };
+    let (before_refs, before_raw_tags, planned_raw_tags) =
+        build_marker_refs(&report.observed, &updates, &report.peeled_targets);
     let marker = Marker {
         workspace: Some(repo.workspace_name().to_owned()),
         sync: planned_id,
@@ -879,6 +868,8 @@ pub fn try_stage_save_export(
         before_head: Some(report.observed.head.clone()),
         before_head_commit: Some(index_base_commit.clone()),
         before_refs: Some(before_refs),
+        before_raw_tags,
+        planned_raw_tags,
         index: None,
         rescue: None,
         exported: None,
