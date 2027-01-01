@@ -24,16 +24,17 @@
 //! "Signature-bytes rule"): the RFC 10073 vectors themselves are high-S.
 
 use std::fmt;
+use std::sync::Arc;
 
 use aws_lc_rs::digest;
-use aws_lc_rs::rand::SystemRandom;
-use aws_lc_rs::signature::{ParsedPublicKey, UnparsedPublicKey, ECDSA_P384_SHA384_ASN1};
+use aws_lc_rs::signature::{ParsedPublicKey, ECDSA_P384_SHA384_ASN1};
 
 #[cfg(not(feature = "mldsa-context"))]
 use aws_lc_rs::signature::ML_DSA_87;
 
 use super::backend::{backend_of, default_backend, MlDsaBackend, MLDSA87_SIGNATURE_LEN};
-use super::keys::{KeyId, KeyPair, PublicKey, SigAlgorithm};
+use super::composite_worker::{self, EcdsaDerSig};
+use super::keys::{KeyId, KeyPair, PublicKey, SigAlgorithm, ECDSA_P384_PUBLIC_KEY_LEN};
 #[cfg(feature = "mldsa-context")]
 use super::mldsa_ctx::{MlDsa87PublicKey, MlDsa87VerifyCtx};
 use super::verify_pool::{run_inline_with_scratch, VerifyWorkerPool};
@@ -46,6 +47,10 @@ pub const COMPOSITE_PREFIX: &[u8; 32] = b"CompositeAlgorithmSignatures2025";
 pub const COMPOSITE_LABEL: &[u8] = b"COMPSIG-MLDSA87-ECDSA-P384-SHA512";
 /// Largest DER ECDSA P-384 signature: `30 66 02 31 <49> 02 31 <49>`.
 pub const MAX_ECDSA_P384_DER_LEN: usize = 104;
+/// Fixed length of the RFC 10073 composite message `M'` with an empty
+/// application context: `32 (prefix) + 33 (label) + 1 (0x00) + 64 (SHA-512)`.
+pub(super) const COMPOSITE_MESSAGE_LEN: usize =
+    COMPOSITE_PREFIX.len() + COMPOSITE_LABEL.len() + 1 + digest::SHA512_OUTPUT_LEN;
 
 /// A signature and the algorithm it was made under.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -78,21 +83,24 @@ impl Signature {
     }
 }
 
+/// The RFC 10073 composite message `M'` for `payload` as a stack-allocated
+/// 130-byte array, with an empty application context.
+pub(super) fn composite_message_array(payload: &[u8]) -> [u8; COMPOSITE_MESSAGE_LEN] {
+    let hash = digest::digest(&digest::SHA512, payload);
+    let mut m = [0u8; COMPOSITE_MESSAGE_LEN];
+    let (prefix_slot, rest) = m.split_at_mut(COMPOSITE_PREFIX.len());
+    prefix_slot.copy_from_slice(COMPOSITE_PREFIX);
+    let (label_slot, rest) = rest.split_at_mut(COMPOSITE_LABEL.len());
+    label_slot.copy_from_slice(COMPOSITE_LABEL);
+    // The next byte remains 0x00 (length of the empty application context).
+    let (_ctx_len_slot, hash_slot) = rest.split_at_mut(1);
+    hash_slot.copy_from_slice(hash.as_ref());
+    m
+}
+
 /// The RFC 10073 composite message `M'` for `payload`, with an empty application context.
 pub fn composite_message(payload: &[u8]) -> Vec<u8> {
-    let hash = digest::digest(&digest::SHA512, payload);
-    let mut m = Vec::with_capacity(
-        COMPOSITE_PREFIX
-            .len()
-            .saturating_add(COMPOSITE_LABEL.len())
-            .saturating_add(1)
-            .saturating_add(hash.as_ref().len()),
-    );
-    m.extend_from_slice(COMPOSITE_PREFIX);
-    m.extend_from_slice(COMPOSITE_LABEL);
-    m.push(0); // length of the empty application context
-    m.extend_from_slice(hash.as_ref());
-    m
+    composite_message_array(payload).to_vec()
 }
 
 /// The ML-DSA context string for a composite algorithm: the label for the
@@ -120,18 +128,20 @@ impl KeyPair {
             let ecdsa_sk = self.ecdsa_private().ok_or(KernelError::InvalidParams(
                 "composite key has no ECDSA half",
             ))?;
-            let m = composite_message(payload);
+            let m = composite_message_array(payload);
             let mut sig =
                 Vec::with_capacity(MLDSA87_SIGNATURE_LEN.saturating_add(MAX_ECDSA_P384_DER_LEN));
             sig.resize(MLDSA87_SIGNATURE_LEN, 0);
+            let ctx = mldsa_context(alg);
             // A backend without context support refuses the RFC label, so an
             // interim signature is never produced under the RFC ID (Requirement 6.6).
-            backend.sign_into(mldsa_sk, &m, mldsa_context(alg), &mut sig)?;
-            let ecdsa = ecdsa_sk
-                .key()
-                .sign(&SystemRandom::new(), &m)
-                .map_err(|_| KernelError::InvalidParams("ECDSA P-384 signing failed"))?;
-            sig.extend_from_slice(ecdsa.as_ref());
+            let (ecdsa_res, mldsa_res) =
+                composite_worker::sign_ecdsa_and_run(ecdsa_sk.key_arc(), m, || {
+                    backend.sign_into(mldsa_sk, &m, ctx, &mut sig)
+                });
+            mldsa_res?;
+            let ecdsa = ecdsa_res?;
+            sig.extend_from_slice(ecdsa.as_bytes());
             sig
         } else {
             backend.sign(mldsa_sk, payload, b"")?
@@ -176,18 +186,25 @@ pub(crate) fn verify_with_bytes(
         return Err(SigError::AlgorithmMismatch);
     }
     if alg.is_composite() {
-        let ecdsa_pk = pk.ecdsa().ok_or(SigError::Malformed)?;
-        let (mldsa_sig, ecdsa_sig) = sig_bytes
+        let ecdsa_pk: [u8; ECDSA_P384_PUBLIC_KEY_LEN] = pk
+            .ecdsa()
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or(SigError::Malformed)?;
+        let (mldsa_sig, ecdsa_sig_bytes) = sig_bytes
             .split_at_checked(MLDSA87_SIGNATURE_LEN)
             .ok_or(SigError::Malformed)?;
-        if ecdsa_sig.is_empty() || ecdsa_sig.len() > MAX_ECDSA_P384_DER_LEN {
+        if ecdsa_sig_bytes.is_empty() {
             return Err(SigError::Malformed);
         }
-        let m = composite_message(payload);
-        backend.verify(pk.mldsa(), &m, mldsa_sig, mldsa_context(alg))?;
-        UnparsedPublicKey::new(&ECDSA_P384_SHA384_ASN1, ecdsa_pk)
-            .verify(&m, ecdsa_sig)
-            .map_err(|_| SigError::EcdsaFailed)
+        let ecdsa_sig = EcdsaDerSig::from_slice(ecdsa_sig_bytes).ok_or(SigError::Malformed)?;
+        let m = composite_message_array(payload);
+        let ctx = mldsa_context(alg);
+        let (ecdsa_res, mldsa_res) =
+            composite_worker::verify_unparsed_ecdsa_and_run(ecdsa_pk, m, ecdsa_sig, || {
+                backend.verify(pk.mldsa(), &m, mldsa_sig, ctx)
+            });
+        mldsa_res?;
+        ecdsa_res
     } else {
         match backend.verify(pk.mldsa(), payload, sig_bytes, b"") {
             Ok(()) => Ok(()),
@@ -245,7 +262,7 @@ pub struct ParsedVerifyKey {
     mldsa_key_id: KeyId,
     ecdsa_key_id: Option<KeyId>,
     mldsa: ParsedMlDsaKey,
-    ecdsa: Option<ParsedPublicKey>,
+    ecdsa: Option<Arc<ParsedPublicKey>>,
 }
 
 impl fmt::Debug for ParsedVerifyKey {
@@ -267,7 +284,8 @@ impl ParsedVerifyKey {
         let mldsa = ParsedMlDsaKey::AwsLcRs(ParsedPublicKey::new(&ML_DSA_87, pk.mldsa()).ok());
         let ecdsa = pk
             .ecdsa()
-            .and_then(|bytes| ParsedPublicKey::new(&ECDSA_P384_SHA384_ASN1, bytes).ok());
+            .and_then(|bytes| ParsedPublicKey::new(&ECDSA_P384_SHA384_ASN1, bytes).ok())
+            .map(Arc::new);
         Self {
             alg: pk.alg(),
             key_id: pk.key_id(),
@@ -364,18 +382,26 @@ impl ParsedVerifyKey {
             return Err(SigError::AlgorithmMismatch);
         }
         if alg.is_composite() {
-            let ecdsa_pk = self.ecdsa.as_ref().ok_or(SigError::Malformed)?;
-            let (mldsa_sig, ecdsa_sig) = sig_bytes
+            let ecdsa_pk = self
+                .ecdsa
+                .as_ref()
+                .map(Arc::clone)
+                .ok_or(SigError::Malformed)?;
+            let (mldsa_sig, ecdsa_sig_bytes) = sig_bytes
                 .split_at_checked(MLDSA87_SIGNATURE_LEN)
                 .ok_or(SigError::Malformed)?;
-            if ecdsa_sig.is_empty() || ecdsa_sig.len() > MAX_ECDSA_P384_DER_LEN {
+            if ecdsa_sig_bytes.is_empty() {
                 return Err(SigError::Malformed);
             }
-            let m = composite_message(payload);
-            self.verify_mldsa(scratch, &m, mldsa_sig, mldsa_context(alg))?;
-            ecdsa_pk
-                .verify_sig(&m, ecdsa_sig)
-                .map_err(|_| SigError::EcdsaFailed)
+            let ecdsa_sig = EcdsaDerSig::from_slice(ecdsa_sig_bytes).ok_or(SigError::Malformed)?;
+            let m = composite_message_array(payload);
+            let ctx = mldsa_context(alg);
+            let (ecdsa_res, mldsa_res) =
+                composite_worker::verify_parsed_ecdsa_and_run(ecdsa_pk, m, ecdsa_sig, || {
+                    self.verify_mldsa(scratch, &m, mldsa_sig, ctx)
+                });
+            mldsa_res?;
+            ecdsa_res
         } else {
             match self.verify_mldsa(scratch, payload, sig_bytes, b"") {
                 Ok(()) => Ok(()),
