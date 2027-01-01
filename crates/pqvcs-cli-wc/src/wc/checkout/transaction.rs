@@ -192,7 +192,7 @@ impl Drop for PreStagedWrites {
 
 /// RAII guard for a staged `.ord/checkout-pending` temporary file.
 #[cfg(target_os = "linux")]
-struct StagedMarker {
+pub(super) struct StagedMarker {
     temp: PathBuf,
     target: PathBuf,
     published: bool,
@@ -222,7 +222,7 @@ impl StagedMarker {
         })
     }
 
-    fn publish_nosync(&mut self) -> Result<(), CliError> {
+    pub(super) fn publish_nosync(&mut self) -> Result<(), CliError> {
         if let Err(e) = pqvcs_kernel::atomic_rename::rename_with_retry(&self.temp, &self.target) {
             let _ = fs::remove_file(&self.temp);
             self.published = true;
@@ -232,7 +232,7 @@ impl StagedMarker {
         Ok(())
     }
 
-    fn sync_and_publish(mut self, repo: &Repo) -> Result<(), CliError> {
+    pub(super) fn sync_and_publish(mut self, repo: &Repo) -> Result<(), CliError> {
         let file = File::open(&self.temp).map_err(|e| CliError::io(self.temp.as_path(), e))?;
         let sync_res = file.sync_all();
         drop(file);
@@ -242,14 +242,6 @@ impl StagedMarker {
             return Err(CliError::io(self.temp.as_path(), e));
         }
         self.publish_nosync()?;
-        flush_dir(repo.workspace_dir())
-    }
-
-    fn sync_published_fallback(self, repo: &Repo) -> Result<(), CliError> {
-        let file = File::open(&self.target).map_err(|e| CliError::io(self.target.as_path(), e))?;
-        file.sync_all()
-            .map_err(|e| CliError::io(self.target.as_path(), e))?;
-        drop(file);
         flush_dir(repo.workspace_dir())
     }
 }
@@ -525,16 +517,9 @@ pub fn execute_transaction_with_hooks(
         if syncfs_enabled {
             let mut staged_marker = StagedMarker::stage(repo, &marker)?;
             if has_barrier1_hook {
-                let used_syncfs =
-                    batch.finish_with_same_mount_publish::<CliError, _>(true, || {
-                        hooks.publish_barrier1_nosync(repo)?;
-                        staged_marker.publish_nosync()
-                    })?;
-                if !used_syncfs {
+                if !hooks::finish_hooked_barrier1_linux(repo, batch, Some(staged_marker), hooks)? {
                     syncfs_enabled = false;
-                    staged_marker.sync_published_fallback(repo)?;
                 }
-                hooks.after_barrier1_linux(repo, used_syncfs)?;
             } else {
                 let used_syncfs = batch
                     .finish_phase1_with_same_mount_publish::<CliError, _>(true, || {
@@ -714,13 +699,9 @@ fn execute_without_checkout(
     {
         if syncfs_enabled {
             if has_barrier1_hook {
-                let used = batch.finish_with_same_mount_publish::<CliError, _>(true, || {
-                    hooks.publish_barrier1_nosync(repo)
-                })?;
-                if !used {
+                if !hooks::finish_hooked_barrier1_linux(repo, batch, None, hooks)? {
                     syncfs_enabled = false;
                 }
-                hooks.after_barrier1_linux(repo, used)?;
             } else {
                 let used =
                     batch.finish_phase1_with_same_mount_publish::<CliError, _>(false, || Ok(()))?;
