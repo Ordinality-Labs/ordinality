@@ -46,7 +46,7 @@ jobs:
           python3 site/site_audit.py --check-links
           python3 site/site_audit.py --json > /dev/null
           python3 scripts/automation/site_audit.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s site -p 'test_*.py'
+          PYTHONDONTWRITEBYTECODE=1 python3 site/run_tests.py
           python3 docs/prototypes/prototype_audit.py
           python3 -m unittest docs/prototypes/test_prototype_site_audit.py
 
