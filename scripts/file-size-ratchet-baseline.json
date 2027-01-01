@@ -71,7 +71,7 @@
     "crates/pqvcs-cli-mutate/src/commands/switch.rs": 918,
     "crates/pqvcs-cli-proof/src/commands/proof_create.rs": 1129,
     "crates/pqvcs-cli-proof/src/commands/save.rs": 987,
-    "crates/pqvcs-cli-proof/src/proof.rs": 1715,
+    "crates/pqvcs-cli-proof/src/proof.rs": 1664,
     "crates/pqvcs-cli-rehearse/src/commands/pr/mod.rs": 857,
     "crates/pqvcs-cli-rehearse/src/commands/pr/sync.rs": 833,
     "crates/pqvcs-cli-runtime/src/run_context.rs": 870,
