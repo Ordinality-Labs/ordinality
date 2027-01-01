@@ -7,14 +7,13 @@ use pqvcs_cli_git::git::binary::{Git, Unavailable};
 use pqvcs_cli_git::git::config::{
     check_repo_config_regular, effective_config, find_and_read, find_and_read_read_only,
     parse_bool, parse_cache, parse_config_output, parse_entry_autocrlf, read, read_cache,
-    read_cache_valid, read_uncached, render_cache, write_cache, AutoCrlf, Cache, CandidateFile,
-    ConfigEntry, Eol, FileKey, FoundGitConfig, GitConfig, RefStorage,
+    read_cache_valid, read_uncached, render_cache, write_cache, AutoCrlf, CandidateFile,
+    ConfigEntry, FileKey, FoundGitConfig, GitConfig, RefStorage,
 };
 use pqvcs_cli_git::git::MAX_GIT_CONFIG_BYTES;
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::git::ObjectFormat;
 use pqvcs_kernel::hash::HashAlgorithm;
-use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
@@ -101,57 +100,7 @@ fn effective_from(entries: &[(&[u8], &[u8])]) -> Result<GitConfig, CliError> {
     effective_config(&parse_config_output(&config_output(entries)).unwrap())
 }
 
-fn sample_cache() -> Cache {
-    Cache {
-        version: (2, 40, 0),
-        binary: FileKey {
-            path: PathBuf::from("git"),
-            size: 1,
-            mtime_ns: 2,
-        },
-        git_dir: PathBuf::from("/tmp/example/.git"),
-        files: Vec::new(),
-        candidates: Vec::new(),
-        home: None,
-        xdg_config_home: None,
-        git_config_nosystem: None,
-        userprofile: None,
-        ord_git: None,
-        path: None,
-        pathext: None,
-        msystem: None,
-        config: GitConfig {
-            autocrlf: AutoCrlf::False,
-            eol: Eol::Native,
-            symlinks: true,
-            ignorecase: false,
-            normalization: pqvcs_cli_core::wc::portable::Normalization::None,
-            name: None,
-            email: None,
-            editor: None,
-            commit_template: None,
-            excludes_file: None,
-            attributes_file: None,
-            attributes_file_exists: false,
-            info_attributes_exists: false,
-            object_format: ObjectFormat::Sha1,
-            ref_storage: RefStorage::Files,
-            sparse_checkout: false,
-            worktree: None,
-            bare: false,
-            filters: BTreeMap::new(),
-            filter_required: std::collections::BTreeSet::new(),
-            non_deterministic_filters: std::collections::BTreeSet::new(),
-            lfs_storage: None,
-            hooks_path: None,
-            partial_clone_remote: None,
-            partial_clone_filter: None,
-            branch_remotes: BTreeMap::new(),
-            branch_merges: BTreeMap::new(),
-            remote_fetches: BTreeMap::new(),
-        },
-    }
-}
+use self::onbranch_tests::sample_cache;
 
 #[test]
 fn git_boolean_and_enum_spellings_follow_git_syntax() {
@@ -973,3 +922,4 @@ fn path_changes_verify_resolved_git_identity_without_spawning_or_writing_cache()
 }
 
 mod cache_write_tests;
+mod onbranch_tests;
