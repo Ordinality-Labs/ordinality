@@ -23,8 +23,7 @@ pub use crate::wc::tree_snapshot::{CachedBlobs, CachedTrees, SnapshotTreeState, 
 const MAX_ENTRIES: usize = 1_000_000;
 const MAX_PATH_BYTES: usize = 128 << 20;
 const MAX_DEPTH: usize = 256;
-/// Default maximum number of decoded trees (and object-kind probes) retained
-/// in a single [`TreeCache`] instance before least-recently-used eviction.
+/// Default max decoded trees (and kind probes) retained in a [`TreeCache`].
 pub(super) const DEFAULT_TREE_CACHE_CAPACITY: usize = 4_096;
 /// Default maximum number of subtree [`TreeStats`] entries retained in a single
 /// [`TreeCache`] instance before least-recently-used eviction.
@@ -38,6 +37,7 @@ pub use budget::{validate_ord_tree_budget_cached, TreeBudget};
 mod merge_base;
 mod prefetch;
 mod stats_index;
+mod stats_journal;
 pub use stats_index::{tree_stats_from_sorted_leaf_paths, TreeStatsIndex, TreeStatsRecord};
 #[cfg(test)]
 pub(crate) use stats_index::{ConflictState, TREE_STATS_CACHE_FILE};
