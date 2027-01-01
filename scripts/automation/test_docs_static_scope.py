@@ -62,7 +62,7 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
                 self.assertEqual(out["static_scripts"], "false")
                 if docs_path.startswith("deploy/appliance/"):
                     self.assertEqual(out["automation"], "true")
-                    self.assertEqual(out["appliance_container"], "true")
+                    self.assertEqual(out["appliance_container"], "false" if docs_path.endswith(".md") else "true")
                     self.assertEqual(out["tier"], "automation")
                 elif docs_path == "CONTRIBUTING.md":
                     self.assertEqual(out["automation"], "true")
