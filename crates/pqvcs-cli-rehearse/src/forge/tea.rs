@@ -15,7 +15,7 @@ use crate::forge::{
     EditChangeRequest, ForgeAdapter, ForgeCapabilities, ForgeKind, ForgeStatus, ForgeTarget,
     ListChangeRequestFilters, MergeMethod, MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest,
     ReopenChangeRequest, ResolveThreadRequest, ReviewAction, ReviewFeedback, ReviewRequest,
-    ThreadReplyRequest,
+    SummaryFilterOptions, ThreadReplyRequest,
 };
 
 /// Environment variable overriding the `tea` executable (used in tests and custom installs).
@@ -96,7 +96,7 @@ impl ForgeAdapter for TeaAdapter {
         let args = build_list_args(target, state, limit, filters);
         let stdout = self.run(&args)?;
         let mut items = parse_tea_pr_list_json(&stdout)?;
-        filter_summaries(&mut items, filters);
+        filters.apply_to_summaries(&mut items, SummaryFilterOptions::TEA_CLI);
         Ok(items)
     }
 
@@ -608,26 +608,4 @@ fn build_merge_args(target: &ForgeTarget, options: &MergeRequestOptions) -> Vec<
     ];
     push_repo_flag(&mut args, target);
     args
-}
-
-fn filter_summaries(items: &mut Vec<ChangeRequestSummary>, filters: &ListChangeRequestFilters) {
-    if let Some(author) = filters.author.as_deref() {
-        let wanted = author.trim_start_matches('@');
-        items.retain(|i| i.author.eq_ignore_ascii_case(wanted));
-    }
-    if let Some(base) = filters.base.as_deref() {
-        items.retain(|i| i.base_ref == base);
-    }
-    if let Some(head) = filters.head.as_deref() {
-        items.retain(|i| i.head_ref == head);
-    }
-    if let Some(search) = filters.search.as_deref() {
-        let needle = search.to_ascii_lowercase();
-        items.retain(|i| {
-            i.title.to_ascii_lowercase().contains(&needle)
-                || i.body
-                    .as_deref()
-                    .is_some_and(|b| b.to_ascii_lowercase().contains(&needle))
-        });
-    }
 }

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from scripts import partition_nextest_archive as pna
 from scripts.automation import macos_weighted_shard as mws
+from scripts.automation.harness_helpers import read_check_ps1_text, read_check_sh_text
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
@@ -290,8 +291,8 @@ class PartitionNextestArchiveTests(unittest.TestCase):
 
     def test_workflow_and_scripts_use_fast_zstd_and_partitioned_shard_artifacts(self) -> None:
         workflow = CHECK_WORKFLOW.read_text(encoding="utf-8")
-        check_sh = CHECK_SH.read_text(encoding="utf-8")
-        check_ps1 = CHECK_PS1.read_text(encoding="utf-8")
+        check_sh = read_check_sh_text(CHECK_SH)
+        check_ps1 = read_check_ps1_text(CHECK_PS1)
 
         # No hardcoded --zstd-level 6 anywhere in check.sh, check.ps1, or check.yml.
         self.assertNotIn("--zstd-level 6", check_sh)
@@ -305,27 +306,29 @@ class PartitionNextestArchiveTests(unittest.TestCase):
 
         # Per-shard partitioned archive artifacts and compact helper artifacts across all 3 OSes.
         for expected in (
-            "name: linux-nextest-helpers",
-            "name: linux-nextest-archive-shard-1",
-            "name: linux-nextest-archive-shard-4",
-            "name: linux-production-refusals-archive",
-            "name: linux-e5-nextest-archive",
+            '"name": "linux-nextest-helpers"',
+            '"name": "linux-nextest-archive-shard-1"',
+            '"name": "linux-nextest-archive-shard-4"',
+            '"name": "linux-e5-nextest-archive"',
             "name: linux-nextest-archive-shard-${{ matrix.shard }}",
-            "--refusals-archive-file",
-            "name: windows-nextest-helpers",
-            "name: windows-nextest-archive-shard-1",
-            "name: windows-nextest-archive-shard-8",
-            "name: windows-e5-nextest-archive",
+            '"name": "windows-nextest-helpers"',
+            '"name": "windows-nextest-archive-shard-1"',
+            '"name": "windows-nextest-archive-shard-8"',
+            '"name": "windows-e5-nextest-archive"',
             "name: windows-nextest-archive-shard-${{ matrix.shard }}",
             'ORD_WINDOWS_SHARD_RUNNER_THREADS: "4"',
-            "name: macos-nextest-helpers",
-            "name: macos-nextest-archive-shard-1",
-            "name: macos-nextest-archive-shard-4",
+            '"name": "macos-nextest-helpers"',
+            '"name": "macos-nextest-archive-shard-1"',
+            '"name": "macos-nextest-archive-shard-4"',
             "name: macos-nextest-archive-shard-${{ matrix.shard }}",
             "--extra-shard-bin 4=pqvcs-sign",
             "--extra-shard-bin 4=ord",
         ):
             self.assertIn(expected, workflow)
+
+        # ProductionRefusals binaries are folded into Linux shard 1 rather than uploaded separately.
+        self.assertNotIn("linux-production-refusals-archive", workflow)
+        self.assertNotIn("--refusals-archive-file", workflow)
 
     def test_macos_weighted_partition_succeeds_with_hosted_service_and_macos_only_bins(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

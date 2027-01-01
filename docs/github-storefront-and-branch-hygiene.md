@@ -33,6 +33,9 @@ or superseded `google-labs-stitch[bot]` pull request cleanup with one
 declarative, idempotent tool:
 
 ```bash
+# 0. Read-only storefront drift audit (zero mutations).
+python3 scripts/automation/storefront_audit.py
+
 # 1. Read-only dry-run preview (default mode; performs zero mutations).
 python3 scripts/automation/storefront_sync.py --dry-run
 
@@ -129,8 +132,12 @@ serves the zero-install browser walkthrough deployed from `docs/prototypes/` by
 > Pages is disabled (`has_pages: false`), `check_pages_enabled.py` writes
 > `pages_enabled=false`, appends remediation instructions to the step summary,
 > and fails closed (exits non-zero) on both `push` and `workflow_dispatch` runs
-> (as well as on GitHub API errors) so a disabled Pages site never reports
-> green.
+> (as well as on GitHub API errors) by default so a disabled Pages site never
+> reports green. You can also set the repository Actions variable
+> `REQUIRE_PAGES_ON_PUSH=true` (**Settings -> Secrets and variables -> Actions
+> -> Variables**) to make the fail-closed `push` expectation explicit (or
+> `REQUIRE_PAGES_ON_PUSH=false` only if temporarily opting out on `push` before
+> initial remediation).
 
 ```bash
 # Enable GitHub Pages with GitHub Actions as the build source.
@@ -458,9 +465,21 @@ closes it when drift returns to zero. The audit covers:
 - Open `google-labs-stitch[bot]` pull request backlog count against the
   configurable threshold (default `25`)
 
-Run the audit locally (read-only):
+Provision a read-only `STOREFRONT_AUDIT_TOKEN` repository secret
+(**Settings -> Secrets and variables -> Actions -> Secrets**) with read-only
+repository administration scope so `.github/workflows/storefront-drift.yml` can
+read `delete_branch_on_merge`. If `STOREFRONT_AUDIT_TOKEN` is unset or lacks
+scope, `storefront_audit.py` records the active `token_source` and reports
+`token_scope_errors` separately from configuration `drift` in
+`audit-result.json` and `GITHUB_STEP_SUMMARY`.
+
+Run the audit and dry-run sync locally (read-only):
 
 ```bash
+python3 scripts/automation/storefront_audit.py
+python3 scripts/automation/storefront_sync.py --dry-run
+
+# Or with explicit thresholds and dry-run branch report output:
 python3 scripts/automation/storefront_audit.py \
   --max-branches 50 \
   --max-open-bot-prs 25 \

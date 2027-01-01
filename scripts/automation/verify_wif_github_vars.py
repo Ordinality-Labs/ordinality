@@ -26,6 +26,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 try:
@@ -213,6 +214,21 @@ def evaluate_variables(variables: dict[str, str]) -> list[VariableCheckResult]:
     return results
 
 
+def read_env_actions_variables(
+    environ: dict[str, str] | os._Environ[str] | None = None,
+) -> dict[str, str]:
+    """Read required non-secret GitHub Actions variables from environment variables."""
+    source = os.environ if environ is None else environ
+    return {name: source[name] for name in REQUIRED_VARIABLES if name in source}
+
+
+def write_json_report(report_path: str | Path, payload: dict[str, Any]) -> None:
+    """Write a read-only JSON audit report containing only variable status metadata."""
+    path = Path(report_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
@@ -236,10 +252,24 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Optional environment variable to read the GitHub token from.",
     )
     parser.add_argument(
+        "--from-env",
+        action="store_true",
+        help=(
+            "Read the four required non-secret variables from process environment "
+            "variables (e.g. GitHub Actions vars.* context) instead of querying "
+            "the GitHub REST API."
+        ),
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         dest="json_output",
         help="Emit machine-readable JSON output.",
+    )
+    parser.add_argument(
+        "--json-report",
+        default=None,
+        help="Optional path to write the machine-readable JSON audit report.",
     )
     return parser.parse_args(argv)
 
@@ -247,37 +277,43 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
 
-    try:
-        token = resolve_token(args.token_env)
-        variables = fetch_repo_actions_variables(
-            args.repo,
-            api_url=args.api_url,
-            token=token,
-        )
-    except VerifyWifVarsError as exc:
-        if args.json_output:
-            print(json.dumps({"ok": False, "repo": args.repo, "error": str(exc)}, indent=2))
-        else:
-            print(f"ERROR: {exc}", file=sys.stderr)
-        return 1
+    if args.from_env:
+        variables = read_env_actions_variables()
+    else:
+        try:
+            token = resolve_token(args.token_env)
+            variables = fetch_repo_actions_variables(
+                args.repo,
+                api_url=args.api_url,
+                token=token,
+            )
+        except VerifyWifVarsError as exc:
+            if args.json_output:
+                print(json.dumps({"ok": False, "repo": args.repo, "error": str(exc)}, indent=2))
+            else:
+                print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
 
     results = evaluate_variables(variables)
     all_ok = all(item.present and item.valid for item in results)
+    payload = {
+        "ok": all_ok,
+        "repo": args.repo,
+        "variables": [
+            {
+                "name": item.name,
+                "present": item.present,
+                "valid": item.valid,
+                "reason": item.reason,
+            }
+            for item in results
+        ],
+    }
+
+    if args.json_report:
+        write_json_report(args.json_report, payload)
 
     if args.json_output:
-        payload = {
-            "ok": all_ok,
-            "repo": args.repo,
-            "variables": [
-                {
-                    "name": item.name,
-                    "present": item.present,
-                    "valid": item.valid,
-                    "reason": item.reason,
-                }
-                for item in results
-            ],
-        }
         print(json.dumps(payload, indent=2))
         return 0 if all_ok else 1
 

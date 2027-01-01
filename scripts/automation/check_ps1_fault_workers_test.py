@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 try:
-    from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary
+    from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary, read_check_ps1_text
 except ModuleNotFoundError:
     from harness_helpers import write_stub_binary as _write_stub_binary
 
@@ -17,7 +17,7 @@ CHECK_PS1 = ROOT / "scripts" / "check.ps1"
 
 class CheckPs1FaultWorkersMixin:
     def test_check_ps1_fault_and_shard_worker_policy_preserves_overrides(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         self.assertIn("function Resolve-OrdTestWorkers", text)
         self.assertIn(
             '$faultTestWorkers = Resolve-OrdTestWorkers -DefaultWorkers "2" -CurrentValue $originalOrdTestWorkers',
@@ -98,7 +98,7 @@ class CheckPs1FaultWorkersMixin:
         self.assertEqual(override_runs[0]["ord_test_workers"], "4")
 
     def test_check_ps1_wires_static_prototype_checks(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         self.assertIn('PrototypeAudit = "static"', text)
         self.assertIn('PrototypeAuditTests = "static"', text)
 

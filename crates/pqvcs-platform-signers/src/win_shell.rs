@@ -12,23 +12,15 @@ use std::io;
 
 #[cfg(windows)]
 mod win_api {
-    use std::ffi::CStr;
     use std::io;
     use std::mem::transmute;
-    use std::ptr;
     use std::sync::{Mutex, OnceLock};
 
-    use windows_sys::core::{PCSTR, PCWSTR};
-    use windows_sys::Win32::Foundation::{FARPROC, HANDLE, HINSTANCE, HMODULE, HWND};
+    use windows_sys::core::PCWSTR;
+    use windows_sys::Win32::Foundation::{HINSTANCE, HWND};
     use windows_sys::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD;
 
-    const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn LoadLibraryExW(lp_lib_file_name: PCWSTR, h_file: HANDLE, dw_flags: u32) -> HMODULE;
-        fn GetProcAddress(h_module: HMODULE, lp_proc_name: PCSTR) -> FARPROC;
-    }
+    use crate::win_dll::{load_system32_dll, resolve_raw_proc};
 
     type ShellExecuteWFn = unsafe extern "system" fn(
         HWND,
@@ -53,39 +45,12 @@ mod win_api {
     static SHELL_API: OnceLock<ShellApi> = OnceLock::new();
     static SHELL_API_INIT: Mutex<()> = Mutex::new(());
 
-    /// Resolves a single exported symbol from `module` via `GetProcAddress`.
-    ///
-    /// # Safety
-    /// `module` must be a valid, loaded `HMODULE` that remains loaded for the
-    /// lifetime of the returned function pointer.
-    unsafe fn resolve_raw_proc(
-        module: HMODULE,
-        name: &'static CStr,
-    ) -> io::Result<unsafe extern "system" fn() -> isize> {
-        // SAFETY: Caller guarantees `module` is valid and `name` is NUL-terminated.
-        let Some(proc_addr) =
-            (unsafe { GetProcAddress(module, name.as_ptr().cast::<u8>() as PCSTR) })
-        else {
-            return Err(io::Error::last_os_error());
-        };
-        Ok(proc_addr)
-    }
-
     fn load_shell_api() -> io::Result<ShellApi> {
         // SAFETY: `windows_sys::w!("shell32.dll")` is a NUL-terminated UTF-16
-        // string and `LOAD_LIBRARY_SEARCH_SYSTEM32` restricts resolution to
-        // System32. The returned handle is intentionally never freed so cached
-        // function pointers remain valid for the process lifetime.
-        let module = unsafe {
-            LoadLibraryExW(
-                windows_sys::w!("shell32.dll"),
-                ptr::null_mut(),
-                LOAD_LIBRARY_SEARCH_SYSTEM32,
-            )
-        };
-        if module.is_null() {
-            return Err(io::Error::last_os_error());
-        }
+        // string naming a System32 DLL. The returned handle is intentionally
+        // never freed so cached function pointers remain valid for the process
+        // lifetime.
+        let module = unsafe { load_system32_dll(windows_sys::w!("shell32.dll")) }?;
 
         // SAFETY: `module` is a valid loaded handle for `shell32.dll` (never
         // unloaded for the process lifetime) and `ShellExecuteWFn` matches the

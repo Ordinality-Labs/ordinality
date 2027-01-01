@@ -1,10 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/pqvcs-path-guard", "crates/pqvcs-kernel", "crates/pqvcs-kernel-store", "crates/pqvcs-kernel-test-support", "crates/pqvcs-bench", "crates/pqvcs-primitive-boundary", "crates/pqvcs-sign", "crates/pqvcs-sign-assets", "crates/pqvcs-sign-test-support", "crates/pqvcs-cli-core", "crates/pqvcs-cli-bridge-api", "crates/pqvcs-cli-wc", "crates/pqvcs-cli-git", "crates/pqvcs-cli-runtime", "crates/pqvcs-cli-hosted", "crates/pqvcs-cli-engine", "crates/pqvcs-cli-proof", "crates/pqvcs-cli-rehearse", "crates/pqvcs-cli-agent", "crates/pqvcs-cli-inspect", "crates/pqvcs-cli-mutate", "crates/pqvcs-cli", "crates/pqvcs-cli-assets", "crates/pqvcs-cli-test-support", "crates/pqvcs-hosted-client", "crates/pqvcs-platform-signers", "crates/pqvcs-keystore", "crates/pqvcs-build-firewall", "crates/pqvcs-server-error", "crates/pqvcs-server-qualification", "crates/pqvcs-wire", "crates/pqvcs-wire-proofs", "crates/pqvcs-wire-test-support", "crates/pqvcs-proof-verifier", "crates/pqvcs-server-admission", "crates/pqvcs-server-concealment", "crates/pqvcs-server-foundation", "crates/pqvcs-server-foundation-test-support", "crates/pqvcs-server-governance", "crates/pqvcs-server-hosted", "crates/pqvcs-server-hosted-lifecycle", "crates/pqvcs-server-hosted-ops", "crates/pqvcs-server-hosted-runtime", "crates/pqvcs-server-hosted-types", "crates/pqvcs-server-identity", "crates/pqvcs-server-ops", "crates/pqvcs-server-ops-core", "crates/pqvcs-server-ops-workflows", "crates/pqvcs-server-proofs", "crates/pqvcs-server-proofs-aux", "crates/pqvcs-server-proofs-change", "crates/pqvcs-server-proofs-core", "crates/pqvcs-server-proofs-custody", "crates/pqvcs-server-proofs-witness", "crates/pqvcs-server-sim", "crates/pqvcs-server-sim-helper", "crates/pqvcs-server-sim-test-support", "crates/pqvcs-nextest-adapter-common", "crates/pqvcs-e5-test-adapter", "crates/pqvcs-feature-qualification-adapter", "crates/pqvcs-evidence-gate-adapter", "crates/pqvcs-hosted-store", "crates/pqvcs-hosted-store-test-support", "crates/pqvcs-hosted-net", "crates/pqvcs-hosted-service", "crates/pqvcs-m8-production-adapter", "crates/pqvcs-m8-production-service", "crates/pqvcs-test-git-shim"]
+members = ["crates/pqvcs-path-guard", "crates/pqvcs-kernel", "crates/pqvcs-kernel-store", "crates/pqvcs-kernel-test-support", "crates/pqvcs-bench", "crates/pqvcs-primitive-boundary", "crates/pqvcs-sign-cli-schema", "crates/pqvcs-sign", "crates/pqvcs-sign-assets", "crates/pqvcs-sign-test-support", "crates/pqvcs-cli-core", "crates/pqvcs-cli-bridge-api", "crates/pqvcs-cli-wc", "crates/pqvcs-cli-git", "crates/pqvcs-cli-runtime", "crates/pqvcs-cli-hosted", "crates/pqvcs-cli-engine", "crates/pqvcs-cli-proof", "crates/pqvcs-cli-rehearse", "crates/pqvcs-cli-agent", "crates/pqvcs-cli-inspect", "crates/pqvcs-cli-mutate", "crates/pqvcs-cli", "crates/pqvcs-cli-assets", "crates/pqvcs-cli-test-support", "crates/pqvcs-hosted-client", "crates/pqvcs-platform-signers", "crates/pqvcs-keystore", "crates/pqvcs-build-firewall", "crates/pqvcs-server-error", "crates/pqvcs-server-qualification", "crates/pqvcs-wire", "crates/pqvcs-wire-proofs", "crates/pqvcs-wire-test-support", "crates/pqvcs-proof-verifier", "crates/pqvcs-server-admission", "crates/pqvcs-server-concealment", "crates/pqvcs-server-foundation", "crates/pqvcs-server-foundation-test-support", "crates/pqvcs-server-governance", "crates/pqvcs-server-hosted", "crates/pqvcs-server-hosted-lifecycle", "crates/pqvcs-server-hosted-ops", "crates/pqvcs-server-hosted-runtime", "crates/pqvcs-server-hosted-types", "crates/pqvcs-server-identity", "crates/pqvcs-server-ops", "crates/pqvcs-server-ops-core", "crates/pqvcs-server-ops-workflows", "crates/pqvcs-server-proofs", "crates/pqvcs-server-proofs-aux", "crates/pqvcs-server-proofs-change", "crates/pqvcs-server-proofs-core", "crates/pqvcs-server-proofs-custody", "crates/pqvcs-server-proofs-witness", "crates/pqvcs-server-sim", "crates/pqvcs-server-sim-helper", "crates/pqvcs-server-sim-test-support", "crates/pqvcs-nextest-adapter-common", "crates/pqvcs-e5-test-adapter", "crates/pqvcs-feature-qualification-adapter", "crates/pqvcs-evidence-gate-adapter", "crates/pqvcs-hosted-store", "crates/pqvcs-hosted-store-test-support", "crates/pqvcs-hosted-net", "crates/pqvcs-hosted-service", "crates/pqvcs-m8-production-adapter", "crates/pqvcs-m8-production-service", "crates/pqvcs-test-git-shim"]
 default-members = [
     "crates/pqvcs-path-guard",
     "crates/pqvcs-kernel",
     "crates/pqvcs-kernel-store",
+    "crates/pqvcs-sign-cli-schema",
     "crates/pqvcs-sign",
     "crates/pqvcs-cli-core",
     "crates/pqvcs-cli-bridge-api",
@@ -62,6 +63,7 @@ community_crates = [
     "pqvcs-kernel",
     "pqvcs-kernel-store",
     "pqvcs-keystore",
+    "pqvcs-sign-cli-schema",
     "pqvcs-sign",
     "pqvcs-cli",
     "pqvcs-cli-core",
@@ -120,7 +122,7 @@ zstd = { version = "=0.14.6", default-features = false }
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 syn = { version = "=3.0.10", features = ["full"] }
 getrandom = { version = "=0.4.3", features = ["std", "sys_rng"] }
-clap = { version = "=4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions", "color", "unstable-ext"] }
+clap = { version = "=4.6.10", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions", "color", "unstable-ext"] }
 clap_complete = { version = "=4.6.10", features = ["unstable-dynamic"] }
 clap_mangen = "=0.3.4"
 # Already in Cargo.lock through aws-lc-rs; pinned to that version (on-ramp Requirement 1.2).
@@ -134,7 +136,7 @@ rustix = { version = "=1.1.6", default-features = false, features = ["std", "eve
 libc = "=0.2.191"
 # Already in Cargo.lock through anstyle-query/anstyle-wincon/mio/socket2/tempfile/tokio;
 # pinned to that version for the isolated Windows ownership and console signal modules.
-windows-sys = { version = "=0.61.2", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "=0.61.2", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Isolation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 # Isolated native PKCS#11 FFI wrapper used exclusively by pqvcs-platform-signers.
 cryptoki = "=0.12.1"
 postgres = "=0.19.15"

@@ -873,7 +873,7 @@ class ProbeReceiptTests(unittest.TestCase):
             self.assertEqual(raised.exception.field, "run.probe_receipt")
 
     def test_check_ps1_wires_shard_probe_receipt_and_cleanup(self) -> None:
-        text = (REPO / "scripts" / "check.ps1").read_text(encoding="utf-8")
+        text = "\n".join(p.read_text(encoding="utf-8") for p in [REPO / "scripts" / "check.ps1", *sorted((REPO / "scripts" / "check_ps1").glob("*.ps1"))])
         self.assertIn("probe --receipt-out $offlineProbeReceiptPath", text)
         self.assertIn("$env:ORD_M7_OFFLINE_PROBE_RECEIPT", text)
         self.assertIn("$env:ORD_M7_OFFLINE_PROBE_NONCE", text)

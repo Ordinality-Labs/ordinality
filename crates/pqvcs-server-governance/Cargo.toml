@@ -23,6 +23,7 @@ pqvcs-wire.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+pqvcs-server-foundation-test-support.workspace = true
 pqvcs-wire-test-support.workspace = true
 [[test]]
 name = "unit"

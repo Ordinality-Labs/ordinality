@@ -4,6 +4,7 @@ import shutil
 import tomllib
 import unittest
 from pathlib import Path
+from scripts.automation.harness_helpers import read_check_ps1_text
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_PS1 = ROOT / "scripts" / "check.ps1"
@@ -14,7 +15,7 @@ class CheckPs1PartitionerModelingMixin:
     def test_check_ps1_couples_group_and_global_slots_passes_runner_threads_and_models_m7_probe(
         self,
     ) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         self.assertIn("function Test-RequiresM7OfflineProbe", text)
         self.assertIn("function Resolve-WindowsShardRunnerThreads", text)
         self.assertIn("m7_probe_overhead_secs", text)
@@ -314,7 +315,7 @@ class CheckPs1PartitionerModelingMixin:
         self.assertEqual(len(nextest_ord_prop_regexes), 1, nextest_ord_prop_regexes)
         nextest_regex = nextest_ord_prop_regexes[0]
 
-        ps1_text = CHECK_PS1.read_text(encoding="utf-8")
+        ps1_text = read_check_ps1_text(CHECK_PS1)
         fallback_match = re.search(
             r"Package\s*=\s*\"pqvcs-cli\"\s*\n\s*TestRegex\s*=\s*'([^']+)'\s*\n\s*Group\s*=\s*\"windows-ord-property\"",
             ps1_text,

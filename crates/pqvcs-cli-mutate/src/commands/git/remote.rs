@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 
-use clap::{Args, Subcommand};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 
 use super::super::RunContext;
@@ -17,15 +16,14 @@ use crate::repo::LockMode;
 use crate::CliError;
 
 /// Arguments of `ord git remote`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct RemoteArgs {
     /// Remote management subcommand (defaults to `list` when omitted).
-    #[command(subcommand)]
     pub command: Option<RemoteCommand>,
 }
 
 /// Subcommands of `ord git remote`.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub enum RemoteCommand {
     /// List configured Git remotes and their URLs.
     List(RemoteListArgs),
@@ -36,21 +34,19 @@ pub enum RemoteCommand {
     /// Rename a configured Git remote and sync remote-tracking refs.
     Rename(RemoteRenameArgs),
     /// Update the fetch or push URL of a configured Git remote.
-    #[command(name = "set-url")]
     SetUrl(RemoteSetUrlArgs),
     /// Show details about a configured Git remote.
     Show(RemoteShowArgs),
 }
 
 /// Arguments of `ord git remote list`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct RemoteListArgs {}
 
 /// Arguments of `ord git remote add`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct RemoteAddArgs {
     /// Fetch from the remote immediately after adding it.
-    #[arg(short = 'f', long)]
     pub fetch: bool,
     /// Name of the remote to add.
     pub name: String,
@@ -59,14 +55,14 @@ pub struct RemoteAddArgs {
 }
 
 /// Arguments of `ord git remote remove`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct RemoteRemoveArgs {
     /// Name of the remote to remove.
     pub name: String,
 }
 
 /// Arguments of `ord git remote rename`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct RemoteRenameArgs {
     /// Existing remote name.
     pub old: String,
@@ -75,10 +71,9 @@ pub struct RemoteRenameArgs {
 }
 
 /// Arguments of `ord git remote set-url`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct RemoteSetUrlArgs {
     /// Update push URL(s) instead of fetch URL(s).
-    #[arg(long)]
     pub push: bool,
     /// Name of the remote to update.
     pub name: String,
@@ -89,10 +84,9 @@ pub struct RemoteSetUrlArgs {
 }
 
 /// Arguments of `ord git remote show`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct RemoteShowArgs {
     /// Do not query remote heads over the network (inspect local configuration only).
-    #[arg(short = 'n', long = "no-query")]
     pub no_query: bool,
     /// Name of the remote to inspect.
     pub name: String,
@@ -422,4 +416,359 @@ fn set_url_remote(args: &RemoteSetUrlArgs, ctx: &RunContext) -> Result<(), CliEr
         escape(args.new_url.as_bytes())
     );
     super::super::save::write_stdout(ctx, &msg)
+}
+
+impl clap::Args for RemoteArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = <RemoteCommand as clap::Subcommand>::augment_subcommands(cmd);
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for RemoteArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            command: if matches.subcommand().is_some() {
+                Some(<RemoteCommand as clap::FromArgMatches>::from_arg_matches_mut(matches)?)
+            } else {
+                None
+            },
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Subcommand for RemoteCommand {
+    fn augment_subcommands(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.subcommand(<RemoteListArgs as clap::Args>::augment_args(
+            clap::Command::new("list").about("List configured Git remotes and their URLs"),
+        ));
+        cmd = cmd.subcommand(<RemoteAddArgs as clap::Args>::augment_args(
+            clap::Command::new("add").about("Add a new Git remote and sync remote-tracking refs"),
+        ));
+        cmd = cmd.subcommand(<RemoteRemoveArgs as clap::Args>::augment_args(
+            clap::Command::new("remove")
+                .about("Remove a configured Git remote and sync remote-tracking refs"),
+        ));
+        cmd = cmd.subcommand(<RemoteRenameArgs as clap::Args>::augment_args(
+            clap::Command::new("rename")
+                .about("Rename a configured Git remote and sync remote-tracking refs"),
+        ));
+        cmd = cmd.subcommand(<RemoteSetUrlArgs as clap::Args>::augment_args(
+            clap::Command::new("set-url")
+                .about("Update the fetch or push URL of a configured Git remote"),
+        ));
+        cmd = cmd.subcommand(<RemoteShowArgs as clap::Args>::augment_args(
+            clap::Command::new("show").about("Show details about a configured Git remote"),
+        ));
+        cmd
+    }
+
+    fn augment_subcommands_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_subcommands(cmd)
+    }
+
+    fn has_subcommand(name: &str) -> bool {
+        matches!(
+            name,
+            "list" | "add" | "remove" | "rename" | "set-url" | "show"
+        )
+    }
+}
+
+impl clap::FromArgMatches for RemoteCommand {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        let Some((name, mut sub_matches)) = matches.remove_subcommand() else {
+            return Err(pqvcs_cli_runtime::cli_args::missing_subcommand());
+        };
+        let _ = &mut sub_matches;
+        match name.as_str() {
+            "list" => Ok(Self::List(
+                <RemoteListArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
+            )),
+            "add" => Ok(Self::Add(
+                <RemoteAddArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
+            )),
+            "remove" => Ok(Self::Remove(
+                <RemoteRemoveArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
+            )),
+            "rename" => Ok(Self::Rename(
+                <RemoteRenameArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
+            )),
+            "set-url" => Ok(Self::SetUrl(
+                <RemoteSetUrlArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
+            )),
+            "show" => Ok(Self::Show(
+                <RemoteShowArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
+            )),
+            _ => Err(pqvcs_cli_runtime::cli_args::unknown_subcommand(&name)),
+        }
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for RemoteListArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for RemoteListArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(_matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {})
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for RemoteAddArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("fetch")
+                .short('f')
+                .long("fetch")
+                .help("Fetch from the remote immediately after adding it"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("name")
+                .required(true)
+                .value_name("NAME")
+                .help("Name of the remote to add"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("url")
+                .required(true)
+                .value_name("URL")
+                .help("URL or local path of the remote repository"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for RemoteAddArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            fetch: pqvcs_cli_runtime::cli_args::take_flag(matches, "fetch"),
+            name: pqvcs_cli_runtime::cli_args::take_req(matches, "name")?,
+            url: pqvcs_cli_runtime::cli_args::take_req(matches, "url")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for RemoteRemoveArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("name")
+                .required(true)
+                .value_name("NAME")
+                .help("Name of the remote to remove"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for RemoteRemoveArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            name: pqvcs_cli_runtime::cli_args::take_req(matches, "name")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for RemoteRenameArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("old")
+                .required(true)
+                .value_name("OLD")
+                .help("Existing remote name"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("new")
+                .required(true)
+                .value_name("NEW")
+                .help("New remote name"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for RemoteRenameArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            old: pqvcs_cli_runtime::cli_args::take_req(matches, "old")?,
+            new: pqvcs_cli_runtime::cli_args::take_req(matches, "new")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for RemoteSetUrlArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("push")
+                .long("push")
+                .help("Update push URL(s) instead of fetch URL(s)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("name")
+                .required(true)
+                .value_name("NAME")
+                .help("Name of the remote to update"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("new_url")
+                .required(true)
+                .value_name("NEW_URL")
+                .help("New URL for the remote"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("old_url")
+                .value_name("OLD_URL")
+                .help("Optional regex matching the old URL to replace"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for RemoteSetUrlArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            push: pqvcs_cli_runtime::cli_args::take_flag(matches, "push"),
+            name: pqvcs_cli_runtime::cli_args::take_req(matches, "name")?,
+            new_url: pqvcs_cli_runtime::cli_args::take_req(matches, "new_url")?,
+            old_url: pqvcs_cli_runtime::cli_args::take_opt(matches, "old_url")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for RemoteShowArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("no_query")
+                .short('n')
+                .long("no-query")
+                .help(
+                    "Do not query remote heads over the network (inspect local configuration only)",
+                ),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("name")
+                .required(true)
+                .value_name("NAME")
+                .help("Name of the remote to inspect"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for RemoteShowArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            no_query: pqvcs_cli_runtime::cli_args::take_flag(matches, "no_query"),
+            name: pqvcs_cli_runtime::cli_args::take_req(matches, "name")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

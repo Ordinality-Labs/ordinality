@@ -124,13 +124,13 @@ class FileSizeRatchetTests(unittest.TestCase):
         self.assertEqual(self.mod.classify_source(".opencode/plugin/entire.ts"), "production")
 
         self.assertEqual(self.mod.classify_source("scripts/experiment-2/selftest.sh"), "test")
+        self.assertEqual(self.mod.classify_source("scripts/experiment-2/selftest-perf.sh"), "test")
+        self.assertEqual(self.mod.classify_source("scripts/experiment-2/selftest_extra.sh"), "test")
         self.assertEqual(self.mod.classify_source("scripts/onramp-action-test.sh"), "test")
         self.assertEqual(self.mod.classify_source("scripts/test_helper.ps1"), "test")
         self.assertEqual(self.mod.classify_source("scripts/tests/fixture.sh"), "test")
         self.assertEqual(self.mod.classify_source("docs/prototypes/app.test.js"), "test")
-        self.assertEqual(
-            self.mod.classify_source("editors/vscode/test/extensionRuntime.test.mjs"), "test"
-        )
+        self.assertEqual(self.mod.classify_source("editors/vscode/test/extensionRuntime.test.mjs"), "test")
         self.assertEqual(self.mod.classify_source("editors/vscode/test/util.test.cjs"), "test")
         self.assertEqual(self.mod.classify_source("docs/prototypes/view.test.jsx"), "test")
         self.assertEqual(self.mod.classify_source("docs/prototypes/view.spec.tsx"), "test")
@@ -138,42 +138,32 @@ class FileSizeRatchetTests(unittest.TestCase):
 
         self.assertIsNone(self.mod.classify_source("crates/demo/script.sh"))
         self.assertEqual(self.mod.classify_source("infra/pulumi/index.ts"), "production")
+        self.assertEqual(self.mod.classify_source("site/site.css"), "production")
+        self.assertEqual(self.mod.classify_source("site/build.mjs"), "production")
+        self.assertEqual(self.mod.classify_source("site/site_audit.py"), "production")
+        self.assertEqual(self.mod.classify_source("site/test_site_audit.py"), "test")
         self.assertIsNone(self.mod.classify_source("index.html"))
 
     def test_classify_newly_tracked_roots(self) -> None:
         self.assertEqual(self.mod.classify_source("sidecars/ord-tui/src/ui.rs"), "production")
-        self.assertEqual(
-            self.mod.classify_source("sidecars/sentry-telemetry/src/telemetry.rs"), "production"
-        )
+        self.assertEqual(self.mod.classify_source("sidecars/sentry-telemetry/src/telemetry.rs"), "production")
         self.assertEqual(self.mod.classify_source("sidecars/ord-tui/build.rs"), "production")
-        self.assertEqual(
-            self.mod.classify_source("sidecars/ord-tui/examples/demo.rs"), "production"
-        )
-        self.assertEqual(
-            self.mod.classify_source("sidecars/ord-tui/benches/render.rs"), "production"
-        )
+        self.assertEqual(self.mod.classify_source("sidecars/ord-tui/examples/demo.rs"), "production")
+        self.assertEqual(self.mod.classify_source("sidecars/ord-tui/benches/render.rs"), "production")
         self.assertEqual(self.mod.classify_source("sidecars/ord-tui/src/app/tests.rs"), "test")
         self.assertEqual(self.mod.classify_source("sidecars/ord-tui/src/ui_tests.rs"), "test")
-        self.assertEqual(
-            self.mod.classify_source("sidecars/ord-tui/src/ui/tests/helper.rs"), "test"
-        )
+        self.assertEqual(self.mod.classify_source("sidecars/ord-tui/src/ui/tests/helper.rs"), "test")
         self.assertEqual(self.mod.classify_source("sidecars/ord-tui/tests/integration.rs"), "test")
         self.assertIsNone(self.mod.classify_source("sidecars/ord-tui/other.rs"))
-
-        self.assertEqual(
-            self.mod.classify_source("editors/vscode/src/providers.ts"), "production"
-        )
-        self.assertEqual(
-            self.mod.classify_source("editors/vscode/src/providers.test.ts"), "test"
-        )
+        self.assertEqual(self.mod.classify_source("editors/vscode/src/providers.ts"), "production")
+        self.assertEqual(self.mod.classify_source("editors/vscode/src/providers.test.ts"), "test")
         self.assertEqual(self.mod.classify_source("infra/pulumi/index.ts"), "production")
         self.assertEqual(self.mod.classify_source("infra/pulumi/policy/index.ts"), "production")
         self.assertEqual(self.mod.classify_source("infra/pulumi/tests/stack.spec.ts"), "test")
         self.assertEqual(self.mod.classify_source("actions/sign/run.sh"), "production")
-        self.assertEqual(
-            self.mod.classify_source("actions/export-gha-cache-env/index.js"), "production"
-        )
+        self.assertEqual(self.mod.classify_source("actions/export-gha-cache-env/index.js"), "production")
         self.assertEqual(self.mod.classify_source("actions/sign/selftest.sh"), "test")
+        self.assertEqual(self.mod.classify_source("actions/sign/selftest-smoke.sh"), "test")
 
     def test_enforces_ratchet_across_newly_tracked_roots(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -184,17 +174,24 @@ class FileSizeRatchetTests(unittest.TestCase):
             self._write_lines(root / "editors" / "vscode" / "src" / "providers.ts", 1003)
             self._write_lines(root / "infra" / "pulumi" / "index.ts", 1004)
             self._write_lines(root / "actions" / "sign" / "run.sh", 1005)
+            self._write_lines(root / "site" / "site.css", 1006)
+            self._write_lines(root / "site" / "test_site_audit.py", 1007)
 
             res = self.mod.check_ratchet(root, baseline)
-            self.assertEqual(res.prod_checked, 4)
-            self.assertEqual(res.test_checked, 1)
-            self.assertEqual(len(res.violations), 5)
+            self.assertEqual(res.prod_checked, 5)
+            self.assertEqual(res.test_checked, 2)
+            self.assertEqual(len(res.violations), 7)
             joined = "\n".join(res.violations)
-            self.assertIn("sidecars/ord-tui/src/ui.rs", joined)
-            self.assertIn("sidecars/ord-tui/tests/integration.rs", joined)
-            self.assertIn("editors/vscode/src/providers.ts", joined)
-            self.assertIn("infra/pulumi/index.ts", joined)
-            self.assertIn("actions/sign/run.sh", joined)
+            for rel in (
+                "sidecars/ord-tui/src/ui.rs",
+                "sidecars/ord-tui/tests/integration.rs",
+                "editors/vscode/src/providers.ts",
+                "infra/pulumi/index.ts",
+                "actions/sign/run.sh",
+                "site/site.css",
+                "site/test_site_audit.py",
+            ):
+                self.assertIn(rel, joined)
 
     def test_enforces_ratchet_on_script_and_web_files_across_roots(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

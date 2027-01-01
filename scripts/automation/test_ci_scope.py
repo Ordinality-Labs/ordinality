@@ -778,7 +778,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             "scripts/automation/release_workflow_test_support.py",
             "scripts/render-homebrew-formula.py", "scripts/render_homebrew_formula.py",
             "packaging/homebrew/ordinality.rb.tmpl",
-            "scripts/fetch-release-binary.sh", "actions/fetch-preview-binary.sh",
+            "scripts/fetch-release-binary.sh", "actions/fetch-preview-binary.sh", "actions/verify-common.sh",
         )
         for path in excluded_automation_paths:
             with self.subTest(excluded_automation_path=path):
@@ -800,7 +800,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             "examples/ci/sign-release.yml", "examples/ci/verify-proofs.yml", "examples/parallel-agents-demo/README.md",
             "examples/parallel-agents-demo/run.sh", "examples/parallel-agents-demo/starter/src/lib.rs",
             "actions/compare-repro-records/action.yml", "actions/sign/action.yml", "actions/sign/run.sh",
-            "actions/verify-proof/action.yml", "actions/verify-proof/run.sh", "actions/fetch-preview-binary.sh",
+            "actions/verify-proof/action.yml", "actions/verify-proof/run.sh", "actions/fetch-preview-binary.sh", "actions/verify-common.sh",
             "deploy/appliance/.env.example", "deploy/appliance/Dockerfile", "deploy/appliance/README.md",
             "deploy/appliance/docker-compose.yml", "packaging/homebrew/ordinality.rb.tmpl", "pyproject.toml",
             "scripts/__init__.py", "scripts/automation/release_workflow_test_support.py", "scripts/render-homebrew-formula.py",
@@ -919,7 +919,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
         cases = (
             ("actions/sign/action.yml", "true", "true", "false", "false"), ("actions/sign/run.sh", "true", "true", "false", "false"),
             ("actions/sign/fetch-binary.sh", "true", "true", "false", "false"), ("actions/sign/prebuilt-checksums.txt", "true", "true", "false", "false"),
-            ("actions/sign/README.md", "true", "false", "false", "false"), ("actions/fetch-preview-binary.sh", "true", "true", "true", "true"),
+            ("actions/sign/README.md", "true", "false", "false", "false"), ("actions/fetch-preview-binary.sh", "true", "true", "true", "true"), ("actions/verify-common.sh", "true", "false", "true", "true"),
             ("scripts/fetch-release-binary.sh", "false", "true", "true", "true"), ("crates/pqvcs-sign/src/main.rs", "false", "true", "false", "false"),
             ("crates/pqvcs-sign/Cargo.toml", "false", "true", "false", "false"), ("actions/verify-proof/action.yml", "true", "false", "true", "false"),
             ("actions/verify-proof/run.sh", "true", "false", "true", "false"), ("actions/verify-proof/README.md", "true", "false", "false", "false"),
@@ -954,7 +954,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
         _, prov_deps = self._workspace_graph.closures["verify_provenance_action"]
         self.assertEqual(
             sign_deps,
-            frozenset({"pqvcs-kernel", "pqvcs-keystore", "pqvcs-path-guard", "pqvcs-platform-signers"}),
+            frozenset({"pqvcs-kernel", "pqvcs-keystore", "pqvcs-path-guard", "pqvcs-platform-signers", "pqvcs-sign-cli-schema"}),
         )
         self.assertGreaterEqual(len(cli_deps), 21)
         self.assertEqual(prov_deps, cli_deps)
