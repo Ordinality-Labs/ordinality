@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordinality.local/docs/m9/schemas/resolution-cache-bundle-v1.schema.json",
+  "title": "Ordinality resolution cache bundle (v1)",
+  "description": "Wire format for shareable, digest-verified `pqvcs/resolution-cache-bundle/v1` conflict resolution cache bundles exported by `ord resolve --cache-export` and `ord rehearse package --resolution-bundle`, and verified/imported by `ord resolve --cache-import`.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "digest", "entries", "objects"],
+  "properties": {
+    "schema": {
+      "const": "pqvcs/resolution-cache-bundle/v1"
+    },
+    "digest": {
+      "$ref": "#/$defs/sha384_digest"
+    },
+    "entries": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": {
+        "$ref": "#/$defs/bundle_entry"
+      }
+    },
+    "objects": {
+      "type": "array",
+      "maxItems": 65536,
+      "items": {
+        "$ref": "#/$defs/bundled_object"
+      }
+    }
+  },
+  "$defs": {
+    "sha384_digest": {
+      "type": "string",
+      "pattern": "^sha384:[0-9a-f]{96}$"
+    },
+    "cache_key": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{96}$"
+    },
+    "object_id": {
+      "type": "string",
+      "pattern": "^(sha384:[0-9a-f]{96}|sha512:[0-9a-f]{128})$"
+    },
+    "created_at": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 18446744073709551615
+    },
+    "path_hex": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 8192,
+          "pattern": "^([0-9a-f]{2})+$"
+        }
+      ]
+    },
+    "bundle_entry": {
+      "oneOf": [
+        { "$ref": "#/$defs/absent_entry" },
+        { "$ref": "#/$defs/resolved_entry" }
+      ]
+    },
+    "absent_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "created_at", "kind", "target", "path_hex"],
+      "properties": {
+        "key": { "$ref": "#/$defs/cache_key" },
+        "created_at": { "$ref": "#/$defs/created_at" },
+        "kind": { "const": "absent" },
+        "target": { "type": "null" },
+        "path_hex": { "$ref": "#/$defs/path_hex" }
+      }
+    },
+    "resolved_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "created_at", "kind", "target", "path_hex"],
+      "properties": {
+        "key": { "$ref": "#/$defs/cache_key" },
+        "created_at": { "$ref": "#/$defs/created_at" },
+        "kind": {
+          "type": "string",
+          "enum": ["file", "executable", "symlink", "directory", "submodule"]
+        },
+        "target": { "$ref": "#/$defs/object_id" },
+        "path_hex": { "$ref": "#/$defs/path_hex" }
+      }
+    },
+    "bundled_object": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "bytes_hex"],
+      "properties": {
+        "id": { "$ref": "#/$defs/object_id" },
+        "bytes_hex": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 536870912,
+          "pattern": "^([0-9a-f]{2})+$"
+        }
+      }
+    }
+  }
+}
