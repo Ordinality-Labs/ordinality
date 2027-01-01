@@ -349,7 +349,7 @@
           });
       } else {
         filterSlot.innerHTML =
-          '<span class="mono text-muted" style="font-size: var(--text-xs);">ord git mapping</span>';
+          '<span class="mono text-muted text-xs">ord git mapping</span>';
       }
       var tbody = document.getElementById('bridge-revisions-tbody');
       preserveFocus(
@@ -376,12 +376,12 @@
                 '" data-change-id="' +
                 escapeHtml(rev.changeId) +
                 '">' +
-                '<td class="mono" style="font-size: 12px; font-weight: ' +
-                (isSelected ? '600' : '400') +
-                ';">' +
+                '<td class="mono text-xs' +
+                (isSelected ? ' font-semibold' : '') +
+                '">' +
                 escapeHtml(rev.changeId) +
                 '</td>' +
-                '<td class="mono text-muted" style="font-size: 12px;">' +
+                '<td class="mono text-muted text-xs">' +
                 escapeHtml(rev.gitSha) +
                 '</td>' +
                 '<td><span class="' +
@@ -549,15 +549,15 @@
               '" aria-pressed="' +
               String(isActive) +
               '">' +
-              '<span class="file-header-left" style="gap: 6px;">' +
-              '<span class="mono text-accent" style="font-size: var(--text-xs); font-weight: 600;">' +
+              '<span class="file-header-left gap-1-5">' +
+              '<span class="mono text-accent text-xs font-semibold">' +
               escapeHtml(f.status) +
               '</span>' +
-              '<span class="mono" style="font-size: 12px;">' +
+              '<span class="mono text-xs">' +
               escapeHtml(f.path) +
               '</span>' +
               '</span>' +
-              '<span class="mono text-muted" style="font-size: var(--text-xs);">' +
+              '<span class="mono text-muted text-xs">' +
               escapeHtml(f.delta) +
               '</span>' +
               '</button>'

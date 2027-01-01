@@ -157,6 +157,7 @@ python3 scripts/check-cli-mldsa-cfg.py
 python3 scripts/check-no-path-attrs.py
 python3 scripts/check-wildcard-reexports.py
 python3 scripts/check-archive-bin-allowlist.py
+python3 scripts/check-test-target-hygiene.py
 python3 scripts/check-feature-parity.py
 python3 scripts/update-third-party-notice.py --check
 python3 scripts/check-file-size-ratchet.py --check-slack
@@ -168,11 +169,12 @@ python3 docs/m7/gen_wire_table.py --check
 python3 scripts/automation/stitch_snapshot.py check
 python3 -m unittest scripts/test_artifact_schemas.py scripts/test_artifact_schemas_batch.py
 python3 -m unittest scripts/test_check_fmt.py
-python3 -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py scripts/test_check_feature_parity.py
+python3 -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py scripts/test_check_feature_parity.py scripts/test_check_test_target_hygiene.py
 python3 -m unittest discover -s scripts -p 'test_doc_honesty.py'
 python3 docs/prototypes/prototype_audit.py --json
 python3 -m unittest docs/prototypes/test_prototype_audit.py
 python3 -m unittest docs/prototypes/test_prototype_css_audit.py
+python3 -m unittest docs/prototypes/test_prototype_json_envelope_audit.py
 git diff --check
 ```
 
@@ -181,9 +183,11 @@ git diff --check
 `sidecars/ord-tui` (standalone Cargo workspace), `sidecars/ord-mcp` (standalone
 MCP stdio server workspace, see [`sidecars/ord-mcp/README.md`](sidecars/ord-mcp/README.md)),
 and `editors/vscode` (VS Code extension) require a locally built
-`target/debug/ord` binary for their integration tests (`sidecars/ord-tui`,
-`sidecars/ord-mcp`, and `editors/vscode` are also validated by required Linux CI
-lanes `linux_ord_tui`, `linux_ord_mcp`, and `linux_vscode_extension`):
+`target/debug/ord` binary for their integration tests. In CI, `sidecars/ord-tui`
+is validated by `linux_ord_tui`, `windows_ord_tui`, and `macos_ord_tui`;
+`sidecars/ord-mcp` is validated by `linux_ord_mcp`; and `editors/vscode` is
+validated by `linux_vscode_extension`, `windows_vscode_extension`, and
+`macos_vscode_extension`:
 
 ```console
 # Build the local ord binary once (shared by ord-tui, ord-mcp, and editors/vscode tests)
@@ -234,11 +238,11 @@ pwsh scripts/install-hooks.ps1  # Windows
   commit SHAs (`python3 scripts/check-action-pins.py`).
 - Fill out `.github/PULL_REQUEST_TEMPLATE.md` when opening your pull request.
 - All required checks on `main` (`check (linux)`, `check (windows)`,
-  `check (macos apple silicon)`, `Gitleaks secret scan`, and
-  `Privacy & hygiene guard`) must pass before merge. Both `.mergify.yml` and
-  GitHub branch ruleset `29454572` (with
+  `check (macos apple silicon)`, `Gitleaks secret scan`,
+  `Privacy & hygiene guard`, and `Trunk integrity guard`) must pass before
+  merge. Both `.mergify.yml` and GitHub branch ruleset `29454572` (with
   `strict_required_status_checks_policy: false`, since Mergify manages
-  merge-queue ordering) enforce this five-check set; maintainers verify and
+  merge-queue ordering) enforce this six-check set; maintainers verify and
   synchronize ruleset alignment with
   `python3 scripts/automation/ruleset_sync.py --verify` / `--apply` or
   `.github/workflows/ruleset-sync.yml`.

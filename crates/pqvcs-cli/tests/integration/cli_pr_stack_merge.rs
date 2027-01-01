@@ -5,14 +5,13 @@
 #[cfg(unix)]
 mod unix_pr_stack_merge_tests {
     use std::collections::BTreeMap;
-    use std::path::Path;
     use std::sync::{Arc, Mutex};
 
     use pqvcs_cli_test_support::forge::{
         arg_value, json_escape, mock_forge_commands, ForgeCommandGuard, ForgeCommandOutput,
     };
     use pqvcs_cli_test_support::git::{
-        colocated_with_three_branch_stack_bare_origin, rewrite_origin_url, run_ord_with_env,
+        colocated_with_three_branch_stack_bare_origin, run_ord_with_env,
     };
     use pqvcs_cli_test_support::stdout;
 
@@ -539,10 +538,9 @@ mod unix_pr_stack_merge_tests {
         }
     }
 
-    fn run_pr_merge_stack_dry_run_preflight_up_to_and_skip_checks(forge: &str, remote_url: &str) {
+    fn run_pr_merge_stack_dry_run_preflight_up_to_and_skip_checks(forge: &str, repo_spec: &str) {
         let (ord, _bare) =
             colocated_with_three_branch_stack_bare_origin(&format!("pr-merge-pre-{forge}"));
-        rewrite_origin_url(&ord.work(), Path::new(remote_url));
 
         let state = Arc::new(Mutex::new(StackMockState::default()));
         seed_three_pr_state(&state, forge);
@@ -562,7 +560,18 @@ mod unix_pr_stack_merge_tests {
         // 1. `--stack --dry-run --json` prints bottom-to-top plan & commands without mutating.
         let dry = run_ord_with_env(
             &ord,
-            &["pr", "merge", "--stack", "--squash", "--dry-run", "--json"],
+            &[
+                "pr",
+                "merge",
+                "--forge",
+                forge,
+                "--repo",
+                repo_spec,
+                "--stack",
+                "--squash",
+                "--dry-run",
+                "--json",
+            ],
             &[],
         );
         assert!(
@@ -593,7 +602,13 @@ mod unix_pr_stack_merge_tests {
             st.prs.get_mut(&32).unwrap().draft = true;
             st.log.clear();
         }
-        let draft_blocked = run_ord_with_env(&ord, &["pr", "merge", "--stack"], &[]);
+        let draft_blocked = run_ord_with_env(
+            &ord,
+            &[
+                "pr", "merge", "--forge", forge, "--repo", repo_spec, "--stack",
+            ],
+            &[],
+        );
         assert!(!draft_blocked.status.success());
         let draft_err = String::from_utf8_lossy(&draft_blocked.stderr);
         assert!(
@@ -610,7 +625,13 @@ mod unix_pr_stack_merge_tests {
                 if forge == "github" { "fail" } else { "failed" }.to_owned();
             st.log.clear();
         }
-        let check_blocked = run_ord_with_env(&ord, &["pr", "merge", "--stack"], &[]);
+        let check_blocked = run_ord_with_env(
+            &ord,
+            &[
+                "pr", "merge", "--forge", forge, "--repo", repo_spec, "--stack",
+            ],
+            &[],
+        );
         assert!(!check_blocked.status.success());
         let check_err = String::from_utf8_lossy(&check_blocked.stderr);
         assert!(
@@ -622,7 +643,17 @@ mod unix_pr_stack_merge_tests {
         // 4. `--skip-checks --dry-run` succeeds despite failing checks on #32.
         let skip_ok = run_ord_with_env(
             &ord,
-            &["pr", "merge", "--stack", "--skip-checks", "--dry-run"],
+            &[
+                "pr",
+                "merge",
+                "--forge",
+                forge,
+                "--repo",
+                repo_spec,
+                "--stack",
+                "--skip-checks",
+                "--dry-run",
+            ],
             &[],
         );
         assert!(skip_ok.status.success(), "{skip_ok:?}");
@@ -632,7 +663,10 @@ mod unix_pr_stack_merge_tests {
         state.lock().unwrap().log.clear();
         let up_to_ok = run_ord_with_env(
             &ord,
-            &["pr", "merge", "--stack", "--up-to", "feat/s2", "--json"],
+            &[
+                "pr", "merge", "--forge", forge, "--repo", repo_spec, "--stack", "--up-to",
+                "feat/s2", "--json",
+            ],
             &[],
         );
         assert!(
@@ -666,24 +700,17 @@ mod unix_pr_stack_merge_tests {
 
     #[test]
     fn cli_pr_merge_stack_dry_run_preflight_up_to_and_skip_checks_github() {
-        run_pr_merge_stack_dry_run_preflight_up_to_and_skip_checks(
-            "github",
-            "git@github.com:acme/widgets.git",
-        );
+        run_pr_merge_stack_dry_run_preflight_up_to_and_skip_checks("github", "acme/widgets");
     }
 
     #[test]
     fn cli_pr_merge_stack_dry_run_preflight_up_to_and_skip_checks_gitlab() {
-        run_pr_merge_stack_dry_run_preflight_up_to_and_skip_checks(
-            "gitlab",
-            "https://gitlab.com/org/widgets.git",
-        );
+        run_pr_merge_stack_dry_run_preflight_up_to_and_skip_checks("gitlab", "org/widgets");
     }
 
-    fn run_pr_merge_stack_full_and_mid_stack_failure(forge: &str, remote_url: &str) {
+    fn run_pr_merge_stack_full_and_mid_stack_failure(forge: &str, repo_spec: &str) {
         let (ord, _bare) =
-            colocated_with_three_branch_stack_bare_origin(&format!("pr-merge-full-{forge}"));
-        rewrite_origin_url(&ord.work(), Path::new(remote_url));
+            colocated_with_three_branch_stack_bare_origin(&format!("pr-merge-mid-{forge}"));
 
         let state = Arc::new(Mutex::new(StackMockState::default()));
         seed_three_pr_state(&state, forge);
@@ -692,7 +719,13 @@ mod unix_pr_stack_merge_tests {
         // 1. Mid-stack failure on #31 stops immediately, reports #30 merged and #31/#32 remaining,
         //    advises `ord pr sync`, and leaves #31/#32 descriptions consistent (without #30).
         state.lock().unwrap().fail_merge_num = Some(31);
-        let mid_fail = run_ord_with_env(&ord, &["pr", "merge", "--stack", "--squash"], &[]);
+        let mid_fail = run_ord_with_env(
+            &ord,
+            &[
+                "pr", "merge", "--forge", forge, "--repo", repo_spec, "--stack", "--squash",
+            ],
+            &[],
+        );
         assert!(!mid_fail.status.success());
         let fail_err = String::from_utf8_lossy(&mid_fail.stderr);
         assert!(fail_err.contains("#30 (feat/s1)"), "{fail_err}");
@@ -708,13 +741,19 @@ mod unix_pr_stack_merge_tests {
         }
 
         // 2. Full ready 3-PR stack merge lands #30 -> #31 -> #32 bottom to top.
+        let (ord_full, _bare_full) =
+            colocated_with_three_branch_stack_bare_origin(&format!("pr-merge-full-{forge}"));
         seed_three_pr_state(&state, forge);
         state.lock().unwrap().log.clear();
         let full_ok = run_ord_with_env(
-            &ord,
+            &ord_full,
             &[
                 "pr",
                 "merge",
+                "--forge",
+                forge,
+                "--repo",
+                repo_spec,
                 "--stack",
                 "--squash",
                 "--delete-branch",
@@ -746,14 +785,11 @@ mod unix_pr_stack_merge_tests {
 
     #[test]
     fn cli_pr_merge_stack_full_and_mid_stack_failure_github() {
-        run_pr_merge_stack_full_and_mid_stack_failure("github", "git@github.com:acme/widgets.git");
+        run_pr_merge_stack_full_and_mid_stack_failure("github", "acme/widgets");
     }
 
     #[test]
     fn cli_pr_merge_stack_full_and_mid_stack_failure_gitlab() {
-        run_pr_merge_stack_full_and_mid_stack_failure(
-            "gitlab",
-            "https://gitlab.com/org/widgets.git",
-        );
+        run_pr_merge_stack_full_and_mid_stack_failure("gitlab", "org/widgets");
     }
 }

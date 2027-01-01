@@ -453,16 +453,15 @@
       if (!ws) return;
       if (global.OrdWorkbenchControlCmds) global.OrdWorkbenchControlCmds.reindexStashes(ws);
       var items = ws.patchShelf || [];
-      if (els.shelfTitle) {
-        els.shelfTitle.textContent = 'PATCH SHELF (' + items.length + ')';
-      }
-      if (els.shelfBody) {
-        els.shelfBody.hidden = !uiState.shelfExpanded;
-      }
-      if (els.shelfToggle) {
-        els.shelfToggle.setAttribute('aria-expanded', String(uiState.shelfExpanded));
-      }
+      if (els.shelfTitle) els.shelfTitle.textContent = 'PATCH SHELF (' + items.length + ')';
+      if (els.shelfBody) els.shelfBody.hidden = !uiState.shelfExpanded;
+      if (els.shelfToggle) els.shelfToggle.setAttribute('aria-expanded', String(uiState.shelfExpanded));
       if (!els.shelfList) return;
+      if (global.OrdWorkbenchCoreHelpers && global.OrdWorkbenchCoreHelpers.hydrateSsrPatchShelf && global.OrdWorkbenchCoreHelpers.hydrateSsrPatchShelf(els.shelfList, items, expandedShelfId, {
+        onToggle: function (entry) { expandedShelfId = expandedShelfId === entry.id ? null : entry.id; renderPatchShelf(); host.executeCommand(entry.kind === 'stash' ? 'ord stash show ' + entry.ref : 'ord shelve show ' + entry.name); },
+        onShow: function (entry) { expandedShelfId = entry.id; renderPatchShelf(); host.executeCommand('ord shelve show ' + entry.name); },
+        onExec: function (cmd) { host.executeCommand(cmd); }
+      })) return;
       var activeEl = document.activeElement;
       var focusedIndex = -1;
       if (activeEl && els.shelfList.contains(activeEl)) {
@@ -778,11 +777,12 @@
     }
 
     function reportWcDirty(repoId, ws) {
-      if (!global.OrdShellBus || typeof global.OrdShellBus.setWorkingCopyDirty !== 'function' || !ws) return;
+      if (!ws) return;
       var wsName = ws.activeWorkspaceName || 'default';
       if (!ws.workspaceBaselines || !ws.workspaceBaselines[wsName]) return;
       var dirty = computeWcFingerprint(ws) !== ws.workspaceBaselines[wsName] ? 1 : 0;
-      global.OrdShellBus.setWorkingCopyDirty(repoId, wsName, dirty);
+      if (global.OrdWorkbenchCoreHelpers && global.OrdWorkbenchCoreHelpers.reportDirtyWithCache) global.OrdWorkbenchCoreHelpers.reportDirtyWithCache(global.OrdShellBus, repoId, wsName, dirty);
+      else if (global.OrdShellBus && typeof global.OrdShellBus.setWorkingCopyDirty === 'function') global.OrdShellBus.setWorkingCopyDirty(repoId, wsName, dirty);
     }
 
     function switchRepoWorkspace(ws, targetName, buildFreshFn) {

@@ -222,6 +222,132 @@ class SiteAuditCssTests(unittest.TestCase):
             self.assertTrue(any("missing .system-picker responsive rule" in e for e in errors), errors)
             self.assertTrue(any("missing .system-picker button responsive rule" in e for e in errors), errors)
 
+    def test_css_layer_order_passes_on_repo_and_rejects_unlayered_regressions(self) -> None:
+        self.assertEqual(site_audit.audit_css_layer_order(site_audit.SITE_DIR), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            bundles_js = site_copy / "build_bundles.mjs"
+            original_bundles = bundles_js.read_text(encoding="utf-8")
+            bundles_js.write_text(
+                original_bundles.replace("@layer site-base, control-states, site-overrides;", "", 1),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_css_layer_order(site_copy)
+            self.assertTrue(any("build_bundles.mjs" in e and "@layer site-base, control-states, site-overrides;" in e for e in errors), errors)
+            bundles_js.write_text(original_bundles, encoding="utf-8")
+
+            sandbox_css = site_copy / "site-sandbox.css"
+            original_sandbox = sandbox_css.read_text(encoding="utf-8")
+            sandbox_css.write_text(
+                original_sandbox + "\n.status-choice { background: var(--panel); color: var(--ink-secondary); }\n",
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_css_layer_order(site_copy)
+            self.assertTrue(any("site/site-sandbox.css: unlayered top-level CSS rule" in e for e in errors), errors)
+            sandbox_css.write_text(original_sandbox, encoding="utf-8")
+
+            pages_css = site_copy / "site-pages.css"
+            original_pages = pages_css.read_text(encoding="utf-8")
+            pages_css.write_text(
+                original_pages.replace(
+                    ".wb-views-count {",
+                    '.wb-views-cats .filter-btn[aria-pressed="true"] { color: var(--cobalt); }\n.wb-views-count {',
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_css_layer_order(site_copy)
+            self.assertTrue(any("redundant filter-btn [aria-pressed] override" in e for e in errors), errors)
+
+    def test_rejects_bare_1fr_mobile_sandbox_grid(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site-sandbox.css"
+            text = css.read_text(encoding="utf-8")
+            updated = text.replace(
+                "  .sandbox-grid { grid-template-columns: minmax(0, 1fr) }",
+                "  .sandbox-grid { grid-template-columns: 1fr }",
+                1,
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(
+                any(".sandbox-grid must use grid-template-columns: minmax(0, 1fr)" in e for e in errors),
+                errors,
+            )
+
+    def test_rejects_nowrap_sales_inspector_hint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site-chart.css"
+            text = css.read_text(encoding="utf-8")
+            updated = text.replace(
+                ".sales-inspector-hint {\n  color: var(--ink-subtle);\n  min-width: 0;\n  overflow-wrap: break-word;\n}",
+                ".sales-inspector-hint {\n  color: var(--ink-subtle);\n  white-space: nowrap;\n  flex-shrink: 0;\n}",
+                1,
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any(".sales-inspector-hint must not set white-space: nowrap" in e for e in errors), errors)
+            self.assertTrue(any(".sales-inspector-hint must not set flex-shrink: 0" in e for e in errors), errors)
+            self.assertTrue(any(".sales-inspector-hint must set min-width: 0" in e for e in errors), errors)
+            self.assertTrue(any(".sales-inspector-hint must set overflow-wrap: break-word" in e for e in errors), errors)
+
+    def test_rejects_pricing_cta_button_missing_wrap_and_alignment_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            portal_css = site_copy / "site-portal.css"
+            original = portal_css.read_text(encoding="utf-8")
+
+            stripped = original.replace(
+                ".pricing-cta .btn {\n"
+                "  width: 100%;\n"
+                "  max-width: 100%;\n"
+                "  justify-content: center;\n"
+                "  text-align: center;\n"
+                "  overflow-wrap: anywhere;\n"
+                "}",
+                ".pricing-cta .btn { width: 100%; justify-content: center }",
+                1,
+            )
+            self.assertNotEqual(stripped, original)
+            portal_css.write_text(stripped, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(
+                any(".pricing-cta .btn must set max-width: 100%" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any(".pricing-cta .btn must set text-align: center" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any(".pricing-cta .btn must set overflow-wrap: anywhere" in e for e in errors),
+                errors,
+            )
+
+            removed = original.replace(
+                ".pricing-cta .btn {\n"
+                "  width: 100%;\n"
+                "  max-width: 100%;\n"
+                "  justify-content: center;\n"
+                "  text-align: center;\n"
+                "  overflow-wrap: anywhere;\n"
+                "}\n",
+                "",
+                1,
+            )
+            self.assertNotEqual(removed, original)
+            portal_css.write_text(removed, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(
+                any("missing .pricing-cta .btn rule" in e for e in errors),
+                errors,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

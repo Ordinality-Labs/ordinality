@@ -30,7 +30,7 @@ pub(super) fn stage_and_record_proof_save(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &Signer,
-    overlay: &ScanOverlayStore<'_>,
+    overlay: ScanOverlayStore<'_>,
     signed_warrant: Option<&SignedRecord<AgentChangeWarrant>>,
     scan_revision: &ObjectId,
     scan_change: &Change,
@@ -44,7 +44,7 @@ pub(super) fn stage_and_record_proof_save(
     let view = View::decode(&repo.store().get(&view_id)?).map_err(KernelError::from)?;
     let now = SystemClock.now();
     let batch = repo.store().batch();
-    overlay.persist_into(&batch)?;
+    overlay.into_persist_into(&batch)?;
     if let Some(signed_warrant) = signed_warrant {
         batch.put(&signed_warrant.payload)?;
     }

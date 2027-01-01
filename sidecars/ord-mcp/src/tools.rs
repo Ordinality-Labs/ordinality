@@ -161,24 +161,6 @@ pub fn catalog() -> Vec<ToolDefinition> {
             annotations: read_only_annotations("List Branches"),
         },
         ToolDefinition {
-            name: "ord_rehearse_plan".to_owned(),
-            description: "Compute a read-only merge rehearsal wave plan (`ord rehearse plan --json`).".to_owned(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "candidates": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Candidate revisions or Git commits to include (`--candidate`)."
-                    },
-                    "base": { "type": "string", "description": "Base revision to integrate candidates onto (`--base`)." },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 1024, "description": "Maximum number of candidates to rehearse." }
-                },
-                "additionalProperties": false
-            }),
-            annotations: read_only_annotations("Rehearse Merge Plan"),
-        },
-        ToolDefinition {
             name: "ord_doctor".to_owned(),
             description: "Run read-only repository health diagnostics (`ord doctor --json`).".to_owned(),
             input_schema: json!({
@@ -391,7 +373,9 @@ pub fn build_tool_invocation(
         "ord_agent_compare" => agent::build_agent_compare_args(args),
         "ord_agent_promote" => agent::build_agent_promote_args(args),
         "ord_agent_close" => agent::build_agent_close_args(args),
-        "ord_rehearse_plan" => build_rehearse_plan_args(args),
+        "ord_rehearse_inventory" => inspect::build_rehearse_inventory_args(args),
+        "ord_rehearse_pairs" => inspect::build_rehearse_pairs_args(args),
+        "ord_rehearse_plan" => inspect::build_rehearse_plan_args(args),
         "ord_rehearse_package" => inspect::build_rehearse_package_args(args),
         "ord_range_diff" => inspect::build_range_diff_args(args),
         "ord_provenance" => inspect::build_provenance_args(args),
@@ -622,28 +606,6 @@ fn build_branch_list_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolA
     let mut out = vec!["branch".to_owned(), "list".to_owned()];
     if opt_bool(map, "verbose")? {
         out.push("--verbose".to_owned());
-    }
-    Ok(out)
-}
-
-fn build_rehearse_plan_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsError> {
-    let mut out = vec!["rehearse".to_owned(), "plan".to_owned()];
-    for candidate in opt_str_list(map, "candidates")? {
-        out.push("--candidate".to_owned());
-        out.push(candidate);
-    }
-    if let Some(base) = opt_str(map, "base")? {
-        out.push("--base".to_owned());
-        out.push(base.to_owned());
-    }
-    if let Some(limit) = opt_u64(map, "limit")? {
-        if !(1..=1024).contains(&limit) {
-            return Err(ToolArgsError::InvalidParams(
-                "`limit` must be between 1 and 1024".to_owned(),
-            ));
-        }
-        out.push("--limit".to_owned());
-        out.push(limit.to_string());
     }
     Ok(out)
 }

@@ -36,7 +36,7 @@ fn dirty_auto_snapshot_coalesces_objects_and_oplog_into_one_syncfs() {
         GitWcRules::default(),
         None,
         false,
-        true,
+        SnapshotRetention::FOR_STATUS,
     )
     .unwrap();
 
@@ -91,7 +91,7 @@ fn dirty_auto_snapshot_promoted_pack_coalesces_into_two_syncfs() {
         GitWcRules::default(),
         None,
         false,
-        true,
+        SnapshotRetention::FOR_STATUS,
     )
     .unwrap();
 
@@ -150,7 +150,7 @@ fn dirty_auto_snapshot_falls_back_to_targeted_sync_on_enosys_and_eperm() {
             GitWcRules::default(),
             None,
             false,
-            true,
+            SnapshotRetention::FOR_STATUS,
         )
         .unwrap();
 
@@ -183,7 +183,7 @@ fn dirty_auto_snapshot_falls_back_to_targeted_sync_on_enosys_and_eperm() {
             GitWcRules::default(),
             None,
             false,
-            true,
+            SnapshotRetention::FOR_STATUS,
         )
         .unwrap();
         assert!(clean.op.is_none(), "errno={errno}");
@@ -241,7 +241,7 @@ fn crash_recovery_discards_incomplete_uncheckpointed_trailing_snapshot() {
                 GitWcRules::default(),
                 None,
                 false,
-                true,
+                SnapshotRetention::FOR_STATUS,
             )
             .unwrap();
             assert!(snap_report.op.is_some());
@@ -312,7 +312,7 @@ fn crash_recovery_discards_incomplete_uncheckpointed_trailing_snapshot() {
                 GitWcRules::default(),
                 None,
                 false,
-                true,
+                SnapshotRetention::FOR_STATUS,
             )
             .unwrap();
             assert!(
@@ -447,7 +447,7 @@ fn deferred_checkpoint_skips_write_on_targeted_sync_failure_and_recovers_missing
             GitWcRules::default(),
             None,
             false,
-            true,
+            SnapshotRetention::FOR_STATUS,
         )
         .unwrap_err();
         let _ = err;
@@ -522,7 +522,7 @@ fn deferred_checkpoint_skips_write_on_targeted_sync_failure_and_recovers_missing
             GitWcRules::default(),
             None,
             false,
-            true,
+            SnapshotRetention::FOR_STATUS,
         )
         .unwrap();
         assert!(resnap.op.is_some(), "errno={errno}");
@@ -612,7 +612,7 @@ fn failed_coalesced_snapshot_cleans_up_staged_wc_state_without_mutating_state_or
         GitWcRules::default(),
         None,
         false,
-        true,
+        SnapshotRetention::FOR_STATUS,
     )
     .unwrap_err();
     let _ = err;
@@ -647,7 +647,7 @@ fn failed_coalesced_snapshot_cleans_up_staged_wc_state_without_mutating_state_or
         GitWcRules::default(),
         None,
         false,
-        true,
+        SnapshotRetention::FOR_STATUS,
     )
     .unwrap();
     assert!(ok_report.op.is_some());
@@ -665,7 +665,7 @@ fn failed_coalesced_snapshot_cleans_up_staged_wc_state_without_mutating_state_or
         GitWcRules::default(),
         None,
         false,
-        true,
+        SnapshotRetention::FOR_STATUS,
     )
     .unwrap_err();
     let _ = err;

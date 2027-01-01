@@ -171,6 +171,7 @@ class CheckPs1WorkerModeMixin:
             "cli_mldsa_cfg",
             "internal_feature_forwarding",
             "archive_bin_allowlist",
+            "test_target_hygiene",
             "no_path_attrs",
             "firewall",
             "feature_parity",

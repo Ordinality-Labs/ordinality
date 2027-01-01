@@ -173,7 +173,7 @@ where
             }
         }
         if scan.changed.is_some() {
-            overlay.persist_into(&batch)?;
+            overlay.into_persist_into(&batch)?;
         }
         scan
     } else {

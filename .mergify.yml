@@ -1,5 +1,5 @@
 # Merge queue for a user-owned repo, where GitHub's own merge queue is unavailable.
-# Every non-draft PR targeting main that passes all five required checks auto-queues
+# Every non-draft PR targeting main that passes all six required checks auto-queues
 # (add the `hold` label or convert to Draft to pause a PR). Core changes use one-PR
 # batches; the default queue batches 1–6 PRs with at most a one-minute wait to fill
 # a batch. Mergify runs speculative checks and bisects failed multi-PR batches.
@@ -31,6 +31,7 @@ queue_rules:
       - check-success=check (macos apple silicon)
       - check-success=Gitleaks secret scan
       - "check-success=Privacy & hygiene guard"
+      - check-success=Trunk integrity guard
       - -check-failure=full-ci / check (linux)
       - -check-failure=full-ci / check (windows)
       - -check-failure=full-ci / check (macos apple silicon)
@@ -40,6 +41,7 @@ queue_rules:
       - check-success=check (macos apple silicon)
       - check-success=Gitleaks secret scan
       - "check-success=Privacy & hygiene guard"
+      - check-success=Trunk integrity guard
       - -check-failure=full-ci / check (linux)
       - -check-failure=full-ci / check (windows)
       - -check-failure=full-ci / check (macos apple silicon)
@@ -59,6 +61,7 @@ queue_rules:
       - check-success=check (macos apple silicon)
       - check-success=Gitleaks secret scan
       - "check-success=Privacy & hygiene guard"
+      - check-success=Trunk integrity guard
       - -check-failure=full-ci / check (linux)
       - -check-failure=full-ci / check (windows)
       - -check-failure=full-ci / check (macos apple silicon)
@@ -68,6 +71,7 @@ queue_rules:
       - check-success=check (macos apple silicon)
       - check-success=Gitleaks secret scan
       - "check-success=Privacy & hygiene guard"
+      - check-success=Trunk integrity guard
       - -check-failure=full-ci / check (linux)
       - -check-failure=full-ci / check (windows)
       - -check-failure=full-ci / check (macos apple silicon)
@@ -94,6 +98,7 @@ merge_protections:
       - check-success = check (macos apple silicon)
       - check-success = Gitleaks secret scan
       - "check-success = Privacy & hygiene guard"
+      - check-success = Trunk integrity guard
       - -check-failure = full-ci / check (linux)
       - -check-failure = full-ci / check (windows)
       - -check-failure = full-ci / check (macos apple silicon)

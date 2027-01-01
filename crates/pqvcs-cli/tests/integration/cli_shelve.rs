@@ -1,13 +1,18 @@
 //! End-to-end CLI integration tests for `ord shelve {push, list, show, apply, pop, drop}`.
 
+mod styling;
+
 use std::fs;
+use std::path::Path;
 
 use pqvcs_cli::repo::{LockMode, Repo};
-use pqvcs_cli::term::strip_ansi;
-use pqvcs_kernel::hash::ObjectId;
+use pqvcs_cli_engine::commands::shelve_store::ShelfManifest;
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
+
+use crate::m9_schema::{assert_valid_against_schema, validate_against_schema};
 
 use pqvcs_cli_test_support::fixture::Hist;
 use pqvcs_cli_test_support::{
@@ -726,86 +731,61 @@ fn shelve_mutating_commands_refuse_active_git_operation_unless_force() {
 }
 
 #[test]
-fn shelve_styling_parity_empty_hint_and_quiet_mode() {
-    let ord = OrdHarness::shared("shelve-style-parity");
-    init_repo(&ord);
-    write(&ord, "f.txt", b"v1\n");
-    save(&ord, "base");
+fn shelf_manifest_encode_matches_shelf_v1_schema() {
+    const SCHEMA: &str = "docs/m9/schemas/shelf-v1.schema.json";
 
-    // Empty list emits dim empty-state hint with strip_ansi(colored) == plain.
-    let empty_plain = stdout(&ok(ord.run_in_process(["--color=never", "shelve", "list"])));
-    let empty_color = stdout(&ok(ord.run_in_process([
-        "--color=always",
-        "shelve",
-        "list",
-    ])));
-    assert_eq!(empty_plain, "no stashes\n");
-    assert!(empty_color.contains('\x1b'));
-    assert_eq!(strip_ansi(&empty_color), empty_plain);
+    // 1. SHA-384 manifest with populated optional message and paths.
+    let sha384_full = ShelfManifest {
+        name: "feature-wip_2026.1".to_owned(),
+        message: Some("checkpoint before rebase".to_owned()),
+        created_at: 1_700_000_000_000,
+        base_tree: ObjectId::from_digest(HashAlgorithm::Sha384, &[0x11; 48]).unwrap(),
+        shelf_tree: ObjectId::from_digest(HashAlgorithm::Sha384, &[0x22; 48]).unwrap(),
+        paths: Some(vec![
+            "src/lib.rs".to_owned(),
+            "docs/m9/design.md".to_owned(),
+        ]),
+    };
+    let encoded_full = sha384_full.encode();
+    assert_valid_against_schema(SCHEMA, &encoded_full);
 
-    write(&ord, "f.txt", b"v2\n");
-    write(&ord, "g.txt", b"new\n");
-    let push_color = stdout(&ok(ord.run_in_process([
-        "--color=always",
-        "shelve",
-        "push",
-        "styled-shelf",
-        "-m",
-        "wip \x1b[31mred\x1b[0m",
-    ])));
-    assert!(push_color.contains('\x1b'));
-    assert!(!push_color.contains("\x1b[31mred"));
-    assert!(strip_ansi(&push_color).contains("[styled-shelf]:"));
+    // 2. SHA-512 manifest with omitted optional message and paths.
+    let sha512_minimal = ShelfManifest {
+        name: "_backup.sha512-01".to_owned(),
+        message: None,
+        created_at: 0,
+        base_tree: ObjectId::from_digest(HashAlgorithm::Sha512, &[0xAA; 64]).unwrap(),
+        shelf_tree: ObjectId::from_digest(HashAlgorithm::Sha512, &[0xBB; 64]).unwrap(),
+        paths: None,
+    };
+    let encoded_minimal = sha512_minimal.encode();
+    assert_valid_against_schema(SCHEMA, &encoded_minimal);
 
-    // List renders styled names, timestamps, file counts, and matches plain when stripped.
-    let list_plain = stdout(&ok(ord.run_in_process([
-        "--color=never",
-        "--time=utc",
-        "shelve",
-        "list",
-    ])));
-    let list_color = stdout(&ok(ord.run_in_process([
-        "--color=always",
-        "--time=utc",
-        "shelve",
-        "list",
-    ])));
-    assert!(list_color.contains('\x1b'));
-    assert!(!list_plain.contains('\x1b'));
-    assert_eq!(strip_ansi(&list_color), list_plain);
-    assert!(list_plain.contains("2 files"), "{list_plain}");
-
-    // Show renders styled headers and matches plain when stripped.
-    let show_plain = stdout(&ok(ord.run_in_process([
-        "--color=never",
-        "--time=utc",
-        "shelve",
-        "show",
-        "styled-shelf",
-        "--stat",
-    ])));
-    let show_color = stdout(&ok(ord.run_in_process([
-        "--color=always",
-        "--time=utc",
-        "shelve",
-        "show",
-        "styled-shelf",
-        "--stat",
-    ])));
-    assert!(show_color.contains('\x1b'));
-    assert!(!show_plain.contains('\x1b'));
-    assert_eq!(strip_ansi(&show_color), show_plain);
-    assert!(
-        show_plain.contains("Stash:    stash@{0} (styled-shelf)"),
-        "{show_plain}"
+    // 3. Explicit null optional message and paths also conform to shelf-v1 and decode cleanly.
+    let explicit_nulls = format!(
+        "{{\"base_tree\":\"{}\",\"created_at\":1700000000000,\"message\":null,\"name\":\"null-opts\",\"paths\":null,\"schema\":\"pqvcs/shelf/v1\",\"shelf_tree\":\"{}\"}}\n",
+        sha512_minimal.base_tree.render(),
+        sha512_minimal.shelf_tree.render(),
     );
+    assert_valid_against_schema(SCHEMA, &explicit_nulls);
+    let decoded_nulls = ShelfManifest::decode(
+        explicit_nulls.as_bytes(),
+        Path::new(".ord/shelves/null-opts.json"),
+        Some("null-opts"),
+    )
+    .expect("null optional fields should decode");
+    assert_eq!(decoded_nulls.message, None);
+    assert_eq!(decoded_nulls.paths, None);
 
-    // Quiet mode suppresses human mutation output.
-    let drop_quiet = stdout(&ok(ord.run_in_process([
-        "--quiet",
-        "shelve",
-        "drop",
-        "styled-shelf",
-    ])));
-    assert!(drop_quiet.is_empty(), "quiet drop stdout={drop_quiet}");
+    // 4. Schema rejects empty path strings and malformed digests/names.
+    for invalid in [
+        encoded_full.replace("\"src/lib.rs\"", "\"\""),
+        encoded_full.replace("feature-wip_2026.1", "-leading-dash"),
+        encoded_full.replace("sha384:", "sha256:"),
+    ] {
+        assert!(
+            validate_against_schema(SCHEMA, &invalid).is_err(),
+            "expected shelf-v1 schema to reject: {invalid}"
+        );
+    }
 }

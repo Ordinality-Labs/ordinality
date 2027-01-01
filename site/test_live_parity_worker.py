@@ -17,7 +17,15 @@ REPO_ROOT = SITE_DIR.parent
 if str(SITE_DIR) not in sys.path:
     sys.path.insert(0, str(SITE_DIR))
 
-from test_live_parity import _load_worker_assets  # noqa: E402
+from test_live_parity import (  # noqa: E402
+    NOT_FOUND_CC,
+    REDIRECT_CC,
+    _LocalWorkerServer,
+    _csp_for_path,
+    _load_security_headers,
+    _load_worker_assets,
+    _matches_if_none_match,
+)
 
 LIVE_PARITY_SCRIPT = SITE_DIR / "live_parity.mjs"
 ASSETS_SHIM_SCRIPT = SITE_DIR / "assets_shim.mjs"
@@ -97,7 +105,23 @@ class _RealWorkerHttpServer:
 class LiveParityRealWorkerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.assets, _ = _load_worker_assets()
+        cls.assets, cls.asset_redirects = _load_worker_assets()
+        cls.security_headers = _load_security_headers()
+
+    def _headers_for(self, path: str, **mutations: str | None) -> dict[str, str]:
+        headers = {
+            "Content-Security-Policy": _csp_for_path(self.security_headers, path),
+            "Permissions-Policy": str(self.security_headers["permissionsPolicy"]),
+            "X-Frame-Options": str(self.security_headers["xFrameOptions"]),
+            "X-Content-Type-Options": str(self.security_headers["xContentTypeOptions"]),
+            "Referrer-Policy": str(self.security_headers["referrerPolicy"]),
+        }
+        for key, value in mutations.items():
+            if value is None:
+                headers.pop(key, None)
+            else:
+                headers[key] = value
+        return headers
 
     def _run_parity(
         self,
@@ -135,10 +159,23 @@ class LiveParityRealWorkerTests(unittest.TestCase):
             with _RealWorkerHttpServer() as server:
                 with urllib.request.urlopen(f"{server.origin}/", timeout=5) as resp:
                     self.assertEqual(resp.status, 200)
+                    self.assertEqual(
+                        resp.headers.get("Content-Security-Policy"),
+                        _csp_for_path(self.security_headers, "/"),
+                    )
+                    self.assertEqual(
+                        resp.headers.get("Permissions-Policy"),
+                        self.security_headers["permissionsPolicy"],
+                    )
+                    self.assertEqual(
+                        resp.headers.get("X-Frame-Options"),
+                        self.security_headers["xFrameOptions"],
+                    )
                     self.assertEqual(resp.headers.get("Referrer-Policy"), EXPECTED_REFERRER_POLICY)
                     self.assertEqual(
                         resp.headers.get("X-Content-Type-Options"), EXPECTED_CONTENT_TYPE_OPTIONS
                     )
+                    self.assertIsNone(resp.headers.get("Strict-Transport-Security"))
                 proc = self._run_parity(server.origin, summary_path=summary_path)
             self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
             report = json.loads(proc.stdout)
@@ -150,8 +187,8 @@ class LiveParityRealWorkerTests(unittest.TestCase):
             self.assertEqual(report["sitemapUrls"], 8)
             self.assertEqual(report["expectedSitemapUrls"], 8)
             self.assertTrue(report["sitemapOk"])
-            self.assertEqual(report["redirectsTotal"], 34)
-            self.assertEqual(report["redirectsPassed"], 34)
+            self.assertEqual(report["redirectsTotal"], 41)
+            self.assertEqual(report["redirectsPassed"], 41)
             self.assertEqual(report["originRedirectsTotal"], 0)
             self.assertTrue(report["headersOk"])
             self.assertTrue(report["notFoundPassed"])
@@ -182,6 +219,110 @@ class LiveParityRealWorkerTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
+
+    def test_weakened_or_missing_csp_permissions_and_frame_options_fail_across_routes(self) -> None:
+        docs_asset = self.assets["/docs/"]
+        wb_asset = self.assets["/workbench/"]
+        pricing_asset = self.assets["/pricing/"]
+        not_found = self.assets["/404.html"]
+        altered_csp = _csp_for_path(self.security_headers, "/docs/").swapcase()
+
+        def bad_304(_count: int, headers) -> tuple[int, dict[str, str], bytes]:
+            asset = self.assets["/status/"]
+            if _matches_if_none_match(headers.get("If-None-Match"), asset.etag):
+                return (
+                    304,
+                    {
+                        "ETag": asset.etag,
+                        "Cache-Control": asset.cache_control,
+                        **self._headers_for("/status/", **{"Permissions-Policy": "camera=(self)"}),
+                    },
+                    b"",
+                )
+            return (
+                200,
+                {
+                    "Content-Type": asset.mime,
+                    "ETag": asset.etag,
+                    "Cache-Control": asset.cache_control,
+                    **self._headers_for("/status/"),
+                },
+                asset.body,
+            )
+
+        overrides = {
+            "/docs/": (
+                200,
+                {
+                    "Content-Type": docs_asset.mime,
+                    "ETag": docs_asset.etag,
+                    "Cache-Control": docs_asset.cache_control,
+                    **self._headers_for("/docs/", **{"Content-Security-Policy": altered_csp}),
+                },
+                docs_asset.body,
+            ),
+            "/workbench/": (
+                200,
+                {
+                    "Content-Type": wb_asset.mime,
+                    "ETag": wb_asset.etag,
+                    "Cache-Control": wb_asset.cache_control,
+                    **self._headers_for("/workbench/", **{"Permissions-Policy": None}),
+                },
+                wb_asset.body,
+            ),
+            "/pricing/": (
+                200,
+                {
+                    "Content-Type": pricing_asset.mime,
+                    "ETag": pricing_asset.etag,
+                    "Cache-Control": pricing_asset.cache_control,
+                    **self._headers_for("/pricing/", **{"X-Frame-Options": "SAMEORIGIN"}),
+                },
+                pricing_asset.body,
+            ),
+            "/status/": bad_304,
+            "/workbench/Home.html": (
+                308,
+                {
+                    "Location": "/workbench/#working-copy",
+                    "Cache-Control": REDIRECT_CC,
+                    **self._headers_for(
+                        "/workbench/Home.html",
+                        **{"Content-Security-Policy": _csp_for_path(self.security_headers, "/")},
+                    ),
+                },
+                b"",
+            ),
+            "/__live-parity-nonexistent-route__": (
+                404,
+                {
+                    "Content-Type": not_found.mime,
+                    "Cache-Control": NOT_FOUND_CC,
+                    "X-Robots-Tag": "noindex",
+                    **self._headers_for("/__live-parity-nonexistent-route__", **{"X-Frame-Options": None}),
+                },
+                not_found.body,
+            ),
+        }
+        with _LocalWorkerServer(
+            self.assets,
+            overrides=overrides,
+            asset_redirects=self.asset_redirects,
+            security_headers=self.security_headers,
+        ) as server:
+            proc = self._run_parity(server.origin)
+        self.assertNotEqual(proc.returncode, 0)
+        report = json.loads(proc.stdout)
+        self.assertFalse(report["passed"])
+        self.assertFalse(report["headersOk"])
+        by_key = {(f["kind"], f["path"]): f["detail"] for f in report["failures"]}
+        self.assertIn("Content-Security-Policy", by_key[("route", "/docs/")])
+        self.assertIn("Permissions-Policy", by_key[("route", "/workbench/")])
+        self.assertIn("X-Frame-Options", by_key[("route", "/pricing/")])
+        self.assertIn("Permissions-Policy", by_key[("conditional", "/status/")])
+        self.assertIn("Content-Security-Policy", by_key[("redirect", "/workbench/Home.html")])
+        self.assertIn("X-Frame-Options", by_key[("not-found", "/__live-parity-nonexistent-route__")])
 
 
 if __name__ == "__main__":

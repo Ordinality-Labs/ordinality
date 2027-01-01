@@ -36,7 +36,7 @@ const REPO: [u8; 16] = [0x44; 16];
 const TEAM: [u8; 16] = [0x55; 16];
 const TARGET: &[u8] = b"target-alpha";
 const ORIGIN: &[u8] = b"authority.example/private-c2sp";
-const PUBLISHER: &[u8] = b"pub+zzzz";
+pub(crate) const PUBLISHER: &[u8] = b"pub+zzzz";
 const OP1_A: &[u8] = b"n1+aaaa";
 const OP1_B: &[u8] = b"n1+bbbb";
 const OP2_A: &[u8] = b"n2+aaaa";
@@ -109,7 +109,7 @@ fn base64_encode(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-fn path(text: &str) -> StoragePath {
+pub(crate) fn path(text: &str) -> StoragePath {
     StoragePath::parse(text.as_bytes()).expect("valid test path")
 }
 
@@ -237,7 +237,7 @@ fn make_operator(id_fill: u8, note_keys: &[&[u8]], strict: bool) -> Operator {
     }
 }
 
-fn roster(epoch: u64, strict: bool) -> Roster {
+pub(crate) fn roster(epoch: u64, strict: bool) -> Roster {
     let op4_second = if epoch == 0 { OP4_B } else { OP4_C };
     Roster {
         log: PUBLICATION_LOG,
@@ -254,7 +254,7 @@ fn roster(epoch: u64, strict: bool) -> Roster {
     }
 }
 
-fn publication_pins(profiles: ProfileSet) -> PublicationPins {
+pub(crate) fn publication_pins(profiles: ProfileSet) -> PublicationPins {
     PublicationPins {
         profiles,
         native: NativeHash::Sha384,
@@ -499,13 +499,13 @@ fn checkpoint(
     .concat()
 }
 
-pub(super) struct Frame {
-    pub(super) head: PublicationHead,
-    pub(super) anchor: Vec<u8>,
-    pub(super) dependent: Vec<u8>,
+pub(crate) struct Frame {
+    pub(crate) head: PublicationHead,
+    pub(crate) anchor: Vec<u8>,
+    pub(crate) dependent: Vec<u8>,
 }
 
-pub(super) fn build_frame(
+pub(crate) fn build_frame(
     pair_fs: &mut RecordingFloorFs,
     profiles: &ProfileSet,
     serial: u64,
@@ -585,7 +585,7 @@ pub(super) fn build_frame(
     }
 }
 
-pub(super) fn signed_note(size: u64, root: &[u8], signers: &[&str]) -> Vec<u8> {
+pub(crate) fn signed_note(size: u64, root: &[u8], signers: &[&str]) -> Vec<u8> {
     let mut text = ORIGIN.to_vec();
     text.extend_from_slice(b"\n");
     text.extend_from_slice(size.to_string().as_bytes());
@@ -605,7 +605,7 @@ pub(super) fn signed_note(size: u64, root: &[u8], signers: &[&str]) -> Vec<u8> {
     out
 }
 
-pub(super) fn strict_items(
+pub(crate) fn strict_items(
     frame: &Frame,
     note: &[u8],
     operators: &[u8],
@@ -649,7 +649,7 @@ pub(super) fn strict_items(
     out
 }
 
-pub(super) fn verifiers() -> WitnessQuorumVerifiers<'static> {
+pub(crate) fn verifiers() -> WitnessQuorumVerifiers<'static> {
     WitnessQuorumVerifiers {
         notes: &Notes,
         strict_signatures: &StrictSignatures,
@@ -659,25 +659,25 @@ pub(super) fn verifiers() -> WitnessQuorumVerifiers<'static> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Op {
+pub(crate) enum Op {
     CreateBatch(Vec<StoragePath>),
     SyncDirs(Vec<StoragePath>),
     ReadBounded(StoragePath),
 }
 
-pub(super) struct RecordingFloorFs {
+pub(crate) struct RecordingFloorFs {
     inner: MockFloorFs,
-    pub(super) create_single_calls: Vec<StoragePath>,
-    pub(super) create_batch_calls: Vec<Vec<StoragePath>>,
-    pub(super) sync_dir_calls: Vec<StoragePath>,
-    pub(super) sync_dirs_calls: Vec<Vec<StoragePath>>,
-    pub(super) read_bounded_calls: Vec<StoragePath>,
-    pub(super) ops: Vec<Op>,
-    pub(super) truncate_outcomes: bool,
+    pub(crate) create_single_calls: Vec<StoragePath>,
+    pub(crate) create_batch_calls: Vec<Vec<StoragePath>>,
+    pub(crate) sync_dir_calls: Vec<StoragePath>,
+    pub(crate) sync_dirs_calls: Vec<Vec<StoragePath>>,
+    pub(crate) read_bounded_calls: Vec<StoragePath>,
+    pub(crate) ops: Vec<Op>,
+    pub(crate) truncate_outcomes: bool,
 }
 
 impl RecordingFloorFs {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             inner: MockFloorFs::new(),
             create_single_calls: Vec::new(),
@@ -699,7 +699,7 @@ impl RecordingFloorFs {
         self.ops.clear();
     }
 
-    pub(super) fn insert_raw(&mut self, path: StoragePath, bytes: Vec<u8>) {
+    pub(crate) fn insert_raw(&mut self, path: StoragePath, bytes: Vec<u8>) {
         self.inner.objects.insert(path, (bytes, 1, 1));
     }
 }

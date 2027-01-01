@@ -98,6 +98,9 @@ history or Git moves.
   access inside the sandbox (repeatable).
 - `--allow-env <var>`: additional host environment variable name permitted in
   the scrubbed child environment (repeatable).
+- `--run-id-file <path>`: write the 32-character lowercase hex run ID (followed
+  by a newline) to `<path>` immediately after `RUN_START` succeeds and before
+  spawning the child command.
 
 ### Native OS sandboxing and platform requirements
 
@@ -528,7 +531,18 @@ flags when launching `ord-mcp`:
 - `--local-only`: expose and allow only local tools (`openWorldHint == false`).
 - `--toolset <profile>`: expose and allow only tools belonging to the selected
   composable toolset profile (`core`, `inspect`, `mutate`, `agent`, `pr`, or
-  `full`; repeatable or comma-separated; defaults to `full`).
+  `full`; repeatable or comma-separated; defaults to the 14-tool `core`
+  profile). Pass `--toolset full` to expose all registered tools, or compose
+  profiles such as `--toolset core,inspect,pr`. Policy-blocked tool calls return
+  structured JSON-RPC recovery hints naming the blocking flags, the enabling
+  `--toolset` profile, and any read-only MCP resource alternative.
+- **Rehearsal & dry-run parity**: Under `--toolset inspect`, `ord_rehearse_inventory`,
+  `ord_rehearse_pairs`, `ord_rehearse_plan` (with `out` and planning knobs
+  `overlay_cap_mib`, `group_size`, `orders`, `max_groups`), and
+  `ord_rehearse_package` run end-to-end local rehearsals without shell
+  redirection. Destructive branch and workspace mutations (`ord_branch_set`,
+  `ord_branch_rename`, `ord_branch_delete`, `ord_workspace_remove`) support
+  `dry_run: true` to preview planned changes under a read lock.
 
 In addition to the default repository resources (`ord://context`, `ord://status`,
 `ord://branches`, `ord://conflicts`, `ord://agent/policy`, `ord://log/recent`),

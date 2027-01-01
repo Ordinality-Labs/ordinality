@@ -48,7 +48,7 @@ fn scan_with_config(
         GitWcRules::default(),
         None,
         true,
-        true,
+        SnapshotRetention::FOR_STATUS,
         None,
         Some(workers),
         min_entries,
@@ -415,7 +415,7 @@ fn small_repos_narrow_scope_and_small_empty_repo_skip_default_worker_budget_prob
                 GitWcRules::default(),
                 None,
                 true,
-                true,
+                SnapshotRetention::FOR_STATUS,
                 None,
                 None,
                 PARALLEL_MIN_ENTRIES,
@@ -668,11 +668,9 @@ fn parallel_preread_matches_serial_for_small_large_symlinks_symlink_as_file_and_
         "worker file_opens aggregation must match serial file_open_count"
     );
     assert_scans_equivalent(&serial, &par);
-    let entries = &par.snapshot_tree.as_ref().unwrap().entries;
-    assert_eq!(
-        entries.get(b"d2/link_as_file".as_slice()).map(|e| e.kind),
-        Some(EntryKind::Symlink)
-    );
+    let s = par.snapshot_tree.as_ref().unwrap();
+    let k = s.entries.as_ref().unwrap().get(&b"d2/link_as_file"[..]);
+    assert_eq!(k.map(|e| e.kind), Some(EntryKind::Symlink));
 }
 
 #[test]

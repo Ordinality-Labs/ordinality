@@ -175,6 +175,7 @@ pub(crate) fn check_file_current_owner(
 
 /// Like [`open_or_create_lock_file`], verifying ownership against the current
 /// process owner.
+#[cfg(test)]
 pub(crate) fn open_or_create_lock_file_current_owner(
     workspace_dir: &Path,
     lock_path: &Path,

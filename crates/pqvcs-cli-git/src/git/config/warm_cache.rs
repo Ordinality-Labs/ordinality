@@ -203,14 +203,22 @@ fn strict_executable_env_matches(cache: &Cache) -> bool {
 
 /// Resolves the currently active Git executable via filesystem metadata only
 /// and returns its [`FileKey`] when `ORD_GIT` and `MSYSTEM` match `cache` and
-/// the resolved binary still matches `cache.binary`.
+/// the resolved binary still matches `cache.binary`. When the executable came
+/// from a fresh scan rather than the user-level cache, persists the verified
+/// `(env, exe, cache.version)` mapping best-effort without spawning `git version`.
 fn resolved_executable_matches_cache(cache: &Cache) -> Option<FileKey> {
     if !strict_executable_env_matches(cache) {
         return None;
     }
-    let exe = super::super::binary::selected_executable()?;
+    let (exe, from_fresh_scan) = super::super::binary::selected_executable_with_source()?;
     let binary = stat_key(&exe).ok()?;
-    (binary == cache.binary).then_some(binary)
+    if binary != cache.binary {
+        return None;
+    }
+    if from_fresh_scan {
+        super::super::binary::store_verified_executable_best_effort(&exe, cache.version);
+    }
+    Some(binary)
 }
 
 /// Probes Unicode ref-name normalization on the Git common directory.

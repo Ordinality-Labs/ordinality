@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""Unit and regression tests for /llms.txt and /llms-full.txt generation and audits."""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import site_audit
+
+
+class SiteAuditLlmsTests(unittest.TestCase):
+    def _copy_site_and_prototypes(self, tmp: str) -> tuple[Path, Path]:
+        tmp_root = Path(tmp)
+        site_copy = tmp_root / "site"
+        shutil.copytree(
+            site_audit.SITE_DIR,
+            site_copy,
+            ignore=shutil.ignore_patterns("dist", "__pycache__", "*.pyc"),
+        )
+        shutil.copytree(
+            site_audit.REPO_ROOT / "docs" / "prototypes",
+            tmp_root / "docs" / "prototypes",
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
+        return tmp_root, site_copy
+
+    def _build_site(self, tmp_root: Path, site_copy: Path, extra_env: dict[str, str] | None = None) -> None:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("ORD_BILLING_")}
+        if extra_env:
+            env.update(extra_env)
+        proc = subprocess.run(
+            ["node", str(site_copy / "build.mjs")],
+            cwd=str(tmp_root),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, f"build.mjs failed: {proc.stderr or proc.stdout}")
+
+    def test_preview_and_live_llms_outputs_meet_all_contracts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root, site_copy = self._copy_site_and_prototypes(tmp)
+
+            # Default preview mode build
+            self._build_site(tmp_root, site_copy)
+            llms_txt = (site_copy / "dist" / "public" / "llms.txt").read_text(encoding="utf-8")
+            llms_full_bytes = (site_copy / "dist" / "public" / "llms-full.txt").read_bytes()
+            llms_full = llms_full_bytes.decode("utf-8")
+
+            self.assertLessEqual(
+                len(llms_full_bytes),
+                42734,
+                f"Expected /llms-full.txt <= 42,734 bytes, got {len(llms_full_bytes)}",
+            )
+            self.assertIn("sidecars/ord-mcp/README.md", llms_txt)
+            self.assertIn("editors/neovim/README.md", llms_txt)
+            self.assertIn("ord-tui", llms_txt)
+            self.assertIn("editors/vscode", llms_txt)
+
+            for cli in (
+                "`ord proof verify <proof.ocp> --trust-anchors <dir>`",
+                "`ord agent --scope <glob> -- <cmd>`",
+                "`ord undo --run <run-id> --dry-run`",
+            ):
+                self.assertIn(cli, llms_full)
+
+            for anchor in (
+                "https://ordinality.dev/try/#build",
+                "https://ordinality.dev/pricing/#pilot-trial",
+                "https://ordinality.dev/pricing/#pricing-configurator",
+                "https://ordinality.dev/portal/#offline-license-install",
+                "https://ordinality.dev/docs/#workbench-views",
+            ):
+                self.assertIn(anchor, llms_full)
+
+            for hidden in (
+                "Continue to Stripe Checkout",
+                "Issue 30-day Pilot license",
+                "Signed Pilot license ready",
+                "Open Stripe Customer Portal",
+                "Reset filter",
+            ):
+                self.assertNotIn(hidden, llms_full)
+
+            self.assertNotRegex(llms_full, r"Try probe[^\n|]*Text JSON")
+            self.assertIn("10 seats × $49/mo × 12 months · 10 repos", llms_full)
+
+            for name, content in (("/llms.txt", llms_txt), ("/llms-full.txt", llms_full)):
+                outside_code = re.sub(r"```[\s\S]*?```", "", content)
+                self.assertIsNone(re.search(r"&[a-zA-Z]+;", outside_code), f"Undecoded entity in {name}")
+                self.assertIsNone(re.search(r"\]\(#[^)]*\)", outside_code), f"Relative anchor in {name}")
+
+            # Live billing mode build
+            self._build_site(tmp_root, site_copy, {"ORD_BILLING_ENABLED": "1"})
+            live_full = (site_copy / "dist" / "public" / "llms-full.txt").read_text(encoding="utf-8")
+            self.assertIn("Continue to Stripe Checkout", live_full)
+            self.assertIn("Issue 30-day Pilot license", live_full)
+            self.assertIn("Open Stripe Customer Portal", live_full)
+            self.assertIn("10 seats × $49/mo × 12 months · 10 repos", live_full)
+            self.assertNotIn("Self-serve checkout is currently in preview contact mode", live_full)
+            self.assertNotIn("Automated online Pilot issuance is disabled during preview mode", live_full)
+            self.assertNotIn("Online License Portal sign-in is disabled during preview mode", live_full)
+            self.assertNotIn("Signed Pilot license ready", live_full)
+            self.assertNotIn("Email verification code", live_full)
+            self.assertNotIn("Resend code", live_full)
+
+            # Live billing build must also pass smoke.mjs
+            smoke_live = subprocess.run(
+                ["node", str(site_copy / "smoke.mjs")],
+                cwd=str(tmp_root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(smoke_live.returncode, 0, f"smoke.mjs failed in live mode: {smoke_live.stderr}")
+
+    def test_strip_hidden_elements_and_html_to_markdown_edge_cases(self) -> None:
+        script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+const { stripHiddenElements, htmlToMarkdown } = await import(pathToFileURL(process.argv[1]).href);
+
+// Boolean, empty, hidden="hidden", hidden="until-found", nested same-tag, and void elements
+const sample = [
+  '<p>Keep top</p>',
+  '<div hidden><div>nested 1</div><div>nested 2</div></div>',
+  '<section hidden="">Drop empty</section>',
+  '<article hidden="hidden">Drop explicit</article>',
+  '<aside hidden="until-found">Drop until-found</aside>',
+  '<input type="text" value="secret" hidden><span>Keep after void</span>',
+  '<div aria-hidden="false" data-hidden="1" aria-label="show hidden">Keep non-hidden</div>',
+  '<p>Run <code>ord proof verify &lt;proof.ocp&gt; --trust-anchors &lt;dir&gt;</code> &amp; check 10 &times; 12 <a href="#sec">Jump</a></p>'
+].join('\n');
+
+const stripped = stripHiddenElements(sample);
+assert.ok(!stripped.includes('nested 1'));
+assert.ok(!stripped.includes('nested 2'));
+assert.ok(!stripped.includes('Drop empty'));
+assert.ok(!stripped.includes('Drop explicit'));
+assert.ok(!stripped.includes('Drop until-found'));
+assert.ok(!stripped.includes('secret'));
+assert.ok(stripped.includes('Keep top'));
+assert.ok(stripped.includes('Keep after void'));
+assert.ok(stripped.includes('Keep non-hidden'));
+
+const md = htmlToMarkdown('https://ordinality.dev', sample, '/pricing/');
+assert.ok(md.includes('`ord proof verify <proof.ocp> --trust-anchors <dir>`'));
+assert.ok(md.includes('10 × 12'));
+assert.ok(md.includes('[Jump](https://ordinality.dev/pricing/#sec)'));
+assert.ok(!md.includes('nested 1'));
+assert.ok(!md.includes('Drop until-found'));
+"""
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", script, str(site_audit.SITE_DIR / "build_llms.mjs")],
+            cwd=str(site_audit.REPO_ROOT),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+    def test_smoke_and_worker_audit_reject_reintroduced_llms_defects(self) -> None:
+        mutations = [
+            ("truncated_cli", "llms-full.txt", lambda s: s.replace("<proof.ocp>", ""), "missing intact CLI placeholder"),
+            ("leaked_hidden", "llms-full.txt", lambda s: s + "\nContinue to Stripe Checkout\n", "leaked preview-hidden billing"),
+            ("undecoded_entity", "llms-full.txt", lambda s: s + "\n10 &times; 12\n", "undecoded HTML entity"),
+            ("relative_anchor", "llms-full.txt", lambda s: s + "\n[Jump](#broken)\n", "unresolved fragment-only Markdown link"),
+            ("missing_companion", "llms.txt", lambda s: s.replace("sidecars/ord-mcp/README.md", "sidecars/removed/README.md"), "sidecars/ord-mcp/README.md"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root, site_copy = self._copy_site_and_prototypes(tmp)
+            self._build_site(tmp_root, site_copy)
+            public_dir = site_copy / "dist" / "public"
+            worker_mjs = site_copy / "dist" / "worker.mjs"
+            original_worker = worker_mjs.read_text(encoding="utf-8")
+            originals = {
+                "llms.txt": (public_dir / "llms.txt").read_text(encoding="utf-8"),
+                "llms-full.txt": (public_dir / "llms-full.txt").read_text(encoding="utf-8"),
+            }
+
+            for label, target_name, mutate, expected_err in mutations:
+                with self.subTest(defect=label):
+                    target = public_dir / target_name
+                    mutated_text = mutate(originals[target_name])
+                    target.write_text(mutated_text, encoding="utf-8")
+                    route_key = f"/{target_name}"
+                    orig_len = len(originals[target_name].encode("utf-8"))
+                    new_len = len(mutated_text.encode("utf-8"))
+                    worker_mjs.write_text(
+                        original_worker.replace(
+                            f'"{route_key}":["text/plain; charset=utf-8",{orig_len},',
+                            f'"{route_key}":["text/plain; charset=utf-8",{new_len},',
+                            1,
+                        ),
+                        encoding="utf-8",
+                    )
+                    try:
+                        worker_errors = site_audit.audit_build_and_worker(site_copy, reuse_build=True)
+                        self.assertTrue(
+                            any(expected_err in err for err in worker_errors),
+                            f"site_audit_worker.py missed {label}: {worker_errors}",
+                        )
+                        smoke_proc = subprocess.run(
+                            ["node", str(site_copy / "smoke.mjs")],
+                            cwd=str(tmp_root),
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                        )
+                        self.assertNotEqual(smoke_proc.returncode, 0, f"smoke.mjs must fail on {label}")
+                        self.assertIn(expected_err, smoke_proc.stderr + smoke_proc.stdout)
+                    finally:
+                        target.write_text(originals[target_name], encoding="utf-8")
+                        worker_mjs.write_text(original_worker, encoding="utf-8")
+
+
+if __name__ == "__main__":
+    unittest.main()

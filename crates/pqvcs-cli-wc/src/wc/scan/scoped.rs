@@ -102,7 +102,11 @@ pub(super) fn scan_revision_read_only_scoped(
     if old_state.base_tree.as_ref() == Some(base_tree_id)
         && let Some(stats) = old_state.base_tree_stats
     {
-        tree_cache.seed_stats(base_tree_id.clone(), stats);
+        if !old_state.has_conflicts() {
+            tree_cache.seed_clean_subtree(base_tree_id.clone(), stats);
+        } else {
+            tree_cache.seed_stats(base_tree_id.clone(), stats);
+        }
     }
 
     let skip_paths: BTreeSet<Vec<u8>> = git_rules.sparse.iter().cloned().collect();
