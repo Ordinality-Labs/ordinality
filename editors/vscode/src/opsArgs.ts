@@ -1,3 +1,23 @@
+export interface DiffOptions {
+  from?: string;
+  to?: string;
+  stat?: boolean;
+}
+
+export function buildDiffArgs(options?: DiffOptions): string[] {
+  const args = ["diff"];
+  if (options?.from) {
+    args.push("--from", options.from);
+  }
+  if (options?.to) {
+    args.push("--to", options.to);
+  }
+  if (options?.stat) {
+    args.push("--stat");
+  }
+  return args;
+}
+
 export interface GitPullOptions {
   rebase?: boolean;
   merge?: boolean;
