@@ -16,10 +16,10 @@ use super::super::mapping::Mapping;
 use super::super::refs::{GitState, HeadUpdate, RefUpdate};
 use super::super::{index, refs, GitUnavailablePolicy};
 use super::{
-    apply_refs_and_head, copy_state, detect_interference_for_workspace, export_operation_sync,
-    finish_interrupted_refs, head_commit, import_interference_if_needed, load,
-    marker_observed_state, marker_path, parse_marker, perform_index_update_with_barrier,
-    planned_interference, print_warning, record_export_operation, remove_marker,
+    apply_refs_and_head, before_raw_ref, copy_state, detect_interference_for_workspace,
+    export_operation_sync, finish_interrupted_refs, head_commit, import_interference_if_needed,
+    load, marker_observed_state, marker_path, parse_marker, perform_index_update_with_barrier,
+    planned_interference, planned_raw_ref, print_warning, record_export_operation, remove_marker,
     resolve_commit_tree, resolve_git_and_config, retry, same_git_state, state_from_sync,
     sync_ref_map, write_marker, Marker,
 };
@@ -439,14 +439,15 @@ fn rollback_uncommitted_export(
     let planned_refs = sync_ref_map(planned);
     let mut updates = Vec::new();
     if let Some(before_refs) = &marker.before_refs {
-        for (name, before) in before_refs {
-            let target = planned_refs.get(name).cloned();
-            let now = current.refs.get(name).cloned();
-            if now != *before && now == target {
+        for (name, before_peeled) in before_refs {
+            let before = before_raw_ref(marker, name, before_peeled.as_ref());
+            let target = planned_raw_ref(marker, &planned_refs, name).map(|(id, _)| id);
+            let now = current.raw_ref_oid(name).cloned();
+            if now != before && now == target {
                 updates.push(RefUpdate {
                     name: name.clone(),
-                    old: current.raw_ref_oid(name).cloned(),
-                    new: before.clone(),
+                    old: now,
+                    new: before,
                 });
             }
         }
