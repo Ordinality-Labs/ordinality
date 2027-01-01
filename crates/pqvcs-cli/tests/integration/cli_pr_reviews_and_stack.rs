@@ -407,30 +407,19 @@ mod unix_pr_reviews_and_stack_tests {
 
     #[test]
     fn cli_pr_merge_stack_enforces_preflight_plans_dry_run_and_lands_bottom_to_top() {
-        let ord = colocated_with_remote("pr-merge-stack", "git@github.com:acme/widgets.git");
-        assert!(run_ord(&ord, &["switch", "-c", "feat/one"])
-            .status
-            .success());
-        fs::write(ord.work().join("one.txt"), "1\n").unwrap();
-        assert!(run_ord(&ord, &["save", "-m", "One"]).status.success());
-
-        assert!(run_ord(&ord, &["switch", "-c", "feat/two"])
-            .status
-            .success());
-        fs::write(ord.work().join("two.txt"), "2\n").unwrap();
-        assert!(run_ord(&ord, &["save", "-m", "Two"]).status.success());
-
-        assert!(run_ord(&ord, &["switch", "-c", "feat/three"])
-            .status
-            .success());
-        fs::write(ord.work().join("three.txt"), "3\n").unwrap();
-        assert!(run_ord(&ord, &["save", "-m", "Three"]).status.success());
+        let (ord, _bare) =
+            pqvcs_cli_test_support::git::colocated_with_three_branch_stack_bare_origin(
+                "pr-merge-stack",
+            );
 
         let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let blocked_mode = Arc::new(AtomicBool::new(true));
+        let merged_prs: Arc<Mutex<std::collections::BTreeSet<String>>> =
+            Arc::new(Mutex::new(std::collections::BTreeSet::new()));
         let edits: Arc<Mutex<BTreeMap<String, String>>> = Arc::new(Mutex::new(BTreeMap::new()));
         let calls_hook = Arc::clone(&calls);
         let blocked_hook = Arc::clone(&blocked_mode);
+        let merged_hook = Arc::clone(&merged_prs);
         let edits_hook = Arc::clone(&edits);
         let _forge = mock_forge_commands(move |tool, args| {
             assert_eq!(tool, "gh");
@@ -439,19 +428,24 @@ mod unix_pr_reviews_and_stack_tests {
             let is_blocked = blocked_hook.load(Ordering::SeqCst);
             match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
                 (Some("pr"), Some("list")) => match arg_value(args, "--head") {
-                    Some("feat/one") => ForgeCommandOutput::ok(
-                        "10\tOne\tOPEN\talice\tmain\tfeat/one\taaaa\thttps://github.com/acme/widgets/pull/10\t\n",
+                    Some("feat/s1") => ForgeCommandOutput::ok(
+                        "10\tOne\tOPEN\talice\tmain\tfeat/s1\taaaa\thttps://github.com/acme/widgets/pull/10\t\n",
                     ),
-                    Some("feat/two") => ForgeCommandOutput::ok(
-                        "11\tTwo\tOPEN\talice\tfeat/one\tfeat/two\tbbbb\thttps://github.com/acme/widgets/pull/11\t\n",
+                    Some("feat/s2") => ForgeCommandOutput::ok(
+                        "11\tTwo\tOPEN\talice\tfeat/s1\tfeat/s2\tbbbb\thttps://github.com/acme/widgets/pull/11\t\n",
                     ),
-                    Some("feat/three") => ForgeCommandOutput::ok(
-                        "12\tThree\tOPEN\talice\tfeat/two\tfeat/three\tcccc\thttps://github.com/acme/widgets/pull/12\t\n",
+                    Some("feat/s3") => ForgeCommandOutput::ok(
+                        "12\tThree\tOPEN\talice\tfeat/s2\tfeat/s3\tcccc\thttps://github.com/acme/widgets/pull/12\t\n",
                     ),
                     _ => ForgeCommandOutput::ok(""),
                 },
                 (Some("pr"), Some("view")) => {
                     let num = args.get(2).map(String::as_str).unwrap_or_default();
+                    let state = if merged_hook.lock().unwrap().contains(num) {
+                        "MERGED"
+                    } else {
+                        "OPEN"
+                    };
                     if joined.contains("reviewDecision") {
                         if is_blocked && num == "11" {
                             ForgeCommandOutput::ok(
@@ -463,18 +457,18 @@ mod unix_pr_reviews_and_stack_tests {
                             )
                         }
                     } else if num == "10" {
-                        ForgeCommandOutput::ok(
-                            "10\tOne\tOPEN\talice\tmain\tfeat/one\taaaa\thttps://github.com/acme/widgets/pull/10\tBody 1\tfalse\n",
-                        )
+                        ForgeCommandOutput::ok(format!(
+                            "10\tOne\t{state}\talice\tmain\tfeat/s1\taaaa\thttps://github.com/acme/widgets/pull/10\tBody 1\tfalse\n"
+                        ))
                     } else if num == "11" {
                         let draft = if is_blocked { "true" } else { "false" };
                         ForgeCommandOutput::ok(format!(
-                            "11\tTwo\tOPEN\talice\tfeat/one\tfeat/two\tbbbb\thttps://github.com/acme/widgets/pull/11\tBody 2\t{draft}\n"
+                            "11\tTwo\t{state}\talice\tfeat/s1\tfeat/s2\tbbbb\thttps://github.com/acme/widgets/pull/11\tBody 2\t{draft}\n"
                         ))
                     } else {
-                        ForgeCommandOutput::ok(
-                            "12\tThree\tOPEN\talice\tfeat/two\tfeat/three\tcccc\thttps://github.com/acme/widgets/pull/12\tBody 3\\n\\n<!-- ord-stack:begin -->\\n### Stack\\n1. [#10](https://github.com/acme/widgets/pull/10) `feat/one` <- `main`\\n2. [#11](https://github.com/acme/widgets/pull/11) `feat/two` <- `feat/one`\\n3. **[#12](https://github.com/acme/widgets/pull/12) `feat/three`** <- `feat/two` (this PR)\\n<!-- ord-stack:end -->\tfalse\n",
-                        )
+                        ForgeCommandOutput::ok(format!(
+                            "12\tThree\t{state}\talice\tfeat/s2\tfeat/s3\tcccc\thttps://github.com/acme/widgets/pull/12\tBody 3\\n\\n<!-- ord-stack:begin -->\\n### Stack\\n1. [#10](https://github.com/acme/widgets/pull/10) `feat/s1` <- `main`\\n2. [#11](https://github.com/acme/widgets/pull/11) `feat/s2` <- `feat/s1`\\n3. **[#12](https://github.com/acme/widgets/pull/12) `feat/s3`** <- `feat/s2` (this PR)\\n<!-- ord-stack:end -->\tfalse\n"
+                        ))
                     }
                 }
                 (Some("pr"), Some("checks")) => {
@@ -491,7 +485,12 @@ mod unix_pr_reviews_and_stack_tests {
                 (Some("api"), Some("graphql")) => ForgeCommandOutput::ok(
                     r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}"#,
                 ),
-                (Some("pr"), Some("merge")) => ForgeCommandOutput::ok(""),
+                (Some("pr"), Some("merge")) => {
+                    if let Some(pr_num) = args.get(2) {
+                        merged_hook.lock().unwrap().insert(pr_num.clone());
+                    }
+                    ForgeCommandOutput::ok("")
+                }
                 (Some("pr"), Some("edit")) => {
                     let pr_num = args.get(2).map(String::as_str).unwrap_or_default().to_owned();
                     let base_val = arg_value(args, "--base").unwrap_or_default();
@@ -506,9 +505,22 @@ mod unix_pr_reviews_and_stack_tests {
             }
         });
 
+        let run_merge = |extra: &[&str]| {
+            let mut argv = vec![
+                "pr",
+                "merge",
+                "--forge",
+                "github",
+                "--repo",
+                "acme/widgets",
+                "--stack",
+            ];
+            argv.extend_from_slice(extra);
+            run_ord_with_env(&ord, &argv, &[])
+        };
+
         // 1. Preflight failure must refuse before executing ANY merge.
-        let blocked =
-            run_ord_with_env(&ord, &["pr", "merge", "--stack", "--upto", "feat/two"], &[]);
+        let blocked = run_merge(&["--upto", "feat/s2"]);
         assert!(!blocked.status.success());
         let err = String::from_utf8_lossy(&blocked.stderr);
         assert!(err.contains("stack merge preflight failed"), "{err}");
@@ -521,21 +533,14 @@ mod unix_pr_reviews_and_stack_tests {
         calls.lock().unwrap().clear();
 
         // 2. `--dry-run` plans all ordered merge, retarget, and refresh commands without executing them.
-        let dry_run = run_ord_with_env(
-            &ord,
-            &[
-                "pr",
-                "merge",
-                "--stack",
-                "--upto",
-                "feat/two",
-                "--squash",
-                "--delete-branch",
-                "--dry-run",
-                "--json",
-            ],
-            &[],
-        );
+        let dry_run = run_merge(&[
+            "--upto",
+            "feat/s2",
+            "--squash",
+            "--delete-branch",
+            "--dry-run",
+            "--json",
+        ]);
         assert!(dry_run.status.success(), "{dry_run:?}");
         let dry_json = stdout(&dry_run);
         assert!(dry_json.contains("\"dry_run\":true"), "{dry_json}");
@@ -561,20 +566,7 @@ mod unix_pr_reviews_and_stack_tests {
 
         // 3. Live execution merges bottom-to-top, retargets child to trunk, and refreshes surviving #12.
         calls.lock().unwrap().clear();
-        let live = run_ord_with_env(
-            &ord,
-            &[
-                "pr",
-                "merge",
-                "--stack",
-                "--upto",
-                "11",
-                "--squash",
-                "--delete-branch",
-                "--json",
-            ],
-            &[],
-        );
+        let live = run_merge(&["--upto", "11", "--squash", "--delete-branch", "--json"]);
         assert!(
             live.status.success(),
             "stdout={} stderr={}",
@@ -583,7 +575,7 @@ mod unix_pr_reviews_and_stack_tests {
         );
         let live_json = stdout(&live);
         assert!(live_json.contains("\"dry_run\":false"), "{live_json}");
-        assert!(live_json.contains("\"merged\":[{\"number\":10,\"head_ref\":\"feat/one\"},{\"number\":11,\"head_ref\":\"feat/two\"}]"), "{live_json}");
+        assert!(live_json.contains("\"merged\":[{\"number\":10,\"head_ref\":\"feat/s1\"},{\"number\":11,\"head_ref\":\"feat/s2\"}]"), "{live_json}");
 
         let log_content = calls.lock().unwrap().join("\n");
         let mut_ops: Vec<&str> = log_content
@@ -605,9 +597,9 @@ mod unix_pr_reviews_and_stack_tests {
         let edits_map = edits.lock().unwrap();
         let pr12 = edits_map.get("12").unwrap();
         assert!(pr12.starts_with("BASE=main\n"), "{pr12}");
-        assert!(!pr12.contains("feat/one"), "{pr12}");
-        assert!(!pr12.contains("feat/two"), "{pr12}");
-        assert!(pr12.contains("`feat/three`** <- `main`"), "{pr12}");
+        assert!(!pr12.contains("feat/s1"), "{pr12}");
+        assert!(!pr12.contains("feat/s2"), "{pr12}");
+        assert!(pr12.contains("`feat/s3`** <- `main`"), "{pr12}");
     }
 
     #[test]
