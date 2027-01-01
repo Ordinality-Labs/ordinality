@@ -10,9 +10,10 @@ use pqvcs_server_qualification::storage_performance::{
     ObjectDurabilityRecord, PerformanceResultLabel, RetryEvidence, StorageAttemptKey,
     StorageAttemptOutcome, StorageAttemptRecord, StorageCrashBoundary, StorageDistribution,
     StorageDurableFact, StorageEvidenceDigests, StorageMatrixRowStatus, StorageMedium,
-    StoragePerformanceError, StoragePerformanceProvenance, StoragePerformanceRow, StorageTiming,
-    StorageWorkloadTopology, TimeoutEvidence, WitnessTailEvidence, DF02_GROUP_FRAME_SWEEP,
-    REQUIRED_DF02_WRITERS, REQUIRED_STORAGE_COST_NAMES,
+    StoragePerformanceError, StoragePerformanceMatrixEvaluator, StoragePerformanceProvenance,
+    StoragePerformanceRow, StorageTiming, StorageWorkloadTopology, TimeoutEvidence,
+    WitnessTailEvidence, DF02_GROUP_FRAME_SWEEP, REQUIRED_DF02_WRITERS,
+    REQUIRED_STORAGE_COST_NAMES,
 };
 
 const TOTAL_ACTIONS: u32 = 1024;
@@ -292,35 +293,40 @@ fn cached_hot_main_frame1_row() -> &'static StoragePerformanceRow {
     BASE_ROW.get_or_init(|| build_positive_row(StorageWorkloadTopology::HotMain, 1))
 }
 
+fn retarget_group_frames(row: &mut StoragePerformanceRow, group_frames: u32) {
+    if row.group_frames == group_frames {
+        return;
+    }
+    row.group_frames = group_frames;
+    for attempt in &mut row.attempts {
+        let action = u32::from_le_bytes(
+            attempt.key.token[..4]
+                .try_into()
+                .expect("token prefix holds action index"),
+        );
+        let group = action / group_frames;
+        let serial = u64::from(group).saturating_add(1);
+        let hwm_digest = digest_for(60, group);
+        let head_digest = digest_for(80, group);
+        if let Some(durable_fact) = &mut attempt.durable {
+            durable_fact.serial = serial;
+            durable_fact.group_frames = group_frames;
+            durable_fact.hwm_digest = hwm_digest;
+            durable_fact.head_digest = head_digest;
+        }
+        if let Some(finality_fact) = &mut attempt.finality {
+            finality_fact.serial = serial;
+            finality_fact.group_frames = group_frames;
+            finality_fact.hwm_digest = hwm_digest;
+            finality_fact.head_digest = head_digest;
+        }
+    }
+}
+
 fn positive_row(topology: StorageWorkloadTopology, group_frames: u32) -> StoragePerformanceRow {
     let mut row = cached_hot_main_frame1_row().clone();
     row.topology = topology;
-    if group_frames != 1 {
-        row.group_frames = group_frames;
-        for attempt in &mut row.attempts {
-            let action = u32::from_le_bytes(
-                attempt.key.token[..4]
-                    .try_into()
-                    .expect("token prefix holds action index"),
-            );
-            let group = action / group_frames;
-            let serial = u64::from(group).saturating_add(1);
-            let hwm_digest = digest_for(60, group);
-            let head_digest = digest_for(80, group);
-            if let Some(durable_fact) = &mut attempt.durable {
-                durable_fact.serial = serial;
-                durable_fact.group_frames = group_frames;
-                durable_fact.hwm_digest = hwm_digest;
-                durable_fact.head_digest = head_digest;
-            }
-            if let Some(finality_fact) = &mut attempt.finality {
-                finality_fact.serial = serial;
-                finality_fact.group_frames = group_frames;
-                finality_fact.hwm_digest = hwm_digest;
-                finality_fact.head_digest = head_digest;
-            }
-        }
-    }
+    retarget_group_frames(&mut row, group_frames);
     row
 }
 
@@ -339,16 +345,19 @@ fn passing_pass_bar() -> PassBarMeasurement {
 // Feature: m4-server-core, Task 7.1: complete DF-02 Linux SSD hot-main/disjoint group sweep passes as exact measured evidence
 #[test]
 fn df02_complete_linux_ssd_group_sweep_matrix_passes() {
-    let mut evidence = Vec::with_capacity(DF02_GROUP_FRAME_SWEEP.len() * 2);
+    let mut row = cached_hot_main_frame1_row().clone();
+    let mut evaluator = StoragePerformanceMatrixEvaluator::new();
+    let mut evaluated_rows = 0usize;
     for group_frames in DF02_GROUP_FRAME_SWEEP {
-        let hot_main = positive_row(StorageWorkloadTopology::HotMain, group_frames);
-        let mut disjoint = hot_main.clone();
-        disjoint.topology = StorageWorkloadTopology::DisjointWriters;
-        evidence.push(hot_main);
-        evidence.push(disjoint);
+        retarget_group_frames(&mut row, group_frames);
+        row.topology = StorageWorkloadTopology::HotMain;
+        evaluator.record_row(&row);
+        row.topology = StorageWorkloadTopology::DisjointWriters;
+        evaluator.record_row(&row);
+        evaluated_rows += 2;
     }
-    assert_eq!(evidence.len(), required_storage_matrix_expectations().len());
-    let report = evaluate_storage_performance_matrix(&evidence, passing_pass_bar());
+    assert_eq!(evaluated_rows, required_storage_matrix_expectations().len());
+    let report = evaluator.finish(passing_pass_bar());
     assert!(report.complete);
     assert!(report
         .rows

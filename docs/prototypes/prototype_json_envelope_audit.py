@@ -12,8 +12,9 @@ Verifies that:
      - `cliEnvelope` emits `{ schema: "ordinality.cli.v1", command, ok: true, data }`
      - `cliErrorEnvelope` emits `{ schema: "ordinality.cli.v1", command, ok: false, error: { kind, message, ... } }`
      - Commands with `supports_json == false` in `crates/pqvcs-cli/src/cli/metadata.rs`
-       (e.g. `key trust`, `key untrust`, `proof protect`, `split -p`, `hosted enroll`)
-       return `ok: false` with `error.kind === "json_unsupported"`
+       (parsed dynamically: e.g. `split -p`, `split --patch`, `completions`, `agent`,
+       `git lfs`, `git submodule`) return `ok: false` with
+       `error.kind === "json_unsupported"`, while supported commands return `ok: true`
      - Every typed builder (`status`, `proof show`, `proof verify`, `proof create`,
        `rehearse pairs`, `rehearse plan`, `doctor`, `verify`, `who`, `version`, `init`,
        `git colocate`, `git mapping`, `sparse`, `bisect`, `absorb`, `rebase`,
@@ -30,6 +31,8 @@ import shutil
 import subprocess
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent
+REPO_ROOT = PROTOTYPE_DIR.parent.parent
+RUST_CLI_METADATA_RS = REPO_ROOT / "crates" / "pqvcs-cli" / "src" / "cli" / "metadata.rs"
 
 _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ...] = (
     (
@@ -99,6 +102,8 @@ _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ..
 _NODE_CONTRACT_SCRIPT = r"""
 const path = require('path');
 const env = require(process.argv[1]);
+const expectedUnsupported = JSON.parse(process.argv[2]);
+const expectedUnsupportedSet = new Set(expectedUnsupported);
 
 const errors = [];
 function assert(cond, msg) {
@@ -123,13 +128,49 @@ function parseEnv(raw, expectedCmd, expectOk = true) {
   return obj;
 }
 
-// 1. Unsupported --json commands must return json_unsupported error envelope
-for (const cmd of ['key trust', 'key untrust', 'key revoke', 'proof protect', 'split -p', 'hosted enroll', 'hosted unenroll', 'hosted disable-sync', 'hosted enable-sync', 'file show', 'completions']) {
+// 1. Dynamically derived unsupported --json commands from crates/pqvcs-cli/src/cli/metadata.rs
+assert(env.supportsJson('') === false, 'supportsJson("") must be false');
+for (const cmd of expectedUnsupported) {
   assert(env.supportsJson(cmd) === false, `supportsJson(${cmd}) must be false`);
   const errObj = parseEnv(env.cliEnvelope(cmd, { dummy: 1 }), cmd, false);
-  if (errObj) {
+  if (errObj && errObj.error) {
     assert(errObj.error.kind === 'json_unsupported', `${cmd}: expected error.kind=json_unsupported, got ${errObj.error.kind}`);
   }
+}
+
+if (env.UNSUPPORTED_JSON_COMMANDS && typeof env.UNSUPPORTED_JSON_COMMANDS === 'object') {
+  for (const [cmd, isUnsupported] of Object.entries(env.UNSUPPORTED_JSON_COMMANDS)) {
+    if (isUnsupported && !expectedUnsupportedSet.has(cmd)) {
+      assert(false, `UNSUPPORTED_JSON_COMMANDS contains '${cmd}' which supports --json in metadata.rs`);
+    }
+  }
+}
+
+// 1b. Previously blocked commands that support --json in metadata.rs must return ok: true
+const SUPPORTED_JSON_COMMANDS = [
+  'file show',
+  'proof protect',
+  'hosted enroll',
+  'hosted unenroll',
+  'hosted trust-publisher',
+  'hosted disable-sync',
+  'hosted enable-sync',
+  'key export',
+  'key export-manifest',
+  'key import',
+  'key label',
+  'key trust',
+  'key untrust',
+  'key rotate',
+  'key revoke',
+  'key list',
+  'split',
+  'agent list'
+];
+for (const cmd of SUPPORTED_JSON_COMMANDS) {
+  if (expectedUnsupportedSet.has(cmd)) continue;
+  assert(env.supportsJson(cmd) === true, `supportsJson(${cmd}) must be true`);
+  parseEnv(env.cliEnvelope(cmd, { ok_probe: true }), cmd, true);
 }
 
 // 2. Typed builders
@@ -480,10 +521,134 @@ def _find_unwrapped_var_json_stringify(text: str) -> list[tuple[int, str]]:
     return findings
 
 
-def audit_json_envelopes(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, object]:
+_RUST_SUPPORTS_JSON_FN_RE = re.compile(r"\bfn\s+supports_json\s*\([^)]*\)\s*->\s*bool\s*\{")
+_RUST_MATCH_RE = re.compile(r"\bmatch\s+[^{]+\{")
+_RUST_COMMAND_VARIANT_RE = re.compile(r"^Command::([A-Za-z_]\w*)(?:\s*\((.*)\))?$")
+_RUST_SUBCOMMAND_VARIANT_RE = re.compile(r"[A-Za-z_]\w*::([A-Za-z_]\w*)")
+_RUST_NEGATED_PATCH_RE = re.compile(r"^!\s*[A-Za-z_]\w*\.patch$")
+
+
+def _strip_rust_comments(text: str) -> str:
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+    return re.sub(r"//[^\n]*", "", text)
+
+
+def _pascal_to_kebab(name: str) -> str:
+    return re.sub(r"(?<!^)(?=[A-Z])", "-", name).lower()
+
+
+def _split_top_level(text: str, sep: str) -> list[str]:
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for idx, ch in enumerate(text):
+        if ch in "({[":
+            depth += 1
+        elif ch in ")}]":
+            depth = max(0, depth - 1)
+        elif ch == sep and depth == 0:
+            parts.append(text[start:idx])
+            start = idx + 1
+    parts.append(text[start:])
+    return parts
+
+
+def _strip_match_guard(lhs: str) -> str:
+    depth = 0
+    i = 0
+    n = len(lhs)
+    while i < n:
+        ch = lhs[i]
+        if ch in "({[":
+            depth += 1
+        elif ch in ")}]":
+            depth = max(0, depth - 1)
+        elif depth == 0 and lhs[i : i + 2] == "if":
+            before_ok = i == 0 or lhs[i - 1].isspace()
+            after_ok = i + 2 < n and lhs[i + 2].isspace()
+            if before_ok and after_ok:
+                return lhs[:i].strip()
+        i += 1
+    return lhs.strip()
+
+
+def _extract_commands_from_pattern(lhs: str) -> list[str]:
+    pattern = _strip_match_guard(lhs)
+    commands: list[str] = []
+    for alt in _split_top_level(pattern, "|"):
+        alt = alt.strip()
+        if not alt:
+            continue
+        m = _RUST_COMMAND_VARIANT_RE.match(alt)
+        if not m:
+            raise ValueError(f"Unrecognized Command pattern in supports_json: {alt!r}")
+        top_cmd = _pascal_to_kebab(m.group(1))
+        inner = (m.group(2) or "").strip()
+        sub_variants = _RUST_SUBCOMMAND_VARIANT_RE.findall(inner) if inner else []
+        if sub_variants:
+            for sub in sub_variants:
+                commands.append(f"{top_cmd} {_pascal_to_kebab(sub)}")
+        else:
+            commands.append(top_cmd)
+    return commands
+
+
+def parse_rust_unsupported_json_commands(metadata_rs: Path = RUST_CLI_METADATA_RS) -> list[str]:
+    """Parse `supports_json()` in `crates/pqvcs-cli/src/cli/metadata.rs` without Cargo."""
+    if not metadata_rs.exists():
+        raise FileNotFoundError(f"Rust CLI metadata file not found: {metadata_rs}")
+    cleaned = _strip_rust_comments(metadata_rs.read_text(encoding="utf-8"))
+    fn_match = _RUST_SUPPORTS_JSON_FN_RE.search(cleaned)
+    if not fn_match:
+        raise ValueError(f"Could not locate fn supports_json in {metadata_rs}")
+    fn_body = _extract_brace_block(cleaned, fn_match.end() - 1, max_chars=8000)
+    match_hdr = _RUST_MATCH_RE.search(fn_body)
+    if not match_hdr:
+        raise ValueError(f"Could not locate match expression inside supports_json in {metadata_rs}")
+    match_block = _extract_brace_block(fn_body, match_hdr.end() - 1, max_chars=8000)
+    match_inner = match_block[1:-1]
+
+    unsupported: set[str] = set()
+    for raw_arm in _split_top_level(match_inner, ","):
+        arm = raw_arm.strip()
+        if not arm:
+            continue
+        if "=>" not in arm:
+            raise ValueError(f"Malformed match arm in supports_json: {arm!r}")
+        lhs, rhs = (part.strip() for part in arm.split("=>", 1))
+        if rhs == "true":
+            continue
+        if rhs == "false":
+            for cmd in _extract_commands_from_pattern(lhs):
+                unsupported.add(cmd)
+        elif _RUST_NEGATED_PATCH_RE.match(rhs):
+            for cmd in _extract_commands_from_pattern(lhs):
+                unsupported.add(f"{cmd} -p")
+                unsupported.add(f"{cmd} --patch")
+        else:
+            raise ValueError(f"Unsupported supports_json arm expression {rhs!r} for pattern {lhs!r}")
+    return sorted(unsupported)
+
+
+def audit_json_envelopes(
+    prototype_dir: Path = PROTOTYPE_DIR,
+    metadata_rs: Path | None = None,
+) -> dict[str, object]:
     """Audit prototype JS/HTML files and `cli-envelope.js` against `ordinality.cli.v1`."""
     errors: list[dict[str, object]] = []
     checked_files = 0
+    resolved_metadata_rs = metadata_rs if metadata_rs is not None else RUST_CLI_METADATA_RS
+
+    expected_unsupported: list[str] | None = None
+    try:
+        expected_unsupported = parse_rust_unsupported_json_commands(resolved_metadata_rs)
+    except (OSError, ValueError) as exc:
+        errors.append({
+            "file": str(resolved_metadata_rs),
+            "line": 1,
+            "rule": "rust_metadata_parse",
+            "error": f"failed to parse Rust supports_json metadata: {exc}",
+        })
 
     envelope_js = prototype_dir / "cli-envelope.js"
     if not envelope_js.exists():
@@ -531,10 +696,10 @@ def audit_json_envelopes(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, objec
                 })
 
     node_checked = False
-    if envelope_js.exists() and shutil.which("node"):
+    if envelope_js.exists() and expected_unsupported is not None and shutil.which("node"):
         node_checked = True
         proc = subprocess.run(
-            ["node", "-e", _NODE_CONTRACT_SCRIPT, str(envelope_js)],
+            ["node", "-e", _NODE_CONTRACT_SCRIPT, str(envelope_js), json.dumps(expected_unsupported)],
             capture_output=True,
             text=True,
             check=False,
