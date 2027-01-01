@@ -138,6 +138,7 @@ classify_site_pre_commit_scope() {
     site_has_site_files=false
     site_has_prototype_files=false
     site_has_prototype_html_files=false
+    site_has_cli_contract_files=false
     if [ "${fail_open:-false}" = "true" ] || [ -z "${staged_files:-}" ]; then
         site_scope_full=true
         return 0
@@ -150,6 +151,9 @@ classify_site_pre_commit_scope() {
                 ;;
             site/*)
                 site_has_site_files=true
+                ;;
+            scripts/cli_contract_*.py)
+                site_has_cli_contract_files=true
                 ;;
             docs/prototypes/*.html|docs/prototypes/*/*.html)
                 site_has_prototype_files=true
@@ -168,12 +172,20 @@ run_site_parity_checks() {
     if [ "$site_scope_full" = "false" ] \
         && [ "$site_has_site_files" = "false" ] \
         && [ "$site_has_prototype_files" = "false" ]; then
+        if [ "$site_has_cli_contract_files" = "true" ] && [ -f "scripts/cli_contract_audit.py" ]; then
+            step "CLI contract audit (scripts/cli_contract_audit.py)" without_hook_git_environment "$python_bin" scripts/cli_contract_audit.py
+            cli_contract_audit_ran=true
+        fi
         if [ -f "site/site_audit.py" ]; then
             step "Site parity audit (site/site_audit.py --skip-build)" without_hook_git_environment "$python_bin" site/site_audit.py --skip-build
         fi
         return 0
     fi
 
+    if [ -f "scripts/cli_contract_audit.py" ]; then
+        step "CLI contract audit (scripts/cli_contract_audit.py)" without_hook_git_environment "$python_bin" scripts/cli_contract_audit.py
+        cli_contract_audit_ran=true
+    fi
     if [ -f "site/site_audit.py" ]; then
         if [ "${site_worker_built:-false}" = "true" ]; then
             step "Site parity audit (site/site_audit.py --reuse-build)" without_hook_git_environment "$python_bin" site/site_audit.py --reuse-build
@@ -202,6 +214,10 @@ run_site_parity_checks() {
     fi
     if { [ "$site_scope_full" = "true" ] || [ "$site_has_prototype_files" = "true" ]; } && [ -f "docs/prototypes/test_prototype_site_audit.py" ]; then
         step "Prototype site audit unit tests (docs/prototypes/test_prototype_site_audit.py)" without_hook_git_environment "$python_bin" -m unittest docs/prototypes/test_prototype_site_audit.py
+    fi
+    if { [ "$site_scope_full" = "true" ] || [ "$site_has_prototype_files" = "true" ]; } && [ -f "docs/prototypes/test_prototype_css_audit.py" ]; then
+        step "Prototype CSS audit unit tests (docs/prototypes/test_prototype_css_audit.py)" without_hook_git_environment "$python_bin" -m unittest docs/prototypes/test_prototype_css_audit.py
+        prototype_css_audit_ran=true
     fi
 }
 
@@ -255,12 +271,46 @@ staged_has_scripts_python() {
     )
 }
 
+staged_has_prototype_files() {
+    printf '%s\n' "$staged_files" | (
+        while IFS= read -r _path; do
+            case "$_path" in
+                docs/prototypes/*) exit 0 ;;
+            esac
+        done
+        exit 1
+    )
+}
+
+staged_has_cli_files() {
+    printf '%s\n' "$staged_files" | (
+        while IFS= read -r _path; do
+            case "$_path" in
+                crates/pqvcs-cli/src/*|crates/pqvcs-cli-*/src/*) exit 0 ;;
+            esac
+        done
+        exit 1
+    )
+}
+
 staged_has_ord_tui() {
     printf '%s\n' "$staged_files" | (
         while IFS= read -r _path; do
             case "$_path" in
                 sidecars/ord-tui/*.md) ;;
                 sidecars/ord-tui/*) exit 0 ;;
+            esac
+        done
+        exit 1
+    )
+}
+
+staged_has_ord_mcp() {
+    printf '%s\n' "$staged_files" | (
+        while IFS= read -r _path; do
+            case "$_path" in
+                sidecars/ord-mcp/*.md) ;;
+                sidecars/ord-mcp/*) exit 0 ;;
             esac
         done
         exit 1
@@ -375,6 +425,7 @@ m8_lab=true
 binary_replay=true
 sentry_sidecar=true
 ord_tui=true
+ord_mcp=true
 vscode_extension=true
 pulumi=true
 site=true
@@ -396,6 +447,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
             binary_replay=false
             sentry_sidecar=false
             ord_tui=false
+            ord_mcp=false
             vscode_extension=false
             pulumi=false
             site=false
@@ -416,6 +468,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
             parsed_binary_replay=""
             parsed_sentry_sidecar=""
             parsed_ord_tui=""
+            parsed_ord_mcp=""
             parsed_vscode_extension=""
             parsed_pulumi=""
             parsed_site=""
@@ -438,6 +491,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
                     binary_replay=true|binary_replay=false) parsed_binary_replay="${line#binary_replay=}" ;;
                     sentry_sidecar=true|sentry_sidecar=false) parsed_sentry_sidecar="${line#sentry_sidecar=}" ;;
                     ord_tui=true|ord_tui=false) parsed_ord_tui="${line#ord_tui=}" ;;
+                    ord_mcp=true|ord_mcp=false) parsed_ord_mcp="${line#ord_mcp=}" ;;
                     vscode_extension=true|vscode_extension=false) parsed_vscode_extension="${line#vscode_extension=}" ;;
                     pulumi=true|pulumi=false) parsed_pulumi="${line#pulumi=}" ;;
                     site=true|site=false) parsed_site="${line#site=}" ;;
@@ -461,6 +515,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
                 binary_replay="$parsed_binary_replay"
                 sentry_sidecar="${parsed_sentry_sidecar:-true}"
                 ord_tui="${parsed_ord_tui:-true}"
+                ord_mcp="${parsed_ord_mcp:-true}"
                 vscode_extension="${parsed_vscode_extension:-true}"
                 pulumi="${parsed_pulumi:-true}"
                 site="${parsed_site:-true}"
@@ -480,6 +535,13 @@ if [ "$ord_tui" = "true" ]; then
     fi
 fi
 
+run_ord_mcp=false
+if [ "$ord_mcp" = "true" ]; then
+    if [ "$fail_open" = "true" ] || staged_has_ord_mcp; then
+        run_ord_mcp=true
+    fi
+fi
+
 run_vscode_extension=false
 if [ "$vscode_extension" = "true" ]; then
     if [ "$fail_open" = "true" ] || staged_has_vscode_extension; then
@@ -491,6 +553,18 @@ python_imports=false
 if [ "$fail_open" = "true" ] || staged_has_scripts_python; then
     python_imports=true
 fi
+
+run_prototype_css_audit=false
+if [ "$fail_open" = "true" ] || staged_has_prototype_files; then
+    run_prototype_css_audit=true
+fi
+
+run_cli_contract_audit=false
+if [ "$fail_open" = "true" ] || [ "$run_prototype_css_audit" = "true" ] || staged_has_cli_files; then
+    run_cli_contract_audit=true
+fi
+cli_contract_audit_ran=false
+prototype_css_audit_ran=false
 
 if ! python_bin="$(resolve_python)"; then
     printf 'FAILED [pre-commit]: Python (python3 or python) is required for privacy, action-pin, and automation checks but was not found on PATH.\n' >&2
@@ -800,8 +874,8 @@ if [ "$hygiene_rc" -ne 0 ]; then
     exit "$hygiene_rc"
 fi
 
-if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" ] && [ "$automation" = "false" ] && [ "$m8_lab" = "false" ] && [ "$binary_replay" = "false" ] && [ "$python_imports" = "false" ] && [ "$sentry_sidecar" = "false" ] && [ "$run_ord_tui" = "false" ] && [ "$run_vscode_extension" = "false" ] && [ "$pulumi" = "false" ] && [ "$site" = "false" ]; then
-    printf '==> [pre-commit] no Rust, dependency, workflow, automation, M8 lab, binary replay, scripts Python, Sentry sidecar, ord-tui, VS Code extension, Pulumi, or site files changed; skipping remaining checks\n'
+if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" ] && [ "$automation" = "false" ] && [ "$m8_lab" = "false" ] && [ "$binary_replay" = "false" ] && [ "$python_imports" = "false" ] && [ "$sentry_sidecar" = "false" ] && [ "$run_ord_tui" = "false" ] && [ "$run_ord_mcp" = "false" ] && [ "$run_vscode_extension" = "false" ] && [ "$pulumi" = "false" ] && [ "$site" = "false" ] && [ "$run_cli_contract_audit" = "false" ] && [ "$run_prototype_css_audit" = "false" ]; then
+    printf '==> [pre-commit] no Rust, dependency, workflow, automation, M8 lab, binary replay, scripts Python, Sentry sidecar, ord-tui, ord-mcp, VS Code extension, Pulumi, or site files changed; skipping remaining checks\n'
     exit 0
 fi
 
@@ -952,11 +1026,21 @@ if [ "$site" = "true" ]; then
     run_site_pre_commit_checks
 fi
 
+if [ "$run_cli_contract_audit" = "true" ] && [ "$cli_contract_audit_ran" != "true" ] && [ -f "scripts/cli_contract_audit.py" ]; then
+    step "CLI contract audit (scripts/cli_contract_audit.py)" without_hook_git_environment "$python_bin" scripts/cli_contract_audit.py
+    cli_contract_audit_ran=true
+fi
+
+if [ "$run_prototype_css_audit" = "true" ] && [ "$prototype_css_audit_ran" != "true" ] && [ -f "docs/prototypes/test_prototype_css_audit.py" ]; then
+    step "Prototype CSS audit unit tests (docs/prototypes/test_prototype_css_audit.py)" without_hook_git_environment "$python_bin" -m unittest docs/prototypes/test_prototype_css_audit.py
+    prototype_css_audit_ran=true
+fi
+
 if [ "$run_vscode_extension" = "true" ]; then
     run_vscode_extension_pre_commit_checks
 fi
 
-if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$sentry_sidecar" = "false" ] && [ "$run_ord_tui" = "false" ]; then
+if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$sentry_sidecar" = "false" ] && [ "$run_ord_tui" = "false" ] && [ "$run_ord_mcp" = "false" ]; then
     exit 0
 fi
 
@@ -971,6 +1055,11 @@ fi
 if [ "$run_ord_tui" = "true" ] && [ -f "sidecars/ord-tui/Cargo.toml" ]; then
     step "ord-tui cargo fmt --check" without_hook_git_environment_command "$python_bin" cargo fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check
     step "ord-tui cargo clippy" without_hook_git_environment_command "$python_bin" cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
+fi
+
+if [ "$run_ord_mcp" = "true" ] && [ -f "sidecars/ord-mcp/Cargo.toml" ]; then
+    step "ord-mcp cargo fmt --check" without_hook_git_environment_command "$python_bin" cargo fmt --manifest-path sidecars/ord-mcp/Cargo.toml -- --check
+    step "ord-mcp cargo clippy" without_hook_git_environment_command "$python_bin" cargo clippy --locked --manifest-path sidecars/ord-mcp/Cargo.toml --all-targets -- -D warnings
 fi
 
 run_staged_rustfmt() {

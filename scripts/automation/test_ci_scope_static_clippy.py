@@ -484,6 +484,22 @@ class StaticClippyWorkflowContractTest(unittest.TestCase):
             "SCOPE_FIREWALL_PROVENANCE: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.firewall_provenance_clippy || 'true' }}",
         ):
             self.assertIn(env_line, workflow_text)
+        windows_static_match = re.search(
+            r"^  windows_static:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            workflow_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(windows_static_match, "missing windows_static job in check.yml")
+        assert windows_static_match is not None
+        windows_static_body = windows_static_match.group(1)
+        self.assertIn(
+            "SCOPE_FIREWALL_PROVENANCE: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.firewall_provenance_clippy || 'true' }}",
+            windows_static_body,
+        )
+        self.assertIn(
+            '-ScopeFirewallProvenance "$env:SCOPE_FIREWALL_PROVENANCE"',
+            windows_static_body,
+        )
 
     @unittest.skipIf(os.name == "nt", "macos_clippy step script requires POSIX bash")
     def test_macos_clippy_scopes_packages_and_sign_https_in_workflow(self) -> None:

@@ -17,8 +17,8 @@ fn multi_forge_help_and_guides_match_forge_kind_variants() {
         .map(|kind| kind.as_str())
         .collect();
     assert!(
-        expected_forges.len() >= 5,
-        "expected at least 5 ForgeKind variants, got {expected_forges:?}"
+        expected_forges.len() >= 7,
+        "expected at least 7 ForgeKind variants, got {expected_forges:?}"
     );
     let expected_forge_union = format!("--forge <{}>", expected_forges.join("|"));
 
@@ -110,7 +110,12 @@ fn multi_forge_help_and_guides_match_forge_kind_variants() {
     for label in [
         "ord --help",
         "ord -h",
+        "TOP_LEVEL_SHORT_HELP_PLAIN",
+        "TOP_LEVEL_LONG_HELP_PLAIN",
         "TOP_LEVEL_ALL_HELP_PLAIN",
+        "TOP_LEVEL_SHORT_HELP_ANSI",
+        "TOP_LEVEL_LONG_HELP_ANSI",
+        "TOP_LEVEL_ALL_HELP_ANSI",
         "ord pr --help",
         "ord rehearse inventory --help",
     ] {
@@ -118,7 +123,15 @@ fn multi_forge_help_and_guides_match_forge_kind_variants() {
             .iter()
             .find(|(name, _)| *name == label)
             .expect("rendered help entry");
-        for display_name in ["GitHub", "GitLab", "Gitea", "Forgejo", "Azure DevOps"] {
+        for display_name in [
+            "GitHub",
+            "GitLab",
+            "Gitea",
+            "Forgejo",
+            "Azure DevOps",
+            "Bitbucket Cloud",
+            "Bitbucket Data Center",
+        ] {
             assert!(
                 text.contains(display_name),
                 "expected {label} to mention {display_name:?}:\n{text}"
