@@ -152,6 +152,15 @@ pub fn conflict_paths(
     tree_id: &ObjectId,
 ) -> Result<Vec<Vec<u8>>, CliError> {
     let mut cache = TreeCache::new(store);
+    conflict_paths_with_cache(&mut cache, tree_id)
+}
+
+/// Returns all conflicted paths found in `tree_id`, sorted, reusing
+/// [`TreeCache`]'s bounded conflict-summary cache.
+pub fn conflict_paths_with_cache(
+    cache: &mut TreeCache<'_>,
+    tree_id: &ObjectId,
+) -> Result<Vec<Vec<u8>>, CliError> {
     let mut budget = TreeBudget::default();
     let mut out = Vec::new();
     cache.collect_conflict_paths(tree_id, b"", 0, &mut budget, &mut out)?;
