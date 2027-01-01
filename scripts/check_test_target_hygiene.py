@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Static guard preventing empty or ungated test targets in workspace crates.
+"""Static guard preventing empty, ungated, or proliferated test targets in crates and sidecars.
 
-Enforces two invariants across `crates/*`:
+Enforces three invariants across `crates/*` and `sidecars/*`:
 1. Every integration test entry (`tests/*.rs` or `tests/*/main.rs`, or explicit
    `[[test]]` path) with a top-level `#![cfg(feature = "...")]` attribute must
    declare a matching `[[test]]` entry in `Cargo.toml` with that feature in
    `required-features`, so default test builds do not link an empty 0-test binary.
 2. Every `*-test-support` crate `[lib]` target with zero `#[test]` functions in
    `src/` must set `test = false` under `[lib]` in `Cargo.toml`.
+3. Crates must not proliferate standalone `tests/*.rs` integration test binaries
+   above `MAX_STANDALONE_INTEGRATION_TESTS`; consolidate them under a single
+   `[[test]]` harness (such as `tests/integration/main.rs`) with `autotests = false`.
 
 Usage:
     python3 scripts/check-test-target-hygiene.py [--repo-root <dir>] [path ...]
@@ -23,6 +26,8 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+CRATE_ROOT_DIRS: tuple[str, ...] = ("crates", "sidecars")
+MAX_STANDALONE_INTEGRATION_TESTS = 4
 
 TOP_LEVEL_CFG_FEATURE_RE = re.compile(
     r'#!\s*\[\s*cfg\s*\(\s*feature\s*=\s*"([^"]+)"\s*\)\s*\]'
@@ -284,7 +289,7 @@ def _collect_integration_test_targets(
 
 
 def check_crate(crate_dir: Path, repo_root: Path) -> list[str]:
-    """Check one crate directory under `crates/` and return violation messages."""
+    """Check one crate directory under `crates/` or `sidecars/` and return violation messages."""
     manifest_path = crate_dir / "Cargo.toml"
     if not manifest_path.is_file():
         return []
@@ -302,12 +307,13 @@ def check_crate(crate_dir: Path, repo_root: Path) -> list[str]:
         if isinstance(package, dict) and isinstance(package.get("name"), str)
         else crate_dir.name
     )
+    autotests = package.get("autotests", True) if isinstance(package, dict) else True
+
+    targets = _collect_integration_test_targets(crate_dir, data)
 
     # Rule 1: Integration test files with top-level #![cfg(feature = "...")]
     # must declare required-features in Cargo.toml.
-    for target_name, entry_file, cargo_entry in _collect_integration_test_targets(
-        crate_dir, data
-    ):
+    for target_name, entry_file, cargo_entry in targets:
         if cargo_entry is not None and cargo_entry.get("test") is False:
             continue
         raw_source = entry_file.read_text(encoding="utf-8", errors="surrogateescape")
@@ -347,44 +353,81 @@ def check_crate(crate_dir: Path, repo_root: Path) -> list[str]:
                     "with zero `#[test]` functions in `src/` (set `test = false` under `[lib]`)"
                 )
 
+    # Rule 3: Prevent unconsolidated standalone `tests/*.rs` target proliferation.
+    tests_dir = crate_dir / "tests"
+    if tests_dir.is_dir():
+        tests_dir_resolved = tests_dir.resolve()
+        standalone_targets = [
+            (target_name, entry_file)
+            for target_name, entry_file, cargo_entry in targets
+            if (cargo_entry is None or cargo_entry.get("test") is not False)
+            and entry_file.suffix == ".rs"
+            and entry_file.parent.resolve() == tests_dir_resolved
+        ]
+        if len(standalone_targets) > MAX_STANDALONE_INTEGRATION_TESTS:
+            if autotests is not False:
+                violations.append(
+                    f"{manifest_rel}: `{pkg_name}` has {len(standalone_targets)} standalone "
+                    f"`tests/*.rs` integration test binaries with `autotests` enabled "
+                    f"(cap: {MAX_STANDALONE_INTEGRATION_TESTS}); set `autotests = false` "
+                    "and consolidate them under a single `[[test]]` harness such as "
+                    "`tests/integration/main.rs`"
+                )
+            else:
+                violations.append(
+                    f"{manifest_rel}: `{pkg_name}` declares {len(standalone_targets)} standalone "
+                    f"`tests/*.rs` integration test binaries "
+                    f"(cap: {MAX_STANDALONE_INTEGRATION_TESTS}); consolidate them under a "
+                    "single `[[test]]` harness such as `tests/integration/main.rs`"
+                )
+
     return violations
 
 
 def resolve_target_crates(repo_root: Path, paths: list[str]) -> list[Path]:
-    """Return sorted crate directories to inspect based on optional path arguments."""
-    crates_dir = repo_root / "crates"
-    if not crates_dir.is_dir():
+    """Return sorted crate directories under `crates/` and `sidecars/` to inspect."""
+    root_dirs = [
+        repo_root / root_name
+        for root_name in CRATE_ROOT_DIRS
+        if (repo_root / root_name).is_dir()
+    ]
+    if not root_dirs:
         return []
 
     if not paths:
-        with os.scandir(crates_dir) as it:
-            return sorted(
-                (Path(entry.path) for entry in it if entry.is_dir()),
-                key=lambda p: p.name,
-            )
+        discovered: list[Path] = []
+        for root_dir in root_dirs:
+            with os.scandir(root_dir) as it:
+                for entry in it:
+                    if entry.is_dir():
+                        discovered.append(Path(entry.path))
+        return sorted(discovered, key=lambda p: _rel_posix(p, repo_root))
 
-    selected: dict[str, Path] = {}
-    crates_resolved = crates_dir.resolve()
+    selected: dict[Path, Path] = {}
+    resolved_roots = [(root_dir, root_dir.resolve()) for root_dir in root_dirs]
     for raw in paths:
         candidate = Path(raw)
         if not candidate.is_absolute():
             candidate = repo_root / candidate
         resolved = candidate.resolve()
-        try:
-            rel = resolved.relative_to(crates_resolved)
-        except ValueError:
-            continue
-        if not rel.parts:
-            with os.scandir(crates_dir) as it:
-                for entry in it:
-                    if entry.is_dir():
-                        selected[entry.name] = Path(entry.path)
-            continue
-        crate_dir = crates_dir / rel.parts[0]
-        if crate_dir.is_dir():
-            selected[crate_dir.name] = crate_dir
+        for root_dir, root_resolved in resolved_roots:
+            try:
+                rel = resolved.relative_to(root_resolved)
+            except ValueError:
+                continue
+            if not rel.parts:
+                with os.scandir(root_dir) as it:
+                    for entry in it:
+                        if entry.is_dir():
+                            crate_dir = Path(entry.path)
+                            selected[crate_dir.resolve()] = crate_dir
+            else:
+                crate_dir = root_dir / rel.parts[0]
+                if crate_dir.is_dir():
+                    selected[crate_dir.resolve()] = crate_dir
+            break
 
-    return sorted(selected.values(), key=lambda p: p.name)
+    return sorted(selected.values(), key=lambda p: _rel_posix(p, repo_root))
 
 
 def check_repo(repo_root: Path, paths: list[str] | None = None) -> tuple[int, list[str]]:
@@ -399,8 +442,10 @@ def check_repo(repo_root: Path, paths: list[str] | None = None) -> tuple[int, li
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Verify that feature-gated integration tests declare required-features "
-            "in Cargo.toml and *-test-support [lib] targets with zero tests set test = false."
+            "Verify test target hygiene across crates/* and sidecars/*: "
+            "feature-gated integration tests declare required-features, "
+            "*-test-support [lib] targets with zero tests set test = false, "
+            "and standalone tests/*.rs targets do not proliferate above the cap."
         )
     )
     parser.add_argument(
