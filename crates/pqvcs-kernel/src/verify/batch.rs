@@ -9,7 +9,10 @@ use crate::error::{DelegationError, KernelError, SigError};
 use crate::identity::MAX_DELEGATION_MS;
 use crate::record::{DelegationRecord, LocalOperationRecord, SignedHeader, SignedRecord};
 
-use super::{check_header_binding, previous_operation_hash, verify_batch_size, Verifier};
+use super::{
+    check_header_binding, previous_operation_hash, verify_batch_size, Verifier,
+    MIN_VERIFY_BATCH_SIZE,
+};
 
 /// Expected `previous` hash anchor(s) for a signer's local operation chain in a
 /// checkpointed operation log.
@@ -233,11 +236,18 @@ impl Verifier {
         if batches.is_empty() {
             return Vec::new();
         }
-        let batch_size = verify_batch_size();
+        let total_ops: usize = batches
+            .iter()
+            .fold(0usize, |acc, &(ops, _)| acc.saturating_add(ops.len()));
+        let batch_size = if total_ops <= MIN_VERIFY_BATCH_SIZE {
+            MIN_VERIFY_BATCH_SIZE
+        } else {
+            verify_batch_size()
+        };
         let mut results: Vec<Result<(), (u64, KernelError)>> = Vec::with_capacity(batches.len());
         results.resize_with(batches.len(), || Ok(()));
         let mut key_cache: HashMap<KeyId, Arc<ParsedVerifyKey>> = HashMap::new();
-        let mut pending: Vec<PendingLocalOp<'_>> = Vec::with_capacity(batch_size);
+        let mut pending: Vec<PendingLocalOp<'_>> = Vec::with_capacity(total_ops.min(batch_size));
         let mut phase1_errs: Vec<(usize, u64, KernelError)> = Vec::new();
 
         for (batch_idx, &(ops, signer_key)) in batches.iter().enumerate() {
@@ -336,11 +346,18 @@ impl Verifier {
         if batches.is_empty() {
             return Vec::new();
         }
-        let batch_size = verify_batch_size();
+        let total_ops: usize = batches
+            .iter()
+            .fold(0usize, |acc, (ops, _, _)| acc.saturating_add(ops.len()));
+        let batch_size = if total_ops <= MIN_VERIFY_BATCH_SIZE {
+            MIN_VERIFY_BATCH_SIZE
+        } else {
+            verify_batch_size()
+        };
         let mut results: Vec<Result<(), (u64, KernelError)>> = Vec::with_capacity(batches.len());
         results.resize_with(batches.len(), || Ok(()));
         let mut key_cache: HashMap<KeyId, Arc<ParsedVerifyKey>> = HashMap::new();
-        let mut pending: Vec<PendingLocalOp<'_>> = Vec::with_capacity(batch_size);
+        let mut pending: Vec<PendingLocalOp<'_>> = Vec::with_capacity(total_ops.min(batch_size));
         let mut phase1_errs: Vec<(usize, u64, KernelError)> = Vec::new();
 
         for (batch_idx, (ops, signer_key, anchor)) in batches.iter().enumerate() {
