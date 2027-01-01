@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 
 use crate::hosted_scope::{
     HostOutcome, HostedCaller, HostedOperation, HostedRequestId, HostedScopeService,
@@ -10,8 +11,9 @@ use pqvcs_wire::sha384;
 
 use super::delta::HostedArchiveDelta;
 use super::package_codec::{
-    decode_archive_package, encode_archive_package, intake_input_digest, prepare_proof_set,
-    prevalidate_proof_set_intake, validate_archive_request_budgets, validate_target,
+    decode_archive_package_with_cached_closure, encode_archive_package, intake_input_digest,
+    prepare_proof_set, prevalidate_proof_set_intake, validate_archive_request_budgets,
+    validate_target,
 };
 use super::types::{
     archive_proof_scope_matches, decode_archive_proof_bundle, u64_len, ArchiveEntry,
@@ -200,8 +202,9 @@ impl HostedArchiveService {
             ));
         }
 
-        let mut prepared =
-            *prepare_proof_set(input, now_ms, scope_service, &bundle, supplied_closure)?;
+        let (prepared_box, closure_roots) =
+            prepare_proof_set(input, now_ms, scope_service, &bundle, supplied_closure)?;
+        let mut prepared = *prepared_box;
         let previous_revision = self.inventory_revisions.get(scope).copied();
         let revision = self.next_revision(scope);
         prepared.inventory_revision = revision;
@@ -247,6 +250,7 @@ impl HostedArchiveService {
                     expires_at_ms: prepared.expires_at_ms,
                     receipt: receipt.clone(),
                     state: EntryState::Stored,
+                    closure_roots: OnceLock::from(closure_roots),
                 };
                 self.entries
                     .entry(scope.clone())
@@ -293,6 +297,7 @@ impl HostedArchiveService {
                     expires_at_ms: prepared.expires_at_ms,
                     receipt: receipt.clone(),
                     state: EntryState::Pending,
+                    closure_roots: OnceLock::from(closure_roots),
                 };
                 let intake_key = request_id.as_bytes().to_vec();
                 self.entries
@@ -458,7 +463,8 @@ impl HostedArchiveService {
         if sha384(&package) != entry.package_digest {
             return HostOutcome::Incomplete;
         }
-        let Ok(proof) = decode_archive_package(&package) else {
+        let Ok(proof) = decode_archive_package_with_cached_closure(&package, &entry.closure_roots)
+        else {
             return HostOutcome::Incomplete;
         };
         if proof.scope != *scope
