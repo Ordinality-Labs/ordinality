@@ -36,7 +36,7 @@ use crate::revset;
 use crate::term::Style;
 use crate::wc::checkout::{self, CheckoutReport, CheckoutTx};
 use crate::wc::scan::scan_revision_with_store_and_context;
-use crate::wc::tree::{CachedTrees, TreeCache, TreeStats, TreeStatsIndex};
+use crate::wc::tree::{CachedTrees, TreeCache, TreeStatsIndex, TreeStatsRecord};
 
 use super::integrate::load_change;
 use super::save::{id_prefix, paths_for_repo, print_snapshot_warnings, write_stdout};
@@ -69,7 +69,7 @@ struct RestorePlan {
     target_tree: ObjectId,
     resolved_paths: Vec<Vec<u8>>,
     source_label: String,
-    dirty_stats: Vec<(ObjectId, TreeStats)>,
+    dirty_stats: Vec<(ObjectId, TreeStatsRecord)>,
     preview_diff: Option<String>,
     cached_trees: Option<CachedTrees>,
 }
@@ -352,7 +352,7 @@ fn restore_with_terminal_and_input(
     if let Some(cached_trees) = tx_res.cached_trees {
         bridge.set_cached_trees(cached_trees);
     }
-    TreeStatsIndex::persist_entries(&repo, &plan.dirty_stats);
+    TreeStatsIndex::persist_records(&repo, &plan.dirty_stats);
     let op = tx_res.op;
     let report = tx_res.report;
     if ctx.is_json() {
@@ -537,7 +537,7 @@ fn plan_restore(
         )?;
         let target_tree =
             apply_restore_paths(&mut cache, &current.tree, &source_tree, &resolved_paths)?;
-        let dirty_stats = cache.take_dirty_stats();
+        let dirty_stats = cache.take_dirty_records();
         (
             target_tree,
             resolved_paths,
@@ -609,7 +609,7 @@ fn plan_restore_hunks(
         })
         .collect();
     let preview_diff = dry_run.then(|| render_selection_diff_preview(&selection));
-    let dirty_stats = cache.take_dirty_stats();
+    let dirty_stats = cache.take_dirty_records();
     Ok(RestorePlan {
         current,
         target_tree,
