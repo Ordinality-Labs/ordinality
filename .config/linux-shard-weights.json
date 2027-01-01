@@ -93,7 +93,7 @@
   },
   "schema_version": 1,
   "shard_overhead_secs": {
-    "1": 3.0
+    "1": 1.0
   },
   "test_weights_secs": {
     "pqvcs-bench::chunking::tests::chunk_lengths_sum_to_the_file_length": 0.755,
