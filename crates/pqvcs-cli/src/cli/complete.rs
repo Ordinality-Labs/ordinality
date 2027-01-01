@@ -155,6 +155,16 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
                     ArgValueCompleter::new(complete_revisions),
                 )
             }
+            "list" => with_args_completer(
+                nested,
+                &["contains", "points_at"],
+                ArgValueCompleter::new(complete_revisions),
+            ),
+            "describe" => with_arg_completer(
+                nested,
+                "revision",
+                ArgValueCompleter::new(complete_revisions),
+            ),
             _ => nested,
         }),
         "edit" => with_arg_completer(sub, "target", ArgValueCompleter::new(complete_revisions)),
