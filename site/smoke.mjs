@@ -7,6 +7,7 @@ import { runMinifySmoke } from './minify_smoke.mjs';
 import { runSandboxSmoke } from './sandbox_smoke.mjs';
 import {
   assertMarketingHtmlAssets,
+  assertMarketingPageWeightBudget,
   assertWorkbenchColdLoadBudget,
   createSecurityHeaderAssertions,
   isBillingPath,
@@ -50,6 +51,9 @@ assert.ok(cspHashes && typeof cspHashes === 'object', 'Worker bundle must export
 assert.match(cspHashes.styleHash ?? '', /^'sha256-[A-Za-z0-9+/=]+'$/, 'Expected valid CSP styleHash.');
 assert.match(cspHashes.billingStyleHash ?? '', /^'sha256-[A-Za-z0-9+/=]+'$/, 'Expected valid CSP billingStyleHash.');
 assert.notEqual(cspHashes.billingStyleHash, cspHashes.styleHash, 'Expected distinct CSP billingStyleHash for billing routes.');
+for (const route of ['/how-it-works/', '/try/', '/docs/', '/status/']) {
+  assert.match(cspHashes.routeStyleHashes?.[route] ?? '', /^'sha256-[A-Za-z0-9+/=]+'$/, `Expected valid CSP routeStyleHash for ${route}.`);
+}
 assert.match(cspHashes.scriptHash ?? '', /^'sha256-[A-Za-z0-9+/=]+'$/, 'Expected valid CSP scriptHash.');
 
 const origin = 'https://ordinality.dev';
@@ -76,6 +80,10 @@ const expectedAssetAliases = [
   '/assets/control-states.css',
   '/assets/site.css',
   '/assets/site.js',
+  '/assets/site-workflow.js',
+  '/assets/site-try.js',
+  '/assets/site-docs.js',
+  '/assets/site-status.js',
   '/assets/site-cli-fixtures.js',
   '/assets/site-billing.js',
   '/assets/ordinality-icon.svg',
@@ -109,7 +117,7 @@ const removedWorkbenchAliases = [
   '/workbench/chunks/repo-fixtures-core-sdk.js',
 ];
 
-assert.equal(Object.keys(routes).length, 45, 'Worker routes manifest must contain 45 routes (13 non-static + 32 fingerprinted static).');
+assert.equal(Object.keys(routes).length, 49, 'Worker routes manifest must contain 49 routes (13 non-static + 36 fingerprinted static).');
 assert.ok(Object.hasOwn(routes, '/'), 'Worker routes manifest must include /.');
 assert.ok(Object.hasOwn(routes, '/workbench/'), 'Worker routes manifest must include /workbench/.');
 assert.ok(Object.hasOwn(routes, '/404.html'), 'Worker routes manifest must include /404.html.');
@@ -197,7 +205,7 @@ const fingerprintedRoutes = allRoutes
   .sort(([a], [b]) => (a === socialFingerprintedPath ? -1 : b === socialFingerprintedPath ? 1 : 0));
 const expectedRoutes = [...fingerprintedRoutes, ...nonStaticRoutes];
 assert.equal(nonStaticRoutes.length, 12, 'Worker routes manifest must include 12 non-404 non-static routes.');
-assert.equal(fingerprintedRoutes.length, 32, 'Worker routes manifest must include 32 fingerprinted static routes.');
+assert.equal(fingerprintedRoutes.length, 36, 'Worker routes manifest must include 36 fingerprinted static routes.');
 for (const [path] of nonStaticRoutes) {
   assert.ok(
     !path.startsWith('/assets/') && !path.startsWith('/workbench/workbench-core') && !path.startsWith('/workbench/chunks/'),
@@ -314,7 +322,7 @@ async function assert304Variants(path, etag, expectedCacheControl, isWorkbench =
         assetsEnv
       );
       assert.equal(res.status, 304, `${method} ${path} (If-None-Match: ${ifNoneMatch}): expected 304`);
-      assertSecurityHeaders(res, `${method} ${path} 304`, { workbench: isWorkbench, billing: isBilling });
+      assertSecurityHeaders(res, `${method} ${path} 304`, { workbench: isWorkbench, billing: isBilling, route: path });
       assert.equal(res.headers.get('ETag'), etag, `${method} ${path} 304: expected matching ETag`);
       assert.equal(
         res.headers.get('Cache-Control'),
@@ -352,7 +360,7 @@ for (const [path, expectedType] of expectedRoutes) {
   const expectedCacheControl = isFingerprinted ? IMMUTABLE_CC : 'no-cache';
   const getRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'GET' }), assetsEnv);
   assert.equal(getRes.status, 200, `GET ${path}: expected 200`);
-  assertSecurityHeaders(getRes, `GET ${path}`, { workbench: isWorkbench, billing: isBilling });
+  assertSecurityHeaders(getRes, `GET ${path}`, { workbench: isWorkbench, billing: isBilling, route: path });
   assert.equal(
     getRes.headers.get('Content-Type'),
     expectedType,
@@ -562,7 +570,7 @@ for (const [path, expectedType] of expectedRoutes) {
 
   const headRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'HEAD' }), assetsEnv);
   assert.equal(headRes.status, 200, `HEAD ${path}: expected 200`);
-  assertSecurityHeaders(headRes, `HEAD ${path}`, { workbench: isWorkbench, billing: isBilling });
+  assertSecurityHeaders(headRes, `HEAD ${path}`, { workbench: isWorkbench, billing: isBilling, route: path });
   assert.equal(headRes.headers.get('Content-Type'), expectedType, `HEAD ${path}: unexpected Content-Type`);
   assert.equal(
     headRes.headers.get('Cache-Control'),
@@ -752,6 +760,12 @@ const {
 });
 
 const {
+  medianBytes: marketingMedianBytes,
+  budgetBytes: MARKETING_WEIGHT_BUDGET,
+  breakdownStr: marketingWeightBreakdownStr
+} = assertMarketingPageWeightBudget({ htmlByRoute, bodiesByRoute });
+
+const {
   totalBytes: workbenchColdLoadGzipTotal,
   budgetBytes: WORKBENCH_COLD_LOAD_GZIP_BUDGET,
   breakdownStr: workbenchColdLoadBreakdownStr
@@ -772,5 +786,5 @@ assert.equal(
 );
 
 console.log(
-  `Verified ${nonStaticRoutes.length} non-static routes, ${fingerprintedRoutes.length} fingerprinted immutable assets, ETag/304, Static Assets env.ASSETS binding, /workbench/ cold-load gzip ${workbenchColdLoadGzipTotal}B/${WORKBENCH_COLD_LOAD_GZIP_BUDGET}B (${workbenchColdLoadBreakdownStr}), ${expectedRedirects.length} path redirects (GET/HEAD), ${packagedHtmlRoutes.length}/${sitemapRoutes.length} sitemap-parity HTML routes, ${httpRedirectCount} HTTP redirects, ${wwwHttpsRedirectCount} HTTPS www redirects, ${collapsedOriginPathRedirects} single-hop origin+path redirects, ${localDevCount} local dev hosts, 404/405 responses, link hygiene, security headers, and interactive sandbox state machines.`
+  `Verified ${nonStaticRoutes.length} non-static routes, ${fingerprintedRoutes.length} fingerprinted immutable assets, ETag/304, Static Assets env.ASSETS binding, marketing median ${(marketingMedianBytes / 1024).toFixed(1)}KiB/${(MARKETING_WEIGHT_BUDGET / 1024).toFixed(0)}KiB (${marketingWeightBreakdownStr}), /workbench/ cold-load gzip ${workbenchColdLoadGzipTotal}B/${WORKBENCH_COLD_LOAD_GZIP_BUDGET}B (${workbenchColdLoadBreakdownStr}), ${expectedRedirects.length} path redirects (GET/HEAD), ${packagedHtmlRoutes.length}/${sitemapRoutes.length} sitemap-parity HTML routes, ${httpRedirectCount} HTTP redirects, ${wwwHttpsRedirectCount} HTTPS www redirects, ${collapsedOriginPathRedirects} single-hop origin+path redirects, ${localDevCount} local dev hosts, 404/405 responses, link hygiene, security headers, and interactive sandbox state machines.`
 );

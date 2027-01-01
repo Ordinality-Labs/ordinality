@@ -312,15 +312,4 @@ if(wbStatus){wbStatus.textContent=activeWbCat==='all'
 }
 for(const btn of wbCatBtns){btn.addEventListener('click',()=>{activeWbCat=btn.dataset.wbCat||'all';applyWbViewsFilter();});}
 }
-for(const probeBtn of document.querySelectorAll('.capability-probe[data-probe-cmd]')){const cmdId=probeBtn.dataset.probeCmd;const panelId=probeBtn.getAttribute('aria-controls');const panel=panelId?byId(panelId):null;if(!panel)continue;const statusEl=panel.querySelector('[data-probe-status]');const textPre=panel.querySelector('[data-probe-text]');const jsonPre=panel.querySelector('[data-probe-json]');const liveEl=panel.querySelector('.probe-live');const formatBtns=[...panel.querySelectorAll('[data-format]')];const cmdText=(probeBtn.dataset.probeCli||panel.querySelector('.probe-cmd')?.textContent||cmdId||'').trim();let activeFormat=resolveDefaultFormat(probeBtn,cmdText);let open=false;for(const btn of formatBtns){btn.setAttribute('aria-pressed',String(btn.dataset.format===activeFormat));}
-function renderProbe(){const fx=getCliFixtures()[cmdId];if(!fx)return;if(statusEl){statusEl.textContent=fx.status;statusEl.classList.add('is-ok');}
-if(textPre){textPre.textContent=fx.diff;textPre.hidden=activeFormat!=='text';}
-if(jsonPre){jsonPre.textContent=fx.json!=null
-?JSON.stringify(fx.json,null,2)
-:(fx.jsonNotice||'Plain-text output only.');jsonPre.hidden=activeFormat!=='json';}
-for(const btn of formatBtns){btn.setAttribute('aria-pressed',String(btn.dataset.format===activeFormat));}
-if(liveEl){liveEl.classList.remove('is-error');liveEl.textContent=`Loaded ${activeFormat.toUpperCase()} output for ${cmdText}.`;}
-}
-probeBtn.addEventListener('click',()=>{open=!open;panel.hidden=!open;probeBtn.setAttribute('aria-expanded',String(open));probeBtn.setAttribute('aria-pressed',String(open));probeBtn.textContent=open?'Hide probe':'Try probe';if(open)renderProbe();});for(const btn of formatBtns){btn.addEventListener('click',()=>{activeFormat=btn.dataset.format||'text';renderProbe();});}
-}
   </script></body></html>
