@@ -139,22 +139,33 @@ def _resolve_existing_worker_bundle(site_dir: Path) -> tuple[Path | None, list[s
     return worker_path, []
 
 
-def _extract_worker_manifest_keys(worker_source: str) -> tuple[set[str], list[str]]:
-    manifest_marker = "\nconst manifest="
-    start_idx = worker_source.find(manifest_marker)
-    if start_idx == -1:
-        return set(), ["site/dist/worker.mjs: missing `const manifest=` declaration"]
-    start_idx += len(manifest_marker)
-    end_idx = worker_source.find(";\nexport ", start_idx)
-    if end_idx == -1:
-        return set(), ["site/dist/worker.mjs: unterminated `const manifest=` declaration"]
+def _extract_worker_manifest_keys(worker_path: Path) -> tuple[set[str], list[str]]:
+    probe = (
+        "import { pathToFileURL } from 'node:url';\n"
+        "const mod = await import(pathToFileURL(process.argv[1]).href);\n"
+        "if (!mod.manifest || typeof mod.manifest !== 'object' || Array.isArray(mod.manifest)) {\n"
+        "  console.error('site/dist/worker.mjs: missing exported manifest object');\n"
+        "  process.exit(1);\n"
+        "}\n"
+        "console.log(JSON.stringify(Object.keys(mod.manifest)));\n"
+    )
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", probe, str(worker_path)],
+        cwd=str(worker_path.parent.parent.parent),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        return set(), [detail or "site/dist/worker.mjs: failed to load exported manifest"]
     try:
-        manifest = json.loads(worker_source[start_idx:end_idx])
+        keys = json.loads(proc.stdout)
     except json.JSONDecodeError as exc:
-        return set(), [f"site/dist/worker.mjs: invalid manifest JSON ({exc})"]
-    if not isinstance(manifest, dict):
-        return set(), ["site/dist/worker.mjs: manifest must be a JSON object"]
-    return {str(key) for key in manifest}, []
+        return set(), [f"site/dist/worker.mjs: invalid manifest keys JSON ({exc})"]
+    if not isinstance(keys, list):
+        return set(), ["site/dist/worker.mjs: manifest keys must be a JSON array"]
+    return {str(key) for key in keys}, []
 
 
 def _build_worker_bundle(site_dir: Path) -> tuple[Path | None, str, list[str]]:

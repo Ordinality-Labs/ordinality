@@ -69,49 +69,54 @@ def _route_to_public_path(route: str) -> Path:
     return PUBLIC_DIR / normalized
 
 
-def _load_security_headers() -> dict[str, str]:
+def _load_security_headers() -> dict[str, object]:
+    probe = (
+        "import { pathToFileURL } from 'node:url'; "
+        "const { SECURITY_HEADERS, createCspResolver } = await import(pathToFileURL(process.argv[1]).href); "
+        "const worker = await import(pathToFileURL(process.argv[2]).href); "
+        "const resolveCsp = createCspResolver(worker.cspHashes || {}, worker.billingOrigin || ''); "
+        "const routeCsps = Object.fromEntries(Object.keys(worker.cspHashes?.routeStyleHashes || {}).map(p => [p, resolveCsp(p)])); "
+        "console.log(JSON.stringify({ ...SECURITY_HEADERS, defaultCsp: resolveCsp('/'), billingCsp: resolveCsp('/pricing/'), workbenchCsp: resolveCsp('/workbench/'), routeCsps }));"
+    )
     proc = subprocess.run(
-        [
-            "node",
-            "--input-type=module",
-            "-e",
-            "import { pathToFileURL } from 'node:url'; "
-            "const { SECURITY_HEADERS } = await import(pathToFileURL(process.argv[1]).href); "
-            "console.log(JSON.stringify(SECURITY_HEADERS));",
-            str(HANDLER_SCRIPT),
-        ],
-        cwd=str(REPO_ROOT),
-        check=True,
-        capture_output=True,
-        text=True,
+        ["node", "--input-type=module", "-e", probe, str(HANDLER_SCRIPT), str(WORKER_BUNDLE)],
+        cwd=str(REPO_ROOT), check=True, capture_output=True, text=True,
     )
     return json.loads(proc.stdout)
 
 
+def _csp_for_path(sec: dict[str, object], path: str) -> str:
+    clean = path.split("?", 1)[0]
+    if clean == "/workbench" or clean.startswith("/workbench/"):
+        return str(sec["workbenchCsp"])
+    if clean == "/pricing" or clean.startswith("/pricing/") or clean == "/portal" or clean.startswith("/portal/"):
+        return str(sec["billingCsp"])
+    route_csps = sec.get("routeCsps")
+    return str(route_csps[clean]) if isinstance(route_csps, dict) and clean in route_csps else str(sec["defaultCsp"])
+
+
 def _load_worker_assets() -> tuple[dict[str, _AssetEntry], dict[str, str]]:
     subprocess.run(["node", str(BUILD_SCRIPT)], cwd=str(REPO_ROOT), check=True, capture_output=True)
-    source = WORKER_BUNDLE.read_text(encoding="utf-8")
-    marker = "\nconst manifest="
-    start = source.index(marker) + len(marker)
-    end = source.index(";\nexport ", start)
-    raw_manifest: dict[str, list[object]] = json.loads(source[start:end])
+    probe = (
+        "import { pathToFileURL } from 'node:url'; "
+        "const mod = await import(pathToFileURL(process.argv[1]).href); "
+        "console.log(JSON.stringify({ manifest: mod.manifest, assetRedirects: mod.assetRedirects }));"
+    )
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", probe, str(WORKER_BUNDLE)],
+        cwd=str(REPO_ROOT), check=True, capture_output=True, text=True,
+    )
+    exported = json.loads(proc.stdout)
     assets: dict[str, _AssetEntry] = {}
-    for route, entry in raw_manifest.items():
-        mime = str(entry[0])
+    for route, entry in exported["manifest"].items():
         digest = str(entry[2]) if len(entry) > 2 else ""
         immutable = bool(entry[3]) if len(entry) > 3 else False
         cache_control = NOT_FOUND_CC if route == "/404.html" else (IMMUTABLE_CC if immutable else REVALIDATED_CC)
         assets[route] = _AssetEntry(
-            mime=mime,
-            body=_route_to_public_path(route).read_bytes(),
-            etag=f'"{digest}"' if digest else "",
-            cache_control=cache_control,
+            mime=str(entry[0]), body=_route_to_public_path(route).read_bytes(),
+            etag=f'"{digest}"' if digest else "", cache_control=cache_control,
         )
-    redir_marker = "\nexport const assetRedirects="
-    redir_start = source.index(redir_marker) + len(redir_marker)
-    redir_end = source.index(";\nexport default ", redir_start)
-    asset_redirects: dict[str, str] = json.loads(source[redir_start:redir_end])
-    return assets, asset_redirects
+    return assets, exported["assetRedirects"]
 
 
 class _LocalWorkerServer:
@@ -127,9 +132,7 @@ class _LocalWorkerServer:
         self.assets = assets
         self.overrides = overrides or {}
         self.redirects = {**REDIRECTS, **(asset_redirects or {})}
-        sec = security_headers or _load_security_headers()
-        self.x_content_type_options = sec["xContentTypeOptions"]
-        self.referrer_policy = sec["referrerPolicy"]
+        self.security_headers = security_headers or _load_security_headers()
         self.request_counts: dict[str, int] = {}
         self._lock = threading.Lock()
         server_ref = self
@@ -137,6 +140,14 @@ class _LocalWorkerServer:
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, format: str, *args: object) -> None:  # noqa: A002
                 return
+
+            def _send_security_headers(self, path: str) -> None:
+                sec = server_ref.security_headers
+                self.send_header("Content-Security-Policy", _csp_for_path(sec, path))
+                self.send_header("Permissions-Policy", str(sec["permissionsPolicy"]))
+                self.send_header("X-Frame-Options", str(sec["xFrameOptions"]))
+                self.send_header("X-Content-Type-Options", str(sec["xContentTypeOptions"]))
+                self.send_header("Referrer-Policy", str(sec["referrerPolicy"]))
 
             def do_GET(self) -> None:  # noqa: N802
                 path = self.path.split("?", 1)[0]
@@ -173,8 +184,7 @@ class _LocalWorkerServer:
                     self.send_response(308)
                     self.send_header("Location", redirect_target)
                     self.send_header("Cache-Control", REDIRECT_CC)
-                    self.send_header("X-Content-Type-Options", server_ref.x_content_type_options)
-                    self.send_header("Referrer-Policy", server_ref.referrer_policy)
+                    self._send_security_headers(path)
                     self.end_headers()
                     return
 
@@ -184,16 +194,14 @@ class _LocalWorkerServer:
                         self.send_response(304)
                         self.send_header("ETag", asset.etag)
                         self.send_header("Cache-Control", asset.cache_control)
-                        self.send_header("X-Content-Type-Options", server_ref.x_content_type_options)
-                        self.send_header("Referrer-Policy", server_ref.referrer_policy)
+                        self._send_security_headers(path)
                         self.end_headers()
                         return
                     self.send_response(200)
                     self.send_header("Content-Type", asset.mime)
                     self.send_header("ETag", asset.etag)
                     self.send_header("Cache-Control", asset.cache_control)
-                    self.send_header("X-Content-Type-Options", server_ref.x_content_type_options)
-                    self.send_header("Referrer-Policy", server_ref.referrer_policy)
+                    self._send_security_headers(path)
                     self.end_headers()
                     self.wfile.write(asset.body)
                     return
@@ -203,8 +211,7 @@ class _LocalWorkerServer:
                 self.send_header("Content-Type", not_found.mime)
                 self.send_header("Cache-Control", NOT_FOUND_CC)
                 self.send_header("X-Robots-Tag", "noindex")
-                self.send_header("X-Content-Type-Options", server_ref.x_content_type_options)
-                self.send_header("Referrer-Policy", server_ref.referrer_policy)
+                self._send_security_headers(path)
                 self.end_headers()
                 self.wfile.write(not_found.body)
 
@@ -228,10 +235,13 @@ class LiveParityTests(unittest.TestCase):
         cls.assets, cls.asset_redirects = _load_worker_assets()
         cls.security_headers = _load_security_headers()
 
-    def _default_security_headers(self) -> dict[str, str]:
+    def _default_security_headers(self, path: str = "/") -> dict[str, str]:
         return {
-            "X-Content-Type-Options": self.security_headers["xContentTypeOptions"],
-            "Referrer-Policy": self.security_headers["referrerPolicy"],
+            "Content-Security-Policy": _csp_for_path(self.security_headers, path),
+            "Permissions-Policy": str(self.security_headers["permissionsPolicy"]),
+            "X-Frame-Options": str(self.security_headers["xFrameOptions"]),
+            "X-Content-Type-Options": str(self.security_headers["xContentTypeOptions"]),
+            "Referrer-Policy": str(self.security_headers["referrerPolicy"]),
         }
 
     def _run_parity(
@@ -367,8 +377,8 @@ class LiveParityTests(unittest.TestCase):
         self.assertFalse(report["headersOk"])
         route_failures = [f for f in report["failures"] if f["kind"] == "route" and f["path"] == "/docs/"]
         self.assertEqual(len(route_failures), 1, report["failures"])
-        self.assertIn("X-Content-Type-Options", route_failures[0]["detail"])
-        self.assertIn("Referrer-Policy", route_failures[0]["detail"])
+        for header in ("Content-Security-Policy", "Permissions-Policy", "X-Frame-Options", "X-Content-Type-Options", "Referrer-Policy"):
+            self.assertIn(header, route_failures[0]["detail"])
 
     def test_wrong_cache_control_fails_for_immutable_and_revalidated_routes(self) -> None:
         immutable_route = next(route for route, asset in self.assets.items() if asset.cache_control == IMMUTABLE_CC)
@@ -381,7 +391,7 @@ class LiveParityTests(unittest.TestCase):
                     "Content-Type": immutable_asset.mime,
                     "ETag": immutable_asset.etag,
                     "Cache-Control": REVALIDATED_CC,
-                    **self._default_security_headers(),
+                    **self._default_security_headers(immutable_route),
                 },
                 immutable_asset.body,
             ),
@@ -391,7 +401,7 @@ class LiveParityTests(unittest.TestCase):
                     "Content-Type": revalidated_asset.mime,
                     "ETag": revalidated_asset.etag,
                     "Cache-Control": "public, max-age=60",
-                    **self._default_security_headers(),
+                    **self._default_security_headers("/try/"),
                 },
                 revalidated_asset.body,
             ),
@@ -419,7 +429,7 @@ class LiveParityTests(unittest.TestCase):
                     "Content-Type": asset.mime,
                     "ETag": asset.etag,
                     "Cache-Control": asset.cache_control,
-                    **self._default_security_headers(),
+                    **self._default_security_headers("/how-it-works/"),
                 },
                 asset.body,
             )
@@ -445,7 +455,7 @@ class LiveParityTests(unittest.TestCase):
                 {
                     "Content-Type": not_found.mime,
                     "Cache-Control": "no-cache",
-                    **self._default_security_headers(),
+                    **self._default_security_headers("/__live-parity-nonexistent-route__"),
                 },
                 not_found.body,
             ),
@@ -469,7 +479,7 @@ class LiveParityTests(unittest.TestCase):
                 {
                     "Location": "/workbench/",
                     "Cache-Control": REDIRECT_CC,
-                    **self._default_security_headers(),
+                    **self._default_security_headers("/workbench/Home.html"),
                 },
                 b"",
             ),
@@ -478,7 +488,7 @@ class LiveParityTests(unittest.TestCase):
                 {
                     "Location": "/docs/",
                     "Cache-Control": "no-cache",
-                    **self._default_security_headers(),
+                    **self._default_security_headers("/docs"),
                 },
                 b"",
             ),
@@ -592,6 +602,9 @@ class LiveParityTests(unittest.TestCase):
             "needs.scheduled-parity.result",
         ):
             self.assertIn(expected, text, f"missing {expected!r} in site-deploy.yml")
+        # Ensure scheduled-parity also runs live-site drift auditing.
+        sched_block = text.split("scheduled-parity:", 1)[1].split("deploy-alert:", 1)[0]
+        self.assertIn("python3 site/site_audit.py --check-live", sched_block)
         # Ensure no raw 32-hex Cloudflare account or zone IDs appear in the workflow.
         self.assertIsNone(
             re.search(r"(?:account_id|zone_id)\s*[:=]\s*['\"]?[0-9a-f]{32}", text, re.IGNORECASE)
