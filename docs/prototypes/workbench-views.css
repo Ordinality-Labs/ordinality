@@ -674,7 +674,6 @@
 #view-action-log .diff-line {
   display: flex;
   padding: 0 var(--space-2-5);
-  min-width: max-content;
 }
 
 #view-action-log .diff-line-ctx {
@@ -704,7 +703,10 @@
 }
 
 #view-action-log .diff-code {
-  white-space: pre;
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 #view-action-log .checklist-card {
