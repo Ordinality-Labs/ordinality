@@ -280,7 +280,7 @@ class LiveParityTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
             report = json.loads(proc.stdout)
             self.assertTrue(report["passed"])
-            self.assertEqual(report["totalRoutes"], 50)
+            self.assertEqual(report["totalRoutes"], 57)
             self.assertEqual(report["totalRoutes"], len(self.assets) - 1)
             self.assertEqual(report["matchedRoutes"], report["totalRoutes"])
             self.assertEqual(report["conditionalTotal"], report["totalRoutes"])
@@ -288,8 +288,8 @@ class LiveParityTests(unittest.TestCase):
             self.assertEqual(report["sitemapUrls"], 8)
             self.assertEqual(report["expectedSitemapUrls"], 8)
             self.assertTrue(report["sitemapOk"])
-            self.assertEqual(report["redirectsTotal"], 34)
-            self.assertEqual(report["redirectsPassed"], 34)
+            self.assertEqual(report["redirectsTotal"], 41)
+            self.assertEqual(report["redirectsPassed"], 41)
             self.assertEqual(report["originRedirectsTotal"], 0)
             self.assertTrue(report["headersOk"])
             self.assertTrue(report["notFoundPassed"])
@@ -297,7 +297,7 @@ class LiveParityTests(unittest.TestCase):
             self.assertIn("Live Site Route Parity (PASS)", summary)
             self.assertIn(f"{report['totalRoutes']}/{report['totalRoutes']}", summary)
             self.assertIn("Conditional 304 probes", summary)
-            self.assertIn("34/34", summary)
+            self.assertIn("41/41", summary)
             self.assertIn("Security & cache headers", summary)
 
     def test_mismatched_route_hash_fails_and_writes_step_summary(self) -> None:

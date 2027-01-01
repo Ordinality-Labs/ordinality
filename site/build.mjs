@@ -12,9 +12,7 @@ import {
 import { buildLlmsFullTxt, buildLlmsTxt } from './build_llms.mjs';
 import { writeStandalonePrototypes } from './build_standalone.mjs';
 import {
-  packageWorkbenchIndex,
-  prerenderInitialWorkingCopy,
-  splitCliEnvelope,
+  bundleWorkbench,
   workbenchCoreCssFiles,
   workbenchCoreJsFiles,
   workbenchLazyChunks,
@@ -22,6 +20,7 @@ import {
 } from './build_workbench.mjs';
 import { applyBillingPlaceholders, resolveBillingConfig } from './build_billing.mjs';
 import { minifyCss, minifyHtml, minifyJs } from './minify.mjs';
+import { loadSocialCards } from './social_cards.mjs';
 
 const file = name => new URL(name, import.meta.url);
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
@@ -41,41 +40,46 @@ const navItems = [
   ['/status/', 'Status'],
   ['/workbench/', 'Workbench']
 ];
+const {
+  cards: socialCards,
+  byRoute: socialCardsByRoute,
+  getSocialCard
+} = loadSocialCards(import.meta.url);
 const pages = [
   ['/', 'home', "Ordinality | Verifiable VCS for humans and coding agents",
     "See what you and your coding agent changed, undo a single task cleanly, and share a signed verifiable record of the work with any reviewer.",
     'website',
-    "Ordinality social card: verifiable version control for humans and coding agents.",
+    getSocialCard('/').alt,
     true],
   ['/how-it-works/', 'workflow', "How Ordinality works | From snapshot to signed history",
     "Follow a dashboard update through signed saves, an agent run and a selective undo. See how a reviewer checks a change from a single file.",
     'article',
-    "How Ordinality works: trace signed snapshots, coding agent runs, selective undo, and proof verification.",
+    getSocialCard('/how-it-works/').alt,
     true],
   ['/try/', 'try', "Try Ordinality | Prebuilt binaries, installers, container",
     "Install Ordinality 0.1.0 preview on macOS, Linux, or Windows via prebuilt binaries, installer scripts, the GHCR container, or Cargo source.",
     'article',
-    "Try Ordinality 0.1.0 early developer preview on macOS, Linux, and Windows.",
+    getSocialCard('/try/').alt,
     true],
   ['/pricing/', 'pricing', "Pricing | Ordinality self-hosted licensing",
     "Compare Ordinality Community (Apache-2.0), 30-day Pilot evaluation, Team ($49/seat/mo annual), and Enterprise offline appliance licensing.",
     'article',
-    "Ordinality pricing: Community, 30-day Pilot evaluation, Team, and Enterprise offline appliance tiers.",
+    getSocialCard('/pricing/').alt,
     true],
   ['/portal/', 'portal', "License portal | Ordinality",
     "Manage Ordinality offline license.txt installation, remote HTTPS hot reload, and billing owner portal access when self-serve billing is enabled.",
     'article',
-    "Ordinality license portal: offline license.txt installation, HTTPS hot reload, and billing owner access.",
+    getSocialCard('/portal/').alt,
     true],
   ['/docs/', 'docs', "Ordinality docs | Guides, Git colocation, and proof tools",
     "Browse repository docs, built-in browser walkthrough, Git colocation and proof guides, ord-tui, editors/vscode, and draft format specs.",
     'article',
-    "Ordinality documentation covering guides, Git colocation, verifiable proofs, and developer tools.",
+    getSocialCard('/docs/').alt,
     true],
   ['/status/', 'status', "Project status | Ordinality",
     "Ordinality 0.1.0 early developer preview status for macOS, Linux, and Windows: Git colocation, ord-tui, VS Code, and draft format limits.",
     'article',
-    "Ordinality 0.1.0 project status for macOS, Linux, Windows, and draft format preview boundaries.",
+    getSocialCard('/status/').alt,
     true]
 ];
 const repoDocEntries = [
@@ -546,7 +550,9 @@ for (const [assetPath, assetCode] of marketingJsAssets) {
 }
 addStaticText('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'), assetUrls);
 addStaticBinary('/assets/ordinality-logo.png', 'image/png', readFileSync(file('ordinality-logo.png')), assetUrls);
-addStaticBinary('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')), assetUrls);
+for (const card of socialCards) {
+  addStaticBinary(card.assetPath, 'image/jpeg', readFileSync(file(card.file)), assetUrls);
+}
 
 function rewriteAssetRefs(html) {
   let out = html;
@@ -591,6 +597,7 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '', 
   const escapedDescription = escapeHtmlAttr(description);
   const escapedOgType = escapeHtmlAttr(ogType);
   const escapedOgImageAlt = escapeHtmlAttr(ogImageAlt);
+  const socialImagePath = id === '404' ? '' : (socialCardsByRoute.get(path) || getSocialCard('/')).assetPath;
   const seoHead = id === '404'
     ? '<meta name="robots" content="noindex">'
     : [
@@ -601,7 +608,7 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '', 
         `<meta property="og:url" content="${origin}${path}">`,
         `<meta property="og:title" content="${escapedTitle}">`,
         `<meta property="og:description" content="${escapedDescription}">`,
-        `<meta property="og:image" content="${origin}/assets/social.jpg">`,
+        `<meta property="og:image" content="${origin}${socialImagePath}">`,
         '<meta property="og:image:type" content="image/jpeg">',
         '<meta property="og:image:width" content="1200">',
         '<meta property="og:image:height" content="630">',
@@ -609,7 +616,7 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '', 
         '<meta name="twitter:card" content="summary_large_image">',
         `<meta name="twitter:title" content="${escapedTitle}">`,
         `<meta name="twitter:description" content="${escapedDescription}">`,
-        `<meta name="twitter:image" content="${origin}/assets/social.jpg">`,
+        `<meta name="twitter:image" content="${origin}${socialImagePath}">`,
         `<meta name="twitter:image:alt" content="${escapedOgImageAlt}">`
       ].join('\n  ');
   let mainHtml = applyBillingPlaceholders(
@@ -674,72 +681,25 @@ const protoDir = new URL('../docs/prototypes/', import.meta.url);
 const readProto = name => readFileSync(new URL(name, protoDir), 'utf8');
 
 if (existsSync(new URL('index.html', protoDir))) {
-  const coreCssRaw = [
-    ...workbenchCoreCssFiles.map(name =>
-      readProto(name).replaceAll('@import "./tokens.css";', '').replaceAll('@import "./control-states.css";', '')
-    ),
-    read('workbench-masthead.css')
-  ].join('\n');
-  const coreCssInline = minifyCss(coreCssRaw);
-  cspHashes.workbenchStyleHash = `'sha256-${createHash('sha256').update(coreCssInline).digest('base64')}'`;
-
-  const styleUrlMap = {};
-  for (const [styleName, files] of Object.entries(workbenchLazyCssChunks)) {
-    const styleRaw = files
-      .map(name => readProto(name).replaceAll('@import "./tokens.css";', '').replaceAll('@import "./control-states.css";', ''))
-      .join('\n');
-    styleUrlMap[styleName] = addStaticText(
-      `/workbench/chunks/${styleName}.css`,
-      'text/css',
-      styleRaw,
-      workbenchAssetUrls
-    );
-  }
-
-  const { coreJs: cliEnvelopeCoreJs, buildersJs: cliEnvelopeBuildersJs } = splitCliEnvelope(
-    readProto('cli-envelope.js')
-  );
-
-  const chunkUrlMap = {};
-  for (const [chunkName, files] of Object.entries(workbenchLazyChunks)) {
-    const prefix = chunkName === 'command-router' ? `${cliEnvelopeBuildersJs}\n;\n` : '';
-    const chunkRaw = prefix + files.map(name => `${readProto(name)}\n;`).join('\n');
-    chunkUrlMap[chunkName] = addStaticText(
-      `/workbench/chunks/${chunkName}.js`,
-      'text/javascript',
-      minifyJs(chunkRaw, `chunks/${chunkName}.js`),
-      workbenchAssetUrls
-    );
-  }
-
-  const chunkLoaderSnippet = `(function(global){'use strict';var CHUNKS=${JSON.stringify(chunkUrlMap)};var STYLES=${JSON.stringify(styleUrlMap)};var inflight=Object.create(null);var loaded=Object.create(null);var styleInflight=Object.create(null);var styleLoaded=Object.create(null);function loadChunk(name){if(loaded[name])return Promise.resolve();if(inflight[name])return inflight[name];var url=CHUNKS[name];if(!url)return Promise.resolve();inflight[name]=new Promise(function(resolve,reject){var s=document.createElement('script');s.src=url;s.async=false;s.onload=function(){loaded[name]=true;resolve();};s.onerror=function(){delete inflight[name];reject(new Error('Failed to load workbench chunk: '+name));};document.head.appendChild(s);});return inflight[name];}function loadStyle(name){if(styleLoaded[name])return Promise.resolve();if(styleInflight[name])return styleInflight[name];var url=STYLES[name];if(!url)return Promise.resolve();styleInflight[name]=new Promise(function(resolve,reject){var l=document.createElement('link');l.rel='stylesheet';l.href=url;l.onload=function(){styleLoaded[name]=true;resolve();};l.onerror=function(){delete styleInflight[name];reject(new Error('Failed to load workbench style: '+name));};document.head.appendChild(l);});return styleInflight[name];}global.OrdWorkbenchLoader={chunks:CHUNKS,styles:STYLES,loadChunk:loadChunk,loadStyle:loadStyle,isLoaded:function(name){return Boolean(loaded[name]);},isStyleLoaded:function(name){return Boolean(styleLoaded[name]);}};})(window);\n`;
-
-  const coreJsRaw =
-    chunkLoaderSnippet +
-    `${cliEnvelopeCoreJs}\n;\n` +
-    workbenchCoreJsFiles.map(name => `${readProto(name)}\n;`).join('\n');
-  const coreJsUrl = addStaticText(
-    '/workbench/workbench-core.js',
-    'text/javascript',
-    minifyJs(coreJsRaw, 'workbench-core.js'),
-    workbenchAssetUrls
-  );
-
-  const rawIndexHtml = readProto('index.html');
-  const ssrInit = prerenderInitialWorkingCopy({ readProto, escapeHtmlAttr, escapeHtmlText });
-  addText('/workbench/', 'text/html', packageWorkbenchIndex({
-    rawHtml: rawIndexHtml,
-    coreCssInline,
-    coreJsUrl,
-    ssrInit,
+  bundleWorkbench({
+    readProto,
+    read,
+    createHash,
+    addStaticText,
+    addText,
+    workbenchAssetUrls,
+    cspHashes,
     origin,
+    workbenchSocialCard: getSocialCard('/workbench/'),
     renderMasthead,
     buildWorkbenchJsonLd,
     escapeHtmlAttr,
     escapeHtmlText,
     rewriteAssetRefs,
+    minifyCss,
+    minifyJs,
     minifyHtml
-  }));
+  });
 }
 
 const workbenchSourcePaths = [
