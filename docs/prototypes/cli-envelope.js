@@ -11,10 +11,14 @@
   var SCHEMA = 'ordinality.cli.v1';
   var MIB_BYTES = 1024 * 1024;
 
+  // Mirrors `crates/pqvcs-cli/src/cli/metadata.rs` (`supports_json`).
   var UNSUPPORTED_JSON_COMMANDS = {
-    'file show': true, completions: true, agent: true, 'git lfs': true, 'git submodule': true,
-    'proof protect': true, 'split -p': true, 'split --patch': true, 'hosted enroll': true,
-    'hosted unenroll': true, 'hosted trust-publisher': true, 'hosted disable-sync': true, 'hosted enable-sync': true
+    completions: true,
+    agent: true,
+    'git lfs': true,
+    'git submodule': true,
+    'split -p': true,
+    'split --patch': true
   };
 
   var HOSTED_INNER_SCHEMAS = {
@@ -38,8 +42,7 @@
     var cmd = normalizeCommand(command);
     if (!cmd) return false;
     if (UNSUPPORTED_JSON_COMMANDS[cmd]) return false;
-    if (cmd.indexOf('key ') === 0 && cmd !== 'key list') return false;
-    if (cmd === 'key') return false;
+    if (/^split\b/.test(cmd) && /(?:^|\s)(?:-p|--patch)(?=\s|$)/.test(cmd)) return false;
     return true;
   }
 

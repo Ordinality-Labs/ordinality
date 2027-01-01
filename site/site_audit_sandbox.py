@@ -344,7 +344,12 @@ _ORD_REF_TOKEN_RE = re.compile(r"refs/ord/[^\s'\",)\]]+")
 _LONG_FLAG_RE = re.compile(r"(?<![A-Za-z0-9_-])--[a-z][a-z0-9-]*\b")
 
 
-def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]:
+def audit_cli_sandbox_parity(
+    site_dir: Path,
+    repo_root: Path = REPO_ROOT,
+    *,
+    strict: bool = False,
+) -> list[str]:
     """Validate site/try.html and generated /try/ fixtures against Rust CLI source files."""
     errors: list[str] = []
     try_path = site_dir / "try.html"
@@ -700,9 +705,15 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
 
     # 10 & 11. Validate fixture `data` keys against Rust CLI `--json` emitters
     # and proof refusal codes in site/site.js against RefusalCode::as_str.
+    button_examples = {cmd: meta.get("example", "") for cmd, meta in try_parser.buttons.items()}
     errors.extend(
         audit_fixture_fields_and_refusal_codes(
-            repo_root, site_js_path, fixtures, _extract_rust_brace_block
+            repo_root,
+            site_js_path,
+            fixtures,
+            _extract_rust_brace_block,
+            button_examples=button_examples,
+            strict=strict,
         )
     )
 

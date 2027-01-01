@@ -491,12 +491,22 @@ def extract_imperative_handler_flags(text: str) -> list[tuple[int, str, str]]:
     return hits
 
 
+def _is_warranted_proof_target(positionals: list[str], *, warranted: bool = False) -> bool:
+    if warranted:
+        return True
+    return any(
+        re.search(r"(?:warrant|agent|\.acw\b)", pos, re.IGNORECASE)
+        for pos in positionals
+    )
+
+
 def validate_ord_command(
     command: str,
     global_flags: dict[str, bool],
     commands: dict[str, CommandSpec],
     json_contract: JsonContract | None = None,
     reject_hidden: bool = True,
+    warranted: bool = False,
 ) -> str | None:
     """Validate a single `ord ...` invocation against the parsed CLI schema and runtime rules."""
     if re.match(r"^ord\s+resolve\b", command) and re.search(r"\s+#\s*(?:combined\s+)?hunk\b", command):
@@ -635,6 +645,15 @@ def validate_ord_command(
             return (
                 f"runtime constraint: `ord proof verify` requires `--trust-anchors <PATH>` or `--repo <PATH>` in `{command}`"
             )
+        if _is_warranted_proof_target(positionals, warranted=warranted) and "--evaluation-time" not in seen_flags:
+            return (
+                f"runtime constraint: warranted `ord proof verify` requires `--evaluation-time <UNIX_SECONDS>` in `{command}`"
+            )
+    elif path_tuple == ("proof", "create"):
+        if warranted and "--warrant" not in seen_flags:
+            return (
+                f"runtime constraint: warranted `ord proof create` requires `--warrant <PATH>` in `{command}`"
+            )
     elif path_tuple == ("undo",):
         if "--run" in seen_flags and "--json" in seen_flags and "--dry-run" not in seen_flags and "-n" not in seen_flags:
             if "--yes" not in seen_flags and "-y" not in seen_flags:
@@ -673,6 +692,7 @@ def audit_directory(
     cli_rs: Path | None = None,
     commands_dir: Path | Sequence[Path] | None = None,
     rel_prefix: str = "",
+    strict: bool = False,
 ) -> dict[str, object]:
     """Run full static CLI, handler-flag, JSON-envelope, and wire-limit verification on a directory."""
     resolved_cli_rs = cli_rs if cli_rs is not None else repo_root / "crates" / "pqvcs-cli" / "src" / "cli.rs"
@@ -719,7 +739,9 @@ def audit_directory(
                         }
                     )
 
-    json_report = audit_json_and_wire_contracts(target_dir, files, json_contract, rel_prefix=rel_prefix)
+    json_report = audit_json_and_wire_contracts(
+        target_dir, files, json_contract, rel_prefix=rel_prefix, strict=strict
+    )
     all_errors: list[dict[str, object]] = cli_errors + handler_errors + list(json_report["errors"])  # type: ignore[arg-type]
 
     return {
@@ -743,13 +765,16 @@ def audit_cli_and_json_contract(
     site_dir: Path = SITE_DIR,
     prototype_dir: Path = PROTOTYPE_DIR,
     repo_root: Path = REPO_ROOT,
+    strict: bool = False,
 ) -> dict[str, object]:
     """Run unified static CLI and JSON contract audit over `site/`, `docs/prototypes/`, or both."""
     targets: dict[str, dict[str, object]] = {}
     if scope in ("all", "site"):
-        targets["site"] = audit_directory(site_dir, repo_root=repo_root, rel_prefix="site/")
+        targets["site"] = audit_directory(site_dir, repo_root=repo_root, rel_prefix="site/", strict=strict)
     if scope in ("all", "prototypes"):
-        targets["prototypes"] = audit_directory(prototype_dir, repo_root=repo_root, rel_prefix="docs/prototypes/")
+        targets["prototypes"] = audit_directory(
+            prototype_dir, repo_root=repo_root, rel_prefix="docs/prototypes/", strict=strict
+        )
 
     all_errors = [err for rep in targets.values() for err in rep["errors"]]  # type: ignore[union-attr]
     return {
@@ -767,6 +792,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--site-dir", type=Path, default=SITE_DIR)
     parser.add_argument("--prototype-dir", type=Path, default=PROTOTYPE_DIR)
     parser.add_argument("--repo-root", type=Path, default=REPO_ROOT)
+    parser.add_argument("--strict", action="store_true", help="Fail on known rollout drift items as well.")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON report.")
     args = parser.parse_args(argv)
 
@@ -775,6 +801,7 @@ def main(argv: list[str] | None = None) -> int:
         site_dir=args.site_dir,
         prototype_dir=args.prototype_dir,
         repo_root=args.repo_root,
+        strict=args.strict,
     )
     if args.json:
         print(json.dumps(report, indent=2))

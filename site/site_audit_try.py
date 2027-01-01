@@ -47,12 +47,84 @@ _HTML_VOID_ELEMENTS = frozenset(
 )
 
 _PROTO_CLI_AUDIT_CACHE: dict[Path, Any] = {}
+_CLI_CONTRACT_JSON_CACHE: dict[Path, Any] = {}
 _TRY_INIT_PLACEHOLDERS = {
     "cmd-status-pill": "{{try_init_status}}",
     "cmd-diff-output": "{{try_init_diff}}",
     "cmd-json-pill": "{{try_init_json_pill}}",
     "cmd-json-output": "{{try_init_json}}",
 }
+
+
+def _load_cli_contract_json(repo_root: Path = REPO_ROOT) -> Any:
+    resolved = repo_root.resolve()
+    cached = _CLI_CONTRACT_JSON_CACHE.get(resolved)
+    if cached is not None:
+        return cached
+    module_path = resolved / "scripts" / "cli_contract_json.py"
+    if not module_path.is_file():
+        module_path = REPO_ROOT / "scripts" / "cli_contract_json.py"
+    spec = importlib.util.spec_from_file_location("_ord_cli_contract_json", module_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"unable to load cli_contract_json from {module_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    _CLI_CONTRACT_JSON_CACHE[resolved] = module
+    return module
+
+
+def _parse_ord_example_cmd_and_flags(example: str) -> tuple[tuple[str, ...], set[str]]:
+    """Parse an `ord ...` command example into (command_path, flag_set)."""
+    try:
+        tokens = shlex.split(example)
+    except ValueError:
+        tokens = example.split()
+    if tokens and tokens[0] == "ord":
+        tokens = tokens[1:]
+    cmd_parts: list[str] = []
+    flags: set[str] = set()
+    seen_flag_after_cmd = False
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "--":
+            break
+        if tok.startswith("-"):
+            flags.add(tok.split("=", 1)[0])
+            if cmd_parts:
+                seen_flag_after_cmd = True
+        elif not seen_flag_after_cmd and (
+            not cmd_parts
+            or (
+                len(cmd_parts) == 1
+                and cmd_parts[0]
+                in (
+                    "agent",
+                    "proof",
+                    "git",
+                    "config",
+                    "key",
+                    "hosted",
+                    "pr",
+                    "rehearse",
+                    "bisect",
+                    "workspace",
+                    "branch",
+                    "stash",
+                    "shelve",
+                    "tag",
+                    "file",
+                    "op",
+                    "bundle",
+                    "sparse",
+                )
+            )
+        ):
+            if not any(ch in tok for ch in ("/", ".", ":")):
+                cmd_parts.append(tok)
+        idx += 1
+    return tuple(cmd_parts), flags
 
 
 def _extract_element_text_by_id(html_text: str, element_id: str) -> str | None:
@@ -66,8 +138,14 @@ def _extract_element_text_by_id(html_text: str, element_id: str) -> str | None:
     return html_lib.unescape(re.sub(r"<[^>]+>", "", match.group("body"))).strip()
 
 
-def audit_standalone_prototypes(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]:
+def audit_standalone_prototypes(
+    site_dir: Path,
+    repo_root: Path = REPO_ROOT,
+    *,
+    strict: bool = False,
+) -> list[str]:
     errors: list[str] = []
+    effective_strict = strict or site_dir.resolve() != SITE_DIR.resolve()
     proto_dir = site_dir.parent / "docs" / "prototypes"
     if not proto_dir.is_dir():
         if site_dir.resolve() == SITE_DIR.resolve():
@@ -140,7 +218,12 @@ def audit_standalone_prototypes(site_dir: Path, repo_root: Path = REPO_ROOT) -> 
                         errors.append(f"docs/prototypes/TryIt.html: invalid JSON in #cmd-json-output: {exc}")
                     else:
                         errors.extend(
-                            _validate_cli_v1_envelope(init_payload, "docs/prototypes/TryIt.html#cmd-json-output")
+                            _validate_cli_v1_envelope(
+                                init_payload,
+                                "docs/prototypes/TryIt.html#cmd-json-output",
+                                repo_root=repo_root,
+                                strict=effective_strict,
+                            )
                         )
             elif file_name == "HowItWorks.html":
                 for required_marker in (
@@ -167,7 +250,10 @@ def audit_standalone_prototypes(site_dir: Path, repo_root: Path = REPO_ROOT) -> 
                     else:
                         errors.extend(
                             _validate_cli_v1_envelope(
-                                proof_payload, "docs/prototypes/HowItWorks.html#wf-proof-json"
+                                proof_payload,
+                                "docs/prototypes/HowItWorks.html#wf-proof-json",
+                                repo_root=repo_root,
+                                strict=effective_strict,
                             )
                         )
     return errors
@@ -264,24 +350,41 @@ class _TrySandboxParser(HTMLParser):
                 break
 
 
-def _validate_cli_v1_envelope(payload: Any, label: str) -> list[str]:
+def _validate_cli_v1_envelope(
+    payload: Any,
+    label: str,
+    *,
+    repo_root: Path = REPO_ROOT,
+    strict: bool = True,
+    check_inner: bool = True,
+) -> list[str]:
     errors: list[str] = []
     if not isinstance(payload, dict):
         return [f"{label}: JSON payload must be an object"]
+
+    ccj = _load_cli_contract_json(repo_root)
+    contract = ccj.load_json_contract(repo_root)
 
     if "schema_version" in payload:
         errors.append(f"{label}: forbidden legacy key 'schema_version' (use 'schema')")
     if "result" in payload:
         errors.append(f"{label}: forbidden legacy top-level key 'result' (use 'data' or 'error')")
 
-    if payload.get("schema") != "ordinality.cli.v1":
+    if payload.get("schema") != contract.envelope_schema:
         errors.append(
-            f"{label}: expected schema='ordinality.cli.v1', got {payload.get('schema')!r}"
+            f"{label}: expected schema={contract.envelope_schema!r}, got {payload.get('schema')!r}"
         )
 
     command = payload.get("command")
     if not isinstance(command, str) or not command.strip():
         errors.append(f"{label}: 'command' must be a non-empty string")
+        command_str = ""
+    else:
+        command_str = command.strip()
+        if not ccj.is_valid_command_tag(command_str, contract):
+            errors.append(
+                f"{label}: invalid command tag {command_str!r} (not in crates/pqvcs-cli/src/cli/command_name.rs)"
+            )
 
     ok = payload.get("ok")
     if not isinstance(ok, bool):
@@ -297,9 +400,20 @@ def _validate_cli_v1_envelope(payload: Any, label: str) -> list[str]:
     if extra:
         errors.append(f"{label}: unexpected top-level envelope key(s): {', '.join(extra)}")
 
+    is_known_wf_rollout = not strict and label == "docs/prototypes/HowItWorks.html#wf-proof-json"
+
     if ok:
+        if command_str:
+            cmd_parts = tuple(command_str.replace(".", " ").split())
+            if not ccj.command_supports_json(cmd_parts, set(), contract):
+                errors.append(
+                    f"{label}: `ord {command_str}` does not support --json (per crates/pqvcs-cli/src/cli/metadata.rs)"
+                )
         if "data" in payload and not isinstance(payload["data"], dict):
             errors.append(f"{label}: 'data' must be an object when ok is true")
+        elif "data" in payload and command_str and check_inner and not is_known_wf_rollout:
+            for _rule, msg in ccj.validate_inner_payload(command_str, True, payload["data"], contract):
+                errors.append(f"{label}: {msg}")
     else:
         err_obj = payload.get("error")
         if not isinstance(err_obj, dict):
@@ -309,6 +423,9 @@ def _validate_cli_v1_envelope(payload: Any, label: str) -> list[str]:
                 errors.append(f"{label}: error.kind must be a non-empty string")
             if not isinstance(err_obj.get("message"), str) or not err_obj["message"].strip():
                 errors.append(f"{label}: error.message must be a non-empty string")
+            if command_str and check_inner:
+                for _rule, msg in ccj.validate_inner_payload(command_str, False, err_obj, contract):
+                    errors.append(f"{label}: {msg}")
 
     return errors
 
@@ -438,7 +555,7 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
             if not isinstance(notice, str) or not notice.strip():
                 errors.append(f"{label}: json is null without non-empty 'json_text' or 'jsonNotice'")
         else:
-            errors.extend(_validate_cli_v1_envelope(payload, label))
+            errors.extend(_validate_cli_v1_envelope(payload, label, repo_root=repo_root, check_inner=False))
 
         if isinstance(fx.get("diff"), str):
             for raw_cmd in _extract_fixture_diff_commands(fx["diff"]):
@@ -643,8 +760,8 @@ def audit_proof_refusal_codes(site_dir: Path, repo_root: Path = REPO_ROOT) -> li
     return errors
 
 
-def audit_try_fixtures(site_dir: Path) -> list[str]:
-    """Verify generated /try/ CLI fixtures cover all 23 buttons and use ordinality.cli.v1."""
+def audit_try_fixtures(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]:
+    """Verify generated /try/ CLI fixtures cover all buttons and match Rust metadata.rs & schemas."""
     errors: list[str] = []
     try_html_path = site_dir / "try.html"
     fixtures_path = site_dir / "try-fixtures.generated.json"
@@ -654,7 +771,11 @@ def audit_try_fixtures(site_dir: Path) -> list[str]:
         return ["missing site/try-fixtures.generated.json"]
 
     try_html = try_html_path.read_text(encoding="utf-8")
-    button_cmds = re.findall(r'data-cmd="([^"]+)"', try_html)
+    parser = _TrySandboxParser()
+    parser.feed(try_html)
+    parser.close()
+    button_cmds = [b["cmd"] for b in parser.buttons if b["cmd"]]
+    button_examples = {b["cmd"]: b["example"] for b in parser.buttons if b["cmd"]}
     if not button_cmds:
         return ["site/try.html: no data-cmd buttons found"]
 
@@ -674,7 +795,8 @@ def audit_try_fixtures(site_dir: Path) -> list[str]:
     if extra:
         errors.append(f"site/try-fixtures.generated.json: unexpected extra keys {extra}")
 
-    non_json_cmds = {"agent", "restore", "proof-warrant", "proof-protect"}
+    ccj = _load_cli_contract_json(repo_root)
+    contract = ccj.load_json_contract(repo_root)
 
     def _has_forbidden_key(obj: Any, forbidden: str) -> bool:
         if isinstance(obj, dict):
@@ -693,18 +815,24 @@ def audit_try_fixtures(site_dir: Path) -> list[str]:
             if not isinstance(entry.get(req_field), str) or not entry[req_field].strip():
                 errors.append(f"site/try-fixtures.generated.json[{key!r}]: missing non-empty {req_field}")
         payload = entry.get("json")
-        if key in non_json_cmds:
+        cmd_path, flags = _parse_ord_example_cmd_and_flags(button_examples.get(key, ""))
+        expects_plain_text = (
+            "--help" in flags
+            or "-h" in flags
+            or not ccj.command_supports_json(cmd_path, flags, contract)
+        )
+        if expects_plain_text:
             if payload is not None:
                 errors.append(
                     f"site/try-fixtures.generated.json[{key!r}]: non-JSON command must have json: null"
                 )
             if "ok: true" in str(entry.get("json_pill", "")).lower():
                 errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: non-JSON command must not show 'ok: true' pill"
+                    f"site/try-fixtures.generated.json[{key!r}]: non-JSON/help command must not show 'ok: true' pill"
                 )
             if not isinstance(entry.get("json_text"), str) or not entry["json_text"].strip():
                 errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: non-JSON command missing json_text"
+                    f"site/try-fixtures.generated.json[{key!r}]: non-JSON/help command missing json_text"
                 )
         else:
             if not isinstance(payload, dict):
@@ -712,24 +840,17 @@ def audit_try_fixtures(site_dir: Path) -> list[str]:
                     f"site/try-fixtures.generated.json[{key!r}]: expected JSON envelope object"
                 )
                 continue
-            expected_env_keys = {"schema", "command", "ok", "data"}
-            if set(payload.keys()) != expected_env_keys:
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: expected envelope keys "
-                    f"{sorted(expected_env_keys)}, got {sorted(payload.keys())}"
+            errors.extend(
+                _validate_cli_v1_envelope(
+                    payload,
+                    f"site/try-fixtures.generated.json[{key!r}]",
+                    repo_root=repo_root,
+                    strict=True,
                 )
-            if payload.get("schema") != "ordinality.cli.v1":
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: expected schema 'ordinality.cli.v1', "
-                    f"got {payload.get('schema')!r}"
-                )
+            )
             if payload.get("ok") is not True:
                 errors.append(
                     f"site/try-fixtures.generated.json[{key!r}]: expected ok: true"
-                )
-            if not isinstance(payload.get("data"), dict):
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: expected data object"
                 )
             for forbidden in ("schema_version", "result"):
                 if _has_forbidden_key(payload, forbidden):

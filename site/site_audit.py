@@ -698,12 +698,43 @@ def audit_control_border_contrast_check(site_dir: Path) -> list[str]:
     )
 
 
+_KNOWN_ORPHANED_FIXTURES_ROLLOUT = frozenset({"cli-fixtures.json"})
+
+
+def audit_orphaned_fixtures(site_dir: Path, *, strict: bool = False) -> list[str]:
+    """Flag *fixture*.json files in site/ that are not consumed by site/build.mjs."""
+    errors: list[str] = []
+    build_mjs = site_dir / "build.mjs"
+    if not build_mjs.is_file():
+        return ["missing site/build.mjs"]
+
+    build_sources = [build_mjs] + sorted(site_dir.glob("build_*.mjs"))
+    combined_build_text = "\n".join(
+        p.read_text(encoding="utf-8", errors="ignore") for p in build_sources if p.is_file()
+    )
+    is_live_site = site_dir.resolve() == SITE_DIR.resolve()
+
+    for path in sorted(site_dir.iterdir()):
+        if not path.is_file() or path.suffix.lower() != ".json":
+            continue
+        if "fixture" not in path.name.lower():
+            continue
+        if path.name not in combined_build_text:
+            if not strict and is_live_site and path.name in _KNOWN_ORPHANED_FIXTURES_ROLLOUT:
+                continue
+            errors.append(
+                f"site/{path.name}: orphaned fixture file is not consumed by site/build.mjs"
+            )
+    return errors
+
+
 def run_audit(
     site_dir: Path = SITE_DIR,
     summary_md: Path | None = None,
     repo_root: Path | None = None,
     *,
     skip_build: bool = False,
+    strict: bool = False,
     check_external_links: bool = False,
     external_link_timeout: float = DEFAULT_EXTERNAL_LINK_TIMEOUT,
     external_link_fetcher: Callable[[str, float], tuple[int | None, str | None]] | None = None,
@@ -721,7 +752,8 @@ def run_audit(
         "docs_links": audit_docs_links(site_dir, summary_md),
         "mobile_css": audit_mobile_css(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
-        "try_fixtures": audit_try_fixtures(site_dir),
+        "try_fixtures": audit_try_fixtures(site_dir, repo_root),
+        "orphaned_fixtures": audit_orphaned_fixtures(site_dir, strict=strict),
     }
     if not skip_build:
         checks["cli_contract"] = audit_cli_contract(site_dir, repo_root)
@@ -729,9 +761,9 @@ def run_audit(
         checks["control_states"] = audit_control_states_completeness(site_dir)
         checks["control_border_contrast"] = audit_control_border_contrast_check(site_dir)
         checks["try_cli_sandbox"] = audit_try_cli_sandbox(site_dir, repo_root)
-        checks["cli_sandbox_parity"] = audit_cli_sandbox_parity(site_dir, repo_root)
+        checks["cli_sandbox_parity"] = audit_cli_sandbox_parity(site_dir, repo_root, strict=strict)
         checks["cli_fixtures_and_scopes"] = audit_cli_fixtures_and_scopes(site_dir)
-        checks["standalone_prototypes"] = audit_standalone_prototypes(site_dir, repo_root)
+        checks["standalone_prototypes"] = audit_standalone_prototypes(site_dir, repo_root, strict=strict)
         checks["proof_refusal_codes"] = audit_proof_refusal_codes(site_dir, repo_root)
         checks["build_and_worker"] = audit_build_and_worker(site_dir)
         checks["metadata_and_social"] = audit_metadata_and_social(site_dir)
@@ -761,6 +793,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Audit site/ parity, CSS cascade, 404, and Worker build.")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON report.")
     parser.add_argument("--skip-build", action="store_true", help="Run static parity checks only and skip Node build/Worker runtime probe.")
+    parser.add_argument("--strict", action="store_true", help="Fail on known rollout drift items (orphaned fixtures, #wf-proof-json, button-flag parity).")
     parser.add_argument("--check-external-links", action="store_true", help="Verify every external HTTP(S) anchor rendered in site/dist/worker.mjs returns HTTP 200.")
     parser.add_argument("--external-link-timeout", type=float, default=DEFAULT_EXTERNAL_LINK_TIMEOUT, help=f"Per-request timeout in seconds for --check-external-links (default: {DEFAULT_EXTERNAL_LINK_TIMEOUT}).")
     parser.add_argument("--check-links", action="store_true", help="Probe rendered external links on /docs/, /status/, and /try/ for HTTP 2xx.")
@@ -770,6 +803,7 @@ def main(argv: list[str] | None = None) -> int:
 
     report = run_audit(
         skip_build=args.skip_build,
+        strict=args.strict,
         check_external_links=args.check_external_links,
         external_link_timeout=args.external_link_timeout,
         check_links=args.check_links,

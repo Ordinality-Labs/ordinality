@@ -781,6 +781,7 @@ def validate_ord_command(
     commands: dict[str, CommandSpec],
     *,
     reject_hidden: bool = False,
+    warranted: bool = False,
 ) -> str | None:
     """Validate a single `ord ...` invocation against the parsed CLI schema. Returns error string or None."""
     try:
@@ -876,8 +877,16 @@ def validate_ord_command(
                 return f"missing required flag `{sorted(req_group)[0]}` for `ord {' '.join(cmd_path)}` in `{command}`"
         if spec.requires_positional and not positionals:
             return f"missing required positional argument for `ord {' '.join(cmd_path)}` in `{command}`"
-        if cmd_path == ["proof", "verify"] and not ({"--trust-anchors", "--repo"} & seen_flags):
-            return f"`ord proof verify` requires `--trust-anchors` or `--repo` in `{command}`"
+        if cmd_path == ["proof", "verify"]:
+            if not ({"--trust-anchors", "--repo"} & seen_flags):
+                return f"`ord proof verify` requires `--trust-anchors` or `--repo` in `{command}`"
+            is_warranted_target = warranted or any(
+                re.search(r"(?:warrant|agent|\.acw\b)", pos, re.IGNORECASE) for pos in positionals
+            )
+            if is_warranted_target and "--evaluation-time" not in seen_flags:
+                return f"warranted `ord proof verify` requires `--evaluation-time` in `{command}`"
+        if cmd_path == ["proof", "create"] and warranted and "--warrant" not in seen_flags:
+            return f"warranted `ord proof create` requires `--warrant` in `{command}`"
         if cmd_path == ["undo"] and "--run" in seen_flags and "--json" in seen_flags and not ({"--yes", "-y"} & seen_flags):
             return f"`ord undo --run --json` requires `--yes` in `{command}`"
         if cmd_path == ["resolve"] and "--take" in seen_flags and re.search(r"#\s*(?:combined\s+)?hunk\b", command, re.IGNORECASE):
