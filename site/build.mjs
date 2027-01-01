@@ -535,8 +535,9 @@ const wfFixturesMarker = '/*__WORKFLOW_PROOF_FIXTURES__*/ {}';
 if (!siteJsSource.includes(wfFixturesMarker)) {
   throw new Error('site/site.js is missing the /*__WORKFLOW_PROOF_FIXTURES__*/ {} placeholder.');
 }
-const siteJsForWorker = siteJsSource.replace(wfFixturesMarker, () => JSON.stringify(workflowProofFixtures));
-const siteJsBundled = siteJsForWorker.replace(fixturesMarker, () => JSON.stringify(tryFixtures));
+const siteJsForWorkerCore = siteJsSource.replace(wfFixturesMarker, () => JSON.stringify(workflowProofFixtures));
+const siteJsWithoutEnvelope = siteJsForWorkerCore.replace(fixturesMarker, () => JSON.stringify(tryFixtures));
+const siteJsForWorker = `${read('../docs/prototypes/cli-envelope.js')}\n;\n${siteJsForWorkerCore}`;
 const siteCliFixturesJs = `window.__ORD_CLI_FIXTURES__=${JSON.stringify(tryFixtures)};`;
 addStaticText('/assets/site.js', 'text/javascript', minifyJs(siteJsForWorker, 'site.js'), assetUrls);
 addStaticText('/assets/site-cli-fixtures.js', 'text/javascript', siteCliFixturesJs, assetUrls);
@@ -779,7 +780,7 @@ writeStandalonePrototypes({
   repo,
   docs,
   siteCssInlined,
-  siteJsBundled,
+  siteJsBundled: siteJsWithoutEnvelope,
   tryInitStatusHtml,
   tryInitDiffHtml,
   tryInitJsonPillHtml,

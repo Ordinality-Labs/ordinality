@@ -395,3 +395,143 @@ pub fn read_loose_objects_in_process(git_dir: &Path) -> Option<HashMap<String, (
     }
     Some(objects)
 }
+
+/// Parses a Git config section header line (`[section]` or `[section "sub"]`).
+fn parse_git_config_section(line: &str) -> Option<(String, Option<String>)> {
+    let rest = line.strip_prefix('[')?;
+    let mut chars = rest.chars().peekable();
+    let mut section = String::new();
+    while let Some(&ch) = chars.peek() {
+        if ch.is_ascii_alphanumeric() || ch == '-' {
+            section.push(ch.to_ascii_lowercase());
+            chars.next();
+        } else {
+            break;
+        }
+    }
+    if section.is_empty() {
+        return None;
+    }
+    while let Some(&ch) = chars.peek() {
+        if ch == ' ' || ch == '\t' {
+            chars.next();
+        } else {
+            break;
+        }
+    }
+    match chars.next()? {
+        ']' => Some((section, None)),
+        '"' => {
+            let mut subsection = String::new();
+            let mut closed = false;
+            while let Some(ch) = chars.next() {
+                if ch == '\\' {
+                    subsection.push(chars.next()?);
+                } else if ch == '"' {
+                    closed = true;
+                    break;
+                } else {
+                    subsection.push(ch);
+                }
+            }
+            if !closed {
+                return None;
+            }
+            while let Some(&ch) = chars.peek() {
+                if ch == ' ' || ch == '\t' {
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            (chars.next() == Some(']')).then_some((section, Some(subsection)))
+        }
+        _ => None,
+    }
+}
+
+/// Parses the value portion of a Git config `key = value` entry, handling
+/// quotes, escape sequences, and unquoted `#`/`;` comments.
+fn parse_git_config_value(raw: &str) -> String {
+    let mut out = String::new();
+    let mut in_quotes = false;
+    let mut chars = raw.trim_start().chars();
+    let mut pending_ws = String::new();
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            match ch {
+                '"' => in_quotes = false,
+                '\\' => match chars.next() {
+                    Some('n') => out.push('\n'),
+                    Some('t') => out.push('\t'),
+                    Some('b') => out.push('\x08'),
+                    Some(other) => out.push(other),
+                    None => break,
+                },
+                other => out.push(other),
+            }
+        } else {
+            match ch {
+                '#' | ';' => break,
+                '"' => {
+                    out.push_str(&pending_ws);
+                    pending_ws.clear();
+                    in_quotes = true;
+                }
+                ' ' | '\t' => pending_ws.push(ch),
+                other => {
+                    out.push_str(&pending_ws);
+                    pending_ws.clear();
+                    out.push(other);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Reads a single local Git configuration key from `<work>/.git/config`
+/// in-process, matching `git config --local --get <key>` semantics for
+/// `[section]` and `[section "<subsection>"]` entries (including branch names
+/// containing slashes such as `feat/main`).
+pub fn read_git_local_config(work: &Path, key: &str) -> Option<String> {
+    let (target_section, rest) = key.split_once('.')?;
+    let (target_subsection, target_var) = match rest.rsplit_once('.') {
+        Some((sub, var)) => (Some(sub), var),
+        None => (None, rest),
+    };
+    let contents = fs::read_to_string(work.join(".git").join("config")).ok()?;
+    let mut cur_section = String::new();
+    let mut cur_subsection: Option<String> = None;
+    let mut result: Option<String> = None;
+
+    for raw_line in contents.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') {
+            if let Some((sec, sub)) = parse_git_config_section(line) {
+                cur_section = sec;
+                cur_subsection = sub;
+            }
+            continue;
+        }
+        if !cur_section.eq_ignore_ascii_case(target_section)
+            || cur_subsection.as_deref() != target_subsection
+        {
+            continue;
+        }
+        let (entry_key, entry_val) = match line.split_once('=') {
+            Some((k, v)) => (k.trim(), parse_git_config_value(v)),
+            None => (
+                line.split(['#', ';']).next().unwrap_or(line).trim(),
+                "true".to_owned(),
+            ),
+        };
+        if entry_key.eq_ignore_ascii_case(target_var) {
+            result = Some(entry_val);
+        }
+    }
+    result
+}

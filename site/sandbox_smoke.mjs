@@ -477,11 +477,12 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     assert.equal(initialEnv.schema, 'ordinality.cli.v1');
     assert.equal(initialEnv.command, 'proof verify');
     assert.equal(initialEnv.ok, true);
+    assert.equal(initialEnv.data.contract, 'pqvcs/read-only-verifier-contract/v1');
     assert.equal(initialEnv.data.accepted, true);
     assert.equal(initialEnv.data.status, 'accepted');
     assert.equal(initialEnv.data.code, 'OK');
-    assert.ok(initialEnv.data.contract && initialEnv.data.evidence && initialEnv.data.verifier_status);
-    assert.equal('signature_profile' in initialEnv.data, false);
+    assert.ok(initialEnv.data.evidence && initialEnv.data.verifier_status && initialEnv.data.resource_budget && initialEnv.data.input);
+    for (const badKey of ['bundle', 'signature_profile', 'run_id', 'scope_match', 'verified_offline']) assert.equal(badKey in initialEnv.data, false);
 
     strictBtn.click();
     assert.equal(strictBtn.getAttribute('aria-pressed'), 'true');
@@ -489,6 +490,7 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     const strictEnv = JSON.parse(proofJson.textContent);
     assert.equal(strictEnv.schema, 'ordinality.cli.v1');
     assert.equal(strictEnv.ok, true);
+    assert.equal(strictEnv.data.contract, 'pqvcs/read-only-verifier-contract/v1');
     assert.notEqual(strictEnv.data.proof_digest, initialEnv.data.proof_digest);
     assert.equal('signature_profile' in strictEnv.data, false);
 
@@ -508,6 +510,7 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     assert.equal(tamperEnv.error.kind, 'proof_refused');
     assert.equal(tamperEnv.error.accepted, false);
     assert.equal(tamperEnv.error.code, 'ERR_PCC_DIGEST_MISMATCH');
+    assert.equal(tamperEnv.error.next_action, 'supply-matching-bytes');
 
     // Scope mismatch updates Action Log, Offline Proofs, JSON preview, and proof card to Rejected (ERR_ACW_SCOPE)
     proofScopeBtn.click();
@@ -523,6 +526,10 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     assert.equal(scopeEnv.error.kind, 'proof_refused');
     assert.equal(scopeEnv.error.accepted, false);
     assert.equal(scopeEnv.error.code, 'ERR_ACW_SCOPE');
+    assert.equal(scopeEnv.error.rule, 'canonical-path-coverage');
+    assert.ok(Array.isArray(scopeEnv.error.expected_scope));
+    assert.equal(scopeEnv.error.path, 'toolbar/Export.tsx');
+    assert.equal(scopeEnv.error.next_action, 'narrow-change-or-reissue');
 
     // Clicking the inline #wf-proof-verify button re-verifies in a single renderWorkflow() pass
     const beforeCardVerifyCount = renderCount;
