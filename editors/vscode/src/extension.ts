@@ -49,10 +49,7 @@ import { PrTreeProvider } from "./prProvider";
 import { registerRecoveryCommands } from "./recoveryCommands";
 import { registerRemoteCommands } from "./remoteCommands";
 import {
-  copyChangeId,
-  copyRevisionId,
-  createEvologResetTargetHandler,
-  createInspectRevisionHandler,
+  registerRevisionCommands,
   resolveTreeItemSwitchTarget,
 } from "./revisionCommands";
 import { registerScmCommands } from "./scmCommands";
@@ -353,16 +350,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     ),
 
-    vscode.commands.registerCommand(
-      "ordinality.inspectRevision",
-      createInspectRevisionHandler(evologProvider, getActiveRoot)
-    ),
-    vscode.commands.registerCommand(
-      "ordinality.evologResetTarget",
-      createEvologResetTargetHandler(evologProvider, getActiveRoot)
-    ),
-    vscode.commands.registerCommand("ordinality.copyChangeId", copyChangeId),
-    vscode.commands.registerCommand("ordinality.copyRevisionId", copyRevisionId),
+    ...registerRevisionCommands({ evologProvider, getClient, getActiveRoot }),
 
     vscode.commands.registerCommand("ordinality.blameActiveFile", async () => {
       if (!vscode.workspace.isTrusted) {

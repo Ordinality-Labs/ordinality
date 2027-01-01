@@ -27,52 +27,17 @@ import {
   validateSwitchData,
 } from "./payloadValidation";
 import {
-  AbandonData,
-  AgentCheckpointCreateData,
-  AgentCheckpointListData,
-  AgentListData,
-  AgentReviewDryRunData,
-  AgentRollbackData,
-  BlameData,
-  BranchCreateData,
-  BranchDeleteData,
-  BranchListData,
-  CleanData, CliEnvelope, CloneData, DescribeData, ENVELOPE_SCHEMA, EnvelopeError,
-  EvologData, GitColocateData, GitFetchData, GitPullData, GitPushData, GitSyncData,
+  AbandonData, AgentCheckpointCreateData, AgentCheckpointListData, AgentListData,
+  AgentReviewDryRunData, AgentRollbackData, BlameData, BranchCreateData, BranchDeleteData,
+  BranchListData, CleanData, CliEnvelope, CloneData, DescribeData, DiffData, ENVELOPE_SCHEMA,
+  EnvelopeError, EvologData, GitColocateData, GitFetchData, GitPullData, GitPushData, GitSyncData,
   InitData, LogData, MergeData, OpLogData, OpRestoreData, OpShowData,
-  PrCheckoutData,
-  PrChecksData,
-  PrCommentsData,
-  PrCreateData,
-  PrListData,
-  PrReadinessData,
-  PrReadyData,
-  PrStackStatusData,
-  PrStatusData,
-  PrSyncData,
-  PrViewData,
-  ProofShowData,
-  PullData,
-  RebaseData,
-  RedoData,
-  ResolveApplyData,
-  ResolveExtractData,
-  ResolveListData,
-  RestoreData,
-  RevertData,
-  SaveData,
-  ShowData,
-  SplitData,
-  SquashData,
-  StashApplyData,
-  StashDropData,
-  StashListData,
-  StashPushData,
-  StatusData,
-  SwitchData,
-  UndoOpData,
-  UndoPlanData,
-  VerifyData,
+  PrCheckoutData, PrChecksData, PrCommentsData, PrCreateData, PrListData, PrReadinessData,
+  PrReadyData, PrStackStatusData, PrStatusData, PrSyncData, PrViewData, ProofShowData,
+  PullData, RebaseData, RedoData, ResolveApplyData, ResolveExtractData, ResolveListData,
+  RestoreData, RevertData, SaveData, ShowData, SplitData, SquashData, StashApplyData,
+  StashDropData, StashListData, StashPushData, StatusData, SwitchData, UndoOpData,
+  UndoPlanData, VerifyData,
 } from "./types";
 
 const execFileAsync = promisify(execFile);
@@ -671,16 +636,29 @@ export class OrdClient {
     }
   }
 
+  private mergeCallOptions(
+    options?: CallJsonOptions,
+    callOptions?: CallJsonOptions
+  ): CallJsonOptions | undefined {
+    const signal = options?.signal ?? callOptions?.signal;
+    const timeoutMs = options?.timeoutMs ?? callOptions?.timeoutMs;
+    return signal !== undefined || timeoutMs !== undefined ? { signal, timeoutMs } : callOptions;
+  }
+
   public show(
     revision: string,
     options?: { stat?: boolean } & CallJsonOptions,
     callOptions?: CallJsonOptions
   ): Promise<ShowData> {
     const args = options?.stat ? ["show", "--stat", "--", revision] : ["show", "--", revision];
-    const signal = options?.signal ?? callOptions?.signal;
-    const timeoutMs = options?.timeoutMs ?? callOptions?.timeoutMs;
-    const merged = signal !== undefined || timeoutMs !== undefined ? { signal, timeoutMs } : callOptions;
-    return this.callJson<ShowData>(args, merged);
+    return this.callJson<ShowData>(args, this.mergeCallOptions(options, callOptions));
+  }
+
+  public diff(
+    options?: opsArgs.DiffOptions & CallJsonOptions,
+    callOptions?: CallJsonOptions
+  ): Promise<DiffData> {
+    return this.callJson<DiffData>(opsArgs.buildDiffArgs(options), this.mergeCallOptions(options, callOptions));
   }
 
   public opLog(limit = 50): Promise<OpLogData> {
