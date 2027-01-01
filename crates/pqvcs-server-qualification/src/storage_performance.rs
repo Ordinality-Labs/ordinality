@@ -21,16 +21,16 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 
 mod fast_hash;
+mod matrix;
 mod retry;
 use self::fast_hash::{
     validate_group_contiguity, FastBuildHasher, FastHashMap, FastHashSet, StorageGroupKey,
 };
+pub use self::matrix::{evaluate_storage_performance_matrix, StoragePerformanceMatrixEvaluator};
 use self::retry::{record_retry_binding, RetryBindings, RetryCounters};
 
 use crate::evidence_gate::HostPlatform;
-use crate::m4_experiment2::{
-    evaluate_pass_bar, PassBarMeasurement, PassBarOutcome, NH13_SPAN_NAMES,
-};
+use crate::m4_experiment2::{PassBarOutcome, NH13_SPAN_NAMES};
 use crate::validation;
 
 /// Stable schema identifier for DF-02 storage/performance evidence records.
@@ -888,9 +888,46 @@ fn validate_distribution_names(
     Ok(())
 }
 
-fn validate_attempt(
+fn validate_linux_relative_path(path: &[u8]) -> Option<&[u8]> {
+    if path.is_empty() {
+        return None;
+    }
+    let mut segment_len = 0usize;
+    let mut dot_count = 0usize;
+    let mut first_end: Option<usize> = None;
+
+    for (index, &byte) in path.iter().enumerate() {
+        if byte == b'/' {
+            if segment_len == 0 || (dot_count == segment_len && segment_len <= 2) {
+                return None;
+            }
+            if first_end.is_none() {
+                first_end = Some(index);
+            }
+            segment_len = 0;
+            dot_count = 0;
+        } else {
+            segment_len = segment_len.saturating_add(1);
+            if byte == b'.' {
+                dot_count = dot_count.saturating_add(1);
+            }
+        }
+    }
+
+    if segment_len == 0 || (dot_count == segment_len && segment_len <= 2) {
+        return None;
+    }
+    match first_end {
+        Some(end) => path.get(..end),
+        None => Some(path),
+    }
+}
+
+fn validate_attempt<'a>(
     row: &StoragePerformanceRow,
-    attempt: &StorageAttemptRecord,
+    attempt: &'a StorageAttemptRecord,
+    disjoint_owners: &mut FastHashMap<&'a [u8], u32>,
+    topology_error: &mut Option<&'static str>,
 ) -> Result<(), StoragePerformanceError> {
     if attempt.key.writer >= row.writers {
         return Err(StoragePerformanceError::WriterOutOfRange);
@@ -912,20 +949,29 @@ fn validate_attempt(
             "attempt.touchedPaths",
         ));
     }
+    let check_disjoint = row.topology == StorageWorkloadTopology::DisjointWriters;
     for path in &attempt.touched_paths {
         if path.len() > MAX_STORAGE_TOUCHED_PATH_BYTES {
             return Err(StoragePerformanceError::BoundExceeded(
                 "attempt.touchedPathBytes",
             ));
         }
-        let linux_relative = !path.starts_with(b"/")
-            && path
-                .split(|byte| *byte == b'/')
-                .all(|segment| !segment.is_empty() && segment != b"." && segment != b"..");
-        if !linux_relative {
+        let Some(namespace) = validate_linux_relative_path(path) else {
             return Err(StoragePerformanceError::InvalidConfiguration(
                 "attempt.touchedPaths",
             ));
+        };
+        if check_disjoint && topology_error.is_none() {
+            match disjoint_owners.entry(namespace) {
+                Entry::Vacant(vacant) => {
+                    vacant.insert(attempt.key.writer);
+                }
+                Entry::Occupied(occupied) => {
+                    if *occupied.get() != attempt.key.writer {
+                        *topology_error = Some("disjointWriters.touchedPaths");
+                    }
+                }
+            }
         }
     }
     match (&attempt.durable, &attempt.finality) {
@@ -1257,7 +1303,7 @@ fn validate_row(row: &StoragePerformanceRow) -> Result<usize, StoragePerformance
         }
         previous_sequence = Some(attempt.sequence);
 
-        validate_attempt(row, attempt)?;
+        validate_attempt(row, attempt, &mut disjoint_owners, &mut topology_error)?;
 
         let writer_idx = usize::try_from(attempt.key.writer).unwrap_or(usize::MAX);
         if let Some(seen) = seen_writers.get_mut(writer_idx)
@@ -1307,34 +1353,13 @@ fn validate_row(row: &StoragePerformanceRow) -> Result<usize, StoragePerformance
             retry_and_serial_error = Some(error);
         }
 
-        if topology_error.is_none() {
-            match row.topology {
-                StorageWorkloadTopology::HotMain => match hot_main_repo {
-                    None => hot_main_repo = Some(attempt.key.repository),
-                    Some(repository) if repository != attempt.key.repository => {
-                        topology_error = Some("hotMain.repository");
-                    }
-                    Some(_) => {}
-                },
-                StorageWorkloadTopology::DisjointWriters => {
-                    for path in &attempt.touched_paths {
-                        let namespace = path
-                            .split(|byte| *byte == b'/')
-                            .next()
-                            .unwrap_or(path.as_slice());
-                        match disjoint_owners.entry(namespace) {
-                            Entry::Vacant(vacant) => {
-                                vacant.insert(attempt.key.writer);
-                            }
-                            Entry::Occupied(occupied) => {
-                                if *occupied.get() != attempt.key.writer {
-                                    topology_error = Some("disjointWriters.touchedPaths");
-                                    break;
-                                }
-                            }
-                        }
-                    }
+        if topology_error.is_none() && row.topology == StorageWorkloadTopology::HotMain {
+            match hot_main_repo {
+                None => hot_main_repo = Some(attempt.key.repository),
+                Some(repository) if repository != attempt.key.repository => {
+                    topology_error = Some("hotMain.repository");
                 }
+                Some(_) => {}
             }
         }
     }
@@ -1461,54 +1486,6 @@ pub struct StoragePerformanceMatrixReport {
     pub complete: bool,
     /// Exact requirement-15.5 pass/fail outcome, reported independently.
     pub pass_bar: PassBarOutcome,
-}
-
-/// Evaluates the DF-02 matrix. Missing rows and non-Linux/non-SSD/simulated
-/// rows never fill a required row, and duplicate exact rows are ambiguous.
-pub fn evaluate_storage_performance_matrix(
-    evidence: &[StoragePerformanceRow],
-    pass_bar_measurement: PassBarMeasurement,
-) -> StoragePerformanceMatrixReport {
-    let rows = required_storage_matrix_expectations()
-        .into_iter()
-        .map(|expectation| {
-            let matching = evidence
-                .iter()
-                .filter(|row| {
-                    row.provenance == StoragePerformanceProvenance::Df02RealLinuxStorage
-                        && row.os == HostPlatform::Linux
-                        && row.medium == StorageMedium::Ssd
-                        && row.topology == expectation.topology
-                        && row.group_frames == expectation.group_frames
-                })
-                .collect::<Vec<_>>();
-            let status = if matching.len() > 1 {
-                StorageMatrixRowStatus::Fail(StoragePerformanceError::InvalidConfiguration(
-                    "duplicateMatrixRow",
-                ))
-            } else if let Some(row) = matching.first() {
-                match check_storage_performance_row(row) {
-                    Ok(report) => StorageMatrixRowStatus::Pass(report),
-                    Err(error) => StorageMatrixRowStatus::Fail(error),
-                }
-            } else {
-                StorageMatrixRowStatus::Missing
-            };
-            StorageMatrixRowReport {
-                expectation,
-                status,
-            }
-        })
-        .collect::<Vec<_>>();
-    let complete = rows
-        .iter()
-        .all(|row| matches!(row.status, StorageMatrixRowStatus::Pass(_)));
-    StoragePerformanceMatrixReport {
-        schema: STORAGE_PERFORMANCE_SCHEMA,
-        rows,
-        complete,
-        pass_bar: evaluate_pass_bar(pass_bar_measurement),
-    }
 }
 
 #[cfg(test)]
