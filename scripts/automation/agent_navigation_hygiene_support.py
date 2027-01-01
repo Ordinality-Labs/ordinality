@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import fnmatch
-import functools
 import json
 import os
 import re
 import subprocess
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +14,8 @@ try:
     from scripts.automation.agent_corpus_budget_support import (
         MAX_UNIGNORED_REPO_CORPUS_BYTES,
         WARN_UNIGNORED_REPO_CORPUS_RATIO,
+        _glob_to_regex,
+        compile_ignore_patterns,
         format_repo_corpus_headroom_warning,
         format_repo_corpus_over_cap_error,
         summarize_top_contributing_dirs,
@@ -24,6 +24,8 @@ except ModuleNotFoundError:
     from agent_corpus_budget_support import (
         MAX_UNIGNORED_REPO_CORPUS_BYTES,
         WARN_UNIGNORED_REPO_CORPUS_RATIO,
+        _glob_to_regex,
+        compile_ignore_patterns,
         format_repo_corpus_headroom_warning,
         format_repo_corpus_over_cap_error,
         summarize_top_contributing_dirs,
@@ -224,115 +226,9 @@ def parse_ignore_patterns(text: str) -> list[str]:
     return patterns
 
 
-@functools.lru_cache(maxsize=None)
-def _glob_to_regex(pattern: str) -> re.Pattern[str]:
-    """Translate a gitignore/ripgrep glob pattern to an anchored regex."""
-    parts: list[str] = ["^"]
-    idx = 0
-    length = len(pattern)
-    while idx < length:
-        if pattern.startswith("**/", idx):
-            parts.append("(?:.*/)?")
-            idx += 3
-        elif pattern.startswith("**", idx):
-            parts.append(".*")
-            idx += 2
-        elif pattern[idx] == "*":
-            parts.append("[^/]*")
-            idx += 1
-        elif pattern[idx] == "?":
-            parts.append("[^/]")
-            idx += 1
-        else:
-            parts.append(re.escape(pattern[idx]))
-            idx += 1
-    parts.append("$")
-    return re.compile("".join(parts))
-
-
-def _never_match(_normalized_path: str) -> bool:
-    return False
-
-
-@functools.lru_cache(maxsize=None)
-def _compile_single_pattern(pattern: str) -> Callable[[str], bool]:
-    pat = pattern.strip().lstrip("/")
-    if not pat:
-        return _never_match
-
-    if pat.endswith("/**"):
-        prefix = pat[:-3].rstrip("/")
-        if "*" not in prefix and "?" not in prefix:
-            prefix_slash = prefix + "/"
-
-            def _match_literal_subtree(normalized_path: str) -> bool:
-                return normalized_path == prefix or normalized_path.startswith(prefix_slash)
-
-            return _match_literal_subtree
-        regex = _glob_to_regex(pat)
-
-        def _match_glob_subtree(normalized_path: str) -> bool:
-            return regex.match(normalized_path) is not None
-
-        return _match_glob_subtree
-
-    if pat.endswith("/"):
-        prefix = pat.rstrip("/")
-        if "/" not in prefix:
-
-            def _match_dir_name(normalized_path: str) -> bool:
-                parts = normalized_path.split("/")
-                return any(
-                    fnmatch.fnmatchcase(part, prefix) for part in parts[:-1]
-                ) or fnmatch.fnmatchcase(normalized_path, prefix)
-
-            return _match_dir_name
-        if "*" not in prefix and "?" not in prefix:
-            prefix_slash = prefix + "/"
-
-            def _match_literal_dir(normalized_path: str) -> bool:
-                return normalized_path == prefix or normalized_path.startswith(prefix_slash)
-
-            return _match_literal_dir
-        regex = _glob_to_regex(prefix + "/**")
-
-        def _match_glob_dir(normalized_path: str) -> bool:
-            return regex.match(normalized_path) is not None
-
-        return _match_glob_dir
-
-    if "/" not in pat:
-
-        def _match_basename(normalized_path: str) -> bool:
-            basename = normalized_path.rsplit("/", 1)[-1]
-            return fnmatch.fnmatchcase(normalized_path, pat) or fnmatch.fnmatchcase(basename, pat)
-
-        return _match_basename
-
-    regex = _glob_to_regex(pat)
-
-    def _match_path_glob(normalized_path: str) -> bool:
-        return regex.match(normalized_path) is not None
-
-    return _match_path_glob
-
-
-@functools.lru_cache(maxsize=None)
-def _parse_ignore_rule(raw_pattern: str) -> tuple[bool, Callable[[str], bool]]:
-    negated = raw_pattern.startswith("!")
-    pattern = raw_pattern[1:] if negated else raw_pattern
-    return negated, _compile_single_pattern(pattern)
-
-
 def is_ignored_by_patterns(rel_path: str, patterns: Sequence[str]) -> bool:
     """Evaluate .ignore patterns in order (gitignore/ripgrep last-match-wins semantics)."""
-    normalized_path = rel_path.replace("\\", "/").lstrip("/")
-    ignored = False
-    for raw_pattern in patterns:
-        negated, matcher = _parse_ignore_rule(raw_pattern)
-        if matcher(normalized_path):
-            ignored = not negated
-    return ignored
+    return compile_ignore_patterns(patterns).is_ignored(rel_path)
 
 
 def parse_spannercg_json_excludes(text: str) -> list[str]:
@@ -400,20 +296,31 @@ def find_large_unignored_data_files(
     Untracked build/vendor directories in pruned_dirs are skipped during
     traversal.
     """
+    compiled = compile_ignore_patterns(patterns)
+    can_prune = compiled.can_prune_dirs
     offenders: list[tuple[str, int]] = []
     for scan_dir in scan_dirs:
         root_dir = repo_root / scan_dir
         if not root_dir.is_dir():
             continue
+        if can_prune and compiled.is_dir_ignored(scan_dir):
+            continue
         for dirpath, dirnames, filenames in os.walk(root_dir):
-            dirnames[:] = sorted(d for d in dirnames if d not in pruned_dirs)
             dir_path = Path(dirpath)
+            rel_dirpath = dir_path.relative_to(repo_root).as_posix()
+            rel_prefix = "" if rel_dirpath == "." else f"{rel_dirpath}/"
+            dirnames[:] = sorted(
+                d
+                for d in dirnames
+                if d not in pruned_dirs
+                and not (can_prune and compiled.is_dir_ignored(f"{rel_prefix}{d}"))
+            )
             for filename in sorted(filenames):
                 path = dir_path / filename
                 if not path.is_file():
                     continue
-                rel_path = path.relative_to(repo_root).as_posix()
-                if is_ignored_by_patterns(rel_path, patterns):
+                rel_path = f"{rel_prefix}{filename}"
+                if compiled.is_ignored(rel_path):
                     continue
                 size = path.stat().st_size
                 limit = (
@@ -435,18 +342,27 @@ def find_unignored_lockfiles(
     pruned_dirs: frozenset[str] = HYGIENE_PRUNED_DIRS,
 ) -> list[str]:
     """Return sorted relative POSIX paths for any unignored lockfiles in the repository."""
+    compiled = compile_ignore_patterns(patterns)
+    can_prune = compiled.can_prune_dirs
     offenders: list[str] = []
     for dirpath, dirnames, filenames in os.walk(repo_root):
-        dirnames[:] = sorted(d for d in dirnames if d not in pruned_dirs)
         dir_path = Path(dirpath)
+        rel_dirpath = dir_path.relative_to(repo_root).as_posix()
+        rel_prefix = "" if rel_dirpath == "." else f"{rel_dirpath}/"
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if d not in pruned_dirs
+            and not (can_prune and compiled.is_dir_ignored(f"{rel_prefix}{d}"))
+        )
         for filename in sorted(filenames):
             if filename not in lockfile_names:
                 continue
             path = dir_path / filename
             if not path.is_file():
                 continue
-            rel_path = path.relative_to(repo_root).as_posix()
-            if not is_ignored_by_patterns(rel_path, patterns):
+            rel_path = f"{rel_prefix}{filename}"
+            if not compiled.is_ignored(rel_path):
                 offenders.append(rel_path)
     return sorted(offenders)
 
@@ -480,16 +396,28 @@ def find_large_unignored_docs_dirs(
     docs_dir = repo_root / "docs"
     if not docs_dir.is_dir():
         return []
+    compiled = compile_ignore_patterns(patterns)
+    can_prune = compiled.can_prune_dirs
+    if can_prune and compiled.is_dir_ignored("docs"):
+        return []
     dir_totals: dict[str, int] = {}
-    for path in sorted(docs_dir.rglob("*")):
-        if not path.is_file():
-            continue
-        rel_path = path.relative_to(repo_root).as_posix()
-        if is_ignored_by_patterns(rel_path, patterns):
-            continue
-        parts = rel_path.split("/")
-        bucket = "/".join(parts[:2]) if len(parts) > 2 else "docs"
-        dir_totals[bucket] = dir_totals.get(bucket, 0) + path.stat().st_size
+    for dirpath, dirnames, filenames in os.walk(docs_dir):
+        dir_path = Path(dirpath)
+        rel_dirpath = dir_path.relative_to(repo_root).as_posix()
+        rel_prefix = f"{rel_dirpath}/"
+        dirnames[:] = sorted(
+            d for d in dirnames if not (can_prune and compiled.is_dir_ignored(f"{rel_prefix}{d}"))
+        )
+        for filename in sorted(filenames):
+            path = dir_path / filename
+            if not path.is_file():
+                continue
+            rel_path = f"{rel_prefix}{filename}"
+            if compiled.is_ignored(rel_path):
+                continue
+            parts = rel_path.split("/")
+            bucket = "/".join(parts[:2]) if len(parts) > 2 else "docs"
+            dir_totals[bucket] = dir_totals.get(bucket, 0) + path.stat().st_size
     return sorted(
         (dir_path, total)
         for dir_path, total in dir_totals.items()
@@ -505,14 +433,26 @@ def total_unignored_docs_bytes(
     docs_dir = repo_root / "docs"
     if not docs_dir.is_dir():
         return 0
+    compiled = compile_ignore_patterns(patterns)
+    can_prune = compiled.can_prune_dirs
+    if can_prune and compiled.is_dir_ignored("docs"):
+        return 0
     total = 0
-    for path in sorted(docs_dir.rglob("*")):
-        if not path.is_file():
-            continue
-        rel_path = path.relative_to(repo_root).as_posix()
-        if is_ignored_by_patterns(rel_path, patterns):
-            continue
-        total += path.stat().st_size
+    for dirpath, dirnames, filenames in os.walk(docs_dir):
+        dir_path = Path(dirpath)
+        rel_dirpath = dir_path.relative_to(repo_root).as_posix()
+        rel_prefix = f"{rel_dirpath}/"
+        dirnames[:] = sorted(
+            d for d in dirnames if not (can_prune and compiled.is_dir_ignored(f"{rel_prefix}{d}"))
+        )
+        for filename in sorted(filenames):
+            path = dir_path / filename
+            if not path.is_file():
+                continue
+            rel_path = f"{rel_prefix}{filename}"
+            if compiled.is_ignored(rel_path):
+                continue
+            total += path.stat().st_size
     return total
 
 
@@ -577,9 +517,10 @@ def collect_unignored_repo_files(
     Covers the entire repository including `crates/` (unlike `HYGIENE_SCAN_DIRS`)
     using pure Python stdlib without requiring `rg` on PATH.
     """
+    compiled = compile_ignore_patterns(patterns)
     collected: list[tuple[str, int]] = []
     for rel_path in _iter_repo_candidate_rel_paths(repo_root, pruned_dirs):
-        if is_ignored_by_patterns(rel_path, patterns):
+        if compiled.is_ignored(rel_path):
             continue
         path = repo_root / rel_path
         if not path.is_file():
