@@ -11,7 +11,13 @@ use pqvcs_server_foundation::storage::{
 };
 use pqvcs_server_proofs_custody::floor_custody::FloorStorageFs;
 
-use super::*;
+#[cfg(feature = "postgres")]
+use super::hosted_scope;
+use super::{
+    genesis_epoch, independent_bindings, operated_batch, operator_component_paths, publish_frame,
+    v2_paths, v2_pins, verifiers, Notes, OperatorExchangeError, SimFs, WitnessPublicationArtifacts,
+    WitnessQuorumV2Outcome, WitnessRotationService,
+};
 
 #[derive(Default)]
 struct OpCounts {
