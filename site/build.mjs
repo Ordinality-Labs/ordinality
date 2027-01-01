@@ -41,41 +41,54 @@ const navItems = [
   ['/status/', 'Status'],
   ['/workbench/', 'Workbench']
 ];
+const socialCardsManifest = JSON.parse(read('social-cards.json'));
+const socialCards = socialCardsManifest.cards;
+if (!Array.isArray(socialCards) || socialCards.length === 0) {
+  throw new Error('site/social-cards.json must declare a non-empty cards array.');
+}
+const socialCardsByRoute = new Map(socialCards.map(card => [card.route, card]));
+function getSocialCard(route) {
+  const card = socialCardsByRoute.get(route);
+  if (!card) {
+    throw new Error(`site/social-cards.json is missing a social card entry for route ${route}`);
+  }
+  return card;
+}
 const pages = [
   ['/', 'home', "Ordinality | Verifiable VCS for humans and coding agents",
     "See what you and your coding agent changed, undo a single task cleanly, and share a signed verifiable record of the work with any reviewer.",
     'website',
-    "Ordinality social card: verifiable version control for humans and coding agents.",
+    getSocialCard('/').alt,
     true],
   ['/how-it-works/', 'workflow', "How Ordinality works | From snapshot to signed history",
     "Follow a dashboard update through signed saves, an agent run and a selective undo. See how a reviewer checks a change from a single file.",
     'article',
-    "How Ordinality works: trace signed snapshots, coding agent runs, selective undo, and proof verification.",
+    getSocialCard('/how-it-works/').alt,
     true],
   ['/try/', 'try', "Try Ordinality | Prebuilt binaries, installers, container",
     "Install Ordinality 0.1.0 preview on macOS, Linux, or Windows via prebuilt binaries, installer scripts, the GHCR container, or Cargo source.",
     'article',
-    "Try Ordinality 0.1.0 early developer preview on macOS, Linux, and Windows.",
+    getSocialCard('/try/').alt,
     true],
   ['/pricing/', 'pricing', "Pricing | Ordinality self-hosted licensing",
     "Compare Ordinality Community (Apache-2.0), 30-day Pilot evaluation, Team ($49/seat/mo annual), and Enterprise offline appliance licensing.",
     'article',
-    "Ordinality pricing: Community, 30-day Pilot evaluation, Team, and Enterprise offline appliance tiers.",
+    getSocialCard('/pricing/').alt,
     true],
   ['/portal/', 'portal', "License portal | Ordinality",
     "Manage Ordinality offline license.txt installation, remote HTTPS hot reload, and billing owner portal access when self-serve billing is enabled.",
     'article',
-    "Ordinality license portal: offline license.txt installation, HTTPS hot reload, and billing owner access.",
+    getSocialCard('/portal/').alt,
     true],
   ['/docs/', 'docs', "Ordinality docs | Guides, Git colocation, and proof tools",
     "Browse repository docs, built-in browser walkthrough, Git colocation and proof guides, ord-tui, editors/vscode, and draft format specs.",
     'article',
-    "Ordinality documentation covering guides, Git colocation, verifiable proofs, and developer tools.",
+    getSocialCard('/docs/').alt,
     true],
   ['/status/', 'status', "Project status | Ordinality",
     "Ordinality 0.1.0 early developer preview status for macOS, Linux, and Windows: Git colocation, ord-tui, VS Code, and draft format limits.",
     'article',
-    "Ordinality 0.1.0 project status for macOS, Linux, Windows, and draft format preview boundaries.",
+    getSocialCard('/status/').alt,
     true]
 ];
 const repoDocEntries = [
@@ -543,7 +556,9 @@ for (const [assetPath, assetCode] of marketingJsAssets) {
 }
 addStaticText('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'), assetUrls);
 addStaticBinary('/assets/ordinality-logo.png', 'image/png', readFileSync(file('ordinality-logo.png')), assetUrls);
-addStaticBinary('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')), assetUrls);
+for (const card of socialCards) {
+  addStaticBinary(card.assetPath, 'image/jpeg', readFileSync(file(card.file)), assetUrls);
+}
 
 function rewriteAssetRefs(html) {
   let out = html;
@@ -588,6 +603,7 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '', 
   const escapedDescription = escapeHtmlAttr(description);
   const escapedOgType = escapeHtmlAttr(ogType);
   const escapedOgImageAlt = escapeHtmlAttr(ogImageAlt);
+  const socialImagePath = id === '404' ? '' : (socialCardsByRoute.get(path) || getSocialCard('/')).assetPath;
   const seoHead = id === '404'
     ? '<meta name="robots" content="noindex">'
     : [
@@ -598,7 +614,7 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '', 
         `<meta property="og:url" content="${origin}${path}">`,
         `<meta property="og:title" content="${escapedTitle}">`,
         `<meta property="og:description" content="${escapedDescription}">`,
-        `<meta property="og:image" content="${origin}/assets/social.jpg">`,
+        `<meta property="og:image" content="${origin}${socialImagePath}">`,
         '<meta property="og:image:type" content="image/jpeg">',
         '<meta property="og:image:width" content="1200">',
         '<meta property="og:image:height" content="630">',
@@ -606,7 +622,7 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '', 
         '<meta name="twitter:card" content="summary_large_image">',
         `<meta name="twitter:title" content="${escapedTitle}">`,
         `<meta name="twitter:description" content="${escapedDescription}">`,
-        `<meta name="twitter:image" content="${origin}/assets/social.jpg">`,
+        `<meta name="twitter:image" content="${origin}${socialImagePath}">`,
         `<meta name="twitter:image:alt" content="${escapedOgImageAlt}">`
       ].join('\n  ');
   let mainHtml = applyBillingPlaceholders(
@@ -724,12 +740,15 @@ if (existsSync(new URL('index.html', protoDir))) {
 
   const rawIndexHtml = readProto('index.html');
   const ssrInit = prerenderInitialWorkingCopy({ readProto, escapeHtmlAttr, escapeHtmlText });
+  const workbenchSocialCard = getSocialCard('/workbench/');
   addText('/workbench/', 'text/html', packageWorkbenchIndex({
     rawHtml: rawIndexHtml,
     coreCssInline,
     coreJsUrl,
     ssrInit,
     origin,
+    socialImagePath: workbenchSocialCard.assetPath,
+    socialImageAlt: workbenchSocialCard.alt,
     renderMasthead,
     buildWorkbenchJsonLd,
     escapeHtmlAttr,

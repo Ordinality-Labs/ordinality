@@ -317,6 +317,8 @@ export function packageWorkbenchIndex({
   coreJsUrl,
   ssrInit,
   origin,
+  socialImagePath = '/assets/social-workbench.jpg',
+  socialImageAlt = 'Ordinality Workbench social card.',
   renderMasthead,
   buildWorkbenchJsonLd,
   escapeHtmlAttr,
@@ -351,6 +353,7 @@ export function packageWorkbenchIndex({
   const workbenchTitle = 'Ordinality Workbench | Interactive browser walkthrough';
   const workbenchDescription =
     'Explore Ordinality in your browser: inspect working-copy diffs, review signed agent runs, try selective undo, and verify proofs interactively.';
+  const escapedSocialImageAlt = escapeHtmlAttr(socialImageAlt);
   const workbenchHead = [
     `<title>${workbenchTitle}</title>`,
     `  <meta name="description" content="${workbenchDescription}">`,
@@ -363,16 +366,16 @@ export function packageWorkbenchIndex({
     `  <meta property="og:url" content="${origin}/workbench/">`,
     `  <meta property="og:title" content="${workbenchTitle}">`,
     `  <meta property="og:description" content="${workbenchDescription}">`,
-    `  <meta property="og:image" content="${origin}/assets/social.jpg">`,
+    `  <meta property="og:image" content="${origin}${socialImagePath}">`,
     '  <meta property="og:image:type" content="image/jpeg">',
     '  <meta property="og:image:width" content="1200">',
     '  <meta property="og:image:height" content="630">',
-    '  <meta property="og:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">',
+    `  <meta property="og:image:alt" content="${escapedSocialImageAlt}">`,
     '  <meta name="twitter:card" content="summary_large_image">',
     `  <meta name="twitter:title" content="${workbenchTitle}">`,
     `  <meta name="twitter:description" content="${workbenchDescription}">`,
-    `  <meta name="twitter:image" content="${origin}/assets/social.jpg">`,
-    '  <meta name="twitter:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">'
+    `  <meta name="twitter:image" content="${origin}${socialImagePath}">`,
+    `  <meta name="twitter:image:alt" content="${escapedSocialImageAlt}">`
   ].join('\n');
 
   const fileTreeTarget = '<ul class="file-tree-list" data-purpose="file-tree-list" id="file-tree-list" aria-label="Working copy files"></ul>';

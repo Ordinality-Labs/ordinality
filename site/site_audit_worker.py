@@ -64,7 +64,10 @@ def audit_build_and_worker(
         "/assets/site.js", "/assets/site-workflow.js", "/assets/site-try.js",
         "/assets/site-docs.js", "/assets/site-status.js",
         "/assets/site-cli-fixtures.js", "/assets/site-billing.js",
-        "/assets/ordinality-icon.svg", "/assets/ordinality-logo.png", "/assets/social.jpg",
+        "/assets/ordinality-icon.svg", "/assets/ordinality-logo.png",
+        "/assets/social.jpg", "/assets/social-how-it-works.jpg", "/assets/social-try.jpg",
+        "/assets/social-pricing.jpg", "/assets/social-portal.jpg", "/assets/social-docs.jpg",
+        "/assets/social-status.jpg", "/assets/social-workbench.jpg",
     ):
         if unhashed_asset in packaged_assets:
             errors.append(
@@ -92,7 +95,10 @@ const workerMod = await import(pathToFileURL(process.argv[1]).href);
 const worker = workerMod.default;
 const routes = workerMod.routes || {};
 const assetRedirects = workerMod.assetRedirects || {};
-const expectedSocialBytes = readFileSync(process.argv[2]);
+const siteDirPath = process.argv[2];
+const socialCardsManifest = JSON.parse(readFileSync(`${siteDirPath}/social-cards.json`, 'utf8'));
+const socialCards = socialCardsManifest.cards || [];
+const socialCardByRoute = new Map(socialCards.map(c => [c.route, c]));
 const { createLocalAssetsEnv } = await import(pathToFileURL(process.argv[3]).href);
 const assetsEnv = createLocalAssetsEnv(process.argv[4]);
 const { workbenchLazyChunks, workbenchLazyCssChunks } = await import(pathToFileURL(process.argv[5]).href);
@@ -120,8 +126,8 @@ function resolveFingerprinted(unhashedPath) {
 
 const routeKeys = Object.keys(routes);
 const fingerprintedRouteKeys = routeKeys.filter(r => FINGERPRINTED_RE.test(r));
-if (routeKeys.length !== 51 || fingerprintedRouteKeys.length !== 38) {
-  errors.push(`routes manifest: expected 51 total routes (38 fingerprinted static), got ${routeKeys.length} total (${fingerprintedRouteKeys.length} fingerprinted)`);
+if (routeKeys.length !== 58 || fingerprintedRouteKeys.length !== 45) {
+  errors.push(`routes manifest: expected 58 total routes (45 fingerprinted static), got ${routeKeys.length} total (${fingerprintedRouteKeys.length} fingerprinted)`);
 }
 
 const EXPECTED_HSTS = 'max-age=31536000; includeSubDomains';
@@ -171,20 +177,23 @@ function checkSecurityHeaders(r, label, isWorkbench = false, isBilling = false, 
 
 let homeHtml = '';
 
-const socialPath = resolveFingerprinted('/assets/social.jpg');
-if (!socialPath || !Object.hasOwn(routes, socialPath)) {
-  errors.push('missing fingerprinted /assets/social.<hash>.jpg route');
-} else {
-  const social = await check(socialPath, 'GET');
-  if (social.status !== 200 || social.ct !== 'image/jpeg' || social.cc !== IMMUTABLE_CC) {
-    errors.push(`GET ${socialPath}: unexpected response ${social.status} ${social.ct} cc=${social.cc}`);
-  }
-  checkSecurityHeaders(social, `GET ${socialPath}`, false);
-  if (!social.bytes.equals(expectedSocialBytes)) {
-    errors.push(`GET ${socialPath}: response bytes do not match site/social.jpg`);
-  }
-  if (decompressCount !== 0) {
-    errors.push(`GET ${socialPath}: expected 0 gzip decompressions, got ${decompressCount}`);
+for (const card of socialCards) {
+  const socialPath = resolveFingerprinted(card.assetPath);
+  if (!socialPath || !Object.hasOwn(routes, socialPath)) {
+    errors.push(`missing fingerprinted ${card.assetPath} route`);
+  } else {
+    const social = await check(socialPath, 'GET');
+    if (social.status !== 200 || social.ct !== 'image/jpeg' || social.cc !== IMMUTABLE_CC) {
+      errors.push(`GET ${socialPath}: unexpected response ${social.status} ${social.ct} cc=${social.cc}`);
+    }
+    checkSecurityHeaders(social, `GET ${socialPath}`, false);
+    const expectedBytes = readFileSync(`${siteDirPath}/${card.file}`);
+    if (!social.bytes.equals(expectedBytes)) {
+      errors.push(`GET ${socialPath}: response bytes do not match site/${card.file}`);
+    }
+    if (decompressCount !== 0) {
+      errors.push(`GET ${socialPath}: expected 0 gzip decompressions, got ${decompressCount}`);
+    }
   }
 }
 function extractJsonLd(html) {
@@ -444,22 +453,24 @@ if (!wbRoot.text.includes('<meta name="theme-color" content="#F8FAFC">')) {
 if (!wbRoot.text.includes('<link rel="canonical" href="https://ordinality.dev/workbench/">')) {
   errors.push('GET /workbench/: missing canonical link');
 }
+const wbSocialCard = socialCardByRoute.get('/workbench/');
+const wbSocialAlt = wbSocialCard ? wbSocialCard.alt : '';
 for (const tag of [
   '<meta property="og:type" content="website">', '<meta property="og:locale" content="en_US">',
   '<meta property="og:site_name" content="Ordinality">', '<meta property="og:url" content="https://ordinality.dev/workbench/">',
   '<meta property="og:title" content="Ordinality Workbench | Interactive browser walkthrough">', '<meta property="og:description" content="',
   '<meta property="og:image:type" content="image/jpeg">', '<meta property="og:image:width" content="1200">', '<meta property="og:image:height" content="630">',
-  '<meta property="og:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">',
+  `<meta property="og:image:alt" content="${wbSocialAlt}">`,
   '<meta name="twitter:card" content="summary_large_image">', '<meta name="twitter:title" content="Ordinality Workbench | Interactive browser walkthrough">',
-  '<meta name="twitter:description" content="', '<meta name="twitter:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">',
+  '<meta name="twitter:description" content="', `<meta name="twitter:image:alt" content="${wbSocialAlt}">`,
   'href="#action-log"', 'href="#working-copy"',
 ]) {
   if (!wbRoot.text.includes(tag)) errors.push(`GET /workbench/: missing metadata tag ${tag}`);
 }
-if (!/<meta property="og:image" content="https:\\/\\/ordinality\\.dev\\/assets\\/social\\.[0-9a-f]{16}\\.jpg">/.test(wbRoot.text)) {
+if (!/<meta property="og:image" content="https:\\/\\/ordinality\\.dev\\/assets\\/social-workbench\\.[0-9a-f]{16}\\.jpg">/.test(wbRoot.text)) {
   errors.push('GET /workbench/: missing fingerprinted og:image meta tag');
 }
-if (!/<meta name="twitter:image" content="https:\\/\\/ordinality\\.dev\\/assets\\/social\\.[0-9a-f]{16}\\.jpg">/.test(wbRoot.text)) {
+if (!/<meta name="twitter:image" content="https:\\/\\/ordinality\\.dev\\/assets\\/social-workbench\\.[0-9a-f]{16}\\.jpg">/.test(wbRoot.text)) {
   errors.push('GET /workbench/: missing fingerprinted twitter:image meta tag');
 }
 if (/href=["']index\\.html(?:#[^"']*)?["']/.test(wbRoot.text)) {
@@ -497,7 +508,8 @@ const expectedAssetAliases = [
   '/assets/tokens.css', '/assets/control-states.css', '/assets/site.css',
   '/assets/site.js', '/assets/site-workflow.js', '/assets/site-try.js', '/assets/site-docs.js', '/assets/site-status.js',
   '/assets/site-cli-fixtures.js', '/assets/site-billing.js',
-  '/assets/ordinality-icon.svg', '/assets/ordinality-logo.png', '/assets/social.jpg',
+  '/assets/ordinality-icon.svg', '/assets/ordinality-logo.png',
+  ...socialCards.map(c => c.assetPath),
 ];
 for (const assetAlias of expectedAssetAliases) {
   const fpTarget = assetRedirects[assetAlias];
@@ -747,7 +759,7 @@ console.log(JSON.stringify({ errors, statusFaq }));
             "-e",
             node_probe,
             str(worker_path),
-            str(site_dir / "social.jpg"),
+            str(site_dir),
             str(site_dir / "assets_shim.mjs"),
             str(public_dir),
             str(site_dir / "build_workbench.mjs"),

@@ -78,6 +78,11 @@ function findFingerprintedRoute(unhashedPath) {
   return Object.keys(routes).find(route => pattern.test(route)) ?? null;
 }
 
+const socialCardsManifest = JSON.parse(readFileSync(new URL('./social-cards.json', import.meta.url), 'utf8'));
+const socialCards = socialCardsManifest.cards;
+const socialCardByRoute = new Map(socialCards.map(card => [card.route, card]));
+const socialAssetAliases = socialCards.map(card => card.assetPath);
+
 const expectedAssetAliases = [
   '/assets/tokens.css',
   '/assets/control-states.css',
@@ -91,7 +96,7 @@ const expectedAssetAliases = [
   '/assets/site-billing.js',
   '/assets/ordinality-icon.svg',
   '/assets/ordinality-logo.png',
-  '/assets/social.jpg',
+  ...socialAssetAliases,
 ];
 
 const removedWorkbenchAliases = [
@@ -122,7 +127,7 @@ const removedWorkbenchAliases = [
   '/workbench/chunks/repo-fixtures-core-sdk.js',
 ];
 
-assert.equal(Object.keys(routes).length, 51, 'Worker routes manifest must contain 51 routes (13 non-static + 38 fingerprinted static).');
+assert.equal(Object.keys(routes).length, 58, 'Worker routes manifest must contain 58 routes (13 non-static + 45 fingerprinted static).');
 assert.ok(Object.hasOwn(routes, '/'), 'Worker routes manifest must include /.');
 assert.ok(Object.hasOwn(routes, '/workbench/'), 'Worker routes manifest must include /workbench/.');
 assert.ok(Object.hasOwn(routes, '/404.html'), 'Worker routes manifest must include /404.html.');
@@ -198,6 +203,15 @@ for (const legacyWorkbenchPath of [
 }
 
 const socialFingerprintedPath = assetRedirects['/assets/social.jpg'];
+const socialFingerprintedByPath = new Map(
+  socialCards.map(card => [
+    assetRedirects[card.assetPath],
+    {
+      card,
+      expectedBytes: readFileSync(new URL(`./${card.file}`, import.meta.url))
+    }
+  ])
+);
 for (const excludedRawPath of ['/workbench/tokens.css', '/workbench/app.js', '/workbench/workbench-core.css', ...expectedAssetAliases, ...removedWorkbenchAliases]) {
   assert.ok(
     !existsSync(resolve(publicDir, routeToPublicPath(excludedRawPath))),
@@ -216,7 +230,7 @@ const fingerprintedRoutes = allRoutes
   .sort(([a], [b]) => (a === socialFingerprintedPath ? -1 : b === socialFingerprintedPath ? 1 : 0));
 const expectedRoutes = [...fingerprintedRoutes, ...nonStaticRoutes];
 assert.equal(nonStaticRoutes.length, 12, 'Worker routes manifest must include 12 non-404 non-static routes.');
-assert.equal(fingerprintedRoutes.length, 38, 'Worker routes manifest must include 38 fingerprinted static routes.');
+assert.equal(fingerprintedRoutes.length, 45, 'Worker routes manifest must include 45 fingerprinted static routes.');
 for (const [path] of nonStaticRoutes) {
   assert.ok(
     !path.startsWith('/assets/') && !path.startsWith('/workbench/workbench-core') && !path.startsWith('/workbench/chunks/'),
@@ -360,7 +374,6 @@ const bodiesByRoute = new Map();
 const etagsByRoute = new Map();
 let homeHtml = '';
 let workbenchHtml = '';
-const expectedSocialBytes = readFileSync(new URL('./social.jpg', import.meta.url));
 
 for (const [path, expectedType] of expectedRoutes) {
   const isHtml = expectedType.startsWith('text/html');
@@ -400,10 +413,11 @@ for (const [path, expectedType] of expectedRoutes) {
   );
   bodiesByRoute.set(path, bytes);
 
-  if (path === socialFingerprintedPath) {
+  if (socialFingerprintedByPath.has(path)) {
+    const { card, expectedBytes } = socialFingerprintedByPath.get(path);
     assert.ok(
-      bytes.equals(expectedSocialBytes),
-      `GET ${path}: response bytes must match site/social.jpg`
+      bytes.equals(expectedBytes),
+      `GET ${path}: response bytes must match site/${card.file}`
     );
     assert.equal(
       decompressCount,
@@ -427,6 +441,25 @@ for (const [path, expectedType] of expectedRoutes) {
     assert.ok(
       html.includes(`<meta property="og:url" content="${origin}${path}">`),
       `GET ${path}: missing og:url`
+    );
+    const routeSocialCard = socialCardByRoute.get(path);
+    assert.ok(routeSocialCard, `GET ${path}: missing social card entry in site/social-cards.json`);
+    const expectedSocialUrl = `${origin}${assetRedirects[routeSocialCard.assetPath]}`;
+    assert.ok(
+      html.includes(`<meta property="og:image" content="${expectedSocialUrl}">`),
+      `GET ${path}: missing route-matched fingerprinted og:image (${expectedSocialUrl})`
+    );
+    assert.ok(
+      html.includes(`<meta name="twitter:image" content="${expectedSocialUrl}">`),
+      `GET ${path}: missing route-matched fingerprinted twitter:image (${expectedSocialUrl})`
+    );
+    assert.ok(
+      html.includes(`<meta property="og:image:alt" content="${routeSocialCard.alt}">`),
+      `GET ${path}: missing manifest-matched og:image:alt`
+    );
+    assert.ok(
+      html.includes(`<meta name="twitter:image:alt" content="${routeSocialCard.alt}">`),
+      `GET ${path}: missing manifest-matched twitter:image:alt`
     );
     assert.ok(
       !html.includes('<meta name="robots" content="noindex">'),
@@ -514,12 +547,12 @@ for (const [path, expectedType] of expectedRoutes) {
       assert.match(html, /<meta property="og:title" content="[^"]+">/, 'GET /workbench/: missing og:title');
       assert.match(
         html,
-        new RegExp(`<meta property="og:image" content="${origin}/assets/social\\.[0-9a-f]{16}\\.jpg">`),
+        new RegExp(`<meta property="og:image" content="${origin}/assets/social-workbench\\.[0-9a-f]{16}\\.jpg">`),
         'GET /workbench/: missing fingerprinted og:image'
       );
       assert.match(
         html,
-        new RegExp(`<meta name="twitter:image" content="${origin}/assets/social\\.[0-9a-f]{16}\\.jpg">`),
+        new RegExp(`<meta name="twitter:image" content="${origin}/assets/social-workbench\\.[0-9a-f]{16}\\.jpg">`),
         'GET /workbench/: missing fingerprinted twitter:image'
       );
       assert.ok(!html.includes('href="index.html"'), 'GET /workbench/: unrewritten href="index.html" found');
