@@ -139,7 +139,7 @@ classify_paths() {
                     linux_rust_static=true; path_local_rust=true; rust_compile=true ;;
                 NOTICE|scripts/check_fmt.py|scripts/test_check_fmt.py|scripts/check-feature-parity.py|scripts/check_feature_parity.py|scripts/test_check_feature_parity.py|scripts/update-third-party-notice.py|scripts/update_third_party_notice.py)
                     linux_rust_static=true ;;
-                scripts/agent-workflows-doc-smoke.sh|scripts/tutorial-doc-smoke.sh|docs/guides/tutorial.md|examples/parallel-agents-demo/run.sh|scripts/site_try_smoke.py|scripts/generate_try_fixtures.py|scripts/generate_cli_fixtures.py|site/try.html|site/try-fixtures.generated.json|site/cli-fixtures.json|site/docs.html)
+                scripts/agent-workflows-doc-smoke.sh|scripts/tutorial-doc-smoke.sh|docs/guides/tutorial.md|examples/parallel-agents-demo/run.sh|scripts/site_try_smoke.py|scripts/generate_try_fixtures.py|scripts/generate_cli_fixtures.py|site/try.html|site/try-fixtures.generated.json|site/workflow-proof-fixtures.generated.json|site/cli-fixtures.json|site/docs.html)
                     cli_smoke=true ;;
                 docs/m7/wire-vectors/README.md|docs/format-spec/README.md) ;;
                 docs/m4/operations-guide.md)

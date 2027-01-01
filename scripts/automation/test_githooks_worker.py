@@ -19,6 +19,8 @@ if not __package__:
 
 from scripts import ci_scope_graph as _ci_scope_graph
 from scripts.automation import githooks_test_support as support
+from scripts.automation.githooks_posix_shim import warm_python_dispatch_sh_snippet
+from scripts.automation.githooks_warm_python import get_warm_python_dispatcher
 from scripts.automation.githooks_test_support import (
     GitHooksTestBase,
     ROOT,
@@ -292,22 +294,26 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
         write_executable(
             scope_helper_client,
             f"#!{bash_bin}\n"
-            "_h_host=\"${WORKER_TEST_SCOPE_HELPER_ADDR%:*}\"\n"
-            "_h_port=\"${WORKER_TEST_SCOPE_HELPER_ADDR##*:}\"\n"
-            "if exec 3<>\"/dev/tcp/${_h_host}/${_h_port}\" 2>/dev/null; then\n"
-            "  printf '%s\\n' \"${WORKER_TEST_SCOPE_HELPER_TOKEN:-}\" >&3\n"
-            "  printf '%s\\n' \"$#\" >&3\n"
-            "  for _arg in \"$@\"; do printf '%s\\n' \"$_arg\" >&3; done\n"
-            "  while IFS= read -r _line || [ -n \"$_line\" ]; do printf '%s\\n' \"$_line\" >&3; done\n"
-            "  printf '__ORD_END_%s__\\n' \"${WORKER_TEST_SCOPE_HELPER_TOKEN:-}\" >&3\n"
-            "  IFS= read -r _rc <&3 || _rc=\"FALLBACK\"\n"
-            "  if [ \"$_rc\" != \"FALLBACK\" ]; then\n"
-            "    while IFS= read -r _out_line; do printf '%s\\n' \"$_out_line\"; done <&3\n"
+            "if [ -n \"${WORKER_TEST_SCOPE_HELPER_ADDR:-}\" ] && [ \"${1:-}\" = \"scripts/ci-scope-graph.py\" ]; then\n"
+            "  _h_host=\"${WORKER_TEST_SCOPE_HELPER_ADDR%:*}\"\n"
+            "  _h_port=\"${WORKER_TEST_SCOPE_HELPER_ADDR##*:}\"\n"
+            "  if exec 3<>\"/dev/tcp/${_h_host}/${_h_port}\" 2>/dev/null; then\n"
+            "    printf '%s\\n' \"${WORKER_TEST_SCOPE_HELPER_TOKEN:-}\" >&3\n"
+            "    printf '%s\\n' \"$#\" >&3\n"
+            "    for _arg in \"$@\"; do printf '%s\\n' \"$_arg\" >&3; done\n"
+            "    while IFS= read -r _line || [ -n \"$_line\" ]; do printf '%s\\n' \"$_line\" >&3; done\n"
+            "    printf '__ORD_END_%s__\\n' \"${WORKER_TEST_SCOPE_HELPER_TOKEN:-}\" >&3\n"
+            "    IFS= read -r _rc <&3 || _rc=\"FALLBACK\"\n"
+            "    if [ \"$_rc\" != \"FALLBACK\" ]; then\n"
+            "      while IFS= read -r _out_line; do printf '%s\\n' \"$_out_line\"; done <&3\n"
+            "      exec 3<&- 3>&-\n"
+            "      exit \"$_rc\"\n"
+            "    fi\n"
             "    exec 3<&- 3>&-\n"
-            "    exit \"$_rc\"\n"
             "  fi\n"
-            "  exec 3<&- 3>&-\n"
             "fi\n"
+            f"{warm_python_dispatch_sh_snippet(shell_path(sys.executable))}"
+            "_maybe_warm_dispatch \"$@\"\n"
             f"exec \"{shell_path(sys.executable)}\" \"$@\"\n",
         )
         write_executable(
@@ -330,6 +336,9 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             "  fi\n"
             "fi\n"
             "if [ -n \"${WORKER_TEST_SCOPE_HELPER_ADDR:-}\" ] && [ \"${1:-}\" = \"scripts/ci-scope-graph.py\" ]; then\n"
+            f"  exec \"{shell_path(scope_helper_client)}\" \"$@\"\n"
+            "fi\n"
+            "if [ -n \"${ORD_WARM_PYTHON_ADDR:-}\" ]; then\n"
             f"  exec \"{shell_path(scope_helper_client)}\" \"$@\"\n"
             "fi\n"
             f"exec \"{shell_path(sys.executable)}\" \"$@\"\n",
@@ -363,6 +372,9 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             else:
                 env.pop("WORKER_TEST_SCOPE_HELPER_ADDR", None)
                 env.pop("WORKER_TEST_SCOPE_HELPER_TOKEN", None)
+            warm_info = get_warm_python_dispatcher() if os.name != "nt" else None
+            if warm_info is not None:
+                env["ORD_WARM_PYTHON_ADDR"], env["ORD_WARM_PYTHON_TOKEN"], env["ORD_WARM_PYTHON_TMPDIR"] = warm_info
             env["WORKER_TEST_CARGO_LOG"] = str(cargo_log)
             env["CARGO_TARGET_DIR"] = str(self.tmp_root / "worker_target")
             env.pop("WORKER_TEST_STATIC_LOG_DIR", None)

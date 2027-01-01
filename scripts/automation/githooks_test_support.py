@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -22,8 +23,13 @@ try:
         posix_exit_stub,
         python3_noop_shim_script,
     )
+    from scripts.automation.githooks_warm_python import get_warm_python_dispatcher
     from scripts.automation.harness_helpers import (
+        commit_files,
+        fast_import_branches,
         git,
+        read_ref_sha,
+        with_hook_git_env,
         write_executable as _write_executable,
         write_text,
     )
@@ -38,8 +44,13 @@ except ModuleNotFoundError:
         posix_exit_stub,
         python3_noop_shim_script,
     )
+    from githooks_warm_python import get_warm_python_dispatcher
     from harness_helpers import (
+        commit_files,
+        fast_import_branches,
         git,
+        read_ref_sha,
+        with_hook_git_env,
         write_executable as _write_executable,
         write_text,
     )
@@ -69,6 +80,64 @@ REAL_M8_LAB_SAMPLE_TEST = (
 _TEMPLATE_CACHE: tuple[tempfile.TemporaryDirectory[str], Path, str, Path, str] | None = None
 _TEMPLATE_CACHE_PID: int | None = None
 _CLEANUP_REGISTERED_PID: int | None = None
+_CI_SCOPE_HELPER: tuple[subprocess.Popen[bytes], str, str, int] | None = None
+_CI_SCOPE_HELPER_CLEANUP_PID: int | None = None
+_GRAPH_HELPER = ROOT / "scripts" / "ci-scope-graph.py"
+
+
+def cleanup_ci_scope_helper() -> None:
+    global _CI_SCOPE_HELPER
+    state = _CI_SCOPE_HELPER
+    if state is None or state[3] != os.getpid():
+        return
+    _CI_SCOPE_HELPER = None
+    proc = state[0]
+    for stream in (proc.stdin,):
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+    try:
+        proc.wait(timeout=3.0)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+    for stream in (proc.stdout, proc.stderr):
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+
+def get_ci_scope_helper() -> tuple[str, str]:
+    """Return process-scoped ``(addr, token)`` for ``scripts/ci-scope-graph.py --serve-tcp``."""
+    global _CI_SCOPE_HELPER, _CI_SCOPE_HELPER_CLEANUP_PID
+    pid = os.getpid()
+    if _CI_SCOPE_HELPER is not None and _CI_SCOPE_HELPER[3] == pid and _CI_SCOPE_HELPER[0].poll() is None:
+        return _CI_SCOPE_HELPER[1], _CI_SCOPE_HELPER[2]
+
+    token = secrets.token_hex(16)
+    proc = subprocess.Popen(
+        [sys.executable, str(_GRAPH_HELPER), "--serve-tcp", "127.0.0.1:0", "--auth-token", token],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert proc.stdout is not None
+    ready_line = proc.stdout.readline().decode("utf-8", errors="replace").strip()
+    if not ready_line.startswith("READY "):
+        err_txt = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
+        proc.kill()
+        proc.wait()
+        raise RuntimeError(f"ci-scope helper worker failed to start: {ready_line!r} {err_txt}")
+    addr = ready_line.split(" ", 1)[1].strip()
+    _CI_SCOPE_HELPER = (proc, addr, token, pid)
+    if _CI_SCOPE_HELPER_CLEANUP_PID != pid:
+        atexit.register(cleanup_ci_scope_helper)
+        _CI_SCOPE_HELPER_CLEANUP_PID = pid
+    return addr, token
 
 
 def cleanup_template_cache() -> None:
@@ -501,6 +570,14 @@ class GitHooksTestBase(unittest.TestCase):
         if existing_path:
             path_parts.append(existing_path)
         env["PATH"] = os.pathsep.join(path_parts)
+        if "CI_SCOPE_HELPER_ADDR" not in values and not env.get("CI_SCOPE_HELPER_ADDR"):
+            helper_addr, helper_token = get_ci_scope_helper()
+            env["CI_SCOPE_HELPER_ADDR"] = helper_addr
+            env["CI_SCOPE_HELPER_TOKEN"] = helper_token
+        if os.name != "nt" and "ORD_WARM_PYTHON_ADDR" not in values:
+            warm_info = get_warm_python_dispatcher()
+            if warm_info is not None:
+                env["ORD_WARM_PYTHON_ADDR"], env["ORD_WARM_PYTHON_TOKEN"], env["ORD_WARM_PYTHON_TMPDIR"] = warm_info
         for key, value in values.items():
             env[key] = shell_path(value)
         return env
@@ -719,69 +796,3 @@ def make_standalone_minimal_path(tmp_root: Path, name: str, *, include_npm: bool
         write_sidecar_cargo_stub(bin_dir)
         write_executable(bin_dir / "cargo-deny", "#!/bin/sh\nexit 0\n")
     return bin_dir
-
-
-def with_hook_git_env(env: dict[str, str], repo: Path) -> dict[str, str]:
-    env["GIT_DIR"] = str(repo / ".git")
-    env["GIT_WORK_TREE"] = str(repo)
-    env["GIT_INDEX_FILE"] = str(repo / ".git" / "index")
-    return env
-
-
-def read_ref_sha(repo: Path, ref: str = "HEAD") -> str:
-    git_dir, target = repo / ".git", ref
-    if target == "HEAD":
-        head = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
-        if head.startswith("ref: "):
-            target = head[5:].strip()
-        elif len(head) in (40, 64):
-            return head
-    if not target.startswith("refs/"):
-        target = f"refs/heads/{target}"
-    ref_path = git_dir / target
-    if ref_path.is_file():
-        return ref_path.read_text(encoding="utf-8").strip()
-    packed = git_dir / "packed-refs"
-    if packed.is_file():
-        for line in packed.read_text(encoding="utf-8").splitlines():
-            if line and not line.startswith(("#", "^")):
-                sha, _, name = line.partition(" ")
-                if name == target:
-                    return sha
-    return git(repo, "rev-parse", ref)
-
-
-def commit_files(repo: Path, files: dict[str, str], message: str, *, all_tracked: bool = False) -> str:
-    paths = list(files.keys())
-    for rel, content in files.items():
-        write_text(repo / rel, content)
-    if all_tracked and paths:
-        git(repo, "commit", "-m", message, "--", *paths)
-    else:
-        if paths:
-            git(repo, "add", *paths)
-        git(repo, "commit", "-m", message)
-    return read_ref_sha(repo)
-
-
-def fast_import_branches(
-    repo: Path, specs: list[tuple[str, str, dict[str, str | None], str]], *, author_email: str = NOREPLY_EMAIL
-) -> dict[str, str]:
-    chunks: list[bytes] = []
-    for branch, parent_sha, files, message in specs:
-        ref = branch if branch.startswith("refs/") else f"refs/heads/{branch}"
-        msg = message.encode("utf-8")
-        chunks.append(f"reset {ref}\ncommit {ref}\ncommitter Hook Test <{author_email}> 1700000000 +0000\ndata {len(msg)}\n".encode("utf-8") + msg + b"\n")
-        if parent_sha:
-            chunks.append(f"from {parent_sha}\n".encode("utf-8"))
-        for rel, content in files.items():
-            if content is None:
-                chunks.append(f"D {rel}\n".encode("utf-8"))
-            else:
-                raw = content.encode("utf-8")
-                chunks.append(f"M 100644 inline {rel}\ndata {len(raw)}\n".encode("utf-8") + raw + b"\n")
-    chunks.append(b"done\n")
-    proc = subprocess.run(["git", "fast-import", "--quiet", "--done"], cwd=repo, input=b"".join(chunks), capture_output=True)
-    if proc.returncode != 0:
-        raise RuntimeError(f"git fast-import failed: {proc.stderr.decode('utf-8', 'replace')}")
-    return {branch: read_ref_sha(repo, branch) for branch, _, _, _ in specs}
