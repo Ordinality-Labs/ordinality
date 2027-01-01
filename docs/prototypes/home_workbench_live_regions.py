@@ -98,6 +98,7 @@ def verify_other_prototypes_live_regions(browser, port: int) -> None:
     assert (page.locator("#wf-proof-sig").text_content() or "").strip() == "ML-DSA-87 (Strict)"
     strict_json = page.locator("#wf-proof-json").text_content() or ""
     assert '"ordinality.cli.v1"' in strict_json and strict_json != comp_json
+    assert '"pqvcs/read-only-verifier-contract/v1"' in strict_json
 
     page.locator("#wf-proof-tamper").click()
     assert page.locator("#wf-proof-tamper").get_attribute("aria-pressed") == "true"
