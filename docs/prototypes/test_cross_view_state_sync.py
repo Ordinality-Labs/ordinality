@@ -123,7 +123,7 @@ def run_cross_view_e2e(screenshots_dir: Path | None = None) -> None:
 
             summary_sig = page.locator("#summary-sig-status").text_content() or ""
             assert "REFUSED (EXIT 1)" in summary_sig, f"Expected REFUSED (EXIT 1), got: {summary_sig}"
-            assert "SHA384_TREE_HASH_MISMATCH" in summary_sig
+            assert "ERR_PCC_DIGEST_MISMATCH" in summary_sig
 
             # CLI ord proof verify refuses without --trust-anchors, refuses warranted without --evaluation-time, and returns live REFUSED (EXIT 1) with flags
             missing_anchor_out = _run_cli(page, "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp")
@@ -132,7 +132,7 @@ def run_cross_view_e2e(screenshots_dir: Path | None = None) -> None:
             assert "REFUSED (EXIT 1)" in missing_time_out and "ERR_ACW_NOT_YET_VALID" in missing_time_out
             proof_cli_out = _run_cli(page, "ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp")
             assert "REFUSED (EXIT 1)" in proof_cli_out, f"Unexpected ord proof output: {proof_cli_out}"
-            assert "SHA384_TREE_HASH_MISMATCH" in proof_cli_out
+            assert "ERR_PCC_DIGEST_MISMATCH" in proof_cli_out
             assert_no_horizontal_overflow(page, "action-log-refused-with-cli", max_overflow_px=1)
 
             if screenshots_dir is not None:
@@ -150,7 +150,7 @@ def run_cross_view_e2e(screenshots_dir: Path | None = None) -> None:
             page.locator("#reverify-proof-btn").click()
             reverify_out = page.locator("#proof-run-status").text_content() or ""
             assert "REFUSED (EXIT 1)" in reverify_out, f"Expected REFUSED (EXIT 1), got: {reverify_out}"
-            assert "SHA384_TREE_HASH_MISMATCH" in reverify_out
+            assert "ERR_PCC_DIGEST_MISMATCH" in reverify_out
             assert "VERIFIED" not in reverify_out
 
             # Also verify immediate fault propagation even before clicking Re-verify Offline
@@ -159,7 +159,7 @@ def run_cross_view_e2e(screenshots_dir: Path | None = None) -> None:
             page.locator('#proof-fault-simulator .fault-chip[data-fault="scope"]').click()
             page.locator('button.nav-tab[data-view="action-log"]').click()
             page.locator("#tab-btn-diffs").click()
-            assert "WARRANT_SCOPE_VIOLATION" in (
+            assert "ERR_ACW_SCOPE" in (
                 page.locator("#summary-sig-status").text_content() or ""
             )
 

@@ -80,27 +80,27 @@ def _visible_subcommands_for(commands: Mapping[str, Any] | None, cmd: str) -> se
     }
 
 
-def _parse_on_scope_violation_modes(args_text: str) -> list[str]:
-    """Parse `OnScopeViolation` clap ValueEnum variants as lowercase kebab-case modes."""
-    stripped = _strip_comments(args_text)
-    enum_m = _ON_SCOPE_VIOLATION_ENUM_RE.search(stripped)
+def _parse_value_enum_variants(source: str, enum_name: str) -> list[str]:
+    """Parse a Rust `enum <enum_name>` into lowercase kebab-case CLI values."""
+    stripped = _strip_comments(source)
+    enum_m = re.search(rf"\benum\s+{re.escape(enum_name)}\s*\{{", stripped)
     if not enum_m:
-        raise ValueError("could not locate `enum OnScopeViolation` in agent/args.rs")
+        raise ValueError(f"could not locate `enum {enum_name}`")
     body = _extract_balanced(stripped, enum_m.end() - 1)
     no_attrs = re.sub(r"#\[[^\]]*\]", "", body)
     modes: list[str] = []
     for raw_part in no_attrs.split(","):
-        part = raw_part.strip()
-        if not part:
-            continue
-        vm = re.match(r"^([A-Z][A-Za-z0-9_]*)\b", part)
+        vm = re.match(r"^([A-Z][A-Za-z0-9_]*)\b", raw_part.strip())
         if not vm:
             continue
-        ident = vm.group(1)
-        s1 = re.sub(r"(.)([A-Z][a-z]+)", r"\1-\2", ident)
-        kebab = re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", s1).lower()
-        modes.append(kebab)
+        s1 = re.sub(r"(.)([A-Z][a-z]+)", r"\1-\2", vm.group(1))
+        modes.append(re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", s1).lower())
     return modes
+
+
+def _parse_on_scope_violation_modes(args_text: str) -> list[str]:
+    """Parse `OnScopeViolation` clap ValueEnum variants as lowercase kebab-case modes."""
+    return _parse_value_enum_variants(args_text, "OnScopeViolation")
 
 
 def check_agent_exit_status_subcommands(
@@ -594,14 +594,8 @@ def check_release_archive_prefixes_in_readme(root: Path, *, readme: Path) -> lis
 
 
 _NEXT_H2_OR_HIGHER_RE = re.compile(r"^#{1,2}\s+", re.MULTILINE)
-_PREF_KEYS_HEADING_RE = re.compile(
-    r"^###\s+Preference\s+keys\s+and\s+resolution\s+order\s*$",
-    re.MULTILINE,
-)
-_MCP_SECTION_HEADING_RE = re.compile(
-    r"^##\s+5\.\s+Connecting\s+MCP\s+clients\b[^\n]*$",
-    re.MULTILINE,
-)
+_PREF_KEYS_HEADING_RE = re.compile(r"^###\s+Preference\s+keys\s+and\s+resolution\s+order\s*$", re.MULTILINE)
+_MCP_SECTION_HEADING_RE = re.compile(r"^##\s+5\.\s+Connecting\s+MCP\s+clients\b[^\n]*$", re.MULTILINE)
 _EDITOR_README_PATH_RE = re.compile(r"editors/[a-z0-9_-]+/README\.md")
 
 
@@ -614,17 +608,9 @@ def _extract_h2_section(markdown_text: str, heading_re: re.Pattern[str]) -> str 
     return after[: stop.start()] if stop else after
 
 
-def check_agent_workflows_pref_keys(
-    prefs_rs: Path,
-    agent_prefs_rs: Path,
-    agent_workflows_md: Path,
-) -> list[str]:
+def check_agent_workflows_pref_keys(prefs_rs: Path, agent_prefs_rs: Path, agent_workflows_md: Path) -> list[str]:
     """Verify all base and profile `agent.*` preference keys appear in `docs/guides/agent-workflows.md`."""
-    for label, path in (
-        ("prefs.rs", prefs_rs),
-        ("prefs/agent.rs", agent_prefs_rs),
-        ("docs/guides/agent-workflows.md", agent_workflows_md),
-    ):
+    for label, path in (("prefs.rs", prefs_rs), ("prefs/agent.rs", agent_prefs_rs), ("docs/guides/agent-workflows.md", agent_workflows_md)):
         if not path.is_file():
             return [f"Expected file not found for agent pref parity check ({label}): {path.as_posix()}"]
 
@@ -642,45 +628,26 @@ def check_agent_workflows_pref_keys(
     as_str_m = re.search(r"fn\s+as_str\b[^{]*\{", apf_body)
     if not as_str_m:
         return [f"Could not locate `AgentProfileField::as_str` in {agent_prefs_rs.as_posix()}."]
-    profile_fields = re.findall(
-        r'Self::[A-Z][A-Za-z0-9_]*\s*=>\s*"([a-z0-9_]+)"',
-        _extract_balanced(apf_body, as_str_m.end() - 1),
-    )
+    profile_fields = re.findall(r'Self::[A-Z][A-Za-z0-9_]*\s*=>\s*"([a-z0-9_]+)"', _extract_balanced(apf_body, as_str_m.end() - 1))
 
-    section = _extract_section(
-        agent_workflows_md.read_text(encoding="utf-8"), _PREF_KEYS_HEADING_RE
-    )
+    section = _extract_section(agent_workflows_md.read_text(encoding="utf-8"), _PREF_KEYS_HEADING_RE)
     if section is None:
-        return [
-            "docs/guides/agent-workflows.md is missing the `### Preference keys and resolution order` section."
-        ]
+        return ["docs/guides/agent-workflows.md is missing the `### Preference keys and resolution order` section."]
 
-    errors: list[str] = []
-    for key in base_keys:
-        if not re.search(rf"(?<![a-z0-9_.-]){re.escape(key)}(?![a-z0-9_.-])", section):
-            errors.append(
-                f"docs/guides/agent-workflows.md `### Preference keys and resolution order` omits base preference key `{key}`."
-            )
+    errors = [
+        f"docs/guides/agent-workflows.md `### Preference keys and resolution order` omits base preference key `{key}`."
+        for key in base_keys if not re.search(rf"(?<![a-z0-9_.-]){re.escape(key)}(?![a-z0-9_.-])", section)
+    ]
     for field in profile_fields:
         prof_key = f"agent.profile.<name>.{field}"
         if not re.search(rf"(?<![a-z0-9_.-]){re.escape(prof_key)}(?![a-z0-9_.-])", section):
-            errors.append(
-                f"docs/guides/agent-workflows.md `### Preference keys and resolution order` omits profile preference key `{prof_key}`."
-            )
+            errors.append(f"docs/guides/agent-workflows.md `### Preference keys and resolution order` omits profile preference key `{prof_key}`.")
     return errors
 
 
-def check_ord_mcp_guide_parity(
-    mcp_main_rs: Path,
-    mcp_resources_rs: Path,
-    agent_workflows_md: Path,
-) -> list[str]:
+def check_ord_mcp_guide_parity(mcp_main_rs: Path, mcp_resources_rs: Path, agent_workflows_md: Path) -> list[str]:
     """Verify `ord-mcp` CLI flags and workspace resource templates appear in `docs/guides/agent-workflows.md`."""
-    for label, path in (
-        ("ord-mcp/src/main.rs", mcp_main_rs),
-        ("ord-mcp/src/resources.rs", mcp_resources_rs),
-        ("docs/guides/agent-workflows.md", agent_workflows_md),
-    ):
+    for label, path in (("ord-mcp/src/main.rs", mcp_main_rs), ("ord-mcp/src/resources.rs", mcp_resources_rs), ("docs/guides/agent-workflows.md", agent_workflows_md)):
         if not path.is_file():
             return [f"Expected file not found for ord-mcp guide parity check ({label}): {path.as_posix()}"]
 
@@ -690,45 +657,25 @@ def check_ord_mcp_guide_parity(
     if not args_m:
         return [f"Could not locate `struct Args` in {mcp_main_rs.as_posix()}."]
     args_body = _extract_balanced(main_stripped, args_m.end() - 1)
-    flags = [f"--{name}" for name in re.findall(r'\blong\s*=\s*"([a-z0-9-]+)"', args_body)]
-    if not flags:
-        flags = _extract_manual_args_long_flags(main_raw, "Args", include_hidden=False)
+    flags = [f"--{name}" for name in re.findall(r'\blong\s*=\s*"([a-z0-9-]+)"', args_body)] or _extract_manual_args_long_flags(main_raw, "Args", include_hidden=False)
 
-    res_text = mcp_resources_rs.read_text(encoding="utf-8")
-    templates = re.findall(
-        r'^\s*(?:pub\s+)?const\s+TEMPLATE_[A-Z0-9_]+\s*:\s*&str\s*=\s*"([^"]+)"\s*;',
-        res_text,
-        re.MULTILINE,
-    )
+    templates = re.findall(r'^\s*(?:pub\s+)?const\s+TEMPLATE_[A-Z0-9_]+\s*:\s*&str\s*=\s*"([^"]+)"\s*;', mcp_resources_rs.read_text(encoding="utf-8"), re.MULTILINE)
     if not templates:
         return [f"Could not locate `const TEMPLATE_*` entries in {mcp_resources_rs.as_posix()}."]
 
-    section = _extract_h2_section(
-        agent_workflows_md.read_text(encoding="utf-8"), _MCP_SECTION_HEADING_RE
-    )
+    section = _extract_h2_section(agent_workflows_md.read_text(encoding="utf-8"), _MCP_SECTION_HEADING_RE)
     if section is None:
-        return [
-            "docs/guides/agent-workflows.md is missing the `## 5. Connecting MCP clients` section."
-        ]
+        return ["docs/guides/agent-workflows.md is missing the `## 5. Connecting MCP clients` section."]
 
-    errors: list[str] = []
-    for flag in flags:
-        if not re.search(rf"(?<![a-z0-9-]){re.escape(flag)}(?![a-z0-9-])", section):
-            errors.append(
-                f"docs/guides/agent-workflows.md `ord-mcp` section omits CLI flag `{flag}`."
-            )
-    for tmpl in templates:
-        if tmpl not in section:
-            errors.append(
-                f"docs/guides/agent-workflows.md `ord-mcp` section omits resource template `{tmpl}`."
-            )
+    errors = [
+        f"docs/guides/agent-workflows.md `ord-mcp` section omits CLI flag `{flag}`."
+        for flag in flags if not re.search(rf"(?<![a-z0-9-]){re.escape(flag)}(?![a-z0-9-])", section)
+    ]
+    errors.extend(f"docs/guides/agent-workflows.md `ord-mcp` section omits resource template `{tmpl}`." for tmpl in templates if tmpl not in section)
     return errors
 
 
-def check_docs_editor_links_parity(
-    docs_index_md: Path,
-    docs_readme_md: Path,
-) -> list[str]:
+def check_docs_editor_links_parity(docs_index_md: Path, docs_readme_md: Path) -> list[str]:
     """Verify every `editors/*/README.md` link in `docs/index.md` has a repo-relative link in `docs/README.md`."""
     for label, path in (("docs/index.md", docs_index_md), ("docs/README.md", docs_readme_md)):
         if not path.is_file():
@@ -781,4 +728,43 @@ def check_m2_op_subcommands_parity(m2_readme: Path, commands: Mapping[str, Any])
     errors = [f"docs/m2/README.md `### `ord op <...>`` heading omits visible subcommand `{sub}`." for sub in sorted(visible_op_subs - heading_subs)]
     errors.extend(f"docs/m2/README.md `ord op` section omits visible subcommand `ord op {sub}`." for sub in sorted(visible_op_subs) if not re.search(rf"`ord\s+op\s+{re.escape(sub)}\b", section))
     errors.extend(f"docs/m2/README.md `### `ord op <...>`` heading lists unknown or hidden subcommand `{sub}`." for sub in sorted(heading_subs - visible_op_subs))
+    return errors
+
+
+def check_log_format_variants(log_format_rs: Path, m2_readme: Path) -> list[str]:
+    """Verify every `LogFormat` variant appears in `docs/m2/README.md` `ord log --format`."""
+    if not log_format_rs.is_file() or not m2_readme.is_file():
+        return [f"Expected file not found for LogFormat check: {log_format_rs.as_posix()} / {m2_readme.as_posix()}"]
+    variants = _parse_value_enum_variants(log_format_rs.read_text(encoding="utf-8"), "LogFormat")
+    section = _extract_section(m2_readme.read_text(encoding="utf-8"), re.compile(r"^###\s+`ord\s+log\b[^\n]*$", re.MULTILINE))
+    if section is None:
+        return ["docs/m2/README.md is missing the `### `ord log ...`` section."]
+    bullet_m = re.search(r"^-\s+`--format\b[^\n]*(?:\n(?:  |\t)[^\n]*)*", section, re.MULTILINE)
+    if not bullet_m:
+        return ["docs/m2/README.md `ord log` section is missing the `--format` flag description."]
+    return [
+        f"docs/m2/README.md `ord log --format` omits `LogFormat` variant `{v}`."
+        for v in variants
+        if not re.search(rf"(?<![a-z0-9-]){re.escape(v)}(?![a-z0-9-])", bullet_m.group(0))
+    ]
+
+
+def check_diff_exit_codes(diff_rs: Path, m2_readme: Path) -> list[str]:
+    """Verify `docs/m2/README.md` `### Exit statuses` documents `ord diff` exit codes from `diff.rs`."""
+    if not diff_rs.is_file() or not m2_readme.is_file():
+        return [f"Expected file not found for diff exit-code check: {diff_rs.as_posix()} / {m2_readme.as_posix()}"]
+    stripped = _strip_comments(diff_rs.read_text(encoding="utf-8"))
+    section = _extract_section(m2_readme.read_text(encoding="utf-8"), _EXIT_STATUSES_HEADING_RE)
+    if section is None:
+        return ["docs/m2/README.md is missing the `### Exit statuses` section."]
+    errors: list[str] = []
+    for flag, field in (("--check", "check"), ("--exit-code", "exit_code")):
+        m = re.search(rf"\bargs\.{field}\b[^{{]*\{{\s*Err\(CliError::DiffExit\s*\{{\s*exit_code:\s*(\d+)\s*\}}\)", stripped, re.DOTALL)
+        if not m:
+            errors.append(f"Could not locate `args.{field}` `DiffExit` code in {diff_rs.as_posix()}.")
+            continue
+        code = m.group(1)
+        bm = re.search(rf"^-\s+`{re.escape(code)}`[^\n]*(?:\n(?:  |\t)[^\n]*)*", section, re.MULTILINE)
+        if not bm or not re.search(rf"`ord\s+diff\s+{re.escape(flag)}`", bm.group(0)):
+            errors.append(f"docs/m2/README.md `### Exit statuses` omits exit status `{code}` for `ord diff {flag}`.")
     return errors

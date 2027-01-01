@@ -2,43 +2,52 @@
 //! Pilot rate-limiting, and signed portal session token store.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError, RwLock};
-
-use serde_json::{json, Value};
 
 use crate::appliance::write_file_atomic;
 
 use super::gcs_store::{GcsStateClient, GcsStoreConfig, GcsWriteOutcome};
 use super::journal::{
-    append_journal_line, encode_journal_line, journal_path_for, license_from_json, license_to_json,
-    replay_journal, truncate_journal, JournalRecord,
+    append_journal_line, encode_journal_line, journal_path_for, replay_journal, truncate_journal,
+    JournalRecord,
 };
+use super::portal_challenge::copy_ephemeral_rate_limits;
+use super::store_codec::{load_gcs_state, load_state_file, serialize_snapshot};
 use super::{
-    BillingError, CustomerSubscriptionRecord, IssuedLicenseRecord, DEFAULT_JOURNAL_COMPACT_BYTES,
-    DEFAULT_JOURNAL_COMPACT_ENTRIES,
+    BillingError, CustomerSubscriptionRecord, IssuedLicenseRecord, PortalChallengeRecord,
+    DEFAULT_JOURNAL_COMPACT_BYTES, DEFAULT_JOURNAL_COMPACT_ENTRIES,
 };
 
-const MAX_GCS_CAS_ATTEMPTS: usize = 8;
+pub(super) const MAX_GCS_CAS_ATTEMPTS: usize = 8;
 
 #[derive(Debug, Default, Clone)]
-struct BillingState {
+pub(super) struct BillingState {
     /// Stripe webhook `event.id` -> issued `license_id` (or `status:<state>`) for idempotent retries.
-    processed_events: BTreeMap<String, String>,
+    pub(super) processed_events: BTreeMap<String, String>,
     /// `tenant_id_hex` -> customer/subscription binding.
-    customers: BTreeMap<String, CustomerSubscriptionRecord>,
+    pub(super) customers: BTreeMap<String, CustomerSubscriptionRecord>,
     /// `license_id` -> signed `license.txt` artifact.
-    licenses: BTreeMap<String, IssuedLicenseRecord>,
+    pub(super) licenses: BTreeMap<String, IssuedLicenseRecord>,
     /// Normalized work email -> last Pilot issuance timestamp (ms).
-    pilot_by_email_ms: BTreeMap<String, u64>,
+    pub(super) pilot_by_email_ms: BTreeMap<String, u64>,
     /// `tenant_id_hex` -> last Pilot issuance timestamp (ms).
-    pilot_by_tenant_ms: BTreeMap<String, u64>,
+    pub(super) pilot_by_tenant_ms: BTreeMap<String, u64>,
+    /// `tenant_id_hex` -> active single-use portal email challenge (keyed MAC only).
+    pub(super) portal_challenges: BTreeMap<String, PortalChallengeRecord>,
+    /// Normalized email -> recent portal challenge request timestamps (secs).
+    pub(super) portal_challenge_requests_by_email_secs: BTreeMap<String, Vec<u64>>,
+    /// `tenant_id_hex` -> recent portal challenge request timestamps (secs).
+    pub(super) portal_challenge_requests_by_tenant_secs: BTreeMap<String, Vec<u64>>,
+    /// Normalized email -> recent portal auth verification attempt timestamps (secs).
+    pub(super) portal_auth_attempts_by_email_secs: BTreeMap<String, Vec<u64>>,
+    /// `tenant_id_hex` -> recent portal auth verification attempt timestamps (secs).
+    pub(super) portal_auth_attempts_by_tenant_secs: BTreeMap<String, Vec<u64>>,
     /// Monotonic counter for deterministic unique license IDs.
-    next_seq: u64,
+    pub(super) next_seq: u64,
     /// Last observed GCS object generation (`0` means object does not exist yet).
-    gcs_generation: u64,
+    pub(super) gcs_generation: u64,
     /// Secondary index: `stripe_subscription_id` -> `tenant_id_hex`.
     customers_by_subscription: HashMap<String, String>,
     /// Secondary index: `stripe_customer_id` -> `tenant_id_hex`.
@@ -49,28 +58,30 @@ struct BillingState {
 
 /// Owned copy of persisted billing fields taken briefly under lock for
 /// off-lock snapshot serialization and atomic compaction.
-struct BillingSnapshot {
-    processed_events: BTreeMap<String, String>,
-    customers: BTreeMap<String, CustomerSubscriptionRecord>,
-    licenses: BTreeMap<String, IssuedLicenseRecord>,
-    pilot_by_email_ms: BTreeMap<String, u64>,
-    pilot_by_tenant_ms: BTreeMap<String, u64>,
-    next_seq: u64,
+pub(super) struct BillingSnapshot {
+    pub(super) processed_events: BTreeMap<String, String>,
+    pub(super) customers: BTreeMap<String, CustomerSubscriptionRecord>,
+    pub(super) licenses: BTreeMap<String, IssuedLicenseRecord>,
+    pub(super) pilot_by_email_ms: BTreeMap<String, u64>,
+    pub(super) pilot_by_tenant_ms: BTreeMap<String, u64>,
+    pub(super) portal_challenges: BTreeMap<String, PortalChallengeRecord>,
+    pub(super) next_seq: u64,
 }
 
 impl BillingState {
-    fn to_snapshot(&self) -> BillingSnapshot {
+    pub(super) fn to_snapshot(&self) -> BillingSnapshot {
         BillingSnapshot {
             processed_events: self.processed_events.clone(),
             customers: self.customers.clone(),
             licenses: self.licenses.clone(),
             pilot_by_email_ms: self.pilot_by_email_ms.clone(),
             pilot_by_tenant_ms: self.pilot_by_tenant_ms.clone(),
+            portal_challenges: self.portal_challenges.clone(),
             next_seq: self.next_seq,
         }
     }
 
-    fn upsert_customer(&mut self, customer: CustomerSubscriptionRecord) {
+    pub(super) fn upsert_customer(&mut self, customer: CustomerSubscriptionRecord) {
         let tenant = customer.tenant_id_hex.clone();
         if let Some(prev) = self.customers.get(&tenant) {
             if let Some(old_sub) = &prev.stripe_subscription_id
@@ -97,7 +108,7 @@ impl BillingState {
         self.customers.insert(tenant, customer);
     }
 
-    fn upsert_license(&mut self, record: IssuedLicenseRecord) {
+    pub(super) fn upsert_license(&mut self, record: IssuedLicenseRecord) {
         let license_id = record.license_id.clone();
         let tenant_id = record.tenant_id_hex.clone();
         let prev = self.licenses.insert(license_id.clone(), record);
@@ -260,12 +271,12 @@ impl BillingState {
 }
 
 #[derive(Debug, Default)]
-struct JournalWriterState {
-    entries: usize,
-    bytes: u64,
+pub(super) struct JournalWriterState {
+    pub(super) entries: usize,
+    pub(super) bytes: u64,
 }
 
-enum StoreBackend {
+pub(super) enum StoreBackend {
     Memory,
     File {
         state_file: PathBuf,
@@ -278,12 +289,12 @@ enum StoreBackend {
 /// journal (with periodic atomic JSON snapshot compaction), durable GCS
 /// optimistic concurrency, and `RwLock`-guarded secondary indexes.
 pub struct BillingStore {
-    backend: StoreBackend,
+    pub(super) backend: StoreBackend,
     compact_max_entries: usize,
     compact_max_bytes: u64,
-    next_seq: AtomicU64,
-    writer: Mutex<JournalWriterState>,
-    state: RwLock<BillingState>,
+    pub(super) next_seq: AtomicU64,
+    pub(super) writer: Mutex<JournalWriterState>,
+    pub(super) state: RwLock<BillingState>,
 }
 
 impl BillingStore {
@@ -353,12 +364,13 @@ impl BillingStore {
         })
     }
 
-    fn refresh_if_remote(&self) {
+    pub(super) fn refresh_if_remote(&self) {
         if let StoreBackend::Gcs(client) = &self.backend
-            && let Ok(remote) = load_gcs_state(client)
+            && let Ok(mut remote) = load_gcs_state(client)
         {
             self.next_seq.fetch_max(remote.next_seq, Ordering::Relaxed);
             let mut guard = self.state.write().unwrap_or_else(PoisonError::into_inner);
+            copy_ephemeral_rate_limits(&guard, &mut remote);
             *guard = remote;
         }
     }
@@ -521,6 +533,7 @@ impl BillingStore {
             .filter(|rec| rec.tenant_id_hex == tenant_id_hex)
             .cloned()
     }
+
     fn persist_and_apply(&self, entry: JournalRecord) -> Result<(), BillingError> {
         let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
 
@@ -574,6 +587,10 @@ impl BillingStore {
             StoreBackend::Gcs(client) => {
                 for _ in 0..MAX_GCS_CAS_ATTEMPTS {
                     let mut candidate = load_gcs_state(client)?;
+                    {
+                        let guard = self.state.read().unwrap_or_else(PoisonError::into_inner);
+                        copy_ephemeral_rate_limits(&guard, &mut candidate);
+                    }
                     let expected_gen = candidate.gcs_generation;
                     check_pilot_conflict(&candidate, &entry)?;
                     candidate.apply_journal_record(entry.clone());
@@ -620,7 +637,7 @@ fn check_pilot_conflict(state: &BillingState, entry: &JournalRecord) -> Result<(
     Ok(())
 }
 
-fn compact_snapshot(
+pub(super) fn compact_snapshot(
     snapshot: &BillingSnapshot,
     state_path: &Path,
     journal_path: &Path,
@@ -634,127 +651,10 @@ fn compact_snapshot(
     truncate_journal(journal_path)
 }
 
-fn serialize_snapshot(snapshot: &BillingSnapshot) -> Value {
-    let customers: Vec<Value> = snapshot
-        .customers
-        .values()
-        .map(|c| {
-            json!({
-                "tenant_id_hex": c.tenant_id_hex,
-                "billing_email": c.billing_email,
-                "stripe_customer_id": c.stripe_customer_id,
-                "stripe_subscription_id": c.stripe_subscription_id,
-                "tier": c.tier,
-                "subscription_status": c.subscription_status,
-                "max_seats": c.max_seats,
-                "max_repos": c.max_repos,
-                "latest_license_id": c.latest_license_id,
-            })
-        })
-        .collect();
-    let licenses: Vec<Value> = snapshot.licenses.values().map(license_to_json).collect();
-    json!({
-        "schema": "pqvcs/billing-state/v1",
-        "next_seq": snapshot.next_seq,
-        "processed_events": snapshot.processed_events,
-        "pilot_by_email_ms": snapshot.pilot_by_email_ms,
-        "pilot_by_tenant_ms": snapshot.pilot_by_tenant_ms,
-        "customers": customers,
-        "licenses": licenses,
-    })
-}
-
 fn parse_license_seq(license_id: &str) -> u64 {
     license_id
         .rsplit('_')
         .next()
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(0)
-}
-
-fn load_gcs_state(client: &GcsStateClient) -> Result<BillingState, BillingError> {
-    match client.read_state()? {
-        Some((bytes, generation)) => {
-            let mut state = deserialize_state(&bytes)?;
-            state.gcs_generation = generation;
-            Ok(state)
-        }
-        None => Ok(BillingState::default()),
-    }
-}
-
-fn load_state_file(path: &Path) -> Result<BillingState, BillingError> {
-    let bytes = fs::read(path)
-        .map_err(|err| BillingError::Upstream(format!("read billing state: {err}")))?;
-    deserialize_state(&bytes)
-}
-
-fn deserialize_state(bytes: &[u8]) -> Result<BillingState, BillingError> {
-    let val: Value = serde_json::from_slice(bytes)
-        .map_err(|err| BillingError::Upstream(format!("parse billing state: {err}")))?;
-    let mut state = BillingState {
-        next_seq: val.get("next_seq").and_then(Value::as_u64).unwrap_or(0),
-        ..BillingState::default()
-    };
-    if let Some(obj) = val.get("processed_events").and_then(Value::as_object) {
-        for (k, v) in obj {
-            if let Some(s) = v.as_str() {
-                state.processed_events.insert(k.clone(), s.to_owned());
-            }
-        }
-    }
-    if let Some(obj) = val.get("pilot_by_email_ms").and_then(Value::as_object) {
-        for (k, v) in obj {
-            if let Some(n) = v.as_u64() {
-                state.pilot_by_email_ms.insert(k.clone(), n);
-            }
-        }
-    }
-    if let Some(obj) = val.get("pilot_by_tenant_ms").and_then(Value::as_object) {
-        for (k, v) in obj {
-            if let Some(n) = v.as_u64() {
-                state.pilot_by_tenant_ms.insert(k.clone(), n);
-            }
-        }
-    }
-    if let Some(arr) = val.get("customers").and_then(Value::as_array) {
-        for item in arr {
-            if let (Some(tenant), Some(email), Some(tier), Some(latest)) = (
-                item.get("tenant_id_hex").and_then(Value::as_str),
-                item.get("billing_email").and_then(Value::as_str),
-                item.get("tier").and_then(Value::as_str),
-                item.get("latest_license_id").and_then(Value::as_str),
-            ) {
-                state.upsert_customer(CustomerSubscriptionRecord {
-                    tenant_id_hex: tenant.to_owned(),
-                    billing_email: email.to_owned(),
-                    stripe_customer_id: item
-                        .get("stripe_customer_id")
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned),
-                    stripe_subscription_id: item
-                        .get("stripe_subscription_id")
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned),
-                    tier: tier.to_owned(),
-                    subscription_status: item
-                        .get("subscription_status")
-                        .and_then(Value::as_str)
-                        .unwrap_or("active")
-                        .to_owned(),
-                    max_seats: item.get("max_seats").and_then(Value::as_u64).unwrap_or(1),
-                    max_repos: item.get("max_repos").and_then(Value::as_u64).unwrap_or(1),
-                    latest_license_id: latest.to_owned(),
-                });
-            }
-        }
-    }
-    if let Some(arr) = val.get("licenses").and_then(Value::as_array) {
-        for item in arr {
-            if let Some(rec) = license_from_json(item) {
-                state.upsert_license(rec);
-            }
-        }
-    }
-    Ok(state)
 }

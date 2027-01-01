@@ -23,6 +23,8 @@ mod console;
 #[cfg(test)]
 mod console_tests;
 pub mod json;
+#[cfg(test)]
+mod json_tests;
 pub use commands::message;
 #[cfg(test)]
 mod non_interactive_guards_tests;
