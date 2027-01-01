@@ -723,3 +723,75 @@ fn read_only_open_handles_64kib_adversarial_repeating_tails_and_detects_hidden_r
     assert_eq!(corrupt_read_only_at(&path), 1);
     assert_eq!(corrupt_at(&path), 1);
 }
+
+#[test]
+fn multi_mib_parallel_open_and_read_only_preserve_lowest_index_and_tail_rules() {
+    let dir = TestDir::new("oplog-multi-mib-parallel");
+    let path = log_path(&dir);
+
+    // 460 ML-DSA-87 records (~4.9 KiB each) exceed the 2 MiB parallel scan threshold.
+    const COUNT: usize = 460;
+    let records: Vec<StoredRecord> = (0..COUNT).map(|i| record((i % 251) as u8)).collect();
+    let mut starts = Vec::with_capacity(COUNT);
+    {
+        let (mut log, report) = OpLogFile::open(&path).unwrap();
+        assert_eq!(report.discarded_tail_bytes, 0);
+        for rec in &records {
+            starts.push(log.end as usize);
+            log.append(rec).unwrap();
+        }
+    }
+    let clean = fs::read(&path).unwrap();
+    assert!(
+        clean.len() > 2 * 1024 * 1024,
+        "expected >2 MiB oplog fixture, got {} bytes",
+        clean.len()
+    );
+
+    // 1. Clean >2 MiB parallel open and read-only open both succeed.
+    let (ro_log, ro_report) = OpLogFile::open_read_only(&path).unwrap();
+    assert_eq!(ro_report.unrecovered_tail_bytes, 0);
+    assert_eq!(ro_log.len(), COUNT);
+    drop(ro_log);
+
+    let (rw_log, rw_report) = OpLogFile::open(&path).unwrap();
+    assert_eq!(rw_report.discarded_tail_bytes, 0);
+    assert_eq!(rw_log.len(), COUNT);
+    drop(rw_log);
+
+    // 2. Corrupting two frames in separate parallel chunks reports the lowest index.
+    let mut multi_corrupt = clean.clone();
+    multi_corrupt[starts[50] + 12] ^= 0xff;
+    multi_corrupt[starts[300] + 12] ^= 0xff;
+    fs::write(&path, &multi_corrupt).unwrap();
+    assert_eq!(corrupt_read_only_at(&path), 50);
+    assert_eq!(corrupt_at(&path), 50);
+    assert_eq!(fs::read(&path).unwrap(), multi_corrupt);
+    assert!(sidecars(&dir).is_empty());
+
+    // 3. Tail longer than MAX_TAIL is rejected at index COUNT without mutating the file.
+    let mut long_tail = clean.clone();
+    long_tail.extend(std::iter::repeat_n(0x5au8, (MAX_TAIL as usize) + 1));
+    fs::write(&path, &long_tail).unwrap();
+    assert_eq!(corrupt_read_only_at(&path), COUNT as u64);
+    assert_eq!(corrupt_at(&path), COUNT as u64);
+    assert_eq!(fs::read(&path).unwrap(), long_tail);
+    assert!(sidecars(&dir).is_empty());
+
+    // 4. Accepted torn tail is left untouched by open_read_only and recovered by open.
+    let mut torn = clean.clone();
+    torn.extend_from_slice(&[0xaa; 64]);
+    fs::write(&path, &torn).unwrap();
+    let (ro_torn, ro_torn_report) = OpLogFile::open_read_only(&path).unwrap();
+    assert_eq!(ro_torn.len(), COUNT);
+    assert_eq!(ro_torn_report.unrecovered_tail_bytes, 64);
+    assert_eq!(fs::read(&path).unwrap(), torn);
+    assert!(sidecars(&dir).is_empty());
+    drop(ro_torn);
+
+    let (rw_torn, rw_torn_report) = OpLogFile::open(&path).unwrap();
+    assert_eq!(rw_torn.len(), COUNT);
+    assert_eq!(rw_torn_report.discarded_tail_bytes, 64);
+    assert_eq!(fs::read(&path).unwrap(), clean);
+    assert_eq!(sidecars(&dir).len(), 1);
+}

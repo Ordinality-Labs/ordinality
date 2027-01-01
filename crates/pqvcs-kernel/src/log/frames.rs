@@ -752,7 +752,7 @@ pub fn open<T>(
 
 pub(crate) use super::frames_resume::{
     open_from, open_parallel, open_verified, open_verified_chunked, open_verified_raw, read_from,
-    read_from_boundary, read_from_open_file, read_verified, refresh_from,
+    read_from_boundary, read_from_open_file, read_parallel, read_verified, refresh_from,
 };
 
 /// Opens the existing frame file at `path` for reading only and reads every
