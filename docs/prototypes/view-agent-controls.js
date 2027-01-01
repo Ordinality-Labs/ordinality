@@ -12,7 +12,7 @@
     }
     if (!Array.isArray(run.checkpoints)) {
       run.checkpoints = [
-        { id: 'cp_02', label: run.message ? run.message.slice(0, 22) : 'token leeway helper', age: '1m ago', ops: run.ops },
+        { id: 'cp_02', label: run.message || 'token leeway helper', age: '1m ago', ops: run.ops },
         { id: 'cp_01', label: 'initial scope lock', age: '6m ago', ops: Math.max(1, (run.ops || 1) - 2) }
       ];
     }

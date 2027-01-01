@@ -546,6 +546,66 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
   }
 }
 
+export async function runDocsSandboxSmoke({ loadPageIntoVm, MiniEvent, docsHtml, siteJs }) {
+  const doc = loadPageIntoVm(docsHtml, siteJs);
+  const filterInput = doc.getElementById('docs-filter-input');
+  const catBtns = doc.querySelectorAll('#docs-quick-filter [data-docs-cat]');
+  const sections = doc.querySelectorAll('.paper.directory > section[data-docs-category]');
+  const cards = doc.querySelectorAll('.fixture-card[data-fixture-cmd]');
+
+  assert.ok(filterInput, '/docs/ must expose #docs-filter-input');
+  assert.equal(catBtns.length, 5, '/docs/ must expose 5 category filter buttons');
+  assert.equal(sections.length, 7, '/docs/ must expose 7 categorized sections');
+  assert.equal(cards.length, 3, '/docs/ must expose 3 runnable fixture cards');
+
+  // Category filter: Workbench Views hides non-workbench sections and surfaces #workbench-views
+  const wbBtn = catBtns.find(b => b.dataset.docsCat === 'workbench');
+  wbBtn.click();
+  assert.equal(doc.getElementById('history').hidden, true, 'Workbench Views filter should hide #history');
+  assert.equal(doc.getElementById('workbench-views').hidden, false, 'Workbench Views filter should show #workbench-views');
+
+  // Reset via All chip, then query for key-trust-blame
+  catBtns[0].click();
+  assert.equal(doc.getElementById('history').hidden, false, 'All filter should restore #history');
+  filterInput.value = 'key-trust-blame';
+  filterInput.dispatchEvent(new MiniEvent('input'));
+  assert.equal(doc.getElementById('workbench-views').hidden, false, 'Query key-trust-blame should show #workbench-views');
+  assert.equal(doc.getElementById('git').hidden, true, 'Query key-trust-blame should hide unrelated #git section');
+
+  // Run all 3 fixture cards and verify both Text and JSON outputs
+  for (const [cmdId, expectedDiff, expectedCmd] of [
+    ['who', /Try line chart/, /"command": "who"/],
+    ['proof-verify', /proof accepted/, /"command": "proof verify"/],
+    ['git-mapping', /sha384:/, /"command": "git mapping"/]
+  ]) {
+    const card = cards.find(c => c.dataset.fixtureCmd === cmdId);
+    assert.ok(card, `/docs/ missing fixture card for ${cmdId}`);
+    const copyBtn = card.querySelector('.copy');
+    const runBtn = card.querySelector('[data-fixture-run]');
+    const jsonBtn = card.querySelector('[data-format="json"]');
+    const output = card.querySelector('[data-fixture-output]');
+    const textPre = card.querySelector('[data-fixture-text]');
+    const jsonPre = card.querySelector('[data-fixture-json]');
+    const live = card.querySelector('[role="status"]');
+
+    assert.equal(copyBtn.hidden, false, `/docs/ ${cmdId} Copy button should be revealed`);
+    copyBtn.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(live.textContent, 'Copied to clipboard.', `/docs/ ${cmdId} Copy must announce via aria-live`);
+
+    assert.equal(output.hidden, true, `/docs/ ${cmdId} output should start hidden`);
+    runBtn.click();
+    assert.equal(output.hidden, false, `/docs/ ${cmdId} output should open after Run fixture`);
+    assert.equal(textPre.hidden, false, `/docs/ ${cmdId} text output should be visible`);
+    assert.match(textPre.textContent, expectedDiff);
+    assert.match(jsonPre.textContent, expectedCmd);
+
+    jsonBtn.click();
+    assert.equal(jsonPre.hidden, false, `/docs/ ${cmdId} JSON output should show when JSON toggled`);
+    assert.equal(textPre.hidden, true, `/docs/ ${cmdId} text output should hide when JSON toggled`);
+  }
+}
+
 export function assertWorkbenchColdLoadBudget({
   bodiesByRoute,
   workbenchCoreCssPath,

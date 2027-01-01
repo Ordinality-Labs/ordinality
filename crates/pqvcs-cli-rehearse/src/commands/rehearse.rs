@@ -173,6 +173,8 @@ pub struct PackageArgs {
     pub checks: Vec<String>,
     /// Write the package to PATH instead of standard output.
     pub output: Option<PathBuf>,
+    /// Export matching local resolution cache entries for the package's conflicted paths to a companion bundle file and record its SHA-384 digest.
+    pub resolution_bundle: Option<PathBuf>,
     /// The base every candidate is integrated onto (used when `--from-rehearsal` is absent).
     pub base: Option<String>,
     /// Also rehearse open pull requests of OWNER/REPO (used when `--from-rehearsal` is absent).
@@ -343,7 +345,9 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
             limit: args.limit.clamp(1, MAX_LIMIT),
         },
         base: args.base.clone(),
-        cap_bytes: args.overlay_cap_mib.saturating_mul(1 << 20),
+        cap_bytes: crate::rehearse::capped::effective_cap_bytes(
+            args.overlay_cap_mib.saturating_mul(1 << 20),
+        ),
     };
     progress.phase("rehearsing pairwise merges...");
     let result = pairs::rehearse(&repo, &request)?;
@@ -404,7 +408,9 @@ fn plan(args: &PlanArgs, ctx: &RunContext) -> Result<(), CliError> {
                 limit: args.limit.clamp(1, MAX_LIMIT),
             },
             base: args.base.clone(),
-            cap_bytes: args.overlay_cap_mib.saturating_mul(1 << 20),
+            cap_bytes: crate::rehearse::capped::effective_cap_bytes(
+                args.overlay_cap_mib.saturating_mul(1 << 20),
+            ),
         },
         group_budget: GroupBudget {
             group_size: args.group_size,
@@ -457,10 +463,18 @@ fn package(args: &PackageArgs, ctx: &RunContext) -> Result<(), CliError> {
         )?
     };
     let repo = ctx.open_repo(LockMode::Read)?;
+    let resolution_bundle = args.resolution_bundle.as_ref().map(|path| {
+        if path.is_absolute() {
+            path.clone()
+        } else {
+            ctx.external_dir().join(path)
+        }
+    });
     let request = PackageRequest {
         candidate: args.candidate.clone(),
         from_rehearsal: args.from_rehearsal.clone(),
         checks: args.checks.clone(),
+        resolution_bundle,
         plan: PlanRequest {
             pairs: PairsRequest {
                 candidates: Request {
@@ -470,7 +484,9 @@ fn package(args: &PackageArgs, ctx: &RunContext) -> Result<(), CliError> {
                     limit: args.limit.clamp(1, MAX_LIMIT),
                 },
                 base: args.base.clone(),
-                cap_bytes: args.overlay_cap_mib.saturating_mul(1 << 20),
+                cap_bytes: crate::rehearse::capped::effective_cap_bytes(
+                    args.overlay_cap_mib.saturating_mul(1 << 20),
+                ),
             },
             group_budget: GroupBudget {
                 group_size: args.group_size,

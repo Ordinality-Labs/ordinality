@@ -14,6 +14,7 @@ mod http;
 mod service;
 mod store;
 mod stripe;
+mod token;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -143,6 +144,8 @@ pub enum BillingError {
     Unauthorized(String),
     /// Resource not found or not owned by caller (HTTP 404).
     NotFound(String),
+    /// Conflicting or already-registered resource (HTTP 409).
+    Conflict(String),
     /// Pilot rate limit exceeded (HTTP 429).
     RateLimited(String),
     /// Upstream Stripe API or internal signing/persistence failure (HTTP 502/500).
@@ -156,6 +159,7 @@ impl BillingError {
             Self::InvalidRequest(_) => (400, "Bad Request"),
             Self::Unauthorized(_) => (401, "Unauthorized"),
             Self::NotFound(_) => (404, "Not Found"),
+            Self::Conflict(_) => (409, "Conflict"),
             Self::RateLimited(_) => (429, "Too Many Requests"),
             Self::Upstream(_) => (502, "Bad Gateway"),
         }
@@ -167,6 +171,7 @@ impl BillingError {
             Self::InvalidRequest(_) => "ERR_BILLING_INVALID_REQUEST",
             Self::Unauthorized(_) => "ERR_BILLING_UNAUTHORIZED",
             Self::NotFound(_) => "ERR_BILLING_NOT_FOUND",
+            Self::Conflict(_) => "ERR_BILLING_CONFLICT",
             Self::RateLimited(_) => "ERR_BILLING_RATE_LIMITED",
             Self::Upstream(_) => "ERR_BILLING_UPSTREAM",
         }
@@ -179,6 +184,7 @@ impl fmt::Display for BillingError {
             Self::InvalidRequest(msg)
             | Self::Unauthorized(msg)
             | Self::NotFound(msg)
+            | Self::Conflict(msg)
             | Self::RateLimited(msg)
             | Self::Upstream(msg) => write!(f, "{}: {msg}", self.code()),
         }
@@ -368,20 +374,82 @@ pub(crate) fn parse_tenant_id_hex(raw: &str) -> Result<([u8; 16], String), Billi
     Ok((arr, trimmed))
 }
 
+/// Maximum allowed total length of an email address (RFC 5321).
+const MAX_EMAIL_LEN: usize = 254;
+/// Maximum allowed length of an email local-part (RFC 5321).
+const MAX_EMAIL_LOCAL_LEN: usize = 64;
+/// Maximum allowed length of an email domain (RFC 5321 / DNS).
+const MAX_EMAIL_DOMAIN_LEN: usize = 253;
+/// Maximum allowed length of a single DNS domain label (RFC 1035).
+const MAX_DNS_LABEL_LEN: usize = 63;
+
+fn is_valid_email_local_byte(b: u8) -> bool {
+    matches!(
+        b,
+        b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'.'
+            | b'+'
+            | b'-'
+            | b'_'
+            | b'%'
+            | b'!'
+            | b'#'
+            | b'$'
+            | b'&'
+            | b'\''
+            | b'*'
+            | b'='
+            | b'?'
+            | b'^'
+            | b'~'
+    )
+}
+
+fn is_valid_dns_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= MAX_DNS_LABEL_LEN
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+}
+
 /// Validates an email address and optionally requires a non-consumer work domain.
 pub(crate) fn validate_email(raw: &str, require_work_domain: bool) -> Result<String, BillingError> {
+    if raw.chars().any(char::is_control) {
+        return Err(BillingError::InvalidRequest(
+            "email address format is invalid".to_owned(),
+        ));
+    }
     let normalized = raw.trim().to_ascii_lowercase();
+    if normalized.len() > MAX_EMAIL_LEN {
+        return Err(BillingError::InvalidRequest(
+            "email address exceeds maximum allowed length".to_owned(),
+        ));
+    }
     let Some((local, domain)) = normalized.split_once('@') else {
         return Err(BillingError::InvalidRequest(
             "email must be a valid address containing `@`".to_owned(),
         ));
     };
     if local.is_empty()
-        || domain.is_empty()
+        || local.len() > MAX_EMAIL_LOCAL_LEN
+        || local.starts_with('.')
+        || local.ends_with('.')
+        || local.contains("..")
+        || !local.bytes().all(is_valid_email_local_byte)
+    {
+        return Err(BillingError::InvalidRequest(
+            "email address format is invalid".to_owned(),
+        ));
+    }
+    if domain.is_empty()
+        || domain.len() > MAX_EMAIL_DOMAIN_LEN
+        || domain.contains('@')
         || !domain.contains('.')
-        || domain.starts_with('.')
-        || domain.ends_with('.')
-        || normalized.chars().any(char::is_whitespace)
+        || !domain.split('.').all(is_valid_dns_label)
     {
         return Err(BillingError::InvalidRequest(
             "email address format is invalid".to_owned(),
@@ -394,3 +462,6 @@ pub(crate) fn validate_email(raw: &str, require_work_domain: bool) -> Result<Str
     }
     Ok(normalized)
 }
+
+#[cfg(test)]
+mod tests;

@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use aws_lc_rs::{constant_time, hmac};
+use aws_lc_rs::constant_time;
 use serde_json::{json, Value};
 
 use crate::appliance::write_file_atomic;
@@ -94,6 +94,11 @@ impl BillingStore {
                 "a 30-day Pilot license was already issued for this tenant ID recently".to_owned(),
             ));
         }
+        if guard.customers.contains_key(tenant_id_hex) {
+            return Err(BillingError::Conflict(
+                "a billing record already exists for this tenant ID".to_owned(),
+            ));
+        }
         Ok(())
     }
 
@@ -115,6 +120,11 @@ impl BillingStore {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.customers.contains_key(&record.tenant_id_hex) {
+            return Err(BillingError::Conflict(
+                "a billing record already exists for this tenant ID".to_owned(),
+            ));
+        }
         guard
             .pilot_by_email_ms
             .insert(record.billing_email.clone(), now_ms);
@@ -124,14 +134,8 @@ impl BillingStore {
         let customer = CustomerSubscriptionRecord {
             tenant_id_hex: record.tenant_id_hex.clone(),
             billing_email: record.billing_email.clone(),
-            stripe_customer_id: guard
-                .customers
-                .get(&record.tenant_id_hex)
-                .and_then(|c| c.stripe_customer_id.clone()),
-            stripe_subscription_id: guard
-                .customers
-                .get(&record.tenant_id_hex)
-                .and_then(|c| c.stripe_subscription_id.clone()),
+            stripe_customer_id: None,
+            stripe_subscription_id: None,
             tier: record.tier.clone(),
             max_seats: record.max_seats,
             max_repos: record.max_repos,
@@ -444,24 +448,6 @@ impl BillingStore {
     }
 }
 
-/// Computes a domain-separated keyed HMAC-SHA256 digest for a portal challenge code.
-pub(super) fn compute_challenge_mac(
-    secret: &str,
-    tenant_id_hex: &str,
-    email: &str,
-    normalized_code: &str,
-) -> Vec<u8> {
-    let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
-    let mut ctx = hmac::Context::with_key(&key);
-    ctx.update(b"pqvcs/portal-challenge/v1|");
-    ctx.update(tenant_id_hex.as_bytes());
-    ctx.update(b"|");
-    ctx.update(email.as_bytes());
-    ctx.update(b"|");
-    ctx.update(normalized_code.as_bytes());
-    ctx.sign().as_ref().to_vec()
-}
-
 fn purge_expired_portal_state(state: &mut BillingState, now_secs: u64, window_secs: u64) -> bool {
     let before = state.portal_challenges.len();
     state
@@ -500,68 +486,6 @@ fn prune_rate_limit_map(map: &mut BTreeMap<String, Vec<u64>>, now_secs: u64, win
 
 fn rate_limit_exceeded(map: &BTreeMap<String, Vec<u64>>, key: &str, max_requests: usize) -> bool {
     map.get(key).is_some_and(|ts| ts.len() >= max_requests)
-}
-
-/// Signs a stateless HMAC-SHA256 portal bearer token bound to `(email, tenant, exp_secs)`.
-pub(super) fn sign_portal_token(
-    secret: &str,
-    email: &str,
-    tenant_id_hex: &str,
-    exp_secs: u64,
-) -> String {
-    let payload = format!("{email}|{tenant_id_hex}|{exp_secs}");
-    let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
-    let sig = hmac::sign(&key, payload.as_bytes());
-    format!(
-        "{}.{}",
-        hex::encode(payload.as_bytes()),
-        hex::encode(sig.as_ref())
-    )
-}
-
-/// Verifies a portal bearer token and returns `(email, tenant_id_hex)`.
-pub(super) fn verify_portal_token(
-    secret: &str,
-    token: &str,
-    now_secs: u64,
-) -> Result<(String, String), BillingError> {
-    let trimmed = token
-        .trim()
-        .strip_prefix("Bearer ")
-        .or_else(|| token.trim().strip_prefix("bearer "))
-        .unwrap_or(token.trim())
-        .trim();
-    let Some((payload_hex, sig_hex)) = trimmed.split_once('.') else {
-        return Err(BillingError::Unauthorized(
-            "malformed portal session token".to_owned(),
-        ));
-    };
-    let payload_bytes = hex::decode(payload_hex)
-        .map_err(|_| BillingError::Unauthorized("invalid portal token payload".to_owned()))?;
-    let sig_bytes = hex::decode(sig_hex)
-        .map_err(|_| BillingError::Unauthorized("invalid portal token signature".to_owned()))?;
-    let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
-    let expected = hmac::sign(&key, &payload_bytes);
-    if constant_time::verify_slices_are_equal(&sig_bytes, expected.as_ref()).is_err() {
-        return Err(BillingError::Unauthorized(
-            "portal session token signature invalid".to_owned(),
-        ));
-    }
-    let payload_str = String::from_utf8(payload_bytes)
-        .map_err(|_| BillingError::Unauthorized("portal token payload not UTF-8".to_owned()))?;
-    let mut parts = payload_str.split('|');
-    let email = parts.next().unwrap_or_default().to_owned();
-    let tenant = parts.next().unwrap_or_default().to_owned();
-    let exp_secs: u64 = parts
-        .next()
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| BillingError::Unauthorized("portal token missing expiry".to_owned()))?;
-    if now_secs > exp_secs {
-        return Err(BillingError::Unauthorized(
-            "portal session token has expired".to_owned(),
-        ));
-    }
-    Ok((email, tenant))
 }
 
 fn serialize_state(state: &BillingState) -> Value {

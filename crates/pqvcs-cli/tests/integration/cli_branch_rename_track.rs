@@ -3,14 +3,14 @@
 //! across standalone and colocated Git repositories.
 
 use std::fs;
-use std::path::Path;
 use std::process::Output;
 
 use pqvcs_cli::head::{self, LocalHead};
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli_git::git::remotes::has_configured_branch_upstream;
 use pqvcs_cli_test_support::git::{
-    colocated_repo, git_ok, git_text, ok_ord_in_process, run_ord_in_process,
+    colocated_with_untracked_bare_origin, git_text, ok_ord_in_process,
+    read_git_local_config as git_config_get, run_ord_in_process,
 };
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
@@ -21,37 +21,6 @@ fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
 fn read_local_head(ord: &OrdHarness) -> Option<LocalHead> {
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     head::read(&repo).unwrap()
-}
-
-fn add_origin_and_push(ord: &OrdHarness) -> std::path::PathBuf {
-    fs::write(ord.work().join("README.md"), b"hello\n").unwrap();
-    ok_ord_in_process(ord, &["save", "-m", "initial"]);
-
-    let bare = ord.work().parent().unwrap().join("origin.git");
-    fs::create_dir_all(&bare).unwrap();
-    let status = std::process::Command::new("git")
-        .args(["init", "--bare", "-b", "main"])
-        .current_dir(&bare)
-        .status()
-        .unwrap();
-    assert!(status.success());
-    git_ok(ord, &["remote", "add", "origin", bare.to_str().unwrap()]);
-    git_ok(ord, &["push", "origin", "main"]);
-    git_ok(ord, &["fetch", "origin"]);
-    bare
-}
-
-fn git_config_get(work: &Path, key: &str) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .args(["config", "--local", "--get", key])
-        .current_dir(work)
-        .output()
-        .unwrap();
-    if out.status.success() {
-        Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())
-    } else {
-        None
-    }
 }
 
 #[test]
@@ -232,8 +201,7 @@ fn standalone_branch_rename_refuses_branch_checked_out_in_other_workspace() {
 
 #[test]
 fn colocated_track_untrack_and_rename_preserve_upstream() {
-    let ord = colocated_repo("branch-track-colocated");
-    let _bare = add_origin_and_push(&ord);
+    let (ord, _bare) = colocated_with_untracked_bare_origin("branch-track-colocated");
 
     // Initially no upstream tracking is configured -> fast path active.
     assert!(!has_configured_branch_upstream(&ord.work().join(".git")));
@@ -341,8 +309,7 @@ fn colocated_track_untrack_and_rename_preserve_upstream() {
 
 #[test]
 fn colocated_create_and_switch_with_track_and_dry_run() {
-    let ord = colocated_repo("branch-create-switch-track");
-    let _bare = add_origin_and_push(&ord);
+    let (ord, _bare) = colocated_with_untracked_bare_origin("branch-create-switch-track");
 
     // `ord branch create feat/api --track origin/main --json`
     let create_out = ok_ord_in_process(

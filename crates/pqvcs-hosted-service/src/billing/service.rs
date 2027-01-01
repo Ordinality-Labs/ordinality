@@ -14,8 +14,9 @@ use crate::license::{
 };
 
 use super::email::{PortalEmailSender, UnconfiguredPortalEmailSender};
-use super::store::{compute_challenge_mac, sign_portal_token, verify_portal_token, BillingStore};
+use super::store::BillingStore;
 use super::stripe::{verify_stripe_webhook_signature, StripeCheckoutParams, StripeClient};
+use super::token::{compute_challenge_mac, sign_portal_token, verify_portal_token};
 use super::{
     parse_tenant_id_hex, validate_email, BillingConfig, BillingError, CheckoutRequest,
     CheckoutSessionResult, IssuedLicenseRecord, PilotTrialRequest, PortalAuthRequest,

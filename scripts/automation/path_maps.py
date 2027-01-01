@@ -603,6 +603,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/check_ps1_partitioner_test.py": ("test_check_ps1",),
     "scripts/automation/check_ps1_pr_core_parity_test.py": ("test_check_ps1",),
     "scripts/automation/prune_target_cache_clippy_test.py": ("test_prune_target_cache",),
+    "scripts/automation/prune_target_cache_inputs_test.py": ("test_prune_target_cache",),
     "scripts/automation/prune_target_cache_macos_test.py": ("test_prune_target_cache",),
     "scripts/automation/prune_gha_buildkit_test.py": ("test_prune_gha_target_caches",),
     "scripts/automation/prune_gha_backoff_boundary_test.py": ("test_prune_gha_target_caches",),
@@ -630,6 +631,15 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/naming_guard_pre_push_test.py": ("test_naming_guard",),
     "scripts/automation/naming_guard_regex_test.py": ("test_naming_guard",),
     "scripts/automation/githooks_posix_shim.py": (
+        *GITHOOKS_MODULES,
+        "test_check_ps1",
+        "test_githooks_zero_diff",
+        "test_docs_static_scope",
+        "test_naming_guard",
+        "test_run_tests",
+        "test_worker_overlap",
+    ),
+    "scripts/automation/githooks_warm_python.py": (
         *GITHOOKS_MODULES,
         "test_check_ps1",
         "test_githooks_zero_diff",
