@@ -10,7 +10,9 @@ try:
     from scripts.automation.githooks_test_support import (
         PINNED_SHA,
         ROOT,
+        fast_import_branches,
         git,
+        read_ref_sha,
         write_executable,
         write_text,
     )
@@ -18,7 +20,9 @@ except ModuleNotFoundError:
     from githooks_test_support import (
         PINNED_SHA,
         ROOT,
+        fast_import_branches,
         git,
+        read_ref_sha,
         write_executable,
         write_text,
     )
@@ -71,7 +75,7 @@ def _setup_check_workflow_and_cli_crate(repo: Path) -> str:
     write_text(repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() {}\n")
     git(repo, "add", ".github/workflows/check.yml", "Cargo.toml", "crates/pqvcs-cli")
     git(repo, "commit", "-m", "add check.yml and pqvcs-cli")
-    return git(repo, "rev-parse", "HEAD")
+    return read_ref_sha(repo)
 
 
 class PreCommitWorkflowDiffHooksMixin:
@@ -152,22 +156,41 @@ class PrePushWorkflowDiffHooksMixin:
         write_executable(bin_dir / "pwsh", worker_recorder)
         env = self.hook_env(bin_dir, HOOK_TEST_WORKER_ENV_LOG=worker_env_log)
 
-        def commit_branch(branch: str, wf_text: str, extra: dict[str, str] | None = None) -> str:
-            git(self.repo, "checkout", "-B", branch, base_sha)
-            write_text(self.repo / ".github" / "workflows" / "check.yml", wf_text)
-            add_paths = [".github/workflows/check.yml"]
-            for rel, content in (extra or {}).items():
-                write_text(self.repo / rel, content)
-                add_paths.append(rel)
-            git(self.repo, "add", *add_paths)
-            git(self.repo, "commit", "-m", f"branch {branch}")
-            return git(self.repo, "rev-parse", "HEAD")
+        branches = fast_import_branches(
+            self.repo,
+            [
+                (
+                    "wf-only",
+                    base_sha,
+                    {".github/workflows/check.yml": _inject_job_comment(_CHECK_WORKFLOW_FIXTURE, "linux_appliance_container")},
+                    "branch wf-only",
+                ),
+                (
+                    "mixed-cli-wf",
+                    base_sha,
+                    {
+                        ".github/workflows/check.yml": _inject_job_comment(_CHECK_WORKFLOW_FIXTURE, "linux_appliance_container"),
+                        "crates/pqvcs-cli/src/main.rs": "fn main() { println!(\"ok\"); }\n",
+                    },
+                    "branch mixed-cli-wf",
+                ),
+                (
+                    "wf-fail-closed",
+                    base_sha,
+                    {".github/workflows/check.yml": _inject_job_comment(_CHECK_WORKFLOW_FIXTURE, "scope")},
+                    "branch wf-fail-closed",
+                ),
+                (
+                    "wf-linux-build",
+                    base_sha,
+                    {".github/workflows/check.yml": _inject_job_comment(_CHECK_WORKFLOW_FIXTURE, "linux_build")},
+                    "branch wf-linux-build",
+                ),
+            ],
+        )
 
         # 1. Scoped non-Rust workflow-only push skips check.sh/check.ps1 completely.
-        wf_only_sha = commit_branch(
-            "wf-only",
-            _inject_job_comment(_CHECK_WORKFLOW_FIXTURE, "linux_appliance_container"),
-        )
+        wf_only_sha = branches["wf-only"]
         res_wf = self.run_hook(
             ".githooks/pre-push",
             env,
@@ -181,11 +204,7 @@ class PrePushWorkflowDiffHooksMixin:
 
         # 2. Mixed crate + unrelated workflow job push stays scoped to pqvcs-cli and exports
         #    ORD_WORKER_CHECK_WORKFLOW_SCOPED=1.
-        mixed_sha = commit_branch(
-            "mixed-cli-wf",
-            _inject_job_comment(_CHECK_WORKFLOW_FIXTURE, "linux_appliance_container"),
-            extra={"crates/pqvcs-cli/src/main.rs": "fn main() { println!(\"ok\"); }\n"},
-        )
+        mixed_sha = branches["mixed-cli-wf"]
         res_mixed = self.run_hook(
             ".githooks/pre-push",
             env,
@@ -218,10 +237,7 @@ class PrePushWorkflowDiffHooksMixin:
 
         # 4. Multi-ref push where a second ref touches a fail-closed job (scope) clears
         #    ORD_WORKER_CHECK_WORKFLOW_SCOPED=0 and expands to --workspace.
-        fc_sha = commit_branch(
-            "wf-fail-closed",
-            _inject_job_comment(_CHECK_WORKFLOW_FIXTURE, "scope"),
-        )
+        fc_sha = branches["wf-fail-closed"]
         res_multi_fc = self.run_hook(
             ".githooks/pre-push",
             env,
@@ -240,10 +256,7 @@ class PrePushWorkflowDiffHooksMixin:
 
         # 5. Multi-ref push where a second ref touches a workspace Rust job (linux_build)
         #    expands to --workspace and sets ORD_WORKER_CHECK_WORKFLOW_SCOPED=0.
-        linux_rust_sha = commit_branch(
-            "wf-linux-build",
-            _inject_job_comment(_CHECK_WORKFLOW_FIXTURE, "linux_build"),
-        )
+        linux_rust_sha = branches["wf-linux-build"]
         res_multi_rust = self.run_hook(
             ".githooks/pre-push",
             env,
@@ -306,24 +319,11 @@ class PrePushWorkflowDiffHooksMixin:
         write_executable(self.repo / "scripts" / "check.sh", worker_recorder)
         git(self.repo, "add", "Cargo.toml", "Cargo.lock", "crates", "scripts/check.sh")
         git(self.repo, "commit", "-m", "add workspace and Cargo.lock")
-        base_sha = git(self.repo, "rev-parse", "HEAD")
+        base_sha = read_ref_sha(self.repo)
 
         bin_dir = self.make_cargo_stubs()
         write_executable(bin_dir / "pwsh", worker_recorder)
         env = self.hook_env(bin_dir, HOOK_TEST_WORKER_ENV_LOG=worker_env_log)
-
-        def commit_branch(branch: str, lock_text: str | None = None, extra: dict[str, str] | None = None) -> str:
-            git(self.repo, "checkout", "-B", branch, base_sha)
-            add_paths: list[str] = []
-            if lock_text is not None:
-                write_text(self.repo / "Cargo.lock", lock_text)
-                add_paths.append("Cargo.lock")
-            for rel, content in (extra or {}).items():
-                write_text(self.repo / rel, content)
-                add_paths.append(rel)
-            git(self.repo, "add", *add_paths)
-            git(self.repo, "commit", "-m", f"branch {branch}")
-            return git(self.repo, "rev-parse", "HEAD")
 
         def internal_lock_for(pkg: str) -> str:
             return base_lock.replace(
@@ -331,12 +331,34 @@ class PrePushWorkflowDiffHooksMixin:
                 f'name = "{pkg}"\nversion = "0.1.0"\ndependencies = [\n "pqvcs-bench",\n "serde",\n]',
             )
 
-        # 1. Single-ref internal-only Cargo.lock + crate edit exports =1 and crate name.
-        sim_sha = commit_branch(
-            "lock-sim",
-            lock_text=internal_lock_for("pqvcs-server-sim"),
-            extra={"crates/pqvcs-server-sim/src/lib.rs": "pub fn ok() { let _ = 1; }\n"},
+        branches = fast_import_branches(
+            self.repo,
+            [
+                (
+                    "lock-sim",
+                    base_sha,
+                    {
+                        "Cargo.lock": internal_lock_for("pqvcs-server-sim"),
+                        "crates/pqvcs-server-sim/src/lib.rs": "pub fn ok() { let _ = 1; }\n",
+                    },
+                    "branch lock-sim",
+                ),
+                ("lock-cli", base_sha, {"Cargo.lock": internal_lock_for("pqvcs-cli")}, "branch lock-cli"),
+                ("lock-ext", base_sha, {"Cargo.lock": base_lock.replace("a" * 64, "b" * 64)}, "branch lock-ext"),
+                (
+                    "ws-root",
+                    base_sha,
+                    {
+                        "Cargo.toml": '[workspace]\nresolver = "2"\nmembers = ["crates/pqvcs-cli", "crates/pqvcs-server-sim", "crates/pqvcs-bench"]\n'
+                    },
+                    "branch ws-root",
+                ),
+                ("crate-only", base_sha, {"crates/pqvcs-cli/src/lib.rs": "pub fn ok() { let _ = 2; }\n"}, "branch crate-only"),
+            ],
         )
+
+        # 1. Single-ref internal-only Cargo.lock + crate edit exports =1 and crate name.
+        sim_sha = branches["lock-sim"]
         res_single = self.run_hook(
             ".githooks/pre-push",
             env,
@@ -351,10 +373,7 @@ class PrePushWorkflowDiffHooksMixin:
         worker_env_log.unlink()
 
         # 2. Multi-ref internal-only Cargo.lock pushes deduplicate and sort crates.
-        cli_sha = commit_branch(
-            "lock-cli",
-            lock_text=internal_lock_for("pqvcs-cli"),
-        )
+        cli_sha = branches["lock-cli"]
         res_multi_ok = self.run_hook(
             ".githooks/pre-push",
             env,
@@ -372,10 +391,7 @@ class PrePushWorkflowDiffHooksMixin:
         worker_env_log.unlink()
 
         # 3. Multi-ref push mixing internal-only and external Cargo.lock edit fails closed.
-        ext_sha = commit_branch(
-            "lock-ext",
-            lock_text=base_lock.replace("a" * 64, "b" * 64),
-        )
+        ext_sha = branches["lock-ext"]
         res_multi_ext = self.run_hook(
             ".githooks/pre-push",
             env,
@@ -393,12 +409,7 @@ class PrePushWorkflowDiffHooksMixin:
         worker_env_log.unlink()
 
         # 4. Multi-ref push mixing internal-only Cargo.lock and workspace Rust expansion fails closed.
-        ws_sha = commit_branch(
-            "ws-root",
-            extra={
-                "Cargo.toml": '[workspace]\nresolver = "2"\nmembers = ["crates/pqvcs-cli", "crates/pqvcs-server-sim", "crates/pqvcs-bench"]\n'
-            },
-        )
+        ws_sha = branches["ws-root"]
         res_multi_ws = self.run_hook(
             ".githooks/pre-push",
             env,
@@ -416,10 +427,7 @@ class PrePushWorkflowDiffHooksMixin:
         worker_env_log.unlink()
 
         # 5. Crate-only push without Cargo.lock exports =0 and empty crates.
-        crate_only_sha = commit_branch(
-            "crate-only",
-            extra={"crates/pqvcs-cli/src/lib.rs": "pub fn ok() { let _ = 2; }\n"},
-        )
+        crate_only_sha = branches["crate-only"]
         res_crate = self.run_hook(
             ".githooks/pre-push",
             env,
@@ -431,3 +439,55 @@ class PrePushWorkflowDiffHooksMixin:
         self.assertIn("--package pqvcs-cli", crate_log)
         self.assertIn("LOCK_INTERNAL=0\n", crate_log)
         self.assertIn("LOCK_CRATES=\n", crate_log)
+
+    def test_pre_push_multi_ref_invokes_ci_scope_once(self):
+        self.init_hook_repo()
+        base_sha = _setup_check_workflow_and_cli_crate(self.repo)
+        scope_calls_log = self.tmp_root / "ci_scope_calls.log"
+        orig_scope = self.repo / "scripts" / "ci-scope.sh"
+        real_scope = self.repo / "scripts" / "ci-scope-real.sh"
+        orig_scope.rename(real_scope)
+        write_executable(
+            orig_scope,
+            "#!/usr/bin/env bash\n"
+            'printf \'%s\\n\' "$*" >> "$HOOK_TEST_CI_SCOPE_LOG"\n'
+            'exec bash "$(dirname "$0")/ci-scope-real.sh" "$@"\n',
+        )
+        worker_env_log = self.tmp_root / "batch_worker_env.log"
+        worker_recorder = (
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            'printf \'ARGS=%s\\n\' "$*" > "$HOOK_TEST_WORKER_ENV_LOG"\n'
+        )
+        write_executable(self.repo / "scripts" / "check.sh", worker_recorder)
+        bin_dir = self.make_cargo_stubs()
+        write_executable(bin_dir / "pwsh", worker_recorder)
+        env = self.hook_env(
+            bin_dir,
+            HOOK_TEST_CI_SCOPE_LOG=scope_calls_log,
+            HOOK_TEST_WORKER_ENV_LOG=worker_env_log,
+        )
+        branches = fast_import_branches(
+            self.repo,
+            [
+                ("b-docs", base_sha, {"docs/batch-a.md": "doc a\n"}, "doc a"),
+                ("b-cli", base_sha, {"crates/pqvcs-cli/src/main.rs": "fn main() { let _ = 1; }\n"}, "cli edit"),
+                (
+                    "b-wf",
+                    base_sha,
+                    {".github/workflows/check.yml": _inject_job_comment(_CHECK_WORKFLOW_FIXTURE, "linux_appliance_container")},
+                    "scoped wf edit",
+                ),
+            ],
+        )
+        stdin_text = (
+            f"refs/heads/b-docs {branches['b-docs']} refs/heads/b-docs {base_sha}\n"
+            f"refs/heads/b-cli {branches['b-cli']} refs/heads/b-cli {base_sha}\n"
+            f"refs/heads/b-wf {branches['b-wf']} refs/heads/b-wf {base_sha}\n"
+        )
+        res = self.run_hook(".githooks/pre-push", env, stdin_text, "origin")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        calls = scope_calls_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(calls, ["--classify-stdin-batch"], f"expected single batched ci-scope.sh call, got: {calls}")
+        self.assertIn("--package pqvcs-cli", worker_env_log.read_text(encoding="utf-8"))
+        self.assertIn("GitHub Actions SHA pinning", res.stdout)
