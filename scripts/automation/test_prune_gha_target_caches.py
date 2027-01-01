@@ -17,22 +17,22 @@ try:
     from scripts.automation.prune_gha_buildkit_test import PruneGhaBuildkitMixin
     from scripts.automation.prune_gha_sccache_test import PruneGhaSccacheMixin
     from scripts.automation.prune_gha_stale_head_test import PruneGhaStaleHeadMixin
+    from scripts.automation.prune_gha_unclassified_families_test import PruneGhaUnclassifiedFamiliesMixin
 except ModuleNotFoundError:
     from harness_helpers import write_executable
     from prune_gha_backoff_boundary_test import PruneGhaBackoffBoundaryMixin
     from prune_gha_buildkit_test import PruneGhaBuildkitMixin
     from prune_gha_sccache_test import PruneGhaSccacheMixin
     from prune_gha_stale_head_test import PruneGhaStaleHeadMixin
+    from prune_gha_unclassified_families_test import PruneGhaUnclassifiedFamiliesMixin
 
 from scripts import prune_gha_api as _prune_gha_api
 from scripts import prune_gha_target_caches as _prune_gha_target_caches
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "prune-gha-target-caches.py"
-
 def _load_prune_gha_module():
     return _prune_gha_target_caches
-
-class PruneGhaTargetCachesTest(PruneGhaBackoffBoundaryMixin, PruneGhaBuildkitMixin, PruneGhaSccacheMixin, PruneGhaStaleHeadMixin, unittest.TestCase):
+class PruneGhaTargetCachesTest(PruneGhaBackoffBoundaryMixin, PruneGhaBuildkitMixin, PruneGhaSccacheMixin, PruneGhaStaleHeadMixin, PruneGhaUnclassifiedFamiliesMixin, unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -542,7 +542,7 @@ cat "{caches_file.as_posix()}"
         for unmanaged in (
             "ord-verify-proof-build-Linux-X64", "ord-verify-proof-deps-Linux-X64", "ord-verify-proof-target-Linux-X64", "ord-verify-provenance-build-Linux-X64", "ord-verify-provenance-deps-Linux-X64", "ord-verify-provenance-target-Linux-X64",
             "pqvcs-sign-build-Linux-X64", "pqvcs-sign-deps-Linux-X64", "pqvcs-sign-target-Linux-X64", "pqvcs-build-firewall-Linux-X64", "ord-verify-proof-toolchain-Linux-X64-tc1", "ord-verify-provenance-toolchain-Linux-X64-tc1",
-            "rust-toolchain-Linux-X64-1.100.1", "mold-Linux-X64-3.0.0", "cargo-deny-Linux-X64-0.22.3", "gitleaks-cache-Linux-X64-8.24.3", "cargo-nextest-Linux-X64-0.9.152",
+            "mold-Linux-X64-3.0.0", "cargo-deny-Linux-X64-0.22.3", "gitleaks-cache-Linux-X64-8.24.3", "cargo-nextest-Linux-X64-0.9.152",
         ):
             self.assertIsNone(mod.classify_cache_key(unmanaged), unmanaged)
         self.assertIn("action-build", mod.FAMILY_ORDER)
@@ -641,7 +641,7 @@ cat "{caches_file.as_posix()}"
             ("aws-lc-prefix-macOS-ARM64-0.47.0-def456", ("aws-lc-prefix", "aws-lc-prefix-macOS-ARM64-0.47.0")),
         ):
             self.assertEqual(mod.classify_cache_key(key), expected)
-        for unmanaged in ("playwright-chromium-Linux-X64-1.65.2", "sccache-Linux-X64-0.21.0", "aws-lc-prefix-v1-Linux-X64", "aws-lc-prefix-v1-Linux-X64-0.47.0", "aws-lc-prefix-v1-Linux-X64-0.47.0-", "cargo-registry-packed-Windows-X64"):
+        for unmanaged in ("sccache-Linux-X64-0.21.0", "aws-lc-prefix-v1-Linux-X64", "aws-lc-prefix-v1-Linux-X64-0.47.0", "aws-lc-prefix-v1-Linux-X64-0.47.0-", "cargo-registry-packed-Windows-X64"):
             self.assertIsNone(mod.classify_cache_key(unmanaged), unmanaged)
         caches = [self._cache_entry(cid, "refs/heads/main", k, ts, ts, sz) for cid, k, ts, sz in (
             (9021, "cargo-registry-packed-Windows-X64-tc1-l1", "2026-12-22T01:00:00Z", 70_000_000), (9022, "cargo-registry-packed-Windows-X64-tc1-l2", "2026-12-23T01:00:00Z", 70_000_000),
@@ -650,7 +650,7 @@ cat "{caches_file.as_posix()}"
             (9035, "aws-lc-prefix-v1-Windows-X64-0.48.0-sidecar", "2026-12-23T02:00:00Z", 4_000_000), (9041, "aws-lc-prefix-v1-Windows-X64-0.46.0-stale", "2026-12-10T01:00:00Z", 4_000_000),
             (9101, "playwright-chromium-Linux-X64-1.65.2", "2026-11-20T01:00:00Z", 150_000_000))]
         plan = mod.plan_cache_pruning(caches, target_ref="refs/heads/main", keep=1, now=mod.parse_iso_timestamp("2026-12-23T12:00:00Z"))
-        self.assertEqual({e["id"] for e in plan.kept}, {9022, 9032, 9033, 9034, 9035})
+        self.assertEqual({e["id"] for e in plan.kept}, {9022, 9032, 9033, 9034, 9035, 9101})
         self.assertEqual({a.entry["id"] for a in plan.to_delete}, {9021, 9031, 9041})
         env, deleted_log = self.make_gh_stub(caches)
         dry = self.run_script(env, "--ref", "refs/heads/main", "--keep", "1", "--dry-run", "--now", "2026-12-23T12:00:00Z")
@@ -947,12 +947,12 @@ cat "{caches_file.as_posix()}"
             self._cache_entry(9414, "refs/heads/main", "scip-typescript-cli-Linux-X64-node22-0.6.2", "2026-12-29T01:00:00Z", "2026-12-29T01:00:00Z", 26_000_000),
             self._cache_entry(9415, "refs/heads/main", "spannercg-cli-Linux-X64-node22-0.1.18", "2026-12-28T01:00:00Z", "2026-12-28T01:00:00Z", 22_000_000),
             self._cache_entry(9416, "refs/heads/main", "spannercg-cli-Linux-X64-node22-0.1.19", "2026-12-29T01:00:00Z", "2026-12-29T01:00:00Z", 23_349_830),
-            # Unmanaged pinned tool cache remains untouched
+            # Pinned rust-toolchain cache remains kept indefinitely (superseded-only)
             self._cache_entry(9499, "refs/heads/main", "rust-toolchain-Linux-X64-1.100.1", "2026-11-01T00:00:00Z", "2026-11-01T00:00:00Z", 200_000_000),
         ]
         now_iso = "2026-12-29T12:00:00Z"
         plan = mod.plan_cache_pruning(caches, target_ref="refs/heads/main", keep=1, now=mod.parse_iso_timestamp(now_iso))
-        self.assertEqual({e["id"] for e in plan.kept}, {9402, 9404, 9406, 9408, 9412, 9414, 9416})
+        self.assertEqual({e["id"] for e in plan.kept}, {9402, 9404, 9406, 9408, 9412, 9414, 9416, 9499})
         self.assertEqual({a.entry["id"] for a in plan.to_delete}, {9401, 9403, 9405, 9407, 9411, 9413, 9415})
         self.assertEqual({a.entry["id"] for a in plan.to_delete if a.family == "scip-cargo-target"}, {9401, 9403, 9405, 9407})
         self.assertEqual({a.entry["id"] for a in plan.to_delete if a.family == "scip-cli"}, {9411, 9413, 9415})
