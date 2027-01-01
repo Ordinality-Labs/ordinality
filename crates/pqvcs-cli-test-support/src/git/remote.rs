@@ -320,7 +320,7 @@ pub fn colocated_with_bare_remote(name: &str) -> (OrdHarness, PathBuf, PathBuf) 
 /// and `.ord/git/config-cache` is rebased.
 pub fn colocated_with_two_branch_stack_bare_remote(name: &str) -> (OrdHarness, PathBuf, PathBuf) {
     let template = COLOCATED_WITH_TWO_BRANCH_STACK_BARE_REMOTE.get_or_init(|| {
-        cached_repo_template("shared-colocated-two-branch-stack-bare-remote", |ord| {
+        cached_repo_template("coloc-2stack-rem", |ord| {
             init_colocated_in_process(ord);
             fs::write(ord.work().join("note.txt"), b"first\n").unwrap();
             ok_ord_in_process(ord, &["save", "-m", "first"]);
