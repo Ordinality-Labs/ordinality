@@ -1,16 +1,16 @@
 //! Manual `clap` trait implementations for `cli`.
 
 use super::{
-    parse_lock_timeout, AbandonArgs, AbsorbArgs, AgentArgs, ApplyArgs, BisectCommand, BranchArgs,
-    BugreportArgs, BundleCommand, CherryPickArgs, CleanArgs, Cli, CloneArgs, ColorChoice, Command,
-    CompletionsArgs, ConfigCommand, ContextArgs, DescribeArgs, DiffArgs, DoctorArgs, DuplicateArgs,
-    EditArgs, EvologArgs, FetchArgs, FileAnnotateArgs, FileCommand, FixArgs, GcArgs, GitCommand,
-    GlobalArgs, HostedCommand, InitArgs, KeyCommand, LogArgs, MergeArgs, OpCommand, PrCommand,
-    ProofCommand, ProvenanceArgs, PullArgs, PushArgs, RangeDiffArgs, RebaseArgs, RedoArgs,
-    RehearseCommand, ResolveArgs, RestoreArgs, RevertArgs, SaveArgs, ShelveCommand, ShowArgs,
-    SparseCommand, SplitArgs, SquashArgs, StashArgs, StatusArgs, StepArgs, SwitchArgs, TagCommand,
-    TimeChoice, UndoArgs, VerifyArgs, VersionArgs, WhoArgs, WorkspaceCommand, CLI_ABOUT,
-    CLI_AFTER_HELP, CLI_LONG_ABOUT, HOSTED_ABOUT, HOSTED_LONG_ABOUT,
+    parse_lock_timeout, AbandonArgs, AbsorbArgs, AgentArgs, ApplyArgs, ArchiveArgs, BisectCommand,
+    BranchArgs, BugreportArgs, BundleCommand, CherryPickArgs, CleanArgs, Cli, CloneArgs,
+    ColorChoice, Command, CompletionsArgs, ConfigCommand, ContextArgs, DescribeArgs, DiffArgs,
+    DoctorArgs, DuplicateArgs, EditArgs, EvologArgs, FetchArgs, FileAnnotateArgs, FileCommand,
+    FixArgs, GcArgs, GitCommand, GlobalArgs, HostedCommand, InitArgs, KeyCommand, LogArgs,
+    MergeArgs, OpCommand, PrCommand, ProofCommand, ProvenanceArgs, PullArgs, PushArgs,
+    RangeDiffArgs, RebaseArgs, RedoArgs, RehearseCommand, ResolveArgs, RestoreArgs, RevertArgs,
+    SaveArgs, ShelveCommand, ShowArgs, SparseCommand, SplitArgs, SquashArgs, StashArgs, StatusArgs,
+    StepArgs, SwitchArgs, TagCommand, TimeChoice, UndoArgs, VerifyArgs, VersionArgs, WhoArgs,
+    WorkspaceCommand, CLI_ABOUT, CLI_AFTER_HELP, CLI_LONG_ABOUT, HOSTED_ABOUT, HOSTED_LONG_ABOUT,
 };
 use clap::ArgAction;
 
@@ -363,6 +363,11 @@ impl clap::Subcommand for Command {
                 .arg_required_else_help(true),
         ));
         cmd = cmd.subcommand(<FileAnnotateArgs as clap::Args>::augment_args(clap::Command::new("blame").about("Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`)")));
+        cmd = cmd.subcommand(<ArchiveArgs as clap::Args>::augment_args(
+            clap::Command::new("archive").about(
+                "Export a reproducible `.tar`, `.tar.gz`, or `.zip` source archive from a revision (read-only)",
+            ),
+        ));
         cmd = cmd.subcommand(<TagCommand as clap::Subcommand>::augment_subcommands(clap::Command::new("tag").about("Create, list, inspect, verify, or delete lightweight, annotated, and signed tags").subcommand_required(true).arg_required_else_help(true)));
         cmd = cmd.subcommand(<KeyCommand as clap::Subcommand>::augment_subcommands(
             clap::Command::new("key")
@@ -455,6 +460,7 @@ impl clap::Subcommand for Command {
                 | "pr"
                 | "file"
                 | "blame"
+                | "archive"
                 | "tag"
                 | "key"
                 | "rehearse"
@@ -638,6 +644,9 @@ impl clap::FromArgMatches for Command {
             )),
             "blame" => Ok(Self::Blame(
                 <FileAnnotateArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
+            )),
+            "archive" => Ok(Self::Archive(
+                <ArchiveArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
             )),
             "tag" => Ok(Self::Tag(
                 <TagCommand as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,

@@ -171,6 +171,7 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
         "show" | "evolog" | "describe" | "split" => {
             with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions))
         }
+        "archive" => with_arg_completer(sub, "rev", ArgValueCompleter::new(complete_revisions)),
         "log" => {
             let sub =
                 with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions));
