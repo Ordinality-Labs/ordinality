@@ -22,6 +22,8 @@ mod commands;
 mod console;
 #[cfg(test)]
 mod console_tests;
+#[cfg(test)]
+mod format_doc_m2_trust_tests;
 pub mod json;
 pub use commands::message;
 #[cfg(test)]
