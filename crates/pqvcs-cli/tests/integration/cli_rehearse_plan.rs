@@ -4,12 +4,13 @@
 //! (exit 2), digest-bound repair packages, `--from-rehearsal` re-verification,
 //! schema validation, determinism, and read-only invariance.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::process::Output;
 use std::sync::OnceLock;
 
 use crate::m9_schema::assert_valid_against_schema;
-use pqvcs_cli_test_support::git::{git_ok, run_ord_in_process};
+use pqvcs_cli_test_support::git::{git_ok, run_ord_in_process, run_ord_in_process_with_env};
 use pqvcs_cli_test_support::git::{init_git, RepoTemplate};
 use pqvcs_cli_test_support::git_in_process::{
     init_default_in_process, save_message_in_process, write_loose_branch,
@@ -207,13 +208,26 @@ fn m9_rehearse_plan_budget_stop_and_overlay_cap_exit_2() {
     assert!(json.contains("\"skipped\":3"), "{json}");
     validate_with_schema("docs/m9/schemas/rehearsal-v1.schema.json", &json);
 
-    // Overlay cap stop: write > 1 MiB across branches and run with --overlay-cap-mib 1.
+    // Overlay cap stop: write > 16 KiB across branches and run with test cap override.
     let (big, big_base) = base_repo("m9-plan-cap");
-    let big_bytes_1 = vec![b'x'; 700 * 1024];
-    let big_bytes_2 = vec![b'y'; 700 * 1024];
+    let big_bytes_1 = vec![b'x'; 10 * 1024];
+    let big_bytes_2 = vec![b'y'; 10 * 1024];
     branch(&big, &big_base, "b1", &[("big1.bin", big_bytes_1)]);
     branch(&big, &big_base, "b2", &[("big2.bin", big_bytes_2)]);
-    let cap_out = plan(&big, &big_base, &["--overlay-cap-mib", "1"]);
+    let cap_out = run_ord_in_process_with_env(
+        &big,
+        &big.work(),
+        [
+            "rehearse",
+            "plan",
+            "--json",
+            "--base",
+            &big_base,
+            "--overlay-cap-mib",
+            "1",
+        ],
+        &[("ORD_TEST_OVERLAY_CAP_BYTES", Some(OsStr::new("16384")))],
+    );
     assert_eq!(
         cap_out.status.code(),
         Some(2),
