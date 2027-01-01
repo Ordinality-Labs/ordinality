@@ -28,6 +28,7 @@ use super::objects::{parse_tree, CatFile, GitTreeEntry};
 use super::refs::{self, GitState};
 use super::{git_unavailable_error, GitUnavailablePolicy, MAX_SHALLOW_FILE_BYTES};
 use crate::bridge_context::{set_mapping_or_sync_point, BridgeContextGitExt};
+use pqvcs_cli_core::commit_graph::CommitGraphCache;
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::OpIndex;
@@ -39,6 +40,7 @@ use pqvcs_cli_core::CliError;
 #[doc(hidden)]
 pub mod lazy;
 mod overlay_tree;
+mod predecessors;
 #[doc(hidden)]
 pub mod probe;
 mod staged;
@@ -48,11 +50,10 @@ pub mod tree_budget;
 pub mod tree_cache;
 
 #[cfg(debug_assertions)]
-use self::lazy::{
-    record_latest_revisions_load, record_reachable_from_sync_call, record_shallow_commits_call,
-};
+use self::lazy::{record_reachable_from_sync_call, record_shallow_commits_call};
 use self::lazy::{ImportCaches, LazyCatFile, LazyParkedNumbering};
 pub use self::overlay_tree::{convert_git_tree, Converted, OverlayTreeCaches};
+use self::predecessors::{collect_needed_change_ids, latest_revisions_for_needed};
 #[cfg(debug_assertions)]
 use self::probe::record_conversion_dir_enter;
 use self::probe::{
@@ -561,20 +562,6 @@ use move_checkout::checkout_head_move;
 pub mod import_tree;
 use import_tree::prune_stale_special_records;
 
-fn latest_revisions(
-    object_store: &dyn ObjectStore,
-    idx: &OpIndex,
-) -> Result<HashMap<ChangeId, ObjectId>, CliError> {
-    let mut latest = HashMap::new();
-    for revision in idx.revisions() {
-        #[cfg(debug_assertions)]
-        record_latest_revisions_load();
-        let change: Change = load(object_store, revision)?;
-        latest.insert(change.id, revision.clone());
-    }
-    Ok(latest)
-}
-
 fn revision_for_git(
     mapping: &Mapping,
     imported: &HashMap<GitId, ObjectId>,
@@ -616,7 +603,9 @@ type RefPlan = (
     Vec<Parked>,
 );
 
+#[allow(clippy::too_many_arguments)]
 fn update_refs(
+    repo: &Repo,
     object_store: &dyn ObjectStore,
     mapping: &Mapping,
     imported: &HashMap<GitId, ObjectId>,
@@ -624,6 +613,7 @@ fn update_refs(
     sync: Option<&GitSyncRecord>,
     view: &View,
     numbering: &mut LazyParkedNumbering<'_>,
+    commit_graph: &mut Option<CommitGraphCache>,
 ) -> Result<RefPlan, CliError> {
     let old_refs = sync.map(sync_refs).unwrap_or_default();
     let mut branches: BTreeMap<Vec<u8>, ObjectId> = view.branches().iter().cloned().collect();
@@ -722,43 +712,45 @@ fn update_refs(
         }
     }
 
-    for (name, _branch, git, c) in drift {
-        // Drift: the Repository's branch stays put. A Git-side commit that is
-        // not already part of that branch's Revision ancestry gets a new
-        // Parked_Branch, so the losing Git value remains named and reachable.
-        let git_revision = revision_for_git(mapping, imported, &git)
-            .ok_or(CliError::GitData("imported Git ref has no Revision"))?;
-        let reachable = match &c {
-            Some(repository_revision) => {
-                revision_reaches(object_store, repository_revision, &git_revision)?
+    if !drift.is_empty() {
+        let graph = commit_graph.get_or_insert_with(|| CommitGraphCache::load(repo));
+        for (name, _branch, git, c) in drift {
+            // Drift: the Repository's branch stays put. A Git-side commit that is
+            // not already part of that branch's Revision ancestry gets a new
+            // Parked_Branch, so the losing Git value remains named and reachable.
+            let git_revision = revision_for_git(mapping, imported, &git)
+                .ok_or(CliError::GitData("imported Git ref has no Revision"))?;
+            let reachable = match &c {
+                Some(repository_revision) => graph.is_ancestor_of_any(
+                    object_store,
+                    &git_revision,
+                    std::iter::once(repository_revision),
+                    None,
+                )?,
+                None => false,
+            };
+            if reachable {
+                continue;
             }
-            None => false,
-        };
-        if reachable {
-            continue;
-        }
-        let Some(base) = base_for_ref(&name) else {
-            continue;
-        };
-        let mut already_parked = false;
-        for (existing, revision) in &branches {
-            if base_for_parked_branch(existing) == Some(base.as_slice())
-                && revision_reaches(object_store, revision, &git_revision)?
-            {
-                already_parked = true;
-                break;
+            let Some(base) = base_for_ref(&name) else {
+                continue;
+            };
+            let parked_heads = branches.iter().filter_map(|(existing, revision)| {
+                (base_for_parked_branch(existing) == Some(base.as_slice())).then_some(revision)
+            });
+            let already_parked =
+                graph.is_ancestor_of_any(object_store, &git_revision, parked_heads, None)?;
+            if already_parked {
+                continue;
             }
+            let name = numbering.allocate(&base)?;
+            branches.insert(name.branch.clone(), git_revision.clone());
+            parked.push(Parked {
+                branch: name.branch,
+                git_ref: name.git_ref,
+                revision: git_revision,
+            });
         }
-        if already_parked {
-            continue;
-        }
-        let name = numbering.allocate(&base)?;
-        branches.insert(name.branch.clone(), git_revision.clone());
-        parked.push(Parked {
-            branch: name.branch,
-            git_ref: name.git_ref,
-            revision: git_revision,
-        });
     }
     Ok((branches, tags, parked))
 }
@@ -862,7 +854,8 @@ pub fn prepare_import(
         if !walk.order.is_empty() {
             lazy::ensure_promisor_objects_batched(git, cfg, &walk.order)?;
             let caches = ImportCaches::get_or_init(&mut caches, repo, object_store, cfg)?;
-            let mut latest = latest_revisions(object_store, idx)?;
+            let needed = collect_needed_change_ids(&walk, &shallow, wc_first_git, old_working.id)?;
+            let mut latest = latest_revisions_for_needed(object_store, idx, mapping, &needed)?;
             let mut used_working_change = false;
             for git_id in &walk.order {
                 let body = walk
@@ -1088,7 +1081,9 @@ pub fn prepare_import(
     }
 
     let mut numbering = LazyParkedNumbering::new(object_store, idx, state, sync, &old_view, cfg);
+    let mut commit_graph: Option<CommitGraphCache> = None;
     let (mut branches, tags, mut parked) = update_refs(
+        repo,
         object_store,
         mapping,
         &imported,
@@ -1096,6 +1091,7 @@ pub fn prepare_import(
         sync,
         &old_view,
         &mut numbering,
+        &mut commit_graph,
     )?;
     let mut working_copy = repo.workspace_working_copy(&old_view)?.clone();
     let ws_sync_head = sync.and_then(|sync| sync.head_for_workspace(ws_name));
@@ -1193,13 +1189,12 @@ pub fn prepare_import(
     {
         let head_revision = revision_for_git(mapping, &imported, head_git)
             .ok_or(CliError::GitData("imported HEAD has no Revision"))?;
-        let mut branch_reaches = false;
-        for branch_revision in branches.values() {
-            if revision_reaches(object_store, branch_revision, &head_revision)? {
-                branch_reaches = true;
-                break;
-            }
-        }
+        let branch_reaches = if branches.is_empty() {
+            false
+        } else {
+            let graph = commit_graph.get_or_insert_with(|| CommitGraphCache::load(repo));
+            graph.is_ancestor_of_any(object_store, &head_revision, branches.values(), None)?
+        };
         if !branch_reaches {
             let name = numbering.allocate(b"HEAD")?;
             branches.insert(name.branch.clone(), head_revision.clone());
