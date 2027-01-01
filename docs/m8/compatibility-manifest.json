@@ -435,8 +435,8 @@
       "path": "docs/format-spec/06-verifier.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 16533,
-      "sha384": "sha384:06c16d759cb21f0bcc35164ebc39aa4e1d88494d02ea7f43f56c06fc4ee022c5d55b5d08dd7635eed4e78caee3a79f2c",
+      "bytes": 16844,
+      "sha384": "sha384:6ffb17a0bb96750be94ca307ccfd0573f621855087ce39d91d57444e5819f4793a3ee502e78f278ed6f12e41430f0655",
       "notes": "kernel verifier contract"
     },
     {
@@ -453,8 +453,8 @@
       "path": "docs/m2/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 111828,
-      "sha384": "sha384:e01682098304f49682ee09030efc456bce2515960e31d25e28be1c23bcbf8c5ffd87abdd5ac4a17052880b38e8e04c72",
+      "bytes": 120139,
+      "sha384": "sha384:1cc67fe9b54e0c69e283d504898c36bbd11f22407e0226c94e7bfe8535d5371e7d77dbd54171dc3ebbb1bc12123534a5",
       "notes": "M2 local daily-driver formats"
     },
     {
