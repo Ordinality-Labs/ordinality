@@ -483,20 +483,23 @@
       if (typeof opts.onLoaded === 'function') opts.onLoaded();
       return Promise.resolve();
     }
-    return Promise.all(tasks).then(function () {
-      clearChunkLoadError(errorKey);
-      if (typeof opts.onLoaded === 'function') opts.onLoaded();
-    }).catch(function () {
-      if (typeof opts.isStale === 'function' && opts.isStale()) return;
-      if (typeof opts.onError === 'function') opts.onError();
-      showChunkLoadError({
-        container: opts.container || document.getElementById('main-content'),
-        chunkName: errorKey,
-        label: opts.label || errorKey,
-        onRetry: opts.onRetry,
-        announceAlert: opts.announceAlert
-      });
-    });
+    return Promise.all(tasks).then(
+      function () {
+        clearChunkLoadError(errorKey);
+        if (typeof opts.onLoaded === 'function') opts.onLoaded();
+      },
+      function () {
+        if (typeof opts.isStale === 'function' && opts.isStale()) return;
+        if (typeof opts.onError === 'function') opts.onError();
+        showChunkLoadError({
+          container: opts.container || document.getElementById('main-content'),
+          chunkName: errorKey,
+          label: opts.label || errorKey,
+          onRetry: opts.onRetry,
+          announceAlert: opts.announceAlert
+        });
+      }
+    );
   }
 
   function wireDoctorBootstrap(toggleDoctorBtn) {

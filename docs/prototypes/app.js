@@ -728,57 +728,35 @@
   }
   if (window.OrdAppViewAdapters) {
     ensureAppViewAdaptersRegistered();
-  } else if (window.OrdWorkbenchLoader && coreHelpers.registerCommandAdapter) {
-    coreHelpers.registerCommandAdapter('conflict-resolver', {
-      label: 'Conflict Resolver',
-      view: 'conflict-resolver',
-      verbs: ['resolve'],
-      execute: function (parsed, opts) {
-        coreHelpers.loadChunkWithRecovery(['command-router', 'app-view-adapters', 'proof-eval', 'view-conflict-resolver'], {
-          styles: ['workbench-views'],
-          errorKey: 'app-view-adapters',
-          container: coreHelpers.getCliChunkErrorContainer,
-          label: 'Conflict Resolver command adapter',
-          onLoaded: function () {
-            if (ensureAppViewAdaptersRegistered()) window.OrdCommandRouter.dispatch(parsed.raw, opts);
-          },
-          onRetry: function () { window.OrdCommandRouter.dispatch(parsed.raw, opts); }
-        });
-        return { output: 'Loading Conflict Resolver...', exitCode: 0, announcement: false, isError: false, skipCliLog: true };
-      }
+  }
+
+  function ensureStatusFixtures(chunks, onLoaded, onRetry) {
+    if (!window.OrdWorkbenchLoader || !coreHelpers.loadChunkWithRecovery) return false;
+    var needed = (Array.isArray(chunks) ? chunks : []).filter(Boolean);
+    if (needed.length === 0) return false;
+    coreHelpers.loadChunkWithRecovery(needed, {
+      errorKey: 'status-fixtures',
+      container: coreHelpers.getCliChunkErrorContainer,
+      label: 'repository status fixtures',
+      onLoaded: onLoaded,
+      onRetry: onRetry
     });
-    coreHelpers.registerCommandAdapter('git-bridge', {
-      label: 'Git Bridge',
-      view: 'git-bridge',
-      verbs: ['git'],
-      routes: [
-        { verb: 'git', subcommand: 'status' },
-        { verb: 'git', subcommand: 'sync' },
-        { verb: 'git', subcommand: 'mapping' },
-        { verb: 'git', subcommand: 'push' },
-        { verb: 'git', subcommand: 'export' }
-      ],
-      execute: function (parsed, opts) {
-        coreHelpers.loadChunkWithRecovery(['command-router', 'app-view-adapters', 'view-git-bridge', 'workbench-extensions'], {
-          styles: ['workbench-views'],
-          errorKey: 'app-view-adapters',
-          container: coreHelpers.getCliChunkErrorContainer,
-          label: 'Git Bridge command adapter',
-          onLoaded: function () {
-            if (ensureAppViewAdaptersRegistered()) window.OrdCommandRouter.dispatch(parsed.raw, opts);
-          },
-          onRetry: function () { window.OrdCommandRouter.dispatch(parsed.raw, opts); }
-        });
-        return { output: 'Loading Git Bridge...', exitCode: 0, announcement: false, isError: false, skipCliLog: true };
-      }
-    });
+    return true;
+  }
+
+  function ensureWorkbenchExtensions() {
+    if (window.OrdWorkbenchExtensions && typeof window.OrdWorkbenchExtensions.initAll === 'function') {
+      window.OrdWorkbenchExtensions.initAll();
+      return true;
+    }
+    return false;
   }
 
   var openCliDrawerRef = null;
   var cliDrawerModule = null;
   function ensureCliDrawerModule() {
     if (!cliDrawerModule && window.OrdCliDrawer) {
-      cliDrawerModule = window.OrdCliDrawer.create({ getState: function () { return state; }, announceAlert: announceAlert, announceStatus: announceStatus, appendCliLog: appendCliLog, cliEnvelope: cliEnvelope, escapeHtml: escapeHtml, evaluateProofBundle: evaluateProofBundle, formatActionStreamAnnouncement: formatActionStreamAnnouncement, getActionLogUndo: getActionLogUndo, getParkedCount: getParkedCount, getSelectedActionLogEntry: getSelectedActionLogEntry, matchesActionLogFilters: matchesActionLogFilters, openDrawer: function () { if (typeof openCliDrawerRef === 'function') openCliDrawerRef(); }, preserveFocus: preserveFocus, renderActionLog: renderActionLog, renderConflictResolver: renderConflictResolver, renderOfflineProofs: renderOfflineProofs, shellBus: shellBus, syncSharedRevisionContext: syncSharedRevisionContext });
+      cliDrawerModule = window.OrdCliDrawer.create({ getState: function () { return state; }, announceAlert: announceAlert, announceStatus: announceStatus, appendCliLog: appendCliLog, cliEnvelope: cliEnvelope, ensureStatusFixtures: ensureStatusFixtures, escapeHtml: escapeHtml, evaluateProofBundle: evaluateProofBundle, formatActionStreamAnnouncement: formatActionStreamAnnouncement, getActionLogUndo: getActionLogUndo, getParkedCount: getParkedCount, getSelectedActionLogEntry: getSelectedActionLogEntry, matchesActionLogFilters: matchesActionLogFilters, openDrawer: function () { if (typeof openCliDrawerRef === 'function') openCliDrawerRef(); }, preserveFocus: preserveFocus, renderActionLog: renderActionLog, renderConflictResolver: renderConflictResolver, renderOfflineProofs: renderOfflineProofs, shellBus: shellBus, syncSharedRevisionContext: syncSharedRevisionContext });
     }
     return cliDrawerModule;
   }
@@ -789,7 +767,15 @@
       getActiveView: function () { return state.activeView; },
       appendCliLog: appendCliLog,
       openDrawer: function () { if (typeof openCliDrawerRef === 'function') openCliDrawerRef(); },
-      execute: function (parsed, opts) { coreHelpers.loadChunkWithRecovery(['command-router', 'proof-eval', 'view-action-log', 'cli-drawer'], { styles: ['cli-drawer'], errorKey: 'cli-drawer', container: coreHelpers.getCliChunkErrorContainer, label: 'CLI command handler', onLoaded: function () { if (ensureCliDrawerModule()) window.OrdCommandRouter.dispatch(parsed.raw, opts); }, onRetry: function () { window.OrdCommandRouter.dispatch(parsed.raw, opts); } }); return { output: 'Loading CLI drawer...', exitCode: 0, announcement: false, isError: false, skipCliLog: true }; },
+      execute: function (parsed, opts) {
+        var chunks = ['command-router', 'proof-eval', 'view-action-log', 'cli-drawer'];
+        if (parsed && parsed.verb === 'status') {
+          if (!Array.isArray(state.data.conflicts)) chunks.push('view-conflict-resolver');
+          if (!Array.isArray(state.data.bridgeRevisions)) chunks.push('view-git-bridge');
+        }
+        coreHelpers.loadChunkWithRecovery(chunks, { styles: ['cli-drawer'], errorKey: 'cli-drawer', container: coreHelpers.getCliChunkErrorContainer, label: 'CLI command handler', onLoaded: function () { if (ensureCliDrawerModule()) window.OrdCommandRouter.dispatch(parsed.raw, opts); }, onRetry: function () { window.OrdCommandRouter.dispatch(parsed.raw, opts); } });
+        return { output: 'Loading CLI drawer...', exitCode: 0, announcement: false, isError: false, skipCliLog: true };
+      },
       executeUndo: function (parsed) { coreHelpers.loadChunkWithRecovery(['command-router', 'proof-eval', 'view-action-log', 'cli-drawer'], { styles: ['cli-drawer'], errorKey: 'cli-drawer', container: coreHelpers.getCliChunkErrorContainer, label: 'CLI undo handler', onLoaded: function () { if (ensureCliDrawerModule()) window.OrdCommandRouter.dispatch(parsed.raw, { surface: 'cli-drawer', activeView: state.activeView }); }, onRetry: function () { window.OrdCommandRouter.dispatch(parsed.raw, { surface: 'cli-drawer', activeView: state.activeView }); } }); return { output: 'Loading CLI drawer...', exitCode: 0, announcement: false, isError: false, skipCliLog: true }; }
     });
   }
@@ -1153,7 +1139,7 @@
     }
   }
 
-  window.OrdAppBridge = { mergeBaseFixture: mergeBaseFixture, appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert, showChunkLoadError: coreHelpers.showChunkLoadError, clearChunkLoadError: coreHelpers.clearChunkLoadError, getRepoId: function () { return state.repoId; }, getState: function () { return state; }, cliEnvelope: cliEnvelope, renderRehearsalMatrix: renderRehearsalMatrix, renderOfflineProofs: renderOfflineProofs, renderGitBridge: renderGitBridge, refreshIndicators: function () { if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); } };
+  window.OrdAppBridge = { mergeBaseFixture: mergeBaseFixture, appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert, showChunkLoadError: coreHelpers.showChunkLoadError, clearChunkLoadError: coreHelpers.clearChunkLoadError, ensureAppViewAdaptersRegistered: ensureAppViewAdaptersRegistered, ensureAgentOpsViews: ensureAgentOpsViews, ensureTrustHostedViews: ensureTrustHostedViews, ensureWorkbenchExtensions: ensureWorkbenchExtensions, getRepoId: function () { return state.repoId; }, getState: function () { return state; }, cliEnvelope: cliEnvelope, renderRehearsalMatrix: renderRehearsalMatrix, renderOfflineProofs: renderOfflineProofs, renderGitBridge: renderGitBridge, refreshIndicators: function () { if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); } };
   var mainEl = document.getElementById('main-content');
   if (mainEl) {
     var syncAfterUi = function () { Promise.resolve().then(function () { if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); }); };

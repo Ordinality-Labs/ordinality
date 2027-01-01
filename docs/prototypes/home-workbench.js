@@ -927,11 +927,20 @@
         setCommandOutput: captureSetCommandOutput,
         notifyChange: notifyChange,
       });
-      if (handledPatch && capturedCommandResult) {
-        const res = capturedCommandResult;
-        capturedCommandResult = null;
-        reportWcDirty();
-        return res;
+      if (handledPatch) {
+        if (capturedCommandResult) {
+          const res = capturedCommandResult;
+          capturedCommandResult = null;
+          reportWcDirty();
+          return res;
+        }
+        return {
+          output: 'Loading hunk patch engine...',
+          exitCode: 0,
+          announcement: false,
+          isError: false,
+          skipCliLog: true,
+        };
       }
     }
 

@@ -442,7 +442,11 @@
       } else if (cliAdapter && typeof cliAdapter.execute === 'function') {
         matchedAdapterName = 'cli-drawer';
         matchedAdapterLabel = parsed.verb === 'log' ? 'Action Log' : parsed.verb === 'proof' ? 'Offline Proofs' : 'CLI Drawer';
-        rawResult = cliAdapter.execute(parsed, { activeView: activeView, surface: surface });
+        rawResult = cliAdapter.execute(parsed, {
+          activeView: activeView,
+          surface: surface,
+          _statusFixturesHydrated: Boolean(opts._statusFixturesHydrated)
+        });
         if (rawResult && activeView === 'working-copy') rawResult.syncWorkingCopy = true;
       }
     } else {
@@ -454,40 +458,91 @@
         if (rawResult && (route.name === 'working-copy' || route.name === 'pr-workbench')) {
           rawResult.syncWorkingCopy = true;
         }
-      } else if (
-        (parsed.verb === 'pr' || parsed.verb === 'rehearse') &&
-        (!prAdapter || typeof prAdapter.execute !== 'function') &&
-        global.OrdWorkbenchLoader
-      ) {
-        global.OrdWorkbenchLoader.loadChunk('pr-workbench').then(function () {
-          if (global.OrdAppBridge && typeof global.OrdAppBridge.clearChunkLoadError === 'function') {
-            global.OrdAppBridge.clearChunkLoadError('pr-workbench');
-          }
-          var loaded = getAdapter('pr-workbench');
-          if (loaded && typeof loaded.execute === 'function') dispatch(rawInput, opts);
-        }).catch(function () {
-          if (global.OrdAppBridge && typeof global.OrdAppBridge.showChunkLoadError === 'function') {
-            var prPanel = document.getElementById('view-pr-workbench');
-            var container = (prPanel && prPanel.classList.contains('is-active') && prPanel.querySelector('.workbench-container')) || document.getElementById('main-content');
-            global.OrdAppBridge.showChunkLoadError({
-              container: container,
-              chunkName: 'pr-workbench',
-              label: 'Pull Requests command module',
+      } else if (global.OrdWorkbenchLoader) {
+        var lazyMatch = findLazyAdapterForParsed(parsed, route);
+        if (lazyMatch && opts._lazyLoadedAdapter !== lazyMatch.name) {
+          var lazyAdapter = lazyMatch.adapter;
+          var lazyName = lazyMatch.name;
+          var lazyChunks = lazyAdapter.chunks.slice();
+          var lazyStyles = Array.isArray(lazyAdapter.styles) ? lazyAdapter.styles.slice() : [];
+          var lazyErrorKey = lazyAdapter.errorKey || lazyChunks[lazyChunks.length - 1] || lazyName;
+          var lazyLabel = lazyAdapter.errorLabel || ((lazyAdapter.label || lazyName) + ' command module');
+          var replayOpts = Object.assign({}, opts, { _lazyLoadedAdapter: lazyName });
+          var onLazyLoaded = function () {
+            if (
+              lazyAdapter.initHook &&
+              global.OrdAppBridge &&
+              typeof global.OrdAppBridge[lazyAdapter.initHook] === 'function'
+            ) {
+              global.OrdAppBridge[lazyAdapter.initHook]();
+            }
+            var loaded = getAdapter(lazyName);
+            if (loaded && typeof loaded.execute === 'function') {
+              dispatch(rawInput, replayOpts);
+            }
+          };
+          var coreHelpers = global.OrdWorkbenchCoreHelpers;
+          if (coreHelpers && typeof coreHelpers.loadChunkWithRecovery === 'function') {
+            var getContainer = function () {
+              if (typeof coreHelpers.getCliChunkErrorContainer === 'function') {
+                return coreHelpers.getCliChunkErrorContainer();
+              }
+              var panel = document.getElementById('view-' + (lazyAdapter.view || lazyName));
+              return (panel && panel.classList.contains('is-active') && panel.querySelector('.workbench-container')) || document.getElementById('main-content');
+            };
+            coreHelpers.loadChunkWithRecovery(lazyChunks, {
+              styles: lazyStyles,
+              errorKey: lazyErrorKey,
+              container: getContainer,
+              label: lazyLabel,
+              onLoaded: onLazyLoaded,
               onRetry: function () { dispatch(rawInput, opts); }
             });
-          } else if (global.OrdLiveAnnouncer && typeof global.OrdLiveAnnouncer.announceAlert === 'function') {
-            global.OrdLiveAnnouncer.announceAlert('Failed to load Pull Requests command module (pr-workbench).');
+          } else {
+            Promise.all(
+              lazyChunks.map(function (c) { return global.OrdWorkbenchLoader.loadChunk(c); })
+            ).then(
+              function () {
+                if (global.OrdAppBridge && typeof global.OrdAppBridge.clearChunkLoadError === 'function') {
+                  global.OrdAppBridge.clearChunkLoadError(lazyErrorKey);
+                }
+                onLazyLoaded();
+              },
+              function () {
+                if (global.OrdAppBridge && typeof global.OrdAppBridge.showChunkLoadError === 'function') {
+                  var panel = document.getElementById('view-' + (lazyAdapter.view || lazyName));
+                  var container = (panel && panel.classList.contains('is-active') && panel.querySelector('.workbench-container')) || document.getElementById('main-content');
+                  global.OrdAppBridge.showChunkLoadError({
+                    container: container,
+                    chunkName: lazyErrorKey,
+                    label: lazyLabel,
+                    onRetry: function () { dispatch(rawInput, opts); }
+                  });
+                } else if (global.OrdLiveAnnouncer && typeof global.OrdLiveAnnouncer.announceAlert === 'function') {
+                  global.OrdLiveAnnouncer.announceAlert('Failed to load ' + lazyLabel + ' (' + lazyErrorKey + ').');
+                }
+              }
+            );
           }
-        });
-        var loadingResult = normalizeResult({
-          output: 'Loading PR workbench...', exitCode: 0, announcement: false, isError: false, skipCliLog: true,
-          syncWorkingCopy: activeView === 'working-copy', adapterName: 'pr-workbench',
-          adapterLabel: parsed.verb === 'rehearse' ? 'Rehearsal Matrix' : 'Pull Requests'
-        }, parsed);
-        if (loadingResult.syncWorkingCopy && wcAdapter && typeof wcAdapter.syncOutput === 'function') {
-          wcAdapter.syncOutput(loadingResult.output, loadingResult.exitCode, parsed.normalizedCmd);
+          var loadingLabel =
+            lazyName === 'pr-workbench' && parsed.verb === 'rehearse'
+              ? 'Rehearsal Matrix'
+              : lazyAdapter.label || lazyName;
+          var loadingResult = normalizeResult({
+            output: lazyAdapter.loadingText || ('Loading ' + loadingLabel + '...'),
+            exitCode: 0,
+            announcement: false,
+            isError: false,
+            skipCliLog: true,
+            syncWorkingCopy: activeView === 'working-copy',
+            adapterName: lazyName,
+            adapterLabel: loadingLabel
+          }, parsed);
+          if (loadingResult.syncWorkingCopy && wcAdapter && typeof wcAdapter.syncOutput === 'function') {
+            wcAdapter.syncOutput(loadingResult.output, loadingResult.exitCode, parsed.normalizedCmd);
+          }
+          return loadingResult;
         }
-        return loadingResult;
       }
     }
 
@@ -630,10 +685,153 @@
     prCapture.announcement = msg;
     return true;
   }
+  var LAZY_ADAPTER_CORE_META = {
+    'pr-workbench': {
+      label: 'Pull Requests',
+      view: 'pr-workbench',
+      verbs: ['pr', 'rehearse'],
+      chunks: ['pr-workbench'],
+      styles: [],
+      errorKey: 'pr-workbench',
+      loadingText: 'Loading PR workbench...',
+      errorLabel: 'Pull Requests command module'
+    },
+    'conflict-resolver': {
+      label: 'Conflict Resolver',
+      view: 'conflict-resolver',
+      verbs: ['resolve'],
+      chunks: ['command-router', 'app-view-adapters', 'proof-eval', 'view-conflict-resolver'],
+      styles: ['workbench-views'],
+      errorKey: 'app-view-adapters',
+      loadingText: 'Loading Conflict Resolver...',
+      errorLabel: 'Conflict Resolver command adapter',
+      initHook: 'ensureAppViewAdaptersRegistered'
+    },
+    'git-bridge': {
+      label: 'Git Bridge',
+      view: 'git-bridge',
+      verbs: ['git'],
+      routes: [
+        { verb: 'git', subcommand: 'status' },
+        { verb: 'git', subcommand: 'sync' },
+        { verb: 'git', subcommand: 'mapping' },
+        { verb: 'git', subcommand: 'push' },
+        { verb: 'git', subcommand: 'export' }
+      ],
+      chunks: ['command-router', 'app-view-adapters', 'view-git-bridge', 'workbench-extensions'],
+      styles: ['workbench-views'],
+      errorKey: 'app-view-adapters',
+      loadingText: 'Loading Git Bridge...',
+      errorLabel: 'Git Bridge command adapter',
+      initHook: 'ensureAppViewAdaptersRegistered'
+    },
+    'agent-guardrails': {
+      label: 'Agent Guardrails',
+      view: 'agent-guardrails',
+      verbs: ['agent'],
+      chunks: ['view-agent-ops'],
+      styles: ['workbench-views', 'workbench-agent-rehearsal'],
+      errorKey: 'view-agent-ops',
+      loadingText: 'Loading Agent Guardrails...',
+      errorLabel: 'Agent Guardrails command module',
+      initHook: 'ensureAgentOpsViews'
+    },
+    'op-diff-evolog': {
+      label: 'Op Diff & Evolog',
+      view: 'op-diff-evolog',
+      verbs: ['op', 'evolog', 'redo'],
+      chunks: ['view-agent-ops'],
+      styles: ['workbench-views', 'workbench-agent-rehearsal'],
+      errorKey: 'view-agent-ops',
+      loadingText: 'Loading Op Diff & Evolog...',
+      errorLabel: 'Op Diff & Evolog command module',
+      initHook: 'ensureAgentOpsViews'
+    },
+    'key-trust-blame': {
+      label: 'Key Trust & Blame',
+      view: 'key-trust-blame',
+      verbs: ['key', 'blame', 'provenance'],
+      chunks: ['view-trust-hosted'],
+      styles: ['workbench-views'],
+      errorKey: 'view-trust-hosted',
+      loadingText: 'Loading Key Trust & Blame...',
+      errorLabel: 'Key Trust & Blame command module',
+      initHook: 'ensureTrustHostedViews'
+    },
+    'hosted-policy-gates': {
+      label: 'Hosted Policy Gates',
+      view: 'hosted-policy-gates',
+      verbs: ['hosted'],
+      chunks: ['view-trust-hosted'],
+      styles: ['workbench-views'],
+      errorKey: 'view-trust-hosted',
+      loadingText: 'Loading Hosted Policy Gates...',
+      errorLabel: 'Hosted Policy Gates command module',
+      initHook: 'ensureTrustHostedViews'
+    },
+    'rehearsal-merge': {
+      label: 'Rehearsal Matrix',
+      view: 'rehearsal-matrix',
+      verbs: ['merge'],
+      chunks: ['view-rehearsal-matrix', 'workbench-extensions'],
+      styles: ['workbench-views', 'workbench-agent-rehearsal'],
+      errorKey: 'workbench-extensions',
+      loadingText: 'Loading Rehearsal Matrix...',
+      errorLabel: 'Rehearsal Matrix merge adapter',
+      initHook: 'ensureWorkbenchExtensions'
+    },
+    'git-colocate': {
+      label: 'Git Bridge',
+      view: 'git-bridge',
+      routes: [{ verb: 'git', subcommand: 'colocate' }],
+      chunks: ['workbench-extensions'],
+      styles: [],
+      errorKey: 'workbench-extensions',
+      loadingText: 'Loading Git Bridge...',
+      errorLabel: 'Git Bridge colocate adapter',
+      initHook: 'ensureWorkbenchExtensions'
+    }
+  };
+
+  function getLazyAdapterMeta(name) {
+    var helpMap = global.OrdCommandRouterHelp && global.OrdCommandRouterHelp.LAZY_ADAPTER_META;
+    var base = LAZY_ADAPTER_CORE_META[name] || {};
+    var extra = (helpMap && helpMap[name]) || {};
+    return Object.assign({}, base, extra);
+  }
+
+  function findLazyAdapterForParsed(parsed, route) {
+    if (route && route.adapter && Array.isArray(route.adapter.chunks) && route.adapter.chunks.length > 0) {
+      return { name: route.name, adapter: route.adapter };
+    }
+    if (!parsed || parsed.isEmpty || !parsed.verb) return null;
+    var verb = parsed.verb;
+    var sub = parsed.args && parsed.args.length > 0 ? String(parsed.args[0] || '').toLowerCase() : '';
+    var names = Object.keys(LAZY_ADAPTER_CORE_META);
+    var verbFallback = null;
+    for (var i = 0; i < names.length; i += 1) {
+      var name = names[i];
+      var existing = getAdapter(name);
+      if (existing && typeof existing.execute === 'function') continue;
+      var meta = getLazyAdapterMeta(name);
+      if (!Array.isArray(meta.chunks) || meta.chunks.length === 0) continue;
+      if (sub && sub.charAt(0) !== '-' && Array.isArray(meta.routes)) {
+        for (var j = 0; j < meta.routes.length; j += 1) {
+          var r = meta.routes[j];
+          var rv = r && typeof r === 'object' ? String(r.verb || '').toLowerCase() : '';
+          var rs = r && typeof r === 'object' ? String(r.subcommand || '').toLowerCase() : '';
+          if (rv === verb && rs === sub) return { name: name, adapter: meta };
+        }
+      }
+      if (!verbFallback && Array.isArray(meta.verbs) && meta.verbs.indexOf(verb) !== -1) {
+        verbFallback = { name: name, adapter: meta };
+      }
+    }
+    return verbFallback;
+  }
+
   function prWorkbenchMeta() {
-    return (global.OrdCommandRouterHelp && global.OrdCommandRouterHelp.PR_WORKBENCH_META) || {
-      label: 'Pull Requests', view: 'pr-workbench', verbs: ['pr', 'rehearse']
-    };
+    return getLazyAdapterMeta('pr-workbench');
   }
   function registerPrAdapter(cliRunner) {
     if (!cliRunner) return;
@@ -657,9 +855,11 @@
     }));
   }
 
-  // Register declarative metadata for the lazy-loaded PR / Rehearsal workbench chunk
-  // so `help` and CLI autocomplete advertise `ord pr` and `ord rehearse` before first chunk load.
-  registerAdapter('pr-workbench', Object.assign({}, prWorkbenchMeta()));
+  // Register declarative metadata for all lazy-loaded CLI adapter chunks so
+  // `help`, CLI autocomplete, and cross-view commands work before chunks load.
+  Object.keys(LAZY_ADAPTER_CORE_META).forEach(function (adapterName) {
+    registerAdapter(adapterName, getLazyAdapterMeta(adapterName));
+  });
 
   global.OrdCommandRouter = {
     EMPTY_USAGE_MESSAGE: EMPTY_USAGE_MESSAGE,

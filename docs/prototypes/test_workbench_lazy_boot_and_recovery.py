@@ -155,6 +155,8 @@ def _verify_fresh_load_copy_controls(page: Page, base_url: str) -> None:
     page.goto(f"{base_url}/workbench/", wait_until="load")
     assert page.evaluate("() => Boolean(window.OrdWorkbenchLoader)"), "Expected bundled OrdWorkbenchLoader"
     assert page.evaluate("() => !window.OrdWorkbenchLoader.isLoaded('cli-drawer')"), "cli-drawer must start unloaded"
+    assert page.evaluate("() => !window.OrdWorkbenchLoader.isLoaded('view-agent-ops')"), "view-agent-ops must start unloaded"
+    assert page.evaluate("() => !window.OrdWorkbenchLoader.isLoaded('view-trust-hosted')"), "view-trust-hosted must start unloaded"
     assert page.evaluate("() => typeof window.OrdCliDrawer === 'undefined'"), "OrdCliDrawer must start undefined"
 
     # 1 & 2. Rehearsal Matrix: Copy ord Command + Copy JSON
@@ -355,6 +357,177 @@ def _verify_aborted_chunk_recovery(page: Page, base_url: str) -> None:
     assert not rejections, f"Expected zero unhandled Promise rejections, got: {rejections}"
 
 
+ALL_WORKBENCH_VIEWS: tuple[str, ...] = (
+    "working-copy",
+    "action-log",
+    "conflict-resolver",
+    "offline-proofs",
+    "git-bridge",
+    "pr-workbench",
+    "rehearsal-matrix",
+    "agent-guardrails",
+    "op-diff-evolog",
+    "key-trust-blame",
+    "hosted-policy-gates",
+)
+
+
+def _verify_cold_load_cli_quick_chips_all_views(browser, base_url: str) -> None:
+    """Cold-load every bundled /workbench/ view, open CLI drawer, and click every quick chip."""
+    for view_id in ALL_WORKBENCH_VIEWS:
+        ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+        page = ctx.new_page()
+        _install_clipboard_mock(page)
+        page_errors: list[str] = []
+        page.on("pageerror", lambda err: page_errors.append(str(err)))
+        try:
+            page.goto(f"{base_url}/workbench/#{view_id}", wait_until="load")
+            page.wait_for_selector(f"#view-{view_id}.is-active")
+
+            page.click("#toggle-cli-btn")
+            page.wait_for_selector("#cli-drawer.is-open #cli-quick-chips .cli-chip-btn")
+
+            chips = page.locator("#cli-quick-chips .cli-chip-btn")
+            chip_count = chips.count()
+            assert chip_count > 0, f"[{view_id}] Expected at least one CLI quick chip"
+
+            for idx in range(chip_count):
+                chip = page.locator("#cli-quick-chips .cli-chip-btn").nth(idx)
+                cmd = (chip.get_attribute("data-quick-cmd") or "").strip()
+                before_count = page.locator("#cli-log-entries .cli-entry").count()
+                chip.click()
+                page.wait_for_function(
+                    "(prev) => document.querySelectorAll('#cli-log-entries .cli-entry').length > prev",
+                    arg=before_count,
+                )
+                # Allow any queued microtasks/replays to settle and verify no duplicate entry was appended
+                page.wait_for_timeout(100)
+                after_count = page.locator("#cli-log-entries .cli-entry").count()
+                assert after_count == before_count + 1, (
+                    f"[{view_id}] Expected exactly 1 CLI log entry for `{cmd}`, got {after_count - before_count}"
+                )
+
+                newest = page.locator("#cli-log-entries .cli-entry").first
+                exit_code = newest.get_attribute("data-exit-code")
+                output_text = newest.locator(".cli-entry-out").text_content() or ""
+                assert exit_code == "0", (
+                    f"[{view_id}] Quick chip `{cmd}` exited {exit_code}: {output_text!r}"
+                )
+                assert "Unknown command" not in output_text, (
+                    f"[{view_id}] Quick chip `{cmd}` returned Unknown command: {output_text!r}"
+                )
+
+                if cmd == "ord status" and view_id in ("working-copy", "action-log", "conflict-resolver"):
+                    assert "2 conflicted files" in output_text, (
+                        f"[{view_id}] Expected '2 conflicted files' from `ord status`, got: {output_text!r}"
+                    )
+                    assert "1 parked revision" in output_text, (
+                        f"[{view_id}] Expected '1 parked revision' from `ord status`, got: {output_text!r}"
+                    )
+
+            assert page.locator(".chunk-load-error").count() == 0, (
+                f"[{view_id}] Unexpected chunk-load-error banner during quick chips"
+            )
+            assert not page_errors, f"[{view_id}] Unexpected page errors: {page_errors}"
+            rejections = page.evaluate("() => window.__ordUnhandledRejections || []")
+            assert not rejections, f"[{view_id}] Unexpected unhandled rejections: {rejections}"
+        finally:
+            ctx.close()
+
+
+def _verify_cold_action_log_command_palette_status(page: Page, base_url: str) -> None:
+    """Running `ord status` from #command-palette-input on cold #action-log must succeed without error banners."""
+    page_errors: list[str] = []
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+    page.goto(f"{base_url}/workbench/#action-log", wait_until="load")
+    _wait_for_lazy_view(page, "action-log", ("proof-eval", "view-action-log"))
+    assert page.evaluate("() => !window.OrdWorkbenchLoader.isLoaded('cli-drawer')"), (
+        "cli-drawer should still be unloaded on cold #action-log"
+    )
+
+    page.locator("#command-palette-input").fill("ord status")
+    page.click("#command-run-btn")
+    page.wait_for_selector("#cli-drawer.is-open #cli-log-entries .cli-entry")
+    page.wait_for_function(
+        "() => document.querySelectorAll('#cli-log-entries .cli-entry').length >= 2"
+    )
+
+    newest = page.locator("#cli-log-entries .cli-entry").first
+    output_text = newest.locator(".cli-entry-out").text_content() or ""
+    assert newest.get_attribute("data-exit-code") == "0", f"Expected exit 0, got: {output_text!r}"
+    assert "2 conflicted files" in output_text, f"Expected 2 conflicted files, got: {output_text!r}"
+    assert "1 parked revision" in output_text, f"Expected 1 parked revision, got: {output_text!r}"
+    assert page.locator(".chunk-load-error").count() == 0, (
+        "Cold #action-log command palette `ord status` must not show a chunk load error banner"
+    )
+    assert not page_errors, f"Unexpected page errors on cold #action-log command palette: {page_errors}"
+    rejections = page.evaluate("() => window.__ordUnhandledRejections || []")
+    assert not rejections, f"Unexpected unhandled rejections: {rejections}"
+
+
+def _verify_cold_working_copy_autocomplete_and_onloaded_isolation(page: Page, base_url: str) -> None:
+    """Cold #working-copy autocomplete lists unloaded lazy adapter commands; onLoaded throws do not trigger chunk error banners."""
+    page_errors: list[str] = []
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+    page.goto(f"{base_url}/workbench/#working-copy", wait_until="load")
+    assert page.evaluate("() => !window.OrdWorkbenchLoader.isLoaded('cli-drawer')")
+    assert page.evaluate("() => !window.OrdWorkbenchLoader.isLoaded('view-agent-ops')")
+    assert page.evaluate("() => !window.OrdWorkbenchLoader.isLoaded('view-trust-hosted')")
+
+    page.click("#toggle-cli-btn")
+    page.wait_for_selector("#cli-drawer.is-open #cli-command-input")
+    page.wait_for_function(
+        "() => Boolean(window.OrdCommandRouter && window.OrdCommandRouterHelp)"
+    )
+
+    # Lazy view chunks must remain unloaded when only the CLI drawer is opened
+    assert page.evaluate("() => !window.OrdWorkbenchLoader.isLoaded('view-agent-ops')"), (
+        "view-agent-ops must remain unloaded before executing agent/op commands"
+    )
+    assert page.evaluate("() => !window.OrdWorkbenchLoader.isLoaded('view-trust-hosted')"), (
+        "view-trust-hosted must remain unloaded before executing key/hosted commands"
+    )
+
+    expected_adapters = {
+        "ord agent": "agent-guardrails",
+        "ord op": "op-diff-evolog",
+        "ord key": "key-trust-blame",
+        "ord hosted": "hosted-policy-gates",
+    }
+    for query, expected_adapter in expected_adapters.items():
+        results = page.evaluate(
+            "(q) => window.OrdCommandRouter.getAutocompleteSuggestions(q, 'working-copy', 10)",
+            query,
+        )
+        matched = [item for item in results if item.get("adapterName") == expected_adapter]
+        assert matched, f"Expected autocomplete for {query!r} to include {expected_adapter!r}, got {results!r}"
+
+    # Verify loadChunkWithRecovery does not show a false chunk-load-error banner if opts.onLoaded throws
+    threw_without_banner = page.evaluate(
+        """async () => {
+            let caught = false;
+            try {
+                await window.OrdWorkbenchCoreHelpers.loadChunkWithRecovery('command-router', {
+                    errorKey: 'onloaded-isolation-test',
+                    label: 'OnLoaded isolation test',
+                    onLoaded: () => { throw new TypeError('synthetic onLoaded failure'); },
+                });
+            } catch (err) {
+                caught = err instanceof TypeError && String(err.message).includes('synthetic onLoaded failure');
+            }
+            const bannerCount = document.querySelectorAll('.chunk-load-error[data-chunk-error="onloaded-isolation-test"]').length;
+            return { caught, bannerCount };
+        }"""
+    )
+    assert threw_without_banner["caught"], f"Expected onLoaded TypeError to propagate, got {threw_without_banner}"
+    assert threw_without_banner["bannerCount"] == 0, (
+        f"Post-load onLoaded exception must not render chunk-load-error banner, got {threw_without_banner}"
+    )
+    assert not page_errors, f"Unexpected page errors during autocomplete/isolation check: {page_errors}"
+
+
 def main() -> int:
     with serve_built_worker() as port:
         base_url = f"http://127.0.0.1:{port}"
@@ -389,10 +562,30 @@ def main() -> int:
                 _install_clipboard_mock(page_rec)
                 _verify_aborted_chunk_recovery(page_rec, base_url)
                 ctx_rec.close()
+
+                # Cold-load CLI quick chips across all 11 views
+                _verify_cold_load_cli_quick_chips_all_views(browser, base_url)
+
+                # Cold #action-log command palette `ord status`
+                ctx_pal = browser.new_context(viewport={"width": 1280, "height": 800})
+                page_pal = ctx_pal.new_page()
+                _install_clipboard_mock(page_pal)
+                _verify_cold_action_log_command_palette_status(page_pal, base_url)
+                ctx_pal.close()
+
+                # Cold #working-copy autocomplete & onLoaded error isolation
+                ctx_ac = browser.new_context(viewport={"width": 1280, "height": 800})
+                page_ac = ctx_ac.new_page()
+                _install_clipboard_mock(page_ac)
+                _verify_cold_working_copy_autocomplete_and_onloaded_isolation(page_ac, base_url)
+                ctx_ac.close()
             finally:
                 browser.close()
 
-    print("PASS: bundled /workbench/ clipboard, Repo Doctor boot, chunk recovery, and live-region checks.")
+    print(
+        "PASS: bundled /workbench/ clipboard, Repo Doctor boot, chunk recovery, "
+        "cold-load CLI quick chips (11 views), command palette status, autocomplete, and live-region checks."
+    )
     return 0
 
 
