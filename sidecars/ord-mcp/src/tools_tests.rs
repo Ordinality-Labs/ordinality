@@ -494,6 +494,9 @@ fn undo_passes_yes_only_for_confirmable_non_dry_run_modes() {
     let op_apply = invocation_args("ord_undo", Some(&json!({"op": "abc"}))).unwrap();
     assert_eq!(op_apply, vec!["undo", "--op", "abc", "--yes"]);
 
+    let op_dry = invocation_args("ord_undo", Some(&json!({"op": "abc", "dry_run": true}))).unwrap();
+    assert_eq!(op_dry, vec!["undo", "--op", "abc", "--dry-run"]);
+
     let restore_apply = invocation_args("ord_op_restore", Some(&json!({"op": "abc"}))).unwrap();
     assert_eq!(restore_apply, vec!["op", "restore", "--yes", "--", "abc"]);
 
