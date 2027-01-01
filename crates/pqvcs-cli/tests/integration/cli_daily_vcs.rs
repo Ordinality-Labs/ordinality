@@ -605,52 +605,51 @@ fn guardrails_git_in_progress_and_agent_scope_enforced_on_new_commands() {
     fs::create_dir_all(agent_ord.work().join("secrets")).unwrap();
     fs::write(agent_ord.work().join("allowed.txt"), b"ok\n").unwrap();
     ok_ord_in_process(&agent_ord, &["save", "-m", "initial"]);
-
-    // Configure agent deny_paths = ["secrets/**"].
     ok_ord_in_process(
         &agent_ord,
         &["config", "set", "--local", "agent.deny_paths", "secrets/**"],
     );
 
     let ord_bin = binary();
-    // 1. Agent cannot use `--no-verify` on `ord save --amend`.
-    let no_verify_out = ord_command(
-        &agent_ord,
-        &[
+    let ord_str = ord_bin.to_str().unwrap();
+    let run_agent = |a: &[&str]| ord_command(&agent_ord, a).output().unwrap();
+    let nv = run_agent(&[
+        "agent",
+        "--",
+        ord_str,
+        "save",
+        "--amend",
+        "--no-verify",
+        "-m",
+        "bypass",
+    ]);
+    assert_ne!(nv.status.code(), Some(0));
+    assert!(stderr(&nv).contains("--no-verify"), "{}", stderr(&nv));
+
+    let scope_out = if cfg!(windows) {
+        fs::write(agent_ord.work().join("secrets/token.txt"), b"secret\n").unwrap();
+        run_agent(&[
             "agent",
             "--",
-            ord_bin.to_str().unwrap(),
+            ord_str,
             "save",
-            "--amend",
-            "--no-verify",
             "-m",
-            "bypass",
-        ],
-    )
-    .output()
-    .unwrap();
-    assert_ne!(no_verify_out.status.code(), Some(0));
-    assert!(
-        stderr(&no_verify_out).contains("--no-verify"),
-        "{}",
-        stderr(&no_verify_out)
-    );
-
-    // 2. Agent cannot save denied path via path-scoped `ord save secrets/token.txt`.
-    let script = format!(
-        "printf 'secret\\n' > secrets/token.txt && '{}' save -m leak secrets/token.txt",
-        ord_bin.display()
-    );
-    let scope_out = ord_command(&agent_ord, &["agent", "--", "sh", "-c", &script])
-        .output()
-        .unwrap();
+            "leak",
+            "secrets/token.txt",
+        ])
+    } else {
+        let s = format!(
+            "printf 'secret\\n' > secrets/token.txt && '{ord_str}' save -m leak secrets/token.txt"
+        );
+        run_agent(&["agent", "--", "sh", "-c", &s])
+    };
     assert_ne!(scope_out.status.code(), Some(0));
+    let scope_err = stderr(&scope_out);
     assert!(
-        stderr(&scope_out).contains("secrets/token.txt")
-            || stderr(&scope_out).contains("denied")
-            || stderr(&scope_out).contains("scope"),
-        "{}",
-        stderr(&scope_out)
+        scope_err.contains("secrets/token.txt")
+            || scope_err.contains("denied")
+            || scope_err.contains("scope"),
+        "{scope_err}"
     );
 }
 

@@ -250,16 +250,16 @@ fn colocated_agent_run_finalizes_and_preserves_child_status() {
 #[test]
 #[ignore]
 fn agent_git_commit_child_helper() {
-    let work = std::env::var_os("ORD_AGENT_CHILD_WORK").unwrap();
-    let work = std::path::Path::new(&work);
+    let work = std::path::PathBuf::from(std::env::var_os("ORD_AGENT_CHILD_WORK").unwrap());
     fs::write(work.join("agent-committed.txt"), b"committed\n").unwrap();
     for args in [
         &["add", "agent-committed.txt"][..],
         &["commit", "-q", "-m", "agent commit"][..],
     ] {
         let out = Command::new(git_executable())
-            .current_dir(work)
+            .current_dir(&work)
             .args(args)
+            .stdin(pqvcs_cli_core::executable::null_stdin())
             .output()
             .unwrap();
         assert!(out.status.success(), "git {args:?}: {out:?}");
@@ -316,27 +316,24 @@ fn colocated_agent_git_commits_are_imported_as_the_agent_key() {
 #[test]
 #[ignore]
 fn agent_child_helper() {
-    let work = std::env::var_os("ORD_AGENT_CHILD_WORK").unwrap();
-    let git = |args: &[&str]| {
-        let out = Command::new(git_executable())
+    let work = std::path::PathBuf::from(std::env::var_os("ORD_AGENT_CHILD_WORK").unwrap());
+    let run = |exe: &std::path::Path, args: &[&str]| {
+        let out = Command::new(exe)
             .current_dir(&work)
             .args(args)
+            .stdin(pqvcs_cli_core::executable::null_stdin())
             .output()
             .unwrap();
-        assert!(out.status.success(), "git {args:?}: {out:?}");
+        assert!(out.status.success(), "{exe:?} {args:?}: {out:?}");
     };
-    fs::write(std::path::Path::new(&work).join("agent-one.txt"), b"one\n").unwrap();
-    git(&["add", "agent-one.txt"]);
-    git(&["commit", "-q", "-m", "agent one"]);
-    let sync = Command::new(binary())
-        .current_dir(&work)
-        .args(["git", "sync"])
-        .output()
-        .unwrap();
-    assert!(sync.status.success(), "{sync:?}");
-    fs::write(std::path::Path::new(&work).join("agent-two.txt"), b"two\n").unwrap();
-    git(&["add", "agent-two.txt"]);
-    git(&["commit", "-q", "-m", "agent two"]);
+    let git_exe = git_executable();
+    fs::write(work.join("agent-one.txt"), b"one\n").unwrap();
+    run(git_exe, &["add", "agent-one.txt"]);
+    run(git_exe, &["commit", "-q", "-m", "agent one"]);
+    run(&binary(), &["git", "sync"]);
+    fs::write(work.join("agent-two.txt"), b"two\n").unwrap();
+    run(git_exe, &["add", "agent-two.txt"]);
+    run(git_exe, &["commit", "-q", "-m", "agent two"]);
 }
 
 #[test]
