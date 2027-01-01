@@ -171,6 +171,13 @@ impl RepoTemplate {
         }
     }
 
+    /// Copies a sibling directory stored inside the template root (`self.dir()`)
+    /// into `to`, normalizing copied non-linked files to be writable when the
+    /// template itself is stored read-only on disk.
+    pub fn copy_sibling_dir(&self, name: &str, to: &Path) {
+        self.copy_dir(&self.dir().join(name), to);
+    }
+
     /// Instantiates a fresh case environment by copying the template worktree
     /// without rebasing `.ord/git/config-cache`.
     pub(crate) fn instantiate_raw(&self, name: &str) -> OrdHarness {

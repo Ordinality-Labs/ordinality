@@ -77,7 +77,7 @@ mod template_cache;
 mod version;
 
 pub use crate::git_in_process::{
-    init_default_in_process, isolate_git_env, read_loose_objects_in_process,
+    init_default_in_process, isolate_git_env, read_git_local_config, read_loose_objects_in_process,
     read_refs_in_process_or_git, run_agent_in_process, save_in_process, save_message_in_process,
     status_in_process, status_output_in_process, try_git_sync_with_git_shim_in_process,
     try_save_with_git_shim_in_process, try_status_with_git_shim_in_process, undo_in_process,
@@ -92,6 +92,7 @@ pub use remote::{
     bare_remote_with_seed, cloned_bare_remote_with_seed, colocated_with_bare_origin,
     colocated_with_bare_remote, colocated_with_remote,
     colocated_with_three_branch_stack_bare_origin, colocated_with_two_branch_stack_bare_origin,
+    colocated_with_untracked_bare_origin, colocated_with_untracked_bare_origin_alpha_beta,
     copy_cached_ssh_signing_fixture, git_in_dir, promisor_sparse_remote, rewrite_origin_url,
 };
 pub use template_cache::SharedTemplateCache;

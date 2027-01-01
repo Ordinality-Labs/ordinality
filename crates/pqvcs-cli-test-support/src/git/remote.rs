@@ -15,6 +15,8 @@ use crate::OrdHarness;
 
 static COLOCATED_WITH_README_REPO: OnceLock<RepoTemplate> = OnceLock::new();
 static COLOCATED_WITH_BARE_ORIGIN: OnceLock<RepoTemplate> = OnceLock::new();
+static COLOCATED_WITH_UNTRACKED_BARE_ORIGIN: OnceLock<RepoTemplate> = OnceLock::new();
+static COLOCATED_WITH_UNTRACKED_BARE_ORIGIN_ALPHA_BETA: OnceLock<RepoTemplate> = OnceLock::new();
 static COLOCATED_WITH_TWO_BRANCH_STACK_BARE_ORIGIN: OnceLock<RepoTemplate> = OnceLock::new();
 static COLOCATED_WITH_THREE_BRANCH_STACK_BARE_ORIGIN: OnceLock<RepoTemplate> = OnceLock::new();
 static COLOCATED_WITH_BARE_REMOTE: OnceLock<RepoTemplate> = OnceLock::new();
@@ -178,6 +180,59 @@ fn instantiate_bare_origin_template(template: &RepoTemplate, name: &str) -> (Ord
     rewrite_origin_url(&ord.work(), &bare);
     rebase_config_cache(template.ord(), &ord);
     (ord, bare)
+}
+
+/// Instantiates a fresh colocated repository (`README.md = "hello\n"`, message
+/// `"initial"`) paired with a bare `origin.git` remote with `main` pushed and
+/// fetched (`origin/main` present) but **without** upstream tracking configured
+/// on `main`, copied from a process-wide [`RepoTemplate`].
+///
+/// Automatic Git maintenance and GC are disabled on both repositories,
+/// `remote.origin.url` is rewritten to the per-test `origin.git` path, and
+/// `.ord/git/config-cache` is rebased.
+pub fn colocated_with_untracked_bare_origin(name: &str) -> (OrdHarness, PathBuf) {
+    let template = COLOCATED_WITH_UNTRACKED_BARE_ORIGIN.get_or_init(|| {
+        cached_repo_template("shared-colocated-untracked-bare-origin", |ord| {
+            init_colocated_in_process(ord);
+            fs::write(ord.work().join("README.md"), "hello\n").unwrap();
+            ok_ord_in_process(ord, &["save", "-m", "initial"]);
+
+            let bare = ord.dir().join("origin.git");
+            init_bare_remote_at(&bare, ord);
+            git_ok(ord, &["remote", "add", "origin", bare.to_str().unwrap()]);
+            git_ok(ord, &["push", "-q", "origin", "main"]);
+            git_ok(ord, &["fetch", "-q", "origin"]);
+        })
+    });
+    instantiate_bare_origin_template(template, name)
+}
+
+/// Instantiates a fresh colocated repository (`README.md = "hello\n"`, message
+/// `"initial"`) paired with a bare `origin.git` remote with `main`, `alpha`,
+/// and `beta` pushed and fetched (`origin/main`, `origin/alpha`, `origin/beta`
+/// present) but **without** upstream tracking configured on `main`, copied from
+/// a process-wide [`RepoTemplate`].
+pub fn colocated_with_untracked_bare_origin_alpha_beta(name: &str) -> (OrdHarness, PathBuf) {
+    let template = COLOCATED_WITH_UNTRACKED_BARE_ORIGIN_ALPHA_BETA.get_or_init(|| {
+        cached_repo_template("shared-colocated-untracked-bare-origin-alpha-beta", |ord| {
+            init_colocated_in_process(ord);
+            fs::write(ord.work().join("README.md"), "hello\n").unwrap();
+            ok_ord_in_process(ord, &["save", "-m", "initial"]);
+
+            let bare = ord.dir().join("origin.git");
+            init_bare_remote_at(&bare, ord);
+            git_ok(ord, &["remote", "add", "origin", bare.to_str().unwrap()]);
+            git_ok(ord, &["push", "-q", "origin", "main"]);
+            for branch in ["alpha", "beta"] {
+                git_ok(
+                    ord,
+                    &["push", "-q", "origin", &format!("main:refs/heads/{branch}")],
+                );
+            }
+            git_ok(ord, &["fetch", "-q", "origin"]);
+        })
+    });
+    instantiate_bare_origin_template(template, name)
 }
 
 /// Instantiates a fresh colocated repository with a 2-branch pushed stack

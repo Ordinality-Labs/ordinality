@@ -3,10 +3,15 @@
 //! reporting, and rehearsal isolation across mutating commands.
 
 use crate::m9_schema::assert_valid_against_schema;
+use pqvcs_cli_test_support::git::RepoTemplate;
 use pqvcs_cli_test_support::{init_repo, text, write_work, OrdHarness};
 use std::fs;
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+static DIVERGED_REPO: OnceLock<RepoTemplate> = OnceLock::new();
+static THREE_COMMIT_REPO: OnceLock<RepoTemplate> = OnceLock::new();
 
 fn run_in_process_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
     let out = ord.run_in_process(args);
@@ -22,20 +27,41 @@ fn run_in_process_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
 }
 
 fn setup_diverged_repo(name: &str) -> OrdHarness {
-    let ord = OrdHarness::shared(name);
-    init_repo(&ord);
-    write_work(&ord, "conflict.txt", b"base\n");
-    run_in_process_ok(&ord, &["save", "-m", "base"]);
+    DIVERGED_REPO
+        .get_or_init(|| {
+            RepoTemplate::cached("cli-rescache-diverged", |ord| {
+                init_repo(ord);
+                write_work(ord, "conflict.txt", b"base\n");
+                run_in_process_ok(ord, &["save", "-m", "base"]);
 
-    run_in_process_ok(&ord, &["branch", "create", "feature"]);
-    run_in_process_ok(&ord, &["switch", "feature"]);
-    write_work(&ord, "conflict.txt", b"feature-change\n");
-    run_in_process_ok(&ord, &["save", "-m", "feature edit"]);
+                run_in_process_ok(ord, &["branch", "create", "feature"]);
+                run_in_process_ok(ord, &["switch", "feature"]);
+                write_work(ord, "conflict.txt", b"feature-change\n");
+                run_in_process_ok(ord, &["save", "-m", "feature edit"]);
 
-    run_in_process_ok(&ord, &["switch", "main"]);
-    write_work(&ord, "conflict.txt", b"main-change\n");
-    run_in_process_ok(&ord, &["save", "-m", "main edit"]);
-    ord
+                run_in_process_ok(ord, &["switch", "main"]);
+                write_work(ord, "conflict.txt", b"main-change\n");
+                run_in_process_ok(ord, &["save", "-m", "main edit"]);
+            })
+        })
+        .instantiate(name)
+}
+
+fn setup_three_commit_repo(name: &str) -> OrdHarness {
+    THREE_COMMIT_REPO
+        .get_or_init(|| {
+            RepoTemplate::cached("cli-rescache-three-commit", |ord| {
+                init_repo(ord);
+                write_work(ord, "conflict.txt", b"v1\n");
+                run_in_process_ok(ord, &["save", "-m", "v1"]);
+                write_work(ord, "conflict.txt", b"v2\n");
+                run_in_process_ok(ord, &["save", "-m", "v2"]);
+                run_in_process_ok(ord, &["branch", "create", "mid"]);
+                write_work(ord, "conflict.txt", b"v3\n");
+                run_in_process_ok(ord, &["save", "-m", "v3"]);
+            })
+        })
+        .instantiate(name)
 }
 
 fn has_conflicts(ord: &OrdHarness) -> bool {
@@ -557,160 +583,141 @@ printf '%s\n%s\n%s\n' "$LINE_C" "$LINE_A" "$LINE_B" > "$FILE"
 }
 
 #[test]
-fn history_and_workspace_commands_reuse_cached_resolutions() {
-    // 1. `ord duplicate -d`
-    {
-        let ord = setup_diverged_repo("rescache-duplicate");
-        run_in_process_ok(&ord, &["duplicate", "feature", "-d", "main"]);
-        assert!(has_conflicts(&ord));
-        write_work(&ord, "conflict.txt", b"dup-cached\n");
-        run_in_process_ok(&ord, &["resolve", "--mark-resolved", "conflict.txt"]);
-        run_in_process_ok(&ord, &["undo"]);
-        run_in_process_ok(&ord, &["undo"]);
+fn duplicate_reuses_cached_resolution() {
+    let ord = setup_diverged_repo("rescache-duplicate");
+    run_in_process_ok(&ord, &["duplicate", "feature", "-d", "main"]);
+    assert!(has_conflicts(&ord));
+    write_work(&ord, "conflict.txt", b"dup-cached\n");
+    run_in_process_ok(&ord, &["resolve", "--mark-resolved", "conflict.txt"]);
+    run_in_process_ok(&ord, &["undo"]);
+    run_in_process_ok(&ord, &["undo"]);
 
-        run_in_process_ok(&ord, &["duplicate", "feature", "-d", "main"]);
-        assert!(!has_conflicts(&ord), "duplicate should hit cache");
-        assert_eq!(
-            fs::read(ord.work().join("conflict.txt")).unwrap(),
-            b"dup-cached\n"
-        );
-    }
+    run_in_process_ok(&ord, &["duplicate", "feature", "-d", "main"]);
+    assert!(!has_conflicts(&ord), "duplicate should hit cache");
+    assert_eq!(
+        fs::read(ord.work().join("conflict.txt")).unwrap(),
+        b"dup-cached\n"
+    );
+}
 
-    // 2. `ord abandon`
-    {
-        let ord = OrdHarness::shared("rescache-abandon");
-        init_repo(&ord);
-        write_work(&ord, "conflict.txt", b"v1\n");
-        run_in_process_ok(&ord, &["save", "-m", "v1"]);
-        write_work(&ord, "conflict.txt", b"v2\n");
-        run_in_process_ok(&ord, &["save", "-m", "v2"]);
-        run_in_process_ok(&ord, &["branch", "create", "mid"]);
-        write_work(&ord, "conflict.txt", b"v3\n");
-        run_in_process_ok(&ord, &["save", "-m", "v3"]);
+#[test]
+fn abandon_reuses_cached_resolution() {
+    let ord = setup_three_commit_repo("rescache-abandon");
 
-        run_in_process_ok(&ord, &["abandon", "mid"]);
-        assert!(has_conflicts(&ord));
-        write_work(&ord, "conflict.txt", b"abandon-cached\n");
-        run_in_process_ok(&ord, &["resolve", "--mark-resolved", "conflict.txt"]);
-        run_in_process_ok(&ord, &["undo"]);
-        run_in_process_ok(&ord, &["undo"]);
+    run_in_process_ok(&ord, &["abandon", "mid"]);
+    assert!(has_conflicts(&ord));
+    write_work(&ord, "conflict.txt", b"abandon-cached\n");
+    run_in_process_ok(&ord, &["resolve", "--mark-resolved", "conflict.txt"]);
+    run_in_process_ok(&ord, &["undo"]);
+    run_in_process_ok(&ord, &["undo"]);
 
-        run_in_process_ok(&ord, &["abandon", "mid"]);
-        assert!(!has_conflicts(&ord), "abandon should hit cache");
-        assert_eq!(
-            fs::read(ord.work().join("conflict.txt")).unwrap(),
-            b"abandon-cached\n"
-        );
-    }
+    run_in_process_ok(&ord, &["abandon", "mid"]);
+    assert!(!has_conflicts(&ord), "abandon should hit cache");
+    assert_eq!(
+        fs::read(ord.work().join("conflict.txt")).unwrap(),
+        b"abandon-cached\n"
+    );
+}
 
-    // 3. `ord switch --carry`
-    {
-        let ord = setup_diverged_repo("rescache-switch-carry");
-        run_in_process_ok(&ord, &["switch", "feature"]);
-        // Unsaved edit on top of feature that conflicts when carried onto main.
-        write_work(&ord, "conflict.txt", b"dirty-carry\n");
-        run_in_process_ok(&ord, &["switch", "--carry", "main"]);
-        assert!(has_conflicts(&ord));
-        write_work(&ord, "conflict.txt", b"carry-cached\n");
-        run_in_process_ok(&ord, &["resolve", "--mark-resolved", "conflict.txt"]);
-        run_in_process_ok(&ord, &["undo"]);
-        run_in_process_ok(&ord, &["undo"]);
+#[test]
+fn switch_carry_reuses_cached_resolution() {
+    let ord = setup_diverged_repo("rescache-switch-carry");
+    run_in_process_ok(&ord, &["switch", "feature"]);
+    // Unsaved edit on top of feature that conflicts when carried onto main.
+    write_work(&ord, "conflict.txt", b"dirty-carry\n");
+    run_in_process_ok(&ord, &["switch", "--carry", "main"]);
+    assert!(has_conflicts(&ord));
+    write_work(&ord, "conflict.txt", b"carry-cached\n");
+    run_in_process_ok(&ord, &["resolve", "--mark-resolved", "conflict.txt"]);
+    run_in_process_ok(&ord, &["undo"]);
+    run_in_process_ok(&ord, &["undo"]);
 
-        // Re-apply the same dirty edit and switch --carry -> hits cache!
-        write_work(&ord, "conflict.txt", b"dirty-carry\n");
-        run_in_process_ok(&ord, &["switch", "--carry", "main"]);
-        assert!(!has_conflicts(&ord), "switch --carry should hit cache");
-        assert_eq!(
-            fs::read(ord.work().join("conflict.txt")).unwrap(),
-            b"carry-cached\n"
-        );
-    }
+    // Re-apply the same dirty edit and switch --carry -> hits cache!
+    write_work(&ord, "conflict.txt", b"dirty-carry\n");
+    run_in_process_ok(&ord, &["switch", "--carry", "main"]);
+    assert!(!has_conflicts(&ord), "switch --carry should hit cache");
+    assert_eq!(
+        fs::read(ord.work().join("conflict.txt")).unwrap(),
+        b"carry-cached\n"
+    );
+}
 
-    // 4. `ord stash apply`
-    {
-        let ord = setup_diverged_repo("rescache-stash-apply");
-        run_in_process_ok(&ord, &["switch", "feature"]);
-        write_work(&ord, "conflict.txt", b"stashed-edit\n");
-        run_in_process_ok(&ord, &["stash", "push", "-m", "my stash"]);
-        run_in_process_ok(&ord, &["switch", "main"]);
+#[test]
+fn stash_apply_reuses_cached_resolution() {
+    let ord = setup_diverged_repo("rescache-stash-apply");
+    run_in_process_ok(&ord, &["switch", "feature"]);
+    write_work(&ord, "conflict.txt", b"stashed-edit\n");
+    run_in_process_ok(&ord, &["stash", "push", "-m", "my stash"]);
+    run_in_process_ok(&ord, &["switch", "main"]);
 
-        run_in_process_ok(&ord, &["stash", "apply"]);
-        assert!(has_conflicts(&ord));
-        write_work(&ord, "conflict.txt", b"stash-cached\n");
-        run_in_process_ok(&ord, &["resolve", "--mark-resolved", "conflict.txt"]);
-        run_in_process_ok(&ord, &["undo"]);
-        run_in_process_ok(&ord, &["undo"]);
+    run_in_process_ok(&ord, &["stash", "apply"]);
+    assert!(has_conflicts(&ord));
+    write_work(&ord, "conflict.txt", b"stash-cached\n");
+    run_in_process_ok(&ord, &["resolve", "--mark-resolved", "conflict.txt"]);
+    run_in_process_ok(&ord, &["undo"]);
+    run_in_process_ok(&ord, &["undo"]);
 
-        run_in_process_ok(&ord, &["stash", "apply"]);
-        assert!(!has_conflicts(&ord), "stash apply should hit cache");
-        assert_eq!(
-            fs::read(ord.work().join("conflict.txt")).unwrap(),
-            b"stash-cached\n"
-        );
-    }
+    run_in_process_ok(&ord, &["stash", "apply"]);
+    assert!(!has_conflicts(&ord), "stash apply should hit cache");
+    assert_eq!(
+        fs::read(ord.work().join("conflict.txt")).unwrap(),
+        b"stash-cached\n"
+    );
+}
 
-    // 5. `ord squash`
-    {
-        let ord = setup_diverged_repo("rescache-squash");
-        run_in_process_ok(
-            &ord,
-            &["squash", "--from", "feature", "--into", "main", "-m", "sq"],
-        );
-        assert!(has_conflicts(&ord));
-        write_work(&ord, "conflict.txt", b"squash-cached\n");
-        run_in_process_ok(&ord, &["resolve", "--mark-resolved", "conflict.txt"]);
-        run_in_process_ok(&ord, &["undo"]);
-        run_in_process_ok(&ord, &["undo"]);
+#[test]
+fn squash_reuses_cached_resolution() {
+    let ord = setup_diverged_repo("rescache-squash");
+    run_in_process_ok(
+        &ord,
+        &["squash", "--from", "feature", "--into", "main", "-m", "sq"],
+    );
+    assert!(has_conflicts(&ord));
+    write_work(&ord, "conflict.txt", b"squash-cached\n");
+    run_in_process_ok(&ord, &["resolve", "--mark-resolved", "conflict.txt"]);
+    run_in_process_ok(&ord, &["undo"]);
+    run_in_process_ok(&ord, &["undo"]);
 
-        run_in_process_ok(
-            &ord,
-            &["squash", "--from", "feature", "--into", "main", "-m", "sq"],
-        );
-        assert!(!has_conflicts(&ord), "squash should hit cache");
-        assert_eq!(
-            fs::read(ord.work().join("conflict.txt")).unwrap(),
-            b"squash-cached\n"
-        );
-    }
+    run_in_process_ok(
+        &ord,
+        &["squash", "--from", "feature", "--into", "main", "-m", "sq"],
+    );
+    assert!(!has_conflicts(&ord), "squash should hit cache");
+    assert_eq!(
+        fs::read(ord.work().join("conflict.txt")).unwrap(),
+        b"squash-cached\n"
+    );
+}
 
-    // 6. `ord save --amend` descendant replay
-    {
-        let ord = OrdHarness::shared("rescache-save-amend");
-        init_repo(&ord);
-        write_work(&ord, "conflict.txt", b"v1\n");
-        run_in_process_ok(&ord, &["save", "-m", "v1"]);
-        write_work(&ord, "conflict.txt", b"v2\n");
-        run_in_process_ok(&ord, &["save", "-m", "v2"]);
-        run_in_process_ok(&ord, &["branch", "create", "child"]);
-        write_work(&ord, "conflict.txt", b"v3\n");
-        run_in_process_ok(&ord, &["save", "-m", "v3"]);
+#[test]
+fn save_amend_descendant_replay_reuses_cached_resolution() {
+    let ord = setup_three_commit_repo("rescache-save-amend");
 
-        // Switch to parent (v2) and amend conflict.txt -> child (v3) replays with conflict.
-        run_in_process_ok(&ord, &["switch", "child"]);
-        write_work(&ord, "conflict.txt", b"v2-amended\n");
-        run_in_process_ok(&ord, &["save", "--amend", "-m", "v2 amended"]);
-        // Switch to main (which points to replayed v3) and verify conflict, then resolve to populate cache.
-        run_in_process_ok(&ord, &["switch", "main"]);
-        assert!(has_conflicts(&ord));
-        write_work(&ord, "conflict.txt", b"amend-cached\n");
-        run_in_process_ok(&ord, &["resolve", "--mark-resolved", "conflict.txt"]);
-        run_in_process_ok(&ord, &["undo"]); // undo resolve
-        run_in_process_ok(&ord, &["undo"]); // undo switch main
-        run_in_process_ok(&ord, &["undo"]); // undo save --amend
+    // Switch to parent (v2, pointed to by `mid`) and amend conflict.txt -> child (v3) replays with conflict.
+    run_in_process_ok(&ord, &["switch", "mid"]);
+    write_work(&ord, "conflict.txt", b"v2-amended\n");
+    run_in_process_ok(&ord, &["save", "--amend", "-m", "v2 amended"]);
+    // Switch to main (which points to replayed v3) and verify conflict, then resolve to populate cache.
+    run_in_process_ok(&ord, &["switch", "main"]);
+    assert!(has_conflicts(&ord));
+    write_work(&ord, "conflict.txt", b"amend-cached\n");
+    run_in_process_ok(&ord, &["resolve", "--mark-resolved", "conflict.txt"]);
+    run_in_process_ok(&ord, &["undo"]); // undo resolve
+    run_in_process_ok(&ord, &["undo"]); // undo switch main
+    run_in_process_ok(&ord, &["undo"]); // undo save --amend
 
-        // Repeat the same amend -> descendant main replays cleanly from cache!
-        write_work(&ord, "conflict.txt", b"v2-amended\n");
-        run_in_process_ok(&ord, &["save", "--amend", "-m", "v2 amended"]);
-        run_in_process_ok(&ord, &["switch", "main"]);
-        assert!(
-            !has_conflicts(&ord),
-            "save --amend descendant replay should hit cache"
-        );
-        assert_eq!(
-            fs::read(ord.work().join("conflict.txt")).unwrap(),
-            b"amend-cached\n"
-        );
-    }
+    // Repeat the same amend -> descendant main replays cleanly from cache!
+    write_work(&ord, "conflict.txt", b"v2-amended\n");
+    run_in_process_ok(&ord, &["save", "--amend", "-m", "v2 amended"]);
+    run_in_process_ok(&ord, &["switch", "main"]);
+    assert!(
+        !has_conflicts(&ord),
+        "save --amend descendant replay should hit cache"
+    );
+    assert_eq!(
+        fs::read(ord.work().join("conflict.txt")).unwrap(),
+        b"amend-cached\n"
+    );
 }
 
 #[test]

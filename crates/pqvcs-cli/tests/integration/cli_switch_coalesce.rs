@@ -68,39 +68,23 @@ mod linux_syncfs_barriers {
             Some(LocalHead::Attached(b"b2".to_vec()))
         );
 
-        // If strace is permitted in this environment, verify exact OS-level
-        // syncfs counts for equal-tree (<= 2) and file-changing (<= 3).
-        if let Some(count) = strace_syncfs_count(&ord, &["switch", "-c", "b3"]) {
-            assert!(
-                count <= 2,
-                "equal-tree colocated `ord switch -c b3` emitted {count} syncfs barriers (expected <= 2)"
-            );
-            assert_eq!(git_text(&ord, &["rev-parse", "--abbrev-ref", "HEAD"]), "b3");
-        }
-
         // 2. File-changing colocated switch (`ord switch main`): must coalesce
-        //    Git export into Barriers 1 and 3 and emit at most 3 syncfs barriers.
+        //    Git export into Barriers 1 and 3 and emit at most 1 kernel + 1 oplog
+        //    in-process syncfs barrier.
         for i in 1..=5 {
             fs::write(ord.work().join(format!("f{i}.txt")), format!("v2-{i}\n")).unwrap();
         }
         ok_ord_in_process(&ord, &["save", "-m", "branch edits"]);
 
-        if let Some(count) = strace_syncfs_count(&ord, &["switch", "main"]) {
-            assert!(
-                count <= 3,
-                "file-changing colocated `ord switch main` emitted {count} syncfs barriers (expected <= 3)"
-            );
-        } else {
-            pqvcs_kernel_store::fs::syncfs_hook::reset();
-            pqvcs_cli_core::oplog_syncfs_hook::reset();
-            ok_ord_in_process(&ord, &["switch", "main"]);
-            let kernel = pqvcs_kernel_store::fs::syncfs_hook::take_count();
-            let oplog = pqvcs_cli_core::oplog_syncfs_hook::take_count();
-            assert!(
-                kernel <= 1 && oplog <= 1,
-                "file-changing colocated switch emitted unexpected kernel/oplog barriers: kernel={kernel} oplog={oplog}"
-            );
-        }
+        pqvcs_kernel_store::fs::syncfs_hook::reset();
+        pqvcs_cli_core::oplog_syncfs_hook::reset();
+        ok_ord_in_process(&ord, &["switch", "main"]);
+        let kernel = pqvcs_kernel_store::fs::syncfs_hook::take_count();
+        let oplog = pqvcs_cli_core::oplog_syncfs_hook::take_count();
+        assert!(
+            kernel <= 1 && oplog <= 1,
+            "file-changing colocated switch emitted unexpected kernel/oplog barriers: kernel={kernel} oplog={oplog}"
+        );
 
         assert_eq!(
             git_text(&ord, &["rev-parse", "--abbrev-ref", "HEAD"]),
@@ -117,5 +101,35 @@ mod linux_syncfs_barriers {
             read_local_head(&ord),
             Some(LocalHead::Attached(b"main".to_vec()))
         );
+    }
+
+    #[test]
+    #[ignore = "opt-in OS-level strace syncfs check; run with -- --ignored"]
+    fn colocated_switch_coalesces_syncfs_barriers_strace() {
+        let ord = colocated_repo("switch-coalesce-barriers-strace");
+        for i in 1..=5 {
+            fs::write(ord.work().join(format!("f{i}.txt")), format!("v1-{i}\n")).unwrap();
+        }
+        ok_ord_in_process(&ord, &["save", "-m", "base"]);
+
+        if let Some(count) = strace_syncfs_count(&ord, &["switch", "-c", "b3"]) {
+            assert!(
+                count <= 2,
+                "equal-tree colocated `ord switch -c b3` emitted {count} syncfs barriers (expected <= 2)"
+            );
+            assert_eq!(git_text(&ord, &["rev-parse", "--abbrev-ref", "HEAD"]), "b3");
+        }
+
+        for i in 1..=5 {
+            fs::write(ord.work().join(format!("f{i}.txt")), format!("v2-{i}\n")).unwrap();
+        }
+        ok_ord_in_process(&ord, &["save", "-m", "branch edits"]);
+
+        if let Some(count) = strace_syncfs_count(&ord, &["switch", "main"]) {
+            assert!(
+                count <= 3,
+                "file-changing colocated `ord switch main` emitted {count} syncfs barriers (expected <= 3)"
+            );
+        }
     }
 }

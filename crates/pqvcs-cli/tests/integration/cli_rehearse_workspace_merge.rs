@@ -5,9 +5,11 @@
 use std::fs;
 use std::path::Path;
 use std::process::Output;
+use std::sync::OnceLock;
 
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli_core::workspace_registry;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::json::{
@@ -18,6 +20,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::m9_schema::assert_valid_against_schema;
+use pqvcs_cli_test_support::git::RepoTemplate;
 use pqvcs_cli_test_support::m9_support::tree_digest;
 use pqvcs_cli_test_support::{ok_output as ok, stderr, stdout, OrdHarness};
 
@@ -25,7 +28,7 @@ fn run_in(ord: &OrdHarness, dir: &Path, args: &[&str]) -> Output {
     ord.run_in_process_in(dir, args)
 }
 
-fn current_view(ord: &OrdHarness) -> View {
+pub(super) fn current_view(ord: &OrdHarness) -> View {
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     let view_id = idx.current_view().unwrap();
@@ -81,45 +84,67 @@ fn extract_wave_tree(plan_json: &str, wave_num: u64) -> String {
 /// - `agent-a`: adds `alpha.txt` and edits `shared.txt` line 1 -> "alpha"
 /// - `agent-b`: adds `beta.txt` (disjoint from `agent-a` and `agent-c`)
 /// - `agent-c`: edits `shared.txt` line 1 -> "gamma" (conflicts with `agent-a`)
-struct WorkspaceFixture {
-    ord: OrdHarness,
-    ws_a: std::path::PathBuf,
+pub(super) struct WorkspaceFixture {
+    pub(super) ord: OrdHarness,
+    pub(super) ws_a: std::path::PathBuf,
     _ws_b: std::path::PathBuf,
     ws_c: std::path::PathBuf,
 }
 
-fn setup_workspace_fixture(name: &str) -> WorkspaceFixture {
-    let ord = OrdHarness::shared(name);
-    ok(ord.run_in_process(["init", "--no-git"]));
+static WORKSPACE_FIXTURE_TEMPLATE: OnceLock<RepoTemplate> = OnceLock::new();
 
-    fs::write(ord.work().join("base.txt"), b"base\n").unwrap();
-    fs::write(ord.work().join("shared.txt"), b"line 1\nline 2\nline 3\n").unwrap();
-    ok(ord.run_in_process(["save", "-m", "base"]));
+pub(super) fn setup_workspace_fixture(name: &str) -> WorkspaceFixture {
+    let template = WORKSPACE_FIXTURE_TEMPLATE.get_or_init(|| {
+        RepoTemplate::cached("cli-rehearse-ws-fixture", |ord| {
+            ok(ord.run_in_process(["init", "--no-git"]));
 
-    let parent = ord.work().parent().unwrap().to_path_buf();
-    let ws_a = parent.join("ws-agent-a");
-    let ws_b = parent.join("ws-agent-b");
-    let ws_c = parent.join("ws-agent-c");
+            fs::write(ord.work().join("base.txt"), b"base\n").unwrap();
+            fs::write(ord.work().join("shared.txt"), b"line 1\nline 2\nline 3\n").unwrap();
+            ok(ord.run_in_process(["save", "-m", "base"]));
 
-    for (path, ws_name) in [(&ws_a, "agent-a"), (&ws_b, "agent-b"), (&ws_c, "agent-c")] {
-        ok(ord.run_in_process([
-            "workspace",
-            "add",
-            path.to_str().unwrap(),
-            "--name",
-            ws_name,
-        ]));
+            let parent = ord.work().parent().unwrap().to_path_buf();
+            let ws_a = parent.join("ws-agent-a");
+            let ws_b = parent.join("ws-agent-b");
+            let ws_c = parent.join("ws-agent-c");
+
+            for (path, ws_name) in [(&ws_a, "agent-a"), (&ws_b, "agent-b"), (&ws_c, "agent-c")] {
+                ok(ord.run_in_process([
+                    "workspace",
+                    "add",
+                    path.to_str().unwrap(),
+                    "--name",
+                    ws_name,
+                ]));
+            }
+
+            fs::write(ws_a.join("alpha.txt"), b"from agent-a\n").unwrap();
+            fs::write(ws_a.join("shared.txt"), b"alpha\nline 2\nline 3\n").unwrap();
+            ok(ord.run_in_process_in(&ws_a, ["status"]));
+
+            fs::write(ws_b.join("beta.txt"), b"from agent-b\n").unwrap();
+            ok(ord.run_in_process_in(&ws_b, ["status"]));
+
+            fs::write(ws_c.join("shared.txt"), b"gamma\nline 2\nline 3\n").unwrap();
+            ok(ord.run_in_process_in(&ws_c, ["status"]));
+        })
+    });
+
+    let ord = template.instantiate(name);
+    let primary_ord_dir = ord.work().join(".ord");
+    let dst_parent = ord.work().parent().unwrap().to_path_buf();
+    let ws_a = dst_parent.join("ws-agent-a");
+    let ws_b = dst_parent.join("ws-agent-b");
+    let ws_c = dst_parent.join("ws-agent-c");
+
+    for (dir_name, ws_name, dst_path) in [
+        ("ws-agent-a", "agent-a", &ws_a),
+        ("ws-agent-b", "agent-b", &ws_b),
+        ("ws-agent-c", "agent-c", &ws_c),
+    ] {
+        template.copy_sibling_dir(dir_name, dst_path);
+        Repo::write_workspace_pointer(&dst_path.join(".ord"), ws_name, &primary_ord_dir).unwrap();
+        workspace_registry::write_workspace_root(&primary_ord_dir, ws_name, dst_path).unwrap();
     }
-
-    fs::write(ws_a.join("alpha.txt"), b"from agent-a\n").unwrap();
-    fs::write(ws_a.join("shared.txt"), b"alpha\nline 2\nline 3\n").unwrap();
-    ok(ord.run_in_process_in(&ws_a, ["status"]));
-
-    fs::write(ws_b.join("beta.txt"), b"from agent-b\n").unwrap();
-    ok(ord.run_in_process_in(&ws_b, ["status"]));
-
-    fs::write(ws_c.join("shared.txt"), b"gamma\nline 2\nline 3\n").unwrap();
-    ok(ord.run_in_process_in(&ws_c, ["status"]));
 
     WorkspaceFixture {
         ord,
@@ -718,154 +743,4 @@ fn merge_from_rehearsal_scopes_drift_to_wave_and_supports_strict_all_candidates(
         "from agent-b\n"
     );
     ok(fx.ord.run_in_process(["verify"]));
-}
-
-#[cfg(unix)]
-#[test]
-fn merge_from_rehearsal_interactive_editor_and_non_interactive_guards() {
-    use std::os::unix::fs::PermissionsExt;
-
-    use pqvcs_cli::commands::merge::MergeArgs;
-    use pqvcs_cli::commands::{
-        merge_from_rehearsal_with_terminal_for_test as merge_tty, RunContext,
-    };
-    use pqvcs_cli::test_env::EnvGuard;
-    use pqvcs_keystore::KeyStore;
-
-    let setup_plan = |name: &str| {
-        let fx = setup_workspace_fixture(name);
-        let plan = fx.ord.work().parent().unwrap().join("plan.json");
-        let out = ok(fx
-            .ord
-            .run_in_process(["rehearse", "plan", "--json", "--base", "main"]));
-        fs::write(&plan, &out.stdout).unwrap();
-        let ctx = RunContext::resolve_from(&fx.ord.work(), &[], None).unwrap();
-        let ks = KeyStore::file(fx.ord.key_dir());
-        (fx, plan, ctx, ks)
-    };
-    let wave_args = |plan: &Path, message: Option<&str>, dry_run: bool| MergeArgs {
-        revisions: Vec::new(),
-        from_rehearsal: Some(plan.to_path_buf()),
-        wave: Some(1),
-        strict_all_candidates: false,
-        message: (message.map(str::to_owned)).into(),
-        no_ff: false,
-        force: false,
-        dry_run,
-        no_reuse_resolutions: false,
-    };
-    let helper_dir = pqvcs_cli_test_support::TestDir::new("m9-ws-editor-helpers");
-    let ord_bin = pqvcs_cli_test_support::binary();
-    let write_script = |name: &str, body: &str| {
-        let p = helper_dir.path().join(name);
-        fs::write(&p, body).unwrap();
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
-        p
-    };
-    let (fx, plan_path, ctx, ks) = setup_plan("m9-ws-editor");
-    let mut env = EnvGuard::new();
-    env.remove("VISUAL");
-
-    // 1. Empty message from $EDITOR aborts cleanly with zero oplog mutations.
-    let empty_script = write_script("empty.sh", "#!/bin/sh\nprintf '\\n# comment\\n' > \"$1\"\n");
-    env.set("EDITOR", empty_script.as_os_str());
-    let oplog_before = fs::read(fx.ord.work().join(".ord/oplog")).unwrap();
-    let err = merge_tty(&wave_args(&plan_path, None, false), &ctx, &ks, true).unwrap_err();
-    assert!(err.to_string().contains("empty"), "unexpected error: {err}");
-    assert_eq!(
-        oplog_before,
-        fs::read(fx.ord.work().join(".ord/oplog")).unwrap()
-    );
-
-    // 2. `--dry-run` never launches $EDITOR even on a TTY without `-m`.
-    let fail_marker = helper_dir.path().join("editor-invoked");
-    let fail_script = write_script(
-        "fail.sh",
-        &format!("#!/bin/sh\ntouch '{}'\nexit 1\n", fail_marker.display()),
-    );
-    env.set("EDITOR", fail_script.as_os_str());
-    merge_tty(&wave_args(&plan_path, None, true), &ctx, &ks, true).unwrap();
-    assert!(!fail_marker.exists(), "--dry-run must not launch $EDITOR");
-
-    // 3. Interactive $EDITOR prompts with wave summary + parents, releases lock, and records entered message.
-    let template_dump = helper_dir.path().join("wave-template.txt");
-    let ok_script = write_script(
-        "ok.sh",
-        &format!(
-            "#!/bin/sh\nset -e\n\
-             cp \"$1\" '{}'\n\
-             PQVCS_KEY_DIR='{}' '{}' -C '{}' status >/dev/null\n\
-             printf 'Interactive wave 1 landing\\n# ignored\\n' > \"$1\"\n",
-            template_dump.display(),
-            fx.ord.key_dir().display(),
-            ord_bin.display(),
-            fx.ord.work().display(),
-        ),
-    );
-    env.set("EDITOR", ok_script.as_os_str());
-    merge_tty(&wave_args(&plan_path, None, false), &ctx, &ks, true).unwrap();
-
-    let template = fs::read_to_string(&template_dump).unwrap();
-    assert!(
-        template.contains("# Landing rehearsal wave 1:\n"),
-        "{template}"
-    );
-    assert!(template.contains("# Merging parents:\n"), "{template}");
-    let view = current_view(&fx.ord);
-    let repo = Repo::open(&fx.ord.work(), LockMode::Read).unwrap();
-    let merge_change =
-        Change::decode(&repo.store().get(view.branch(b"main").unwrap()).unwrap()).unwrap();
-    assert_eq!(merge_change.description, b"Interactive wave 1 landing");
-    ok(fx.ord.run_in_process(["verify"]));
-
-    // 4. Wave member drift while $EDITOR is open aborts cleanly under write lock with zero merge op.
-    let (fx2, plan2, ctx2, ks2) = setup_plan("m9-ws-editor-drift");
-    let drift_script = write_script(
-        "drift.sh",
-        &format!(
-            "#!/bin/sh\nset -e\n\
-             printf 'drifted during editor\\n' > '{}'\n\
-             PQVCS_KEY_DIR='{}' '{}' -C '{}' status >/dev/null\n\
-             printf 'Should abort on post-editor drift\\n' > \"$1\"\n",
-            fx2.ws_a.join("alpha.txt").display(),
-            fx2.ord.key_dir().display(),
-            ord_bin.display(),
-            fx2.ws_a.display(),
-        ),
-    );
-    env.set("EDITOR", drift_script.as_os_str());
-    let err2 = merge_tty(&wave_args(&plan2, None, false), &ctx2, &ks2, true).unwrap_err();
-    assert!(
-        err2.to_string().contains("ord workspace 'agent-a' moved"),
-        "{err2}"
-    );
-    let repo2 = Repo::open(&fx2.ord.work(), LockMode::Read).unwrap();
-    let (idx2, _) = OpIndex::open_read_only(&repo2).unwrap();
-    assert_ne!(idx2.ops().last().unwrap().op_type, op_type::MERGE);
-
-    // 5. Non-TTY (`is_terminal = false`), `--json`, and `ORD_NON_INTERACTIVE=1` skip $EDITOR.
-    env.set("EDITOR", fail_script.as_os_str());
-    let (fx3, plan3, ctx3, ks3) = setup_plan("m9-ws-non-tty");
-    merge_tty(&wave_args(&plan3, None, false), &ctx3, &ks3, false).unwrap();
-    ok(fx3.ord.run_in_process(["verify"]));
-
-    let (fx4, plan4, ctx4, ks4) = setup_plan("m9-ws-non-interactive");
-    env.set("ORD_NON_INTERACTIVE", "1");
-    merge_tty(&wave_args(&plan4, None, false), &ctx4, &ks4, true).unwrap();
-    env.remove("ORD_NON_INTERACTIVE");
-    ok(fx4.ord.run_in_process(["verify"]));
-
-    let (fx5, plan5, ctx5, ks5) = setup_plan("m9-ws-json-no-editor");
-    merge_tty(
-        &wave_args(&plan5, None, false),
-        &ctx5.with_json(true),
-        &ks5,
-        true,
-    )
-    .unwrap();
-    assert!(
-        !fail_marker.exists(),
-        "non-interactive/--json must not launch $EDITOR"
-    );
-    ok(fx5.ord.run_in_process(["verify"]));
 }

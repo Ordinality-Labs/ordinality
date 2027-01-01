@@ -343,7 +343,9 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
             limit: args.limit.clamp(1, MAX_LIMIT),
         },
         base: args.base.clone(),
-        cap_bytes: args.overlay_cap_mib.saturating_mul(1 << 20),
+        cap_bytes: crate::rehearse::capped::effective_cap_bytes(
+            args.overlay_cap_mib.saturating_mul(1 << 20),
+        ),
     };
     progress.phase("rehearsing pairwise merges...");
     let result = pairs::rehearse(&repo, &request)?;
@@ -404,7 +406,9 @@ fn plan(args: &PlanArgs, ctx: &RunContext) -> Result<(), CliError> {
                 limit: args.limit.clamp(1, MAX_LIMIT),
             },
             base: args.base.clone(),
-            cap_bytes: args.overlay_cap_mib.saturating_mul(1 << 20),
+            cap_bytes: crate::rehearse::capped::effective_cap_bytes(
+                args.overlay_cap_mib.saturating_mul(1 << 20),
+            ),
         },
         group_budget: GroupBudget {
             group_size: args.group_size,
@@ -470,7 +474,9 @@ fn package(args: &PackageArgs, ctx: &RunContext) -> Result<(), CliError> {
                     limit: args.limit.clamp(1, MAX_LIMIT),
                 },
                 base: args.base.clone(),
-                cap_bytes: args.overlay_cap_mib.saturating_mul(1 << 20),
+                cap_bytes: crate::rehearse::capped::effective_cap_bytes(
+                    args.overlay_cap_mib.saturating_mul(1 << 20),
+                ),
             },
             group_budget: GroupBudget {
                 group_size: args.group_size,
