@@ -560,7 +560,6 @@ fn non_governance_utilities_remain_json_unsupported() {
 
     for (args, expected_cmd) in [
         (vec!["--json", "completions", "bash"], "completions"),
-        (vec!["--json", "agent", "--", "echo", "hi"], "agent"),
         (vec!["--json", "git", "lfs", "status"], "git lfs"),
         (
             vec!["--json", "git", "submodule", "status"],

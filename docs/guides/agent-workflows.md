@@ -98,6 +98,9 @@ history or Git moves.
   access inside the sandbox (repeatable).
 - `--allow-env <var>`: additional host environment variable name permitted in
   the scrubbed child environment (repeatable).
+- `--run-id-file <path>`: write the 32-character lowercase hex run ID (followed
+  by a newline) to `<path>` immediately after `RUN_START` succeeds and before
+  spawning the child command.
 
 ### Native OS sandboxing and platform requirements
 

@@ -656,16 +656,21 @@ class SiteAuditTests(unittest.TestCase):
             site_copy, _ = self._copy_site(tmp)
             fixtures_path = site_copy / "try-fixtures.generated.json"
             fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
-            fixtures["agent"]["json"] = {
-                "schema": "ordinality.cli.v1",
-                "command": "agent",
-                "ok": True,
-                "data": {},
+            fixtures["completions"] = {
+                "status": "completions",
+                "diff": "# completions",
+                "json": {
+                    "schema": "ordinality.cli.v1",
+                    "command": "completions",
+                    "ok": True,
+                    "data": {},
+                },
+                "json_pill": "ok: true",
             }
             fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
             errors = site_audit.audit_cli_sandbox_parity(site_copy, site_audit.REPO_ROOT)
             self.assertTrue(
-                any("fixture 'agent'" in e and "supports_json is false" in e for e in errors),
+                any("fixture 'completions'" in e and "supports_json is false" in e for e in errors),
                 errors,
             )
 
