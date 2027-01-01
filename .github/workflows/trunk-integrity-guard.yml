@@ -1,0 +1,131 @@
+name: Trunk Integrity Guard
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: trunk-integrity-guard-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
+
+jobs:
+  trunk-integrity-guard:
+    name: Trunk integrity guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify fork PR does not modify CI workflows or scope scripts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+
+
+          def is_protected_ci_path(raw_path: str) -> bool:
+              path = raw_path.strip().replace("\\", "/")
+              while path.startswith("./"):
+                  path = path[2:]
+              path = path.lstrip("/")
+              return (
+                  path == ".github/workflows"
+                  or path.startswith(".github/workflows/")
+                  or path.startswith("scripts/ci-scope")
+                  or path.startswith("scripts/ci_scope")
+              )
+
+
+          gh_repo = os.environ.get("GH_REPO", "").strip()
+          head_repo = os.environ.get("HEAD_REPO", "").strip()
+          pr_number = os.environ.get("PR_NUMBER", "").strip()
+
+          if not gh_repo or not pr_number:
+              print("ERROR: GH_REPO and PR_NUMBER must be set.", file=sys.stderr)
+              sys.exit(1)
+
+          if head_repo and head_repo.lower() == gh_repo.lower():
+              print(f"Same-repository PR #{pr_number} ({head_repo}): trunk integrity guard passed.")
+              sys.exit(0)
+
+          proc = subprocess.run(
+              [
+                  "gh",
+                  "api",
+                  "--paginate",
+                  "--slurp",
+                  f"repos/{gh_repo}/pulls/{pr_number}/files?per_page=100",
+              ],
+              capture_output=True,
+              text=True,
+              check=False,
+          )
+          if proc.returncode != 0:
+              print(
+                  f"ERROR: failed to query changed files for PR #{pr_number} via GitHub API: "
+                  f"{proc.stderr.strip()}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          try:
+              pages = json.loads(proc.stdout or "[]")
+          except json.JSONDecodeError as exc:
+              print(f"ERROR: invalid JSON from GitHub API: {exc}", file=sys.stderr)
+              sys.exit(1)
+
+          entries = []
+          if isinstance(pages, list):
+              for item in pages:
+                  if isinstance(item, list):
+                      entries.extend(item)
+                  elif isinstance(item, dict):
+                      entries.append(item)
+
+          protected: list[str] = []
+          seen: set[str] = set()
+          for entry in entries:
+              if not isinstance(entry, dict):
+                  continue
+              for key in ("filename", "previous_filename"):
+                  value = entry.get(key)
+                  if isinstance(value, str) and value and is_protected_ci_path(value):
+                      if value not in seen:
+                          seen.add(value)
+                          protected.append(value)
+
+          if protected:
+              origin = head_repo or "<deleted-fork>"
+              print(
+                  f"ERROR: Fork pull request #{pr_number} from {origin} modifies protected CI "
+                  "workflow or scoping files:",
+                  file=sys.stderr,
+              )
+              for path in protected:
+                  print(f"  - {path}", file=sys.stderr)
+              print(
+                  "Fork pull requests cannot modify .github/workflows/ or scripts/ci-scope* "
+                  "directly. A maintainer must apply workflow or CI scope changes on an "
+                  "internal branch.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          origin = head_repo or "<deleted-fork>"
+          print(
+              f"Fork PR #{pr_number} from {origin} touches no protected CI workflow or "
+              "scoping files: trunk integrity guard passed."
+          )
+          PY

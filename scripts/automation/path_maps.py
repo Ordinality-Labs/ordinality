@@ -137,6 +137,13 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
         "test_workflow_permissions",
     ),
+    ".github/workflows/trunk-integrity-guard.yml": (
+        "test_check_action_pins",
+        "test_required_checks",
+        "test_trunk_integrity_guard",
+        "test_workflow_concurrency",
+        "test_workflow_permissions",
+    ),
     "scripts/build-appliance-binaries.sh": (
         "test_ci_scope",
         "test_ci_scope_appliance_container",
@@ -278,6 +285,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_required_checks",
         "test_site_try_smoke",
         "test_static_guardrail_parity",
+        "test_trunk_integrity_guard",
         "test_windows_pr_core_sharding",
         "test_windows_secondary_sharding",
         "test_workflow_cache_keys",

@@ -238,11 +238,11 @@ pwsh scripts/install-hooks.ps1  # Windows
   commit SHAs (`python3 scripts/check-action-pins.py`).
 - Fill out `.github/PULL_REQUEST_TEMPLATE.md` when opening your pull request.
 - All required checks on `main` (`check (linux)`, `check (windows)`,
-  `check (macos apple silicon)`, `Gitleaks secret scan`, and
-  `Privacy & hygiene guard`) must pass before merge. Both `.mergify.yml` and
-  GitHub branch ruleset `29454572` (with
+  `check (macos apple silicon)`, `Gitleaks secret scan`,
+  `Privacy & hygiene guard`, and `Trunk integrity guard`) must pass before
+  merge. Both `.mergify.yml` and GitHub branch ruleset `29454572` (with
   `strict_required_status_checks_policy: false`, since Mergify manages
-  merge-queue ordering) enforce this five-check set; maintainers verify and
+  merge-queue ordering) enforce this six-check set; maintainers verify and
   synchronize ruleset alignment with
   `python3 scripts/automation/ruleset_sync.py --verify` / `--apply` or
   `.github/workflows/ruleset-sync.yml`.
