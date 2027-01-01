@@ -383,7 +383,7 @@ ord verify
 
 ### `ord bugreport [--output <PATH>] [--json]`
 
-Collects a read-only, redacted diagnostic summary to attach to an issue report: CLI version, platform, non-secret `.ord/config` fields, recent operation metadata, and read-only `ord verify` status. It works inside or outside a repository, writes Markdown to stdout by default (or to `<PATH>` with `--output`, or `ordinality.cli.v1` JSON with `--json`), never reads private keys, `Secret_Key_Text`, or working-copy file contents, and redacts home directories, repository absolute paths, tokens, and key material.
+Collects a read-only, redacted diagnostic summary to attach to an issue report: CLI version, platform, non-secret `.ord/config` fields, recent operation metadata, read-only `ord verify` status, and (when local hosted state exists) a strictly local, redacted `## Hosted State (Redacted, Local-Only)` Markdown section and matching `repository.hosted` JSON diagnostic fields (`pin_present`, `pin_valid`, `transport_present`, `transport_valid`, `credentials_present`, `credentials_valid`, `credentials_permissions_ok`, `identity`, `expires_at_ms`, `expired`). It works inside or outside a repository, writes Markdown to stdout by default (or to `<PATH>` with `--output`, or `ordinality.cli.v1` JSON with `--json`), never reads private keys, `Secret_Key_Text`, or working-copy file contents, and redacts home directories, repository absolute paths, tokens, and key material.
 
 ## Documented differences
 
