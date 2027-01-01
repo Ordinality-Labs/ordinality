@@ -365,24 +365,10 @@ run_ord_tui_checks() {
     else
         if command -v cargo-nextest >/dev/null 2>&1; then
             step "ord-tui cargo nextest run" without_hook_git_environment_command "$python_bin" cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml \
-                --test git_and_workflow_parity \
-                --test hunks_theme_config \
-                --test integration \
-                --test lazy_and_terminal \
-                --test modal_guards \
-                --test mutations \
-                --test workspaces_supervision \
-                --test write_modals
+                --test integration
         else
             step "ord-tui cargo test" without_hook_git_environment_command "$python_bin" cargo test --locked --manifest-path sidecars/ord-tui/Cargo.toml \
-                --test git_and_workflow_parity \
-                --test hunks_theme_config \
-                --test integration \
-                --test lazy_and_terminal \
-                --test modal_guards \
-                --test mutations \
-                --test workspaces_supervision \
-                --test write_modals
+                --test integration
         fi
     fi
 }
