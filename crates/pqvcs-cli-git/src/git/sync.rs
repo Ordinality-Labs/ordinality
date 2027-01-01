@@ -1338,6 +1338,8 @@ pub fn import_before_snapshot_with_context_and_policy(
     super::import::import_with_context_and_policy(repo, idx, signer, ctx, policy)
 }
 
+mod interrupted_refs;
+use interrupted_refs::finish_interrupted_refs;
 mod resume;
 pub use resume::{
     has_pending_export, marker_exists, resume_export, resume_export_for_recovery,

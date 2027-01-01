@@ -1,29 +1,27 @@
 //! Resuming interrupted Git exports and pending Git index updates.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
-use pqvcs_kernel::git::{GitId, GitObjectType, GitSyncRecord, HeadState};
+use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::op_type;
 
-use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::CliError;
 
-use super::super::binary::Git;
-use super::super::config::GitConfig;
-use super::super::objects::{check_object_type, CatFile, CatFileCheck};
+use super::super::index::{CaptureOutcome, ResetOutcome, ResetTarget};
+use super::super::mapping::Mapping;
 use super::super::refs::{GitState, HeadUpdate, RefUpdate};
 use super::super::{index, refs, GitUnavailablePolicy};
 use super::{
     apply_refs_and_head, before_raw_ref, copy_state, detect_interference_for_workspace,
-    export_operation_sync, head_commit, head_matches_before_during_recovery,
-    import_interference_if_needed, load, marker_observed_state, marker_path, parse_marker,
-    perform_index_update_with_barrier, planned_interference, planned_raw_ref, print_warning,
-    record_export_operation, remove_marker, resolve_git_and_config, same_git_state,
-    state_from_sync, sync_ref_map, write_marker, Interference, Marker,
+    export_operation_sync, finish_interrupted_refs, head_commit, import_interference_if_needed,
+    load, marker_observed_state, marker_path, parse_marker, perform_index_update_with_barrier,
+    planned_interference, planned_raw_ref, print_warning, record_export_operation, remove_marker,
+    resolve_commit_tree, resolve_git_and_config, retry, same_git_state, state_from_sync,
+    sync_ref_map, write_marker, Marker,
 };
 use crate::bridge_context::BridgeContextGitExt;
 
@@ -226,7 +224,16 @@ fn resume_export_with_policy(
             }
             return Ok(());
         }
-        rollback_uncommitted_export(ws_name, &cfg, &git, &marker, &planned)?;
+        let rollback_outcome =
+            rollback_uncommitted_export(repo, ws_name, &cfg, &git, &_mapping, &marker, &planned)?;
+        if matches!(rollback_outcome, RollbackOutcome::Pending) {
+            if let Some(ctx) = ctx {
+                ctx.invalidate_after_export();
+                ctx.set_git(git);
+                ctx.set_config(cfg);
+            }
+            return Ok(());
+        }
         remove_marker(repo)?;
         super::super::import::ref_state_cache::refresh_after_write(
             repo,
@@ -406,216 +413,28 @@ fn resume_export_with_policy(
     Ok(())
 }
 
-fn object_exists(
-    git: &Git,
-    cfg: &GitConfig,
-    reader: &mut Option<CatFile>,
-    checker: &mut Option<CatFileCheck>,
-    id: &GitId,
-    expected: GitObjectType,
-) -> Result<bool, CliError> {
-    Ok(check_object_type(git, cfg, reader, checker, id)? == Some(expected))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RollbackOutcome {
+    Complete,
+    Pending,
 }
 
-/// Finishes the interrupted export's transaction under the compare-and-swap
-/// it started with: a ref or `HEAD` is set to its planned value only while it
-/// still holds the value the export observed, including absence, and only if
-/// the target object exists in Git.
-fn finish_interrupted_refs(
-    ws_name: &[u8],
-    cfg: &GitConfig,
-    git: &Git,
-    current: &GitState,
-    previous: Option<&GitSyncRecord>,
-    marker: &Marker,
-    planned: &GitSyncRecord,
-) -> Result<Interference, CliError> {
-    let interference =
-        detect_interference_for_workspace(ws_name, current, previous, marker, planned);
-    for name in &interference.refs {
-        print_warning(&format!(
-            "left {} unchanged during export recovery: it changed in Git; finish the Git-side work, then run 'ord git sync'",
-            escape(name)
-        ));
-    }
-    if interference.head {
-        print_warning(
-            "left HEAD unchanged during export recovery: it changed in Git; finish the Git-side work, then run 'ord git sync'",
-        );
-    }
-    let planned_refs = sync_ref_map(planned);
-    let (mut reader, mut checker) = (None, None);
-    let mut updates = Vec::new();
-    let mut barrier_refs: BTreeSet<Vec<u8>> = BTreeSet::new();
-    if let Some(before_refs) = &marker.before_refs {
-        for (name, before_peeled) in before_refs {
-            let target = planned_raw_ref(marker, &planned_refs, name);
-            let target_oid = target.as_ref().map(|(id, _)| id);
-            let before = before_raw_ref(marker, name, before_peeled.as_ref());
-            let now = current.raw_ref_oid(name).cloned();
-            if now.as_ref() == target_oid {
-                if before.as_ref() != target_oid {
-                    barrier_refs.insert(name.clone());
-                }
-                continue;
-            }
-            if now == before {
-                if let Some((target_id, expected_type)) = &target
-                    && !object_exists(
-                        git,
-                        cfg,
-                        &mut reader,
-                        &mut checker,
-                        target_id,
-                        *expected_type,
-                    )?
-                {
-                    let kind = if *expected_type == GitObjectType::Tag {
-                        "tag"
-                    } else {
-                        "commit"
-                    };
-                    print_warning(&format!(
-                        "left {} unchanged during export recovery: target {kind} {} is missing from Git; run 'ord git sync'",
-                        escape(name),
-                        hex::encode(target_id.bytes())
-                    ));
-                    continue;
-                }
-                updates.push(RefUpdate {
-                    name: name.clone(),
-                    old: now,
-                    new: target.map(|(id, _)| id),
-                });
-            }
-        }
-        for name in planned_refs.keys() {
-            if !before_refs.contains_key(name)
-                && current.raw_ref_oid(name)
-                    == planned_raw_ref(marker, &planned_refs, name)
-                        .as_ref()
-                        .map(|(id, _)| id)
-            {
-                barrier_refs.insert(name.clone());
-            }
-        }
-    } else {
-        // Legacy markers carry no observed refs; use the previous Sync_Point.
-        let previous_refs = previous.map(sync_ref_map).unwrap_or_default();
-        let mut names: BTreeSet<_> = previous_refs.keys().cloned().collect();
-        names.extend(planned_refs.keys().cloned());
-        for name in names {
-            let before = previous_refs.get(&name).cloned();
-            let target = planned_raw_ref(marker, &planned_refs, &name);
-            let target_peeled = planned_refs.get(&name).cloned();
-            let now = current.refs.get(&name).cloned();
-            if now == target_peeled
-                && current.raw_ref_oid(&name) == target.as_ref().map(|(id, _)| id)
-            {
-                if before != target_peeled || (previous.is_none() && target_peeled.is_some()) {
-                    barrier_refs.insert(name);
-                }
-                continue;
-            }
-            if previous.is_none() || now == before || now == target_peeled {
-                if let Some((target_id, expected_type)) = &target
-                    && !object_exists(
-                        git,
-                        cfg,
-                        &mut reader,
-                        &mut checker,
-                        target_id,
-                        *expected_type,
-                    )?
-                {
-                    let kind = if *expected_type == GitObjectType::Tag {
-                        "tag"
-                    } else {
-                        "commit"
-                    };
-                    print_warning(&format!(
-                        "left {} unchanged during export recovery: target {kind} {} is missing from Git; run 'ord git sync'",
-                        escape(&name),
-                        hex::encode(target_id.bytes())
-                    ));
-                    continue;
-                }
-                updates.push(RefUpdate {
-                    old: current.raw_ref_oid(&name).cloned(),
-                    name,
-                    new: target.map(|(id, _)| id),
-                });
-            }
-        }
-    }
-
-    // An attached HEAD moves only onto a ref that holds its planned commit,
-    // never onto one Git moved while the export was interrupted. A detached
-    // HEAD moves only to a commit present in Git.
-    let planned_head = planned.head_for_workspace(ws_name).unwrap_or(&planned.head);
-    let head_ref_ready = match planned_head {
-        HeadState::Attached(name) => {
-            updates.iter().any(|update| update.name == *name)
-                || current.refs.get(name) == planned_refs.get(name)
-        }
-        HeadState::Detached(id) => object_exists(
-            git,
-            cfg,
-            &mut reader,
-            &mut checker,
-            id,
-            GitObjectType::Commit,
-        )?,
-        HeadState::Unborn(_) => true,
-    };
-    drop((reader, checker));
-    let mut head_update = None;
-    let mut barrier_head = false;
-    if current.head != *planned_head {
-        let before_head = marker
-            .before_head
-            .as_ref()
-            .or_else(|| previous.and_then(|sync| sync.head_for_workspace(ws_name)));
-        let can_replay = head_ref_ready
-            && before_head.is_none_or(|before| {
-                head_matches_before_during_recovery(&current.head, before, &planned_refs)
-            });
-        if can_replay {
-            head_update = Some(HeadUpdate {
-                new: planned_head.clone(),
-                old: current.head.clone(),
-            });
-        }
-    } else {
-        let head_was_planned = marker.before_head.as_ref().map_or_else(
-            || {
-                previous.is_none()
-                    || previous
-                        .is_some_and(|sync| sync.head_for_workspace(ws_name) != Some(planned_head))
-            },
-            |before_head| before_head != planned_head,
-        );
-        if head_was_planned {
-            barrier_head = true;
-        }
-    }
-    refs::flush_barriers(cfg, git, &barrier_refs, barrier_head)?;
-    apply_refs_and_head(cfg, git, &updates, head_update).map_err(|error| error.into_cli())?;
-    Ok(interference)
-}
-
-/// Rolls back Git refs and `HEAD` moved by an interrupted coalesced save whose
-/// `operation_cursor` was never reached in `.ord/oplog`. Only refs/HEAD that
-/// match `planned` (i.e. were moved by the uncommitted save) are restored to
-/// `before_refs` / `before_head`; any independent external Git changes are left
+/// Rolls back Git refs, `HEAD`, and `.git/index` moved by an interrupted
+/// coalesced save or switch whose `operation_cursor` was never reached in
+/// `.ord/oplog`. Only refs/`HEAD` that match `planned` (i.e. were moved by the
+/// uncommitted export) are restored to `before_refs` / `before_head`, and
+/// `.git/index` is only reset back to `before_head_commit` when it still holds
+/// the aborted export tree; any independent external Git changes are left
 /// untouched.
 fn rollback_uncommitted_export(
+    repo: &Repo,
     ws_name: &[u8],
     cfg: &super::super::config::GitConfig,
     git: &super::super::binary::Git,
+    mapping: &Mapping,
     marker: &Marker,
     planned: &GitSyncRecord,
-) -> Result<(), CliError> {
+) -> Result<RollbackOutcome, CliError> {
     let current = refs::read_state(git.git_dir(), cfg, git)?;
     let planned_refs = sync_ref_map(planned);
     let mut updates = Vec::new();
@@ -655,11 +474,223 @@ fn rollback_uncommitted_export(
             None
         }
     });
-    if !updates.is_empty() || head_update.is_some() {
+    let refs_changed = !updates.is_empty() || head_update.is_some();
+    if refs_changed {
         apply_refs_and_head(cfg, git, &updates, head_update).map_err(|error| error.into_cli())?;
     }
     index::recover_interrupted_index_update(git.git_dir())?;
-    Ok(())
+    let post_refs_state = if refs_changed {
+        refs::read_state(git.git_dir(), cfg, git)?
+    } else {
+        current
+    };
+    rollback_index_to_before_head(
+        repo,
+        cfg,
+        git,
+        mapping,
+        marker,
+        planned,
+        planned_head,
+        &planned_refs,
+        &post_refs_state,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rollback_index_to_before_head(
+    repo: &Repo,
+    cfg: &super::super::config::GitConfig,
+    git: &super::super::binary::Git,
+    mapping: &Mapping,
+    marker: &Marker,
+    planned: &GitSyncRecord,
+    planned_head: &HeadState,
+    planned_refs: &BTreeMap<Vec<u8>, GitId>,
+    post_refs_state: &GitState,
+) -> Result<RollbackOutcome, CliError> {
+    const MAX_CHANGED_RETRIES: usize = 5;
+
+    let Some(before_commit_opt) = &marker.before_head_commit else {
+        return Ok(RollbackOutcome::Complete);
+    };
+    let planned_head_commit = head_commit(planned_head, planned_refs).or_else(|| {
+        if matches!(planned_head, HeadState::Attached(_)) && before_commit_opt.is_some() {
+            // Export never writes to an unmanaged symbolic HEAD target; when it
+            // stays attached, its commit remains the observed pre-export commit.
+            before_commit_opt.clone()
+        } else {
+            None
+        }
+    });
+    if *before_commit_opt == planned_head_commit {
+        return Ok(RollbackOutcome::Complete);
+    }
+    if post_refs_state.head_commit() != before_commit_opt.as_ref() {
+        return Ok(RollbackOutcome::Complete);
+    }
+
+    let mut session = index::IndexSession::new();
+    let allow_recorded = !session.replacements_may_apply(git, cfg);
+    let mut cat_file = None;
+
+    let planned_tree = match &planned_head_commit {
+        Some(commit) => {
+            let Some(tree) = resolve_commit_tree(
+                repo,
+                mapping,
+                git,
+                cfg,
+                planned,
+                &mut cat_file,
+                allow_recorded,
+                commit,
+            )?
+            else {
+                return Ok(RollbackOutcome::Complete);
+            };
+            tree
+        }
+        None => index::empty_tree(cfg.object_format),
+    };
+    let (before_tree, reset_target, cache_tree) = match before_commit_opt {
+        Some(commit) => {
+            let Some(tree) = resolve_commit_tree(
+                repo,
+                mapping,
+                git,
+                cfg,
+                planned,
+                &mut cat_file,
+                allow_recorded,
+                commit,
+            )?
+            else {
+                return Ok(RollbackOutcome::Complete);
+            };
+            (
+                tree.clone(),
+                ResetTarget::Commit(commit.clone()),
+                Some(tree),
+            )
+        }
+        None => (
+            index::empty_tree(cfg.object_format),
+            ResetTarget::Empty,
+            None,
+        ),
+    };
+
+    let head_still_before = || -> Result<bool, CliError> {
+        let state = refs::read_state(git.git_dir(), cfg, git)?;
+        Ok(state.head_commit() == before_commit_opt.as_ref())
+    };
+    let mut waits = index::INDEX_LOCK_BACKOFF_MS.iter();
+    let mut changed_retries = 0usize;
+    let mut first_attempt = true;
+    loop {
+        if !first_attempt && !head_still_before()? {
+            return Ok(RollbackOutcome::Complete);
+        }
+        first_attempt = false;
+        let captured = match index::capture_staged_once_in_session(
+            &mut session,
+            git,
+            Some(&planned_tree),
+            Some(&before_tree),
+        )? {
+            CaptureOutcome::Clean(captured) | CaptureOutcome::Rescue(captured) => captured,
+            CaptureOutcome::Pending => match waits.next() {
+                Some(&ms) => {
+                    session.invalidate_in_progress();
+                    retry::wait_for_index_retry(ms);
+                    continue;
+                }
+                None => {
+                    print_warning(
+                        "Git index rollback is pending because .git/index.lock is held; it will retry at the start of the next command",
+                    );
+                    return Ok(RollbackOutcome::Pending);
+                }
+            },
+            CaptureOutcome::InProgress(operation) => {
+                print_warning(&format!(
+                    "left the interrupted Git export unfinished while a Git {operation} is in progress; finish or abort it in Git, then run 'ord git sync'"
+                ));
+                return Ok(RollbackOutcome::Pending);
+            }
+        };
+
+        if captured.staged == before_tree {
+            if cache_tree.is_none() || !allow_recorded {
+                index::state::remove_last_index_state(git);
+            }
+            return Ok(RollbackOutcome::Complete);
+        }
+        if captured.staged != planned_tree {
+            return Ok(RollbackOutcome::Complete);
+        }
+        if !head_still_before()? {
+            return Ok(RollbackOutcome::Complete);
+        }
+
+        match index::reset_to_head_in_session_with_barrier(
+            &mut session,
+            git,
+            cfg,
+            &reset_target,
+            &captured,
+            cache_tree.as_ref(),
+            false,
+            None,
+            &mut cat_file,
+        )? {
+            ResetOutcome::Updated => {
+                if cache_tree.is_none() || !allow_recorded {
+                    index::state::remove_last_index_state(git);
+                }
+                return Ok(RollbackOutcome::Complete);
+            }
+            ResetOutcome::Changed(_) => {
+                if changed_retries < MAX_CHANGED_RETRIES {
+                    changed_retries = changed_retries.saturating_add(1);
+                    continue;
+                }
+                match waits.next() {
+                    Some(&ms) => {
+                        session.invalidate_in_progress();
+                        retry::wait_for_index_retry(ms);
+                        continue;
+                    }
+                    None => {
+                        print_warning(
+                            "Git index rollback is pending because .git/index changed concurrently; it will retry at the start of the next command",
+                        );
+                        return Ok(RollbackOutcome::Pending);
+                    }
+                }
+            }
+            ResetOutcome::Pending(_) => match waits.next() {
+                Some(&ms) => {
+                    session.invalidate_in_progress();
+                    retry::wait_for_index_retry(ms);
+                    continue;
+                }
+                None => {
+                    print_warning(
+                        "Git index rollback is pending because .git/index.lock is held; it will retry at the start of the next command",
+                    );
+                    return Ok(RollbackOutcome::Pending);
+                }
+            },
+            ResetOutcome::InProgress(operation) => {
+                print_warning(&format!(
+                    "left the interrupted Git export unfinished while a Git {operation} is in progress; finish or abort it in Git, then run 'ord git sync'"
+                ));
+                return Ok(RollbackOutcome::Pending);
+            }
+        }
+    }
 }
 
 fn operation_recorded_sync(idx: &OpIndex, marker: &Marker) -> Option<ObjectId> {

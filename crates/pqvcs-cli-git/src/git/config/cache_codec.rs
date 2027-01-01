@@ -38,7 +38,7 @@ pub fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
 #[doc(hidden)]
 pub fn render_cache(cache: &Cache) -> String {
     let mut out = String::new();
-    line(&mut out, "format", "10");
+    line(&mut out, "format", "11");
     line(
         &mut out,
         "version",
@@ -181,6 +181,11 @@ pub fn render_cache(cache: &Cache) -> String {
             line(&mut out, "remote_fetch", &render_pair(remote, refspec));
         }
     }
+    line(
+        &mut out,
+        "head_state",
+        &render_option_bytes(&cache.head_state),
+    );
     line(&mut out, "home", &render_option_bytes(&cache.home));
     line(
         &mut out,
@@ -282,6 +287,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     let mut version = None;
     let mut binary = None;
     let mut git_dir = None;
+    let mut head_state = None;
     let mut autocrlf = None;
     let mut eol = None;
     let mut symlinks = None;
@@ -328,7 +334,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
         }
         let (key, value) = text_line.split_once(" = ")?;
         match key {
-            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "10")?)?,
+            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "11")?)?,
             "version" => set_once(&mut version, parse_cache_version(value)?)?,
             "binary" => set_once(&mut binary, parse_file_key(value)?)?,
             "git_dir" => {
@@ -365,6 +371,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             "bare" => set_once(&mut bare, parse_cache_bool(value)?)?,
             "lfs_storage" => set_once(&mut lfs_storage, parse_option_path(value)?)?,
             "hooks_path" => set_once(&mut hooks_path, parse_option_path(value)?)?,
+            "head_state" => set_once(&mut head_state, parse_option_bytes(value)?)?,
             "home" => set_once(&mut home, parse_option_bytes(value)?)?,
             "xdg_config_home" => set_once(&mut xdg_config_home, parse_option_bytes(value)?)?,
             "git_config_nosystem" => {
@@ -423,6 +430,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
         version: version?,
         binary: binary?,
         git_dir: git_dir?,
+        head_state: head_state?,
         files,
         candidates,
         home: home?,

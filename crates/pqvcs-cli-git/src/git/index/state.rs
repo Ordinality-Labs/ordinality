@@ -26,6 +26,12 @@ pub(super) fn last_index_state_path(git: &Git) -> PathBuf {
         .join(LAST_INDEX_STATE_FILE)
 }
 
+/// Removes the optional last-index cache when caching is disabled or the index
+/// was rolled back to an unborn `HEAD`.
+pub(crate) fn remove_last_index_state(git: &Git) {
+    let _ = fs::remove_file(last_index_state_path(git));
+}
+
 /// Current `last-index-state` cache format version.
 const LAST_INDEX_STATE_FORMAT: u32 = 2;
 
