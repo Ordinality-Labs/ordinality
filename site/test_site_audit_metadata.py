@@ -717,9 +717,9 @@ class SiteAuditMetadataTests(unittest.TestCase):
                 "ok": True,
                 "result": {"repo_root": ".ord"},
             }
-            fixtures["agent"]["json"] = {
+            fixtures["restore"]["json"] = {
                 "schema": "ordinality.cli.v1",
-                "command": "agent",
+                "command": "restore",
                 "ok": True,
                 "data": {},
             }

@@ -63,7 +63,7 @@ CHANGE_ID_32_RE = re.compile(r"\b([k-z]{32})\b")
 ISO_TS_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\b")
 DURATION_SECS_RE = re.compile(r"\b\d+s\b")
 
-NON_JSON_METADATA_COMMANDS = frozenset({"agent"})
+NON_JSON_METADATA_COMMANDS: frozenset[str] = frozenset()
 
 try:
     from scripts.try_companion_fixtures import COMPANION_PROBE_FIXTURES
@@ -96,14 +96,16 @@ def parse_try_commands(try_html: Path) -> list[tuple[str, str]]:
 
 
 def verify_metadata_json_eligibility(metadata_rs: Path) -> None:
-    """Confirm metadata.rs rejects --json for direct `agent`."""
+    """Confirm metadata.rs allows --json for direct `agent`."""
     text = metadata_rs.read_text(encoding="utf-8")
-    for arm in (
+    if "fn supports_json(" not in text:
+        raise RuntimeError(f"{metadata_rs}: expected supports_json function not found")
+    for forbidden_arm in (
         "Command::Agent(args) if args.subcommand.is_none() => false",
     ):
-        if arm not in text:
+        if forbidden_arm in text:
             raise RuntimeError(
-                f"{metadata_rs}: expected supports_json arm {arm!r} not found; "
+                f"{metadata_rs}: unexpected supports_json exclusion arm {forbidden_arm!r}; "
                 "update NON_JSON_METADATA_COMMANDS in scripts/generate_try_fixtures.py"
             )
 
@@ -432,37 +434,36 @@ def generate_fixtures(
             "json_pill": "ok: true",
         }
 
-        # 4. Agent direct run (unsupported --json), agent list, agent show, undo
-        agent_probe = _run_cmd(
-            [ord_str, "agent", "--json", "--name", "agent", "--", "true"], repo_main, env, expect_ok=False
-        )
-        if agent_probe.returncode == 0 or json.loads(agent_probe.stderr).get("error", {}).get("kind") != "json_unsupported":
-            raise RuntimeError(f"expected json_unsupported from `ord agent --json`, got: {agent_probe.stderr!r}")
-
-        agent_txt = _run_cmd(
+        # 4. Agent direct run (--json supported), agent list, agent show, undo
+        agent_proc = _run_cmd(
             [
-                ord_str, "agent", "--name", "agent", "--scope", "charts/**", "--", "sh", "-c",
+                ord_str, "agent", "--json", "--name", "agent", "--scope", "charts/**", "--", "sh", "-c",
                 f'printf "export function SalesChart() {{\\n  return <LineChart />;\\n}}\\n" > charts/Sales.tsx '
                 f'&& "{ord_str}" save -m "Try line chart"',
             ],
             repo_main,
             env,
-        ).stdout
+        )
+        agent_json = _parse_cli_json(agent_proc.stdout, "agent")
+        run_id = agent_json["data"]["run_id"]
+        norm.register_run_id(run_id)
+        run_prefix = agent_json["data"]["run_prefix"]
+        next_cmds = agent_json["data"]["next_commands"]
+        child_out = agent_proc.stderr.strip()
+        agent_summary_lines = [
+            f"agent run {run_prefix} ({agent_json['data']['status']})",
+            f"  next: {next_cmds['show']} | {next_cmds['diff']} | {next_cmds['undo']}",
+        ]
+        agent_txt = f"{child_out}\n" + "\n".join(agent_summary_lines) if child_out else "\n".join(agent_summary_lines)
         raw["agent"] = {
             "status": "run 8f2a · scoped",
             "diff": agent_txt,
-            "json": None,
-            "json_pill": "--json unsupported",
-            "json_text": (
-                "Direct `ord agent` runs do not support --json output (json_unsupported).\n"
-                "Re-run without '--json' for human-readable or raw output."
-            ),
+            "json": agent_json,
+            "json_pill": "ok: true",
+            "_normalize_duration": True,
         }
 
-        agent_list_json = capture_json("agent-list", "1 recorded run", ["agent", "list"], normalize_duration=True)
-        run_id = agent_list_json["data"]["runs"][0]["run_id"]
-        norm.register_run_id(run_id)
-        run_prefix = run_id[:8]
+        capture_json("agent-list", "1 recorded run", ["agent", "list"], normalize_duration=True)
         capture_json("agent-show", "run 8f2a · 1 file", ["agent", "show", run_prefix], normalize_duration=True)
         capture_json("undo", "dry-run · 1 revert", ["undo", "--run", run_prefix, "--dry-run"])
 
