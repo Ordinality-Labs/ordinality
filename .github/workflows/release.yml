@@ -77,7 +77,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   build:
-    name: build (${{ matrix.target }})
+    name: build reproducible release binaries (${{ matrix.target }}, env ${{ matrix.env }})
     needs: [resolve]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -86,27 +86,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        env: [a, b]
+        target:
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+          - x86_64-apple-darwin
+          - aarch64-apple-darwin
         include:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
-            archive_ext: tar.gz
-            exe_ext: ''
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
-            archive_ext: tar.gz
-            exe_ext: ''
           - target: x86_64-apple-darwin
             os: macos-15-intel
-            archive_ext: tar.gz
-            exe_ext: ''
           - target: aarch64-apple-darwin
             os: macos-15
-            archive_ext: tar.gz
-            exe_ext: ''
-          - target: aarch64-pc-windows-msvc
-            os: windows-11-arm
-            archive_ext: zip
-            exe_ext: '.exe'
     env:
       CARGO_INCREMENTAL: 0
       CARGO_TERM_COLOR: always
@@ -123,27 +117,43 @@ jobs:
         with:
           save: "false"
 
-      - name: Build ord and pqvcs-sign (release-dist)
+      - name: Record deterministic release-dist build
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
+          REPRO_ENV: ${{ matrix.env }}
           AWS_LC_SYS_SMALL: "1"
         run: |
           set -euo pipefail
-          rustup target add "$TARGET"
-          case "$TARGET" in
-            x86_64-unknown-linux-gnu)
-              export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:+${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS} }-C link-arg=-Wl,-z,pack-relative-relocs"
-              ;;
-            aarch64-unknown-linux-gnu)
-              export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS:+${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS} }-C link-arg=-Wl,-z,pack-relative-relocs"
-              ;;
-          esac
-          cargo build --locked --profile release-dist \
+          unset AWS_LC_SYS_SYSTEM_DIR
+          if [[ "$REPRO_ENV" == "a" ]]; then
+            work="/tmp/repro-a/tree"
+            bin_args=(--bin-out-dir dist-bins)
+          else
+            work="/tmp/repro-b/src"
+            bin_args=()
+          fi
+          rm -rf "$work"
+          bash scripts/repro-record.sh \
+            --env-id "${REPRO_ENV}-$(hostname)" \
             --target "$TARGET" \
-            -p pqvcs-cli --bin ord \
-            -p pqvcs-sign --bin pqvcs-sign \
-            --features pqvcs-cli/hosted-client,pqvcs-sign/https-transport
+            --work "$work" \
+            --out "record-${TARGET}-${REPRO_ENV}.txt" \
+            --summary-out "record-${TARGET}-${REPRO_ENV}.summary.txt" \
+            --sign-summary-out "record-${TARGET}-${REPRO_ENV}.pqvcs-sign.summary.txt" \
+            --profile release-dist \
+            --features pqvcs-cli/hosted-client,pqvcs-sign/https-transport \
+            "${bin_args[@]}"
+
+      - name: Build sidecars and smoke-test release binaries (env a)
+        if: matrix.env == 'a'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          rustup target add "$TARGET"
           cargo build --locked --release \
             --manifest-path sidecars/ord-tui/Cargo.toml \
             --target "$TARGET" \
@@ -153,15 +163,8 @@ jobs:
             --target "$TARGET" \
             --bin ord-mcp
 
-      - name: Smoke-test release binaries
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-          EXE_EXT: ${{ matrix.exe_ext }}
-        run: |
-          set -euo pipefail
-          ord_bin="target/${TARGET}/release-dist/ord${EXE_EXT}"
-          sign_bin="target/${TARGET}/release-dist/pqvcs-sign${EXE_EXT}"
+          ord_bin="dist-bins/ord"
+          sign_bin="dist-bins/pqvcs-sign"
           version_json="$("$ord_bin" version --json)"
           printf '%s\n' "$version_json"
           case "$version_json" in
@@ -183,9 +186,9 @@ jobs:
               exit 1
               ;;
           esac
-          tui_bin="sidecars/ord-tui/target/${TARGET}/release/ord-tui${EXE_EXT}"
+          tui_bin="sidecars/ord-tui/target/${TARGET}/release/ord-tui"
           "$tui_bin" --help >/dev/null
-          mcp_bin="sidecars/ord-mcp/target/${TARGET}/release/ord-mcp${EXE_EXT}"
+          mcp_bin="sidecars/ord-mcp/target/${TARGET}/release/ord-mcp"
           mcp_version_json="$("$mcp_bin" --version --json)"
           printf '%s\n' "$mcp_version_json"
           case "$mcp_version_json" in
@@ -204,26 +207,17 @@ jobs:
             fi
           done
 
-      - name: Verify Windows PE eager and delay-load imports
-        if: endsWith(matrix.target, '-pc-windows-msvc')
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          py="python"
-          if ! "$py" --version >/dev/null 2>&1; then
-            py="python3"
-          fi
-          "$py" scripts/check-pe-imports.py \
-            --forbid-eager shell32.dll \
-            --forbid-eager ws2_32.dll \
-            --require-delayload ws2_32.dll \
-            "target/${TARGET}/release-dist/ord.exe" \
-            "target/${TARGET}/release-dist/pqvcs-sign.exe"
+          mkdir -p dist-extra stage/ord-tui stage/ord-mcp
+          cp "$tui_bin" LICENSE NOTICE stage/ord-tui/
+          chmod 755 stage/ord-tui/ord-tui
+          tar -C stage/ord-tui -czf "dist-extra/ord-tui-${TAG}-${TARGET}.tar.gz" ord-tui LICENSE NOTICE
+
+          cp "$mcp_bin" LICENSE NOTICE stage/ord-mcp/
+          chmod 755 stage/ord-mcp/ord-mcp
+          tar -C stage/ord-mcp -czf "dist-extra/ord-mcp-${TAG}-${TARGET}.tar.gz" ord-mcp LICENSE NOTICE
 
       - name: Build air-gapped offline-only ord and pqvcs-sign binaries (Linux x86_64)
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        if: matrix.env == 'a' && matrix.target == 'x86_64-unknown-linux-gnu'
         shell: bash
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
@@ -277,7 +271,7 @@ jobs:
             echo "::error::pqvcs-sign-offline release-dist binary size regression: ${offline_sign_size} bytes (limit 3145728)" >&2
             exit 1
           fi
-          mkdir -p dist stage/ord-offline/completions stage/ord-offline/share/man/man1 stage/pqvcs-sign-offline/completions stage/pqvcs-sign-offline/share/man/man1
+          mkdir -p dist-extra stage/ord-offline/completions stage/ord-offline/share/man/man1 stage/pqvcs-sign-offline/completions stage/pqvcs-sign-offline/share/man/man1
           cp "$offline_bin" LICENSE NOTICE stage/ord-offline/
           chmod 755 stage/ord-offline/ord
           for cmd_name in ord ordinality; do
@@ -287,22 +281,22 @@ jobs:
             "$offline_bin" completions powershell --command-name "$cmd_name" > "stage/ord-offline/completions/_${cmd_name}.ps1"
             cargo run --locked -p pqvcs-cli-assets -- --command-name "$cmd_name" --man-dir stage/ord-offline/share/man/man1
           done
-          tar -C stage/ord-offline -czf "dist/ord-offline-${TAG}-${TARGET}.tar.gz" ord LICENSE NOTICE completions share
+          tar -C stage/ord-offline -czf "dist-extra/ord-offline-${TAG}-${TARGET}.tar.gz" ord LICENSE NOTICE completions share
           cp "$offline_sign_bin" LICENSE NOTICE stage/pqvcs-sign-offline/
           chmod 755 stage/pqvcs-sign-offline/pqvcs-sign
           cargo run --locked -p pqvcs-sign-assets -- \
             --completions-dir stage/pqvcs-sign-offline/completions \
             --man-dir stage/pqvcs-sign-offline/share/man/man1
-          tar -C stage/pqvcs-sign-offline -czf "dist/pqvcs-sign-offline-${TAG}-${TARGET}.tar.gz" pqvcs-sign LICENSE NOTICE completions share
+          tar -C stage/pqvcs-sign-offline -czf "dist-extra/pqvcs-sign-offline-${TAG}-${TARGET}.tar.gz" pqvcs-sign LICENSE NOTICE completions share
 
-      - name: Verify Linux ELF stripping, RELR packing, and size
-        if: endsWith(matrix.target, '-unknown-linux-gnu')
+      - name: Verify Linux ELF stripping, RELR packing, and size (env a)
+        if: matrix.env == 'a' && endsWith(matrix.target, '-unknown-linux-gnu')
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          bins=("target/${TARGET}/release-dist/ord" "target/${TARGET}/release-dist/pqvcs-sign")
+          bins=("dist-bins/ord" "dist-bins/pqvcs-sign")
           offline_bin="target-offline/${TARGET}/release-dist/ord"
           if [ -f "$offline_bin" ]; then
             bins+=("$offline_bin")
@@ -323,7 +317,7 @@ jobs:
               exit 1
             fi
           done
-          ord_size="$(wc -c < "target/${TARGET}/release-dist/ord")"
+          ord_size="$(wc -c < "dist-bins/ord")"
           if [ "$ord_size" -gt 14680064 ]; then
             echo "::error::ord release-dist binary size regression: ${ord_size} bytes (limit 14680064)" >&2
             exit 1
@@ -339,97 +333,73 @@ jobs:
               exit 1
             fi
           fi
-          sign_size="$(wc -c < "target/${TARGET}/release-dist/pqvcs-sign")"
+          sign_size="$(wc -c < "dist-bins/pqvcs-sign")"
           if [ "$sign_size" -gt 4194304 ]; then
             echo "::error::pqvcs-sign release-dist binary size regression: ${sign_size} bytes (limit 4194304)" >&2
             exit 1
           fi
 
-      - name: Package Unix release archives
-        if: matrix.archive_ext == 'tar.gz'
+      - name: Generate Unix completions and man1 assets (env a)
+        if: matrix.env == 'a'
         shell: bash
-        env:
-          TAG: ${{ needs.resolve.outputs.tag }}
-          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          mkdir -p dist stage/ord/completions stage/ord/share/man/man1 stage/pqvcs-sign/completions stage/pqvcs-sign/share/man/man1 stage/ord-tui stage/ord-mcp
-          cp "target/${TARGET}/release-dist/ord" LICENSE NOTICE stage/ord/
-          chmod 755 stage/ord/ord
+          mkdir -p dist-assets/ord/completions dist-assets/ord/share/man/man1 dist-assets/pqvcs-sign/completions dist-assets/pqvcs-sign/share/man/man1
           for cmd_name in ord ordinality; do
-            "target/${TARGET}/release-dist/ord" completions bash --command-name "$cmd_name" > "stage/ord/completions/${cmd_name}.bash"
-            "target/${TARGET}/release-dist/ord" completions zsh --command-name "$cmd_name" > "stage/ord/completions/_${cmd_name}"
-            "target/${TARGET}/release-dist/ord" completions fish --command-name "$cmd_name" > "stage/ord/completions/${cmd_name}.fish"
-            "target/${TARGET}/release-dist/ord" completions powershell --command-name "$cmd_name" > "stage/ord/completions/_${cmd_name}.ps1"
-            cargo run --locked -p pqvcs-cli-assets -- --command-name "$cmd_name" --man-dir stage/ord/share/man/man1
+            dist-bins/ord completions bash --command-name "$cmd_name" > "dist-assets/ord/completions/${cmd_name}.bash"
+            dist-bins/ord completions zsh --command-name "$cmd_name" > "dist-assets/ord/completions/_${cmd_name}"
+            dist-bins/ord completions fish --command-name "$cmd_name" > "dist-assets/ord/completions/${cmd_name}.fish"
+            dist-bins/ord completions powershell --command-name "$cmd_name" > "dist-assets/ord/completions/_${cmd_name}.ps1"
+            cargo run --locked -p pqvcs-cli-assets -- --command-name "$cmd_name" --man-dir dist-assets/ord/share/man/man1
           done
-          tar -C stage/ord -czf "dist/ord-${TAG}-${TARGET}.tar.gz" ord LICENSE NOTICE completions share
-
-          cp "target/${TARGET}/release-dist/pqvcs-sign" LICENSE NOTICE stage/pqvcs-sign/
-          chmod 755 stage/pqvcs-sign/pqvcs-sign
           cargo run --locked -p pqvcs-sign-assets -- \
-            --completions-dir stage/pqvcs-sign/completions \
-            --man-dir stage/pqvcs-sign/share/man/man1
-          tar -C stage/pqvcs-sign -czf "dist/pqvcs-sign-${TAG}-${TARGET}.tar.gz" pqvcs-sign LICENSE NOTICE completions share
+            --completions-dir dist-assets/pqvcs-sign/completions \
+            --man-dir dist-assets/pqvcs-sign/share/man/man1
 
-          cp "sidecars/ord-tui/target/${TARGET}/release/ord-tui" LICENSE NOTICE stage/ord-tui/
-          chmod 755 stage/ord-tui/ord-tui
-          tar -C stage/ord-tui -czf "dist/ord-tui-${TAG}-${TARGET}.tar.gz" ord-tui LICENSE NOTICE
-
-          cp "sidecars/ord-mcp/target/${TARGET}/release/ord-mcp" LICENSE NOTICE stage/ord-mcp/
-          chmod 755 stage/ord-mcp/ord-mcp
-          tar -C stage/ord-mcp -czf "dist/ord-mcp-${TAG}-${TARGET}.tar.gz" ord-mcp LICENSE NOTICE
-
-      - name: Package Windows release archives
-        if: matrix.archive_ext == 'zip'
-        shell: pwsh
-        env:
-          TAG: ${{ needs.resolve.outputs.tag }}
-          TARGET: ${{ matrix.target }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $utf8NoBom = [Text.UTF8Encoding]::new($false)
-          New-Item -ItemType Directory -Force -Path dist, stage/ord/completions, stage/ord/share/man/man1, stage/pqvcs-sign/completions, stage/pqvcs-sign/share/man/man1, stage/ord-tui, stage/ord-mcp | Out-Null
-          $ordBin = "target/$($env:TARGET)/release-dist/ord.exe"
-          Copy-Item $ordBin, LICENSE, NOTICE -Destination stage/ord/
-          foreach ($cmdName in @('ord', 'ordinality')) {
-            foreach ($spec in @(
-              @{ Shell = 'bash'; File = "$cmdName.bash" },
-              @{ Shell = 'zsh'; File = "_$cmdName" },
-              @{ Shell = 'fish'; File = "$cmdName.fish" },
-              @{ Shell = 'powershell'; File = "_$cmdName.ps1" }
-            )) {
-              $out = (& $ordBin completions $spec.Shell --command-name $cmdName) -join "`n"
-              if ($LASTEXITCODE -ne 0) { throw "ord completions $($spec.Shell) for $cmdName failed" }
-              [IO.File]::WriteAllText((Join-Path (Resolve-Path stage/ord/completions) $spec.File), "$out`n", $utf8NoBom)
-            }
-            & cargo run --locked -p pqvcs-cli-assets -- --command-name $cmdName --man-dir stage/ord/share/man/man1
-            if ($LASTEXITCODE -ne 0) { throw "pqvcs-cli-assets generation for $cmdName failed" }
-          }
-          Compress-Archive -Path stage/ord/ord.exe, stage/ord/LICENSE, stage/ord/NOTICE, stage/ord/completions, stage/ord/share -DestinationPath "dist/ord-$($env:TAG)-$($env:TARGET).zip" -Force
-
-          Copy-Item "target/$($env:TARGET)/release-dist/pqvcs-sign.exe", LICENSE, NOTICE -Destination stage/pqvcs-sign/
-          & cargo run --locked -p pqvcs-sign-assets -- --completions-dir stage/pqvcs-sign/completions --man-dir stage/pqvcs-sign/share/man/man1
-          if ($LASTEXITCODE -ne 0) { throw 'pqvcs-sign-assets generation failed' }
-          Compress-Archive -Path stage/pqvcs-sign/pqvcs-sign.exe, stage/pqvcs-sign/LICENSE, stage/pqvcs-sign/NOTICE, stage/pqvcs-sign/completions, stage/pqvcs-sign/share -DestinationPath "dist/pqvcs-sign-$($env:TAG)-$($env:TARGET).zip" -Force
-
-          Copy-Item "sidecars/ord-tui/target/$($env:TARGET)/release/ord-tui.exe", LICENSE, NOTICE -Destination stage/ord-tui/
-          Compress-Archive -Path stage/ord-tui/ord-tui.exe, stage/ord-tui/LICENSE, stage/ord-tui/NOTICE -DestinationPath "dist/ord-tui-$($env:TAG)-$($env:TARGET).zip" -Force
-
-          Copy-Item "sidecars/ord-mcp/target/$($env:TARGET)/release/ord-mcp.exe", LICENSE, NOTICE -Destination stage/ord-mcp/
-          Compress-Archive -Path stage/ord-mcp/ord-mcp.exe, stage/ord-mcp/LICENSE, stage/ord-mcp/NOTICE -DestinationPath "dist/ord-mcp-$($env:TAG)-$($env:TARGET).zip" -Force
-
-      - name: Upload release archives
+      - name: Upload build record
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-${{ matrix.target }}
-          path: dist/*
+          name: record-${{ matrix.target }}-${{ matrix.env }}
+          path: |
+            record-${{ matrix.target }}-${{ matrix.env }}.txt
+            record-${{ matrix.target }}-${{ matrix.env }}.summary.txt
+            record-${{ matrix.target }}-${{ matrix.env }}.pqvcs-sign.summary.txt
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload verified binaries (env a)
+        if: matrix.env == 'a'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-binaries-${{ matrix.target }}
+          path: |
+            dist-bins/ord
+            dist-bins/pqvcs-sign
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload completions and man1 assets (env a)
+        if: matrix.env == 'a'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets-${{ matrix.target }}
+          path: dist-assets
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload sidecar and offline archives (env a)
+        if: matrix.env == 'a'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-extra-${{ matrix.target }}
+          path: dist-extra/*.tar.gz
+          retention-days: 1
           if-no-files-found: error
 
   build_windows:
-    name: build reproducible release binaries (windows x86_64, env ${{ matrix.env }})
+    name: build reproducible release binaries (${{ matrix.target }}, env ${{ matrix.env }})
     needs: [resolve]
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -437,6 +407,14 @@ jobs:
       fail-fast: false
       matrix:
         env: [a, b]
+        target:
+          - x86_64-pc-windows-msvc
+          - aarch64-pc-windows-msvc
+        include:
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
     env:
       CARGO_INCREMENTAL: 0
       CARGO_TERM_COLOR: always
@@ -486,25 +464,28 @@ jobs:
       - name: Record deterministic release-dist build
         shell: pwsh
         env:
+          TARGET: ${{ matrix.target }}
+          REPRO_ENV: ${{ matrix.env }}
           AWS_LC_SYS_SMALL: "1"
         run: |
           $ErrorActionPreference = 'Stop'
-          $work = if ('${{ matrix.env }}' -eq 'a') { 'C:\repro-a\tree' } else { 'D:\repro-b\src' }
+          $work = if ($env:REPRO_ENV -eq 'a') { 'C:\repro-a\tree' } else { 'D:\repro-b\src' }
           New-Item -ItemType Directory -Force (Split-Path $work) | Out-Null
           $binArgs = @()
-          if ('${{ matrix.env }}' -eq 'a') {
+          if ($env:REPRO_ENV -eq 'a') {
             $binArgs = @('-BinOutDir', 'dist-windows')
           }
           scripts/repro-record.ps1 `
-            -EnvId "${{ matrix.env }}-$env:COMPUTERNAME" `
+            -EnvId "$($env:REPRO_ENV)-$env:COMPUTERNAME" `
+            -Target $env:TARGET `
             -Work $work `
-            -Out "record-${{ matrix.env }}.txt" `
-            -PeSummaryOut "record-${{ matrix.env }}.pe.txt" `
-            -SignPeSummaryOut "record-${{ matrix.env }}.pqvcs-sign.pe.txt" `
+            -Out "record-$($env:TARGET)-$($env:REPRO_ENV).txt" `
+            -PeSummaryOut "record-$($env:TARGET)-$($env:REPRO_ENV).pe.txt" `
+            -SignPeSummaryOut "record-$($env:TARGET)-$($env:REPRO_ENV).pqvcs-sign.pe.txt" `
             -Profile release-dist `
             -Features 'pqvcs-cli/hosted-client,pqvcs-sign/https-transport' `
             @binArgs
-          if ('${{ matrix.env }}' -eq 'a') {
+          if ($env:REPRO_ENV -eq 'a') {
             $versionJson = (& .\dist-windows\ord.exe version --json | Out-String).Trim()
             if ($LASTEXITCODE -ne 0) { throw 'ord.exe version --json failed' }
             Write-Host $versionJson
@@ -515,7 +496,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'ord.exe hosted --help failed' }
             foreach ($sub in @('login', 'policy-pull', 'proof-push', 'sync-status')) {
               if (-not $hostedHelp.Contains($sub)) {
-                throw "Missing hosted subcommand '$sub' in release Windows x86_64 ord binary"
+                throw "Missing hosted subcommand '$sub' in release Windows $($env:TARGET) ord binary"
               }
             }
             & .\dist-windows\pqvcs-sign.exe --version
@@ -545,11 +526,11 @@ jobs:
       - name: Upload build record
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: record-${{ matrix.env }}
+          name: record-${{ matrix.target }}-${{ matrix.env }}
           path: |
-            record-${{ matrix.env }}.txt
-            record-${{ matrix.env }}.pe.txt
-            record-${{ matrix.env }}.pqvcs-sign.pe.txt
+            record-${{ matrix.target }}-${{ matrix.env }}.txt
+            record-${{ matrix.target }}-${{ matrix.env }}.pe.txt
+            record-${{ matrix.target }}-${{ matrix.env }}.pqvcs-sign.pe.txt
           retention-days: 1
           if-no-files-found: error
 
@@ -557,14 +538,14 @@ jobs:
         if: matrix.env == 'a'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-windows-binaries
+          name: release-binaries-${{ matrix.target }}
           path: |
             dist-windows/ord.exe
             dist-windows/pqvcs-sign.exe
           retention-days: 1
           if-no-files-found: error
 
-      - name: Generate Windows x86_64 completions and man1 assets (env a)
+      - name: Generate Windows completions and man1 assets (env a)
         if: matrix.env == 'a'
         shell: pwsh
         run: |
@@ -588,82 +569,89 @@ jobs:
           & cargo run --locked -p pqvcs-sign-assets -- --completions-dir dist-windows-assets/pqvcs-sign/completions --man-dir dist-windows-assets/pqvcs-sign/share/man/man1
           if ($LASTEXITCODE -ne 0) { throw 'pqvcs-sign-assets generation failed' }
 
-      - name: Upload Windows x86_64 completions and man1 assets (env a)
+      - name: Upload Windows completions and man1 assets (env a)
         if: matrix.env == 'a'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-windows-assets
+          name: release-assets-${{ matrix.target }}
           path: dist-windows-assets
           retention-days: 1
           if-no-files-found: error
 
-      - name: Build and package Windows x86_64 ord-tui (env a)
+      - name: Build and package Windows sidecars (env a)
         if: matrix.env == 'a'
         shell: pwsh
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
+          TARGET: ${{ matrix.target }}
         run: |
           $ErrorActionPreference = 'Stop'
-          rustup target add x86_64-pc-windows-msvc
-          cargo build --locked --release --manifest-path sidecars/ord-tui/Cargo.toml --target x86_64-pc-windows-msvc --bin ord-tui
+          rustup target add $env:TARGET
+          cargo build --locked --release --manifest-path sidecars/ord-tui/Cargo.toml --target $env:TARGET --bin ord-tui
           if ($LASTEXITCODE -ne 0) { throw 'ord-tui build failed' }
-          & .\sidecars\ord-tui\target\x86_64-pc-windows-msvc\release\ord-tui.exe --help | Out-Null
+          & ".\sidecars\ord-tui\target\$($env:TARGET)\release\ord-tui.exe" --help | Out-Null
           if ($LASTEXITCODE -ne 0) { throw 'ord-tui.exe --help failed' }
-          New-Item -ItemType Directory -Force -Path dist-windows-tui, stage/ord-tui | Out-Null
-          Copy-Item sidecars/ord-tui/target/x86_64-pc-windows-msvc/release/ord-tui.exe, LICENSE, NOTICE -Destination stage/ord-tui/
-          Compress-Archive -Path stage/ord-tui/ord-tui.exe, stage/ord-tui/LICENSE, stage/ord-tui/NOTICE -DestinationPath "dist-windows-tui/ord-tui-$($env:TAG)-x86_64-pc-windows-msvc.zip" -Force
+          New-Item -ItemType Directory -Force -Path dist-windows-extra, stage/ord-tui, stage/ord-mcp | Out-Null
+          Copy-Item "sidecars/ord-tui/target/$($env:TARGET)/release/ord-tui.exe", LICENSE, NOTICE -Destination stage/ord-tui/
+          Compress-Archive -Path stage/ord-tui/ord-tui.exe, stage/ord-tui/LICENSE, stage/ord-tui/NOTICE -DestinationPath "dist-windows-extra/ord-tui-$($env:TAG)-$($env:TARGET).zip" -Force
 
-      - name: Upload Windows x86_64 ord-tui archive (env a)
-        if: matrix.env == 'a'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-ord-tui-x86_64-pc-windows-msvc
-          path: dist-windows-tui/*.zip
-          retention-days: 1
-          if-no-files-found: error
-
-      - name: Build and package Windows x86_64 ord-mcp (env a)
-        if: matrix.env == 'a'
-        shell: pwsh
-        env:
-          TAG: ${{ needs.resolve.outputs.tag }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          rustup target add x86_64-pc-windows-msvc
-          cargo build --locked --release --manifest-path sidecars/ord-mcp/Cargo.toml --target x86_64-pc-windows-msvc --bin ord-mcp
+          cargo build --locked --release --manifest-path sidecars/ord-mcp/Cargo.toml --target $env:TARGET --bin ord-mcp
           if ($LASTEXITCODE -ne 0) { throw 'ord-mcp build failed' }
-          $mcpVersion = (& .\sidecars\ord-mcp\target\x86_64-pc-windows-msvc\release\ord-mcp.exe --version --json | Out-String).Trim()
+          $mcpVersion = (& ".\sidecars\ord-mcp\target\$($env:TARGET)\release\ord-mcp.exe" --version --json | Out-String).Trim()
           if ($LASTEXITCODE -ne 0) { throw 'ord-mcp.exe --version --json failed' }
           Write-Host $mcpVersion
           if ($mcpVersion -notlike '*"schema":"ordinality.mcp.v1"*"command":"version"*"ok":true*"product":"ord-mcp"*') {
             throw "Unexpected ord-mcp.exe --version --json output: $mcpVersion"
           }
-          New-Item -ItemType Directory -Force -Path dist-windows-mcp, stage/ord-mcp | Out-Null
-          Copy-Item sidecars/ord-mcp/target/x86_64-pc-windows-msvc/release/ord-mcp.exe, LICENSE, NOTICE -Destination stage/ord-mcp/
-          Compress-Archive -Path stage/ord-mcp/ord-mcp.exe, stage/ord-mcp/LICENSE, stage/ord-mcp/NOTICE -DestinationPath "dist-windows-mcp/ord-mcp-$($env:TAG)-x86_64-pc-windows-msvc.zip" -Force
+          Copy-Item "sidecars/ord-mcp/target/$($env:TARGET)/release/ord-mcp.exe", LICENSE, NOTICE -Destination stage/ord-mcp/
+          Compress-Archive -Path stage/ord-mcp/ord-mcp.exe, stage/ord-mcp/LICENSE, stage/ord-mcp/NOTICE -DestinationPath "dist-windows-extra/ord-mcp-$($env:TAG)-$($env:TARGET).zip" -Force
 
-      - name: Upload Windows x86_64 ord-mcp archive (env a)
+      - name: Upload Windows sidecar archives (env a)
         if: matrix.env == 'a'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-ord-mcp-x86_64-pc-windows-msvc
-          path: dist-windows-mcp/*.zip
+          name: release-extra-${{ matrix.target }}
+          path: dist-windows-extra/*.zip
           retention-days: 1
           if-no-files-found: error
 
-  verify_windows_repro:
-    name: verify bit-identical Windows release-dist builds
-    needs: [build_windows]
+  verify_repro:
+    name: verify bit-identical release-dist builds (${{ matrix.target }})
+    needs: [build, build_windows]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+          - x86_64-apple-darwin
+          - aarch64-apple-darwin
+          - x86_64-pc-windows-msvc
+          - aarch64-pc-windows-msvc
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
       - name: Compare repro records
         uses: ./actions/compare-repro-records
+        with:
+          record-pattern: record-${{ matrix.target }}-*
+          record-a: record-${{ matrix.target }}-a.txt
+          record-b: record-${{ matrix.target }}-b.txt
+          checksums-file: repro-sha256sums-${{ matrix.target }}.txt
+          checksums-artifact: repro-verified-checksums-${{ matrix.target }}
+          pe-summary-a: record-${{ matrix.target }}-a.pe.txt
+          pe-summary-b: record-${{ matrix.target }}-b.pe.txt
+          sign-pe-summary-a: record-${{ matrix.target }}-a.pqvcs-sign.pe.txt
+          sign-pe-summary-b: record-${{ matrix.target }}-b.pqvcs-sign.pe.txt
+          summary-a: record-${{ matrix.target }}-a.summary.txt
+          summary-b: record-${{ matrix.target }}-b.summary.txt
+          sign-summary-a: record-${{ matrix.target }}-a.pqvcs-sign.summary.txt
+          sign-summary-b: record-${{ matrix.target }}-b.pqvcs-sign.summary.txt
 
   build_vscode:
     name: build VS Code extension (.vsix)
@@ -709,7 +697,7 @@ jobs:
 
   package:
     name: package checksums and Homebrew formula
-    needs: [resolve, build, verify_windows_repro, build_vscode]
+    needs: [resolve, build, build_windows, verify_repro, build_vscode]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -723,32 +711,38 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Download build artifacts
+      - name: Download sidecar and offline archives
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: release-*
+          pattern: release-extra-*
           path: dist-raw
           merge-multiple: true
 
-      - name: Download Windows binaries
+      - name: Download VS Code extension package
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-windows-binaries
-          path: windows-binaries
+          name: release-vscode
+          path: dist-raw
 
-      - name: Download Windows completions and man1 assets
+      - name: Download verified target binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-windows-assets
-          path: windows-assets
+          pattern: release-binaries-*
+          path: release-binaries
 
-      - name: Download verified Windows checksums
+      - name: Download target completions and man1 assets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: repro-verified-checksums
+          pattern: release-assets-*
+          path: release-assets
+
+      - name: Download verified target checksums
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: repro-verified-checksums-*
           path: repro-checksums
 
-      - name: Verify Windows binaries and assemble archives
+      - name: Verify all target binaries and assemble archives
         shell: bash
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
@@ -759,25 +753,60 @@ jobs:
           for archive in dist-raw/*.tar.gz dist-raw/*.zip dist-raw/*.vsix; do
             cp "$archive" dist/
           done
-          (
-            cd windows-binaries
-            sha256sum -c ../repro-checksums/repro-sha256sums.txt
+
+          unix_targets=(
+            x86_64-unknown-linux-gnu
+            aarch64-unknown-linux-gnu
+            x86_64-apple-darwin
+            aarch64-apple-darwin
+          )
+          windows_targets=(
+            x86_64-pc-windows-msvc
+            aarch64-pc-windows-msvc
           )
 
-          python3 - "$TAG" "windows-binaries" "windows-assets" "dist" <<'PY'
+          for TARGET in "${unix_targets[@]}"; do
+            (
+              cd "release-binaries/release-binaries-${TARGET}"
+              sha256sum -c "../../repro-checksums/repro-verified-checksums-${TARGET}/repro-sha256sums-${TARGET}.txt"
+            )
+            rm -rf "stage/${TARGET}"
+            mkdir -p "stage/${TARGET}/ord" "stage/${TARGET}/pqvcs-sign"
+            install -m 0755 "release-binaries/release-binaries-${TARGET}/ord" "stage/${TARGET}/ord/ord"
+            install -m 0644 LICENSE "stage/${TARGET}/ord/LICENSE"
+            install -m 0644 NOTICE "stage/${TARGET}/ord/NOTICE"
+            cp -R "release-assets/release-assets-${TARGET}/ord/completions" "stage/${TARGET}/ord/completions"
+            cp -R "release-assets/release-assets-${TARGET}/ord/share" "stage/${TARGET}/ord/share"
+            tar -C "stage/${TARGET}/ord" -czf "dist/ord-${TAG}-${TARGET}.tar.gz" ord LICENSE NOTICE completions share
+
+            install -m 0755 "release-binaries/release-binaries-${TARGET}/pqvcs-sign" "stage/${TARGET}/pqvcs-sign/pqvcs-sign"
+            install -m 0644 LICENSE "stage/${TARGET}/pqvcs-sign/LICENSE"
+            install -m 0644 NOTICE "stage/${TARGET}/pqvcs-sign/NOTICE"
+            cp -R "release-assets/release-assets-${TARGET}/pqvcs-sign/completions" "stage/${TARGET}/pqvcs-sign/completions"
+            cp -R "release-assets/release-assets-${TARGET}/pqvcs-sign/share" "stage/${TARGET}/pqvcs-sign/share"
+            tar -C "stage/${TARGET}/pqvcs-sign" -czf "dist/pqvcs-sign-${TAG}-${TARGET}.tar.gz" pqvcs-sign LICENSE NOTICE completions share
+          done
+
+          for target in "${windows_targets[@]}"; do
+            (
+              cd "release-binaries/release-binaries-${target}"
+              sha256sum -c "../../repro-checksums/repro-verified-checksums-${target}/repro-sha256sums-${target}.txt"
+            )
+            python3 - "$TAG" "$target" "release-binaries/release-binaries-${target}" "release-assets/release-assets-${target}" "dist" <<'PY'
           import sys
           import zipfile
           from pathlib import Path
 
           tag = sys.argv[1]
-          bin_dir = Path(sys.argv[2])
-          assets_root = Path(sys.argv[3])
-          out_dir = Path(sys.argv[4])
+          target = sys.argv[2]
+          bin_dir = Path(sys.argv[3])
+          assets_root = Path(sys.argv[4])
+          out_dir = Path(sys.argv[5])
           out_dir.mkdir(parents=True, exist_ok=True)
 
           for tool in ("ord", "pqvcs-sign"):
               exe_name = f"{tool}.exe"
-              out_zip = out_dir / f"{tool}-{tag}-x86_64-pc-windows-msvc.zip"
+              out_zip = out_dir / f"{tool}-{tag}-{target}.zip"
               entries = [
                   (exe_name, bin_dir / exe_name, 0o755 << 16),
                   ("LICENSE", Path("LICENSE"), 0o644 << 16),
@@ -797,6 +826,7 @@ jobs:
                       info.external_attr = mode
                       zf.writestr(info, src_path.read_bytes())
           PY
+          done
 
       - name: Generate SHA256SUMS manifest
         shell: bash
