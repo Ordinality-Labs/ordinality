@@ -231,6 +231,35 @@ class PreCommitVisualToolsHooksMixin:
         self.assertEqual(len(npm_lines), 1, npm_lines)
         self.assertTrue(npm_lines[0].replace("\\", "/").endswith("/editors/vscode|run compile"), npm_lines)
 
+    def test_pre_commit_package_markdown_skips_ord_tui_and_vscode_checks(self):
+        self.init_hook_repo()
+        setup_visual_tools_packages(self.repo, include_workspace=True)
+        bin_dir = self.make_cargo_stubs()
+        write_sidecar_cargo_stub(bin_dir)
+        write_visual_tools_npm_stub(bin_dir)
+        cargo_log = self.tmp_root / "visual_md_pre_commit_cargo.log"
+        npm_log = self.tmp_root / "visual_md_pre_commit_npm.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log, HOOK_TEST_NPM_LOG=npm_log)
+
+        # 1. Markdown-only edits in sidecars/ord-tui and editors/vscode skip Cargo and npm checks.
+        write_text(self.repo / "sidecars" / "ord-tui" / "README.md", "# ord-tui\n")
+        write_text(self.repo / "editors" / "vscode" / "README.md", "# vscode\n")
+        git(self.repo, "add", "sidecars/ord-tui/README.md", "editors/vscode/README.md")
+        res_md = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(res_md.returncode, 0, res_md.stdout + res_md.stderr)
+        self.assertFalse(cargo_log.exists())
+        self.assertFalse(npm_log.exists())
+
+        # 2. Mixed pqvcs-cli + package Markdown keeps ord-tui and VS Code checks skipped via staged_has_*.
+        write_text(self.repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() { let _ = 2; }\n")
+        git(self.repo, "add", "crates/pqvcs-cli/src/main.rs")
+        res_mixed = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(res_mixed.returncode, 0, res_mixed.stdout + res_mixed.stderr)
+        self.assertFalse(npm_log.exists())
+        cargo_text = cargo_log.read_text(encoding="utf-8")
+        self.assertNotIn("sidecars/ord-tui/Cargo.toml", cargo_text)
+        self.assertIn("clippy --locked -p pqvcs-cli", cargo_text)
+
 
 class PrePushVisualToolsHooksMixin:
     def test_pre_push_ord_tui_only_builds_ord_and_runs_four_checks_with_nextest_fallback(self):
@@ -510,3 +539,49 @@ class PrePushVisualToolsHooksMixin:
         self.assertIn("skipping VS Code extension tests locally", res_no_npm.stdout)
         self.assertIn("npm was not found on PATH", res_no_npm.stdout)
         self.assertIn("--package pqvcs-cli-mutate", check_log.read_text(encoding="utf-8"))
+
+    def test_pre_push_package_markdown_skips_ord_build_and_strict_vscode_packaging(self):
+        self.init_hook_repo()
+        setup_visual_tools_packages(self.repo, include_workspace=True, include_check_sh=True)
+        base_sha = git(self.repo, "rev-parse", "HEAD")
+
+        bin_dir = self.make_cargo_stubs()
+        write_sidecar_cargo_stub(bin_dir)
+        write_visual_tools_npm_stub(bin_dir)
+        write_executable(bin_dir / "cargo-nextest", "#!/bin/sh\nexit 0\n")
+        write_executable(bin_dir / "pwsh", '#!/bin/sh\nprintf \'pwsh:%s\\n\' "$*" >> "$HOOK_TEST_CHECK_LOG"\nexit 0\n')
+
+        cargo_log = self.tmp_root / "visual_md_pre_push_cargo.log"
+        npm_log = self.tmp_root / "visual_md_pre_push_npm.log"
+        check_log = self.tmp_root / "visual_md_pre_push_check.log"
+        env = with_hook_git_env(
+            self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log, HOOK_TEST_NPM_LOG=npm_log, HOOK_TEST_CHECK_LOG=check_log),
+            self.repo,
+        )
+
+        # 1. Markdown-only push in sidecars/ord-tui and editors/vscode skips ord CLI build, Cargo, and npm.
+        write_text(self.repo / "sidecars" / "ord-tui" / "README.md", "# ord-tui\n")
+        write_text(self.repo / "editors" / "vscode" / "README.md", "# vscode\n")
+        git(self.repo, "add", "sidecars/ord-tui/README.md", "editors/vscode/README.md")
+        git(self.repo, "commit", "-m", "edit package readmes")
+        md_sha = git(self.repo, "rev-parse", "HEAD")
+
+        res_md = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {md_sha} refs/heads/main {base_sha}\n", "origin")
+        self.assertEqual(res_md.returncode, 0, res_md.stdout + res_md.stderr)
+        self.assertFalse(cargo_log.exists())
+        self.assertFalse(npm_log.exists())
+        self.assertFalse(check_log.exists())
+
+        # 2. Mixed pqvcs-cli + editors/vscode/README.md push does NOT force strict VSIX packaging.
+        write_text(self.repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() { let _ = 7; }\n")
+        write_text(self.repo / "editors" / "vscode" / "README.md", "# vscode updated\n")
+        git(self.repo, "add", "crates/pqvcs-cli/src/main.rs", "editors/vscode/README.md")
+        git(self.repo, "commit", "-m", "edit cli and vscode readme")
+        mixed_sha = git(self.repo, "rev-parse", "HEAD")
+
+        res_mixed = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {mixed_sha} refs/heads/main {md_sha}\n", "origin")
+        self.assertEqual(res_mixed.returncode, 0, res_mixed.stdout + res_mixed.stderr)
+        npm_lines = npm_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(npm_lines), 1, npm_lines)
+        self.assertTrue(npm_lines[0].replace("\\", "/").endswith("/editors/vscode|test"), npm_lines)
+        self.assertEqual(list((self.repo / "editors" / "vscode").glob("*.vsix")), [])
