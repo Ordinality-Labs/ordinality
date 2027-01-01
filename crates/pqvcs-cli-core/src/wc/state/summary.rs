@@ -5,9 +5,77 @@ use std::path::Path;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::EntryKind;
 
-use super::{PathState, WcState};
-use crate::wc::portable::{intrinsic_portability_summary, root_base_units, MAX_PATH_CHARS};
+use super::{PathState, WcRecord, WcState};
+use crate::wc::portable::{
+    has_intrinsic_portability_issue_for_added, intrinsic_portability_summary, root_base_units,
+    MAX_PATH_CHARS,
+};
 use crate::wc::tree::TreeStats;
+
+#[cfg(any(test, debug_assertions))]
+std::thread_local! {
+    static SUMMARY_FULL_SCAN_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static FLAT_ENTRIES_RECORD_SCAN_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, debug_assertions))]
+fn note_summary_full_scan() {
+    SUMMARY_FULL_SCAN_COUNT.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+#[cfg(any(test, debug_assertions))]
+fn note_flat_entries_record_scan() {
+    FLAT_ENTRIES_RECORD_SCAN_COUNT.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+/// Resets the test-only `summary_flags_from_records` full-scan counter to zero.
+#[cfg(any(test, debug_assertions))]
+pub fn reset_summary_full_scan_count() {
+    SUMMARY_FULL_SCAN_COUNT.with(|c| c.set(0));
+}
+
+/// Returns the number of full `summary_flags_from_records` scans recorded on
+/// the current thread.
+#[cfg(any(test, debug_assertions))]
+pub fn summary_full_scan_count() -> usize {
+    SUMMARY_FULL_SCAN_COUNT.with(std::cell::Cell::get)
+}
+
+/// Resets the test-only `can_derive_flat_entries` record-scan counter to zero.
+#[cfg(any(test, debug_assertions))]
+pub fn reset_flat_entries_record_scan_count() {
+    FLAT_ENTRIES_RECORD_SCAN_COUNT.with(|c| c.set(0));
+}
+
+/// Returns the number of fallback `self.records.values()` scans in
+/// `can_derive_flat_entries` recorded on the current thread.
+#[cfg(any(test, debug_assertions))]
+pub fn flat_entries_record_scan_count() -> usize {
+    FLAT_ENTRIES_RECORD_SCAN_COUNT.with(std::cell::Cell::get)
+}
+
+fn record_special_flags(rec: &WcRecord) -> u64 {
+    let mut flags = 0u64;
+    match &rec.state {
+        PathState::Unmaterialized { .. } => flags |= WcState::FLAG_HAS_UNMATERIALIZED,
+        PathState::Pending { .. } => flags |= WcState::FLAG_HAS_PENDING,
+        _ => {}
+    }
+    if let Some((kind, _)) = rec.state.entry_ref() {
+        match kind {
+            EntryKind::Submodule => flags |= WcState::FLAG_HAS_SUBMODULES,
+            EntryKind::Conflict => flags |= WcState::FLAG_HAS_CONFLICTS,
+            _ => {}
+        }
+    }
+    flags
+}
+
+fn record_is_directory(rec: &WcRecord) -> bool {
+    rec.state
+        .entry_ref()
+        .is_some_and(|(kind, _)| kind == EntryKind::Directory)
+}
 
 impl WcState {
     /// Summary flag: the bound `base_tree` contains opaque empty-directory markers.
@@ -81,6 +149,24 @@ impl WcState {
         !self.has_extended_summary() || (self.summary_flags & Self::FLAG_HAS_PENDING != 0)
     }
 
+    /// Whether `self.records` is synchronized with `tree` and can materialize
+    /// its flattened entries directly without decoding any `Tree` objects.
+    pub fn can_derive_flat_entries(&self, tree: &ObjectId) -> bool {
+        if self.base_tree.as_ref() != Some(tree) || self.has_empty_dirs() {
+            return false;
+        }
+        // `EntryKind::Directory` records can only exist in
+        // `PathState::Unmaterialized` or `PathState::Pending`. When both
+        // summary bits are known-clear (`FLAG_EXTENDED_SUMMARY` is set), no
+        // directory record can exist and we can return in O(1).
+        if !self.has_unmaterialized() && !self.has_pending() {
+            return true;
+        }
+        #[cfg(any(test, debug_assertions))]
+        note_flat_entries_record_scan();
+        !self.records.values().any(record_is_directory)
+    }
+
     /// Whether tracked paths may produce portability warnings under `root`.
     ///
     /// Conservatively returns `true` when [`Self::FLAG_EXTENDED_SUMMARY`] is
@@ -131,6 +217,8 @@ impl WcState {
 
     /// Computes summary flags from `self.records` combined with `has_empty_dirs`.
     pub fn summary_flags_from_records(&self, has_empty_dirs: bool) -> u64 {
+        #[cfg(any(test, debug_assertions))]
+        note_summary_full_scan();
         let mut flags = Self::FLAG_EXTENDED_SUMMARY
             | if has_empty_dirs {
                 Self::FLAG_HAS_EMPTY_DIRS
@@ -138,18 +226,7 @@ impl WcState {
                 0
             };
         for rec in self.records.values() {
-            match &rec.state {
-                PathState::Unmaterialized { .. } => flags |= Self::FLAG_HAS_UNMATERIALIZED,
-                PathState::Pending { .. } => flags |= Self::FLAG_HAS_PENDING,
-                _ => {}
-            }
-            if let Some((kind, _)) = rec.state.entry_ref() {
-                match kind {
-                    EntryKind::Submodule => flags |= Self::FLAG_HAS_SUBMODULES,
-                    EntryKind::Conflict => flags |= Self::FLAG_HAS_CONFLICTS,
-                    _ => {}
-                }
-            }
+            flags |= record_special_flags(rec);
         }
         let (has_portability_issues, max_path_len) = intrinsic_portability_summary(
             self.records
@@ -163,6 +240,155 @@ impl WcState {
                 .unwrap_or(Self::MAX_PATH_LEN_SATURATED as u64);
             flags |= clamped << Self::MAX_PATH_LEN_SHIFT;
         }
+        flags
+    }
+
+    /// Applies `(upserts, deletes)` to `self.records` and computes updated
+    /// `summary_flags` for `has_empty_dirs`, updating incrementally from the
+    /// record delta whenever `self.has_extended_summary()` is true and no
+    /// previously active special flag bit may have cleared.
+    ///
+    /// Falls back to [`Self::summary_flags_from_records`] when:
+    /// - `self` does not carry [`Self::FLAG_EXTENDED_SUMMARY`] (legacy
+    ///   `.ord/wc-state` or unbound `base_tree`),
+    /// - any deleted or replaced record carried a special bit (unmaterialized,
+    ///   pending, submodule, conflict, or directory) that is no longer set on
+    ///   its replacement, or
+    /// - [`Self::FLAG_HAS_PORTABILITY_ISSUES`] was already set and a tracked
+    ///   tree path was deleted or lost its tree entry.
+    ///
+    /// On normal-file deletions when no special bit clears, the 8-bit
+    /// saturating `max_path_len` field is preserved as a conservative upper
+    /// bound to avoid an O(N) rescan.
+    pub fn apply_delta_and_update_summary_flags<'a>(
+        &mut self,
+        upserts: &'a [(Vec<u8>, WcRecord)],
+        deletes: &[Vec<u8>],
+        has_empty_dirs: bool,
+    ) -> u64 {
+        let records_changed = !upserts.is_empty() || !deletes.is_empty();
+        if !self.has_extended_summary() {
+            if records_changed {
+                self.records.apply_delta(upserts, deletes);
+            }
+            return self.summary_flags_from_records(has_empty_dirs);
+        }
+
+        let mut flags = self.summary_flags & Self::KNOWN_SUMMARY_FLAGS;
+        if has_empty_dirs {
+            flags |= Self::FLAG_HAS_EMPTY_DIRS;
+        } else {
+            flags &= !Self::FLAG_HAS_EMPTY_DIRS;
+        }
+
+        if !records_changed {
+            return flags;
+        }
+
+        let had_portability_issues = flags & Self::FLAG_HAS_PORTABILITY_ISSUES != 0;
+        let mut needs_full_recompute = false;
+
+        for path in deletes {
+            if let Some(old_rec) = self.records.get(path.as_slice())
+                && (record_special_flags(old_rec) != 0
+                    || record_is_directory(old_rec)
+                    || (had_portability_issues && old_rec.state.entry_ref().is_some()))
+            {
+                needs_full_recompute = true;
+                break;
+            }
+        }
+
+        let mut added_paths: Vec<&'a [u8]> = Vec::new();
+        let mut added_max_len = 0usize;
+
+        if !needs_full_recompute && !upserts.is_empty() {
+            // Fast path when `upserts` has strictly ascending unique keys
+            // (always true for `BTreeMap`-sourced deltas); otherwise
+            // deduplicate keeping the last upsert per path to match
+            // `WcRecords::apply_delta`.
+            let strictly_sorted = upserts.windows(2).all(|w| {
+                w.first()
+                    .zip(w.get(1))
+                    .is_some_and(|(a, b)| a.0.as_slice() < b.0.as_slice())
+            });
+
+            let mut inspect_upsert = |path: &'a [u8], new_rec: &WcRecord| {
+                let old_rec = self.records.get(path);
+                let old_special = old_rec.map_or(0, record_special_flags);
+                let new_special = record_special_flags(new_rec);
+                if (old_special & !new_special) != 0
+                    || (old_rec.is_some_and(record_is_directory) && !record_is_directory(new_rec))
+                {
+                    needs_full_recompute = true;
+                    return false;
+                }
+                flags |= new_special;
+
+                let had_entry = old_rec.is_some_and(|r| r.state.entry_ref().is_some());
+                let has_entry = new_rec.state.entry_ref().is_some();
+                if had_entry && !has_entry {
+                    if had_portability_issues {
+                        needs_full_recompute = true;
+                        return false;
+                    }
+                } else if !had_entry && has_entry {
+                    added_paths.push(path);
+                    added_max_len = added_max_len.max(path.len());
+                }
+                true
+            };
+
+            if strictly_sorted {
+                for (path, new_rec) in upserts {
+                    if !inspect_upsert(path.as_slice(), new_rec) {
+                        break;
+                    }
+                }
+            } else {
+                let mut indexed: Vec<(usize, &[u8], &WcRecord)> = upserts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (k, v))| (i, k.as_slice(), v))
+                    .collect();
+                indexed.sort_by(|a, b| a.1.cmp(b.1).then_with(|| a.0.cmp(&b.0)));
+                let mut dedup: Vec<(&[u8], &WcRecord)> = Vec::with_capacity(indexed.len());
+                for (_, k, v) in indexed {
+                    if let Some(last) = dedup.last_mut()
+                        && last.0 == k
+                    {
+                        last.1 = v;
+                        continue;
+                    }
+                    dedup.push((k, v));
+                }
+                for (path, new_rec) in dedup {
+                    if !inspect_upsert(path, new_rec) {
+                        break;
+                    }
+                }
+            }
+        }
+
+        self.records.apply_delta(upserts, deletes);
+
+        if needs_full_recompute {
+            return self.summary_flags_from_records(has_empty_dirs);
+        }
+
+        if !added_paths.is_empty() && !had_portability_issues {
+            if has_intrinsic_portability_issue_for_added(&added_paths, &self.records) {
+                flags |= Self::FLAG_HAS_PORTABILITY_ISSUES;
+                flags &= !Self::MAX_PATH_LEN_MASK;
+            } else {
+                let cur_max = (flags & Self::MAX_PATH_LEN_MASK) >> Self::MAX_PATH_LEN_SHIFT;
+                let added_clamped = u64::try_from(added_max_len.min(Self::MAX_PATH_LEN_SATURATED))
+                    .unwrap_or(Self::MAX_PATH_LEN_SATURATED as u64);
+                let new_max = cur_max.max(added_clamped);
+                flags = (flags & !Self::MAX_PATH_LEN_MASK) | (new_max << Self::MAX_PATH_LEN_SHIFT);
+            }
+        }
+
         flags
     }
 }

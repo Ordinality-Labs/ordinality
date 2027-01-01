@@ -49,6 +49,11 @@ pub use records::{FlatEntries, WcRecords};
 #[cfg(any(test, debug_assertions))]
 pub use staged::staged_sync_hook;
 pub use staged::StagedWcState;
+#[cfg(any(test, debug_assertions))]
+pub use summary::{
+    flat_entries_record_scan_count, reset_flat_entries_record_scan_count,
+    reset_summary_full_scan_count, summary_full_scan_count,
+};
 
 use framing::decode_wc_state_bytes;
 
@@ -389,18 +394,6 @@ impl WcState {
             base_tree_stats: None,
             journal_meta: None,
         }
-    }
-
-    /// Whether `self.records` is synchronized with `tree` and can materialize
-    /// its flattened entries directly without decoding any `Tree` objects.
-    pub fn can_derive_flat_entries(&self, tree: &ObjectId) -> bool {
-        self.base_tree.as_ref() == Some(tree)
-            && !self.has_empty_dirs()
-            && !self.records.values().any(|rec| {
-                rec.state
-                    .entry_ref()
-                    .is_some_and(|(kind, _)| kind == EntryKind::Directory)
-            })
     }
 
     /// Reads `.ord/wc-state` (replaying any active `.ord/wc-state.journal`).
@@ -896,5 +889,7 @@ mod tests_base_tree;
 mod tests_fingerprints;
 #[cfg(test)]
 mod tests_framing;
+#[cfg(test)]
+mod tests_incremental_summary;
 #[cfg(test)]
 mod tests_workspace_journal;
