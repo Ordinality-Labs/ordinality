@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 try:
-    from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary
+    from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary, copy_check_sh, read_check_ps1_text, read_check_sh_text
 except ModuleNotFoundError:
     from harness_helpers import write_stub_binary as _write_stub_binary
 
@@ -37,7 +37,7 @@ class CheckShDebugInfoTest(unittest.TestCase):
         bin_dir.mkdir(parents=True)
         (target_dir / "debug").mkdir(parents=True)
         check_sh_copy = repo / "scripts" / "check.sh"
-        shutil.copy2(CHECK_SH, check_sh_copy)
+        copy_check_sh(CHECK_SH, check_sh_copy)
         check_sh_copy.chmod(0o755)
         (repo / ".config").mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / ".config" / "nextest-archive-bins.txt", repo / ".config" / "nextest-archive-bins.txt")
@@ -212,7 +212,7 @@ class CheckShDebugInfoTest(unittest.TestCase):
         self.assertIn("--worker cannot be combined with other mode flags.", proc_bad.stderr)
 
     def test_check_sh_exports_debug_defaults_before_sourcing_cargo_env(self) -> None:
-        text = CHECK_SH.read_text(encoding="utf-8")
+        text = read_check_sh_text(CHECK_SH)
         dev_idx = text.find("export CARGO_PROFILE_DEV_DEBUG=0")
         test_idx = text.find("export CARGO_PROFILE_TEST_DEBUG=0")
         source_idx = text.find('. "./scripts/cargo-env.sh"')
@@ -231,7 +231,7 @@ class CheckShDebugInfoTest(unittest.TestCase):
         bin_dir.mkdir(parents=True)
         (target_dir / "debug").mkdir(parents=True)
         check_sh_copy = repo / "scripts" / "check.sh"
-        shutil.copy2(CHECK_SH, check_sh_copy)
+        copy_check_sh(CHECK_SH, check_sh_copy)
         check_sh_copy.chmod(0o755)
         (repo / ".config").mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / ".config" / "nextest-archive-bins.txt", repo / ".config" / "nextest-archive-bins.txt")
@@ -295,7 +295,7 @@ class CheckPs1DebugInfoTest(unittest.TestCase):
         self.tmp_root = Path(self.tmp.name)
 
     def test_check_ps1_declares_with_debuginfo_and_scopes_debug_env(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         self.assertIn("[switch]$WithDebugInfo", text)
         self.assertIn("$hadMsvcRustflags = Test-Path Env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS", text)
         self.assertIn("$originalMsvcRustflags = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS", text)

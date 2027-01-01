@@ -33,7 +33,7 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::load_view;
-use crate::json::{self, Json};
+use crate::json;
 use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::prefs::{resolve_diff_context, LayeredPreferences};
@@ -295,60 +295,63 @@ pub(crate) fn list_stashes(_args: &StashListArgs, ctx: &RunContext) -> Result<()
     let damaged_shelves = shelf_scan.damaged;
 
     if ctx.is_json() {
-        let mut items = Vec::with_capacity(stashes.len().saturating_add(legacy_shelves.len()));
+        let mut signed_rows = Vec::with_capacity(stashes.len());
         for (i, entry) in stashes.iter().enumerate() {
             let change = load_change(repo.store(), &entry.revision)?;
             let (name, message) = parse_stash_description(&change.description);
-            let mut fields = vec![
-                ("index", Json::Number(i as u64)),
-                ("name", Json::text(format!("stash@{{{i}}}"))),
-                ("op_id", Json::text(entry.op_id.render())),
-                ("revision", Json::text(entry.revision.render())),
-                ("change_id", Json::text(change.id.render())),
-                ("message", Json::text(escape(message.as_bytes()))),
-                ("time", Json::Number(change.time)),
-                ("legacy", Json::Bool(false)),
-            ];
-            if let Some(custom_name) = name {
-                fields.push(("label", Json::text(escape(custom_name.as_bytes()))));
-            }
-            items.push(Json::Object(fields));
+            signed_rows.push((i, entry, change, name, message));
         }
-        for shelf in &legacy_shelves {
-            items.push(Json::Object(vec![
-                ("name", Json::text(escape(shelf.name.as_bytes()))),
-                ("label", Json::text(escape(shelf.name.as_bytes()))),
-                (
-                    "message",
-                    Json::text(escape(shelf.message.as_deref().unwrap_or("").as_bytes())),
-                ),
-                ("time", Json::Number(shelf.created_at)),
-                ("legacy", Json::Bool(true)),
-            ]));
-        }
-        let mut payload = vec![("stashes", Json::Array(items))];
-        if !damaged_shelves.is_empty() {
-            let damaged_items = damaged_shelves
-                .iter()
-                .map(|entry| {
-                    let mut fields = vec![
-                        (
-                            "path",
-                            Json::text(escape(entry.path.as_os_str().as_encoded_bytes())),
-                        ),
-                        ("file_name", Json::text(escape(entry.file_name.as_bytes()))),
-                        ("error", Json::text(escape(entry.reason.as_bytes()))),
-                    ];
-                    if let Some(ref name) = entry.shelf_name {
-                        fields.push(("name", Json::text(escape(name.as_bytes()))));
+        return json::print_success_stream(ctx, "stash list", |w| {
+            w.object(|o| {
+                o.field_array("stashes", |a| {
+                    for (i, entry, change, name, message) in &signed_rows {
+                        a.object(|item| {
+                            item.field_u64("index", *i as u64);
+                            item.field_str("name", &format!("stash@{{{i}}}"));
+                            item.field_str("op_id", &entry.op_id.render());
+                            item.field_str("revision", &entry.revision.render());
+                            item.field_str("change_id", &change.id.render());
+                            item.field_str("message", &escape(message.as_bytes()));
+                            item.field_u64("time", change.time);
+                            item.field_bool("legacy", false);
+                            if let Some(custom_name) = name {
+                                item.field_str("label", &escape(custom_name.as_bytes()));
+                            }
+                        });
                     }
-                    Json::Object(fields)
-                })
-                .collect();
-            payload.push(("damaged_shelves", Json::Array(damaged_items)));
-        }
-        let body = json::success("stash list", Json::Object(payload));
-        return write_stdout(ctx, &body);
+                    for shelf in &legacy_shelves {
+                        let escaped_name = escape(shelf.name.as_bytes());
+                        a.object(|item| {
+                            item.field_str("name", &escaped_name);
+                            item.field_str("label", &escaped_name);
+                            item.field_str(
+                                "message",
+                                &escape(shelf.message.as_deref().unwrap_or("").as_bytes()),
+                            );
+                            item.field_u64("time", shelf.created_at);
+                            item.field_bool("legacy", true);
+                        });
+                    }
+                });
+                if !damaged_shelves.is_empty() {
+                    o.field_array("damaged_shelves", |a| {
+                        for entry in &damaged_shelves {
+                            a.object(|item| {
+                                item.field_str(
+                                    "path",
+                                    &escape(entry.path.as_os_str().as_encoded_bytes()),
+                                );
+                                item.field_str("file_name", &escape(entry.file_name.as_bytes()));
+                                item.field_str("error", &escape(entry.reason.as_bytes()));
+                                if let Some(ref name) = entry.shelf_name {
+                                    item.field_str("name", &escape(name.as_bytes()));
+                                }
+                            });
+                        }
+                    });
+                }
+            });
+        });
     }
 
     for entry in &damaged_shelves {
@@ -466,18 +469,19 @@ pub(crate) fn drop_stash(args: &StashDropArgs, ctx: &RunContext) -> Result<(), C
         let target =
             resolve_drop_target(&repo, repo.store(), &idx, args.stash.as_deref(), args.force)?;
         if ctx.is_json() {
-            let mut fields = vec![
-                ("label", Json::text(target.display_label())),
-                ("dry_run", Json::Bool(true)),
-                ("dropped", Json::Bool(false)),
-            ];
-            if let Some(name) = target.name() {
-                fields.push(("name", Json::text(escape(name.as_bytes()))));
-            }
-            if matches!(target, DropTarget::CorruptLegacyShelf(_)) {
-                fields.push(("corrupt_legacy", Json::Bool(true)));
-            }
-            return write_stdout(ctx, &json::success("stash drop", Json::Object(fields)));
+            return json::print_success_stream(ctx, "stash drop", |w| {
+                w.object(|o| {
+                    o.field_str("label", &target.display_label());
+                    o.field_bool("dry_run", true);
+                    o.field_bool("dropped", false);
+                    if let Some(name) = target.name() {
+                        o.field_str("name", &escape(name.as_bytes()));
+                    }
+                    if matches!(target, DropTarget::CorruptLegacyShelf(_)) {
+                        o.field_bool("corrupt_legacy", true);
+                    }
+                });
+            });
         }
         return write_stdout(
             ctx,
@@ -529,26 +533,23 @@ pub(crate) fn drop_stash(args: &StashDropArgs, ctx: &RunContext) -> Result<(), C
                 )
                 .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
-                let text = if ctx.is_json() {
-                    let mut fields = vec![
-                        ("label", Json::text(format!("stash@{{{index}}}"))),
-                        ("dry_run", Json::Bool(false)),
-                        ("dropped", Json::Bool(true)),
-                    ];
-                    if let Some(n) = name {
-                        fields.push(("name", Json::text(escape(n.as_bytes()))));
-                    }
-                    json::success("stash drop", Json::Object(fields))
+                let write_res = if ctx.is_json() {
+                    json::print_success_stream(ctx, "stash drop", |w| {
+                        w.object(|o| {
+                            o.field_str("label", &format!("stash@{{{index}}}"));
+                            o.field_bool("dry_run", false);
+                            o.field_bool("dropped", true);
+                            if let Some(n) = &name {
+                                o.field_str("name", &escape(n.as_bytes()));
+                            }
+                        });
+                    })
                 } else {
-                    stash_format::format_drop_signed(
+                    let text = stash_format::format_drop_signed(
                         index,
                         &hex_prefix(entry.revision.digest(), HEX_PREFIX),
                         ctx.presentation().style(),
-                    )
-                };
-                let write_res = if ctx.is_json() {
-                    write_stdout(ctx, &text)
-                } else {
+                    );
                     ctx.print_human(&text)
                 };
                 write_res
@@ -562,25 +563,21 @@ pub(crate) fn drop_stash(args: &StashDropArgs, ctx: &RunContext) -> Result<(), C
             }
             ResolvedStash::Legacy(manifest) => {
                 delete_shelf(&repo, &manifest.name)?;
-                let text = if ctx.is_json() {
-                    json::success(
-                        "stash drop",
-                        Json::Object(vec![
-                            (
-                                "label",
-                                Json::text(format!("shelf {}", escape(manifest.name.as_bytes()))),
-                            ),
-                            ("name", Json::text(escape(manifest.name.as_bytes()))),
-                            ("dry_run", Json::Bool(false)),
-                            ("dropped", Json::Bool(true)),
-                        ]),
-                    )
-                } else {
-                    stash_format::format_drop_legacy(&manifest.name, ctx.presentation().style())
-                };
                 let write_res = if ctx.is_json() {
-                    write_stdout(ctx, &text)
+                    let escaped_name = escape(manifest.name.as_bytes());
+                    json::print_success_stream(ctx, "stash drop", |w| {
+                        w.object(|o| {
+                            o.field_str("label", &format!("shelf {escaped_name}"));
+                            o.field_str("name", &escaped_name);
+                            o.field_bool("dry_run", false);
+                            o.field_bool("dropped", true);
+                        });
+                    })
                 } else {
+                    let text = stash_format::format_drop_legacy(
+                        &manifest.name,
+                        ctx.presentation().style(),
+                    );
                     ctx.print_human(&text)
                 };
                 write_res.and_then(|()| {
@@ -591,26 +588,19 @@ pub(crate) fn drop_stash(args: &StashDropArgs, ctx: &RunContext) -> Result<(), C
         DropTarget::CorruptLegacyShelf(name) => {
             delete_shelf(&repo, &name)?;
             let escaped = escape(name.as_bytes());
-            let text = if ctx.is_json() {
-                json::success(
-                    "stash drop",
-                    Json::Object(vec![
-                        (
-                            "label",
-                            Json::text(format!("corrupt legacy shelf {escaped}")),
-                        ),
-                        ("name", Json::text(escaped)),
-                        ("dry_run", Json::Bool(false)),
-                        ("dropped", Json::Bool(true)),
-                        ("corrupt_legacy", Json::Bool(true)),
-                    ]),
-                )
-            } else {
-                stash_format::format_drop_corrupt_legacy(&name, ctx.presentation().style())
-            };
             let write_res = if ctx.is_json() {
-                write_stdout(ctx, &text)
+                json::print_success_stream(ctx, "stash drop", |w| {
+                    w.object(|o| {
+                        o.field_str("label", &format!("corrupt legacy shelf {escaped}"));
+                        o.field_str("name", &escaped);
+                        o.field_bool("dry_run", false);
+                        o.field_bool("dropped", true);
+                        o.field_bool("corrupt_legacy", true);
+                    });
+                })
             } else {
+                let text =
+                    stash_format::format_drop_corrupt_legacy(&name, ctx.presentation().style());
                 ctx.print_human(&text)
             };
             write_res.and_then(|()| {
@@ -627,16 +617,12 @@ pub(crate) fn clear_stashes(args: &StashClearArgs, ctx: &RunContext) -> Result<(
         let idx = super::open_index_read_only(&repo)?;
         let count = active_stashes(&idx).len();
         if ctx.is_json() {
-            return write_stdout(
-                ctx,
-                &json::success(
-                    "stash clear",
-                    Json::Object(vec![
-                        ("dry_run", Json::Bool(true)),
-                        ("cleared", Json::Number(count as u64)),
-                    ]),
-                ),
-            );
+            return json::print_success_stream(ctx, "stash clear", |w| {
+                w.object(|o| {
+                    o.field_bool("dry_run", true);
+                    o.field_u64("cleared", count as u64);
+                });
+            });
         }
         return write_stdout(
             ctx,
@@ -670,20 +656,15 @@ pub(crate) fn clear_stashes(args: &StashClearArgs, ctx: &RunContext) -> Result<(
 
     let count = stashes.len();
     if count == 0 {
-        let text = if ctx.is_json() {
-            json::success(
-                "stash clear",
-                Json::Object(vec![
-                    ("dry_run", Json::Bool(false)),
-                    ("cleared", Json::Number(0)),
-                ]),
-            )
-        } else {
-            stash_format::format_clear_empty(ctx.presentation().style())
-        };
         let write_res = if ctx.is_json() {
-            write_stdout(ctx, &text)
+            json::print_success_stream(ctx, "stash clear", |w| {
+                w.object(|o| {
+                    o.field_bool("dry_run", false);
+                    o.field_u64("cleared", 0);
+                });
+            })
         } else {
+            let text = stash_format::format_clear_empty(ctx.presentation().style());
             ctx.print_human(&text)
         };
         return write_res.and_then(|()| {
@@ -709,20 +690,15 @@ pub(crate) fn clear_stashes(args: &StashClearArgs, ctx: &RunContext) -> Result<(
         last_op = Some(op);
     }
 
-    let text = if ctx.is_json() {
-        json::success(
-            "stash clear",
-            Json::Object(vec![
-                ("dry_run", Json::Bool(false)),
-                ("cleared", Json::Number(count as u64)),
-            ]),
-        )
-    } else {
-        stash_format::format_clear_done(count, ctx.presentation().style())
-    };
     let write_res = if ctx.is_json() {
-        write_stdout(ctx, &text)
+        json::print_success_stream(ctx, "stash clear", |w| {
+            w.object(|o| {
+                o.field_bool("dry_run", false);
+                o.field_u64("cleared", count as u64);
+            });
+        })
     } else {
+        let text = stash_format::format_clear_done(count, ctx.presentation().style());
         ctx.print_human(&text)
     };
     let res = write_res
@@ -828,7 +804,7 @@ pub(crate) fn show(args: &StashShowArgs, ctx: &RunContext) -> Result<(), CliErro
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{encode_stash_description, parse_stash_description};
 
     #[test]
     fn stash_description_round_trips_named_and_unnamed() {

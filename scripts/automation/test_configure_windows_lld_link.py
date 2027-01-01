@@ -78,7 +78,6 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
         self.assertNotIn("Get-Command lld-link.exe", workflow_text)
         for job_name in (
             "windows_build",
-            "windows_static",
             "windows_e5",
             "windows_pr_core_build",
             "windows_secondary_fault_build",
@@ -98,7 +97,7 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
                 action_call = (
                     "      - name: Configure lld-link\n"
                     "        id: windows_linker\n"
-                    "        if: needs.windows_build.result != 'success'\n"
+                    "        if: needs.windows_build.result != 'success' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true')\n"
                     "        uses: ./actions/configure-windows-lld-link\n"
                     if job_name == "windows_e5"
                     else (
@@ -114,6 +113,18 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
                 self.assertNotEqual(restore_cache_idx, -1)
                 self.assertLess(rust_cache_idx, configure_idx)
                 self.assertLess(configure_idx, restore_cache_idx)
+
+        static_match = re.search(
+            r"^  windows_static:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            workflow_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(static_match, "missing job windows_static in check.yml")
+        assert static_match is not None
+        static_body = static_match.group(1)
+        self.assertNotIn("configure-windows-lld-link", static_body)
+        self.assertNotIn("id: windows_linker", static_body)
+        self.assertNotIn("steps.windows_linker.outputs.rustflags_hash", static_body)
 
         sidecar_match = re.search(
             r"^  windows_sentry_sidecar:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",

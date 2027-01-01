@@ -1,0 +1,306 @@
+/* View-aware quick-command chips and registry-backed inline autocomplete
+ * controller for the ord CLI drawer. Loaded immediately before cli-drawer.js.
+ */
+(function () {
+  'use strict';
+
+  var QUICK_CHIPS_BY_VIEW = {
+    'working-copy': [
+      'ord status',
+      'ord diff',
+      'ord save -p',
+      'ord git sparse list',
+      'ord undo --dry-run',
+      'ord agent list'
+    ],
+    'conflict-resolver': [
+      'ord resolve --show',
+      'ord resolve --take ours --hunk 1',
+      'ord status',
+      'ord agent list',
+      'ord key list',
+      'ord hosted status'
+    ],
+    'action-log': [
+      'ord log --author agent',
+      'ord undo --dry-run',
+      'ord op log --json',
+      'ord status',
+      'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers'
+    ],
+    'offline-proofs': [
+      'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers',
+      'ord status',
+      'ord key list',
+      'ord agent list',
+      'ord hosted status'
+    ],
+    'git-bridge': [
+      'ord git sync',
+      'ord git mapping --json',
+      'ord git push --dry-run origin main',
+      'ord git colocate --json',
+      'ord status'
+    ],
+    'pr-workbench': [
+      'ord pr list',
+      'ord pr view 1786',
+      'ord rehearse pairs --base main --json',
+      'ord status',
+      'ord key list'
+    ],
+    'rehearsal-matrix': [
+      'ord rehearse pairs --base main --json',
+      'ord rehearse plan --base main --json',
+      'ord merge --from-rehearsal .ord/rehearsal-plan.json --wave 1',
+      'ord resolve --show',
+      'ord status'
+    ],
+    'agent-guardrails': [
+      'ord agent list',
+      'ord agent show dc1b867b --stat --json',
+      'ord agent policy --json',
+      'ord undo --dry-run',
+      'ord status'
+    ],
+    'op-diff-evolog': [
+      'ord op log --json',
+      'ord op diff --from op_91f1d0 --to op_91f4c2 --stat',
+      'ord evolog -r @ --stat --json',
+      'ord redo --json',
+      'ord status'
+    ],
+    'key-trust-blame': [
+      'ord key list --json',
+      'ord key trust 8a1e4d90c3f2 --local',
+      'ord blame src/auth/token.rs --json',
+      'ord provenance main..@ --format json',
+      'ord status'
+    ],
+    'hosted-policy-gates': [
+      'ord hosted status --json',
+      'ord hosted preview --json',
+      'ord hosted policy-import policy-release-v4-draft.rec --dry-run --json',
+      'ord key list',
+      'ord status'
+    ]
+  };
+
+  function create(opts) {
+    var getState = opts.getState;
+    var escapeHtml = opts.escapeHtml;
+    var announceStatus = opts.announceStatus;
+    var executeCliCommand = opts.executeCliCommand;
+
+    var acItems = [];
+    var acActiveIdx = -1;
+    var acOpen = false;
+    var acBound = false;
+
+    function setAutocompleteActive(nextIdx) {
+      acActiveIdx = nextIdx;
+      var popover = document.getElementById('cli-autocomplete-popover');
+      var input = document.getElementById('cli-command-input');
+      if (!popover || !input) return;
+      var optsList = popover.querySelectorAll('.cli-autocomplete-item');
+      optsList.forEach(function (opt, idx) {
+        var isSel = idx === acActiveIdx;
+        opt.classList.toggle('is-active', isSel);
+        opt.setAttribute('aria-selected', String(isSel));
+        if (isSel) {
+          input.setAttribute('aria-activedescendant', opt.id);
+        }
+      });
+    }
+
+    function closeAutocomplete() {
+      acOpen = false;
+      acItems = [];
+      acActiveIdx = -1;
+      var popover = document.getElementById('cli-autocomplete-popover');
+      var input = document.getElementById('cli-command-input');
+      if (popover) {
+        popover.classList.add('is-hidden');
+        popover.innerHTML = '';
+      }
+      if (input) {
+        input.setAttribute('aria-expanded', 'false');
+        input.removeAttribute('aria-activedescendant');
+      }
+    }
+
+    function selectAutocompleteItem(item, shouldRun) {
+      var input = document.getElementById('cli-command-input');
+      if (input) {
+        input.value = item.cmd;
+        input.focus();
+      }
+      closeAutocomplete();
+      announceStatus('Selected ' + item.cmd + ' (' + item.label + ').');
+      if (shouldRun) {
+        executeCliCommand(item.cmd);
+      }
+    }
+
+    function ensureAutocompleteElements() {
+      var drawer = document.getElementById('cli-drawer');
+      var form = document.getElementById('cli-command-form');
+      var input = document.getElementById('cli-command-input');
+      if (!drawer || !form || !input) return null;
+
+      var popover = document.getElementById('cli-autocomplete-popover');
+      if (!popover) {
+        popover = document.createElement('div');
+        popover.id = 'cli-autocomplete-popover';
+        popover.className = 'cli-autocomplete-popover is-hidden';
+        popover.setAttribute('role', 'listbox');
+        popover.setAttribute('aria-label', 'Registered ord command suggestions');
+        drawer.insertBefore(popover, form);
+      }
+
+      input.setAttribute('role', 'combobox');
+      input.setAttribute('aria-autocomplete', 'list');
+      input.setAttribute('aria-controls', 'cli-autocomplete-popover');
+      if (!input.hasAttribute('aria-expanded')) {
+        input.setAttribute('aria-expanded', 'false');
+      }
+
+      if (!acBound) {
+        acBound = true;
+        input.addEventListener('input', function () {
+          updateAutocomplete(input.value);
+        });
+        input.addEventListener('keydown', function (e) {
+          if (!acOpen || acItems.length === 0) return;
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            setAutocompleteActive((acActiveIdx + 1) % acItems.length);
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            setAutocompleteActive(acActiveIdx <= 0 ? acItems.length - 1 : acActiveIdx - 1);
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            closeAutocomplete();
+          } else if (e.key === 'Tab') {
+            var tabChoice = acItems[acActiveIdx >= 0 ? acActiveIdx : 0];
+            if (tabChoice) {
+              e.preventDefault();
+              input.value = tabChoice.cmd;
+              closeAutocomplete();
+              announceStatus('Completed ' + tabChoice.cmd + ' (' + tabChoice.label + ').');
+            }
+          } else if (e.key === 'Enter') {
+            var enterChoice = acItems[acActiveIdx >= 0 ? acActiveIdx : 0];
+            if (enterChoice) {
+              e.preventDefault();
+              selectAutocompleteItem(enterChoice, true);
+            }
+          }
+        });
+        popover.addEventListener('mousedown', function (e) {
+          e.preventDefault();
+        });
+        popover.addEventListener('click', function (e) {
+          var btn = e.target && e.target.closest ? e.target.closest('.cli-autocomplete-item') : null;
+          if (!btn) return;
+          var idx = parseInt(btn.getAttribute('data-ac-index'), 10);
+          var chosen = acItems[idx];
+          if (chosen) {
+            selectAutocompleteItem(chosen, true);
+          }
+        });
+        document.addEventListener('click', function (e) {
+          if (!acOpen) return;
+          if (popover.contains(e.target) || input.contains(e.target)) return;
+          closeAutocomplete();
+        });
+      }
+
+      return { popover: popover, input: input };
+    }
+
+    function updateAutocomplete(rawQuery) {
+      var els = ensureAutocompleteElements();
+      if (!els) return;
+      var trimmed = String(rawQuery || '').trim();
+      if (!trimmed) {
+        closeAutocomplete();
+        return;
+      }
+      var state = getState();
+      var activeView = (state && state.activeView) || 'working-copy';
+      var suggestions =
+        window.OrdCommandRouter && typeof window.OrdCommandRouter.getAutocompleteSuggestions === 'function'
+          ? window.OrdCommandRouter.getAutocompleteSuggestions(rawQuery, activeView, 6)
+          : [];
+      if (!suggestions || suggestions.length === 0) {
+        closeAutocomplete();
+        return;
+      }
+      acItems = suggestions;
+      acOpen = true;
+      acActiveIdx = 0;
+      els.popover.innerHTML = suggestions
+        .map(function (item, idx) {
+          var isSel = idx === 0;
+          return (
+            '<button type="button" class="cli-autocomplete-item' +
+            (isSel ? ' is-active' : '') +
+            '" role="option" id="cli-ac-opt-' +
+            idx +
+            '" aria-selected="' +
+            String(isSel) +
+            '" data-ac-index="' +
+            idx +
+            '" data-ac-cmd="' +
+            escapeHtml(item.cmd) +
+            '">' +
+            '<span class="cli-ac-cmd">' +
+            escapeHtml(item.cmd) +
+            '</span>' +
+            '<span class="cli-ac-view">' +
+            escapeHtml(item.label) +
+            '</span>' +
+            '</button>'
+          );
+        })
+        .join('');
+      els.popover.classList.remove('is-hidden');
+      els.input.setAttribute('aria-expanded', 'true');
+      els.input.setAttribute('aria-activedescendant', 'cli-ac-opt-0');
+    }
+
+    function renderQuickChips() {
+      var chipsEl = document.getElementById('cli-quick-chips');
+      if (!chipsEl) return;
+      var state = getState();
+      var activeView = (state && state.activeView) || 'working-copy';
+      var cmds = QUICK_CHIPS_BY_VIEW[activeView] || QUICK_CHIPS_BY_VIEW['working-copy'];
+      var sig = activeView + '|' + cmds.join('|');
+      if (chipsEl.getAttribute('data-view-sig') === sig) return;
+      chipsEl.setAttribute('data-view-sig', sig);
+      chipsEl.innerHTML = cmds
+        .map(function (cmd) {
+          return (
+            '<button type="button" class="cli-chip-btn" data-quick-cmd="' +
+            escapeHtml(cmd) +
+            '">' +
+            escapeHtml(cmd) +
+            '</button>'
+          );
+        })
+        .join('');
+    }
+
+    return {
+      ensureAutocompleteElements: ensureAutocompleteElements,
+      renderQuickChips: renderQuickChips,
+      closeAutocomplete: closeAutocomplete
+    };
+  }
+
+  window.OrdCliDrawerAutocomplete = {
+    create: create
+  };
+})();

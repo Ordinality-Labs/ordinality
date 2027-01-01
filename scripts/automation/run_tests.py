@@ -42,11 +42,7 @@ ISOLATED_TIMING_SUFFIXES = (
     ".test_live_repo_compact_cli_median_latency_under_80ms",
 )
 CARGO_METADATA_MODULES: frozenset[str] = frozenset(
-    {
-        "test_check_ps1",
-        "test_enterprise_license_manifests",
-        "test_githooks_worker",
-    }
+    {"test_check_ps1", "test_enterprise_license_manifests", "test_githooks_worker"}
 )
 MAX_AUTOMATION_MODULES_OUTPUT_LEN = 4096
 
@@ -59,7 +55,6 @@ try:
         PREFIX_PATH_MODULES,
     )
     from scripts.automation.run_tests_batching import (
-        _CARGO_TEST_WEIGHT,
         _DEFAULT_TEST_WEIGHT,
         _MAX_BATCH_CHUNK,
         _MAX_FAST_BATCH_CHUNK,
@@ -81,7 +76,6 @@ except ModuleNotFoundError:
         PREFIX_PATH_MODULES,
     )
     from run_tests_batching import (
-        _CARGO_TEST_WEIGHT,
         _DEFAULT_TEST_WEIGHT,
         _MAX_BATCH_CHUNK,
         _MAX_FAST_BATCH_CHUNK,
@@ -97,6 +91,9 @@ except ModuleNotFoundError:
 
 CI_SCOPE_FIXTURE_MODULES: frozenset[str] = frozenset(
     (*CI_SCOPE_MODULES, "test_ci_scope_push_doctest", "test_ci_scope_sentry_sidecar", "test_windows_secondary_sharding")
+)
+TRACKED_NON_CRATE_SCOPE_MODULES: frozenset[str] = frozenset(
+    {"test_ci_scope", "test_ci_scope_workflow_contracts"}
 )
 
 
@@ -364,11 +361,18 @@ def _needs_ci_scope_fixtures(batches: Sequence[Sequence[str]]) -> bool:
     )
 
 
+def _needs_tracked_non_crate_scopes(batches: Sequence[Sequence[str]]) -> bool:
+    """Return True if any scheduled test ID belongs to a tracked non-crate scope consumer."""
+    return any(
+        _module_name(test_id) in TRACKED_NON_CRATE_SCOPE_MODULES
+        for batch in batches
+        for test_id in batch
+    )
+
+
 def _is_valid_ci_scope_fixtures_dir(path: Path) -> bool:
     try:
-        from scripts.automation.ci_scope_shared_fixtures import (
-            load_shared_ci_scope_fixtures_manifest,
-        )
+        from scripts.automation.ci_scope_shared_fixtures import load_shared_ci_scope_fixtures_manifest
     except ModuleNotFoundError:
         try:
             from ci_scope_shared_fixtures import load_shared_ci_scope_fixtures_manifest
@@ -377,17 +381,22 @@ def _is_valid_ci_scope_fixtures_dir(path: Path) -> bool:
     return load_shared_ci_scope_fixtures_manifest(path) is not None
 
 
-def _precompute_ci_scope_fixtures() -> Path | None:
+def _precompute_ci_scope_fixtures(
+    *,
+    workers: int = 1,
+    include_tracked_non_crate_scopes: bool = True,
+) -> Path | None:
     try:
-        from scripts.automation.ci_scope_shared_fixtures import (
-            precompute_shared_ci_scope_fixtures,
-        )
+        from scripts.automation.ci_scope_shared_fixtures import precompute_shared_ci_scope_fixtures
     except ModuleNotFoundError:
         try:
             from ci_scope_shared_fixtures import precompute_shared_ci_scope_fixtures
         except ModuleNotFoundError:
             return None
-    return precompute_shared_ci_scope_fixtures()
+    return precompute_shared_ci_scope_fixtures(
+        workers=workers,
+        include_tracked_non_crate_scopes=include_tracked_non_crate_scopes,
+    )
 
 
 def _is_readable_nonempty_file(path: Path) -> bool:
@@ -422,31 +431,14 @@ def _precompute_cargo_metadata(repo_root: Path) -> Path | None:
         preinstalled_tc = _resolve_preinstalled_rustup_toolchain()
         if preinstalled_tc:
             env["RUSTUP_TOOLCHAIN"] = preinstalled_tc
-    base_cmd = [
-        real_cargo,
-        "metadata",
-        "--locked",
-        "--format-version",
-        "1",
-        "--all-features",
-    ]
+    base_cmd = [real_cargo, "metadata", "--locked", "--format-version", "1", "--all-features"]
     try:
         proc = subprocess.run(
-            [*base_cmd, "--offline"],
-            cwd=repo_root,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
+            [*base_cmd, "--offline"], cwd=repo_root, env=env, capture_output=True, text=True, check=False
         )
         if proc.returncode != 0:
             proc = subprocess.run(
-                base_cmd,
-                cwd=repo_root,
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
+                base_cmd, cwd=repo_root, env=env, capture_output=True, text=True, check=False
             )
     except OSError:
         return None
@@ -666,7 +658,10 @@ def main(argv: list[str] | None = None) -> int:
         and not has_existing_ci_scope_fixtures
         and _needs_ci_scope_fixtures(batches)
     ):
-        shared_ci_scope_fixtures_dir = _precompute_ci_scope_fixtures()
+        shared_ci_scope_fixtures_dir = _precompute_ci_scope_fixtures(
+            workers=workers,
+            include_tracked_non_crate_scopes=_needs_tracked_non_crate_scopes(batches),
+        )
         if shared_ci_scope_fixtures_dir is not None:
             os.environ[CI_SCOPE_FIXTURES_ENV_VAR] = str(shared_ci_scope_fixtures_dir)
 

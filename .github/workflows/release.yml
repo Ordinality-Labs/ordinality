@@ -285,7 +285,7 @@ jobs:
             "$offline_bin" completions zsh --command-name "$cmd_name" > "stage/ord-offline/completions/_${cmd_name}"
             "$offline_bin" completions fish --command-name "$cmd_name" > "stage/ord-offline/completions/${cmd_name}.fish"
             "$offline_bin" completions powershell --command-name "$cmd_name" > "stage/ord-offline/completions/_${cmd_name}.ps1"
-            "$offline_bin" completions --command-name "$cmd_name" --man-dir stage/ord-offline/share/man/man1
+            cargo run --locked -p pqvcs-cli-assets -- --command-name "$cmd_name" --man-dir stage/ord-offline/share/man/man1
           done
           tar -C stage/ord-offline -czf "dist/ord-offline-${TAG}-${TARGET}.tar.gz" ord LICENSE NOTICE completions share
           cp "$offline_sign_bin" LICENSE NOTICE stage/pqvcs-sign-offline/
@@ -314,6 +314,8 @@ jobs:
               printf '%s\n' "$dyn" >&2
               exit 1
             fi
+          done
+          for bin in "${bins[@]}" "sidecars/ord-tui/target/${TARGET}/release/ord-tui" "sidecars/ord-mcp/target/${TARGET}/release/ord-mcp"; do
             secs="$(readelf -SW "$bin")"
             if grep -Eq '[[:space:]]\.symtab[[:space:]]' <<< "$secs" || grep -Eq '[[:space:]]\.strtab[[:space:]]' <<< "$secs"; then
               echo "::error::Unstripped .symtab/.strtab section present in ${bin}" >&2
@@ -359,7 +361,7 @@ jobs:
             "target/${TARGET}/release-dist/ord" completions zsh --command-name "$cmd_name" > "stage/ord/completions/_${cmd_name}"
             "target/${TARGET}/release-dist/ord" completions fish --command-name "$cmd_name" > "stage/ord/completions/${cmd_name}.fish"
             "target/${TARGET}/release-dist/ord" completions powershell --command-name "$cmd_name" > "stage/ord/completions/_${cmd_name}.ps1"
-            "target/${TARGET}/release-dist/ord" completions --command-name "$cmd_name" --man-dir stage/ord/share/man/man1
+            cargo run --locked -p pqvcs-cli-assets -- --command-name "$cmd_name" --man-dir stage/ord/share/man/man1
           done
           tar -C stage/ord -czf "dist/ord-${TAG}-${TARGET}.tar.gz" ord LICENSE NOTICE completions share
 
@@ -401,8 +403,8 @@ jobs:
               if ($LASTEXITCODE -ne 0) { throw "ord completions $($spec.Shell) for $cmdName failed" }
               [IO.File]::WriteAllText((Join-Path (Resolve-Path stage/ord/completions) $spec.File), "$out`n", $utf8NoBom)
             }
-            & $ordBin completions --command-name $cmdName --man-dir stage/ord/share/man/man1
-            if ($LASTEXITCODE -ne 0) { throw "ord completions --man-dir for $cmdName failed" }
+            & cargo run --locked -p pqvcs-cli-assets -- --command-name $cmdName --man-dir stage/ord/share/man/man1
+            if ($LASTEXITCODE -ne 0) { throw "pqvcs-cli-assets generation for $cmdName failed" }
           }
           Compress-Archive -Path stage/ord/ord.exe, stage/ord/LICENSE, stage/ord/NOTICE, stage/ord/completions, stage/ord/share -DestinationPath "dist/ord-$($env:TAG)-$($env:TARGET).zip" -Force
 
@@ -580,8 +582,8 @@ jobs:
               if ($LASTEXITCODE -ne 0) { throw "ord.exe completions $($spec.Shell) for $cmdName failed" }
               [IO.File]::WriteAllText((Join-Path (Resolve-Path dist-windows-assets/ord/completions) $spec.File), "$out`n", $utf8NoBom)
             }
-            & .\dist-windows\ord.exe completions --command-name $cmdName --man-dir dist-windows-assets/ord/share/man/man1
-            if ($LASTEXITCODE -ne 0) { throw "ord.exe completions --man-dir for $cmdName failed" }
+            & cargo run --locked -p pqvcs-cli-assets -- --command-name $cmdName --man-dir dist-windows-assets/ord/share/man/man1
+            if ($LASTEXITCODE -ne 0) { throw "pqvcs-cli-assets generation for $cmdName failed" }
           }
           & cargo run --locked -p pqvcs-sign-assets -- --completions-dir dist-windows-assets/pqvcs-sign/completions --man-dir dist-windows-assets/pqvcs-sign/share/man/man1
           if ($LASTEXITCODE -ne 0) { throw 'pqvcs-sign-assets generation failed' }
@@ -1061,7 +1063,7 @@ jobs:
         run: |
           set -euo pipefail
           cd editors/vscode
-          npm ci
+          npm ci --ignore-scripts
       - name: Publish to VS Code Marketplace
         shell: bash
         env:
@@ -1089,4 +1091,8 @@ jobs:
             echo "::notice::OVSX_PAT is not configured; skipping Open VSX publish for ${TAG}."
             exit 0
           fi
-          npx --yes ovsx@0.10.10 publish "dist-vscode/ordinality-vscode-${TAG}.vsix" --pat "${OVSX_PAT}"
+          vsix="${GITHUB_WORKSPACE}/dist-vscode/ordinality-vscode-${TAG}.vsix"
+          (
+            cd editors/vscode
+            npx --no-install ovsx publish "${vsix}" --pat "${OVSX_PAT}"
+          )

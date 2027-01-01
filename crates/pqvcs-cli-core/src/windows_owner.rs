@@ -12,7 +12,7 @@
 
 #![allow(unsafe_code)]
 
-use std::ffi::{c_void, CStr};
+use std::ffi::c_void;
 use std::fs::File;
 use std::io;
 use std::mem::{size_of, size_of_val, transmute};
@@ -24,12 +24,13 @@ use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+use pqvcs_platform_signers::win_dll::{load_system32_dll, resolve_raw_proc};
+use windows_sys::core::BOOL;
 #[cfg(test)]
 use windows_sys::core::PCWSTR;
-use windows_sys::core::{BOOL, PCSTR};
 use windows_sys::Win32::Foundation::{
     CloseHandle, LocalFree, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_PATH_NOT_FOUND,
-    ERROR_SUCCESS, FARPROC, HANDLE, HLOCAL, HMODULE, WIN32_ERROR,
+    ERROR_SUCCESS, HANDLE, HLOCAL, WIN32_ERROR,
 };
 use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SE_OBJECT_TYPE};
 use windows_sys::Win32::Security::{
@@ -43,14 +44,6 @@ use windows_sys::Win32::Storage::FileSystem::{
     INVALID_FILE_ATTRIBUTES,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
-
-const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn LoadLibraryExW(lp_lib_file_name: *const u16, h_file: HANDLE, dw_flags: u32) -> HMODULE;
-    fn GetProcAddress(h_module: HMODULE, lp_proc_name: PCSTR) -> FARPROC;
-}
 
 type OpenProcessTokenFn = unsafe extern "system" fn(HANDLE, TOKEN_ACCESS_MASK, *mut HANDLE) -> BOOL;
 type DuplicateTokenFn =
@@ -114,53 +107,10 @@ struct Advapi32Api {
 static ADVAPI32_API: OnceLock<Advapi32Api> = OnceLock::new();
 static ADVAPI32_API_INIT: Mutex<()> = Mutex::new(());
 
-/// UTF-16 NUL-terminated `"advapi32.dll"` for `LoadLibraryExW`.
-const ADVAPI32_DLL_WIDE: &[u16] = &[
-    b'a' as u16,
-    b'd' as u16,
-    b'v' as u16,
-    b'a' as u16,
-    b'p' as u16,
-    b'i' as u16,
-    b'3' as u16,
-    b'2' as u16,
-    b'.' as u16,
-    b'd' as u16,
-    b'l' as u16,
-    b'l' as u16,
-    0,
-];
-
-/// Resolves a single exported symbol from `module` via `GetProcAddress`.
-///
-/// # Safety
-/// `module` must be a valid, loaded `HMODULE` that remains loaded for the
-/// lifetime of the returned function pointer.
-unsafe fn resolve_raw_proc(
-    module: HMODULE,
-    name: &'static CStr,
-) -> io::Result<unsafe extern "system" fn() -> isize> {
-    // SAFETY: Caller guarantees `module` is valid and `name` is NUL-terminated.
-    let Some(proc_addr) = (unsafe { GetProcAddress(module, name.as_ptr().cast::<u8>() as PCSTR) })
-    else {
-        return Err(io::Error::last_os_error());
-    };
-    Ok(proc_addr)
-}
-
 fn load_advapi32_api() -> io::Result<Advapi32Api> {
-    // SAFETY: `ADVAPI32_DLL_WIDE` is a NUL-terminated UTF-16 string and
-    // `LOAD_LIBRARY_SEARCH_SYSTEM32` restricts resolution to System32.
-    let module = unsafe {
-        LoadLibraryExW(
-            ADVAPI32_DLL_WIDE.as_ptr(),
-            ptr::null_mut(),
-            LOAD_LIBRARY_SEARCH_SYSTEM32,
-        )
-    };
-    if module.is_null() {
-        return Err(io::Error::last_os_error());
-    }
+    // SAFETY: `windows_sys::w!("advapi32.dll")` is a NUL-terminated UTF-16
+    // string naming a System32 DLL.
+    let module = unsafe { load_system32_dll(windows_sys::w!("advapi32.dll")) }?;
     macro_rules! resolve {
         ($name:literal, $ty:ty) => {{
             let raw = resolve_raw_proc(module, $name)?;

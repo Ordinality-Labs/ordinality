@@ -6,14 +6,12 @@
 use std::fs;
 use std::path::PathBuf;
 
-use clap::builder::TypedValueParser as _;
-use clap::{Args, Subcommand, ValueEnum};
-
 use super::pr::{resolve_target_releasing_lock, ForgeOverrideArgs, PrViewArgs};
 use super::RunContext;
 use crate::error::CliError;
 use crate::forge::remote::ForgeOverrides;
 use crate::forge::{list_change_requests, ForgeKind, ForgeTarget};
+use crate::json;
 use crate::rehearse::capped::DEFAULT_CAP_BYTES;
 use crate::rehearse::github::{self, PullRequest};
 use crate::rehearse::groups::{DEFAULT_GROUP_SIZE, DEFAULT_MAX_GROUPS};
@@ -30,7 +28,7 @@ use crate::repo::LockMode;
 use pqvcs_cli_runtime::term::ProgressReporter;
 
 /// Subcommands of `ord rehearse`.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub enum RehearseCommand {
     /// List integration candidates and their availability. Writes nothing.
     Inventory(InventoryArgs),
@@ -43,60 +41,45 @@ pub enum RehearseCommand {
     /// Emit a digest-bound, advice-only repair package for one conflicted
     /// candidate (`pqvcs/repair-package/v1` JSON or plain text).
     Package(PackageArgs),
-    /// Inspect one pull request or merge request's metadata and diff via `gh`/`glab` (read-only).
-    #[command(hide = true)]
+    /// Inspect one pull request or merge request's metadata and diff via `gh`, `glab`, `tea`, or `az` (read-only).
     Pr(PrArgs),
 }
 
 /// Arguments of `ord rehearse pr`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PrArgs {
     /// Pull request or merge request number.
-    #[arg(value_name = "NUMBER")]
     pub number: u64,
     /// GitHub repository (`OWNER/REPO`). Optional: inferred from the colocated Git remote when omitted.
-    #[arg(long, value_name = "OWNER/REPO")]
     pub github: Option<String>,
-    /// Optional overrides for self-hosted GitHub Enterprise or GitLab remotes.
-    #[command(flatten)]
+    /// Optional overrides for GitHub, GitLab, Gitea, Forgejo, Azure DevOps, or self-hosted remotes.
     pub overrides: ForgeOverrideArgs,
     /// Show only pull request metadata without fetching the unified diff.
-    #[arg(long)]
     pub no_diff: bool,
 }
 
 /// Arguments of `ord rehearse inventory`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct InventoryArgs {
     /// Add a revision or Git commit to the listing. May be repeated.
-    #[arg(long = "candidate", value_name = "REV")]
     pub candidates: Vec<String>,
     /// Also list open pull requests of OWNER/REPO through `gh`. This is an
     /// opt-in read-only network call; it fetches nothing.
-    #[arg(long, value_name = "OWNER/REPO")]
     pub github: Option<String>,
     /// Also list open pull/merge requests from the auto-detected Git remote
-    /// forge (`gh` or `glab`, read-only; fetches nothing).
-    #[arg(long)]
+    /// forge (`gh`, `glab`, `tea`, or `az` for GitHub, GitLab, Gitea, Forgejo,
+    /// or Azure DevOps; read-only, fetches nothing).
     pub forge: bool,
     /// Override the Git remote used with `--forge`.
-    #[arg(long, value_name = "REMOTE", requires = "forge")]
     pub remote: Option<String>,
     /// Override the forge repository used with `--forge`.
-    #[arg(long, value_name = "REPO", requires = "forge")]
     pub repo: Option<String>,
     /// List at most this many candidates (default 256, maximum 1024).
-    #[arg(
-        long,
-        value_name = "N",
-        default_value_t = DEFAULT_LIMIT,
-        value_parser = clap::value_parser!(u16).range(1..=1024).map(usize::from)
-    )]
     pub limit: usize,
 }
 
 /// Output format for `ord rehearse pairs`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PairsFormat {
     /// Human-readable summary and non-disjoint pair details.
     #[default]
@@ -112,7 +95,7 @@ pub enum PairsFormat {
 }
 
 /// Output format for `ord rehearse plan`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum PlanFormat {
     /// Human-readable summary, group simulations, and verified waves.
     #[default]
@@ -122,191 +105,93 @@ pub(crate) enum PlanFormat {
 }
 
 /// Arguments of `ord rehearse pairs`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PairsArgs {
     /// Add a revision or Git commit to the candidates. May be repeated.
-    #[arg(long = "candidate", value_name = "REV")]
     pub candidates: Vec<String>,
     /// Also rehearse open pull requests of OWNER/REPO listed through `gh`.
     /// Fetches nothing: a head that is not local is reported unavailable.
-    #[arg(long, value_name = "OWNER/REPO")]
     pub github: Option<String>,
     /// Also rehearse open pull/merge requests from the auto-detected Git remote forge (read-only).
-    #[arg(long)]
     pub forge: bool,
     /// Override the Git remote used with `--forge`.
-    #[arg(long, value_name = "REMOTE", requires = "forge")]
     pub remote: Option<String>,
     /// Override the forge repository used with `--forge`.
-    #[arg(long, value_name = "REPO", requires = "forge")]
     pub repo: Option<String>,
     /// Rehearse at most this many candidates (default 256, maximum 1024).
-    #[arg(
-        long,
-        value_name = "N",
-        default_value_t = DEFAULT_LIMIT,
-        value_parser = clap::value_parser!(u16).range(1..=1024).map(usize::from)
-    )]
     pub limit: usize,
     /// The base every candidate is integrated onto: an ord revision or a Git
     /// commit. Default: the one base all available candidates declare.
-    #[arg(long, value_name = "REV")]
     pub base: Option<String>,
     /// Stop with an incomplete result after this many MiB of new objects.
-    #[arg(long, value_name = "MIB", default_value_t = DEFAULT_CAP_BYTES >> 20, value_parser = clap::value_parser!(u32).range(1..=65536).map(u64::from))]
     pub overlay_cap_mib: u64,
     /// Output format (`text`, `matrix`, `dot`, `mermaid`, or `html`).
-    #[arg(
-        long = "format",
-        value_enum,
-        default_value_t = PairsFormat::Text,
-        conflicts_with = "json"
-    )]
     pub format: PairsFormat,
 }
 
 /// Arguments of `ord rehearse plan`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PlanArgs {
     /// Add a revision or Git commit to the candidates. May be repeated.
-    #[arg(long = "candidate", value_name = "REV")]
     pub candidates: Vec<String>,
     /// Also rehearse open pull requests of OWNER/REPO listed through `gh`.
     /// Fetches nothing: a head that is not local is reported unavailable.
-    #[arg(long, value_name = "OWNER/REPO")]
     pub github: Option<String>,
     /// Also rehearse open pull/merge requests from the auto-detected Git remote forge (read-only).
-    #[arg(long)]
     pub forge: bool,
     /// Override the Git remote used with `--forge`.
-    #[arg(long, value_name = "REMOTE", requires = "forge")]
     pub remote: Option<String>,
     /// Override the forge repository used with `--forge`.
-    #[arg(long, value_name = "REPO", requires = "forge")]
     pub repo: Option<String>,
     /// Rehearse at most this many candidates (default 256, maximum 1024).
-    #[arg(
-        long,
-        value_name = "N",
-        default_value_t = DEFAULT_LIMIT,
-        value_parser = clap::value_parser!(u16).range(1..=1024).map(usize::from)
-    )]
     pub limit: usize,
     /// The base every candidate is integrated onto: an ord revision or a Git
     /// commit. Default: the one base all available candidates declare.
-    #[arg(long, value_name = "REV")]
     pub base: Option<String>,
     /// Stop with an incomplete result after this many MiB of new objects.
-    #[arg(
-        long,
-        value_name = "MIB",
-        default_value_t = DEFAULT_CAP_BYTES >> 20,
-        value_parser = clap::value_parser!(u32).range(1..=65536).map(u64::from)
-    )]
     pub overlay_cap_mib: u64,
     /// Maximum group size for aggregate order simulation (default 3, maximum 8).
-    #[arg(
-        long,
-        value_name = "N",
-        default_value_t = DEFAULT_GROUP_SIZE,
-        value_parser = clap::value_parser!(u8).range(3..=8).map(usize::from)
-    )]
     pub group_size: usize,
     /// Number of deterministic merge orders per group (default: each candidate last once).
-    #[arg(
-        long,
-        value_name = "N",
-        value_parser = clap::value_parser!(u8).range(1..=64).map(usize::from)
-    )]
     pub orders: Option<usize>,
     /// Stop with an incomplete result after simulating this many groups (default 512).
-    #[arg(
-        long,
-        value_name = "N",
-        default_value_t = DEFAULT_MAX_GROUPS,
-        value_parser = clap::value_parser!(u16).range(1..=10000).map(usize::from)
-    )]
     pub max_groups: usize,
     /// Output format (`text` or `html`).
-    #[arg(
-        long = "format",
-        value_enum,
-        default_value_t = PlanFormat::Text,
-        conflicts_with = "json"
-    )]
     pub(crate) format: PlanFormat,
 }
 
 /// Arguments of `ord rehearse package`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PackageArgs {
     /// Conflicted candidate to emit a repair package for (`source:name`, `name`,
     /// short branch name, or pinned head).
-    #[arg(long, value_name = "CANDIDATE")]
     pub candidate: String,
     /// Reuse a previously saved `ord rehearse plan --json` or `pairs --json` file
     /// after re-verifying every pinned base, head, and tree digest locally.
-    #[arg(long, value_name = "PATH")]
     pub from_rehearsal: Option<PathBuf>,
     /// Check command to include in the repair package (may be repeated; never inferred).
-    #[arg(long = "check", value_name = "CMD")]
     pub checks: Vec<String>,
     /// Write the package to PATH instead of standard output.
-    #[arg(long, value_name = "PATH")]
     pub output: Option<PathBuf>,
     /// The base every candidate is integrated onto (used when `--from-rehearsal` is absent).
-    #[arg(long, value_name = "REV")]
     pub base: Option<String>,
     /// Also rehearse open pull requests of OWNER/REPO (used when `--from-rehearsal` is absent).
-    #[arg(long, value_name = "OWNER/REPO")]
     pub github: Option<String>,
     /// Also rehearse open pull/merge requests from the auto-detected Git remote forge (read-only).
-    #[arg(long)]
     pub forge: bool,
     /// Override the Git remote used with `--forge`.
-    #[arg(long, value_name = "REMOTE", requires = "forge")]
     pub remote: Option<String>,
     /// Override the forge repository used with `--forge`.
-    #[arg(long, value_name = "REPO", requires = "forge")]
     pub repo: Option<String>,
     /// Rehearse at most this many candidates (default 256, maximum 1024).
-    #[arg(
-        long,
-        value_name = "N",
-        default_value_t = DEFAULT_LIMIT,
-        value_parser = clap::value_parser!(u16).range(1..=1024).map(usize::from)
-    )]
     pub limit: usize,
     /// Stop with an incomplete result after this many MiB of new objects.
-    #[arg(
-        long,
-        value_name = "MIB",
-        default_value_t = DEFAULT_CAP_BYTES >> 20,
-        value_parser = clap::value_parser!(u32).range(1..=65536).map(u64::from)
-    )]
     pub overlay_cap_mib: u64,
     /// Maximum group size for aggregate order simulation (default 3, maximum 8).
-    #[arg(
-        long,
-        value_name = "N",
-        default_value_t = DEFAULT_GROUP_SIZE,
-        value_parser = clap::value_parser!(u8).range(3..=8).map(usize::from)
-    )]
     pub group_size: usize,
     /// Number of deterministic merge orders per group (default: each candidate last once).
-    #[arg(
-        long,
-        value_name = "N",
-        value_parser = clap::value_parser!(u8).range(1..=64).map(usize::from)
-    )]
     pub orders: Option<usize>,
     /// Stop with an incomplete result after simulating this many groups (default 512).
-    #[arg(
-        long,
-        value_name = "N",
-        default_value_t = DEFAULT_MAX_GROUPS,
-        value_parser = clap::value_parser!(u16).range(1..=10000).map(usize::from)
-    )]
     pub max_groups: usize,
 }
 
@@ -531,7 +416,9 @@ fn plan(args: &PlanArgs, ctx: &RunContext) -> Result<(), CliError> {
     let result = plan::rehearse(&repo, &request)?;
     progress.finish();
     if ctx.is_json() {
-        ctx.print_stdout(&plan_render::json(&result))?;
+        json::print_success_stream(ctx, "rehearse plan", |w| {
+            plan_render::write_json(w, &result);
+        })?;
     } else {
         match args.format {
             PlanFormat::Text => ctx.print_human(&plan_render::text(&result))?,
@@ -607,10 +494,14 @@ fn package(args: &PackageArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         None => {
             if ctx.is_json() {
-                ctx.print_stdout(&package_render::json(&pkg))
+                json::print_success_stream(ctx, "rehearse package", |w| {
+                    package_render::write_json(w, &pkg);
+                })
             } else {
                 ctx.print_human(&package_render::text(&pkg))
             }
         }
     }
 }
+
+mod cli_args;

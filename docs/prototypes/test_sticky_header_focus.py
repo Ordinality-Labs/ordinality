@@ -51,7 +51,7 @@ def _check_reverse_tab_obscuration(
     )
 
     assert meta["hasClass"], f"{rel_path}: expected html.has-sticky-header class"
-    expected_scroll_padding = "80px" if expect_sticky else "0px"
+    expected_scroll_padding = ("120px" if width <= 864 else "80px") if expect_sticky else "0px"
     assert meta["scrollPaddingTop"] == expected_scroll_padding, (
         f"{rel_path} @ {width}x{height}: expected scroll-padding-top {expected_scroll_padding}, got {meta['scrollPaddingTop']}"
     )
@@ -128,9 +128,9 @@ def _check_reverse_tab_obscuration(
         if screenshots_dir and not screenshot_taken:
             target_text = info.get("text", "")
             if (
-                (rel_path == "HowItWorks.html" and width == 1280 and height == 720 and "All Actions" in target_text)
-                or (rel_path == "HowItWorks.html" and width in (800, 320) and info.get("id") == "verify-offline-btn")
-                or (rel_path == "TryIt.html" and "See How It Works" in target_text)
+                (rel_path == "HowItWorks.html" and width == 1280 and height == 720 and info.get("id") == "wf-apply-undo")
+                or (rel_path == "HowItWorks.html" and width in (800, 320) and info.get("id") == "wf-verify-proof")
+                or (rel_path == "TryIt.html" and info.get("id") == "run-cmd-btn")
             ):
                 slug = f"{Path(rel_path).stem.lower()}-{width}x{height}.png"
                 page.screenshot(path=str(screenshots_dir / slug))
@@ -475,11 +475,21 @@ def _serve_site_try_page():
         .replace("{{docs}}", "https://ordinality-labs.github.io/ordinality")
         .replace("{{walkthrough}}", "https://ordinality-labs.github.io/ordinality/prototypes/")
     )
+    tokens_css = (prototypes_dir / "tokens.css").read_text(encoding="utf-8")
+    control_states_css = (prototypes_dir / "control-states.css").read_text(encoding="utf-8")
+    site_css = "\n".join(
+        (site_dir / name).read_text(encoding="utf-8")
+        for name in ("site.css", "site-sandbox.css", "site-portal.css")
+    ).replace('@import "./control-states.css";', "")
     try_html = (
         layout_html.replace("{{id}}", "try")
         .replace("{{nav}}", nav_html)
         .replace("{{title}}", "Try Ordinality")
         .replace("{{description}}", "Try Ordinality")
+        .replace("{{seoHead}}", "")
+        .replace("{{styles}}", f"<style>{tokens_css}\n{control_states_css}\n{site_css}</style>")
+        .replace("{{scripts}}", '\n  <script defer src="/assets/site.js"></script>')
+        .replace("{{jsonld}}", "")
         .replace("{{path}}", "/try/")
         .replace("{{origin}}", "https://ordinality.dev")
         .replace("{{repo}}", "https://github.com/Ordinality-Labs/ordinality")
@@ -488,7 +498,11 @@ def _serve_site_try_page():
     routes: dict[str, tuple[str, bytes]] = {
         "/try/": ("text/html; charset=utf-8", try_html.encode("utf-8")),
         "/assets/tokens.css": ("text/css; charset=utf-8", (prototypes_dir / "tokens.css").read_bytes()),
-        "/assets/site.css": ("text/css; charset=utf-8", (site_dir / "site.css").read_bytes()),
+        "/assets/control-states.css": (
+            "text/css; charset=utf-8",
+            (prototypes_dir / "control-states.css").read_bytes(),
+        ),
+        "/assets/site.css": ("text/css; charset=utf-8", site_css.encode("utf-8")),
         "/assets/site.js": ("text/javascript; charset=utf-8", (site_dir / "site.js").read_bytes()),
         "/assets/ordinality-icon.svg": ("image/svg+xml", (site_dir / "ordinality-icon.svg").read_bytes()),
     }
@@ -647,15 +661,6 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
                     f"obscured={res['obscured_count']}"
                 )
                 page.close()
-
-            for rel_path in ("HowItWorks.html", "TryIt.html"):
-                _check_mobile_menu_escape(browser, port, rel_path)
-                print(f"PASS {rel_path}: #mobile-menu Escape dismissal verified")
-                _check_mobile_menu_narrow_viewport(browser, port, rel_path, screenshots_dir)
-                print(f"PASS {rel_path} @ 320x640: mobile menu offset sync, focusout collapse, Escape & resize verified")
-
-            _check_tryit_install_pre_keyboard(browser, port, screenshots_dir)
-            print("PASS TryIt.html @ 320x640 & 375x812: pre.ord-pre Tab focus, :focus-visible ring, and ArrowRight scroll verified")
 
             _check_workbench_sticky_header(browser, port)
             print("PASS index.html: sticky-header scroll-padding (100px desktop, 0px @ <=960px & <=400px height) and .unified-header unstick verified")

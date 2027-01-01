@@ -6,7 +6,6 @@ mod manage;
 use std::collections::{hash_map::Entry, HashMap};
 use std::fmt::Write as _;
 
-use clap::{Args, Subcommand};
 use pqvcs_cli_git::git::remotes::{
     has_configured_branch_upstream, observe_all_upstreams, set_and_record_branch_upstream,
     BranchUpstream,
@@ -29,22 +28,21 @@ use crate::error::CliError;
 use crate::git::refs::valid_ref_name;
 use crate::head::{self, LocalHead};
 use crate::helpers::load_view;
-use crate::json::{self, Json};
+use crate::json;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::term::{format_timestamp, shortest_unique_prefixes, Style, MIN_UNIQUE_PREFIX};
 
 /// Top-level arguments of `ord branch` (and `ord bookmark`).
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BranchArgs {
     /// Branch subcommand (defaults to `list` when omitted).
-    #[command(subcommand)]
     pub subcommand: Option<BranchCommand>,
 }
 
 /// Subcommands of `ord branch`.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub enum BranchCommand {
     /// List local branches in the current view.
     List(BranchListArgs),
@@ -63,55 +61,47 @@ pub enum BranchCommand {
 }
 
 /// Arguments of `ord branch list`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct BranchListArgs {
     /// Show upstream tracking branch, ahead/behind counts, and `[gone]` status.
-    #[arg(short = 'v', long)]
     pub verbose: bool,
 }
 
 /// Arguments of `ord branch create`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BranchCreateArgs {
     /// Branch name (must be a valid Git branch ref name).
     pub name: String,
     /// Target revision (defaults to `@-`).
-    #[arg(short = 'r', long = "revision", value_name = "REV")]
     pub revision: Option<String>,
     /// Configure upstream tracking for the new branch (e.g. `origin/main`).
-    #[arg(long, value_name = "UPSTREAM")]
     pub track: Option<String>,
 }
 
 /// Arguments of `ord branch set`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BranchSetArgs {
     /// Branch name (must be a valid Git branch ref name).
     pub name: String,
     /// Target revision (defaults to `@-`).
-    #[arg(short = 'r', long = "revision", value_name = "REV")]
     pub revision: Option<String>,
     /// Move an existing branch with the same name.
-    #[arg(short = 'f', long)]
     pub force: bool,
 }
 
 /// Arguments of `ord branch rename`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BranchRenameArgs {
     /// Existing branch name to rename (omit to rename the currently active branch), or new branch name when only one argument is given.
-    #[arg(value_name = "OLD_OR_NEW")]
     pub first: String,
     /// New branch name (when renaming a named branch).
-    #[arg(value_name = "NEW")]
     pub second: Option<String>,
     /// Overwrite an existing target branch or rename a branch checked out in another workspace.
-    #[arg(short = 'f', long)]
     pub force: bool,
 }
 
 /// Arguments of `ord branch track`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BranchTrackArgs {
     /// Upstream ref to track (e.g. `origin/main` or `refs/remotes/origin/main`).
     pub upstream: String,
@@ -120,19 +110,18 @@ pub struct BranchTrackArgs {
 }
 
 /// Arguments of `ord branch untrack`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BranchUntrackArgs {
     /// Local branch whose upstream tracking to clear (defaults to the currently active branch).
     pub branch: Option<String>,
 }
 
 /// Arguments of `ord branch delete`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BranchDeleteArgs {
     /// Name of the branch to delete.
     pub name: String,
     /// Allow deleting the currently active branch (detaches local HEAD).
-    #[arg(short = 'f', long)]
     pub force: bool,
 }
 
@@ -522,49 +511,6 @@ fn set_branch(
     let name_bytes = name.as_bytes();
     let created = previous.is_none();
     let tracked_display = resolved_track.as_ref().map(|(_, up)| up.display.as_str());
-    let output = if ctx.is_json() {
-        let mut fields = vec![
-            ("name", Json::text(escape(name_bytes))),
-            ("revision", Json::text(format_object_id(&target))),
-            ("change_id", Json::text(target_change.id.render())),
-            ("created", Json::Bool(created)),
-            (
-                "previous_revision",
-                previous
-                    .as_ref()
-                    .map_or(Json::Null, |id| Json::text(format_object_id(id))),
-            ),
-            ("op_id", Json::text(format_object_id(&op))),
-        ];
-        if let Some(up) = tracked_display {
-            fields.push(("upstream", Json::text(up)));
-        }
-        json::success(json_cmd, Json::Object(fields))
-    } else {
-        let style = ctx.presentation().style();
-        let verb = if created { "created" } else { "moved" };
-        let change_id = target_change.id.render();
-        let rev_hex = hex::encode(target.digest());
-        let suffix = match tracked_display {
-            Some(up) => format!(", tracking {up}"),
-            None => String::new(),
-        };
-        format!(
-            "{} branch {} -> {} {}{suffix}\n",
-            style.ok(verb),
-            style.branch_badge(&escape(name_bytes)),
-            style.format_unique_prefix(
-                prefix(&change_id, CHANGE_PREFIX),
-                MIN_UNIQUE_PREFIX,
-                Style::change_id_unique,
-            ),
-            style.format_unique_prefix(
-                prefix(&rev_hex, HEX_PREFIX),
-                MIN_UNIQUE_PREFIX,
-                Style::revision_id_unique,
-            ),
-        )
-    };
 
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
         .and_then(|()| {
@@ -572,8 +518,44 @@ fn set_branch(
                 set_and_record_branch_upstream(&repo, &op, git, name, resolved)?;
             }
             if ctx.is_json() {
-                write_stdout(ctx, &output)
+                let prev_str = previous.as_ref().map(format_object_id);
+                json::print_success_stream(ctx, json_cmd, |w| {
+                    w.object(|o| {
+                        o.field_str("name", &escape(name_bytes));
+                        o.field_str("revision", &format_object_id(&target));
+                        o.field_str("change_id", &target_change.id.render());
+                        o.field_bool("created", created);
+                        o.field_opt_str("previous_revision", prev_str.as_deref());
+                        o.field_str("op_id", &format_object_id(&op));
+                        if let Some(up) = tracked_display {
+                            o.field_str("upstream", up);
+                        }
+                    });
+                })
             } else {
+                let style = ctx.presentation().style();
+                let verb = if created { "created" } else { "moved" };
+                let change_id = target_change.id.render();
+                let rev_hex = hex::encode(target.digest());
+                let suffix = match tracked_display {
+                    Some(up) => format!(", tracking {up}"),
+                    None => String::new(),
+                };
+                let output = format!(
+                    "{} branch {} -> {} {}{suffix}\n",
+                    style.ok(verb),
+                    style.branch_badge(&escape(name_bytes)),
+                    style.format_unique_prefix(
+                        prefix(&change_id, CHANGE_PREFIX),
+                        MIN_UNIQUE_PREFIX,
+                        Style::change_id_unique,
+                    ),
+                    style.format_unique_prefix(
+                        prefix(&rev_hex, HEX_PREFIX),
+                        MIN_UNIQUE_PREFIX,
+                        Style::revision_id_unique,
+                    ),
+                );
                 ctx.print_human(&output)
             }
         })
@@ -642,41 +624,36 @@ fn delete(args: &BranchDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
             Some(LocalHead::Attached(current)) if current.as_slice() == name_bytes
         );
 
-    let output = if ctx.is_json() {
-        json::success(
-            "branch delete",
-            Json::Object(vec![
-                ("name", Json::text(escape(name_bytes))),
-                ("previous_revision", Json::text(format_object_id(&previous))),
-                ("detached_head", Json::Bool(detached_head)),
-                ("op_id", Json::text(format_object_id(&op))),
-            ]),
-        )
-    } else if detached_head {
-        let style = ctx.presentation().style();
-        format!(
-            "{} branch {} ({})\n",
-            style.ok("deleted"),
-            style.branch_badge(&escape(name_bytes)),
-            style.warning("HEAD is now detached"),
-        )
-    } else {
-        let style = ctx.presentation().style();
-        format!(
-            "{} branch {}\n",
-            style.ok("deleted"),
-            style.branch_badge(&escape(name_bytes)),
-        )
-    };
-
     let post = (|| -> Result<(), CliError> {
         if detached_head {
             head::write_transition(&repo, &op, before_head, &LocalHead::Detached)?;
         }
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
         if ctx.is_json() {
-            write_stdout(ctx, &output)
+            json::print_success_stream(ctx, "branch delete", |w| {
+                w.object(|o| {
+                    o.field_str("name", &escape(name_bytes));
+                    o.field_str("previous_revision", &format_object_id(&previous));
+                    o.field_bool("detached_head", detached_head);
+                    o.field_str("op_id", &format_object_id(&op));
+                });
+            })
+        } else if detached_head {
+            let style = ctx.presentation().style();
+            let output = format!(
+                "{} branch {} ({})\n",
+                style.ok("deleted"),
+                style.branch_badge(&escape(name_bytes)),
+                style.warning("HEAD is now detached"),
+            );
+            ctx.print_human(&output)
         } else {
+            let style = ctx.presentation().style();
+            let output = format!(
+                "{} branch {}\n",
+                style.ok("deleted"),
+                style.branch_badge(&escape(name_bytes)),
+            );
             ctx.print_human(&output)
         }
     })();
@@ -704,3 +681,5 @@ fn load_change_cached<'c, 'k>(
 fn format_object_id(id: &ObjectId) -> String {
     format!("{}:{}", id.alg().name(), hex::encode(id.digest()))
 }
+
+mod cli_args;

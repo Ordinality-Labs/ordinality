@@ -634,7 +634,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             (".github/codeql/codeql-config.yml", "false", "false", "true", "false"),
             (".gitleaks.toml", "false", "false", "false", "false"),
             ("sidecars/sentry-telemetry/src/main.rs", "false", "false", "false", "false"),
-            ("sidecars/sentry-telemetry/Cargo.toml", "false", "false", "false", "false"),
+            ("sidecars/sentry-telemetry/Cargo.toml", "false", "false", "true", "false"),
             ("sidecars/sentry-telemetry/Cargo.lock", "false", "false", "false", "false"),
             ("scripts/check-action-pins.py", "false", "true", "true", "false"),
             ("scripts/diff-pe-summary.py", "false", "false", "true", "false"),
@@ -778,7 +778,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             "scripts/automation/release_workflow_test_support.py",
             "scripts/render-homebrew-formula.py", "scripts/render_homebrew_formula.py",
             "packaging/homebrew/ordinality.rb.tmpl",
-            "scripts/fetch-release-binary.sh", "actions/fetch-preview-binary.sh",
+            "scripts/fetch-release-binary.sh", "actions/fetch-preview-binary.sh", "actions/verify-common.sh",
         )
         for path in excluded_automation_paths:
             with self.subTest(excluded_automation_path=path):
@@ -800,7 +800,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             "examples/ci/sign-release.yml", "examples/ci/verify-proofs.yml", "examples/parallel-agents-demo/README.md",
             "examples/parallel-agents-demo/run.sh", "examples/parallel-agents-demo/starter/src/lib.rs",
             "actions/compare-repro-records/action.yml", "actions/sign/action.yml", "actions/sign/run.sh",
-            "actions/verify-proof/action.yml", "actions/verify-proof/run.sh", "actions/fetch-preview-binary.sh",
+            "actions/verify-proof/action.yml", "actions/verify-proof/run.sh", "actions/fetch-preview-binary.sh", "actions/verify-common.sh",
             "deploy/appliance/.env.example", "deploy/appliance/Dockerfile", "deploy/appliance/README.md",
             "deploy/appliance/docker-compose.yml", "packaging/homebrew/ordinality.rb.tmpl", "pyproject.toml",
             "scripts/__init__.py", "scripts/automation/release_workflow_test_support.py", "scripts/render-homebrew-formula.py",
@@ -917,79 +917,68 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
 
     def test_classify_stdin_sign_action_paths(self) -> None:
         cases = (
-            ("actions/sign/action.yml", "true", "true", "false"),
-            ("actions/sign/run.sh", "true", "true", "false"),
-            ("actions/sign/fetch-binary.sh", "true", "true", "false"),
-            ("actions/sign/prebuilt-checksums.txt", "true", "true", "false"),
-            ("actions/sign/README.md", "true", "false", "false"),
-            ("actions/fetch-preview-binary.sh", "true", "true", "true"),
-            ("scripts/fetch-release-binary.sh", "false", "true", "true"),
-            ("crates/pqvcs-sign/src/main.rs", "false", "true", "false"),
-            ("crates/pqvcs-sign/Cargo.toml", "false", "true", "false"),
-            ("actions/verify-proof/action.yml", "true", "false", "true"),
-            ("actions/verify-proof/run.sh", "true", "false", "true"),
-            ("actions/verify-proof/README.md", "true", "false", "false"),
-            ("crates/pqvcs-cli/src/main.rs", "false", "false", "true"),
-            ("crates/pqvcs-cli/src/tests/example.rs", "false", "false", "true"),
-            ("crates/pqvcs-cli/Cargo.toml", "false", "false", "true"),
-            ("crates/pqvcs-cli/build.rs", "false", "false", "true"),
-            ("crates/pqvcs-cli/tests/integration/m8_protected.rs", "false", "false", "false"),
-            ("crates/pqvcs-cli/tests/smoke.rs", "false", "false", "false"),
-            ("crates/pqvcs-cli/benches/bench.rs", "false", "false", "false"),
-            ("crates/pqvcs-cli/examples/demo.rs", "false", "false", "false"),
-            ("crates/pqvcs-cli-proof/src/commands/proof_verify.rs", "false", "false", "true"),
-            ("crates/pqvcs-cli-test-support/src/lib.rs", "false", "false", "false"),
-            ("crates/pqvcs-cli-proof/tests/unit.rs", "false", "false", "false"),
-            ("actions/setup-rust-toolchain/action.yml", "true", "true", "true"),
-            ("Cargo.toml", "false", "true", "true"),
-            ("Cargo.lock", "false", "true", "true"),
-            ("rust-toolchain.toml", "false", "true", "true"),
-            (".github/workflows/check.yml", "true", "false", "false"),
-            (".github/workflows/gitleaks.yml", "true", "false", "false"),
-            (".github/workflows/privacy-guard.yml", "true", "false", "false"),
-            (".github/workflows/sample.yml", "true", "false", "false"),
-            ("README.md", "false", "false", "false"),
-            ("docs/onramp/README.md", "false", "false", "false"),
-            ("crates/pqvcs-kernel/src/lib.rs", "false", "false", "false"),
-            ("scripts/ci-scope.sh", "false", "false", "false"),
+            ("actions/sign/action.yml", "true", "true", "false", "false"), ("actions/sign/run.sh", "true", "true", "false", "false"),
+            ("actions/sign/fetch-binary.sh", "true", "true", "false", "false"), ("actions/sign/prebuilt-checksums.txt", "true", "true", "false", "false"),
+            ("actions/sign/README.md", "true", "false", "false", "false"), ("actions/fetch-preview-binary.sh", "true", "true", "true", "true"), ("actions/verify-common.sh", "true", "false", "true", "true"),
+            ("scripts/fetch-release-binary.sh", "false", "true", "true", "true"), ("crates/pqvcs-sign/src/main.rs", "false", "true", "false", "false"),
+            ("crates/pqvcs-sign/Cargo.toml", "false", "true", "false", "false"), ("actions/verify-proof/action.yml", "true", "false", "true", "false"),
+            ("actions/verify-proof/run.sh", "true", "false", "true", "false"), ("actions/verify-proof/README.md", "true", "false", "false", "false"),
+            ("actions/verify-provenance/action.yml", "true", "false", "false", "true"), ("actions/verify-provenance/run.sh", "true", "false", "false", "true"),
+            ("actions/verify-provenance/README.md", "true", "false", "false", "false"), ("crates/pqvcs-cli/src/main.rs", "false", "false", "true", "true"),
+            ("crates/pqvcs-cli/src/tests/example.rs", "false", "false", "true", "true"), ("crates/pqvcs-cli/Cargo.toml", "false", "false", "true", "true"),
+            ("crates/pqvcs-cli/build.rs", "false", "false", "true", "true"), ("crates/pqvcs-cli/tests/integration/m8_protected.rs", "false", "false", "false", "false"),
+            ("crates/pqvcs-cli/tests/smoke.rs", "false", "false", "false", "false"), ("crates/pqvcs-cli/benches/bench.rs", "false", "false", "false", "false"),
+            ("crates/pqvcs-cli/examples/demo.rs", "false", "false", "false", "false"), ("crates/pqvcs-cli-proof/src/commands/proof_verify.rs", "false", "false", "true", "true"),
+            ("crates/pqvcs-cli-test-support/src/lib.rs", "false", "false", "false", "false"), ("crates/pqvcs-cli-proof/tests/unit.rs", "false", "false", "false", "false"),
+            ("actions/setup-rust-toolchain/action.yml", "true", "true", "true", "true"), ("Cargo.toml", "false", "true", "true", "true"),
+            ("Cargo.lock", "false", "true", "true", "true"), ("rust-toolchain.toml", "false", "true", "true", "true"),
+            (".github/workflows/check.yml", "true", "false", "false", "false"), (".github/workflows/gitleaks.yml", "true", "false", "false", "false"),
+            (".github/workflows/privacy-guard.yml", "true", "false", "false", "false"), (".github/workflows/sample.yml", "true", "false", "false", "false"),
+            ("README.md", "false", "false", "false", "false"), ("docs/onramp/README.md", "false", "false", "false", "false"),
+            ("crates/pqvcs-kernel/src/lib.rs", "false", "false", "false", "false"), ("scripts/ci-scope.sh", "false", "false", "false", "false"),
         )
-        for path, exp_actions, exp_sign, exp_verify in cases:
+        for path, exp_actions, exp_sign, exp_verify, exp_prov in cases:
             with self.subTest(action_smoke_path=path):
                 out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
-                self.assertEqual((out["actions"], out["sign_action"], out["verify_proof_action"]), (exp_actions, exp_sign, exp_verify))
-                if path in ("actions/sign/README.md", "actions/verify-proof/README.md"):
+                self.assertEqual((out["actions"], out["sign_action"], out["verify_proof_action"], out["verify_provenance_action"]), (exp_actions, exp_sign, exp_verify, exp_prov))
+                if path in ("actions/sign/README.md", "actions/verify-proof/README.md", "actions/verify-provenance/README.md"):
                     self.assertEqual(out["docs_static"], "true")
+                if path in ("actions/verify-provenance/action.yml", "actions/verify-provenance/README.md"):
+                    self.assertEqual(out["automation"], "true")
         empty = self.run_classify_stdin("", mode="check", include_metadata=True, use_subprocess=True)
-        self.assertEqual((empty["actions"], empty["sign_action"], empty["verify_proof_action"]), ("true", "true", "true"))
+        self.assertEqual((empty["actions"], empty["sign_action"], empty["verify_proof_action"], empty["verify_provenance_action"]), ("true", "true", "true", "true"))
 
     def test_action_graph_scoping_closures_and_fail_closed(self) -> None:
         _, sign_deps = self._workspace_graph.closures["sign_action"]
         _, cli_deps = self._workspace_graph.closures["verify_proof_action"]
+        _, prov_deps = self._workspace_graph.closures["verify_provenance_action"]
         self.assertEqual(
             sign_deps,
-            frozenset({"pqvcs-kernel", "pqvcs-keystore", "pqvcs-path-guard", "pqvcs-platform-signers"}),
+            frozenset({"pqvcs-kernel", "pqvcs-keystore", "pqvcs-path-guard", "pqvcs-platform-signers", "pqvcs-sign-cli-schema"}),
         )
         self.assertGreaterEqual(len(cli_deps), 21)
+        self.assertEqual(prov_deps, cli_deps)
         for dep in sorted(sign_deps):
             self.assertEqual(self.classify_action_graph_in_process([f"crates/{dep}/src/lib.rs"])["sign_action"], "true", dep)
         for dep in sorted(cli_deps):
-            self.assertEqual(self.classify_action_graph_in_process([f"crates/{dep}/src/lib.rs"])["verify_proof_action"], "true", dep)
+            lanes = self.classify_action_graph_in_process([f"crates/{dep}/src/lib.rs"])
+            self.assertEqual((lanes["verify_proof_action"], lanes["verify_provenance_action"]), ("true", "true"), dep)
         for skipped in ("crates/pqvcs-kernel/tests/example.rs", "crates/pqvcs-kernel/benches/b.rs", "crates/pqvcs-kernel/examples/e.rs", "crates/pqvcs-cli/tests/smoke.rs", "crates/pqvcs-bench/src/lib.rs"):
-            self.assertEqual(self.classify_action_graph_in_process([skipped]), {"sign_action": "false", "verify_proof_action": "false"}, skipped)
-        for pr_key, exp_sign, exp_verify in (
-            ("kernel_src", "true", "true"),
-            ("proof_verifier_src", "false", "true"),
-            ("kernel_tests_only", "false", "false"),
-            ("cli_tests_only", "false", "false"),
-            ("bench_plus_fetch_release", "true", "true"),
+            self.assertEqual(self.classify_action_graph_in_process([skipped]), {"sign_action": "false", "verify_proof_action": "false", "verify_provenance_action": "false"}, skipped)
+        for pr_key, exp_sign, exp_verify, exp_prov in (
+            ("kernel_src", "true", "true", "true"),
+            ("proof_verifier_src", "false", "true", "true"),
+            ("kernel_tests_only", "false", "false", "false"),
+            ("cli_tests_only", "false", "false", "false"),
+            ("bench_plus_fetch_release", "true", "true", "true"),
         ):
             with self.subTest(gha_action_pr=pr_key):
                 out = self.run_gha_mode(self._workspace_template_repo, {"EVENT_NAME": "pull_request", "BASE_SHA": self._workspace_base_sha, "HEAD_SHA": self._workspace_pr_shas[pr_key]}, mode="check", include_metadata=True)
-                self.assertEqual((out["sign_action"], out["verify_proof_action"]), (exp_sign, exp_verify))
+                self.assertEqual((out["sign_action"], out["verify_proof_action"], out["verify_provenance_action"]), (exp_sign, exp_verify, exp_prov))
         repo, base = self.init_workspace_repo()
         (repo / "Cargo.toml").write_text("[workspace\nbroken\n", encoding="utf-8")
         fc = self.run_gha_mode(repo, {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": self._workspace_pr_shas["sim_tests_only"]}, mode="check", include_metadata=True)
-        self.assertEqual((fc["sign_action"], fc["verify_proof_action"]), ("true", "true"))
+        self.assertEqual((fc["sign_action"], fc["verify_proof_action"], fc["verify_provenance_action"]), ("true", "true", "true"))
 
 
 if __name__ == "__main__":

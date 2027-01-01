@@ -39,7 +39,7 @@ use pqvcs_server_ops::cas::ObjectHasher;
 /// A TLS 1.3 adapter should use a fixed-width exporter or transcript binding
 /// reduced to this width by the adapter's approved derivation. The core treats
 /// the bytes as opaque and never interprets them as a resumable session ticket.
-pub const SESSION_BINDING_LEN: usize = 16;
+pub(crate) const SESSION_BINDING_LEN: usize = 16;
 /// HTTP status for request-authentication refusals.
 pub const REQUEST_AUTH_UNAUTHORIZED_STATUS: u16 = 401;
 /// HTTP status for storage or entropy unavailability.

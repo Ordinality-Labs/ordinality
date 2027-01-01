@@ -20,6 +20,7 @@ try:
     from scripts.automation import check_pages_enabled
     from scripts.automation import storefront_audit
     from scripts.automation import storefront_sync
+    from scripts.automation.test_storefront_sync_homepage import StorefrontSyncHomepageOnlyTests
     from scripts.automation import test_workflow_concurrency as wf_concurrency
     from scripts.automation import test_workflow_permissions as wf_permissions
     from scripts.automation.harness_helpers import serve_http_server
@@ -27,6 +28,7 @@ except ModuleNotFoundError:
     import check_pages_enabled  # type: ignore[no-redef]
     import storefront_audit  # type: ignore[no-redef]
     import storefront_sync  # type: ignore[no-redef]
+    from test_storefront_sync_homepage import StorefrontSyncHomepageOnlyTests  # type: ignore[no-redef]
     import test_workflow_concurrency as wf_concurrency  # type: ignore[no-redef]
     import test_workflow_permissions as wf_permissions  # type: ignore[no-redef]
     from harness_helpers import serve_http_server  # type: ignore[no-redef]
@@ -488,6 +490,13 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
         self,
     ) -> None:
         text = SYNC_WORKFLOW.read_text(encoding="utf-8")
+        plan_match = re.search(r"^  plan:\n(.*?)(?=^  apply:\n)", text, flags=re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(plan_match, "missing plan job in storefront-sync.yml")
+        assert plan_match is not None
+        plan_block = plan_match.group(1)
+        self.assertIn("drift_detected: ${{ steps.drift_check.outputs.drift_detected }}", plan_block)
+        self.assertIn("scripts/automation/storefront_audit.py --repo", plan_block)
+
         apply_match = re.search(r"^  apply:\n(.*)\Z", text, flags=re.MULTILINE | re.DOTALL)
         self.assertIsNotNone(apply_match, "missing apply job in storefront-sync.yml")
         assert apply_match is not None
@@ -511,37 +520,40 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
         assert step_match is not None
         step_header, run_block = step_match.group(1), step_match.group(2)
         self.assertIn("STOREFRONT_SYNC_TOKEN: ${{ secrets.STOREFRONT_SYNC_TOKEN }}", step_header)
+        self.assertIn("DRIFT_DETECTED: ${{ needs.plan.outputs.drift_detected }}", step_header)
 
-        script_lines = [
-            line[10:] if line.startswith(" " * 10) else line
-            for line in run_block.splitlines()
-        ]
-        script = "\n".join(script_lines) + "\n"
+        script = "\n".join(line[10:] if line.startswith(" " * 10) else line for line in run_block.splitlines()) + "\n"
 
         with tempfile.TemporaryDirectory() as tmp:
-            def run_preflight_bash(label: str, token_val: str, event_name: str) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
+            def run_preflight_bash(label: str, token_val: str, event_name: str, drift_detected: str | None = None) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
                 summary_file, out_file = Path(tmp) / f"summary-{label}.md", Path(tmp) / f"out-{label}.txt"
                 env = {**os.environ, "STOREFRONT_SYNC_TOKEN": token_val, "EVENT_NAME": event_name, "GITHUB_OUTPUT": str(out_file), "GITHUB_STEP_SUMMARY": str(summary_file)}
+                env.pop("DRIFT_DETECTED", None) if drift_detected is None else env.__setitem__("DRIFT_DETECTED", drift_detected)
                 return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=False), out_file, summary_file
 
-            for label, token_val in (("empty", ""), ("whitespace", "   \t  ")):
+            for label, token_val, event_name, drift in (
+                ("dispatch-empty", "", "workflow_dispatch", None),
+                ("dispatch-ws", "   \t  ", "workflow_dispatch", "false"),
+                ("sched-drift", "", "schedule", "true"),
+                ("sched-unset", "", "schedule", None),
+            ):
                 with self.subTest(case=label):
-                    proc, out_file, summary_file = run_preflight_bash(label, token_val, "workflow_dispatch")
-                    self.assertNotEqual(proc.returncode, 0)
+                    proc, out_file, summary_file = run_preflight_bash(label, token_val, event_name, drift)
+                    self.assertEqual(proc.returncode, 1)
                     self.assertEqual(out_file.read_text(encoding="utf-8").strip(), "token_configured=false")
                     self.assertIn("::error::", proc.stderr)
                     for expected in ("STOREFRONT_SYNC_TOKEN", "storefront-remediation", "Required reviewers", "docs/github-storefront-and-branch-hygiene.md"):
                         self.assertIn(expected, proc.stderr)
                         self.assertIn(expected, summary_file.read_text(encoding="utf-8"))
 
-            proc_sched, sched_out, sched_summary = run_preflight_bash("sched", "", "schedule")
+            proc_sched, sched_out, sched_summary = run_preflight_bash("sched-clean", "", "schedule", "false")
             self.assertEqual(proc_sched.returncode, 0, proc_sched.stderr)
             self.assertEqual(sched_out.read_text(encoding="utf-8").strip(), "token_configured=false")
             self.assertIn("::warning::", proc_sched.stdout)
             self.assertIn("STOREFRONT_SYNC_TOKEN", sched_summary.read_text(encoding="utf-8"))
 
             secret_value = "test-storefront-sync-token-value"
-            proc_ok, out_ok, summary_ok = run_preflight_bash("ok", secret_value, "schedule")
+            proc_ok, out_ok, summary_ok = run_preflight_bash("ok", secret_value, "schedule", "true")
             self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
             self.assertEqual(out_ok.read_text(encoding="utf-8").strip(), "token_configured=true")
             self.assertNotIn(secret_value, proc_ok.stdout)

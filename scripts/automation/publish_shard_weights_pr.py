@@ -2,16 +2,17 @@
 """Publish refreshed shard weights manifest via branch push and pull request.
 
 Shared helper for `.github/workflows/refresh-windows-shard-weights.yml`
-(`refresh` and `refresh_linux` jobs). Runs a fail-closed pre-push preflight
-check before pushing any remote branch so runs without GitHub App secrets
-never leak orphaned `chore/refresh-*-shard-weights` branches.
+(`refresh`, `refresh_linux`, and `refresh_macos` jobs) and
+`.github/workflows/compact-ratchet-baselines.yml`. Prefers a minted GitHub App
+token when configured, falls back to job-scoped `GITHUB_TOKEN`, and cleans up
+any newly pushed remote branch before falling back to artifact upload if
+repository policy denies pull request creation.
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
-import json
 import os
 import subprocess
 import sys
@@ -22,6 +23,14 @@ from pathlib import Path
 BOT_GIT_NAME = "github-actions[bot]"
 BOT_GIT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
 DEFAULT_GITHUB_SERVER_URL = "https://github.com"
+GITHUB_TOKEN_PR_NOTE = (
+    "Note: This pull request was opened with the default `GITHUB_TOKEN` because "
+    "`SHARD_WEIGHTS_APP_ID` / `SHARD_WEIGHTS_APP_PRIVATE_KEY` are not configured. "
+    "GitHub Actions prevents pull requests created with `GITHUB_TOKEN` from "
+    "triggering `pull_request` workflows. To run the required status checks from "
+    "ruleset `29454572` (`check (linux)`, `check (windows)`, `Gitleaks secret scan`, "
+    "and `Privacy & hygiene guard`), close and reopen this pull request."
+)
 
 CommandRunner = Callable[
     [Sequence[str], Mapping[str, str] | None],
@@ -92,7 +101,8 @@ def preflight_pr_permission(
     runner: CommandRunner = _default_runner,
     base_env: Mapping[str, str] | None = None,
 ) -> PreflightResult:
-    """Verify before pushing that the active token can open or update pull requests."""
+    """Select the active credential before pushing and publishing a pull request."""
+    _ = runner, base_env
     if app_token.strip():
         return PreflightResult(
             can_publish=True,
@@ -118,55 +128,46 @@ def preflight_pr_permission(
             can_publish=False,
             token="",
             token_source="github_token",
-            reason="GITHUB_REPOSITORY is unset; cannot verify PR creation permissions.",
-        )
-
-    probe = runner(
-        ["gh", "api", f"repos/{repo}/actions/permissions/workflow"],
-        build_gh_env(fallback_token, base_env),
-    )
-    if probe.returncode != 0:
-        return PreflightResult(
-            can_publish=False,
-            token="",
-            token_source="github_token",
-            reason=(
-                "No GitHub App token was minted and GITHUB_TOKEN could not verify "
-                "repository Actions PR-creation permission (failing closed)."
-            ),
-        )
-
-    try:
-        payload = json.loads(probe.stdout or "{}")
-    except json.JSONDecodeError:
-        return PreflightResult(
-            can_publish=False,
-            token="",
-            token_source="github_token",
-            reason=(
-                "No GitHub App token was minted and repository Actions workflow "
-                "permissions response could not be parsed (failing closed)."
-            ),
-        )
-
-    can_create_pr = payload.get("can_approve_pull_request_reviews") is True
-    default_write = payload.get("default_workflow_permissions") == "write"
-    if not (can_create_pr and default_write):
-        return PreflightResult(
-            can_publish=False,
-            token="",
-            token_source="github_token",
-            reason=(
-                "No GitHub App token was minted and repository policy does not allow "
-                "GITHUB_TOKEN to create pull requests."
-            ),
+            reason="GITHUB_REPOSITORY is unset; cannot publish pull requests.",
         )
 
     return PreflightResult(
         can_publish=True,
         token=fallback_token,
         token_source="github_token",
-        reason="Repository policy allows GITHUB_TOKEN pull request creation.",
+        reason=(
+            "No GitHub App token was minted; attempting PR publication with "
+            "job-scoped GITHUB_TOKEN."
+        ),
+    )
+
+
+def _format_pr_body(pr_body: str, token_source: str) -> str:
+    if token_source != "github_token":
+        return pr_body
+    if GITHUB_TOKEN_PR_NOTE in pr_body:
+        return pr_body
+    stripped = pr_body.rstrip()
+    if not stripped:
+        return GITHUB_TOKEN_PR_NOTE
+    return f"{stripped}\n\n{GITHUB_TOKEN_PR_NOTE}"
+
+
+def _is_http_403_error(proc: subprocess.CompletedProcess[str]) -> bool:
+    detail = f"{proc.stderr or ''}\n{proc.stdout or ''}".lower()
+    return (
+        "http 403" in detail
+        or "the requested url returned error: 403" in detail
+        or "not permitted to create or approve pull requests" in detail
+        or "resource not accessible by integration" in detail
+        or ("permission to " in detail and "denied" in detail)
+        or (
+            "403" in detail
+            and any(
+                token in detail
+                for token in ("forbidden", "not accessible", "not permitted", "denied")
+            )
+        )
     )
 
 
@@ -187,17 +188,23 @@ def _append_remediation_summary(
     reason: str,
     drift_report: str | None,
     artifact_name: str | None,
+    branch_status: str | None = None,
 ) -> None:
     if summary_path is None:
         return
     manifests = [manifest] if isinstance(manifest, str) else list(manifest)
     manifest_display = ", ".join(f"`{item}`" for item in manifests)
+    branch_note = (
+        branch_status
+        if branch_status is not None
+        else f"Skipped pushing `{branch}` so no orphaned remote branch was created."
+    )
     summary_path.parent.mkdir(parents=True, exist_ok=True)
     lines = [
         "### Shard Weights PR Publication Skipped (Artifact Fallback)",
         "",
         f"- **Reason:** {reason}",
-        f"- **Branch protection:** Skipped pushing `{branch}` so no orphaned remote branch was created.",
+        f"- **Branch protection:** {branch_note}",
         f"- **Updated manifest:** {manifest_display}",
     ]
     if drift_report:
@@ -212,13 +219,79 @@ def _append_remediation_summary(
             "1. Install a GitHub App on this repository with least-privilege permissions: "
             "`contents: write` and `pull-requests: write`.",
             "2. Configure repository secrets `SHARD_WEIGHTS_APP_ID` and "
-            "`SHARD_WEIGHTS_APP_PRIVATE_KEY`.",
-            "3. Re-run `.github/workflows/refresh-windows-shard-weights.yml`.",
+            "`SHARD_WEIGHTS_APP_PRIVATE_KEY` so automated PRs trigger required "
+            "`pull_request` workflows automatically.",
+            "3. Or enable **Allow GitHub Actions to create and approve pull requests** in "
+            "repository settings (**Settings -> Actions -> General -> Workflow permissions**) "
+            "so job-scoped `GITHUB_TOKEN` publication succeeds (close and reopen `GITHUB_TOKEN` "
+            "PRs to trigger ruleset `29454572` checks).",
+            "4. Re-run `.github/workflows/refresh-windows-shard-weights.yml`.",
             "",
         ]
     )
     with summary_path.open("a", encoding="utf-8") as fh:
         fh.write("\n".join(lines))
+
+
+def _record_artifact_fallback(
+    *,
+    manifest_label: str,
+    manifests: Sequence[str],
+    branch: str,
+    reason: str,
+    drift_report: str | None,
+    artifact_name: str | None,
+    github_output: Path | None,
+    github_step_summary: Path | None,
+    branch_status: str | None = None,
+) -> str:
+    msg = f"PR publication fell back to artifacts for {manifest_label}: {reason}"
+    print(msg)
+    print(f"::warning title=Shard weights PR publication fallback::{msg}")
+    _append_github_output(
+        github_output,
+        {
+            "published": "false",
+            "fallback_artifacts": "true",
+            "pr_action": "artifact_fallback",
+        },
+    )
+    _append_remediation_summary(
+        github_step_summary,
+        manifest=manifests,
+        branch=branch,
+        reason=reason,
+        drift_report=drift_report,
+        artifact_name=artifact_name,
+        branch_status=branch_status,
+    )
+    return "artifact_fallback"
+
+
+def _cleanup_newly_pushed_branch(
+    *,
+    branch: str,
+    created_remote_branch: bool,
+    runner: CommandRunner,
+    push_env: Mapping[str, str],
+) -> str:
+    if not created_remote_branch:
+        return (
+            f"Left pre-existing remote branch `{branch}` in place after pull request "
+            "publication was denied."
+        )
+    delete_proc = runner(["git", "push", "origin", "--delete", branch], push_env)
+    if delete_proc.returncode == 0:
+        return (
+            f"Deleted newly pushed remote branch `{branch}` after pull request "
+            "publication was denied so no orphaned branch remains."
+        )
+    detail = (delete_proc.stderr or delete_proc.stdout or "").strip()
+    suffix = f" ({detail})" if detail else ""
+    return (
+        f"Attempted to delete newly pushed remote branch `{branch}` after pull request "
+        f"publication was denied, but deletion failed{suffix}; verify remote cleanup."
+    )
 
 
 def _run_checked(
@@ -280,29 +353,16 @@ def publish_shard_weights_pr(
         base_env=base_env,
     )
     if not preflight.can_publish:
-        msg = (
-            f"Pre-push preflight declined PR publication for {manifest_label}: "
-            f"{preflight.reason} Skipping push to {branch}."
-        )
-        print(msg)
-        print(f"::warning title=Shard weights PR publication fallback::{msg}")
-        _append_github_output(
-            github_output,
-            {
-                "published": "false",
-                "fallback_artifacts": "true",
-                "pr_action": "artifact_fallback",
-            },
-        )
-        _append_remediation_summary(
-            github_step_summary,
-            manifest=manifests,
+        return _record_artifact_fallback(
+            manifest_label=manifest_label,
+            manifests=manifests,
             branch=branch,
             reason=preflight.reason,
             drift_report=drift_report,
             artifact_name=artifact_name,
+            github_output=github_output,
+            github_step_summary=github_step_summary,
         )
-        return "artifact_fallback"
 
     _run_checked(["git", "config", "user.name", BOT_GIT_NAME], runner=runner, env=base_env)
     _run_checked(["git", "config", "user.email", BOT_GIT_EMAIL], runner=runner, env=base_env)
@@ -322,6 +382,7 @@ def publish_shard_weights_pr(
         if parts:
             remote_sha = parts[0]
             break
+    created_remote_branch = not bool(remote_sha)
     if remote_sha:
         push_cmd = [
             "git",
@@ -332,68 +393,149 @@ def publish_shard_weights_pr(
         ]
     else:
         push_cmd = ["git", "push", "origin", f"HEAD:refs/heads/{branch}"]
-    _run_checked(push_cmd, runner=runner, env=push_env)
+    push_proc = runner(push_cmd, push_env)
+    if push_proc.returncode != 0:
+        detail = (push_proc.stderr or push_proc.stdout or "").strip()
+        if _is_http_403_error(push_proc):
+            return _record_artifact_fallback(
+                manifest_label=manifest_label,
+                manifests=manifests,
+                branch=branch,
+                reason=(
+                    f"Remote push to `{branch}` was denied ({detail or 'HTTP 403'}). "
+                    "Ensure the job grants `contents: write` or configure GitHub App secrets."
+                ),
+                drift_report=drift_report,
+                artifact_name=artifact_name,
+                github_output=github_output,
+                github_step_summary=github_step_summary,
+            )
+        raise RuntimeError(f"Command failed ({push_proc.returncode}): {' '.join(push_cmd)}\n{detail}")
 
     gh_env = build_gh_env(preflight.token, base_env=base_env)
-    existing_proc = _run_checked(
-        [
-            "gh",
-            "pr",
-            "list",
-            "--repo",
-            repo,
-            "--head",
-            branch,
-            "--state",
-            "open",
-            "--json",
-            "number",
-            "--jq",
-            '.[0].number // ""',
-        ],
-        runner=runner,
-        env=gh_env,
-    )
+    list_cmd = [
+        "gh",
+        "pr",
+        "list",
+        "--repo",
+        repo,
+        "--head",
+        branch,
+        "--state",
+        "open",
+        "--json",
+        "number",
+        "--jq",
+        '.[0].number // ""',
+    ]
+    existing_proc = runner(list_cmd, gh_env)
+    if existing_proc.returncode != 0:
+        detail = (existing_proc.stderr or existing_proc.stdout or "").strip()
+        if _is_http_403_error(existing_proc):
+            branch_status = _cleanup_newly_pushed_branch(
+                branch=branch,
+                created_remote_branch=created_remote_branch,
+                runner=runner,
+                push_env=push_env,
+            )
+            return _record_artifact_fallback(
+                manifest_label=manifest_label,
+                manifests=manifests,
+                branch=branch,
+                reason=(
+                    f"Listing pull requests for `{branch}` was denied ({detail or 'HTTP 403'})."
+                ),
+                drift_report=drift_report,
+                artifact_name=artifact_name,
+                github_output=github_output,
+                github_step_summary=github_step_summary,
+                branch_status=branch_status,
+            )
+        raise RuntimeError(
+            f"Command failed ({existing_proc.returncode}): {' '.join(list_cmd)}\n{detail}"
+        )
     existing_pr = (existing_proc.stdout or "").strip()
+    effective_pr_body = _format_pr_body(pr_body, preflight.token_source)
 
     if existing_pr:
-        _run_checked(
-            [
-                "gh",
-                "pr",
-                "edit",
-                existing_pr,
-                "--repo",
-                repo,
-                "--title",
-                pr_title,
-                "--body",
-                pr_body,
-            ],
-            runner=runner,
-            env=gh_env,
-        )
+        edit_cmd = [
+            "gh",
+            "pr",
+            "edit",
+            existing_pr,
+            "--repo",
+            repo,
+            "--title",
+            pr_title,
+            "--body",
+            effective_pr_body,
+        ]
+        edit_proc = runner(edit_cmd, gh_env)
+        if edit_proc.returncode != 0:
+            detail = (edit_proc.stderr or edit_proc.stdout or "").strip()
+            if _is_http_403_error(edit_proc):
+                return _record_artifact_fallback(
+                    manifest_label=manifest_label,
+                    manifests=manifests,
+                    branch=branch,
+                    reason=(
+                        f"Updating pull request #{existing_pr} was denied ({detail or 'HTTP 403'})."
+                    ),
+                    drift_report=drift_report,
+                    artifact_name=artifact_name,
+                    github_output=github_output,
+                    github_step_summary=github_step_summary,
+                    branch_status=(
+                        f"Kept remote branch `{branch}` because pull request #{existing_pr} is open."
+                    ),
+                )
+            raise RuntimeError(
+                f"Command failed ({edit_proc.returncode}): {' '.join(edit_cmd)}\n{detail}"
+            )
         pr_action = "updated"
     else:
-        _run_checked(
-            [
-                "gh",
-                "pr",
-                "create",
-                "--repo",
-                repo,
-                "--base",
-                base_branch,
-                "--head",
-                branch,
-                "--title",
-                pr_title,
-                "--body",
-                pr_body,
-            ],
-            runner=runner,
-            env=gh_env,
-        )
+        create_cmd = [
+            "gh",
+            "pr",
+            "create",
+            "--repo",
+            repo,
+            "--base",
+            base_branch,
+            "--head",
+            branch,
+            "--title",
+            pr_title,
+            "--body",
+            effective_pr_body,
+        ]
+        create_proc = runner(create_cmd, gh_env)
+        if create_proc.returncode != 0:
+            detail = (create_proc.stderr or create_proc.stdout or "").strip()
+            if _is_http_403_error(create_proc):
+                branch_status = _cleanup_newly_pushed_branch(
+                    branch=branch,
+                    created_remote_branch=created_remote_branch,
+                    runner=runner,
+                    push_env=push_env,
+                )
+                return _record_artifact_fallback(
+                    manifest_label=manifest_label,
+                    manifests=manifests,
+                    branch=branch,
+                    reason=(
+                        f"Pull request creation was denied by repository policy "
+                        f"({detail or 'HTTP 403'})."
+                    ),
+                    drift_report=drift_report,
+                    artifact_name=artifact_name,
+                    github_output=github_output,
+                    github_step_summary=github_step_summary,
+                    branch_status=branch_status,
+                )
+            raise RuntimeError(
+                f"Command failed ({create_proc.returncode}): {' '.join(create_cmd)}\n{detail}"
+            )
         pr_action = "created"
 
     _append_github_output(

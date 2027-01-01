@@ -58,13 +58,13 @@ use pqvcs_server_ops::scan_input::{
 
 /// Default largest number of candidate files in one scan run.
 #[doc(hidden)]
-pub const DEFAULT_MAX_SCAN_FILES: usize = 4_096;
+pub(crate) const DEFAULT_MAX_SCAN_FILES: usize = 4_096;
 /// Default largest number of byte chunks in one candidate file.
 #[doc(hidden)]
-pub const DEFAULT_MAX_CHUNKS_PER_FILE: usize = 1_024;
+pub(crate) const DEFAULT_MAX_CHUNKS_PER_FILE: usize = 1_024;
 /// Default largest number of unknown reasons accepted from one provider call.
 #[doc(hidden)]
-pub const DEFAULT_MAX_UNKNOWNS_PER_FILE: usize = 64;
+pub(crate) const DEFAULT_MAX_UNKNOWNS_PER_FILE: usize = 64;
 
 /// Bounds applied by the provider adapter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -869,7 +869,7 @@ impl DetectorProviderAdapter {
 }
 
 #[doc(hidden)]
-pub fn validate_scan_input_shape(
+pub(crate) fn validate_scan_input_shape(
     limits: DetectorAdapterLimits,
     input: &AdapterScanInput<'_>,
 ) -> Result<(), AdapterError> {

@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 UPDATE_SCRIPT = ROOT / "scripts" / "update-windows-shard-weights.py"
 WEIGHTS_MANIFEST = ROOT / ".config" / "windows-shard-weights.json"
 LINUX_WEIGHTS_MANIFEST = ROOT / ".config" / "linux-shard-weights.json"
+MACOS_WEIGHTS_MANIFEST = ROOT / ".config" / "macos-shard-weights.json"
 REFRESH_WORKFLOW = ROOT / ".github" / "workflows" / "refresh-windows-shard-weights.yml"
 
 
@@ -134,11 +135,51 @@ class WindowsShardWeightsManifestTest(unittest.TestCase):
         overhead = data["shard_overhead_secs"]
         self.assertIn("1", overhead)
         self.assertGreater(overhead["1"], 0.0)
-        self.assertEqual(_load_update_module().DEFAULT_LINUX_SHARD_OVERHEAD_SECS, {"1": 3.0})
+        self.assertEqual(_load_update_module().DEFAULT_LINUX_SHARD_OVERHEAD_SECS, {"1": 1.0})
         self.assertGreater(len(data["module_weights_secs"]), 50)
         self.assertGreater(len(data["test_weights_secs"]), 100)
         for prefix in ("pqvcs-cli-git::", "pqvcs-kernel-store::", "pqvcs-server-sim::"):
             self.assertTrue(any(key.startswith(prefix) for key in data["test_weights_secs"]), prefix)
+
+    def test_linux_and_macos_manifests_are_not_scaled_windows_clones(self) -> None:
+        mod = _load_update_module()
+        win_tests = json.loads(WEIGHTS_MANIFEST.read_text(encoding="utf-8"))["test_weights_secs"]
+        for platform, path in (("linux", LINUX_WEIGHTS_MANIFEST), ("macos", MACOS_WEIGHTS_MANIFEST)):
+            with self.subTest(platform=platform):
+                data = self._load_and_validate_manifest(path, max_shard=4)
+                violation = mod.find_scaled_clone_violation(data["test_weights_secs"], win_tests)
+                self.assertIsNone(violation, f"{path.name}: {violation}")
+                provenance = data.get("provenance")
+                self.assertIsInstance(provenance, dict, f"{path.name} missing provenance metadata")
+                self.assertEqual(provenance.get("platform"), platform)
+                self.assertIsInstance(provenance.get("junit_file_count"), int)
+                self.assertGreater(provenance["junit_file_count"], 0)
+                self.assertIsInstance(provenance.get("testcase_record_count"), int)
+                self.assertGreater(provenance["testcase_record_count"], 0)
+
+    def test_scaled_clone_guard_rejects_synthetic_scaled_fixtures(self) -> None:
+        mod = _load_update_module()
+        win_tests = {f"crate::bin::mod::t_{idx}": round(1.0 + idx * 0.73, 3) for idx in range(40)}
+        exact_quarter = {key: round(val * 0.25, 3) for key, val in win_tests.items()}
+        jittered_quarter = {
+            key: round(val * (0.25 + (0.002 if idx % 2 == 0 else -0.002)), 3)
+            for idx, (key, val) in enumerate(win_tests.items())
+        }
+        native_like = {
+            key: round(val * (0.04 + ((idx * 17) % 31) * 0.015), 3)
+            for idx, (key, val) in enumerate(win_tests.items())
+        }
+
+        exact_err = mod.find_scaled_clone_violation(exact_quarter, win_tests)
+        self.assertIsNotNone(exact_err)
+        self.assertIn("constant factor", exact_err)
+        self.assertIn("0.2500", exact_err)
+
+        jitter_err = mod.find_scaled_clone_violation(jittered_quarter, win_tests)
+        self.assertIsNotNone(jitter_err)
+        self.assertIn("constant factor", jitter_err)
+
+        self.assertIsNone(mod.find_scaled_clone_violation(native_like, win_tests))
 
 
 class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
@@ -433,8 +474,11 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             self.assertIn(needle, text)
         self.assertNotIn("cron: '37 6 * * 1'", text)
         self.assertNotIn("MAX_RUNS: ${{ inputs.max_runs || '8' }}", text)
-        for job_name in ("refresh", "refresh_linux"):
-            self.assertEqual(extract_job_permissions(text, job_name), {"actions: read", "contents: read"})
+        for job_name in ("refresh", "refresh_linux", "refresh_macos"):
+            self.assertEqual(
+                extract_job_permissions(text, job_name),
+                {"actions: read", "contents: write", "pull-requests: write"},
+            )
 
     def test_macos_platform_mode_generates_manifest_and_preserves_shard_overhead(self) -> None:
         junit_dir = self.tmp_root / "macos_junits"
@@ -470,6 +514,10 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         self.assertEqual(manifest["default_weight_secs"], 0.05)
         self.assertEqual(manifest["shard_overhead_secs"], {"4": 12.0})
         self.assertNotIn("m7_probe_overhead_secs", manifest)
+        self.assertEqual(
+            manifest["provenance"],
+            {"platform": "macos", "junit_file_count": 2, "testcase_record_count": 3},
+        )
         self.assertEqual(
             manifest["test_weights_secs"][
                 "pqvcs-cli::cli_git_integration::prop_git_export::exported_history_is_what_git_expects_shard_0"
@@ -527,8 +575,12 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         manifest = json.loads(out_path.read_text(encoding="utf-8"))
         self.assertEqual(manifest["schema_version"], 1)
         self.assertEqual(manifest["default_weight_secs"], 0.05)
-        self.assertEqual(manifest["shard_overhead_secs"], {"1": 3.0})
+        self.assertEqual(manifest["shard_overhead_secs"], {"1": 1.0})
         self.assertNotIn("m7_probe_overhead_secs", manifest)
+        self.assertEqual(
+            manifest["provenance"],
+            {"platform": "linux", "junit_file_count": 2, "testcase_record_count": 3},
+        )
         self.assertEqual(
             manifest["test_weights_secs"][
                 "pqvcs-cli::cli_git_integration::prop_git_export::exported_history_is_what_git_expects_shard_0"
@@ -554,25 +606,28 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         self.assertEqual(manifest2["shard_overhead_secs"], {"2": 3.5})
         self.assertNotIn("m7_probe_overhead_secs", manifest2)
 
-    def test_scheduled_refresh_workflow_linux_contract(self) -> None:
+    def _assert_scheduled_refresh_platform_contract(self, platform: str) -> str:
         self.assertTrue(REFRESH_WORKFLOW.is_file(), f"Missing {REFRESH_WORKFLOW}")
         text = REFRESH_WORKFLOW.read_text(encoding="utf-8")
+        display = "macOS" if platform == "macos" else platform.capitalize()
         for needle in (
-            "refresh_linux:",
-            "^linux-shard-junit-[1-4]$",
-            "linux-shard-junit-*",
-            "--platform linux",
-            "--output .config/linux-shard-weights.json",
-            "chore/refresh-linux-shard-weights",
-            "-type f -name '*.xml' -print -quit",
-            "linux-shard-weights-refresh",
-            "Alert and fail on Linux PR publication fallback",
-            "::error title=Linux shard weights PR publication fallback::",
+            f"refresh_{platform}:", f"^{platform}-shard-junit-[1-4]$", f"{platform}-shard-junit-*",
+            f"--platform {platform}", f"--output .config/{platform}-shard-weights.json",
+            f"chore/refresh-{platform}-shard-weights", "-type f -name '*.xml' -print -quit",
+            f"{platform}-shard-weights-refresh",
+            f"Alert and fail on {display} PR publication fallback",
+            f"::error title={display} shard weights PR publication fallback::",
         ):
             self.assertIn(needle, text)
-        self.assertEqual(text.count("actions/create-github-app-token@"), 2)
-        self.assertEqual(text.count("scripts/automation/publish_shard_weights_pr.py"), 2)
-        self.assertEqual(text.count("actions/upload-artifact@"), 2)
+        return text
+
+    def test_scheduled_refresh_workflow_linux_contract(self) -> None:
+        text = self._assert_scheduled_refresh_platform_contract("linux")
+        for needle in ("actions/create-github-app-token@", "scripts/automation/publish_shard_weights_pr.py", "actions/upload-artifact@"):
+            self.assertEqual(text.count(needle), 3)
+
+    def test_scheduled_refresh_workflow_macos_contract(self) -> None:
+        self._assert_scheduled_refresh_platform_contract("macos")
 
     def test_nested_module_prefixes_are_aggregated_without_top_level_dilution(self) -> None:
         mod = _load_update_module()

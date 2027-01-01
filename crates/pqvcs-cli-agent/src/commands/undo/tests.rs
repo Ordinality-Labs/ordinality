@@ -301,16 +301,98 @@ fn undo_and_redo_args_accept_stat_and_patch_across_modes() {
 
     use crate::commands::redo::RedoArgs;
 
-    #[derive(Debug, Parser)]
+    #[derive(Debug)]
     struct UndoCli {
-        #[command(flatten)]
         args: UndoArgs,
     }
 
-    #[derive(Debug, Parser)]
+    impl clap::CommandFactory for UndoCli {
+        fn command() -> clap::Command {
+            <Self as clap::Args>::augment_args(clap::Command::new("undo"))
+        }
+
+        fn command_for_update() -> clap::Command {
+            Self::command()
+        }
+    }
+
+    impl clap::Parser for UndoCli {}
+
+    impl clap::Args for UndoCli {
+        fn augment_args(cmd: clap::Command) -> clap::Command {
+            <UndoArgs as clap::Args>::augment_args(cmd)
+        }
+
+        fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+            Self::augment_args(cmd)
+        }
+    }
+
+    impl clap::FromArgMatches for UndoCli {
+        fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+            Self::from_arg_matches_mut(&mut matches.clone())
+        }
+
+        fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+            Ok(Self {
+                args: <UndoArgs as clap::FromArgMatches>::from_arg_matches_mut(matches)?,
+            })
+        }
+
+        fn update_from_arg_matches(
+            &mut self,
+            matches: &clap::ArgMatches,
+        ) -> Result<(), clap::Error> {
+            *self = Self::from_arg_matches(matches)?;
+            Ok(())
+        }
+    }
+
+    #[derive(Debug)]
     struct RedoCli {
-        #[command(flatten)]
         args: RedoArgs,
+    }
+
+    impl clap::CommandFactory for RedoCli {
+        fn command() -> clap::Command {
+            <Self as clap::Args>::augment_args(clap::Command::new("redo"))
+        }
+
+        fn command_for_update() -> clap::Command {
+            Self::command()
+        }
+    }
+
+    impl clap::Parser for RedoCli {}
+
+    impl clap::Args for RedoCli {
+        fn augment_args(cmd: clap::Command) -> clap::Command {
+            <RedoArgs as clap::Args>::augment_args(cmd)
+        }
+
+        fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+            Self::augment_args(cmd)
+        }
+    }
+
+    impl clap::FromArgMatches for RedoCli {
+        fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+            Self::from_arg_matches_mut(&mut matches.clone())
+        }
+
+        fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+            Ok(Self {
+                args: <RedoArgs as clap::FromArgMatches>::from_arg_matches_mut(matches)?,
+            })
+        }
+
+        fn update_from_arg_matches(
+            &mut self,
+            matches: &clap::ArgMatches,
+        ) -> Result<(), clap::Error> {
+            *self = Self::from_arg_matches(matches)?;
+            Ok(())
+        }
     }
 
     let cases: &[(&[&str], bool, bool)] = &[

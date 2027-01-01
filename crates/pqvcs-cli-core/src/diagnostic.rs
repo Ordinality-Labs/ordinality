@@ -7,7 +7,7 @@
 //! material (Requirement 7.9), and escape terminal control bytes in both
 //! `summary` and `hint` (Requirement 18.3).
 
-use pqvcs_kernel::error::{DecodeError, DelegationError, KernelError, ProofError, SigError};
+use pqvcs_kernel::error::{DecodeError, DelegationError, KernelError, SigError};
 use pqvcs_keystore::KeyStoreError;
 
 use crate::diag::closest_match;
@@ -17,9 +17,9 @@ use crate::prefs::{PrefKey, STORAGE_KEY_NAMES};
 
 use helpers::{
     containing_dir, escape_path, escape_truncated, format_agent_scope_hint,
-    format_agent_scope_summary, format_io_summary, format_not_conflicted, io_recovery_hint,
-    is_corrupt_shelf_message, key_state_label, no_location_hint, profile_label,
-    untrusted_signer_hint,
+    format_agent_scope_summary, format_decode_reason, format_io_summary, format_not_conflicted,
+    format_proof_diagnostic, io_recovery_hint, is_corrupt_shelf_message, key_state_label,
+    no_location_hint, profile_label, untrusted_signer_hint,
 };
 
 /// A structured, user-facing CLI diagnostic.
@@ -166,6 +166,14 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         CliError::GcBlocked(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "run 'ord doctor' to inspect blocking items, or re-run 'ord gc --force' outside an agent run",
+        ),
+        CliError::AgentOpAbandon => CliDiagnostic::with_hint(
+            "refusing 'ord op abandon' inside an agent run; checkpoints require a device key",
+            "re-run 'ord op abandon' outside the agent run (use '--dry-run' to preview without mutating)",
+        ),
+        CliError::OpAbandonBlocked(msg) => CliDiagnostic::with_hint(
+            msg.clone(),
+            "resolve the blocking agent runs, stashes, or orphans above, or re-run with '--force' outside an agent run",
         ),
         CliError::HookFailed {
             stage,
@@ -519,6 +527,14 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             format!("unknown agent profile '{}'", escape(profile.as_bytes())),
             "run 'ord agent policy' to inspect configured agent profiles and guardrails",
         ),
+        CliError::SandboxUnavailable {
+            mode,
+            reason,
+            remediation,
+        } => CliDiagnostic::with_hint(
+            format!("OS sandbox ({mode}) is unavailable on this host: {reason}"),
+            remediation.clone(),
+        ),
         CliError::NeedsYes => CliDiagnostic::with_hint(
             "refusing to apply without confirmation",
             "pass --yes to confirm non-interactive execution",
@@ -830,19 +846,6 @@ fn format_decode_diagnostic(error: &DecodeError) -> CliDiagnostic {
     }
 }
 
-fn format_decode_reason(error: &DecodeError) -> String {
-    match error {
-        DecodeError::TrailingBytes => "unexpected trailing bytes".to_owned(),
-        DecodeError::Truncated => "incomplete or truncated data".to_owned(),
-        DecodeError::UnknownRecord { tag } => {
-            format!("unrecognized record format '{}'", escape_truncated(tag))
-        }
-        DecodeError::LengthExceedsInput => "invalid length field".to_owned(),
-        DecodeError::CountExceedsInput => "invalid item count".to_owned(),
-        DecodeError::InvalidValue { field } => format!("invalid value in field '{field}'"),
-    }
-}
-
 fn format_sig_diagnostic(error: &SigError) -> CliDiagnostic {
     match error {
         SigError::Malformed => CliDiagnostic::with_hint(
@@ -887,31 +890,6 @@ fn format_delegation_diagnostic(error: &DelegationError) -> CliDiagnostic {
         DelegationError::Missing => CliDiagnostic::with_hint(
             "required agent delegation record is missing",
             "run 'ord agent list' or start a new 'ord agent -- <command>' session",
-        ),
-    }
-}
-
-fn format_proof_diagnostic(error: &ProofError) -> CliDiagnostic {
-    match error {
-        ProofError::IndexOutOfRange { index, size } => CliDiagnostic::with_hint(
-            format!("proof entry index {index} is outside the log of size {size}"),
-            "run 'ord verify' or regenerate the proof bundle with 'ord proof create'",
-        ),
-        ProofError::InvalidSizes { old, new } => CliDiagnostic::with_hint(
-            format!("invalid proof log sizes ({old} to {new})"),
-            "regenerate the proof bundle with 'ord proof create'",
-        ),
-        ProofError::WrongLength => CliDiagnostic::with_hint(
-            "Merkle proof has an unexpected number of hashes",
-            "regenerate or re-download the proof bundle and retry verification",
-        ),
-        ProofError::HashLength => CliDiagnostic::with_hint(
-            "proof hash has an invalid length for the hash algorithm",
-            "regenerate or re-download the proof bundle and retry verification",
-        ),
-        ProofError::RootMismatch => CliDiagnostic::with_hint(
-            "proof root hash does not match the expected log root",
-            "the proof bundle does not match the repository history; run 'ord verify'",
         ),
     }
 }

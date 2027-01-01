@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import contextlib
 import io
-import json
 import subprocess
 import tempfile
 import unittest
@@ -73,27 +72,16 @@ class PublishShardWeightsPrTest(unittest.TestCase):
         self.assertEqual(res.token_source, "github_app")
         self.assertEqual(calls, [])
 
-    def test_preflight_fails_closed_when_policy_disallows_github_token_pr(self) -> None:
+    def test_preflight_allows_github_token_without_admin_workflow_permissions_probe(self) -> None:
+        calls: list[list[str]] = []
+
         def runner(
             cmd: Sequence[str],
             env: Mapping[str, str] | None,
         ) -> subprocess.CompletedProcess[str]:
-            self.assertEqual(
-                list(cmd),
-                ["gh", "api", "repos/Ordinality-Labs/ordinality/actions/permissions/workflow"],
-            )
-            self.assertIsNotNone(env)
-            assert env is not None
-            self.assertEqual(env["GH_TOKEN"], "ghs_default_token")
-            return _completed(
-                cmd,
-                stdout=json.dumps(
-                    {
-                        "default_workflow_permissions": "read",
-                        "can_approve_pull_request_reviews": False,
-                    }
-                ),
-            )
+            _ = env
+            calls.append(list(cmd))
+            return _completed(cmd)
 
         res = mod.preflight_pr_permission(
             repo="Ordinality-Labs/ordinality",
@@ -101,52 +89,29 @@ class PublishShardWeightsPrTest(unittest.TestCase):
             github_token="ghs_default_token",
             runner=runner,
         )
-        self.assertFalse(res.can_publish)
-        self.assertEqual(res.token, "")
-        self.assertEqual(res.token_source, "github_token")
-
-    def test_preflight_fails_closed_when_api_probe_returns_error(self) -> None:
-        def runner(
-            cmd: Sequence[str],
-            env: Mapping[str, str] | None,
-        ) -> subprocess.CompletedProcess[str]:
-            _ = env
-            return _completed(cmd, returncode=1, stderr="HTTP 403: Resource not accessible")
-
-        res = mod.preflight_pr_permission(
-            repo="Ordinality-Labs/ordinality",
-            app_token="",
-            github_token="ghs_read_only",
-            runner=runner,
-        )
-        self.assertFalse(res.can_publish)
-        self.assertEqual(res.token, "")
-
-    def test_preflight_allows_github_token_when_policy_permits_write_and_pr(self) -> None:
-        def runner(
-            cmd: Sequence[str],
-            env: Mapping[str, str] | None,
-        ) -> subprocess.CompletedProcess[str]:
-            _ = env
-            return _completed(
-                cmd,
-                stdout=json.dumps(
-                    {
-                        "default_workflow_permissions": "write",
-                        "can_approve_pull_request_reviews": True,
-                    }
-                ),
-            )
-
-        res = mod.preflight_pr_permission(
-            repo="Ordinality-Labs/ordinality",
-            app_token="",
-            github_token="ghs_allowed_token",
-            runner=runner,
-        )
         self.assertTrue(res.can_publish)
-        self.assertEqual(res.token, "ghs_allowed_token")
+        self.assertEqual(res.token, "ghs_default_token")
         self.assertEqual(res.token_source, "github_token")
+        self.assertEqual(calls, [])
+
+    def test_preflight_fails_closed_when_tokens_or_repo_missing(self) -> None:
+        empty_tokens = mod.preflight_pr_permission(
+            repo="Ordinality-Labs/ordinality",
+            app_token="",
+            github_token="",
+        )
+        self.assertFalse(empty_tokens.can_publish)
+        self.assertEqual(empty_tokens.token, "")
+        self.assertEqual(empty_tokens.token_source, "none")
+
+        empty_repo = mod.preflight_pr_permission(
+            repo="",
+            app_token="",
+            github_token="ghs_default_token",
+        )
+        self.assertFalse(empty_repo.can_publish)
+        self.assertEqual(empty_repo.token, "")
+        self.assertEqual(empty_repo.token_source, "github_token")
 
     def test_build_git_auth_env_preserves_existing_git_config_entries(self) -> None:
         base_env = {
@@ -200,7 +165,7 @@ class PublishShardWeightsPrTest(unittest.TestCase):
         )
         self.assertFalse(self.gh_summary.exists())
 
-    def test_artifact_fallback_skips_git_push_and_writes_remediation_summary(self) -> None:
+    def test_artifact_fallback_skips_git_push_when_no_token_available(self) -> None:
         calls: list[list[str]] = []
 
         def runner(
@@ -211,8 +176,6 @@ class PublishShardWeightsPrTest(unittest.TestCase):
             calls.append(list(cmd))
             if cmd[:3] == ["git", "diff", "--quiet"]:
                 return _completed(cmd, returncode=1)
-            if cmd[:2] == ["gh", "api"]:
-                return _completed(cmd, returncode=1, stderr="HTTP 403")
             raise AssertionError(f"Unexpected command during fallback: {cmd}")
 
         stdout_buf = io.StringIO()
@@ -225,7 +188,7 @@ class PublishShardWeightsPrTest(unittest.TestCase):
                 pr_body="body",
                 repo="Ordinality-Labs/ordinality",
                 app_token="",
-                github_token="ghs_read_only",
+                github_token="",
                 drift_report="/tmp/windows-shard-weights-drift.json",
                 artifact_name="windows-shard-weights-refresh",
                 github_output=self.gh_output,
@@ -247,6 +210,192 @@ class PublishShardWeightsPrTest(unittest.TestCase):
         self.assertIn("pull-requests: write", summary)
         self.assertIn("windows-shard-weights-refresh", summary)
         self.assertIn("chore/refresh-windows-shard-weights", summary)
+
+    def _call_publish(
+        self,
+        runner: mod.CommandRunner,
+        *,
+        manifest: str = ".config/windows-shard-weights.json",
+        branch: str = "chore/refresh-windows-shard-weights",
+        pr_body: str = "Automated refresh body",
+        app_token: str = "",
+        github_token: str = "ghs_job_scoped_token",
+        drift_report: str | None = None,
+        artifact_name: str | None = None,
+    ) -> str:
+        return mod.publish_shard_weights_pr(
+            manifest=manifest,
+            branch=branch,
+            commit_message="chore(ci): refresh shard weights",
+            pr_title="chore(ci): refresh shard weights",
+            pr_body=pr_body,
+            repo="Ordinality-Labs/ordinality",
+            app_token=app_token,
+            github_token=github_token,
+            drift_report=drift_report,
+            artifact_name=artifact_name,
+            github_output=self.gh_output,
+            github_step_summary=self.gh_summary,
+            runner=runner,
+            base_env={},
+        )
+
+    def test_github_token_pushes_branch_creates_pr_and_appends_retrigger_note(self) -> None:
+        calls: list[tuple[list[str], dict[str, str] | None]] = []
+
+        def runner(
+            cmd: Sequence[str],
+            env: Mapping[str, str] | None,
+        ) -> subprocess.CompletedProcess[str]:
+            calls.append((list(cmd), dict(env) if env is not None else None))
+            if cmd[:3] == ["git", "diff", "--quiet"]:
+                return _completed(cmd, returncode=1)
+            if cmd[:2] == ["git", "ls-remote"] or cmd[:3] == ["gh", "pr", "list"]:
+                return _completed(cmd, stdout="")
+            return _completed(cmd, returncode=0)
+
+        action = self._call_publish(runner)
+        self.assertEqual(action, "created")
+        self.assertEqual(
+            self._parse_outputs(),
+            {"published": "true", "fallback_artifacts": "false", "pr_action": "created"},
+        )
+        self.assertFalse(any(cmd[:2] == ["gh", "api"] for cmd, _ in calls))
+        pr_create_cmd, pr_create_env = calls[-1]
+        self.assertEqual(pr_create_cmd[:3], ["gh", "pr", "create"])
+        self.assertEqual((pr_create_env or {}).get("GH_TOKEN"), "ghs_job_scoped_token")
+        pr_body = pr_create_cmd[pr_create_cmd.index("--body") + 1]
+        self.assertTrue(pr_body.startswith("Automated refresh body\n\n"))
+        for needle in ("GITHUB_TOKEN", "pull_request", "close and reopen", "29454572"):
+            self.assertIn(needle, pr_body)
+
+    def test_pr_create_403_deletes_newly_pushed_branch_and_falls_back(self) -> None:
+        calls: list[list[str]] = []
+
+        def runner(
+            cmd: Sequence[str],
+            env: Mapping[str, str] | None,
+        ) -> subprocess.CompletedProcess[str]:
+            _ = env
+            calls.append(list(cmd))
+            if cmd[:3] == ["git", "diff", "--quiet"]:
+                return _completed(cmd, returncode=1)
+            if cmd[:2] == ["git", "ls-remote"] or cmd[:3] == ["gh", "pr", "list"]:
+                return _completed(cmd, stdout="")
+            if cmd[:3] == ["gh", "pr", "create"]:
+                return _completed(
+                    cmd,
+                    returncode=1,
+                    stderr="pull request create failed: HTTP 403: GitHub Actions is not permitted to create or approve pull requests.",
+                )
+            return _completed(cmd, returncode=0)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            action = self._call_publish(
+                runner,
+                drift_report="/tmp/windows-shard-weights-drift.json",
+                artifact_name="windows-shard-weights-refresh",
+            )
+        self.assertEqual(action, "artifact_fallback")
+        self.assertEqual(
+            self._parse_outputs(),
+            {"published": "false", "fallback_artifacts": "true", "pr_action": "artifact_fallback"},
+        )
+        self.assertIn(
+            ["git", "push", "origin", "--delete", "chore/refresh-windows-shard-weights"],
+            calls,
+        )
+        summary = self.gh_summary.read_text(encoding="utf-8")
+        for needle in (
+            "Deleted newly pushed remote branch",
+            "Allow GitHub Actions to create and approve pull requests",
+            "SHARD_WEIGHTS_APP_ID",
+            "windows-shard-weights-refresh",
+        ):
+            self.assertIn(needle, summary)
+
+    def test_pr_create_403_preserves_preexisting_remote_branch(self) -> None:
+        calls: list[list[str]] = []
+
+        def runner(
+            cmd: Sequence[str],
+            env: Mapping[str, str] | None,
+        ) -> subprocess.CompletedProcess[str]:
+            _ = env
+            calls.append(list(cmd))
+            if cmd[:3] == ["git", "diff", "--quiet"]:
+                return _completed(cmd, returncode=1)
+            if cmd[:2] == ["git", "ls-remote"]:
+                return _completed(cmd, stdout="deadbeef1234567890abcdef1234567890abcdef\trefs/heads/chore/refresh-linux-shard-weights\n")
+            if cmd[:3] == ["gh", "pr", "list"]:
+                return _completed(cmd, stdout="")
+            if cmd[:3] == ["gh", "pr", "create"]:
+                return _completed(
+                    cmd,
+                    returncode=1,
+                    stderr="GraphQL: GitHub Actions is not permitted to create or approve pull requests.",
+                )
+            return _completed(cmd, returncode=0)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            action = self._call_publish(
+                runner,
+                manifest=".config/linux-shard-weights.json",
+                branch="chore/refresh-linux-shard-weights",
+            )
+        self.assertEqual(action, "artifact_fallback")
+        self.assertFalse(any("--delete" in cmd for cmd in calls))
+        self.assertEqual(self._parse_outputs()["fallback_artifacts"], "true")
+
+    def test_git_push_403_falls_back_cleanly_for_read_only_callers(self) -> None:
+        calls: list[list[str]] = []
+
+        def runner(
+            cmd: Sequence[str],
+            env: Mapping[str, str] | None,
+        ) -> subprocess.CompletedProcess[str]:
+            _ = env
+            calls.append(list(cmd))
+            if cmd[:3] == ["git", "diff", "--quiet"]:
+                return _completed(cmd, returncode=1)
+            if cmd[:2] == ["git", "ls-remote"]:
+                return _completed(cmd, stdout="")
+            if cmd[:2] == ["git", "push"]:
+                return _completed(
+                    cmd,
+                    returncode=1,
+                    stderr="remote: Permission to Ordinality-Labs/ordinality.git denied.\nfatal: The requested URL returned error: 403",
+                )
+            return _completed(cmd, returncode=0)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            action = self._call_publish(
+                runner,
+                manifest="scripts/file-size-ratchet-baseline.json",
+                branch="chore/compact-ratchet-baselines",
+                github_token="ghs_read_only_token",
+                artifact_name="ratchet-baselines-compaction",
+            )
+        self.assertEqual(action, "artifact_fallback")
+        self.assertFalse(any(cmd[:2] == ["gh", "pr"] for cmd in calls))
+        self.assertEqual(self._parse_outputs()["fallback_artifacts"], "true")
+
+    def test_pr_create_non_403_error_raises_runtime_error(self) -> None:
+        def runner(
+            cmd: Sequence[str],
+            env: Mapping[str, str] | None,
+        ) -> subprocess.CompletedProcess[str]:
+            _ = env
+            if cmd[:3] == ["git", "diff", "--quiet"]:
+                return _completed(cmd, returncode=1)
+            if cmd[:2] == ["git", "ls-remote"] or cmd[:3] == ["gh", "pr", "list"]:
+                return _completed(cmd, stdout="")
+            if cmd[:3] == ["gh", "pr", "create"]:
+                return _completed(cmd, returncode=1, stderr="HTTP 500: Internal Server Error")
+            return _completed(cmd, returncode=0)
+
+        with self.assertRaises(RuntimeError):
+            self._call_publish(runner)
 
     def test_app_token_pushes_branch_and_creates_pr(self) -> None:
         calls: list[tuple[list[str], dict[str, str] | None]] = []
@@ -507,31 +656,32 @@ class PublishShardWeightsPrTest(unittest.TestCase):
         )
         text = workflow_path.read_text(encoding="utf-8")
 
-        self.assertEqual(text.count("id: app_credentials"), 2)
+        self.assertEqual(text.count("id: app_credentials"), 3)
         self.assertEqual(
             text.count("HAS_APP_ID: ${{ secrets.SHARD_WEIGHTS_APP_ID != '' }}"),
-            2,
+            3,
         )
         self.assertEqual(
             text.count(
                 "HAS_APP_PRIVATE_KEY: ${{ secrets.SHARD_WEIGHTS_APP_PRIVATE_KEY != '' }}"
             ),
-            2,
+            3,
         )
         self.assertEqual(
             text.count("steps.app_credentials.outputs.has_app_credentials == 'true'"),
-            2,
+            3,
         )
         self.assertEqual(
             text.count("steps.publish.outputs.fallback_artifacts == 'true'"),
-            4,
+            6,
         )
         self.assertIn("Alert and fail on Windows PR publication fallback", text)
         self.assertIn("Alert and fail on Linux PR publication fallback", text)
+        self.assertIn("Alert and fail on macOS PR publication fallback", text)
 
         # Execute the embedded bash gate snippet for all 4 credential combinations.
         parts = text.split("id: app_credentials")
-        self.assertEqual(len(parts), 3)
+        self.assertEqual(len(parts), 4)
         for job_idx, part in enumerate(parts[1:], start=1):
             step_block = part.split("- name: Mint GitHub App token", 1)[0]
             script = step_block.split("run: |\n", 1)[1]

@@ -479,6 +479,51 @@ const ALLOWED_PROSE_COMMAND_REFERENCES: &[(&str, &str)] = &[
         "crates/pqvcs-cli-rehearse/src/commands/rehearse.rs",
         "ord rehearse pr",
     ),
+    ("crates/pqvcs-cli/src/cli/cli_args.rs", "ord file annotate"),
+    (
+        "crates/pqvcs-cli-agent/src/commands/agent/promote.rs",
+        "ord agent --isolated",
+    ),
+    (
+        "crates/pqvcs-cli-hosted/src/hosted/cli_args.rs",
+        "ord hosted preview --out",
+    ),
+    (
+        "crates/pqvcs-cli-hosted/src/hosted/cli_args.rs",
+        "ord hosted preview",
+    ),
+    (
+        "crates/pqvcs-cli-inspect/src/commands/bisect/cli_args.rs",
+        "ord bisect run --isolated",
+    ),
+    (
+        "crates/pqvcs-cli-inspect/src/commands/context.rs",
+        "ord agent",
+    ),
+    (
+        "crates/pqvcs-cli-inspect/src/commands/gc/cli_args.rs",
+        "ord agent",
+    ),
+    (
+        "crates/pqvcs-cli-inspect/src/commands/op/cli_args.rs",
+        "ord agent",
+    ),
+    (
+        "crates/pqvcs-cli-mutate/src/commands/apply/mod.rs",
+        "ord agent",
+    ),
+    (
+        "crates/pqvcs-cli-mutate/src/commands/bundle/mod.rs",
+        "ord key import",
+    ),
+    (
+        "crates/pqvcs-cli-mutate/src/commands/git/cli_args.rs",
+        "ord agent",
+    ),
+    (
+        "crates/pqvcs-cli-proof/src/commands/save/args.rs",
+        "ord agent",
+    ),
 ];
 
 fn normalize_crate_relative_path(path: &Path) -> String {
