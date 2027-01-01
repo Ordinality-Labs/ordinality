@@ -306,7 +306,7 @@ function parseHtml(html) {
   return root;
 }
 
-function loadPageIntoVm(html, siteJs, overrides = {}) {
+function loadPageIntoVm(html, scripts, overrides = {}) {
   const root = parseHtml(html);
   const body = root.querySelector('body') || root;
   const document = {
@@ -338,7 +338,10 @@ function loadPageIntoVm(html, siteJs, overrides = {}) {
     clearTimeout: () => {},
     ...overrides
   };
-  vm.runInNewContext(siteJs, context, { filename: 'site/site.js' });
+  const vmContext = vm.createContext(context);
+  (Array.isArray(scripts) ? scripts : [scripts]).forEach((src, i) =>
+    vm.runInContext(src, vmContext, { filename: `site/script-${i}.js` })
+  );
   return document;
 }
 
@@ -357,11 +360,16 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     fetchText(worker, origin, '/pricing/', env),
     fetchText(worker, origin, '/portal/', env)
   ]);
-  const siteJsPath =
-    (routes && Object.keys(routes).find(p => /^\/assets\/site\.[0-9a-f]{16}\.js$/.test(p))) ||
-    workflowHtml.match(/\/assets\/site\.[0-9a-f]{16}\.js/)?.[0];
-  assert.ok(siteJsPath, 'Could not resolve fingerprinted /assets/site.<hash>.js path from routes manifest');
-  const siteJs = await fetchText(worker, origin, siteJsPath, env);
+  const resolveAsset = (re, html) => (routes && Object.keys(routes).find(p => re.test(p))) || html.match(re)?.[0];
+  const assetPaths = [
+    resolveAsset(/^\/assets\/site\.[0-9a-f]{16}\.js$/, workflowHtml),
+    resolveAsset(/^\/assets\/site-cli-fixtures\.[0-9a-f]{16}\.js$/, tryHtml),
+    resolveAsset(/^\/assets\/site-billing\.[0-9a-f]{16}\.js$/, pricingHtml)
+  ];
+  assert.ok(assetPaths.every(Boolean), 'Could not resolve fingerprinted site JS assets');
+  const [siteJs, siteCliFixturesJs, siteBillingJs] = await Promise.all(assetPaths.map(p => fetchText(worker, origin, p, env)));
+  const fixtureScripts = [siteCliFixturesJs, siteJs];
+  const billingScripts = [siteJs, siteBillingJs];
 
   assert.match(workflowHtml, /<noscript>[\s\S]*Workflow summary:/i, '/how-it-works/ must preserve <noscript> fallback');
   assert.match(tryHtml, /<noscript>[\s\S]*command guides/i, '/try/ must preserve <noscript> fallback');
@@ -370,14 +378,14 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
   runWorkflowSandboxSmoke({ loadPageIntoVm, MiniElement, MiniEvent, workflowHtml, siteJs });
 
   // 2. /try/#commands stateful CLI simulator and runnable quickstart/verify steps
-  runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs });
+  runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs: fixtureScripts });
 
   // 3. /try/ clipboard fallback error class & 4-second reset handling
   {
     let shouldFail = true;
     let scheduledReset = null;
     let scheduledDelay = null;
-    const doc = loadPageIntoVm(tryHtml, siteJs, {
+    const doc = loadPageIntoVm(tryHtml, fixtureScripts, {
       navigator: {
         userAgent: 'Linux',
         clipboard: {
@@ -425,11 +433,11 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
   }
 
   // 4. /docs/ quick-filter bar and inline CLI fixture runners
-  await runDocsSandboxSmoke({ loadPageIntoVm, MiniEvent, docsHtml, siteJs });
+  await runDocsSandboxSmoke({ loadPageIntoVm, MiniEvent, docsHtml, siteJs: fixtureScripts });
 
   // 5. /status/ capability probes and platform/signature profile selectors
-  runStatusSandboxSmoke(loadPageIntoVm(statusHtml, siteJs));
+  runStatusSandboxSmoke(loadPageIntoVm(statusHtml, fixtureScripts));
 
   // 6. /pricing/ and /portal/ forms, validation, connectivity errors, and Stripe return banners
-  await runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, pricingHtml, portalHtml, siteJs });
+  await runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, pricingHtml, portalHtml, siteJs: billingScripts });
 }

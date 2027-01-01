@@ -17,6 +17,7 @@ use crate::app::Tab;
 pub enum Action {
     CommandPalette,
     AdHocCommand,
+    SwitchTheme,
     OpenEditor,
     Quit,
     Help,
@@ -120,6 +121,7 @@ impl Action {
         match norm.as_str() {
             "command_palette" | "palette" => Some(Self::CommandPalette),
             "ad_hoc_command" | "command" | "shell" => Some(Self::AdHocCommand),
+            "switch_theme" | "theme" => Some(Self::SwitchTheme),
             "open_editor" | "editor" | "edit" => Some(Self::OpenEditor),
             "quit" => Some(Self::Quit),
             "help" => Some(Self::Help),
@@ -220,7 +222,7 @@ impl Action {
 
     /// Returns whether this action is active on `tab` and its resolution priority
     /// (higher priority wins when two scoped actions share a default key).
-    fn tab_priority(self, tab: Tab) -> Option<u8> {
+    pub fn tab_priority(self, tab: Tab) -> Option<u8> {
         match self {
             // Tab-specific highest-priority actions (priority 3)
             Self::LogRevset if tab == Tab::Log => Some(3),
@@ -298,6 +300,7 @@ impl Action {
             // Global actions (priority 1)
             Self::CommandPalette
             | Self::AdHocCommand
+            | Self::SwitchTheme
             | Self::Quit
             | Self::Help
             | Self::ErrorInspector
@@ -527,6 +530,7 @@ impl Default for Keymap {
         let defaults: &[(Action, &[KeyBinding])] = &[
             (Action::CommandPalette, &[KeyBinding::ctrl('p')]),
             (Action::AdHocCommand, &[KeyBinding::char(':')]),
+            (Action::SwitchTheme, &[KeyBinding::char('T')]),
             (Action::OpenEditor, &[KeyBinding::char('e')]),
             (Action::Quit, &[KeyBinding::char('q')]),
             (Action::Help, &[KeyBinding::char('?')]),

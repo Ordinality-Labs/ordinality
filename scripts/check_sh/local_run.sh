@@ -3,7 +3,6 @@
 local_static_tmp_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 local_static_tmp="$(mktemp -d "${local_static_tmp_base%/}/ord-local-static-XXXXXX")"
 local_static_pid=""
-local_metadata_pid=""
 e5_evidence_tmp=""
 local_tmp=""
 bg_pool_pids=()
@@ -12,10 +11,6 @@ cleanup_local_run() {
     if [[ -n "${local_static_pid:-}" ]]; then
         kill_pid_tree "$local_static_pid"
         local_static_pid=""
-    fi
-    if [[ -n "${local_metadata_pid:-}" ]]; then
-        kill_pid_tree "$local_metadata_pid"
-        local_metadata_pid=""
     fi
     if [[ -n "${local_tmp:-}" ]]; then
         rm -rf "$local_tmp"
@@ -37,16 +32,13 @@ firewall_bin="${target_dir%/}/debug/pqvcs-build-firewall"
 local_static_metadata_json="$local_static_tmp/cargo-metadata.json"; local_static_fmt_receipt="$local_static_tmp/fmt-parity.json"; local_static_wildcard_receipt="$local_static_tmp/wildcard-reexports.json"; local_static_python_imports_receipt="$local_static_tmp/python-imports.json"
 mkdir -p "$local_static_tmp/pre"
 local_metadata_prefix="$local_static_tmp/pre/metadata"
-run_bg_step "$local_metadata_prefix" generate_static_cargo_metadata "$local_static_metadata_json" &
-local_metadata_pid=$!
-step "cargo build (pqvcs-build-firewall)" cargo build --locked -q -p pqvcs-build-firewall
-wait "$local_metadata_pid" || true
-local_metadata_pid=""
+run_bg_step "$local_metadata_prefix" generate_static_cargo_metadata "$local_static_metadata_json"
 local_metadata_rc=0
 flush_bg_step "cargo metadata (shared static graph)" "$local_metadata_prefix" || local_metadata_rc=$?
 if [[ "$local_metadata_rc" -ne 0 ]]; then
     exit "$local_metadata_rc"
 fi
+step "cargo build (pqvcs-build-firewall)" cargo build --locked -q -p pqvcs-build-firewall
 
 local_static_jobs="$(bg_job_limit)"
 (

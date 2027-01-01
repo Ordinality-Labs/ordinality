@@ -57,6 +57,9 @@ class CheckStaticWorkersContractMixin:
             'export ORD_WILDCARD_REEXPORTS_RC_PATH="$static_tmp/wildcard_reexports.rc"',
             'export ORD_PYTHON_IMPORTS_RECEIPT="$static_python_imports_receipt"',
             'export ORD_PYTHON_IMPORTS_RC_PATH="$static_tmp/python_imports.rc"',
+            'BG_POOL_CAP_UNTIL_FILE="$clippy_pass1_done"',
+            'BG_POOL_CAP_JOBS="${ORD_WORKER_B_CLIPPY_JOBS:-1}"',
+            '[[ -n "$clippy_pass1_done" ]] && : > "$clippy_pass1_done"',
             'scripts/check-wildcard-reexports.py --receipt-path "$static_wildcard_receipt"',
             'scripts/check-python-imports.py --receipt-path "$static_python_imports_receipt"',
         ):

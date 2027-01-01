@@ -28,6 +28,7 @@ if (byId('try-sandbox')) {
     { key: 'verify', cmd: 'ord verify' }
   ];
 
+  const cliFixtures = getCliFixtures();
   const engine = createTrySimulatorEngine(cliFixtures);
 
   function renderRepoStateBar() {

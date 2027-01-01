@@ -8,6 +8,15 @@
   </div>
 </section>
 <section class="wrap narrow availability" aria-label="Local features">
+  <div class="status-filter-bar" id="status-capability-filter" role="region" aria-label="Filter capabilities">
+    <div class="status-filter-cats" role="group" aria-label="Capability categories">
+      <button type="button" class="pill-control filter-btn" data-status-cat="all" aria-pressed="true">All</button>
+      <button type="button" class="pill-control filter-btn" data-status-cat="core" aria-pressed="false">Core CLI</button>
+      <button type="button" class="pill-control filter-btn" data-status-cat="signing" aria-pressed="false">Signing</button>
+      <button type="button" class="pill-control filter-btn" data-status-cat="companion" aria-pressed="false">Companion tools</button>
+    </div>
+    <span class="status-filter-count" id="status-capability-count" role="status" aria-live="polite">Showing 9 of 9 local capabilities</span>
+  </div>
   <table>
     <caption>
       <span class="row">
@@ -17,31 +26,33 @@
     </caption>
     <thead><tr><th scope="col">Capability</th><th scope="col">What you can try</th></tr></thead>
     <tbody>
-      <tr>
+      <tr data-status-category="core">
         <th scope="row">Git colocation</th>
         <td>
           <div>Run <code>ord init</code> beside <code>.git</code> with <code>ord git sync</code> and <code>ord git mapping --json</code>, or pass <code>--no-git</code> for standalone use</div>
           <div class="capability-actions">
-            <button type="button" class="pill-control capability-probe" data-probe-cmd="git-mapping" data-probe-cli="ord git mapping --json" aria-expanded="false" aria-controls="probe-panel-git">Try probe</button>
+            <button type="button" class="pill-control capability-probe" data-probe-cmd="git-mapping" data-probe-cli="ord git mapping --json" data-default-format="json" aria-expanded="false" aria-controls="probe-panel-git">Try probe</button>
             <a class="inline capability-wb-link" href="/workbench/#git-bridge">Open Git Bridge <span aria-hidden="true">&#8599;</span></a>
           </div>
           <div class="probe-readout" id="probe-panel-git" hidden>
             <div class="probe-head">
-              <code class="probe-cmd">$ ord git mapping --json</code>
+              <code class="probe-cmd" id="probe-cmd-git">ord git mapping --json</code>
               <div class="probe-head-right">
+                <button type="button" class="copy pill-control fixture-action" data-copy-target="probe-cmd-git" hidden aria-label="Copy ord git mapping --json command">Copy</button>
                 <span class="fixture-status" data-probe-status></span>
                 <div class="fixture-format-group" role="group" aria-label="Output format for Git colocation probe">
-                  <button type="button" class="pill-control fixture-format" data-format="text" aria-pressed="true">Text</button>
-                  <button type="button" class="pill-control fixture-format" data-format="json" aria-pressed="false">JSON</button>
+                  <button type="button" class="pill-control fixture-format" data-format="text" aria-pressed="false">Text</button>
+                  <button type="button" class="pill-control fixture-format" data-format="json" aria-pressed="true">JSON</button>
                 </div>
               </div>
             </div>
-            <pre class="fixture-pre" data-probe-text></pre>
-            <pre class="fixture-pre" data-probe-json hidden></pre>
+            <pre class="fixture-pre" data-probe-text hidden></pre>
+            <pre class="fixture-pre" data-probe-json></pre>
+            <p class="probe-live" role="status" aria-live="polite"></p>
           </div>
         </td>
       </tr>
-      <tr>
+      <tr data-status-category="core">
         <th scope="row">Signed history</th>
         <td>
           <div>Save files on macOS, Linux, or Windows and verify signed operation history offline</div>
@@ -51,8 +62,9 @@
           </div>
           <div class="probe-readout" id="probe-panel-history" hidden>
             <div class="probe-head">
-              <code class="probe-cmd">$ ord who charts/Sales.tsx</code>
+              <code class="probe-cmd" id="probe-cmd-history">ord who charts/Sales.tsx</code>
               <div class="probe-head-right">
+                <button type="button" class="copy pill-control fixture-action" data-copy-target="probe-cmd-history" hidden aria-label="Copy ord who charts/Sales.tsx command">Copy</button>
                 <span class="fixture-status" data-probe-status></span>
                 <div class="fixture-format-group" role="group" aria-label="Output format for Signed history probe">
                   <button type="button" class="pill-control fixture-format" data-format="text" aria-pressed="true">Text</button>
@@ -62,10 +74,11 @@
             </div>
             <pre class="fixture-pre" data-probe-text></pre>
             <pre class="fixture-pre" data-probe-json hidden></pre>
+            <p class="probe-live" role="status" aria-live="polite"></p>
           </div>
         </td>
       </tr>
-      <tr>
+      <tr data-status-category="core">
         <th scope="row">Agent runs &amp; selective undo</th>
         <td>
           <div>Scope coding agents with <code>ord agent --scope &lt;glob&gt; -- &lt;cmd&gt;</code> / <code>--deny-path</code> and roll back a run with <code>ord undo --run &lt;run-id&gt; --dry-run</code></div>
@@ -75,8 +88,9 @@
           </div>
           <div class="probe-readout" id="probe-panel-undo" hidden>
             <div class="probe-head">
-              <code class="probe-cmd">$ ord undo --run 8f2a --dry-run</code>
+              <code class="probe-cmd" id="probe-cmd-undo">ord undo --run 8f2a --dry-run</code>
               <div class="probe-head-right">
+                <button type="button" class="copy pill-control fixture-action" data-copy-target="probe-cmd-undo" hidden aria-label="Copy ord undo command">Copy</button>
                 <span class="fixture-status" data-probe-status></span>
                 <div class="fixture-format-group" role="group" aria-label="Output format for Agent runs probe">
                   <button type="button" class="pill-control fixture-format" data-format="text" aria-pressed="true">Text</button>
@@ -86,10 +100,11 @@
             </div>
             <pre class="fixture-pre" data-probe-text></pre>
             <pre class="fixture-pre" data-probe-json hidden></pre>
+            <p class="probe-live" role="status" aria-live="polite"></p>
           </div>
         </td>
       </tr>
-      <tr>
+      <tr data-status-category="signing">
         <th scope="row">Offline change proofs</th>
         <td>
           <div>Create and verify portable <code>.ocp</code> proof bundles offline with <code>ord proof verify &lt;proof.ocp&gt; --trust-anchors &lt;dir&gt;</code></div>
@@ -99,8 +114,9 @@
           </div>
           <div class="probe-readout" id="probe-panel-proof" hidden>
             <div class="probe-head">
-              <code class="probe-cmd">$ ord proof verify change.ocp --trust-anchors signers</code>
+              <code class="probe-cmd" id="probe-cmd-proof">ord proof verify change.ocp --trust-anchors signers</code>
               <div class="probe-head-right">
+                <button type="button" class="copy pill-control fixture-action" data-copy-target="probe-cmd-proof" hidden aria-label="Copy ord proof verify command">Copy</button>
                 <span class="fixture-status" data-probe-status></span>
                 <div class="fixture-format-group" role="group" aria-label="Output format for Offline change proofs probe">
                   <button type="button" class="pill-control fixture-format" data-format="text" aria-pressed="true">Text</button>
@@ -110,23 +126,129 @@
             </div>
             <pre class="fixture-pre" data-probe-text></pre>
             <pre class="fixture-pre" data-probe-json hidden></pre>
+            <p class="probe-live" role="status" aria-live="polite"></p>
           </div>
         </td>
       </tr>
-      <tr>
+      <tr data-status-category="signing">
         <th scope="row">Release artifact signing</th>
         <td>
           <div>Sign and verify build artifacts with <code>pqvcs-sign</code> and the <code>actions/sign</code> workflow action</div>
           <div class="capability-actions">
-            <button type="button" class="pill-control capability-probe" data-probe-cmd="verify" data-probe-cli="ord verify --json" aria-expanded="false" aria-controls="probe-panel-signing">Try probe</button>
+            <button type="button" class="pill-control capability-probe" data-probe-cmd="pqvcs-sign" data-probe-cli="pqvcs-sign verify ord-v0.1.0-preview.1-x86_64-unknown-linux-gnu.tar.gz --key a1b2c3d40090 --json" data-default-format="json" aria-expanded="false" aria-controls="probe-panel-signing">Try probe</button>
             <a class="inline capability-wb-link" href="/workbench/#key-trust-blame">Open Key Trust &amp; Blame <span aria-hidden="true">&#8599;</span></a>
           </div>
           <div class="probe-readout" id="probe-panel-signing" hidden>
             <div class="probe-head">
-              <code class="probe-cmd">$ ord verify --json</code>
+              <code class="probe-cmd" id="probe-cmd-signing">pqvcs-sign verify ord-v0.1.0-preview.1-x86_64-unknown-linux-gnu.tar.gz --key a1b2c3d40090 --json</code>
               <div class="probe-head-right">
+                <button type="button" class="copy pill-control fixture-action" data-copy-target="probe-cmd-signing" hidden aria-label="Copy pqvcs-sign verify command">Copy</button>
                 <span class="fixture-status" data-probe-status></span>
                 <div class="fixture-format-group" role="group" aria-label="Output format for Release artifact signing probe">
+                  <button type="button" class="pill-control fixture-format" data-format="text" aria-pressed="false">Text</button>
+                  <button type="button" class="pill-control fixture-format" data-format="json" aria-pressed="true">JSON</button>
+                </div>
+              </div>
+            </div>
+            <pre class="fixture-pre" data-probe-text hidden></pre>
+            <pre class="fixture-pre" data-probe-json></pre>
+            <p class="probe-live" role="status" aria-live="polite"></p>
+          </div>
+        </td>
+      </tr>
+      <tr data-status-category="companion">
+        <th scope="row">Interactive TUI (<code>ord-tui</code>)</th>
+        <td>
+          <div>Run the standalone Ratatui terminal UI backed by <code>ord --json</code> (<a href="{{repo}}/blob/main/sidecars/ord-tui/README.md"><code>sidecars/ord-tui</code> &#8599;</a>)</div>
+          <div class="capability-actions">
+            <button type="button" class="pill-control capability-probe" data-probe-cmd="ord-tui" data-probe-cli="ord-tui --version --json" data-default-format="json" aria-expanded="false" aria-controls="probe-panel-tui">Try probe</button>
+            <a class="inline capability-wb-link" href="/workbench/#working-copy">Open Working Copy <span aria-hidden="true">&#8599;</span></a>
+          </div>
+          <div class="probe-readout" id="probe-panel-tui" hidden>
+            <div class="probe-head">
+              <code class="probe-cmd" id="probe-cmd-tui">ord-tui --version --json</code>
+              <div class="probe-head-right">
+                <button type="button" class="copy pill-control fixture-action" data-copy-target="probe-cmd-tui" hidden aria-label="Copy ord-tui command">Copy</button>
+                <span class="fixture-status" data-probe-status></span>
+                <div class="fixture-format-group" role="group" aria-label="Output format for Interactive TUI probe">
+                  <button type="button" class="pill-control fixture-format" data-format="text" aria-pressed="false">Text</button>
+                  <button type="button" class="pill-control fixture-format" data-format="json" aria-pressed="true">JSON</button>
+                </div>
+              </div>
+            </div>
+            <pre class="fixture-pre" data-probe-text hidden></pre>
+            <pre class="fixture-pre" data-probe-json></pre>
+            <p class="probe-live" role="status" aria-live="polite"></p>
+          </div>
+        </td>
+      </tr>
+      <tr data-status-category="companion">
+        <th scope="row">MCP stdio server (<code>ord-mcp</code>)</th>
+        <td>
+          <div>Run the standalone local-first MCP JSON-RPC 2.0 server over <code>stdio</code> backed by <code>ord --json</code> (<a href="{{repo}}/blob/main/sidecars/ord-mcp/README.md"><code>sidecars/ord-mcp</code> &#8599;</a>)</div>
+          <div class="capability-actions">
+            <button type="button" class="pill-control capability-probe" data-probe-cmd="ord-mcp" data-probe-cli="ord-mcp --version --json" data-default-format="json" aria-expanded="false" aria-controls="probe-panel-mcp">Try probe</button>
+            <a class="inline capability-wb-link" href="/workbench/#agent-guardrails">Open Agent Guardrails <span aria-hidden="true">&#8599;</span></a>
+          </div>
+          <div class="probe-readout" id="probe-panel-mcp" hidden>
+            <div class="probe-head">
+              <code class="probe-cmd" id="probe-cmd-mcp">ord-mcp --version --json</code>
+              <div class="probe-head-right">
+                <button type="button" class="copy pill-control fixture-action" data-copy-target="probe-cmd-mcp" hidden aria-label="Copy ord-mcp command">Copy</button>
+                <span class="fixture-status" data-probe-status></span>
+                <div class="fixture-format-group" role="group" aria-label="Output format for MCP stdio server probe">
+                  <button type="button" class="pill-control fixture-format" data-format="text" aria-pressed="false">Text</button>
+                  <button type="button" class="pill-control fixture-format" data-format="json" aria-pressed="true">JSON</button>
+                </div>
+              </div>
+            </div>
+            <pre class="fixture-pre" data-probe-text hidden></pre>
+            <pre class="fixture-pre" data-probe-json></pre>
+            <p class="probe-live" role="status" aria-live="polite"></p>
+          </div>
+        </td>
+      </tr>
+      <tr data-status-category="companion">
+        <th scope="row">VS Code extension (<code>editors/vscode</code>)</th>
+        <td>
+          <div>Use the native multi-root VS Code Source Control provider and inline diffs (<a href="{{repo}}/blob/main/editors/vscode/README.md"><code>editors/vscode</code> &#8599;</a>)</div>
+          <div class="capability-actions">
+            <button type="button" class="pill-control capability-probe" data-probe-cmd="editors-vscode" data-probe-cli="ord status --no-snapshot --json" data-default-format="json" aria-expanded="false" aria-controls="probe-panel-vscode">Try probe</button>
+            <a class="inline capability-wb-link" href="/workbench/#working-copy">Open Working Copy <span aria-hidden="true">&#8599;</span></a>
+          </div>
+          <div class="probe-readout" id="probe-panel-vscode" hidden>
+            <div class="probe-head">
+              <code class="probe-cmd" id="probe-cmd-vscode">ord status --no-snapshot --json</code>
+              <div class="probe-head-right">
+                <button type="button" class="copy pill-control fixture-action" data-copy-target="probe-cmd-vscode" hidden aria-label="Copy VS Code SCM status command">Copy</button>
+                <span class="fixture-status" data-probe-status></span>
+                <div class="fixture-format-group" role="group" aria-label="Output format for VS Code extension probe">
+                  <button type="button" class="pill-control fixture-format" data-format="text" aria-pressed="false">Text</button>
+                  <button type="button" class="pill-control fixture-format" data-format="json" aria-pressed="true">JSON</button>
+                </div>
+              </div>
+            </div>
+            <pre class="fixture-pre" data-probe-text hidden></pre>
+            <pre class="fixture-pre" data-probe-json></pre>
+            <p class="probe-live" role="status" aria-live="polite"></p>
+          </div>
+        </td>
+      </tr>
+      <tr data-status-category="companion">
+        <th scope="row">Repository docs &amp; walkthrough (<code>docs/prototypes/</code>)</th>
+        <td>
+          <div>Browse the <a href="{{docs}}/index.md">repository documentation &#8599;</a> or launch the <a href="{{walkthrough}}">built-in browser walkthrough &#8594;</a></div>
+          <div class="capability-actions">
+            <button type="button" class="pill-control capability-probe" data-probe-cmd="docs-prototypes" data-probe-cli="open /workbench/#working-copy" aria-expanded="false" aria-controls="probe-panel-prototypes">Try probe</button>
+            <a class="inline capability-wb-link" href="/workbench/#working-copy">Open Workbench <span aria-hidden="true">&#8599;</span></a>
+          </div>
+          <div class="probe-readout" id="probe-panel-prototypes" hidden>
+            <div class="probe-head">
+              <code class="probe-cmd" id="probe-cmd-prototypes">open /workbench/#working-copy</code>
+              <div class="probe-head-right">
+                <button type="button" class="copy pill-control fixture-action" data-copy-target="probe-cmd-prototypes" hidden aria-label="Copy workbench route command">Copy</button>
+                <span class="fixture-status" data-probe-status></span>
+                <div class="fixture-format-group" role="group" aria-label="Output format for Repository docs and walkthrough probe">
                   <button type="button" class="pill-control fixture-format" data-format="text" aria-pressed="true">Text</button>
                   <button type="button" class="pill-control fixture-format" data-format="json" aria-pressed="false">JSON</button>
                 </div>
@@ -134,13 +256,10 @@
             </div>
             <pre class="fixture-pre" data-probe-text></pre>
             <pre class="fixture-pre" data-probe-json hidden></pre>
+            <p class="probe-live" role="status" aria-live="polite"></p>
           </div>
         </td>
       </tr>
-      <tr><th scope="row">Interactive TUI (<code>ord-tui</code>)</th><td>Run the standalone Ratatui terminal UI backed by <code>ord --json</code> (<a href="{{repo}}/blob/main/sidecars/ord-tui/README.md"><code>sidecars/ord-tui</code> &#8599;</a>)</td></tr>
-      <tr><th scope="row">MCP stdio server (<code>ord-mcp</code>)</th><td>Run the standalone local-first MCP JSON-RPC 2.0 server over <code>stdio</code> backed by <code>ord --json</code> (<a href="{{repo}}/blob/main/sidecars/ord-mcp/README.md"><code>sidecars/ord-mcp</code> &#8599;</a>)</td></tr>
-      <tr><th scope="row">VS Code extension (<code>editors/vscode</code>)</th><td>Use the native multi-root VS Code Source Control provider and inline diffs (<a href="{{repo}}/blob/main/editors/vscode/README.md"><code>editors/vscode</code> &#8599;</a>)</td></tr>
-      <tr><th scope="row">Repository docs &amp; walkthrough (<code>docs/prototypes/</code>)</th><td>Browse the <a href="{{docs}}/index.md">repository documentation &#8599;</a> or launch the <a href="{{walkthrough}}">built-in browser walkthrough &#8594;</a></td></tr>
     </tbody>
   </table>
   <aside class="panel limitations" aria-labelledby="limitations-heading">

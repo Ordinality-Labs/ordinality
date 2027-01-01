@@ -20,11 +20,13 @@ use super::log_graph::NodeKind;
 mod assets;
 #[cfg(test)]
 mod evolog_tests;
+mod hash_state;
 mod payload;
 #[cfg(test)]
 mod tests;
 
 use assets::{CSS, JS};
+use hash_state::JS_HASH;
 use payload::build_json_payload;
 
 const LANE_WIDTH: usize = 44;
@@ -670,6 +672,7 @@ pub(crate) fn render_html_with_mode(nodes: &[ExportNode], mode: ExportMode) -> S
     }
     out.push_str("    <button id=\"shortcuts-toggle\" type=\"button\" title=\"Toggle single-key shortcuts\" aria-pressed=\"true\" aria-label=\"Keys: single-key shortcuts on\">Keys</button>\n");
     out.push_str("    <button id=\"export-svg\" type=\"button\" title=\"Download standalone SVG\" aria-label=\"Download standalone SVG\">SVG</button>\n");
+    out.push_str("    <button id=\"copy-link\" type=\"button\" title=\"Copy shareable link to current view\" aria-label=\"Copy link to current view\">Link</button>\n");
     out.push_str("    <button id=\"theme-toggle\" type=\"button\" title=\"Cycle theme (auto, light, dark)\" aria-label=\"Theme: Auto\">Theme</button>\n");
     out.push_str("    <button id=\"help-toggle\" type=\"button\" title=\"Keyboard shortcuts (?)\" aria-label=\"Keyboard shortcuts\" aria-expanded=\"false\" aria-controls=\"shortcut-guide\">?</button>\n");
     out.push_str("  </div>\n");
@@ -731,6 +734,7 @@ pub(crate) fn render_html_with_mode(nodes: &[ExportNode], mode: ExportMode) -> S
     out.push_str(&json);
     out.push_str("</script>\n");
     out.push_str("<script>");
+    out.push_str(JS_HASH);
     out.push_str(JS);
     out.push_str("</script>\n</body>\n</html>\n");
     out

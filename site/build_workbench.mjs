@@ -18,6 +18,7 @@ export const workbenchLazyCssChunks = {
     'view-bridge-proofs.css',
     'view-offline-proofs.css',
     'view-more-secondary.css',
+    'view-agent-evolog.css',
     'workbench-views.css',
     'workbench-secondary-views.css'
   ],
@@ -90,6 +91,7 @@ export const workbenchLazyChunks = {
     'view-agent-controls.js',
     'view-agent-cli.js',
     'view-agent-events.js',
+    'view-agent-evolog.js',
     'view-agent-ops.js'
   ],
   'view-trust-hosted': [
