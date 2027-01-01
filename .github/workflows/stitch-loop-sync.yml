@@ -258,6 +258,9 @@ jobs:
             mode_flag="--update"
           fi
           extra_args=()
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            extra_args+=(--allow-ancestor-commit)
+          fi
           if [[ "$SPANNERCG_STATUS_SOURCE" == "cli" ]]; then
             extra_args+=(--spannercg-json "${RUNNER_TEMP}/spannercg-status.json")
           else
