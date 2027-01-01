@@ -26,10 +26,10 @@
       'ord undo --dry-run',
       'ord op log --json',
       'ord status',
-      'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers'
+      'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --evaluation-time 1797868330'
     ],
     'offline-proofs': [
-      'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers',
+      'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --evaluation-time 1797868330',
       'ord status',
       'ord key list',
       'ord agent list',
