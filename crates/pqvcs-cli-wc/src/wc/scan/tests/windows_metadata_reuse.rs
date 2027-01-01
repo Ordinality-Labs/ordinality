@@ -13,6 +13,7 @@ use crate::wc::scan::meta::{
 };
 use crate::wc::scan::parallel::last_scan_bg_threads;
 use crate::wc::state::{mtime_ns, WcFingerprint};
+use crate::wc::tree::SnapshotRetention;
 
 use super::{
     file_open_count, reset_file_open_count, root, scan_revision_with_store_and_rules_configured,
@@ -46,7 +47,7 @@ fn scan_configured(f: &Fixture, workers: usize, min_entries: usize) -> RevisionS
         GitWcRules::default(),
         None,
         true,
-        true,
+        SnapshotRetention::FOR_STATUS,
         None,
         Some(workers),
         min_entries,
