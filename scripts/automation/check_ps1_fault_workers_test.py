@@ -103,11 +103,13 @@ class CheckPs1FaultWorkersMixin:
         self.assertIn('PrototypeAudit = "static"', text)
         self.assertIn('PrototypeAuditTests = "static"', text)
         self.assertIn('PrototypeCssAuditTests = "static"', text)
+        self.assertIn('PrototypeJsonEnvelopeAuditTests = "static"', text)
 
         # Local static steps entries (OS-independent Python checks run on Linux in CI)
         self.assertIn('if (Test-StepEnabled "CliContractAudit") {', text)
         self.assertIn('if (Test-StepEnabled "PrototypeAuditTests") {', text)
         self.assertIn('if (Test-StepEnabled "PrototypeCssAuditTests") {', text)
+        self.assertIn('if (Test-StepEnabled "PrototypeJsonEnvelopeAuditTests") {', text)
         self.assertIn(
             '$localStaticSteps.Add(@{ Name = "CLI contract audit"; Key = "cli_contract_audit"; Weight = 1; Args = @("scripts/cli_contract_audit.py") })',
             text,
@@ -122,5 +124,9 @@ class CheckPs1FaultWorkersMixin:
         )
         self.assertIn(
             '$localStaticSteps.Add(@{ Name = "prototype CSS audit unit tests"; Key = "prototype_css_audit_tests"; Weight = 8; Args = @("-m", "unittest", "docs/prototypes/test_prototype_css_audit.py") })',
+            text,
+        )
+        self.assertIn(
+            '$localStaticSteps.Add(@{ Name = "prototype JSON envelope audit unit tests"; Key = "prototype_json_envelope_audit_tests"; Weight = 2; Args = @("-m", "unittest", "docs/prototypes/test_prototype_json_envelope_audit.py") })',
             text,
         )

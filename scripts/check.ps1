@@ -629,6 +629,7 @@ try {
         PrototypeAudit = "static"
         PrototypeAuditTests = "static"
         PrototypeCssAuditTests = "static"
+        PrototypeJsonEnvelopeAuditTests = "static"
         DocTests = "doctests"
         AdapterTests = "static"
         CargoDeny = "static"

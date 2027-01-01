@@ -222,6 +222,7 @@ class StaticGuardrailParityTest(unittest.TestCase):
             "python3 -m unittest scripts/test_check_fmt.py",
             "python3 scripts/cli_contract_audit.py",
             "python3 -m unittest docs/prototypes/test_prototype_css_audit.py",
+            "python3 -m unittest docs/prototypes/test_prototype_json_envelope_audit.py",
         ):
             with self.subTest(doc_cmd=required_cmd):
                 self.assertIn(required_cmd, conventions_text)
@@ -281,6 +282,9 @@ class StaticGuardrailParityTest(unittest.TestCase):
         self.assertIn("scripts/cli_contract_audit.py", site_scripts)
         self.assertIn("docs/prototypes/test_prototype_css_audit.py", docs_tests)
         self.assertIn("docs/prototypes/test_prototype_css_audit.py", conf_tests)
+        self.assertIn("docs/prototypes/test_prototype_json_envelope_audit.py", docs_tests)
+        self.assertIn("docs/prototypes/test_prototype_json_envelope_audit.py", conf_tests)
+        self.assertIn("docs/prototypes/test_prototype_json_envelope_audit.py", site_tests)
 
         # Every offline Python audit in linux_docs_static and linux_conformance_static
         # (both skipped when linux_rust == 'true') must be enforced by --ci-static,
@@ -343,15 +347,18 @@ class StaticGuardrailParityTest(unittest.TestCase):
         # Both CLI contract and prototype CSS audits must be enforced in hooks, check.ps1, and AGENTS.md.
         self.assertIn('CliContractAudit = "static"', ps1_text)
         self.assertIn('PrototypeCssAuditTests = "static"', ps1_text)
+        self.assertIn('PrototypeJsonEnvelopeAuditTests = "static"', ps1_text)
         for hook_target in (
             "scripts/cli_contract_audit.py",
             "docs/prototypes/test_prototype_css_audit.py",
+            "docs/prototypes/test_prototype_json_envelope_audit.py",
         ):
             with self.subTest(hook_and_agents_target=hook_target):
                 self.assertIn(hook_target, pre_commit_text)
                 self.assertIn(hook_target, pre_push_text)
         self.assertIn("python3 scripts/cli_contract_audit.py", agents_text)
         self.assertIn("python3 -m unittest docs/prototypes/test_prototype_css_audit.py", agents_text)
+        self.assertIn("python3 -m unittest docs/prototypes/test_prototype_json_envelope_audit.py", agents_text)
 
 
 if __name__ == "__main__":
