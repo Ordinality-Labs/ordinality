@@ -11,7 +11,10 @@ mod unix_tests {
     use pqvcs_cli::commands::save::{save_with_terminal_and_input_for_test, SaveArgs};
     use pqvcs_keystore::KeyStore;
 
-    use pqvcs_cli_test_support::git::{colocated_repo, git, init_git, run_ord_in_process};
+    use pqvcs_cli_test_support::git::{
+        append_git_config, colocated_hooks_saved, colocated_hooks_unborn, colocated_repo, git,
+        run_ord_in_process,
+    };
     use pqvcs_cli_test_support::{
         ok_output as ok, op_types, stderr, write_work as write, OrdHarness,
     };
@@ -23,10 +26,6 @@ mod unix_tests {
         fs::write(path, unix).unwrap();
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-
-    fn native_hook_path(root: &Path) -> PathBuf {
-        root.join(".ord").join("hooks").join("pre-save")
     }
 
     fn git_hook_path(dir: &Path) -> PathBuf {
@@ -48,36 +47,11 @@ mod unix_tests {
             })
     }
 
+    const PASSING_GIT_PRE_COMMIT_HOOK: &str = "#!/bin/sh\nset -e\nwhile IFS= read -r l || [ -n \"$l\" ]; do printf '%s\\n' \"$l\"; done < \"$ORD_CHANGED_FILES_FILE\" > \"$ORD_REPO_ROOT/.git/git-manifest.txt\"\ngit diff --cached --name-only > \"$ORD_REPO_ROOT/.git/staged-names.txt\"\ngit diff --cached > \"$ORD_REPO_ROOT/.git/staged-diff.txt\"\n";
+
     #[test]
-    fn colocated_git_pre_commit_sees_synthetic_index_and_changed_files_across_save_modes() {
-        // 1. Unborn HEAD: initial save in a fresh colocated repo.
-        let ord = OrdHarness::shared("hook-synth-save-modes");
-        init_git(&ord, "false");
-        ok(run_colocated(&ord, &["init", "--git"]));
-        ok(run_colocated(&ord, &["config", "set", "git_hooks", "true"]));
-        ok(run_colocated(
-            &ord,
-            &["config", "set", "allow_tracked_pre_save_hook", "true"],
-        ));
-        ok(run_colocated(
-            &ord,
-            &[
-                "config",
-                "set",
-                "pre_save_hook",
-                "cp \"$ORD_CHANGED_FILES_FILE\" \"$ORD_REPO_ROOT/.git/cfg-manifest.txt\"",
-            ],
-        ));
-
-        write_executable_hook(
-            &native_hook_path(&ord.work()),
-            "#!/bin/sh\nset -e\ncp \"$ORD_CHANGED_FILES_FILE\" \"$ORD_REPO_ROOT/.git/native-manifest.txt\"\n",
-        );
-        write_executable_hook(
-            &git_hook_path(&ord.work().join(".git").join("hooks")),
-            "#!/bin/sh\nset -e\ncp \"$ORD_CHANGED_FILES_FILE\" \"$ORD_REPO_ROOT/.git/git-manifest.txt\"\ngit diff --cached --name-only > \"$ORD_REPO_ROOT/.git/staged-names.txt\"\ngit diff --cached > \"$ORD_REPO_ROOT/.git/staged-diff.txt\"\n",
-        );
-
+    fn colocated_git_pre_commit_unborn_head_save() {
+        let ord = colocated_hooks_unborn("hook-synth-unborn");
         let git_dir = ord.work().join(".git");
         write(&ord, "alpha.txt", b"hello unborn\n");
         write(&ord, "remove_me.txt", b"bye soon\n");
@@ -92,9 +66,14 @@ mod unix_tests {
             !has_leftover_temp_index(&git_dir),
             "no leftover temp index files"
         );
+    }
 
-        // 2. Full save with added, modified, and deleted files.
+    #[test]
+    fn colocated_git_pre_commit_full_save_and_failing_hook_rollback() {
+        let ord = colocated_hooks_saved("hook-synth-full-save");
+        let git_dir = ord.work().join(".git");
         let index_before = fs::read(git_dir.join("index")).unwrap();
+
         write(&ord, "alpha.txt", b"alpha v2\n");
         write(&ord, "beta.txt", b"beta added\n");
         fs::remove_file(ord.work().join("remove_me.txt")).unwrap();
@@ -116,7 +95,7 @@ mod unix_tests {
         // Restore passing hook and complete full save.
         write_executable_hook(
             &git_hook_path(&git_dir.join("hooks")),
-            "#!/bin/sh\nset -e\ncp \"$ORD_CHANGED_FILES_FILE\" \"$ORD_REPO_ROOT/.git/git-manifest.txt\"\ngit diff --cached --name-only > \"$ORD_REPO_ROOT/.git/staged-names.txt\"\ngit diff --cached > \"$ORD_REPO_ROOT/.git/staged-diff.txt\"\n",
+            PASSING_GIT_PRE_COMMIT_HOOK,
         );
         ok(run_colocated(&ord, &["save", "-m", "full save"]));
         let expected_full = "alpha.txt\nbeta.txt\nremove_me.txt\n";
@@ -141,8 +120,13 @@ mod unix_tests {
         assert!(full_diff.contains("+beta added"), "{full_diff}");
         assert!(full_diff.contains("-bye soon"), "{full_diff}");
         assert!(!has_leftover_temp_index(&git_dir));
+    }
 
-        // 3. Partial path save (`ord save -m ... alpha.txt`): must NOT include beta.txt.
+    #[test]
+    fn colocated_git_pre_commit_partial_path_save() {
+        let ord = colocated_hooks_saved("hook-synth-partial-save");
+        let git_dir = ord.work().join(".git");
+
         write(&ord, "alpha.txt", b"alpha partial\n");
         write(&ord, "beta.txt", b"beta unselected\n");
         ok(run_colocated(
@@ -160,13 +144,14 @@ mod unix_tests {
         let partial_diff = fs::read_to_string(git_dir.join("staged-diff.txt")).unwrap();
         assert!(partial_diff.contains("+alpha partial"), "{partial_diff}");
         assert!(!partial_diff.contains("beta unselected"), "{partial_diff}");
-        ok(run_colocated(&ord, &["save", "-m", "save remaining beta"]));
+        assert!(!has_leftover_temp_index(&git_dir));
+    }
 
-        // 4. Patch save (`ord save -p -m ...`): only selected hunk appears in git diff --cached.
+    #[test]
+    fn colocated_git_pre_commit_patch_save() {
+        let ord = colocated_hooks_saved("hook-synth-patch-save");
+        let git_dir = ord.work().join(".git");
         let base: String = (1..=10).map(|i| format!("line {i}\n")).collect();
-        write(&ord, "notes.txt", base.as_bytes());
-        ok(run_colocated(&ord, &["save", "-m", "add notes"]));
-
         let edited =
             base.replacen("line 1\n", "LINE ONE\n", 1)
                 .replacen("line 10\n", "LINE TEN\n", 1);
@@ -188,8 +173,7 @@ mod unix_tests {
             dry_run: false,
             paths: Vec::new(),
         };
-        let cfg = git(&ord, ["config", "core.hooksPath", ".git/hooks"]);
-        assert!(cfg.status.success(), "{cfg:?}");
+        append_git_config(&ord, "\n[core]\n\thooksPath = .git/hooks\n");
         let _ = fs::remove_file(git_dir.join("staged-names.txt"));
         let _ = fs::remove_file(git_dir.join("staged-diff.txt"));
         let mut input = Cursor::new(b"y\nn\n".to_vec());
@@ -203,8 +187,19 @@ mod unix_tests {
         assert!(patch_diff.contains("+LINE ONE"), "{patch_diff}");
         assert!(!patch_diff.contains("LINE TEN"), "{patch_diff}");
         assert!(!has_leftover_temp_index(&git_dir));
+    }
 
-        // 5. Amend save (`ord save --amend`): remaining hunk (LINE TEN) is staged against HEAD.
+    #[test]
+    fn colocated_git_pre_commit_amend_save() {
+        let ord = colocated_hooks_saved("hook-synth-amend-save");
+        let git_dir = ord.work().join(".git");
+        let base: String = (1..=10).map(|i| format!("line {i}\n")).collect();
+        let with_line_one = base.replacen("line 1\n", "LINE ONE\n", 1);
+        write(&ord, "notes.txt", with_line_one.as_bytes());
+        ok(run_colocated(&ord, &["save", "-m", "save hunk 1"]));
+
+        let with_both = with_line_one.replacen("line 10\n", "LINE TEN\n", 1);
+        write(&ord, "notes.txt", with_both.as_bytes());
         ok(run_colocated(
             &ord,
             &["save", "--amend", "-m", "amended notes"],
