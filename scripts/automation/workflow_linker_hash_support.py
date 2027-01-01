@@ -25,10 +25,8 @@ STATIC_DRIFT_REFRESH_SUFFIX = "${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml
 
 def drift_refresh_threshold_suffix(job_id: str) -> str:
     """Return the --refresh-threshold flag for drift-refreshed target-cache jobs."""
-    if job_id in STATIC_DRIFT_REFRESH_JOBS:
+    if job_id in DRIFT_REFRESH_JOBS:
         return " --refresh-threshold 15"
-    if job_id in BUILD_DRIFT_REFRESH_JOBS:
-        return " --refresh-threshold 40"
     return ""
 
 
@@ -72,15 +70,11 @@ def static_drift_refresh_cache_clause(job_id: str) -> str:
         )
     else:
         raise ValueError(f"unsupported drift-refresh job: {job_id}")
-    if job_id in STATIC_DRIFT_REFRESH_JOBS:
-        return (
-            f"(!startsWith(steps.target_cache.outputs.cache-matched-key, {prefix_expr}) "
-            "|| steps.restore_mtimes.outputs.needs_refresh == 'true' "
-            "|| steps.static_checks.outputs.duration_refresh == 'true')"
-        )
+    duration_step_id = "static_checks" if job_id in STATIC_DRIFT_REFRESH_JOBS else "build_archive"
     return (
         f"(!startsWith(steps.target_cache.outputs.cache-matched-key, {prefix_expr}) "
-        "|| steps.restore_mtimes.outputs.needs_refresh == 'true')"
+        "|| steps.restore_mtimes.outputs.needs_refresh == 'true' "
+        f"|| steps.{duration_step_id}.outputs.duration_refresh == 'true')"
     )
 
 
@@ -88,7 +82,7 @@ def static_drift_refresh_prepare_clause(
     job_id: str,
     aws_lc_guard: str = "steps.aws_lc_prefix.outputs.valid == 'true'",
 ) -> str:
-    """Return the main-branch Prepare target cache pruning guard for static Clippy jobs."""
+    """Return the main-branch Prepare target cache pruning guard for drift-refreshed jobs."""
     base = f"github.event_name == 'push' && github.ref == 'refs/heads/main' && {aws_lc_guard}"
     if job_id in ("linux_static", "windows_static"):
         return f"{base} && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true'"
@@ -100,13 +94,36 @@ def assert_static_drift_refresh_duration_step(
     job_id: str,
     body: str,
 ) -> None:
-    """Assert that static Clippy jobs evaluate build duration with the lane threshold."""
-    if job_id not in STATIC_DRIFT_REFRESH_JOBS:
+    """Assert that drift-refreshed build and static Clippy jobs evaluate build duration with calibrated thresholds."""
+    if job_id not in DRIFT_REFRESH_JOBS:
         return
-    expected_min_secs = 30 if job_id == "macos_clippy" else 45
-    test_case.assertIn("id: static_checks", body)
+    if job_id in STATIC_DRIFT_REFRESH_JOBS:
+        step_id = "static_checks"
+        expected_min_secs = 60 if job_id == "macos_clippy" else 120
+    else:
+        step_id = "build_archive"
+        expected_min_secs = 90 if job_id == "windows_build" else 75
+    test_case.assertIn(f"id: {step_id}", body)
     test_case.assertIn("--check-duration --marker ", body)
     test_case.assertIn(f"--min-duration-seconds {expected_min_secs}", body)
+    if job_id == "linux_static":
+        advisory_restore_pos = body.find("- name: Restore cargo-deny advisory-db cache")
+        prepare_pos = body.find("- name: Prepare target cache pruning")
+        test_case.assertNotEqual(
+            advisory_restore_pos,
+            -1,
+            "linux_static missing Restore cargo-deny advisory-db cache",
+        )
+        test_case.assertNotEqual(
+            prepare_pos,
+            -1,
+            "linux_static missing Prepare target cache pruning",
+        )
+        test_case.assertLess(
+            advisory_restore_pos,
+            prepare_pos,
+            "linux_static must restore cargo-deny advisory-db cache before Prepare target cache pruning",
+        )
 
 
 def assert_target_cache_encodes_linker_rustflags_hash(

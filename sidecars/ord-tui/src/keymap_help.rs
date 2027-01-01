@@ -226,6 +226,42 @@ impl Keymap {
                 format!("{} / Ctrl+c", self.label(Action::Quit)),
                 "Quit (Ctrl+c is non-remappable emergency exit in all modes)",
             ),
+            row(
+                self.join_labels(&[
+                    Action::CommandPalette,
+                    Action::AdHocCommand,
+                    Action::OpenEditor,
+                ]),
+                "Command Palette / Ad-hoc `:` command / Open file in $EDITOR",
+            ),
+            row(
+                format!(
+                    "{} (7:Agents)",
+                    self.join_labels(&[
+                        Action::AgentDiff,
+                        Action::AgentCheckpoint,
+                        Action::AgentRollback,
+                        Action::AgentCompare,
+                        Action::AgentPromote,
+                        Action::AgentClose,
+                    ])
+                ),
+                "Agent Diff / Checkpoint / Rollback / Compare / Promote / Close",
+            ),
+            row(
+                format!(
+                    "{} (0:Workspaces)",
+                    self.join_labels(&[
+                        Action::WorkspaceAdd,
+                        Action::WorkspaceRename,
+                        Action::WorkspaceRemove,
+                        Action::WorkspaceForget,
+                        Action::WorkspacePrune,
+                        Action::WorkspaceUpdateStale,
+                    ])
+                ),
+                "Workspace Add / Rename / Remove / Forget / Prune / Update Stale",
+            ),
         ]
     }
 }

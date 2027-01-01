@@ -1,15 +1,5 @@
 use pqvcs_server_error::error::StorageFailure;
 use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64};
-use pqvcs_server_hosted_runtime::hosted_scope::{
-    HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
-};
-use pqvcs_server_proofs_change::offline_bundle::{
-    read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
-};
-use pqvcs_wire::hosted_enrollment::HostedScope;
-use pqvcs_wire::sha384;
-use std::collections::{BTreeMap, BTreeSet};
-
 use pqvcs_server_hosted_runtime::hosted_archive::{
     decode_export_package, decode_state_snapshot, encode_archive_package, encode_export_package,
     encode_state_snapshot, intake_input_digest, object_closure_incomplete, u64_len, update_n,
@@ -18,13 +8,21 @@ use pqvcs_server_hosted_runtime::hosted_archive::{
     EntryState, HostedArchiveDelta, HostedArchiveError, HostedArchiveService, HostedArchiveStore,
     ProofSetInput, INTAKE_INPUT_TAG, MAX_AUDIT_OPERATIONS, STATE_SNAPSHOT_V2_TAG,
 };
+use pqvcs_server_hosted_runtime::hosted_scope::{
+    HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
+};
 use pqvcs_server_proofs_change::change_proof::{
     decode as decode_change_proof, encode as encode_change_proof, PccValue, RecordKind,
 };
-use pqvcs_wire::hosted_enrollment::{
-    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, RetentionTerms,
-    TransferChoices, TransferKind,
+use pqvcs_server_proofs_change::offline_bundle::{
+    read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
 };
+use pqvcs_wire::hosted_enrollment::{
+    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
+    RetentionTerms, TransferChoices, TransferKind,
+};
+use pqvcs_wire::sha384;
+use std::collections::{BTreeMap, BTreeSet};
 
 const POSITIVE_PROOF: &[u8] =
     include_bytes!("../../../../pqvcs-cli/tests/fixtures/positive-agent-change.ocp");
@@ -302,6 +300,7 @@ fn empty_object_roots_does_not_skip_closure_check_at_export_or_decode() {
                 package_digest: pkg_digest,
                 expires_at_ms: 101_000,
             },
+            closure_roots: std::sync::OnceLock::new(),
         },
     );
     let selected = BTreeSet::from([proof_id]);
@@ -878,5 +877,6 @@ fn download_export_after_snapshot_restore_and_rejects_tampered_blob_or_snapshot(
     );
 }
 
+mod closure_cache;
 mod delta_tests;
 mod index_tests;

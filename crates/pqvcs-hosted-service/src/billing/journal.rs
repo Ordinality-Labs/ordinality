@@ -22,7 +22,15 @@ pub(super) enum JournalRecord {
         event_id: String,
         stripe_customer_id: Option<String>,
         stripe_subscription_id: Option<String>,
+        subscription_status: String,
         record: IssuedLicenseRecord,
+    },
+    SubscriptionStatus {
+        event_id: String,
+        tenant_id_hex: String,
+        stripe_customer_id: Option<String>,
+        stripe_subscription_id: Option<String>,
+        subscription_status: String,
     },
 }
 
@@ -59,6 +67,7 @@ pub(super) fn encode_journal_line(record: &JournalRecord) -> Result<Vec<u8>, Bil
             event_id,
             stripe_customer_id,
             stripe_subscription_id,
+            subscription_status,
             record,
         } => json!({
             "type": "stripe_issuance",
@@ -66,7 +75,22 @@ pub(super) fn encode_journal_line(record: &JournalRecord) -> Result<Vec<u8>, Bil
             "event_id": event_id,
             "stripe_customer_id": stripe_customer_id,
             "stripe_subscription_id": stripe_subscription_id,
+            "subscription_status": subscription_status,
             "record": license_to_json(record),
+        }),
+        JournalRecord::SubscriptionStatus {
+            event_id,
+            tenant_id_hex,
+            stripe_customer_id,
+            stripe_subscription_id,
+            subscription_status,
+        } => json!({
+            "type": "subscription_status",
+            "event_id": event_id,
+            "tenant_id_hex": tenant_id_hex,
+            "stripe_customer_id": stripe_customer_id,
+            "stripe_subscription_id": stripe_subscription_id,
+            "subscription_status": subscription_status,
         }),
     };
     let mut bytes = serde_json::to_vec(&val)
@@ -229,14 +253,16 @@ fn parse_journal_line(line: &[u8]) -> Result<JournalRecord, BillingError> {
         BillingError::Upstream("billing journal record missing `type`".to_owned())
     })?;
     let next_seq = val.get("next_seq").and_then(Value::as_u64).unwrap_or(0);
-    let record = val
-        .get("record")
-        .and_then(license_from_json)
-        .ok_or_else(|| {
-            BillingError::Upstream("billing journal record missing valid `record`".to_owned())
-        })?;
     match kind {
         "pilot_issuance" => {
+            let record = val
+                .get("record")
+                .and_then(license_from_json)
+                .ok_or_else(|| {
+                    BillingError::Upstream(
+                        "billing journal record missing valid `record`".to_owned(),
+                    )
+                })?;
             let now_ms = val
                 .get("now_ms")
                 .and_then(Value::as_u64)
@@ -248,6 +274,14 @@ fn parse_journal_line(line: &[u8]) -> Result<JournalRecord, BillingError> {
             })
         }
         "stripe_issuance" => {
+            let record = val
+                .get("record")
+                .and_then(license_from_json)
+                .ok_or_else(|| {
+                    BillingError::Upstream(
+                        "billing journal record missing valid `record`".to_owned(),
+                    )
+                })?;
             let event_id = val
                 .get("event_id")
                 .and_then(Value::as_str)
@@ -265,12 +299,58 @@ fn parse_journal_line(line: &[u8]) -> Result<JournalRecord, BillingError> {
                 .get("stripe_subscription_id")
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
+            let subscription_status = val
+                .get("subscription_status")
+                .and_then(Value::as_str)
+                .unwrap_or("active")
+                .to_owned();
             Ok(JournalRecord::StripeIssuance {
                 next_seq,
                 event_id,
                 stripe_customer_id,
                 stripe_subscription_id,
+                subscription_status,
                 record,
+            })
+        }
+        "subscription_status" => {
+            let event_id = val
+                .get("event_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    BillingError::Upstream(
+                        "subscription_status journal record missing `event_id`".to_owned(),
+                    )
+                })?
+                .to_owned();
+            let tenant_id_hex = val
+                .get("tenant_id_hex")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    BillingError::Upstream(
+                        "subscription_status journal record missing `tenant_id_hex`".to_owned(),
+                    )
+                })?
+                .to_owned();
+            let stripe_customer_id = val
+                .get("stripe_customer_id")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let stripe_subscription_id = val
+                .get("stripe_subscription_id")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let subscription_status = val
+                .get("subscription_status")
+                .and_then(Value::as_str)
+                .unwrap_or("active")
+                .to_owned();
+            Ok(JournalRecord::SubscriptionStatus {
+                event_id,
+                tenant_id_hex,
+                stripe_customer_id,
+                stripe_subscription_id,
+                subscription_status,
             })
         }
         other => Err(BillingError::Upstream(format!(

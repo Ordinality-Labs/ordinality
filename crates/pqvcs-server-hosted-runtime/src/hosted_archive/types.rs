@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::OnceLock;
 
 use crate::hosted_scope::{
     validate_proof_scope as validate_hosted_proof_scope, ProofScopeValidationError,
@@ -434,6 +435,11 @@ pub struct ArchiveEntry {
     pub receipt: ArchiveReceipt,
     #[doc(hidden)]
     pub state: EntryState,
+    /// Verified SHA-384 object closure roots pinned at intake or lazily
+    /// populated on first verified read after snapshot restore. Never
+    /// serialized into snapshots or package wire encodings.
+    #[doc(hidden)]
+    pub closure_roots: OnceLock<BTreeSet<[u8; 48]>>,
 }
 
 #[derive(Debug, Clone)]
