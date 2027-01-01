@@ -13,6 +13,7 @@ from site_audit_links import (
     _extract_worker_manifest_keys,
     _resolve_existing_worker_bundle,
 )
+from site_audit_worker_hardening import WORKER_HARDENING_PROBE_JS
 
 
 def audit_build_and_worker(
@@ -126,7 +127,7 @@ if (routeKeys.length !== 51 || fingerprintedRouteKeys.length !== 38) {
 const EXPECTED_HSTS = 'max-age=31536000; includeSubDomains';
 const EXPECTED_PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
 const cspHashes = workerMod.cspHashes || {};
-const billingOrigin = typeof workerMod.billingOrigin === 'string' ? workerMod.billingOrigin.trim().replace(/\\/+$/, '') : '';
+const billingOrigin = workerMod.normalizeBillingOrigin(workerMod.billingOrigin || '');
 const defaultScriptSrc = cspHashes.scriptHash ? `'self' ${cspHashes.scriptHash}` : "'self'";
 const buildCsp = (styleHash, connectSrc = "'self'") => `default-src 'self'; script-src ${defaultScriptSrc}; style-src ${styleHash ? `'self' ${styleHash}` : "'self'"}; img-src 'self'; font-src 'self'; connect-src ${connectSrc}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
 const DEFAULT_CSP = buildCsp(cspHashes.styleHash);
@@ -444,26 +445,16 @@ if (!wbRoot.text.includes('<link rel="canonical" href="https://ordinality.dev/wo
   errors.push('GET /workbench/: missing canonical link');
 }
 for (const tag of [
-  '<meta property="og:type" content="website">',
-  '<meta property="og:locale" content="en_US">',
-  '<meta property="og:site_name" content="Ordinality">',
-  '<meta property="og:url" content="https://ordinality.dev/workbench/">',
-  '<meta property="og:title" content="Ordinality Workbench | Interactive browser walkthrough">',
-  '<meta property="og:description" content="',
-  '<meta property="og:image:type" content="image/jpeg">',
-  '<meta property="og:image:width" content="1200">',
-  '<meta property="og:image:height" content="630">',
+  '<meta property="og:type" content="website">', '<meta property="og:locale" content="en_US">',
+  '<meta property="og:site_name" content="Ordinality">', '<meta property="og:url" content="https://ordinality.dev/workbench/">',
+  '<meta property="og:title" content="Ordinality Workbench | Interactive browser walkthrough">', '<meta property="og:description" content="',
+  '<meta property="og:image:type" content="image/jpeg">', '<meta property="og:image:width" content="1200">', '<meta property="og:image:height" content="630">',
   '<meta property="og:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">',
-  '<meta name="twitter:card" content="summary_large_image">',
-  '<meta name="twitter:title" content="Ordinality Workbench | Interactive browser walkthrough">',
-  '<meta name="twitter:description" content="',
-  '<meta name="twitter:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">',
-  'href="#action-log"',
-  'href="#working-copy"',
+  '<meta name="twitter:card" content="summary_large_image">', '<meta name="twitter:title" content="Ordinality Workbench | Interactive browser walkthrough">',
+  '<meta name="twitter:description" content="', '<meta name="twitter:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">',
+  'href="#action-log"', 'href="#working-copy"',
 ]) {
-  if (!wbRoot.text.includes(tag)) {
-    errors.push(`GET /workbench/: missing metadata tag ${tag}`);
-  }
+  if (!wbRoot.text.includes(tag)) errors.push(`GET /workbench/: missing metadata tag ${tag}`);
 }
 if (!/<meta property="og:image" content="https:\\/\\/ordinality\\.dev\\/assets\\/social\\.[0-9a-f]{16}\\.jpg">/.test(wbRoot.text)) {
   errors.push('GET /workbench/: missing fingerprinted og:image meta tag');
@@ -482,21 +473,12 @@ if (wbHead.text.length !== 0) errors.push(`HEAD /workbench/: expected empty body
 checkSecurityHeaders(wbHead, 'HEAD /workbench/', true);
 
 const expectedRedirects = [
-  ['/workbench', '/workbench/'],
-  ['/Home.html', '/workbench/#working-copy'],
-  ['/HowItWorks.html', '/how-it-works/'],
-  ['/TryIt.html', '/try/'],
-  ['/workbench/index.html', '/workbench/'],
-  ['/workbench/index.html?ref=audit', '/workbench/?ref=audit'],
-  ['/workbench/index.html?foo=bar', '/workbench/?foo=bar'],
-  ['/workbench/Home.html', '/workbench/#working-copy'],
-  ['/workbench/Home.html?ref=audit', '/workbench/?ref=audit#working-copy'],
-  ['/workbench/HowItWorks.html', '/how-it-works/'],
-  ['/workbench/HowItWorks.html?ref=audit', '/how-it-works/?ref=audit'],
-  ['/workbench/TryIt.html', '/try/'],
-  ['/workbench/TryIt.html?ref=audit', '/try/?ref=audit'],
-  ['/pricing', '/pricing/'],
-  ['/portal', '/portal/']
+  ['/workbench', '/workbench/'], ['/Home.html', '/workbench/#working-copy'], ['/HowItWorks.html', '/how-it-works/'],
+  ['/TryIt.html', '/try/'], ['/workbench/index.html', '/workbench/'], ['/workbench/index.html?ref=audit', '/workbench/?ref=audit'],
+  ['/workbench/index.html?foo=bar', '/workbench/?foo=bar'], ['/workbench/Home.html', '/workbench/#working-copy'],
+  ['/workbench/Home.html?ref=audit', '/workbench/?ref=audit#working-copy'], ['/workbench/HowItWorks.html', '/how-it-works/'],
+  ['/workbench/HowItWorks.html?ref=audit', '/how-it-works/?ref=audit'], ['/workbench/TryIt.html', '/try/'],
+  ['/workbench/TryIt.html?ref=audit', '/try/?ref=audit'], ['/pricing', '/pricing/'], ['/portal', '/portal/']
 ];
 
 for (const [fromPath, expectedLocation] of expectedRedirects) {
@@ -751,7 +733,7 @@ const method405 = await check('/', 'POST');
 if (method405.status !== 405) errors.push(`POST /: expected 405, got ${method405.status}`);
 if (method405.cc !== NO_STORE) errors.push(`POST /: expected cache-control ${NO_STORE}, got ${method405.cc}`);
 checkSecurityHeaders(method405, 'POST /', false);
-
+""" + WORKER_HARDENING_PROBE_JS + """
 if (decompressCount !== 0) {
   errors.push(`static assets runtime: expected 0 gzip decompressions total, got ${decompressCount}`);
 }
