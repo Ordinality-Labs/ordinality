@@ -582,8 +582,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/try_fixtures_workflow.py": ("test_site_try_smoke",),
     "scripts/try_companion_fixtures.py": ("test_site_try_smoke",),
     "scripts/site_try_smoke.py": ("test_site_try_smoke",),
-    "site/docs.html": ("test_site_try_smoke", "test_site_audit"),
-    "site/try.html": ("test_site_try_smoke", "test_site_audit"),
+    "site/docs.html": ("test_agent_navigation_hygiene", "test_site_try_smoke", "test_site_audit"),
+    "site/try.html": ("test_agent_navigation_hygiene", "test_site_try_smoke", "test_site_audit"),
     "site/try-fixtures.generated.json": ("test_site_try_smoke", "test_site_audit"),
     "scripts/automation/site_audit.py": ("test_site_audit", "test_storefront_audit"),
     "scripts/automation/storefront_audit.py": (
@@ -710,7 +710,7 @@ PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("scripts/check_ps1/", EXACT_PATH_MODULES["scripts/check.ps1"]),
     ("scripts/check_sh/", EXACT_PATH_MODULES["scripts/check.sh"]),
     ("scripts/ci-runner/", ("test_ci_runner",)),
-    ("site/", ("test_site_audit",)),
+    ("site/", ("test_agent_navigation_hygiene", "test_site_audit")),
 )
 
 GLOB_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
