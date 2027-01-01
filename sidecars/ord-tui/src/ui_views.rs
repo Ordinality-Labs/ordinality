@@ -137,8 +137,16 @@ pub(crate) fn render_diff(frame: &mut Frame<'_>, app: &App, area: Rect) {
     };
     let toggle_key = app.keymap.label(crate::keymap::Action::ToggleDiffLayout);
     let mode = code_view_mode_indicator(app.wrap_code, app.diff_hscroll);
-    let patch_title =
-        format!(" {layout_label}{mode}{sel_tag} ({toggle_key}:view {{/}}:hunk Spc:sel x/L/S) ");
+    let patch_title = if app.diff_target.is_read_only() {
+        let back_hint = if app.diff_return_tab.is_some() {
+            " Esc:back"
+        } else {
+            ""
+        };
+        format!(" {layout_label} [Read-Only]{mode} ({toggle_key}:view {{/}}:hunk{back_hint}) ")
+    } else {
+        format!(" {layout_label}{mode}{sel_tag} ({toggle_key}:view {{/}}:hunk Spc:sel x/L/S) ")
+    };
     render_code_pane(
         frame,
         app,

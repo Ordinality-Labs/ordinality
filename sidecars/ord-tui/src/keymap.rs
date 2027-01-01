@@ -55,6 +55,7 @@ pub enum Action {
     SearchNext,
     SearchPrev,
     OpenBlame,
+    OpenDiff,
     OpenEvolog,
     ScrollLeft,
     ScrollRight,
@@ -159,6 +160,7 @@ impl Action {
             "search_next" => Some(Self::SearchNext),
             "search_prev" => Some(Self::SearchPrev),
             "open_blame" | "blame" => Some(Self::OpenBlame),
+            "open_diff" | "diff" => Some(Self::OpenDiff),
             "open_evolog" | "evolog" => Some(Self::OpenEvolog),
             "scroll_left" => Some(Self::ScrollLeft),
             "scroll_right" => Some(Self::ScrollRight),
@@ -253,8 +255,8 @@ impl Action {
             {
                 Some(3)
             }
-            Self::AgentDiff
-            | Self::AgentClose
+            Self::OpenDiff if matches!(tab, Tab::Oplog | Tab::Agents | Tab::Evolog) => Some(3),
+            Self::AgentClose
             | Self::AgentCheckpoint
             | Self::AgentRollback
             | Self::AgentCompare
@@ -263,6 +265,7 @@ impl Action {
             {
                 Some(3)
             }
+            Self::AgentDiff if tab == Tab::Agents => Some(2),
             Self::OpenEditor if matches!(tab, Tab::Status | Tab::Diff | Tab::Conflicts) => Some(3),
             Self::OpRestore if tab == Tab::Oplog => Some(3),
             Self::PrSync | Self::PrCheck | Self::PrCheckout | Self::PrCreate | Self::PrReady
@@ -607,6 +610,7 @@ impl Default for Keymap {
             (Action::SearchNext, &[KeyBinding::char('n')]),
             (Action::SearchPrev, &[KeyBinding::char('N')]),
             (Action::OpenBlame, &[KeyBinding::char('b')]),
+            (Action::OpenDiff, &[KeyBinding::char('d')]),
             (Action::OpenEvolog, &[KeyBinding::char('e')]),
             (
                 Action::ScrollLeft,

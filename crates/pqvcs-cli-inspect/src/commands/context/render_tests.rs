@@ -1,6 +1,7 @@
 //! Unit tests for `render_context_text` covering status banners, rescues,
 //! path issue lists, colocated git alerts, and list truncation caps.
 
+use pqvcs_cli_engine::blast_radius::{BlastRadiusHeadroom, BlastRadiusMeasurement};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::View;
 
@@ -302,6 +303,15 @@ fn render_context_text_styles_all_sections_and_preserves_strip_ansi_parity() {
                 description: None,
                 workspace: Some("default".to_owned()),
                 active: true,
+                remaining_ttl: None,
+                remaining_ttl_ms: None,
+                expired: None,
+                max_files: None,
+                max_lines: None,
+                max_bytes: None,
+                usage: BlastRadiusMeasurement::default(),
+                headroom: BlastRadiusHeadroom::default(),
+                exceeded: false,
             }),
             policy: default_agent_policy(),
             dead_runs: vec![DeadRunSummary {
