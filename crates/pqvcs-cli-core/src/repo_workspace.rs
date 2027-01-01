@@ -25,9 +25,15 @@ use crate::repo::{
     not_repo_dir_error, open_file_nofollow, probe_repo_dir, read_config_from_file,
     resolve_lock_wait, set_metadata_entries_owner, set_metadata_entry_owner, unclaim,
     validate_repo_owner, write_lock_info, LockMode, LockProbeStatus, OplogCheck, Repo,
-    DEFAULT_WORKSPACE_NAME, FORMAT, LOCK_INFO_FILE, LOCK_WAIT_ENV, REPO_DIR,
+    DEFAULT_WORKSPACE_NAME, LOCK_INFO_FILE, LOCK_WAIT_ENV, REPO_DIR,
 };
 use crate::temp_name;
+
+mod pointer;
+pub(crate) use pointer::WorkspacePointer;
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FileAccess {
@@ -78,102 +84,6 @@ impl Drop for OplogLockGuard {
 impl OplogLockGuard {
     pub(crate) const fn is_holding_lock(&self) -> bool {
         self._file.is_some()
-    }
-}
-
-/// Parsed `.ord/workspace` pointer file in a secondary workspace.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WorkspacePointer {
-    /// The workspace's unique name (never `"default"`).
-    pub(crate) name: String,
-    /// Absolute path to the primary repository's `.ord` directory.
-    pub(crate) primary: PathBuf,
-}
-
-impl WorkspacePointer {
-    /// Renders the pointer file in strict key-value format.
-    pub(crate) fn render(&self) -> String {
-        format!(
-            "format = {FORMAT}\nname = {}\nprimary = {}\n",
-            self.name,
-            self.primary.to_string_lossy()
-        )
-    }
-
-    /// Parses a `.ord/workspace` pointer file.
-    pub(crate) fn parse(bytes: &[u8]) -> Result<Self, CliError> {
-        let text = std::str::from_utf8(bytes)
-            .map_err(|_| CliError::Workspace("invalid UTF-8 in .ord/workspace".to_owned()))?;
-        let mut format = None;
-        let mut name = None;
-        let mut primary = None;
-        for line in text.lines() {
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            if line.is_empty() {
-                continue;
-            }
-            let Some((key, value)) = line.split_once(" = ") else {
-                return Err(CliError::Workspace(
-                    "malformed line in .ord/workspace".to_owned(),
-                ));
-            };
-            match key {
-                "format" => {
-                    if format.is_some() {
-                        return Err(CliError::Workspace(
-                            "duplicate 'format' in .ord/workspace".to_owned(),
-                        ));
-                    }
-                    let parsed: u64 = value.parse().map_err(|_| {
-                        CliError::Workspace("invalid format version in .ord/workspace".to_owned())
-                    })?;
-                    if parsed != FORMAT {
-                        return Err(CliError::Workspace(format!(
-                            "unsupported workspace pointer format {parsed}"
-                        )));
-                    }
-                    format = Some(parsed);
-                }
-                "name" => {
-                    if name.is_some() {
-                        return Err(CliError::Workspace(
-                            "duplicate 'name' in .ord/workspace".to_owned(),
-                        ));
-                    }
-                    Repo::validate_workspace_name(value)?;
-                    name = Some(value.to_owned());
-                }
-                "primary" => {
-                    if primary.is_some() {
-                        return Err(CliError::Workspace(
-                            "duplicate 'primary' in .ord/workspace".to_owned(),
-                        ));
-                    }
-                    if value.is_empty() || value.bytes().any(|b| b == 0 || b == b'\n' || b == b'\r')
-                    {
-                        return Err(CliError::Workspace(
-                            "invalid 'primary' path in .ord/workspace".to_owned(),
-                        ));
-                    }
-                    primary = Some(PathBuf::from(value));
-                }
-                other => {
-                    return Err(CliError::Workspace(format!(
-                        "unknown key '{other}' in .ord/workspace"
-                    )));
-                }
-            }
-        }
-        if format.is_none() {
-            return Err(CliError::Workspace(
-                "missing 'format' in .ord/workspace".to_owned(),
-            ));
-        }
-        let name =
-            name.ok_or_else(|| CliError::Workspace("missing 'name' in .ord/workspace".to_owned()))?;
-        let primary = primary
-            .ok_or_else(|| CliError::Workspace("missing 'primary' in .ord/workspace".to_owned()))?;
-        Ok(Self { name, primary })
     }
 }
 
@@ -604,6 +514,25 @@ impl Repo {
             return Err(io_err(&target, e));
         }
         flush_dir(workspace_dir)
+    }
+
+    /// Renames this active secondary workspace in place while holding its
+    /// existing write lock, updating `<workspace_dir>/workspace` atomically
+    /// before mutating [`Self::workspace_name`].
+    pub fn rename_active_workspace(&mut self, new_name: &str) -> Result<(), CliError> {
+        if self.mode != LockMode::Write {
+            return Err(CliError::Workspace(
+                "cannot rename the active workspace without a write lock".to_owned(),
+            ));
+        }
+        if !self.is_secondary_workspace() {
+            return Err(CliError::Workspace(
+                "cannot rename the default workspace".to_owned(),
+            ));
+        }
+        Self::write_workspace_pointer(&self.workspace_dir, new_name, &self.dir)?;
+        self.workspace_name = new_name.to_owned();
+        Ok(())
     }
 
     /// This workspace's local `.ord` directory (working-copy lock, `wc-state`,
