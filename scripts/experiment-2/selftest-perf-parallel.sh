@@ -193,3 +193,152 @@ SH
     )
 }
 check 'e2e_prepare_environment exports FILTER_BRANCH_SQUELCH_WARNING=1 and filter-branch passes without sleeping' filter_branch_squelch_warning_checks
+
+cached_setup_fixtures_parity() {
+    local dir="$tmp/setup-cache-parity"
+    mkdir -p "$dir/work" "$dir/root/scripts/experiment-2" "$dir/base-colocated/.ord" "$dir/base-plain"
+    (
+        export E2E_WORK="$dir/work"
+        export E2E_ROOT="$dir/root"
+        export E2E_GIT_BIN="${ORD_GIT:-$(command -v git)}"
+        export E2E_JOBS=1
+        export GIT_CONFIG_NOSYSTEM=1
+        export GIT_CONFIG_GLOBAL="$dir/gitconfig"
+        export GIT_AUTHOR_DATE='1700000000 +0000'
+        export GIT_COMMITTER_DATE='1700000000 +0000'
+        : > "$GIT_CONFIG_GLOBAL"
+
+        git init -q --template= -b main "$dir/base-colocated"
+        git -C "$dir/base-colocated" config user.name 'Selftest'
+        git -C "$dir/base-colocated" config user.email 'selftest@example.invalid'
+        printf 'line one\n' > "$dir/base-colocated/README.md"
+        printf 'marker\n' > "$dir/base-colocated/.ord/state"
+        mkdir -p "$dir/base-colocated/.git/info"
+        printf '/.ord/\n' >> "$dir/base-colocated/.git/info/exclude"
+        git -C "$dir/base-colocated" add README.md
+        git -C "$dir/base-colocated" commit -q -m 'base'
+        cp -a "$dir/base-colocated/." "$dir/base-plain/"
+        e2e_strip_ord_from_plain "$dir/base-plain"
+
+        E2E_BASE_COLOCATED="$dir/base-colocated"
+        E2E_BASE_PLAIN="$dir/base-plain"
+        export E2E_BASE_COLOCATED E2E_BASE_PLAIN
+        e2e_capture_base_fingerprints || exit 1
+
+        # Build an uncached reference pair for prepare_topic.
+        e2e_prepare_pair "$dir/ref-topic" prepare_topic 0 || exit 1
+        e2e_capture_state "$dir/ref-topic/colocated" "$dir/ref-topic-c.state" || exit 1
+        e2e_capture_state "$dir/ref-topic/plain" "$dir/ref-topic-p.state" || exit 1
+
+        # Matrix with repeated prepare_topic (2x) and single-use prepare_tag (1x).
+        cat > "$E2E_ROOT/scripts/experiment-2/commands.tsv" <<'TSV'
+command	category	setup	scenario	expected	guide
+diff	inspect	prepare_topic	git log --oneline -1 topic	0	-
+status	inspect	prepare_topic	git log --oneline -1 topic	0	-
+describe	inspect	prepare_tag	git describe --tags	0	-
+TSV
+        e2e_command_available() { return 0; }
+        E2E_COMMAND_RESULTS=()
+        E2E_COMMAND_SAME_OR_DOCUMENTED=0
+        E2E_COMMAND_FAILURES=0
+
+        e2e_run_command_matrix >/dev/null || exit 1
+        [ "$E2E_COMMAND_FAILURES" -eq 0 ] || exit 1
+        [ "$E2E_COMMAND_SAME_OR_DOCUMENTED" -eq 3 ] || exit 1
+
+        # Repeated setup was cached; single-use setup was not cached.
+        [ -d "$E2E_WORK/setup-cache/prepare_topic/colocated" ] || exit 1
+        [ -d "$E2E_WORK/setup-cache/prepare_topic/plain" ] || exit 1
+        [ ! -d "$E2E_WORK/setup-cache/prepare_tag" ] || exit 1
+
+        # Cached rows did not run per-row setup.out and match uncached reference byte for byte.
+        [ ! -e "$E2E_WORK/rows/commands/001-diff/setup.out" ] || exit 1
+        [ ! -e "$E2E_WORK/rows/commands/002-status/setup.out" ] || exit 1
+        [ -e "$E2E_WORK/rows/commands/003-describe/setup.out" ] || exit 1
+        cmp -s "$dir/ref-topic-c.state" "$E2E_WORK/rows/commands/001-diff/state-colocated" || exit 1
+        cmp -s "$dir/ref-topic-p.state" "$E2E_WORK/rows/commands/001-diff/state-plain" || exit 1
+        cmp -s "$dir/ref-topic-c.state" "$E2E_WORK/rows/commands/002-status/state-colocated" || exit 1
+        cmp -s "$dir/ref-topic-p.state" "$E2E_WORK/rows/commands/002-status/state-plain" || exit 1
+
+        # If cache creation fails, e2e_prepare_pair falls back to per-row setup cleanly.
+        rm -rf "$E2E_WORK/setup-cache"
+        ! E2E_BASE_COLOCATED="$dir/does-not-exist" e2e_build_setup_cache_entry prepare_topic 2>/dev/null || exit 1
+        [ ! -d "$E2E_WORK/setup-cache/prepare_topic" ] || exit 1
+        e2e_prepare_pair "$dir/fallback-row" prepare_topic 0 || exit 1
+        [ -e "$dir/fallback-row/setup.out" ] || exit 1
+        e2e_capture_state "$dir/fallback-row/colocated" "$dir/fallback-c.state" || exit 1
+        e2e_capture_state "$dir/fallback-row/plain" "$dir/fallback-p.state" || exit 1
+        cmp -s "$dir/ref-topic-c.state" "$dir/fallback-c.state" || exit 1
+        cmp -s "$dir/ref-topic-p.state" "$dir/fallback-p.state" || exit 1
+    )
+}
+check 'repeated pure setups are cached once with byte-identical parity and fallback on cache failure' cached_setup_fixtures_parity
+
+compare_files_short_circuit_and_batched_mkdir() {
+    local dir="$tmp/compare-and-mkdir"
+    mkdir -p "$dir/work"
+    (
+        : > "$dir/empty-a"
+        : > "$dir/empty-b"
+        printf 'x\n' > "$dir/nonempty"
+        printf 'x\n' > "$dir/nonempty-copy"
+        printf 'x' > "$dir/nonempty-no-nl"
+        printf 'y\n' > "$dir/nonempty-diff"
+
+        # Same path, empty-pair, empty-vs-nonempty, and small text comparisons succeed without invoking cmp.
+        cmp() { echo "unexpected cmp" >&2; return 99; }
+        E2E_ROW_PROBLEMS=()
+        e2e_compare_files same "$dir/nonempty" "$dir/nonempty"
+        e2e_compare_files empty "$dir/empty-a" "$dir/empty-b"
+        e2e_compare_files small-match "$dir/nonempty" "$dir/nonempty-copy"
+        [ "${#E2E_ROW_PROBLEMS[@]}" -eq 0 ] || exit 1
+        e2e_compare_files small-diff "$dir/nonempty" "$dir/nonempty-diff"
+        e2e_compare_files trailing-nl "$dir/nonempty" "$dir/nonempty-no-nl"
+        e2e_compare_files empty-vs-nonempty "$dir/empty-a" "$dir/nonempty"
+        [ "${#E2E_ROW_PROBLEMS[@]}" -eq 3 ] || exit 1
+        unset -f cmp
+
+        # Missing file still reports a problem.
+        E2E_ROW_PROBLEMS=()
+        e2e_compare_files missing "$dir/does-not-exist" "$dir/does-not-exist"
+        [ "${#E2E_ROW_PROBLEMS[@]}" -eq 1 ] || exit 1
+
+        # Binary (NUL-byte) files fall back to cmp -s and detect post-NUL differences.
+        printf 'head\0tail-a\n' > "$dir/bin-a"
+        printf 'head\0tail-a\n' > "$dir/bin-a-copy"
+        printf 'head\0tail-b\n' > "$dir/bin-b"
+        E2E_ROW_PROBLEMS=()
+        e2e_compare_files bin-same "$dir/bin-a" "$dir/bin-a-copy"
+        [ "${#E2E_ROW_PROBLEMS[@]}" -eq 0 ] || exit 1
+        e2e_compare_files bin-diff "$dir/bin-a" "$dir/bin-b"
+        [ "${#E2E_ROW_PROBLEMS[@]}" -eq 1 ] || exit 1
+
+        # Large (> 64 KiB) files fall back to cmp -s and detect differences past byte 65537.
+        awk 'BEGIN { for (i = 0; i < 4200; i++) printf "0123456789abcdef\n" }' > "$dir/large-a"
+        cp "$dir/large-a" "$dir/large-a-copy"
+        cp "$dir/large-a" "$dir/large-b"
+        printf 'tail-a\n' >> "$dir/large-a"
+        printf 'tail-a\n' >> "$dir/large-a-copy"
+        printf 'tail-b\n' >> "$dir/large-b"
+        E2E_ROW_PROBLEMS=()
+        e2e_compare_files large-same "$dir/large-a" "$dir/large-a-copy"
+        [ "${#E2E_ROW_PROBLEMS[@]}" -eq 0 ] || exit 1
+        e2e_compare_files large-diff "$dir/large-a" "$dir/large-b"
+        [ "${#E2E_ROW_PROBLEMS[@]}" -eq 1 ] || exit 1
+
+        # Batched row directory creation in e2e_run_command_matrix and e2e_run_drift_matrix.
+        export E2E_WORK="$dir/work" E2E_ROOT="$dir/root" E2E_JOBS=1
+        mkdir -p "$E2E_ROOT/scripts/experiment-2"
+        printf 'command\tcategory\tsetup\tscenario\texpected\tguide\nstatus\tinspect\t-\ttrue\t0\t-\n' > "$E2E_ROOT/scripts/experiment-2/commands.tsv"
+        printf 'case\texpected\tsteps\nd1\tretained\ttrue\n' > "$E2E_ROOT/scripts/experiment-2/drift.tsv"
+        e2e_command_available() { return 0; }
+        e2e_run_command_row() {
+            [ -d "$E2E_WORK/rows/commands/001-status" ] || exit 1
+            [ "${E2E_SKIP_TEMP_CLEANUP:-0}" = "1" ] || exit 1
+        }
+        e2e_run_drift_row() { [ -d "$E2E_WORK/rows/drift/001-d1" ] || exit 1; }
+        e2e_run_command_matrix >/dev/null || exit 1
+        e2e_run_drift_matrix >/dev/null || exit 1
+    )
+}
+check 'e2e_compare_files short-circuits empty/identical/small text pairs, falls back for binary/large files, and matrices batch-create row directories' compare_files_short_circuit_and_batched_mkdir

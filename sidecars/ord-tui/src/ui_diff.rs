@@ -294,6 +294,37 @@ pub(crate) fn hunk_line_offsets(patch: &str) -> Vec<u16> {
         .collect()
 }
 
+/// Returns the 0-based visual row offsets of `@@` hunk headers in `patch`.
+///
+/// When `wrap_code` is `true`, offsets are computed from `styled_lines` at
+/// `inner_width` using [`wrapped_lines_rows`]. When `wrap_code` is `false`,
+/// this falls back to logical [`hunk_line_offsets`].
+pub(crate) fn hunk_row_offsets(
+    patch: &str,
+    styled_lines: &[Line<'_>],
+    wrap_code: bool,
+    inner_width: u16,
+) -> Vec<u16> {
+    let logical_offsets = hunk_line_offsets(patch);
+    if !wrap_code {
+        return logical_offsets;
+    }
+    let width = inner_width.max(1);
+    let mut visual_row = 0usize;
+    let mut prev_idx = 0usize;
+    let mut out = Vec::with_capacity(logical_offsets.len());
+    for logical_off in logical_offsets {
+        let idx = usize::from(logical_off).min(styled_lines.len());
+        if idx > prev_idx {
+            visual_row =
+                visual_row.saturating_add(wrapped_lines_rows(&styled_lines[prev_idx..idx], width));
+            prev_idx = idx;
+        }
+        out.push(u16::try_from(visual_row).unwrap_or(u16::MAX));
+    }
+    out
+}
+
 /// Converts a raw unified patch string into styled Ratatui [`Line`]s with
 /// distinct header styling, sanitized text, language-aware syntax highlighting,
 /// and bounded intraline emphasis on paired `-`/`+` runs.
