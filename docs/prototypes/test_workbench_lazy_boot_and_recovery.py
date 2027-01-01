@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from collections.abc import Iterator
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -64,7 +65,12 @@ server.listen(0, '127.0.0.1', () => {
 def serve_built_worker() -> Iterator[int]:
     """Ensure site/dist/worker.mjs is built and serve it on an ephemeral localhost port."""
     if not WORKER_MJS.exists() or not PUBLIC_DIR.exists():
-        subprocess.run(["node", str(BUILD_MJS)], cwd=REPO_ROOT, check=True)
+        subprocess.run(
+            ["node", str(BUILD_MJS)],
+            cwd=REPO_ROOT,
+            env={**os.environ, "ORD_ALLOW_SHALLOW_LASTMOD": "1"},
+            check=True,
+        )
 
     proc = subprocess.Popen(
         [

@@ -529,6 +529,26 @@ class LiveParityTests(unittest.TestCase):
             self.assertEqual(epoch_proc.returncode, 0, epoch_proc.stderr)
             self.assertEqual(epoch_proc.stderr.strip(), "")
 
+            standalone_out = Path(tmp) / "standalone"
+            standalone_out.mkdir()
+            standalone_proc = subprocess.run(
+                ["node", "site/build.mjs"],
+                cwd=str(shallow_dir),
+                env={
+                    **base_env,
+                    "CI": "true",
+                    "ORD_SKIP_WORKER_WRITE": "1",
+                    "ORD_STANDALONE_OUT_DIR": str(standalone_out),
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(standalone_proc.returncode, 0, standalone_proc.stderr)
+            self.assertEqual(standalone_proc.stderr.strip(), "")
+            self.assertTrue((standalone_out / "HowItWorks.html").is_file())
+            self.assertTrue((standalone_out / "TryIt.html").is_file())
+
     def test_deploy_workflow_preflight_reports_specific_missing_secrets_without_leaking_values(self) -> None:
         text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
         match = re.search(

@@ -710,26 +710,26 @@ if (existsSync(new URL('index.html', protoDir))) {
   }));
 }
 
-const workbenchSourcePaths = [
-  'docs/prototypes/index.html',
-  'docs/prototypes/cli-envelope.js',
-  ...workbenchCoreCssFiles.map(name => `docs/prototypes/${name}`),
-  ...Object.values(workbenchLazyCssChunks).flat().map(name => `docs/prototypes/${name}`),
-  ...workbenchCoreJsFiles.map(name => `docs/prototypes/${name}`),
-  ...Object.values(workbenchLazyChunks).flat().map(name => `docs/prototypes/${name}`)
-];
-const sitemapRoutes = [
-  ...pages.map(([path, id]) => [path, [`site/${id}.html`, 'site/layout.html']]),
-  ['/workbench/', workbenchSourcePaths]
-];
-guardShallowGitHistory(repoRoot);
-addText('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"?>
+// The live Worker serves an explicit route manifest backed by Cloudflare Workers Static Assets.
+if (process.env.ORD_SKIP_WORKER_WRITE !== '1') {
+  const workbenchSourcePaths = [
+    'docs/prototypes/index.html',
+    'docs/prototypes/cli-envelope.js',
+    ...workbenchCoreCssFiles.map(name => `docs/prototypes/${name}`),
+    ...Object.values(workbenchLazyCssChunks).flat().map(name => `docs/prototypes/${name}`),
+    ...workbenchCoreJsFiles.map(name => `docs/prototypes/${name}`),
+    ...Object.values(workbenchLazyChunks).flat().map(name => `docs/prototypes/${name}`)
+  ];
+  const sitemapRoutes = [
+    ...pages.map(([path, id]) => [path, [`site/${id}.html`, 'site/layout.html']]),
+    ['/workbench/', workbenchSourcePaths]
+  ];
+  guardShallowGitHistory(repoRoot);
+  addText('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${sitemapRoutes.map(([path, sources]) => `  <url><loc>${origin}${path}</loc><lastmod>${lastModDate(repoRoot, sources)}</lastmod></url>`).join('\n')}
 </urlset>`);
 
-// The live Worker serves an explicit route manifest backed by Cloudflare Workers Static Assets.
-if (process.env.ORD_SKIP_WORKER_WRITE !== '1') {
   const distDir = fileURLToPath(file('dist/'));
   const publicDir = resolve(distDir, 'public');
   rmSync(publicDir, { recursive: true, force: true });
