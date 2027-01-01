@@ -22,17 +22,29 @@ class SidecarProfilesContractTests(unittest.TestCase):
                 profiles = tomllib.loads(manifest.read_text(encoding="utf-8")).get("profile", {})
 
                 dev = profiles.get("dev", {})
-                self.assertEqual(dev.get("debug"), "line-tables-only")
+                self.assertEqual(dev.get("debug"), 0)
+                self.assertEqual(dev.get("strip"), "symbols")
                 self.assertEqual(dev.get("codegen-units"), 16)
                 self.assertIs(dev.get("debug-assertions"), True)
                 self.assertIs(dev.get("overflow-checks"), True)
                 self.assertEqual(dev.get("build-override", {}).get("codegen-units"), 16)
                 self.assertEqual(dev.get("package", {}).get("*", {}).get("debug"), 0)
 
+                dev_debug = profiles.get("dev-debug", {})
+                self.assertEqual(dev_debug.get("inherits"), "dev")
+                self.assertEqual(dev_debug.get("debug"), "line-tables-only")
+                self.assertEqual(dev_debug.get("strip"), "none")
+
                 test = profiles.get("test", {})
-                self.assertEqual(test.get("debug"), "line-tables-only")
+                self.assertEqual(test.get("debug"), 0)
+                self.assertEqual(test.get("strip"), "symbols")
                 self.assertEqual(test.get("codegen-units"), 16)
                 self.assertEqual(test.get("build-override", {}).get("codegen-units"), 16)
+
+                test_debug = profiles.get("test-debug", {})
+                self.assertEqual(test_debug.get("inherits"), "test")
+                self.assertEqual(test_debug.get("debug"), "line-tables-only")
+                self.assertEqual(test_debug.get("strip"), "none")
 
                 release = profiles.get("release", {})
                 self.assertEqual(release.get("strip"), "symbols")
