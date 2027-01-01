@@ -22,22 +22,22 @@ use std::ptr;
 
 use pqvcs_cli_core::prefs::{NetworkPolicy, SandboxMode};
 use pqvcs_kernel::crypto::SecretKey;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, S_OK, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{S_OK, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::Security::Isolation::{
     DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
 };
 use windows_sys::Win32::Security::{PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES};
+use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
     SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
-    InitializeProcThreadAttributeList, ResumeThread, TerminateProcess, UpdateProcThreadAttribute,
-    WaitForSingleObject, CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
-    EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
-    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTUPINFOEXW,
+    CreateProcessW, GetExitCodeProcess, ResumeThread, TerminateProcess, WaitForSingleObject,
+    CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
+    EXTENDED_STARTUPINFO_PRESENT, INFINITE, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW,
 };
 
 use super::env::{
@@ -50,8 +50,11 @@ use crate::error::CliError;
 use crate::prefs::ScopeViolationAction;
 
 mod acl;
+mod handles;
 #[cfg(test)]
 pub(crate) mod test_support;
+
+use self::handles::{OwnedHandle, ProcThreadAttributeList};
 
 use self::acl::{
     apply_appcontainer_acl, canonical_win32_path, create_appcontainer_sid, is_under_system_root,
@@ -61,112 +64,6 @@ use self::acl::{
 
 /// `SE_GROUP_ENABLED` from `winnt.h` for `SID_AND_ATTRIBUTES.Attributes`.
 const SE_GROUP_ENABLED: u32 = 0x0000_0004;
-
-/// Owned Win32 kernel handle, released via `CloseHandle` on drop.
-#[derive(Debug)]
-struct OwnedHandle(HANDLE);
-
-impl OwnedHandle {
-    fn from_raw(handle: HANDLE, api_name: &str) -> io::Result<Self> {
-        if handle.is_null() {
-            return Err(io::Error::other(format!(
-                "{api_name} succeeded but returned a null handle"
-            )));
-        }
-        Ok(Self(handle))
-    }
-
-    fn as_raw(&self) -> HANDLE {
-        self.0
-    }
-}
-
-impl Drop for OwnedHandle {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: `self.0` is a valid non-null handle exclusively owned by `self`.
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-            self.0 = ptr::null_mut();
-        }
-    }
-}
-
-/// RAII wrapper around an initialized `PROC_THREAD_ATTRIBUTE_LIST`.
-struct ProcThreadAttributeList {
-    _buf: Vec<u64>,
-    ptr: LPPROC_THREAD_ATTRIBUTE_LIST,
-}
-
-impl ProcThreadAttributeList {
-    fn new(attribute_count: u32) -> io::Result<Self> {
-        let mut size: usize = 0;
-        // SAFETY: First call queries required buffer size with null list pointer.
-        unsafe {
-            let _ =
-                InitializeProcThreadAttributeList(ptr::null_mut(), attribute_count, 0, &mut size);
-        }
-        if size == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let word_count = size.div_ceil(size_of::<u64>());
-        let mut buf = vec![0u64; word_count];
-        let list_ptr: LPPROC_THREAD_ATTRIBUTE_LIST = buf.as_mut_ptr().cast();
-        // SAFETY: `buf` is 8-byte aligned and holds at least `size` bytes.
-        if unsafe { InitializeProcThreadAttributeList(list_ptr, attribute_count, 0, &mut size) }
-            == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Self {
-            _buf: buf,
-            ptr: list_ptr,
-        })
-    }
-
-    fn as_ptr(&self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
-        self.ptr
-    }
-
-    /// Attaches `security_caps` to this attribute list.
-    ///
-    /// # Safety
-    /// `security_caps` and all SIDs it references must remain alive and at
-    /// stable addresses until after this `ProcThreadAttributeList` is dropped.
-    unsafe fn set_security_capabilities(
-        &mut self,
-        security_caps: &mut SECURITY_CAPABILITIES,
-    ) -> io::Result<()> {
-        let ok = unsafe {
-            UpdateProcThreadAttribute(
-                self.ptr,
-                0,
-                PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize,
-                (&raw mut *security_caps).cast(),
-                size_of::<SECURITY_CAPABILITIES>(),
-                ptr::null_mut(),
-                ptr::null(),
-            )
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
-}
-
-impl Drop for ProcThreadAttributeList {
-    fn drop(&mut self) {
-        if !self.ptr.is_null() {
-            // SAFETY: `self.ptr` was initialized by `InitializeProcThreadAttributeList`.
-            unsafe {
-                DeleteProcThreadAttributeList(self.ptr);
-            }
-            self.ptr = ptr::null_mut();
-        }
-    }
-}
 
 /// Owned child process launched via Win32 `CreateProcessW`.
 #[derive(Debug)]
@@ -487,6 +384,7 @@ fn spawn_in_appcontainer(
     job: &OwnedHandle,
     program: &OsStr,
     mode: SandboxMode,
+    redirect_stdout_to_stderr: bool,
 ) -> Result<WindowsChild, CliError> {
     let mut cap_attrs: Vec<SID_AND_ATTRIBUTES> = capability_sids
         .iter()
@@ -526,6 +424,18 @@ fn spawn_in_appcontainer(
     let mut startup_ex: STARTUPINFOEXW = unsafe { mem::zeroed() };
     startup_ex.StartupInfo.cb = u32::try_from(size_of::<STARTUPINFOEXW>()).unwrap_or(0);
     startup_ex.lpAttributeList = attr_list.as_ptr();
+    if redirect_stdout_to_stderr {
+        let (stdin_h, err_h) = unsafe {
+            (
+                GetStdHandle(STD_INPUT_HANDLE),
+                GetStdHandle(STD_ERROR_HANDLE),
+            )
+        };
+        startup_ex.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
+        startup_ex.StartupInfo.hStdInput = stdin_h;
+        startup_ex.StartupInfo.hStdOutput = err_h;
+        startup_ex.StartupInfo.hStdError = err_h;
+    }
 
     let cwd_wide = child_dir
         .map(|dir| {
@@ -539,8 +449,6 @@ fn spawn_in_appcontainer(
         | CREATE_SUSPENDED
         | CREATE_UNICODE_ENVIRONMENT;
 
-    // SAFETY: All pointers (`app_name`, `command_line`, `env_block`, `cwd_wide`,
-    // `startup_ex`, `pi`) are valid for the duration of `CreateProcessW`.
     let ok = unsafe {
         CreateProcessW(
             launch
@@ -636,6 +544,7 @@ pub(crate) fn spawn(
     config: &SandboxConfig,
     backend: SandboxBackend,
     allowlist_proxy: Option<AllowlistProxy>,
+    redirect_stdout_to_stderr: bool,
 ) -> Result<SandboxedChild, CliError> {
     let capability_sids = network_capability_sids(config.mode, config.network)?;
 
@@ -789,6 +698,7 @@ pub(crate) fn spawn(
         job_ref,
         program,
         config.mode,
+        redirect_stdout_to_stderr,
     )?;
 
     Ok(SandboxedChild::from_windows(

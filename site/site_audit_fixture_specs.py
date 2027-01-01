@@ -208,6 +208,29 @@ _FIXTURE_RUST_FIELD_SPECS: dict[str, tuple[tuple[str, str, str, bool, bool], ...
             False,
         ),
     ),
+    "agent": (
+        (
+            "crates/pqvcs-cli-agent/src/commands/agent/summary.rs",
+            r'json::print_success_stream\(\s*ctx\s*,\s*"agent"[^{]*\{',
+            "obj",
+            False,
+            False,
+        ),
+        (
+            "crates/pqvcs-cli-agent/src/commands/agent/summary.rs",
+            r"fn\s+write_run_summary_fields\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+        (
+            "crates/pqvcs-cli-agent/src/commands/agent/metadata.rs",
+            r"fn\s+write_metadata_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
     "agent-show": (
         (
             "crates/pqvcs-cli-agent/src/commands/agent.rs",
@@ -217,7 +240,7 @@ _FIXTURE_RUST_FIELD_SPECS: dict[str, tuple[tuple[str, str, str, bool, bool], ...
             False,
         ),
         (
-            "crates/pqvcs-cli-agent/src/commands/agent.rs",
+            "crates/pqvcs-cli-agent/src/commands/agent/summary.rs",
             r"fn\s+write_run_summary_fields\b[^{]*\{",
             "obj",
             False,
@@ -667,7 +690,7 @@ def audit_try_fixtures(site_dir: Path) -> list[str]:
     if extra:
         errors.append(f"site/try-fixtures.generated.json: unexpected extra keys {extra}")
 
-    non_json_cmds = {"agent", "restore", "proof-warrant", "proof-protect"}
+    non_json_cmds = {"restore", "proof-warrant", "proof-protect"}
 
     def _has_forbidden_key(obj: Any, forbidden: str) -> bool:
         if isinstance(obj, dict):
