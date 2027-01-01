@@ -212,8 +212,9 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
         self.assertIn("ci_archive_target_args=(--tests)", check_sh)
         self.assertNotIn("load_ci_archive_target_args", check_sh)
         self.assertIn("scripts/check-archive-bin-allowlist.py", check_sh)
+        self.assertIn("scripts/check-archive-bin-allowlist.py --print-provider-packages", check_sh)
         self.assertIn(
-            'cargo nextest archive --archive-file "$archive_file" --zstd-level "$nextest_zstd_level" --locked "${ci_archive_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
+            'cargo nextest archive --archive-file "$archive_file" --zstd-level "$nextest_zstd_level" --locked "${ci_archive_build_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
             check_sh,
         )
 
@@ -391,6 +392,127 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
                 [],
                 f"MACOS_TESTED_PACKAGES crate `{pkg}` requires binaries absent from macOS archive: {missing}",
             )
+
+    def test_iter_string_literals_handles_comments_raw_strings_escapes_and_chars(self) -> None:
+        source = (
+            "// line comment \"CARGO_BIN_EXE_ignored_line\"\n"
+            "/* block comment \"CARGO_BIN_EXE_ignored_block\" */\n"
+            'let q1 = \'"\';\n'
+            "let q2 = '\\\"';\n"
+            "let q3 = '\\'';\n"
+            "let q4 = b'\"';\n"
+            "let q5 = '\\x22';\n"
+            "let q6 = '\\u{22}';\n"
+            'let s1 = "escaped \\"CARGO_BIN_EXE_a\\" and \\\\";\n'
+            'let s2 = b"CARGO_BIN_EXE_byte";\n'
+            'let s3 = c"CARGO_BIN_EXE_cstr";\n'
+            'let r1 = r"raw \\" + "CARGO_BIN_EXE_r1";\n'
+            'let r2 = r#"raw "CARGO_BIN_EXE_r2" end"#;\n'
+            'let r3 = br##"byte raw "# "CARGO_BIN_EXE_r3""##;\n'
+            'let r4 = cr#"c raw "CARGO_BIN_EXE_r4""#;\n'
+            'let multi = "line1\nline2";\n'
+            'let after = "CARGO_BIN_EXE_after";\n'
+        )
+        expected = [
+            ('escaped "CARGO_BIN_EXE_a" and \\', 9),
+            ("CARGO_BIN_EXE_byte", 10),
+            ("CARGO_BIN_EXE_cstr", 11),
+            ("raw \\", 12),
+            ("CARGO_BIN_EXE_r1", 12),
+            ('raw "CARGO_BIN_EXE_r2" end', 13),
+            ('byte raw "# "CARGO_BIN_EXE_r3"', 14),
+            ('c raw "CARGO_BIN_EXE_r4"', 15),
+            ("line1\nline2", 16),
+            ("CARGO_BIN_EXE_after", 18),
+        ]
+        fast = GUARD_MODULE.iter_string_literals(source)
+        fallback = GUARD_MODULE._iter_string_literals_fallback(source)
+        self.assertEqual(fast, expected)
+        self.assertEqual(fallback, expected)
+
+    def test_iter_string_literals_nested_block_comments_and_unclosed_fallback(self) -> None:
+        nested_source = (
+            "/* outer\n"
+            '   /* inner "CARGO_BIN_EXE_nested_ignored" */\n'
+            '   still in outer "NEXTEST_BIN_EXE_also_ignored"\n'
+            "*/\n"
+            'let ok = "CARGO_BIN_EXE_visible";\n'
+        )
+        expected_nested = [("CARGO_BIN_EXE_visible", 5)]
+        self.assertEqual(GUARD_MODULE.iter_string_literals(nested_source), expected_nested)
+        self.assertEqual(GUARD_MODULE._iter_string_literals_fallback(nested_source), expected_nested)
+
+        unclosed_str = 'let a = "ok";\nlet b = "CARGO_BIN_EXE_unclosed'
+        self.assertEqual(
+            GUARD_MODULE.iter_string_literals(unclosed_str),
+            GUARD_MODULE._iter_string_literals_fallback(unclosed_str),
+        )
+
+        unclosed_comment = 'let a = "ok";\n/* unclosed "CARGO_BIN_EXE_ignored"'
+        self.assertEqual(
+            GUARD_MODULE.iter_string_literals(unclosed_comment),
+            GUARD_MODULE._iter_string_literals_fallback(unclosed_comment),
+        )
+
+    def test_scan_file_bin_references_normalizes_backslashes_and_handles_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            self._make_fake_repo(repo, ["kept-bin", "missing-bin"], ["kept-bin"])
+            smoke = repo / "crates" / "demo-crate" / "tests" / "smoke.rs"
+            smoke.write_text(
+                '#[test]\nfn t() { let _ = env!("CARGO_BIN_EXE_missing-bin"); }\n',
+                encoding="utf-8",
+            )
+
+            # Windows-style backslash rel_posix is normalized to POSIX forward slashes.
+            _, violations = GUARD_MODULE.scan_file_bin_references(
+                smoke,
+                repo,
+                {"kept-bin"},
+                resolved_root=repo.resolve(),
+                rel_posix=r"crates\demo-crate\tests\smoke.rs",
+            )
+            self.assertEqual(len(violations), 1)
+            self.assertTrue(violations[0].startswith("crates/demo-crate/tests/smoke.rs:2:"))
+
+            # External path outside repo_root is ignored cleanly.
+            outside = Path(tmp) / "outside.rs"
+            outside.write_text('let _ = env!("CARGO_BIN_EXE_missing-bin");\n', encoding="utf-8")
+            refs_out, viol_out = GUARD_MODULE.scan_file_bin_references(
+                outside, repo, {"kept-bin"}, resolved_root=repo.resolve()
+            )
+            self.assertEqual(refs_out, set())
+            self.assertEqual(viol_out, [])
+
+            # Symlink pointing to a crate file resolves via Path.resolve().relative_to() fallback.
+            link = Path(tmp) / "smoke_link.rs"
+            link.symlink_to(smoke)
+            _, viol_link = GUARD_MODULE.scan_file_bin_references(
+                link, repo, {"kept-bin"}, resolved_root=repo.resolve()
+            )
+            self.assertEqual(len(viol_link), 1)
+            self.assertTrue(viol_link[0].startswith("crates/demo-crate/tests/smoke.rs:2:"))
+
+    def test_print_provider_packages_returns_missing_allowlisted_binary_providers(self) -> None:
+        cli_res = self._run_guard_in_process(ROOT, "--print-provider-packages", "-p", "pqvcs-cli")
+        self.assertEqual(cli_res.returncode, 0, cli_res.stdout + cli_res.stderr)
+        self.assertEqual(cli_res.stdout.splitlines(), ["pqvcs-test-git-shim"])
+
+        already_included = self._run_guard_in_process(
+            ROOT, "--print-provider-packages", "-p", "pqvcs-cli", "-p", "pqvcs-test-git-shim"
+        )
+        self.assertEqual(already_included.returncode, 0, already_included.stdout + already_included.stderr)
+        self.assertEqual(already_included.stdout.splitlines(), [])
+
+        sim_res = self._run_guard_in_process(ROOT, "--print-provider-packages", "-p", "pqvcs-server-sim")
+        self.assertEqual(sim_res.returncode, 0, sim_res.stdout + sim_res.stderr)
+        self.assertEqual(sim_res.stdout.splitlines(), ["pqvcs-cli", "pqvcs-server-sim-helper"])
+
+        bad_pkg = self._run_guard_in_process(
+            ROOT, "--print-provider-packages", "-p", "pqvcs-does-not-exist"
+        )
+        self.assertEqual(bad_pkg.returncode, 1)
+        self.assertIn("unknown workspace package `pqvcs-does-not-exist`", bad_pkg.stderr)
 
 
 if __name__ == "__main__":
