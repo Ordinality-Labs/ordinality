@@ -252,6 +252,14 @@ pub(super) const JS_CORE: &str = r#"
     if (el) el.textContent = msg;
   }
 
+  function selectCandidate(idx) {
+    if (!Number.isInteger(idx) || idx < 0 || idx >= CANDIDATES.length) return;
+    state.selectedCandidate = idx;
+    state.selection = { type: "candidate", idx: idx };
+    renderAll();
+    announce("Selected candidate " + CANDIDATES[idx].label);
+  }
+
   function setCliCommand(candIdx) {
     const codeEl = document.getElementById("cli-command");
     if (!codeEl) return;
@@ -324,8 +332,8 @@ pub(super) const JS_CORE: &str = r#"
       const shared = (pair && pair.shared_paths) || [];
       let html = '<div class="detail-title">' + escHtml(left.label) + ' &times; ' + escHtml(right.label) + '</div>';
       html += '<div class="detail-kv-list">';
-      html += '<div class="detail-kv-row"><span class="k">' + escHtml(left.label) + '</span><span class="v">' + escHtml(shortId(left.head)) + '</span></div>';
-      html += '<div class="detail-kv-row"><span class="k">' + escHtml(right.label) + '</span><span class="v">' + escHtml(shortId(right.head)) + '</span></div>';
+      html += '<button type="button" class="detail-kv-row cand-jump-btn" data-jump-cand="' + sel.a + '" title="Inspect candidate ' + escHtml(left.label) + '"><span class="k">' + escHtml(left.label) + '</span><span class="v">' + escHtml(shortId(left.head)) + '</span></button>';
+      html += '<button type="button" class="detail-kv-row cand-jump-btn" data-jump-cand="' + sel.b + '" title="Inspect candidate ' + escHtml(right.label) + '"><span class="k">' + escHtml(right.label) + '</span><span class="v">' + escHtml(shortId(right.head)) + '</span></button>';
       html += '</div>';
 
       if (conflicts.length > 0) {
@@ -366,6 +374,10 @@ pub(super) const JS_CORE: &str = r#"
       setCliCommand(edge.a);
 
       let html = '<div class="detail-title">' + escHtml(left.label) + ' &mdash; ' + escHtml(right.label) + '</div>';
+      html += '<div class="detail-kv-list">';
+      html += '<button type="button" class="detail-kv-row cand-jump-btn" data-jump-cand="' + edge.a + '" title="Inspect candidate ' + escHtml(left.label) + '"><span class="k">' + escHtml(left.label) + '</span><span class="v">' + escHtml(shortId(left.head)) + '</span></button>';
+      html += '<button type="button" class="detail-kv-row cand-jump-btn" data-jump-cand="' + edge.b + '" title="Inspect candidate ' + escHtml(right.label) + '"><span class="k">' + escHtml(right.label) + '</span><span class="v">' + escHtml(shortId(right.head)) + '</span></button>';
+      html += '</div>';
       html += '<div class="detail-sec"><div class="detail-sec-hdr"><span>Evidence</span><span class="detail-sec-count">' + edge.evidence.length + '</span></div>';
       for (const ev of edge.evidence) {
         html += '<div class="context-box"><strong>' + escHtml(ev.kind) + '</strong>';
@@ -450,7 +462,7 @@ pub(super) const JS_CORE: &str = r#"
       html += '<div class="detail-sec"><div class="detail-sec-hdr"><span>Connected Neighbors</span><span class="detail-sec-count">' + neighborEdges.length + '</span></div><div class="path-list">';
       for (const e of neighborEdges.slice(0, 12)) {
         const other = e.a === sel.idx ? e.b : e.a;
-        html += '<div class="path-row' + (e.kind.includes("conflict") || e.kind === "error" ? ' conflict-row' : '') + '"><span class="path-name">' + escHtml(CANDIDATES[other].label) + '</span><span class="path-kind">' + escHtml(e.kind) + '</span></div>';
+        html += '<button type="button" class="path-row neighbor-jump-btn' + (e.kind.includes("conflict") || e.kind === "error" ? ' conflict-row' : '') + '" data-jump-cand="' + other + '" title="Inspect candidate ' + escHtml(CANDIDATES[other].label) + '"><span class="path-name">' + escHtml(CANDIDATES[other].label) + '</span><span class="path-kind">' + escHtml(e.kind) + '</span></button>';
       }
       html += '</div></div>';
     }
@@ -532,21 +544,15 @@ pub(super) const JS_CORE: &str = r#"
 
   let isHydratingHash = false;
   function hashCtx() {
+    const groups = (DATA.groups && Array.isArray(DATA.groups.simulated)) ? DATA.groups.simulated : [];
     return {
-      hasWaves: Boolean(IS_PLAN && DATA.waves),
-      hasOverlapFilter: Boolean(document.getElementById("overlap-filter-btn")),
-      candidates: CANDIDATES,
-      graphEdges: GRAPH_EDGES,
-      groups: (DATA.groups && Array.isArray(DATA.groups.simulated)) ? DATA.groups.simulated : []
+      hasWaves: Boolean(IS_PLAN && DATA.waves), hasOverlapFilter: Boolean(document.getElementById("overlap-filter-btn")),
+      candidates: CANDIDATES, graphEdges: GRAPH_EDGES, groups: groups
     };
-  }
-  function readHashState() {
-    return window.__ordRehearseHash ? window.__ordRehearseHash.readHashState(hashCtx()) : null;
   }
   function writeHashState() {
     if (isHydratingHash || !window.__ordRehearseHash) return;
-    const def = computeDefaultSelection(state.mode);
-    window.__ordRehearseHash.writeHashState(hashCtx(), state, def.selection);
+    window.__ordRehearseHash.writeHashState(hashCtx(), state, computeDefaultSelection(state.mode).selection);
   }
 
   function renderAll() {
@@ -563,7 +569,7 @@ pub(super) const JS_CORE: &str = r#"
     DATA, CANDIDATES, PAIRS, GRAPH_EDGES, IS_PLAN,
     state, pairMap, conflictCountByCand, overlapCountByCand, waveByCand, splitsByCand, groupsByCand,
     escHtml, shortId, getPair, candidateMatchesSearch, pairMatchesFilters, candidateMatchesClassFilter,
-    getSortedCandidateIndices, renderAll, renderDetails, setZoom, switchMode, announce
+    getSortedCandidateIndices, renderAll, renderDetails, setZoom, switchMode, announce, selectCandidate
   };
 
   // Wire topbar controls
@@ -645,6 +651,23 @@ pub(super) const JS_CORE: &str = r#"
     });
   }
 
+  const exportSvgBtn = document.getElementById("export-svg");
+  if (exportSvgBtn) {
+    if (CANDIDATES.length === 0) exportSvgBtn.disabled = true;
+    exportSvgBtn.addEventListener("click", () => {
+      if (window.__ordExportStandaloneSvg) window.__ordExportStandaloneSvg();
+    });
+  }
+
+  const detailBody = document.getElementById("detail-body");
+  if (detailBody) {
+    detailBody.addEventListener("click", e => {
+      const btn = e.target && e.target.closest ? e.target.closest("[data-jump-cand]") : null;
+      if (!btn) return;
+      selectCandidate(Number(btn.getAttribute("data-jump-cand")));
+    });
+  }
+
   const themeBtn = document.getElementById("theme-toggle");
   const themeOrder = ["auto", "light", "dark"];
   if (themeBtn) {
@@ -676,22 +699,16 @@ pub(super) const JS_CORE: &str = r#"
   function copyToClipboard(text, btn, statusMsg) {
     if (window.__ordRehearseHash) window.__ordRehearseHash.copyToClipboard(text, btn, statusMsg, announce);
   }
-
   const copyBtn = document.getElementById("copy-cli-btn");
-  if (copyBtn) {
-    copyBtn.addEventListener("click", () => {
-      const cmd = (document.getElementById("cli-command") || {}).textContent || "";
-      copyToClipboard(cmd, copyBtn, "Rehearsal command copied to clipboard");
-    });
-  }
-
+  if (copyBtn) copyBtn.addEventListener("click", () => {
+    const cmd = (document.getElementById("cli-command") || {}).textContent || "";
+    copyToClipboard(cmd, copyBtn, "Rehearsal command copied to clipboard");
+  });
   const copyLinkBtn = document.getElementById("copy-link-btn");
-  if (copyLinkBtn) {
-    copyLinkBtn.addEventListener("click", () => {
-      writeHashState();
-      copyToClipboard(window.location.href, copyLinkBtn, "Link copied to clipboard");
-    });
-  }
+  if (copyLinkBtn) copyLinkBtn.addEventListener("click", () => {
+    writeHashState();
+    copyToClipboard(window.location.href, copyLinkBtn, "Link copied to clipboard");
+  });
 
   // Keyboard navigation: /, j/k, Escape, +/-/0, f, ?
   document.addEventListener("keydown", e => {
@@ -762,35 +779,11 @@ pub(super) const JS_CORE: &str = r#"
   function hydrateFromHash() {
     isHydratingHash = true;
     try {
-      const h = readHashState();
-      if (h) {
-        state.mode = h.mode;
-        state.sortBy = h.sortBy;
-        state.search = h.search.toLowerCase();
-        state.conflictOnly = h.conflictOnly;
-        state.overlapOnly = h.overlapOnly;
-        if (searchInput) searchInput.value = h.search;
-        if (sortSelect) sortSelect.value = h.sortBy;
-        if (conflictBtn) conflictBtn.setAttribute("aria-pressed", state.conflictOnly ? "true" : "false");
-        if (overlapBtn) overlapBtn.setAttribute("aria-pressed", state.overlapOnly ? "true" : "false");
-        if (h.selection) {
-          state.selection = h.selection;
-          state.selectedCandidate = h.selectedCandidate;
-        } else {
-          initSelection();
-        }
-      }
+      if (window.__ordRehearseHash) window.__ordRehearseHash.applyHashState(hashCtx(), state, { searchInput, sortSelect, conflictBtn, overlapBtn }, initSelection);
       switchMode(state.mode, true);
-    } finally {
-      isHydratingHash = false;
-    }
+    } finally { isHydratingHash = false; }
   }
-
   window.addEventListener("hashchange", hydrateFromHash);
-
-  // Boot initial view once view scripts are loaded
-  window.__ORD_BOOT = function () {
-    hydrateFromHash();
-  };
+  window.__ORD_BOOT = function () { hydrateFromHash(); };
 })();
 "#;

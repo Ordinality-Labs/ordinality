@@ -9,7 +9,7 @@ pub(super) const JS_VIEWS: &str = r##"
   const {
     DATA, CANDIDATES, GRAPH_EDGES, state, waveByCand,
     escHtml, shortId, getPair, candidateMatchesSearch, pairMatchesFilters,
-    candidateMatchesClassFilter, getSortedCandidateIndices, renderAll, renderDetails
+    candidateMatchesClassFilter, getSortedCandidateIndices, renderAll, renderDetails, announce
   } = CTX;
 
   // =========================================================================
@@ -280,6 +280,7 @@ pub(super) const JS_VIEWS: &str = r##"
   // =========================================================================
   let graphBounds = { minX: 0, minY: 0, width: 800, height: 600 };
   let graphEventsBound = false;
+  let graphFitted = false;
 
   function applyGraphTransform() {
     const g = document.getElementById("graph-world");
@@ -472,11 +473,92 @@ pub(super) const JS_VIEWS: &str = r##"
         applyGraphTransform();
       }, { passive: false });
       graphEventsBound = true;
+    }
+    if (state.mode === "graph" && !graphFitted) {
+      graphFitted = true;
       fitGraph();
     } else {
       applyGraphTransform();
     }
   };
+
+  function buildStandaloneSvgCss(tok) {
+    return [
+      ".g-edge{fill:none}",
+      ".g-edge.kind-pair-conflict{stroke:" + tok("--conflict") + ";stroke-width:2.2}",
+      ".g-edge.kind-group-conflict{stroke:" + tok("--conflict") + ";stroke-width:2.2;stroke-dasharray:6 3}",
+      ".g-edge.kind-order-dependent-conflict{stroke:" + tok("--overlap") + ";stroke-width:2.2;stroke-dasharray:5 3}",
+      ".g-edge.kind-order-effect{stroke:" + tok("--order-effect") + ";stroke-width:2;stroke-dasharray:2 3}",
+      ".g-edge.kind-clean-overlap{stroke:" + tok("--overlap") + ";stroke-width:1.5}",
+      ".g-edge.kind-error{stroke:" + tok("--conflict") + ";stroke-width:2;stroke-dasharray:2 2}",
+      ".g-edge.selected{stroke-width:3.6}",
+      ".g-edge.dimmed{stroke:" + tok("--dimmed-stroke") + ";stroke-width:1.2}",
+      ".g-node-circle{stroke-width:2;fill:" + tok("--surface") + ";stroke:" + tok("--accent") + "}",
+      ".g-node.state-rehearsed .g-node-circle{stroke:" + tok("--ok") + "}",
+      ".g-node.state-conflicts-with-base .g-node-circle{fill:" + tok("--conflict-soft") + ";stroke:" + tok("--conflict") + "}",
+      ".g-node.state-unavailable .g-node-circle{fill:" + tok("--surface-subtle") + ";stroke:" + tok("--subtle-text") + ";stroke-dasharray:3 2}",
+      ".g-node.selected .g-node-circle{stroke:" + tok("--accent") + ";stroke-width:3.2;fill:" + tok("--accent-bg") + "}",
+      ".g-node.neighbor .g-node-circle{stroke-width:2.6}",
+      ".g-node.dimmed .g-node-circle{fill:" + tok("--dimmed-bg") + ";stroke:" + tok("--dimmed-border") + "}",
+      ".g-node.dimmed .g-node-label{fill:" + tok("--dimmed-text") + "}",
+      ".g-node.dimmed .g-node-badge{fill:" + tok("--dimmed-muted") + "}",
+      ".g-node-label{font-family:" + tok("--mono") + ";font-size:11px;fill:" + tok("--text") + "}",
+      ".g-node-badge{font-family:" + tok("--mono") + ";font-size:9.5px;fill:" + tok("--muted") + "}"
+    ].join("\n");
+  }
+
+  function exportStandaloneSvg() {
+    if (CANDIDATES.length === 0) {
+      announce("No conflict graph to export");
+      return;
+    }
+    if (state.mode !== "graph" || !document.getElementById("rehearsal-svg")) {
+      window.__ordRenderGraph();
+    }
+    const svg = document.getElementById("rehearsal-svg");
+    if (!svg) {
+      announce("No conflict graph to export");
+      return;
+    }
+    const svgNs = svg.namespaceURI || ("http" + "://www.w3.org/2000/svg");
+    const clone = svg.cloneNode(true);
+    const minX = Math.floor(graphBounds.minX || 0);
+    const minY = Math.floor(graphBounds.minY || 0);
+    const w = Math.max(1, Math.ceil(graphBounds.width));
+    const h = Math.max(1, Math.ceil(graphBounds.height));
+    clone.setAttribute("xmlns", svgNs);
+    clone.setAttribute("viewBox", minX + " " + minY + " " + w + " " + h);
+    clone.setAttribute("width", String(w));
+    clone.setAttribute("height", String(h));
+    const clonedWorld = clone.querySelector("#graph-world");
+    if (clonedWorld) clonedWorld.removeAttribute("transform");
+    const cs = window.getComputedStyle(document.documentElement);
+    const tok = n => (cs.getPropertyValue(n) || "").trim();
+    const styleEl = document.createElementNS(svgNs, "style");
+    styleEl.textContent = buildStandaloneSvgCss(tok);
+    const bgRect = document.createElementNS(svgNs, "rect");
+    bgRect.setAttribute("x", String(minX));
+    bgRect.setAttribute("y", String(minY));
+    bgRect.setAttribute("width", String(w));
+    bgRect.setAttribute("height", String(h));
+    bgRect.setAttribute("fill", tok("--bg") || "#f8f9ff");
+    const first = clone.firstChild;
+    clone.insertBefore(styleEl, first);
+    clone.insertBefore(bgRect, first);
+    const xml = new XMLSerializer().serializeToString(clone);
+    const blob = new Blob([xml], { type: "image/svg+xml;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const filename = "ordinality-rehearsal-graph.svg";
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => { URL.revokeObjectURL(url); }, 0);
+    announce("Downloaded " + filename);
+  }
+  window.__ordExportStandaloneSvg = exportStandaloneSvg;
 
   // =========================================================================
   // 3. WAVES VIEW (stage === "plan")

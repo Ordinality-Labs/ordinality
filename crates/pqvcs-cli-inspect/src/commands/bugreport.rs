@@ -11,17 +11,20 @@
 //! behind an active writer, never reads private key files or working-copy file
 //! contents, and never mutates `.ord/`.
 
+mod hosted;
 mod redact;
 
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use pqvcs_cli_core::hosted_state::LocalHostedState;
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::log::OpLogFile;
 use pqvcs_kernel::record::{op_id, LocalOperationRecord};
 use pqvcs_keystore::{DeviceKeyDirEnvStatus, KeyStore, DEVICE_KEY_DIR_VAR};
 
+use self::hosted::HostedDiagnostic;
 #[cfg(test)]
 pub(crate) use self::redact::redact_text;
 #[cfg(not(test))]
@@ -182,6 +185,7 @@ struct RepoDiagnostic {
     oplog_corruption_index: Option<u64>,
     verify: VerifyDiagnostic,
     orphans: Option<OrphanDiagnostic>,
+    hosted: Option<HostedDiagnostic>,
 }
 
 #[derive(Debug, Clone)]
@@ -283,6 +287,7 @@ pub fn bugreport(args: &BugreportArgs, ctx: &RunContext) -> Result<(), CliError>
             repo,
             lock_status,
             snapshot.orphan_report.as_ref(),
+            snapshot.hosted_state.as_ref(),
             &extra_paths,
             key_dir.as_deref(),
         )
@@ -340,6 +345,7 @@ fn collect_repo_diagnostic(
     repo: &Repo,
     lock_status: LockProbeStatus,
     orphan_report: Option<&OrphanReport>,
+    hosted_state: Option<&LocalHostedState>,
     extra_paths: &[PathBuf],
     key_dir: Option<&Path>,
 ) -> RepoDiagnostic {
@@ -364,6 +370,9 @@ fn collect_repo_diagnostic(
     };
     let orphans =
         orphan_report.map(|report| OrphanDiagnostic::from_report(report, extra_paths, key_dir));
+    let hosted = hosted_state
+        .filter(|state| state.has_any_hosted_state())
+        .map(|state| HostedDiagnostic::from_state(state, extra_paths, key_dir));
     RepoDiagnostic {
         config,
         git_colocated,
@@ -372,6 +381,7 @@ fn collect_repo_diagnostic(
         oplog_corruption_index,
         verify,
         orphans,
+        hosted,
     }
 }
 
@@ -569,6 +579,10 @@ fn render_markdown(repo: Option<&RepoDiagnostic>, env_diag: &EnvDiagnostic) -> S
         let _ = writeln!(out);
     }
 
+    if let Some(hosted) = &diag.hosted {
+        hosted.write_markdown(&mut out);
+    }
+
     let _ = writeln!(
         out,
         "## Recent Operations (up to {RECENT_OPS_LIMIT}, newest first)"
@@ -674,6 +688,10 @@ fn render_json(repo: Option<&RepoDiagnostic>, env_diag: &EnvDiagnostic) -> Strin
                     match &diag.orphans {
                         Some(orphans) => r.field_object("orphans", |o| orphans.write_json(o)),
                         None => r.field_null("orphans"),
+                    }
+                    match &diag.hosted {
+                        Some(hosted) => r.field_object("hosted", |h| hosted.write_json(h)),
+                        None => r.field_null("hosted"),
                     }
                     r.field_array("recent_operations", |arr| {
                         for op in &diag.recent_ops {

@@ -177,9 +177,30 @@ pub(super) const JS_HASH: &str = r##"
     }
   }
 
+  function applyHashState(ctx, state, controls, initSelection) {
+    const h = readHashState(ctx);
+    if (!h) return;
+    state.mode = h.mode;
+    state.sortBy = h.sortBy;
+    state.search = h.search.toLowerCase();
+    state.conflictOnly = h.conflictOnly;
+    state.overlapOnly = h.overlapOnly;
+    if (controls.searchInput) controls.searchInput.value = h.search;
+    if (controls.sortSelect) controls.sortSelect.value = h.sortBy;
+    if (controls.conflictBtn) controls.conflictBtn.setAttribute("aria-pressed", state.conflictOnly ? "true" : "false");
+    if (controls.overlapBtn) controls.overlapBtn.setAttribute("aria-pressed", state.overlapOnly ? "true" : "false");
+    if (h.selection) {
+      state.selection = h.selection;
+      state.selectedCandidate = h.selectedCandidate;
+    } else if (initSelection) {
+      initSelection();
+    }
+  }
+
   window.__ordRehearseHash = {
     readHashState: readHashState,
     writeHashState: writeHashState,
+    applyHashState: applyHashState,
     copyToClipboard: copyToClipboard
   };
 })();
