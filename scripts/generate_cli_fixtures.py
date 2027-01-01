@@ -430,6 +430,8 @@ class _Normalizer:
             return "dev"
         if key == "normalization":
             return "none"
+        if key == "sandbox_backend" and obj != "none":
+            return "linux-landlock-userns"
         if key in ("repository", "repository_id") and _HEX32_RE.match(obj):
             return _FIXED_REPO_ID
         if key == "value" and _HEX32_RE.match(obj):
@@ -526,7 +528,24 @@ def _git_init_repo(repo_dir: Path, env: dict[str, str]) -> None:
     _run(["git", "config", "user.email", "dev@ordinality.dev"], repo_dir, env)
 
 
+def _maybe_allow_unprivileged_userns() -> None:
+    """Best-effort Ubuntu 24.04 CI runner AppArmor userns relaxation for ord agent."""
+    p = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+    sudo = shutil.which("sudo") if os.environ.get("CI") and p.is_file() else None
+    if not sudo:
+        return
+    try:
+        if p.read_text(encoding="utf-8").strip() != "0":
+            subprocess.run(
+                [sudo, "-n", "sysctl", "-w", "kernel.apparmor_restrict_unprivileged_userns=0"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+            )
+    except OSError:
+        pass
+
+
 def _capture_raw_outputs(ord_bin: Path, tmp: Path) -> tuple[dict[str, dict[str, Any]], _Normalizer]:
+    _maybe_allow_unprivileged_userns()
     ord_str = str(ord_bin)
     env = _make_isolated_env(tmp)
     art_dir = tmp / "artifacts"
@@ -557,10 +576,7 @@ def _capture_raw_outputs(ord_bin: Path, tmp: Path) -> tuple[dict[str, dict[str, 
         encoding="utf-8",
     )
     (repo / "src" / "auth").mkdir(parents=True)
-    (repo / "src" / "auth" / "token.rs").write_text(
-        "pub const TTL_SECS: u64 = 900;\n",
-        encoding="utf-8",
-    )
+    (repo / "src" / "auth" / "token.rs").write_text("pub const TTL_SECS: u64 = 900;\n", encoding="utf-8")
     _run(["git", "add", "."], repo, env)
     _run(["git", "commit", "-m", "Save dashboard"], repo, env)
 
@@ -569,11 +585,7 @@ def _capture_raw_outputs(ord_bin: Path, tmp: Path) -> tuple[dict[str, dict[str, 
     raw_json["version"] = _run_json([ord_str, "version", "--json"], repo, env)
 
     # Verify --help commands succeed offline.
-    for help_args in (
-        ["restore", "--help"],
-        ["proof", "warrant", "--help"],
-        ["proof", "protect", "--help"],
-    ):
+    for help_args in (["restore", "--help"], ["proof", "warrant", "--help"], ["proof", "protect", "--help"]):
         _run([ord_str, *help_args], repo, env)
 
     # Dirty working copy for status: modified charts/Sales.tsx + added toolbar/Export.tsx.
@@ -595,33 +607,40 @@ def _capture_raw_outputs(ord_bin: Path, tmp: Path) -> tuple[dict[str, dict[str, 
     )
     raw_json["save"] = _run_json([ord_str, "save", "-m", "Add CSV export", "--json"], repo, env)
 
-    # Delegated agent run that modifies charts/Sales.tsx, obtains a warrant, and creates a proof.
+    # Delegated agent run that modifies charts/Sales.tsx, receives a host-issued warrant, and creates a proof.
+    ready_path, warrant_tmp = art_dir / "agent.ready", art_dir / "allowed.acw.tmp"
     helper_script.write_text(
-        f"""#!/usr/bin/env python3
-import os, subprocess, sys
-from pathlib import Path
-ORD = {ord_str!r}
-Path("charts/Sales.tsx").write_text("export function SalesChart() {{\\n  return <LineChart data={{monthlySales}} />;\\n}}\\n", encoding="utf-8")
-host_env = {{k: v for k, v in os.environ.items() if not k.startswith("ORD_AGENT") and not k.startswith("PQVCS_AGENT")}}
-for cmd, env_arg, out_file in (
-    ([ORD, "proof", "warrant", "--latest", "--output", {str(warrant_path)!r}], host_env, None),
-    ([ORD, "proof", "create", "--warrant", {str(warrant_path)!r}, "--output", {str(proof_path)!r}, "--json"], None, {str(proof_create_json_path)!r}),
-):
-    proc = subprocess.run(cmd, env=env_arg, text=True, capture_output=True, check=False)
-    if proc.returncode != 0:
-        print(proc.stdout, proc.stderr, file=sys.stderr)
-        sys.exit(proc.returncode)
-    if out_file:
-        Path(out_file).write_text(proc.stdout, encoding="utf-8")
-""",
+        f"#!/usr/bin/env python3\nimport subprocess, sys, time\nfrom pathlib import Path\n"
+        f'Path("charts/Sales.tsx").write_text("export function SalesChart() {{\\n  return <LineChart data={{monthlySales}} />;\\n}}\\n", encoding="utf-8")\n'
+        f"Path({str(ready_path)!r}).write_text('ready\\n', encoding='utf-8')\n"
+        f"warrant, deadline = Path({str(warrant_path)!r}), time.monotonic() + 30.0\n"
+        f"while not warrant.exists():\n"
+        f"    if time.monotonic() > deadline: sys.exit('timed out waiting for host warrant')\n"
+        f"    time.sleep(0.02)\n"
+        f"proc = subprocess.run([{ord_str!r}, 'proof', 'create', '--warrant', str(warrant), '--output', {str(proof_path)!r}, '--json'], text=True, capture_output=True, check=False)\n"
+        f"if proc.returncode != 0: print(proc.stdout, proc.stderr, file=sys.stderr); sys.exit(proc.returncode)\n"
+        f"Path({str(proof_create_json_path)!r}).write_text(proc.stdout, encoding='utf-8')\n",
         encoding="utf-8",
     )
     helper_script.chmod(0o755)
-    _run(
-        [ord_str, "agent", "--name", "agent", "--scope", "charts/**", "--", sys.executable, str(helper_script)],
-        repo,
-        env,
-    )
+    agent_cmd = [ord_str, "agent", "--name", "agent", "--scope", "charts/**", "--allow-write", str(art_dir), "--", sys.executable, str(helper_script)]
+    agent_proc = subprocess.Popen(agent_cmd, cwd=repo, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        deadline = time.monotonic() + 30.0
+        while not ready_path.exists() and agent_proc.poll() is None:
+            if time.monotonic() > deadline:
+                raise RuntimeError("timed out waiting for sandboxed ord agent to become ready")
+            time.sleep(0.02)
+        if agent_proc.poll() is None:
+            _run([ord_str, "proof", "warrant", "--latest", "--output", str(warrant_tmp)], repo, env)
+            warrant_tmp.replace(warrant_path)
+        stdout, stderr = agent_proc.communicate(timeout=60)
+        if agent_proc.returncode != 0:
+            raise RuntimeError(f"command failed ({agent_proc.returncode}): {' '.join(agent_cmd)}\nstdout:\n{stdout}\nstderr:\n{stderr}")
+    finally:
+        if agent_proc.poll() is None:
+            agent_proc.terminate()
+            agent_proc.wait(timeout=5)
 
     raw_json["proof-create"] = json.loads(proof_create_json_path.read_text(encoding="utf-8"))
     raw_json["agent-list"] = _run_json([ord_str, "agent", "list", "--json"], repo, env)

@@ -446,6 +446,7 @@ fn run_agent_case(ord: &OrdHarness, plan: &Path) {
     let mut args = AgentArgs::for_command(command);
     args.name = Some("prop14".to_owned());
     args.hours = Some(1);
+    args.allow_env = crate::git_common::agent_git_allow_env(&["ORD_PROP14_PLAN"]);
     let status = run_agent_in_process(ord, &args, |env| {
         env.set("ORD_PROP14_PLAN", plan);
     })
@@ -767,15 +768,12 @@ fn run_ord_ok(ord: &OrdHarness, args: &[&str], context: &str) {
 }
 
 fn agent_command(ord: &OrdHarness, plan: &Path) -> Command {
-    let helper = std::env::current_exe().unwrap();
-    let mut command = ord_command(ord, &["agent", "--name", "prop14", "--hours", "1", "--"]);
-    command.arg(helper);
-    command.args([
+    let mut command = crate::git_common::agent_git_helper_command(
+        ord,
+        "prop14",
         "prop_git_agent::child_helper",
-        "--exact",
-        "--ignored",
-        "--nocapture",
-    ]);
+        &["ORD_PROP14_PLAN"],
+    );
     command.env("ORD_PROP14_PLAN", plan);
     command
 }

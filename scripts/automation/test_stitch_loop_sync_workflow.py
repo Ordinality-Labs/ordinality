@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -10,10 +11,38 @@ from pathlib import Path
 
 from scripts import stitch_loop_sync as SYNC
 from scripts.automation import test_workflow_concurrency as wf_concurrency
+from scripts.automation import workflow_npm_pins_support as npm_pins
+from scripts.automation.harness_helpers import extract_indented_block, strip_yaml_scalar
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = ROOT / "scripts" / "stitch_loop_sync.py"
 WORKFLOW_PATH = ROOT / ".github" / "workflows" / "stitch-loop-sync.yml"
+SCIP_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "spannercg-scip-index.yml"
+
+
+def _extract_trigger_list_field(trigger_block: list[str], key: str) -> list[str]:
+    """Extract an inline or block YAML list under a trigger section."""
+    inline_re = re.compile(rf"^\s+{re.escape(key)}:\s*\[(?P<items>[^\]]*)\]\s*(?:#.*)?$")
+    block_re = re.compile(rf"^(?P<indent>\s+){re.escape(key)}:\s*(?:#.*)?$")
+    for idx, line in enumerate(trigger_block):
+        inline_match = inline_re.match(line)
+        if inline_match:
+            return [
+                strip_yaml_scalar(item)
+                for item in inline_match.group("items").split(",")
+                if item.strip()
+            ]
+        block_match = block_re.match(line)
+        if block_match:
+            items_block = extract_indented_block(
+                trigger_block, idx, len(block_match.group("indent"))
+            )
+            return [
+                strip_yaml_scalar(item_line.strip()[2:])
+                for item_line in items_block
+                if item_line.strip().startswith("- ")
+            ]
+    return []
 
 
 class StitchLoopSyncWorkflowTest(unittest.TestCase):
@@ -24,15 +53,52 @@ class StitchLoopSyncWorkflowTest(unittest.TestCase):
         triggers = wf_concurrency.extract_on_triggers(text)
         self.assertIn("push", triggers)
         self.assertTrue(wf_concurrency.trigger_targets_main(triggers["push"]))
+        self.assertIn("workflow_run", triggers)
+        self.assertEqual(
+            _extract_trigger_list_field(triggers["workflow_run"], "workflows"),
+            ["SpannerCG SCIP Index"],
+        )
+        self.assertEqual(
+            _extract_trigger_list_field(triggers["workflow_run"], "types"),
+            ["completed"],
+        )
+        self.assertEqual(
+            _extract_trigger_list_field(triggers["workflow_run"], "branches"),
+            ["main"],
+        )
         self.assertIn("schedule", triggers)
         self.assertIn("workflow_dispatch", triggers)
         self.assertNotIn("pull_request", triggers)
+
+        # push.paths-ignore must mirror spannercg-scip-index.yml push.paths exactly.
+        scip_triggers = wf_concurrency.extract_on_triggers(
+            SCIP_WORKFLOW_PATH.read_text(encoding="utf-8")
+        )
+        scip_paths = _extract_trigger_list_field(scip_triggers["push"], "paths")
+        sync_paths_ignore = _extract_trigger_list_field(triggers["push"], "paths-ignore")
+        self.assertTrue(scip_paths, "expected non-empty push.paths in spannercg-scip-index.yml")
+        self.assertEqual(sync_paths_ignore, scip_paths)
 
         # Must pass repository main-push concurrency safety contract.
         self.assertEqual(
             wf_concurrency.check_workflow_main_push_safety(WORKFLOW_PATH.name, text),
             [],
         )
+
+        # Guard sync job on workflow_run success and check out + sync workflow_run.head_sha.
+        self.assertIn(
+            "if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'",
+            text,
+        )
+        self.assertIn(
+            "ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}",
+            text,
+        )
+        self.assertIn(
+            "TARGET_COMMIT_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}",
+            text,
+        )
+        self.assertIn('--commit-sha "$TARGET_COMMIT_SHA"', text)
 
         # Single consolidated job with one checkout (fetch-depth: 5) and offline preflight before live sync.
         self.assertEqual(text.count("uses: actions/checkout@"), 1)
@@ -76,31 +142,63 @@ class StitchLoopSyncWorkflowTest(unittest.TestCase):
 
     def test_workflow_supports_keyless_wif_spannercg_cli_fallback(self) -> None:
         wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
-        self.assertIn("google-github-actions/auth@", wf_text)
+        self.assertEqual(wf_text.count("google-github-actions/auth@"), 1)
         self.assertIn("actions/cache@", wf_text)
-        self.assertIn("@google-cloud/spannercg@", wf_text)
+        self.assertIn("hashFiles('.github/npm-tools/package-lock.json')", wf_text)
+        self.assertIn("npm --prefix .github/npm-tools ci --ignore-scripts", wf_text)
         self.assertIn('status_source="cli"', wf_text)
-        self.assertIn("vars.GCP_WIF_INDEX_SERVICE_ACCOUNT", wf_text)
+        self.assertNotIn("GCP_WIF_INDEX_SERVICE_ACCOUNT", wf_text)
+        self.assertNotIn("spannercg sync", wf_text)
+        self.assertNotIn("sync --no-local-state", wf_text)
+        self.assertNotIn("spannercg_index_enabled", wf_text)
         self.assertIn("vars.GCP_WIF_SERVICE_ACCOUNT", wf_text)
-        self.assertIn("steps.gate.outputs.spannercg_index_enabled == 'true'", wf_text)
         self.assertIn("steps.gate.outputs.spannercg_status_enabled == 'true'", wf_text)
         self.assertIn("STITCH_PUBLISH_ENABLED: ${{ steps.gate.outputs.stitch_publish_enabled }}", wf_text)
         self.assertIn('if [[ "$STITCH_PUBLISH_ENABLED" == "true" ]]; then', wf_text)
-        self.assertIn("sync --no-local-state", wf_text)
-        self.assertIn("trap cleanup EXIT", wf_text)
-        self.assertIn("spannercg.json", wf_text)
+        self.assertIn('trap \'rm -f "${GOOGLE_GHA_CREDS_PATH:-}"\' EXIT', wf_text)
         self.assertIn("SPANNER_DISABLE_BUILTIN_METRICS: 'true'", wf_text)
         self.assertIn("steps.spannercg_cli_cache.outputs.cache-hit != 'true'", wf_text)
-        self.assertIn("~/.cache/spannercg-cli/node_modules/.bin/spannercg", wf_text)
-        self.assertNotIn("npx --yes @google-cloud/spannercg@", wf_text)
+        self.assertIn(".github/npm-tools/node_modules/.bin/spannercg", wf_text)
+        self.assertNotIn("npx --yes", wf_text)
+        self.assertNotIn("npm install", wf_text)
         install_pos = wf_text.find("Install SpannerCG CLI")
-        index_pos = wf_text.find("Incrementally index repository in SpannerCG")
+        auth_pos = wf_text.find("google-github-actions/auth@")
         status_pos = wf_text.find("Query SpannerCG status via CLI")
         self.assertNotEqual(install_pos, -1)
-        self.assertNotEqual(index_pos, -1)
+        self.assertNotEqual(auth_pos, -1)
         self.assertNotEqual(status_pos, -1)
-        self.assertLess(install_pos, index_pos)
-        self.assertLess(index_pos, status_pos)
+        self.assertLess(install_pos, auth_pos)
+        self.assertLess(auth_pos, status_pos)
+
+    def test_all_workflows_forbid_unpinned_npm_cli_installs(self) -> None:
+        npm_pins.assert_workflows_forbid_unpinned_npm_installs(
+            self, ROOT / ".github" / "workflows"
+        )
+        npm_pins.assert_npm_tools_lockfile_pins(self, ROOT)
+        # Verify the contract guard catches regressions and permits locked invocations.
+        self.assertTrue(
+            npm_pins.find_unpinned_workflow_npm_violations(
+                "regression.yml", "          npx --yes ovsx@0.10.10 publish\n"
+            )
+        )
+        self.assertTrue(
+            npm_pins.find_unpinned_workflow_npm_violations(
+                "regression.yml", "          npx -y @google-cloud/spannercg@0.1.19 status\n"
+            )
+        )
+        self.assertTrue(
+            npm_pins.find_unpinned_workflow_npm_violations(
+                "regression.yml", "          npm install --prefix ~/.cache/cli foo@1.0.0\n"
+            )
+        )
+        self.assertEqual(
+            npm_pins.find_unpinned_workflow_npm_violations(
+                "ok.yml",
+                "          npm --prefix .github/npm-tools ci --ignore-scripts\n"
+                "          npx --no-install ovsx publish\n",
+            ),
+            [],
+        )
 
     @staticmethod
     def _extract_gate_bash_script() -> str:
@@ -135,7 +233,8 @@ class StitchLoopSyncWorkflowTest(unittest.TestCase):
             self.skipTest("bash workflow gate execution test is POSIX-only")
         wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
         self.assertIn("HAS_SPANNERCG_TOKEN: ${{ secrets.SPANNERCG_ACCESS_TOKEN != '' }}", wf_text)
-        self.assertIn("HAS_WIF_INDEX_SA: ${{ vars.GCP_WIF_INDEX_SERVICE_ACCOUNT != '' }}", wf_text)
+        self.assertNotIn("HAS_WIF_INDEX_SA", wf_text)
+        self.assertIn("WORKFLOW_RUN_BRANCH: ${{ github.event.workflow_run.head_branch || '' }}", wf_text)
         self.assertIn("ENFORCE_PUSH: ${{ vars.STITCH_SYNC_ENFORCE_PUSH || '' }}", wf_text)
         self.assertIn("DISPATCH_MODE: ${{ inputs.mode || '' }}", wf_text)
         self.assertIn("HAS_STITCH_URL: ${{ secrets.STITCH_API_URL != '' || vars.STITCH_API_URL != '' }}", wf_text)
@@ -150,14 +249,13 @@ class StitchLoopSyncWorkflowTest(unittest.TestCase):
                     "ENFORCE_PUSH": "",
                     "HAS_WIF_PROVIDER": "false",
                     "HAS_WIF_SA": "false",
-                    "HAS_WIF_INDEX_SA": "false",
                     "HAS_SPANNERCG_URL": "false",
                     "HAS_SPANNERCG_TOKEN": "false",
                     "HAS_STITCH_KEY": "false",
                     "HAS_STITCH_URL": "false",
                 },
                 1,
-                ("spannercg_index_enabled=false", "spannercg_status_enabled=false", "stitch_publish_enabled=false"),
+                ("spannercg_status_enabled=false", "stitch_publish_enabled=false"),
                 ("SPANNERCG_API_URL", "SPANNERCG_ACCESS_TOKEN"),
                 None,
             ),
@@ -169,14 +267,13 @@ class StitchLoopSyncWorkflowTest(unittest.TestCase):
                     "ENFORCE_PUSH": "",
                     "HAS_WIF_PROVIDER": "false",
                     "HAS_WIF_SA": "false",
-                    "HAS_WIF_INDEX_SA": "false",
                     "HAS_SPANNERCG_URL": "true",
                     "HAS_SPANNERCG_TOKEN": "false",
                     "HAS_STITCH_KEY": "true",
                     "HAS_STITCH_URL": "false",
                 },
                 1,
-                ("spannercg_index_enabled=false", "spannercg_status_enabled=false", "stitch_publish_enabled=false"),
+                ("spannercg_status_enabled=false", "stitch_publish_enabled=false"),
                 ("SPANNERCG_ACCESS_TOKEN",),
                 None,
             ),
@@ -188,34 +285,14 @@ class StitchLoopSyncWorkflowTest(unittest.TestCase):
                     "ENFORCE_PUSH": "",
                     "HAS_WIF_PROVIDER": "false",
                     "HAS_WIF_SA": "false",
-                    "HAS_WIF_INDEX_SA": "false",
                     "HAS_SPANNERCG_URL": "true",
                     "HAS_SPANNERCG_TOKEN": "false",
                     "HAS_STITCH_KEY": "true",
                     "HAS_STITCH_URL": "true",
                 },
                 1,
-                ("spannercg_index_enabled=false", "spannercg_status_enabled=false", "stitch_publish_enabled=true"),
+                ("spannercg_status_enabled=false", "stitch_publish_enabled=true"),
                 ("SPANNERCG_ACCESS_TOKEN",),
-                None,
-            ),
-            (
-                "push_oidc_missing_index_sa_fails_closed",
-                {
-                    "EVENT_NAME": "push",
-                    "REF_NAME": "refs/heads/main",
-                    "ENFORCE_PUSH": "",
-                    "HAS_WIF_PROVIDER": "true",
-                    "HAS_WIF_SA": "true",
-                    "HAS_WIF_INDEX_SA": "false",
-                    "HAS_SPANNERCG_URL": "false",
-                    "HAS_SPANNERCG_TOKEN": "false",
-                    "HAS_STITCH_KEY": "true",
-                    "HAS_STITCH_URL": "false",
-                },
-                1,
-                ("spannercg_index_enabled=false", "spannercg_status_enabled=true", "stitch_publish_enabled=false"),
-                ("GCP_WIF_INDEX_SERVICE_ACCOUNT",),
                 None,
             ),
             (
@@ -226,14 +303,13 @@ class StitchLoopSyncWorkflowTest(unittest.TestCase):
                     "ENFORCE_PUSH": "",
                     "HAS_WIF_PROVIDER": "true",
                     "HAS_WIF_SA": "false",
-                    "HAS_WIF_INDEX_SA": "true",
                     "HAS_SPANNERCG_URL": "false",
                     "HAS_SPANNERCG_TOKEN": "false",
                     "HAS_STITCH_KEY": "true",
                     "HAS_STITCH_URL": "false",
                 },
                 1,
-                ("spannercg_index_enabled=true", "spannercg_status_enabled=false", "stitch_publish_enabled=false"),
+                ("spannercg_status_enabled=false", "stitch_publish_enabled=false"),
                 ("GCP_WIF_SERVICE_ACCOUNT",),
                 None,
             ),
@@ -244,14 +320,13 @@ class StitchLoopSyncWorkflowTest(unittest.TestCase):
                     "ENFORCE_PUSH": "",
                     "HAS_WIF_PROVIDER": "false",
                     "HAS_WIF_SA": "false",
-                    "HAS_WIF_INDEX_SA": "false",
                     "HAS_SPANNERCG_URL": "true",
                     "HAS_SPANNERCG_TOKEN": "true",
                     "HAS_STITCH_KEY": "false",
                     "HAS_STITCH_URL": "false",
                 },
                 0,
-                ("spannercg_index_enabled=false", "spannercg_status_enabled=true", "stitch_publish_enabled=false"),
+                ("spannercg_status_enabled=true", "stitch_publish_enabled=false"),
                 (),
                 None,
             ),
@@ -262,33 +337,31 @@ class StitchLoopSyncWorkflowTest(unittest.TestCase):
                     "ENFORCE_PUSH": "",
                     "HAS_WIF_PROVIDER": "true",
                     "HAS_WIF_SA": "true",
-                    "HAS_WIF_INDEX_SA": "false",
                     "HAS_SPANNERCG_URL": "false",
                     "HAS_SPANNERCG_TOKEN": "false",
                     "HAS_STITCH_KEY": "false",
                     "HAS_STITCH_URL": "false",
                 },
                 0,
-                ("spannercg_index_enabled=false", "spannercg_status_enabled=true", "stitch_publish_enabled=false"),
+                ("spannercg_status_enabled=true", "stitch_publish_enabled=false"),
                 (),
                 None,
             ),
             (
-                "push_without_stitch_url_runs_spannercg_and_dry_run_fallback",
+                "push_without_stitch_url_runs_status_and_dry_run_fallback",
                 {
                     "EVENT_NAME": "push",
                     "REF_NAME": "refs/heads/main",
                     "ENFORCE_PUSH": "",
                     "HAS_WIF_PROVIDER": "true",
                     "HAS_WIF_SA": "true",
-                    "HAS_WIF_INDEX_SA": "true",
                     "HAS_SPANNERCG_URL": "false",
                     "HAS_SPANNERCG_TOKEN": "false",
                     "HAS_STITCH_KEY": "true",
                     "HAS_STITCH_URL": "false",
                 },
                 0,
-                ("spannercg_index_enabled=true", "spannercg_status_enabled=true", "stitch_publish_enabled=false"),
+                ("spannercg_status_enabled=true", "stitch_publish_enabled=false"),
                 ("STITCH_API_URL",),
                 "::warning::",
             ),
@@ -300,14 +373,13 @@ class StitchLoopSyncWorkflowTest(unittest.TestCase):
                     "ENFORCE_PUSH": "true",
                     "HAS_WIF_PROVIDER": "true",
                     "HAS_WIF_SA": "true",
-                    "HAS_WIF_INDEX_SA": "true",
                     "HAS_SPANNERCG_URL": "false",
                     "HAS_SPANNERCG_TOKEN": "false",
                     "HAS_STITCH_KEY": "true",
                     "HAS_STITCH_URL": "false",
                 },
                 1,
-                ("spannercg_index_enabled=true", "spannercg_status_enabled=true", "stitch_publish_enabled=false"),
+                ("spannercg_status_enabled=true", "stitch_publish_enabled=false"),
                 ("STITCH_API_URL",),
                 "::error::",
             ),
@@ -319,14 +391,13 @@ class StitchLoopSyncWorkflowTest(unittest.TestCase):
                     "ENFORCE_PUSH": "",
                     "HAS_WIF_PROVIDER": "true",
                     "HAS_WIF_SA": "true",
-                    "HAS_WIF_INDEX_SA": "true",
                     "HAS_SPANNERCG_URL": "false",
                     "HAS_SPANNERCG_TOKEN": "false",
                     "HAS_STITCH_KEY": "true",
                     "HAS_STITCH_URL": "false",
                 },
                 1,
-                ("spannercg_index_enabled=true", "spannercg_status_enabled=true", "stitch_publish_enabled=false"),
+                ("spannercg_status_enabled=true", "stitch_publish_enabled=false"),
                 ("STITCH_API_URL",),
                 "::error::",
             ),
@@ -338,33 +409,107 @@ class StitchLoopSyncWorkflowTest(unittest.TestCase):
                     "ENFORCE_PUSH": "",
                     "HAS_WIF_PROVIDER": "true",
                     "HAS_WIF_SA": "true",
-                    "HAS_WIF_INDEX_SA": "false",
                     "HAS_SPANNERCG_URL": "false",
                     "HAS_SPANNERCG_TOKEN": "false",
                     "HAS_STITCH_KEY": "false",
                     "HAS_STITCH_URL": "false",
                 },
                 0,
-                ("spannercg_index_enabled=false", "spannercg_status_enabled=true", "stitch_publish_enabled=false"),
+                ("spannercg_status_enabled=true", "stitch_publish_enabled=false"),
                 (),
                 None,
             ),
             (
-                "push_with_all_credentials_enables_all_three_capabilities",
+                "push_with_all_credentials_enables_status_and_stitch_publish",
                 {
                     "EVENT_NAME": "push",
                     "REF_NAME": "refs/heads/main",
                     "ENFORCE_PUSH": "true",
                     "HAS_WIF_PROVIDER": "true",
                     "HAS_WIF_SA": "true",
-                    "HAS_WIF_INDEX_SA": "true",
                     "HAS_SPANNERCG_URL": "false",
                     "HAS_SPANNERCG_TOKEN": "false",
                     "HAS_STITCH_KEY": "true",
                     "HAS_STITCH_URL": "true",
                 },
                 0,
-                ("spannercg_index_enabled=true", "spannercg_status_enabled=true", "stitch_publish_enabled=true"),
+                ("spannercg_status_enabled=true", "stitch_publish_enabled=true"),
+                (),
+                None,
+            ),
+            (
+                "workflow_run_main_with_all_credentials_enables_status_and_stitch_publish",
+                {
+                    "EVENT_NAME": "workflow_run",
+                    "REF_NAME": "refs/heads/main",
+                    "WORKFLOW_RUN_BRANCH": "main",
+                    "ENFORCE_PUSH": "true",
+                    "HAS_WIF_PROVIDER": "true",
+                    "HAS_WIF_SA": "true",
+                    "HAS_SPANNERCG_URL": "false",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "true",
+                    "HAS_STITCH_URL": "true",
+                },
+                0,
+                ("spannercg_status_enabled=true", "stitch_publish_enabled=true"),
+                (),
+                None,
+            ),
+            (
+                "workflow_run_main_without_stitch_url_runs_dry_run_fallback",
+                {
+                    "EVENT_NAME": "workflow_run",
+                    "REF_NAME": "refs/heads/main",
+                    "WORKFLOW_RUN_BRANCH": "main",
+                    "ENFORCE_PUSH": "",
+                    "HAS_WIF_PROVIDER": "true",
+                    "HAS_WIF_SA": "true",
+                    "HAS_SPANNERCG_URL": "false",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "true",
+                    "HAS_STITCH_URL": "false",
+                },
+                0,
+                ("spannercg_status_enabled=true", "stitch_publish_enabled=false"),
+                ("STITCH_API_URL",),
+                "::warning::",
+            ),
+            (
+                "workflow_run_main_enforced_missing_stitch_url_fails_closed",
+                {
+                    "EVENT_NAME": "workflow_run",
+                    "REF_NAME": "refs/heads/main",
+                    "WORKFLOW_RUN_BRANCH": "main",
+                    "ENFORCE_PUSH": "true",
+                    "HAS_WIF_PROVIDER": "true",
+                    "HAS_WIF_SA": "true",
+                    "HAS_SPANNERCG_URL": "false",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "true",
+                    "HAS_STITCH_URL": "false",
+                },
+                1,
+                ("spannercg_status_enabled=true", "stitch_publish_enabled=false"),
+                ("STITCH_API_URL",),
+                "::error::",
+            ),
+            (
+                "workflow_run_non_main_branch_does_not_publish",
+                {
+                    "EVENT_NAME": "workflow_run",
+                    "REF_NAME": "refs/heads/main",
+                    "WORKFLOW_RUN_BRANCH": "feature/other",
+                    "ENFORCE_PUSH": "true",
+                    "HAS_WIF_PROVIDER": "true",
+                    "HAS_WIF_SA": "true",
+                    "HAS_SPANNERCG_URL": "false",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "false",
+                    "HAS_STITCH_URL": "false",
+                },
+                0,
+                ("spannercg_status_enabled=true", "stitch_publish_enabled=false"),
                 (),
                 None,
             ),
@@ -391,6 +536,7 @@ class StitchLoopSyncWorkflowTest(unittest.TestCase):
                 self.assertEqual(proc.returncode, expected_rc, proc.stdout + proc.stderr)
                 out_text = gh_out.read_text(encoding="utf-8")
                 sum_text = gh_sum.read_text(encoding="utf-8")
+                self.assertNotIn("spannercg_index_enabled", out_text)
                 for expected_output in expected_outputs:
                     self.assertIn(expected_output, out_text)
                 for key in expected_missing:

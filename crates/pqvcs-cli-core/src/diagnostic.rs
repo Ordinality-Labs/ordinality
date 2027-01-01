@@ -17,9 +17,9 @@ use crate::prefs::{PrefKey, STORAGE_KEY_NAMES};
 
 use helpers::{
     containing_dir, escape_path, escape_truncated, format_agent_scope_hint,
-    format_agent_scope_summary, format_io_summary, format_not_conflicted, format_proof_diagnostic,
-    io_recovery_hint, is_corrupt_shelf_message, key_state_label, no_location_hint, profile_label,
-    untrusted_signer_hint,
+    format_agent_scope_summary, format_decode_reason, format_io_summary, format_not_conflicted,
+    format_proof_diagnostic, io_recovery_hint, is_corrupt_shelf_message, key_state_label,
+    no_location_hint, profile_label, untrusted_signer_hint,
 };
 
 /// A structured, user-facing CLI diagnostic.
@@ -527,6 +527,14 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             format!("unknown agent profile '{}'", escape(profile.as_bytes())),
             "run 'ord agent policy' to inspect configured agent profiles and guardrails",
         ),
+        CliError::SandboxUnavailable {
+            mode,
+            reason,
+            remediation,
+        } => CliDiagnostic::with_hint(
+            format!("OS sandbox ({mode}) is unavailable on this host: {reason}"),
+            remediation.clone(),
+        ),
         CliError::NeedsYes => CliDiagnostic::with_hint(
             "refusing to apply without confirmation",
             "pass --yes to confirm non-interactive execution",
@@ -835,19 +843,6 @@ fn format_decode_diagnostic(error: &DecodeError) -> CliDiagnostic {
             format!("stored repository data has an invalid value in field '{field}'"),
             "run 'ord verify' to check repository integrity",
         ),
-    }
-}
-
-fn format_decode_reason(error: &DecodeError) -> String {
-    match error {
-        DecodeError::TrailingBytes => "unexpected trailing bytes".to_owned(),
-        DecodeError::Truncated => "incomplete or truncated data".to_owned(),
-        DecodeError::UnknownRecord { tag } => {
-            format!("unrecognized record format '{}'", escape_truncated(tag))
-        }
-        DecodeError::LengthExceedsInput => "invalid length field".to_owned(),
-        DecodeError::CountExceedsInput => "invalid item count".to_owned(),
-        DecodeError::InvalidValue { field } => format!("invalid value in field '{field}'"),
     }
 }
 

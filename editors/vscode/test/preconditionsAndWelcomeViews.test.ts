@@ -68,6 +68,7 @@ const REPO_DEPENDENT_COMMANDS = [
   "ordinality.pullStack",
   "ordinality.gitPush",
   "ordinality.gitSync",
+  "ordinality.remoteMenu",
   "ordinality.prRefresh",
   "ordinality.prCheck",
   "ordinality.prSync",

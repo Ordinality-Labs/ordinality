@@ -148,7 +148,8 @@ runs:
       env:
         PREFIX_PATH: ${{ inputs.prefix-path }}
         CARGO_LOCK: ${{ inputs.cargo-lock }}
-      run: python3 scripts/aws-lc-prefix.py verify --prefix "$PREFIX_PATH" --cargo-lock "$CARGO_LOCK" --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
+        AWS_LC_VERSION: ${{ steps.key_unix.outputs.version }}
+      run: python3 scripts/aws-lc-prefix.py verify --prefix "$PREFIX_PATH" --cargo-lock "$CARGO_LOCK" --version "$AWS_LC_VERSION" --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
 
     - name: Activate AWS-LC static prefix (Windows)
       id: verify_windows
@@ -162,4 +163,5 @@ runs:
       env:
         PREFIX_PATH: ${{ inputs.prefix-path }}
         CARGO_LOCK: ${{ inputs.cargo-lock }}
-      run: python scripts/aws-lc-prefix.py verify --prefix "%PREFIX_PATH%" --cargo-lock "%CARGO_LOCK%" --os "${{ runner.os }}" --arch "${{ runner.arch }}" --fast --allow-missing --github-env "%GITHUB_ENV%" --github-output "%GITHUB_OUTPUT%"
+        AWS_LC_VERSION: ${{ steps.key_windows.outputs.version }}
+      run: python scripts/aws-lc-prefix.py verify --prefix "%PREFIX_PATH%" --cargo-lock "%CARGO_LOCK%" --version "%AWS_LC_VERSION%" --os "${{ runner.os }}" --arch "${{ runner.arch }}" --fast --allow-missing --github-env "%GITHUB_ENV%" --github-output "%GITHUB_OUTPUT%"

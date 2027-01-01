@@ -67,6 +67,18 @@ jobs:
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "22"
+      - name: Cache pinned workflow npm CLIs
+        id: npm_tools_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .github/npm-tools/node_modules
+          key: spannercg-cli-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('.github/npm-tools/package-lock.json') }}
+      - name: Install pinned workflow npm CLIs
+        if: steps.npm_tools_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --prefix .github/npm-tools ci --ignore-scripts
       - name: Build Cloudflare Worker bundle
         run: node site/build.mjs
       - name: Deploy Worker with Wrangler
@@ -86,7 +98,25 @@ jobs:
             missing_secrets+=("CLOUDFLARE_ACCOUNT_ID")
           fi
           if [ "${#missing_secrets[@]}" -gt 0 ]; then
-            echo "ERROR: Missing required secret(s) in the production-site environment: ${missing_secrets[*]}" >&2
+            missing_list="${missing_secrets[*]}"
+            echo "ERROR: Missing required secret(s) in the production-site environment: ${missing_list}" >&2
+            echo "::error title=Missing production-site deployment secret(s)::Missing required secret(s) in the production-site environment: ${missing_list}. See site/README.md to configure the production-site environment."
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              readme_ref="site/README.md"
+              if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_SHA:-}" ]; then
+                readme_ref="[\`site/README.md\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/site/README.md#production-site-github-environment-setup)"
+              fi
+              {
+                echo "## Site Deployment Blocked: Missing \`production-site\` Secret(s)"
+                echo ""
+                echo "Missing required secret(s) in the \`production-site\` GitHub Environment: \`${missing_list}\`."
+                echo ""
+                echo "### Remediation"
+                echo "1. Configure the \`production-site\` GitHub Environment (restricted to \`main\`) and add the missing secret(s) per ${readme_ref}."
+                echo "2. Scope the Cloudflare API token to Account **Workers Scripts: Edit** and Zone **Zone Routes: Edit** for \`ordinality.dev\`."
+                echo "3. Re-run \`.github/workflows/site-deploy.yml\` via **Actions -> Deploy Site Worker** (\`workflow_dispatch\` from \`main\` with \`dry_run: false\`) to deploy and verify live parity."
+              } >> "${GITHUB_STEP_SUMMARY}"
+            fi
             exit 1
           fi
           if [ ! -f site/dist/worker.mjs ] || [ ! -d site/dist/public ]; then
@@ -114,7 +144,7 @@ jobs:
           if [ -n "${CLOUDFLARE_ROUTE_PATTERN}" ]; then
             deploy_args+=(--route "${CLOUDFLARE_ROUTE_PATTERN}")
           fi
-          npx --yes wrangler@4 deploy "${deploy_args[@]}"
+          .github/npm-tools/node_modules/.bin/wrangler deploy "${deploy_args[@]}"
       - name: Verify live route parity with bounded retries
         run: |
           set -euo pipefail
@@ -157,4 +187,44 @@ jobs:
             --origin https://ordinality.dev \
             --retries 3 \
             --retry-delay-ms 5000 \
+            --step-summary "${GITHUB_STEP_SUMMARY}"
+
+  deploy-alert:
+    name: Reconcile deduplicated site deploy alert issue
+    needs:
+      - deploy
+      - scheduled-parity
+    if: >-
+      always()
+      && github.ref == 'refs/heads/main'
+      && (
+        needs.deploy.result == 'failure'
+        || needs.scheduled-parity.result == 'failure'
+        || needs.deploy.result == 'success'
+        || needs.scheduled-parity.result == 'success'
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Create, update, or close deduplicated site deploy alert issue
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DEPLOY_RESULT: ${{ needs.deploy.result }}
+          SCHEDULED_PARITY_RESULT: ${{ needs.scheduled-parity.result }}
+          WORKFLOW_EVENT: ${{ github.event_name }}
+          WORKFLOW_SHA: ${{ github.sha }}
+        run: |
+          python3 site/deploy_alert_issue.py \
+            --repo "${GITHUB_REPOSITORY}" \
+            --deploy-result "${DEPLOY_RESULT}" \
+            --scheduled-parity-result "${SCHEDULED_PARITY_RESULT}" \
+            --event-name "${WORKFLOW_EVENT}" \
+            --commit-sha "${WORKFLOW_SHA}" \
+            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
             --step-summary "${GITHUB_STEP_SUMMARY}"

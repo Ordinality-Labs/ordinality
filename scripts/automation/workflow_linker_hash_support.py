@@ -41,7 +41,7 @@ def static_drift_refresh_cache_clause(job_id: str) -> str:
             "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), "
             "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)"
         )
-    elif job_id == "linux_static":
+    elif job_id in ("linux_static", "windows_static"):
         prefix_expr = (
             "format('rust-target-static-{0}-{1}-awslc1-{2}-{3}-{4}-{5}-{6}-', "
             "runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), "
@@ -51,14 +51,6 @@ def static_drift_refresh_cache_clause(job_id: str) -> str:
     elif job_id == "windows_build":
         prefix_expr = (
             "format('rust-target-build-{0}-{1}-awslc1-strip1-{2}-{3}-{4}-{5}-{6}-{7}-', "
-            "runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), "
-            "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), "
-            "steps.windows_linker.outputs.rustflags_hash, "
-            "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)"
-        )
-    elif job_id == "windows_static":
-        prefix_expr = (
-            "format('rust-target-static-{0}-{1}-awslc1-{2}-{3}-{4}-{5}-{6}-{7}-', "
             "runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), "
             "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), "
             "steps.windows_linker.outputs.rustflags_hash, "
@@ -132,7 +124,6 @@ def assert_target_cache_encodes_linker_rustflags_hash(
 
     windows_target_jobs = {
         "windows_build",
-        "windows_static",
         "windows_e5",
         "windows_secondary_fault_build",
         "windows_secondary_no_default_build",
@@ -140,6 +131,7 @@ def assert_target_cache_encodes_linker_rustflags_hash(
         "windows_ord_tui",
         "windows_vscode_extension",
     }
+    windows_no_linker_target_jobs = {"windows_static"}
     linux_target_jobs = {
         "linux_build",
         "linux_static",
@@ -149,6 +141,7 @@ def assert_target_cache_encodes_linker_rustflags_hash(
         "linux_vscode_extension",
     }
     found_windows: set[str] = set()
+    found_windows_no_linker: set[str] = set()
     found_linux: set[str] = set()
 
     for match in job_re.finditer(jobs_section):
@@ -159,6 +152,13 @@ def assert_target_cache_encodes_linker_rustflags_hash(
         if job_id in windows_target_jobs:
             found_windows.add(job_id)
             linker_id = "windows_linker"
+        elif job_id in windows_no_linker_target_jobs:
+            found_windows_no_linker.add(job_id)
+            with test_case.subTest(workflow="check.yml", job=job_id):
+                test_case.assertNotIn("id: windows_linker", body)
+                test_case.assertNotIn("configure-windows-lld-link", body)
+                test_case.assertNotIn("steps.windows_linker.outputs.rustflags_hash", body)
+            continue
         elif job_id in linux_target_jobs:
             found_linux.add(job_id)
             with test_case.subTest(workflow="check.yml", job=job_id):
@@ -251,6 +251,7 @@ def assert_target_cache_encodes_linker_rustflags_hash(
                 )
 
     test_case.assertEqual(found_windows, windows_target_jobs)
+    test_case.assertEqual(found_windows_no_linker, windows_no_linker_target_jobs)
     test_case.assertEqual(found_linux, linux_target_jobs)
 
     # windows_sentry_sidecar must also encode windows_linker rustflags_hash.

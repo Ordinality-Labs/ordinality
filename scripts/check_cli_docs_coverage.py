@@ -107,11 +107,6 @@ LINE_COMMENT_OR_STRING_RE = re.compile(r'("(?:\\[\s\S]|[^"\\])*(?:"|$))|//[^\n]*
 STRUCT_DECL_RE = re.compile(r"\bstruct\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{")
 ENUM_DECL_RE = re.compile(r"\benum\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{")
 
-ARG_ATTR_RE = re.compile(r"#\[arg\(([^]]*)\)\]", re.DOTALL)
-ARG_LONG_VALUE_RE = re.compile(r'\blong\s*=\s*"([^"]+)"')
-ARG_LONG_BARE_RE = re.compile(r"(?<!\w)long(?!\s*=)(?!\w)")
-ARG_SHORT_VALUE_RE = re.compile(r"\bshort\s*=\s*'([^'])'")
-ARG_SHORT_BARE_RE = re.compile(r"(?<!\w)short(?!\s*=)(?!\w)")
 SIGN_HEADING_RE = re.compile(
     r"^(#{4,5})\s+`pqvcs-sign\s+([a-z][a-z0-9-]*(?:\s+[a-z][a-z0-9-]*)?)(?:\s|`)[^\n]*$",
     re.MULTILINE,
@@ -500,54 +495,6 @@ def discover_action_readmes(root: Path = ROOT) -> tuple[Path, ...]:
     if not actions_dir.is_dir():
         return ()
     return tuple(sorted(actions_dir.glob("*/README.md")))
-
-
-def _extract_clap_struct_flags(
-    struct_index: dict[str, list[tuple[str, int]]], struct_name: str
-) -> tuple[list[str], list[str], str | None]:
-    """Return (long_flags, short_flags, subcommand_enum) for a clap Args/Parser struct."""
-    long_flags: list[str] = []
-    short_flags: list[str] = []
-    sub_enum: str | None = None
-    for stripped, open_brace_end in struct_index.get(struct_name, ()):
-        body = _extract_braced_body(stripped, open_brace_end, f"struct {struct_name}")
-        for entry in _split_top_level_entries(body):
-            text = entry.strip()
-            if not text:
-                continue
-            attrs, rest = _strip_leading_attrs(text)
-            if COMMAND_SUBCOMMAND_ATTR_RE.search(attrs):
-                colon_idx = rest.find(":")
-                if colon_idx != -1:
-                    sub_enum = _unwrap_rust_type(rest[colon_idx + 1 :])
-                continue
-            arg_matches = ARG_ATTR_RE.findall(attrs)
-            if not arg_matches:
-                continue
-            field_match = re.search(r"([a-z_][a-z0-9_]*)\s*:", rest)
-            if not field_match:
-                continue
-            field_name = field_match.group(1)
-            combined_args = ",".join(arg_matches)
-            long_val = ARG_LONG_VALUE_RE.search(combined_args)
-            if long_val:
-                flag = f"--{long_val.group(1)}"
-                if flag not in long_flags:
-                    long_flags.append(flag)
-            elif ARG_LONG_BARE_RE.search(combined_args):
-                flag = f"--{field_name.replace('_', '-')}"
-                if flag not in long_flags:
-                    long_flags.append(flag)
-            short_val = ARG_SHORT_VALUE_RE.search(combined_args)
-            if short_val:
-                sflag = f"-{short_val.group(1)}"
-                if sflag not in short_flags:
-                    short_flags.append(sflag)
-            elif ARG_SHORT_BARE_RE.search(combined_args):
-                sflag = f"-{field_name[0]}"
-                if sflag not in short_flags:
-                    short_flags.append(sflag)
-    return long_flags, short_flags, sub_enum
 
 
 def extract_pqvcs_sign_surface(sign_src_dir: Path) -> tuple[list[str], list[str], dict[str, tuple[list[str], list[str]]]]:

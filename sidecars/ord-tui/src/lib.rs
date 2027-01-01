@@ -50,7 +50,7 @@ mod ui_diff;
 mod ui_log;
 #[cfg(test)]
 mod ui_log_tests;
-pub mod ui_modals;
+mod ui_modals;
 mod ui_oplog;
 mod ui_pr;
 mod ui_syntax;

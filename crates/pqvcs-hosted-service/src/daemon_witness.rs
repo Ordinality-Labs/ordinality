@@ -324,6 +324,19 @@ impl WitnessOperatorDaemon {
         request_id: &[u8],
         payload: &[u8],
     ) -> Result<Option<Vec<u8>>, TransportError> {
+        let request_key = sha384(request_id);
+        let _guard = self
+            .response_locks
+            .read(&request_key)
+            .map_err(|_| rejected("ERR_M8_WITNESS_RESPONSE_STORE_UNAVAILABLE"))?;
+        self.lookup_exact_response_locked(request_id, payload)
+    }
+
+    fn lookup_exact_response_locked(
+        &self,
+        request_id: &[u8],
+        payload: &[u8],
+    ) -> Result<Option<Vec<u8>>, TransportError> {
         let path = self.response_path(request_id);
         let bytes = match read_bounded(&path, 1_048_576) {
             Ok(bytes) => bytes,
@@ -361,7 +374,7 @@ impl WitnessOperatorDaemon {
         if created {
             return Ok(response.to_vec());
         }
-        self.lookup_exact_response(request_id, payload)?
+        self.lookup_exact_response_locked(request_id, payload)?
             .ok_or_else(|| rejected("ERR_M8_WITNESS_REQUEST_CONFLICT"))
     }
 

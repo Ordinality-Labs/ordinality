@@ -323,11 +323,6 @@ pub(crate) fn find_tool(name: &str) -> Option<ToolDefinition> {
     catalog().into_iter().find(|tool| tool.name == name)
 }
 
-/// Converts a tool name and JSON arguments object into `ord` CLI arguments.
-pub fn build_ord_args(name: &str, raw_args: Option<&Value>) -> Result<Vec<String>, ToolArgsError> {
-    build_tool_invocation(name, raw_args).map(|inv| inv.args)
-}
-
 /// Validates tool arguments against the tool schema and extracts `ord` CLI arguments
 /// together with the optional per-call `workspace` target.
 pub fn build_tool_invocation(

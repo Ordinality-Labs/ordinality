@@ -243,7 +243,7 @@ impl clap::FromArgMatches for AgentDiffArgs {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{render_agent_diff, FileDiff, PatchRenderMode, Style};
     use crate::commands::diff::DiffChangeKind;
 
     fn sample_diffs() -> Vec<FileDiff> {

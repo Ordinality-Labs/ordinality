@@ -15,7 +15,7 @@ use crate::forge::{
     ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest, EditChangeRequest,
     ForgeStatus, ForgeTarget, ListChangeRequestFilters, MergeMethod, MergeRequestOptions,
     ReadyChangeRequest, ReopenChangeRequest, ResolveThreadRequest, ReviewAction, ReviewEntry,
-    ReviewFeedback, ReviewRequest, ThreadReplyRequest, TopLevelComment,
+    ReviewFeedback, ReviewRequest, SummaryFilterOptions, ThreadReplyRequest, TopLevelComment,
 };
 
 const GH_HEADERS: &[(&str, &str)] = &[("X-GitHub-Api-Version", "2022-11-28")];
@@ -81,7 +81,7 @@ pub(crate) fn list(
     } else if state == "closed" {
         items.retain(|i| i.state == "CLOSED");
     }
-    filter_gh_summaries(&mut items, filters);
+    filters.apply_to_summaries(&mut items, SummaryFilterOptions::WITHOUT_BASE);
     items.truncate(limit);
     Ok(items)
 }
@@ -681,30 +681,6 @@ fn parse_gh_pr_view(item: &Value) -> ChangeRequestView {
         body: s.body.unwrap_or_default(),
         is_draft,
     }
-}
-
-fn filter_gh_summaries(items: &mut Vec<ChangeRequestSummary>, filters: &ListChangeRequestFilters) {
-    items.retain(|item| {
-        if let Some(author) = filters.author.as_deref()
-            && !item.author.eq_ignore_ascii_case(author)
-        {
-            return false;
-        }
-        if let Some(head) = filters.head.as_deref()
-            && item.head_ref != head
-        {
-            return false;
-        }
-        if let Some(search) = filters.search.as_deref() {
-            let needle = search.to_ascii_lowercase();
-            let hay = format!("{} {}", item.title, item.body.as_deref().unwrap_or(""))
-                .to_ascii_lowercase();
-            if !hay.contains(&needle) {
-                return false;
-            }
-        }
-        true
-    });
 }
 
 fn parse_gh_check_runs(val: &Value) -> Vec<CheckStatus> {

@@ -211,3 +211,58 @@ def serve_directory(
     with serve_http_server(server, poll_interval=poll_interval) as running_server:
         port = running_server.server_address[1]
         yield f"http://127.0.0.1:{port}"
+
+
+def _expand_sourced_script(script_path: Path, pattern: re.Pattern[str], subdir: str) -> str:
+    """Return script_path text with dot-sourced helper files expanded inline."""
+    base_dir = script_path.parent / subdir
+    out: list[str] = []
+    for line in script_path.read_text(encoding="utf-8").splitlines(keepends=True):
+        m = pattern.match(line)
+        if m:
+            helper = base_dir / m.group(1)
+            if helper.is_file():
+                indent = line[: len(line) - len(line.lstrip(" \t"))]
+                helper_text = helper.read_text(encoding="utf-8")
+                if indent:
+                    out.extend(
+                        f"{indent}{hline}" if hline.strip() else hline
+                        for hline in helper_text.splitlines(keepends=True)
+                    )
+                else:
+                    out.append(helper_text)
+                continue
+        out.append(line)
+    return "".join(out)
+
+
+def read_check_sh_text(check_sh: Path) -> str:
+    return _expand_sourced_script(
+        check_sh,
+        re.compile(r'^\s*\.\s+"\$check_sh_dir/([^"]+)"\s*$'),
+        "check_sh",
+    )
+
+
+def read_check_ps1_text(check_ps1: Path) -> str:
+    return _expand_sourced_script(
+        check_ps1,
+        re.compile(r'^\s*\.\s+\(Join-Path\s+\$checkPs1Dir\s+"([^"]+)"\)\s*$'),
+        "check_ps1",
+    )
+
+
+def copy_check_sh(src_check_sh: Path, dst_check_sh: Path) -> None:
+    dst_check_sh.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src_check_sh, dst_check_sh)
+    src_dir = src_check_sh.parent / "check_sh"
+    if src_dir.is_dir():
+        shutil.copytree(src_dir, dst_check_sh.parent / "check_sh", dirs_exist_ok=True)
+
+
+def copy_check_ps1(src_check_ps1: Path, dst_check_ps1: Path) -> None:
+    dst_check_ps1.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src_check_ps1, dst_check_ps1)
+    src_dir = src_check_ps1.parent / "check_ps1"
+    if src_dir.is_dir():
+        shutil.copytree(src_dir, dst_check_ps1.parent / "check_ps1", dirs_exist_ok=True)

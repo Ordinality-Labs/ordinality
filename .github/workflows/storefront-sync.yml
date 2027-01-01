@@ -58,6 +58,8 @@ jobs:
     name: Dry-run storefront sync and hygiene plan
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      drift_detected: ${{ steps.drift_check.outputs.drift_detected }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,6 +87,22 @@ jobs:
             args+=(--homepage-only)
           fi
           python3 scripts/automation/storefront_sync.py "${args[@]}"
+      - name: Check storefront drift status
+        id: drift_check
+        shell: bash
+        env:
+          STOREFRONT_AUDIT_TOKEN: ${{ secrets.STOREFRONT_AUDIT_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if python3 scripts/automation/storefront_audit.py --repo "${GITHUB_REPOSITORY}"; then
+            drift_detected="false"
+          else
+            drift_detected="true"
+          fi
+          if [ -n "${GITHUB_OUTPUT:-}" ]; then
+            echo "drift_detected=${drift_detected}" >> "${GITHUB_OUTPUT}"
+          fi
       - name: Upload dry-run storefront sync report
         if: always() && hashFiles('storefront-sync-plan/**') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -112,6 +130,7 @@ jobs:
         env:
           STOREFRONT_SYNC_TOKEN: ${{ secrets.STOREFRONT_SYNC_TOKEN }}
           EVENT_NAME: ${{ github.event_name }}
+          DRIFT_DETECTED: ${{ needs.plan.outputs.drift_detected }}
         run: |
           set -euo pipefail
           if [ -z "${STOREFRONT_SYNC_TOKEN//[[:space:]]/}" ]; then
@@ -137,9 +156,14 @@ jobs:
               printf '%s\n' "${guidance}" >> "${GITHUB_STEP_SUMMARY}"
             fi
             if [ "${EVENT_NAME:-}" = "schedule" ]; then
-              echo "::warning::STOREFRONT_SYNC_TOKEN is not configured in the 'storefront-remediation' GitHub Environment; skipping scheduled storefront sync mutations."
+              if [ "${DRIFT_DETECTED:-true}" = "false" ]; then
+                echo "::warning::STOREFRONT_SYNC_TOKEN is not configured in the 'storefront-remediation' GitHub Environment; skipping scheduled storefront sync mutations (no storefront drift detected)."
+                printf '%s\n' "${guidance}" >&2
+                exit 0
+              fi
+              echo "::error::STOREFRONT_SYNC_TOKEN is not configured in the 'storefront-remediation' GitHub Environment and storefront drift was detected (or drift status is unknown)." >&2
               printf '%s\n' "${guidance}" >&2
-              exit 0
+              exit 1
             fi
             echo "::error::STOREFRONT_SYNC_TOKEN is not configured in the 'storefront-remediation' GitHub Environment." >&2
             printf '%s\n' "${guidance}" >&2

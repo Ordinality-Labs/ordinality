@@ -122,13 +122,14 @@ class SiteCiScopeMixin:
             "set -euo pipefail",
             "node site/build.mjs",
             "node site/smoke.mjs",
+            "python3 scripts/cli_contract_audit.py",
             "python3 site/site_audit.py",
-            "python3 site/site_audit.py --json > /dev/null",
-            "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s site -p 'test_*.py'",
-            "python3 docs/prototypes/prototype_audit.py",
+            "PYTHONDONTWRITEBYTECODE=1 python3 site/run_tests.py",
+            "python3 docs/prototypes/prototype_audit.py --site-only",
             "python3 -m unittest docs/prototypes/test_prototype_site_audit.py",
         ):
             self.assertIn(snippet, site_body)
+        self.assertNotIn("--json > /dev/null", site_body)
         self.assertNotIn("npm ci", site_body)
 
         site_audit_text = SITE_AUDIT_WORKFLOW.read_text(encoding="utf-8")
@@ -160,3 +161,27 @@ class SiteCiScopeMixin:
             use_github_output=True,
             subtest_key="site_gate_case",
         )
+
+    def test_ratchet_tracked_paths_trigger_automation_or_static_checks(self) -> None:
+        from scripts.automation.run_tests import select_modules_for_paths
+
+        for path in (
+            "scripts/experiment-2/selftest-perf.sh",
+            "scripts/experiment-2/lib.sh",
+            "site/site.css",
+            "site/build.mjs",
+            "site/site_audit.py",
+            "docs/prototypes/app.js",
+            "sidecars/ord-tui/src/main.rs",
+            "editors/vscode/src/extension.ts",
+            "infra/pulumi/index.ts",
+            "actions/sign/run.sh",
+            ".opencode/plugin/entire.ts",
+        ):
+            with self.subTest(ratchet_tracked_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+                self.assertTrue(
+                    out["automation"] == "true" or out["static_scripts"] == "true" or out["linux_rust"] == "true",
+                    f"expected {path} to enable ratchet enforcement, got {out}",
+                )
+                self.assertIn("test_file_size_ratchet", select_modules_for_paths([path]))
