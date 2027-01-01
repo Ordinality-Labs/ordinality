@@ -230,11 +230,14 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/codeql/codeql-config.yml": ("test_ci_scope_workflows",),
     ".github/workflows/check.yml": (
         "test_aws_lc_prefix",
+        "test_batch_upload_artifacts",
         "test_check_archive_bin_allowlist",
         "test_ci_scope_action_cold",
+        "test_ci_scope_automation_runner",
         "test_ci_scope_linux_pr",
         "test_ci_scope_push_doctest",
         "test_ci_scope_secondary_lanes",
+        "test_ci_scope_sentry_sidecar",
         "test_ci_scope_static_clippy",
         "test_ci_scope_visual_tools",
         "test_ci_scope_workflow_contracts",
@@ -417,8 +420,9 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/diff_pe_summary.py": ("test_diff_pe_summary",),
     "scripts/check-pe-imports.py": ("test_check_pe_imports",),
     "scripts/check_pe_imports.py": ("test_check_pe_imports",),
-    "scripts/install-ord.sh": ("test_install_ord", "test_release_distribution"),
+    "scripts/install-ord.sh": ("test_install_ord", "test_install_ord_mcp", "test_release_distribution"),
     "scripts/install-ord.ps1": ("test_install_ord", "test_release_distribution"),
+    "scripts/automation/test_install_ord.py": ("test_install_ord", "test_install_ord_mcp"),
     "scripts/fetch-release-binary.sh": ("test_release_distribution",),
     "scripts/repro-record.ps1": ("test_preview_release",),
     "scripts/render-homebrew-formula.py": ("test_release_distribution",),
@@ -530,6 +534,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_windows_shard_weights",
     ),
     "scripts/automation/release_workflow_test_support.py": ("test_preview_release", "test_release_distribution"),
+    "scripts/automation/vscode_publish_bundle_test_support.py": ("test_preview_release", "test_release_distribution"),
     "scripts/automation/workflow_npm_pins_support.py": (
         "test_preview_release",
         "test_release_distribution",
@@ -590,8 +595,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/try_fixtures_workflow.py": ("test_site_try_smoke",),
     "scripts/try_companion_fixtures.py": ("test_site_try_smoke",),
     "scripts/site_try_smoke.py": ("test_site_try_smoke",),
-    "site/docs.html": ("test_site_try_smoke", "test_site_audit"),
-    "site/try.html": ("test_site_try_smoke", "test_site_audit"),
+    "site/docs.html": ("test_agent_navigation_hygiene", "test_site_try_smoke", "test_site_audit"),
+    "site/try.html": ("test_agent_navigation_hygiene", "test_site_try_smoke", "test_site_audit"),
     "site/try-fixtures.generated.json": ("test_site_try_smoke", "test_site_audit"),
     "scripts/automation/site_audit.py": ("test_site_audit", "test_storefront_audit"),
     "scripts/automation/storefront_audit.py": (
@@ -707,6 +712,7 @@ PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     (".github/scip/", ("test_stitch_loop_sync_hardening",)),
     (".github/workflows/", ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys", "test_workflow_defender_shell")),
     (".githooks/", (*GITHOOKS_MODULES, "test_githooks_zero_diff")),
+    ("actions/batch-upload-artifacts/", ("test_batch_upload_artifacts",)),
     ("actions/export-gha-cache-env/", ("test_gha_sccache_and_scoped_caches", "test_workflow_cache_keys")),
     ("actions/verify-provenance/", ("test_ci_scope_action_cold", "test_cli_docs_coverage", "test_verify_provenance_action_contracts", "test_workflow_cache_keys")),
     ("crates/pqvcs-cli/src/cli/", ("test_cli_docs_coverage", "test_cli_docs_drift")),
@@ -718,7 +724,7 @@ PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("scripts/check_ps1/", EXACT_PATH_MODULES["scripts/check.ps1"]),
     ("scripts/check_sh/", EXACT_PATH_MODULES["scripts/check.sh"]),
     ("scripts/ci-runner/", ("test_ci_runner",)),
-    ("site/", ("test_site_audit",)),
+    ("site/", ("test_agent_navigation_hygiene", "test_site_audit")),
 )
 
 GLOB_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (

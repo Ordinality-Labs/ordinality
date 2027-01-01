@@ -9,7 +9,7 @@ use crate::config::ConfigLoadResult;
 use crate::keymap::Action;
 use crate::modal::{ActiveModal, ConfirmAction, ConfirmModal, PromptAction, TextPromptModal};
 use crate::model::{short_id, RestoreData, SquashData};
-use crate::ui_diff::{build_selected_diff_patch_lines, hunk_line_offsets, hunk_row_offsets};
+use crate::ui_diff::{hunk_line_offsets, project_selected_diff_patch};
 use crate::ui_modals::wrapped_lines_rows;
 use crate::worker::RequestKind;
 
@@ -33,11 +33,15 @@ pub(crate) fn append_preview_diff_lines(lines: &mut Vec<String>, preview_diff: O
 }
 
 impl App {
-    /// Applies a loaded TOML configuration (theme, keymap, custom commands, and non-fatal warnings).
+    /// Applies a loaded TOML configuration (theme, keymap, diff defaults, custom commands, and non-fatal warnings).
     pub fn apply_config(&mut self, loaded: ConfigLoadResult) {
         self.theme = loaded.theme;
         self.keymap = loaded.keymap;
         self.custom_commands = loaded.custom_commands;
+        self.diff_layout = loaded.diff_layout;
+        if let Some(wrap) = loaded.diff_wrap {
+            self.wrap_code = wrap;
+        }
         if !loaded.warnings.is_empty() {
             self.set_info(format!("config warning: {}", loaded.warnings.join("; ")));
         }
@@ -80,39 +84,36 @@ impl App {
             .map_or(80, |r| r.width.saturating_sub(2).max(1))
     }
 
-    /// Returns 0-based row offsets for `@@` hunk headers in the selected diff file,
-    /// using wrapped visual rows when `wrap_code` is enabled and logical lines otherwise.
+    /// Returns the rendered logical/visual line count of the selected diff file
+    /// in the active diff layout.
+    pub(crate) fn diff_rendered_line_count(&self) -> usize {
+        let projected =
+            project_selected_diff_patch(self, &self.theme, self.diff_right_pane_inner_width());
+        projected.lines.len().max(1)
+    }
+
+    /// Returns 0-based visual row offsets for `@@` hunk headers in the selected diff file
+    /// for the active layout (unified or side-by-side) and wrap mode.
     pub(crate) fn diff_hunk_row_offsets(&self) -> Vec<u16> {
-        let Some(patch) = self.selected_diff_file().and_then(|f| f.patch.as_deref()) else {
-            return Vec::new();
-        };
-        if !self.wrap_code {
-            return hunk_line_offsets(patch);
-        }
-        let styled_lines = build_selected_diff_patch_lines(self, &self.theme);
-        hunk_row_offsets(
-            patch,
-            &styled_lines,
-            true,
-            self.diff_right_pane_inner_width(),
-        )
+        let projected =
+            project_selected_diff_patch(self, &self.theme, self.diff_right_pane_inner_width());
+        projected.hunk_row_offsets
     }
 
     /// Computes the vertical scroll ceiling for the selected diff file in the
-    /// current wrap mode.
+    /// current layout and wrap mode.
     fn diff_max_scroll_for_current_mode(&self) -> u16 {
         if self.active_tab == Tab::Diff
             && let Some(cached) = self.cached_pane_max_scroll(PaneFocus::Right)
         {
             return cached;
         }
-        let total_rows = if self.wrap_code {
-            let styled_lines = build_selected_diff_patch_lines(self, &self.theme);
-            wrapped_lines_rows(&styled_lines, self.diff_right_pane_inner_width())
+        let width = self.diff_right_pane_inner_width();
+        let projected = project_selected_diff_patch(self, &self.theme, width);
+        let total_rows = if projected.paragraph_wrap {
+            wrapped_lines_rows(&projected.lines, width)
         } else {
-            self.selected_diff_file()
-                .and_then(|file| file.patch.as_deref())
-                .map_or(1, |patch| patch.lines().count().max(1))
+            projected.lines.len().max(1)
         };
         let viewport = usize::from(self.viewport_height.get().max(1));
         u16::try_from(total_rows.saturating_sub(viewport)).unwrap_or(u16::MAX)
@@ -580,6 +581,11 @@ impl App {
             Action::ToggleWrap => {
                 if matches!(self.active_tab, Tab::Diff | Tab::Blame) {
                     self.toggle_wrap_code();
+                }
+            }
+            Action::ToggleDiffLayout => {
+                if self.active_tab == Tab::Diff {
+                    self.toggle_diff_layout();
                 }
             }
             Action::NextBlock => {
