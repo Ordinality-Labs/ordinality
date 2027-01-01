@@ -784,6 +784,7 @@
 }
 /* @css-workflow-end */
 .sandbox-btn:disabled { cursor: not-allowed; background: var(--ok-tint); border-color: var(--ok-border); color: var(--ok) }
+.sandbox-btn.is-error:disabled { background: var(--del-bg); border-color: var(--del-border); color: var(--del-fg) }
 @media (forced-colors: active) {
   button, .btn { border: 1px solid ButtonText }
   [aria-pressed="true"], [aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -3px }
