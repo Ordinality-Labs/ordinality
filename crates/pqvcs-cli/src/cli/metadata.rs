@@ -62,6 +62,7 @@ pub(super) fn command_label(command: &Command) -> &'static str {
         Command::Pr(_) => "pr",
         Command::File(_) => "file",
         Command::Blame(_) => "blame",
+        Command::Archive(_) => "archive",
         Command::Branch(_) => "branch",
         Command::Switch(_) => "switch",
         Command::Edit(_) => "edit",
