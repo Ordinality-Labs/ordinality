@@ -17,9 +17,9 @@ use pqvcs_kernel::history::{Change, EntryKind, Tree};
 use pqvcs_kernel::record::op_type;
 use proptest::prelude::*;
 
-#[cfg(feature = "fault-injection")]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 use pqvcs_cli_test_support::checked;
-#[cfg(feature = "fault-injection")]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 use pqvcs_cli_test_support::git::isolate_git;
 use pqvcs_cli_test_support::git::{git, init_git, isolate_git_env, RepoTemplate};
 use pqvcs_cli_test_support::git::{git_ok, ok_ord_in_process};
@@ -539,15 +539,15 @@ fn run_case(case: &Case, templates: &ShardTemplates) -> Result<(), TestCaseError
     Ok(())
 }
 
-#[cfg(not(feature = "fault-injection"))]
+#[cfg(not(any(debug_assertions, feature = "fault-injection")))]
 fn save_checking_rescue_order(ord: &OrdHarness) {
     ok_ord_in_process(ord, &SAVE_ADVANCE);
 }
 
-#[cfg(feature = "fault-injection")]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 const ORDER_CHILD: &str = "ORD_PROP_11_ORDER_CHILD";
 
-#[cfg(feature = "fault-injection")]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 fn save_checking_rescue_order(ord: &OrdHarness) {
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
     let args = [
@@ -567,7 +567,7 @@ fn save_checking_rescue_order(ord: &OrdHarness) {
     assert!(String::from_utf8_lossy(&output).contains("rescue order checked"));
 }
 
-#[cfg(feature = "fault-injection")]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 #[test]
 fn rescue_order_child() {
     use std::cell::Cell;

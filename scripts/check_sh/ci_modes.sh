@@ -158,16 +158,11 @@ if [[ -n "$ci_static" ]]; then
         fi
 
         record_cargo_json_units_rc "cargo clippy" env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked "${ci_static_clippy_pkg_args[@]}" --lib --bins --tests --examples ${feature_args[@]+"${feature_args[@]}"} ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
-        # Secondary feature passes lint targets affected by each feature config (fault-injection,
-        # --no-default-features on mldsa-context-gated crates, pqvcs-sign https-transport, and
-        # pqvcs-build-firewall provenance); omitted or invalid scope flags fail closed to enabled.
-        if [[ "$fg_rc" -eq 0 ]]; then
-            if [[ "$ci_static_scope_fault" != "false" ]]; then
-                record_cargo_json_units_rc "cargo clippy (fault-injection)" env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
-            else
-                printf '\033[36m==> cargo clippy (fault-injection) (skipped; outside fault closure)\033[0m\n'
-            fi
-        fi
+        # Secondary feature passes lint targets affected by each feature config
+        # (--no-default-features on mldsa-context-gated crates, pqvcs-sign
+        # https-transport, and pqvcs-build-firewall provenance); fault hooks are
+        # linted by the default clippy pass via debug_assertions. Omitted or
+        # invalid scope flags fail closed to enabled.
         if [[ "$fg_rc" -eq 0 ]]; then
             if [[ "$ci_static_scope_no_default" != "false" ]]; then
                 record_cargo_json_units_rc "cargo clippy (no default features)" env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
@@ -315,7 +310,7 @@ if [[ -n "$ci_lane" ]]; then
                 record_cargo_json_units "record active Cargo units (no default features, lib)" cargo test --locked --no-run --message-format=json-render-diagnostics "${interim_lib[@]}" --lib
                 record_cargo_json_units "record active Cargo units (no default features, integration)" cargo test --locked --no-run --message-format=json-render-diagnostics "${interim_tests[@]}" --test integration --test unit_backend --test backend_integration
             elif [[ "$ci_lane" == "FaultInjection" ]]; then
-                record_cargo_json_units "record active Cargo units (fault injection)" cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-cli --features fault-injection --test fault_integration
+                record_cargo_json_units "record active Cargo units (fault injection)" cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-cli --test fault_integration
             fi
         fi
     fi
@@ -529,7 +524,6 @@ if (( ${#worker_tests[@]} )); then
     worker_fg_rc=0
     if [[ "$worker_scoped" -eq 1 && "$worker_run_clippy" -eq 0 ]]; then
         printf '\033[36m==> cargo clippy (skipped; no compile-affecting Rust changes)\033[0m\n'
-        printf '\033[36m==> cargo clippy (fault-injection) (skipped; no compile-affecting Rust changes)\033[0m\n'
         printf '\033[36m==> cargo clippy (no default features) (skipped; no compile-affecting Rust changes)\033[0m\n'
         printf '\033[36m==> cargo clippy (pqvcs-sign https-transport) (skipped; no compile-affecting Rust changes)\033[0m\n'
     else
@@ -537,14 +531,6 @@ if (( ${#worker_tests[@]} )); then
             step_rc "cargo clippy" env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked "${worker_clippy_pkg_args[@]}" --lib --bins --tests --examples ${feature_args[@]+"${feature_args[@]}"} -- -D warnings || worker_fg_rc=$?
         else
             step_rc "cargo clippy" env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked --workspace --lib --bins --tests --examples ${feature_args[@]+"${feature_args[@]}"} -- -D warnings || worker_fg_rc=$?
-        fi
-
-        if [[ "$worker_fg_rc" -eq 0 ]]; then
-            if [[ "$worker_clippy_fault" -eq 1 ]]; then
-                step_rc "cargo clippy (fault-injection)" env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings || worker_fg_rc=$?
-            else
-                printf '\033[36m==> cargo clippy (fault-injection) (skipped; outside fault closure)\033[0m\n'
-            fi
         fi
 
         if [[ "$worker_fg_rc" -eq 0 ]]; then

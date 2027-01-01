@@ -50,7 +50,6 @@ path = "tests/integration/backend_integration.rs"
 [[test]]
 name = "fault_integration"
 path = "tests/integration/fault_integration.rs"
-required-features = ["fault-injection"]
 
 [features]
 # Default_Build: composite keys and signatures use the RFC 10073 algorithm ID.
@@ -94,16 +93,11 @@ mldsa-context = [
 ]
 # Test-only hooks that stop a Checkout or an export at chosen points
 # (design.md, "Testing Strategy"), including the ORD_TEST_FAULT process faults
-# Experiment 2 uses. Off by default; never in a release build.
+# Experiment 2 uses. Enabled automatically in debug builds (`debug_assertions`);
+# opt-in for release builds (e.g. `ord-fault`), never in release `ord`.
 fault-injection = [
     "pqvcs-cli-wc/fault-injection",
     "pqvcs-cli-git/fault-injection",
-    "pqvcs-cli-engine/fault-injection",
-    "pqvcs-cli-proof/fault-injection",
-    "pqvcs-cli-rehearse/fault-injection",
-    "pqvcs-cli-agent/fault-injection",
-    "pqvcs-cli-inspect/fault-injection",
-    "pqvcs-cli-mutate/fault-injection",
 ]
 # Dedicated feature for the standalone `ord-fault` binary used by Experiment 2
 # export fault rows so `fault_integration` test builds do not link `ord-fault`.

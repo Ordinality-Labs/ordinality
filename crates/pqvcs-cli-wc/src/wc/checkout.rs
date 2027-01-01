@@ -41,7 +41,7 @@ use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 use std::rc::Rc;
-#[cfg(any(test, not(feature = "fault-injection")))]
+#[cfg(any(test, not(any(debug_assertions, feature = "fault-injection"))))]
 use std::time::Duration;
 
 use pqvcs_cli_core::error::CliError;
@@ -135,15 +135,15 @@ pub use pqvcs_cli_core::wc::RESCUE_DESCRIPTION;
 /// denied or a sharing violation (Requirement 9.5).
 pub(crate) const BACKOFF_MS: [u64; 5] = pqvcs_kernel::atomic_rename::BUSY_BACKOFF_MS;
 
-/// Waits between checkout retry attempts in production; unit tests and
+/// Waits between checkout retry attempts in release builds; debug and
 /// fault-injection builds skip the wall-clock delay while keeping the retry
 /// schedule and fault hooks intact.
-#[cfg(not(any(test, feature = "fault-injection")))]
+#[cfg(not(any(debug_assertions, feature = "fault-injection")))]
 fn wait_for_retry(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
 }
 
-#[cfg(any(test, feature = "fault-injection"))]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 fn wait_for_retry(_ms: u64) {}
 
 /// Reasons this module records besides those in [`state::reason`] and
@@ -200,13 +200,13 @@ pub struct CheckoutReport {
 
 /// The test-only fault-injection hook (design.md, "Testing Strategy"): a
 /// closure called at each point below that can stop the command there, as a
-/// crash would. Built only for unit tests and with the `fault-injection`
-/// feature, which is off by default.
-#[cfg(any(test, feature = "fault-injection"))]
+/// crash would. Built for debug builds and with the `fault-injection` feature;
+/// release builds without `fault-injection` compile to no-op stubs.
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 pub mod fault;
 
-/// Normal builds: the points exist and do nothing.
-#[cfg(not(any(test, feature = "fault-injection")))]
+/// Release builds: the points exist and do nothing.
+#[cfg(not(any(debug_assertions, feature = "fault-injection")))]
 mod fault;
 
 use fault::Point;

@@ -2,7 +2,7 @@
 //!
 //! Requirements 9.2, 9.4, 9.5, 9.6, 9.7, 9.8.
 
-#![cfg(feature = "fault-injection")]
+#![cfg(any(debug_assertions, feature = "fault-injection"))]
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};

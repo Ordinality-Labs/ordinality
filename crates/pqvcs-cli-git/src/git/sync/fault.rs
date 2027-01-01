@@ -73,22 +73,13 @@ pub(crate) fn hit(point: Point) -> Result<(), CliError> {
             "fault injected",
         )));
     }
-    #[cfg(feature = "fault-injection")]
     process::hit(&point)?;
     Ok(())
 }
 
 #[cfg(any(debug_assertions, feature = "fault-injection"))]
 pub(crate) fn split_refs_and_head() -> bool {
-    let hook_active = HOOK.with(|h| h.borrow().is_some());
-    #[cfg(feature = "fault-injection")]
-    {
-        hook_active || pqvcs_cli_core::env::var_os(process::FAULT_ENV).is_some()
-    }
-    #[cfg(not(feature = "fault-injection"))]
-    {
-        hook_active
-    }
+    HOOK.with(|h| h.borrow().is_some()) || pqvcs_cli_core::env::var_os(process::FAULT_ENV).is_some()
 }
 
 #[cfg(any(debug_assertions, feature = "fault-injection"))]
@@ -141,7 +132,7 @@ impl Point {
 /// every destructor as a crash would; `<point>:pause` instead waits there
 /// until `<point>.release` exists. Either way `<point>.reached` is written
 /// to `ORD_TEST_FAULT_DIR` first.
-#[cfg(feature = "fault-injection")]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 pub mod process {
     use std::fs::File;
     use std::path::PathBuf;

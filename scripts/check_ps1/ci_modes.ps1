@@ -178,7 +178,7 @@ if ($CiBuild) {
     if (-not [int]::TryParse($nextestZstdLevelRaw, [ref]$nextestZstdLevelInt) -or $nextestZstdLevelInt -lt 1 -or $nextestZstdLevelInt -gt 19) { throw "ORD_NEXTEST_ZSTD_LEVEL must be an integer between 1 and 19, got: '$nextestZstdLevelRaw'" }
     $nextestZstdLevel = "$nextestZstdLevelInt"
     if ($CiLane -eq "FaultTests") {
-        Invoke-NextestArchive "cargo nextest archive (fault injection)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + @("-p", "pqvcs-cli", "--features", "fault-injection", "--test", "fault_integration"))
+        Invoke-NextestArchive "cargo nextest archive (fault injection)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + @("-p", "pqvcs-cli", "--test", "fault_integration"))
     } elseif ($CiLane -eq "NoDefaultTests") {
         $noDefaultLibArchiveFile = Get-NoDefaultLibArchivePath $ArchiveFile
         Invoke-NextestArchive "cargo nextest archive (no default features, lib)" (@("--archive-file", $noDefaultLibArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $interimLib + @("--lib"))
@@ -326,7 +326,7 @@ if ($CiBuild) {
         } else {
             try {
                 $env:ORD_TEST_WORKERS = $faultTestWorkers
-                Step-TestRun "cargo nextest run (checkout, bridge and export fault injection)$nextestShardSuffix" { cargo nextest run --locked --profile ci-fault @cargoWrapperArgs @faultPartitionArgs -p pqvcs-cli --features fault-injection --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)' }
+                Step-TestRun "cargo nextest run (checkout, bridge and export fault injection)$nextestShardSuffix" { cargo nextest run --locked --profile ci-fault @cargoWrapperArgs @faultPartitionArgs -p pqvcs-cli --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)' }
             } finally {
                 if ($hadOrdTestWorkers) {
                     $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
@@ -335,7 +335,7 @@ if ($CiBuild) {
                 }
             }
             if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                Record-CargoJsonUnits "record active Cargo units (fault injection)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-cli --features fault-injection --test fault_integration }
+                Record-CargoJsonUnits "record active Cargo units (fault injection)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-cli --test fault_integration }
             }
         }
     }
@@ -500,7 +500,6 @@ if ($CiBuild) {
     } else {
         Step-TestRun "cargo test (no default features, lib backend_ tests)" { cargo test @cargoWrapperArgs --locked @interimLib --lib backend_ }
         Step-TestRun "cargo test (no default features, integration backend_ tests)" { cargo test @cargoWrapperArgs --locked @interimTests --test integration --test unit_backend --test backend_integration backend_ }
-        Step-TestRun "cargo test (checkout, bridge and export fault injection)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test fault_integration -- prop_checkout_safety backend_prop_git_crash export_fault_env }
         Step-TestRun "cargo test (pqvcs-sign https-transport)" { cargo test @cargoWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --test integration }
         Step-TestRun "cargo test (pqvcs-build-firewall provenance)" { cargo test @cargoWrapperArgs --locked -p pqvcs-build-firewall --features provenance --test integration -- at_c20_provenance provenance_bounded_reads }
     }

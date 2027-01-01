@@ -1,6 +1,7 @@
 //! Fault-injection integration tests for `pqvcs-cli`.
 //!
-//! Built only when the `fault-injection` feature is enabled.
+//! Active in debug builds (`debug_assertions`) and builds with the
+//! `fault-injection` feature.
 
 mod backend_prop_git_crash;
 mod export_fault_env;

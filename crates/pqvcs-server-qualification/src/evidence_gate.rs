@@ -398,7 +398,59 @@ fn validate_lanes(report: &mut EvidenceGateIncomplete, evidence: &PlatformEviden
     total
 }
 fn supported_fault_lint_command(command: &str) -> bool {
-    const CANONICAL: &[&str] = &[
+    const WORKSPACE_DEFAULT: &[&str] = &[
+        "cargo",
+        "clippy",
+        "--locked",
+        "--workspace",
+        "--lib",
+        "--bins",
+        "--tests",
+        "--examples",
+        "--",
+        "-D",
+        "warnings",
+    ];
+    const WORKSPACE_DEFAULT_WINDOWS_WRAPPER_OVERRIDE: &[&str] = &[
+        "cargo",
+        "clippy",
+        "--config",
+        "build.rustc-wrapper=''",
+        "--locked",
+        "--workspace",
+        "--lib",
+        "--bins",
+        "--tests",
+        "--examples",
+        "--",
+        "-D",
+        "warnings",
+    ];
+    const CLI_DEFAULT: &[&str] = &[
+        "cargo",
+        "clippy",
+        "--locked",
+        "-p",
+        "pqvcs-cli",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+    ];
+    const CLI_DEFAULT_WINDOWS_WRAPPER_OVERRIDE: &[&str] = &[
+        "cargo",
+        "clippy",
+        "--config",
+        "build.rustc-wrapper=''",
+        "--locked",
+        "-p",
+        "pqvcs-cli",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+    ];
+    const LEGACY_CANONICAL: &[&str] = &[
         "cargo",
         "clippy",
         "--locked",
@@ -411,7 +463,7 @@ fn supported_fault_lint_command(command: &str) -> bool {
         "-D",
         "warnings",
     ];
-    const WINDOWS_WRAPPER_OVERRIDE: &[&str] = &[
+    const LEGACY_WINDOWS_WRAPPER_OVERRIDE: &[&str] = &[
         "cargo",
         "clippy",
         "--config",
@@ -427,7 +479,15 @@ fn supported_fault_lint_command(command: &str) -> bool {
         "warnings",
     ];
     let tokens = command.split_whitespace().collect::<Vec<_>>();
-    tokens.as_slice() == CANONICAL || tokens.as_slice() == WINDOWS_WRAPPER_OVERRIDE
+    matches!(
+        tokens.as_slice(),
+        WORKSPACE_DEFAULT
+            | WORKSPACE_DEFAULT_WINDOWS_WRAPPER_OVERRIDE
+            | CLI_DEFAULT
+            | CLI_DEFAULT_WINDOWS_WRAPPER_OVERRIDE
+            | LEGACY_CANONICAL
+            | LEGACY_WINDOWS_WRAPPER_OVERRIDE
+    )
 }
 
 fn validate_lint(report: &mut EvidenceGateIncomplete, evidence: &PlatformEvidence<'_>) {

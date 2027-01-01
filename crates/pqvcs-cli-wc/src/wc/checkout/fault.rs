@@ -1,18 +1,18 @@
 //! Fault-injection hooks for [`super`] checkout crash-safety testing.
 //!
-//! Active only for unit tests and builds with the `fault-injection` feature;
-//! normal builds compile to no-op stubs.
+//! Active in debug builds and builds with the `fault-injection` feature;
+//! release builds without `fault-injection` compile to no-op stubs.
 
-#[cfg(any(test, feature = "fault-injection"))]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 use std::cell::RefCell;
 
-#[cfg(any(test, feature = "fault-injection"))]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 use pqvcs_kernel::KernelError;
 
 use pqvcs_cli_core::error::CliError;
 
 /// Where the hook is called.
-#[cfg(any(test, feature = "fault-injection"))]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Point {
     /// [`super::begin`] wrote and flushed the marker.
@@ -34,28 +34,28 @@ pub enum Point {
     PathDone(usize),
 }
 
-#[cfg(any(test, feature = "fault-injection"))]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 type Hook = Box<dyn FnMut(&Point) -> bool>;
 
-#[cfg(any(test, feature = "fault-injection"))]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 thread_local! {
     static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
 }
 
 /// Installs `hook` for this thread. It returns `true` to stop the command
 /// at that point with an error.
-#[cfg(any(test, feature = "fault-injection"))]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 pub fn set(hook: impl FnMut(&Point) -> bool + 'static) {
     HOOK.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
 }
 
 /// Removes this thread's hook.
-#[cfg(any(test, feature = "fault-injection"))]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 pub fn clear() {
     HOOK.with(|h| *h.borrow_mut() = None);
 }
 
-#[cfg(any(test, feature = "fault-injection"))]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 pub(super) fn hit(point: Point) -> Result<(), CliError> {
     let stop = HOOK.with(|h| h.borrow_mut().as_mut().is_some_and(|f| f(&point)));
     if stop {
@@ -68,7 +68,7 @@ pub(super) fn hit(point: Point) -> Result<(), CliError> {
 }
 
 // The fields are only read by the test hook.
-#[cfg(not(any(test, feature = "fault-injection")))]
+#[cfg(not(any(debug_assertions, feature = "fault-injection")))]
 #[allow(dead_code)]
 pub(super) enum Point {
     MarkerWritten,
@@ -80,7 +80,7 @@ pub(super) enum Point {
     PathDone(usize),
 }
 
-#[cfg(not(any(test, feature = "fault-injection")))]
+#[cfg(not(any(debug_assertions, feature = "fault-injection")))]
 #[inline]
 pub(super) fn hit(_point: Point) -> Result<(), CliError> {
     Ok(())

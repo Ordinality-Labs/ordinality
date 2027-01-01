@@ -126,7 +126,7 @@ class CheckPs1ActiveUnitsTest(
             "PQVCS_E5_TEST_ADAPTER_BIN",
             'Invoke-E5TestAdapter ($e5AdapterArgs + @("--archive-file", $ArchiveFile, "--extract-to", $e5ExtractDir))',
             '"--exclude", "pqvcs-e5-test-adapter"', '"--exclude", "pqvcs-feature-qualification-adapter"', "Invoke-AdapterLibTests",
-            'Invoke-NextestArchive "cargo nextest archive (fault injection)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + @("-p", "pqvcs-cli", "--features", "fault-injection", "--test", "fault_integration"))',
+            'Invoke-NextestArchive "cargo nextest archive (fault injection)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + @("-p", "pqvcs-cli", "--test", "fault_integration"))',
             'Invoke-NextestArchive "cargo nextest archive (no default features, lib)" (@("--archive-file", $noDefaultLibArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $interimLib + @("--lib"))',
             'Invoke-NextestArchive "cargo nextest archive (no default features, integration)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $interimTests + @("--test", "integration", "--test", "unit_backend", "--test", "backend_integration"))',
         ):
@@ -360,7 +360,8 @@ class CheckPs1ActiveUnitsTest(
         self.assertEqual(invocations[1][:3], ["test", "--no-run", "--message-format=json"])
         self.assertIn("--zstd-level", invocations[1])
         self.assertEqual(invocations[1][invocations[1].index("--zstd-level") + 1], "1")
-        self.assertIn("fault-injection", invocations[1])
+        self.assertIn("fault_integration", invocations[1])
+        self.assertNotIn("fault-injection", invocations[1])
         self.assertEqual(len([c for c in invocations if c[:1] == ["test"]]), 1, invocations)
 
     @unittest.skipUnless(

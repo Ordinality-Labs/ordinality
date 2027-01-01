@@ -243,18 +243,19 @@ fn direct_commands_pin_flags_ignore_modes_and_ci_profile() {
     let fault_run_local = run_command(
         RunKind::FaultInjection,
         PackageScope::Packages(&["pqvcs-cli"]),
-        FeatureSelection::Enabled("fault-injection"),
+        FeatureSelection::Default,
         selector,
         &cargo_args,
         false,
     );
     assert!(!fault_run_local.iter().any(|arg| arg == "--profile"));
+    assert!(!fault_run_local.iter().any(|arg| arg == "--features"));
     assert!(lane_run_env(RunKind::FaultInjection, false).is_empty());
 
     let fault_run_ci = run_command(
         RunKind::FaultInjection,
         PackageScope::Packages(&["pqvcs-cli"]),
-        FeatureSelection::Enabled("fault-injection"),
+        FeatureSelection::Default,
         selector,
         &cargo_args,
         true,
@@ -450,7 +451,7 @@ fn direct_workspace_runs_execute_sequential_phases_without_archives() {
     let commands: Vec<&str> = calls.iter().map(|call| call.args[1].as_str()).collect();
     assert_eq!(
         commands,
-        ["list", "run", "list", "run", "list", "list", "run", "run", "list", "run"]
+        ["list", "run", "list", "run", "list", "run", "list", "list", "run", "run"]
     );
 
     for call in &calls {
@@ -480,21 +481,15 @@ fn direct_workspace_runs_execute_sequential_phases_without_archives() {
         assert!(!call.iter().any(|arg| arg == "--lib"));
         assert!(!call.iter().any(|arg| arg == "--test"));
     }
-    // Phase 2: NoDefaultBackend splits into --lib (5 crates) and integration targets (4 crates).
-    no_default::assert_no_default_split_calls(
-        &[&calls[4].args, &calls[6].args],
-        &[&calls[5].args, &calls[7].args],
-    );
-    // Phase 3: FaultInjection.
-    for call in &calls[8..10] {
+    // Phase 1 (continued): FaultInjection reuses default features.
+    for call in &calls[4..6] {
         let call = &call.args;
         assert!(!call.iter().any(|arg| arg == "--workspace"));
         assert!(call
             .windows(2)
             .any(|window| window[0] == "-p" && window[1] == "pqvcs-cli"));
-        assert!(call
-            .windows(2)
-            .any(|window| window[0] == "--features" && window[1] == "fault-injection"));
+        assert!(!call.iter().any(|arg| arg == "--no-default-features"));
+        assert!(!call.iter().any(|arg| arg == "--features"));
         assert!(!call.iter().any(|arg| arg == "--lib"));
         assert!(call
             .windows(2)
@@ -503,6 +498,11 @@ fn direct_workspace_runs_execute_sequential_phases_without_archives() {
             .windows(2)
             .any(|window| window[0] == "--test" && window[1] == "integration"));
     }
+    // Phase 2: NoDefaultBackend splits into --lib (5 crates) and integration targets (4 crates).
+    no_default::assert_no_default_split_calls(
+        &[&calls[6].args, &calls[8].args],
+        &[&calls[7].args, &calls[9].args],
+    );
 }
 
 #[test]

@@ -29,7 +29,6 @@ mldsa-context = [
     "pqvcs-kernel/mldsa-context",
     "pqvcs-keystore/mldsa-context",
 ]
-fault-injection = ["pqvcs-cli-wc/fault-injection"]
 
 [dependencies]
 pqvcs-cli-bridge-api = { path = "../pqvcs-cli-bridge-api", default-features = false }

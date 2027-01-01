@@ -429,7 +429,7 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
         )
         self.assertTrue(any("pqvcs-build-firewall" in c for c in cargo_calls), cargo_calls)
         self.assertTrue(any("clippy --locked --workspace --lib --bins --tests --examples" in c for c in cargo_calls), cargo_calls)
-        self.assertTrue(any("--features fault-injection" in c for c in cargo_calls), cargo_calls)
+        self.assertFalse(any("--features fault-injection" in c for c in cargo_calls), cargo_calls)
         self.assertTrue(any("--no-default-features" in c for c in cargo_calls), cargo_calls)
 
     @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
@@ -475,7 +475,7 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             "clippy --locked -p pqvcs-kernel --lib --bins --tests --examples -- -D warnings",
             calls,
         )
-        self.assertTrue(any("--features fault-injection" in c for c in calls), calls)
+        self.assertFalse(any("--features fault-injection" in c for c in calls), calls)
         no_default_calls = [c for c in calls if "--no-default-features" in c]
         self.assertEqual(len(no_default_calls), 1, calls)
         self.assertIn(
@@ -494,7 +494,7 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             ("scripts/check-visibility-ratchet.py", "crates/pqvcs-cli/src/main.rs"),
             static_calls,
         )
-        self.assertTrue(any("--features fault-injection" in c for c in calls), calls)
+        self.assertFalse(any("--features fault-injection" in c for c in calls), calls)
         self.assertFalse(any("--no-default-features" in c for c in calls), calls)
 
         # 3. Runtime-only fixture skips all Clippy passes while still running targeted nextest.
@@ -506,7 +506,7 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
                 proc, calls, _ = run_worker(runtime_fixture, needs_deps="0", stub_static=True)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn("cargo clippy (skipped; no compile-affecting Rust changes)", proc.stdout)
-                self.assertIn("cargo clippy (fault-injection) (skipped; no compile-affecting Rust changes)", proc.stdout)
+                self.assertNotIn("cargo clippy (fault-injection)", proc.stdout)
                 self.assertIn("cargo clippy (no default features) (skipped; no compile-affecting Rust changes)", proc.stdout)
                 self.assertIn("cargo clippy (pqvcs-sign https-transport) (skipped; no compile-affecting Rust changes)", proc.stdout)
                 self.assertFalse(any(c.startswith("clippy ") for c in calls), calls)

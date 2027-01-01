@@ -348,8 +348,8 @@ class CheckShStaticClippyCliTest(unittest.TestCase):
         test_calls = [c for c in calls if c[:1] == ["test"]]
         self.assertEqual(test_calls, [], f"expected adapter and provenance tests to be skipped: {test_calls}")
         plain = re.sub(r"\x1b\[[0-9;]*m", "", proc.stdout)
+        self.assertNotIn("cargo clippy (fault-injection)", plain)
         for skipped in (
-            "==> cargo clippy (fault-injection) (skipped; outside fault closure)",
             "==> cargo clippy (no default features) (skipped; outside no_default closure)",
             "==> cargo clippy (pqvcs-sign https-transport) (skipped; outside sign_https closure)",
             "==> cargo clippy (pqvcs-build-firewall provenance) (skipped; outside firewall_provenance closure)",
@@ -422,7 +422,7 @@ class CheckShStaticClippyCliTest(unittest.TestCase):
         ])
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         clippy_calls = [c for c in calls if c[:1] == ["clippy"]]
-        self.assertEqual(len(clippy_calls), 5, clippy_calls)
+        self.assertEqual(len(clippy_calls), 4, clippy_calls)
         self.assertIn("--workspace", clippy_calls[0])
         test_calls = [c for c in calls if c[:1] == ["test"]]
         self.assertEqual(len(test_calls), 2, test_calls)

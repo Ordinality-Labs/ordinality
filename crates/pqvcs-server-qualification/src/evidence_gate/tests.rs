@@ -180,6 +180,10 @@ fn empty_mismatched_missing_lane_and_bad_lint_are_refused() {
 fn fault_lint_command_identity_requires_the_supported_invocation() {
     let base = artifact(HostPlatform::Linux);
     for command in [
+        "cargo clippy --locked --workspace --lib --bins --tests --examples -- -D warnings",
+        "cargo clippy --config build.rustc-wrapper='' --locked --workspace --lib --bins --tests --examples -- -D warnings",
+        "cargo clippy --locked -p pqvcs-cli --all-targets -- -D warnings",
+        "cargo clippy --config build.rustc-wrapper='' --locked -p pqvcs-cli --all-targets -- -D warnings",
         "cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings",
         "cargo clippy --config build.rustc-wrapper='' --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings",
     ] {

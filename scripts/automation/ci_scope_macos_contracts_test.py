@@ -423,9 +423,10 @@ class CiScopeMacosContractsMixin:
             "scripts/cargo-tee-active-units.sh",
             "ORD_REAL_CARGO",
             "ORD_ACTIVE_UNITS_FILE",
-            "--features fault-injection",
+            "--test fault_integration",
         ):
             self.assertIn(snippet, macos_secondary_body)
+        self.assertNotIn("--features fault-injection", macos_secondary_body)
         self.assertNotIn("needs.scope.outputs.macos_rust == 'true'", macos_secondary_body)
         self.assertNotIn(
             'cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --test integration --test unit_backend --test backend_integration >> "$CARGO_ACTIVE_UNITS_FILE"',

@@ -294,7 +294,7 @@ pub fn feature_qualification_plan() -> Vec<RunPlan> {
         RunPlan {
             kind: RunKind::FaultInjection,
             package_scope: PackageScope::Packages(CLI_PACKAGE),
-            feature_selection: FeatureSelection::Enabled("fault-injection"),
+            feature_selection: FeatureSelection::Default,
             selector: SelectorKind::FaultInjection,
             pinned_tests: &[],
         },

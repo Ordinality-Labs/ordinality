@@ -11,7 +11,7 @@
 //! represented, the marker must be gone, the commit mapping must stay
 //! functional, and `ord verify` plus `git fsck --strict` must pass.
 
-#![cfg(feature = "fault-injection")]
+#![cfg(any(debug_assertions, feature = "fault-injection"))]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

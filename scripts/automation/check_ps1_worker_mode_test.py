@@ -112,7 +112,6 @@ class CheckPs1WorkerModeMixin:
         self.assertIn("CLIPPY_NO_DEFAULT=0", text)
         self.assertIn("CLIPPY_CRATE=", text)
         self.assertIn("skipped; no compile-affecting Rust changes", text)
-        self.assertIn("skipped; outside fault closure", text)
         self.assertIn("skipped; outside no_default closure", text)
 
         worker_start = text.rindex("    if ($Worker) {\n")

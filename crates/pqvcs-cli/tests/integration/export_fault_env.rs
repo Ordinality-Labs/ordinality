@@ -1,5 +1,7 @@
 //! The `ORD_TEST_FAULT` process faults Experiment 2 uses to stop a real `ord`
-//! binary at an export point (built only with `fault-injection`).
+//! binary at an export point (active in debug builds and `fault-injection`).
+
+#![cfg(any(debug_assertions, feature = "fault-injection"))]
 
 use std::fs;
 use std::process::{Command, Output, Stdio};

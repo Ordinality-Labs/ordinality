@@ -1,7 +1,6 @@
 # CI static, worker, and local clippy/static flows dot-sourced by scripts/check.ps1.
 function Invoke-CheckWorkerAndStatic {
 if ($CiStatic) {
-    $ciStaticClippyFault = ($ScopeFault -ne "false")
     $ciStaticClippyNoDefault = ($ScopeNoDefault -ne "false")
     $ciStaticClippySignHttps = ($ScopeSignHttps -ne "false")
     $ciStaticClippyPkgArgs = @("--workspace"); $ciStaticAdapterPackages = @("pqvcs-e5-test-adapter", "pqvcs-feature-qualification-adapter")
@@ -10,11 +9,6 @@ if ($CiStatic) {
         $ciStaticAdapterPackages = @($ciStaticAdapterPackages | Where-Object { $scopedPkgs -ccontains $_ })
     }
     Record-CargoJsonUnits "cargo clippy" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @ciStaticClippyPkgArgs --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } }
-    if ($ciStaticClippyFault) {
-        Record-CargoJsonUnits "cargo clippy (fault-injection)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings } }
-    } else {
-        Write-Host "==> cargo clippy (fault-injection) (skipped; outside fault closure)" -ForegroundColor Cyan
-    }
     if ($ciStaticClippyNoDefault) {
         Record-CargoJsonUnits "cargo clippy (no default features)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings } }
     } else {
@@ -247,7 +241,6 @@ if ($Worker) {
     $workerClippyExit = 0
     if ($workerScoped -and -not $workerRunClippy) {
         Write-Host "==> cargo clippy (skipped; no compile-affecting Rust changes)" -ForegroundColor Cyan
-        Write-Host "==> cargo clippy (fault-injection) (skipped; no compile-affecting Rust changes)" -ForegroundColor Cyan
         Write-Host "==> cargo clippy (no default features) (skipped; no compile-affecting Rust changes)" -ForegroundColor Cyan
         Write-Host "==> cargo clippy (pqvcs-sign https-transport) (skipped; no compile-affecting Rust changes)" -ForegroundColor Cyan
     } else {
@@ -258,15 +251,6 @@ if ($Worker) {
         } else {
             Record-CargoJsonUnits "cargo clippy" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked --workspace --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } } -NoExit
             if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
-        }
-
-        if ($workerClippyExit -eq 0) {
-            if ($workerClippyFault) {
-                Record-CargoJsonUnits "cargo clippy (fault-injection)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings } } -NoExit
-                if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
-            } else {
-                Write-Host "==> cargo clippy (fault-injection) (skipped; outside fault closure)" -ForegroundColor Cyan
-            }
         }
 
         if ($workerClippyExit -eq 0) {
@@ -564,14 +548,11 @@ if (Test-StepEnabled "ClippyDefault") {
     Record-CargoJsonUnits "cargo clippy" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked --workspace --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } } -NoExit
     if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode }
 }
-# Scope secondary feature passes to feature-affected targets: fault-injection
-# (pqvcs-cli-wc/git/cli), --no-default-features (mldsa-context-gated crates
-# pqvcs-kernel/sign/keystore; CLI crates enforced by check-cli-mldsa-cfg.py),
-# and pqvcs-sign's opt-in https-transport feature.
-if ($localClippyExit -eq 0 -and (Test-StepEnabled "ClippyFaultHostedClient")) {
-    Record-CargoJsonUnits "cargo clippy (fault-injection)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings } } -NoExit
-    if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode }
-}
+# Scope secondary feature passes to feature-affected targets:
+# --no-default-features (mldsa-context-gated crates pqvcs-kernel/sign/keystore;
+# CLI crates enforced by check-cli-mldsa-cfg.py) and pqvcs-sign's opt-in
+# https-transport feature. Fault hooks and fault_integration are linted by the
+# default clippy pass via debug_assertions.
 if ($localClippyExit -eq 0 -and (Test-StepEnabled "ClippyNoDefault")) {
     Record-CargoJsonUnits "cargo clippy (no default features)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings } } -NoExit
     if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode }

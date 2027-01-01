@@ -4,7 +4,7 @@
 //! `CliError::RecordedThenFailed` reporting with the recorded `OP_RESTORE`
 //! prefix, and crash-safe recovery on subsequent commands.
 
-#![cfg(feature = "fault-injection")]
+#![cfg(any(debug_assertions, feature = "fault-injection"))]
 
 use std::fs;
 

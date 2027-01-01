@@ -166,7 +166,7 @@ class CheckStaticWorkersContractMixin:
         ):
             self.assertNotIn(removed_token, ci_static_block)
 
-        self.assertIn('$ciStaticClippyFault = ($ScopeFault -ne "false")', ci_static_block)
+        self.assertNotIn('$ciStaticClippyFault = ($ScopeFault -ne "false")', ci_static_block)
         self.assertIn('$ciStaticClippyNoDefault = ($ScopeNoDefault -ne "false")', ci_static_block)
         self.assertIn('$ciStaticClippySignHttps = ($ScopeSignHttps -ne "false")', ci_static_block)
         self.assertIn('$ciStaticClippyPkgArgs = @("--workspace")', ci_static_block)
@@ -175,7 +175,7 @@ class CheckStaticWorkersContractMixin:
         self.assertIn("Invoke-AdapterLibTests -Packages $ciStaticAdapterPackages", ci_static_block)
         self.assertIn("(skipped; outside clippy closure)", ci_static_block)
         self.assertIn('Record-CargoJsonUnits "cargo clippy"', ci_static_block)
-        self.assertIn('Record-CargoJsonUnits "cargo clippy (fault-injection)"', ci_static_block)
+        self.assertNotIn('Record-CargoJsonUnits "cargo clippy (fault-injection)"', ci_static_block)
         self.assertIn('Record-CargoJsonUnits "cargo clippy (no default features)"', ci_static_block)
         self.assertIn('Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)"', ci_static_block)
         self.assertIn("(skipped; outside sign_https closure)", ci_static_block)
@@ -197,28 +197,9 @@ class CheckStaticWorkersContractMixin:
 
     def test_check_sh_compile_only_fault_injection_scopes_to_pqvcs_cli_fault_integration(self) -> None:
         text = read_check_sh_text(CHECK_SH)
-        nextest_line = next(
-            (
-                line.strip()
-                for line in text.splitlines()
-                if 'step "cargo nextest run (compile only, fault-injection)"' in line
-            ),
-            "",
-        )
-        cargo_test_line = next(
-            (
-                line.strip()
-                for line in text.splitlines()
-                if 'step "cargo test --no-run (fault-injection)"' in line
-            ),
-            "",
-        )
-        self.assertTrue(nextest_line, "expected nextest compile-only fault-injection step in scripts/check.sh")
-        self.assertTrue(cargo_test_line, "expected cargo test --no-run fault-injection step in scripts/check.sh")
-        for line in (nextest_line, cargo_test_line):
-            self.assertNotIn("-p pqvcs-cli-core", line)
-            self.assertNotIn("--lib", line)
-            self.assertIn("-p pqvcs-cli --features fault-injection --test fault_integration", line)
+        self.assertNotIn('step "cargo nextest run (compile only, fault-injection)"', text)
+        self.assertNotIn('step "cargo test --no-run (fault-injection)"', text)
+        self.assertNotIn("--features fault-injection", text)
 
     def test_check_sh_local_python_static_checks_run_in_parallel_and_pair_flushes(self) -> None:
         block = _extract_block(
@@ -268,7 +249,7 @@ class CheckStaticWorkersContractMixin:
             for line in read_check_sh_text(CHECK_SH).splitlines()
             if "cargo clippy " in line and "printf " not in line and not line.lstrip().startswith("#")
         ]
-        self.assertEqual(len(sh_lines), 15, sh_lines)
+        self.assertEqual(len(sh_lines), 12, sh_lines)
         for line in sh_lines:
             self.assertNotIn("ORD_BUILD_COMMIT", line)
             self.assertIn('env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy ', line)

@@ -374,8 +374,8 @@ class CheckShCiStaticBehaviorTest(
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 plain = re.sub(r"\x1b\[[0-9;]*m", "", proc.stdout)
                 self.assertIn("==> cargo clippy\n", plain)
+                self.assertNotIn("cargo clippy (fault-injection)", plain)
                 for flag, step_label, closure in (
-                    (expect_fault, "cargo clippy (fault-injection)", "fault"),
                     (expect_no_default, "cargo clippy (no default features)", "no_default"),
                     (expect_adapters, "cargo test (adapter crates)", "clippy"),
                     (expect_provenance, "cargo test (pqvcs-build-firewall provenance)", "firewall_provenance"),
@@ -428,8 +428,8 @@ class CheckShCiStaticBehaviorTest(
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn("Windows CI static checks passed.", proc.stdout)
                 self.assertEqual([json.loads(l)["args"] for l in py_log.read_text(encoding="utf-8").splitlines() if l.strip()] if py_log.exists() else [], [], proc.stdout)
+                self.assertNotIn("cargo clippy (fault-injection)", proc.stdout)
                 for flag, step_label, closure in (
-                    (expect_fault, "cargo clippy (fault-injection)", "fault"),
                     (expect_no_default, "cargo clippy (no default features)", "no_default"),
                     (expect_sign_https, "cargo clippy (pqvcs-sign https-transport)", "sign_https"),
                     (expect_adapters, "cargo test (adapter crates)", "clippy"),
@@ -657,11 +657,7 @@ class CheckShCiStaticBehaviorTest(
         fault_compile_calls = [
             c for c in co_cargo if c[:1] in (["nextest"], ["test"]) and "fault-injection" in c
         ]
-        self.assertEqual(len(fault_compile_calls), 1, co_cargo)
-        self.assertNotIn("pqvcs-cli-core", fault_compile_calls[0])
-        self.assertNotIn("--lib", fault_compile_calls[0])
-        self.assertIn("pqvcs-cli", fault_compile_calls[0])
-        self.assertIn("fault_integration", fault_compile_calls[0])
+        self.assertEqual(fault_compile_calls, [], co_cargo)
 
         # 3. Failing background static step reports exact step name and exit code.
         fail_proc, _, _, _ = run_local([], fail_substr="check-no-path-attrs.py")
@@ -804,13 +800,13 @@ class CheckShCiStaticBehaviorTest(
         self.assertEqual(proc_empty.returncode, 0, proc_empty.stdout + proc_empty.stderr)
         self.assertEqual([c for c in calls_empty if "--message-format=json-render-diagnostics" in c], [])
 
-        # 3. --ci-static honors CARGO_ACTIVE_UNITS_FILE with one batched pre-build (firewall, pqvcs-primitive-boundary, sign), 5 clippy passes, and direct test binary execution after --no-run.
+        # 3. --ci-static honors CARGO_ACTIVE_UNITS_FILE with one batched pre-build (firewall, pqvcs-primitive-boundary, sign), 4 clippy passes, and direct test binary execution after --no-run.
         units_static = root / "units-static.jsonl"
         proc_st, calls_st = run_sh(["--ci-static"], {"CARGO_ACTIVE_UNITS_FILE": str(units_static)})
         self.assertEqual(proc_st.returncode, 0, proc_st.stdout + proc_st.stderr)
         st_json = [c for c in calls_st if "--message-format=json-render-diagnostics" in c]
-        self.assertEqual(len(st_json), 8, st_json)
-        self.assertEqual(len(units_static.read_text(encoding="utf-8").splitlines()), 9)
+        self.assertEqual(len(st_json), 7, st_json)
+        self.assertEqual(len(units_static.read_text(encoding="utf-8").splitlines()), 8)
         build_calls = [c for c in calls_st if c[:1] == ["build"]]
         self.assertEqual(len(build_calls), 1, build_calls)
         for token in ("pqvcs-build-firewall", "pqvcs-primitive-boundary", "aws_lc_primitive_boundary", "pqvcs-sign"):

@@ -496,8 +496,8 @@ use commands::{
 const PHASE_RUN_ORDER: &[RunKind] = &[
     RunKind::DefaultWorkspace,
     RunKind::ProductionRefusals,
-    RunKind::NoDefaultBackend,
     RunKind::FaultInjection,
+    RunKind::NoDefaultBackend,
 ];
 
 /// Parse a canonical lane identifier (either kebab-case `RunKind::id()` or
