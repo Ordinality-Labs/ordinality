@@ -37,7 +37,7 @@ use crate::wc::tree_merge;
 use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 use self::output::emit_fix_output;
-use self::runner::{FormatterCache, ToolRunOutcome};
+use self::runner::{format_files_in_pool, FileFormatWork, FormatterCache};
 
 /// Stable schema tag for `ord fix --json` payloads.
 pub(crate) const FIX_JSON_SCHEMA: &str = "pqvcs/fix/v1";
@@ -372,7 +372,7 @@ fn compute_fix(
     let now = SystemClock.now();
     let res_cache = open_resolution_cache_if_enabled(repo.dir(), false);
     let mut tree_cache = TreeCache::new(store);
-    let mut fmt_cache = FormatterCache::new();
+    let fmt_cache = FormatterCache::new();
     let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
     let mut created: Vec<ObjectId> = Vec::new();
     let mut rewritten_revisions: Vec<RewrittenRevRecord> = Vec::new();
@@ -472,17 +472,21 @@ fn compute_fix(
         let mut patches: BTreeMap<Vec<u8>, Option<Entry>> = BTreeMap::new();
         let mut formatted_files: Vec<FormattedFileRecord> = Vec::new();
         let mut resolved_rebase_conflicts: HashSet<Vec<u8>> = HashSet::new();
+        let mut work_items: Vec<FileFormatWork<'_>> = Vec::new();
 
         for path in candidates {
-            let matched = matching_tools(&tools, &path);
-            if matched.is_empty() {
+            let matched_tools = matching_tools(&tools, &path);
+            if matched_tools.is_empty() {
                 continue;
             }
-            let Ok(path_str) = std::str::from_utf8(&path) else {
+            let Ok(path_str) = String::from_utf8(path) else {
                 continue;
             };
-            let segments: Vec<Vec<u8>> =
-                path.split(|&b| b == b'/').map(|seg| seg.to_vec()).collect();
+            let segments: Vec<Vec<u8>> = path_str
+                .as_bytes()
+                .split(|&b| b == b'/')
+                .map(|seg| seg.to_vec())
+                .collect();
 
             // Prefer the rebased tree entry; if rebasing onto formatted parents
             // introduced a formatting conflict on a file that was clean in the
@@ -519,48 +523,49 @@ fn compute_fix(
                 continue;
             }
 
-            let mut current_bytes = orig_bytes.clone();
-            let mut applied_tools = Vec::new();
+            work_items.push(FileFormatWork {
+                path: path_str,
+                kind,
+                was_rebase_conflict,
+                orig_bytes,
+                matched_tools,
+            });
+        }
 
-            for tool in matched {
-                match fmt_cache.run_tool(tool, path_str, &current_bytes, hash_alg, repo.root()) {
-                    ToolRunOutcome::Success(out_bytes) => {
-                        if out_bytes != current_bytes {
-                            current_bytes = out_bytes;
-                            applied_tools.push(tool.name.clone());
-                            tools_used.insert(tool.name.clone());
-                        }
-                    }
-                    ToolRunOutcome::Failed { exit_code, stderr } => {
-                        errors.push(ToolErrorRecord {
-                            revision: rev_id.clone(),
-                            change_id: change.id,
-                            path: path.clone(),
-                            tool: tool.name.clone(),
-                            exit_code,
-                            stderr,
-                        });
-                    }
-                }
+        let results = format_files_in_pool(&work_items, &fmt_cache, hash_alg, repo.root());
+
+        for result in results {
+            for tool_name in &result.applied_tools {
+                tools_used.insert(tool_name.clone());
+            }
+            for err in result.errors {
+                errors.push(ToolErrorRecord {
+                    revision: rev_id.clone(),
+                    change_id: change.id,
+                    path: result.path.clone(),
+                    tool: err.tool,
+                    exit_code: err.exit_code,
+                    stderr: err.stderr,
+                });
             }
 
-            if current_bytes != orig_bytes || was_rebase_conflict {
+            if let Some(final_bytes) = result.final_bytes {
                 let new_blob_id =
-                    store_file(store, hash_alg, &current_bytes, &ChunkerParams::default())?;
+                    store_file(store, hash_alg, &final_bytes, &ChunkerParams::default())?;
                 patches.insert(
-                    path.clone(),
+                    result.path.clone(),
                     Some(Entry {
-                        kind,
+                        kind: result.kind,
                         target: new_blob_id,
                     }),
                 );
-                if was_rebase_conflict {
-                    resolved_rebase_conflicts.insert(path.clone());
+                if result.was_rebase_conflict {
+                    resolved_rebase_conflicts.insert(result.path.clone());
                 }
-                if !applied_tools.is_empty() {
+                if !result.applied_tools.is_empty() {
                     formatted_files.push(FormattedFileRecord {
-                        path,
-                        tools: applied_tools,
+                        path: result.path,
+                        tools: result.applied_tools,
                     });
                 }
             }
@@ -617,8 +622,8 @@ fn compute_fix(
                 dry_run,
                 working_copy_rev: active_wc.clone(),
                 tools_used: tools_used.into_iter().collect(),
-                cache_hits: fmt_cache.cache_hits,
-                tool_invocations: fmt_cache.tool_invocations,
+                cache_hits: fmt_cache.cache_hits(),
+                tool_invocations: fmt_cache.tool_invocations(),
                 rewritten_revisions,
                 errors,
                 conflicted_revs,
@@ -635,8 +640,8 @@ fn compute_fix(
         dry_run,
         working_copy_rev: next_wc,
         tools_used: tools_used.into_iter().collect(),
-        cache_hits: fmt_cache.cache_hits,
-        tool_invocations: fmt_cache.tool_invocations,
+        cache_hits: fmt_cache.cache_hits(),
+        tool_invocations: fmt_cache.tool_invocations(),
         rewritten_revisions,
         errors,
         conflicted_revs: conflicted_revs.clone(),
