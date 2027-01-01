@@ -75,7 +75,18 @@
   font-size: var(--text-xs);
   color: var(--ink);
   cursor: pointer;
+  flex: 1 1 auto;
   min-width: 0;
+}
+
+.candidate-label span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.candidate-row .code-chip {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .candidate-row.is-disabled .candidate-label {
