@@ -275,17 +275,30 @@ vm.runInNewContext(cliSrc, sandbox);
 
 const state = {
   selectedKeyShortId: 'bbbbbbbbbbbb',
+  selectedProvenanceRevset: 'main..@',
   selectedHostedPreset: 'strict-evidence',
   selectedHostedRelease: 'policy-release-v4-draft.rec',
   hostedDisabledItems: {},
   data: {
     keyTrustBlame: {
       keys: [
-        { short_id: 'aaaaaaaaaaaa', key_id: 'aaaaaaaaaaaaaaaa', label: 'dev-device', active_device: true, trusted: true, revoked: false, scope: 'global' },
-        { short_id: 'bbbbbbbbbbbb', key_id: 'bbbbbbbbbbbbbbbb', label: 'ci-signer', active_device: false, trusted: true, revoked: false, scope: 'local' }
+        { short_id: 'aaaaaaaaaaaa', key_id: 'aaaaaaaaaaaaaaaa1111222233334444', label: 'dev-device', active_device: true, trusted: true, in_repository: true, revoked: false, revocation_reason: null, scope: 'global' },
+        { short_id: 'bbbbbbbbbbbb', key_id: 'bbbbbbbbbbbbbbbb5555666677778888', label: 'ci-signer', active_device: false, trusted: true, in_repository: true, revoked: false, revocation_reason: null, scope: 'local' }
       ],
       blameFiles: {},
-      provenanceByRevset: {}
+      provenanceByRevset: {
+        'main..@': {
+          revset: 'main..@',
+          verified_offline: true,
+          advisory_note: "Git author fields and Git trailers are advisory claims until verified offline by 'ord verify' or 'ord proof verify'.",
+          human_signers: [
+            { key_short: 'aaaaaaaaaaaa', label: 'dev-device', revisions: 2, files: ['src/auth/token.rs'] }
+          ],
+          agent_runs: [
+            { run_prefix: 'dc1b867b', workload: 'local:coder', revisions: 1, files: ['tests/auth/ttl.rs'] }
+          ]
+        }
+      }
     },
     hostedPolicy: {
       status: { enrolled: true, sync_enabled: true, target: 'refs/heads/main', active_policy_version: 3 },
@@ -307,6 +320,7 @@ const trustExec = adapters['key-trust-blame'].execute;
 const hostedExec = adapters['hosted-policy-gates'].execute;
 
 const cases = [
+  ['provenance', () => trustExec({ verb: 'provenance', args: ['main..@', '--format', 'json'] })],
   ['key rotate', () => trustExec({ verb: 'key', args: ['rotate', '--label', 'dev-next'] })],
   ['key revoke', () => trustExec({ verb: 'key', args: ['revoke', 'bbbbbbbbbbbb', '--reason', 'rotated'] })],
   ['key label', () => trustExec({ verb: 'key', args: ['label', 'bbbbbbbbbbbb', '--label', 'ci-v2'] })],
@@ -323,9 +337,11 @@ const cases = [
 const results = cases.map(([expectedCmd, run]) => {
   const res = run();
   const parsed = JSON.parse(res.output);
-  return { expectedCmd, exitCode: res.exitCode, schema: parsed.schema, command: parsed.command, ok: parsed.ok, hasData: 'data' in parsed };
+  return { expectedCmd, exitCode: res.exitCode, schema: parsed.schema, command: parsed.command, ok: parsed.ok, hasData: 'data' in parsed, data: parsed.data };
 });
-console.log(JSON.stringify(results));
+const textTrust = trustExec({ verb: 'key', args: ['trust', 'bbbbbbbbbbbb', '--local'] }).output;
+const textUntrust = trustExec({ verb: 'key', args: ['untrust', 'bbbbbbbbbbbb'] }).output;
+console.log(JSON.stringify({ results, textTrust, textUntrust }));
 """
         proc = subprocess.run(
             [
@@ -339,14 +355,125 @@ console.log(JSON.stringify(results));
             text=True,
             check=True,
         )
-        results = json.loads(proc.stdout)
-        self.assertEqual(len(results), 11)
+        payload = json.loads(proc.stdout)
+        results = payload["results"]
+        self.assertEqual(len(results), 12)
+        by_cmd = {}
         for item in results:
             self.assertEqual(item["exitCode"], 0, item)
             self.assertEqual(item["schema"], "ordinality.cli.v1", item)
             self.assertEqual(item["command"], item["expectedCmd"], item)
             self.assertIs(item["ok"], True, item)
             self.assertIs(item["hasData"], True, item)
+            by_cmd[item["expectedCmd"]] = item["data"]
+
+        prov = by_cmd["provenance"]
+        self.assertEqual(
+            set(prov.keys()),
+            {"revset", "verification", "warnings", "advisory_note", "summary", "human_signers", "agent_runs"},
+        )
+        self.assertNotIn("provenance", prov)
+        self.assertEqual(prov["revset"], "main..@")
+        self.assertEqual(prov["verification"]["status"], "verified")
+        self.assertIsInstance(prov["verification"]["operations"], int)
+        self.assertIsInstance(prov["verification"]["signers"], int)
+        self.assertIsInstance(prov["verification"]["objects"], int)
+        self.assertIsInstance(prov["verification"]["unknown_kind_objects"], int)
+        self.assertIsInstance(prov["verification"]["unrecovered_tail_bytes"], int)
+        self.assertIsInstance(prov["warnings"], list)
+        self.assertIsInstance(prov["advisory_note"], str)
+        self.assertEqual(prov["summary"]["total_revisions"], 3)
+        self.assertEqual(prov["summary"]["human_revisions"], 2)
+        self.assertEqual(prov["summary"]["agent_revisions"], 1)
+        self.assertEqual(prov["summary"]["human_signers"], 1)
+        self.assertEqual(prov["summary"]["agent_runs"], 1)
+        hs0 = prov["human_signers"][0]
+        self.assertEqual(
+            set(hs0.keys()),
+            {
+                "key_id", "key_id_prefix", "is_local_device", "label", "trusted",
+                "revoked", "revocation_reason", "trust_status", "revision_count",
+                "changed_files", "revisions",
+            },
+        )
+        self.assertIsInstance(hs0["revisions"], list)
+        self.assertEqual(len(hs0["revisions"]), 2)
+        ar0 = prov["agent_runs"][0]
+        self.assertEqual(
+            set(ar0.keys()),
+            {
+                "run_id", "run_id_prefix", "key_id", "key_id_prefix", "workload",
+                "delegator", "revision_count", "changed_files", "revisions",
+            },
+        )
+        self.assertEqual(
+            set(ar0["delegator"].keys()),
+            {"key_id", "key_id_prefix", "label", "trusted", "revoked", "revocation_reason", "trust_status"},
+        )
+
+        trust = by_cmd["key trust"]
+        self.assertEqual(set(trust.keys()), {"key_id", "scope", "trusted", "label", "installed_in_repository"})
+        self.assertIsInstance(trust["key_id"], str)
+        self.assertEqual(trust["scope"], "local")
+        self.assertIs(trust["trusted"], True)
+        self.assertIsInstance(trust["installed_in_repository"], bool)
+
+        untrust = by_cmd["key untrust"]
+        self.assertEqual(set(untrust.keys()), {"key_id", "scope", "trusted"})
+        self.assertIsInstance(untrust["key_id"], str)
+        self.assertIsInstance(untrust["scope"], str)
+        self.assertIs(untrust["trusted"], False)
+
+        rotate = by_cmd["key rotate"]
+        self.assertEqual(
+            set(rotate.keys()),
+            {"key_id", "previous_key_id", "archive_entry", "label", "scope", "installed_in_repository", "key_store_dir"},
+        )
+        self.assertNotIn("active_key", rotate)
+        self.assertIsInstance(rotate["key_id"], str)
+        self.assertIsInstance(rotate["installed_in_repository"], bool)
+        self.assertIsInstance(rotate["key_store_dir"], str)
+
+        revoke = by_cmd["key revoke"]
+        self.assertEqual(set(revoke.keys()), {"key_id", "scope", "revoked", "reason"})
+        self.assertNotIn("label", revoke)
+        self.assertIsInstance(revoke["key_id"], str)
+        self.assertIsInstance(revoke["scope"], str)
+        self.assertIs(revoke["revoked"], True)
+        self.assertEqual(revoke["reason"], "rotated")
+
+        label = by_cmd["key label"]
+        self.assertEqual(set(label.keys()), {"key_id", "label", "scope"})
+        self.assertIsInstance(label["key_id"], str)
+        self.assertEqual(label["label"], "ci-v2")
+        self.assertIsInstance(label["scope"], str)
+
+        self.assertTrue(payload["textTrust"].startswith("trusted bbbbbbbbbbbb ("))
+        self.assertTrue(payload["textUntrust"].startswith("untrusted bbbbbbbbbbbb ("))
+
+    def test_flags_inline_provenance_and_key_mutation_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            env_text = (PROTOTYPE_DIR / "cli-envelope.js").read_text(encoding="utf-8").replace(
+                "reason: optVal(s.reason) };",
+                "reason: optVal(s.reason), label: 'drifted' };",
+            )
+            (tmp_dir / "cli-envelope.js").write_text(env_text, encoding="utf-8")
+            (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            (tmp_dir / "HowItWorks.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            (tmp_dir / "bad_trust.js").write_text(
+                "cliEnvelope('provenance', { revset: 'main..@', provenance: {} });\n"
+                "cliEnvelope('key rotate', { active_key: 'abc' });\n",
+                encoding="utf-8",
+            )
+            report = audit_json_envelopes(tmp_dir)
+            self.assertFalse(report["passed"])
+            rules = {err.get("rule") for err in report["errors"]}
+            self.assertIn("inline_provenance_payload", rules)
+            self.assertIn("inline_key_mutation_payload", rules)
+            self.assertIn("drifted_key_rotate_active_key", rules)
+            messages = [str(err.get("error", "")) for err in report["errors"]]
+            self.assertTrue(any("key revoke must not emit label" in m for m in messages), messages)
 
 
 if __name__ == "__main__":
