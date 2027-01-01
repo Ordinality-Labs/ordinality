@@ -55,6 +55,11 @@ DURATION_SECS_RE = re.compile(r"\b\d+s\b")
 
 NON_JSON_METADATA_COMMANDS = frozenset({"agent"})
 
+try:
+    from scripts.try_companion_fixtures import COMPANION_PROBE_FIXTURES
+except ImportError:
+    from try_companion_fixtures import COMPANION_PROBE_FIXTURES
+
 
 class _TryCommandParser(HTMLParser):
     """Extract ordered (data-cmd, data-example) pairs from site/try.html."""
@@ -558,6 +563,9 @@ def generate_fixtures(
             if "json_text" in entry:
                 out_entry["json_text"] = entry["json_text"]
             ordered[cmd_key] = out_entry
+
+    for companion_key, companion_entry in COMPANION_PROBE_FIXTURES.items():
+        ordered[companion_key] = companion_entry
 
     return ordered
 
