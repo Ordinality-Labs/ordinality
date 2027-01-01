@@ -1,5 +1,5 @@
 mod cache_tests;
-mod support;
+pub(crate) mod support;
 
 use std::collections::BTreeSet;
 
