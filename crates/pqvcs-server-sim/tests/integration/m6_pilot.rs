@@ -32,7 +32,7 @@ use pqvcs_server_sim_test_support::hosted::{python_executable, run_git};
 use pqvcs_server_sim_test_support::m6_signed_proof::{
     load_repo_signer_keys, trust_anchors_from_signer_keys,
 };
-use pqvcs_server_sim_test_support::test_keys::{load_key_pair, TEST_ONLY_DEFAULT_PUBLISHER_KEY};
+use pqvcs_server_sim_test_support::test_keys::{cached_key_pair, TEST_ONLY_DEFAULT_PUBLISHER_KEY};
 use pqvcs_wire::hosted_enrollment::{LocalEnrollmentPin, SyncHealth};
 use serde_json::{json, Value};
 
@@ -419,7 +419,7 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
     let alpha = scope_from_proof(&pilot.produced.proof_bytes, 1);
     let mut beta = alpha.clone();
     beta.team_id = [2; 16];
-    let publisher_key = load_key_pair(TEST_ONLY_DEFAULT_PUBLISHER_KEY);
+    let publisher_key = cached_key_pair(TEST_ONLY_DEFAULT_PUBLISHER_KEY);
     let trusted_publisher = *publisher_key.key_id().as_bytes();
     let mut scopes = enroll_alpha_beta(&alpha, &beta, trusted_publisher);
     let alpha_admin = HostedCaller::enrolled(alpha.team_id, ADMIN_A);
@@ -427,7 +427,7 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
     let alpha_a2 = HostedCaller::enrolled(alpha.team_id, CLIENT_A2);
     let beta_b1 = HostedCaller::enrolled(beta.team_id, CLIENT_B1);
 
-    let release = signed_policy_release(&alpha, &pilot.produced.proof_bytes, &publisher_key);
+    let release = signed_policy_release(&alpha, &pilot.produced.proof_bytes, publisher_key);
     let published = scopes
         .publish_policy(
             alpha_a1,
