@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict';
 
 export function runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs }) {
-  const doc = loadPageIntoVm(tryHtml, siteJs);
+  const copiedTexts = [];
+  const doc = loadPageIntoVm(tryHtml, siteJs, {
+    navigator: {
+      userAgent: 'Linux',
+      clipboard: {
+        writeText: async text => {
+          copiedTexts.push(text);
+        }
+      }
+    }
+  });
   const familyBtns = doc.querySelectorAll('.families button');
   const cmdBtns = doc.querySelectorAll('.commands button');
   const byCmd = name => cmdBtns.find(b => b.dataset.cmd === name);
@@ -232,6 +242,21 @@ export function runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs 
   assert.equal(qsProgress.textContent, '1 of 5 steps run');
   assert.match(diffOutput.textContent, /first signed change/);
   assert.match(repoState.textContent, /working copy clean/);
+
+  const qsInitCopyBtn = doc.querySelector('[data-step-id="qs-init"] .copy');
+  assert.ok(qsInitCopyBtn, 'Missing .copy button on [data-step-id="qs-init"]');
+  qsInitCopyBtn.click();
+  assert.equal(copiedTexts.at(-1), 'ord init', '[data-step-id="qs-init"] .copy must copy ord init');
+
+  const macosDemoCopyBtn = doc.querySelector('#panel-container [data-system="macos"] .copy');
+  assert.ok(macosDemoCopyBtn, 'Missing .copy button on macOS five-minute demo in #panel-container');
+  macosDemoCopyBtn.click();
+  assert.match(
+    copiedTexts.at(-1) || '',
+    /^docker run --rm --network=none ghcr\.io\/ordinality-labs\/ordinality:preview ord-demo\b/,
+    'macOS five-minute demo .copy must copy the docker run command'
+  );
+  assert.notEqual(copiedTexts.at(-1), 'ord-demo', 'macOS five-minute demo .copy must not copy inline header token');
 
   const vfSteps = doc.querySelectorAll('#verify [data-run-step]');
   const vfProgress = doc.querySelector('#verify [data-step-progress]');
