@@ -20,10 +20,7 @@ use pqvcs_kernel::KernelError;
 use pqvcs_wire::capsule;
 use pqvcs_wire::merge::{MERGE_ENGINE_ID, MERGE_ENGINE_VERSION};
 use pqvcs_wire::rec_codec::{put_b, put_id, put_id_list, put_n, put_u64, TypedId};
-use pqvcs_wire_proofs::change_proof::{
-    self, integration_digest, integration_record, DurabilityRecordFields, IntegrationRecordFields,
-    PccRefusal, ProofEnvelope, ProofRecord, RecordKind, RefusalCode,
-};
+use pqvcs_wire_proofs::change_proof::{self, PccRefusal, ProofRecord, RecordKind, RefusalCode};
 
 use super::proof_output;
 use super::RunContext;
@@ -34,13 +31,21 @@ use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::temp_name;
 
+mod bundle;
 mod persist;
+mod saved;
+
+use bundle::{build_and_write_proof_bundle, standalone_publication, BuildBundleInput};
 
 /// Arguments of `ord proof create`.
 #[derive(Debug)]
 pub struct ProofCreateArgs {
     /// The description of the saved change.
     pub message: Option<String>,
+    /// Export a proof bundle read-only for an already-saved revision (for example `@-`).
+    pub revision: Option<String>,
+    /// Export a proof bundle read-only for the saved change from an agent run ID or prefix.
+    pub run: Option<String>,
     /// Use an existing signed agent change warrant.
     pub warrant: Option<PathBuf>,
     /// Write the proof bundle here instead of the default digest path.
@@ -59,7 +64,7 @@ pub struct ProofWarrantArgs {
 }
 const POLICY_BYTES: &[u8] = b"pqvcs/local-agent-policy/v1\nallow=Land\n";
 
-fn id48(digest: &[u8]) -> Result<ObjectId, CliError> {
+pub(super) fn id48(digest: &[u8]) -> Result<ObjectId, CliError> {
     Ok(ObjectId::from_digest(HashAlgorithm::Sha384, digest)?)
 }
 
@@ -74,7 +79,7 @@ fn load_warrant(path: &PathBuf) -> Result<SignedRecord<AgentChangeWarrant>, CliE
         .map_err(KernelError::from)?)
 }
 
-fn policy_snapshot(repo: &Repo) -> Result<proof::PolicySnapshot, CliError> {
+pub(super) fn policy_snapshot(repo: &Repo) -> Result<proof::PolicySnapshot, CliError> {
     let policy_id: [u8; 48] = repo
         .config()
         .hash
@@ -92,7 +97,7 @@ fn policy_snapshot(repo: &Repo) -> Result<proof::PolicySnapshot, CliError> {
     .map_err(|error| CliError::Proof(error.to_string()))
 }
 
-fn extract_run_id(op: &crate::ops::IndexedOp) -> Result<[u8; 16], CliError> {
+pub(super) fn extract_run_id(op: &crate::ops::IndexedOp) -> Result<[u8; 16], CliError> {
     op.run
         .as_deref()
         .and_then(|r| <[u8; 16]>::try_from(r).ok())
@@ -353,7 +358,7 @@ fn with_digest(
     Ok((record, digest))
 }
 
-fn validate_output_target(path: &Path) -> Result<(), CliError> {
+pub(super) fn validate_output_target(path: &Path) -> Result<(), CliError> {
     match fs::symlink_metadata(path) {
         Ok(_) => Err(CliError::Proof(format!(
             "proof artifact already exists at {}",
@@ -367,7 +372,11 @@ fn validate_output_target(path: &Path) -> Result<(), CliError> {
     }
 }
 
-fn write_atomic(path: &Path, bytes: &[u8], allow_identical: bool) -> Result<(), CliError> {
+pub(crate) fn write_atomic(
+    path: &Path,
+    bytes: &[u8],
+    allow_identical: bool,
+) -> Result<(), CliError> {
     if allow_identical && fs::symlink_metadata(path).is_ok() {
         if let Ok(existing) = fs::read(path)
             && existing == bytes
@@ -458,6 +467,9 @@ fn capture_working_copy_for_proof<'a>(
 /// newly scanned object is still memory-only, so a refusal cannot mutate the log,
 /// object store or Git publication state.
 pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.revision.is_some() || args.run.is_some() {
+        return saved::create_from_saved(args, ctx);
+    }
     let mut progress = pqvcs_cli_runtime::term::ProgressReporter::new(ctx);
     let repo = ctx.open_repo(LockMode::Write)?;
     let key_store = crate::keys::device_key_store()?;
@@ -730,71 +742,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
             &mut bridge,
         )?;
 
-        let integrated_tree = scan_change.tree.digest().to_vec();
-        let unsigned_integration = integration_record(IntegrationRecordFields {
-            merge_engine_id: MERGE_ENGINE_ID.to_vec(),
-            merge_engine_version: u64::from(MERGE_ENGINE_VERSION),
-            maximal_bases: vec![snapshot.repository.previous_revision.to_vec()],
-            base_tree: snapshot.repository.previous_tree.to_vec(),
-            main_tree: snapshot.repository.previous_tree.to_vec(),
-            source_tree: integrated_tree.clone(),
-            conflict_set: Vec::new(),
-            integrated_tree: integrated_tree.clone(),
-            integrated_result_id: snapshot.proposal.change_id.to_vec(),
-            integration_digest: vec![0; 48],
-        })
-        .map_err(|error| CliError::Proof(error.to_string()))?;
-        let integration_fields = IntegrationRecordFields {
-            merge_engine_id: MERGE_ENGINE_ID.to_vec(),
-            merge_engine_version: u64::from(MERGE_ENGINE_VERSION),
-            maximal_bases: vec![snapshot.repository.previous_revision.to_vec()],
-            base_tree: snapshot.repository.previous_tree.to_vec(),
-            main_tree: snapshot.repository.previous_tree.to_vec(),
-            source_tree: integrated_tree.clone(),
-            conflict_set: Vec::new(),
-            integrated_tree: integrated_tree.clone(),
-            integrated_result_id: snapshot.proposal.change_id.to_vec(),
-            integration_digest: integration_digest(&unsigned_integration)
-                .map_err(|error| CliError::Proof(error.to_string()))?
-                .to_vec(),
-        };
-        let integration = integration_record(integration_fields)
-            .map_err(|error| CliError::Proof(error.to_string()))?;
-
         let operation_digest = save_op.digest().to_vec();
-        let object_ids = snapshot
-            .proposal
-            .output_object_ids
-            .iter()
-            .map(|id| id.to_vec())
-            .collect::<Vec<_>>();
-        let op_reread = change_proof::sha384(&operation_digest);
-        let mut durability_fields = DurabilityRecordFields {
-            operation_id: operation_digest.clone(),
-            operation_position: save_position,
-            object_ids,
-            append_operation_id: operation_digest.clone(),
-            append_journal_sequence: save_position,
-            append_reread: op_reread.to_vec(),
-            append_status: b"durable".to_vec(),
-            generation_writer: change_proof::sha384(signer.key().key_id().as_bytes()).to_vec(),
-            generation: save_position,
-            fence: save_position,
-            compared: true,
-            data_sync: true,
-            directory_sync: true,
-            staged_reread: op_reread.to_vec(),
-            published_reread: op_reread.to_vec(),
-            durability_digest: vec![0; 48],
-        };
-        let unsigned_durability = change_proof::durability_record(durability_fields.clone())
-            .map_err(|error| CliError::Proof(error.to_string()))?;
-        durability_fields.durability_digest = change_proof::durability_digest(&unsigned_durability)
-            .map_err(|error| CliError::Proof(error.to_string()))?
-            .to_vec();
-        let durability = change_proof::durability_record(durability_fields)
-            .map_err(|error| CliError::Proof(error.to_string()))?;
-
         let publication = if snapshot.repository.git.present {
             let publication_snapshot = proof::capture_git_publication(
                 &repo,
@@ -828,236 +776,28 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
                 .record()
                 .map_err(|error| CliError::Proof(error.to_string()))?
         } else {
-            let mut standalone = ProofRecord {
-                kind: RecordKind::Publication,
-                fields: vec![
-                    bytes_field(1, b"local-ordinal-status".to_vec()),
-                    bytes_field(2, Vec::new()),
-                    bytes_field(3, Vec::new()),
-                    bytes_field(4, Vec::new()),
-                    bytes_field(5, Vec::new()),
-                    bytes_field(6, snapshot.proposal.change_id.to_vec()),
-                    bytes_field(7, vec![0; 48]),
-                    bytes_field(8, operation_digest.clone()),
-                    bool_field(9, true),
-                    bytes_field(10, b"published".to_vec()),
-                    bool_field(11, false),
-                    bool_field(12, false),
-                    list_field(13, Vec::new()),
-                    bytes_field(14, vec![0; 48]),
-                    bytes_field(15, Vec::new()),
-                ],
-            };
-            let standalone_digest = change_proof::publication_digest(&standalone)
-                .map_err(|error| CliError::Proof(error.to_string()))?;
-            if let Some(field) = standalone.fields.iter_mut().find(|field| field.id == 14) {
-                field.value = change_proof::PccValue::Bytes(standalone_digest.to_vec());
-            }
-            standalone
+            standalone_publication(&snapshot.proposal.change_id, &operation_digest)?
         };
-        let publication_digest_value = change_proof::publication_digest(&publication)
-            .map_err(|error| CliError::Proof(error.to_string()))?;
-
-        let (capsule, manifest, manifest_hash) = capsule_bytes(
-            &snapshot.authority.authority_domain,
-            &snapshot.repository.repository_id,
-            &snapshot.proposal.change_id,
-            &integrated_tree
-                .clone()
-                .try_into()
-                .map_err(|_| CliError::Proof("tree digest width".to_owned()))?,
-        )
-        .map_err(|error: CliError| error)?;
-        let capsule_digest_value = change_proof::sha384(&capsule);
-        let capsule_record = ProofRecord {
-            kind: RecordKind::Capsule,
-            fields: vec![
-                uint_field(1, capsule::KIND_PROVENANCE_RECEIPT),
-                bytes_field(2, manifest),
-                bytes_field(3, manifest_hash.to_vec()),
-                bytes_field(4, capsule),
-                bytes_field(5, capsule_digest_value.to_vec()),
-                bytes_field(6, b"pqvcs-profile-strict-v1".to_vec()),
-            ],
-        };
-
-        let (proposal_record, proposal_digest_value) = with_digest(
-            RecordKind::Proposal,
-            9,
-            snapshot
-                .proposal
-                .record()
-                .map_err(|error| CliError::Proof(error.to_string()))?,
-        )?;
-        let (warrant_record, warrant_digest_value) = with_digest(
-            RecordKind::Warrant,
-            25,
-            warrant
-                .record()
-                .map_err(|error| CliError::Proof(error.to_string()))?,
-        )?;
-        let (authorization_record, authorization_digest_value) = with_digest(
-            RecordKind::Authorization,
-            16,
-            authorization
-                .record()
-                .map_err(|error| CliError::Proof(error.to_string()))?,
-        )?;
-        let integration_digest_value =
-            integration_digest(&integration).map_err(|error| CliError::Proof(error.to_string()))?;
-        let durability_digest_value = change_proof::durability_digest(&durability)
-            .map_err(|error| CliError::Proof(error.to_string()))?;
-
-        let result = ProofRecord {
-            kind: RecordKind::Result,
-            fields: vec![
-                bool_field(1, true),
-                bytes_field(2, b"OK".to_vec()),
-                bytes_field(3, Vec::new()),
-                list_field(4, Vec::new()),
-                bytes_field(5, b"local-ordinal-status".to_vec()),
-                bytes_field(6, vec![0; 48]),
-                bytes_field(7, proposal_digest_value.to_vec()),
-                bytes_field(8, policy.fields.policy_digest.clone()),
-                bytes_field(9, warrant_digest_value.to_vec()),
-                bytes_field(10, authorization_digest_value.to_vec()),
-                bytes_field(11, integration_digest_value.to_vec()),
-                bytes_field(12, durability_digest_value.to_vec()),
-                bytes_field(13, publication_digest_value.to_vec()),
-                bytes_field(14, capsule_digest_value.to_vec()),
-            ],
-        };
-        let mut envelope = ProofEnvelope {
-            version: change_proof::ProofVersion::V1,
-            records: vec![
-                ProofRecord {
-                    kind: RecordKind::Header,
-                    fields: vec![
-                        bytes_field(1, change_proof::CHANGE_PROOF_SCHEMA.to_vec()),
-                        bytes_field(2, change_proof::sha384(&operation_digest).to_vec()),
-                        bytes_field(3, snapshot.repository.repository_id.to_vec()),
-                        uint_field(4, 1),
-                        bytes_field(5, b"sha384".to_vec()),
-                        bytes_field(6, b"pqvcs-profile-strict-v1".to_vec()),
-                        uint_field(7, now),
-                        bytes_field(8, b"ord-proof-create".to_vec()),
-                    ],
-                },
-                {
-                    let git = &snapshot.repository.git;
-                    let usable_git_observation = git.present && !git.ordinal_revision.is_empty();
-                    change_proof::repository_record(change_proof::RepositoryRecordFields {
-                        authority_domain: snapshot.authority.authority_domain.to_vec(),
-                        repository_id: snapshot.repository.repository_id.to_vec(),
-                        authority_journal_id: snapshot.authority.authority_journal_id.to_vec(),
-                        target_log_id: snapshot.authority.target_log_id.to_vec(),
-                        previous_revision: snapshot.repository.previous_revision.to_vec(),
-                        previous_view: snapshot.repository.previous_view.to_vec(),
-                        previous_tree: snapshot.repository.previous_tree.to_vec(),
-                        previous_log_position: snapshot.repository.previous_log_position,
-                        git_present: usable_git_observation,
-                        git_object_format: if usable_git_observation {
-                            git.object_format.clone()
-                        } else {
-                            Vec::new()
-                        },
-                        git_branch: if usable_git_observation {
-                            git.branch.clone()
-                        } else {
-                            Vec::new()
-                        },
-                        git_head: if usable_git_observation {
-                            git.head.clone()
-                        } else {
-                            Vec::new()
-                        },
-                        git_mapping_record: if usable_git_observation {
-                            git.mapping_record.clone()
-                        } else {
-                            vec![0; 48]
-                        },
-                        git_ordinal_revision: if usable_git_observation {
-                            git.ordinal_revision.clone()
-                        } else {
-                            Vec::new()
-                        },
-                        git_conversion: if usable_git_observation {
-                            git.conversion.clone()
-                        } else {
-                            Vec::new()
-                        },
-                    })
-                    .map_err(|error| CliError::Proof(error.to_string()))?
-                },
-                proposal_record,
-                policy
-                    .record()
-                    .map_err(|error| CliError::Proof(error.to_string()))?,
-                warrant_record,
-                authorization_record,
-                integration,
-                durability,
-                publication,
-                capsule_record,
-                result,
-            ],
-            transport_digest: [0; 48],
-        };
-        let provisional =
-            change_proof::encode(&envelope).map_err(|error| CliError::Proof(error.to_string()))?;
-        let decoded = change_proof::decode(&provisional)
-            .map_err(|error| CliError::Proof(error.to_string()))?;
-        let proof_digest = decoded.transport_digest;
-        if let Some(result) = envelope
-            .records
-            .iter_mut()
-            .find(|record| record.kind == RecordKind::Result)
-            && let Some(field) = result.fields.iter_mut().find(|field| field.id == 6)
-        {
-            field.value = change_proof::PccValue::Bytes(proof_digest.to_vec());
-        }
-        let envelope_bytes =
-            change_proof::encode(&envelope).map_err(|error| CliError::Proof(error.to_string()))?;
-        let default_relative_proof_path = format!(".ord/proofs/{}.ocp", hex::encode(proof_digest));
-        let proof_path = resolved_output
-            .clone()
-            .unwrap_or_else(|| repo.root().join(&default_relative_proof_path));
-        write_atomic(&proof_path, &envelope_bytes, false)?;
-        let warrant_file = warrant_object.as_ref().map(|object| {
-            repo.root()
-                .join(".ord")
-                .join("proofs")
-                .join("warrants")
-                .join(format!("{}.acw", hex::encode(object.digest())))
-        });
-        if let (Some(signed_warrant), Some(warrant_path)) = (&signed_warrant, &warrant_file) {
-            let stored_warrant = StoredRecord::from_signed(signed_warrant).encode()?;
-            write_atomic(warrant_path, &stored_warrant, true)?;
-        }
-        let reported_proof_path = args.output.as_ref().map_or_else(
-            || default_relative_proof_path.clone(),
-            |path| path.display().to_string(),
-        );
-        if ctx.is_json() {
-            Ok(proof_output::format_create_accepted(
-                &proof_output::CreateAcceptedSummary {
-                    human,
-                    warrant_id: &warrant.fields.warrant_id,
-                    warrant_digest: warrant_object.as_ref().map(ObjectId::digest),
-                    reported_proof_path: &reported_proof_path,
-                    proof_digest: &proof_digest,
-                    capsule_digest: &capsule_digest_value,
-                    operation_digest: &operation_digest,
-                    save_position,
-                    repository: &snapshot.repository,
-                    policy: &policy,
-                },
-            ))
-        } else {
-            let s = ctx.presentation().style();
-            let p = crate::display::escape(proof_path.as_os_str().as_encoded_bytes());
-            Ok(format!("{} {}\n", s.ok("proof"), s.path(&p)))
-        }
+        build_and_write_proof_bundle(BuildBundleInput {
+            repo: &repo,
+            args,
+            ctx,
+            resolved_output: resolved_output.as_deref(),
+            snapshot,
+            policy: &policy,
+            warrant: &warrant,
+            signed_warrant: signed_warrant.as_ref(),
+            warrant_object: warrant_object.as_ref(),
+            authorization: &authorization,
+            integrated_tree: scan_change.tree.digest(),
+            operation_digest: &operation_digest,
+            save_position,
+            writer_key_id: signer.key().key_id().as_bytes(),
+            now,
+            human,
+            publication,
+            write_warrant_file: true,
+        })
     })()
     .map_err(|source| CliError::RecordedThenFailed {
         op: super::save::id_prefix(&save_op),

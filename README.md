@@ -73,9 +73,9 @@ ord: path(s) out of delegation scope: src/secrets/key.txt (allowed: src/**; deni
 hint: ord agent will automatically revert rejected path(s) on disk when this run closes; pass '--on-scope-violation keep' to preserve them for inspection
 ord: automatically reverted out-of-scope path(s): src/secrets/key.txt
 exit=1
-$ printf 'release notes\n' > NOTES.md && "$ORD" proof create -m "add notes" --output notes.ocp
-proof /tmp/ord-demo.TVKCTB/repo/notes.ocp
-$ "$ORD" proof verify --repo . notes.ocp
+$ "$ORD" proof create --revision @- --output change.ocp
+proof /tmp/ord-demo.TVKCTB/repo/change.ocp
+$ "$ORD" proof verify change.ocp
 proof accepted
 $ "$ORD" agent list
 RUN       STATUS     STARTED               ENDED                 DURATION  OPS    WORKLOAD     SUMMARY
