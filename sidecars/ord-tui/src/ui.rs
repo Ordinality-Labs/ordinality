@@ -52,6 +52,9 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
     if !matches!(app.modal, Some(ActiveModal::Picker(_))) {
         app.mouse.picker_scroll_offset.set(0);
     }
+    if !matches!(app.modal, Some(ActiveModal::Confirm(_))) {
+        app.confirm_max_scroll.set(None);
+    }
     let footer_height = compute_footer_height(app, frame.area());
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -98,6 +101,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
             modal,
             app.spinner_tick,
             &app.mouse.picker_scroll_offset,
+            &app.confirm_max_scroll,
             &mut app.mouse.layout.borrow_mut(),
             &app.theme,
         );
