@@ -95,6 +95,9 @@ pub(crate) fn text(pkg: &RepairPackage) -> String {
     if let Some(ref reh) = pkg.digests.rehearsal_sha384 {
         let _ = writeln!(out, "    rehearsal_sha384: {reh}");
     }
+    if let Some(ref bundle) = pkg.digests.resolution_bundle_sha384 {
+        let _ = writeln!(out, "    resolution_bundle_sha384: {bundle}");
+    }
     out
 }
 
@@ -174,6 +177,9 @@ pub(crate) fn write_json<S: JsonSink>(w: &mut JsonWriter<S>, pkg: &RepairPackage
                 }
             });
             d.field_opt_str("rehearsal_sha384", pkg.digests.rehearsal_sha384.as_deref());
+            if let Some(ref bundle) = pkg.digests.resolution_bundle_sha384 {
+                d.field_str("resolution_bundle_sha384", bundle);
+            }
         });
     });
 }

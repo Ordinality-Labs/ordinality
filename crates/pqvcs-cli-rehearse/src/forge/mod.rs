@@ -13,6 +13,8 @@ pub(crate) mod azure_http;
 pub(crate) mod azure_parse;
 #[cfg(test)]
 mod azure_tests;
+#[cfg(test)]
+mod batch_review_tests;
 pub(crate) mod bitbucket;
 pub(crate) mod bitbucket_dc;
 mod bitbucket_dc_parse;
@@ -429,6 +431,17 @@ impl ReviewAction {
     }
 }
 
+/// A single inline review comment attached to a repository file and 1-based line number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReviewComment {
+    /// Repository-relative file path.
+    pub path: String,
+    /// 1-based line number on the new/right side of the diff.
+    pub line: u64,
+    /// Inline comment body text.
+    pub body: String,
+}
+
 /// Parameters for reviewing a pull/merge request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ReviewRequest {
@@ -436,12 +449,15 @@ pub(crate) struct ReviewRequest {
     pub number: u64,
     /// Review action.
     pub action: ReviewAction,
-    /// Optional review body / comment.
+    /// Optional top-level review summary body (or legacy inline comment body when
+    /// `comments` is empty and `path`/`line` are set).
     pub body: Option<String>,
-    /// Optional repository-relative file path for an inline review comment.
+    /// Optional repository-relative file path for a legacy single inline review comment.
     pub path: Option<String>,
-    /// Optional 1-based line number for an inline review comment.
+    /// Optional 1-based line number for a legacy single inline review comment.
     pub line: Option<u64>,
+    /// Inline review comments submitted as part of this review.
+    pub comments: Vec<ReviewComment>,
     /// Optional inline review thread ID to reply to.
     pub reply_to: Option<String>,
     /// Optional inline review thread ID to mark resolved.
@@ -449,6 +465,8 @@ pub(crate) struct ReviewRequest {
     /// Optional inline review thread ID to mark unresolved.
     pub unresolve: Option<String>,
 }
+
+pub(crate) use self::http_util::with_partial_review_context;
 
 /// Parameters for editing an existing pull/merge request.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

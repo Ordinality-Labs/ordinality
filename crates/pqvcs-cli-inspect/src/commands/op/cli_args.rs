@@ -101,6 +101,11 @@ impl clap::Args for OpAbandonArgs {
                 .long("force")
                 .help("Override open agent run, active stash, and blocking orphan guards (human-only; refused inside `ord agent` runs)"),
         );
+        cmd = cmd.group(
+            clap::ArgGroup::new("selector")
+                .required(true)
+                .args(["range", "before", "keep"]),
+        );
         cmd
     }
 

@@ -413,8 +413,61 @@ fn html_includes_direct_manipulation_controls_and_print_rules() {
     assert!(html.contains("ord rehearse pairs --candidate "));
     assert!(html.contains("ord rehearse plan --group-size "));
     assert!(html.contains("ord rehearse inventory --candidate "));
-    assert!(html.contains("@media (max-width: 900px)"));
+    assert!(html.contains("@media (max-width: 960px)"));
     assert!(html.contains("@media print"));
     assert!(!html.contains("https://"));
     assert!(!html.contains("http://"));
+}
+
+#[test]
+fn html_enforces_flat_cobalt_tokens_a11y_and_keyboard_controls() {
+    let html = render_html(&sample_plan_rehearsal());
+    assert!(
+        html.contains("id=\"shortcuts-toggle\""),
+        "topbar must render #shortcuts-toggle"
+    );
+    assert!(
+        html.contains("aria-pressed=\"true\""),
+        "#shortcuts-toggle must initialize aria-pressed=true"
+    );
+    assert!(
+        html.contains("if (!shortcutsEnabled) return;"),
+        "single-key shortcuts must be gated behind shortcutsEnabled"
+    );
+    assert!(
+        html.contains("<svg id=\"rehearsal-svg\" role=\"group\""),
+        "#rehearsal-svg must use role=group so interactive children remain accessible"
+    );
+    assert!(
+        !html.contains("<svg id=\"rehearsal-svg\" role=\"img\""),
+        "#rehearsal-svg must not use role=img"
+    );
+    assert!(
+        html.contains("activateNode(el)") && html.contains("activateEdge(el)"),
+        "graph nodes and edges must share click and keydown activation helpers"
+    );
+    assert!(
+        html.contains("ev.key === \"Enter\" || ev.key === \" \""),
+        "graph nodes and edges must handle Enter and Space keydown"
+    );
+    assert!(
+        html.contains("tabindex=\"0\" role=\"button\" aria-label="),
+        "graph edges must be keyboard focusable buttons with aria-label"
+    );
+    assert!(
+        html.contains("--accent: #2151da;") && html.contains("--target-size-min: 24px;"),
+        "stylesheet must use Flat Cobalt #2151da and --target-size-min: 24px"
+    );
+    assert!(
+        !html.contains("box-shadow"),
+        "stylesheet must not contain box-shadow"
+    );
+    assert!(
+        !html.contains("rgba("),
+        "stylesheet must not contain rgba() values"
+    );
+    assert!(
+        !html.contains("transition:"),
+        "stylesheet must not contain CSS transitions"
+    );
 }
