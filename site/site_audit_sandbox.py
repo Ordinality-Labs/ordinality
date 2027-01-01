@@ -17,6 +17,7 @@ from site_audit_fixture_specs import (
     _glob_matches,
     _parse_manual_clap_args_flags,
     audit_fixture_fields_and_refusal_codes,
+    audit_warranted_proof_semantics,
     audit_workflow_proof_fixtures,
 )
 
@@ -706,6 +707,7 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
             repo_root, site_js_path, fixtures, _extract_rust_brace_block
         )
     )
+    errors.extend(audit_warranted_proof_semantics(site_dir, fixtures, try_parser.buttons))
 
     # 12. Validate /how-it-works/ CLI-generated proof fixtures and pending JSON gating.
     errors.extend(
