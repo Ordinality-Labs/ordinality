@@ -379,7 +379,7 @@
   },
   "schema_version": 1,
   "shard_overhead_secs": {
-    "1": 3.0
+    "1": 1.0
   },
   "test_weights_secs": {
     "pqvcs-bench::chunking::tests::fs_batch_matches_manifests_dedup_and_cleans_up_scratch": 0.494,

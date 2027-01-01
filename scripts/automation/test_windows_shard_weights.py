@@ -134,7 +134,7 @@ class WindowsShardWeightsManifestTest(unittest.TestCase):
         overhead = data["shard_overhead_secs"]
         self.assertIn("1", overhead)
         self.assertGreater(overhead["1"], 0.0)
-        self.assertEqual(_load_update_module().DEFAULT_LINUX_SHARD_OVERHEAD_SECS, {"1": 3.0})
+        self.assertEqual(_load_update_module().DEFAULT_LINUX_SHARD_OVERHEAD_SECS, {"1": 1.0})
         self.assertGreater(len(data["module_weights_secs"]), 50)
         self.assertGreater(len(data["test_weights_secs"]), 100)
         for prefix in ("pqvcs-cli-git::", "pqvcs-kernel-store::", "pqvcs-server-sim::"):
@@ -527,7 +527,7 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         manifest = json.loads(out_path.read_text(encoding="utf-8"))
         self.assertEqual(manifest["schema_version"], 1)
         self.assertEqual(manifest["default_weight_secs"], 0.05)
-        self.assertEqual(manifest["shard_overhead_secs"], {"1": 3.0})
+        self.assertEqual(manifest["shard_overhead_secs"], {"1": 1.0})
         self.assertNotIn("m7_probe_overhead_secs", manifest)
         self.assertEqual(
             manifest["test_weights_secs"][
