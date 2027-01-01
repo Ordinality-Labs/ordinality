@@ -1,0 +1,396 @@
+{
+  "composite": {
+    "valid": {
+      "schema": "ordinality.cli.v1",
+      "command": "proof verify",
+      "ok": true,
+      "data": {
+        "contract": "pqvcs/read-only-verifier-contract/v1",
+        "accepted": true,
+        "status": "accepted",
+        "code": "OK",
+        "proof_digest": "sha384:a1b2c3d40002000000000000000000000000000000000000000000000000000000000000000000000000000000000002",
+        "capsule_digest": "sha384:a1b2c3d40004000000000000000000000000000000000000000000000000000000000000000000000000000000000004",
+        "evidence": {
+          "repository": {
+            "status": "verified"
+          },
+          "proposal": {
+            "status": "verified"
+          },
+          "policy": {
+            "status": "verified"
+          },
+          "warrant": {
+            "status": "verified"
+          },
+          "authorization": {
+            "status": "verified"
+          },
+          "integration": {
+            "status": "verified"
+          },
+          "durability": {
+            "status": "verified"
+          },
+          "publication": {
+            "status": "verified"
+          }
+        },
+        "verifier_status": {
+          "integrity": "verified",
+          "authorization": "verified",
+          "witness_quorum": "not_required"
+        },
+        "missing_dependencies": [],
+        "resource_budget": {
+          "max_bytes": 268435456,
+          "max_framed_items": 65536,
+          "max_paths": 4096,
+          "max_objects": 4096,
+          "max_path_bytes": 4096,
+          "max_path_segment_bytes": 255,
+          "max_nesting": 32,
+          "max_proof_path_nodes": 64,
+          "max_proof_work": 65536
+        },
+        "evaluation_time": 1768478400000,
+        "input": {
+          "format": "pqvcs/change-proof/v1",
+          "canonical": true,
+          "digest_basis": "pqvcs/change-proof/envelope-transport-digest/v1"
+        }
+      }
+    },
+    "tamper": {
+      "schema": "ordinality.cli.v1",
+      "command": "proof verify",
+      "ok": false,
+      "error": {
+        "kind": "proof_refused",
+        "message": "proof refused: ERR_PCC_DIGEST_MISMATCH at header.transportDigest",
+        "contract": "pqvcs/read-only-verifier-contract/v1",
+        "accepted": false,
+        "status": "refused",
+        "code": "ERR_PCC_DIGEST_MISMATCH",
+        "field": "header.transportDigest",
+        "path": null,
+        "next_action": "supply-matching-bytes",
+        "evidence": {
+          "repository": {
+            "status": "not_checked"
+          },
+          "proposal": {
+            "status": "not_checked"
+          },
+          "policy": {
+            "status": "not_checked"
+          },
+          "warrant": {
+            "status": "not_checked"
+          },
+          "authorization": {
+            "status": "not_checked"
+          },
+          "integration": {
+            "status": "not_checked"
+          },
+          "durability": {
+            "status": "not_checked"
+          },
+          "publication": {
+            "status": "not_checked"
+          }
+        },
+        "missing_dependencies": [],
+        "resource_budget": {
+          "max_bytes": 268435456,
+          "max_framed_items": 65536,
+          "max_paths": 4096,
+          "max_objects": 4096,
+          "max_path_bytes": 4096,
+          "max_path_segment_bytes": 255,
+          "max_nesting": 32,
+          "max_proof_path_nodes": 64,
+          "max_proof_work": 65536
+        },
+        "evaluation_time": 1768478400000,
+        "input": {
+          "format": "pqvcs/change-proof/v1",
+          "canonical": true,
+          "digest_basis": "pqvcs/change-proof/envelope-transport-digest/v1"
+        },
+        "offset": 28068,
+        "cause": {
+          "category": "wire",
+          "code": "ERR_PCC_DIGEST_MISMATCH",
+          "field": "header.transportDigest",
+          "offset": 28068
+        }
+      }
+    },
+    "scope": {
+      "schema": "ordinality.cli.v1",
+      "command": "proof verify",
+      "ok": false,
+      "error": {
+        "kind": "proof_refused",
+        "message": "proof refused: ERR_ACW_SCOPE at warrant.paths (path: toolbar/Export.tsx)",
+        "contract": "pqvcs/read-only-verifier-contract/v1",
+        "accepted": false,
+        "status": "refused",
+        "code": "ERR_ACW_SCOPE",
+        "field": "warrant.paths",
+        "path": "toolbar/Export.tsx",
+        "rule": "canonical-path-coverage",
+        "expected_scope": [
+          "charts/Sales.tsx"
+        ],
+        "next_action": "narrow-change-or-reissue",
+        "evidence": {
+          "repository": {
+            "status": "verified"
+          },
+          "proposal": {
+            "status": "verified"
+          },
+          "policy": {
+            "status": "verified"
+          },
+          "warrant": {
+            "status": "refused"
+          },
+          "authorization": {
+            "status": "not_checked"
+          },
+          "integration": {
+            "status": "not_checked"
+          },
+          "durability": {
+            "status": "not_checked"
+          },
+          "publication": {
+            "status": "not_checked"
+          }
+        },
+        "missing_dependencies": [],
+        "resource_budget": {
+          "max_bytes": 268435456,
+          "max_framed_items": 65536,
+          "max_paths": 4096,
+          "max_objects": 4096,
+          "max_path_bytes": 4096,
+          "max_path_segment_bytes": 255,
+          "max_nesting": 32,
+          "max_proof_path_nodes": 64,
+          "max_proof_work": 65536
+        },
+        "evaluation_time": 1768478400000,
+        "input": {
+          "format": "pqvcs/change-proof/v1",
+          "canonical": true,
+          "digest_basis": "pqvcs/change-proof/envelope-transport-digest/v1"
+        },
+        "offset": null,
+        "cause": null
+      }
+    }
+  },
+  "strict": {
+    "valid": {
+      "schema": "ordinality.cli.v1",
+      "command": "proof verify",
+      "ok": true,
+      "data": {
+        "contract": "pqvcs/read-only-verifier-contract/v1",
+        "accepted": true,
+        "status": "accepted",
+        "code": "OK",
+        "proof_digest": "sha384:a1b2c3d40006000000000000000000000000000000000000000000000000000000000000000000000000000000000006",
+        "capsule_digest": "sha384:a1b2c3d40008000000000000000000000000000000000000000000000000000000000000000000000000000000000008",
+        "evidence": {
+          "repository": {
+            "status": "verified"
+          },
+          "proposal": {
+            "status": "verified"
+          },
+          "policy": {
+            "status": "verified"
+          },
+          "warrant": {
+            "status": "verified"
+          },
+          "authorization": {
+            "status": "verified"
+          },
+          "integration": {
+            "status": "verified"
+          },
+          "durability": {
+            "status": "verified"
+          },
+          "publication": {
+            "status": "verified"
+          }
+        },
+        "verifier_status": {
+          "integrity": "verified",
+          "authorization": "verified",
+          "witness_quorum": "not_required"
+        },
+        "missing_dependencies": [],
+        "resource_budget": {
+          "max_bytes": 268435456,
+          "max_framed_items": 65536,
+          "max_paths": 4096,
+          "max_objects": 4096,
+          "max_path_bytes": 4096,
+          "max_path_segment_bytes": 255,
+          "max_nesting": 32,
+          "max_proof_path_nodes": 64,
+          "max_proof_work": 65536
+        },
+        "evaluation_time": 1768478400000,
+        "input": {
+          "format": "pqvcs/change-proof/v1",
+          "canonical": true,
+          "digest_basis": "pqvcs/change-proof/envelope-transport-digest/v1"
+        }
+      }
+    },
+    "tamper": {
+      "schema": "ordinality.cli.v1",
+      "command": "proof verify",
+      "ok": false,
+      "error": {
+        "kind": "proof_refused",
+        "message": "proof refused: ERR_PCC_DIGEST_MISMATCH at header.transportDigest",
+        "contract": "pqvcs/read-only-verifier-contract/v1",
+        "accepted": false,
+        "status": "refused",
+        "code": "ERR_PCC_DIGEST_MISMATCH",
+        "field": "header.transportDigest",
+        "path": null,
+        "next_action": "supply-matching-bytes",
+        "evidence": {
+          "repository": {
+            "status": "not_checked"
+          },
+          "proposal": {
+            "status": "not_checked"
+          },
+          "policy": {
+            "status": "not_checked"
+          },
+          "warrant": {
+            "status": "not_checked"
+          },
+          "authorization": {
+            "status": "not_checked"
+          },
+          "integration": {
+            "status": "not_checked"
+          },
+          "durability": {
+            "status": "not_checked"
+          },
+          "publication": {
+            "status": "not_checked"
+          }
+        },
+        "missing_dependencies": [],
+        "resource_budget": {
+          "max_bytes": 268435456,
+          "max_framed_items": 65536,
+          "max_paths": 4096,
+          "max_objects": 4096,
+          "max_path_bytes": 4096,
+          "max_path_segment_bytes": 255,
+          "max_nesting": 32,
+          "max_proof_path_nodes": 64,
+          "max_proof_work": 65536
+        },
+        "evaluation_time": 1768478400000,
+        "input": {
+          "format": "pqvcs/change-proof/v1",
+          "canonical": true,
+          "digest_basis": "pqvcs/change-proof/envelope-transport-digest/v1"
+        },
+        "offset": 27389,
+        "cause": {
+          "category": "wire",
+          "code": "ERR_PCC_DIGEST_MISMATCH",
+          "field": "header.transportDigest",
+          "offset": 27389
+        }
+      }
+    },
+    "scope": {
+      "schema": "ordinality.cli.v1",
+      "command": "proof verify",
+      "ok": false,
+      "error": {
+        "kind": "proof_refused",
+        "message": "proof refused: ERR_ACW_SCOPE at warrant.paths (path: toolbar/Export.tsx)",
+        "contract": "pqvcs/read-only-verifier-contract/v1",
+        "accepted": false,
+        "status": "refused",
+        "code": "ERR_ACW_SCOPE",
+        "field": "warrant.paths",
+        "path": "toolbar/Export.tsx",
+        "rule": "canonical-path-coverage",
+        "expected_scope": [
+          "charts/Sales.tsx"
+        ],
+        "next_action": "narrow-change-or-reissue",
+        "evidence": {
+          "repository": {
+            "status": "verified"
+          },
+          "proposal": {
+            "status": "verified"
+          },
+          "policy": {
+            "status": "verified"
+          },
+          "warrant": {
+            "status": "refused"
+          },
+          "authorization": {
+            "status": "not_checked"
+          },
+          "integration": {
+            "status": "not_checked"
+          },
+          "durability": {
+            "status": "not_checked"
+          },
+          "publication": {
+            "status": "not_checked"
+          }
+        },
+        "missing_dependencies": [],
+        "resource_budget": {
+          "max_bytes": 268435456,
+          "max_framed_items": 65536,
+          "max_paths": 4096,
+          "max_objects": 4096,
+          "max_path_bytes": 4096,
+          "max_path_segment_bytes": 255,
+          "max_nesting": 32,
+          "max_proof_path_nodes": 64,
+          "max_proof_work": 65536
+        },
+        "evaluation_time": 1768478400000,
+        "input": {
+          "format": "pqvcs/change-proof/v1",
+          "canonical": true,
+          "digest_basis": "pqvcs/change-proof/envelope-transport-digest/v1"
+        },
+        "offset": null,
+        "cause": null
+      }
+    }
+  }
+}
