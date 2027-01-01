@@ -475,7 +475,7 @@ fn effective_config_and_cache_round_trip_branch_tracking_and_fetch_refspecs() {
         config: cfg.clone(),
     };
     let rendered = render_cache(&cache);
-    assert!(rendered.starts_with("format = 11\n"));
+    assert!(rendered.starts_with("format = 12\n"));
     let round_tripped = parse_cache(rendered.as_bytes()).expect("parse rendered cache");
     assert_eq!(round_tripped.config.branch_remotes, cfg.branch_remotes);
     assert_eq!(round_tripped.config.branch_merges, cfg.branch_merges);
