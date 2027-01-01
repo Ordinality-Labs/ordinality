@@ -1232,7 +1232,7 @@ Emits an advisory-only, digest-bound repair package for one conflicted candidate
 - When `--from-rehearsal <path>` is given, parses the saved `ord rehearse plan --json` (or `pairs --json`) output and re-verifies every pinned base head, base tree, and candidate head against the local repository before emitting; mismatched or stale inputs are refused.
 - `--check <cmd>` (repeatable) records caller-provided verification commands verbatim; no checks are invented or executed.
 - `--output <path>` writes the package to a file instead of stdout.
-- `--resolution-bundle <path>` reads matching local entries from `.ord/resolution-cache/` for the package's conflicted paths without mutating the repository, writes a companion `pqvcs/resolution-cache-bundle/v1` file to `<path>`, and records its SHA-384 digest as the optional `digests.resolution_bundle_sha384` field in `pqvcs/repair-package/v1`.
+- `--resolution-bundle <path>` reads matching local entries from `.ord/resolution-cache/` for the package's conflicted paths without mutating the repository, writes a companion `pqvcs/resolution-cache-bundle/v1` file to `<path>` (see the [Resolution Cache Bundle Wire Format](../format-spec/resolution-cache-bundle.md)), and records the raw file SHA-384 (`file_sha384`, over the exact serialized bundle bytes including `digest` and trailing `\n`) as the optional `digests.resolution_bundle_sha384` field in `pqvcs/repair-package/v1` (distinct from the domain-separated canonical payload `digest` reported by `ord resolve --cache-export --json`).
 - With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse package"`) whose `data.schema` is `pqvcs/repair-package/v1`.
 
 ### `ord rehearse pr` (deprecated)
