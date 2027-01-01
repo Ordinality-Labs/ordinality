@@ -335,7 +335,7 @@ impl StreamingPackWriter {
 
         let header_len_u64 = u64::try_from(HEADER_LEN).unwrap_or(16);
         let entries_len = self.emitter.offset.saturating_sub(header_len_u64);
-        let header_crc = crc32c::crc32c(&final_header);
+        let header_crc = pqvcs_kernel::crc32c(&final_header);
         let pack_crc = combine_crc_u64(header_crc, self.emitter.pack_crc, entries_len);
         let trailer = pack_crc.to_be_bytes();
 

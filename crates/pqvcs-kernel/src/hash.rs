@@ -261,3 +261,45 @@ impl fmt::Display for ObjectId {
         write!(f, "{}:{}", self.alg.name(), hex::encode(&self.digest))
     }
 }
+
+/// Incremental SHA-256 hasher backed by `aws_lc_rs::digest::SHA256`.
+pub struct Sha256Hasher {
+    ctx: digest::Context,
+}
+
+impl fmt::Debug for Sha256Hasher {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Sha256Hasher").finish_non_exhaustive()
+    }
+}
+
+impl Default for Sha256Hasher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Sha256Hasher {
+    /// Starts a new SHA-256 digest computation.
+    pub fn new() -> Self {
+        Self {
+            ctx: digest::Context::new(&digest::SHA256),
+        }
+    }
+
+    /// Feeds `data` into the running SHA-256 state.
+    pub fn update(&mut self, data: &[u8]) {
+        self.ctx.update(data);
+    }
+
+    /// Finalizes and returns the 32-byte SHA-256 digest.
+    pub fn finish(self) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        let finished = self.ctx.finish();
+        let bytes = finished.as_ref();
+        if let Some(src) = bytes.get(..32) {
+            out.copy_from_slice(src);
+        }
+        out
+    }
+}

@@ -520,7 +520,7 @@ pub fn hides_a_frame(tail: &[u8], body_prefix: &[u8]) -> bool {
                 prefix_crcs = Some(table);
                 ok
             } else {
-                crc32c::crc32c(body) == expected_crc
+                crate::crc32c(body) == expected_crc
             }
         };
         if matched {
@@ -752,7 +752,7 @@ pub fn open<T>(
 
 pub(crate) use super::frames_resume::{
     open_from, open_parallel, open_verified, open_verified_chunked, open_verified_raw, read_from,
-    read_from_boundary, read_from_open_file, read_verified, refresh_from,
+    read_from_boundary, read_from_open_file, read_parallel, read_verified, refresh_from,
 };
 
 /// Opens the existing frame file at `path` for reading only and reads every
@@ -819,7 +819,7 @@ fn validate_frame_bytes(frame: &[u8], index: u64, len: u32) -> Result<&[u8], Ker
     if u32::from_be_bytes(*prefix) != len || body.len() != expected_len {
         return Err(KernelError::Corrupt { index });
     }
-    if crc32c::crc32c(body) != u32::from_be_bytes(*crc) {
+    if crate::crc32c(body) != u32::from_be_bytes(*crc) {
         return Err(KernelError::Corrupt { index });
     }
     Ok(body)
@@ -886,7 +886,7 @@ pub fn encode_frame(body: &[u8]) -> Result<(Vec<u8>, u32), KernelError> {
     let mut frame = Vec::with_capacity(body.len().saturating_add(8));
     frame.extend_from_slice(&len.to_be_bytes());
     frame.extend_from_slice(body);
-    frame.extend_from_slice(&crc32c::crc32c(body).to_be_bytes());
+    frame.extend_from_slice(&crate::crc32c(body).to_be_bytes());
     Ok((frame, len))
 }
 
