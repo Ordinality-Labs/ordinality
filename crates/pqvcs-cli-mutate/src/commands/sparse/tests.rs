@@ -21,9 +21,8 @@ use crate::term::Presentation;
 use crate::wc::state::WcState;
 
 use super::{
-    current_wc_tree, dir_may_match_cone_dirs, git_sparse, hydrate_in_cone_promisor_entries,
-    path_matches_cone_dirs, SparseAddArgs, SparseCommand, SparseDisableArgs, SparseInitArgs,
-    SparseListArgs, SparseSetArgs,
+    current_wc_tree, git_sparse, hydrate_in_cone_promisor_entries, tree_rel_path, SparseAddArgs,
+    SparseCommand, SparseDisableArgs, SparseInitArgs, SparseListArgs, SparseSetArgs,
 };
 
 static NEXT_TEST_DIR_ID: AtomicU64 = AtomicU64::new(0);
@@ -328,35 +327,24 @@ fn assert_hydrated_in_store_and_wc(repo: &Repo, rel_path: &str, content: &[u8]) 
 }
 
 #[test]
-fn dir_may_match_cone_dirs_includes_ancestors_targets_and_descendants_only() {
-    let dirs = vec!["packages/app".to_owned(), "/libs/core/".to_owned()];
-
-    // Ancestors of a cone target must be traversed.
-    assert!(dir_may_match_cone_dirs(b"packages", &dirs));
-    assert!(dir_may_match_cone_dirs(b"libs", &dirs));
-
-    // Exact cone targets and their descendants must be traversed.
-    assert!(dir_may_match_cone_dirs(b"packages/app", &dirs));
-    assert!(dir_may_match_cone_dirs(b"packages/app/src", &dirs));
-    assert!(dir_may_match_cone_dirs(b"libs/core", &dirs));
-    assert!(dir_may_match_cone_dirs(b"libs/core/util", &dirs));
-
-    // Out-of-cone siblings and prefix-colliding names must be pruned.
-    assert!(!dir_may_match_cone_dirs(b"packages/other", &dirs));
-    assert!(!dir_may_match_cone_dirs(b"packages/app2", &dirs));
-    assert!(!dir_may_match_cone_dirs(b"package", &dirs));
-    assert!(!dir_may_match_cone_dirs(b"docs", &dirs));
-
-    // Root-only cone matches root files without descending into subdirectories.
-    assert!(!dir_may_match_cone_dirs(b"packages", &[]));
-    assert!(path_matches_cone_dirs(b"README.md", &[], true));
-    assert!(!path_matches_cone_dirs(b"packages/a.rs", &[], true));
-
-    // Empty/root cone directory matches everything.
-    assert!(dir_may_match_cone_dirs(
-        b"anything/here",
-        &[String::from("/")]
+fn tree_rel_path_converts_utf8_paths() {
+    let expected = PathBuf::from(format!(
+        "a{}b{}file.txt",
+        std::path::MAIN_SEPARATOR,
+        std::path::MAIN_SEPARATOR
     ));
+    assert_eq!(tree_rel_path(b"a/b/file.txt"), Some(expected));
+}
+
+#[cfg(unix)]
+#[test]
+fn tree_rel_path_preserves_exact_non_utf8_bytes_on_unix() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let raw = b"dir/bad-\xff-name.txt";
+    let path = tree_rel_path(raw);
+    assert_eq!(path, Some(PathBuf::from(OsStr::from_bytes(raw))));
 }
 
 #[test]
