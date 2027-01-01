@@ -18,10 +18,16 @@ use paths::{discovery_path_from_bytes, hooks_path_from_bytes, prefixed_os};
 #[doc(hidden)]
 pub use version_cache::clear_process_caches;
 #[doc(hidden)]
+pub use version_cache::selected_executable;
+#[doc(hidden)]
 pub use version_cache::user_version_cache_path;
 use version_cache::{
     cache_process_version, cache_selected_executable_for_key, cached_process_git,
-    cached_process_version, cached_selected_executable, ExecutableEnvKey,
+    cached_process_version, select_executable_for_key_without_user_cache, ExecutableEnvKey,
+};
+pub(crate) use version_cache::{
+    cache_selected_executable, selected_executable_with_source,
+    store_verified_executable_best_effort,
 };
 
 /// The oldest Git version the bridge supports.
@@ -139,10 +145,11 @@ impl Git {
         if let Some((exe, version)) = version_cache::lookup_verbatim(&env_key)
             && let Some(git) = Self::from_cached_version(root.clone(), exe.clone(), version)
         {
-            cache_selected_executable_for_key(env_key, exe);
+            cache_selected_executable_for_key(env_key, exe, true);
             return Ok(git);
         }
-        let exe = selected_executable_for_key(&env_key).ok_or(Unavailable("git not found"))?;
+        let exe = select_executable_for_key_without_user_cache(&env_key)
+            .ok_or(Unavailable("git not found"))?;
         let mut from_user_resolved = false;
         let cached_version = cached_process_version(&exe)
             .or_else(|| {
@@ -649,30 +656,6 @@ impl Git {
         scrub_environment(&mut command);
         command
     }
-}
-
-/// Seeds the in-process selected-executable cache for the current environment
-/// selection key when warm `config-cache` validation confirms `exe`.
-pub(crate) fn cache_selected_executable(exe: PathBuf) {
-    cache_selected_executable_for_key(ExecutableEnvKey::current(), exe);
-}
-
-/// The Git executable the next lookup would use, resolved like [`Git::find`]
-/// resolves it, without starting the executable. Positive results are cached
-/// per environment selection key for this process.
-#[doc(hidden)]
-pub fn selected_executable() -> Option<PathBuf> {
-    let key = ExecutableEnvKey::current();
-    selected_executable_for_key(&key)
-}
-
-fn selected_executable_for_key(key: &ExecutableEnvKey) -> Option<PathBuf> {
-    if let Some(cached) = cached_selected_executable(key) {
-        return Some(cached);
-    }
-    let resolved = select_executable().map(|path| resolved_path(&path))?;
-    cache_selected_executable_for_key(key.clone(), resolved.clone());
-    Some(resolved)
 }
 
 /// Parses the first three dot-separated numbers after `git version `.
