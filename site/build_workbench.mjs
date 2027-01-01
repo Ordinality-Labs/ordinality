@@ -37,6 +37,7 @@ export const workbenchCoreJsFiles = [
   'fixtures.js',
   'repo-fixtures.js',
   'shell-bus.js',
+  'workbench-mobile-chrome.js',
   'app.js'
 ];
 
@@ -328,8 +329,14 @@ export function packageWorkbenchIndex({
   if (!headerMatch) {
     throw new Error('Missing expected workbench header in docs/prototypes/index.html');
   }
+  const mobileContextSlot =
+    '<div class="header-row-1-left wb-topbar-group workbench-mobile-context" id="workbench-mobile-context" data-purpose="workbench-mobile-context">' +
+    '<span class="workbench-context-view" id="workbench-context-view">Working Copy</span>' +
+    '<span class="workbench-context-sep" aria-hidden="true">/</span>' +
+    '<span class="workbench-context-repo" id="workbench-context-repo">app-repo@main</span>' +
+    '</div>\n        ';
   const subbarInner = headerMatch[1]
-    .replace(/<div class="header-row-1-left wb-topbar-group">[\s\S]*?<\/div>\s*/, '')
+    .replace(/<div class="header-row-1-left wb-topbar-group">[\s\S]*?<\/div>\s*/, mobileContextSlot)
     .replace(/\s*<a href="HowItWorks\.html">[^<]*<\/a>/g, '')
     .replace(/\s*<a href="TryIt\.html">[^<]*<\/a>/g, '');
 

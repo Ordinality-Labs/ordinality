@@ -366,8 +366,8 @@ body {
     border-right: none;
   }
 
-  /* Wrapping top bars with static positioning at narrow widths */
-  html, html.has-sticky-header {
+  /* Wrapping top bars with static positioning at narrow widths (preserve scroll-padding when site masthead is sticky) */
+  html:not(:has(header.masthead.sticky)), html.has-sticky-header:not(:has(header.masthead.sticky)) {
     scroll-padding-top: 0;
   }
 
