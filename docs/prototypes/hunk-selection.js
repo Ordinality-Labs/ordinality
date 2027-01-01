@@ -518,7 +518,10 @@
     doctorToggleBtn.addEventListener('click', function onLazyDoctorClick() {
       if (global.OrdRepoDoctor) return;
       doctorToggleBtn.removeEventListener('click', onLazyDoctorClick);
-      var tasks = [global.OrdWorkbenchLoader.loadChunk('workbench-controls-cmds')];
+      var tasks = [
+        global.OrdWorkbenchLoader.loadChunk('command-router'),
+        global.OrdWorkbenchLoader.loadChunk('workbench-controls-cmds')
+      ];
       if (typeof global.OrdWorkbenchLoader.loadStyle === 'function') tasks.push(global.OrdWorkbenchLoader.loadStyle('pr-workbench'));
       Promise.all(tasks).then(function () {
         if (global.OrdRepoDoctor && typeof global.OrdRepoDoctor.open === 'function') global.OrdRepoDoctor.open();
