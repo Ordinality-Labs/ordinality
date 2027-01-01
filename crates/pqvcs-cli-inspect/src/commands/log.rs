@@ -582,7 +582,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
         let want_line_range_patch = line_range_info.is_some() && !query.no_patch;
         let want_details = query.stat || query.name_status || query.patch || want_line_range_patch;
-        let mut tree_cache = TreeCache::new(self.store);
+        let mut tree_cache = TreeCache::with_local_stats(self.store, self.repo);
         let style = self.presentation.style();
         let mut details_map = follow_rename_details_map(ordered, follow_info, query, style);
         if want_details && query.format == LogFormat::Text {
