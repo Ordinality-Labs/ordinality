@@ -19,6 +19,8 @@ use pqvcs_cli_runtime::OutputBuffer;
 use pqvcs_cli_test_support::OrdHarness;
 use pqvcs_kernel::record::op_type;
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
+
 fn ok(out: std::process::Output, label: &str) -> String {
     assert_eq!(
         out.status.code(),

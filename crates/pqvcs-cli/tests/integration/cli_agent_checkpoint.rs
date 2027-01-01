@@ -220,12 +220,15 @@ fn agent_checkpoints_clean_dirty_nonlinear_rollback_dry_run_and_to_start() {
     );
 
     // 6. Non-linear rollback: rollback to step-1, then forward to step-2!
-    let rb1 = run_agent(
-        &ord,
-        ["agent", "rollback", "step-1", "--yes"],
-        &run_hex,
-        &key_text,
-    );
+    let rollback = |step| {
+        run_agent(
+            &ord,
+            ["agent", "rollback", step, "--yes"],
+            &run_hex,
+            &key_text,
+        )
+    };
+    let rb1 = rollback("step-1");
     assert_eq!(
         rb1.status.code(),
         Some(0),
@@ -241,12 +244,7 @@ fn agent_checkpoints_clean_dirty_nonlinear_rollback_dry_run_and_to_start() {
         b"added-in-step-one\n"
     );
 
-    let rb2 = run_agent(
-        &ord,
-        ["agent", "rollback", "step-2", "--yes"],
-        &run_hex,
-        &key_text,
-    );
+    let rb2 = rollback("step-2");
     assert_eq!(
         rb2.status.code(),
         Some(0),
@@ -276,12 +274,7 @@ fn agent_checkpoints_clean_dirty_nonlinear_rollback_dry_run_and_to_start() {
     assert_eq!(saved_revision_count(&ord), saved_before);
 
     // Move back to step-2 as the agent so the run has a non-empty net diff for `ord undo --run`.
-    let rb_back = run_agent(
-        &ord,
-        ["agent", "rollback", "step-2", "--yes"],
-        &run_hex,
-        &key_text,
-    );
+    let rb_back = rollback("step-2");
     assert_eq!(rb_back.status.code(), Some(0));
     assert_eq!(
         fs::read(ord.work().join("app.txt")).unwrap(),
