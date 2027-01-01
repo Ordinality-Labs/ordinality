@@ -16,7 +16,7 @@ if [[ -n "$ci_build" ]]; then
         mkdir -p "$(dirname "$active_units_file")"; tee_wrapper="$PWD/scripts/cargo-tee-active-units.sh"; real_cargo="${ORD_REAL_CARGO:-${CARGO:-}}"; [[ -z "$real_cargo" || "$real_cargo" == "$tee_wrapper" ]] && real_cargo="$(command -v cargo)"
         step "cargo nextest archive" env CARGO="$tee_wrapper" ORD_REAL_CARGO="$real_cargo" ORD_ACTIVE_UNITS_FILE="$active_units_file" cargo-nextest nextest archive --archive-file "$archive_file" --zstd-level "$nextest_zstd_level" --locked "${ci_archive_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}
     else step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level "$nextest_zstd_level" --locked "${ci_archive_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}; fi
-    if [[ "${ci_archive_pkg_args[0]}" == "--workspace" || ",${ci_packages}," == *",pqvcs-cli,"* ]]; then
+    if [[ "${ci_archive_pkg_args[0]}" != "--workspace" && ",${ci_packages}," == *",pqvcs-cli,"* ]]; then
         ci_build_target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
         if [[ ! -x "${ci_build_target_dir%/}/debug/ord" ]]; then
             if [[ -n "$active_units_file" ]]; then
