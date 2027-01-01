@@ -9,6 +9,7 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
 use pqvcs_kernel::store::ObjectStore;
 
+use crate::wc::overlay::DetachedOverlay;
 use crate::wc::state::WcState;
 use crate::wc::tree::SnapshotTreeState;
 
@@ -151,6 +152,22 @@ pub fn record_scan_returning_state(
 ) -> Result<(SnapshotReport, WcState), CliError> {
     let (report, state, _) = record_scan_returning_context(repo, idx, signer, scan)?;
     Ok((report, state))
+}
+
+/// Persists a [`DetachedOverlay`] into `repo.store().batch()` and commits the
+/// accompanying [`RevisionScan`] through the batch-aware commit path,
+/// preserving Linux `syncfs(2)` durability coalescing, `WcState` delta
+/// persistence, `TreeStatsIndex` updates, and retained [`SnapshotTreeState`].
+pub fn record_detached_scan_returning_context(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    overlay: &DetachedOverlay,
+    scan: RevisionScan,
+) -> Result<(SnapshotReport, WcState, Option<SnapshotTreeState>), CliError> {
+    let batch = repo.store().batch();
+    overlay.persist_into(&batch)?;
+    super::commit::record_scan_returning_context_with_batch(repo, idx, signer, scan, Some(batch))
 }
 
 fn record_scan_returning_context(

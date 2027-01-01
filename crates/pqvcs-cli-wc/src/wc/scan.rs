@@ -28,10 +28,9 @@ use crate::wc::tree::{join, SnapshotTreeState, TreeCache};
 use pqvcs_cli_core::error::CliError;
 #[cfg(test)]
 use pqvcs_cli_core::ops::record;
-use pqvcs_cli_core::ops::OpIndex;
-use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::tree::TreeAttrSummary;
 use pqvcs_cli_core::wc::GitWcRules;
+use pqvcs_cli_core::{ops::OpIndex, repo::Repo};
 
 mod api;
 mod commit;
@@ -42,13 +41,14 @@ mod old_tree;
 mod replay;
 mod verify;
 pub use api::{
-    record_scan, record_scan_returning_state, scan_revision, scan_revision_with_rules,
-    scan_revision_with_store, scan_revision_with_store_against_tree,
-    scan_revision_with_store_and_rules, scan_revision_with_store_and_rules_options,
-    scan_revision_with_store_at, scan_revision_with_store_for_status,
-    scan_revision_with_store_from_view, scan_revision_with_store_scoped,
-    scan_revision_with_store_scoped_from_view, snapshot, snapshot_preserving_conflicts,
-    snapshot_with, snapshot_with_rules, snapshot_with_rules_and_options,
+    record_detached_scan_returning_context, record_scan, record_scan_returning_state,
+    scan_revision, scan_revision_with_rules, scan_revision_with_store,
+    scan_revision_with_store_against_tree, scan_revision_with_store_and_rules,
+    scan_revision_with_store_and_rules_options, scan_revision_with_store_at,
+    scan_revision_with_store_for_status, scan_revision_with_store_from_view,
+    scan_revision_with_store_scoped, scan_revision_with_store_scoped_from_view, snapshot,
+    snapshot_preserving_conflicts, snapshot_with, snapshot_with_rules,
+    snapshot_with_rules_and_options,
 };
 use helpers::{build_watch_seen, build_watch_seen_from_state, list_dir, resolve_scan_view};
 #[cfg(any(test, debug_assertions))]
