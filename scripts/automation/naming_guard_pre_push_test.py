@@ -9,16 +9,22 @@ import sys
 try:
     from scripts.automation.githooks_test_support import (
         ROOT,
+        commit_files,
+        fast_import_branches,
         git,
         posix_arg_log_stub,
+        read_ref_sha,
         write_executable,
         write_text,
     )
 except ModuleNotFoundError:
     from githooks_test_support import (
         ROOT,
+        commit_files,
+        fast_import_branches,
         git,
         posix_arg_log_stub,
+        read_ref_sha,
         write_executable,
         write_text,
     )
@@ -54,11 +60,8 @@ class PrePushNamingGuardHookMixin:
             HOOK_TEST_NAMING_ARGS_LOG=args_log,
         )
 
-        def commit(rel: str, content: str, msg: str) -> str:
-            write_text(self.repo / rel, content)
-            git(self.repo, "add", rel)
-            git(self.repo, "commit", "-m", msg)
-            return git(self.repo, "rev-parse", "HEAD")
+        def commit(rel: str, content: str, msg: str, *, all_tracked: bool = False) -> str:
+            return commit_files(self.repo, {rel: content}, msg, all_tracked=all_tracked)
 
         def run_and_pop_args(stdin_text: str, hook_env: dict[str, str] = env) -> list[str]:
             res = self._run_pre_push(hook_env, stdin_text)
@@ -68,11 +71,11 @@ class PrePushNamingGuardHookMixin:
             return lines
 
         stub = posix_arg_log_stub("HOOK_TEST_NAMING_ARGS_LOG")
-        base_sha = commit("scripts/naming-guard.py", stub, "install arg stub")
+        base_sha = commit("scripts/naming-guard.py", stub, "install arg stub", all_tracked=True)
         doc_sha = commit("docs/doc-only.md", "clean docs\n", "docs update")
-        git(self.repo, "checkout", "-b", "side-docs", base_sha)
-        side_sha = commit("docs/side-doc.md", "clean side\n", "side docs")
-        git(self.repo, "checkout", "main")
+        side_sha = fast_import_branches(
+            self.repo, [("side-docs", base_sha, {"docs/side-doc.md": "clean side\n"}, "side docs")]
+        )["side-docs"]
 
         # Docs-only and multi-ref pushes pass repeatable --rev-range args.
         self.assertEqual(
@@ -113,7 +116,7 @@ class PrePushNamingGuardHookMixin:
             run_and_pop_args(f"refs/heads/main {base_edit} refs/heads/main {doc_sha}\n"),
             [f'["--strict-baseline", "--rev-range", "{doc_sha}..{base_edit}"]'],
         )
-        script_edit = commit("scripts/naming-guard.py", stub + "# touch\n", "script")
+        script_edit = commit("scripts/naming-guard.py", stub + "# touch\n", "script", all_tracked=True)
         self.assertEqual(
             run_and_pop_args(f"refs/heads/main {script_edit} refs/heads/main {base_edit}\n"),
             [f'["--strict-baseline", "--rev-range", "{base_edit}..{script_edit}"]'],
@@ -127,7 +130,7 @@ class PrePushNamingGuardHookMixin:
         write_text(self.repo / "docs" / "preexisting.md", f"preexisting: {LEGACY_WORD}\n")
         git(self.repo, "add", "scripts/guard_git.py", "scripts/naming-guard.py", "scripts/naming_guard.py", "docs/preexisting.md")
         git(self.repo, "commit", "-m", "real guard and preexisting legacy")
-        real_base = git(self.repo, "rev-parse", "HEAD")
+        real_base = read_ref_sha(self.repo)
         real_clean = commit("docs/clean-push.md", "clean .ord doc\n", "clean doc")
 
         scoped_pass = self._run_pre_push(
@@ -190,7 +193,7 @@ class PrePushNamingGuardHookMixin:
         )
         git(self.repo, "add", "scripts/naming-guard-baseline.json")
         git(self.repo, "commit", "-m", "add matching naming guard baseline")
-        baselined_sha = git(self.repo, "rev-parse", "HEAD")
+        baselined_sha = read_ref_sha(self.repo)
 
         # Removing one legacy token without ratcheting passes --staged (used by pre-commit)
         # so incremental local cleanup commits still work, but fails pre-push.
@@ -204,7 +207,7 @@ class PrePushNamingGuardHookMixin:
         self.assertIn("stale baseline entry: docs/legacy-baselined.md", staged_res.stdout)
 
         git(self.repo, "commit", "-m", "remove one legacy token without ratcheting")
-        stale_sha = git(self.repo, "rev-parse", "HEAD")
+        stale_sha = read_ref_sha(self.repo)
 
         stale_push = self._run_pre_push(env, f"refs/heads/main {stale_sha} refs/heads/main {baselined_sha}\n")
         self.assertNotEqual(stale_push.returncode, 0)
@@ -220,7 +223,7 @@ class PrePushNamingGuardHookMixin:
         )
         git(self.repo, "add", "scripts/naming-guard-baseline.json")
         git(self.repo, "commit", "-m", "ratchet naming guard baseline")
-        ratcheted_sha = git(self.repo, "rev-parse", "HEAD")
+        ratcheted_sha = read_ref_sha(self.repo)
 
         clean_push = self._run_pre_push(env, f"refs/heads/main {ratcheted_sha} refs/heads/main {baselined_sha}\n")
         self.assertEqual(clean_push.returncode, 0, clean_push.stdout + clean_push.stderr)
@@ -254,7 +257,7 @@ class PrePushNamingGuardHookMixin:
             "scripts/naming-guard-baseline.json",
         )
         git(self.repo, "commit", "-m", "install real guard on clean main")
-        base_sha = git(self.repo, "rev-parse", "HEAD")
+        base_sha = read_ref_sha(self.repo)
 
         # Non-HEAD branch modifies baseline (triggering naming_full=true) while leaving
         # an unbaselined legacy file on that branch tip.
@@ -266,7 +269,7 @@ class PrePushNamingGuardHookMixin:
         )
         git(self.repo, "add", "docs/side-legacy.md", "scripts/naming-guard-baseline.json")
         git(self.repo, "commit", "-m", "side legacy with mismatched baseline")
-        side_bad_sha = git(self.repo, "rev-parse", "HEAD")
+        side_bad_sha = read_ref_sha(self.repo)
 
         # Non-HEAD branch with matching committed baseline passes even if main's working tree is dirty.
         git(self.repo, "checkout", "-b", "side-clean", side_bad_sha)
@@ -276,7 +279,7 @@ class PrePushNamingGuardHookMixin:
         )
         git(self.repo, "add", "scripts/naming-guard-baseline.json")
         git(self.repo, "commit", "-m", "baseline side legacy")
-        side_clean_sha = git(self.repo, "rev-parse", "HEAD")
+        side_clean_sha = read_ref_sha(self.repo)
 
         git(self.repo, "checkout", "main")
         bad_push = self._run_pre_push(
