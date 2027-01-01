@@ -209,7 +209,7 @@ pub(crate) fn try_open_secondary_workspace(
     root: &Path,
     dir: &Path,
     dir_subject: &OwnerCheckSubject,
-    select_mode: &mut impl FnMut(&Path) -> LockMode,
+    select_mode: &mut impl FnMut(&Path, &Path) -> LockMode,
     lock_timeout: Option<Duration>,
     command: Option<&str>,
     oplog_check: OplogCheck,
@@ -240,7 +240,7 @@ fn open_secondary_workspace(
     ws_path: &Path,
     ws_file: File,
     ws_meta: &fs::Metadata,
-    select_mode: &mut impl FnMut(&Path) -> LockMode,
+    select_mode: &mut impl FnMut(&Path, &Path) -> LockMode,
     lock_timeout: Option<Duration>,
     command: Option<&str>,
     oplog_check: OplogCheck,
@@ -260,7 +260,7 @@ fn open_secondary_workspace(
         open_file_nofollow(&config_path, FileAccess::Read).map_err(|e| io_err(&config_path, e))?;
     check_file_owner(&config_path, &config_file, &config_meta, check_owner)?;
 
-    let mode = select_mode(dir);
+    let mode = select_mode(&primary_dir, dir);
     let lock_access = match mode {
         LockMode::Write => FileAccess::ReadWrite,
         LockMode::Read => FileAccess::Read,
@@ -305,7 +305,7 @@ impl Repo {
     ) -> Result<Self, CliError> {
         Self::open_with_options_and_oplog_check(
             cwd,
-            |_| mode,
+            |_, _| mode,
             lock_timeout,
             command,
             OplogCheck::Defer,
@@ -313,13 +313,13 @@ impl Repo {
     }
 
     /// Opens the repository nearest to `cwd` in a single discovery pass,
-    /// selecting the [`LockMode`] via `select_mode` once the shared `.ord`
-    /// directory is located (before opening or acquiring `.ord/lock`), while
-    /// deferring `.ord/oplog` ownership verification until
-    /// [`Repo::verify_oplog_owner`] is called.
+    /// selecting the [`LockMode`] via `select_mode` once the shared primary
+    /// `.ord` directory and workspace `.ord` directory are located (before
+    /// opening or acquiring `.ord/lock`), while deferring `.ord/oplog`
+    /// ownership verification until [`Repo::verify_oplog_owner`] is called.
     pub fn open_without_oplog_check_with_mode_selector(
         cwd: &Path,
-        select_mode: impl FnOnce(&Path) -> LockMode,
+        select_mode: impl FnOnce(&Path, &Path) -> LockMode,
         lock_timeout: Option<Duration>,
         command: Option<&str>,
     ) -> Result<Self, CliError> {

@@ -73,12 +73,12 @@ fn open_discovered_primary_workspace_reuses_verified_handoff_without_reprobing()
     crate::repo::owner_tests::security_handle_log::reset();
 
     let mut checked_paths: Vec<PathBuf> = Vec::new();
-    let mut selected_dir = None;
+    let mut selected_dirs = None;
     let reopened = Repo::open_discovered_with_checker(
         &discovered,
         Some(handoff),
-        |ws_dir| {
-            selected_dir = Some(ws_dir.to_path_buf());
+        |primary_dir, ws_dir| {
+            selected_dirs = Some((primary_dir.to_path_buf(), ws_dir.to_path_buf()));
             LockMode::Read
         },
         None,
@@ -113,7 +113,10 @@ fn open_discovered_primary_workspace_reuses_verified_handoff_without_reprobing()
         0,
         "Windows open with verified handoff must not open another .ord security handle"
     );
-    assert_eq!(selected_dir.as_deref(), Some(expected_dir.as_path()));
+    assert_eq!(
+        selected_dirs,
+        Some((expected_dir.clone(), expected_dir.clone()))
+    );
     assert_eq!(reopened.root(), expected_root.as_path());
     assert_eq!(reopened.dir(), expected_dir.as_path());
     assert_eq!(reopened.workspace_dir(), expected_dir.as_path());
@@ -159,12 +162,12 @@ fn open_discovered_secondary_workspace_reads_pointer_once_and_preserves_identity
     );
 
     let mut checked_paths: Vec<PathBuf> = Vec::new();
-    let mut selected_dir = None;
+    let mut selected_dirs = None;
     let reopened = Repo::open_discovered_with_checker(
         &discovered,
         Some(handoff),
-        |ws_dir| {
-            selected_dir = Some(ws_dir.to_path_buf());
+        |primary_dir, ws_dir| {
+            selected_dirs = Some((primary_dir.to_path_buf(), ws_dir.to_path_buf()));
             LockMode::Read
         },
         None,
@@ -197,7 +200,10 @@ fn open_discovered_secondary_workspace_reads_pointer_once_and_preserves_identity
         checked_paths.contains(&expected_ws_dir.join("lock")),
         "secondary open must still verify workspace .ord/lock: {checked_paths:?}"
     );
-    assert_eq!(selected_dir.as_deref(), Some(expected_ws_dir.as_path()));
+    assert_eq!(
+        selected_dirs,
+        Some((primary_dir.clone(), expected_ws_dir.clone()))
+    );
     assert_eq!(reopened.root(), expected_ws_root.as_path());
     assert_eq!(reopened.workspace_dir(), expected_ws_dir.as_path());
     assert_eq!(reopened.dir(), primary_dir.as_path());
@@ -272,7 +278,7 @@ fn open_discovered_without_handoff_falls_back_to_root_open() {
     let reopened = Repo::open_discovered_without_oplog_check_with_mode_selector(
         &unverified,
         None,
-        |_| LockMode::Read,
+        |_, _| LockMode::Read,
         None,
         None,
     )
@@ -307,7 +313,7 @@ fn open_discovered_without_handoff_rejects_symlinked_config_after_discovery() {
     let err = Repo::open_discovered_without_oplog_check_with_mode_selector(
         &discovered,
         None,
-        |_| LockMode::Read,
+        |_, _| LockMode::Read,
         None,
         None,
     )
@@ -331,7 +337,7 @@ fn open_discovered_falls_back_when_ord_dir_deleted() {
     let err = Repo::open_discovered_without_oplog_check_with_mode_selector(
         &discovered,
         Some(handoff),
-        |_| LockMode::Read,
+        |_, _| LockMode::Read,
         None,
         None,
     )

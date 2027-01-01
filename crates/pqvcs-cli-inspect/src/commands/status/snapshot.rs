@@ -23,6 +23,7 @@ use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::state::{FlatEntries, PathState, WcState};
 use crate::wc::tree::{EmptyDirs, SnapshotTreeState, TreeCache};
 use pqvcs_cli_engine::wc::scan;
+use pqvcs_cli_git::BridgeContextGitExt;
 
 pub(super) struct LazyCurrentEntries {
     effective_tree: ObjectId,
@@ -70,32 +71,74 @@ pub(super) fn load_bisect_status(repo: &Repo) -> Result<Option<BisectStatus>, Cl
         .map(BisectStatus::from_state))
 }
 
-fn has_open_agent_run(idx: &OpIndex) -> bool {
-    idx.ops()
-        .iter()
-        .any(|op| op.op_type == op_type::RUN_START && idx.run_is_open(&op.op_id))
-}
-
 fn has_checkout_marker(repo: &Repo) -> bool {
     std::fs::symlink_metadata(pqvcs_cli_wc::wc::checkout::marker_path(repo)).is_ok()
+}
+
+pub(super) fn select_status_lock_mode(
+    primary_dir: &std::path::Path,
+    workspace_dir: &std::path::Path,
+    checked_non_colocated: &mut bool,
+) -> LockMode {
+    if std::fs::symlink_metadata(workspace_dir.join("bisect-state.json")).is_ok() {
+        return LockMode::Read;
+    }
+    if pqvcs_cli_core::helpers::is_real_file(&primary_dir.join("git").join("config")) {
+        return LockMode::Write;
+    }
+    *checked_non_colocated = true;
+    if std::fs::symlink_metadata(workspace_dir.join("checkout-pending")).is_ok() {
+        return LockMode::Write;
+    }
+    LockMode::Read
+}
+
+/// Opens the repository in a single discovery pass with up-front lock mode
+/// selection, serves read-only bisect or clean non-colocated fast paths when
+/// possible, and returns `Ok(Some(repo))` holding `LockMode::Write` only when
+/// the write path is needed.
+pub(super) fn try_status_read_only_or_open_write(
+    ctx: &RunContext,
+    emit: &mut impl FnMut(&StatusReport) -> Result<(), CliError>,
+) -> Result<Option<Repo>, CliError> {
+    let mut checked_non_colocated = false;
+    let repo = ctx.open_repo_with_mode_selector(|primary_dir, workspace_dir| {
+        select_status_lock_mode(primary_dir, workspace_dir, &mut checked_non_colocated)
+    })?;
+    if repo.lock_mode() == LockMode::Write {
+        return Ok(Some(repo));
+    }
+    let bisect = load_bisect_status(&repo)?;
+    if bisect.is_some() {
+        status_read_only_with_repo(&repo, ctx, bisect, emit)?;
+        return Ok(None);
+    }
+    if try_read_only_fast_path(&repo, ctx, checked_non_colocated, emit)? {
+        return Ok(None);
+    }
+    drop(repo);
+    ctx.open_repo(LockMode::Write).map(Some)
 }
 
 pub(super) fn try_read_only_fast_path(
     repo: &Repo,
     ctx: &RunContext,
+    known_not_colocated: bool,
     emit: &mut impl FnMut(&StatusReport) -> Result<(), CliError>,
 ) -> Result<bool, CliError> {
     let (idx, read_report) = OpIndex::open_read_only(repo)?;
     if read_report.unrecovered_tail_bytes != 0
         || idx.has_uncheckpointed_ops()
-        || has_open_agent_run(&idx)
+        || idx.has_open_agent_runs()
         || has_checkout_marker(repo)
-        || crate::git::colocate::is_colocated(repo)
+        || (!known_not_colocated && crate::git::colocate::is_colocated(repo))
     {
         return Ok(false);
     }
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-    let mut scan = scan_read_only_for_status(repo, &idx, &overlay, None)?;
+    let mut bridge = BridgeContext::default();
+    bridge.seed_not_colocated();
+    let mut scan = scan_read_only_for_status_with_bridge(repo, &idx, &overlay, None, bridge)?;
     if scan.view_override.is_some() || scan.save_state || scan.has_pending {
         return Ok(false);
     }
@@ -172,7 +215,16 @@ pub(super) fn scan_read_only_for_status(
     overlay: &dyn ObjectStore,
     bisect: Option<&BisectStatus>,
 ) -> Result<ReadOnlyStatusScan, CliError> {
-    let mut bridge = BridgeContext::default();
+    scan_read_only_for_status_with_bridge(repo, idx, overlay, bisect, BridgeContext::default())
+}
+
+fn scan_read_only_for_status_with_bridge(
+    repo: &Repo,
+    idx: &OpIndex,
+    overlay: &dyn ObjectStore,
+    bisect: Option<&BisectStatus>,
+    mut bridge: BridgeContext,
+) -> Result<ReadOnlyStatusScan, CliError> {
     let mut scan = match bisect {
         Some(active) => scan::scan_revision_with_store_against_tree_with_context(
             repo,

@@ -163,7 +163,7 @@ impl Repo {
     ) -> Result<Self, CliError> {
         Self::open_with_options_and_oplog_check(
             cwd,
-            |_| mode,
+            |_, _| mode,
             lock_timeout,
             command,
             OplogCheck::Verify,
@@ -172,7 +172,7 @@ impl Repo {
 
     pub(crate) fn open_with_options_and_oplog_check(
         cwd: &Path,
-        select_mode: impl FnOnce(&Path) -> LockMode,
+        select_mode: impl FnOnce(&Path, &Path) -> LockMode,
         lock_timeout: Option<Duration>,
         command: Option<&str>,
         oplog_check: OplogCheck,
@@ -210,7 +210,7 @@ impl Repo {
     ) -> Result<Self, CliError> {
         Self::open_checked_with(
             cwd,
-            |_| mode,
+            |_, _| mode,
             lock_timeout,
             command,
             OplogCheck::Verify,
@@ -220,7 +220,7 @@ impl Repo {
 
     fn open_checked_with(
         cwd: &Path,
-        select_mode: impl FnOnce(&Path) -> LockMode,
+        select_mode: impl FnOnce(&Path, &Path) -> LockMode,
         lock_timeout: Option<Duration>,
         command: Option<&str>,
         oplog_check: OplogCheck,
@@ -228,10 +228,10 @@ impl Repo {
     ) -> Result<Self, CliError> {
         let cwd = normalize_cwd(cwd)?;
         let mut select_mode = Some(select_mode);
-        let mut select_mode_once = |shared_dir: &Path| {
+        let mut select_mode_once = |primary_dir: &Path, workspace_dir: &Path| {
             select_mode
                 .take()
-                .map_or(LockMode::Read, |select| select(shared_dir))
+                .map_or(LockMode::Read, |select| select(primary_dir, workspace_dir))
         };
         for root in cwd.ancestors() {
             if let Some(repo) = Self::try_open_at_root(
