@@ -3,14 +3,14 @@ use std::fs;
 use std::path::PathBuf;
 
 use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::id::Digest48;
 use pqvcs_server_foundation::storage::{
     CreateExclusiveOutcome, FenceToken, PublishMode, PublishReceipt, StorageFs,
     StorageObjectMetadata, StoragePath,
 };
-use pqvcs_server_ops::cas::{CasNonce, CasStore};
+use pqvcs_server_ops::cas::{CasNonce, CasStore, ObjectHasher};
 use pqvcs_server_proofs::floor_custody::FloorStorageFs;
 use pqvcs_server_sim::realfs::{RealFs, RealFsArtifactScan};
-use pqvcs_server_sim_test_support::prepare::Sha384;
 
 const MAGIC: &[u8; 8] = b"ORFobj1\0";
 const HEADER_LEN: usize = 32;
@@ -236,6 +236,24 @@ fn realfs_create_exclusive_batch_preserves_durability_and_scan_invariants() {
     assert_eq!(&buf[..n2], b"gamma");
 }
 
+/// TEST-ONLY non-cryptographic `ObjectHasher` backed by `crc32c`.
+///
+/// Deterministic for large-object CAS reread tests, not collision
+/// resistant, and must never be used as production evidence.
+#[derive(Debug, Clone, Copy, Default)]
+struct FastCrc32cHasher;
+
+impl ObjectHasher for FastCrc32cHasher {
+    fn digest(&self, bytes: &[u8]) -> Digest48 {
+        let lo = crc32c::crc32c(bytes);
+        let hi = crc32c::crc32c_append(lo ^ 0xa5a5_5a5a, &(bytes.len() as u64).to_be_bytes());
+        let mut out = [0u8; 48];
+        out[..4].copy_from_slice(&lo.to_be_bytes());
+        out[4..8].copy_from_slice(&hi.to_be_bytes());
+        Digest48::from_array(out)
+    }
+}
+
 #[test]
 fn realfs_cas_large_reread_uses_at_most_two_read_at_calls() {
     struct CountingRealFs {
@@ -293,7 +311,7 @@ fn realfs_cas_large_reread_uses_at_most_two_read_at_calls() {
         inner: RealFs::new(root.path.clone()),
         read_calls: BTreeMap::new(),
     };
-    let mut store = CasStore::new(storage, Sha384);
+    let mut store = CasStore::new(storage, FastCrc32cHasher);
     let payload_4m = vec![0xABu8; 4 * 1024 * 1024];
     let reference = store
         .put(&payload_4m, CasNonce::from_u64(1))
