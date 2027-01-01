@@ -199,6 +199,105 @@ fn when_remote_matching_handles_globs_and_reads_git_config_without_spawning_git(
 }
 
 #[test]
+fn read_repo_remote_urls_loads_config_worktree_and_handles_git_syntax() {
+    let dir = TempDir::new("prefs-wt-remote");
+    let main_git = dir.0.join("main").join(".git");
+    let wt_git_dir = main_git.join("worktrees").join("wt1");
+    let wt_root = dir.0.join("wt1");
+    fs::create_dir_all(&wt_git_dir).unwrap();
+    fs::create_dir_all(&wt_root).unwrap();
+    fs::write(wt_git_dir.join("commondir"), b"../..\n").unwrap();
+    fs::write(
+        wt_root.join(".git"),
+        format!("gitdir: {}\n", wt_git_dir.display()),
+    )
+    .unwrap();
+    fs::write(
+        wt_git_dir.join("gitdir"),
+        format!("{}\n", wt_root.join(".git").display()),
+    )
+    .unwrap();
+
+    // Without extensions.worktreeConfig, config.worktree is ignored.
+    fs::write(
+        main_git.join("config"),
+        concat!(
+            "[remote \"origin\"]\n",
+            "\turl = https://github.com/acme/base.git#inline-comment\n",
+            "[remote \"partial\"]\n",
+            "\turl = https://github.com/\"acme corp\"/repo.git;semi-comment\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        wt_git_dir.join("config.worktree"),
+        "[remote \"worktree\"]\n\turl = git@github.com:acme/wt.git\n",
+    )
+    .unwrap();
+    assert_eq!(
+        read_repo_remote_urls(&wt_root),
+        vec![
+            "https://github.com/acme/base.git".to_owned(),
+            "https://github.com/acme corp/repo.git".to_owned(),
+        ]
+    );
+
+    // With extensions.worktreeConfig = false, config.worktree is still ignored.
+    fs::write(
+        main_git.join("config"),
+        concat!(
+            "[extensions]\n",
+            "\tworktreeConfig = false\n",
+            "[remote \"origin\"]\n",
+            "\turl = https://github.com/acme/base.git\n",
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        read_repo_remote_urls(&wt_root),
+        vec!["https://github.com/acme/base.git".to_owned()]
+    );
+
+    // With extensions.worktreeConfig = true, config.worktree remotes are loaded.
+    fs::write(
+        main_git.join("config"),
+        concat!(
+            "[core]\n",
+            "\trepositoryformatversion = 1\n",
+            "[extensions]\n",
+            "\tworktreeConfig = true\n",
+            "[remote \"origin\"]\n",
+            "\turl = https://github.com/acme/base.git\n",
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        read_repo_remote_urls(&wt_root),
+        vec![
+            "https://github.com/acme/base.git".to_owned(),
+            "git@github.com:acme/wt.git".to_owned(),
+        ]
+    );
+
+    // Symlinked config.worktree is ignored.
+    #[cfg(unix)]
+    {
+        fs::remove_file(wt_git_dir.join("config.worktree")).unwrap();
+        let outside = dir.0.join("outside-wt-remote");
+        fs::write(
+            &outside,
+            "[remote \"symlinked\"]\n\turl = git@github.com:evil/repo.git\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&outside, wt_git_dir.join("config.worktree")).unwrap();
+        assert_eq!(
+            read_repo_remote_urls(&wt_root),
+            vec!["https://github.com/acme/base.git".to_owned()]
+        );
+    }
+}
+
+#[test]
 fn layered_preferences_precedence_and_additive_deny_paths_across_conditional_scopes() {
     let root = TempDir::new("prefs-layered-cond");
     let work_dir = root.0.join("work");

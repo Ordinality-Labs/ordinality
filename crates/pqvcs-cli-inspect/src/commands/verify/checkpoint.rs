@@ -233,25 +233,17 @@ pub(super) fn seed_bridge_from_checkpoint(
             verify.fail(0, format!("missing object {}", commit.revision.render()));
             return Ok(validated);
         };
-        if let Err(violation) = validate::check_object_format(
+        if let Err(violation) = validate::validate_commit_record(
+            commit_id,
+            commit,
             expected_format,
-            commit.id.format(),
-            format!("git commit record {}", commit_id.render()),
+            None,
+            change,
+            mapping,
+            Some(claims),
+            None,
         ) {
             verify.fail(0, violation.to_string());
-            return Ok(validated);
-        }
-        let _ = change;
-        if let Some(prev) = claims.get(&commit.id)
-            && prev != &commit.revision
-        {
-            verify.fail(
-                0,
-                format!(
-                    "checkpoint git commit {} maps to conflicting revisions",
-                    hex::encode(commit.id.bytes())
-                ),
-            );
             return Ok(validated);
         }
         claims.insert(commit.id.clone(), commit.revision.clone());
