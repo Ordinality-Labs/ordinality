@@ -280,8 +280,21 @@ pub fn catalog() -> Vec<ToolDefinition> {
                     "selective": { "type": "boolean", "description": "Undo only the target operation's file changes via 3-way merge (requires `op`)." },
                     "run": { "type": "string", "description": "Agent Run_ID prefix whose file changes should be undone." },
                     "revision": { "type": "string", "description": "Single revision whose file changes should be undone." },
+                    "parent": { "type": "integer", "minimum": 1, "description": "Parent index (1-based) to reverse against when `revision` names a merge revision (`--parent`)." },
                     "dry_run": { "type": "boolean", "description": "Preview what undo would change without modifying repository state." },
-                    "force": { "type": "boolean", "description": "Allow undo during an active Git operation." }
+                    "force": { "type": "boolean", "description": "Allow undo during an active Git operation." },
+                    "stat": { "type": "boolean", "description": "Show per-file diffstat for the undo preview or summary (`--stat`)." },
+                    "patch": { "type": "boolean", "description": "Show unified patches for the undo preview or summary (`--patch`)." },
+                    "exclude": {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 },
+                        "description": "Exclude these file or directory paths when undoing an agent run or revision (`--exclude`)."
+                    },
+                    "paths": {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 },
+                        "description": "Undo only these file or directory paths from the agent run or revision."
+                    }
                 },
                 "additionalProperties": false
             }),
@@ -309,6 +322,7 @@ pub fn catalog() -> Vec<ToolDefinition> {
     tools.extend(file::read_only_tools());
     tools.extend(history::read_only_tools());
     tools.extend(evolution::read_only_tools());
+    tools.extend(inspect::mutation_tools());
     tools.extend(branch::mutation_tools());
     tools.extend(bisect::mutation_tools());
     tools.extend(agent::mutation_tools());
@@ -383,7 +397,8 @@ pub fn build_tool_invocation(
         "ord_bisect_skip" => bisect::build_bisect_skip_args(args),
         "ord_bisect_run" => bisect::build_bisect_run_args(args),
         "ord_bisect_reset" => bisect::build_bisect_reset_args(args),
-        "ord_doctor" => build_doctor_args(args),
+        "ord_doctor" => inspect::build_doctor_args(args),
+        "ord_doctor_fix" => inspect::build_doctor_fix_args(args),
         "ord_verify" => inspect::build_verify_args(args),
         "ord_proof_show" => inspect::build_proof_show_args(args),
         "ord_resolve_list" => resolve::build_resolve_list_args(args),
@@ -428,7 +443,7 @@ pub fn build_tool_invocation(
         "ord_save" => build_save_args(args),
         "ord_describe" => build_describe_args(args),
         "ord_switch" => build_switch_args(args),
-        "ord_undo" => build_undo_args(args),
+        "ord_undo" => history::build_undo_args(args),
         "ord_redo" => build_redo_args(args),
         "ord_resolve_apply" => resolve::build_resolve_apply_args(args),
         "ord_branch_create" => branch::build_branch_create_args(args),
@@ -627,14 +642,6 @@ fn build_rehearse_plan_args(map: &Map<String, Value>) -> Result<Vec<String>, Too
     Ok(out)
 }
 
-fn build_doctor_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsError> {
-    let mut out = vec!["doctor".to_owned()];
-    if opt_bool(map, "strict")? {
-        out.push("--strict".to_owned());
-    }
-    Ok(out)
-}
-
 fn build_save_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsError> {
     let message = req_non_empty_str(map, "message")?;
     let mut out = vec![
@@ -728,52 +735,6 @@ fn build_switch_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsEr
     if let Some(t) = target {
         out.push("--".to_owned());
         out.push(t.to_owned());
-    }
-    Ok(out)
-}
-
-fn build_undo_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsError> {
-    let op = opt_str(map, "op")?;
-    let selective = opt_bool(map, "selective")?;
-    let run = opt_str(map, "run")?;
-    let revision = opt_str(map, "revision")?;
-    let dry_run = opt_bool(map, "dry_run")?;
-    let force = opt_bool(map, "force")?;
-
-    let target_count =
-        usize::from(op.is_some()) + usize::from(run.is_some()) + usize::from(revision.is_some());
-    if target_count > 1 {
-        return Err(ToolArgsError::InvalidParams(
-            "`op`, `run`, and `revision` are mutually exclusive".to_owned(),
-        ));
-    }
-    if selective && op.is_none() {
-        return Err(ToolArgsError::InvalidParams(
-            "`selective` requires `op`".to_owned(),
-        ));
-    }
-
-    let mut out = vec!["undo".to_owned()];
-    if let Some(op_id) = op {
-        out.push("--op".to_owned());
-        out.push(op_id.to_owned());
-        if selective {
-            out.push("--selective".to_owned());
-        }
-    } else if let Some(run_id) = run {
-        out.push("--run".to_owned());
-        out.push(run_id.to_owned());
-    } else if let Some(rev) = revision {
-        out.push("-r".to_owned());
-        out.push(rev.to_owned());
-    }
-    if dry_run {
-        out.push("--dry-run".to_owned());
-    } else if run.is_some() || revision.is_some() || selective {
-        out.push("--yes".to_owned());
-    }
-    if force {
-        out.push("--force".to_owned());
     }
     Ok(out)
 }

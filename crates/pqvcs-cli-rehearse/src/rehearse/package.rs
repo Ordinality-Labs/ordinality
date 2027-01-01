@@ -9,6 +9,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use pqvcs_cli_wc::wc::resolution_cache::bundle::{export_bundle, write_bundle_file, BundleFilter};
+use pqvcs_cli_wc::wc::resolution_cache::ResolutionCache;
+use pqvcs_kernel::clock::{Clock, SystemClock};
+
 use super::git_probe::GitAccess;
 use super::graph;
 use super::pairs_types::{CandidateRow, CandidateState, ConflictInfo, PairClass};
@@ -33,6 +37,8 @@ pub(crate) struct PackageRequest {
     pub from_rehearsal: Option<PathBuf>,
     /// Caller-provided `--check` commands (never inferred).
     pub checks: Vec<String>,
+    /// Optional destination path for a companion resolution cache bundle.
+    pub resolution_bundle: Option<PathBuf>,
     /// Fallback plan request when `--from-rehearsal` is not provided.
     pub plan: PlanRequest,
 }
@@ -267,6 +273,23 @@ pub(crate) fn build(repo: &Repo, request: &PackageRequest) -> Result<RepairPacka
         .map(|(path, kind)| ConflictInfo { path, kind })
         .collect();
 
+    let resolution_bundle_sha384 = match &request.resolution_bundle {
+        Some(bundle_path) => {
+            let filter = BundleFilter {
+                paths: conflicts
+                    .iter()
+                    .map(|c| c.path.as_bytes().to_vec())
+                    .collect(),
+                keys: Vec::new(),
+            };
+            let cache = ResolutionCache::open(repo.dir());
+            let exported = export_bundle(&cache, repo.store(), &filter, SystemClock.now())?;
+            write_bundle_file(bundle_path, &exported.json)?;
+            Some(exported.file_sha384)
+        }
+        None => None,
+    };
+
     Ok(RepairPackage {
         base_head: rehearsal.base.head,
         base_tree: rehearsal.base.tree.clone(),
@@ -288,6 +311,7 @@ pub(crate) fn build(repo: &Repo, request: &PackageRequest) -> Result<RepairPacka
             candidate_head: candidate_head_digest,
             conflicting_heads,
             rehearsal_sha384,
+            resolution_bundle_sha384,
         },
     })
 }

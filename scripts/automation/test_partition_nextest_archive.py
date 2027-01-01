@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import json
 import tarfile
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 from scripts import partition_nextest_archive as pna
@@ -23,10 +25,18 @@ def _build_synthetic_archive(
     *,
     test_binaries: dict[str, tuple[str, int]],
     non_test_binaries: dict[str, tuple[str, int]],
+    target_directory: str = "/home/runner/work/ordinality/ordinality/target",
+    binary_path_prefix: str | None = None,
+    windows_paths: bool = False,
+    missing_test_binaries: set[str] | None = None,
 ) -> None:
     """Create a realistic uncompressed nextest `.tar` archive for local testing."""
     rust_binaries: dict[str, object] = {}
     non_test_meta: dict[str, list[dict[str, object]]] = {}
+    missing_set = missing_test_binaries or set()
+    sep = "\\" if windows_paths else "/"
+    ext = ".exe" if windows_paths else ""
+    effective_prefix = (binary_path_prefix if binary_path_prefix is not None else target_directory).rstrip("/\\")
 
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp) / "stage"
@@ -35,35 +45,46 @@ def _build_synthetic_archive(
 
         for binary_id, (pkg_name, size_bytes) in test_binaries.items():
             bin_slug = binary_id.replace("::", "_")
-            rel_path = f"target/debug/deps/{bin_slug}-abc123"
-            abs_path = stage / rel_path
-            abs_path.write_bytes(bytes([0x5A]) * size_bytes)
+            rel_in_target = f"debug/deps/{bin_slug}-abc123{ext}"
+            rel_path = f"target/{rel_in_target}"
+            if binary_id not in missing_set:
+                abs_path = stage / rel_path
+                abs_path.write_bytes(bytes([0x5A]) * size_bytes)
+                if windows_paths:
+                    pdb_path = stage / f"target/debug/deps/{bin_slug}-abc123.pdb"
+                    pdb_path.write_bytes(bytes([0x3C]) * max(1024, size_bytes // 4))
+            meta_rel = rel_in_target.replace("/", sep)
+            meta_binary_path = f"{effective_prefix}{sep}{meta_rel}" if effective_prefix else meta_rel
             rust_binaries[binary_id] = {
                 "binary-id": binary_id,
                 "binary-name": binary_id.split("::", 1)[-1],
                 "package-id": f"path+file:///repo/crates/{pkg_name}#{pkg_name}@0.1.0",
                 "kind": "test",
-                "binary-path": rel_path,
+                "binary-path": meta_binary_path,
                 "build-platform": "target",
             }
 
         for bin_name, (pkg_name, size_bytes) in non_test_binaries.items():
-            rel_path = f"target/debug/{bin_name}"
+            rel_in_target = f"debug/{bin_name}{ext}"
+            rel_path = f"target/{rel_in_target}"
             abs_path = stage / rel_path
             abs_path.write_bytes(bytes([0xA5]) * size_bytes)
+            if windows_paths:
+                pdb_path = stage / f"target/debug/{bin_name}.pdb"
+                pdb_path.write_bytes(bytes([0x7E]) * max(1024, size_bytes // 4))
             pkg_id = f"path+file:///repo/crates/{pkg_name}#{pkg_name}@0.1.0"
             non_test_meta.setdefault(pkg_id, []).append(
                 {
                     "name": bin_name,
                     "kind": "bin-exe",
-                    "path": rel_path,
+                    "path": rel_in_target.replace("/", sep),
                 }
             )
 
         metadata = {
             "rust-binaries": rust_binaries,
             "rust-build-meta": {
-                "target-directory": "target",
+                "target-directory": target_directory,
                 "non-test-binaries": non_test_meta,
             },
         }
@@ -166,6 +187,11 @@ class PartitionNextestArchiveTests(unittest.TestCase):
             # Shard 1 has pqvcs-kernel + extra_shard_bin pqvcs-sign, no ord or other test bins.
             s1_names, s1_meta = _read_tar_members(out_dir / "linux-nextest-archive-shard-1.tar")
             self.assertEqual(set(s1_meta["rust-binaries"].keys()), {"pqvcs-kernel::pqvcs_kernel"})
+            # Filtered binaries-metadata.json must preserve original absolute binary-path unmodified.
+            self.assertEqual(
+                s1_meta["rust-binaries"]["pqvcs-kernel::pqvcs_kernel"]["binary-path"],
+                "/home/runner/work/ordinality/ordinality/target/debug/deps/pqvcs-kernel_pqvcs_kernel-abc123",
+            )
             self.assertIn("target/debug/pqvcs-sign", s1_names)
             self.assertNotIn("target/debug/ord", s1_names)
             self.assertNotIn("target/debug/deps/pqvcs-cli_cli_integration-abc123", s1_names)
@@ -182,12 +208,14 @@ class PartitionNextestArchiveTests(unittest.TestCase):
             self.assertEqual(set(e5_meta["rust-binaries"].keys()), {"pqvcs-server-admission::admission"})
             self.assertIn("target/debug/ord", e5_names)
 
-            # Every shard archive must be at least 40% smaller than the monolithic base archive.
+            # Every shard archive must be at least 40% smaller than the monolithic base archive
+            # and record dropped_file_count > 0.
             shards_manifest = manifest["shards"]
             assert isinstance(shards_manifest, dict)
             for shard_id, entry in shards_manifest.items():
                 assert isinstance(entry, dict)
                 shard_size = int(entry["size_bytes"])
+                self.assertGreater(int(entry["dropped_file_count"]), 0)
                 self.assertLess(
                     shard_size,
                     int(base_size * 0.60),
@@ -393,36 +421,39 @@ class PartitionNextestArchiveTests(unittest.TestCase):
             manifest_path = root / "manifest.json"
             out_dir = root / "out"
 
-            rc = pna.main(
-                [
-                    "--archive-file",
-                    str(archive),
-                    "--macos-weighted",
-                    "--test-list-json",
-                    str(list_path),
-                    "--weights-file",
-                    str(weights_path),
-                    "--shard-count",
-                    "4",
-                    "--runner-concurrency",
-                    "3",
-                    "--base-config",
-                    str(nextest_cfg),
-                    "--extra-shard-bin",
-                    "4=pqvcs-sign",
-                    "--extra-shard-bin",
-                    "4=ord",
-                    "--output-dir",
-                    str(out_dir),
-                    "--archive-prefix",
-                    "macos-nextest-archive",
-                    "--zstd-level",
-                    "1",
-                    "--manifest-output",
-                    str(manifest_path),
-                ]
-            )
+            stdout_buf = io.StringIO()
+            with redirect_stdout(stdout_buf):
+                rc = pna.main(
+                    [
+                        "--archive-file",
+                        str(archive),
+                        "--macos-weighted",
+                        "--test-list-json",
+                        str(list_path),
+                        "--weights-file",
+                        str(weights_path),
+                        "--shard-count",
+                        "4",
+                        "--runner-concurrency",
+                        "3",
+                        "--base-config",
+                        str(nextest_cfg),
+                        "--extra-shard-bin",
+                        "4=pqvcs-sign",
+                        "--extra-shard-bin",
+                        "4=ord",
+                        "--output-dir",
+                        str(out_dir),
+                        "--archive-prefix",
+                        "macos-nextest-archive",
+                        "--zstd-level",
+                        "1",
+                        "--manifest-output",
+                        str(manifest_path),
+                    ]
+                )
             self.assertEqual(rc, 0)
+            self.assertIn("dropped files)", stdout_buf.getvalue())
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             hosted_shards = [
                 info
@@ -431,6 +462,196 @@ class PartitionNextestArchiveTests(unittest.TestCase):
             ]
             self.assertEqual(len(hosted_shards), 1)
             self.assertEqual(hosted_shards[0]["packaged_bins"], ["ord", "pqvcs-hosted-service"])
+            self.assertGreater(int(hosted_shards[0]["dropped_file_count"]), 0)
+
+    def test_metadata_path_to_archive_rel_normalizes_posix_windows_and_relative_target_dirs(self) -> None:
+        self.assertEqual(
+            pna._metadata_path_to_archive_rel(
+                "/home/runner/work/ordinality/ordinality/target/debug/deps/pqvcs_kernel-abc123",
+                target_directory="/home/runner/work/ordinality/ordinality/target",
+            ),
+            "target/debug/deps/pqvcs_kernel-abc123",
+        )
+        self.assertEqual(
+            pna._metadata_path_to_archive_rel(
+                "/home/runner/work/ordinality/ordinality/target/debug/deps/pqvcs_kernel-abc123",
+                target_directory="/home/runner/work/ordinality/ordinality/target/",
+            ),
+            "target/debug/deps/pqvcs_kernel-abc123",
+        )
+        self.assertEqual(
+            pna._metadata_path_to_archive_rel(
+                r"d:\a\ordinality\ordinality\target\debug\deps\pqvcs_kernel-abc123.exe",
+                target_directory=r"D:\a\ordinality\ordinality\target\\",
+            ),
+            "target/debug/deps/pqvcs_kernel-abc123.exe",
+        )
+        self.assertEqual(
+            pna._metadata_path_to_archive_rel(
+                r"debug\ord.exe",
+                target_directory=r"D:\a\ordinality\ordinality\target",
+            ),
+            "target/debug/ord.exe",
+        )
+        self.assertEqual(
+            pna._metadata_path_to_archive_rel(
+                "target/debug/deps/pqvcs_kernel-abc123",
+                target_directory="target",
+            ),
+            "target/debug/deps/pqvcs_kernel-abc123",
+        )
+
+    def test_partition_windows_absolute_target_dir_drops_exe_and_pdb_companions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            base_tar = tmp_path / "windows-base.tar"
+            test_bins = {
+                "pqvcs-kernel::pqvcs_kernel": ("pqvcs-kernel", 256 * 1024),
+                "pqvcs-keystore::pqvcs_keystore": ("pqvcs-keystore", 256 * 1024),
+                "pqvcs-sign::integration": ("pqvcs-sign", 256 * 1024),
+            }
+            non_test_bins = {
+                "ord": ("pqvcs-cli", 32 * 1024),
+                "pqvcs-sign": ("pqvcs-sign", 32 * 1024),
+            }
+            _build_synthetic_archive(
+                base_tar,
+                test_binaries=test_bins,
+                non_test_binaries=non_test_bins,
+                target_directory=r"D:\a\ordinality\ordinality\target",
+                # Exercise mixed-case drive letter between target-directory and binary-path.
+                binary_path_prefix=r"d:\a\ordinality\ordinality\target",
+                windows_paths=True,
+            )
+            slices = [
+                pna.ArchiveSliceSpec(
+                    section="shards",
+                    entry_id="1",
+                    output_filename="win-shard-1.tar",
+                    binary_ids=("pqvcs-kernel::pqvcs_kernel",),
+                    packages=("pqvcs-kernel",),
+                ),
+                pna.ArchiveSliceSpec(
+                    section="shards",
+                    entry_id="2",
+                    output_filename="win-shard-2.tar",
+                    binary_ids=("pqvcs-sign::integration",),
+                    packages=("pqvcs-sign",),
+                ),
+            ]
+            out_dir = tmp_path / "out"
+            manifest = pna.partition_archive(
+                archive_file=base_tar,
+                slices=slices,
+                output_dir=out_dir,
+                repo_root=ROOT,
+                zstd_level=1,
+            )
+            s1_names, s1_meta = _read_tar_members(out_dir / "win-shard-1.tar")
+            self.assertIn("target/debug/deps/pqvcs-kernel_pqvcs_kernel-abc123.exe", s1_names)
+            self.assertIn("target/debug/deps/pqvcs-kernel_pqvcs_kernel-abc123.pdb", s1_names)
+            self.assertNotIn("target/debug/deps/pqvcs-keystore_pqvcs_keystore-abc123.exe", s1_names)
+            self.assertNotIn("target/debug/deps/pqvcs-keystore_pqvcs_keystore-abc123.pdb", s1_names)
+            self.assertNotIn("target/debug/deps/pqvcs-sign_integration-abc123.exe", s1_names)
+            self.assertNotIn("target/debug/deps/pqvcs-sign_integration-abc123.pdb", s1_names)
+            self.assertNotIn("target/debug/ord.exe", s1_names)
+            self.assertNotIn("target/debug/ord.pdb", s1_names)
+            # Original Windows binary-path in metadata JSON must remain unmodified.
+            self.assertEqual(
+                s1_meta["rust-binaries"]["pqvcs-kernel::pqvcs_kernel"]["binary-path"],
+                r"d:\a\ordinality\ordinality\target\debug\deps\pqvcs-kernel_pqvcs_kernel-abc123.exe",
+            )
+            shards_manifest = manifest["shards"]
+            assert isinstance(shards_manifest, dict)
+            # Shard 1 drops 2 test exes + 2 test pdbs + 2 non-test exes + 2 non-test pdbs = 8 files.
+            self.assertEqual(int(shards_manifest["1"]["dropped_file_count"]), 8)
+            self.assertLess(int(shards_manifest["1"]["size_bytes"]), int(base_tar.stat().st_size * 0.60))
+
+    def test_partition_relative_target_dir_and_keep_all_slice_allows_zero_drops(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            base_tar = tmp_path / "rel-base.tar"
+            _build_synthetic_archive(
+                base_tar,
+                test_binaries={"pqvcs-kernel::pqvcs_kernel": ("pqvcs-kernel", 32 * 1024)},
+                non_test_binaries={},
+                target_directory="target",
+            )
+            slices = [
+                pna.ArchiveSliceSpec(
+                    section="shards",
+                    entry_id="1",
+                    output_filename="keep-all.tar",
+                    binary_ids=("pqvcs-kernel::pqvcs_kernel",),
+                    packages=("pqvcs-kernel",),
+                )
+            ]
+            manifest = pna.partition_archive(
+                archive_file=base_tar,
+                slices=slices,
+                output_dir=tmp_path / "out",
+                repo_root=ROOT,
+                zstd_level=1,
+            )
+            shards_manifest = manifest["shards"]
+            assert isinstance(shards_manifest, dict)
+            self.assertEqual(int(shards_manifest["1"]["dropped_file_count"]), 0)
+
+    def test_partition_fails_closed_when_kept_test_binary_missing_on_disk_or_unmapped(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            # Case 1: binary-path has a mismatched absolute prefix so it does not resolve on disk.
+            mismatched_tar = tmp_path / "mismatched.tar"
+            _build_synthetic_archive(
+                mismatched_tar,
+                test_binaries={
+                    "pqvcs-kernel::pqvcs_kernel": ("pqvcs-kernel", 32 * 1024),
+                    "pqvcs-keystore::pqvcs_keystore": ("pqvcs-keystore", 32 * 1024),
+                },
+                non_test_binaries={},
+                target_directory="/home/runner/work/ordinality/ordinality/target",
+                binary_path_prefix="/other/workspace/target",
+            )
+            slices = [
+                pna.ArchiveSliceSpec(
+                    section="shards",
+                    entry_id="1",
+                    output_filename="shard-1.tar",
+                    binary_ids=("pqvcs-kernel::pqvcs_kernel",),
+                    packages=("pqvcs-kernel",),
+                )
+            ]
+            with self.assertRaises(pna.PartitionArchiveError) as ctx:
+                pna.partition_archive(
+                    archive_file=mismatched_tar,
+                    slices=slices,
+                    output_dir=tmp_path / "out-mismatch",
+                    repo_root=ROOT,
+                    zstd_level=1,
+                )
+            self.assertIn("kept test binary", str(ctx.exception))
+            self.assertIn("missing on disk", str(ctx.exception))
+
+            # Case 2: kept test binary exists, dropped test binary missing on disk -> 0 files skipped -> fails closed.
+            missing_dropped_tar = tmp_path / "missing-dropped.tar"
+            _build_synthetic_archive(
+                missing_dropped_tar,
+                test_binaries={
+                    "pqvcs-kernel::pqvcs_kernel": ("pqvcs-kernel", 32 * 1024),
+                    "pqvcs-keystore::pqvcs_keystore": ("pqvcs-keystore", 32 * 1024),
+                },
+                non_test_binaries={},
+                missing_test_binaries={"pqvcs-keystore::pqvcs_keystore"},
+            )
+            with self.assertRaises(pna.PartitionArchiveError) as ctx2:
+                pna.partition_archive(
+                    archive_file=missing_dropped_tar,
+                    slices=slices,
+                    output_dir=tmp_path / "out-missing-dropped",
+                    repo_root=ROOT,
+                    zstd_level=1,
+                )
+            self.assertIn("skipped 0 files", str(ctx2.exception))
 
 
 if __name__ == "__main__":

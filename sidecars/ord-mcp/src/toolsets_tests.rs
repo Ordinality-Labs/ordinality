@@ -201,6 +201,30 @@ fn capability_policy_composes_toolsets_with_read_only_and_local_only() {
         let tool = tools.iter().find(|t| t.name == name).unwrap();
         assert!(!mutate_only.allows(&tool.name, &tool.annotations));
     }
+
+    let doctor = tools.iter().find(|t| t.name == "ord_doctor").unwrap();
+    let doctor_fix = tools.iter().find(|t| t.name == "ord_doctor_fix").unwrap();
+
+    assert!(inspect_only.allows(&doctor.name, &doctor.annotations));
+    assert!(!inspect_only.allows(&doctor_fix.name, &doctor_fix.annotations));
+    assert!(inspect_only
+        .block_reason(&doctor_fix.name, &doctor_fix.annotations)
+        .unwrap()
+        .contains("--toolset inspect"));
+
+    assert!(read_only_policy.allows(&doctor.name, &doctor.annotations));
+    assert!(!read_only_policy.allows(&doctor_fix.name, &doctor_fix.annotations));
+    assert!(read_only_policy
+        .block_reason(&doctor_fix.name, &doctor_fix.annotations)
+        .unwrap()
+        .contains("--read-only"));
+
+    let mutate_local_policy = CapabilityPolicy {
+        read_only: false,
+        local_only: true,
+        toolsets: ToolsetMask::from_toolsets(&[Toolset::Mutate]),
+    };
+    assert!(mutate_local_policy.allows(&doctor_fix.name, &doctor_fix.annotations));
 }
 
 #[test]

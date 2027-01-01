@@ -14,6 +14,8 @@ pub mod server;
 pub mod tools;
 mod tools_context;
 #[cfg(test)]
+mod tools_evolution_tests;
+#[cfg(test)]
 mod tools_new_tests;
 #[cfg(test)]
 mod tools_tests;
