@@ -241,7 +241,7 @@ impl Repo {
         Self::open_discovered_without_oplog_check_with_mode_selector(
             discovered,
             verified,
-            |_| mode,
+            |_, _| mode,
             lock_timeout,
             command,
         )
@@ -249,9 +249,10 @@ impl Repo {
 
     /// Opens an already-discovered repository directly at `discovered.root`
     /// without re-walking ancestor directories, selecting the [`LockMode`] via
-    /// `select_mode` once the workspace `.ord` directory is located (before
-    /// opening or acquiring `.ord/lock`), while deferring `.ord/oplog`
-    /// ownership verification until [`Repo::verify_oplog_owner`] is called.
+    /// `select_mode` once the shared primary `.ord` directory and workspace
+    /// `.ord` directory are located (before opening or acquiring `.ord/lock`),
+    /// while deferring `.ord/oplog` ownership verification until
+    /// [`Repo::verify_oplog_owner`] is called.
     ///
     /// When `verified` is `Some`, consumes the one-shot discovery handoff to
     /// skip repeated owner-context lookup, `.ord` probes, `.ord/workspace`
@@ -260,7 +261,7 @@ impl Repo {
     pub fn open_discovered_without_oplog_check_with_mode_selector(
         discovered: &DiscoveredRepo,
         verified: Option<VerifiedRepoDiscovery>,
-        select_mode: impl FnOnce(&Path) -> LockMode,
+        select_mode: impl FnOnce(&Path, &Path) -> LockMode,
         lock_timeout: Option<Duration>,
         command: Option<&str>,
     ) -> Result<Self, CliError> {
@@ -432,16 +433,16 @@ impl Repo {
     fn open_discovered_with_checker(
         discovered: &DiscoveredRepo,
         verified: Option<VerifiedRepoDiscovery>,
-        select_mode: impl FnOnce(&Path) -> LockMode,
+        select_mode: impl FnOnce(&Path, &Path) -> LockMode,
         lock_timeout: Option<Duration>,
         command: Option<&str>,
         check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
     ) -> Result<Self, CliError> {
         let mut select_mode = Some(select_mode);
-        let mut select_mode_once = |workspace_dir: &Path| {
+        let mut select_mode_once = |primary_dir: &Path, workspace_dir: &Path| {
             select_mode
                 .take()
-                .map_or(LockMode::Read, |select| select(workspace_dir))
+                .map_or(LockMode::Read, |select| select(primary_dir, workspace_dir))
         };
 
         if let Some(verified) = verified {
@@ -471,7 +472,7 @@ impl Repo {
                 }
             };
 
-            let mode = select_mode_once(&discovered.workspace_dir);
+            let mode = select_mode_once(&discovered.repo_dir, &discovered.workspace_dir);
             let lock_access = match mode {
                 LockMode::Write => FileAccess::ReadWrite,
                 LockMode::Read => FileAccess::Read,
@@ -487,7 +488,7 @@ impl Repo {
                 Err(CliError::Io { ref source, .. })
                     if source.kind() == io::ErrorKind::NotFound =>
                 {
-                    let mut fixed_mode = |_: &Path| mode;
+                    let mut fixed_mode = |_: &Path, _: &Path| mode;
                     return match Self::try_open_at_root(
                         &discovered.root,
                         &mut fixed_mode,
@@ -546,7 +547,7 @@ impl Repo {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn try_open_at_root(
         root: &Path,
-        select_mode: &mut impl FnMut(&Path) -> LockMode,
+        select_mode: &mut impl FnMut(&Path, &Path) -> LockMode,
         lock_timeout: Option<Duration>,
         command: Option<&str>,
         oplog_check: OplogCheck,
@@ -589,7 +590,7 @@ impl Repo {
         check_owner(&dir, &dir_subject)?;
         check_file_owner(&config_path, &config_file, &config_meta, check_owner)?;
 
-        let mode = select_mode(&dir);
+        let mode = select_mode(&dir, &dir);
         let lock_access = match mode {
             LockMode::Write => FileAccess::ReadWrite,
             LockMode::Read => FileAccess::Read,
