@@ -6380,324 +6380,69 @@ jobs:
           WINDOWS_ORD_TUI_RESULT: ${{ needs.windows_ord_tui.result }}
           WINDOWS_VSCODE_EXTENSION_RESULT: ${{ needs.windows_vscode_extension.result }}
         run: |
-          if [[ -z "${SCOPE_WINDOWS_FAULT+x}" ]]; then
-            [[ "$SCOPE_WINDOWS_RUST" == "true" ]] && SCOPE_WINDOWS_FAULT="$SCOPE_FAULT" || SCOPE_WINDOWS_FAULT="false"
-          fi
-          if [[ -z "${SCOPE_WINDOWS_NO_DEFAULT+x}" ]]; then
-            [[ "$SCOPE_WINDOWS_RUST" == "true" ]] && SCOPE_WINDOWS_NO_DEFAULT="$SCOPE_NO_DEFAULT" || SCOPE_WINDOWS_NO_DEFAULT="false"
-          fi
-          if [[ -z "${SCOPE_WINDOWS_PR_CORE+x}" ]]; then
-            SCOPE_WINDOWS_PR_CORE="$SCOPE_WINDOWS_RUST"
-          fi
+          [[ -z "${SCOPE_WINDOWS_FAULT+x}" ]] && { [[ "$SCOPE_WINDOWS_RUST" == "true" ]] && SCOPE_WINDOWS_FAULT="$SCOPE_FAULT" || SCOPE_WINDOWS_FAULT="false"; }
+          [[ -z "${SCOPE_WINDOWS_NO_DEFAULT+x}" ]] && { [[ "$SCOPE_WINDOWS_RUST" == "true" ]] && SCOPE_WINDOWS_NO_DEFAULT="$SCOPE_NO_DEFAULT" || SCOPE_WINDOWS_NO_DEFAULT="false"; }
+          [[ -z "${SCOPE_WINDOWS_PR_CORE+x}" ]] && SCOPE_WINDOWS_PR_CORE="$SCOPE_WINDOWS_RUST"
+          is_ok() { [[ "$1" == "skipped" || "$1" == "success" ]]; }
+          all_ok() { for r in "$@"; do is_ok "$r" || return 1; done; }
+          req_ok() { [[ "$1" == "true" ]] && [[ "$2" == "success" ]] || { [[ "$1" != "true" ]] && is_ok "$2"; }; }
+          chk_bool() { for p in "$@"; do local k="${p%%:*}" v="${p#*:}"; [[ "$v" == "true" || "$v" == "false" ]] || { echo "Invalid Windows scope flag $k='$v'."; exit 1; }; done; }
+          chk_job() { local req="$1" j="$2" r="$3"; if [[ "$req" == "true" ]]; then [[ "$r" == "success" ]] || { echo "$j failed, was cancelled, or was unexpectedly skipped (result=$r)."; failed=1; }; else is_ok "$r" || { echo "$j failed or was cancelled (result=$r)."; failed=1; }; fi; }
           echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, windows_rust=$SCOPE_WINDOWS_RUST, windows_pr_core=$SCOPE_WINDOWS_PR_CORE, binary_replay=$SCOPE_BINARY_REPLAY, static_scripts=$SCOPE_STATIC_SCRIPTS, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, tier=$SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI, cache_pruning=$SCOPE_CACHE_PRUNING, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, windows_fault=$SCOPE_WINDOWS_FAULT, windows_no_default=$SCOPE_WINDOWS_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$WINDOWS_SECONDARY_LANES)"
-          echo "windows_build result: $WINDOWS_BUILD_RESULT"
-          echo "windows_static result: $WINDOWS_STATIC_RESULT"
-          echo "windows_e5 result: $WINDOWS_E5_RESULT"
-          echo "windows_pr_core_build result: $WINDOWS_PR_CORE_BUILD_RESULT"
-          echo "windows_pr_core_shard result: $WINDOWS_PR_CORE_SHARD_RESULT"
-          echo "windows_secondary_fault_build result: $WINDOWS_SECONDARY_FAULT_BUILD_RESULT"
-          echo "windows_secondary_fault_shard result: $WINDOWS_SECONDARY_FAULT_SHARD_RESULT"
-          echo "windows_secondary_no_default_build result: $WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT"
-          echo "windows_secondary_no_default_shard result: $WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT"
-          echo "windows_shard result: $WINDOWS_SHARD_RESULT"
-          echo "windows_sentry_sidecar result: $WINDOWS_SENTRY_SIDECAR_RESULT"
-          echo "windows_ord_tui result: $WINDOWS_ORD_TUI_RESULT"
-          echo "windows_vscode_extension result: $WINDOWS_VSCODE_EXTENSION_RESULT"
-          if [[ "$SCOPE_RESULT" != "success" ]]; then
-            echo "Scope classification failed, was cancelled, or did not complete."
-            exit 1
-          fi
-          need_sentry_sidecar=false
-          if [[ "$SCOPE_SENTRY_SIDECAR" == "true" ]]; then
-            need_sentry_sidecar=true
-          fi
-          sentry_sidecar_ok=false
-          if [[ "$need_sentry_sidecar" == "true" ]]; then
-            if [[ "$WINDOWS_SENTRY_SIDECAR_RESULT" == "success" ]]; then
-              sentry_sidecar_ok=true
-            fi
-          else
-            if [[ "$WINDOWS_SENTRY_SIDECAR_RESULT" == "skipped" || "$WINDOWS_SENTRY_SIDECAR_RESULT" == "success" ]]; then
-              sentry_sidecar_ok=true
-            fi
-          fi
-          need_ord_tui=false
-          if [[ "${SCOPE_ORD_TUI:-}" == "true" ]]; then
-            need_ord_tui=true
-          fi
-          ord_tui_ok=false
-          if [[ "$need_ord_tui" == "true" ]]; then
-            if [[ "$WINDOWS_ORD_TUI_RESULT" == "success" ]]; then
-              ord_tui_ok=true
-            fi
-          else
-            if [[ "$WINDOWS_ORD_TUI_RESULT" == "skipped" || "$WINDOWS_ORD_TUI_RESULT" == "success" ]]; then
-              ord_tui_ok=true
-            fi
-          fi
-          need_vscode_extension=false
-          if [[ "${SCOPE_VSCODE_EXTENSION:-}" == "true" ]]; then
-            need_vscode_extension=true
-          fi
-          vscode_extension_ok=false
-          if [[ "$need_vscode_extension" == "true" ]]; then
-            if [[ "$WINDOWS_VSCODE_EXTENSION_RESULT" == "success" ]]; then
-              vscode_extension_ok=true
-            fi
-          else
-            if [[ "$WINDOWS_VSCODE_EXTENSION_RESULT" == "skipped" || "$WINDOWS_VSCODE_EXTENSION_RESULT" == "success" ]]; then
-              vscode_extension_ok=true
-            fi
-          fi
+          for p in "windows_build:$WINDOWS_BUILD_RESULT" "windows_static:$WINDOWS_STATIC_RESULT" "windows_e5:$WINDOWS_E5_RESULT" "windows_pr_core_build:$WINDOWS_PR_CORE_BUILD_RESULT" "windows_pr_core_shard:$WINDOWS_PR_CORE_SHARD_RESULT" "windows_secondary_fault_build:$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" "windows_secondary_fault_shard:$WINDOWS_SECONDARY_FAULT_SHARD_RESULT" "windows_secondary_no_default_build:$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT" "windows_secondary_no_default_shard:$WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT" "windows_shard:$WINDOWS_SHARD_RESULT" "windows_sentry_sidecar:$WINDOWS_SENTRY_SIDECAR_RESULT" "windows_ord_tui:$WINDOWS_ORD_TUI_RESULT" "windows_vscode_extension:$WINDOWS_VSCODE_EXTENSION_RESULT"; do echo "${p%%:*} result: ${p#*:}"; done
+          [[ "$SCOPE_RESULT" == "success" ]] || { echo "Scope classification failed, was cancelled, or did not complete."; exit 1; }
+          need_sentry_sidecar=false; [[ "$SCOPE_SENTRY_SIDECAR" == "true" ]] && need_sentry_sidecar=true
+          sentry_sidecar_ok=false; req_ok "$need_sentry_sidecar" "$WINDOWS_SENTRY_SIDECAR_RESULT" && sentry_sidecar_ok=true
+          need_ord_tui=false; [[ "${SCOPE_ORD_TUI:-}" == "true" ]] && need_ord_tui=true
+          ord_tui_ok=false; req_ok "$need_ord_tui" "$WINDOWS_ORD_TUI_RESULT" && ord_tui_ok=true
+          need_vscode_extension=false; [[ "${SCOPE_VSCODE_EXTENSION:-}" == "true" ]] && need_vscode_extension=true
+          vscode_extension_ok=false; req_ok "$need_vscode_extension" "$WINDOWS_VSCODE_EXTENSION_RESULT" && vscode_extension_ok=true
+          std_pr=false; [[ "${EVENT_NAME:-}" == "pull_request" && "${FULL_CI:-}" != "true" ]] && std_pr=true
           if [[ "$SCOPE_SKIP" == "true" ]]; then
-            if [[ ( "$WINDOWS_BUILD_RESULT" == "skipped" || "$WINDOWS_BUILD_RESULT" == "success" ) &&
-                  ( "$WINDOWS_STATIC_RESULT" == "skipped" || "$WINDOWS_STATIC_RESULT" == "success" ) &&
-                  ( "$WINDOWS_E5_RESULT" == "skipped" || "$WINDOWS_E5_RESULT" == "success" ) &&
-                  ( "$WINDOWS_PR_CORE_BUILD_RESULT" == "skipped" || "$WINDOWS_PR_CORE_BUILD_RESULT" == "success" ) &&
-                  ( "$WINDOWS_PR_CORE_SHARD_RESULT" == "skipped" || "$WINDOWS_PR_CORE_SHARD_RESULT" == "success" ) &&
-                  ( "$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" == "skipped" || "$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" == "success" ) &&
-                  ( "$WINDOWS_SECONDARY_FAULT_SHARD_RESULT" == "skipped" || "$WINDOWS_SECONDARY_FAULT_SHARD_RESULT" == "success" ) &&
-                  ( "$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT" == "skipped" || "$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT" == "success" ) &&
-                  ( "$WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT" == "skipped" || "$WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT" == "success" ) &&
-                  ( "$WINDOWS_SHARD_RESULT" == "skipped" || "$WINDOWS_SHARD_RESULT" == "success" ) &&
-                  ( "$WINDOWS_SENTRY_SIDECAR_RESULT" == "skipped" || "$WINDOWS_SENTRY_SIDECAR_RESULT" == "success" ) &&
-                  ( "$WINDOWS_ORD_TUI_RESULT" == "skipped" || "$WINDOWS_ORD_TUI_RESULT" == "success" ) &&
-                  ( "$WINDOWS_VSCODE_EXTENSION_RESULT" == "skipped" || "$WINDOWS_VSCODE_EXTENSION_RESULT" == "success" ) ]]; then
+            if all_ok "$WINDOWS_BUILD_RESULT" "$WINDOWS_STATIC_RESULT" "$WINDOWS_E5_RESULT" "$WINDOWS_PR_CORE_BUILD_RESULT" "$WINDOWS_PR_CORE_SHARD_RESULT" "$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" "$WINDOWS_SECONDARY_FAULT_SHARD_RESULT" "$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT" "$WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT" "$WINDOWS_SHARD_RESULT" "$WINDOWS_SENTRY_SIDECAR_RESULT" "$WINDOWS_ORD_TUI_RESULT" "$WINDOWS_VSCODE_EXTENSION_RESULT"; then
               echo "Windows checks were skipped for draft pull request."
               exit 0
             fi
             echo "Draft pull request had unexpected Windows job result."
             exit 1
           elif [[ "$SCOPE_WINDOWS_RUST" != "true" ]]; then
-            for flag_pair in \
-              "windows_fault:$SCOPE_WINDOWS_FAULT" \
-              "windows_no_default:$SCOPE_WINDOWS_NO_DEFAULT"; do
-              flag_name="${flag_pair%%:*}"
-              flag_val="${flag_pair#*:}"
-              if [[ "$flag_val" != "true" && "$flag_val" != "false" ]]; then
-                echo "Invalid Windows scope flag $flag_name='$flag_val'."
-                exit 1
-              fi
-            done
-            windows_e5_ok=false
-            if [[ "${SCOPE_BINARY_REPLAY:-}" == "true" ]]; then
-              if [[ "$WINDOWS_E5_RESULT" == "success" ]]; then
-                windows_e5_ok=true
-              fi
-            else
-              if [[ "$WINDOWS_E5_RESULT" == "skipped" || "$WINDOWS_E5_RESULT" == "success" ]]; then
-                windows_e5_ok=true
-              fi
-            fi
-            windows_secondary_fault_ok=false
-            if [[ "$SCOPE_WINDOWS_FAULT" == "true" && !( "${EVENT_NAME:-}" == "pull_request" && "${FULL_CI:-}" != "true" ) ]]; then
-              if [[ "$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" == "success" && "$WINDOWS_SECONDARY_FAULT_SHARD_RESULT" == "success" ]]; then
-                windows_secondary_fault_ok=true
-              fi
-            else
-              if [[ ( "$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" == "skipped" || "$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" == "success" ) &&
-                    ( "$WINDOWS_SECONDARY_FAULT_SHARD_RESULT" == "skipped" || "$WINDOWS_SECONDARY_FAULT_SHARD_RESULT" == "success" ) ]]; then
-                windows_secondary_fault_ok=true
-              fi
-            fi
-            windows_secondary_no_default_ok=false
-            if [[ "$SCOPE_WINDOWS_NO_DEFAULT" == "true" && !( "${EVENT_NAME:-}" == "pull_request" && "${FULL_CI:-}" != "true" ) ]]; then
-              if [[ "$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT" == "success" && "$WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT" == "success" ]]; then
-                windows_secondary_no_default_ok=true
-              fi
-            else
-              if [[ ( "$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT" == "skipped" || "$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT" == "success" ) &&
-                    ( "$WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT" == "skipped" || "$WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT" == "success" ) ]]; then
-                windows_secondary_no_default_ok=true
-              fi
-            fi
-            if [[ ( "$WINDOWS_BUILD_RESULT" == "skipped" || "$WINDOWS_BUILD_RESULT" == "success" ) &&
-                  ( "$WINDOWS_STATIC_RESULT" == "skipped" || "$WINDOWS_STATIC_RESULT" == "success" ) &&
-                  "$windows_e5_ok" == "true" &&
-                  ( "$WINDOWS_PR_CORE_BUILD_RESULT" == "skipped" || "$WINDOWS_PR_CORE_BUILD_RESULT" == "success" ) &&
-                  ( "$WINDOWS_PR_CORE_SHARD_RESULT" == "skipped" || "$WINDOWS_PR_CORE_SHARD_RESULT" == "success" ) &&
-                  "$windows_secondary_fault_ok" == "true" &&
-                  "$windows_secondary_no_default_ok" == "true" &&
-                  ( "$WINDOWS_SHARD_RESULT" == "skipped" || "$WINDOWS_SHARD_RESULT" == "success" ) &&
-                  "$sentry_sidecar_ok" == "true" &&
-                  "$ord_tui_ok" == "true" &&
-                  "$vscode_extension_ok" == "true" ]]; then
+            chk_bool "windows_fault:$SCOPE_WINDOWS_FAULT" "windows_no_default:$SCOPE_WINDOWS_NO_DEFAULT"
+            windows_e5_ok=false; req_ok "${SCOPE_BINARY_REPLAY:-false}" "$WINDOWS_E5_RESULT" && windows_e5_ok=true
+            req_flt=false; [[ "$SCOPE_WINDOWS_FAULT" == "true" && "$std_pr" != "true" ]] && req_flt=true
+            windows_secondary_fault_ok=false; req_ok "$req_flt" "$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" && req_ok "$req_flt" "$WINDOWS_SECONDARY_FAULT_SHARD_RESULT" && windows_secondary_fault_ok=true
+            req_nd=false; [[ "$SCOPE_WINDOWS_NO_DEFAULT" == "true" && "$std_pr" != "true" ]] && req_nd=true
+            windows_secondary_no_default_ok=false; req_ok "$req_nd" "$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT" && req_ok "$req_nd" "$WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT" && windows_secondary_no_default_ok=true
+            if all_ok "$WINDOWS_BUILD_RESULT" "$WINDOWS_STATIC_RESULT" "$WINDOWS_PR_CORE_BUILD_RESULT" "$WINDOWS_PR_CORE_SHARD_RESULT" "$WINDOWS_SHARD_RESULT" && [[ "$windows_e5_ok" == "true" && "$windows_secondary_fault_ok" == "true" && "$windows_secondary_no_default_ok" == "true" && "$sentry_sidecar_ok" == "true" && "$ord_tui_ok" == "true" && "$vscode_extension_ok" == "true" ]]; then
               echo "Windows Rust checks were skipped because this run did not require Windows Rust checks."
               exit 0
             fi
-            if [[ "$windows_e5_ok" != "true" ]]; then
-              echo "windows_e5 failed, was cancelled, or was unexpectedly skipped (result=$WINDOWS_E5_RESULT, binary_replay=${SCOPE_BINARY_REPLAY:-})."
-            fi
-            if [[ "$windows_secondary_fault_ok" != "true" ]]; then
-              echo "windows_secondary_fault failed, was cancelled, or was unexpectedly skipped (build=$WINDOWS_SECONDARY_FAULT_BUILD_RESULT, shard=$WINDOWS_SECONDARY_FAULT_SHARD_RESULT, windows_fault=$SCOPE_WINDOWS_FAULT)."
-            fi
-            if [[ "$windows_secondary_no_default_ok" != "true" ]]; then
-              echo "windows_secondary_no_default failed, was cancelled, or was unexpectedly skipped (build=$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT, shard=$WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT, windows_no_default=$SCOPE_WINDOWS_NO_DEFAULT)."
-            fi
-            if [[ "$sentry_sidecar_ok" != "true" ]]; then
-              echo "windows_sentry_sidecar failed, was cancelled, or did not complete (result=$WINDOWS_SENTRY_SIDECAR_RESULT, required=$need_sentry_sidecar)."
-            fi
+            [[ "$windows_e5_ok" == "true" ]] || echo "windows_e5 failed, was cancelled, or was unexpectedly skipped (result=$WINDOWS_E5_RESULT, binary_replay=${SCOPE_BINARY_REPLAY:-})."
+            [[ "$windows_secondary_fault_ok" == "true" ]] || echo "windows_secondary_fault failed, was cancelled, or was unexpectedly skipped (build=$WINDOWS_SECONDARY_FAULT_BUILD_RESULT, shard=$WINDOWS_SECONDARY_FAULT_SHARD_RESULT, windows_fault=$SCOPE_WINDOWS_FAULT)."
+            [[ "$windows_secondary_no_default_ok" == "true" ]] || echo "windows_secondary_no_default failed, was cancelled, or was unexpectedly skipped (build=$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT, shard=$WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT, windows_no_default=$SCOPE_WINDOWS_NO_DEFAULT)."
+            [[ "$sentry_sidecar_ok" == "true" ]] || echo "windows_sentry_sidecar failed, was cancelled, or did not complete (result=$WINDOWS_SENTRY_SIDECAR_RESULT, required=$need_sentry_sidecar)."
             echo "Windows job had unexpected result when Windows Rust checks were not required (build=$WINDOWS_BUILD_RESULT, static=$WINDOWS_STATIC_RESULT, e5=$WINDOWS_E5_RESULT, pr_core_build=$WINDOWS_PR_CORE_BUILD_RESULT, pr_core_shard=$WINDOWS_PR_CORE_SHARD_RESULT, secondary_fault_build=$WINDOWS_SECONDARY_FAULT_BUILD_RESULT, secondary_fault_shard=$WINDOWS_SECONDARY_FAULT_SHARD_RESULT, secondary_no_default_build=$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT, secondary_no_default_shard=$WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT, shard=$WINDOWS_SHARD_RESULT, sentry_sidecar=$WINDOWS_SENTRY_SIDECAR_RESULT)."
             exit 1
           fi
-          for flag_pair in \
-            "fault:$SCOPE_FAULT" \
-            "no_default:$SCOPE_NO_DEFAULT" \
-            "windows_fault:$SCOPE_WINDOWS_FAULT" \
-            "windows_no_default:$SCOPE_WINDOWS_NO_DEFAULT" \
-            "windows_pr_core:$SCOPE_WINDOWS_PR_CORE" \
-            "e5:$SCOPE_E5" \
-            "doctest:$SCOPE_DOCTEST"; do
-            flag_name="${flag_pair%%:*}"
-            flag_val="${flag_pair#*:}"
-            if [[ "$flag_val" != "true" && "$flag_val" != "false" ]]; then
-              echo "Invalid Windows scope flag $flag_name='$flag_val'."
-              exit 1
-            fi
-          done
+          chk_bool "fault:$SCOPE_FAULT" "no_default:$SCOPE_NO_DEFAULT" "windows_fault:$SCOPE_WINDOWS_FAULT" "windows_no_default:$SCOPE_WINDOWS_NO_DEFAULT" "windows_pr_core:$SCOPE_WINDOWS_PR_CORE" "e5:$SCOPE_E5" "doctest:$SCOPE_DOCTEST"
           failed=0
-          if [[ "$SCOPE_E5" == "true" || "${SCOPE_BINARY_REPLAY:-}" == "true" ]]; then
-            if [[ "$WINDOWS_E5_RESULT" != "success" ]]; then
-              echo "windows_e5 failed, was cancelled, or was unexpectedly skipped (result=$WINDOWS_E5_RESULT)."
-              failed=1
-            fi
-          else
-            if [[ "$WINDOWS_E5_RESULT" != "skipped" && "$WINDOWS_E5_RESULT" != "success" ]]; then
-              echo "windows_e5 failed or was cancelled (result=$WINDOWS_E5_RESULT)."
-              failed=1
-            fi
-          fi
-          if [[ "$SCOPE_WINDOWS_FAULT" == "true" ]]; then
-            if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" ]]; then
-              if [[ "$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" != "skipped" && "$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" != "success" ]]; then
-                echo "windows_secondary_fault_build failed, was cancelled, or did not complete (result=$WINDOWS_SECONDARY_FAULT_BUILD_RESULT)."
-                failed=1
-              fi
-            elif [[ "$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" != "success" ]]; then
-              echo "windows_secondary_fault_build failed, was cancelled, or was unexpectedly skipped (result=$WINDOWS_SECONDARY_FAULT_BUILD_RESULT)."
-              failed=1
-            fi
-            if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" ]]; then
-              if [[ "$WINDOWS_SECONDARY_FAULT_SHARD_RESULT" != "skipped" && "$WINDOWS_SECONDARY_FAULT_SHARD_RESULT" != "success" ]]; then
-                echo "windows_secondary_fault_shard failed, was cancelled, or did not complete (result=$WINDOWS_SECONDARY_FAULT_SHARD_RESULT)."
-                failed=1
-              fi
-            elif [[ "$WINDOWS_SECONDARY_FAULT_SHARD_RESULT" != "success" ]]; then
-              echo "windows_secondary_fault_shard failed, was cancelled, or was unexpectedly skipped (result=$WINDOWS_SECONDARY_FAULT_SHARD_RESULT)."
-              failed=1
-            fi
-          else
-            for pair in \
-              "windows_secondary_fault_build:$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" \
-              "windows_secondary_fault_shard:$WINDOWS_SECONDARY_FAULT_SHARD_RESULT"; do
-              job="${pair%%:*}"
-              result="${pair#*:}"
-              if [[ "$result" != "skipped" && "$result" != "success" ]]; then
-                echo "$job failed or was cancelled (result=$result)."
-                failed=1
-              fi
-            done
-          fi
-          if [[ "$SCOPE_WINDOWS_NO_DEFAULT" == "true" ]]; then
-            if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" ]]; then
-              if [[ "$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT" != "skipped" && "$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT" != "success" ]]; then
-                echo "windows_secondary_no_default_build failed, was cancelled, or did not complete (result=$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT)."
-                failed=1
-              fi
-            elif [[ "$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT" != "success" ]]; then
-              echo "windows_secondary_no_default_build failed, was cancelled, or was unexpectedly skipped (result=$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT)."
-              failed=1
-            fi
-            if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" ]]; then
-              if [[ "$WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT" != "skipped" && "$WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT" != "success" ]]; then
-                echo "windows_secondary_no_default_shard failed, was cancelled, or did not complete (result=$WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT)."
-                failed=1
-              fi
-            elif [[ "$WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT" != "success" ]]; then
-              echo "windows_secondary_no_default_shard failed, was cancelled, or was unexpectedly skipped (result=$WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT)."
-              failed=1
-            fi
-          else
-            for pair in \
-              "windows_secondary_no_default_build:$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT" \
-              "windows_secondary_no_default_shard:$WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT"; do
-              job="${pair%%:*}"
-              result="${pair#*:}"
-              if [[ "$result" != "skipped" && "$result" != "success" ]]; then
-                echo "$job failed or was cancelled (result=$result)."
-                failed=1
-              fi
-            done
-          fi
-          if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" ]]; then
-            if [[ "$WINDOWS_BUILD_RESULT" != "skipped" && "$WINDOWS_BUILD_RESULT" != "success" ]]; then
-              echo "windows_build failed, was cancelled, or did not complete (result=$WINDOWS_BUILD_RESULT)."
-              failed=1
-            fi
-          elif [[ "$WINDOWS_BUILD_RESULT" != "success" ]]; then
-            echo "windows_build failed, was cancelled, or did not complete (result=$WINDOWS_BUILD_RESULT)."
-            failed=1
-          fi
-          if [[ "$WINDOWS_STATIC_RESULT" != "success" ]]; then
-            echo "windows_static failed, was cancelled, or was unexpectedly skipped (result=$WINDOWS_STATIC_RESULT)."
-            failed=1
-          fi
-          if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" ]]; then
-            if [[ "$SCOPE_WINDOWS_PR_CORE" == "true" ]]; then
-              for pair in \
-                "windows_pr_core_build:$WINDOWS_PR_CORE_BUILD_RESULT" \
-                "windows_pr_core_shard:$WINDOWS_PR_CORE_SHARD_RESULT"; do
-                job="${pair%%:*}"
-                result="${pair#*:}"
-                if [[ "$result" != "success" ]]; then
-                  echo "$job failed, was cancelled, or was unexpectedly skipped (result=$result)."
-                  failed=1
-                fi
-              done
-            else
-              for pair in \
-                "windows_pr_core_build:$WINDOWS_PR_CORE_BUILD_RESULT" \
-                "windows_pr_core_shard:$WINDOWS_PR_CORE_SHARD_RESULT"; do
-                job="${pair%%:*}"
-                result="${pair#*:}"
-                if [[ "$result" != "skipped" && "$result" != "success" ]]; then
-                  echo "$job failed or was cancelled (result=$result)."
-                  failed=1
-                fi
-              done
-            fi
-            if [[ "$WINDOWS_SHARD_RESULT" != "skipped" && "$WINDOWS_SHARD_RESULT" != "success" ]]; then
-              echo "windows_shard failed, was cancelled, or did not complete (result=$WINDOWS_SHARD_RESULT)."
-              failed=1
-            fi
-          else
-            for pair in \
-              "windows_pr_core_build:$WINDOWS_PR_CORE_BUILD_RESULT" \
-              "windows_pr_core_shard:$WINDOWS_PR_CORE_SHARD_RESULT"; do
-              job="${pair%%:*}"
-              result="${pair#*:}"
-              if [[ "$result" != "skipped" && "$result" != "success" ]]; then
-                echo "$job failed or was cancelled (result=$result)."
-                failed=1
-              fi
-            done
-            if [[ "$WINDOWS_SHARD_RESULT" != "success" ]]; then
-              echo "windows_shard failed, was cancelled, or did not complete (result=$WINDOWS_SHARD_RESULT)."
-              failed=1
-            fi
-          fi
-          if [[ "$sentry_sidecar_ok" != "true" ]]; then
-            echo "windows_sentry_sidecar failed, was cancelled, or did not complete (result=$WINDOWS_SENTRY_SIDECAR_RESULT, required=$need_sentry_sidecar)."
-            failed=1
-          fi
-          if [[ "$ord_tui_ok" != "true" ]]; then
-            echo "windows_ord_tui failed, was cancelled, or did not complete (result=$WINDOWS_ORD_TUI_RESULT, required=$need_ord_tui)."
-            failed=1
-          fi
-          if [[ "$vscode_extension_ok" != "true" ]]; then
-            echo "windows_vscode_extension failed, was cancelled, or did not complete (result=$WINDOWS_VSCODE_EXTENSION_RESULT, required=$need_vscode_extension)."
-            failed=1
-          fi
+          req_e5=false; [[ "$SCOPE_E5" == "true" || "${SCOPE_BINARY_REPLAY:-}" == "true" ]] && req_e5=true
+          chk_job "$req_e5" windows_e5 "$WINDOWS_E5_RESULT"
+          req_flt=false; [[ "$SCOPE_WINDOWS_FAULT" == "true" && "$std_pr" != "true" ]] && req_flt=true
+          chk_job "$req_flt" windows_secondary_fault_build "$WINDOWS_SECONDARY_FAULT_BUILD_RESULT"
+          chk_job "$req_flt" windows_secondary_fault_shard "$WINDOWS_SECONDARY_FAULT_SHARD_RESULT"
+          req_nd=false; [[ "$SCOPE_WINDOWS_NO_DEFAULT" == "true" && "$std_pr" != "true" ]] && req_nd=true
+          chk_job "$req_nd" windows_secondary_no_default_build "$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT"
+          chk_job "$req_nd" windows_secondary_no_default_shard "$WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT"
+          req_full=true; [[ "$std_pr" == "true" ]] && req_full=false
+          chk_job "$req_full" windows_build "$WINDOWS_BUILD_RESULT"
+          chk_job true windows_static "$WINDOWS_STATIC_RESULT"
+          req_pr_core=false; [[ "$std_pr" == "true" && "$SCOPE_WINDOWS_PR_CORE" == "true" ]] && req_pr_core=true
+          chk_job "$req_pr_core" windows_pr_core_build "$WINDOWS_PR_CORE_BUILD_RESULT"
+          chk_job "$req_pr_core" windows_pr_core_shard "$WINDOWS_PR_CORE_SHARD_RESULT"
+          chk_job "$req_full" windows_shard "$WINDOWS_SHARD_RESULT"
+          [[ "$sentry_sidecar_ok" == "true" ]] || { echo "windows_sentry_sidecar failed, was cancelled, or did not complete (result=$WINDOWS_SENTRY_SIDECAR_RESULT, required=$need_sentry_sidecar)."; failed=1; }
+          [[ "$ord_tui_ok" == "true" ]] || { echo "windows_ord_tui failed, was cancelled, or did not complete (result=$WINDOWS_ORD_TUI_RESULT, required=$need_ord_tui)."; failed=1; }
+          [[ "$vscode_extension_ok" == "true" ]] || { echo "windows_vscode_extension failed, was cancelled, or did not complete (result=$WINDOWS_VSCODE_EXTENSION_RESULT, required=$need_vscode_extension)."; failed=1; }
           exit "$failed"
 
   macos_build:
@@ -7995,200 +7740,63 @@ jobs:
           MACOS_ORD_TUI_RESULT: ${{ needs.macos_ord_tui.result }}
           MACOS_VSCODE_EXTENSION_RESULT: ${{ needs.macos_vscode_extension.result }}
         run: |
-          if [[ -z "${SCOPE_MACOS_FAULT+x}" ]]; then
-            [[ "$SCOPE_MACOS_RUST" == "true" ]] && SCOPE_MACOS_FAULT="$SCOPE_FAULT" || SCOPE_MACOS_FAULT="false"
-          fi
-          if [[ -z "${SCOPE_MACOS_NO_DEFAULT+x}" ]]; then
-            [[ "$SCOPE_MACOS_RUST" == "true" ]] && SCOPE_MACOS_NO_DEFAULT="$SCOPE_NO_DEFAULT" || SCOPE_MACOS_NO_DEFAULT="false"
-          fi
-          if [[ -z "${SCOPE_MACOS_PR_CORE+x}" ]]; then
-            SCOPE_MACOS_PR_CORE="$SCOPE_MACOS_RUST"
-          fi
-          if [[ -z "${SCOPE_MACOS_CLIPPY+x}" ]]; then
-            SCOPE_MACOS_CLIPPY="$SCOPE_MACOS_RUST"
-          fi
+          [[ -z "${SCOPE_MACOS_FAULT+x}" ]] && { [[ "$SCOPE_MACOS_RUST" == "true" ]] && SCOPE_MACOS_FAULT="$SCOPE_FAULT" || SCOPE_MACOS_FAULT="false"; }
+          [[ -z "${SCOPE_MACOS_NO_DEFAULT+x}" ]] && { [[ "$SCOPE_MACOS_RUST" == "true" ]] && SCOPE_MACOS_NO_DEFAULT="$SCOPE_NO_DEFAULT" || SCOPE_MACOS_NO_DEFAULT="false"; }
+          [[ -z "${SCOPE_MACOS_PR_CORE+x}" ]] && SCOPE_MACOS_PR_CORE="$SCOPE_MACOS_RUST"
+          [[ -z "${SCOPE_MACOS_CLIPPY+x}" ]] && SCOPE_MACOS_CLIPPY="$SCOPE_MACOS_RUST"
+          is_ok() { [[ "$1" == "skipped" || "$1" == "success" ]]; }
+          all_ok() { for r in "$@"; do is_ok "$r" || return 1; done; }
+          req_ok() { [[ "$1" == "true" ]] && [[ "$2" == "success" ]] || { [[ "$1" != "true" ]] && is_ok "$2"; }; }
+          chk_bool() { for p in "$@"; do local k="${p%%:*}" v="${p#*:}"; [[ "$v" == "true" || "$v" == "false" ]] || { echo "Invalid macOS scope flag $k='$v'."; exit 1; }; done; }
+          chk_job() { local req="$1" j="$2" r="$3"; if [[ "$req" == "true" ]]; then [[ "$r" == "success" ]] || { echo "$j failed, was cancelled, or was unexpectedly skipped (result=$r)."; failed=1; }; else is_ok "$r" || { echo "$j failed or was cancelled (result=$r)."; failed=1; }; fi; }
           echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, macos_rust=$SCOPE_MACOS_RUST, macos_pr_core=$SCOPE_MACOS_PR_CORE, macos_clippy=$SCOPE_MACOS_CLIPPY, macos_specific=$SCOPE_MACOS_SPECIFIC, cache_pruning=$SCOPE_CACHE_PRUNING, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, macos_fault=$SCOPE_MACOS_FAULT, macos_no_default=$SCOPE_MACOS_NO_DEFAULT, lanes=$MACOS_SECONDARY_LANES, event=$EVENT_NAME, full_ci=$FULL_CI)"
-          echo "macos_build result: $MACOS_BUILD_RESULT"
-          echo "macos_clippy result: $MACOS_CLIPPY_RESULT"
-          echo "macos_pr_core_build result: $MACOS_PR_CORE_BUILD_RESULT"
-          echo "macos_pr_core_shard result: $MACOS_PR_CORE_SHARD_RESULT"
-          echo "macos_shard result: $MACOS_SHARD_RESULT"
-          echo "macos_secondary result: $MACOS_SECONDARY_RESULT"
-          echo "macos_ord_tui result: $MACOS_ORD_TUI_RESULT"
-          echo "macos_vscode_extension result: $MACOS_VSCODE_EXTENSION_RESULT"
-          if [[ "$SCOPE_RESULT" != "success" ]]; then
-            echo "Scope classification failed, was cancelled, or did not complete."
-            exit 1
-          fi
-          need_ord_tui=false
-          if [[ "${SCOPE_ORD_TUI:-}" == "true" ]]; then
-            need_ord_tui=true
-          fi
-          ord_tui_ok=false
-          if [[ "$need_ord_tui" == "true" ]]; then
-            if [[ "$MACOS_ORD_TUI_RESULT" == "success" ]]; then
-              ord_tui_ok=true
-            fi
-          else
-            if [[ "$MACOS_ORD_TUI_RESULT" == "skipped" || "$MACOS_ORD_TUI_RESULT" == "success" ]]; then
-              ord_tui_ok=true
-            fi
-          fi
-          need_vscode_extension=false
-          if [[ "${SCOPE_VSCODE_EXTENSION:-}" == "true" ]]; then
-            need_vscode_extension=true
-          fi
-          vscode_extension_ok=false
-          if [[ "$need_vscode_extension" == "true" ]]; then
-            if [[ "$MACOS_VSCODE_EXTENSION_RESULT" == "success" ]]; then
-              vscode_extension_ok=true
-            fi
-          else
-            if [[ "$MACOS_VSCODE_EXTENSION_RESULT" == "skipped" || "$MACOS_VSCODE_EXTENSION_RESULT" == "success" ]]; then
-              vscode_extension_ok=true
-            fi
-          fi
+          for p in "macos_build:$MACOS_BUILD_RESULT" "macos_clippy:$MACOS_CLIPPY_RESULT" "macos_pr_core_build:$MACOS_PR_CORE_BUILD_RESULT" "macos_pr_core_shard:$MACOS_PR_CORE_SHARD_RESULT" "macos_shard:$MACOS_SHARD_RESULT" "macos_secondary:$MACOS_SECONDARY_RESULT" "macos_ord_tui:$MACOS_ORD_TUI_RESULT" "macos_vscode_extension:$MACOS_VSCODE_EXTENSION_RESULT"; do echo "${p%%:*} result: ${p#*:}"; done
+          [[ "$SCOPE_RESULT" == "success" ]] || { echo "Scope classification failed, was cancelled, or did not complete."; exit 1; }
+          need_ord_tui=false; [[ "${SCOPE_ORD_TUI:-}" == "true" ]] && need_ord_tui=true
+          ord_tui_ok=false; req_ok "$need_ord_tui" "$MACOS_ORD_TUI_RESULT" && ord_tui_ok=true
+          need_vscode_extension=false; [[ "${SCOPE_VSCODE_EXTENSION:-}" == "true" ]] && need_vscode_extension=true
+          vscode_extension_ok=false; req_ok "$need_vscode_extension" "$MACOS_VSCODE_EXTENSION_RESULT" && vscode_extension_ok=true
+          std_pr=false; [[ "${EVENT_NAME:-}" == "pull_request" && "${FULL_CI:-}" != "true" && "${SCOPE_MACOS_SPECIFIC:-}" != "true" ]] && std_pr=true
           if [[ "$SCOPE_SKIP" == "true" ]]; then
-            if [[ ( "$MACOS_BUILD_RESULT" == "skipped" || "$MACOS_BUILD_RESULT" == "success" ) &&
-                  ( "$MACOS_CLIPPY_RESULT" == "skipped" || "$MACOS_CLIPPY_RESULT" == "success" ) &&
-                  ( "$MACOS_PR_CORE_BUILD_RESULT" == "skipped" || "$MACOS_PR_CORE_BUILD_RESULT" == "success" ) &&
-                  ( "$MACOS_PR_CORE_SHARD_RESULT" == "skipped" || "$MACOS_PR_CORE_SHARD_RESULT" == "success" ) &&
-                  ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
-                  ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) &&
-                  ( "$MACOS_ORD_TUI_RESULT" == "skipped" || "$MACOS_ORD_TUI_RESULT" == "success" ) &&
-                  ( "$MACOS_VSCODE_EXTENSION_RESULT" == "skipped" || "$MACOS_VSCODE_EXTENSION_RESULT" == "success" ) ]]; then
+            if all_ok "$MACOS_BUILD_RESULT" "$MACOS_CLIPPY_RESULT" "$MACOS_PR_CORE_BUILD_RESULT" "$MACOS_PR_CORE_SHARD_RESULT" "$MACOS_SHARD_RESULT" "$MACOS_SECONDARY_RESULT" "$MACOS_ORD_TUI_RESULT" "$MACOS_VSCODE_EXTENSION_RESULT"; then
               echo "macOS checks were skipped for draft pull request."
               exit 0
             fi
             echo "Draft pull request had unexpected macOS job result."
             exit 1
           elif [[ "$SCOPE_MACOS_RUST" != "true" ]]; then
-            for flag_pair in \
-              "macos_fault:$SCOPE_MACOS_FAULT" \
-              "macos_no_default:$SCOPE_MACOS_NO_DEFAULT"; do
-              flag_name="${flag_pair%%:*}"
-              flag_val="${flag_pair#*:}"
-              if [[ "$flag_val" != "true" && "$flag_val" != "false" ]]; then
-                echo "Invalid macOS scope flag $flag_name='$flag_val'."
-                exit 1
-              fi
-            done
-            macos_secondary_ok=false
-            if [[ ( "$SCOPE_MACOS_FAULT" == "true" || "$SCOPE_MACOS_NO_DEFAULT" == "true" ) && !( "${EVENT_NAME:-}" == "pull_request" && "${FULL_CI:-}" != "true" && "${SCOPE_MACOS_SPECIFIC:-}" != "true" ) ]]; then
-              if [[ "$MACOS_SECONDARY_RESULT" == "success" ]]; then
-                macos_secondary_ok=true
-              fi
-            else
-              if [[ "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ]]; then
-                macos_secondary_ok=true
-              fi
-            fi
-            if [[ ( "$MACOS_BUILD_RESULT" == "skipped" || "$MACOS_BUILD_RESULT" == "success" ) &&
-                  ( "$MACOS_CLIPPY_RESULT" == "skipped" || "$MACOS_CLIPPY_RESULT" == "success" ) &&
-                  ( "$MACOS_PR_CORE_BUILD_RESULT" == "skipped" || "$MACOS_PR_CORE_BUILD_RESULT" == "success" ) &&
-                  ( "$MACOS_PR_CORE_SHARD_RESULT" == "skipped" || "$MACOS_PR_CORE_SHARD_RESULT" == "success" ) &&
-                  ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
-                  "$macos_secondary_ok" == "true" &&
-                  "$ord_tui_ok" == "true" &&
-                  "$vscode_extension_ok" == "true" ]]; then
+            chk_bool "macos_fault:$SCOPE_MACOS_FAULT" "macos_no_default:$SCOPE_MACOS_NO_DEFAULT"
+            req_sec=false; [[ ( "$SCOPE_MACOS_FAULT" == "true" || "$SCOPE_MACOS_NO_DEFAULT" == "true" ) && "$std_pr" != "true" ]] && req_sec=true
+            macos_secondary_ok=false; req_ok "$req_sec" "$MACOS_SECONDARY_RESULT" && macos_secondary_ok=true
+            if all_ok "$MACOS_BUILD_RESULT" "$MACOS_CLIPPY_RESULT" "$MACOS_PR_CORE_BUILD_RESULT" "$MACOS_PR_CORE_SHARD_RESULT" "$MACOS_SHARD_RESULT" && [[ "$macos_secondary_ok" == "true" && "$ord_tui_ok" == "true" && "$vscode_extension_ok" == "true" ]]; then
               echo "macOS Rust checks were skipped because this run did not require macOS Rust checks."
               exit 0
             fi
             echo "macOS job had unexpected result when macOS Rust checks were not required (build=$MACOS_BUILD_RESULT, clippy=$MACOS_CLIPPY_RESULT, pr_core_build=$MACOS_PR_CORE_BUILD_RESULT, pr_core_shard=$MACOS_PR_CORE_SHARD_RESULT, shard=$MACOS_SHARD_RESULT, secondary=$MACOS_SECONDARY_RESULT, ord_tui=$MACOS_ORD_TUI_RESULT, vscode_extension=$MACOS_VSCODE_EXTENSION_RESULT, macos_fault=$SCOPE_MACOS_FAULT, macos_no_default=$SCOPE_MACOS_NO_DEFAULT)."
             exit 1
           fi
-          if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$SCOPE_MACOS_SPECIFIC" != "true" ]]; then
-            for flag_pair in \
-              "macos_pr_core:$SCOPE_MACOS_PR_CORE" \
-              "macos_clippy:$SCOPE_MACOS_CLIPPY"; do
-              flag_name="${flag_pair%%:*}"
-              flag_val="${flag_pair#*:}"
-              if [[ "$flag_val" != "true" && "$flag_val" != "false" ]]; then
-                echo "Invalid macOS scope flag $flag_name='$flag_val'."
-                exit 1
-              fi
-            done
-            macos_clippy_ok=false
-            if [[ "$SCOPE_MACOS_CLIPPY" == "true" ]]; then
-              [[ "$MACOS_CLIPPY_RESULT" == "success" ]] && macos_clippy_ok=true
-            else
-              [[ "$MACOS_CLIPPY_RESULT" == "skipped" || "$MACOS_CLIPPY_RESULT" == "success" ]] && macos_clippy_ok=true
-            fi
-            macos_pr_core_ok=false
-            if [[ "$SCOPE_MACOS_PR_CORE" == "true" ]]; then
-              [[ "$MACOS_PR_CORE_BUILD_RESULT" == "success" && "$MACOS_PR_CORE_SHARD_RESULT" == "success" ]] && macos_pr_core_ok=true
-            else
-              [[ ( "$MACOS_PR_CORE_BUILD_RESULT" == "skipped" || "$MACOS_PR_CORE_BUILD_RESULT" == "success" ) &&
-                 ( "$MACOS_PR_CORE_SHARD_RESULT" == "skipped" || "$MACOS_PR_CORE_SHARD_RESULT" == "success" ) ]] && macos_pr_core_ok=true
-            fi
-            if [[ ( "$MACOS_BUILD_RESULT" == "skipped" || "$MACOS_BUILD_RESULT" == "success" ) &&
-                  "$macos_clippy_ok" == "true" &&
-                  "$macos_pr_core_ok" == "true" &&
-                  ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
-                  ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) &&
-                  "$ord_tui_ok" == "true" &&
-                  "$vscode_extension_ok" == "true" ]]; then
+          if [[ "$std_pr" == "true" ]]; then
+            chk_bool "macos_pr_core:$SCOPE_MACOS_PR_CORE" "macos_clippy:$SCOPE_MACOS_CLIPPY"
+            macos_clippy_ok=false; req_ok "$SCOPE_MACOS_CLIPPY" "$MACOS_CLIPPY_RESULT" && macos_clippy_ok=true
+            macos_pr_core_ok=false; req_ok "$SCOPE_MACOS_PR_CORE" "$MACOS_PR_CORE_BUILD_RESULT" && req_ok "$SCOPE_MACOS_PR_CORE" "$MACOS_PR_CORE_SHARD_RESULT" && macos_pr_core_ok=true
+            if all_ok "$MACOS_BUILD_RESULT" "$MACOS_SHARD_RESULT" "$MACOS_SECONDARY_RESULT" && [[ "$macos_clippy_ok" == "true" && "$macos_pr_core_ok" == "true" && "$ord_tui_ok" == "true" && "$vscode_extension_ok" == "true" ]]; then
               echo "macOS scoped PR checks passed; unaffected or full-suite lanes skipped on standard pull request."
               exit 0
             fi
             echo "Standard pull request had unexpected macOS job result (clippy=$MACOS_CLIPPY_RESULT [req=$SCOPE_MACOS_CLIPPY], pr_core_build=$MACOS_PR_CORE_BUILD_RESULT, pr_core_shard=$MACOS_PR_CORE_SHARD_RESULT [req=$SCOPE_MACOS_PR_CORE], build=$MACOS_BUILD_RESULT, shard=$MACOS_SHARD_RESULT, secondary=$MACOS_SECONDARY_RESULT, ord_tui=$MACOS_ORD_TUI_RESULT, vscode_extension=$MACOS_VSCODE_EXTENSION_RESULT)."
             exit 1
           fi
-          for flag_pair in \
-            "fault:$SCOPE_FAULT" \
-            "no_default:$SCOPE_NO_DEFAULT" \
-            "macos_fault:$SCOPE_MACOS_FAULT" \
-            "macos_no_default:$SCOPE_MACOS_NO_DEFAULT" \
-            "macos_pr_core:$SCOPE_MACOS_PR_CORE" \
-            "macos_clippy:$SCOPE_MACOS_CLIPPY"; do
-            flag_name="${flag_pair%%:*}"
-            flag_val="${flag_pair#*:}"
-            if [[ "$flag_val" != "true" && "$flag_val" != "false" ]]; then
-              echo "Invalid macOS scope flag $flag_name='$flag_val'."
-              exit 1
-            fi
-          done
+          chk_bool "fault:$SCOPE_FAULT" "no_default:$SCOPE_NO_DEFAULT" "macos_fault:$SCOPE_MACOS_FAULT" "macos_no_default:$SCOPE_MACOS_NO_DEFAULT" "macos_pr_core:$SCOPE_MACOS_PR_CORE" "macos_clippy:$SCOPE_MACOS_CLIPPY"
           failed=0
-          for pair in \
-            "macos_build:$MACOS_BUILD_RESULT" \
-            "macos_clippy:$MACOS_CLIPPY_RESULT" \
-            "macos_shard:$MACOS_SHARD_RESULT"; do
-            job="${pair%%:*}"
-            result="${pair#*:}"
-            if [[ "$result" != "success" ]]; then
-              echo "$job failed, was cancelled, or did not complete (result=$result)."
-              failed=1
-            fi
-          done
-          for pair in \
-            "macos_pr_core_build:$MACOS_PR_CORE_BUILD_RESULT" \
-            "macos_pr_core_shard:$MACOS_PR_CORE_SHARD_RESULT"; do
-            job="${pair%%:*}"
-            result="${pair#*:}"
-            if [[ "$result" != "skipped" && "$result" != "success" ]]; then
-              echo "$job failed or was cancelled (result=$result)."
-              failed=1
-            fi
-          done
-          if [[ "$SCOPE_MACOS_FAULT" == "true" || "$SCOPE_MACOS_NO_DEFAULT" == "true" ]]; then
-            if [[ "$MACOS_SECONDARY_RESULT" != "success" ]]; then
-              echo "macos_secondary failed, was cancelled, or was unexpectedly skipped (result=$MACOS_SECONDARY_RESULT)."
-              failed=1
-            fi
-          else
-            if [[ "$MACOS_SECONDARY_RESULT" != "skipped" && "$MACOS_SECONDARY_RESULT" != "success" ]]; then
-              echo "macos_secondary failed or was cancelled (result=$MACOS_SECONDARY_RESULT)."
-              failed=1
-            fi
-          fi
-          if [[ "$ord_tui_ok" != "true" ]]; then
-            echo "macos_ord_tui failed, was cancelled, or did not complete (result=$MACOS_ORD_TUI_RESULT, required=$need_ord_tui)."
-            failed=1
-          fi
-          if [[ "$vscode_extension_ok" != "true" ]]; then
-            echo "macos_vscode_extension failed, was cancelled, or did not complete (result=$MACOS_VSCODE_EXTENSION_RESULT, required=$need_vscode_extension)."
-            failed=1
-          fi
+          chk_job true macos_build "$MACOS_BUILD_RESULT"
+          chk_job true macos_clippy "$MACOS_CLIPPY_RESULT"
+          chk_job true macos_shard "$MACOS_SHARD_RESULT"
+          chk_job false macos_pr_core_build "$MACOS_PR_CORE_BUILD_RESULT"
+          chk_job false macos_pr_core_shard "$MACOS_PR_CORE_SHARD_RESULT"
+          req_sec=false; [[ "$SCOPE_MACOS_FAULT" == "true" || "$SCOPE_MACOS_NO_DEFAULT" == "true" ]] && req_sec=true
+          chk_job "$req_sec" macos_secondary "$MACOS_SECONDARY_RESULT"
+          [[ "$ord_tui_ok" == "true" ]] || { echo "macos_ord_tui failed, was cancelled, or did not complete (result=$MACOS_ORD_TUI_RESULT, required=$need_ord_tui)."; failed=1; }
+          [[ "$vscode_extension_ok" == "true" ]] || { echo "macos_vscode_extension failed, was cancelled, or did not complete (result=$MACOS_VSCODE_EXTENSION_RESULT, required=$need_vscode_extension)."; failed=1; }
           exit "$failed"
 
   prune_target_caches:
