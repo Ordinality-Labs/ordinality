@@ -43,6 +43,7 @@ use crate::repo::{flush_dir, LockMode, Repo};
 use crate::wc::checkout;
 use crate::wc::state::{Entry, WcState};
 use crate::wc::tree::build_tree;
+use pqvcs_cli_core::repo::try_syncfs_dir;
 use pqvcs_cli_runtime::term::ProgressReporter;
 
 mod local_metadata;
@@ -419,33 +420,114 @@ fn backup_dot_ord(repo: &Repo, scope: RepairBackupScope) -> Result<PathBuf, CliE
         }
     };
 
+    let mut copied_files = Vec::new();
+    let mut created_dirs = Vec::new();
+
     if scope == RepairBackupScope::SharedAndWorkspace && repo.is_secondary_workspace() {
         let primary_dst = backup_dir.join("primary");
         fs::create_dir(&primary_dst).map_err(|source| CliError::Io {
             path: primary_dst.clone(),
             source,
         })?;
-        copy_dir_recursive(repo.dir(), &primary_dst, true)?;
-        flush_dir(&primary_dst)?;
+        copy_dir_recursive(
+            repo.dir(),
+            &primary_dst,
+            true,
+            &mut copied_files,
+            &mut created_dirs,
+        )?;
+        created_dirs.push(primary_dst);
 
         let workspace_dst = backup_dir.join("workspace");
         fs::create_dir(&workspace_dst).map_err(|source| CliError::Io {
             path: workspace_dst.clone(),
             source,
         })?;
-        copy_dir_recursive(repo.workspace_dir(), &workspace_dst, true)?;
-        flush_dir(&workspace_dst)?;
+        copy_dir_recursive(
+            repo.workspace_dir(),
+            &workspace_dst,
+            true,
+            &mut copied_files,
+            &mut created_dirs,
+        )?;
+        created_dirs.push(workspace_dst);
     } else {
-        copy_dir_recursive(target_ord_dir, &backup_dir, true)?;
+        copy_dir_recursive(
+            target_ord_dir,
+            &backup_dir,
+            true,
+            &mut copied_files,
+            &mut created_dirs,
+        )?;
     }
 
-    flush_dir(&backup_dir)?;
-    flush_dir(&backups_root)?;
-    flush_dir(target_ord_dir)?;
+    if try_syncfs_dir(&backup_dir)? {
+        #[cfg(unix)]
+        flush_cross_mount_ancestors(&backup_dir, &backups_root, target_ord_dir)?;
+    } else {
+        for path in &copied_files {
+            let f = OpenOptions::new()
+                .read(true)
+                .open(path)
+                .map_err(|source| CliError::Io {
+                    path: path.clone(),
+                    source,
+                })?;
+            let _ = f.sync_data();
+        }
+        for dir in &created_dirs {
+            flush_dir(dir)?;
+        }
+        flush_dir(&backup_dir)?;
+        flush_dir(&backups_root)?;
+        flush_dir(target_ord_dir)?;
+    }
+
     Ok(backup_dir)
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path, is_root: bool) -> Result<(), CliError> {
+#[cfg(unix)]
+fn flush_cross_mount_ancestors(
+    backup_dir: &Path,
+    backups_root: &Path,
+    target_ord_dir: &Path,
+) -> Result<(), CliError> {
+    use std::os::unix::fs::MetadataExt;
+
+    let backup_dev = fs::metadata(backup_dir)
+        .map_err(|source| CliError::Io {
+            path: backup_dir.to_path_buf(),
+            source,
+        })?
+        .dev();
+    let backups_root_dev = fs::metadata(backups_root)
+        .map_err(|source| CliError::Io {
+            path: backups_root.to_path_buf(),
+            source,
+        })?
+        .dev();
+    if backups_root_dev != backup_dev {
+        flush_dir(backups_root)?;
+    }
+    let target_dev = fs::metadata(target_ord_dir)
+        .map_err(|source| CliError::Io {
+            path: target_ord_dir.to_path_buf(),
+            source,
+        })?
+        .dev();
+    if target_dev != backup_dev {
+        flush_dir(target_ord_dir)?;
+    }
+    Ok(())
+}
+
+fn copy_dir_recursive(
+    src: &Path,
+    dst: &Path,
+    is_root: bool,
+    copied_files: &mut Vec<PathBuf>,
+    created_dirs: &mut Vec<PathBuf>,
+) -> Result<(), CliError> {
     let entries = fs::read_dir(src).map_err(|source| CliError::Io {
         path: src.to_path_buf(),
         source,
@@ -472,21 +554,14 @@ fn copy_dir_recursive(src: &Path, dst: &Path, is_root: bool) -> Result<(), CliEr
                 path: dst_path.clone(),
                 source,
             })?;
-            copy_dir_recursive(&src_path, &dst_path, false)?;
-            flush_dir(&dst_path)?;
+            copy_dir_recursive(&src_path, &dst_path, false, copied_files, created_dirs)?;
+            created_dirs.push(dst_path);
         } else if meta.is_file() {
             fs::copy(&src_path, &dst_path).map_err(|source| CliError::Io {
                 path: dst_path.clone(),
                 source,
             })?;
-            let f = OpenOptions::new()
-                .read(true)
-                .open(&dst_path)
-                .map_err(|source| CliError::Io {
-                    path: dst_path.clone(),
-                    source,
-                })?;
-            let _ = f.sync_data();
+            copied_files.push(dst_path);
         }
     }
     Ok(())
