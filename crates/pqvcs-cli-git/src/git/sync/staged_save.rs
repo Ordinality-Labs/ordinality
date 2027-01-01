@@ -36,6 +36,7 @@ use super::{
 };
 use crate::bridge_context::BridgeContextGitExt;
 
+#[cfg(target_os = "linux")]
 mod barrier;
 
 #[cfg(target_os = "linux")]
@@ -121,6 +122,7 @@ pub struct StagedSaveExport {
     staged_marker: Option<StagedExportMarker>,
     #[cfg(target_os = "linux")]
     git_objects_published: bool,
+    #[cfg(target_os = "linux")]
     head_applied: bool,
     refs_applied: Option<ApplyRefsOutcome>,
     pre_export_baseline: Option<PreExportBaseline>,
@@ -297,6 +299,7 @@ impl StagedSaveExport {
             new,
             old: self.report.observed.head.clone(),
         });
+        #[cfg(target_os = "linux")]
         let updating_head = head_update.is_some();
         self.pre_export_baseline = ref_state_cache::capture_or_load_pre_export_baseline(
             repo,
@@ -330,7 +333,10 @@ impl StagedSaveExport {
             }
         };
         self.refs_applied = Some(apply_outcome);
-        self.head_applied = updating_head;
+        #[cfg(target_os = "linux")]
+        {
+            self.head_applied = updating_head;
+        }
 
         let export_hints = if use_export_hints {
             self.report.verified_stats.as_ref()
@@ -855,6 +861,7 @@ pub fn try_stage_save_export(
             staged_marker: None,
             #[cfg(target_os = "linux")]
             git_objects_published: false,
+            #[cfg(target_os = "linux")]
             head_applied: false,
             refs_applied: None,
             pre_export_baseline: None,

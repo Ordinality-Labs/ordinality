@@ -4,17 +4,11 @@
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::CliError;
 
-#[cfg(target_os = "linux")]
 use super::super::super::atomic_write::WriteDurability;
-#[cfg(target_os = "linux")]
 use super::super::super::config::RefStorage;
-#[cfg(target_os = "linux")]
 use super::super::super::objects::LooseWriter;
-#[cfg(target_os = "linux")]
 use super::super::super::refs;
-#[cfg(target_os = "linux")]
 use super::super::marker::StagedExportMarker;
-#[cfg(target_os = "linux")]
 use super::super::write_marker_with_durability;
 use super::StagedSaveExport;
 
@@ -22,7 +16,6 @@ impl StagedSaveExport {
     /// Pre-stages `.ord/git/export-pending` to a sibling temporary file before
     /// Barrier 1 Phase 1 `syncfs(2)` on Linux same-mount repositories when
     /// `RefStorage::Files` is active.
-    #[cfg(target_os = "linux")]
     pub fn stage_barrier1_marker_linux(&mut self, repo: &Repo) -> Result<(), CliError> {
         if self.defer_barrier && matches!(self.cfg.ref_storage, RefStorage::Files) {
             self.staged_marker = Some(StagedExportMarker::stage(repo, &self.marker)?);
@@ -32,7 +25,6 @@ impl StagedSaveExport {
 
     /// Returns `true` if this staged export has staged Git loose objects to
     /// publish after Barrier 1 Phase 1 `syncfs(2)` on Linux same-mount.
-    #[cfg(target_os = "linux")]
     pub fn has_barrier1_objects_linux(&self) -> bool {
         self.defer_barrier
             && self
@@ -44,7 +36,6 @@ impl StagedSaveExport {
     /// Returns `true` if this staged export has a pre-staged
     /// `.ord/git/export-pending` temporary file ready to publish after
     /// Barrier 1 Phase 2 `syncfs(2)` on Linux same-mount.
-    #[cfg(target_os = "linux")]
     pub fn has_barrier1_marker_linux(&self) -> bool {
         self.staged_marker.is_some()
     }
@@ -52,7 +43,6 @@ impl StagedSaveExport {
     /// Publishes staged Git loose objects without an individual fsync, after
     /// Barrier 1 Phase 1 `syncfs(2)` and before Phase 2 `syncfs(2)` on Linux
     /// same-mount.
-    #[cfg(target_os = "linux")]
     pub fn publish_barrier1_objects_linux(&mut self) -> Result<(), CliError> {
         if !self.defer_barrier {
             return Ok(());
@@ -69,7 +59,6 @@ impl StagedSaveExport {
     /// Publishes the pre-staged `.ord/git/export-pending` temporary file and
     /// flushes `.ord/git`, after Barrier 1 Phase 2 `syncfs(2)` on Linux
     /// same-mount.
-    #[cfg(target_os = "linux")]
     pub fn publish_barrier1_marker_linux(&mut self) -> Result<(), CliError> {
         if let Some(staged) = self.staged_marker.take() {
             staged.publish_and_flush_dir()?;
@@ -79,7 +68,6 @@ impl StagedSaveExport {
 
     /// Drops any pre-staged `.ord/git/export-pending` temporary file so it is
     /// removed immediately if Barrier 1 aborts with an error.
-    #[cfg(target_os = "linux")]
     pub fn discard_barrier1_marker_linux(&mut self) {
         self.staged_marker = None;
     }
@@ -87,7 +75,6 @@ impl StagedSaveExport {
     /// Completes Barrier 1 bookkeeping after the caller's Linux same-mount
     /// two-phase `syncfs(2)` attempt (`used_syncfs == true`) or `ENOSYS`/`EPERM`
     /// fallback (`used_syncfs == false`).
-    #[cfg(target_os = "linux")]
     pub fn after_barrier1_linux(&mut self, repo: &Repo, used_syncfs: bool) -> Result<(), CliError> {
         self.staged_marker = None;
         let writer = self.writer.take();
@@ -119,7 +106,6 @@ impl StagedSaveExport {
     /// Flushes all deferred Git refs, `HEAD`, `.git/index`, and their parent
     /// directories when Barrier 3 `syncfs(2)` returns `ENOSYS` or `EPERM`, and
     /// clears `defer_barrier` so subsequent marker removal flushes `.ord/git`.
-    #[cfg(target_os = "linux")]
     pub fn flush_deferred_barrier_fallback(&mut self) -> Result<(), CliError> {
         if !self.defer_barrier {
             return Ok(());
