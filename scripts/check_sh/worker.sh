@@ -109,6 +109,7 @@ if (( ${#worker_tests[@]} )); then
                 bg_pool_launch "$worker_bg_jobs" "$worker_tmp/cli_mldsa_cfg" "$python" scripts/check-cli-mldsa-cfg.py ${worker_static_args[@]+"${worker_static_args[@]}"}
                 bg_pool_launch "$worker_bg_jobs" "$worker_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py ${worker_static_args[@]+"${worker_static_args[@]}"}
                 bg_pool_launch "$worker_bg_jobs" "$worker_tmp/archive_bin_allowlist" "$python" scripts/check-archive-bin-allowlist.py ${worker_static_args[@]+"${worker_static_args[@]}"}
+                bg_pool_launch "$worker_bg_jobs" "$worker_tmp/test_target_hygiene" "$python" scripts/check-test-target-hygiene.py ${worker_static_args[@]+"${worker_static_args[@]}"}
             fi
             if [[ "$worker_run_firewall" -eq 1 ]]; then
                 bg_pool_launch "$worker_bg_jobs" "$worker_tmp/firewall" "$worker_firewall_bin" --metadata-path "$worker_metadata_json" .
@@ -164,6 +165,7 @@ if (( ${#worker_tests[@]} )); then
             flush_bg_step "no #[path] attributes" "$worker_tmp/no_path_attrs" || worker_bg_rc=$?
             flush_bg_step "CLI mldsa-context cfg guard" "$worker_tmp/cli_mldsa_cfg" || worker_bg_rc=$?
             flush_bg_step "archive binary allowlist" "$worker_tmp/archive_bin_allowlist" || worker_bg_rc=$?
+            flush_bg_step "test-target hygiene guard" "$worker_tmp/test_target_hygiene" || worker_bg_rc=$?
             flush_bg_step "file-size ratchet" "$worker_tmp/file_size_ratchet" || worker_bg_rc=$?
             flush_bg_step "visibility ratchet" "$worker_tmp/visibility_ratchet" || worker_bg_rc=$?
             if [[ "$worker_run_wildcard" -eq 1 ]]; then

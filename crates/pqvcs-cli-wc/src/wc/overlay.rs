@@ -443,6 +443,16 @@ impl<'a> ScanOverlayStore<'a> {
         batch.finish()
     }
 
+    /// Returns `true` when `id` is already held in memory (staged or cached)
+    /// or the backing read cache still has headroom for additional objects.
+    pub fn can_read_through_cache(&self, id: &ObjectId) -> bool {
+        if let Some(StagedObject::InMemory(_)) = self.state.borrow().written.get(id) {
+            return true;
+        }
+        let cache = self.read_cache.borrow();
+        cache.contains(id) || !cache.budget_exhausted
+    }
+
     /// Writes every staged object into the backing immutable store.
     pub fn persist(&self) -> Result<(), KernelError> {
         self.persist_into(self.backing)
@@ -768,5 +778,7 @@ impl ObjectStore for ScanOverlayStore<'_> {
 
 #[cfg(test)]
 mod lru_batch_tests;
+#[cfg(test)]
+mod read_cache_tests;
 #[cfg(test)]
 mod tests;

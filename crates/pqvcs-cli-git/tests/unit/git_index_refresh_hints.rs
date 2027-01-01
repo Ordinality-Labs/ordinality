@@ -2,7 +2,7 @@ use pqvcs_cli_core::ops::record;
 use pqvcs_cli_core::ops::test_support::{fixture, init};
 use pqvcs_cli_git::git::binary::test_support::{isolate_git_env, real_git, EnvGuard};
 use pqvcs_cli_git::git::binary::Git;
-use pqvcs_cli_git::git::config::{self, AutoCrlf, Eol, GitConfig, RefStorage};
+use pqvcs_cli_git::git::config::{self, GitConfig};
 use pqvcs_cli_git::git::export::{export_with_config, ExportStatHints, VerifiedExportStat};
 use pqvcs_cli_git::git::index::dirc::{self, DircEntry, StatFields};
 use pqvcs_cli_git::git::index::refresh::{
@@ -16,7 +16,7 @@ use pqvcs_kernel::git::{GitId, ObjectFormat};
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -108,36 +108,7 @@ fn init_scratch(name: &str) -> Option<(Scratch, Git)> {
 }
 
 fn make_cfg() -> GitConfig {
-    GitConfig {
-        autocrlf: AutoCrlf::False,
-        eol: Eol::Native,
-        symlinks: true,
-        ignorecase: false,
-        normalization: pqvcs_cli_core::wc::portable::Normalization::None,
-        name: None,
-        email: None,
-        editor: None,
-        commit_template: None,
-        excludes_file: None,
-        attributes_file: None,
-        attributes_file_exists: false,
-        info_attributes_exists: false,
-        object_format: ObjectFormat::Sha1,
-        ref_storage: RefStorage::Files,
-        sparse_checkout: false,
-        worktree: None,
-        bare: false,
-        filters: BTreeMap::new(),
-        filter_required: BTreeSet::new(),
-        non_deterministic_filters: BTreeSet::new(),
-        lfs_storage: None,
-        hooks_path: None,
-        partial_clone_remote: None,
-        partial_clone_filter: None,
-        branch_remotes: BTreeMap::new(),
-        branch_merges: BTreeMap::new(),
-        remote_fetches: BTreeMap::new(),
-    }
+    GitConfig::default()
 }
 
 fn write_index_and_status(scratch: &Scratch, buf: &[u8]) -> String {

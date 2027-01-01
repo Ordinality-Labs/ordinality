@@ -20,6 +20,7 @@ pub(super) struct ReadCache {
     pub(super) entries: HashMap<ObjectId, (Vec<u8>, u64)>,
     order: VecDeque<(ObjectId, u64)>,
     pub(super) total_bytes: usize,
+    pub(super) budget_exhausted: bool,
 }
 
 impl ReadCache {
@@ -68,19 +69,27 @@ impl ReadCache {
         while self.entries.len() >= READ_CACHE_MAX_ENTRIES
             || self.total_bytes.saturating_add(len) > READ_CACHE_MAX_TOTAL_BYTES
         {
+            self.budget_exhausted = true;
             if !self.evict_one() {
                 break;
             }
         }
         let Some(next_total) = self.total_bytes.checked_add(len) else {
+            self.budget_exhausted = true;
             return;
         };
         if next_total > READ_CACHE_MAX_TOTAL_BYTES || self.entries.len() >= READ_CACHE_MAX_ENTRIES {
+            self.budget_exhausted = true;
             return;
         }
         self.order.push_back((id.clone(), tick));
         self.entries.insert(id, (bytes, tick));
         self.total_bytes = next_total;
+        if self.entries.len() >= READ_CACHE_MAX_ENTRIES
+            || self.total_bytes >= READ_CACHE_MAX_TOTAL_BYTES
+        {
+            self.budget_exhausted = true;
+        }
         self.compact_order_if_needed();
     }
 

@@ -226,7 +226,12 @@ fn scope_colocated_git_branch_child(work: &Path) {
         let out = Command::new("git")
             .args(args)
             .current_dir(work)
-            .output()
+            .stdin(pqvcs_cli_core::executable::null_stdin())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+            .wait_with_output()
             .unwrap();
         assert!(
             out.status.success(),
