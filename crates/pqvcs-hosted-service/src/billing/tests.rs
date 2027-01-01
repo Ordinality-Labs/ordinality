@@ -25,8 +25,8 @@ fn validate_email_accepts_standard_and_plus_addresses() {
         Ok("ops_team-1%prod@acme.example".to_owned())
     );
     assert_eq!(
-        validate_email("user+tag@gmail.com", false),
-        Ok("user+tag@gmail.com".to_owned())
+        validate_email("user+tag@mailinator.com", false),
+        Ok("user+tag@mailinator.com".to_owned())
     );
 }
 
@@ -133,7 +133,7 @@ fn validate_email_enforces_length_limits_and_work_domain() {
     ));
 
     assert!(matches!(
-        validate_email("dev@gmail.com", true),
+        validate_email("dev@mailinator.com", true),
         Err(BillingError::InvalidRequest(_))
     ));
 }
