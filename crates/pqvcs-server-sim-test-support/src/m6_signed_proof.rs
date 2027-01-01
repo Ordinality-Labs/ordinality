@@ -1,14 +1,12 @@
 use std::fs;
 use std::path::Path;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use crate::test_keys::{
-    load_key_pair, TEST_ONLY_STRICT_M6_AGENT_KEY, TEST_ONLY_STRICT_M6_DEVICE_KEY,
+    cached_key_pair, TEST_ONLY_STRICT_M6_AGENT_KEY, TEST_ONLY_STRICT_M6_DEVICE_KEY,
 };
 
-use pqvcs_kernel::crypto::{
-    verify_signature, KeyPair, Profile, PublicKey, SigAlgorithm, Signature,
-};
+use pqvcs_kernel::crypto::{verify_signature, Profile, PublicKey, SigAlgorithm, Signature};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::record::action::{ActionRecord, ActionScope, ActionType};
@@ -202,12 +200,8 @@ pub fn build_signed_agent_proof_for_scope(
     not_before: u64,
     expiry: u64,
 ) -> (SignedM6Proof, crate::m6_signed_proof_cache::SignerKeyPairs) {
-    static DEVICE_KP: LazyLock<KeyPair> =
-        LazyLock::new(|| load_key_pair(TEST_ONLY_STRICT_M6_DEVICE_KEY));
-    static AGENT_KP: LazyLock<KeyPair> =
-        LazyLock::new(|| load_key_pair(TEST_ONLY_STRICT_M6_AGENT_KEY));
-    let device_kp = &*DEVICE_KP;
-    let agent_kp = &*AGENT_KP;
+    let device_kp = cached_key_pair(TEST_ONLY_STRICT_M6_DEVICE_KEY);
+    let agent_kp = cached_key_pair(TEST_ONLY_STRICT_M6_AGENT_KEY);
     let device_pk = device_kp.public();
     let agent_pk = agent_kp.public();
 
