@@ -354,7 +354,7 @@ impl Git {
             .args(["-c", HOOKS_OVERRIDE])
             .args(args)
             .current_dir(cwd)
-            .stdin(Stdio::null())
+            .stdin(pqvcs_cli_core::executable::null_stdin())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         pqvcs_cli_core::env::apply_to_command(&mut command);
@@ -452,7 +452,7 @@ impl Git {
         command
             .args(args)
             .current_dir(&self.work_tree)
-            .stdin(Stdio::null())
+            .stdin(pqvcs_cli_core::executable::null_stdin())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         pqvcs_cli_core::env::apply_to_command(&mut command);
@@ -474,17 +474,7 @@ impl Git {
             ));
         }
         let discovered = discovery_path_from_bytes(trimmed)?;
-        let expected = fs::canonicalize(&self.git_dir).map_err(|_| {
-            CliError::NotColocatable("expected local .git directory could not be resolved")
-        })?;
-        let actual = fs::canonicalize(&discovered)
-            .map_err(|_| CliError::GitData("discovered Git directory could not be resolved"))?;
-        if actual != expected {
-            return Err(CliError::NotColocatable(
-                "Git discovered a repository outside the local .git directory",
-            ));
-        }
-        Ok(())
+        discovery::check_discovered_git_dir(&self.git_dir, &discovered)
     }
 
     /// Reads effective `core.hooksPath` for this repository without applying
@@ -505,7 +495,7 @@ impl Git {
             .arg(prefixed_os("--work-tree=", &self.work_tree))
             .args(["config", "--path", "-z", "--get", "core.hooksPath"])
             .current_dir(&self.work_tree)
-            .stdin(Stdio::null())
+            .stdin(pqvcs_cli_core::executable::null_stdin())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         pqvcs_cli_core::env::apply_to_command(&mut command);
@@ -552,7 +542,7 @@ impl Git {
             .args(args)
             .arg(dir.as_ref())
             .current_dir(&self.work_tree)
-            .stdin(Stdio::null())
+            .stdin(pqvcs_cli_core::executable::null_stdin())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         pqvcs_cli_core::env::apply_to_command(&mut command);
@@ -590,7 +580,7 @@ impl Git {
             .arg(ws_root.as_ref())
             .arg(commit_hex)
             .current_dir(work_tree.as_ref())
-            .stdin(Stdio::null())
+            .stdin(pqvcs_cli_core::executable::null_stdin())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         pqvcs_cli_core::env::apply_to_command(&mut command);
@@ -612,7 +602,7 @@ impl Git {
             .args(["worktree", "remove", "--force"])
             .arg(ws_root.as_ref())
             .current_dir(work_tree.as_ref())
-            .stdin(Stdio::null())
+            .stdin(pqvcs_cli_core::executable::null_stdin())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         pqvcs_cli_core::env::apply_to_command(&mut command);
@@ -632,7 +622,7 @@ impl Git {
             .args(["-c", HOOKS_OVERRIDE])
             .args(["worktree", "prune"])
             .current_dir(work_tree.as_ref())
-            .stdin(Stdio::null())
+            .stdin(pqvcs_cli_core::executable::null_stdin())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         pqvcs_cli_core::env::apply_to_command(&mut command);
@@ -723,7 +713,7 @@ fn spawn_batch(mut command: Command, name: &str) -> Result<Batch, CliError> {
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(pqvcs_cli_core::executable::null_output());
     let mut child =
         spawn_command(&mut command).map_err(|e| git_error(name, None, e.to_string()))?;
     let Some(stdin) = child.stdin.take() else {
@@ -919,6 +909,8 @@ pub fn resolved_path(path: &Path) -> PathBuf {
         .or_else(|_| std::path::absolute(path))
         .unwrap_or_else(|_| path.to_path_buf())
 }
+
+mod discovery;
 
 fn digits_only(text: &str) -> Option<u32> {
     (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))

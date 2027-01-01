@@ -17,8 +17,47 @@ use std::fs;
 use std::io;
 use std::marker::PhantomData;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::rc::Rc;
+
+/// Returns a [`Stdio`] for child `stdin` that yields immediate EOF without
+/// opening the Windows `NUL` device, which returns `ERROR_ACCESS_DENIED` inside
+/// a Windows AppContainer.
+pub fn null_stdin() -> Stdio {
+    #[cfg(windows)]
+    {
+        if let Ok((reader, writer)) = std::io::pipe() {
+            drop(writer);
+            return Stdio::from(reader);
+        }
+    }
+    Stdio::null()
+}
+
+/// Returns a [`Stdio`] for child `stdout`/`stderr` that discards output,
+/// falling back to a scratch file in the temporary directory when opening the
+/// Windows `NUL` device returns `PermissionDenied` (e.g. inside AppContainer).
+pub fn null_output() -> Stdio {
+    #[cfg(windows)]
+    {
+        match fs::OpenOptions::new().write(true).open("NUL") {
+            Ok(file) => return Stdio::from(file),
+            Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+                let scratch =
+                    std::env::temp_dir().join(format!("ord-null-sink-{}.tmp", std::process::id()));
+                if let Ok(file) = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(scratch)
+                {
+                    return Stdio::from(file);
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    Stdio::null()
+}
 
 /// Default Windows `PATHEXT` extensions used when `PATHEXT` is unset or empty.
 #[cfg(any(windows, test))]

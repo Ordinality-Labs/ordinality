@@ -49,6 +49,7 @@ class SelectWorkflowContractsTest(unittest.TestCase):
                 "test_agent_navigation_hygiene",
                 "test_file_size_ratchet",
                 "test_site_audit",
+                "test_static_guardrail_parity",
                 "test_stitch_snapshot",
             ],
         )
@@ -121,6 +122,7 @@ class SelectModulesRatchetTest(unittest.TestCase):
             selected_docs,
             [
                 "test_agent_navigation_hygiene",
+                "test_static_guardrail_parity",
                 "test_stitch_snapshot",
             ],
         )

@@ -631,6 +631,7 @@ COMPANION_FIXTURE_SCHEMAS: dict[str, str] = {
     "ord-tui": "ordinality.cli.v1",
     "ord-mcp": "ordinality.cli.v1",
     "editors-vscode": "ordinality.cli.v1",
+    "editors-neovim": "ordinality.cli.v1",
     "docs-prototypes": "ordinality.cli.v1",
 }
 

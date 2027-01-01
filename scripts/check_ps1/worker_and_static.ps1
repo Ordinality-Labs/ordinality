@@ -4,6 +4,7 @@ if ($CiStatic) {
     $ciStaticClippyFault = ($ScopeFault -ne "false")
     $ciStaticClippyNoDefault = ($ScopeNoDefault -ne "false")
     $ciStaticClippySignHttps = ($ScopeSignHttps -ne "false")
+    $ciStaticClippyFirewallProvenance = ($ScopeFirewallProvenance -ne "false")
     $ciStaticClippyPkgArgs = @("--workspace"); $ciStaticAdapterPackages = @("pqvcs-e5-test-adapter", "pqvcs-feature-qualification-adapter")
     if ($ScopeClippyPackages -ne "workspace" -and $ScopeClippyPackages -cmatch '^[a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*$') {
         $scopedPkgs = $ScopeClippyPackages.Split(","); $ciStaticClippyPkgArgs = @(); foreach ($pkg in $scopedPkgs) { $ciStaticClippyPkgArgs += @("-p", $pkg) }
@@ -25,7 +26,17 @@ if ($CiStatic) {
     } else {
         Write-Host "==> cargo clippy (pqvcs-sign https-transport) (skipped; outside sign_https closure)" -ForegroundColor Cyan
     }
+    if ($ciStaticClippyFirewallProvenance) {
+        Record-CargoJsonUnits "cargo clippy (pqvcs-build-firewall provenance)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-build-firewall --all-targets --features provenance @clippyMessageFormatArgs -- -D warnings } }
+    } else {
+        Write-Host "==> cargo clippy (pqvcs-build-firewall provenance) (skipped; outside firewall_provenance closure)" -ForegroundColor Cyan
+    }
     if ($ciStaticAdapterPackages.Count -gt 0) { Invoke-AdapterLibTests -Packages $ciStaticAdapterPackages } else { Write-Host "==> cargo test (adapter crates) (skipped; outside clippy closure)" -ForegroundColor Cyan }
+    if ($ciStaticClippyFirewallProvenance) {
+        Invoke-FirewallProvenanceTests
+    } else {
+        Write-Host "==> cargo test (pqvcs-build-firewall provenance) (skipped; outside firewall_provenance closure)" -ForegroundColor Cyan
+    }
     Write-Host "Windows CI static checks passed." -ForegroundColor Green
     exit 0
 }

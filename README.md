@@ -139,7 +139,7 @@ See [`sidecars/ord-tui/README.md`](sidecars/ord-tui/README.md) for keybindings, 
 
 ## Evaluate in a container
 
-Run the published Linux evaluation container from GHCR without installing Rust locally (includes `ord` with `hosted-client` and `pqvcs-sign` with `https-transport`; build with `--build-arg ORD_OFFLINE_ONLY=true` for an offline-only image):
+Run the published Linux evaluation container from GHCR without installing Rust locally (includes `ord` with `hosted-client`, `pqvcs-sign` with `https-transport`, `ord-tui`, and `ord-mcp`; build with `--build-arg ORD_OFFLINE_ONLY=true` for an offline-only image):
 
 ```console
 docker run --rm ghcr.io/ordinality-labs/ordinality:preview ord version --json
