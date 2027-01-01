@@ -17,6 +17,7 @@
 
     var expanded = { sig: false, hash: false };
     var copyResetTimer = null;
+    var cmdCopyResetTimer = null;
 
     function findBundle(state, bundleId) {
       return (state.data.proofBundles || []).find(function (b) {
@@ -97,13 +98,15 @@
       var proofCmdEl = document.getElementById('resolver-proof-cmd');
       if (proofCmdEl) {
         var cliBuilders = window.OrdCliBuilders;
-        proofCmdEl.textContent = cliBuilders
+        var proofCmd = cliBuilders
           ? cliBuilders.buildProofVerifyCommand({
               bundle: info.bundle || file.proof,
               path: file.proof.filePath,
               warranted: info.bundle ? cliBuilders.isBundleWarranted(info.bundle) : true
             })
           : 'ord proof verify --trust-anchors .ord/signers --evaluation-time 1766332330 ' + file.proof.filePath;
+        proofCmdEl.textContent = proofCmd;
+        proofCmdEl.title = proofCmd;
       }
       document.getElementById('resolver-proof-id').textContent = file.proof.bundleId;
       var sigEl = document.getElementById('resolver-proof-sig');
@@ -139,6 +142,49 @@
     }
 
     function bindEvents() {
+      var copyCmdBtn = document.getElementById('resolver-copy-cmd-btn');
+      if (copyCmdBtn) {
+        copyCmdBtn.addEventListener('click', function () {
+          var file = getSelectedConflict();
+          var bundleId = file.proof.bundleId;
+          var proofCmdEl = document.getElementById('resolver-proof-cmd');
+          var cmdText = (proofCmdEl && (proofCmdEl.title || proofCmdEl.textContent) || '').trim();
+          var statusEl = document.getElementById('resolver-proof-verify-status');
+          var copiedMsg = 'Copied verification command for ' + bundleId;
+          if (!copyCmdBtn.hasAttribute('data-copy-orig-label')) {
+            copyCmdBtn.setAttribute('data-copy-orig-label', copyCmdBtn.textContent || 'Copy');
+          }
+          var origLabel = copyCmdBtn.getAttribute('data-copy-orig-label') || 'Copy';
+          Promise.resolve(copyValueText('verification command', cmdText, statusEl)).then(function (ok) {
+            if (cmdCopyResetTimer) {
+              window.clearTimeout(cmdCopyResetTimer);
+            }
+            if (ok) {
+              if (statusEl) {
+                statusEl.textContent = copiedMsg;
+                statusEl.classList.remove('is-warn');
+              }
+              getState().resolverProofStatus[bundleId] = {
+                verdict: 'accepted',
+                text: copiedMsg
+              };
+              copyCmdBtn.textContent = 'Copied';
+              cmdCopyResetTimer = window.setTimeout(function () {
+                if (copyCmdBtn.isConnected) copyCmdBtn.textContent = origLabel;
+              }, 1200);
+            } else {
+              if (statusEl) {
+                statusEl.classList.add('is-warn');
+              }
+              copyCmdBtn.textContent = 'Copy failed';
+              cmdCopyResetTimer = window.setTimeout(function () {
+                if (copyCmdBtn.isConnected) copyCmdBtn.textContent = origLabel;
+              }, 2000);
+            }
+          });
+        });
+      }
+
       var copyBtn = document.getElementById('resolver-copy-bundle-btn');
       if (copyBtn) {
         copyBtn.addEventListener('click', function () {
