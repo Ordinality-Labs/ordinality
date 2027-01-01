@@ -240,39 +240,27 @@ export function activate(context: vscode.ExtensionContext): void {
     ...(typeof vscode.workspace.onDidChangeConfiguration === "function"
       ? [
           vscode.workspace.onDidChangeConfiguration((event) => {
-            if (
-              event.affectsConfiguration("ordinality.fileDecorations.enabled")
-            ) {
-              const enabled =
-                vscode.workspace
-                  .getConfiguration?.("ordinality")
-                  ?.get<boolean>("fileDecorations.enabled", true) ?? true;
+            if (event.affectsConfiguration("ordinality.fileDecorations.enabled")) {
+              const enabled = vscode.workspace.getConfiguration?.("ordinality")?.get<boolean>("fileDecorations.enabled", true) ?? true;
               fileDecorationProvider.setEnabled(enabled);
+            }
+            const exeChanged = event.affectsConfiguration("ordinality.executablePath");
+            if (exeChanged) {
+              warnedWorkspaceExecutablePath = false;
+            }
+            if (exeChanged || event.affectsConfiguration("ordinality.lockTimeout")) {
+              refreshManual();
             }
           }),
         ]
       : []),
     conflictCodeLensProvider,
     ...(typeof vscode.languages?.registerCodeLensProvider === "function"
-      ? [
-          vscode.languages.registerCodeLensProvider(
-            { scheme: "file" },
-            conflictCodeLensProvider
-          ),
-        ]
+      ? [vscode.languages.registerCodeLensProvider({ scheme: "file" }, conflictCodeLensProvider)]
       : []),
-    vscode.workspace.registerTextDocumentContentProvider(
-      REV_SCHEME,
-      contentProvider
-    ),
-    vscode.workspace.registerTextDocumentContentProvider(
-      BLAME_SCHEME,
-      contentProvider
-    ),
-    vscode.workspace.registerTextDocumentContentProvider(
-      CONFLICT_SCHEME,
-      contentProvider
-    ),
+    vscode.workspace.registerTextDocumentContentProvider(REV_SCHEME, contentProvider),
+    vscode.workspace.registerTextDocumentContentProvider(BLAME_SCHEME, contentProvider),
+    vscode.workspace.registerTextDocumentContentProvider(CONFLICT_SCHEME, contentProvider),
     ...registerScmCommands({
       workspaceManager,
       getClient,
