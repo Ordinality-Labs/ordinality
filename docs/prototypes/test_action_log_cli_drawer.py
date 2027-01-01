@@ -751,19 +751,21 @@ def _verify_cli_drawer_json_envelopes(
     log_err = parse_env("ord log --actor agent --json", "log", False)
     assert log_err["error"]["kind"] == "invalid_argument", log_err
 
-    proof_ok = parse_env(
-        "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --evaluation-time 1766332330 --json",
-        "proof verify",
-        True,
-    )
+    proof_ok = parse_env("ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --evaluation-time 1766332330 --json", "proof verify", True)
     assert proof_ok["data"]["contract"] == "pqvcs/read-only-verifier-contract/v1"
     proof_err = parse_env("ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json", "proof verify", False)
     assert proof_err["error"]["kind"] == "proof_refused", proof_err
 
     clone_env = parse_env("ord clone https://github.com/my-team/app-repo.git --json", "clone", True)
-    assert clone_env["data"]["directory"] == "app-repo" and clone_env["data"]["colocated"] is True
-    pull_env = parse_env("ord pull --dry-run --json", "pull", True)
-    assert pull_env["data"]["dry_run"] is True and pull_env["data"]["remote"] == "origin"
+    cd = clone_env["data"]
+    assert cd["schema"] == "pqvcs/clone/v1" and cd["root"] == "app-repo" and cd["colocated"] is True and cd["branch"] is None and cd["depth"] is None and cd["filter"] is None
+    assert not any(k in cd for k in ("directory", "dry_run", "network_writes")), cd
+    assert parse_env("ord clone --dry-run --json", "clone", False)["error"]["kind"] == "invalid_argument"
+    pd = parse_env("ord pull --dry-run --json", "pull", True)["data"]
+    assert pd["schema"] == "pqvcs/pull/v1" and pd["dry_run"] is True and pd["remote"] == "origin" and pd["upstream"] == "origin/main" and pd["revision"] is None
+    assert not any(k in pd for k in ("repo", "fast_forward", "upstream_commits", "conflicts", "objects_written", "stack_branches")), pd
+    psd = parse_env("ord pull --stack --dry-run --json", "pull", True)["data"]
+    assert psd["schema"] == "pqvcs/pull/v1" and psd["action"] == "stack_rebase" and all(k in psd for k in ("stack_branches", "rebased_count", "auto_resolved", "pruned_branches", "skipped_prune_branches")), psd
 
     if screenshots_dir is not None:
         screenshots_dir.mkdir(parents=True, exist_ok=True)
@@ -773,10 +775,7 @@ def _verify_cli_drawer_json_envelopes(
     for cmd, needle in (
         ("ord undo --dry-run", "Dry-run ready for"),
         ("ord log", "repo:"),
-        (
-            "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --evaluation-time 1766332330",
-            "0 network calls",
-        ),
+        ("ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --evaluation-time 1766332330", "0 network calls"),
         ("ord clone https://github.com/my-team/app-repo.git", "Planned colocated clone:"),
         ("ord pull --dry-run", "Dry-run pull from origin/"),
     ):

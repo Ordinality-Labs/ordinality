@@ -103,6 +103,16 @@ _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ..
         frozenset({"cli-envelope.js"}),
     ),
     (
+        "inline_clone_payload",
+        re.compile(r"cliEnvelope\(\s*['\"]clone['\"]"),
+        frozenset({"cli-envelope.js"}),
+    ),
+    (
+        "inline_pull_payload",
+        re.compile(r"cliEnvelope\(\s*['\"]pull['\"]"),
+        frozenset({"cli-envelope.js"}),
+    ),
+    (
         "fabricated_proof_verify_contract",
         re.compile(r"pqvcs/proof-verify/v1"),
         frozenset(),
@@ -540,6 +550,36 @@ if (mDry) {
 const mUpToDate = parseEnv(env.buildMerge({ dry_run: true, up_to_date: true }), 'merge');
 if (mUpToDate) {
   assert(mUpToDate.data.schema === 'pqvcs/merge/v1' && mUpToDate.data.dry_run === true && mUpToDate.data.up_to_date === true && Array.isArray(mUpToDate.data.conflicts), 'merge dry-run up_to_date mismatch');
+}
+
+const clMin = parseEnv(env.buildClone({ url: 'https://github.com/my-team/app-repo.git' }), 'clone');
+if (clMin) {
+  assert(clMin.data.schema === 'pqvcs/clone/v1' && clMin.data.url === 'https://github.com/my-team/app-repo.git' && clMin.data.root === 'app-repo', 'clone default schema/url/root mismatch');
+  assert(clMin.data.branch === null && clMin.data.depth === null && clMin.data.filter === null, 'clone omitted optional fields must be null');
+  assert(clMin.data.sparse === false && clMin.data.single_branch === false && clMin.data.recursive === false && clMin.data.colocated === true, 'clone boolean flags mismatch');
+  for (const badKey of ['directory', 'dry_run', 'network_writes']) {
+    assert(!(badKey in clMin.data), `clone must not emit invented key ${badKey}`);
+  }
+}
+
+const clFull = parseEnv(env.buildClone({ url: 'https://github.com/my-team/app-repo.git', root: 'custom-dir', branch: 'dev', depth: 1, filter: 'blob:none', sparse: true, single_branch: true, recursive: true }), 'clone');
+if (clFull) {
+  assert(clFull.data.schema === 'pqvcs/clone/v1' && clFull.data.root === 'custom-dir' && clFull.data.branch === 'dev' && clFull.data.depth === 1 && clFull.data.filter === 'blob:none', 'clone explicit fields mismatch');
+  assert(clFull.data.sparse === true && clFull.data.single_branch === true && clFull.data.recursive === true && clFull.data.colocated === true, 'clone explicit boolean flags mismatch');
+}
+
+const pl = parseEnv(env.buildPull({ action: 'fast_forward', dry_run: true, remote: 'origin', branch: 'main', upstream: 'origin/main' }), 'pull');
+if (pl) {
+  assert(pl.data.schema === 'pqvcs/pull/v1' && pl.data.action === 'fast_forward' && pl.data.dry_run === true && pl.data.remote === 'origin' && pl.data.branch === 'main' && pl.data.upstream === 'origin/main' && pl.data.revision === null, 'pull standard fields mismatch');
+  for (const badKey of ['repo', 'fast_forward', 'upstream_commits', 'conflicts', 'objects_written', 'stack_branches', 'rebased_count']) {
+    assert(!(badKey in pl.data), `pull standard must not emit key ${badKey}`);
+  }
+}
+
+const plStack = parseEnv(env.buildPull({ stack: true, dry_run: true, remote: 'origin', branch: 'feat/auth', upstream: 'origin/main', stack_branches: ['feat/auth'], rebased_count: 0, auto_resolved: [], pruned_branches: [], skipped_prune_branches: [] }), 'pull');
+if (plStack) {
+  assert(plStack.data.schema === 'pqvcs/pull/v1' && plStack.data.action === 'stack_rebase' && plStack.data.dry_run === true, 'pull stack header mismatch');
+  assert(Array.isArray(plStack.data.stack_branches) && plStack.data.stack_branches[0] === 'feat/auth' && plStack.data.rebased_count === 0 && Array.isArray(plStack.data.auto_resolved) && Array.isArray(plStack.data.pruned_branches) && Array.isArray(plStack.data.skipped_prune_branches), 'pull stack fields mismatch');
 }
 
 console.log(JSON.stringify({ passed: errors.length === 0, errors }));

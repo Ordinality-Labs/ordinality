@@ -423,19 +423,65 @@
         var repoBranch = (state.data.repo && state.data.repo.branch) || 'main';
         var cloneWantsJson = args.indexOf('--json') !== -1;
         var cloneEnv = cloneWantsJson && window.OrdCliEnvelope ? window.OrdCliEnvelope : null;
-        var urlArg = args.find(function (a) { return a.indexOf('-') !== 0; });
-        var cloneUrl = urlArg || 'https://github.com/' + repoName + '.git';
-        var cleanPath = cloneUrl.replace(/\.git$/, '').replace(/\/+$/, '');
-        var slashIdx = cleanPath.lastIndexOf('/');
-        var dirName = slashIdx === -1 ? cleanPath : cleanPath.slice(slashIdx + 1);
+        var cloneBranchArg = null, cloneDepthArg = null, cloneFilterArg = null;
+        var cloneSparse = false, cloneSingleBranch = false, cloneRecursive = false;
+        var clonePositionals = [], unknownCloneFlag = null;
+        for (var ci = 0; ci < args.length; ci += 1) {
+          var ctok = args[ci];
+          if (ctok === '--json') continue;
+          if (ctok === '--branch' || ctok === '-b') {
+            if (ci + 1 < args.length) { cloneBranchArg = args[ci + 1]; ci += 1; }
+          } else if (ctok.indexOf('--branch=') === 0) {
+            cloneBranchArg = ctok.slice('--branch='.length) || null;
+          } else if (ctok.indexOf('-b=') === 0) {
+            cloneBranchArg = ctok.slice('-b='.length) || null;
+          } else if (ctok === '--depth') {
+            if (ci + 1 < args.length) {
+              var parsedDepth = parseInt(args[ci + 1], 10);
+              cloneDepthArg = isFinite(parsedDepth) && parsedDepth >= 0 ? parsedDepth : null;
+              ci += 1;
+            }
+          } else if (ctok.indexOf('--depth=') === 0) {
+            var eqDepth = parseInt(ctok.slice('--depth='.length), 10);
+            cloneDepthArg = isFinite(eqDepth) && eqDepth >= 0 ? eqDepth : null;
+          } else if (ctok === '--filter') {
+            if (ci + 1 < args.length) { cloneFilterArg = args[ci + 1]; ci += 1; }
+          } else if (ctok.indexOf('--filter=') === 0) {
+            cloneFilterArg = ctok.slice('--filter='.length) || null;
+          } else if (ctok === '--sparse') {
+            cloneSparse = true;
+          } else if (ctok === '--single-branch') {
+            cloneSingleBranch = true;
+          } else if (ctok === '--recursive') {
+            cloneRecursive = true;
+          } else if (ctok.indexOf('-') === 0) {
+            unknownCloneFlag = ctok;
+            break;
+          } else {
+            clonePositionals.push(ctok);
+          }
+        }
+        if (unknownCloneFlag) {
+          var cloneFlagErr = 'error: unknown flag `' + unknownCloneFlag + '` for clone subcommand.';
+          return {
+            output: cloneEnv ? cloneEnv.cliErrorEnvelope('clone', 'invalid_argument', cloneFlagErr) : cloneFlagErr,
+            exitCode: 1, announcement: cloneFlagErr, isError: true
+          };
+        }
+        var cloneUrl = clonePositionals[0] || ('https://github.com/' + repoName + '.git');
+        var cleanPath = cloneUrl.replace(/[\/\\]+$/, '');
+        var sepIdx = Math.max(cleanPath.lastIndexOf('/'), cleanPath.lastIndexOf('\\'), cleanPath.lastIndexOf(':'));
+        var derivedDir = (sepIdx === -1 ? cleanPath : cleanPath.slice(sepIdx + 1)).replace(/\.git$/, '') || 'repo';
+        var dirName = clonePositionals[1] || derivedDir;
+        var displayBranch = cloneBranchArg || repoBranch;
         var cloneOut = cloneEnv
-          ? cloneEnv.cliEnvelope('clone', {
-              url: cloneUrl, directory: dirName, branch: repoBranch,
-              colocated: true, dry_run: true, network_writes: 0
+          ? cloneEnv.buildClone({
+              url: cloneUrl, root: dirName, branch: cloneBranchArg, depth: cloneDepthArg,
+              filter: cloneFilterArg, sparse: cloneSparse, single_branch: cloneSingleBranch, recursive: cloneRecursive
             })
           : 'Planned colocated clone: ' + cloneUrl + ' -> ./' + dirName + '\n' +
             '+ init .ord/ colocated store alongside .git/\n' +
-            '~ map refs/heads/' + repoBranch + ' -> refs/ord/heads/' + repoBranch + '\n' +
+            '~ map refs/heads/' + displayBranch + ' -> refs/ord/heads/' + displayBranch + '\n' +
             'Ready (0 network writes in static preview).';
         var dryCloneCmd = document.getElementById('dry-run-cmd');
         var dryCloneOut = document.getElementById('dry-run-output');
@@ -450,15 +496,39 @@
 
       if (cmdHead === 'pull') {
         var pullRepoName = (state.data.repo && state.data.repo.name) || 'my-team/app-repo';
-        var pullBranch = (state.data.repo && state.data.repo.branch) || 'main';
+        var defaultPullBranch = (state.data.repo && state.data.repo.branch) || 'main';
         var pullWantsJson = args.indexOf('--json') !== -1;
         var pullEnv = pullWantsJson && window.OrdCliEnvelope ? window.OrdCliEnvelope : null;
+        var pullDryRun = false, pullRebase = false, pullMerge = false, pullStack = false;
+        var pullPositionals = [];
+        for (var pi = 0; pi < args.length; pi += 1) {
+          var ptok = args[pi];
+          if (ptok === '--json') continue;
+          if (ptok === '--dry-run') pullDryRun = true;
+          else if (ptok === '--rebase') pullRebase = true;
+          else if (ptok === '--merge') pullMerge = true;
+          else if (ptok === '--stack') pullStack = true;
+          else if (ptok.indexOf('-') !== 0) pullPositionals.push(ptok);
+        }
+        var pullRemote = pullPositionals[0] || 'origin';
+        var pullBranch = pullPositionals[1] || defaultPullBranch;
+        var pullUpstream = pullRemote + '/' + pullBranch;
+        var pullAction = pullStack ? 'stack_rebase' : (pullRebase ? 'rebase' : (pullMerge ? 'merge' : 'fast_forward'));
+        var pullPayload = {
+          action: pullAction, dry_run: pullDryRun, remote: pullRemote, branch: pullBranch,
+          upstream: pullUpstream, revision: pullDryRun ? null : 'c81e04f'
+        };
+        if (pullStack) {
+          pullPayload.stack = true;
+          pullPayload.stack_branches = [pullBranch];
+          pullPayload.rebased_count = pullDryRun ? 0 : 1;
+          pullPayload.auto_resolved = [];
+          pullPayload.pruned_branches = [];
+          pullPayload.skipped_prune_branches = [];
+        }
         var pullOut = pullEnv
-          ? pullEnv.cliEnvelope('pull', {
-              repo: pullRepoName, remote: 'origin', branch: pullBranch,
-              dry_run: true, fast_forward: true, upstream_commits: 2, conflicts: 0, objects_written: 0
-            })
-          : 'Dry-run pull from origin/' + pullBranch + ' (' + pullRepoName + ') -> refs/ord/heads/' + pullBranch + '\n' +
+          ? pullEnv.buildPull(pullPayload)
+          : 'Dry-run pull from ' + pullUpstream + ' (' + pullRepoName + ') -> refs/ord/heads/' + pullBranch + '\n' +
             '+ fast-forward 2 upstream commits (a4f9d21..c81e04f)\n' +
             '~ refs/heads/' + pullBranch + ' == refs/ord/heads/' + pullBranch + ' (0 conflicts, 0 objects written)';
         var dryPullCmd = document.getElementById('dry-run-cmd');

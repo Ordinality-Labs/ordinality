@@ -621,6 +621,62 @@
     };
   }
   function buildLog(input, options) { return cliEnvelope('log', buildLogData(input), options); }
+
+  function buildCloneData(input) {
+    var s = input || {}, url = String(s.url || '');
+    var rootPath = s.root !== undefined && s.root !== null && String(s.root) !== '' ? String(s.root) : '';
+    if (!rootPath) {
+      var cleanUrl = url.replace(/[\/\\]+$/, '');
+      var sep = Math.max(cleanUrl.lastIndexOf('/'), cleanUrl.lastIndexOf('\\'), cleanUrl.lastIndexOf(':'));
+      rootPath = (sep === -1 ? cleanUrl : cleanUrl.slice(sep + 1)).replace(/\.git$/, '') || 'repo';
+    }
+    var depth = null;
+    if (s.depth !== undefined && s.depth !== null && s.depth !== '') {
+      var parsedDepth = Number(s.depth);
+      if (isFinite(parsedDepth) && parsedDepth >= 0) depth = Math.floor(parsedDepth);
+    }
+    return {
+      schema: 'pqvcs/clone/v1',
+      url: url,
+      root: rootPath,
+      branch: s.branch !== undefined && s.branch !== null ? String(s.branch) : null,
+      depth: depth,
+      filter: s.filter !== undefined && s.filter !== null ? String(s.filter) : null,
+      sparse: Boolean(s.sparse),
+      single_branch: Boolean(s.single_branch),
+      recursive: Boolean(s.recursive),
+      colocated: true
+    };
+  }
+  function buildClone(input, options) { return cliEnvelope('clone', buildCloneData(input), options); }
+
+  function buildPullData(input) {
+    var s = input || {};
+    var isStack = Boolean(s.stack) || Array.isArray(s.stack_branches);
+    var remote = String(s.remote || 'origin');
+    var branch = isStack && s.branch === null ? null : String(s.branch || 'main');
+    var upstream = s.upstream !== undefined && s.upstream !== null && String(s.upstream) !== ''
+      ? String(s.upstream)
+      : remote + '/' + (branch || 'main');
+    var out = {
+      schema: 'pqvcs/pull/v1',
+      action: String(s.action || (isStack ? 'stack_rebase' : 'fast_forward')),
+      dry_run: Boolean(s.dry_run),
+      remote: remote,
+      branch: branch,
+      upstream: upstream,
+      revision: s.revision !== undefined && s.revision !== null ? String(s.revision) : null
+    };
+    if (isStack) {
+      out.stack_branches = strArr(s.stack_branches);
+      out.rebased_count = typeof s.rebased_count === 'number' ? s.rebased_count : 0;
+      out.auto_resolved = strArr(s.auto_resolved);
+      out.pruned_branches = strArr(s.pruned_branches);
+      out.skipped_prune_branches = strArr(s.skipped_prune_branches);
+    }
+    return out;
+  }
+  function buildPull(input, options) { return cliEnvelope('pull', buildPullData(input), options); }
   /* @cli-envelope-builders-end */
 
   var api = {
@@ -651,7 +707,9 @@
     buildAgentPromoteData: buildAgentPromoteData, buildAgentPromote: buildAgentPromote,
     buildMergeData: buildMergeData, buildMerge: buildMerge,
     buildUndoData: buildUndoData, buildUndo: buildUndo,
-    buildLogData: buildLogData, buildLog: buildLog
+    buildLogData: buildLogData, buildLog: buildLog,
+    buildCloneData: buildCloneData, buildClone: buildClone,
+    buildPullData: buildPullData, buildPull: buildPull
     /* @cli-envelope-builders-exports-end */
   };
 
