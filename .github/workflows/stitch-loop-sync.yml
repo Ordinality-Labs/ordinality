@@ -16,6 +16,7 @@ on:
       - 'infra/pulumi/**'
       - 'site/**'
       - 'actions/export-gha-cache-env/**'
+      - 'actions/batch-upload-artifacts/**'
       - 'rust-toolchain.toml'
       - '.spannercgignore'
       - 'spannercg.json'

@@ -452,6 +452,60 @@ class CheckShLinuxPrCliTest(unittest.TestCase):
         self.assertEqual(proc_present.returncode, 0, proc_present.stdout + proc_present.stderr)
         self.assertFalse(any("-p pqvcs-cli --bin ord" in line for line in lines_present), lines_present)
 
+    def test_ci_build_adds_allowlisted_binary_provider_packages_to_archive_only(self) -> None:
+        # Install the real allowlist helper and minimal synthetic crates so helpers.sh resolves
+        # pqvcs-test-git-shim as the provider for binaries referenced by pqvcs-cli.
+        shutil.copy2(ROOT / "scripts" / "check-archive-bin-allowlist.py", self.repo / "scripts" / "check-archive-bin-allowlist.py")
+        shutil.copy2(ROOT / "scripts" / "check_archive_bin_allowlist.py", self.repo / "scripts" / "check_archive_bin_allowlist.py")
+        (self.repo / ".config" / "nextest-archive-bins.txt").write_text("ord\nfake_git\n", encoding="utf-8")
+
+        cli_dir = self.repo / "crates" / "pqvcs-cli"
+        (cli_dir / "src").mkdir(parents=True)
+        (cli_dir / "tests").mkdir(parents=True)
+        (cli_dir / "Cargo.toml").write_text(
+            '[package]\nname = "pqvcs-cli"\nversion = "0.1.0"\n\n[[bin]]\nname = "ord"\npath = "src/main.rs"\n',
+            encoding="utf-8",
+        )
+        (cli_dir / "src" / "main.rs").write_text("fn main() {}\n", encoding="utf-8")
+        (cli_dir / "tests" / "it.rs").write_text(
+            'const _ORD: &str = env!("CARGO_BIN_EXE_ord");\nconst _SHIM: &str = test_git_shim("fake_git");\n',
+            encoding="utf-8",
+        )
+
+        shim_dir = self.repo / "crates" / "pqvcs-test-git-shim"
+        (shim_dir / "src").mkdir(parents=True)
+        (shim_dir / "tests").mkdir(parents=True)
+        (shim_dir / "Cargo.toml").write_text(
+            '[package]\nname = "pqvcs-test-git-shim"\nversion = "0.1.0"\n\n[[bin]]\nname = "fake_git"\npath = "src/main.rs"\n',
+            encoding="utf-8",
+        )
+        (shim_dir / "src" / "main.rs").write_text("fn main() {}\n", encoding="utf-8")
+        (shim_dir / "tests" / "bins.rs").write_text("#[test] fn smoke() {}\n", encoding="utf-8")
+
+        archive = self.tmp / "out" / "cli-with-providers.tar.zst"
+        test_list = self.tmp / "out" / "cli-with-providers-list.json"
+        proc, lines = self._run_check(
+            [
+                "--ci-build",
+                "--archive-file",
+                str(archive),
+                "--test-list-json",
+                str(test_list),
+                "--scope-e5",
+                "false",
+                "--packages",
+                "pqvcs-cli",
+            ]
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        archive_calls = [line for line in lines if "nextest archive" in line]
+        list_calls = [line for line in lines if "nextest list" in line]
+        self.assertEqual(len(archive_calls), 1, lines)
+        self.assertEqual(len(list_calls), 1, lines)
+        self.assertIn("-p pqvcs-cli -p pqvcs-test-git-shim", archive_calls[0])
+        self.assertIn("-p pqvcs-cli", list_calls[0])
+        self.assertNotIn("pqvcs-test-git-shim", list_calls[0])
+
     def test_ci_build_workspace_packages_keeps_workspace_and_excludes(self) -> None:
         archive = self.tmp / "out" / "ws.tar.zst"
         test_list = self.tmp / "out" / "ws-list.json"
@@ -498,7 +552,7 @@ class CheckWorkflowLinuxPrContractTest(unittest.TestCase):
         self.assertIn("LINUX_TEST_PACKAGES:", linux_build)
         self.assertIn('--packages "${LINUX_TEST_PACKAGES}"', linux_build)
         self.assertIn(
-            "if: needs.scope.outputs.linux_test_packages == 'workspace' || contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-cli,')",
+            '"enabled": ${{ needs.scope.outputs.linux_test_packages == \'workspace\' || contains(format(\',{0},\', needs.scope.outputs.linux_test_packages), \',pqvcs-cli,\') }}',
             linux_build,
         )
         self.assertIn("- name: Save target cache", linux_build)
