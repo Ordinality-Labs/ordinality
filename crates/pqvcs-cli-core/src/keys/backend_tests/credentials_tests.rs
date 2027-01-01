@@ -1,7 +1,9 @@
-use super::super::{signer_with_credentials_and_notice, AgentCredentials};
+use std::fs;
+
+use super::super::{signer_with_credentials_and_notice, AgentCredentials, SignerProvider};
 use super::{
-    agent_key, delegation, fixture, publish_delegation, CliError, LazySigner, Profile,
-    SignedRecord, NOW, RUN,
+    agent_key, delegation, fixture, no_env, publish_delegation, CliError, HashAlgorithm, KeyStore,
+    LazySigner, Profile, Repo, SignedRecord, TestDir, NOW, RUN,
 };
 
 #[test]
@@ -69,4 +71,34 @@ fn agent_credentials_debug_redacts_secret_and_supports_explicit_injection() {
         LazySigner::with_credentials(&f.repo, &f.store, NOW, Some(&missing_run)),
         Err(CliError::AgentEnv(_))
     ));
+}
+
+#[test]
+fn lazy_signer_into_resolved_returns_owned_signer_and_releases_repo_borrow() {
+    let dir = TestDir::new();
+    let root = dir.0.join("wc");
+    fs::create_dir(&root).unwrap();
+    let mut repo = Repo::init(&root, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let store = KeyStore::file(dir.0.join("keys"));
+
+    let lazy = LazySigner::from_env(&repo, &store, NOW, no_env)
+        .unwrap()
+        .with_notice(Vec::new());
+    let expected_id = lazy.resolve().unwrap().key().key_id();
+    let owned = lazy.into_resolved().unwrap();
+    assert_eq!(owned.key().key_id(), expected_id);
+    assert_eq!(
+        SignerProvider::resolve(&owned).unwrap().key().key_id(),
+        expected_id
+    );
+
+    // Borrow of `repo` was released by `into_resolved`, so `&mut repo` is now allowed.
+    let _repo_mut: &mut Repo = &mut repo;
+
+    // Also works when `into_resolved` is called before `resolve`.
+    let lazy_fresh = LazySigner::from_env(&repo, &store, NOW, no_env)
+        .unwrap()
+        .with_notice(Vec::new());
+    let owned_fresh = lazy_fresh.into_resolved().unwrap();
+    assert_eq!(owned_fresh.key().key_id(), expected_id);
 }
