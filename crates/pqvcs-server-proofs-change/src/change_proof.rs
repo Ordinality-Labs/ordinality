@@ -1,8 +1,7 @@
 //! Server-side Proof-Carrying Change assembly, integration capture, and
 //! composed M4/M5 decision evaluation.
 
-use std::collections::BTreeSet;
-use std::fmt;
+use std::{collections::BTreeSet, fmt};
 
 use pqvcs_server_foundation::rec_codec::{Ctx, HashAlg, TypedId};
 use pqvcs_server_identity::hard_authorization::PolicyDecision;
@@ -20,28 +19,29 @@ use pqvcs_server_proofs_core::proof_composition::{
     compose_proof, ProofCompositionInput, ProofCompositionObservations,
     ProofCompositionRequirements, ProofSubjectPin, ValidatedProofSection,
 };
-
 pub use pqvcs_wire_proofs::change_proof::{
     authorization_digest, authorization_record, bool_field, bytes_field, canonical_digest_preimage,
     canonical_envelope_prefix, canonical_policy_digest, check_witness_intake_reconciliation,
     checked_object_closure_roots, compute_evidence_digest, decode, decode_with_work_limit,
     domain_digest, durability_digest, durability_record, encode, encode_record_body, evaluate,
     evaluate_at, evaluate_at_with_objects, evaluate_at_with_objects_and_witness, evaluate_decoded,
-    evaluate_decoded_verified_with_objects, evaluate_decoded_with_witness, evaluate_inner_impl,
-    evaluate_inner_impl_with_witness, evaluate_verified, evaluate_verified_with_objects,
-    explicit_human_warrant_absence, first_uncovered_sorted, integration_digest, integration_record,
-    is_strictly_ascending, list_field, missing_dependencies, object_closure_roots, policy_record,
-    projected_envelope_digest, proposal_digest, proposal_record, publication_digest,
-    publication_record, recompute_proof_digests, record_field, refusal, repository_record, sha384,
-    stored_digest, uint_field, use_key, verify_envelope_cryptography, warrant_digest,
-    warrant_record, AcceptedProof, AuthorizationRecordFields, DefaultProofSignatureVerifier,
-    Digest384, DigestDomain, DurabilityRecordFields, EvalFailure, FieldSpec, IncompleteProof,
-    IntegrationRecordFields, MissingDependency, PccAuthorizationFacts, PccDecision,
-    PccDecisionOutcome, PccDurabilityFacts, PccDurabilityOutcome, PccEvidenceCategory, PccField,
-    PccPublicationFacts, PccPublicationOutcome, PccRefusal, PccValue, PccWarrantDecision,
-    PolicyRecordFields, ProofDigests, ProofEnvelope, ProofRecord, ProofSignatureVerifier,
-    ProofTrustAnchors, ProofVerdict, ProofVersion, ProposalRecordFields, PublicationRecordFields,
-    RecordKind, RefusalCode, RepositoryRecordFields, SignatureVerificationRefusal,
+    evaluate_decoded_verified_with_objects, evaluate_decoded_verified_with_objects_at_times,
+    evaluate_decoded_with_witness, evaluate_inner_impl, evaluate_inner_impl_with_witness,
+    evaluate_verified, evaluate_verified_with_objects, explicit_human_warrant_absence,
+    extract_checked_object_closure_roots, first_uncovered_sorted, integration_digest,
+    integration_record, is_strictly_ascending, list_field, missing_dependencies,
+    object_closure_roots, policy_record, projected_envelope_digest, proposal_digest,
+    proposal_record, publication_digest, publication_record, recompute_proof_digests, record_field,
+    refusal, repository_record, sha384, stored_digest, uint_field, use_key,
+    verify_envelope_cryptography, warrant_digest, warrant_record, AcceptedProof,
+    AuthorizationRecordFields, DefaultProofSignatureVerifier, Digest384, DigestDomain,
+    DurabilityRecordFields, EvalFailure, FieldSpec, IncompleteProof, IntegrationRecordFields,
+    MissingDependency, PccAuthorizationFacts, PccDecision, PccDecisionOutcome, PccDurabilityFacts,
+    PccDurabilityOutcome, PccEvidenceCategory, PccField, PccPublicationFacts,
+    PccPublicationOutcome, PccRefusal, PccValue, PccWarrantDecision, PolicyRecordFields,
+    ProofDigests, ProofEnvelope, ProofRecord, ProofSignatureVerifier, ProofTrustAnchors,
+    ProofVerdict, ProofVersion, ProposalRecordFields, PublicationRecordFields, RecordKind,
+    RefusalCode, RepositoryRecordFields, SignatureVerificationRefusal,
     SignatureVerificationRequest, TrustedProofKey, ValueKind, WarrantRecordFields,
     AGENT_CHANGE_WARRANT_SCHEMA, A_ACTION_TYPE, A_AGENT_RUN_ID, A_DECISION, A_DELEGATION_BYTES,
     A_DELEGATION_ID, A_DIGEST, CHANGE_PROOF_SCHEMA, CHANGE_PROOF_SCHEMA_V2, CHANGE_PROOF_TAG,

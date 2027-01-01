@@ -20,6 +20,7 @@ pqvcs-server-proofs-change.workspace = true
 pqvcs-wire.workspace = true
 
 [dev-dependencies]
+pqvcs-wire-proofs.workspace = true
 pqvcs-wire-test-support.workspace = true
 
 [[test]]

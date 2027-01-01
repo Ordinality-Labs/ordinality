@@ -1478,6 +1478,7 @@ dependencies = [
  "pqvcs-server-foundation",
  "pqvcs-server-proofs-change",
  "pqvcs-wire",
+ "pqvcs-wire-proofs",
  "pqvcs-wire-test-support",
 ]
 
@@ -1663,6 +1664,7 @@ dependencies = [
  "pqvcs-server-sim-helper",
  "pqvcs-server-sim-test-support",
  "pqvcs-wire",
+ "pqvcs-wire-proofs",
  "pqvcs-wire-test-support",
  "rustix",
  "serde_json",

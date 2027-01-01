@@ -31,6 +31,7 @@
 //! module.
 
 mod builders;
+mod closure_extract;
 mod codec;
 mod digests;
 mod evaluate;
@@ -40,9 +41,10 @@ mod schema;
 mod types;
 
 pub use crate::change_proof_verify::{
-    evaluate_decoded_verified_with_objects, evaluate_verified, evaluate_verified_with_objects,
-    verify_envelope_cryptography, DefaultProofSignatureVerifier, ProofSignatureVerifier,
-    ProofTrustAnchors, SignatureVerificationRefusal, SignatureVerificationRequest, TrustedProofKey,
+    evaluate_decoded_verified_with_objects, evaluate_decoded_verified_with_objects_at_times,
+    evaluate_verified, evaluate_verified_with_objects, verify_envelope_cryptography,
+    DefaultProofSignatureVerifier, ProofSignatureVerifier, ProofTrustAnchors,
+    SignatureVerificationRefusal, SignatureVerificationRequest, TrustedProofKey,
 };
 pub use pqvcs_wire::digest::{canonical_policy_digest, sha384, Digest384};
 
@@ -53,10 +55,13 @@ pub use builders::{
     AuthorizationRecordFields, DurabilityRecordFields, IntegrationRecordFields, PolicyRecordFields,
     ProposalRecordFields, PublicationRecordFields, RepositoryRecordFields, WarrantRecordFields,
 };
+pub use closure_extract::extract_checked_object_closure_roots;
 pub use codec::{
     bool_field, bytes_field, decode, decode_with_work_limit, encode, encode_record_body,
     list_field, record_field, uint_field,
 };
+pub(crate) use codec::{decode_with_work_limit_and_digests, DecodedEnvelopeWithDigests};
+pub(crate) use digests::check_protected_v2_witness_time;
 pub use digests::{
     canonical_digest_preimage, canonical_envelope_prefix, check_witness_intake_reconciliation,
     checked_object_closure_roots, compute_evidence_digest, missing_dependencies,
