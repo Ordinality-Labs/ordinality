@@ -228,6 +228,25 @@
   cursor: not-allowed;
 }
 
+.checkout-banner {
+  margin-top: var(--space-4);
+  padding: var(--space-3-5) var(--space-4);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--surface-low);
+  color: var(--ink);
+  font-size: var(--text-base);
+  line-height: 1.5;
+}
+.checkout-banner.is-success {
+  border-color: var(--ok-border);
+  background: var(--ok-tint);
+}
+.checkout-banner.is-cancelled {
+  border-color: var(--cobalt-border);
+  background: var(--cobalt-tint);
+}
+
 @media (max-width: 60rem) {
   .pricing-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) }
   .grid.two,
@@ -235,4 +254,8 @@
   .configurator-grid,
   .portal-grid,
   .form-row { grid-template-columns: 1fr }
+}
+
+@media (max-width: 40rem) {
+  .pricing-grid { grid-template-columns: 1fr }
 }

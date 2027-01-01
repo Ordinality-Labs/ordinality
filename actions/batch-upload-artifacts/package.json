@@ -1,0 +1,16 @@
+{
+  "name": "ordinality-batch-upload-artifacts",
+  "private": true,
+  "type": "module",
+  "description": "Local GitHub Action to batch-upload build artifacts in parallel with bounded concurrency and transient retries.",
+  "scripts": {
+    "build": "node src/build.mjs",
+    "test": "node --test test/uploader.test.mjs"
+  },
+  "dependencies": {
+    "@actions/artifact": "6.3.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

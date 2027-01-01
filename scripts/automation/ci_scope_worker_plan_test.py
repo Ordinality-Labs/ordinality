@@ -350,7 +350,7 @@ class CiScopeWorkerPlanMixin:
             if graph._matches_any(p, graph.NON_SECONDARY_CI_CONFIG_PATTERNS)
             and not graph._matches_any(p, graph.WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS)
         )
-        self.assertEqual(len(expected_ci_only_paths), 26)
+        self.assertEqual(len(expected_ci_only_paths), 35)
 
         actual_local_rust_false_ci_paths: list[str] = []
         for path, scoped in tracked_scopes.items():

@@ -270,6 +270,7 @@ impl App {
             Tab::Diff => {
                 self.diff_scroll = 0;
                 self.diff_hscroll = 0;
+                self.diff_focused_hunk = 0;
             }
             Tab::Blame => {
                 self.blame_hscroll = 0;
@@ -609,6 +610,7 @@ impl App {
             if let Some(scroll) = self.focused_scroll_mut() {
                 *scroll = scroll.saturating_add(1).min(max_scroll);
             }
+            self.sync_diff_focused_hunk_to_scroll();
         } else {
             self.move_list_by(1);
         }
@@ -621,6 +623,7 @@ impl App {
                 let clamped = cached_max.map_or(*scroll, |max| (*scroll).min(max));
                 *scroll = clamped.saturating_sub(1);
             }
+            self.sync_diff_focused_hunk_to_scroll();
         } else {
             self.move_list_by(-1);
         }
@@ -631,6 +634,7 @@ impl App {
             if let Some(scroll) = self.focused_scroll_mut() {
                 *scroll = 0;
             }
+            self.sync_diff_focused_hunk_to_scroll();
         } else {
             let len = self.active_list_len(self.active_tab);
             if len > 0 {
@@ -645,6 +649,7 @@ impl App {
             if let Some(scroll) = self.focused_scroll_mut() {
                 *scroll = target;
             }
+            self.sync_diff_focused_hunk_to_scroll();
         } else {
             let len = self.active_list_len(self.active_tab);
             if len > 0 {
@@ -661,6 +666,7 @@ impl App {
             if let Some(scroll) = self.focused_scroll_mut() {
                 *scroll = scroll.saturating_add(delta).min(max_scroll);
             }
+            self.sync_diff_focused_hunk_to_scroll();
         } else {
             self.move_list_by(step as isize);
         }
@@ -675,6 +681,7 @@ impl App {
                 let clamped = cached_max.map_or(*scroll, |max| (*scroll).min(max));
                 *scroll = clamped.saturating_sub(delta);
             }
+            self.sync_diff_focused_hunk_to_scroll();
         } else {
             self.move_list_by(-(step as isize));
         }
@@ -685,6 +692,7 @@ impl App {
         if let Some(scroll) = self.detail_scroll_mut() {
             *scroll = scroll.saturating_add(lines).min(max_scroll);
         }
+        self.sync_diff_focused_hunk_to_scroll();
     }
 
     pub(crate) fn scroll_detail_up(&mut self, lines: u16) {
@@ -693,6 +701,7 @@ impl App {
             let clamped = cached_max.map_or(*scroll, |max| (*scroll).min(max));
             *scroll = clamped.saturating_sub(lines);
         }
+        self.sync_diff_focused_hunk_to_scroll();
     }
 
     pub(crate) fn activate_selected(&mut self) {
