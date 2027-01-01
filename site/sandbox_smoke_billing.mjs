@@ -22,10 +22,73 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
         throw new Error('should not fetch in preview mode');
       }
     });
+    assert.equal(previewDoc.getElementById('team-estimator').hidden, false, 'Team estimator must be visible in preview mode');
     assert.equal(previewDoc.getElementById('team-preview-gate').hidden, false, 'Team preview gate must be visible in preview mode');
     assert.equal(previewDoc.getElementById('pilot-preview-gate').hidden, false, 'Pilot preview gate must be visible in preview mode');
     assert.equal(previewDoc.getElementById('team-checkout-form').hidden, true, 'Team checkout form must be hidden in preview mode');
     assert.equal(previewDoc.getElementById('pilot-trial-form').hidden, true, 'Pilot trial form must be hidden in preview mode');
+
+    // Preview-mode tier cards must not advertise live-only Stripe Checkout or automated online trials
+    assert.ok(!/Instant Stripe Checkout/i.test(pricingHtml), 'Preview /pricing/ must not advertise Instant Stripe Checkout');
+    assert.ok(!/Self-serve annual/i.test(pricingHtml), 'Preview /pricing/ must not advertise Self-serve annual');
+    assert.ok(!/Configure Team plan/i.test(pricingHtml), 'Preview /pricing/ must not use Configure Team plan CTA');
+    assert.ok(!/Automated 30-day ML-DSA-87 signed trial license/i.test(pricingHtml), 'Preview /pricing/ must not advertise automated 30-day trial issuance');
+    assert.match(pricingHtml, /Local evaluation bootstrap or email-requested ML-DSA-87 signed Pilot license/);
+    assert.match(pricingHtml, /Preview contact (?:&middot;|·) annual/);
+    assert.match(pricingHtml, /Estimate Team seats/);
+
+    // Preview-mode interactive Team seat estimator and dynamic mailto: CTA
+    const previewRange = previewDoc.getElementById('team-seats-range');
+    const previewSeats = previewDoc.getElementById('team-seats');
+    const previewRepos = previewDoc.getElementById('team-repos');
+    const previewTotal = previewDoc.getElementById('team-annual-total');
+    const previewBreakdown = previewDoc.getElementById('team-summary-breakdown');
+    const previewMailto = previewDoc.getElementById('team-preview-mailto');
+    assert.ok(previewMailto, 'Preview /pricing/ must include #team-preview-mailto CTA');
+
+    const parseMailtoParams = href => {
+      assert.ok(href.startsWith('mailto:enterprise@ordinality.dev?'), `Unexpected preview mailto href: ${href}`);
+      return new URLSearchParams(href.slice('mailto:enterprise@ordinality.dev?'.length));
+    };
+
+    assert.equal(previewTotal.textContent, '$5,880 / year');
+    assert.equal(previewBreakdown.textContent, '10 seats × $49/mo × 12 months · 10 repos');
+    {
+      const params = parseMailtoParams(previewMailto.href);
+      assert.match(params.get('subject') || '', /10 seats, 10 repos/);
+      assert.match(params.get('body') || '', /Seats: 10/);
+      assert.match(params.get('body') || '', /Repositories: 10/);
+      assert.match(params.get('body') || '', /\$5,880 \/ year/);
+    }
+
+    previewRange.value = '25';
+    previewRange.dispatchEvent(new MiniEvent('input'));
+    assert.equal(previewSeats.value, '25', 'Moving #team-seats-range in preview mode must update #team-seats');
+    assert.equal(previewTotal.textContent, '$14,700 / year');
+    assert.equal(previewBreakdown.textContent, '25 seats × $49/mo × 12 months · 10 repos');
+
+    previewRepos.value = '18';
+    previewRepos.dispatchEvent(new MiniEvent('input'));
+    assert.equal(previewBreakdown.textContent, '25 seats × $49/mo × 12 months · 18 repos');
+    {
+      const params = parseMailtoParams(previewMailto.href);
+      assert.match(params.get('subject') || '', /25 seats, 18 repos/);
+      assert.match(params.get('body') || '', /Seats: 25/);
+      assert.match(params.get('body') || '', /Repositories: 18/);
+      assert.match(params.get('body') || '', /\$14,700 \/ year/);
+    }
+
+    previewSeats.value = '1';
+    previewRepos.value = '1';
+    previewSeats.dispatchEvent(new MiniEvent('change'));
+    assert.equal(previewRange.value, '1');
+    assert.equal(previewTotal.textContent, '$588 / year');
+    assert.equal(previewBreakdown.textContent, '1 seat × $49/mo × 12 months · 1 repo');
+    {
+      const params = parseMailtoParams(previewMailto.href);
+      assert.match(params.get('subject') || '', /1 seat, 1 repo/);
+      assert.match(params.get('body') || '', /\$588 \/ year/);
+    }
 
     previewDoc.getElementById('team-checkout-form').dispatchEvent(new MiniEvent('submit'));
     previewDoc.getElementById('pilot-trial-form').dispatchEvent(new MiniEvent('submit'));

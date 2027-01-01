@@ -10,7 +10,20 @@ use crate::wc::state::{reason, PathState, WcRecord, WcState};
 use crate::wc::test_support::{blob, root, setup, write};
 use crate::wc::tree::build_tree;
 
+fn scan_ents(s: &RevisionScan) -> &FlatEntries {
+    s.snapshot_tree.as_ref().unwrap().entries.as_ref().unwrap()
+}
+
+fn ents(s: &crate::wc::tree::SnapshotTreeState) -> &FlatEntries {
+    s.entries.as_ref().unwrap()
+}
+
 fn run_scan(f: &Fixture, retain_snapshot_tree: bool) -> RevisionScan {
+    let retention = if retain_snapshot_tree {
+        SnapshotRetention::FOR_STATUS
+    } else {
+        SnapshotRetention::NONE
+    };
     scan_revision_with_store_and_rules_inner(
         &f.repo,
         &f.idx,
@@ -22,7 +35,7 @@ fn run_scan(f: &Fixture, retain_snapshot_tree: bool) -> RevisionScan {
         GitWcRules::default(),
         None,
         true,
-        retain_snapshot_tree,
+        retention,
         None,
     )
     .unwrap()
@@ -82,24 +95,24 @@ fn clean_single_edit_and_deletion_with_snapshot_tree_retention() {
         .snapshot_tree
         .as_ref()
         .expect("retain_snapshot_tree = true should retain SnapshotTreeState");
-    assert_eq!(retained.entries.len(), 3);
-    assert!(retained.entries.contains_key(b"a.txt".as_slice()));
-    assert!(retained.entries.contains_key(b"dir/b.txt".as_slice()));
-    assert!(retained.entries.contains_key(b"dir/c.txt".as_slice()));
+    assert_eq!(ents(retained).len(), 3);
+    assert!(ents(retained).contains_key(b"a.txt".as_slice()));
+    assert!(ents(retained).contains_key(b"dir/b.txt".as_slice()));
+    assert!(ents(retained).contains_key(b"dir/c.txt".as_slice()));
 
     // Single-file edit: delta applies cleanly and snapshot_tree reflects edit.
     write(&f, "dir/b.txt", b"beta-v2");
     let edit_scan = run_scan(&f, true);
     assert!(edit_scan.changed.is_some());
     let retained_edit = edit_scan.snapshot_tree.as_ref().unwrap();
-    assert_eq!(retained_edit.entries.len(), 3);
+    assert_eq!(ents(retained_edit).len(), 3);
     assert_ne!(
-        retained_edit.entries.get(b"dir/b.txt".as_slice()),
-        retained.entries.get(b"dir/b.txt".as_slice())
+        ents(retained_edit).get(b"dir/b.txt".as_slice()),
+        ents(retained).get(b"dir/b.txt".as_slice())
     );
     assert_eq!(
-        retained_edit.entries.get(b"a.txt".as_slice()),
-        retained.entries.get(b"a.txt".as_slice())
+        ents(retained_edit).get(b"a.txt".as_slice()),
+        ents(retained).get(b"a.txt".as_slice())
     );
 
     // Persist the edit, then delete a file and verify delta-only deletion.
@@ -110,8 +123,8 @@ fn clean_single_edit_and_deletion_with_snapshot_tree_retention() {
     let del_scan = run_scan(&f, true);
     assert!(del_scan.changed.is_some());
     let retained_del = del_scan.snapshot_tree.as_ref().unwrap();
-    assert_eq!(retained_del.entries.len(), 2);
-    assert!(!retained_del.entries.contains_key(b"dir/c.txt".as_slice()));
+    assert_eq!(ents(retained_del).len(), 2);
+    assert!(!ents(retained_del).contains_key(b"dir/c.txt".as_slice()));
     snap(&mut f);
     assert!(!tree(&f).contains_key("dir/c.txt"));
     assert_eq!(tree(&f).get("a.txt"), Some(&file("alpha")));
@@ -133,9 +146,9 @@ fn file_to_dir_and_dir_to_file_replacements() {
     let to_dir = run_scan(&f, true);
     assert!(to_dir.changed.is_some());
     let retained = to_dir.snapshot_tree.as_ref().unwrap();
-    assert!(!retained.entries.contains_key(b"node".as_slice()));
-    assert!(retained.entries.contains_key(b"node/child1".as_slice()));
-    assert!(retained.entries.contains_key(b"node/sub/child2".as_slice()));
+    assert!(!ents(retained).contains_key(b"node".as_slice()));
+    assert!(ents(retained).contains_key(b"node/child1".as_slice()));
+    assert!(ents(retained).contains_key(b"node/sub/child2".as_slice()));
     snap(&mut f);
     let t = tree(&f);
     assert!(!t.contains_key("node"));
@@ -149,9 +162,9 @@ fn file_to_dir_and_dir_to_file_replacements() {
     let to_file = run_scan(&f, true);
     assert!(to_file.changed.is_some());
     let retained = to_file.snapshot_tree.as_ref().unwrap();
-    assert!(retained.entries.contains_key(b"node".as_slice()));
-    assert!(!retained.entries.contains_key(b"node/child1".as_slice()));
-    assert!(!retained.entries.contains_key(b"node/sub/child2".as_slice()));
+    assert!(ents(retained).contains_key(b"node".as_slice()));
+    assert!(!ents(retained).contains_key(b"node/child1".as_slice()));
+    assert!(!ents(retained).contains_key(b"node/sub/child2".as_slice()));
     snap(&mut f);
     let t = tree(&f);
     assert_eq!(t.get("node"), Some(&file("back-to-file")));
@@ -195,9 +208,9 @@ fn opaque_submodule_and_empty_dir_markers_preserved_or_displaced() {
     let clean = run_scan(&f, true);
     assert!(clean.changed.is_none());
     let retained = clean.snapshot_tree.as_ref().unwrap();
-    assert_eq!(retained.entries.get(b"sub".as_slice()), Some(&sub_entry));
+    assert_eq!(ents(retained).get(b"sub".as_slice()), Some(&sub_entry));
     assert_eq!(
-        retained.entries.get(b"empty_dir".as_slice()),
+        ents(retained).get(b"empty_dir".as_slice()),
         Some(&empty_dir_entry)
     );
 
@@ -206,11 +219,9 @@ fn opaque_submodule_and_empty_dir_markers_preserved_or_displaced() {
     let populated = run_scan(&f, true);
     assert!(populated.changed.is_some());
     let retained = populated.snapshot_tree.as_ref().unwrap();
-    assert!(!retained.entries.contains_key(b"empty_dir".as_slice()));
-    assert!(retained
-        .entries
-        .contains_key(b"empty_dir/file.txt".as_slice()));
-    assert_eq!(retained.entries.get(b"sub".as_slice()), Some(&sub_entry));
+    assert!(!ents(retained).contains_key(b"empty_dir".as_slice()));
+    assert!(ents(retained).contains_key(b"empty_dir/file.txt".as_slice()));
+    assert_eq!(ents(retained).get(b"sub".as_slice()), Some(&sub_entry));
     snap(&mut f);
     assert!(tree(&f).contains_key("empty_dir/file.txt"));
     assert_eq!(
@@ -235,7 +246,7 @@ fn opaque_submodule_and_empty_dir_markers_preserved_or_displaced() {
         replaced.report.warnings
     );
     let retained = replaced.snapshot_tree.as_ref().unwrap();
-    assert_eq!(retained.entries.get(b"sub".as_slice()), Some(&sub_entry));
+    assert_eq!(ents(retained).get(b"sub".as_slice()), Some(&sub_entry));
     snap(&mut f);
     assert_eq!(
         tree(&f).get("sub"),
@@ -328,18 +339,16 @@ fn pending_and_conflict_written_records_in_delta_only_scan() {
     assert!(res.changed.is_none());
     let retained = res.snapshot_tree.as_ref().unwrap();
     assert_eq!(
-        retained.entries.get(b"pending_wanted.txt".as_slice()),
+        ents(retained).get(b"pending_wanted.txt".as_slice()),
         Some(&wanted_entry)
     );
-    assert!(!retained
-        .entries
-        .contains_key(b"pending_none.txt".as_slice()));
+    assert!(!ents(retained).contains_key(b"pending_none.txt".as_slice()));
     assert_eq!(
-        retained.entries.get(b"conflict_unwritten.txt".as_slice()),
+        ents(retained).get(b"conflict_unwritten.txt".as_slice()),
         Some(&conflict_entry)
     );
     assert_eq!(
-        retained.entries.get(b"conflict_written.txt".as_slice()),
+        ents(retained).get(b"conflict_written.txt".as_slice()),
         Some(&conflict_entry)
     );
 
@@ -349,8 +358,7 @@ fn pending_and_conflict_written_records_in_delta_only_scan() {
     assert!(resolved_scan.changed.is_some());
     let retained = resolved_scan.snapshot_tree.as_ref().unwrap();
     assert_eq!(
-        retained
-            .entries
+        ents(retained)
             .get(b"conflict_written.txt".as_slice())
             .map(|e| e.kind),
         Some(EntryKind::File)
@@ -408,7 +416,7 @@ fn counting_store_asserts_zero_tree_reads_on_clean_ancestor_only_on_edit_and_fal
         GitWcRules::default(),
         None,
         false,
-        true,
+        SnapshotRetention::FOR_STATUS,
         None,
     )
     .unwrap();
@@ -419,7 +427,7 @@ fn counting_store_asserts_zero_tree_reads_on_clean_ancestor_only_on_edit_and_fal
         "clean scan with matching base_tree must decode zero Tree objects, got {}",
         clean_tree_gets.len()
     );
-    assert_eq!(clean.snapshot_tree.as_ref().unwrap().entries.len(), 32);
+    assert_eq!(scan_ents(&clean).len(), 32);
 
     // 2. Single-file edit at depth 2 decodes ONLY O(depth) = 3 ancestor trees
     // (root, d1, d1/s2) out of 21 total trees.
@@ -436,7 +444,7 @@ fn counting_store_asserts_zero_tree_reads_on_clean_ancestor_only_on_edit_and_fal
         GitWcRules::default(),
         None,
         true,
-        true,
+        SnapshotRetention::FOR_STATUS,
         None,
     )
     .unwrap();
@@ -538,7 +546,7 @@ fn counting_store_asserts_zero_tree_reads_on_clean_ancestor_only_on_edit_and_fal
         GitWcRules::default(),
         None,
         false,
-        true,
+        SnapshotRetention::FOR_STATUS,
         None,
     )
     .unwrap();
@@ -547,12 +555,7 @@ fn counting_store_asserts_zero_tree_reads_on_clean_ancestor_only_on_edit_and_fal
         !tree_gets(&empty_store).is_empty(),
         "opaque empty directory must fall back to flatten"
     );
-    assert!(empty_scan
-        .snapshot_tree
-        .as_ref()
-        .unwrap()
-        .entries
-        .contains_key(b"empty_dir".as_slice()));
+    assert!(scan_ents(&empty_scan).contains_key(b"empty_dir".as_slice()));
 }
 
 fn scan_counting(
@@ -561,6 +564,11 @@ fn scan_counting(
     retain_snapshot_tree: bool,
 ) -> (RevisionScan, usize) {
     let store = pqvcs_kernel_test_support::CountingStore::new(f.repo.store());
+    let retention = if retain_snapshot_tree {
+        SnapshotRetention::FOR_STATUS
+    } else {
+        SnapshotRetention::NONE
+    };
     let scan = scan_revision_with_store_and_rules_inner(
         &f.repo,
         &f.idx,
@@ -572,7 +580,7 @@ fn scan_counting(
         rules,
         None,
         true,
-        retain_snapshot_tree,
+        retention,
         None,
     )
     .unwrap();
@@ -617,8 +625,8 @@ fn fast_path_handles_unreadable_directory_in_single_pass_without_tree_reads() {
     assert_eq!(tree_reads1, 0);
     assert_eq!(scan1.state.base_tree, Some(rev.tree));
     let retained = scan1.snapshot_tree.as_ref().unwrap();
-    assert!(retained.entries.contains_key(b"keep/file.txt".as_slice()));
-    assert!(retained.entries.contains_key(b"other.txt".as_slice()));
+    assert!(ents(retained).contains_key(b"keep/file.txt".as_slice()));
+    assert!(ents(retained).contains_key(b"other.txt".as_slice()));
     let kept_rec = scan1
         .state
         .records
@@ -640,8 +648,8 @@ fn fast_path_handles_unreadable_directory_in_single_pass_without_tree_reads() {
     assert_eq!(tree_reads2, 1);
     assert!(scan2.state.base_tree.is_some());
     let retained2 = scan2.snapshot_tree.as_ref().unwrap();
-    assert!(retained2.entries.contains_key(b"keep/file.txt".as_slice()));
-    assert!(retained2.entries.contains_key(b"other.txt".as_slice()));
+    assert!(ents(retained2).contains_key(b"keep/file.txt".as_slice()));
+    assert!(ents(retained2).contains_key(b"other.txt".as_slice()));
 }
 
 #[test]
@@ -663,10 +671,8 @@ fn fast_path_handles_nested_repository_without_tree_reads_or_double_walk() {
     assert_eq!(tree_reads1, 0);
     assert_eq!(scan1.state.base_tree, Some(rev.tree));
     let retained = scan1.snapshot_tree.as_ref().unwrap();
-    assert!(retained.entries.contains_key(b"nested/a.txt".as_slice()));
-    assert!(retained
-        .entries
-        .contains_key(b"nested/sub/b.txt".as_slice()));
+    assert!(ents(retained).contains_key(b"nested/a.txt".as_slice()));
+    assert!(ents(retained).contains_key(b"nested/sub/b.txt".as_slice()));
     assert_eq!(
         scan1
             .state
@@ -718,15 +724,7 @@ fn fast_path_handles_checked_out_submodule_without_tree_reads() {
         }));
     assert_eq!(tree_reads1, 0);
     assert_eq!(scan1.state.base_tree, Some(rev.tree.clone()));
-    assert_eq!(
-        scan1
-            .snapshot_tree
-            .as_ref()
-            .unwrap()
-            .entries
-            .get(b"sub".as_slice()),
-        Some(&sub_entry)
-    );
+    assert_eq!(scan_ents(&scan1).get(b"sub".as_slice()), Some(&sub_entry));
 
     scan1.persist_state(&f.repo).unwrap();
     let (scan2, tree_reads2) = scan_counting(&f, GitWcRules::default(), false);
@@ -759,12 +757,7 @@ fn fast_path_handles_socket_other_kind_without_tree_reads() {
     }));
     assert_eq!(tree_reads, 0);
     assert_eq!(scan.state.base_tree, Some(rev.tree));
-    assert!(scan
-        .snapshot_tree
-        .as_ref()
-        .unwrap()
-        .entries
-        .contains_key(b"sock".as_slice()));
+    assert!(scan_ents(&scan).contains_key(b"sock".as_slice()));
     let sock_rec = scan.state.records.get(b"sock".as_slice()).unwrap();
     assert_eq!(sock_rec.mtime_ns, 0);
     assert_eq!(sock_rec.fingerprint, None);
@@ -807,8 +800,8 @@ fn fast_path_handles_unreadable_excludes_without_tree_reads() {
     assert_eq!(tree_reads, 0);
     assert_eq!(scan.state.base_tree, Some(rev.tree));
     let retained = scan.snapshot_tree.as_ref().unwrap();
-    assert!(retained.entries.contains_key(b"a.txt".as_slice()));
-    assert!(retained.entries.contains_key(b"dir/b.txt".as_slice()));
+    assert!(ents(retained).contains_key(b"a.txt".as_slice()));
+    assert!(ents(retained).contains_key(b"dir/b.txt".as_slice()));
     for path in [b"a.txt".as_slice(), b"dir/b.txt".as_slice()] {
         let rec = scan.state.records.get(path).unwrap();
         assert_eq!(rec.mtime_ns, 0);
@@ -843,12 +836,7 @@ fn fallback_clears_base_tree_when_kept_entry_missing_from_old_state() {
 
     assert!(scan.changed.is_none());
     assert_eq!(scan.state.base_tree, None);
-    assert!(scan
-        .snapshot_tree
-        .as_ref()
-        .unwrap()
-        .entries
-        .contains_key(b"keep/file.txt".as_slice()));
+    assert!(scan_ents(&scan).contains_key(b"keep/file.txt".as_slice()));
 }
 
 #[test]
@@ -925,7 +913,7 @@ fn scan_persists_and_derives_root_stats_and_recovers_from_corrupt_stats_cache() 
         GitWcRules::default(),
         None,
         false,
-        false,
+        SnapshotRetention::NONE,
         None,
     )
     .unwrap();

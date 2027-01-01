@@ -1,0 +1,247 @@
+*ordinality.txt*  Native Ordinality VCS integration for Neovim 0.10+
+
+==============================================================================
+CONTENTS                                                 *ordinality-contents*
+
+  1. Introduction .................................. |ordinality-introduction|
+  2. Requirements .................................. |ordinality-requirements|
+  3. Setup & Configuration ............................... |ordinality-setup|
+  4. User Commands ..................................... |ordinality-commands|
+  5. Keymaps ............................................ |ordinality-keymaps|
+  6. Gutter Diff Signs & Hunks ............................ |ordinality-signs|
+  7. Conflict Resolution .............................. |ordinality-conflicts|
+  8. Highlight Groups ................................. |ordinality-highlights|
+  9. Health Check ........................................ |ordinality-health|
+
+==============================================================================
+1. INTRODUCTION                                      *ordinality-introduction*
+
+`ordinality.nvim` integrates Ordinality (`ord`) directly into Neovim using
+only Neovim 0.10+ built-in APIs (`vim.system`, `vim.json`, `vim.diff`, and
+extmarks). All repository reads and mutations execute asynchronously via
+`ord --json` (`ordinality.cli.v1`) with `--lock-timeout` and
+`--non-interactive`, never blocking the Neovim UI thread.
+
+==============================================================================
+2. REQUIREMENTS                                      *ordinality-requirements*
+
+- Neovim 0.10 or newer
+- `ord` CLI executable on `$PATH` (or configured via `executable`)
+
+Optional integrations (auto-detected when `picker = "auto"`):
+- `telescope.nvim`
+- `fzf-lua`
+
+==============================================================================
+3. SETUP & CONFIGURATION                                    *ordinality-setup*
+
+Call `require("ordinality").setup(opts)` in your Neovim configuration: >lua
+
+  require("ordinality").setup({
+    executable = "ord",
+    lock_timeout = "5s",
+    log_limit = 50,
+    status_debounce_ms = 100,
+    picker = "auto", -- "auto" | "telescope" | "fzf-lua" | "select"
+    blame = {
+      highlight = "Comment",
+      prefix = "  ",
+      mode = "all", -- "all" | "current_line"
+      relative_time = true,
+    },
+    signs = {
+      enabled = false,
+      debounce_ms = 120,
+      priority = 6,
+      add = "┃",
+      change = "┃",
+      delete = "▁",
+      topdelete = "‾",
+      changedelete = "~",
+    },
+    keymaps = {
+      enabled = false,
+      prefix = "<leader>o",
+    },
+  })
+<
+
+Statusline helper (zero subprocesses; reads cached status): >lua
+
+  require("ordinality").statusline()
+<
+
+==============================================================================
+4. USER COMMANDS                                         *ordinality-commands*
+
+Inspection & Navigation ~
+                                                                  *:OrdStatus*
+:OrdStatus              Open the working-copy status floating window.
+                                                                     *:OrdLog*
+:OrdLog [rev]           Open the revision log graph browser.
+                                                                  *:OrdEvolog*
+:OrdEvolog [rev]        Open the evolution log browser (`ord evolog`).
+                                                                 *:OrdHistory*
+:OrdHistory [path]      Show rename-following file history (`ord log --follow`).
+                                                                   *:OrdBlame*
+:OrdBlame               Toggle inline virtual-text blame for the current file.
+                                                              *:OrdBlameHover*
+:OrdBlameHover          Show floating blame revision card for the cursor line.
+                                                                     *:OrdOps*
+:OrdOps [limit]         Open the operation log browser (`ord op log`).
+                                                                    *:OrdPick*
+:OrdPick                Pick a revision via Telescope, fzf-lua, or
+                        `vim.ui.select` and switch to it.
+
+Gutter Signs & Hunks ~
+                                                                   *:OrdSigns*
+:OrdSigns [on|off|toggle]
+                        Toggle asynchronous gutter diff signs.
+                                                                *:OrdNextHunk*
+:OrdNextHunk            Jump to the next diff hunk in the current buffer.
+                                                                *:OrdPrevHunk*
+:OrdPrevHunk            Jump to the previous diff hunk in the current buffer.
+                                                             *:OrdPreviewHunk*
+:OrdPreviewHunk         Open a floating preview of the diff hunk at cursor.
+                                                               *:OrdResetHunk*
+:OrdResetHunk           Reset the diff hunk at cursor via `ord restore`
+                        after showing a `--dry-run` confirmation preview.
+
+Conflicts ~
+                                                               *:OrdConflicts*
+:OrdConflicts [rev]     Open the conflicts browser (`ord resolve --list`).
+                                                             *:OrdResolveTake*
+:OrdResolveTake [side] [paths...]
+                        Take a conflict side (`ours`, `theirs`, `base`, `both`)
+                        via `ord resolve --take`. Prompts for side if omitted.
+                                                             *:OrdResolveMark*
+:OrdResolveMark [paths...]
+                        Mark conflict path(s) resolved via
+                        `ord resolve --mark-resolved`.
+
+Daily Mutations & History Rewriting ~
+Destructive and history-rewriting commands run `--dry-run` first and present a
+confirmation modal via `vim.ui.select` before applying changes.
+                                                                    *:OrdSave*
+:OrdSave [message]      Save working-copy changes (`ord save`).
+                                                                *:OrdDescribe*
+:OrdDescribe [message]  Update the current revision description.
+                                                                  *:OrdSwitch*
+:OrdSwitch [target]     Switch to a branch or revision (`ord switch`).
+                                                                 *:OrdRestore*
+:OrdRestore [--from rev] [paths...]
+                        Restore file(s) from parent or revision with dry-run
+                        preview (`ord restore`).
+                                                                  *:OrdRebase*
+:OrdRebase [dest] [source]
+                        Rebase revisions onto `dest` with dry-run preview.
+                                                                  *:OrdSquash*
+:OrdSquash [message]    Squash working copy into parent with dry-run preview.
+                                                                 *:OrdAbandon*
+:OrdAbandon [revs...]   Abandon revision(s) with dry-run preview.
+                                                                   *:OrdStash*
+:OrdStash [list|push|pop|apply|drop] [arg]
+                        Open the stash browser (`list`) or run `stash push`,
+                        `pop`, `apply`, or `drop` (with dry-run preview).
+                                                                    *:OrdUndo*
+:OrdUndo [op]           Preview and undo the last (or specified) operation.
+                                                                    *:OrdRedo*
+:OrdRedo                Redo the last undone operation with dry-run preview.
+                                                            *:OrdBranchCreate*
+:OrdBranchCreate [name] [rev]
+                        Create a new branch (`ord branch create`).
+                                                            *:OrdBranchDelete*
+:OrdBranchDelete [name] Delete a branch (`ord branch delete`) after
+                        confirmation.
+
+Agent Runs ~
+                                                                  *:OrdAgents*
+:OrdAgents              Open the agent runs browser (`ord agent list`).
+                        Press `<CR>` or `u` on a run to preview and confirm
+                        rollback via `ord undo --run <id>`.
+                                                           *:OrdAgentRollback*
+:OrdAgentRollback [run_id]
+                        Preview (`ord undo --run <id> --dry-run`) and roll
+                        back an agent run (`ord undo --run <id> --yes`).
+
+==============================================================================
+5. KEYMAPS                                                *ordinality-keymaps*
+
+Default keymaps are disabled unless `keymaps.enabled = true`. When enabled
+(with default prefix `<leader>o`):
+
+  Keymap       Action
+  -----------  --------------------------------------------------
+  `<leader>os` Working-copy status (`:OrdStatus`)
+  `<leader>ob` Toggle inline blame (`:OrdBlame`)
+  `<leader>oB` Blame hover card (`:OrdBlameHover`)
+  `<leader>oh` File history (`:OrdHistory`)
+  `<leader>ol` Revision log (`:OrdLog`)
+  `<leader>oo` Operation log (`:OrdOps`)
+  `<leader>ow` Save working copy (`:OrdSave`)
+  `<leader>od` Describe revision (`:OrdDescribe`)
+  `<leader>ou` Undo with dry-run preview (`:OrdUndo`)
+  `<leader>op` Preview hunk at cursor (`:OrdPreviewHunk`)
+  `<leader>or` Reset hunk at cursor (`:OrdResetHunk`)
+  `<leader>oc` Conflicts browser (`:OrdConflicts`)
+  `<leader>oe` Evolution log (`:OrdEvolog`)
+  `<leader>oz` Stash browser (`:OrdStash`)
+  `<leader>oa` Agent runs browser (`:OrdAgents`)
+  `]c`         Next diff hunk (`:OrdNextHunk`)
+  `[c`         Previous diff hunk (`:OrdPrevHunk`)
+
+==============================================================================
+6. GUTTER DIFF SIGNS & HUNKS                                *ordinality-signs*
+
+Gutter diff signs compare the current buffer asynchronously against parent
+revision `@-` (`ord file show -r @-`) using `vim.diff` and render extmarks
+in the `ordinality_signs` namespace with `OrdinalityAdded`,
+`OrdinalityModified`, and `OrdinalityDeleted`.
+
+Signs refresh automatically on `BufEnter`, `BufWritePost`, `TextChanged`, and
+after any Ordinality mutation.
+
+==============================================================================
+7. CONFLICT RESOLUTION                                  *ordinality-conflicts*
+
+Inside the `:OrdConflicts` floating browser:
+
+  Key      Action
+  -------  -------------------------------------------------------
+  `<CR>`   Open the conflicted file in the original window
+  `o`      Open the conflicted file in the original window
+  `t`      Prompt for side (`ours`/`theirs`/`base`/`both`) and take it
+  `m`      Mark the selected conflict path as resolved
+  `y`      Yank the conflicted path
+  `r`      Refresh conflicts list
+  `?`      Toggle inline keymap help
+  `q`      Close the conflicts browser
+
+==============================================================================
+8. HIGHLIGHT GROUPS                                    *ordinality-highlights*
+
+All highlight groups are defined with `default = true` so colorschemes can
+override them cleanly:
+
+  Group                 Default Link
+  --------------------  --------------
+  `OrdinalityAdded`     `DiffAdd`
+  `OrdinalityModified`  `DiffChange`
+  `OrdinalityDeleted`   `DiffDelete`
+  `OrdinalityConflict`  `DiagnosticError`
+  `OrdinalityBranch`    `Function`
+  `OrdinalityRevision`  `Identifier`
+  `OrdinalityCurrent`   `Special`
+  `OrdinalityHeader`    `Title`
+  `OrdinalityMuted`     `Comment`
+
+==============================================================================
+9. HEALTH CHECK                                            *ordinality-health*
+
+Run `:checkhealth ordinality` to verify:
+- Neovim version >= 0.10
+- Configured `ord` executable availability and version
+- Optional picker availability (`telescope.nvim`, `fzf-lua`)
+- Whether the current directory is inside an `.ord` repository
+
+vim:tw=78:ts=8:ft=help:norl:

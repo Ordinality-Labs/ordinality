@@ -22,22 +22,22 @@ use std::ptr;
 
 use pqvcs_cli_core::prefs::{NetworkPolicy, SandboxMode};
 use pqvcs_kernel::crypto::SecretKey;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, S_OK, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{HANDLE, S_OK, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::Security::Isolation::{
     DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
 };
 use windows_sys::Win32::Security::{PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES};
+use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
     SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
-    InitializeProcThreadAttributeList, ResumeThread, TerminateProcess, UpdateProcThreadAttribute,
-    WaitForSingleObject, CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
-    EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
-    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTUPINFOEXW,
+    CreateProcessW, GetExitCodeProcess, ResumeThread, TerminateProcess, WaitForSingleObject,
+    CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
+    EXTENDED_STARTUPINFO_PRESENT, INFINITE, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW,
 };
 
 use super::env::{
@@ -50,123 +50,20 @@ use crate::error::CliError;
 use crate::prefs::ScopeViolationAction;
 
 mod acl;
+mod handles;
 #[cfg(test)]
 pub(crate) mod test_support;
 
+use self::handles::{OwnedHandle, ProcThreadAttributeList};
+
 use self::acl::{
     apply_appcontainer_acl, canonical_win32_path, create_appcontainer_sid, is_under_system_root,
-    network_capability_sids, path_within_any, sort_ancestors_first, to_wide_nul, to_wide_units,
-    AclMode, LocalBuf, Sid,
+    network_capability_sids, path_within_any, protect_deny_path, restore_deny_path,
+    sort_ancestors_first, to_wide_nul, to_wide_units, AclMode, LocalBuf, ProtectedDenyAcl, Sid,
 };
 
 /// `SE_GROUP_ENABLED` from `winnt.h` for `SID_AND_ATTRIBUTES.Attributes`.
 const SE_GROUP_ENABLED: u32 = 0x0000_0004;
-
-/// Owned Win32 kernel handle, released via `CloseHandle` on drop.
-#[derive(Debug)]
-struct OwnedHandle(HANDLE);
-
-impl OwnedHandle {
-    fn from_raw(handle: HANDLE, api_name: &str) -> io::Result<Self> {
-        if handle.is_null() {
-            return Err(io::Error::other(format!(
-                "{api_name} succeeded but returned a null handle"
-            )));
-        }
-        Ok(Self(handle))
-    }
-
-    fn as_raw(&self) -> HANDLE {
-        self.0
-    }
-}
-
-impl Drop for OwnedHandle {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: `self.0` is a valid non-null handle exclusively owned by `self`.
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-            self.0 = ptr::null_mut();
-        }
-    }
-}
-
-/// RAII wrapper around an initialized `PROC_THREAD_ATTRIBUTE_LIST`.
-struct ProcThreadAttributeList {
-    _buf: Vec<u64>,
-    ptr: LPPROC_THREAD_ATTRIBUTE_LIST,
-}
-
-impl ProcThreadAttributeList {
-    fn new(attribute_count: u32) -> io::Result<Self> {
-        let mut size: usize = 0;
-        // SAFETY: First call queries required buffer size with null list pointer.
-        unsafe {
-            let _ =
-                InitializeProcThreadAttributeList(ptr::null_mut(), attribute_count, 0, &mut size);
-        }
-        if size == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let word_count = size.div_ceil(size_of::<u64>());
-        let mut buf = vec![0u64; word_count];
-        let list_ptr: LPPROC_THREAD_ATTRIBUTE_LIST = buf.as_mut_ptr().cast();
-        // SAFETY: `buf` is 8-byte aligned and holds at least `size` bytes.
-        if unsafe { InitializeProcThreadAttributeList(list_ptr, attribute_count, 0, &mut size) }
-            == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Self {
-            _buf: buf,
-            ptr: list_ptr,
-        })
-    }
-
-    fn as_ptr(&self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
-        self.ptr
-    }
-
-    /// Attaches `security_caps` to this attribute list.
-    ///
-    /// # Safety
-    /// `security_caps` and all SIDs it references must remain alive and at
-    /// stable addresses until after this `ProcThreadAttributeList` is dropped.
-    unsafe fn set_security_capabilities(
-        &mut self,
-        security_caps: &mut SECURITY_CAPABILITIES,
-    ) -> io::Result<()> {
-        let ok = unsafe {
-            UpdateProcThreadAttribute(
-                self.ptr,
-                0,
-                PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize,
-                (&raw mut *security_caps).cast(),
-                size_of::<SECURITY_CAPABILITIES>(),
-                ptr::null_mut(),
-                ptr::null(),
-            )
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
-}
-
-impl Drop for ProcThreadAttributeList {
-    fn drop(&mut self) {
-        if !self.ptr.is_null() {
-            // SAFETY: `self.ptr` was initialized by `InitializeProcThreadAttributeList`.
-            unsafe {
-                DeleteProcThreadAttributeList(self.ptr);
-            }
-            self.ptr = ptr::null_mut();
-        }
-    }
-}
 
 /// Owned child process launched via Win32 `CreateProcessW`.
 #[derive(Debug)]
@@ -239,6 +136,7 @@ pub(crate) struct WindowsSandboxGuard {
     profile_name: Option<Vec<u16>>,
     appcontainer_sid: Option<Sid>,
     acl_paths: Vec<PathBuf>,
+    protected_deny_acls: Vec<ProtectedDenyAcl>,
     temp_dirs: Vec<PathBuf>,
     _proxy: Option<AllowlistProxy>,
 }
@@ -267,11 +165,15 @@ impl Drop for WindowsSandboxGuard {
         //    terminates any surviving child/grandchild processes before cleanup.
         drop(self.job.take());
 
-        // 2. Revoke temporary AppContainer SID ACEs before deleting the profile.
+        // 2. Revoke temporary AppContainer SID ACEs before restoring denied
+        //    subtrees (so re-inheriting from ancestors never re-exposes the SID).
         if let Some(sid) = self.appcontainer_sid {
             for path in self.acl_paths.drain(..).rev() {
                 let _ = apply_appcontainer_acl(&path, &sid, AclMode::Revoke);
             }
+        }
+        for saved in self.protected_deny_acls.drain(..).rev() {
+            let _ = restore_deny_path(&saved);
         }
 
         // 3. Delete the temporary AppContainer profile.
@@ -382,6 +284,7 @@ pub(crate) fn spawn_unconfined_with_job(
             profile_name: None,
             appcontainer_sid: None,
             acl_paths: Vec::new(),
+            protected_deny_acls: Vec::new(),
             temp_dirs: Vec::new(),
             _proxy: None,
         }),
@@ -481,6 +384,7 @@ fn spawn_in_appcontainer(
     job: &OwnedHandle,
     program: &OsStr,
     mode: SandboxMode,
+    redirect_stdout_to_stderr: bool,
 ) -> Result<WindowsChild, CliError> {
     let mut cap_attrs: Vec<SID_AND_ATTRIBUTES> = capability_sids
         .iter()
@@ -520,6 +424,18 @@ fn spawn_in_appcontainer(
     let mut startup_ex: STARTUPINFOEXW = unsafe { mem::zeroed() };
     startup_ex.StartupInfo.cb = u32::try_from(size_of::<STARTUPINFOEXW>()).unwrap_or(0);
     startup_ex.lpAttributeList = attr_list.as_ptr();
+    if redirect_stdout_to_stderr {
+        let (stdin_h, err_h) = unsafe {
+            (
+                GetStdHandle(STD_INPUT_HANDLE),
+                GetStdHandle(STD_ERROR_HANDLE),
+            )
+        };
+        startup_ex.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
+        startup_ex.StartupInfo.hStdInput = stdin_h;
+        startup_ex.StartupInfo.hStdOutput = err_h;
+        startup_ex.StartupInfo.hStdError = err_h;
+    }
 
     let cwd_wide = child_dir
         .map(|dir| {
@@ -533,8 +449,6 @@ fn spawn_in_appcontainer(
         | CREATE_SUSPENDED
         | CREATE_UNICODE_ENVIRONMENT;
 
-    // SAFETY: All pointers (`app_name`, `command_line`, `env_block`, `cwd_wide`,
-    // `startup_ex`, `pi`) are valid for the duration of `CreateProcessW`.
     let ok = unsafe {
         CreateProcessW(
             launch
@@ -630,6 +544,7 @@ pub(crate) fn spawn(
     config: &SandboxConfig,
     backend: SandboxBackend,
     allowlist_proxy: Option<AllowlistProxy>,
+    redirect_stdout_to_stderr: bool,
 ) -> Result<SandboxedChild, CliError> {
     let capability_sids = network_capability_sids(config.mode, config.network)?;
 
@@ -646,6 +561,7 @@ pub(crate) fn spawn(
         profile_name: Some(profile_wide),
         appcontainer_sid: Some(appcontainer_sid),
         acl_paths: Vec::new(),
+        protected_deny_acls: Vec::new(),
         temp_dirs: vec![config.temp_dir.clone()],
         _proxy: allowlist_proxy,
     };
@@ -682,30 +598,29 @@ pub(crate) fn spawn(
         )?;
     }
 
-    // Enforce explicit deny ACEs for any existing `deny_paths` entry (or
-    // `key_store_dir`) located inside an allowed directory. Nonexistent deny
-    // paths are skipped without failing launch (matching Linux/macOS), while
-    // existing paths still fail closed if a deny ACE cannot be applied.
+    // Block `deny_paths` (and `key_store_dir`) inside allowed directories by
+    // breaking DACL inheritance and stripping `appcontainer_sid` (Windows
+    // ignores `ACCESS_DENIED_ACE` for AppContainer SIDs). Nonexistent deny
+    // paths are skipped; existing ones fail closed if protection fails.
     let mut deny_targets = config.deny_paths.clone();
     if path_within_any(&config.key_store_dir, &allowed_paths) {
         deny_targets.push(config.key_store_dir.clone());
     }
-    for denied in &deny_targets {
-        if !path_within_any(denied, &allowed_paths) || !denied.exists() {
+    for resolved in sort_ancestors_first(deny_targets.iter().map(PathBuf::as_path)) {
+        if !path_within_any(&resolved, &allowed_paths) {
             continue;
         }
-        let resolved = canonical_win32_path(denied);
-        apply_appcontainer_acl(&resolved, &appcontainer_sid, AclMode::DenyAll).map_err(|e| {
+        let saved = protect_deny_path(&resolved, &appcontainer_sid).map_err(|e| {
             sandbox_unavailable(
                 config.mode,
                 format!(
-                    "failed to apply AppContainer deny ACL on '{}': {e}",
+                    "failed to protect AppContainer deny path '{}': {e}",
                     resolved.display()
                 ),
                 "ensure denied paths support NTFS ACLs or pass '--sandbox off' to run unconfined",
             )
         })?;
-        guard.record_acl_path(&resolved);
+        guard.protected_deny_acls.push(saved);
     }
 
     let effective_cwd = child_dir.unwrap_or(&config.workspace_root);
@@ -783,6 +698,7 @@ pub(crate) fn spawn(
         job_ref,
         program,
         config.mode,
+        redirect_stdout_to_stderr,
     )?;
 
     Ok(SandboxedChild::from_windows(

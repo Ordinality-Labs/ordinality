@@ -357,3 +357,41 @@ pub(super) fn fs_contains_with_snapshot(
     }
     store.pack_cache.contains_after_miss(id, Some(snapshot))
 }
+
+pub(super) fn fs_contains_batch(
+    store: &super::FsStore,
+    ids: &[&ObjectId],
+) -> Result<Vec<bool>, KernelError> {
+    match ids {
+        [] => return Ok(Vec::new()),
+        [single] => return Ok(vec![fs_contains(store, single)?]),
+        _ => {}
+    }
+    let snapshot = store.pack_index_snapshot()?;
+    pqvcs_kernel::store::try_map_parallel(ids, |id| {
+        Ok(snapshot.contains(id)? || store.loose_path_exists(&store.object_path(id))?)
+    })
+}
+
+pub(super) fn fs_get_batch_with_bytes(
+    store: &super::FsStore,
+    ids: &[&ObjectId],
+    total_bytes: usize,
+) -> Result<Vec<Vec<u8>>, KernelError> {
+    use pqvcs_kernel::store::{
+        try_map_parallel, try_map_parallel_with_bytes, ObjectStore as _, PARALLEL_MIN_BYTES,
+    };
+
+    match ids {
+        [] => return Ok(Vec::new()),
+        [single] => return Ok(vec![store.get(single)?]),
+        _ => {}
+    }
+    let pack_snapshot = store.pack_cache.read_snapshot()?;
+    let fetch = |id: &&ObjectId| store.get_with_snapshot(id, &pack_snapshot);
+    if total_bytes >= PARALLEL_MIN_BYTES {
+        try_map_parallel_with_bytes(ids, total_bytes, fetch)
+    } else {
+        try_map_parallel(ids, fetch)
+    }
+}

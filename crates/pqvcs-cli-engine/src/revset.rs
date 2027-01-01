@@ -1580,7 +1580,7 @@ impl<C: RevsetContext> Evaluator<'_, '_, '_, C> {
             }
             RevsetExpr::Conflicts => {
                 let universe = self.all()?;
-                let mut tree_cache = TreeCache::new(self.store);
+                let mut tree_cache = TreeCache::with_local_stats(self.store, self.repo);
                 let mut matched = HashSet::new();
                 for id in universe {
                     let tree = load_change_cached(self.store, &id, self.changes)?

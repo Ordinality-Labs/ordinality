@@ -1,20 +1,26 @@
 local blame = require("ordinality.blame")
 local cli = require("ordinality.cli")
 local config = require("ordinality.config")
+local conflicts = require("ordinality.conflicts")
 local health = require("ordinality.health")
 local highlights = require("ordinality.highlights")
 local pickers = require("ordinality.pickers")
+local signs = require("ordinality.signs")
 local ui = require("ordinality.ui")
+local workflows = require("ordinality.workflows")
 
 local M = {}
 
 M.cli = cli
 M.blame = blame
+M.conflicts = conflicts
 M.highlights = highlights
+M.signs = signs
 M.ui = ui
 M.pickers = pickers
 M.config = config
 M.health = health
+M.workflows = workflows
 
 ---@class OrdinalityStatusEntry
 ---@field repo_root string
@@ -300,6 +306,9 @@ function M.sync_after_mutation(opts, callback)
         if blame.is_enabled(b) then
           blame.refresh_async(b, { repo_root = norm_root, env = opts.env })
         end
+        if signs.is_enabled() then
+          signs.refresh(b, { repo_root = norm_root })
+        end
       end
     end
   end
@@ -369,6 +378,13 @@ local function register_default_keymaps()
   vim.keymap.set("n", p .. "u", function()
     M.undo_async({ interactive = true })
   end, { desc = "Ordinality: Undo" })
+  vim.keymap.set("n", "]c", M.next_hunk, { desc = "Ordinality: Next Hunk" })
+  vim.keymap.set("n", "[c", M.prev_hunk, { desc = "Ordinality: Previous Hunk" })
+  vim.keymap.set("n", p .. "p", M.preview_hunk, { desc = "Ordinality: Preview Hunk" })
+  vim.keymap.set("n", p .. "r", M.reset_hunk_async, { desc = "Ordinality: Reset Hunk" })
+  vim.keymap.set("n", p .. "c", M.conflicts_async, { desc = "Ordinality: Conflicts" })
+  vim.keymap.set("n", p .. "z", M.stash_async, { desc = "Ordinality: Stash" })
+  vim.keymap.set("n", p .. "a", M.agents_async, { desc = "Ordinality: Agent Runs" })
 end
 
 ---@param opts table|nil
@@ -376,6 +392,13 @@ function M.setup(opts)
   config.setup(opts)
   highlights.setup()
   register_default_keymaps()
+
+  local on_mutated = function(mutated_repo_root)
+    M.sync_after_mutation({ repo_root = mutated_repo_root })
+  end
+  signs.set_on_mutated(on_mutated)
+  conflicts.set_on_mutated(on_mutated)
+  workflows.set_on_mutated(on_mutated)
 
   local group = vim.api.nvim_create_augroup("OrdinalityNvim", { clear = true })
   vim.api.nvim_create_autocmd("ColorScheme", {
@@ -388,6 +411,9 @@ function M.setup(opts)
     group = group,
     callback = function(ev)
       schedule_buf_enter_refresh(ev.buf)
+      if signs.is_enabled() then
+        signs.schedule_refresh(ev.buf)
+      end
     end,
   })
   vim.api.nvim_create_autocmd("BufWritePost", {
@@ -399,7 +425,18 @@ function M.setup(opts)
       if blame.is_enabled(ev.buf) then
         blame.refresh_async(ev.buf)
       end
+      if signs.is_enabled() then
+        signs.refresh(ev.buf)
+      end
       M.refresh_status_async(ev.buf, { force = true })
+    end,
+  })
+  vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI" }, {
+    group = group,
+    callback = function(ev)
+      if signs.is_enabled() and is_refreshable_file_buffer(ev.buf) then
+        signs.schedule_refresh(ev.buf)
+      end
     end,
   })
   vim.api.nvim_create_autocmd("BufWipeout", {
@@ -407,6 +444,7 @@ function M.setup(opts)
     callback = function(ev)
       clear_buffer_status(ev.buf)
       blame.clear(ev.buf)
+      signs.on_buf_wipeout(ev.buf)
     end,
   })
 end
@@ -517,8 +555,20 @@ function M.log_async(opts, callback)
   end)
 end
 
+local function normalize_evolog_args(revision, opts)
+  if type(revision) == "table" then
+    local merged = vim.tbl_extend("force", {}, opts or {})
+    if revision.limit ~= nil and merged.limit == nil then
+      merged.limit = revision.limit
+    end
+    return revision.revision, merged
+  end
+  return revision, opts
+end
+
 function M.evolog(revision, opts)
-  local bufnr, winid, err = ui.open_evolog(revision, opts)
+  local target_rev, merged_opts = normalize_evolog_args(revision, opts)
+  local bufnr, winid, err = ui.open_evolog(target_rev, merged_opts)
   if err then
     vim.notify(err, vim.log.levels.ERROR)
     return nil, nil, err
@@ -527,7 +577,8 @@ function M.evolog(revision, opts)
 end
 
 function M.evolog_async(revision, opts, callback)
-  return ui.open_evolog_async(revision, opts, function(bufnr, winid, err)
+  local target_rev, merged_opts = normalize_evolog_args(revision, opts)
+  return ui.open_evolog_async(target_rev, merged_opts, function(bufnr, winid, err)
     if err and err ~= "stale" then
       vim.notify(err, vim.log.levels.ERROR)
     end
@@ -917,6 +968,105 @@ function M.undo_async(undo_opts, opts, callback)
       callback(data, nil, false)
     end
   end)
+end
+
+-- Gutter diff signs & hunks
+function M.toggle_signs(enable, bufnr)
+  return signs.toggle(enable, bufnr)
+end
+
+function M.refresh_signs(bufnr, opts, callback)
+  return signs.refresh(bufnr, opts, callback)
+end
+
+function M.next_hunk(bufnr)
+  return signs.next_hunk(bufnr)
+end
+
+function M.prev_hunk(bufnr)
+  return signs.prev_hunk(bufnr)
+end
+
+function M.preview_hunk(bufnr)
+  return signs.preview_hunk(bufnr)
+end
+
+function M.reset_hunk_async(bufnr, opts, callback)
+  return signs.reset_hunk_async(bufnr, opts, callback)
+end
+
+function M.reset_file_async(bufnr, opts, callback)
+  return signs.reset_file_async(bufnr, opts, callback)
+end
+
+-- Conflict resolution
+function M.conflicts_async(query, opts, callback)
+  return conflicts.open_conflicts_async(query, opts, callback)
+end
+
+function M.resolve_take_async(take_opts, opts, callback)
+  return conflicts.take_async(take_opts, opts, callback)
+end
+
+function M.resolve_mark_resolved_async(mark_opts, opts, callback)
+  return conflicts.mark_resolved_async(mark_opts, opts, callback)
+end
+
+-- Daily workflows (restore, rebase, squash, abandon, stash, redo, branches, agents)
+function M.restore_async(restore_opts, opts, callback)
+  return workflows.restore_async(restore_opts, opts, callback)
+end
+
+function M.rebase_async(rebase_opts, opts, callback)
+  return workflows.rebase_async(rebase_opts, opts, callback)
+end
+
+function M.squash_async(squash_opts, opts, callback)
+  return workflows.squash_async(squash_opts, opts, callback)
+end
+
+function M.abandon_async(abandon_opts, opts, callback)
+  return workflows.abandon_async(abandon_opts, opts, callback)
+end
+
+function M.redo_async(opts, callback)
+  return workflows.redo_async(opts, callback)
+end
+
+function M.stash_async(opts, callback)
+  return workflows.open_stash_async(opts, callback)
+end
+
+function M.stash_push_async(push_opts, opts, callback)
+  return workflows.stash_push_async(push_opts, opts, callback)
+end
+
+function M.stash_pop_async(select_opts, opts, callback)
+  return workflows.stash_pop_async(select_opts, opts, callback)
+end
+
+function M.stash_apply_async(select_opts, opts, callback)
+  return workflows.stash_apply_async(select_opts, opts, callback)
+end
+
+function M.stash_drop_async(select_opts, opts, callback)
+  return workflows.stash_drop_async(select_opts, opts, callback)
+end
+
+function M.branch_create_async(name, create_opts, opts, callback)
+  return workflows.branch_create_async(name, create_opts, opts, callback)
+end
+
+function M.branch_delete_async(name, opts, callback)
+  return workflows.branch_delete_async(name, opts, callback)
+end
+
+function M.agents_async(opts, callback)
+  return workflows.open_agents_async(opts, callback)
+end
+
+function M.agent_rollback_async(run_id, opts, callback)
+  return workflows.agent_rollback_async(run_id, opts, callback)
 end
 
 return M

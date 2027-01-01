@@ -1,0 +1,169 @@
+name: Restore Zstd static prefix
+description: Compute the Zstd static prefix cache key, restore the prefix cache with optional bounded retries, and verify/activate the prefix.
+
+inputs:
+  retry-on-miss:
+    description: Whether to retry prefix cache restore up to twice (5s, then 10s backoff) on a cache miss.
+    required: false
+    default: "false"
+  prefix-path:
+    description: Local directory where the prebuilt Zstd static prefix is cached.
+    required: false
+    default: "~/.cache/zstd-prefix"
+  cargo-lock:
+    description: Path to Cargo.lock for zstd-sys version lookup.
+    required: false
+    default: "Cargo.lock"
+  cargo-toml:
+    description: Path to Cargo.toml for zstd-sys profile settings.
+    required: false
+    default: "Cargo.toml"
+  target:
+    description: Optional target triple override for cache key and manifest verification.
+    required: false
+    default: ""
+
+outputs:
+  valid:
+    description: "'true' when a verified Zstd static prefix was activated, otherwise 'false'."
+    value: ${{ steps.verify_unix.outputs.valid || steps.verify_windows.outputs.valid || 'false' }}
+  key:
+    description: Computed Zstd static prefix cache key for downstream prefix-save steps.
+    value: ${{ steps.key_unix.outputs.key || steps.key_windows.outputs.key }}
+
+runs:
+  using: composite
+  steps:
+    - name: Compute Zstd prefix cache key (Unix)
+      id: key_unix
+      if: runner.environment == 'github-hosted' && runner.os != 'Windows'
+      shell: bash
+      env:
+        CARGO_LOCK: ${{ inputs.cargo-lock }}
+        CARGO_TOML: ${{ inputs.cargo-toml }}
+        TARGET_TRIPLE: ${{ inputs.target }}
+      run: |
+        args=(cache-key --cargo-lock "$CARGO_LOCK" --cargo-toml "$CARGO_TOML" --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT")
+        if [[ -n "$TARGET_TRIPLE" ]]; then
+          args+=(--target "$TARGET_TRIPLE")
+        fi
+        python3 scripts/zstd-prefix.py "${args[@]}"
+
+    - name: Compute Zstd prefix cache key (Windows)
+      id: key_windows
+      if: runner.environment == 'github-hosted' && runner.os == 'Windows'
+      shell: cmd
+      env:
+        CARGO_LOCK: ${{ inputs.cargo-lock }}
+        CARGO_TOML: ${{ inputs.cargo-toml }}
+        TARGET_TRIPLE: ${{ inputs.target }}
+      run: |
+        if not "%TARGET_TRIPLE%"=="" (
+          python scripts/zstd-prefix.py cache-key --cargo-lock "%CARGO_LOCK%" --cargo-toml "%CARGO_TOML%" --target "%TARGET_TRIPLE%" --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "%GITHUB_OUTPUT%"
+        ) else (
+          python scripts/zstd-prefix.py cache-key --cargo-lock "%CARGO_LOCK%" --cargo-toml "%CARGO_TOML%" --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "%GITHUB_OUTPUT%"
+        )
+
+    - name: Restore Zstd static prefix cache
+      id: cache
+      if: runner.environment == 'github-hosted'
+      continue-on-error: true
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.prefix-path }}
+        key: ${{ steps.key_unix.outputs.key || steps.key_windows.outputs.key }}
+
+    - name: Wait before retrying Zstd static prefix cache restore (attempt 2, Unix)
+      if: >-
+        runner.environment == 'github-hosted' &&
+        inputs.retry-on-miss == 'true' &&
+        runner.os != 'Windows' &&
+        steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: sleep 5
+
+    - name: Wait before retrying Zstd static prefix cache restore (attempt 2, Windows)
+      if: >-
+        runner.environment == 'github-hosted' &&
+        inputs.retry-on-miss == 'true' &&
+        runner.os == 'Windows' &&
+        steps.cache.outputs.cache-hit != 'true'
+      shell: pwsh
+      run: Start-Sleep -Seconds 5
+
+    - name: Restore Zstd static prefix cache (retry 1)
+      id: cache_retry_1
+      if: >-
+        runner.environment == 'github-hosted' &&
+        inputs.retry-on-miss == 'true' &&
+        steps.cache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.prefix-path }}
+        key: ${{ steps.key_unix.outputs.key || steps.key_windows.outputs.key }}
+
+    - name: Wait before retrying Zstd static prefix cache restore (attempt 3, Unix)
+      if: >-
+        runner.environment == 'github-hosted' &&
+        inputs.retry-on-miss == 'true' &&
+        runner.os != 'Windows' &&
+        steps.cache.outputs.cache-hit != 'true' &&
+        steps.cache_retry_1.outputs.cache-hit != 'true'
+      shell: bash
+      run: sleep 10
+
+    - name: Wait before retrying Zstd static prefix cache restore (attempt 3, Windows)
+      if: >-
+        runner.environment == 'github-hosted' &&
+        inputs.retry-on-miss == 'true' &&
+        runner.os == 'Windows' &&
+        steps.cache.outputs.cache-hit != 'true' &&
+        steps.cache_retry_1.outputs.cache-hit != 'true'
+      shell: pwsh
+      run: Start-Sleep -Seconds 10
+
+    - name: Restore Zstd static prefix cache (retry 2)
+      id: cache_retry_2
+      if: >-
+        runner.environment == 'github-hosted' &&
+        inputs.retry-on-miss == 'true' &&
+        steps.cache.outputs.cache-hit != 'true' &&
+        steps.cache_retry_1.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.prefix-path }}
+        key: ${{ steps.key_unix.outputs.key || steps.key_windows.outputs.key }}
+
+    - name: Activate Zstd static prefix (Unix)
+      id: verify_unix
+      if: >-
+        runner.environment == 'github-hosted' &&
+        runner.os != 'Windows' &&
+        (steps.cache.outputs.cache-hit == 'true' ||
+         steps.cache_retry_1.outputs.cache-hit == 'true' ||
+         steps.cache_retry_2.outputs.cache-hit == 'true')
+      shell: bash
+      env:
+        PREFIX_PATH: ${{ inputs.prefix-path }}
+        CARGO_LOCK: ${{ inputs.cargo-lock }}
+        ZSTD_VERSION: ${{ steps.key_unix.outputs.version }}
+        TARGET_TRIPLE: ${{ steps.key_unix.outputs.target }}
+      run: python3 scripts/zstd-prefix.py verify --prefix "$PREFIX_PATH" --cargo-lock "$CARGO_LOCK" --version "$ZSTD_VERSION" --target "$TARGET_TRIPLE" --os "${{ runner.os }}" --arch "${{ runner.arch }}" --require-pkg-config --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
+
+    - name: Activate Zstd static prefix (Windows)
+      id: verify_windows
+      if: >-
+        runner.environment == 'github-hosted' &&
+        runner.os == 'Windows' &&
+        (steps.cache.outputs.cache-hit == 'true' ||
+         steps.cache_retry_1.outputs.cache-hit == 'true' ||
+         steps.cache_retry_2.outputs.cache-hit == 'true')
+      shell: cmd
+      env:
+        PREFIX_PATH: ${{ inputs.prefix-path }}
+        CARGO_LOCK: ${{ inputs.cargo-lock }}
+        ZSTD_VERSION: ${{ steps.key_windows.outputs.version }}
+        TARGET_TRIPLE: ${{ steps.key_windows.outputs.target }}
+      run: python scripts/zstd-prefix.py verify --prefix "%PREFIX_PATH%" --cargo-lock "%CARGO_LOCK%" --version "%ZSTD_VERSION%" --target "%TARGET_TRIPLE%" --os "${{ runner.os }}" --arch "${{ runner.arch }}" --fast --require-pkg-config --allow-missing --github-env "%GITHUB_ENV%" --github-output "%GITHUB_OUTPUT%"

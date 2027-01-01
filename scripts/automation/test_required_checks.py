@@ -75,6 +75,7 @@ REPRO_WORKFLOW = ROOT / ".github" / "workflows" / "repro.yml"
 BENCHER_WORKFLOW = ROOT / ".github" / "workflows" / "bencher.yml"
 GITLEAKS_WORKFLOW = ROOT / ".github" / "workflows" / "gitleaks.yml"
 PRIVACY_GUARD_WORKFLOW = ROOT / ".github" / "workflows" / "privacy-guard.yml"
+TRUNK_INTEGRITY_GUARD_WORKFLOW = ROOT / ".github" / "workflows" / "trunk-integrity-guard.yml"
 RULESET_DRIFT_WORKFLOW = ROOT / ".github" / "workflows" / "ruleset-drift.yml"
 RULESET_SYNC_WORKFLOW = ROOT / ".github" / "workflows" / "ruleset-sync.yml"
 
@@ -126,18 +127,16 @@ class RequiredChecksContractTest(unittest.TestCase):
     def test_workflow_job_names_match_mergify(self) -> None:
         mergify_text = MERGIFY_CONFIG.read_text(encoding="utf-8")
 
-        check_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
-        gitleaks_text = GITLEAKS_WORKFLOW.read_text(encoding="utf-8")
-        privacy_text = PRIVACY_GUARD_WORKFLOW.read_text(encoding="utf-8")
-
         workflow_job_names = {
-            extract_job_property(extract_workflow_job_block(check_text, "linux"), "name"),
-            extract_job_property(extract_workflow_job_block(check_text, "windows"), "name"),
-            extract_job_property(extract_workflow_job_block(check_text, "macos"), "name"),
-            extract_job_property(extract_workflow_job_block(gitleaks_text, "gitleaks"), "name"),
-            extract_job_property(
-                extract_workflow_job_block(privacy_text, "privacy-guard"), "name"
-            ),
+            extract_job_property(extract_workflow_job_block(text, job_id), "name")
+            for text, job_id in (
+                (CHECK_WORKFLOW.read_text(encoding="utf-8"), "linux"),
+                (CHECK_WORKFLOW.read_text(encoding="utf-8"), "windows"),
+                (CHECK_WORKFLOW.read_text(encoding="utf-8"), "macos"),
+                (GITLEAKS_WORKFLOW.read_text(encoding="utf-8"), "gitleaks"),
+                (PRIVACY_GUARD_WORKFLOW.read_text(encoding="utf-8"), "privacy-guard"),
+                (TRUNK_INTEGRITY_GUARD_WORKFLOW.read_text(encoding="utf-8"), "trunk-integrity-guard"),
+            )
         }
 
         self.assertEqual(workflow_job_names, set(EXPECTED_REQUIRED_CHECKS))
@@ -569,6 +568,7 @@ class RulesetSyncContractTest(RulesetDriftAlertTestMixin, unittest.TestCase):
                 {"context": "check (macos apple silicon)", "integration_id": 15368},
                 {"context": "Gitleaks secret scan", "integration_id": 15368},
                 {"context": "Privacy & hygiene guard", "integration_id": 15368},
+                {"context": "Trunk integrity guard", "integration_id": 15368},
             ],
         )
         # Resulting payload satisfies drift check

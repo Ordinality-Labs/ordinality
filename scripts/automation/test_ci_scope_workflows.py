@@ -91,7 +91,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "EVENT_FORCED: ${{ github.event.forced }}",
             "BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}",
             "HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}",
-            "GH_REPO: ${{ github.repository }}",
+            "HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}", "GH_REPO: ${{ github.repository }}",
             "GITHUB_TOKEN: ${{ github.token }}",
             "WORKFLOW_FILE: check.yml",
             "REF_NAME: ${{ github.ref_name }}",
@@ -169,7 +169,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                     self._extract_check_workflow_job_body(workflow_text, job_name),
                 )
         self.assertIn(
-            "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && ((needs.scope.outputs.linux_rust == 'true' && needs.linux_build.result == 'success') || (needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.cli_smoke == 'true'))\"",
+            "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && needs.scope.outputs.cli_smoke == 'true' && ((needs.scope.outputs.linux_rust == 'true' && needs.linux_build.result == 'success') || needs.scope.outputs.linux_rust != 'true')\"",
             self._extract_check_workflow_job_body(workflow_text, "linux_cli_smoke"),
         )
         self.assertIn(
@@ -485,7 +485,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn("name: check (linux cli smoke)", cli_smoke_lines)
         self.assertIn("needs: [scope, linux_build]", cli_smoke_lines)
         self.assertIn(
-            "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && ((needs.scope.outputs.linux_rust == 'true' && needs.linux_build.result == 'success') || (needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.cli_smoke == 'true'))\"",
+            "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && needs.scope.outputs.cli_smoke == 'true' && ((needs.scope.outputs.linux_rust == 'true' && needs.linux_build.result == 'success') || needs.scope.outputs.linux_rust != 'true')\"",
             cli_smoke_lines,
         )
         cli_smoke_standalone = (
@@ -509,7 +509,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 for expected in (
                     f"      - name: Setup CI tools\n        if: {miss_prefix}\n        uses: ./actions/setup-ci-tools\n",
                     f"      - name: Restore target cache\n        id: target_cache\n        if: {miss_prefix} && runner.environment == 'github-hosted'\n",
-                    "key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-",
+                    "key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-",
                     f"      - name: Export GitHub Actions cache env\n        if: {miss_prefix} && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''\n        continue-on-error: true\n        uses: ./actions/export-gha-cache-env\n",
                     f"      - name: Configure sccache\n        id: sccache\n        if: {miss_prefix} && (runner.environment != 'github-hosted' || steps.target_cache.outputs.cache-matched-key == '')\n",
                     "run: scripts/sccache-probe.sh",
@@ -554,7 +554,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn("SCOPE_LINUX_RUST_STATIC: ${{ needs.scope.outputs.linux_rust_static }}", linux_body)
         self.assertIn("SCOPE_CLI_SMOKE: ${{ needs.scope.outputs.cli_smoke }}", linux_body)
         self.assertIn("LINUX_CLI_SMOKE_RESULT: ${{ needs.linux_cli_smoke.result }}", linux_body)
-        self.assertIn('"linux_cli_smoke:$LINUX_CLI_SMOKE_RESULT"', linux_body)
+        self.assertIn('if [[ "$SCOPE_CLI_SMOKE" == "true" || "$EVENT_NAME" != "pull_request" || "$FULL_CI" == "true" ]]; then', linux_body)
 
     def test_check_workflow_linux_sign_action_smoke_job(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")

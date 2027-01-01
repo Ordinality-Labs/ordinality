@@ -2526,7 +2526,6 @@
     "pqvcs-server-hosted-runtime::unit::hosted_archive::delta_tests::audit_list_stays_bounded_above_65536_mutations_and_decodes_cleanly": 0.199,
     "pqvcs-server-hosted-runtime::unit::hosted_scope::hosted_scope_export_rejects_oversize_and_overflow_before_materialization": 0.154,
     "pqvcs-server-ops-core::unit::dag_bases::exhaustive_height_five_acyclic_graphs_match_a_naive_oracle": 0.423,
-    "pqvcs-sign::bundle_proofs::verify_attestation_enforces_embedded_tlog_rfc3161_and_oidc_window": 0.213,
     "pqvcs-sign::dsse::tests::backend_verify_attestation_overlap_matches_serial_and_preserves_error_precedence": 0.293,
     "pqvcs-sign::integration::backend_cli_color::all_subcommands_emit_ansi_with_color_always_and_strip_to_plain": 0.207,
     "pqvcs-sign::integration::backend_cli_json_quiet::setup_ci_json_quiet_and_errors": 0.259,
@@ -2539,6 +2538,7 @@
     "pqvcs-sign::integration::backend_native_enterprise::git_signer_sshsig_verifies_with_real_ssh_keygen_and_git_commit": 0.254,
     "pqvcs-sign::integration::backend_prop_keystore::a_changed_key_file_fails_every_later_run_and_is_left_unchanged": 1.041,
     "pqvcs-sign::integration::backend_prop_keystore::the_first_run_creates_one_key_and_every_run_reports_it": 1.811,
+    "pqvcs-sign::integration::bundle_proofs::verify_attestation_enforces_embedded_tlog_rfc3161_and_oidc_window": 0.213,
     "pqvcs-sign::integration::cold_start_entropy::cold_start_sign_and_keygen_avoid_jitter_entropy_stall": 0.16,
     "pqvcs-sign::verify::tests::bundle_overlap::backend_verify_one_bundle_overlap_matches_serial_and_preserves_error_precedence": 0.174
   }

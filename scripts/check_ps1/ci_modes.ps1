@@ -86,7 +86,7 @@ if (Test-StepEnabled "CheckFmtTests") {
     if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the parallel rustfmt helper unit tests" }; $localStaticSteps.Add(@{ Name = "parallel rustfmt helper unit tests"; Key = "check_fmt_tests"; Weight = 8; Args = @("-m", "unittest", "scripts/test_check_fmt.py") })
 }
 if (Test-StepEnabled "StaticGuardTests") {
-    if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the static guardrail unit tests" }; $localStaticSteps.Add(@{ Name = "static guardrail unit tests"; Key = "static_guard_tests"; Weight = 8; Args = @("-m", "unittest", "scripts/test_check_python_imports.py", "scripts/test_check_wildcard_reexports.py", "scripts/test_check_feature_parity.py") })
+    if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the static guardrail unit tests" }; $localStaticSteps.Add(@{ Name = "static guardrail unit tests"; Key = "static_guard_tests"; Weight = 8; Args = @("-m", "unittest", "scripts/test_check_python_imports.py", "scripts/test_check_wildcard_reexports.py", "scripts/test_check_feature_parity.py", "scripts/test_check_test_target_hygiene.py") })
 }
 if (Test-StepEnabled "DocHonesty") {
     if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the documentation honesty checks" }; $localStaticSteps.Add(@{ Name = "documentation honesty check"; Key = "doc_honesty"; Weight = 1; Args = @("-m", "unittest", "discover", "-s", "scripts", "-p", "test_doc_honesty.py") })
@@ -106,6 +106,10 @@ if (Test-StepEnabled "PrototypeAuditTests") {
 if (Test-StepEnabled "PrototypeCssAuditTests") {
     if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the prototype CSS audit unit tests" }
     $localStaticSteps.Add(@{ Name = "prototype CSS audit unit tests"; Key = "prototype_css_audit_tests"; Weight = 8; Args = @("-m", "unittest", "docs/prototypes/test_prototype_css_audit.py") })
+}
+if (Test-StepEnabled "PrototypeJsonEnvelopeAuditTests") {
+    if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the prototype JSON envelope audit unit tests" }
+    $localStaticSteps.Add(@{ Name = "prototype JSON envelope audit unit tests"; Key = "prototype_json_envelope_audit_tests"; Weight = 2; Args = @("-m", "unittest", "docs/prototypes/test_prototype_json_envelope_audit.py") })
 }
 if ($localStaticSteps.Count -gt 0) {
     $pythonCommand = Resolve-PythonCommand $localStaticPythonPurpose

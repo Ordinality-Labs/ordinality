@@ -538,7 +538,7 @@ fn prepare_with_snapshot_policy<S, K, F>(
     unavailable_policy: GitUnavailablePolicy,
     rebase_policy: RebaseInProgressPolicy,
     check_portability: bool,
-    retain_snapshot_tree: bool,
+    retention: crate::wc::tree::SnapshotRetention,
     close_dead_runs: F,
 ) -> Result<(SnapshotReport, ImportSummary, BridgeContext), CliError>
 where
@@ -564,7 +564,7 @@ where
             include,
             &mut ctx,
             check_portability,
-            retain_snapshot_tree,
+            retention.without_attr_summaries(),
         )?;
         return Ok((report, ImportSummary::default(), ctx));
     }
@@ -586,7 +586,7 @@ where
                 include,
                 &mut ctx,
                 check_portability,
-                retain_snapshot_tree,
+                retention,
             )?;
             return Ok((report, import_summary, ctx));
         }
@@ -608,7 +608,7 @@ where
         rules,
         cached_wc_state,
         check_portability,
-        retain_snapshot_tree,
+        retention,
     )?;
 
     // Barrier 1: flush all staged GIT_IMPORT and SNAPSHOT loose objects once.
@@ -690,7 +690,7 @@ pub fn prepare(
         GitUnavailablePolicy::WarnAndContinue,
         RebaseInProgressPolicy::Refuse,
         true,
-        true,
+        crate::wc::tree::SnapshotRetention::FOR_COLOCATED_EXPORT,
         close_dead_runs_via_hook,
     )?;
     Ok((report, ctx))
@@ -716,7 +716,7 @@ pub fn prepare_allowing_rebase(
         GitUnavailablePolicy::WarnAndContinue,
         RebaseInProgressPolicy::Allow,
         true,
-        true,
+        crate::wc::tree::SnapshotRetention::FOR_COLOCATED_EXPORT,
         close_dead_runs_via_hook,
     )?;
     Ok((report, ctx))
@@ -742,7 +742,7 @@ pub fn prepare_for_status(
         GitUnavailablePolicy::WarnAndContinue,
         RebaseInProgressPolicy::Allow,
         false,
-        true,
+        crate::wc::tree::SnapshotRetention::FOR_STATUS,
         close_dead_runs_via_hook,
     )?;
     Ok((report, ctx))
@@ -769,7 +769,7 @@ pub fn prepare_for_recovery(
         GitUnavailablePolicy::WarnAndContinue,
         RebaseInProgressPolicy::Refuse,
         true,
-        true,
+        crate::wc::tree::SnapshotRetention::FOR_COLOCATED_EXPORT,
         close_dead_runs_via_hook,
     )?;
     Ok((report, ctx))
@@ -794,7 +794,7 @@ pub fn prepare_sync(
         unavailable_policy,
         RebaseInProgressPolicy::Refuse,
         true,
-        true,
+        crate::wc::tree::SnapshotRetention::FOR_COLOCATED_EXPORT,
         close_dead_runs_via_hook,
     )
 }

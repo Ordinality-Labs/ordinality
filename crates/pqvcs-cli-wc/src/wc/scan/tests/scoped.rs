@@ -487,3 +487,43 @@ fn read_only_scoped_scan_matches_unscoped_with_folding_gitignore_submodules_conf
         "scoped scan must propagate dirty tree stats for newly spliced root"
     );
 }
+
+#[test]
+fn seed_fast_path_tree_stats_seeds_clean_only_when_wc_state_has_no_conflicts() {
+    use pqvcs_kernel::hash::HashAlgorithm;
+    use pqvcs_kernel::store::MemoryStore;
+
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let tree_id = store.put(&Tree::empty().encode().unwrap()).unwrap();
+    let mut clean_state = WcState::default();
+    clean_state.base_tree = Some(tree_id.clone());
+    clean_state.base_tree_stats = Some(pqvcs_cli_core::wc::tree::TreeStats::default());
+
+    let mut clean_cache = TreeCache::new(&store);
+    super::super::old_tree::seed_fast_path_tree_stats(&mut clean_cache, &clean_state, &tree_id)
+        .unwrap();
+    assert_eq!(
+        clean_cache.cached_clean_subtree_stats(&tree_id),
+        Some(pqvcs_cli_core::wc::tree::TreeStats::default()),
+        "clean synchronized WcState must seed SubtreeConflictSummary::Clean"
+    );
+
+    let mut conflicted_state = clean_state;
+    conflicted_state.summary_flags |= WcState::FLAG_HAS_CONFLICTS;
+    let mut conflicted_cache = TreeCache::new(&store);
+    super::super::old_tree::seed_fast_path_tree_stats(
+        &mut conflicted_cache,
+        &conflicted_state,
+        &tree_id,
+    )
+    .unwrap();
+    assert_eq!(
+        conflicted_cache.cached_clean_subtree_stats(&tree_id),
+        None,
+        "conflicted WcState must not seed SubtreeConflictSummary::Clean"
+    );
+    assert!(
+        conflicted_cache.cached_root_stats(&tree_id).is_some(),
+        "conflicted WcState must still seed TreeStats"
+    );
+}

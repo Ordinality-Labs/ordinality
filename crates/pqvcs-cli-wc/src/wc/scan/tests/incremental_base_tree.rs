@@ -316,7 +316,7 @@ fn stale_base_tree_scan_reads_only_changed_dirs_and_updates_state() {
         GitWcRules::default(),
         None,
         false,
-        true,
+        SnapshotRetention::FOR_STATUS,
         None,
     )
     .unwrap();
@@ -329,9 +329,10 @@ fn stale_base_tree_scan_reads_only_changed_dirs_and_updates_state() {
         counting.tree_get_count()
     );
     let retained = scan.snapshot_tree.as_ref().unwrap();
-    assert_eq!(retained.entries.len(), dir_count);
+    let retained_entries = retained.entries.as_ref().unwrap();
+    assert_eq!(retained_entries.len(), dir_count);
     assert_eq!(
-        retained.entries.get(b"d17/f.txt".as_slice()),
+        retained_entries.get(b"d17/f.txt".as_slice()),
         entries.get(b"d17/f.txt".as_slice())
     );
 
@@ -364,7 +365,7 @@ fn stale_base_tree_scan_reads_only_changed_dirs_and_updates_state() {
         GitWcRules::default(),
         None,
         false,
-        true,
+        SnapshotRetention::FOR_STATUS,
         None,
     )
     .unwrap();
@@ -419,7 +420,7 @@ fn stale_base_tree_empty_dir_addition_recomputes_summary_flags() {
         GitWcRules::default(),
         None,
         false,
-        true,
+        SnapshotRetention::FOR_STATUS,
         None,
     )
     .unwrap();
@@ -434,6 +435,8 @@ fn stale_base_tree_empty_dir_addition_recomputes_summary_flags() {
         .as_ref()
         .unwrap()
         .entries
+        .as_ref()
+        .unwrap()
         .contains_key(b"empty_added".as_slice()));
     record_scan(&f.repo, &mut f.idx, &f.device, scan).unwrap();
     let persisted = WcState::load(&f.repo).unwrap();
@@ -493,5 +496,44 @@ fn missing_base_tree_or_empty_dirs_flag_falls_back_to_flatten() {
         flag_store.tree_get_count() > dir_count,
         "FLAG_HAS_EMPTY_DIRS must force fallback to full flatten, got {} tree reads",
         flag_store.tree_get_count()
+    );
+}
+
+#[test]
+fn dirty_scan_finalization_and_flat_entry_check_avoid_full_record_scans() {
+    use pqvcs_cli_core::wc::state::{
+        flat_entries_record_scan_count, reset_flat_entries_record_scan_count,
+        reset_summary_full_scan_count, summary_full_scan_count,
+    };
+
+    let mut f = setup();
+    for i in 0..40usize {
+        write(&f, &format!("d{i:02}/file.txt"), b"initial");
+    }
+    snap(&mut f);
+
+    // Edit one tracked file and add one new clean file.
+    write(&f, "d05/file.txt", b"edited");
+    write(&f, "d05/added.txt", b"added");
+
+    reset_summary_full_scan_count();
+    reset_flat_entries_record_scan_count();
+    snap(&mut f);
+
+    assert_eq!(
+        summary_full_scan_count(),
+        0,
+        "dirty scan on a clean synchronized repo must update summary_flags incrementally"
+    );
+    assert_eq!(
+        flat_entries_record_scan_count(),
+        0,
+        "can_derive_flat_entries must short-circuit in O(1) on a clean synchronized repo"
+    );
+
+    let persisted = WcState::load(&f.repo).unwrap();
+    assert_eq!(
+        persisted.summary_flags,
+        persisted.summary_flags_from_records(false)
     );
 }

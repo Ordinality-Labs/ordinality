@@ -73,7 +73,7 @@ Writing commands open the repository with an exclusive write lock. Before doing 
 3. closes any dead agent run;
 4. snapshots the working copy.
 
-Note that `ord config set`/`unset`, `ord gc` (without `--dry-run`), `ord resolve --cache-clear`, and mutating `ord hosted` subcommands (`enroll`, `unenroll`, `trust-publisher`, `policy-import` without `--dry-run`, `disable-sync`, `enable-sync`) also take an exclusive write lock, but update only `.ord/config`, `.ord/objects/`, `.ord/resolution-cache/`, or local hosted pin/policy state without snapshotting the working copy.
+Note that `ord config set`/`unset`, `ord gc` (without `--dry-run`), `ord resolve --cache-clear`, and mutating `ord hosted` subcommands (`enroll`, `unenroll`, `logout`, `trust-publisher`, `policy-import` without `--dry-run`, `disable-sync`, `enable-sync`) also take an exclusive write lock, but update only `.ord/config`, `.ord/objects/`, `.ord/resolution-cache/`, or local hosted pin/policy/credential state without snapshotting the working copy.
 
 A snapshot records changed files as a new revision of the working-copy change. If nothing changed, it records nothing. This is why an edit is not lost just because you did not save it.
 
@@ -171,7 +171,6 @@ Human-readable output is for people and may change between releases. Machine con
 The only commands excluded from `--json` support are:
 
 - `ord completions` (writes raw shell completion scripts);
-- `ord agent -- <command>...` (pass-through child process execution; `ord agent <list|show|diff|watch|review|policy|checkpoint|rollback|compare|promote|close>` support `--json`);
 - `ord git lfs` and `ord git submodule` (pass-through Git commands; `ord git <colocate|sync|clone|fetch|pull|push|remote|mapping|setup-signing|sparse>` support `--json`).
 
 Each successful `ordinality.cli.v1` command writes exactly one minified JSON object, terminated by a newline, to standard output:
@@ -188,7 +187,7 @@ When one of these commands invoked with `--json` fails—whether during startup 
 {"schema":"ordinality.cli.v1","command":"verify","ok":false,"error":{"kind":"no_repository","message":"..."}}
 ```
 
-`error.kind` is stable machine-readable data (for example, `invalid_usage` for argument-parsing or `--json`/`--quiet` conflicts, `invalid_config` for malformed preferences or aliases, and `io` for I/O failures). For clap argument-parsing errors and `--json`/`--quiet` conflicts, `invalid_usage` error envelopes also attach `error.clap_kind` (the clap error kind name, such as `"ArgumentConflict"` for `--json` combined with `--quiet`). `message` is a human diagnostic, not a stable field to parse. For pre-parse or parse failures where no known subcommand can be inferred, `command` falls back to `"ord"`. `--help` and `--version` remain non-errors even when combined with `--json`, writing normal text to standard output with exit `0`. When `--json` is active, warnings are included inside `data.warnings` rather than printed to standard error, and commands that do not support JSON output (such as `ord completions` or pass-through `ord agent -- <cmd>`) fail with `error.kind = "json_unsupported"` on standard error (exit `1`).
+`error.kind` is stable machine-readable data (for example, `invalid_usage` for argument-parsing or `--json`/`--quiet` conflicts, `invalid_config` for malformed preferences or aliases, and `io` for I/O failures). For clap argument-parsing errors and `--json`/`--quiet` conflicts, `invalid_usage` error envelopes also attach `error.clap_kind` (the clap error kind name, such as `"ArgumentConflict"` for `--json` combined with `--quiet`). `message` is a human diagnostic, not a stable field to parse. For pre-parse or parse failures where no known subcommand can be inferred, `command` falls back to `"ord"`. `--help` and `--version` remain non-errors even when combined with `--json`, writing normal text to standard output with exit `0`. When `--json` is active, warnings are included inside `data.warnings` rather than printed to standard error, and commands that do not support JSON output (such as `ord completions` or `ord git lfs`) fail with `error.kind = "json_unsupported"` on standard error (exit `1`).
 
 ### Proof commands and `ORD_LEGACY_PROOF_JSON`
 
@@ -602,6 +601,7 @@ Flags and defaults:
 - `--allow-read <path>`: extra host path allowed for read-only access under `--sandbox strict` (repeatable; merged with `agent.allow_read`).
 - `--allow-write <path>`: extra host path allowed for read-write access under `--sandbox workspace` or `strict` (repeatable; merged with `agent.allow_write`).
 - `--allow-env <VAR>`: host environment variable name to pass through environment scrubbing in sandboxed modes (repeatable; merged with `agent.allow_env`).
+- `--run-id-file <path>`: write the 32-character lowercase hex run ID (followed by a newline) to `<path>` immediately after `RUN_START` succeeds and before spawning the child command.
 
 Example:
 
@@ -996,6 +996,7 @@ Checks performed:
   - Interrupted checkouts (`interrupted_checkout`, `.ord/checkout-pending`) and interrupted Git exports (`interrupted_git_export`, `.ord/git/export-pending`);
   - Parked Git commits (`parked_git_commit`) under `parked:<branch>:<n>` or `refs/ord/parked/...`;
   - Contended or stale locks and missing, moved, or foreign workspace roots (`stale_lock_or_root`).
+- Hosted state checks (strictly local, read-only; run when local hosted state exists under `.ord/` without making network calls): `hosted_enrollment` (validates `.ord/hosted-enrollment` / `.ord/hosted-pin` presence and integrity), `hosted_transport` (validates `.ord/hosted-transport` endpoint and service identity), and `hosted_credentials` (checks `.ord/hosted-credentials.conf` validity, `0600` file permissions, and expiry without exposing secrets).
 
 Each reported orphan item includes whether it is reachable elsewhere (`reachable_elsewhere` and `reachability_locations`), whether it blocks `ord gc`, and the exact forward-op recovery command to run next. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"doctor"`, payload schema `"ordinality.doctor.v1"`) with `healthy`, `in_repository`, `checks`, and (inside a repository) `blocking_gc`, `root`, `colocated`, `counts`, and `orphans`.
 

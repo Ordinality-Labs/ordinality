@@ -156,16 +156,22 @@ pub(super) fn seed_fast_path_tree_stats(
     old_state: &WcState,
     base_tree: &ObjectId,
 ) -> Result<(), CliError> {
-    if let Some(stats) = old_state.base_tree_stats {
-        tree_cache.seed_stats(base_tree.clone(), stats);
-    } else if tree_cache.cached_root_stats(base_tree).is_none() {
-        let derived = tree_stats_from_sorted_leaf_paths(
+    let stats = if let Some(stats) = old_state.base_tree_stats {
+        stats
+    } else if let Some(stats) = tree_cache.cached_root_stats(base_tree) {
+        stats
+    } else {
+        tree_stats_from_sorted_leaf_paths(
             old_state
                 .records
                 .iter()
                 .filter_map(|(path, rec)| rec.state.entry_ref().map(|_| path)),
-        )?;
-        tree_cache.seed_stats(base_tree.clone(), derived);
+        )?
+    };
+    if !old_state.has_conflicts() {
+        tree_cache.seed_clean_subtree(base_tree.clone(), stats);
+    } else {
+        tree_cache.seed_stats(base_tree.clone(), stats);
     }
     Ok(())
 }
@@ -198,7 +204,11 @@ pub(super) fn load_old_entries(
                 .any(|p| old.get(p).is_some_and(|e| e.kind == EntryKind::Directory))
             && let Ok(derived) = tree_stats_from_sorted_leaf_paths(old.iter().map(|(path, _)| path))
         {
-            tree_cache.seed_stats(base_tree_id.clone(), derived);
+            if !old.iter().any(|(_, e)| e.kind == EntryKind::Conflict) {
+                tree_cache.seed_clean_subtree(base_tree_id.clone(), derived);
+            } else {
+                tree_cache.seed_stats(base_tree_id.clone(), derived);
+            }
         }
         return Ok((old, opaque));
     }

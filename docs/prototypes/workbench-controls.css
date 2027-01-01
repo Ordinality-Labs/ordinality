@@ -497,9 +497,8 @@
   font-size: var(--text-xs);
   color: var(--ink);
   text-align: left;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .patch-shelf-name-btn:hover {

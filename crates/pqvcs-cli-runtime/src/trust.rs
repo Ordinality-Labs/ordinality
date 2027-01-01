@@ -31,13 +31,13 @@ use crate::helpers::read_bounded;
 use crate::repo::{flush_dir, Repo};
 
 /// File name of the local label and trust store in both scopes.
-pub const TRUST_STORE_FILE: &str = "key-trust";
+pub(crate) const TRUST_STORE_FILE: &str = "key-trust";
 /// Draft format version header.
 const FORMAT_HEADER: &str = "format = 1";
 /// Maximum trust store file size read (1 MiB).
-pub const MAX_TRUST_STORE_LEN: u64 = 1024 * 1024;
+pub(crate) const MAX_TRUST_STORE_LEN: u64 = 1024 * 1024;
 /// Maximum label length in UTF-8 bytes.
-pub const MAX_LABEL_LEN: usize = 256;
+pub(crate) const MAX_LABEL_LEN: usize = 256;
 /// Maximum revocation reason length in UTF-8 bytes.
 const MAX_REASON_LEN: usize = 256;
 

@@ -18,13 +18,12 @@ use crate::error::CliError;
 use crate::wc::portable::NameFolding;
 use crate::wc::state::Entry;
 use crate::wc::tree_snapshot::BoundedLruMap;
-pub use crate::wc::tree_snapshot::{CachedBlobs, CachedTrees, SnapshotTreeState, TreeAttrSummary};
-
+pub use crate::wc::tree_snapshot::{CachedBlobs, CachedTrees, SnapshotRetention};
+pub use crate::wc::tree_snapshot::{SnapshotTreeState, TreeAttrSummary};
 const MAX_ENTRIES: usize = 1_000_000;
 const MAX_PATH_BYTES: usize = 128 << 20;
 const MAX_DEPTH: usize = 256;
-/// Default maximum number of decoded trees (and object-kind probes) retained
-/// in a single [`TreeCache`] instance before least-recently-used eviction.
+/// Default max decoded trees (and kind probes) retained in a [`TreeCache`].
 pub(super) const DEFAULT_TREE_CACHE_CAPACITY: usize = 4_096;
 /// Default maximum number of subtree [`TreeStats`] entries retained in a single
 /// [`TreeCache`] instance before least-recently-used eviction.
@@ -38,6 +37,7 @@ pub use budget::{validate_ord_tree_budget_cached, TreeBudget};
 mod merge_base;
 mod prefetch;
 mod stats_index;
+mod stats_journal;
 pub use stats_index::{tree_stats_from_sorted_leaf_paths, TreeStatsIndex, TreeStatsRecord};
 #[cfg(test)]
 pub(crate) use stats_index::{ConflictState, TREE_STATS_CACHE_FILE};
@@ -857,16 +857,17 @@ impl<'a> TreeCache<'a> {
         mut opaque: Option<&mut Vec<Vec<u8>>>,
         empty_dirs: EmptyDirs,
         budget: &mut TreeBudget,
-    ) -> Result<Option<TreeStats>, CliError> {
+    ) -> Result<(Option<TreeStats>, bool), CliError> {
         budget.enter(tree, prefix)?;
         self.prefetch_dir_entries(tree.entries());
         let mut stats = Some(TreeStats::default());
+        let mut has_conflict = false;
         for entry in tree.entries() {
             let path = join(prefix, &entry.name);
             if entry.kind == EntryKind::Directory {
                 if let Some(sub) = self.try_load(&entry.target)? {
                     if !matches!(empty_dirs, EmptyDirs::Keep) || !sub.entries().is_empty() {
-                        let child_stats = self.flatten_at(
+                        let (child_stats, child_conflict) = self.flatten_at(
                             &entry.target,
                             &sub,
                             &path,
@@ -875,42 +876,30 @@ impl<'a> TreeCache<'a> {
                             empty_dirs,
                             budget,
                         )?;
-                        match (stats.as_mut(), child_stats) {
-                            (Some(parent_stats), Some(child_stats)) => {
-                                if parent_stats
-                                    .add_entry(entry.name.len(), Some(child_stats))
-                                    .is_err()
-                                {
-                                    stats = None;
-                                }
-                            }
-                            _ => {
-                                stats = None;
-                            }
-                        }
+                        has_conflict |= child_conflict;
+                        stats = stats.and_then(|mut ps| {
+                            ps.add_entry(entry.name.len(), Some(child_stats?))
+                                .ok()
+                                .map(|()| ps)
+                        });
                         continue;
                     }
                     let empty_stats = TreeStats::default();
-                    self.record_computed_stats(entry.target.clone(), Some(empty_stats));
-                    if let Some(parent_stats) = stats.as_mut()
-                        && parent_stats
-                            .add_entry(entry.name.len(), Some(empty_stats))
-                            .is_err()
-                    {
-                        stats = None;
-                    }
+                    self.record_clean_subtree(entry.target.clone(), empty_stats);
+                    stats = stats.and_then(|mut ps| {
+                        ps.add_entry(entry.name.len(), Some(empty_stats))
+                            .ok()
+                            .map(|()| ps)
+                    });
                 } else {
                     self.record_computed_stats(entry.target.clone(), None);
-                    if let Some(parent_stats) = stats.as_mut()
-                        && parent_stats.add_entry(entry.name.len(), None).is_err()
-                    {
-                        stats = None;
-                    }
+                    stats = stats
+                        .and_then(|mut ps| ps.add_entry(entry.name.len(), None).ok().map(|()| ps));
                 }
-            } else if let Some(parent_stats) = stats.as_mut()
-                && parent_stats.add_entry(entry.name.len(), None).is_err()
-            {
-                stats = None;
+            } else {
+                has_conflict |= entry.kind == EntryKind::Conflict;
+                stats =
+                    stats.and_then(|mut ps| ps.add_entry(entry.name.len(), None).ok().map(|()| ps));
             }
             if matches!(entry.kind, EntryKind::Directory | EntryKind::Submodule)
                 && let Some(opaque) = opaque.as_deref_mut()
@@ -919,10 +908,13 @@ impl<'a> TreeCache<'a> {
             }
             out.insert(path, tree_entry_to_entry(entry));
         }
-        if let Some(tree_stats) = stats {
-            self.record_computed_stats(tree_id.clone(), Some(tree_stats));
-        }
-        Ok(stats)
+        let conflict = if has_conflict {
+            stats_index::SubtreeConflictState::Conflicted
+        } else {
+            stats_index::SubtreeConflictState::Clean
+        };
+        self.record_stats_and_conflict(tree_id.clone(), stats, conflict);
+        Ok((stats, has_conflict))
     }
 
     /// True when `entry` is a `Directory` targeting a valid empty [`Tree`].
@@ -1238,6 +1230,8 @@ pub fn join(prefix: &[u8], name: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod budget_memo_tests;
+#[cfg(test)]
+mod conflict_propagation_tests;
 #[cfg(test)]
 mod delta_budget_tests;
 mod diff;

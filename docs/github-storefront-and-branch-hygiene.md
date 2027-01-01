@@ -490,7 +490,7 @@ python3 scripts/automation/storefront_audit.py \
 
 ## 5. Ruleset `29454572` required-check sync and remediation
 
-GitHub repository ruleset `29454572` on `main` enforces the five unconditional
+GitHub repository ruleset `29454572` on `main` enforces the six unconditional
 GitHub Actions required status checks defined in
 `scripts/automation/ruleset_sync.py` (`EXPECTED_REQUIRED_CHECKS`), all bound to
 GitHub Actions (`integration_id: 15368`) with
@@ -503,6 +503,7 @@ GitHub Actions (`integration_id: 15368`) with
 - `check (macos apple silicon)`
 - `Gitleaks secret scan`
 - `Privacy & hygiene guard`
+- `Trunk integrity guard`
 
 The `ruleset-drift` verification job in `.github/workflows/ruleset-drift.yml`
 remains strictly read-only (`contents: read`, `RULESET_AUDIT_TOKEN`,

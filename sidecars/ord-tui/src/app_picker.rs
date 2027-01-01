@@ -79,70 +79,188 @@ impl App {
         self.execute_builtin_palette_action(action);
     }
 
-    /// Handles keyboard input while `ActiveModal::Picker` is open (live filtering + navigation).
+    /// Handles keyboard input while `ActiveModal::Picker` is open (browsing + explicit filter mode).
     pub(crate) fn handle_picker_key(&mut self, mut picker: PickerModal, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
-        match key.code {
-            KeyCode::Esc => {
-                if !picker.query.is_empty() {
+
+        if picker.filter_active {
+            match key.code {
+                KeyCode::Esc => {
+                    if !picker.query.is_empty() {
+                        picker.clear_query();
+                        self.mouse.picker_scroll_offset.set(0);
+                        self.mouse.last_picker_click = None;
+                    }
+                    picker.stop_filter();
+                    self.modal = Some(ActiveModal::Picker(picker));
+                }
+                KeyCode::Enter => {
+                    if picker.filtered.is_empty() {
+                        self.modal = Some(ActiveModal::Picker(picker));
+                    } else {
+                        self.mouse.picker_scroll_offset.set(0);
+                        self.mouse.last_picker_click = None;
+                        self.submit_picker(picker);
+                    }
+                }
+                KeyCode::Down => {
+                    picker.move_down();
+                    self.modal = Some(ActiveModal::Picker(picker));
+                }
+                KeyCode::Up => {
+                    picker.move_up();
+                    self.modal = Some(ActiveModal::Picker(picker));
+                }
+                KeyCode::PageDown => {
+                    picker.page_down(10);
+                    self.modal = Some(ActiveModal::Picker(picker));
+                }
+                KeyCode::PageUp => {
+                    picker.page_up(10);
+                    self.modal = Some(ActiveModal::Picker(picker));
+                }
+                KeyCode::Char('n') | KeyCode::Char('N') if ctrl => {
+                    picker.move_down();
+                    self.modal = Some(ActiveModal::Picker(picker));
+                }
+                KeyCode::Char('p') | KeyCode::Char('P') if ctrl => {
+                    picker.move_up();
+                    self.modal = Some(ActiveModal::Picker(picker));
+                }
+                KeyCode::Backspace => {
+                    picker.backspace();
+                    self.mouse.picker_scroll_offset.set(0);
+                    self.mouse.last_picker_click = None;
+                    self.modal = Some(ActiveModal::Picker(picker));
+                }
+                KeyCode::Char('w') | KeyCode::Char('W') if ctrl => {
+                    picker.delete_word_backward();
+                    self.mouse.picker_scroll_offset.set(0);
+                    self.mouse.last_picker_click = None;
+                    self.modal = Some(ActiveModal::Picker(picker));
+                }
+                KeyCode::Char('u') | KeyCode::Char('U') if ctrl => {
                     picker.clear_query();
                     self.mouse.picker_scroll_offset.set(0);
                     self.mouse.last_picker_click = None;
                     self.modal = Some(ActiveModal::Picker(picker));
-                } else {
+                }
+                KeyCode::Char(c) if !ctrl && !alt => {
+                    picker.insert_char(c);
                     self.mouse.picker_scroll_offset.set(0);
                     self.mouse.last_picker_click = None;
-                    self.set_info("canceled (no repository changes made)");
+                    self.modal = Some(ActiveModal::Picker(picker));
+                }
+                _ => {
+                    self.modal = Some(ActiveModal::Picker(picker));
                 }
             }
-            KeyCode::Enter => {
-                self.mouse.picker_scroll_offset.set(0);
-                self.mouse.last_picker_click = None;
-                self.submit_picker(picker);
-            }
-            KeyCode::Down => {
-                picker.move_down();
-                self.modal = Some(ActiveModal::Picker(picker));
-            }
-            KeyCode::Up => {
-                picker.move_up();
-                self.modal = Some(ActiveModal::Picker(picker));
-            }
-            KeyCode::Char('n') | KeyCode::Char('N') if ctrl => {
-                picker.move_down();
-                self.modal = Some(ActiveModal::Picker(picker));
-            }
-            KeyCode::Char('p') | KeyCode::Char('P') if ctrl => {
-                picker.move_up();
-                self.modal = Some(ActiveModal::Picker(picker));
-            }
-            KeyCode::Backspace => {
-                picker.backspace();
-                self.mouse.picker_scroll_offset.set(0);
-                self.mouse.last_picker_click = None;
-                self.modal = Some(ActiveModal::Picker(picker));
-            }
-            KeyCode::Char('w') | KeyCode::Char('W') if ctrl => {
-                picker.delete_word_backward();
-                self.mouse.picker_scroll_offset.set(0);
-                self.mouse.last_picker_click = None;
-                self.modal = Some(ActiveModal::Picker(picker));
-            }
-            KeyCode::Char('u') | KeyCode::Char('U') if ctrl => {
+            return;
+        }
+
+        if self.keymap.matches_action(key, Action::Filter)
+            || self.keymap.matches_action(key, Action::PaneSearch)
+        {
+            picker.start_filter();
+            self.modal = Some(ActiveModal::Picker(picker));
+        } else if self.keymap.matches_action(key, Action::CancelOrClear) {
+            if !picker.query.is_empty() {
                 picker.clear_query();
                 self.mouse.picker_scroll_offset.set(0);
                 self.mouse.last_picker_click = None;
                 self.modal = Some(ActiveModal::Picker(picker));
-            }
-            KeyCode::Char(c) if !ctrl && !alt => {
-                picker.insert_char(c);
+            } else {
                 self.mouse.picker_scroll_offset.set(0);
                 self.mouse.last_picker_click = None;
-                self.modal = Some(ActiveModal::Picker(picker));
+                self.set_info("canceled (no repository changes made)");
             }
-            _ => {
+        } else if self.keymap.matches_action(key, Action::Quit) {
+            self.mouse.picker_scroll_offset.set(0);
+            self.mouse.last_picker_click = None;
+            self.set_info("canceled (no repository changes made)");
+        } else if self.keymap.matches_action(key, Action::Activate) {
+            if picker.filtered.is_empty() {
                 self.modal = Some(ActiveModal::Picker(picker));
+            } else {
+                self.mouse.picker_scroll_offset.set(0);
+                self.mouse.last_picker_click = None;
+                self.submit_picker(picker);
+            }
+        } else if self.keymap.matches_action(key, Action::MoveDown) {
+            picker.move_down();
+            self.modal = Some(ActiveModal::Picker(picker));
+        } else if self.keymap.matches_action(key, Action::MoveUp) {
+            picker.move_up();
+            self.modal = Some(ActiveModal::Picker(picker));
+        } else if self.keymap.matches_action(key, Action::PageDown) {
+            picker.page_down(10);
+            self.modal = Some(ActiveModal::Picker(picker));
+        } else if self.keymap.matches_action(key, Action::PageUp) {
+            picker.page_up(10);
+            self.modal = Some(ActiveModal::Picker(picker));
+        } else if self.keymap.matches_action(key, Action::HalfPageDown) {
+            picker.page_down(5);
+            self.modal = Some(ActiveModal::Picker(picker));
+        } else if self.keymap.matches_action(key, Action::HalfPageUp) {
+            picker.page_up(5);
+            self.modal = Some(ActiveModal::Picker(picker));
+        } else if self.keymap.matches_action(key, Action::JumpTop) {
+            picker.jump_top();
+            self.modal = Some(ActiveModal::Picker(picker));
+        } else if self.keymap.matches_action(key, Action::JumpBottom) {
+            picker.jump_bottom();
+            self.modal = Some(ActiveModal::Picker(picker));
+        } else {
+            match key.code {
+                KeyCode::Esc => {
+                    if !picker.query.is_empty() {
+                        picker.clear_query();
+                        self.mouse.picker_scroll_offset.set(0);
+                        self.mouse.last_picker_click = None;
+                        self.modal = Some(ActiveModal::Picker(picker));
+                    } else {
+                        self.mouse.picker_scroll_offset.set(0);
+                        self.mouse.last_picker_click = None;
+                        self.set_info("canceled (no repository changes made)");
+                    }
+                }
+                KeyCode::Enter => {
+                    if picker.filtered.is_empty() {
+                        self.modal = Some(ActiveModal::Picker(picker));
+                    } else {
+                        self.mouse.picker_scroll_offset.set(0);
+                        self.mouse.last_picker_click = None;
+                        self.submit_picker(picker);
+                    }
+                }
+                KeyCode::Down => {
+                    picker.move_down();
+                    self.modal = Some(ActiveModal::Picker(picker));
+                }
+                KeyCode::Up => {
+                    picker.move_up();
+                    self.modal = Some(ActiveModal::Picker(picker));
+                }
+                KeyCode::PageDown => {
+                    picker.page_down(10);
+                    self.modal = Some(ActiveModal::Picker(picker));
+                }
+                KeyCode::PageUp => {
+                    picker.page_up(10);
+                    self.modal = Some(ActiveModal::Picker(picker));
+                }
+                KeyCode::Char('n') | KeyCode::Char('N') if ctrl => {
+                    picker.move_down();
+                    self.modal = Some(ActiveModal::Picker(picker));
+                }
+                KeyCode::Char('p') | KeyCode::Char('P') if ctrl => {
+                    picker.move_up();
+                    self.modal = Some(ActiveModal::Picker(picker));
+                }
+                _ => {
+                    self.modal = Some(ActiveModal::Picker(picker));
+                }
             }
         }
     }

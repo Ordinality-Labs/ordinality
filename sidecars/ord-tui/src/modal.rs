@@ -40,6 +40,16 @@ impl OutputModal {
         };
         self.scroll = clamped.saturating_sub(amount);
     }
+
+    pub fn jump_top(&mut self) {
+        self.scroll = 0;
+    }
+
+    pub fn jump_bottom(&mut self, max_scroll: Option<u16>) {
+        self.scroll = max_scroll.unwrap_or_else(|| {
+            u16::try_from(self.lines.len().saturating_sub(1)).unwrap_or(u16::MAX)
+        });
+    }
 }
 
 /// Non-blocking loading overlay shown while a modal read, dry-run preview, or write mutation runs.
@@ -330,14 +340,16 @@ pub struct PickerItem {
     pub value: String,
 }
 
-/// Selectable list picker modal with inline live filtering (branches, dirty-switch strategies,
-/// conflict sides, theme presets, commands).
+/// Selectable list picker modal with toggleable incremental filtering (branches, dirty-switch
+/// strategies, conflict sides, theme presets, commands).
 #[derive(Debug, Clone)]
 pub struct PickerModal {
     pub title: String,
     pub subtitle: String,
     pub items: Vec<PickerItem>,
     pub query: String,
+    /// Whether the picker is currently in explicit filter input mode.
+    pub filter_active: bool,
     /// Indices into `items` matching `query`, ordered by relevance.
     pub filtered: Vec<usize>,
     /// Selected index into `filtered`.
@@ -346,7 +358,7 @@ pub struct PickerModal {
 }
 
 impl PickerModal {
-    /// Creates a new [`PickerModal`] with an empty filter query and all items visible.
+    /// Creates a new [`PickerModal`] with an empty filter query, browsing mode, and all items visible.
     pub fn new(
         title: impl Into<String>,
         subtitle: impl Into<String>,
@@ -359,6 +371,7 @@ impl PickerModal {
             subtitle: subtitle.into(),
             items,
             query: String::new(),
+            filter_active: false,
             filtered,
             selected: 0,
             action,
@@ -375,6 +388,18 @@ impl PickerModal {
         self
     }
 
+    pub fn filter_query(&self) -> &str {
+        &self.query
+    }
+
+    pub fn start_filter(&mut self) {
+        self.filter_active = true;
+    }
+
+    pub fn stop_filter(&mut self) {
+        self.filter_active = false;
+    }
+
     pub fn move_down(&mut self) {
         if self.selected + 1 < self.filtered.len() {
             self.selected += 1;
@@ -383,6 +408,31 @@ impl PickerModal {
 
     pub fn move_up(&mut self) {
         self.selected = self.selected.saturating_sub(1);
+    }
+
+    pub fn page_down(&mut self, amount: usize) {
+        if self.filtered.is_empty() {
+            self.selected = 0;
+            return;
+        }
+        let max_idx = self.filtered.len() - 1;
+        self.selected = self.selected.saturating_add(amount).min(max_idx);
+    }
+
+    pub fn page_up(&mut self, amount: usize) {
+        self.selected = self.selected.saturating_sub(amount);
+    }
+
+    pub fn jump_top(&mut self) {
+        self.selected = 0;
+    }
+
+    pub fn jump_bottom(&mut self) {
+        if self.filtered.is_empty() {
+            self.selected = 0;
+        } else {
+            self.selected = self.filtered.len() - 1;
+        }
     }
 
     pub fn selected_item(&self) -> Option<&PickerItem> {
@@ -516,6 +566,16 @@ impl ConfirmModal {
             None => self.scroll,
         };
         self.scroll = clamped.saturating_sub(amount);
+    }
+
+    pub fn jump_top(&mut self) {
+        self.scroll = 0;
+    }
+
+    pub fn jump_bottom(&mut self, max_scroll: Option<u16>) {
+        self.scroll = max_scroll.unwrap_or_else(|| {
+            u16::try_from(self.lines.len().saturating_sub(1)).unwrap_or(u16::MAX)
+        });
     }
 }
 

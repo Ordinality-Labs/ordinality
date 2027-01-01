@@ -654,7 +654,7 @@ fn extract_top_command(
         TopCommand::Proof => Command::Proof(ProofCommand::from_arg_matches(sub_matches)?),
         TopCommand::Bundle => Command::Bundle(BundleCommand::from_arg_matches(sub_matches)?),
         TopCommand::Version => Command::Version(VersionArgs::from_arg_matches(sub_matches)?),
-        TopCommand::Agent => Command::Agent(AgentArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Agent => Command::Agent(Box::new(AgentArgs::from_arg_matches(sub_matches)?)),
         TopCommand::Hosted => {
             Command::Hosted(Box::new(HostedCommand::from_arg_matches(sub_matches)?))
         }

@@ -1,10 +1,9 @@
-use pqvcs_kernel::chunk::read_file;
-use pqvcs_kernel::history::Tree;
-
 use super::*;
 use crate::wc::test_support::{blob, root, setup, snap_report as snap, write};
 use crate::wc::tree::{build_tree, flatten};
 use pqvcs_cli_core::ops::test_support::Fixture;
+use pqvcs_kernel::chunk::read_file;
+use pqvcs_kernel::history::Tree;
 use std::fs;
 
 fn snap_with(f: &mut Fixture, include: &[&str]) -> SnapshotReport {
@@ -925,5 +924,6 @@ mod incremental_base_tree;
 mod nested_repo_alias_tests;
 mod parallel;
 mod replay;
+mod retention;
 mod scoped;
 mod syncfs_coalesce;

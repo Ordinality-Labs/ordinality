@@ -175,21 +175,42 @@ if (byId('workflow-sandbox')) {
 
   function getProofState() {
     const profile = proofProfiles[proofProfile] || proofProfiles.composite;
-    const envelope = proofMode === 'valid' && !proofVerified ? null : getProofEnvelope();
+    const changedFiles =
+      proofMode === 'scope' ? 'charts/Sales.tsx, toolbar/Export.tsx' : 'charts/Sales.tsx';
+    if (!proofVerified) {
+      return {
+        profile,
+        envelope: null,
+        isError: false,
+        isPending: true,
+        isEvaluated: false,
+        canReset: false,
+        changedFiles,
+        intactText: 'Pending offline check',
+        verdictHtml: '<b>Pending offline verification</b> Click <code>Verify change.ocp</code> to check signatures and permission scope offline.',
+        cliClass: 'cli-pending',
+        cliText: 'Pending offline check',
+        lensChangedLine: `Changed paths: ${changedFiles} (run 8f2a)`,
+        lensSigLine: `Signature:     ${profile.label} · pending offline check`,
+        lensVerdictLine: 'Verdict:       pending — click "Verify change.ocp" to run offline check',
+        lensVerdictClass: 'lens-pending'
+      };
+    }
+    const envelope = getProofEnvelope();
     if (proofMode === 'tamper') {
       return {
         profile,
         envelope,
         isError: true,
         isPending: false,
-        verifiedValid: false,
+        isEvaluated: true,
         canReset: true,
-        changedFiles: 'charts/Sales.tsx',
+        changedFiles,
         intactText: '✗ Tampered (SHA-384 MISMATCH)',
         verdictHtml: '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "ERR_PCC_DIGEST_MISMATCH"</code>, <code>kind: "proof_refused"</code>)</b> The recorded tree digest does not match the signed proof bundle.',
         cliClass: 'cli-error',
         cliText: 'Rejected (ERR_PCC_DIGEST_MISMATCH)',
-        lensChangedLine: 'Changed paths: charts/Sales.tsx (run 8f2a)',
+        lensChangedLine: `Changed paths: ${changedFiles} (run 8f2a)`,
         lensSigLine: `Signature:     ${profile.label} · SHA-384 tree MISMATCH`,
         lensVerdictLine: 'Verdict:       accepted: false · code: "ERR_PCC_DIGEST_MISMATCH"',
         lensVerdictClass: 'diff-del'
@@ -201,54 +222,35 @@ if (byId('workflow-sandbox')) {
         envelope,
         isError: true,
         isPending: false,
-        verifiedValid: false,
+        isEvaluated: true,
         canReset: true,
-        changedFiles: 'charts/Sales.tsx, toolbar/Export.tsx',
+        changedFiles,
         intactText: '✗ Scope violation (toolbar/Export.tsx outside warrant)',
         verdictHtml: '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "ERR_ACW_SCOPE"</code>, <code>kind: "proof_refused"</code>)</b> The recorded edit touched a file outside the granted permission.',
         cliClass: 'cli-error',
         cliText: 'Rejected (ERR_ACW_SCOPE)',
-        lensChangedLine: 'Changed paths: charts/Sales.tsx, toolbar/Export.tsx (run 8f2a)',
+        lensChangedLine: `Changed paths: ${changedFiles} (run 8f2a)`,
         lensSigLine: `Signature:     ${profile.label} · SHA-384 tree PASS`,
         lensVerdictLine: 'Verdict:       accepted: false · code: "ERR_ACW_SCOPE"',
         lensVerdictClass: 'diff-del'
-      };
-    }
-    if (proofVerified) {
-      return {
-        profile,
-        envelope,
-        isError: false,
-        isPending: false,
-        verifiedValid: true,
-        canReset: true,
-        changedFiles: 'charts/Sales.tsx',
-        intactText: '✓ Intact (SHA-384 PASS)',
-        verdictHtml: '<b>&#10003; Verified (<code>accepted: true</code>, <code>code: "OK"</code>)</b> The recorded edit was within the agent&rsquo;s permission.',
-        cliClass: 'cli-ok',
-        cliText: 'Verified',
-        lensChangedLine: 'Changed paths: charts/Sales.tsx (run 8f2a)',
-        lensSigLine: `Signature:     ${profile.label} · SHA-384 tree PASS`,
-        lensVerdictLine: 'Verdict:       accepted: true · code: "OK" (Verified)',
-        lensVerdictClass: 'lens-ok'
       };
     }
     return {
       profile,
       envelope,
       isError: false,
-      isPending: true,
-      verifiedValid: false,
-      canReset: false,
-      changedFiles: 'charts/Sales.tsx',
-      intactText: 'Pending offline check',
-      verdictHtml: '<b>Pending offline verification</b> Click <code>Verify change.ocp</code> to check signatures and permission scope offline.',
-      cliClass: 'cli-pending',
-      cliText: 'Pending offline check',
-      lensChangedLine: 'Changed paths: charts/Sales.tsx (run 8f2a)',
-      lensSigLine: `Signature:     ${profile.label} · pending offline check`,
-      lensVerdictLine: 'Verdict:       pending — click "Verify change.ocp" to run offline check',
-      lensVerdictClass: 'lens-pending'
+      isPending: false,
+      isEvaluated: true,
+      canReset: true,
+      changedFiles,
+      intactText: '✓ Intact (SHA-384 PASS)',
+      verdictHtml: '<b>&#10003; Verified (<code>accepted: true</code>, <code>code: "OK"</code>)</b> The recorded edit was within the agent&rsquo;s permission.',
+      cliClass: 'cli-ok',
+      cliText: 'Verified',
+      lensChangedLine: `Changed paths: ${changedFiles} (run 8f2a)`,
+      lensSigLine: `Signature:     ${profile.label} · SHA-384 tree PASS`,
+      lensVerdictLine: 'Verdict:       accepted: true · code: "OK" (Verified)',
+      lensVerdictClass: 'lens-ok'
     };
   }
 
@@ -275,9 +277,15 @@ if (byId('workflow-sandbox')) {
         ? JSON.stringify(state.envelope, null, 2)
         : PENDING_PROOF_JSON_TEXT;
     }
+    const verifyLabel = !state.isEvaluated
+      ? 'Verify change.ocp'
+      : state.isError
+        ? 'change.ocp Rejected ✗'
+        : 'change.ocp Verified ✓';
     for (const btn of verifyProofBtns) {
-      btn.disabled = state.verifiedValid;
-      btn.textContent = state.verifiedValid ? 'change.ocp Verified ✓' : 'Verify change.ocp';
+      btn.disabled = state.isEvaluated;
+      btn.classList.toggle('is-error', state.isEvaluated && state.isError);
+      btn.textContent = verifyLabel;
     }
     for (const btn of resetProofBtns) {
       btn.hidden = !state.canReset;
@@ -434,8 +442,7 @@ if (byId('workflow-sandbox')) {
   }
 
   function verifyProof(source) {
-    if (proofVerified && proofMode === 'valid') return;
-    proofMode = 'valid';
+    if (proofVerified) return;
     proofVerified = true;
     const proofTab = source === 'sandbox' ? byId('wf-tab-op') : null;
     if (proofTab) {
@@ -450,7 +457,6 @@ if (byId('workflow-sandbox')) {
   }
 
   function resetProof(source) {
-    proofMode = 'valid';
     proofVerified = false;
     renderWorkflow();
     const focusTarget = source === 'card'
@@ -475,6 +481,7 @@ if (byId('workflow-sandbox')) {
   proofToggles.forEach(btn => {
     btn.addEventListener('click', () => {
       proofMode = btn.dataset.proofMode || 'valid';
+      proofVerified = false;
       renderWorkflow();
     });
   });
@@ -536,7 +543,9 @@ if (byId('commands')) {
 for (const button of document.querySelectorAll('.copy')) {
   const targetId = button.dataset.copyTarget;
   const block = button.closest('.snippet, .fixture-card, .probe-readout, .reference-example, .try-output-pane, .example, .step-row');
-  const code = targetId ? byId(targetId) : block?.querySelector('code');
+  const code = targetId
+    ? byId(targetId)
+    : (block?.querySelector('code.step-code, pre > code') || block?.querySelector('code'));
   const statusId = button.dataset.copyStatus;
   const note = statusId ? byId(statusId) : block?.querySelector('[role="status"]');
   if (!code) continue;
@@ -574,4 +583,28 @@ for (const button of document.querySelectorAll('.copy')) {
       }
     }, 4000);
   });
+}
+
+const stickyMasthead = document.querySelector('header.masthead');
+if (stickyMasthead && typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+  const root = document.documentElement;
+  const syncMastheadOffset = () => {
+    if (!root || !root.style || typeof stickyMasthead.getBoundingClientRect !== 'function') return;
+    const pos = window.getComputedStyle(stickyMasthead).position;
+    if (pos !== 'sticky' && pos !== 'fixed') {
+      root.style.removeProperty('--sticky-header-offset');
+      return;
+    }
+    const height = Math.ceil(stickyMasthead.getBoundingClientRect().height);
+    if (height > 0) {
+      root.style.setProperty('--sticky-header-offset', `${height + 15}px`);
+    }
+  };
+  syncMastheadOffset();
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(syncMastheadOffset).observe(stickyMasthead);
+  }
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('resize', syncMastheadOffset);
+  }
 }
