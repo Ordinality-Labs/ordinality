@@ -391,6 +391,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
             parsed_rust=""
             parsed_rust_compile=""
             parsed_linux_rust=""
+            parsed_linux_rust_static=""
             parsed_windows_rust=""
             parsed_rust_workspace=""
             parsed_local_rust=""
@@ -412,6 +413,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
                     rust=true|rust=false) parsed_rust="${line#rust=}" ;;
                     rust_compile=true|rust_compile=false) parsed_rust_compile="${line#rust_compile=}" ;;
                     linux_rust=true|linux_rust=false) parsed_linux_rust="${line#linux_rust=}" ;;
+                    linux_rust_static=true|linux_rust_static=false) parsed_linux_rust_static="${line#linux_rust_static=}" ;;
                     windows_rust=true|windows_rust=false) parsed_windows_rust="${line#windows_rust=}" ;;
                     rust_workspace=true|rust_workspace=false) parsed_rust_workspace="${line#rust_workspace=}" ;;
                     local_rust=true|local_rust=false) parsed_local_rust="${line#local_rust=}" ;;
@@ -432,6 +434,8 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
             if [ -n "$parsed_rust" ] && [ -n "$parsed_deps" ] && [ -n "$parsed_action_pins" ] && [ -n "$parsed_automation" ] && [ -n "$parsed_m8_lab" ] && [ -n "$parsed_binary_replay" ]; then
                 if [ "${parsed_local_rust:-true}" = "false" ]; then
                     rust=false
+                elif [ "$parsed_linux_rust_static" = "true" ]; then
+                    rust=true
                 elif is_windows_host; then
                     rust="${parsed_windows_rust:-${parsed_local_rust:-$parsed_rust}}"
                 else
