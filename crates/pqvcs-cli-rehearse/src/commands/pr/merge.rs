@@ -10,7 +10,7 @@ use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::forge::{
-    adapter_for, require_capability, MergeMethod, MergeRequestOptions, PlannedForgeOp,
+    adapter_for, require_capability, MergeMethod, MergeOutcome, MergeRequestOptions, PlannedForgeOp,
 };
 use crate::json;
 
@@ -46,7 +46,7 @@ pub(super) fn merge(args: &PrMergeArgs, ctx: &RunContext) -> Result<(), CliError
     };
     let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Merge(&options))?;
 
-    if !args.dry_run {
+    let outcome = if !args.dry_run {
         let repo_dir = ctx.discover_repo_dir()?;
         let summary = format!(
             "{} #{} ({}) in {} [{}]",
@@ -58,8 +58,10 @@ pub(super) fn merge(args: &PrMergeArgs, ctx: &RunContext) -> Result<(), CliError
         );
         let approval =
             ctx.authorize_remote_action(repo_dir.as_deref(), "ord pr merge", &summary)?;
-        adapter.merge(&target, &options, &approval)?;
-    }
+        Some(adapter.merge(&target, &options, &approval)?)
+    } else {
+        None
+    };
 
     if ctx.is_json() {
         let repo_arg = target.repo_arg();
@@ -73,6 +75,9 @@ pub(super) fn merge(args: &PrMergeArgs, ctx: &RunContext) -> Result<(), CliError
                 obj.field_bool("auto", args.auto);
                 obj.field_bool("queue", args.queue);
                 obj.field_bool("dry_run", args.dry_run);
+                if let Some(outcome) = outcome {
+                    obj.field_str("outcome", outcome.as_str());
+                }
                 if args.dry_run {
                     obj.field_array("command", |arr| {
                         for arg in &planned_cmd {
@@ -84,11 +89,15 @@ pub(super) fn merge(args: &PrMergeArgs, ctx: &RunContext) -> Result<(), CliError
         })
     } else {
         let style = ctx.presentation().style();
-        let verb = match (args.dry_run, args.queue) {
-            (true, true) => style.warning("Would enqueue"),
-            (true, false) => style.warning("Would merge"),
-            (false, true) => style.ok("Enqueued"),
-            (false, false) => style.ok("Merged"),
+        let verb = match (args.dry_run, outcome, args.queue, args.auto) {
+            (true, _, true, _) => style.warning("Would enqueue"),
+            (true, _, false, true) => style.warning("Would schedule auto-merge for"),
+            (true, _, false, false) => style.warning("Would merge"),
+            (false, Some(MergeOutcome::Queued), _, _) => style.ok("Enqueued"),
+            (false, Some(MergeOutcome::AutoMergeScheduled), _, _) => {
+                style.ok("Scheduled auto-merge for")
+            }
+            (false, _, _, _) => style.ok("Merged"),
         };
         let mut out = format!(
             "{verb} {} ({}) in {}.\n",
