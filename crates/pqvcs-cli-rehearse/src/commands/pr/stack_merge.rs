@@ -3,6 +3,7 @@
 //! merging with queue/auto-merge polling, between-layer restack & `--force-with-lease`
 //! push, child retargeting + CI check waits, and surviving stack link refreshes.
 
+mod cli_args;
 pub(super) mod orchestrate;
 #[cfg(test)]
 mod orchestrate_tests;

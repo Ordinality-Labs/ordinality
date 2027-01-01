@@ -13,6 +13,8 @@ pub(crate) mod azure_http;
 pub(crate) mod azure_parse;
 #[cfg(test)]
 mod azure_tests;
+#[cfg(test)]
+mod batch_review_tests;
 pub(crate) mod bitbucket;
 pub(crate) mod bitbucket_dc;
 mod bitbucket_dc_parse;
@@ -31,6 +33,7 @@ mod gitlab_tests;
 pub(crate) mod http;
 mod http_tls;
 mod http_util;
+mod merge;
 #[cfg(test)]
 mod native_http_bitbucket_tests;
 #[cfg(test)]
@@ -56,6 +59,7 @@ pub(crate) mod validate;
 pub(crate) use self::capabilities::{
     require_capability, require_planned_op_capability, ForgeCapabilities,
 };
+pub(crate) use self::merge::{MergeMethod, MergeOutcome, MergeRequestOptions};
 pub(crate) use self::reviews::{
     derive_decision_from_reviews, InlineComment, InlineThread, ReviewEntry, ReviewFeedback,
     TopLevelComment,
@@ -429,6 +433,17 @@ impl ReviewAction {
     }
 }
 
+/// A single inline review comment attached to a repository file and 1-based line number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReviewComment {
+    /// Repository-relative file path.
+    pub path: String,
+    /// 1-based line number on the new/right side of the diff.
+    pub line: u64,
+    /// Inline comment body text.
+    pub body: String,
+}
+
 /// Parameters for reviewing a pull/merge request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ReviewRequest {
@@ -436,12 +451,15 @@ pub(crate) struct ReviewRequest {
     pub number: u64,
     /// Review action.
     pub action: ReviewAction,
-    /// Optional review body / comment.
+    /// Optional top-level review summary body (or legacy inline comment body when
+    /// `comments` is empty and `path`/`line` are set).
     pub body: Option<String>,
-    /// Optional repository-relative file path for an inline review comment.
+    /// Optional repository-relative file path for a legacy single inline review comment.
     pub path: Option<String>,
-    /// Optional 1-based line number for an inline review comment.
+    /// Optional 1-based line number for a legacy single inline review comment.
     pub line: Option<u64>,
+    /// Inline review comments submitted as part of this review.
+    pub comments: Vec<ReviewComment>,
     /// Optional inline review thread ID to reply to.
     pub reply_to: Option<String>,
     /// Optional inline review thread ID to mark resolved.
@@ -449,6 +467,8 @@ pub(crate) struct ReviewRequest {
     /// Optional inline review thread ID to mark unresolved.
     pub unresolve: Option<String>,
 }
+
+pub(crate) use self::http_util::with_partial_review_context;
 
 /// Parameters for editing an existing pull/merge request.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -506,66 +526,6 @@ pub(crate) struct ReadyChangeRequest {
     pub number: u64,
     /// When true, convert back to draft instead of marking ready.
     pub undo: bool,
-}
-
-/// Merge strategy for [`ForgeAdapter::merge`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum MergeMethod {
-    /// Standard merge commit.
-    #[default]
-    Merge,
-    /// Squash and merge.
-    Squash,
-    /// Rebase and merge.
-    Rebase,
-}
-
-impl MergeMethod {
-    /// Stable lowercase name for JSON output and display.
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Merge => "merge",
-            Self::Squash => "squash",
-            Self::Rebase => "rebase",
-        }
-    }
-}
-
-/// Outcome reported by [`ForgeAdapter::merge`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MergeOutcome {
-    /// Pull/merge request was merged immediately.
-    Merged,
-    /// Pull/merge request was enqueued in a forge merge queue or merge train.
-    Queued,
-    /// Auto-merge was scheduled to land once checks and reviews satisfy branch rules.
-    AutoMergeScheduled,
-}
-
-impl MergeOutcome {
-    /// Stable lowercase identifier for JSON output and display.
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Merged => "merged",
-            Self::Queued => "queued",
-            Self::AutoMergeScheduled => "auto_merge_scheduled",
-        }
-    }
-}
-
-/// Parameters for merging a pull/merge request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct MergeRequestOptions {
-    /// Request number.
-    pub number: u64,
-    /// Merge strategy.
-    pub method: MergeMethod,
-    /// Delete the source/head branch after merging.
-    pub delete_branch: bool,
-    /// Enable auto-merge when checks pass.
-    pub auto: bool,
-    /// Enqueue in the forge merge queue / merge train.
-    pub queue: bool,
 }
 
 /// Parameters for replying to an existing inline review thread.

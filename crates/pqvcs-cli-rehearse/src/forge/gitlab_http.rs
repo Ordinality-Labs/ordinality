@@ -368,44 +368,93 @@ pub(crate) fn review(
 ) -> Result<(), CliError> {
     target.validate()?;
     validate_pr_number(request.number)?;
+    let comments = request.resolved_comments();
+    for comment in &comments {
+        validate_review_path(&comment.path)?;
+        validate_line_number(comment.line)?;
+    }
     let base = project_api_base(target);
-    if let (Some(path), Some(line)) = (request.path.as_deref(), request.line) {
-        validate_review_path(path)?;
-        validate_line_number(line)?;
-        let body = request.body.as_deref().unwrap_or("");
+    let total = comments.len();
+    for (idx, comment) in comments.iter().enumerate() {
         let payload = format!(
-            r#"{{"body":{},"position":{{"position_type":"text","new_path":{},"new_line":{line}}}}}"#,
-            json_escape(body),
-            json_escape(path)
+            r#"{{"body":{},"position":{{"position_type":"text","new_path":{},"new_line":{}}}}}"#,
+            json_escape(&comment.body),
+            json_escape(&comment.path),
+            comment.line
         );
-        let _ = ForgeHttpClient.post_json(
-            &format!("{base}/merge_requests/{}/discussions", request.number),
-            Some(auth),
-            &payload,
-            &[],
-            "gitlab",
-        )?;
-        return Ok(());
+        ForgeHttpClient
+            .post_json(
+                &format!("{base}/merge_requests/{}/discussions", request.number),
+                Some(auth),
+                &payload,
+                &[],
+                "gitlab",
+            )
+            .map_err(|err| {
+                super::with_partial_review_context(
+                    err,
+                    idx,
+                    total,
+                    &format!("posting inline comment {}", idx.saturating_add(1)),
+                )
+            })?;
     }
-    if let Some(body) = request.body.as_deref()
-        && !body.is_empty()
-    {
-        let _ = ForgeHttpClient.post_json(
-            &format!("{base}/merge_requests/{}/notes", request.number),
-            Some(auth),
-            &format!(r#"{{"body":{}}}"#, json_escape(body)),
-            &[],
-            "gitlab",
-        )?;
+    if let Some(body) = request.summary_body() {
+        ForgeHttpClient
+            .post_json(
+                &format!("{base}/merge_requests/{}/notes", request.number),
+                Some(auth),
+                &format!(r#"{{"body":{}}}"#, json_escape(body)),
+                &[],
+                "gitlab",
+            )
+            .map_err(|err| {
+                super::with_partial_review_context(
+                    err,
+                    total,
+                    total,
+                    "posting review summary comment",
+                )
+            })?;
     }
-    if request.action == ReviewAction::Approve {
-        let _ = ForgeHttpClient.post_json(
-            &format!("{base}/merge_requests/{}/approve", request.number),
-            Some(auth),
-            "{}",
-            &[],
-            "gitlab",
-        )?;
+    match request.action {
+        ReviewAction::Approve => {
+            ForgeHttpClient
+                .post_json(
+                    &format!("{base}/merge_requests/{}/approve", request.number),
+                    Some(auth),
+                    "{}",
+                    &[],
+                    "gitlab",
+                )
+                .map_err(|err| {
+                    super::with_partial_review_context(
+                        err,
+                        total,
+                        total,
+                        "submitting review verdict",
+                    )
+                })?;
+        }
+        ReviewAction::RequestChanges => {
+            ForgeHttpClient
+                .post_json(
+                    &format!("{base}/merge_requests/{}/unapprove", request.number),
+                    Some(auth),
+                    "{}",
+                    &[],
+                    "gitlab",
+                )
+                .map_err(|err| {
+                    super::with_partial_review_context(
+                        err,
+                        total,
+                        total,
+                        "submitting review verdict",
+                    )
+                })?;
+        }
+        ReviewAction::Comment => {}
     }
     Ok(())
 }

@@ -92,6 +92,40 @@ fn capability_policy_composes_toolsets_with_read_only_and_local_only() {
         .block_reason(&save_tool.name, &save_tool.annotations)
         .unwrap()
         .contains("--read-only"));
+
+    let doctor = tools.iter().find(|t| t.name == "ord_doctor").unwrap();
+    let doctor_fix = tools.iter().find(|t| t.name == "ord_doctor_fix").unwrap();
+
+    let inspect_policy = CapabilityPolicy {
+        read_only: false,
+        local_only: false,
+        toolsets: ToolsetMask::from_toolsets(&[Toolset::Inspect]),
+    };
+    assert!(inspect_policy.allows(&doctor.name, &doctor.annotations));
+    assert!(!inspect_policy.allows(&doctor_fix.name, &doctor_fix.annotations));
+    assert!(inspect_policy
+        .block_reason(&doctor_fix.name, &doctor_fix.annotations)
+        .unwrap()
+        .contains("--toolset inspect"));
+
+    let ro_full_policy = CapabilityPolicy {
+        read_only: true,
+        local_only: false,
+        toolsets: ToolsetMask::FULL,
+    };
+    assert!(ro_full_policy.allows(&doctor.name, &doctor.annotations));
+    assert!(!ro_full_policy.allows(&doctor_fix.name, &doctor_fix.annotations));
+    assert!(ro_full_policy
+        .block_reason(&doctor_fix.name, &doctor_fix.annotations)
+        .unwrap()
+        .contains("--read-only"));
+
+    let mutate_local_policy = CapabilityPolicy {
+        read_only: false,
+        local_only: true,
+        toolsets: ToolsetMask::from_toolsets(&[Toolset::Mutate]),
+    };
+    assert!(mutate_local_policy.allows(&doctor_fix.name, &doctor_fix.annotations));
 }
 
 #[test]
