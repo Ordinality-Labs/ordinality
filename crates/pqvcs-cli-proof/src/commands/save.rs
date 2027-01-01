@@ -127,9 +127,7 @@ fn save_with_terminal_and_input(
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
-    if args.no_rebase && !args.amend {
-        return Err(KernelError::InvalidParams("--no-rebase requires --amend").into());
-    }
+    dry_run::validate_no_rebase(args)?;
     let fixup_target = fixup::validate_fixup_args(args)?;
     args.message.validate(args.patch, "ord save -p/--patch")?;
     if args.dry_run {
