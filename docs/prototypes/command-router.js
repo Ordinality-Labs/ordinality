@@ -680,4 +680,8 @@
     registerPrAdapter: registerPrAdapter,
     dispatch: dispatch
   };
+
+  if (global.OrdWorkbenchCoreHelpers && typeof global.OrdWorkbenchCoreHelpers.flushCommandAdapters === 'function') {
+    global.OrdWorkbenchCoreHelpers.flushCommandAdapters(global.OrdCommandRouter);
+  }
 })(window);

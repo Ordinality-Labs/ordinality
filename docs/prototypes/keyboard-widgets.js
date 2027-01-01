@@ -510,7 +510,10 @@
       }
       if (toggleDoctorBtn.getAttribute('data-doctor-loading') === 'true') return;
       toggleDoctorBtn.setAttribute('data-doctor-loading', 'true');
-      var tasks = [global.OrdWorkbenchLoader.loadChunk('workbench-controls-cmds')];
+      var tasks = [
+        global.OrdWorkbenchLoader.loadChunk('command-router'),
+        global.OrdWorkbenchLoader.loadChunk('workbench-controls-cmds')
+      ];
       if (typeof global.OrdWorkbenchLoader.loadStyle === 'function') {
         tasks.push(global.OrdWorkbenchLoader.loadStyle('pr-workbench'));
       }
@@ -554,6 +557,118 @@
     toggleDoctorBtn.addEventListener('click', handleDoctorBootstrapClick);
   }
 
+  var pendingCommandAdapters = [];
+  function registerCommandAdapter(name, adapter) {
+    if (!name || !adapter) return;
+    if (global.OrdCommandRouter && typeof global.OrdCommandRouter.registerAdapter === 'function') {
+      var resolved = typeof adapter === 'function' ? adapter(global.OrdCommandRouter) : adapter;
+      if (resolved) global.OrdCommandRouter.registerAdapter(name, resolved);
+      return;
+    }
+    pendingCommandAdapters.push({ name: name, adapter: adapter });
+  }
+  function flushCommandAdapters(router) {
+    var target = router || global.OrdCommandRouter;
+    if (!target || typeof target.registerAdapter !== 'function') return;
+    while (pendingCommandAdapters.length > 0) {
+      var item = pendingCommandAdapters.shift();
+      var resolved = typeof item.adapter === 'function' ? item.adapter(target) : item.adapter;
+      if (resolved) target.registerAdapter(item.name, resolved);
+    }
+  }
+  function withShellStateCache(shellBus, fn) {
+    if (shellBus && (!shellBus.saveStateSnapshot || !shellBus.clearRepoCache) && global.OrdWorkbenchLoader) {
+      loadChunkWithRecovery('shell-state-cache', { label: 'workspace state cache', onLoaded: fn, onRetry: fn });
+      return;
+    }
+    fn();
+  }
+  function reportDirtyWithCache(shellBus, repoId, wsName, dirty) {
+    if (shellBus && typeof shellBus.setWorkingCopyDirty === 'function') {
+      shellBus.setWorkingCopyDirty(repoId, wsName, dirty);
+    } else if (dirty > 0 && global.OrdWorkbenchLoader) {
+      global.OrdWorkbenchLoader.loadChunk('shell-state-cache').then(function () {
+        if (shellBus && typeof shellBus.setWorkingCopyDirty === 'function') shellBus.setWorkingCopyDirty(repoId, wsName, dirty);
+      }).catch(function () {});
+    }
+  }
+  function prependCoreLazyChunks(chunks, shellBus) {
+    var out = (chunks || []).slice();
+    if (!global.OrdWorkbenchLoader) return out;
+    if (!global.OrdFocusManager && out.indexOf('focus-manager') === -1) out.unshift('focus-manager');
+    if ((!shellBus || !shellBus.saveStateSnapshot) && out.indexOf('shell-state-cache') === -1) out.unshift('shell-state-cache');
+    if (!global.OrdCommandRouter && out.indexOf('command-router') === -1) out.unshift('command-router');
+    return out;
+  }
+  function dispatchOrLoadCommand(rawCmd, dispatchOpts, retryFn, announceAlert) {
+    if (global.OrdCommandRouter && typeof global.OrdCommandRouter.dispatch === 'function') {
+      return { dispatched: true, result: global.OrdCommandRouter.dispatch(rawCmd, dispatchOpts) };
+    }
+    if (!global.OrdWorkbenchLoader) return { dispatched: false };
+    loadChunkWithRecovery('command-router', {
+      errorKey: 'command-router',
+      container: getCliChunkErrorContainer,
+      label: 'CLI command router',
+      onLoaded: function () {
+        if (global.OrdCommandRouter && typeof global.OrdCommandRouter.dispatch === 'function') {
+          global.OrdCommandRouter.dispatch(rawCmd, dispatchOpts);
+        }
+      },
+      onRetry: retryFn,
+      announceAlert: announceAlert
+    });
+    return { dispatched: true, result: null };
+  }
+  function warmFocusManagerOnKeydown() {
+    if (global.OrdWorkbenchLoader && !global.OrdFocusManager) {
+      document.addEventListener('keydown', function () {
+        if (!global.OrdFocusManager) global.OrdWorkbenchLoader.loadChunk('focus-manager').catch(function () {});
+      }, { once: true });
+    }
+  }
+  function hydrateSsrFileTree(fileTreeList, rev, selectedFile, fileOrder, onEntry, onSelectFile) {
+    if (!fileTreeList || fileTreeList.dataset.ssrRev !== rev.id || fileTreeList.dataset.ssrFile !== selectedFile) return -1;
+    var ssrRows = fileTreeList.querySelectorAll('li.file-row[data-file]');
+    if (ssrRows.length !== fileOrder.length) return -1;
+    delete fileTreeList.dataset.ssrRev;
+    delete fileTreeList.dataset.ssrFile;
+    var modifiedCount = 0;
+    fileOrder.forEach(function (filePath, idx) {
+      var entry = rev.files[filePath];
+      if (!entry) return;
+      if (onEntry(entry)) modifiedCount += 1;
+      var li = ssrRows[idx];
+      var selectBtn = li && li.querySelector('.file-select-btn');
+      if (selectBtn) selectBtn.addEventListener('click', function () { onSelectFile(filePath); });
+      if (li) li.addEventListener('click', function (e) { if (!e.target || !e.target.closest('button')) onSelectFile(filePath); });
+    });
+    return modifiedCount;
+  }
+  function hydrateSsrPatchShelf(shelfList, items, expandedShelfId, handlers) {
+    if (!shelfList || shelfList.dataset.ssrShelf !== String(items.length) || expandedShelfId !== null) return false;
+    var ssrItems = shelfList.querySelectorAll('.patch-shelf-item[data-shelf-id]');
+    var ssrMatch = ssrItems.length === items.length && items.every(function (entry, idx) {
+      return ssrItems[idx] && ssrItems[idx].getAttribute('data-shelf-id') === entry.id;
+    });
+    if (!ssrMatch) return false;
+    delete shelfList.dataset.ssrShelf;
+    items.forEach(function (entry, idx) {
+      var li = ssrItems[idx];
+      var labelBtn = li.querySelector('[data-shelf-control="toggle"]');
+      if (labelBtn) labelBtn.addEventListener('click', function () { handlers.onToggle(entry); });
+      if (entry.kind === 'stash') {
+        var applyBtn = li.querySelector('[data-shelf-control="quick-apply"]');
+        if (applyBtn) applyBtn.addEventListener('click', function () { handlers.onExec('ord stash apply ' + entry.ref); });
+        var popBtn = li.querySelector('[data-shelf-control="quick-pop"]');
+        if (popBtn) popBtn.addEventListener('click', function () { handlers.onExec('ord stash pop ' + entry.ref); });
+      } else {
+        var showBtn = li.querySelector('[data-shelf-control="quick-show"]');
+        if (showBtn) showBtn.addEventListener('click', function () { handlers.onShow(entry); });
+      }
+    });
+    return true;
+  }
+
   function matchesAuthorFilter(entry, actor, node, rawFilter) {
     if (global.OrdCliDrawer && typeof global.OrdCliDrawer.matchesAuthorFilter === 'function') {
       return global.OrdCliDrawer.matchesAuthorFilter(entry, actor, node, rawFilter);
@@ -586,6 +701,15 @@
     showChunkLoadError: showChunkLoadError,
     getCliChunkErrorContainer: getCliChunkErrorContainer,
     loadChunkWithRecovery: loadChunkWithRecovery,
-    wireDoctorBootstrap: wireDoctorBootstrap
+    wireDoctorBootstrap: wireDoctorBootstrap,
+    registerCommandAdapter: registerCommandAdapter,
+    flushCommandAdapters: flushCommandAdapters,
+    withShellStateCache: withShellStateCache,
+    reportDirtyWithCache: reportDirtyWithCache,
+    prependCoreLazyChunks: prependCoreLazyChunks,
+    dispatchOrLoadCommand: dispatchOrLoadCommand,
+    warmFocusManagerOnKeydown: warmFocusManagerOnKeydown,
+    hydrateSsrFileTree: hydrateSsrFileTree,
+    hydrateSsrPatchShelf: hydrateSsrPatchShelf
   };
 })(window);
