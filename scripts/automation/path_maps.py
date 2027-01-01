@@ -362,8 +362,16 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "sidecars/ord-tui/README.md": ("test_cli_docs_coverage", "test_cli_docs_drift"),
     "scripts/check-cli-mldsa-cfg.py": ("test_check_cli_mldsa_cfg",),
     "scripts/check_cli_mldsa_cfg.py": ("test_check_cli_mldsa_cfg",),
-    "scripts/check-archive-bin-allowlist.py": ("test_check_archive_bin_allowlist", "test_partition_nextest_archive"),
-    "scripts/check_archive_bin_allowlist.py": ("test_check_archive_bin_allowlist", "test_partition_nextest_archive"),
+    "scripts/check-archive-bin-allowlist.py": (
+        "test_check_archive_bin_allowlist",
+        "test_ci_scope_linux_pr",
+        "test_partition_nextest_archive",
+    ),
+    "scripts/check_archive_bin_allowlist.py": (
+        "test_check_archive_bin_allowlist",
+        "test_ci_scope_linux_pr",
+        "test_partition_nextest_archive",
+    ),
     "scripts/partition-nextest-archive.py": ("test_partition_nextest_archive",),
     "scripts/partition_nextest_archive.py": ("test_partition_nextest_archive",),
     "scripts/check-file-size-ratchet.py": ("test_file_size_ratchet", "test_file_size_ratchet_git"),

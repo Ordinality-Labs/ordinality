@@ -419,23 +419,29 @@ fn diff_hunk_jumps_advance_and_clamp_cleanly() {
     );
     let mut app = make_diff_app(vec![make_diff_file("f.rs", patch)]);
     assert_eq!(app.diff_scroll, 0);
+    assert_eq!(app.focused_diff_hunk_number(), Some(1));
 
+    // First `}` advances directly from hunk #1 (offset 3) to hunk #2 (offset 7).
     app.handle_key(key(KeyCode::Char('}')));
-    assert_eq!(app.diff_scroll, 3);
-    app.handle_key(key(KeyCode::Char('}')));
+    assert_eq!(app.focused_diff_hunk_number(), Some(2));
     assert_eq!(app.diff_scroll, 7);
     app.handle_key(key(KeyCode::Char('}')));
+    assert_eq!(app.focused_diff_hunk_number(), Some(3));
     assert_eq!(app.diff_scroll, 10);
     // Clamps at last hunk.
     app.handle_key(key(KeyCode::Char('}')));
+    assert_eq!(app.focused_diff_hunk_number(), Some(3));
     assert_eq!(app.diff_scroll, 10);
 
     // Jump backwards and clamp at first hunk.
     app.handle_key(key(KeyCode::Char('{')));
+    assert_eq!(app.focused_diff_hunk_number(), Some(2));
     assert_eq!(app.diff_scroll, 7);
     app.handle_key(key(KeyCode::Char('{')));
+    assert_eq!(app.focused_diff_hunk_number(), Some(1));
     assert_eq!(app.diff_scroll, 3);
     app.handle_key(key(KeyCode::Char('{')));
+    assert_eq!(app.focused_diff_hunk_number(), Some(1));
     assert_eq!(app.diff_scroll, 3);
 }
 
