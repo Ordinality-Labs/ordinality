@@ -586,11 +586,15 @@ pub(crate) fn cached_completed_baseline() -> (
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        load_or_build_witness_baselines_in, witness_baselines_cache_key,
+        witness_baselines_cache_path, WitnessBaselines, WitnessFixture,
+    };
     use crate::m6_export::TestDir;
     use crate::m6_witness::{
         build_fresh_completed, build_fresh_published, compute_operator_key, compute_roster_pin,
     };
+    use std::fs;
 
     fn build_fresh_witness_baselines_for_test() -> WitnessBaselines {
         let operator_keys = [1u8, 2, 3, 4].map(compute_operator_key);
