@@ -734,7 +734,7 @@ pub const SHARDED_PROPERTY_SCHEDULE: &[(&str, u32, usize, usize, bool)] = &[
     ("prop_git_wc", 100, 8, 1, false),
     // backend_integration + cli_integration ord property modules
     ("backend_prop_no_panic", 100, 8, 5, true),
-    ("prop_roundtrip", 100, 8, 0, false),
+    ("prop_roundtrip", 100, 16, 0, false),
     ("prop_unmaterialized", 100, 8, 4, false),
     ("prop_undo", 100, 16, 2, false),
     ("prop_undo_run", 100, 16, 6, false),
