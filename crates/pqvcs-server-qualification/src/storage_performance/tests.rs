@@ -713,3 +713,74 @@ fn group_serial_contiguity_overflow_multi_repo_and_precedence() {
         Err(StoragePerformanceError::GroupSweepMismatch)
     );
 }
+
+#[test]
+fn validate_linux_relative_path_handles_single_pass_edge_cases() {
+    for invalid in [
+        b"".as_slice(),
+        b"/",
+        b"/a",
+        b"a/",
+        b"a//b",
+        b".",
+        b"..",
+        b"a/./b",
+        b"a/../b",
+        b"a/.",
+        b"a/..",
+    ] {
+        assert_eq!(validate_linux_relative_path(invalid), None, "{invalid:?}");
+    }
+    for (valid, expected_first) in [
+        (b"...".as_slice(), b"...".as_slice()),
+        (b".hidden", b".hidden"),
+        (b"single", b"single"),
+        (b"writer-0/object-1", b"writer-0"),
+        (b"a/.../b", b"a"),
+        (b"a/.b/c", b"a"),
+        (b"a/b./c", b"a"),
+    ] {
+        assert_eq!(
+            validate_linux_relative_path(valid),
+            Some(expected_first),
+            "{valid:?}"
+        );
+    }
+}
+
+#[test]
+fn matrix_evaluator_matches_slice_api_for_missing_ignored_and_duplicate_rows() {
+    let pass_bar = PassBarMeasurement {
+        median_land_ms_1000_writers: 999,
+        bytes_per_signed_action_cap: None,
+        signing_time_published: true,
+        verification_time_published: true,
+        tier1_additional_fetch_basis_points: 999,
+        tier2_audit_entries: 30_000,
+        tier2_audit_elapsed_ms: 59_999,
+    };
+    let valid_row = cached_positive_row().clone();
+    let mut ignored_row = valid_row.clone();
+    ignored_row.provenance = StoragePerformanceProvenance::SimulationOnly;
+
+    let evidence = vec![valid_row.clone(), ignored_row, valid_row];
+    let slice_report = evaluate_storage_performance_matrix(&evidence, pass_bar);
+
+    let mut evaluator = StoragePerformanceMatrixEvaluator::new();
+    for row in &evidence {
+        evaluator.record_row(row);
+    }
+    let incremental_report = evaluator.finish(pass_bar);
+
+    assert_eq!(incremental_report, slice_report);
+    assert!(!incremental_report.complete);
+    assert_eq!(
+        incremental_report.rows[0].status,
+        StorageMatrixRowStatus::Fail(StoragePerformanceError::InvalidConfiguration(
+            "duplicateMatrixRow"
+        ))
+    );
+    assert!(incremental_report.rows[1..]
+        .iter()
+        .all(|row| matches!(row.status, StorageMatrixRowStatus::Missing)));
+}
