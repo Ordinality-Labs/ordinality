@@ -26,6 +26,7 @@ mod cli_doctor_oplog_integrity;
 mod cli_doctor_pack_index;
 mod cli_doctor_rebase_state;
 mod cli_dsl_diagnostics;
+mod cli_entity_not_found;
 mod cli_ergonomics;
 mod cli_file;
 mod cli_file_annotate;
