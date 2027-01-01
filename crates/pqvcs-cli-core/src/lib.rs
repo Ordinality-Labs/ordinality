@@ -18,6 +18,7 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
+pub mod agent_policy;
 pub mod command_tokens;
 pub mod commit_graph;
 pub mod diag;
