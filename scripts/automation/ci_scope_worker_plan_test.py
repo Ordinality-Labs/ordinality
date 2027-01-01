@@ -350,7 +350,7 @@ class CiScopeWorkerPlanMixin:
             if graph._matches_any(p, graph.LOCAL_CI_ONLY_RUST_PATTERNS)
             and not graph._matches_any(p, graph.WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS)
         )
-        self.assertEqual(len(expected_ci_only_paths), 36)
+        self.assertEqual(len(expected_ci_only_paths), 37)
         self.assertIn(graph.CHECK_WORKFLOW_PATH, expected_ci_only_paths)
 
         actual_local_rust_false_ci_paths: list[str] = []
