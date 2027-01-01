@@ -672,7 +672,7 @@ if (byId('commands')) {
 
 for (const button of document.querySelectorAll('.copy')) {
   const targetId = button.dataset.copyTarget;
-  const block = button.closest('.snippet, .fixture-card, .reference-example, .try-output-pane, .example');
+  const block = button.closest('.snippet, .fixture-card, .probe-readout, .reference-example, .try-output-pane, .example');
   const code = targetId ? byId(targetId) : block?.querySelector('code');
   const statusId = button.dataset.copyStatus;
   const note = statusId ? byId(statusId) : block?.querySelector('[role="status"]');

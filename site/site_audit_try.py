@@ -264,7 +264,9 @@ class _TrySandboxParser(HTMLParser):
                 break
 
 
-def _validate_cli_v1_envelope(payload: Any, label: str) -> list[str]:
+def _validate_cli_v1_envelope(
+    payload: Any, label: str, *, expected_schema: str = "ordinality.cli.v1"
+) -> list[str]:
     errors: list[str] = []
     if not isinstance(payload, dict):
         return [f"{label}: JSON payload must be an object"]
@@ -274,9 +276,9 @@ def _validate_cli_v1_envelope(payload: Any, label: str) -> list[str]:
     if "result" in payload:
         errors.append(f"{label}: forbidden legacy top-level key 'result' (use 'data' or 'error')")
 
-    if payload.get("schema") != "ordinality.cli.v1":
+    if payload.get("schema") != expected_schema:
         errors.append(
-            f"{label}: expected schema='ordinality.cli.v1', got {payload.get('schema')!r}"
+            f"{label}: expected schema={expected_schema!r}, got {payload.get('schema')!r}"
         )
 
     command = payload.get("command")
@@ -383,9 +385,10 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
     button_cmds = [b["cmd"] for b in parser.buttons if b["cmd"]]
     button_cmd_set = set(button_cmds)
     fixture_keys = set(fixtures.keys())
+    allowed_keys = button_cmd_set | set(COMPANION_FIXTURE_SCHEMAS.keys())
 
     missing_fixtures = sorted(button_cmd_set - fixture_keys)
-    extra_fixtures = sorted(fixture_keys - button_cmd_set)
+    extra_fixtures = sorted(fixture_keys - allowed_keys)
     if missing_fixtures:
         errors.append(
             f"site/try-fixtures.generated.json: missing fixture(s) for try.html buttons: {', '.join(missing_fixtures)}"
@@ -438,7 +441,13 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
             if not isinstance(notice, str) or not notice.strip():
                 errors.append(f"{label}: json is null without non-empty 'json_text' or 'jsonNotice'")
         else:
-            errors.extend(_validate_cli_v1_envelope(payload, label))
+            errors.extend(
+                _validate_cli_v1_envelope(
+                    payload,
+                    label,
+                    expected_schema=COMPANION_FIXTURE_SCHEMAS.get(key, "ordinality.cli.v1"),
+                )
+            )
 
         if isinstance(fx.get("diff"), str):
             for raw_cmd in _extract_fixture_diff_commands(fx["diff"]):
@@ -643,8 +652,17 @@ def audit_proof_refusal_codes(site_dir: Path, repo_root: Path = REPO_ROOT) -> li
     return errors
 
 
+COMPANION_FIXTURE_SCHEMAS: dict[str, str] = {
+    "pqvcs-sign": "ordinality.sign.v1",
+    "ord-tui": "ordinality.cli.v1",
+    "ord-mcp": "ordinality.cli.v1",
+    "editors-vscode": "ordinality.cli.v1",
+    "docs-prototypes": "ordinality.cli.v1",
+}
+
+
 def audit_try_fixtures(site_dir: Path) -> list[str]:
-    """Verify generated /try/ CLI fixtures cover all 23 buttons and use ordinality.cli.v1."""
+    """Verify generated CLI & companion fixtures cover all 23 /try/ buttons plus companion probes."""
     errors: list[str] = []
     try_html_path = site_dir / "try.html"
     fixtures_path = site_dir / "try-fixtures.generated.json"
@@ -665,7 +683,7 @@ def audit_try_fixtures(site_dir: Path) -> list[str]:
     if not isinstance(fixtures, dict):
         return ["site/try-fixtures.generated.json: top-level value must be a JSON object"]
 
-    expected_keys = set(button_cmds)
+    expected_keys = set(button_cmds) | set(COMPANION_FIXTURE_SCHEMAS.keys())
     actual_keys = set(fixtures.keys())
     missing = sorted(expected_keys - actual_keys)
     extra = sorted(actual_keys - expected_keys)
@@ -685,7 +703,8 @@ def audit_try_fixtures(site_dir: Path) -> list[str]:
             return any(_has_forbidden_key(v, forbidden) for v in obj)
         return False
 
-    for key in button_cmds:
+    all_keys = list(button_cmds) + [k for k in COMPANION_FIXTURE_SCHEMAS if k not in button_cmds]
+    for key in all_keys:
         entry = fixtures.get(key)
         if not isinstance(entry, dict):
             continue
@@ -718,9 +737,10 @@ def audit_try_fixtures(site_dir: Path) -> list[str]:
                     f"site/try-fixtures.generated.json[{key!r}]: expected envelope keys "
                     f"{sorted(expected_env_keys)}, got {sorted(payload.keys())}"
                 )
-            if payload.get("schema") != "ordinality.cli.v1":
+            expected_schema = COMPANION_FIXTURE_SCHEMAS.get(key, "ordinality.cli.v1")
+            if payload.get("schema") != expected_schema:
                 errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: expected schema 'ordinality.cli.v1', "
+                    f"site/try-fixtures.generated.json[{key!r}]: expected schema {expected_schema!r}, "
                     f"got {payload.get('schema')!r}"
                 )
             if payload.get("ok") is not True:

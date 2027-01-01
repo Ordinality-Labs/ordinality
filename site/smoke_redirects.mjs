@@ -321,25 +321,62 @@ export async function runNotFoundAndExcludedSmoke({
 
 export function runStatusSandboxSmoke(doc) {
   const probeBtns = doc.querySelectorAll('.capability-probe[data-probe-cmd]');
+  const statusCatBtns = doc.querySelectorAll('#status-capability-filter [data-status-cat]');
+  const capabilityRows = doc.querySelectorAll('.availability tbody tr[data-status-category]');
+  const statusCountEl = doc.getElementById('status-capability-count');
   const platformBtns = doc.querySelectorAll('[data-status-platform]');
   const profileBtns = doc.querySelectorAll('[data-status-profile]');
   const caveats = doc.querySelectorAll('.limitations dl div[data-caveat-id]');
   const summary = doc.getElementById('status-readiness-summary');
 
-  assert.equal(probeBtns.length, 5, '/status/ must expose 5 capability probe buttons');
+  assert.equal(probeBtns.length, 9, '/status/ must expose 9 capability probe buttons');
+  assert.equal(statusCatBtns.length, 4, '/status/ must expose 4 capability category filter buttons');
+  assert.equal(capabilityRows.length, 9, '/status/ must expose 9 categorized capability rows');
   assert.equal(platformBtns.length, 3, '/status/ must expose 3 platform buttons');
   assert.equal(profileBtns.length, 2, '/status/ must expose 2 signature profile buttons');
   assert.equal(caveats.length, 5, '/status/ must preserve all 5 limitation caveats');
 
+  // Verify capability category filter strip
+  const companionCatBtn = statusCatBtns.find(b => b.dataset.statusCat === 'companion');
+  companionCatBtn.click();
+  assert.equal(companionCatBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(capabilityRows.filter(r => !r.hidden).length, 4, 'Companion tools filter must show 4 rows');
+  assert.match(statusCountEl.textContent, /Showing 4 of 9/);
+  statusCatBtns[0].click();
+  assert.equal(capabilityRows.filter(r => !r.hidden).length, 9, 'All filter must restore all 9 rows');
+
+  // Verify row 5 is bound to pqvcs-sign (not ord verify)
+  assert.equal(probeBtns[4].dataset.probeCmd, 'pqvcs-sign', 'Row 5 must bind to dedicated pqvcs-sign fixture');
+
+  const jsonDefaultCmds = new Set(['git-mapping', 'pqvcs-sign', 'ord-tui', 'ord-mcp', 'editors-vscode']);
   for (const btn of probeBtns) {
+    const cmdId = btn.dataset.probeCmd;
     const panel = doc.getElementById(btn.getAttribute('aria-controls'));
-    assert.ok(panel, `Missing probe panel for ${btn.dataset.probeCmd}`);
+    assert.ok(panel, `Missing probe panel for ${cmdId}`);
     assert.equal(panel.hidden, true);
+    const copyBtn = panel.querySelector('.copy');
+    assert.ok(copyBtn && copyBtn.hidden === false, `Probe ${cmdId} must expose a revealed Copy button`);
     btn.click();
-    assert.equal(panel.hidden, false, `Probe ${btn.dataset.probeCmd} should expand on click`);
+    assert.equal(panel.hidden, false, `Probe ${cmdId} should expand on click`);
     assert.equal(btn.getAttribute('aria-expanded'), 'true');
-    assert.ok(panel.querySelector('[data-probe-text]').textContent.length > 0);
-    assert.match(panel.querySelector('[data-probe-json]').textContent, /"schema": "ordinality\.cli\.v1"/);
+    const textPre = panel.querySelector('[data-probe-text]');
+    const jsonPre = panel.querySelector('[data-probe-json]');
+    const jsonBtn = panel.querySelector('[data-format="json"]');
+    const live = panel.querySelector('.probe-live');
+    assert.ok(textPre.textContent.length > 0);
+    const expectedSchemaRe = cmdId === 'pqvcs-sign'
+      ? /"schema": "ordinality\.sign\.v1"/
+      : /"schema": "ordinality\.cli\.v1"/;
+    assert.match(jsonPre.textContent, expectedSchemaRe);
+    const expectJson = jsonDefaultCmds.has(cmdId);
+    assert.equal(
+      jsonBtn.getAttribute('aria-pressed'),
+      String(expectJson),
+      `Probe ${cmdId} JSON button should have aria-pressed=${expectJson}`
+    );
+    assert.equal(jsonPre.hidden, !expectJson, `Probe ${cmdId} JSON pane visibility mismatch`);
+    assert.equal(textPre.hidden, expectJson, `Probe ${cmdId} Text pane visibility mismatch`);
+    assert.ok(live && live.textContent.length > 0, `Probe ${cmdId} must announce status in .probe-live`);
   }
 
   // Select Strict ML-DSA-87 and verify compliance caveat is highlighted while all 5 stay visible
