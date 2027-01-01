@@ -49,31 +49,116 @@ impl SparseCheckoutMatcher {
                 mode: MatchMode::MatchAll,
             });
         }
-        let path = git.sparse_checkout_path();
-        let bytes = match read_bounded(&path, MAX_EXCLUDE_FILE_BYTES) {
-            Ok(BoundedFile::Bytes(bytes)) => bytes,
-            Ok(BoundedFile::NotFound) => {
-                return Ok(Self {
-                    mode: MatchMode::MatchAll,
-                });
-            }
-            Ok(BoundedFile::NotRegular) => {
-                return Err(CliError::GitData(
-                    "sparse-checkout path is not a regular file",
-                ));
-            }
-            Ok(BoundedFile::TooLarge) => {
-                return Err(CliError::GitData("sparse-checkout file exceeds size limit"));
-            }
-            Err(err) if err.kind() == ErrorKind::NotFound => {
-                return Ok(Self {
-                    mode: MatchMode::MatchAll,
-                });
-            }
-            Err(err) => return Err(CliError::io(&path, err)),
+        let Some(bytes) = read_sparse_checkout_file(git)? else {
+            return Ok(Self {
+                mode: MatchMode::MatchAll,
+            });
         };
-        let cone_mode = read_sparse_checkout_cone(git);
+        let cone_mode = read_sparse_checkout_cone_opt(git).unwrap_or(false);
         Ok(Self::from_bytes(&bytes, cone_mode, cfg.ignorecase))
+    }
+
+    /// Projects the sparse-checkout matcher that `git sparse-checkout set` will
+    /// activate for `paths` (normalizing `\` separators to `/` and respecting
+    /// `core.sparseCheckoutCone` and `cfg.ignorecase`).
+    pub fn project_set(
+        git: &Git,
+        cfg: &GitConfig,
+        no_cone: bool,
+        paths: &[String],
+    ) -> Result<Self, CliError> {
+        let cone_mode = if no_cone {
+            false
+        } else {
+            read_sparse_checkout_cone_opt(git).unwrap_or(true)
+        };
+        Ok(Self::from_set_paths(paths, cone_mode, cfg.ignorecase))
+    }
+
+    /// Projects the sparse-checkout matcher that `git sparse-checkout add` will
+    /// activate by combining `paths` (with `\` normalized to `/`) with any
+    /// existing `<git_dir>/info/sparse-checkout` rules.
+    pub fn project_add(git: &Git, cfg: &GitConfig, paths: &[String]) -> Result<Self, CliError> {
+        let existing = read_sparse_checkout_file(git)?;
+        let cone_mode = read_sparse_checkout_cone_opt(git).unwrap_or(true);
+        Ok(Self::from_add_paths(
+            existing.as_deref(),
+            paths,
+            cone_mode,
+            cfg.ignorecase,
+        ))
+    }
+
+    /// Builds a projected matcher for `set` from raw CLI `paths`.
+    pub fn from_set_paths(paths: &[String], cone_mode: bool, ignore_case: bool) -> Self {
+        if cone_mode {
+            let mut cone = ConePatterns::root_only();
+            if insert_cone_paths(&mut cone, paths, ignore_case) {
+                return Self {
+                    mode: MatchMode::MatchAll,
+                };
+            }
+            return Self {
+                mode: MatchMode::Cone {
+                    parent_dirs: cone.parent_dirs,
+                    recursive_dirs: cone.recursive_dirs,
+                    ignore_case,
+                },
+            };
+        }
+        Self::from_non_cone_lines(None, paths, ignore_case)
+    }
+
+    /// Builds a projected matcher for `add` by combining `existing`
+    /// `<git_dir>/info/sparse-checkout` bytes (if any) with incoming `paths`.
+    pub fn from_add_paths(
+        existing: Option<&[u8]>,
+        paths: &[String],
+        cone_mode: bool,
+        ignore_case: bool,
+    ) -> Self {
+        if cone_mode {
+            let base = match existing.filter(|bytes| has_active_rule_line(bytes)) {
+                Some(bytes) => parse_cone_patterns(bytes, ignore_case),
+                None => Some(ConePatterns::root_only()),
+            };
+            if let Some(mut cone) = base {
+                cone.parent_dirs.insert(Vec::new());
+                if insert_cone_paths(&mut cone, paths, ignore_case) {
+                    return Self {
+                        mode: MatchMode::MatchAll,
+                    };
+                }
+                return Self {
+                    mode: MatchMode::Cone {
+                        parent_dirs: cone.parent_dirs,
+                        recursive_dirs: cone.recursive_dirs,
+                        ignore_case,
+                    },
+                };
+            }
+        }
+        Self::from_non_cone_lines(existing, paths, ignore_case)
+    }
+
+    fn from_non_cone_lines(existing: Option<&[u8]>, paths: &[String], ignore_case: bool) -> Self {
+        let mut combined = Vec::new();
+        if let Some(bytes) = existing {
+            combined.extend_from_slice(bytes);
+            if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+                combined.push(b'\n');
+            }
+        }
+        for raw in paths {
+            let normalized = raw.replace('\\', "/");
+            combined.extend_from_slice(normalized.as_bytes());
+            combined.push(b'\n');
+        }
+        let mut rules = IgnoreRules::with_ignore_case(ignore_case);
+        rules.add_file(b"", &combined);
+        Self {
+            mode: MatchMode::NonCone { rules },
+        }
     }
 
     /// Builds a matcher directly from `<git_dir>/info/sparse-checkout` bytes.
@@ -111,9 +196,48 @@ impl SparseCheckoutMatcher {
             MatchMode::NonCone { rules } => matches_non_cone(path, rules),
         }
     }
+
+    /// Returns `true` if a tree walk may find matching files inside `dir`
+    /// (`/`-separated, repository-relative directory path).
+    ///
+    /// In cone mode, returns `true` for cone `parent_dirs`, `recursive_dirs`,
+    /// ancestors leading to them, and descendants of `recursive_dirs` (with
+    /// `ignore_case` folding). In non-cone and match-all modes, always returns
+    /// `true` because arbitrary patterns (e.g. `*.rs`) can match at any depth.
+    pub fn may_match_dir(&self, dir: &[u8]) -> bool {
+        let dir = dir.strip_prefix(b"/").unwrap_or(dir);
+        let dir = dir.strip_suffix(b"/").unwrap_or(dir);
+        if dir.is_empty() {
+            return true;
+        }
+        match &self.mode {
+            MatchMode::MatchAll | MatchMode::NonCone { .. } => true,
+            MatchMode::Cone {
+                parent_dirs,
+                recursive_dirs,
+                ignore_case,
+            } => may_match_cone_dir(dir, parent_dirs, recursive_dirs, *ignore_case),
+        }
+    }
 }
 
-fn read_sparse_checkout_cone(git: &Git) -> bool {
+fn read_sparse_checkout_file(git: &Git) -> Result<Option<Vec<u8>>, CliError> {
+    let path = git.sparse_checkout_path();
+    match read_bounded(&path, MAX_EXCLUDE_FILE_BYTES) {
+        Ok(BoundedFile::Bytes(bytes)) => Ok(Some(bytes)),
+        Ok(BoundedFile::NotFound) => Ok(None),
+        Ok(BoundedFile::NotRegular) => Err(CliError::GitData(
+            "sparse-checkout path is not a regular file",
+        )),
+        Ok(BoundedFile::TooLarge) => {
+            Err(CliError::GitData("sparse-checkout file exceeds size limit"))
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(CliError::io(&path, err)),
+    }
+}
+
+fn read_sparse_checkout_cone_opt(git: &Git) -> Option<bool> {
     match git.run(
         &[
             OsStr::new("config"),
@@ -123,9 +247,75 @@ fn read_sparse_checkout_cone(git: &Git) -> bool {
         ],
         b"",
     ) {
-        Ok(out) => out.trim_ascii().eq_ignore_ascii_case(b"true"),
-        Err(_) => false,
+        Ok(out) => Some(out.trim_ascii().eq_ignore_ascii_case(b"true")),
+        Err(_) => None,
     }
+}
+
+fn has_active_rule_line(bytes: &[u8]) -> bool {
+    bytes.split(|&b| b == b'\n').any(|raw| {
+        let line = raw.strip_suffix(b"\r").unwrap_or(raw);
+        !line.is_empty() && !line.starts_with(b"#")
+    })
+}
+
+fn is_dir_ancestor(ancestor: &[u8], descendant: &[u8]) -> bool {
+    if ancestor.is_empty() {
+        return true;
+    }
+    descendant.starts_with(ancestor) && descendant.get(ancestor.len()) == Some(&b'/')
+}
+
+fn may_match_cone_dir(
+    dir: &[u8],
+    parent_dirs: &HashSet<Vec<u8>>,
+    recursive_dirs: &HashSet<Vec<u8>>,
+    ignore_case: bool,
+) -> bool {
+    let folded = fold_dir(dir, ignore_case);
+    if parent_dirs.contains(&folded) || recursive_dirs.contains(&folded) {
+        return true;
+    }
+    if recursive_dirs
+        .iter()
+        .any(|rec| is_dir_ancestor(rec, &folded) || is_dir_ancestor(&folded, rec))
+    {
+        return true;
+    }
+    parent_dirs
+        .iter()
+        .any(|parent| is_dir_ancestor(&folded, parent))
+}
+
+/// Inserts normalized cone directory `paths` into `cone`, adding strict
+/// ancestor directories to `parent_dirs` and target directories to
+/// `recursive_dirs`. Returns `true` if any path resolves to the repository
+/// root (meaning all paths match).
+fn insert_cone_paths(cone: &mut ConePatterns, paths: &[String], ignore_case: bool) -> bool {
+    for raw in paths {
+        let normalized = raw.replace('\\', "/");
+        let segments: Vec<&str> = normalized
+            .split('/')
+            .filter(|s| !s.is_empty() && *s != ".")
+            .collect();
+        if segments.is_empty() {
+            return true;
+        }
+        let mut prefix = Vec::new();
+        for (idx, seg) in segments.iter().enumerate() {
+            if !prefix.is_empty() {
+                prefix.push(b'/');
+            }
+            prefix.extend_from_slice(seg.as_bytes());
+            let key = fold_dir(&prefix, ignore_case);
+            if idx.saturating_add(1) == segments.len() {
+                cone.recursive_dirs.insert(key);
+            } else {
+                cone.parent_dirs.insert(key);
+            }
+        }
+    }
+    false
 }
 
 fn fold_dir(dir: &[u8], ignore_case: bool) -> Vec<u8> {
@@ -180,6 +370,17 @@ fn matches_non_cone(path: &[u8], rules: &IgnoreRules) -> bool {
 struct ConePatterns {
     parent_dirs: HashSet<Vec<u8>>,
     recursive_dirs: HashSet<Vec<u8>>,
+}
+
+impl ConePatterns {
+    fn root_only() -> Self {
+        let mut parent_dirs = HashSet::new();
+        parent_dirs.insert(Vec::new());
+        Self {
+            parent_dirs,
+            recursive_dirs: HashSet::new(),
+        }
+    }
 }
 
 /// Parses Git cone-mode sparse-checkout patterns (`/*`, `!/*/`, `/dir/`,
