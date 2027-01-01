@@ -3,19 +3,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager
-from pathlib import Path
-import subprocess
-
 from playwright.sync_api import Browser, Page, sync_playwright
 
 try:
     from docs.prototypes.browser_test_harness import serve_prototypes
+    from docs.prototypes.test_workbench_lazy_boot_and_recovery import serve_built_worker
 except ModuleNotFoundError:
     from browser_test_harness import serve_prototypes
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
+    from test_workbench_lazy_boot_and_recovery import serve_built_worker
 
 LAZY_GRID_SELECTORS: dict[str, str] = {
     "git-bridge": ".bridge-grid",
@@ -26,29 +21,6 @@ LAZY_GRID_SELECTORS: dict[str, str] = {
     "key-trust-blame": ".keytrust-grid",
     "hosted-policy-gates": ".hosted-grid",
 }
-
-WORKER_HTTP_BRIDGE_JS = """
-import http from 'node:http';
-import worker from './site/dist/worker.mjs';
-
-const server = http.createServer(async (req, res) => {
-  try {
-    const port = server.address().port;
-    const url = `http://127.0.0.1:${port}${req.url || '/'}`;
-    const wReq = new Request(url, { method: req.method, headers: req.headers });
-    const wRes = await worker.fetch(wReq);
-    res.writeHead(wRes.status, Object.fromEntries(wRes.headers.entries()));
-    const buf = Buffer.from(await wRes.arrayBuffer());
-    res.end(buf);
-  } catch (err) {
-    res.writeHead(500);
-    res.end(String(err));
-  }
-});
-server.listen(0, '127.0.0.1', () => {
-  console.log(`PORT=${server.address().port}`);
-});
-"""
 
 ALL_VIEWS: tuple[str, ...] = (
     "working-copy",
@@ -129,39 +101,6 @@ def _assert_no_header_overlaps(page: Page, context: str) -> dict[str, object]:
     assert result["controlCount"] >= 4, f"{context}: unexpectedly few visible header controls: {result}"
     assert not result["overlaps"], f"{context}: header control overlap(s) detected: {result['overlaps']}"
     return result
-
-
-@contextmanager
-def _serve_worker_bundle() -> Iterator[int]:
-    """Build site/dist/worker.mjs and serve it over an ephemeral localhost HTTP port."""
-    subprocess.run(
-        ["node", "site/build.mjs"],
-        cwd=REPO_ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    proc = subprocess.Popen(
-        ["node", "--input-type=module", "-e", WORKER_HTTP_BRIDGE_JS],
-        cwd=REPO_ROOT,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    try:
-        assert proc.stdout is not None
-        line = proc.stdout.readline().strip()
-        if not line.startswith("PORT="):
-            stderr_out = proc.stderr.read() if proc.stderr is not None else ""
-            raise RuntimeError(f"Worker HTTP bridge failed to start: {line!r} stderr={stderr_out!r}")
-        yield int(line.split("=", 1)[1])
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5.0)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=5.0)
 
 
 def _wait_for_view_ready(page: Page, view: str) -> None:
@@ -482,7 +421,7 @@ def run_suite() -> None:
             # 6. Standalone and Worker-bundled /workbench/ zero-overflow & lazy CSS grid collapse parity.
             responsive_viewports = ((320, 640), (375, 812), (768, 1024), (960, 800), (961, 800))
             _assert_zero_overflow_across_views(browser, base_url, "standalone", responsive_viewports)
-            with _serve_worker_bundle() as worker_port:
+            with serve_built_worker() as worker_port:
                 worker_workbench_url = f"http://127.0.0.1:{worker_port}/workbench/"
                 _assert_zero_overflow_across_views(
                     browser, worker_workbench_url, "worker-bundle", responsive_viewports
