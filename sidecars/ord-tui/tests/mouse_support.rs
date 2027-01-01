@@ -409,19 +409,21 @@ fn modal_and_help_overlays_trap_all_mouse_clicks_and_wheel_events() {
     assert_eq!(app.status_scroll, 0);
 
     // PickerModal: wheel steps rows, scrolled row click maps exact item, outside click trapped.
-    app.modal = Some(ActiveModal::Picker(PickerModal {
-        title: " Pick Branch ".to_owned(),
-        subtitle: "Choose a branch".to_owned(),
-        items: (0..20)
-            .map(|i| PickerItem {
-                label: format!("branch-{i:02}"),
-                detail: String::new(),
-                value: format!("branch-{i:02}"),
-            })
-            .collect(),
-        selected: 15,
-        action: PickerAction::SwitchBranch,
-    }));
+    app.modal = Some(ActiveModal::Picker(
+        PickerModal::new(
+            " Pick Branch ",
+            "Choose a branch",
+            (0..20)
+                .map(|i| PickerItem {
+                    label: format!("branch-{i:02}"),
+                    detail: String::new(),
+                    value: format!("branch-{i:02}"),
+                })
+                .collect(),
+            PickerAction::SwitchBranch,
+        )
+        .with_selected(15),
+    ));
     draw_screen(&app, 100, 24);
 
     // Click outside modal on tab bar must be trapped.
