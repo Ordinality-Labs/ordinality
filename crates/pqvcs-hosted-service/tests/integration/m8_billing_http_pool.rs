@@ -8,7 +8,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 #[cfg(unix)]
 use std::time::Instant;
@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pqvcs_hosted_service::billing::{
     compute_stripe_signature, BillingConfig, BillingError, BillingHttpServer, BillingService,
-    PortalAuthRequest, StripeCheckoutParams, StripeClient,
+    PortalAuthRequest, PortalAuthResult, PortalEmailSender, StripeCheckoutParams, StripeClient,
 };
 use pqvcs_hosted_service::license::current_time_ms;
 use pqvcs_kernel::crypto::{KeyPair, Profile};
@@ -49,6 +49,58 @@ impl StripeClient for MockStripeClient {
             "https://billing.stripe.com/p/session/{customer_id}"
         ))
     }
+}
+
+#[derive(Default)]
+struct RecordingEmailSender {
+    codes: Mutex<Vec<String>>,
+}
+
+impl RecordingEmailSender {
+    fn take_last_code(&self) -> String {
+        self.codes
+            .lock()
+            .unwrap()
+            .pop()
+            .expect("expected portal verification code email")
+    }
+}
+
+impl PortalEmailSender for RecordingEmailSender {
+    fn send_portal_challenge(
+        &self,
+        _to_email: &str,
+        _tenant_id_hex: &str,
+        verification_code: &str,
+        _expires_in_secs: u64,
+    ) -> Result<(), BillingError> {
+        self.codes
+            .lock()
+            .unwrap()
+            .push(verification_code.to_owned());
+        Ok(())
+    }
+}
+
+fn auth_portal(
+    svc: &BillingService<MockStripeClient>,
+    emails: &RecordingEmailSender,
+    email: &str,
+    tenant_id_hex: &str,
+    now_secs: u64,
+) -> PortalAuthResult {
+    svc.request_portal_challenge(email, tenant_id_hex, now_secs)
+        .expect("request challenge");
+    let code = emails.take_last_code();
+    svc.authenticate_portal_owner(
+        PortalAuthRequest {
+            email: email.to_owned(),
+            tenant_id_hex: tenant_id_hex.to_owned(),
+            challenge_code: code,
+        },
+        now_secs,
+    )
+    .expect("auth")
 }
 
 fn ml_dsa_keypair() -> KeyPair {
@@ -166,7 +218,14 @@ fn concurrent_http_reads_and_writes_with_clean_shutdown() {
     let state_file = dir.join("billing-state.json");
     let mut cfg = BillingConfig::new("whsec_conc", "price_conc", "portal_conc");
     cfg.state_file = Some(state_file);
-    let svc = BillingService::new(cfg, ml_dsa_keypair(), MockStripeClient).expect("open");
+    let emails = Arc::new(RecordingEmailSender::default());
+    let svc = BillingService::with_email_sender(
+        cfg,
+        ml_dsa_keypair(),
+        MockStripeClient,
+        Arc::clone(&emails) as Arc<dyn PortalEmailSender>,
+    )
+    .expect("open");
 
     let now_ms = current_time_ms();
     let now_secs = now_ms / 1000;
@@ -182,15 +241,7 @@ fn concurrent_http_reads_and_writes_with_clean_shutdown() {
     svc.handle_stripe_webhook(&init_sig, &init_body, now_ms)
         .expect("seed customer");
 
-    let auth = svc
-        .authenticate_portal_owner(
-            PortalAuthRequest {
-                email: "owner@acme.example".to_owned(),
-                tenant_id_hex: TENANT_1.to_owned(),
-            },
-            now_secs,
-        )
-        .expect("auth");
+    let auth = auth_portal(&svc, &emails, "owner@acme.example", TENANT_1, now_secs);
     let bearer = format!("Bearer {}", auth.access_token);
 
     let handle = BillingHttpServer::bind(
@@ -264,7 +315,14 @@ fn blocked_persistence_write_does_not_stall_concurrent_http_reads() {
 
     let mut cfg = BillingConfig::new("whsec_blk", "price_blk", "portal_blk");
     cfg.state_file = Some(state_file.clone());
-    let svc = BillingService::new(cfg, ml_dsa_keypair(), MockStripeClient).expect("open");
+    let emails = Arc::new(RecordingEmailSender::default());
+    let svc = BillingService::with_email_sender(
+        cfg,
+        ml_dsa_keypair(),
+        MockStripeClient,
+        Arc::clone(&emails) as Arc<dyn PortalEmailSender>,
+    )
+    .expect("open");
 
     let now_ms = current_time_ms();
     let now_secs = now_ms / 1000;
@@ -280,15 +338,7 @@ fn blocked_persistence_write_does_not_stall_concurrent_http_reads() {
     svc.handle_stripe_webhook(&init_sig, &init_body, now_ms)
         .expect("seed initial customer");
 
-    let auth = svc
-        .authenticate_portal_owner(
-            PortalAuthRequest {
-                email: "owner@acme.example".to_owned(),
-                tenant_id_hex: TENANT_1.to_owned(),
-            },
-            now_secs,
-        )
-        .expect("auth");
+    let auth = auth_portal(&svc, &emails, "owner@acme.example", TENANT_1, now_secs);
     let bearer = format!("Bearer {}", auth.access_token);
 
     fs::remove_file(&jpath).expect("remove initial journal");
