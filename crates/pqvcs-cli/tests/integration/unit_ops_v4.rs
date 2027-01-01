@@ -43,7 +43,7 @@ fn unsettled_racy_open_validates_only_unsettled_tail_and_mismatched_stat_verifie
     // because `OplogStatFingerprint` matches inside the racy window, it
     // must verify ONLY the final unsettled frame from `settled_prefix_digest`.
     let mut ckpt = std::fs::read(&ckpt_path).unwrap();
-    assert!(ckpt.starts_with(b"ORDIDX\x00\x05"));
+    assert!(ckpt.starts_with(b"ORDIDX\x00\x06"));
     let digest_start = 8 + 16 + 1 + 8;
     let digest_end = digest_start + alg.len();
     let real_digest = ckpt[digest_start..digest_end].to_vec();
@@ -103,10 +103,10 @@ fn oversized_v4_uncompressed_decode_limit_warns_and_falls_back_to_byte_zero() {
     let alg = f.repo.config().hash;
     let ckpt_path = f.repo.dir().join("opindex.cache");
     let mut ckpt = std::fs::read(&ckpt_path).unwrap();
-    assert!(ckpt.starts_with(b"ORDIDX\x00\x05"));
+    assert!(ckpt.starts_with(b"ORDIDX\x00\x06"));
 
     // Overwrite `uncompressed_body_len` with 256 MiB + 1 and re-CRC so the
-    // v5 decoder hits the uncompressed decode bound before allocating.
+    // v6 decoder hits the uncompressed decode bound before allocating.
     let uncompressed_len_off = v4_stat_start(alg) + 40 + 8 + 8;
     let oversized: u64 = 256 * 1024 * 1024 + 1;
     ckpt[uncompressed_len_off..uncompressed_len_off + 8].copy_from_slice(&oversized.to_le_bytes());
@@ -125,6 +125,6 @@ fn oversized_v4_uncompressed_decode_limit_warns_and_falls_back_to_byte_zero() {
         "expected oversized cache warning on stderr, got: {warning}"
     );
     let repaired = std::fs::read(&ckpt_path).unwrap();
-    assert!(repaired.starts_with(b"ORDIDX\x00\x05"));
+    assert!(repaired.starts_with(b"ORDIDX\x00\x06"));
     assert_ne!(repaired, ckpt);
 }
