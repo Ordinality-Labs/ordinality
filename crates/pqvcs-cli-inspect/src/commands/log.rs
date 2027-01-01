@@ -63,13 +63,12 @@ mod format;
 mod git_lookup;
 mod line_range;
 mod prefs;
+mod shortlog;
 mod stream;
 mod template;
 
 use follow::{follow_rename_details_map, matches_paths, revision_file_details, FollowRevInfo};
-use line_range::{
-    parse_line_range_spec, validate_line_range_args, LineRangeRevInfo, LineRangeSpec,
-};
+use line_range::{parse_line_range_spec, LineRangeRevInfo, LineRangeSpec};
 use template::LOG_AFTER_HELP;
 
 pub(super) use format::{
@@ -139,6 +138,12 @@ pub struct LogArgs {
     pub find_renames: Option<u8>,
     /// Cryptographically verify each revision's creator operation signature and agent delegation chain.
     pub show_signature: bool,
+    /// Group matched revisions by contributor (human signer or delegated agent run).
+    pub shortlog: bool,
+    /// With `--shortlog`, suppress revision titles and show only revision counts per contributor.
+    pub summary: bool,
+    /// With `--shortlog`, sort contributors by revision count descending.
+    pub numbered: bool,
     /// Whitespace-ignoring diff flags.
     pub(crate) whitespace: DiffWhitespaceArgs,
     /// Show only revisions where at least one of these paths changed.
@@ -150,29 +155,7 @@ pub(crate) const LOG_JSON_SCHEMA: &str = "pqvcs/log/v1";
 
 /// Lists Revisions or Operations (Requirements 15.1 to 15.3).
 pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
-    if ctx.is_json() && args.format != LogFormat::Text {
-        return Err(CliError::InvalidUsage(
-            "--json cannot be combined with non-text --format".to_owned(),
-        ));
-    }
-    if args.ops && args.whitespace.is_active() {
-        return Err(CliError::InvalidUsage(
-            "whitespace-ignore flags cannot be combined with --ops".to_owned(),
-        ));
-    }
-    validate_line_range_args(args)?;
-    if args.follow {
-        if args.ops {
-            return Err(CliError::InvalidUsage(
-                "--follow cannot be combined with --ops".to_owned(),
-            ));
-        }
-        if args.paths.len() != 1 {
-            return Err(CliError::InvalidUsage(
-                "--follow requires exactly one PATH".to_owned(),
-            ));
-        }
-    }
+    cli_args::validate_log_args(args, ctx.is_json())?;
     let diff_filter = DiffFilter::compile(args.pickaxe.as_deref(), args.diff_regex.as_deref())?;
     let repo = ctx.open_repo(LockMode::Read)?;
     let line_ranges: Vec<LineRangeSpec> = args
@@ -274,6 +257,9 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         follow: args.follow,
         find_renames: args.find_renames,
         show_signature: args.show_signature,
+        shortlog: args.shortlog,
+        summary: args.summary,
+        numbered: args.numbered,
         json: ctx.is_json(),
         paths: &paths,
         line_ranges: &line_ranges,
@@ -307,6 +293,9 @@ struct RevisionQuery<'a> {
     follow: bool,
     find_renames: Option<u8>,
     show_signature: bool,
+    shortlog: bool,
+    summary: bool,
+    numbered: bool,
     json: bool,
     paths: &'a [Vec<Vec<u8>>],
     line_ranges: &'a [LineRangeSpec],
@@ -576,6 +565,9 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         follow_info: Option<&HashMap<ObjectId, FollowRevInfo>>,
         line_range_info: Option<&HashMap<ObjectId, LineRangeRevInfo>>,
     ) -> Result<String, CliError> {
+        if query.shortlog {
+            return self.render_shortlog(ordered, changes, query);
+        }
         if query.json {
             return self.render_revisions_json(
                 ordered,
@@ -1062,6 +1054,9 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 }
 
 fn empty_revisions_output(query: &RevisionQuery<'_>) -> String {
+    if query.shortlog {
+        return shortlog::empty_shortlog_output(query.json);
+    }
     if query.json {
         json_output::empty_revisions_json()
     } else {
