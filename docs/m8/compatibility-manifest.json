@@ -381,8 +381,8 @@
       "path": "docs/format-spec/README.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 4910,
-      "sha384": "sha384:ec3f013e0436ee0c8a6dafbcad31ffa6b01034c4c5109caa6b36578e05488ba26d4f17daf76acc3c6c24264728121fc8",
+      "bytes": 5131,
+      "sha384": "sha384:9db757fff3f22e80feced035abc03f2445447e6b506b1d989afc1e5a5402300c21a66891538d6f2a3a084a22502b67b6",
       "notes": "kernel format-spec index and open points"
     },
     {

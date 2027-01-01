@@ -262,6 +262,10 @@ run_site_parity_checks() {
         return 0
     fi
 
+    if [ -f "scripts/cli_contract_audit.py" ] && [ "${cli_contract_audit_ran:-false}" != "true" ]; then
+        step "CLI contract audit (scripts/cli_contract_audit.py)" without_hook_git_environment "$python_bin" scripts/cli_contract_audit.py
+        cli_contract_audit_ran="true"
+    fi
     if [ -f "site/site_audit.py" ]; then
         if [ "${site_worker_built:-false}" = "true" ]; then
             step "Site parity audit (site/site_audit.py --reuse-build)" without_hook_git_environment "$python_bin" site/site_audit.py --reuse-build
@@ -286,6 +290,10 @@ run_site_parity_checks() {
     fi
     if { [ "$site_scope_full" = "true" ] || [ "$site_has_prototype_files" = "true" ]; } && [ -f "docs/prototypes/test_prototype_site_audit.py" ]; then
         step "Prototype site audit unit tests (docs/prototypes/test_prototype_site_audit.py)" without_hook_git_environment "$python_bin" -m unittest docs/prototypes/test_prototype_site_audit.py
+    fi
+    if { [ "$site_scope_full" = "true" ] || [ "$site_has_prototype_files" = "true" ]; } && [ "${prototype_css_audit_ran:-false}" != "true" ] && [ -f "docs/prototypes/test_prototype_css_audit.py" ]; then
+        step "Prototype CSS audit unit tests (docs/prototypes/test_prototype_css_audit.py)" without_hook_git_environment "$python_bin" -m unittest docs/prototypes/test_prototype_css_audit.py
+        prototype_css_audit_ran="true"
     fi
 }
 
@@ -1376,6 +1384,8 @@ classify_docs_static_modes() {
     cli_docs_mode="none"
     cli_docs_changed_paths=""
     prototype_audit_mode="none"
+    run_cli_contract_audit="false"
+    run_prototype_css_audit="false"
     if [ "$needs_docs_static" != "true" ]; then
         return 0
     fi
@@ -1417,6 +1427,18 @@ classify_docs_static_modes() {
                     ;;
             esac
             case "$_path" in
+                docs/prototypes/*)
+                    run_cli_contract_audit="true"
+                    run_prototype_css_audit="true"
+                    ;;
+                *.css)
+                    run_prototype_css_audit="true"
+                    ;;
+                crates/pqvcs-cli/src/*|crates/pqvcs-cli-*/src/*|scripts/cli_contract_*.py)
+                    run_cli_contract_audit="true"
+                    ;;
+            esac
+            case "$_path" in
                 README.md|docs/README.md|docs/reference/cli-commands.md|docs/m2/README.md|docs/m3/README.md|docs/guides/agent-workflows.md|docs/guides/integration-and-conflicts.md|docs/guides/proofs-and-hosted.md|AGENTS.md|deploy/appliance/README.md|docs/onramp/README.md|actions/*/README.md|actions/*/action.yml|actions/*/action.yaml|crates/pqvcs-cli/src/*|crates/pqvcs-cli-*/src/*|crates/pqvcs-sign/src/*)
                     run_cli_docs="true"
                     if [ -n "$cli_docs_changed_paths" ]; then
@@ -1437,6 +1459,8 @@ EOF
         run_cli_docs="true"
         cli_docs_mode="full"
         prototype_audit_mode="full"
+        run_cli_contract_audit="true"
+        run_prototype_css_audit="true"
     else
         if [ "$run_cli_docs" = "true" ]; then
             if [ -n "$cli_docs_changed_paths" ]; then
@@ -1456,8 +1480,12 @@ EOF
 unset ORD_WORKER_SKIP_NAMING_GUARD
 pid_doc_honesty=""
 pid_cli_docs=""
+pid_cli_contract_audit=""
 pid_prototype_audit=""
+pid_prototype_css_audit=""
 pid_site_audit=""
+cli_contract_audit_ran="false"
+prototype_css_audit_ran="false"
 site_audit_ran_bg="false"
 pid_action_pins=""
 pid_automation=""
@@ -1532,6 +1560,18 @@ if [ "$has_new_commits" = "true" ] || [ "$privacy_fail_open" = "true" ]; then
         pid_prototype_audit="$bg_step_pid"
         py_bg_pids="$py_bg_pids $pid_prototype_audit"
     fi
+    if [ "$run_cli_contract_audit" = "true" ] && [ -f "scripts/cli_contract_audit.py" ]; then
+        start_bg_step "$pre_push_tmp/cli_contract_audit" without_hook_git_environment "$python_bin" scripts/cli_contract_audit.py
+        pid_cli_contract_audit="$bg_step_pid"
+        py_bg_pids="$py_bg_pids $pid_cli_contract_audit"
+        cli_contract_audit_ran="true"
+    fi
+    if [ "$run_prototype_css_audit" = "true" ] && [ -f "docs/prototypes/test_prototype_css_audit.py" ]; then
+        start_bg_step "$pre_push_tmp/prototype_css_audit" without_hook_git_environment "$python_bin" -m unittest docs/prototypes/test_prototype_css_audit.py
+        pid_prototype_css_audit="$bg_step_pid"
+        py_bg_pids="$py_bg_pids $pid_prototype_css_audit"
+        prototype_css_audit_ran="true"
+    fi
     if [ "$needs_action_pins" = "true" ]; then
         start_bg_step "$pre_push_tmp/action_pins" without_hook_git_environment "$python_bin" scripts/check-action-pins.py
         pid_action_pins="$bg_step_pid"
@@ -1604,7 +1644,9 @@ wait_and_flush_py_bg_pids() {
     [ -n "$py_bg_pids" ] || return 0
     rc_doc_honesty=0; [ -n "$pid_doc_honesty" ] && { wait "$pid_doc_honesty" || rc_doc_honesty=$?; }
     rc_cli_docs=0; [ -n "$pid_cli_docs" ] && { wait "$pid_cli_docs" || rc_cli_docs=$?; }
+    rc_cli_contract_audit=0; [ -n "$pid_cli_contract_audit" ] && { wait "$pid_cli_contract_audit" || rc_cli_contract_audit=$?; }
     rc_prototype_audit=0; [ -n "$pid_prototype_audit" ] && { wait "$pid_prototype_audit" || rc_prototype_audit=$?; }
+    rc_prototype_css_audit=0; [ -n "$pid_prototype_css_audit" ] && { wait "$pid_prototype_css_audit" || rc_prototype_css_audit=$?; }
     rc_site_audit=0; [ -n "$pid_site_audit" ] && { wait "$pid_site_audit" || rc_site_audit=$?; }
     rc_action_pins=0; [ -n "$pid_action_pins" ] && { wait "$pid_action_pins" || rc_action_pins=$?; }
     rc_automation=0; [ -n "$pid_automation" ] && { wait "$pid_automation" || rc_automation=$?; }
@@ -1616,7 +1658,9 @@ wait_and_flush_py_bg_pids() {
     py_batch_rc=0
     flush_py_bg_step "$pid_doc_honesty" "documentation honesty check" "$pre_push_tmp/doc_honesty" "$rc_doc_honesty"
     flush_py_bg_step "$pid_cli_docs" "CLI user-guide documentation coverage" "$pre_push_tmp/cli_docs" "$rc_cli_docs"
+    flush_py_bg_step "$pid_cli_contract_audit" "CLI contract audit" "$pre_push_tmp/cli_contract_audit" "$rc_cli_contract_audit"
     flush_py_bg_step "$pid_prototype_audit" "prototype suite audit" "$pre_push_tmp/prototype_audit" "$rc_prototype_audit"
+    flush_py_bg_step "$pid_prototype_css_audit" "prototype CSS audit unit tests" "$pre_push_tmp/prototype_css_audit" "$rc_prototype_css_audit"
     flush_py_bg_step "$pid_site_audit" "Site parity audit (site/site_audit.py --skip-build)" "$pre_push_tmp/site_audit" "$rc_site_audit"
     flush_py_bg_step "$pid_action_pins" "GitHub Actions SHA pinning" "$pre_push_tmp/action_pins" "$rc_action_pins"
     flush_py_bg_step "$pid_automation" "automation unit tests" "$pre_push_tmp/automation" "$rc_automation"

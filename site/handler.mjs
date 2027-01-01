@@ -68,11 +68,17 @@ async function fetchStaticAsset(env, requestUrl, assetPath) {
 
 export function createHandler(manifest, cspHashes = {}, assetRedirects = {}) {
   const routes = manifest ?? {};
-  const defaultCsp = buildDefaultCsp(cspHashes);
+  const fallbackCsp = buildDefaultCsp(cspHashes);
   const billingCsp = buildDefaultCsp(
     cspHashes,
     `'self' ${BILLING_ORIGIN}`,
     cspHashes.billingStyleHash || cspHashes.styleHash
+  );
+  const routeCsps = new Map(
+    Object.entries(cspHashes.routeStyleHashes ?? {}).map(([routePath, hash]) => [
+      routePath,
+      buildDefaultCsp(cspHashes, "'self'", hash)
+    ])
   );
   const dataRedirects = assetRedirects ?? {};
   return {
@@ -80,6 +86,7 @@ export function createHandler(manifest, cspHashes = {}, assetRedirects = {}) {
       const { protocol, hostname, pathname, search } = new URL(request.url);
       const isWorkbench = pathname === '/workbench' || pathname.startsWith('/workbench/');
       const isBilling = isBillingPath(pathname);
+      const defaultCsp = routeCsps.get(pathname) ?? fallbackCsp;
       const headers = new Headers({
         'Content-Security-Policy': isWorkbench ? WORKBENCH_CSP : isBilling ? billingCsp : defaultCsp,
         'Permissions-Policy': PERMISSIONS_POLICY,

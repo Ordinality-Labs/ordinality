@@ -10,6 +10,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::app_commands::{LogTargetSelection, PendingExternalCommand};
 use crate::app_mouse::MouseState;
 use crate::client::OrdClient;
+use crate::config::DiffLayout;
 use crate::custom_commands::CustomCommand;
 use crate::graph::GraphRow;
 use crate::keymap::{Action, Keymap};
@@ -232,6 +233,7 @@ pub struct App {
     pub diff_selected: usize,
     pub diff_scroll: u16,
     pub diff_hscroll: u16,
+    pub diff_layout: DiffLayout,
     pub diff_focused_hunk: usize,
     pub diff_selected_hunks: BTreeMap<String, BTreeSet<usize>>,
     pub diff_target_label: String,
@@ -390,6 +392,7 @@ impl App {
             diff_selected: 0,
             diff_scroll: 0,
             diff_hscroll: 0,
+            diff_layout: DiffLayout::Unified,
             diff_focused_hunk: 0,
             diff_selected_hunks: BTreeMap::new(),
             diff_target_label: "working copy (@)".to_owned(),
