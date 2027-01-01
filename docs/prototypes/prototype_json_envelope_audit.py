@@ -30,9 +30,24 @@ import re
 import shutil
 import subprocess
 
-PROTOTYPE_DIR = Path(__file__).resolve().parent
-REPO_ROOT = PROTOTYPE_DIR.parent.parent
-RUST_CLI_METADATA_RS = REPO_ROOT / "crates" / "pqvcs-cli" / "src" / "cli" / "metadata.rs"
+try:
+    from docs.prototypes.prototype_json_envelope_helpers import (
+        PROTOTYPE_DIR,
+        REPO_ROOT,
+        RUST_CLI_METADATA_RS,
+        _extract_brace_block,
+        _validate_html_proof_verify_blocks,
+        parse_rust_unsupported_json_commands,
+    )
+except ModuleNotFoundError:
+    from prototype_json_envelope_helpers import (
+        PROTOTYPE_DIR,
+        REPO_ROOT,
+        RUST_CLI_METADATA_RS,
+        _extract_brace_block,
+        _validate_html_proof_verify_blocks,
+        parse_rust_unsupported_json_commands,
+    )
 
 _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ...] = (
     (
@@ -95,6 +110,16 @@ _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ..
     (
         "fabricated_max_envelope_bytes",
         re.compile(r"\bmax_envelope_bytes\b"),
+        frozenset(),
+    ),
+    (
+        "fabricated_proof_verify_error_kind",
+        re.compile(r"""\bkind\s*:\s*['"](?:DIGEST_MISMATCH|SCOPE_VIOLATION)['"]"""),
+        frozenset(),
+    ),
+    (
+        "pascal_case_refusal_code",
+        re.compile(r"""['"](?:(?:Pcc|Acw)[A-Z][A-Za-z0-9]+|NeedsYes)['"]"""),
         frozenset(),
     ),
 )
@@ -250,6 +275,44 @@ if (pvr) {
   assertProofInput(pvr.error.input, 'proof verify refused');
   assert('offset' in pvr.error, 'proof verify refusal missing offset');
   assert('cause' in pvr.error, 'proof verify refusal missing cause');
+}
+
+const pvs = parseEnv(
+  env.buildProofVerify({
+    accepted: false,
+    code: 'ERR_ACW_SCOPE',
+    field: 'warrant.scope',
+    path: 'toolbar/Export.tsx',
+    expected_scope: ['charts/**'],
+    next_action: 'narrow-change-or-reissue',
+  }),
+  'proof verify',
+  false
+);
+if (pvs) {
+  assert(pvs.error.kind === 'proof_refused', `scope refusal error.kind must be proof_refused, got ${pvs.error.kind}`);
+  assert(pvs.error.code === 'ERR_ACW_SCOPE', `scope refusal code mismatch (${pvs.error.code})`);
+  assert(pvs.error.rule === 'canonical-path-coverage', `scope refusal rule mismatch (${pvs.error.rule})`);
+  assert(Array.isArray(pvs.error.expected_scope) && pvs.error.expected_scope[0] === 'charts/**', 'scope refusal expected_scope must be an array');
+  assert(pvs.error.next_action === 'narrow-change-or-reissue', `scope refusal next_action mismatch (${pvs.error.next_action})`);
+}
+
+const fs = require('fs');
+const vm = require('vm');
+const buildersPath = path.join(path.dirname(process.argv[1]), 'ord-cli-builders.js');
+if (fs.existsSync(buildersPath)) {
+  const ctx = { window: {} };
+  vm.runInNewContext(fs.readFileSync(buildersPath, 'utf8'), ctx);
+  const b = ctx.window.OrdCliBuilders;
+  assert(b && typeof b.validateProofVerifyInvocation === 'function', 'ord-cli-builders.js missing OrdCliBuilders');
+  const noAnchor = b.validateProofVerifyInvocation('ord proof verify .ord/proofs/p.ocp', { warranted: true });
+  assert(noAnchor.code === 'ERR_PCC_ACTION_SIGNATURE_INVALID', `expected ERR_PCC_ACTION_SIGNATURE_INVALID, got ${noAnchor.code}`);
+  assert(noAnchor.field === 'authorization.signature', `expected authorization.signature, got ${noAnchor.field}`);
+  const noTime = b.validateProofVerifyInvocation('ord proof verify --trust-anchors .ord/signers .ord/proofs/p.ocp', { warranted: true });
+  assert(noTime.code === 'ERR_ACW_NOT_YET_VALID', `expected ERR_ACW_NOT_YET_VALID, got ${noTime.code}`);
+  assert(noTime.field === 'warrant.not_before', `expected warrant.not_before, got ${noTime.field}`);
+  const noYes = b.evaluateUndoRunInvocation('ord undo --run 8f2a --json');
+  assert(noYes.code === 'confirmation_required', `expected confirmation_required, got ${noYes.code}`);
 }
 
 const pc = parseEnv(env.buildProofCreate({ proof_path: '.ord/proofs/p.ocp' }), 'proof create');
@@ -489,20 +552,6 @@ _UNWRAPPED_CLI_PAYLOAD_FIELD_RE = re.compile(r"\bcommand\s*:\s*['\"]ord\b|\bok\s
 _CLI_ENVELOPE_SCHEMA_RE = re.compile(r"ordinality\.cli\.v1")
 
 
-def _extract_brace_block(text: str, open_brace_idx: int, max_chars: int = 2000) -> str:
-    depth = 0
-    end_limit = min(len(text), open_brace_idx + max_chars)
-    for idx in range(open_brace_idx, end_limit):
-        ch = text[idx]
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return text[open_brace_idx : idx + 1]
-    return text[open_brace_idx:end_limit]
-
-
 def _find_unwrapped_var_json_stringify(text: str) -> list[tuple[int, str]]:
     """Find variable-bound CLI payload objects serialized via JSON.stringify(var) without ordinality.cli.v1."""
     flagged_vars: set[str] = set()
@@ -519,115 +568,6 @@ def _find_unwrapped_var_json_stringify(text: str) -> list[tuple[int, str]]:
             line_no = text.count("\n", 0, call_match.start()) + 1
             findings.append((line_no, call_match.group(0)))
     return findings
-
-
-_RUST_SUPPORTS_JSON_FN_RE = re.compile(r"\bfn\s+supports_json\s*\([^)]*\)\s*->\s*bool\s*\{")
-_RUST_MATCH_RE = re.compile(r"\bmatch\s+[^{]+\{")
-_RUST_COMMAND_VARIANT_RE = re.compile(r"^Command::([A-Za-z_]\w*)(?:\s*\((.*)\))?$")
-_RUST_SUBCOMMAND_VARIANT_RE = re.compile(r"[A-Za-z_]\w*::([A-Za-z_]\w*)")
-_RUST_NEGATED_PATCH_RE = re.compile(r"^!\s*[A-Za-z_]\w*\.patch$")
-
-
-def _strip_rust_comments(text: str) -> str:
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
-    return re.sub(r"//[^\n]*", "", text)
-
-
-def _pascal_to_kebab(name: str) -> str:
-    return re.sub(r"(?<!^)(?=[A-Z])", "-", name).lower()
-
-
-def _split_top_level(text: str, sep: str) -> list[str]:
-    parts: list[str] = []
-    depth = 0
-    start = 0
-    for idx, ch in enumerate(text):
-        if ch in "({[":
-            depth += 1
-        elif ch in ")}]":
-            depth = max(0, depth - 1)
-        elif ch == sep and depth == 0:
-            parts.append(text[start:idx])
-            start = idx + 1
-    parts.append(text[start:])
-    return parts
-
-
-def _strip_match_guard(lhs: str) -> str:
-    depth = 0
-    i = 0
-    n = len(lhs)
-    while i < n:
-        ch = lhs[i]
-        if ch in "({[":
-            depth += 1
-        elif ch in ")}]":
-            depth = max(0, depth - 1)
-        elif depth == 0 and lhs[i : i + 2] == "if":
-            before_ok = i == 0 or lhs[i - 1].isspace()
-            after_ok = i + 2 < n and lhs[i + 2].isspace()
-            if before_ok and after_ok:
-                return lhs[:i].strip()
-        i += 1
-    return lhs.strip()
-
-
-def _extract_commands_from_pattern(lhs: str) -> list[str]:
-    pattern = _strip_match_guard(lhs)
-    commands: list[str] = []
-    for alt in _split_top_level(pattern, "|"):
-        alt = alt.strip()
-        if not alt:
-            continue
-        m = _RUST_COMMAND_VARIANT_RE.match(alt)
-        if not m:
-            raise ValueError(f"Unrecognized Command pattern in supports_json: {alt!r}")
-        top_cmd = _pascal_to_kebab(m.group(1))
-        inner = (m.group(2) or "").strip()
-        sub_variants = _RUST_SUBCOMMAND_VARIANT_RE.findall(inner) if inner else []
-        if sub_variants:
-            for sub in sub_variants:
-                commands.append(f"{top_cmd} {_pascal_to_kebab(sub)}")
-        else:
-            commands.append(top_cmd)
-    return commands
-
-
-def parse_rust_unsupported_json_commands(metadata_rs: Path = RUST_CLI_METADATA_RS) -> list[str]:
-    """Parse `supports_json()` in `crates/pqvcs-cli/src/cli/metadata.rs` without Cargo."""
-    if not metadata_rs.exists():
-        raise FileNotFoundError(f"Rust CLI metadata file not found: {metadata_rs}")
-    cleaned = _strip_rust_comments(metadata_rs.read_text(encoding="utf-8"))
-    fn_match = _RUST_SUPPORTS_JSON_FN_RE.search(cleaned)
-    if not fn_match:
-        raise ValueError(f"Could not locate fn supports_json in {metadata_rs}")
-    fn_body = _extract_brace_block(cleaned, fn_match.end() - 1, max_chars=8000)
-    match_hdr = _RUST_MATCH_RE.search(fn_body)
-    if not match_hdr:
-        raise ValueError(f"Could not locate match expression inside supports_json in {metadata_rs}")
-    match_block = _extract_brace_block(fn_body, match_hdr.end() - 1, max_chars=8000)
-    match_inner = match_block[1:-1]
-
-    unsupported: set[str] = set()
-    for raw_arm in _split_top_level(match_inner, ","):
-        arm = raw_arm.strip()
-        if not arm:
-            continue
-        if "=>" not in arm:
-            raise ValueError(f"Malformed match arm in supports_json: {arm!r}")
-        lhs, rhs = (part.strip() for part in arm.split("=>", 1))
-        if rhs == "true":
-            continue
-        if rhs == "false":
-            for cmd in _extract_commands_from_pattern(lhs):
-                unsupported.add(cmd)
-        elif _RUST_NEGATED_PATCH_RE.match(rhs):
-            for cmd in _extract_commands_from_pattern(lhs):
-                unsupported.add(f"{cmd} -p")
-                unsupported.add(f"{cmd} --patch")
-        else:
-            raise ValueError(f"Unsupported supports_json arm expression {rhs!r} for pattern {lhs!r}")
-    return sorted(unsupported)
 
 
 def audit_json_envelopes(
@@ -658,7 +598,7 @@ def audit_json_envelopes(
             "error": "missing shared CLI envelope builder module docs/prototypes/cli-envelope.js",
         })
 
-    for html_name in ("index.html",):
+    for html_name in ("index.html", "HowItWorks.html"):
         html_path = prototype_dir / html_name
         if html_path.exists():
             html_text = html_path.read_text(encoding="utf-8")
@@ -694,6 +634,8 @@ def audit_json_envelopes(
                     "rule": "unwrapped_cli_json_var_missing_schema",
                     "error": f"JSON envelope/schema drift (unwrapped_cli_json_var_missing_schema): {snippet[:80]}",
                 })
+        if path.suffix == ".html":
+            errors.extend(_validate_html_proof_verify_blocks(rel, text))
 
     node_checked = False
     if envelope_js.exists() and expected_unsupported is not None and shutil.which("node"):
