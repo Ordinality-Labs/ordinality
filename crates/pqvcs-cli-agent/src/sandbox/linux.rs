@@ -590,6 +590,7 @@ pub(crate) fn spawn(
     child_dir: Option<&Path>,
     config: &SandboxConfig,
     backend: SandboxBackend,
+    redirect_stdout_to_stderr: bool,
 ) -> Result<SandboxedChild, CliError> {
     if backend == SandboxBackend::LinuxBwrap {
         return super::linux_bwrap::spawn_bwrap(
@@ -600,6 +601,7 @@ pub(crate) fn spawn(
             on_scope_violation,
             child_dir,
             config,
+            redirect_stdout_to_stderr,
         );
     }
 
@@ -643,6 +645,9 @@ pub(crate) fn spawn(
     let mut cmd = crate::executable::command_for_script(program, child_dir)
         .map_err(|e| CliError::io(Path::new(program), e))?;
     cmd.args(operands);
+    if redirect_stdout_to_stderr {
+        cmd.stdout(super::stderr_stdio().map_err(|e| CliError::io(Path::new(program), e))?);
+    }
     apply_sandboxed_env(
         &mut cmd,
         config.mode,
