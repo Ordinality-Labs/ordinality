@@ -165,8 +165,14 @@
     var announcement = '';
     if (verb === 'split') {
       output =
-        env && typeof env.cliEnvelope === 'function'
-          ? env.cliEnvelope('split -p', null, { pretty: true })
+        env && typeof env.cliErrorEnvelope === 'function'
+          ? env.cliErrorEnvelope(
+              'split',
+              'json_unsupported',
+              "'ord split -p' does not support --json output",
+              "Run 'ord split -p' without --json for human-readable output.",
+              { pretty: true }
+            )
           : "'ord split -p' does not support --json output";
       announcement = 'ord split -p --json exited 1. ord split -p does not support --json output.';
     } else if (verb === 'save') {
