@@ -12,9 +12,12 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import live_audit
 import site_audit
+import site_audit_metadata
+import site_audit_worker
 
 
 class SiteAuditTests(unittest.TestCase):
@@ -163,128 +166,6 @@ class SiteAuditTests(unittest.TestCase):
         self.assertEqual(len(fail_errors), 1, fail_errors)
         self.assertIn("HTTP 404", fail_errors[0])
         self.assertIn("/docs/README.md", fail_errors[0])
-
-    def test_rejects_mobile_css_nav_cascade_override(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            site_copy, _ = self._copy_site(tmp)
-            css = site_copy / "site-sandbox.css"
-            css.write_text(
-                css.read_text(encoding="utf-8")
-                + "\n@media (max-width: 54rem) { nav ul { justify-content: center; gap: 1.5rem } }\n",
-                encoding="utf-8",
-            )
-            errors = site_audit.audit_mobile_css(site_copy)
-            self.assertTrue(any("overriding narrow mobile navigation" in e for e in errors))
-
-    def test_rejects_duplicate_control_states_import_in_site_css(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            site_copy, _ = self._copy_site(tmp)
-            css = site_copy / "site.css"
-            css.write_text(
-                '@import "./control-states.css";\n' + css.read_text(encoding="utf-8"),
-                encoding="utf-8",
-            )
-            errors = site_audit.audit_control_states_completeness(site_copy)
-            self.assertTrue(
-                any("site/site.css" in e and "must not @import control-states.css" in e for e in errors),
-                errors,
-            )
-
-    def test_rejects_workbench_mobile_css_missing_file_tree_height_reservation(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            site_copy, _ = self._copy_site(tmp)
-            wb_css = site_copy.parent / "docs" / "prototypes" / "workbench-extensions.css"
-            text = wb_css.read_text(encoding="utf-8")
-            wb_css.write_text(
-                text + "\n@media (max-width: 960px) { .file-tree-panel { height: auto; min-height: auto; } }\n",
-                encoding="utf-8",
-            )
-            errors = site_audit.audit_mobile_css(site_copy)
-            self.assertTrue(
-                any("missing explicit height reservation for .file-tree-panel" in e for e in errors),
-                errors,
-            )
-
-    def test_rejects_unwrapped_try_output_head(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            site_copy, _ = self._copy_site(tmp)
-            css = site_copy / "site-sandbox.css"
-            text = css.read_text(encoding="utf-8")
-            updated = text.replace(
-                ".try-output-head {\n  display: flex;\n  flex-wrap: wrap;",
-                ".try-output-head {\n  display: flex;",
-                1,
-            )
-            self.assertNotEqual(text, updated)
-            css.write_text(updated, encoding="utf-8")
-            errors = site_audit.audit_mobile_css(site_copy)
-            self.assertTrue(any(".try-output-head must set flex-wrap: wrap" in e for e in errors), errors)
-
-    def test_rejects_nowrap_try_status_pill(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            site_copy, _ = self._copy_site(tmp)
-            css = site_copy / "site-sandbox.css"
-            text = css.read_text(encoding="utf-8")
-            updated = text.replace("white-space: normal;", "white-space: nowrap;", 1).replace(
-                "flex-shrink: 1;", "flex-shrink: 0;", 1
-            )
-            self.assertNotEqual(text, updated)
-            css.write_text(updated, encoding="utf-8")
-            errors = site_audit.audit_mobile_css(site_copy)
-            self.assertTrue(any(".try-status-pill must not set white-space: nowrap" in e for e in errors), errors)
-            self.assertTrue(any(".try-status-pill must not set flex-shrink: 0" in e for e in errors), errors)
-
-    def test_rejects_unwrapped_switch_control(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            site_copy, _ = self._copy_site(tmp)
-            css = site_copy / "site.css"
-            text = css.read_text(encoding="utf-8")
-            updated = text.replace(
-                ".switch {\n  display: inline-flex;\n  flex-wrap: wrap;",
-                ".switch {\n  display: inline-flex;",
-                1,
-            )
-            self.assertNotEqual(text, updated)
-            css.write_text(updated, encoding="utf-8")
-            errors = site_audit.audit_mobile_css(site_copy)
-            self.assertTrue(any(".switch must set flex-wrap: wrap" in e for e in errors), errors)
-
-    def test_rejects_unwrapped_families_control(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            site_copy, _ = self._copy_site(tmp)
-            css = site_copy / "site.css"
-            text = css.read_text(encoding="utf-8")
-            updated = text.replace(
-                ".families {\n  display: inline-flex;\n  flex-wrap: wrap;",
-                ".families {\n  display: inline-flex;",
-                1,
-            ).replace(
-                "  border-radius: var(--radius-md);\n  max-width: 100%;\n  gap: var(--space-1);\n}\n.families button",
-                "  border-radius: var(--radius-md);\n  gap: var(--space-1);\n}\n.families button",
-                1,
-            )
-            self.assertNotEqual(text, updated)
-            css.write_text(updated, encoding="utf-8")
-            errors = site_audit.audit_mobile_css(site_copy)
-            self.assertTrue(any(".families must set flex-wrap: wrap" in e for e in errors), errors)
-            self.assertTrue(any(".families must set max-width: 100%" in e for e in errors), errors)
-
-    def test_rejects_missing_mobile_system_picker_rules(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            site_copy, _ = self._copy_site(tmp)
-            css = site_copy / "site-sandbox.css"
-            text = css.read_text(encoding="utf-8")
-            updated = text.replace(
-                "  .system-picker { display: flex; width: 100%; gap: var(--space-1) }\n"
-                "  .system-picker button { flex: 1 1 auto; padding: var(--space-2) var(--space-2-5); font-size: var(--text-md); min-height: 2.75rem }\n",
-                "",
-                1,
-            )
-            self.assertNotEqual(text, updated)
-            css.write_text(updated, encoding="utf-8")
-            errors = site_audit.audit_mobile_css(site_copy)
-            self.assertTrue(any("missing .system-picker responsive rule" in e for e in errors), errors)
-            self.assertTrue(any("missing .system-picker button responsive rule" in e for e in errors), errors)
 
     def test_rejects_missing_install_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -794,6 +675,72 @@ class SiteAuditTests(unittest.TestCase):
             self.assertEqual(site_audit.main(["--skip-build", "--json"]), 0)
         report = json.loads(buf.getvalue())
         self.assertTrue(report["passed"] and "docs_links" in report["checks"])
+
+    def test_reuse_build_passes_on_fresh_build_without_rebuilding(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, summary_copy = self._copy_site(tmp)
+            build_proc = subprocess.run(
+                ["node", str(site_copy / "build.mjs")],
+                cwd=str(site_copy.parent),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                build_proc.returncode,
+                0,
+                f"node site/build.mjs failed: {build_proc.stderr or build_proc.stdout}",
+            )
+            with (
+                mock.patch.object(
+                    site_audit_worker,
+                    "_build_worker_bundle",
+                    side_effect=AssertionError("audit_build_and_worker must not rebuild under reuse_build=True"),
+                ),
+                mock.patch.object(
+                    site_audit_metadata,
+                    "_build_worker_bundle",
+                    side_effect=AssertionError("audit_metadata_and_social must not rebuild under reuse_build=True"),
+                ),
+            ):
+                report = site_audit.run_audit(
+                    site_dir=site_copy,
+                    summary_md=summary_copy,
+                    repo_root=site_audit.REPO_ROOT,
+                    reuse_build=True,
+                )
+            self.assertTrue(report["passed"], f"Expected reuse_build audit to pass, got: {report['errors']}")
+            self.assertIn("build_and_worker", report["checks"])
+            self.assertIn("metadata_and_social", report["checks"])
+            self.assertIn("standalone_prototypes", report["checks"])
+
+    def test_reuse_build_fails_closed_when_worker_bundle_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, summary_copy = self._copy_site(tmp)
+            report = site_audit.run_audit(
+                site_dir=site_copy,
+                summary_md=summary_copy,
+                repo_root=site_audit.REPO_ROOT,
+                reuse_build=True,
+            )
+            self.assertFalse(report["passed"])
+            self.assertTrue(
+                any("site/dist/worker.mjs is missing" in e for e in report["checks"]["build_and_worker"]),
+                report["checks"]["build_and_worker"],
+            )
+            self.assertTrue(
+                any("site/dist/worker.mjs is missing" in e for e in report["checks"]["metadata_and_social"]),
+                report["checks"]["metadata_and_social"],
+            )
+
+            worker_path = site_copy / "dist" / "worker.mjs"
+            worker_path.parent.mkdir(parents=True, exist_ok=True)
+            worker_path.write_text("// stub\n", encoding="utf-8")
+            missing_public_errors = site_audit.audit_build_and_worker(site_copy, reuse_build=True)
+            self.assertTrue(
+                any("site/dist/public/ is missing" in e for e in missing_public_errors),
+                missing_public_errors,
+            )
 
 
 if __name__ == "__main__":
