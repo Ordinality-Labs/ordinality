@@ -3585,8 +3585,8 @@
       "bytes": 160956,
       "path": "docs/m8/compatibility-manifest.json",
       "role": "M8-0.1 compatibility inventory",
-      "sha256": "3d6db606ce4dd390ab27019afb418a97fd69a6692a24f140a2fd1d9f9c75a90c",
-      "sha384": "95235922892f4b10bd3e14edbd2c87f951eded4dec64c2b3c0ce435096e6064169d20464e168b2033f4cdcd56f6feeef"
+      "sha256": "0c644432365cee49f753ef05aa3780f4eacf4d33a0eac625ec2c31b5cb140e24",
+      "sha384": "a3d18a3aa692f4088d5731a01e083e672d4cfb1008e980e392594f840acb4f13a756505fc8463750ff1a2f7724794fc7"
     },
     "rosterTransitionVectors": {
       "bytes": 118870,

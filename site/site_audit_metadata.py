@@ -26,7 +26,7 @@ HTML_SOURCE_FILES = (
     "status.html",
     "404.html",
 )
-PRIMARY_ROUTES = ("/", "/how-it-works/", "/try/", "/docs/", "/status/")
+PRIMARY_ROUTES = ("/", "/how-it-works/", "/try/", "/pricing/", "/portal/", "/docs/", "/status/")
 INDEXABLE_ROUTES = PRIMARY_ROUTES + ("/workbench/",)
 TITLE_MAX_LEN = 60
 DESCRIPTION_MIN_LEN = 120
@@ -170,7 +170,7 @@ const workerMod = await import(pathToFileURL(process.argv[1]).href);
 const { createLocalAssetsEnv } = await import(pathToFileURL(process.argv[2]).href);
 const assetsEnv = createLocalAssetsEnv(process.argv[3]);
 const worker = workerMod.default;
-const routes = ['/', '/how-it-works/', '/try/', '/docs/', '/status/', '/workbench/', '/definitely-not-a-route'];
+const routes = ['/', '/how-it-works/', '/try/', '/pricing/', '/portal/', '/docs/', '/status/', '/workbench/', '/definitely-not-a-route'];
 const pages = {};
 for (const route of routes) {
   const res = await worker.fetch(new Request('https://ordinality.dev' + route, { method: 'GET' }), assetsEnv);

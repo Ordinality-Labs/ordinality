@@ -474,7 +474,6 @@
     "crates/pqvcs-kernel-store/tests/unit/store_fs/part_1.rs": 839,
     "crates/pqvcs-kernel-store/tests/unit/store_pack.rs": 944,
     "crates/pqvcs-kernel-store/tests/unit/store_pack_cache.rs": 937,
-    "crates/pqvcs-kernel/tests/integration/backend_golden_history.rs": 975,
     "crates/pqvcs-kernel/tests/integration/backend_prop_identity.rs": 854,
     "crates/pqvcs-kernel/tests/integration/backend_prop_verify.rs": 896,
     "crates/pqvcs-kernel/tests/integration/golden_git.rs": 955,

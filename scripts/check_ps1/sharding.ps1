@@ -299,7 +299,9 @@ function Resolve-WindowsShardPartition([string]$listJson, [int]$shard, [int]$sha
         $sha256.Dispose()
     }
 
-    # Binary-aware LPT grouping: keep small/medium binaries (<= 10% of ideal per-shard load) atomic on one shard so shard archives shrink substantially; split heavy binaries at test granularity.
+    # Affinity-capped LPT grouping: keep light binaries atomic on one shard and cap
+    # heavy binaries to K = min(shardCount, max(1, ceil(binWeight / targetChunkMs)))
+    # deterministic affinity shards so shard archives avoid replicating binaries everywhere.
     $byBinary = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[object]]]::new([System.StringComparer]::Ordinal)
     $totalRunnableMs = [long]0
     foreach ($item in $unpinned) {
@@ -308,8 +310,11 @@ function Resolve-WindowsShardPartition([string]$listJson, [int]$shard, [int]$sha
         if (-not $byBinary.TryGetValue($item.BinaryId, [ref]$binList)) { $binList = [System.Collections.Generic.List[object]]::new(); $byBinary[$item.BinaryId] = $binList }
         $binList.Add($item)
     }
-    $splitThresholdMs = if ($shardCount -gt 1) { [long][Math]::Floor($totalRunnableMs / (10 * $shardCount)) } else { $totalRunnableMs }
-    $scheduleUnits = [System.Collections.Generic.List[object]]::new()
+    $targetChunkMs = if ($shardCount -gt 1) { [long][Math]::Max(1, [Math]::Floor($totalRunnableMs / (5 * $shardCount))) } else { [long][Math]::Max(1, $totalRunnableMs) }
+    $plannedLoad = [long[]]::new($shardCount + 1)
+    for ($s = 1; $s -le $shardCount; $s++) { $plannedLoad[$s] = [long]$shardTotalWork[$s] + ([long]$shardOverheads[$s] * [long]$effectiveRunnerThreads) }
+    $allShards = @(for ($s = 1; $s -le $shardCount; $s++) { $s })
+    $binaryRecords = [System.Collections.Generic.List[object]]::new()
     foreach ($kv in $byBinary.GetEnumerator()) {
         $items = $kv.Value
         $items.Sort([System.Comparison[object]]{
@@ -322,13 +327,30 @@ function Resolve-WindowsShardPartition([string]$listJson, [int]$shard, [int]$sha
         })
         $binWeight = [long]0; $minGrpLim = $effectiveRunnerThreads
         foreach ($it in $items) { $binWeight += [long]$it.WeightMs; if ($it.GroupLimit -lt $minGrpLim) { $minGrpLim = $it.GroupLimit } }
-        if ($byBinary.Count -gt 1 -and $splitThresholdMs -gt 0 -and $binWeight -le $splitThresholdMs) {
+        $binaryRecords.Add([PSCustomObject]@{ Key = $kv.Key; WeightMs = $binWeight; MinGroupLimit = $minGrpLim; Items = $items })
+    }
+    $binaryRecords.Sort([System.Comparison[object]]{
+        param($a, $b)
+        $cmp = $b.WeightMs.CompareTo($a.WeightMs); if ($cmp -ne 0) { return $cmp }
+        return [System.StringComparer]::Ordinal.Compare($a.Key, $b.Key)
+    })
+    $scheduleUnits = [System.Collections.Generic.List[object]]::new()
+    foreach ($rec in $binaryRecords) {
+        $items = $rec.Items; $binWeight = [long]$rec.WeightMs
+        $k = if ($byBinary.Count -le 1 -and $shardCount -gt 1) { $shardCount } else { [int][Math]::Min($shardCount, [Math]::Max(1, [long][Math]::Floor(($binWeight + $targetChunkMs - 1) / $targetChunkMs))) }
+        $orderedShards = [int[]]$allShards.Clone()
+        [Array]::Sort($orderedShards, [System.Comparison[int]]{ param($x, $y) $c = $plannedLoad[$x].CompareTo($plannedLoad[$y]); if ($c -ne 0) { return $c }; return $x.CompareTo($y) })
+        if ($k -le 1) {
+            $plannedLoad[$orderedShards[0]] += $binWeight
             $first = $items[0]
-            $scheduleUnits.Add([PSCustomObject]@{ Items = $items; WeightMs = $binWeight; GroupLimit = $minGrpLim; TieHex = $first.TieHex; BinaryId = $kv.Key; TestName = ""; PreferredShard = $first.PreferredShard })
+            $scheduleUnits.Add([PSCustomObject]@{ Items = $items; WeightMs = $binWeight; GroupLimit = $rec.MinGroupLimit; TieHex = $first.TieHex; BinaryId = $rec.Key; TestName = ""; PreferredShard = $first.PreferredShard; AffinityShards = $allShards })
         } else {
+            $aff = [int[]]::new($k); [Array]::Copy($orderedShards, 0, $aff, 0, $k); [Array]::Sort($aff)
+            $perShard = [long][Math]::Floor($binWeight / $k)
+            foreach ($s in $aff) { $plannedLoad[$s] += $perShard }
             foreach ($it in $items) {
                 $single = [System.Collections.Generic.List[object]]::new(); $single.Add($it)
-                $scheduleUnits.Add([PSCustomObject]@{ Items = $single; WeightMs = [long]$it.WeightMs; GroupLimit = $it.GroupLimit; TieHex = $it.TieHex; BinaryId = $it.BinaryId; TestName = $it.TestName; PreferredShard = $it.PreferredShard })
+                $scheduleUnits.Add([PSCustomObject]@{ Items = $single; WeightMs = [long]$it.WeightMs; GroupLimit = $it.GroupLimit; TieHex = $it.TieHex; BinaryId = $it.BinaryId; TestName = $it.TestName; PreferredShard = $it.PreferredShard; AffinityShards = $aff })
             }
         }
     }
@@ -345,10 +367,10 @@ function Resolve-WindowsShardPartition([string]$listJson, [int]$shard, [int]$sha
     for ($s = 2; $s -le $shardCount; $s++) { if ($shardMakespans[$s] -gt $globalMaxMakespan) { $globalMaxMakespan = $shardMakespans[$s] } }
 
     foreach ($unit in $scheduleUnits) {
-        $bestShard = 1; $bestPeak = [long]::MaxValue; $bestGroupWork = [long]::MaxValue; $bestTotalWork = [long]::MaxValue; $bestMakespan = [long]::MaxValue; $bestDist = [int]::MaxValue
+        $bestShard = $unit.AffinityShards[0]; $bestPeak = [long]::MaxValue; $bestGroupWork = [long]::MaxValue; $bestTotalWork = [long]::MaxValue; $bestMakespan = [long]::MaxValue; $bestDist = [int]::MaxValue
         $bestSimGlobal = $null; $bestSimGlobalMax = [long]0; $bestSimGapStarts = $null; $bestSimGapEnds = $null; $bestSimGroups = $null; $bestSimGroupMax = $null; $bestSimGroupWork = $null; $bestSimM7 = $false
 
-        for ($s = 1; $s -le $shardCount; $s++) {
+        foreach ($s in $unit.AffinityShards) {
             $simGlobal = [long[]]$shardGlobalSlots[$s].Clone()
             $simGlobalMax = $shardGlobalMakespans[$s]
             $simGapStarts = [System.Collections.Generic.List[long]]::new([System.Collections.Generic.IEnumerable[long]]$shardIdleGapStarts[$s])

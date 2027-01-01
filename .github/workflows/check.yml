@@ -94,6 +94,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     outputs:
       skip: ${{ steps.gate.outputs.skip }}
       cache_bucket: ${{ steps.cache_bucket.outputs.date }}
@@ -157,14 +158,25 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           IS_DRAFT: ${{ github.event.pull_request.draft }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           # Mergify tests each merge-queue batch in a draft PR, so those drafts must run the suite.
           if [[ "$EVENT_NAME" == "pull_request" && "$IS_DRAFT" == "true" && "$HEAD_REF" != mergify/merge-queue/* ]]; then
             echo "Draft PR: skipping full check suite until marked ready for review."
             echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          if [[ "$EVENT_NAME" == "pull_request" && -n "${PR_NUMBER:-}" && -n "${GH_REPO:-}" && -n "${GH_TOKEN:-}" ]]; then
+            pr_state="$(gh api "repos/${GH_REPO}/pulls/${PR_NUMBER}" --jq '.state' 2>/dev/null || true)"
+            if [[ "$pr_state" == "closed" ]]; then
+              echo "PR #${PR_NUMBER} is already closed: skipping full check suite."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
       - name: Compute UTC cache bucket
         id: cache_bucket
         if: steps.gate.outputs.skip != 'true'
@@ -852,7 +864,7 @@ jobs:
           SCOPE_E5: ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }}
           LINUX_TEST_PACKAGES: ${{ (github.event_name == 'pull_request' && !startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/') && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.scope.outputs.cache_pruning != 'true' && needs.scope.outputs.e5 != 'true' && needs.scope.outputs.binary_replay != 'true') && needs.scope.outputs.linux_test_packages || 'workspace' }}
         run: |
-          scripts/check.sh --ci-build --scope-e5 "${SCOPE_E5}" --packages "${LINUX_TEST_PACKAGES}" --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
+          scripts/check.sh --ci-build --scope-e5 "${SCOPE_E5}" --packages "${LINUX_TEST_PACKAGES}" --binaries-metadata-json "${RUNNER_TEMP}/linux-binaries-metadata.json" --cargo-metadata-json "${RUNNER_TEMP}/linux-cargo-metadata.json" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
           python3 scripts/prune-target-cache.py --check-duration --marker "${RUNNER_TEMP:-}/target-cache-marker.json" --min-duration-seconds 75
       - name: Stage cargo-nextest and qualification adapter for archive artifact
         run: |
@@ -886,7 +898,9 @@ jobs:
           fi
           target/debug/pqvcs-feature-qualification-adapter "${plan_args[@]}"
           python3 scripts/partition-nextest-archive.py \
-            --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" \
+            --target-dir target \
+            --cargo-metadata "${RUNNER_TEMP}/linux-cargo-metadata.json" \
+            --binaries-metadata "${RUNNER_TEMP}/linux-binaries-metadata.json" \
             --shard-plan "${RUNNER_TEMP}/linux-shard-plan.json" \
             --output-dir "${RUNNER_TEMP}/partitioned-archives" \
             --archive-prefix linux-nextest-archive \
@@ -4360,7 +4374,7 @@ jobs:
         env:
           SCOPE_E5: ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }}
         run: |
-          ./scripts/check.ps1 -CiBuild -ScopeE5 "$env:SCOPE_E5" -CiShardCount 8 -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-nextest-list.json" -ShardPlanJson "$env:RUNNER_TEMP\windows-shard-plan.json" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
+          ./scripts/check.ps1 -CiBuild -ScopeE5 "$env:SCOPE_E5" -CiShardCount 8 -BinariesMetadataJson "$env:RUNNER_TEMP\windows-binaries-metadata.json" -CargoMetadataJson "$env:RUNNER_TEMP\windows-cargo-metadata.json" -TestListJson "$env:RUNNER_TEMP\windows-nextest-list.json" -ShardPlanJson "$env:RUNNER_TEMP\windows-shard-plan.json" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/prune-target-cache.py --check-duration --marker "$env:RUNNER_TEMP\target-cache-marker.json" --min-duration-seconds 90
       - name: Stage cargo-nextest for archive artifact
@@ -4374,7 +4388,9 @@ jobs:
         run: |
           $zstdLevel = if ([string]::IsNullOrWhiteSpace($env:ORD_NEXTEST_ZSTD_LEVEL)) { "1" } else { $env:ORD_NEXTEST_ZSTD_LEVEL.Trim() }
           python scripts/partition-nextest-archive.py `
-            --archive-file "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" `
+            --target-dir target `
+            --cargo-metadata "$env:RUNNER_TEMP\windows-cargo-metadata.json" `
+            --binaries-metadata "$env:RUNNER_TEMP\windows-binaries-metadata.json" `
             --shard-plan "$env:RUNNER_TEMP\windows-shard-plan.json" `
             --output-dir "$env:RUNNER_TEMP\partitioned-archives" `
             --archive-prefix windows-nextest-archive `
@@ -4674,8 +4690,9 @@ jobs:
           SCOPE_FAULT: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true' && needs.scope.outputs.static_clippy_packages != 'workspace') && needs.scope.outputs.fault || 'true' }}
           SCOPE_NO_DEFAULT: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.no_default_clippy || 'true' }}
           SCOPE_SIGN_HTTPS: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.sign_https_clippy || 'true' }}
+          SCOPE_FIREWALL_PROVENANCE: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.firewall_provenance_clippy || 'true' }}
         run: |
-          ./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT" -ScopeSignHttps "$env:SCOPE_SIGN_HTTPS" -ScopeClippyPackages "$env:SCOPE_CLIPPY_PACKAGES" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
+          ./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT" -ScopeSignHttps "$env:SCOPE_SIGN_HTTPS" -ScopeFirewallProvenance "$env:SCOPE_FIREWALL_PROVENANCE" -ScopeClippyPackages "$env:SCOPE_CLIPPY_PACKAGES" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/prune-target-cache.py --check-duration --marker "$env:RUNNER_TEMP\target-cache-marker.json" --min-duration-seconds 120
       - name: Run Windows doctests
@@ -6767,10 +6784,11 @@ jobs:
               real_cargo="$(command -v cargo)"
             fi
             env CARGO="$tee_wrapper" ORD_REAL_CARGO="$real_cargo" ORD_ACTIVE_UNITS_FILE="$CARGO_ACTIVE_UNITS_FILE" \
-              cargo-nextest nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"
+              cargo-nextest nextest list --list-type binaries-only --message-format json --locked "${macos_pkgs[@]}" "${macos_target_args[@]}" > "${RUNNER_TEMP}/macos-binaries-metadata.json"
           else
-            cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"
+            cargo nextest list --list-type binaries-only --message-format json --locked "${macos_pkgs[@]}" "${macos_target_args[@]}" > "${RUNNER_TEMP}/macos-binaries-metadata.json"
           fi
+          cargo metadata --format-version 1 --locked > "${RUNNER_TEMP}/macos-cargo-metadata.json"
           cargo nextest list --locked "${macos_pkgs[@]}" "${macos_target_args[@]}" --run-ignored all --message-format json > "${RUNNER_TEMP}/macos-nextest-list.json"
           nextest_bin="$(command -v cargo-nextest)"
           cp "$nextest_bin" "${RUNNER_TEMP}/cargo-nextest"
@@ -6779,7 +6797,9 @@ jobs:
         if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true'
         run: |
           python3 scripts/partition-nextest-archive.py \
-            --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" \
+            --target-dir target \
+            --cargo-metadata "${RUNNER_TEMP}/macos-cargo-metadata.json" \
+            --binaries-metadata "${RUNNER_TEMP}/macos-binaries-metadata.json" \
             --macos-weighted \
             --test-list-json "${RUNNER_TEMP}/macos-nextest-list.json" \
             --weights-file .config/macos-shard-weights.json \
@@ -7389,20 +7409,23 @@ jobs:
           rm -rf "$extract_dir"
           mkdir -p "$extract_dir"
           if command -v zstd >/dev/null 2>&1; then
-            set +o pipefail
             zstd -dc "${RUNNER_TEMP}/macos-nextest-archive-shard-${{ matrix.shard }}.tar.zst" \
-              | tar -xf - -C "$extract_dir" target/debug/pqvcs-sign target/debug/ord
-            pipe_status=("${PIPESTATUS[@]}")
-            set -o pipefail
-            zstd_rc="${pipe_status[0]}"
-            tar_rc="${pipe_status[1]}"
-            if (( tar_rc != 0 )) || (( zstd_rc != 0 && zstd_rc != 141 )); then
-              echo "Failed to extract pqvcs-sign and ord from macos-nextest-archive-shard-${{ matrix.shard }}.tar.zst (zstd=$zstd_rc, tar=$tar_rc)" >&2
-              exit 1
-            fi
+              | {
+                  tar_rc=0
+                  tar -xf - -C "$extract_dir" target/debug/pqvcs-sign target/debug/ord || tar_rc=$?
+                  cat >/dev/null || true
+                  exit "$tar_rc"
+                }
           else
             tar -xf "${RUNNER_TEMP}/macos-nextest-archive-shard-${{ matrix.shard }}.tar.zst" -C "$extract_dir" target/debug/pqvcs-sign target/debug/ord
           fi
+          for bin_name in pqvcs-sign ord; do
+            extracted_bin="$extract_dir/target/debug/$bin_name"
+            if [[ ! -f "$extracted_bin" || ! -s "$extracted_bin" ]]; then
+              echo "Expected non-empty extracted binary at $extracted_bin" >&2
+              exit 1
+            fi
+          done
           cp "$extract_dir/target/debug/pqvcs-sign" "${RUNNER_TEMP}/pqvcs-sign"
           cp "$extract_dir/target/debug/ord" "${RUNNER_TEMP}/ord"
           chmod +x "${RUNNER_TEMP}/pqvcs-sign" "${RUNNER_TEMP}/ord"

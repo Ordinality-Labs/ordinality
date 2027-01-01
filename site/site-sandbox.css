@@ -1,3 +1,4 @@
+/* @css-docs-start */
 /* Docs Directory */
 .docs .intro { padding-bottom: var(--space-5) }
 .docs-filter-wrap { padding-top: var(--space-6) }
@@ -94,6 +95,9 @@
 .directory li a > span[aria-hidden="true"] { color: var(--cobalt); font-size: var(--text-xl); flex-shrink: 0 }
 .directory li a:hover { color: var(--cobalt); text-decoration: underline; text-underline-offset: .2em }
 
+/* @css-docs-end */
+
+/* @css-fixtures-start */
 /* Inline CLI Fixture Runner Cards (/docs/) */
 .reference-example.fixture-card {
   padding: 0;
@@ -226,6 +230,9 @@
   background: var(--ok-tint);
 }
 
+/* @css-fixtures-end */
+
+/* @css-status-start */
 /* Status Table & Limitations */
 .availability { margin-bottom: var(--space) }
 .availability table {
@@ -397,6 +404,9 @@
 .status-next h2 { font-size: var(--text-heading-md) }
 .status-next .actions { margin-top: var(--space-5) }
 
+/* @css-status-end */
+
+/* @css-workflow-start */
 /* Interactive workflow sandbox (/how-it-works/) and CLI sandbox (/try/) */
 .workflow-intro {
   display: flex;
@@ -442,6 +452,8 @@
   font-weight: 600;
   border-bottom-color: var(--cobalt);
 }
+/* @css-workflow-end */
+/* @css-open-link-start */
 .sandbox-open-link {
   display: inline-flex;
   align-items: center;
@@ -452,6 +464,8 @@
   color: var(--cobalt);
 }
 .sandbox-open-link:hover { color: var(--cobalt-hover); text-decoration: underline; text-underline-offset: .25rem }
+/* @css-open-link-end */
+/* @css-workflow-start */
 .sandbox-grid { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr) }
 .sandbox-history {
   display: flex;
@@ -509,6 +523,7 @@
   margin-top: var(--space-3-5);
   border-top: 1px solid var(--hairline);
 }
+/* @css-workflow-end */
 .sandbox-btn {
   display: inline-flex;
   align-items: center;
@@ -525,6 +540,7 @@
 .sandbox-btn.outline { border: 1px solid var(--control-border); color: var(--ink); background: var(--panel) }
 .sandbox-btn.outline:hover:not(:disabled):not([aria-disabled="true"]) { border-color: var(--control-border-hover); background: var(--control-hover-bg) }
 .sandbox-btn:disabled { cursor: not-allowed; background: var(--ok-tint); border-color: var(--ok-border); color: var(--ok) }
+/* @css-workflow-start */
 .sandbox-preview {
   display: flex;
   flex-direction: column;
@@ -598,6 +614,9 @@
 .sandbox-noscript { padding: var(--space-4) var(--space-6); border-top: 1px solid var(--hairline); background: var(--surface) }
 .sandbox-noscript p { max-width: none; font-size: var(--text-base) }
 
+/* @css-workflow-end */
+
+/* @css-try-start */
 /* Upgraded /try/ interactive CLI sandbox */
 .example-bar {
   display: flex;
@@ -637,6 +656,8 @@
   gap: var(--space-2);
   flex-wrap: wrap;
 }
+/* @css-try-end */
+/* @css-pill-start */
 .try-status-pill {
   font: 500 .75rem/1.2 var(--font-mono);
   padding: var(--space-1) var(--space-2);
@@ -649,6 +670,8 @@
   flex-shrink: 1;
 }
 .try-status-pill.is-ok { background: var(--ok-tint); border: 1px solid var(--ok-border); color: var(--ok) }
+/* @css-pill-end */
+/* @css-try-start */
 .try-output-pane pre { font-size: var(--text-md); line-height: 1.58; color: var(--ink) }
 .try-sandbox-output.is-ready .try-output-pane pre { color: var(--ink-muted) }
 .try-output-pane code { font-size: inherit; color: inherit; background: none; padding: 0 }
@@ -665,6 +688,8 @@
   font-size: var(--text-md);
   color: var(--ink-muted);
 }
+
+/* @css-try-end */
 
 /* Responsive Breakpoints (ordered wide -> narrow to preserve mobile nav cascade) */
 @media (max-width: 60rem) {

@@ -46,6 +46,10 @@ pub const TAG_STORED_RECORD: &str = "pqvcs/storedrecord/v1";
 pub const TAG_PUBLIC_KEY: &str = "pqvcs/publickey/v1";
 /// `pqvcs/localop/v1` (M1)
 pub const TAG_LOCAL_OP: &str = "pqvcs/localop/v1";
+/// `pqvcs/blob/v1` (M1)
+pub const TAG_BLOB: &str = "pqvcs/blob/v1";
+/// Magic prefix inside `Blob::content` for `OpCheckpointState` v1.
+pub const OP_CHECKPOINT_MAGIC: &[u8] = b"ord/op-checkpoint/v1\0";
 
 /// Entry_Kind numbers (M2 Requirement 2.3).
 pub const KIND_FILE: u64 = 1;
@@ -71,8 +75,10 @@ pub const ORIGIN_REBASE: u64 = 3;
 
 /// Local operation type codes covered by `vectors/history/operations.txt`, in
 /// order: init, snapshot, save, undo, restore, agent run start, agent run end,
-/// undo by agent run, rescue, run closed, rebase, merge, duplicate, tag.
-pub const OP_TYPES: [(u64, &str); 14] = [
+/// undo by agent run, rescue, run closed, rebase, merge, duplicate, tag,
+/// op restore, undo selective, workspace, branch, switch, stash push,
+/// stash pop, stash drop, checkpoint.
+pub const OP_TYPES: [(u64, &str); 23] = [
     (1, "init"),
     (2, "snapshot"),
     (3, "save"),
@@ -87,6 +93,15 @@ pub const OP_TYPES: [(u64, &str); 14] = [
     (14, "merge"),
     (15, "duplicate"),
     (16, "tag"),
+    (17, "op-restore"),
+    (18, "undo-selective"),
+    (19, "workspace"),
+    (20, "branch"),
+    (21, "switch"),
+    (22, "stash-push"),
+    (23, "stash-pop"),
+    (24, "stash-drop"),
+    (25, "checkpoint"),
 ];
 
 /// Frame overhead of the Operation_Log (M2 Requirement 4.2): a 4-byte length
@@ -291,6 +306,92 @@ pub fn local_op(header: &[Field], op: &LocalOp) -> Vec<u8> {
 /// alone, never of signature bytes.
 pub fn op_id(alg_name: &str, payload: &[u8]) -> Vec<u8> {
     digest_by_name(alg_name, payload)
+}
+
+/// An `OpCheckpointState` v1 payload in reference vocabulary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpCheckpoint {
+    /// Cumulative number of historical operations pruned up to this boundary.
+    pub pruned_count: u64,
+    /// `Op_ID` of the last pruned operation at the boundary.
+    pub boundary_op_id: Vec<Field>,
+    /// Per-signer `(Key_ID, Op_Log_Head_Hash)` entries, sorted strictly ascending
+    /// by `Key_ID` bytes.
+    pub signer_heads: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Optional latest compacted `GitSyncRecord` `Object_ID`.
+    pub git_sync_point: Option<Vec<Field>>,
+    /// Active `GitCommitRecord` `Object_ID`s in parent-first topological order.
+    pub git_commit_records: Vec<Vec<Field>>,
+    /// Open agent runs: `(16-byte run_id, start_op_id)`.
+    pub open_agent_runs: Vec<(Vec<u8>, Vec<Field>)>,
+    /// Active stashes: `(push_op_id, stash_revision, base_revision)`.
+    pub active_stashes: Vec<(Vec<Field>, Vec<Field>, Vec<Field>)>,
+    /// Pruned operations referenced by surviving ops: `(op_id, op_type)`.
+    pub referenced_pruned_ops: Vec<(Vec<Field>, u64)>,
+}
+
+/// Encodes `OpCheckpointState` into the `Blob::content` bytes:
+/// `b"ord/op-checkpoint/v1\0"` followed by the 8 canonical fields.
+pub fn op_checkpoint_content(state: &OpCheckpoint) -> Vec<u8> {
+    let mut fields = vec![Field::U64(state.pruned_count)];
+    fields.extend(state.boundary_op_id.iter().cloned());
+    fields.push(Field::List(
+        state
+            .signer_heads
+            .iter()
+            .map(|(key_id, head)| vec![Field::Bytes(key_id.clone()), Field::Bytes(head.clone())])
+            .collect(),
+    ));
+    match &state.git_sync_point {
+        Some(sync_id) => {
+            fields.push(Field::U64(1));
+            fields.extend(sync_id.iter().cloned());
+        }
+        None => fields.push(Field::U64(0)),
+    }
+    fields.push(Field::List(state.git_commit_records.clone()));
+    fields.push(Field::List(
+        state
+            .open_agent_runs
+            .iter()
+            .map(|(run_id, start_op_id)| {
+                let mut item = vec![Field::Bytes(run_id.clone())];
+                item.extend(start_op_id.iter().cloned());
+                item
+            })
+            .collect(),
+    ));
+    fields.push(Field::List(
+        state
+            .active_stashes
+            .iter()
+            .map(|(push, rev, base)| {
+                let mut item = push.clone();
+                item.extend(rev.iter().cloned());
+                item.extend(base.iter().cloned());
+                item
+            })
+            .collect(),
+    ));
+    fields.push(Field::List(
+        state
+            .referenced_pruned_ops
+            .iter()
+            .map(|(op_id, op_type)| {
+                let mut item = op_id.clone();
+                item.push(Field::U64(*op_type));
+                item
+            })
+            .collect(),
+    ));
+    let mut content = OP_CHECKPOINT_MAGIC.to_vec();
+    encode_fields(&mut content, &fields);
+    content
+}
+
+/// Encodes `OpCheckpointState` as a canonical `pqvcs/blob/v1` stored `Blob`.
+pub fn op_checkpoint_blob(state: &OpCheckpoint) -> Vec<u8> {
+    encode_record(TAG_BLOB, &[Field::Bytes(op_checkpoint_content(state))])
 }
 
 /// One Operation_Log frame: 4-byte big-endian length, the Stored_Record, and

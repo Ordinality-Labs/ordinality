@@ -498,8 +498,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (
                 [".github/workflows/check.yml"],
                 [
-                    "test_aws_lc_prefix",
-                    "test_batch_upload_artifacts",
+                    "test_aws_lc_prefix", "test_batch_upload_artifacts", "test_cancel_closed_pr_runs",
                     "test_check_archive_bin_allowlist",
                     "test_ci_scope_action_cold", "test_ci_scope_automation_runner", "test_ci_scope_cross_os_pr_lanes", "test_ci_scope_linux_pr",
                     "test_ci_scope_push_doctest",
@@ -513,7 +512,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_gha_sccache_and_scoped_caches", "test_m7_probe_timing_and_publish", "test_partition_nextest_archive",
                     "test_preview_release",
                     "test_required_checks",
-                    "test_site_try_smoke",
+                    "test_site_try_smoke", "test_static_guardrail_parity",
                     "test_windows_pr_core_sharding",
                     "test_windows_secondary_sharding",
                     "test_workflow_cache_keys",
@@ -625,7 +624,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 [
                     "test_githooks_guards",
                     "test_githooks_launcher_env",
-                    "test_githooks_pre_commit", "test_githooks_site",
+                    "test_githooks_ord_mcp", "test_githooks_pre_commit", "test_githooks_site", "test_static_guardrail_parity",
                 ],
             ),
             (
@@ -634,10 +633,10 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_docs_static_scope",
                     "test_githooks_guards",
                     "test_githooks_launcher_env",
-                    "test_githooks_pre_push", "test_githooks_site",
+                    "test_githooks_ord_mcp", "test_githooks_pre_push", "test_githooks_site",
                     "test_githooks_worker",
                     "test_githooks_zero_diff",
-                    "test_naming_guard",
+                    "test_naming_guard", "test_static_guardrail_parity",
                     "test_worker_overlap",
                 ],
             ),
@@ -724,7 +723,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             ),
             (["actions/configure-windows-lld-link/action.yml"], ["test_configure_windows_lld_link"]),
             (["actions/compare-repro-records/action.yml"], ["test_workflow_cache_keys"]),
-            (["AGENTS.md"], ["test_agent_navigation_hygiene", "test_stitch_snapshot"]),
+            (["AGENTS.md"], ["test_agent_navigation_hygiene", "test_static_guardrail_parity", "test_stitch_snapshot"]),
             (["docs/agent-context/README.md"], ["test_stitch_snapshot"]),
             ([".cargo/config.toml"], ["test_githooks_launcher_env", "test_preview_release"]),
             (
@@ -742,7 +741,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_windows_secondary_sharding",
                 ],
             ),
-            (["README.md", "AGENTS.md"], ["test_agent_navigation_hygiene", "test_stitch_snapshot"]),
+            (["README.md", "AGENTS.md"], ["test_agent_navigation_hygiene", "test_static_guardrail_parity", "test_stitch_snapshot"]),
             (["README.md", ".github/workflows/privacy-guard.yml"], ["test_required_checks", "test_workflow_concurrency"]),
             (["scripts/automation/README.md", "scripts/check-action-pins.py"], ["test_check_action_pins", "test_file_size_ratchet", "test_githooks_guards"]),
             (["docs/SUMMARY.md"], ["test_postprocess_book_seo"]),

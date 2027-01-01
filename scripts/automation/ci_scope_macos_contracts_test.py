@@ -1,7 +1,12 @@
+import io
 import os
 import re
 import subprocess
+import sys
+import tarfile
+import tempfile
 import tomllib
+from pathlib import Path
 
 from ci_scope_test_support import BASH, CHECK_WORKFLOW, ROOT, git
 
@@ -303,13 +308,18 @@ class CiScopeMacosContractsMixin:
         self.assertNotIn("--examples", macos_build_body)
         self.assertIn("macos_target_args=(--tests)", macos_build_body)
         self.assertIn(
-            'cargo-nextest nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"',
+            'cargo-nextest nextest list --list-type binaries-only --message-format json --locked "${macos_pkgs[@]}" "${macos_target_args[@]}" > "${RUNNER_TEMP}/macos-binaries-metadata.json"',
             macos_build_body,
         )
         self.assertIn(
-            'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"',
+            'cargo nextest list --list-type binaries-only --message-format json --locked "${macos_pkgs[@]}" "${macos_target_args[@]}" > "${RUNNER_TEMP}/macos-binaries-metadata.json"',
             macos_build_body,
         )
+        self.assertIn(
+            'cargo metadata --format-version 1 --locked > "${RUNNER_TEMP}/macos-cargo-metadata.json"',
+            macos_build_body,
+        )
+        self.assertNotIn("macos-nextest-archive.tar.zst", macos_build_body.split("Partition macOS nextest archives per shard")[0])
         self.assertNotIn(
             'cargo test --locked --no-run --message-format=json-render-diagnostics "${macos_pkgs[@]}" >> "$CARGO_ACTIVE_UNITS_FILE"',
             macos_build_body,
@@ -318,7 +328,8 @@ class CiScopeMacosContractsMixin:
             "scripts/cargo-tee-active-units.sh",
             "ORD_REAL_CARGO",
             "ORD_ACTIVE_UNITS_FILE",
-            "cargo nextest archive", "cargo nextest list", "macos-nextest-list.json",
+            "cargo nextest list", "macos-nextest-list.json",
+            "--target-dir target", "--cargo-metadata", "--binaries-metadata",
             '"compressionLevel": 0', "rust-target-macosbuild-",
             "Extract AWS-LC static prefix", "Save AWS-LC static prefix cache", "Save target cache",
         ):
@@ -591,3 +602,130 @@ class CiScopeMacosContractsMixin:
         ).read_text(encoding="utf-8")
         self.assertIn("aarch64-apple-darwin", toolchain_action)
         self.assertIn("x86_64-apple-darwin", toolchain_action)
+
+    def test_macos_shard_4_binary_extraction_handles_zstd_epipe(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        macos_shard_body = self._extract_check_workflow_job_body(workflow_text, "macos_shard")
+        extract_match = re.search(
+            r"^      - name: Extract pqvcs-sign and ord binaries from macOS nextest archive\n"
+            r".*?^        run: \|\n(.*?)(?=^      - |\Z)",
+            macos_shard_body,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(
+            extract_match,
+            "missing Extract pqvcs-sign and ord binaries from macOS nextest archive step",
+        )
+        assert extract_match is not None
+        extract_script = "\n".join(
+            line[10:] if line.startswith(" " * 10) else line
+            for line in extract_match.group(1).splitlines()
+        )
+
+        self.assertNotIn("zstd_rc != 0 && zstd_rc != 141", extract_script)
+        self.assertNotIn("zstd_rc", extract_script)
+        self.assertIn("cat >/dev/null || true", extract_script)
+        self.assertIn('if [[ ! -f "$extracted_bin" || ! -s "$extracted_bin" ]]', extract_script)
+        self.assertIn("for bin_name in pqvcs-sign ord;", extract_script)
+
+        rendered_script = extract_script.replace("${{ matrix.shard }}", "4")
+
+        def write_tar(archive_path: Path, entries: list[tuple[str, bytes]]) -> None:
+            with tarfile.open(archive_path, "w") as tf:
+                for name, payload in entries:
+                    info = tarfile.TarInfo(name=name)
+                    info.size = len(payload)
+                    info.mode = 0o755
+                    tf.addfile(info, io.BytesIO(payload))
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = Path(tmp_dir)
+            fake_bin = tmp / "bin"
+            fake_bin.mkdir()
+            fake_zstd = fake_bin / "zstd"
+            fake_zstd.write_text(
+                f"#!{sys.executable}\n"
+                "import os, sys\n"
+                "if os.environ.get('FAKE_ZSTD_FAIL') == '1':\n"
+                "    sys.stderr.write('zstd: corrupt archive\\n')\n"
+                "    sys.exit(1)\n"
+                "with open(sys.argv[-1], 'rb') as fh:\n"
+                "    try:\n"
+                "        while chunk := fh.read(65536):\n"
+                "            sys.stdout.buffer.write(chunk)\n"
+                "            sys.stdout.buffer.flush()\n"
+                "    except BrokenPipeError:\n"
+                "        sys.stderr.write('zstd: /*stdout*\\\\: Broken pipe\\n')\n"
+                "        sys.exit(1)\n",
+                encoding="utf-8",
+            )
+            fake_zstd.chmod(0o755)
+
+            archive_path = tmp / "macos-nextest-archive-shard-4.tar.zst"
+            base_env = {
+                **os.environ,
+                "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+                "RUNNER_TEMP": str(tmp),
+            }
+
+            # 1. Valid archive with large trailing payload after requested binaries succeeds without EPIPE.
+            write_tar(
+                archive_path,
+                [
+                    ("target/debug/pqvcs-sign", b"#!/bin/sh\necho sign\n"),
+                    ("target/debug/ord", b"#!/bin/sh\necho ord\n"),
+                    ("target/debug/trailing-padding.bin", b"\x00" * (2 * 1024 * 1024)),
+                ],
+            )
+            ok_res = subprocess.run(
+                [BASH, "-euo", "pipefail", "-c", rendered_script],
+                env=base_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(ok_res.returncode, 0, ok_res.stdout + ok_res.stderr)
+            self.assertEqual((tmp / "pqvcs-sign").read_bytes(), b"#!/bin/sh\necho sign\n")
+            self.assertEqual((tmp / "ord").read_bytes(), b"#!/bin/sh\necho ord\n")
+            self.assertTrue(os.access(tmp / "pqvcs-sign", os.X_OK))
+            self.assertTrue(os.access(tmp / "ord", os.X_OK))
+
+            # 2. Decompression failure still fails the step.
+            corrupt_res = subprocess.run(
+                [BASH, "-euo", "pipefail", "-c", rendered_script],
+                env={**base_env, "FAKE_ZSTD_FAIL": "1"},
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(corrupt_res.returncode, 0)
+
+            # 3. Empty extracted binary fails the non-empty check.
+            write_tar(
+                archive_path,
+                [
+                    ("target/debug/pqvcs-sign", b""),
+                    ("target/debug/ord", b"#!/bin/sh\necho ord\n"),
+                ],
+            )
+            empty_res = subprocess.run(
+                [BASH, "-euo", "pipefail", "-c", rendered_script],
+                env=base_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(empty_res.returncode, 0)
+            self.assertIn("Expected non-empty extracted binary", empty_res.stderr)
+
+            # 4. Missing binary fails extraction.
+            write_tar(
+                archive_path,
+                [
+                    ("target/debug/pqvcs-sign", b"#!/bin/sh\necho sign\n"),
+                ],
+            )
+            missing_res = subprocess.run(
+                [BASH, "-euo", "pipefail", "-c", rendered_script],
+                env=base_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(missing_res.returncode, 0)
