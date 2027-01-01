@@ -565,8 +565,8 @@ fn git_remote_commands_dispatch_on_worker_pool_and_support_cancellation() {
     app.handle_key(key(KeyCode::Esc));
     assert!(app.modal.is_none());
 
-    // Ctrl+x cancellation feedback when a Git request is dispatched via unified remote slot
-    app.request_git_sync();
+    // Ctrl+x cancellation feedback when a read-only Git fetch is dispatched on RemoteSync
+    app.request_remote_fetch();
     app.handle_key(ctrl('x'));
     assert!(!app.has_in_flight_remote());
     assert!(
@@ -577,18 +577,15 @@ fn git_remote_commands_dispatch_on_worker_pool_and_support_cancellation() {
         app.banner
     );
 
-    // Esc cancellation also cancels GitColocate dispatched on CancelSlot::RemoteSync
+    // GitSync and GitColocate acquire the non-cancellable write lock and are NOT cancelled by Esc
     app.dispatch_git_colocate();
-    assert!(app.has_in_flight_remote());
+    assert!(app.has_active_write_mutation());
+    assert!(matches!(app.modal, Some(ActiveModal::Loading(_))));
     app.handle_key(key(KeyCode::Esc));
-    assert!(!app.has_in_flight_remote());
-    assert!(
-        app.banner
-            .as_ref()
-            .is_some_and(|b| b.message.contains("cancelled in-flight remote request")),
-        "expected cancellation banner, got: {:?}",
-        app.banner
-    );
+    assert!(app.has_active_write_mutation());
+    assert!(app.wait_for_idle(Duration::from_secs(10)));
+    assert!(!app.has_active_write_mutation());
+    assert!(app.modal.is_none());
 
     app.shutdown();
     let _ = fs::remove_dir_all(&base);
