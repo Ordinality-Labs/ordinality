@@ -13,6 +13,7 @@ from site_audit_links import (
     _extract_worker_manifest_keys,
     _resolve_existing_worker_bundle,
 )
+from site_audit_worker_hardening import WORKER_HARDENING_PROBE_JS
 
 
 def audit_build_and_worker(
@@ -732,36 +733,7 @@ const method405 = await check('/', 'POST');
 if (method405.status !== 405) errors.push(`POST /: expected 405, got ${method405.status}`);
 if (method405.cc !== NO_STORE) errors.push(`POST /: expected cache-control ${NO_STORE}, got ${method405.cc}`);
 checkSecurityHeaders(method405, 'POST /', false);
-
-for (const badOrigin of ["https://billing.ordinality.dev; script-src 'unsafe-inline'", 'http://billing.ordinality.dev', 'https://billing.ordinality.dev/path']) {
-  let threw = false;
-  try { workerMod.createHandler({}, cspHashes, {}, badOrigin); } catch { threw = true; }
-  if (!threw) errors.push(`createHandler must reject invalid billingOrigin ${JSON.stringify(badOrigin)}`);
-}
-const badAssetEnvs = [
-  ['missing env.ASSETS', {}, ['GET', 'HEAD']],
-  ['rejected fetch', { ASSETS: { fetch: async () => { throw new Error('boom'); } } }, ['GET']],
-  ['HTTP 503 asset', { ASSETS: { fetch: async () => new Response('down', { status: 503 }) } }, ['GET']],
-];
-for (const [label, badEnv, methods] of badAssetEnvs) {
-  for (const method of methods) {
-    for (const [path, isBilling, route] of [['/', false, '/'], ['/pricing/', true, '/pricing/'], ['/definitely-not-a-route', false, '']]) {
-      const res = await worker.fetch(new Request('https://ordinality.dev' + path, { method }), badEnv);
-      const body = await res.text();
-      if (res.status !== 503) errors.push(`${method} ${path} (${label}): expected 503, got ${res.status}`);
-      if (res.headers.get('content-type') !== 'text/plain; charset=utf-8') errors.push(`${method} ${path} (${label}): bad content-type`);
-      if (res.headers.get('cache-control') !== NO_STORE || res.headers.get('x-robots-tag') !== 'noindex') errors.push(`${method} ${path} (${label}): missing no-store/noindex`);
-      if (res.headers.get('etag') !== null || res.headers.get('content-length') !== null) errors.push(`${method} ${path} (${label}): must omit ETag and Content-Length`);
-      if (body !== (method === 'HEAD' ? '' : 'Service Unavailable')) errors.push(`${method} ${path} (${label}): unexpected body ${JSON.stringify(body)}`);
-      checkSecurityHeaders({
-        hsts: res.headers.get('strict-transport-security') || '', csp: res.headers.get('content-security-policy') || '',
-        permissionsPolicy: res.headers.get('permissions-policy') || '', xfo: res.headers.get('x-frame-options') || '',
-        xcto: res.headers.get('x-content-type-options') || '', rp: res.headers.get('referrer-policy') || ''
-      }, `${method} ${path} (${label})`, false, isBilling, route);
-    }
-  }
-}
-
+""" + WORKER_HARDENING_PROBE_JS + """
 if (decompressCount !== 0) {
   errors.push(`static assets runtime: expected 0 gzip decompressions total, got ${decompressCount}`);
 }

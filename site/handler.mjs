@@ -190,11 +190,11 @@ export function createHandler(manifest, cspHashes = {}, assetRedirects = {}, bil
       const found = pathname !== '/404.html' && hasRoute(pathname);
       if (!found) headers.set('X-Robots-Tag', 'noindex');
       if (!found) {
+        headers.set('Content-Security-Policy', fallbackCsp);
         if (!hasAssetsBinding(env) || !routes['/404.html']) {
           return assetUnavailableResponse(headers, head);
         }
         const [type, byteLength] = routes['/404.html'];
-        headers.set('Content-Security-Policy', fallbackCsp);
         headers.set('Content-Type', type);
         headers.set('Cache-Control', 'no-store');
         headers.set('Content-Length', String(byteLength));

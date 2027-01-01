@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
-import { createHandler, normalizeBillingOrigin } from './handler.mjs';
+import { createCspResolver, createHandler, normalizeBillingOrigin } from './handler.mjs';
 
 const EXPECTED_HSTS = 'max-age=31536000; includeSubDomains';
 const EXPECTED_PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
@@ -632,6 +632,11 @@ export async function runHandlerHardeningSmoke({ worker, origin, cspHashes, asse
       `normalizeBillingOrigin must reject ${JSON.stringify(badOrigin)}`
     );
     assert.throws(
+      () => createCspResolver(cspHashes, badOrigin),
+      Error,
+      `createCspResolver must reject invalid billingOrigin ${JSON.stringify(badOrigin)}`
+    );
+    assert.throws(
       () => createHandler({}, cspHashes, {}, badOrigin),
       Error,
       `createHandler must reject invalid billingOrigin ${JSON.stringify(badOrigin)}`
@@ -682,6 +687,8 @@ export async function runHandlerHardeningSmoke({ worker, origin, cspHashes, asse
     { path: '/pricing/', route: '/pricing/', workbench: false, billing: true },
     { path: '/workbench/', route: '/workbench/', workbench: true, billing: false },
     { path: '/no-such-route', route: '', workbench: false, billing: false },
+    { path: '/pricing/no-such-route', route: '', workbench: false, billing: false },
+    { path: '/workbench/no-such-route', route: '', workbench: false, billing: false },
     { path: '/404.html', route: '', workbench: false, billing: false },
   ];
 
