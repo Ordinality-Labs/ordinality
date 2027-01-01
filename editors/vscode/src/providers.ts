@@ -19,7 +19,7 @@ import {
   VerifyData,
 } from "./types";
 
-export { EvologTreeItem, EvologTreeProvider } from "./evologProvider";
+export { EvologTreeItem, EvologTreeProvider, type EvologDiffMode } from "./evologProvider";
 export {
   OP_SHOW_SCHEME,
   OpLogTreeItem,
