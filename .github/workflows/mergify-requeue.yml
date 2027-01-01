@@ -1,0 +1,108 @@
+name: Mergify Requeue Reconciler
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_run:
+    workflows:
+      - check
+      - Privacy Guard
+      - Gitleaks
+    types:
+      - completed
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Evaluate stranded clean PRs without posting requeues or status comments
+        required: false
+        type: boolean
+        default: true
+      max_requeues_per_run:
+        description: Maximum PRs to requeue in a single workflow run
+        required: false
+        type: string
+        default: "5"
+      max_attempts_per_sha:
+        description: Optional override for max requeue attempts per head SHA (blank uses 3 unproven / 2 other)
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mergify-requeue
+  cancel-in-progress: false
+
+jobs:
+  requeue-stranded-prs:
+    name: Reconcile stranded clean Mergify PRs
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      checks: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Check GitHub App credentials for Mergify requeue
+        id: app_credentials
+        shell: bash
+        env:
+          HAS_APP_ID: ${{ secrets.MERGIFY_REQUEUE_APP_ID != '' }}
+          HAS_APP_PRIVATE_KEY: ${{ secrets.MERGIFY_REQUEUE_APP_PRIVATE_KEY != '' }}
+        run: |
+          set -euo pipefail
+          if [[ "$HAS_APP_ID" == "true" && "$HAS_APP_PRIVATE_KEY" == "true" ]]; then
+            echo "has_app_credentials=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_app_credentials=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Mint GitHub App token for Mergify requeue
+        id: app_token
+        if: steps.app_credentials.outputs.has_app_credentials == 'true'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ secrets.MERGIFY_REQUEUE_APP_ID }}
+          private-key: ${{ secrets.MERGIFY_REQUEUE_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: Reconcile stranded clean PRs
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MERGIFY_REQUEUE_TOKEN: ${{ steps.app_token.outputs.token || secrets.MERGIFY_REQUEUE_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_MAX_REQUEUES_PER_RUN: ${{ inputs.max_requeues_per_run }}
+          INPUT_MAX_ATTEMPTS_PER_SHA: ${{ inputs.max_attempts_per_sha }}
+        run: |
+          set -euo pipefail
+          args=(
+            --repo "${GITHUB_REPOSITORY}"
+            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            --step-summary "${GITHUB_STEP_SUMMARY}"
+            --requeue-token-env MERGIFY_REQUEUE_TOKEN
+          )
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            if [ "${INPUT_DRY_RUN}" = "true" ]; then
+              args+=(--dry-run)
+            fi
+            if [ -n "${INPUT_MAX_REQUEUES_PER_RUN}" ]; then
+              args+=(--max-requeues-per-run "${INPUT_MAX_REQUEUES_PER_RUN}")
+            fi
+            if [ -n "${INPUT_MAX_ATTEMPTS_PER_SHA}" ]; then
+              args+=(--max-attempts-per-sha "${INPUT_MAX_ATTEMPTS_PER_SHA}")
+            fi
+          fi
+          python3 scripts/automation/mergify_requeue_reconciler.py "${args[@]}"
