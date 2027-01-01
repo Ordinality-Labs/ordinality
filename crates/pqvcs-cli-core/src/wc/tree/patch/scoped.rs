@@ -89,19 +89,31 @@ impl TreeCache<'_> {
         let scope_trie = ScopeNode::from_scopes(path_scope, folding);
         let root = self.load(root_id)?;
         let mut path_buf = Vec::new();
-        let mut key_buf = Vec::new();
-        self.flatten_entries_scoped_at(
-            &root,
-            &mut path_buf,
-            &mut key_buf,
-            0,
-            &scope_trie,
-            folding,
-            out,
-            opaque,
-            empty_dirs,
-            budget,
-        )?;
+        if scope_trie.in_scope {
+            let _ = self.flatten_entries_at(
+                root_id,
+                &root,
+                &mut path_buf,
+                out,
+                opaque,
+                empty_dirs,
+                budget,
+            )?;
+        } else {
+            let mut key_buf = Vec::new();
+            self.flatten_entries_scoped_at(
+                &root,
+                &mut path_buf,
+                &mut key_buf,
+                0,
+                &scope_trie,
+                folding,
+                out,
+                opaque,
+                empty_dirs,
+                budget,
+            )?;
+        }
         out.finish_unsorted();
         Ok(())
     }
