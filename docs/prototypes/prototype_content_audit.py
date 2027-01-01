@@ -32,6 +32,7 @@ try:
         audit_readme_anchors, collect_prototype_files, github_heading_slugs,
     )
     from docs.prototypes.prototype_json_envelope_audit import audit_json_envelopes
+    from docs.prototypes.prototype_warranted_audit import audit_warranted_proof_verify_commands as _audit_warranted_proof_verify
     from docs.prototypes.prototype_live_audit import (
         audit_live_prototype_execution, extract_tryit_installer_invocations,
         extract_tryit_quickstart_sequences,
@@ -46,6 +47,7 @@ except ModuleNotFoundError:
         audit_readme_anchors, collect_prototype_files, github_heading_slugs,
     )
     from prototype_json_envelope_audit import audit_json_envelopes  # type: ignore[import-not-found,no-redef]
+    from prototype_warranted_audit import audit_warranted_proof_verify_commands as _audit_warranted_proof_verify  # type: ignore[import-not-found,no-redef]
     from prototype_live_audit import (  # type: ignore[import-not-found,no-redef]
         audit_live_prototype_execution, extract_tryit_installer_invocations,
         extract_tryit_quickstart_sequences,
@@ -230,7 +232,6 @@ _WHITESPACE_RE = re.compile(r"\s+")
 _CMD_SUBCOMMAND_RE = re.compile(r"#\[command\([^)]*\bsubcommand\b")
 _CMD_HIDE_RE = re.compile(r"#\[command\([^)]*\bhide\s*=\s*true\b")
 _CMD_FLATTEN_RE = re.compile(r"#\[command\([^)]*\bflatten\b")
-_CMD_HIDE_RE = re.compile(r"#\[command\([^)]*\bhide\s*=\s*true\b")
 _CMD_NAME_RE = re.compile(r'#\[command\([^)]*\bname\s*=\s*"([^"]+)"')
 _CMD_ALIAS_RE = re.compile(r'#\[command\([^)]*\b(?:visible_)?alias\s*=\s*"([^"]+)"')
 _SUBCMD_TYPE_RE = re.compile(r"(?:Option\s*<\s*)?(?:Box\s*<\s*)?([A-Z][A-Za-z0-9_]*)")
@@ -931,12 +932,11 @@ def audit_cli_commands(
                 err = validate_ord_command(cmd, global_flags, commands, reject_hidden=is_interactive)
                 if err is not None:
                     errors.append({"file": rel, "line": line_no, "command": cmd, "error": err})
+    errors.extend(_audit_warranted_proof_verify(prototype_dir, collect_files=collect_prototype_files, scan_extensions=CLI_SCAN_EXTENSIONS, extract_commands=extract_ord_commands_from_text)["errors"])  # type: ignore[arg-type]
     builders_path, wire_path = prototype_dir / "ord-cli-builders.js", repo_root / "crates" / "pqvcs-wire-proofs" / "src" / "change_proof" / "mod.rs"
     parity_report = audit_wire_constant_parity(builders_path, wire_path) if builders_path.exists() and wire_path.exists() else None
     live_report = audit_live_prototype_execution(exec_ord_bin, prototype_dir=prototype_dir, repo_root=repo_root) if exec_ord_bin is not None else None
-    for extra in (parity_report, live_report):
-        if extra is not None:
-            errors.extend(extra["errors"])  # type: ignore[arg-type]
+    errors.extend(e for extra in (parity_report, live_report) if extra is not None for e in extra["errors"])  # type: ignore[misc]
     report: dict[str, object] = {"passed": len(errors) == 0, "checked_command_count": checked_count, "error_count": len(errors), "errors": errors}
     return {**report, **({"wire_constant_parity": parity_report} if parity_report is not None else {}), **({"live_execution": live_report} if live_report is not None else {})}
 

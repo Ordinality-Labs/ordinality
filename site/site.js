@@ -449,7 +449,7 @@ if (byId('workflow-sandbox')) {
             : 'Verdict:       pending — click "Verify change.ocp" to run offline check';
       const rows = [
         'Allowed scope: charts/** (ord proof warrant --run 8f2a --output allowed.acw)',
-        'Proof bundle:  change.ocp (ord proof create --warrant allowed.acw)',
+        'Proof bundle:  change.ocp (ord proof create --warrant allowed.acw --output change.ocp)',
         changedLine,
         sigLine,
         verdictLine
