@@ -130,6 +130,25 @@ impl clap::Args for DiffArgs {
         );
         cmd = cmd.arg(clap::Arg::new("find_copies").value_parser(clap::builder::RangedU64ValueParser::<u8>::new().range(0..=100)).short('c').long("find-copies").value_name("PERCENT").num_args(0..=1).default_missing_value("50").help("Detect copied files as well as renames (optional similarity percentage 0..=100, default 50)"));
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::string("tool").long("tool").value_name("TOOL").conflicts_with_all(["stat", "name_only", "name_status", "json", "word_diff"]).help("Launch an external 2-way diff tool (`vimdiff`, `meld`, `kdiff3`, `code`, `smerge`, `opendiff`, `custom`, or `env`)"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("exit_code")
+                .long("exit-code")
+                .conflicts_with_all(["tool"])
+                .help("Exit with status 1 if effective differences exist, 0 otherwise"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("check")
+                .long("check")
+                .conflicts_with_all([
+                    "tool",
+                    "stat",
+                    "name_only",
+                    "name_status",
+                    "word_diff",
+                    "side_by_side",
+                ])
+                .help("Check added lines for trailing whitespace, space-before-tab indentation, and conflict markers (exits with status 2 on findings)"),
+        );
         cmd = <DiffWhitespaceArgs as clap::Args>::augment_args(cmd);
         cmd = cmd.arg(
             pqvcs_cli_runtime::cli_args::paths("paths")
@@ -168,6 +187,8 @@ impl clap::FromArgMatches for DiffArgs {
             find_renames: pqvcs_cli_runtime::cli_args::take_opt(matches, "find_renames")?,
             find_copies: pqvcs_cli_runtime::cli_args::take_opt(matches, "find_copies")?,
             tool: pqvcs_cli_runtime::cli_args::take_opt(matches, "tool")?,
+            exit_code: pqvcs_cli_runtime::cli_args::take_flag(matches, "exit_code"),
+            check: pqvcs_cli_runtime::cli_args::take_flag(matches, "check"),
             whitespace: <DiffWhitespaceArgs as clap::FromArgMatches>::from_arg_matches_mut(
                 matches,
             )?,
