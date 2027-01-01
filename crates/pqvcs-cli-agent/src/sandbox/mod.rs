@@ -16,8 +16,9 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Child;
+use std::process::{Child, ExitStatus};
 
 use pqvcs_cli_core::prefs::{NetworkPolicy, SandboxMode};
 use pqvcs_kernel::crypto::SecretKey;
@@ -206,11 +207,21 @@ impl Drop for PlatformGuard {
     }
 }
 
+/// Underlying process handle for a supervised child.
+#[derive(Debug)]
+pub(crate) enum ChildHandle {
+    /// Standard library child process handle.
+    Std(Child),
+    /// Native Win32 process handle launched via `CreateProcessW` inside AppContainer.
+    #[cfg(windows)]
+    Windows(windows::WindowsChild),
+}
+
 /// Supervised child process paired with its sandbox backend and process-tree guard.
 #[derive(Debug)]
 pub(crate) struct SandboxedChild {
     /// The spawned child process handle.
-    pub(crate) child: Child,
+    child: ChildHandle,
     /// Backend that launched this child.
     #[allow(dead_code)]
     pub(crate) backend: SandboxBackend,
@@ -219,19 +230,60 @@ pub(crate) struct SandboxedChild {
 }
 
 impl SandboxedChild {
+    /// Wraps a [`Child`] with its sandbox backend and platform guard.
+    pub(crate) fn from_std(child: Child, backend: SandboxBackend, guard: PlatformGuard) -> Self {
+        Self {
+            child: ChildHandle::Std(child),
+            backend,
+            guard,
+        }
+    }
+
+    /// Wraps a Win32 [`windows::WindowsChild`] with its sandbox backend and platform guard.
+    #[cfg(windows)]
+    pub(crate) fn from_windows(
+        child: windows::WindowsChild,
+        backend: SandboxBackend,
+        guard: PlatformGuard,
+    ) -> Self {
+        Self {
+            child: ChildHandle::Windows(child),
+            backend,
+            guard,
+        }
+    }
+
     /// Wraps a plain [`Child`] with no extra sandbox guard.
     #[cfg(not(windows))]
     pub(crate) fn unconfined(child: Child) -> Self {
-        Self {
-            child,
-            backend: SandboxBackend::None,
-            guard: PlatformGuard::None,
-        }
+        Self::from_std(child, SandboxBackend::None, PlatformGuard::None)
     }
 
     /// Returns the OS process identifier of the spawned child.
     pub(crate) fn id(&self) -> u32 {
-        self.child.id()
+        match &self.child {
+            ChildHandle::Std(child) => child.id(),
+            #[cfg(windows)]
+            ChildHandle::Windows(child) => child.id(),
+        }
+    }
+
+    /// Non-blocking poll for child exit status.
+    pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        match &mut self.child {
+            ChildHandle::Std(child) => child.try_wait(),
+            #[cfg(windows)]
+            ChildHandle::Windows(child) => child.try_wait(),
+        }
+    }
+
+    /// Blocks until the child process exits and returns its exit status.
+    pub(crate) fn wait(&mut self) -> io::Result<ExitStatus> {
+        match &mut self.child {
+            ChildHandle::Std(child) => child.wait(),
+            #[cfg(windows)]
+            ChildHandle::Windows(child) => child.wait(),
+        }
     }
 
     /// Terminates the entire process tree (Unix process group or Windows Job
@@ -243,20 +295,36 @@ impl SandboxedChild {
                 guard.terminate_job();
             }
             let _ = force;
-            let _ = self.child.kill();
+            match &mut self.child {
+                ChildHandle::Std(child) => {
+                    let _ = child.kill();
+                }
+                ChildHandle::Windows(child) => {
+                    let _ = child.kill();
+                }
+            }
         }
         #[cfg(unix)]
         {
             let _ = &self.guard;
-            crate::signal::terminate_unix_process_group(self.child.id(), force);
+            let pid = self.id();
+            crate::signal::terminate_unix_process_group(pid, force);
             if force {
-                let _ = self.child.kill();
+                match &mut self.child {
+                    ChildHandle::Std(child) => {
+                        let _ = child.kill();
+                    }
+                }
             }
         }
         #[cfg(not(any(unix, windows)))]
         {
             let _ = (force, &self.guard);
-            let _ = self.child.kill();
+            match &mut self.child {
+                ChildHandle::Std(child) => {
+                    let _ = child.kill();
+                }
+            }
         }
     }
 }

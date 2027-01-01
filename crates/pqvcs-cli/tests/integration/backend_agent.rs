@@ -305,13 +305,13 @@ fn git_probe(work: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .args(args)
         .current_dir(work)
+        .stdin(pqvcs_cli_core::executable::null_stdin())
         .output()
         .unwrap();
     if out.status.success() {
-        String::from_utf8_lossy(&out.stdout).trim().to_owned()
-    } else {
-        format!("exit:{}", out.status.code().unwrap_or(-1))
+        return String::from_utf8_lossy(&out.stdout).trim().to_owned();
     }
+    format!("exit:{}", out.status.code().unwrap_or(-1))
 }
 
 /// The durable and Git publication state the out-of-scope attempt must leave untouched.
@@ -1575,9 +1575,8 @@ fn agent_launches_extensionless_shim_on_path() {
                 "@echo off\r\n\
                  if not defined {AGENT_RUN_VAR} exit /b 2\r\n\
                  if not defined {AGENT_KEY_VAR} exit /b 3\r\n\
-                 > \"{}\" echo %~1^|%~2\r\n\
+                 > \"..\\shim-args.txt\" echo %~1^|%~2\r\n\
                  > \"shim-output.txt\" echo from-shim\r\n",
-                args_file.display()
             ),
         )
         .unwrap();
