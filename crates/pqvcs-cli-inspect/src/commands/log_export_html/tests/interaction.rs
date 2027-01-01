@@ -121,6 +121,46 @@ fn html_supports_range_swap_summary_copy_patch_splitter_and_kind_conflict_pills(
 }
 
 #[test]
+fn html_isolates_range_path_and_lca_with_svg_export_parity() {
+    let html = render_html(&rich_nodes());
+
+    // Flat hex tokens for range path and LCA in light and dark themes.
+    for token in [
+        "--range-path: #0369a1;",
+        "--range-path-bg: #f0f9ff;",
+        "--range-lca: #6d28d9;",
+        "--range-lca-bg: #f5f3ff;",
+        "--range-path: #38bdf8;",
+        "--range-path-bg: #082f49;",
+        "--range-lca: #c4b5fd;",
+        "--range-lca-bg: #2e1065;",
+    ] {
+        assert!(html.contains(token), "missing range CSS token: {token}");
+    }
+
+    // Interactive CSS rules and standalone SVG export CSS parity.
+    assert!(html.contains(".dag-node.range-path .node-card { stroke: var(--range-path);"));
+    assert!(html.contains(".dag-node.range-lca .node-card { stroke: var(--range-lca);"));
+    assert!(html.contains(".dag-edge.range-path { stroke: var(--range-path);"));
+    assert!(html.contains("'.dag-node.range-path .node-card{stroke:' + tok('--range-path')"));
+    assert!(html.contains(".dag-node.range-lca .node-card{stroke:' + tok('--range-lca')"));
+    assert!(html.contains(".dag-edge.range-path{stroke:' + tok('--range-path')"));
+
+    // Deterministic range topology helper, range-mode selectNode branching, and LCA jump controls.
+    assert!(html.contains("function computeRangeTopology(idxA, idxB)"));
+    assert!(html.contains("((distA[x] + distB[x]) - (distA[y] + distB[y])) || (x - y)"));
+    assert!(html.contains("var rangeMode = compareIdx !== -1 && compareIdx !== idx"));
+    assert!(html.contains("allNodes[i].classList.toggle('range-path', isRPath);"));
+    assert!(html.contains("allNodes[i].classList.toggle('range-lca', isLca);"));
+    assert!(html.contains("allEdges[e].classList.toggle('range-path', isRangeEdge);"));
+    assert!(html.contains("Direct ancestry: "));
+    assert!(html.contains("Diverged branches ("));
+    assert!(html.contains("No common ancestor in exported graph"));
+    assert!(html.contains("className = 'parent-btn range-lca-btn'"));
+    assert!(html.contains("selectNode(lcaIdx, false); centerNode(lcaIdx);"));
+}
+
+#[test]
 fn html_syncs_state_with_url_hash_and_exposes_copy_link_button() {
     let nodes = rich_nodes();
     let html1 = render_html(&nodes);
