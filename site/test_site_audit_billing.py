@@ -83,6 +83,82 @@ class SiteAuditBillingTests(unittest.TestCase):
             self.assertIn("site/portal.html: missing unfrozen file format notice", joined)
             self.assertIn("site/portal.html: missing no-compliance disclaimer", joined)
 
+    def test_status_and_honesty_rejects_hardcoded_live_tier_card_claims(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site(tmp)
+            pricing = site_copy / "pricing.html"
+            pricing.write_text(
+                (
+                    "<section><p>Early developer preview. Draft formats are not frozen. "
+                    "No compliance or certification is claimed.</p>"
+                    "<div>Self-serve annual</div>"
+                    "<ul><li>Automated 30-day ML-DSA-87 signed trial license</li>"
+                    "<li>Instant Stripe Checkout &amp; self-serve seat expansion</li></ul>"
+                    "<a href='#pricing-configurator'>Configure Team plan</a></section>\n"
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_status_and_honesty(site_copy)
+            joined = "\n".join(errors)
+            self.assertIn("hardcoded live-only automated Pilot trial card claim", joined)
+            self.assertIn("hardcoded live-only Stripe Checkout tier card claim", joined)
+            self.assertIn("hardcoded live-only Team self-serve eyebrow", joined)
+            self.assertIn("hardcoded live-only Team checkout CTA", joined)
+
+            parity_errors = site_audit.audit_pricing_parity(site_copy)
+            parity_joined = "\n".join(parity_errors)
+            self.assertIn("{{pilot_trial_feature}}", parity_joined)
+            self.assertIn("{{team_card_eyebrow}}", parity_joined)
+            self.assertIn("{{team_checkout_feature}}", parity_joined)
+            self.assertIn("{{team_card_cta}}", parity_joined)
+            self.assertIn('id="team-estimator"', parity_joined)
+
+    def test_build_renders_mode_aware_pricing_tier_cards(self) -> None:
+        base_env = {k: v for k, v in os.environ.items() if not k.startswith("ORD_BILLING_")}
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            site_copy = self._copy_site(tmp)
+            shutil.copytree(
+                site_audit.REPO_ROOT / "docs" / "prototypes",
+                tmp_root / "docs" / "prototypes",
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+            )
+
+            preview_proc = subprocess.run(
+                ["node", str(site_copy / "build.mjs")],
+                cwd=str(tmp_root),
+                env=base_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(preview_proc.returncode, 0, f"preview build failed: {preview_proc.stderr}")
+            preview_html = (site_copy / "dist" / "public" / "pricing" / "index.html").read_text(encoding="utf-8")
+            self.assertIn('data-billing-mode="preview"', preview_html)
+            self.assertIn("Local evaluation bootstrap or email-requested ML-DSA-87 signed Pilot license", preview_html)
+            self.assertIn("Preview contact &middot; annual", preview_html)
+            self.assertIn("Estimate Team seats", preview_html)
+            self.assertNotIn("Instant Stripe Checkout", preview_html)
+            self.assertNotIn("Self-serve annual", preview_html)
+            self.assertNotIn("Configure Team plan", preview_html)
+            self.assertNotIn("Automated 30-day ML-DSA-87 signed trial license", preview_html)
+
+            live_proc = subprocess.run(
+                ["node", str(site_copy / "build.mjs")],
+                cwd=str(tmp_root),
+                env={**base_env, "ORD_BILLING_ENABLED": "1"},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(live_proc.returncode, 0, f"live build failed: {live_proc.stderr}")
+            live_html = (site_copy / "dist" / "public" / "pricing" / "index.html").read_text(encoding="utf-8")
+            self.assertIn('data-billing-mode="live"', live_html)
+            self.assertIn("Automated 30-day ML-DSA-87 signed trial license", live_html)
+            self.assertIn("Self-serve annual", live_html)
+            self.assertIn("Instant Stripe Checkout &amp; self-serve seat expansion", live_html)
+            self.assertIn("Configure Team plan", live_html)
+
     def test_build_validates_ord_billing_origin(self) -> None:
         base_env = {k: v for k, v in os.environ.items() if not k.startswith("ORD_BILLING_")}
         base_env["ORD_SKIP_WORKER_WRITE"] = "1"

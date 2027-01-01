@@ -401,12 +401,14 @@
   background: var(--surface-low);
   border-bottom: 1px solid var(--border);
   color: var(--ink-muted);
-  white-space: pre;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .udiff-line {
   display: flex;
-  white-space: pre;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .udiff-num {
@@ -426,6 +428,8 @@
 }
 
 .udiff-text {
+  flex: 1;
+  min-width: 0;
   padding-right: var(--space-3);
   color: var(--ink);
 }
@@ -587,10 +591,23 @@
   gap: var(--space-2);
 }
 
+/* ── Git Bridge Clone / Pull Preview Row ──────────────────────────────── */
+
+.bridge-clone-pull-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-1-5);
+  margin-top: var(--space-2);
+}
+
 /* Technique C32/C33: Co-located responsive reflow for lazy chunk loading */
 @media (max-width: 960px) {
   .bridge-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .bridge-clone-pull-row {
+    grid-template-columns: 1fr;
   }
 
   .card,
