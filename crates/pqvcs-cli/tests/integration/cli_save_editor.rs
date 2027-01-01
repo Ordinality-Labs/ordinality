@@ -1,6 +1,7 @@
 //! CLI integration tests for interactive `ord save` draft persistence and
 //! enriched editor templates.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 

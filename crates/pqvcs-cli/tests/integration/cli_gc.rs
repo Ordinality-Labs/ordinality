@@ -1,9 +1,9 @@
 //! Integration tests for `ord gc`, packfile compaction, and clean `ord status`
 //! `wc-state` skip behavior.
 
-use std::ffi::OsStr;
-use std::fs;
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::path::Path;
+use std::{ffi::OsStr, fs};
 
 use pqvcs_cli::commands::save::record_save_commit;
 use pqvcs_cli::keys::Signer;

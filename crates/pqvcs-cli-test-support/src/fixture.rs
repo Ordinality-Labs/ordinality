@@ -10,12 +10,12 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, OnceLock};
 
-use pqvcs_cli::commands::verify::verify_repo;
-use pqvcs_cli::keys::{delegation_path, device_signer, Signer, SignerProvider};
-use pqvcs_cli::ops::{record, OpIndex};
-use pqvcs_cli::repo::{LockMode, Repo};
-use pqvcs_cli::wc::scan;
-use pqvcs_cli::CliError;
+use pqvcs_cli_core::keys::{delegation_path, device_signer, Signer, SignerProvider};
+use pqvcs_cli_core::ops::{record, OpIndex};
+use pqvcs_cli_core::repo::{LockMode, Repo};
+use pqvcs_cli_core::CliError;
+use pqvcs_cli_engine::wc::scan;
+use pqvcs_cli_inspect::commands::verify::verify_repo;
 use pqvcs_kernel::chunk::{ChunkerParams, CHUNKER_ID};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyPair, Profile};
@@ -672,7 +672,7 @@ impl Hist {
     }
 
     /// `ord verify`'s result on the repository as it is now.
-    pub fn verify(&self) -> Result<pqvcs_cli::commands::verify::Summary, CliError> {
+    pub fn verify(&self) -> Result<pqvcs_cli_inspect::commands::verify::Summary, CliError> {
         match &self.repo {
             Some(repo) => verify_repo(repo),
             None => verify_at(&self.root),
@@ -681,7 +681,7 @@ impl Hist {
 }
 
 /// `ord verify`'s result for the repository at `root`, opened read-only.
-pub fn verify_at(root: &Path) -> Result<pqvcs_cli::commands::verify::Summary, CliError> {
+pub fn verify_at(root: &Path) -> Result<pqvcs_cli_inspect::commands::verify::Summary, CliError> {
     let repo = Repo::open(root, LockMode::Read).unwrap();
     verify_repo(&repo)
 }

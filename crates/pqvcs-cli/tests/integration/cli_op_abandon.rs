@@ -2,6 +2,7 @@
 //! `ord verify` over compacted logs, `ord gc` reachability + `--prune-ops-before`,
 //! colocated Git bridge preservation, and safety guards.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::path::Path;
 

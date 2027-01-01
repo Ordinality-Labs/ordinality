@@ -1,6 +1,7 @@
 //! Integration tests for the advisory loose-object counter used by
 //! post-save auto-pack checks and reconciled by `ord gc`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::path::Path;
 

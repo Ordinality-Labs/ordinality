@@ -1,5 +1,6 @@
 //! CLI integration tests for agent run metadata resilience and message validation.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli::ops::record;

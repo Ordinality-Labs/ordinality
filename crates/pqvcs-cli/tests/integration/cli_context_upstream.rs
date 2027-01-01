@@ -14,6 +14,7 @@ fn colocated_branch_list_and_context_use_in_process_upstreams_and_bridge_cache()
     use pqvcs_cli_test_support::{stderr, stdout};
 
     use super::cli_context::{JsonParser, JsonVal};
+    use crate::in_process_runner::OrdHarnessInProcessExt;
 
     let (ord, _bare) = colocated_with_untracked_bare_origin("context-branch-in-process-upstream");
     let work = ord.work();

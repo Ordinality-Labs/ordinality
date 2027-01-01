@@ -1,5 +1,6 @@
 //! Integration tests for `ord archive` (`.tar`, `.tar.gz`, and `.zip` source archives).
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use aws_lc_rs::digest::{digest, SHA256};

@@ -1,9 +1,9 @@
 //! Integration tests for zero-dependency ANSI styling, unique prefix
 //! highlighting, relative timestamps, and pager/BrokenPipe safety.
 
-use std::ffi::OsStr;
-use std::fs;
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::process::Stdio;
+use std::{ffi::OsStr, fs};
 
 use pqvcs_cli::term::strip_ansi;
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};

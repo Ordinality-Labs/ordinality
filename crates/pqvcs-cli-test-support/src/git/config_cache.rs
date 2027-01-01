@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use pqvcs_cli::git::config::{read_cache, write_cache, Cache, FileKey, GitConfig};
+use pqvcs_cli_git::git::config::{read_cache, write_cache, Cache, FileKey, GitConfig};
 
 use super::probe::{cached_probe_exe, is_probe_exe_path};
 use crate::OrdHarness;

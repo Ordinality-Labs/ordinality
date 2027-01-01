@@ -1,5 +1,6 @@
 //! Integration tests for `ord agent compare` and `ord agent promote`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::path::Path;
