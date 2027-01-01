@@ -2,10 +2,6 @@ use std::io;
 
 use super::*;
 
-#[cfg(windows)]
-#[path = "windows_metadata_reuse.rs"]
-mod windows_metadata_reuse;
-
 #[test]
 fn ignored_untracked_entries_skip_symlink_metadata_and_preserve_symlink_safety() {
     struct MetadataLogGuard;

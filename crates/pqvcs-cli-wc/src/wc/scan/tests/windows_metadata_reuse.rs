@@ -14,7 +14,10 @@ use crate::wc::scan::meta::{
 use crate::wc::scan::parallel::last_scan_bg_threads;
 use crate::wc::state::{mtime_ns, WcFingerprint};
 
-use super::super::*;
+use super::{
+    file_open_count, reset_file_open_count, root, scan_revision_with_store_and_rules_configured,
+    setup, snap, state, write, ExplicitView, Fixture, GitWcRules, RevisionScan, ScanTimestamp,
+};
 
 const SETTLED_MTIME_SECS: u64 = 1_700_000_000;
 const SETTLED_SCAN_MS: u64 = (SETTLED_MTIME_SECS + 60) * 1_000;
