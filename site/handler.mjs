@@ -65,8 +65,7 @@ async function fetchStaticAsset(env, requestUrl, assetPath) {
   return assetRes.body;
 }
 
-export function createHandler(manifest, cspHashes = {}, assetRedirects = {}, billingOrigin = '') {
-  const routes = manifest ?? {};
+export function createCspResolver(cspHashes = {}, billingOrigin = '') {
   const fallbackCsp = buildDefaultCsp(cspHashes);
   const normalizedBillingOrigin =
     typeof billingOrigin === 'string' ? billingOrigin.trim().replace(/\/+$/, '') : '';
@@ -82,15 +81,23 @@ export function createHandler(manifest, cspHashes = {}, assetRedirects = {}, bil
       buildDefaultCsp(cspHashes, "'self'", hash)
     ])
   );
+  return function resolveCsp(pathname) {
+    const path = String(pathname || '/').split('?', 1)[0];
+    if (path === '/workbench' || path.startsWith('/workbench/')) return WORKBENCH_CSP;
+    if (isBillingPath(path)) return billingCsp;
+    return routeCsps.get(path) ?? fallbackCsp;
+  };
+}
+
+export function createHandler(manifest, cspHashes = {}, assetRedirects = {}, billingOrigin = '') {
+  const routes = manifest ?? {};
+  const resolveCsp = createCspResolver(cspHashes, billingOrigin);
   const dataRedirects = assetRedirects ?? {};
   return {
     async fetch(request, env) {
       const { protocol, hostname, pathname, search } = new URL(request.url);
-      const isWorkbench = pathname === '/workbench' || pathname.startsWith('/workbench/');
-      const isBilling = isBillingPath(pathname);
-      const defaultCsp = routeCsps.get(pathname) ?? fallbackCsp;
       const headers = new Headers({
-        'Content-Security-Policy': isWorkbench ? WORKBENCH_CSP : isBilling ? billingCsp : defaultCsp,
+        'Content-Security-Policy': resolveCsp(pathname),
         'Permissions-Policy': PERMISSIONS_POLICY,
         'X-Frame-Options': X_FRAME_OPTIONS,
         'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS,

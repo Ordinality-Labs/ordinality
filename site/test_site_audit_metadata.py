@@ -476,7 +476,7 @@ class SiteAuditMetadataTests(unittest.TestCase):
     def test_rejects_missing_security_headers_in_handler(self) -> None:
         header_cases = [
             ("headers.set('Strict-Transport-Security', STRICT_TRANSPORT_SECURITY);", "strict-transport-security"),
-            ("'Content-Security-Policy': isWorkbench ? WORKBENCH_CSP : isBilling ? billingCsp : defaultCsp,", "content-security-policy"),
+            ("'Content-Security-Policy': resolveCsp(pathname),", "content-security-policy"),
             ("'Permissions-Policy': PERMISSIONS_POLICY,", "permissions-policy"),
             ("'X-Frame-Options': X_FRAME_OPTIONS,", "x-frame-options"),
             ("'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS,", "x-content-type-options"),
