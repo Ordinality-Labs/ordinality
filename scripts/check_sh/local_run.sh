@@ -3,7 +3,6 @@
 local_static_tmp_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 local_static_tmp="$(mktemp -d "${local_static_tmp_base%/}/ord-local-static-XXXXXX")"
 local_static_pid=""
-local_metadata_pid=""
 e5_evidence_tmp=""
 local_tmp=""
 bg_pool_pids=()
@@ -12,10 +11,6 @@ cleanup_local_run() {
     if [[ -n "${local_static_pid:-}" ]]; then
         kill_pid_tree "$local_static_pid"
         local_static_pid=""
-    fi
-    if [[ -n "${local_metadata_pid:-}" ]]; then
-        kill_pid_tree "$local_metadata_pid"
-        local_metadata_pid=""
     fi
     if [[ -n "${local_tmp:-}" ]]; then
         rm -rf "$local_tmp"
@@ -37,16 +32,13 @@ firewall_bin="${target_dir%/}/debug/pqvcs-build-firewall"
 local_static_metadata_json="$local_static_tmp/cargo-metadata.json"; local_static_fmt_receipt="$local_static_tmp/fmt-parity.json"; local_static_wildcard_receipt="$local_static_tmp/wildcard-reexports.json"; local_static_python_imports_receipt="$local_static_tmp/python-imports.json"
 mkdir -p "$local_static_tmp/pre"
 local_metadata_prefix="$local_static_tmp/pre/metadata"
-run_bg_step "$local_metadata_prefix" generate_static_cargo_metadata "$local_static_metadata_json" &
-local_metadata_pid=$!
-step "cargo build (pqvcs-build-firewall)" cargo build --locked -q -p pqvcs-build-firewall
-wait "$local_metadata_pid" || true
-local_metadata_pid=""
+run_bg_step "$local_metadata_prefix" generate_static_cargo_metadata "$local_static_metadata_json"
 local_metadata_rc=0
 flush_bg_step "cargo metadata (shared static graph)" "$local_metadata_prefix" || local_metadata_rc=$?
 if [[ "$local_metadata_rc" -ne 0 ]]; then
     exit "$local_metadata_rc"
 fi
+step "cargo build (pqvcs-build-firewall)" cargo build --locked -q -p pqvcs-build-firewall
 
 local_static_jobs="$(bg_job_limit)"
 (
@@ -66,6 +58,7 @@ local_static_jobs="$(bg_job_limit)"
     fi
     bg_pool_launch "$local_static_jobs" "$local_static_tmp/cli_mldsa_cfg" "$python" scripts/check-cli-mldsa-cfg.py
     bg_pool_launch "$local_static_jobs" "$local_static_tmp/archive_bin_allowlist" "$python" scripts/check-archive-bin-allowlist.py
+    bg_pool_launch "$local_static_jobs" "$local_static_tmp/test_target_hygiene" "$python" scripts/check-test-target-hygiene.py
     if [[ -z "$compile_only" ]]; then
         bg_pool_launch "$local_static_jobs" "$local_static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py; bg_pool_launch "$local_static_jobs" "$local_static_tmp/third_party_notice" "$python" scripts/update-third-party-notice.py --check
     fi
@@ -103,6 +96,7 @@ flush_bg_step "wildcard re-export check" "$local_static_tmp/wildcard_reexports" 
 flush_bg_step "python import hygiene check" "$local_static_tmp/python_imports" || local_static_bg_rc=$?
 flush_bg_step "CLI mldsa-context cfg guard" "$local_static_tmp/cli_mldsa_cfg" || local_static_bg_rc=$?
 flush_bg_step "archive binary allowlist" "$local_static_tmp/archive_bin_allowlist" || local_static_bg_rc=$?
+flush_bg_step "test-target hygiene guard" "$local_static_tmp/test_target_hygiene" || local_static_bg_rc=$?
 flush_bg_step "locked dependency qualification and build firewall" "$local_static_tmp/firewall" || local_static_bg_rc=$?; flush_bg_step "workspace feature parity" "$local_static_tmp/feature_parity" || local_static_bg_rc=$?
 if [[ -z "$compile_only" ]]; then
     flush_bg_step "third-party NOTICE freshness" "$local_static_tmp/third_party_notice" || local_static_bg_rc=$?; flush_bg_step "cargo deny check" "$local_static_tmp/deny" || local_static_bg_rc=$?
@@ -199,8 +193,10 @@ bg_pool_launch "$local_tail_jobs" "$local_tmp/automation_tests" "$python" script
 bg_pool_launch "$local_tail_jobs" "$local_tmp/m9_corpus" "$python" -m unittest discover -s docs/m9 -p 'test_*.py'
 bg_pool_launch "$local_tail_jobs" "$local_tmp/prototype_audit" "$python" docs/prototypes/prototype_audit.py --json
 bg_pool_launch "$local_tail_jobs" "$local_tmp/prototype_audit_tests" "$python" -m unittest docs/prototypes/test_prototype_audit.py
+bg_pool_launch "$local_tail_jobs" "$local_tmp/prototype_css_audit_tests" "$python" -m unittest docs/prototypes/test_prototype_css_audit.py
+bg_pool_launch "$local_tail_jobs" "$local_tmp/cli_contract_audit" "$python" scripts/cli_contract_audit.py
 bg_pool_launch "$local_tail_jobs" "$local_tmp/check_fmt_tests" env ORD_CARGO_METADATA_PATH="$local_static_metadata_json" ORD_FMT_PARITY_RECEIPT="$local_static_fmt_receipt" "$python" -m unittest scripts/test_check_fmt.py
-bg_pool_launch "$local_tail_jobs" "$local_tmp/static_guard_tests" env ORD_PYTHON_IMPORTS_RECEIPT="$local_static_python_imports_receipt" ORD_WILDCARD_REEXPORTS_RECEIPT="$local_static_wildcard_receipt" "$python" -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py scripts/test_check_feature_parity.py
+bg_pool_launch "$local_tail_jobs" "$local_tmp/static_guard_tests" env ORD_PYTHON_IMPORTS_RECEIPT="$local_static_python_imports_receipt" ORD_WILDCARD_REEXPORTS_RECEIPT="$local_static_wildcard_receipt" "$python" -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py scripts/test_check_feature_parity.py scripts/test_check_test_target_hygiene.py
 bg_pool_launch "$local_tail_jobs" "$local_tmp/artifact_schemas" "$python" -m unittest scripts/test_artifact_schemas.py scripts/test_artifact_schemas_batch.py
 bg_pool_launch "$local_tail_jobs" "$local_tmp/experiment2" bash scripts/experiment-2/selftest.sh
 bg_pool_launch "$local_tail_jobs" "$local_tmp/conformance_m8_binary" run_m8_binary_conformance_suite
@@ -230,8 +226,10 @@ flush_bg_step "artifact JSON Schema validation" "$local_tmp/artifact_schemas" ||
 flush_bg_step "parallel rustfmt helper unit tests" "$local_tmp/check_fmt_tests" || local_tail_rc=$?
 flush_bg_step "static guardrail unit tests" "$local_tmp/static_guard_tests" || local_tail_rc=$?
 flush_bg_step "documentation honesty check" "$local_tmp/doc_honesty" || local_tail_rc=$?
+flush_bg_step "CLI contract audit" "$local_tmp/cli_contract_audit" || local_tail_rc=$?
 flush_bg_step "prototype suite audit" "$local_tmp/prototype_audit" || local_tail_rc=$?
 flush_bg_step "prototype audit unit tests" "$local_tmp/prototype_audit_tests" || local_tail_rc=$?
+flush_bg_step "prototype CSS audit unit tests" "$local_tmp/prototype_css_audit_tests" || local_tail_rc=$?
 if [[ "${ORD_PROTOTYPE_BROWSER:-0}" == "1" ]]; then flush_bg_step "prototype browser suites" "$local_tmp/prototype_browser" || local_tail_rc=$?; fi
 flush_bg_step "experiment-2 harness self-test" "$local_tmp/experiment2" || local_tail_rc=$?
 

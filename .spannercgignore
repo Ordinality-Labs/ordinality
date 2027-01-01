@@ -129,10 +129,13 @@ scripts/*-smoke.sh
 scripts/site_try_smoke.py
 site/smoke.mjs
 site/sandbox_smoke.mjs
+site/sandbox_smoke_billing.mjs
 site/sandbox_smoke_workflow.mjs
 site/try_sandbox_smoke.mjs
 site/live_parity.mjs
+site/smoke_jsonld.mjs
 site/smoke_redirects.mjs
+site/smoke_llms.mjs
 site/minify_smoke.mjs
 site/run_tests.py
 **/*.test.ts
@@ -152,7 +155,6 @@ site/**/*.pdf
 site/**/*.woff
 site/**/*.woff2
 site/ordinality-icon.svg
-site/cli-fixtures.json
 site/try-fixtures.generated.json
 site/workflow-proof-fixtures.generated.json
 
@@ -160,6 +162,7 @@ site/workflow-proof-fixtures.generated.json
 NOTICE
 site/site_audit*.py
 site/live_audit.py
+site/generate_social_cards.py
 scripts/automation/site_audit.py
 crates/pqvcs-cli-inspect/src/commands/log_export_html/assets.rs
 crates/pqvcs-cli-rehearse/src/rehearse/html_export/script_core.rs

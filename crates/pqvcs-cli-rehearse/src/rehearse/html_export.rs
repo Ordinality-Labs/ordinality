@@ -13,6 +13,8 @@ use super::pairs_types::{Completion, PairClass, Rehearsal};
 
 mod payload;
 mod script_core;
+mod script_details;
+mod script_hash;
 mod script_views;
 mod styles;
 #[cfg(test)]
@@ -20,6 +22,8 @@ mod tests;
 
 use payload::{build_json_payload, is_plan_stage};
 use script_core::JS_CORE;
+use script_details::JS_DETAILS;
+use script_hash::JS_HASH;
 use script_views::JS_VIEWS;
 use styles::CSS;
 
@@ -110,7 +114,9 @@ pub(crate) fn render_html(result: &Rehearsal) -> String {
 
     let mut out = String::with_capacity(
         CSS.len()
+            .saturating_add(JS_HASH.len())
             .saturating_add(JS_CORE.len())
+            .saturating_add(JS_DETAILS.len())
             .saturating_add(JS_VIEWS.len())
             .saturating_add(json_payload.len())
             .saturating_add(4096),
@@ -183,6 +189,7 @@ pub(crate) fn render_html(result: &Rehearsal) -> String {
     out.push_str("    </div>\n");
     let export_svg_disabled = if cand_count == 0 { " disabled" } else { "" };
     out.push_str("    <button id=\"shortcuts-toggle\" type=\"button\" class=\"ctrl-btn\" title=\"Toggle single-key shortcuts\" aria-pressed=\"true\" aria-label=\"Keys: single-key shortcuts on\">Keys</button>\n");
+    out.push_str("    <button id=\"copy-link-btn\" type=\"button\" class=\"ctrl-btn\" title=\"Copy shareable link to current view\" aria-label=\"Copy link to current view\">Link</button>\n");
     let _ = writeln!(
         out,
         "    <button id=\"export-svg\" type=\"button\" class=\"ctrl-btn\" title=\"Download standalone SVG\" aria-label=\"Download standalone SVG\"{export_svg_disabled}>SVG</button>"
@@ -257,7 +264,12 @@ pub(crate) fn render_html(result: &Rehearsal) -> String {
     out.push_str("    </div>\n");
     out.push_str("  </section>\n");
 
-    // Persistent 340px right detail sidebar
+    // Resizable vertical splitter between canvas and detail sidebar
+    out.push_str(
+        "  <div id=\"sidebar-splitter\" class=\"splitter\" role=\"separator\" aria-orientation=\"vertical\" aria-label=\"Resize details sidebar\" aria-controls=\"detail-panel\" aria-valuemin=\"280\" aria-valuemax=\"640\" aria-valuenow=\"340\" tabindex=\"0\"></div>\n",
+    );
+
+    // Persistent resizable right detail sidebar
     out.push_str(
         "  <aside id=\"detail-panel\" class=\"sidebar\" aria-label=\"Selection details\">\n",
     );
@@ -282,7 +294,11 @@ pub(crate) fn render_html(result: &Rehearsal) -> String {
     out.push_str("<script type=\"application/json\" id=\"ord-rehearsal-data\">");
     out.push_str(&json_payload);
     out.push_str("</script>\n<script>");
+    out.push_str(JS_HASH);
+    out.push('\n');
     out.push_str(JS_CORE);
+    out.push('\n');
+    out.push_str(JS_DETAILS);
     out.push('\n');
     out.push_str(JS_VIEWS);
     out.push_str("</script>\n</body>\n</html>\n");

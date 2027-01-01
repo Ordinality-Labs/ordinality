@@ -304,6 +304,141 @@ def run_verification(screenshots_dir: Path | None) -> None:
             )
             assert not unfocusable, f"Unfocusable scrollable regions in Git Bridge: {unfocusable}"
 
+            # 8. Responsive grid breakpoints and single-line Revisions Table action buttons
+            responsive_cases = (
+                (320, 568, False, 1, None),
+                (375, 812, False, 1, "git-bridge-375x812.png"),
+                (1024, 768, False, 2, "git-bridge-1024x768.png"),
+                (1280, 800, False, 3, None),
+                (1280, 800, True, 2, "git-bridge-1280x800-doctor-open.png"),
+            )
+            for width, height, open_doctor, expected_tracks, screenshot_name in responsive_cases:
+                rpage = browser.new_page(viewport={"width": width, "height": height})
+                rpage.on(
+                    "console",
+                    lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+                )
+                rpage.on("pageerror", lambda err: page_errors.append(str(err)))
+                rpage.goto(f"http://127.0.0.1:{port}/index.html#git-bridge", wait_until="load")
+                if open_doctor:
+                    rpage.locator("#toggle-doctor-btn").click()
+                    rpage.wait_for_function(
+                        "() => document.documentElement.classList.contains('doctor-drawer-open')"
+                    )
+                rpage.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+
+                case_label = f"{width}x{height}" + (" (doctor open)" if open_doctor else " (doctor closed)")
+                layout = rpage.evaluate(
+                    """() => {
+                        const doc = document.documentElement;
+                        const grid = document.querySelector('#view-git-bridge .bridge-grid');
+                        const cols = grid ? window.getComputedStyle(grid).gridTemplateColumns.trim() : '';
+                        const trackCount = cols && cols !== 'none' ? cols.split(/\\s+/).length : 0;
+                        const gridRect = grid ? grid.getBoundingClientRect() : null;
+                        const children = grid ? Array.from(grid.children) : [];
+                        const firstRect = children[0] ? children[0].getBoundingClientRect() : null;
+                        const thirdRect = children[2] ? children[2].getBoundingClientRect() : null;
+                        const buttons = Array.from(
+                            document.querySelectorAll('#view-git-bridge .data-table .table-actions .btn-sm')
+                        ).map((btn) => {
+                            const r = btn.getBoundingClientRect();
+                            const cs = window.getComputedStyle(btn);
+                            return {
+                                text: (btn.textContent || '').trim(),
+                                width: Math.round(r.width * 10) / 10,
+                                height: Math.round(r.height * 10) / 10,
+                                clientWidth: btn.clientWidth,
+                                scrollWidth: btn.scrollWidth,
+                                whiteSpace: cs.whiteSpace,
+                            };
+                        });
+                        const headers = Array.from(
+                            document.querySelectorAll('#view-git-bridge .data-table thead th')
+                        ).map((th) => {
+                            const r = th.getBoundingClientRect();
+                            return {
+                                text: (th.textContent || '').trim(),
+                                height: Math.round(r.height * 10) / 10,
+                                whiteSpace: window.getComputedStyle(th).whiteSpace,
+                            };
+                        });
+                        const badges = Array.from(
+                            document.querySelectorAll('#view-git-bridge .data-table .badge')
+                        ).map((badge) => {
+                            const r = badge.getBoundingClientRect();
+                            return {
+                                text: (badge.textContent || '').trim(),
+                                height: Math.round(r.height * 10) / 10,
+                                whiteSpace: window.getComputedStyle(badge).whiteSpace,
+                            };
+                        });
+                        const focusableSel = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+                        const unfocusableScroll = [];
+                        for (const el of document.querySelectorAll('#view-git-bridge *')) {
+                            const style = window.getComputedStyle(el);
+                            const ox = style.overflowX === 'auto' || style.overflowX === 'scroll';
+                            const oy = style.overflowY === 'auto' || style.overflowY === 'scroll';
+                            if (!ox && !oy) continue;
+                            const rect = el.getBoundingClientRect();
+                            if (rect.width === 0 || rect.height === 0) continue;
+                            const scrollsX = ox && el.scrollWidth > el.clientWidth + 1;
+                            const scrollsY = oy && el.scrollHeight > el.clientHeight + 1;
+                            if (!scrollsX && !scrollsY) continue;
+                            if (!el.matches(focusableSel) && !el.querySelector(focusableSel)) {
+                                unfocusableScroll.push({ tag: el.tagName, id: el.id || null, className: el.className || null });
+                            }
+                        }
+                        return {
+                            scrollWidth: doc.scrollWidth,
+                            clientWidth: doc.clientWidth,
+                            trackCount,
+                            cols,
+                            gridWidth: gridRect ? Math.round(gridRect.width) : 0,
+                            firstTop: firstRect ? Math.round(firstRect.top) : 0,
+                            thirdTop: thirdRect ? Math.round(thirdRect.top) : 0,
+                            thirdWidth: thirdRect ? Math.round(thirdRect.width) : 0,
+                            buttons,
+                            headers,
+                            badges,
+                            unfocusableScroll,
+                        };
+                    }"""
+                )
+                assert layout["scrollWidth"] <= layout["clientWidth"], (
+                    f"{case_label}: outer horizontal overflow ({layout['scrollWidth']} > {layout['clientWidth']})"
+                )
+                assert layout["trackCount"] == expected_tracks, (
+                    f"{case_label}: expected {expected_tracks} .bridge-grid tracks, got {layout['trackCount']} ({layout['cols']!r})"
+                )
+                if expected_tracks == 2:
+                    assert layout["thirdTop"] > layout["firstTop"], (
+                        f"{case_label}: expected Ref & Tree Inspector below top row, got {layout}"
+                    )
+                    assert abs(layout["thirdWidth"] - layout["gridWidth"]) <= 2, (
+                        f"{case_label}: expected Ref & Tree Inspector to span full grid width, got {layout}"
+                    )
+                assert len(layout["buttons"]) >= 4, (
+                    f"{case_label}: expected Revisions Table action buttons, got {layout['buttons']}"
+                )
+                for btn in layout["buttons"]:
+                    assert btn["whiteSpace"] == "nowrap", f"{case_label}: button missing nowrap: {btn}"
+                    assert btn["height"] <= 36, f"{case_label}: button wrapped vertically: {btn}"
+                    assert btn["width"] > btn["height"], f"{case_label}: button collapsed horizontally: {btn}"
+                    assert btn["scrollWidth"] <= btn["clientWidth"] + 1, f"{case_label}: button text clipped: {btn}"
+                for th in layout["headers"]:
+                    assert th["whiteSpace"] == "nowrap", f"{case_label}: table header missing nowrap: {th}"
+                for badge in layout["badges"]:
+                    assert badge["whiteSpace"] == "nowrap", f"{case_label}: status badge missing nowrap: {badge}"
+                    assert badge["height"] <= 36, f"{case_label}: status badge wrapped vertically: {badge}"
+                assert not layout["unfocusableScroll"], (
+                    f"{case_label}: unfocusable scrollable regions: {layout['unfocusableScroll']}"
+                )
+
+                if screenshots_dir is not None and screenshot_name is not None:
+                    screenshots_dir.mkdir(parents=True, exist_ok=True)
+                    rpage.screenshot(path=str(screenshots_dir / screenshot_name), full_page=True)
+                rpage.close()
+
             assert not console_errors, f"Console errors: {console_errors}"
             assert not page_errors, f"Page errors: {page_errors}"
             browser.close()

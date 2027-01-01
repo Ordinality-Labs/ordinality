@@ -81,6 +81,7 @@ try:
     )
     from docs.prototypes.prototype_dag_viewer_audit import audit_html_dag_viewer, audit_html_rehearse_viewer
     from docs.prototypes.prototype_control_states_audit import CONTROL_STATE_CONTRAST_PAIRS, audit_control_states
+    from docs.prototypes.prototype_inline_style_audit import INLINE_STYLE_PATTERNS, audit_inline_styles
     from docs.prototypes.prototype_site_audit import (
         SITE_EXTERNAL_CDN_PATTERNS as EXTERNAL_CDN_PATTERNS, audit_prototype_cli_contract, audit_site_assets, run_site_only_audit,
     )
@@ -104,6 +105,7 @@ except ModuleNotFoundError:
     )
     from prototype_dag_viewer_audit import audit_html_dag_viewer, audit_html_rehearse_viewer  # type: ignore[import-not-found,no-redef]
     from prototype_control_states_audit import CONTROL_STATE_CONTRAST_PAIRS, audit_control_states  # type: ignore[import-not-found,no-redef]
+    from prototype_inline_style_audit import INLINE_STYLE_PATTERNS, audit_inline_styles  # type: ignore[import-not-found,no-redef]
     from prototype_site_audit import (  # type: ignore[import-not-found,no-redef]
         SITE_EXTERNAL_CDN_PATTERNS as EXTERNAL_CDN_PATTERNS, audit_prototype_cli_contract, audit_site_assets, run_site_only_audit,
     )
@@ -836,8 +838,8 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
     home_report = audit_home_workbench(PROTOTYPE_DIR)
     contrast_report = audit_token_contrast(PROTOTYPE_DIR / "tokens.css")
     crypto_report = audit_forbidden_crypto(PROTOTYPE_DIR, FIREWALL_RS)
-    cli_report = audit_cli_commands(PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS, exec_ord_bin=exec_ord_bin)
     cli_contract_report = audit_prototype_cli_contract(PROTOTYPE_DIR)
+    cli_report = audit_cli_commands(PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS, exec_ord_bin=exec_ord_bin, cli_contract_report=cli_contract_report)
     cli_family_report = audit_cli_family_prototype_coverage(PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS)
     json_envelope_report = audit_json_envelopes(PROTOTYPE_DIR)
     readme_anchor_report = audit_readme_anchors(PROTOTYPE_DIR, README_MD)
@@ -846,11 +848,12 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
     site_report = audit_site_assets(external_cdn_patterns=EXTERNAL_CDN_PATTERNS)
     token_report = audit_design_tokens(PROTOTYPE_DIR, PROTOTYPE_DIR.parent.parent / "site" / "site.css")
     control_states_report = audit_control_states(PROTOTYPE_DIR)
+    inline_styles_report = audit_inline_styles(PROTOTYPE_DIR)
     honesty_hits.extend(audit_distribution_honesty(PROTOTYPE_DIR))
 
     reports = (
         home_report, contrast_report, crypto_report, cli_report, cli_contract_report, cli_family_report,
-        json_envelope_report, readme_anchor_report, walkthrough_report, dag_viewer_report, rehearse_viewer_report, site_report, token_report, control_states_report,
+        json_envelope_report, readme_anchor_report, walkthrough_report, dag_viewer_report, rehearse_viewer_report, site_report, token_report, control_states_report, inline_styles_report,
     )
     passed = not (legacy_hits or honesty_hits or clutter_hits or missing_views or a11y_errors) and all(bool(r["passed"]) for r in reports)
 
@@ -862,7 +865,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
         },
         "home_workbench": home_report, "token_contrast": contrast_report, "forbidden_crypto": crypto_report, "cli_commands": cli_report, "cli_contract": cli_contract_report,
         "cli_family_prototype_coverage": cli_family_report, "json_envelopes": json_envelope_report, "readme_anchors": readme_anchor_report,
-        "walkthrough": walkthrough_report, "html_dag_viewer": dag_viewer_report, "html_rehearse_viewer": rehearse_viewer_report, "site_audit": site_report, "design_tokens": token_report, "control_states": control_states_report,
+        "walkthrough": walkthrough_report, "html_dag_viewer": dag_viewer_report, "html_rehearse_viewer": rehearse_viewer_report, "site_audit": site_report, "design_tokens": token_report, "control_states": control_states_report, "inline_styles": inline_styles_report,
         "legacy_naming_count": len(legacy_hits), "legacy_naming_hits": legacy_hits,
         "honesty_violation_count": len(honesty_hits), "honesty_violations": honesty_hits,
         "decorative_clutter_count": len(clutter_hits), "decorative_clutter_hits": clutter_hits,
@@ -879,6 +882,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
         "site_error_count": site_report["error_count"], "site_errors": site_report["errors"],
         "design_token_error_count": token_report["error_count"], "design_token_errors": token_report["errors"],
         "control_states_error_count": control_states_report["error_count"], "control_states_errors": control_states_report["errors"],
+        "inline_style_error_count": inline_styles_report["error_count"], "inline_style_errors": inline_styles_report["errors"],
     }
 
 
@@ -897,21 +901,14 @@ def main(argv: list[str] | None = None) -> int:
             PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS, exec_ord_bin=args.exec_ord_bin, emit_json=args.json)
 
     if args.site_only:
-        return run_site_only_audit(
-            emit_json=args.json,
-            external_cdn_patterns=EXTERNAL_CDN_PATTERNS,
-            audit_fn=audit_site_assets,
-        )
+        return run_site_only_audit(emit_json=args.json, external_cdn_patterns=EXTERNAL_CDN_PATTERNS, audit_fn=audit_site_assets)
 
     if args.readme_anchors_only:
         report = audit_readme_anchors(PROTOTYPE_DIR, README_MD)
         if args.json:
             print(json.dumps(report, indent=2))
             return 0 if report["passed"] else 1
-        print(
-            f"README ANCHORS: checked={report['checked_anchor_count']}, "
-            f"errors={report['error_count']}"
-        )
+        print(f"README ANCHORS: checked={report['checked_anchor_count']}, errors={report['error_count']}")
         for err in report["errors"]:
             print(f"  FAIL: {err['file']}:{err['line']}: {err['error']}", file=sys.stderr)
         assert report["passed"], f"Prototype README anchor audit failed: {json.dumps(report)}"
@@ -952,7 +949,7 @@ def main(argv: list[str] | None = None) -> int:
             f"contrast={report['contrast_error_count']}, crypto={report['crypto_violation_count']}, "
             f"cli={report['cli_error_count']}, json_env={report['json_envelope_error_count']}, anchors={report['readme_anchor_error_count']}, "
             f"staging={report['staging_violation_count']}, walkthrough={report['walkthrough_error_count']}, site={report['site_error_count']}, "
-            f"tokens={report['design_token_error_count']}, control_states={report['control_states_error_count']}"
+            f"tokens={report['design_token_error_count']}, control_states={report['control_states_error_count']}, inline_styles={report['inline_style_error_count']}"
         )
         assert report["passed"], f"Core workflow prototype suite audit failed: {json.dumps(report)}"
 

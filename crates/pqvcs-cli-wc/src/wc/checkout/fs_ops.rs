@@ -227,6 +227,8 @@ impl<'a> Ctx<'a> {
         with_content: bool,
         allow_settled: bool,
     ) -> Result<Disk, CliError> {
+        #[cfg(any(unix, windows))]
+        self.prepass_files.remove(path);
         #[cfg(not(unix))]
         {
             self.inspect_via_path_with_store(store, path, with_content, allow_settled)
@@ -321,13 +323,7 @@ impl<'a> Ctx<'a> {
                             content,
                             exec,
                         };
-                        if matches!(
-                            disk,
-                            Disk::File {
-                                content: Some(_),
-                                ..
-                            }
-                        ) {
+                        if disk.content().is_some() {
                             let observed_ns = self.observed_ns;
                             self.prepass_files.insert(
                                 path.to_vec(),

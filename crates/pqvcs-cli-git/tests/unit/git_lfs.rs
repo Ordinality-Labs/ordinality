@@ -61,7 +61,11 @@ fn default_git_config() -> GitConfig {
         partial_clone_filter: None,
         branch_remotes: BTreeMap::new(),
         branch_merges: BTreeMap::new(),
+        local_tracking_branches: std::collections::BTreeSet::new(),
         remote_fetches: BTreeMap::new(),
+        remote_urls: BTreeMap::new(),
+        remote_push_urls: BTreeMap::new(),
+        has_url_rewrites: false,
     }
 }
 

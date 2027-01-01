@@ -10,7 +10,7 @@ use crate::command_palette::{CommandPaletteModal, PaletteEntry, PaletteTarget};
 use crate::custom_commands::{
     expand_argv, split_command_template, CommandContext, CommandOutputMode,
 };
-use crate::keymap::KeyBinding;
+use crate::keymap::{Action, KeyBinding};
 use crate::modal::{ActiveModal, OutputModal, PromptAction, TextPromptModal};
 use crate::model::short_id;
 
@@ -147,9 +147,12 @@ impl App {
         }
     }
 
-    /// Opens the searchable `ActiveModal::CommandPalette` overlay.
+    /// Opens the searchable `ActiveModal::CommandPalette` overlay ranked for the active tab.
     pub fn open_command_palette(&mut self) {
-        let palette = CommandPaletteModal::new(&self.keymap, &self.custom_commands);
+        let palette =
+            CommandPaletteModal::new(&self.keymap, &self.custom_commands, self.active_tab);
+        self.mouse.picker_scroll_offset.set(0);
+        self.mouse.last_picker_click = None;
         self.modal = Some(ActiveModal::CommandPalette(palette));
     }
 
@@ -163,9 +166,20 @@ impl App {
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         match key.code {
             KeyCode::Esc => {
-                self.set_info("command palette closed");
+                if !palette.query.is_empty() {
+                    palette.clear_query();
+                    self.mouse.picker_scroll_offset.set(0);
+                    self.mouse.last_picker_click = None;
+                    self.modal = Some(ActiveModal::CommandPalette(palette));
+                } else {
+                    self.mouse.picker_scroll_offset.set(0);
+                    self.mouse.last_picker_click = None;
+                    self.set_info("command palette closed");
+                }
             }
             KeyCode::Enter => {
+                self.mouse.picker_scroll_offset.set(0);
+                self.mouse.last_picker_click = None;
                 if let Some(entry) = palette.selected_entry().cloned() {
                     self.execute_palette_entry(entry);
                 } else {
@@ -210,14 +224,26 @@ impl App {
             }
             KeyCode::Backspace => {
                 palette.backspace();
+                self.mouse.picker_scroll_offset.set(0);
+                self.mouse.last_picker_click = None;
+                self.modal = Some(ActiveModal::CommandPalette(palette));
+            }
+            KeyCode::Char('w') | KeyCode::Char('W') if ctrl => {
+                palette.delete_word_backward();
+                self.mouse.picker_scroll_offset.set(0);
+                self.mouse.last_picker_click = None;
                 self.modal = Some(ActiveModal::CommandPalette(palette));
             }
             KeyCode::Char('u') | KeyCode::Char('U') if ctrl => {
                 palette.clear_query();
+                self.mouse.picker_scroll_offset.set(0);
+                self.mouse.last_picker_click = None;
                 self.modal = Some(ActiveModal::CommandPalette(palette));
             }
             KeyCode::Char(c) if !ctrl && !alt => {
                 palette.insert_char(c);
+                self.mouse.picker_scroll_offset.set(0);
+                self.mouse.last_picker_click = None;
                 self.modal = Some(ActiveModal::CommandPalette(palette));
             }
             _ => {
@@ -230,17 +256,31 @@ impl App {
     pub(crate) fn execute_palette_entry(&mut self, entry: PaletteEntry) {
         match entry.target {
             PaletteTarget::Builtin(action) => {
-                if let Some(target_tab) = action.primary_tab()
-                    && self.active_tab != target_tab
-                {
-                    self.select_tab(target_tab);
-                }
-                self.dispatch_action(action);
+                self.execute_builtin_palette_action(action);
             }
             PaletteTarget::Custom(id) => {
                 self.trigger_custom_command(&id);
             }
         }
+    }
+
+    pub(crate) fn execute_builtin_palette_action(&mut self, action: Action) {
+        if action.tab_priority(self.active_tab).is_some() {
+            self.dispatch_action(action);
+            return;
+        }
+        if let Some(target_tab) = action.primary_tab() {
+            if self.active_tab != target_tab {
+                self.select_tab(target_tab);
+            }
+            self.dispatch_action(action);
+            return;
+        }
+        self.set_info(format!(
+            "`{}` is only active on: {}",
+            action.label(),
+            action.scope_label()
+        ));
     }
 
     /// Checks whether a normal-mode key matches a user-defined `[commands.<id>]` keybinding.
@@ -403,7 +443,13 @@ impl App {
                 .selected_evolog_entry()
                 .map(|e| (Some(e.revision.clone()), Some(e.change_id.clone())))
                 .unwrap_or((None, None)),
-            Tab::Diff => (self.diff_rev.clone().or_else(|| Some("@".to_owned())), None),
+            Tab::Diff => (
+                self.diff_target
+                    .revision()
+                    .map(str::to_owned)
+                    .or_else(|| Some("@".to_owned())),
+                None,
+            ),
             _ => {
                 if !self.status.working_copy.is_empty() {
                     (Some("@".to_owned()), Some(self.status.working_copy.clone()))
@@ -544,28 +590,60 @@ impl App {
 
     /// Handles keyboard input while `ActiveModal::Output` is open.
     pub(crate) fn handle_output_modal_key(&mut self, mut output: OutputModal, key: KeyEvent) {
-        match key.code {
-            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => {
-                self.confirm_max_scroll.set(None);
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                output.scroll_down(1, self.confirm_max_scroll.get());
-                self.modal = Some(ActiveModal::Output(output));
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                output.scroll_up(1, self.confirm_max_scroll.get());
-                self.modal = Some(ActiveModal::Output(output));
-            }
-            KeyCode::PageDown => {
-                output.scroll_down(10, self.confirm_max_scroll.get());
-                self.modal = Some(ActiveModal::Output(output));
-            }
-            KeyCode::PageUp => {
-                output.scroll_up(10, self.confirm_max_scroll.get());
-                self.modal = Some(ActiveModal::Output(output));
-            }
-            _ => {
-                self.modal = Some(ActiveModal::Output(output));
+        let max_scroll = self.confirm_max_scroll.get();
+        if self.keymap.matches_action(key, Action::CancelOrClear)
+            || self.keymap.matches_action(key, Action::Quit)
+            || self.keymap.matches_action(key, Action::Activate)
+        {
+            self.confirm_max_scroll.set(None);
+        } else if self.keymap.matches_action(key, Action::MoveDown) {
+            output.scroll_down(1, max_scroll);
+            self.modal = Some(ActiveModal::Output(output));
+        } else if self.keymap.matches_action(key, Action::MoveUp) {
+            output.scroll_up(1, max_scroll);
+            self.modal = Some(ActiveModal::Output(output));
+        } else if self.keymap.matches_action(key, Action::PageDown) {
+            output.scroll_down(10, max_scroll);
+            self.modal = Some(ActiveModal::Output(output));
+        } else if self.keymap.matches_action(key, Action::PageUp) {
+            output.scroll_up(10, max_scroll);
+            self.modal = Some(ActiveModal::Output(output));
+        } else if self.keymap.matches_action(key, Action::HalfPageDown) {
+            output.scroll_down(5, max_scroll);
+            self.modal = Some(ActiveModal::Output(output));
+        } else if self.keymap.matches_action(key, Action::HalfPageUp) {
+            output.scroll_up(5, max_scroll);
+            self.modal = Some(ActiveModal::Output(output));
+        } else if self.keymap.matches_action(key, Action::JumpTop) {
+            output.jump_top();
+            self.modal = Some(ActiveModal::Output(output));
+        } else if self.keymap.matches_action(key, Action::JumpBottom) {
+            output.jump_bottom(max_scroll);
+            self.modal = Some(ActiveModal::Output(output));
+        } else {
+            match key.code {
+                KeyCode::Esc | KeyCode::Enter => {
+                    self.confirm_max_scroll.set(None);
+                }
+                KeyCode::Down => {
+                    output.scroll_down(1, max_scroll);
+                    self.modal = Some(ActiveModal::Output(output));
+                }
+                KeyCode::Up => {
+                    output.scroll_up(1, max_scroll);
+                    self.modal = Some(ActiveModal::Output(output));
+                }
+                KeyCode::PageDown => {
+                    output.scroll_down(10, max_scroll);
+                    self.modal = Some(ActiveModal::Output(output));
+                }
+                KeyCode::PageUp => {
+                    output.scroll_up(10, max_scroll);
+                    self.modal = Some(ActiveModal::Output(output));
+                }
+                _ => {
+                    self.modal = Some(ActiveModal::Output(output));
+                }
             }
         }
     }

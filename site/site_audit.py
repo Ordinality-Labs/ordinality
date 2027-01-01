@@ -68,6 +68,7 @@ from site_audit_css import (
     _extract_media_blocks,
     audit_control_border_contrast_check,
     audit_control_states_completeness,
+    audit_css_layer_order,
     audit_mobile_css,
 )
 from site_audit_links import (
@@ -82,6 +83,7 @@ from site_audit_links import (
     _probe_external_url,
     _strip_markdown_code,
     audit_external_links,
+    audit_workbench_handoff_links,
     extract_worker_external_links,
 )
 from site_audit_worker import audit_build_and_worker
@@ -127,6 +129,7 @@ from site_audit_try import (
     audit_standalone_prototypes,
     audit_try_cli_sandbox,
     audit_try_fixtures,
+    audit_try_simulator_engine,
     extract_wire_proof_refusal_codes,
 )
 
@@ -196,10 +199,64 @@ def audit_status_and_honesty(site_dir: Path) -> list[str]:
         ("windows", "Windows platform mention"),
         ("ord-mcp", "ord-mcp capability mention"),
         ("sidecars/ord-mcp/readme.md", "ord-mcp sidecar link"),
+        ("ordinality.nvim", "ordinality.nvim capability mention"),
+        ("editors/neovim/readme.md", "ordinality.nvim plugin link"),
     )
     for needle, label in required_status_markers:
         if needle not in status_text:
             errors.append(f"site/status.html: missing {label} ({needle!r})")
+
+    required_billing_preview_markers = (
+        ("early developer preview", "early developer preview notice"),
+        ("draft", "draft file format notice"),
+        ("not frozen", "unfrozen file format notice"),
+        ("compliance", "no-compliance disclaimer"),
+        ("certification", "no cryptographic certification disclaimer"),
+    )
+    for page_name in ("pricing.html", "portal.html"):
+        page_path = site_dir / page_name
+        if not page_path.is_file():
+            errors.append(f"missing site/{page_name}")
+            continue
+        page_text = page_path.read_text(encoding="utf-8")
+        page_lower = page_text.lower()
+        for needle, label in required_billing_preview_markers:
+            if needle not in page_lower:
+                errors.append(f"site/{page_name}: missing {label} ({needle!r})")
+        if page_name == "pricing.html":
+            forbidden_pricing_patterns = (
+                (
+                    "unqualified production self-hosted-single-tenant claim",
+                    re.compile(r"\bproduction\s+(?:<code>)?self-hosted-single-tenant\b", re.IGNORECASE),
+                ),
+                (
+                    "unqualified production appliance claim",
+                    re.compile(r"\bproduction\s+appliance\b", re.IGNORECASE),
+                ),
+                (
+                    "unqualified support SLA promise",
+                    re.compile(r"\bdedicated\s+onboarding\s+and\s+support\s+slas\b", re.IGNORECASE),
+                ),
+                (
+                    "hardcoded live-only automated Pilot trial card claim",
+                    re.compile(r"\bautomated\s+30-day\b[^<]*\btrial\s+license\b", re.IGNORECASE),
+                ),
+                (
+                    "hardcoded live-only Stripe Checkout tier card claim",
+                    re.compile(r"\binstant\s+stripe\s+checkout\b", re.IGNORECASE),
+                ),
+                (
+                    "hardcoded live-only Team self-serve eyebrow",
+                    re.compile(r"\bself-serve\s+annual\b", re.IGNORECASE),
+                ),
+                (
+                    "hardcoded live-only Team checkout CTA",
+                    re.compile(r"\bconfigure\s+team\s+plan\b", re.IGNORECASE),
+                ),
+            )
+            for label, pattern in forbidden_pricing_patterns:
+                if pattern.search(page_text):
+                    errors.append(f"site/{page_name}: contains {label}")
 
     return errors
 
@@ -244,6 +301,22 @@ def audit_install_parity(site_dir: Path) -> list[str]:
 
     if "homebrew" in try_lower and "numbered stable releases" not in try_lower:
         errors.append("site/try.html: Homebrew mention must be scoped to numbered stable releases")
+
+    container_match = re.search(
+        r'id="panel-container".*?(?=<div\s+class="setup-panel"|\Z)',
+        try_lower,
+        re.DOTALL,
+    )
+    if not container_match:
+        errors.append('site/try.html: missing GHCR container tabpanel (id="panel-container")')
+    else:
+        container_panel = container_match.group(0)
+        for needle, label in (
+            ("ord-tui", "ord-tui in GHCR container docs"),
+            ("ord-mcp", "ord-mcp in GHCR container docs"),
+        ):
+            if needle not in container_panel:
+                errors.append(f"site/try.html: missing {label} ({needle!r})")
 
     for platform in ("linux", "macos", "windows"):
         if platform not in build_lower:
@@ -397,6 +470,7 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
         (f"{REPO_URL}/blob/main/sidecars/ord-tui/README.md", "ord-tui sidecar"),
         (f"{REPO_URL}/blob/main/sidecars/ord-mcp/README.md", "ord-mcp sidecar"),
         (f"{REPO_URL}/blob/main/editors/vscode/README.md", "ordinality-vscode extension"),
+        (f"{REPO_URL}/blob/main/editors/neovim/README.md", "ordinality.nvim plugin"),
         (WALKTHROUGH_URL, "built-in browser walkthrough"),
     )
     for expected, label in required_hrefs:
@@ -406,12 +480,53 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
     return errors
 
 
+def audit_pricing_parity(site_dir: Path) -> list[str]:
+    """Verify Community tier pricing lists shipped companion tools and tier cards are mode-aware."""
+    pricing_path = site_dir / "pricing.html"
+    if not pricing_path.is_file():
+        return ["missing site/pricing.html"]
+    pricing_text = pricing_path.read_text(encoding="utf-8")
+    pricing_lower = pricing_text.lower()
+    errors: list[str] = []
+    for needle, label in (
+        ("ord-mcp", "ord-mcp mention"),
+        ("ordinality.nvim", "ordinality.nvim mention"),
+    ):
+        if needle not in pricing_lower:
+            errors.append(f"site/pricing.html: missing {label} ({needle!r})")
+    for placeholder, label in (
+        ("{{pilot_trial_feature}}", "mode-aware Pilot trial feature placeholder"),
+        ("{{team_card_eyebrow}}", "mode-aware Team card eyebrow placeholder"),
+        ("{{team_checkout_feature}}", "mode-aware Team checkout feature placeholder"),
+        ("{{team_card_cta}}", "mode-aware Team card CTA placeholder"),
+        ('id="team-estimator"', "visible Team seat estimator container"),
+        ('id="team-preview-mailto"', "preview Team mailto CTA"),
+    ):
+        if placeholder not in pricing_text:
+            errors.append(f"site/pricing.html: missing {label} ({placeholder!r})")
+    return errors
+
+
+def audit_portal_appliance_cli(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]:
+    """Validate `pqvcs-appliance license-install` flags and loopback `--server-name` in site/portal.html."""
+    portal_path = site_dir / "portal.html"
+    if not portal_path.is_file():
+        return ["missing site/portal.html"]
+    root_str = str(REPO_ROOT.resolve())
+    if root_str not in sys.path:
+        sys.path.insert(0, root_str)
+    from scripts.doc_honesty_appliance_cli import check_html_appliance_commands
+
+    return check_html_appliance_commands(portal_path, "site/portal.html", repo_root)
+
+
 def run_audit(
     site_dir: Path = SITE_DIR,
     summary_md: Path | None = None,
     repo_root: Path | None = None,
     *,
     skip_build: bool = False,
+    reuse_build: bool = False,
     check_external_links: bool = False,
     external_link_timeout: float = DEFAULT_EXTERNAL_LINK_TIMEOUT,
     external_link_fetcher: Callable[[str, float], tuple[int | None, str | None]] | None = None,
@@ -427,9 +542,13 @@ def run_audit(
         "status_and_honesty": audit_status_and_honesty(site_dir),
         "install_parity": audit_install_parity(site_dir),
         "docs_links": audit_docs_links(site_dir, summary_md),
+        "workbench_handoff_links": audit_workbench_handoff_links(site_dir, repo_root),
+        "pricing_parity": audit_pricing_parity(site_dir),
         "mobile_css": audit_mobile_css(site_dir),
+        "css_layer_order": audit_css_layer_order(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
         "try_fixtures": audit_try_fixtures(site_dir),
+        "appliance_cli_parity": audit_portal_appliance_cli(site_dir, repo_root),
     }
     if not skip_build:
         checks["cli_contract"] = audit_cli_contract(site_dir, repo_root)
@@ -441,8 +560,8 @@ def run_audit(
         checks["cli_fixtures_and_scopes"] = audit_cli_fixtures_and_scopes(site_dir)
         checks["standalone_prototypes"] = audit_standalone_prototypes(site_dir, repo_root)
         checks["proof_refusal_codes"] = audit_proof_refusal_codes(site_dir, repo_root)
-        checks["build_and_worker"] = audit_build_and_worker(site_dir)
-        checks["metadata_and_social"] = audit_metadata_and_social(site_dir)
+        checks["build_and_worker"] = audit_build_and_worker(site_dir, reuse_build=reuse_build)
+        checks["metadata_and_social"] = audit_metadata_and_social(site_dir, reuse_build=reuse_build)
     if check_external_links:
         checks["external_links"] = audit_external_links(
             site_dir,
@@ -469,6 +588,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Audit site/ parity, CSS cascade, 404, and Worker build.")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON report.")
     parser.add_argument("--skip-build", action="store_true", help="Run static parity checks only and skip Node build/Worker runtime probe.")
+    parser.add_argument("--reuse-build", action="store_true", help="Reuse existing site/dist/worker.mjs and site/dist/public/ instead of rebuilding with node site/build.mjs.")
     parser.add_argument("--check-external-links", action="store_true", help="Verify every external HTTP(S) anchor rendered in site/dist/worker.mjs returns HTTP 200.")
     parser.add_argument("--external-link-timeout", type=float, default=DEFAULT_EXTERNAL_LINK_TIMEOUT, help=f"Per-request timeout in seconds for --check-external-links (default: {DEFAULT_EXTERNAL_LINK_TIMEOUT}).")
     parser.add_argument("--check-links", action="store_true", help="Probe rendered external links on /docs/, /status/, and /try/ for HTTP 2xx.")
@@ -478,6 +598,7 @@ def main(argv: list[str] | None = None) -> int:
 
     report = run_audit(
         skip_build=args.skip_build,
+        reuse_build=args.reuse_build,
         check_external_links=args.check_external_links,
         external_link_timeout=args.external_link_timeout,
         check_links=args.check_links,

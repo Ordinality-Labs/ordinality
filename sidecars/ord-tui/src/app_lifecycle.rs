@@ -12,7 +12,9 @@ use crate::worker::RequestKind;
 impl App {
     pub(crate) fn dispatch_lifecycle_action(&mut self, action: Action) {
         match action {
-            Action::AgentDiff if self.active_tab == Tab::Agents => self.open_agent_diff(),
+            Action::AgentDiff if self.active_tab == Tab::Agents => {
+                self.open_diff_for_selected_agent();
+            }
             Action::AgentClose if self.active_tab == Tab::Agents => self.open_agent_close_confirm(),
             Action::AgentCheckpoint if self.active_tab == Tab::Agents => {
                 self.open_agent_checkpoint_prompt();
@@ -80,22 +82,6 @@ impl App {
 
     // --- Agent lifecycle actions ---
 
-    pub(crate) fn open_agent_diff(&mut self) {
-        let Some(run) = self.selected_agent_run() else {
-            self.set_info("no agent run selected");
-            return;
-        };
-        let run_id = run.run_id.clone();
-        let short = short_id(&run_id, 12).to_owned();
-        let label = format!("agent run {short}");
-        let message = format!("Running `ord agent diff {short}`...");
-        self.dispatch_modal_read(
-            RequestKind::AgentDiff { run_id, label },
-            " Loading Agent Diff ",
-            message,
-        );
-    }
-
     pub(crate) fn open_agent_close_confirm(&mut self) {
         let Some(run) = self.selected_agent_run() else {
             self.set_info("no agent run selected to close");
@@ -154,15 +140,12 @@ impl App {
                 });
             }
         }
-        self.modal = Some(ActiveModal::Picker(PickerModal {
-            title: " Rollback Agent Run ".to_owned(),
-            subtitle: format!(
-                "Select rollback target for run {short} (previews with `--dry-run --json`):"
-            ),
+        self.modal = Some(ActiveModal::Picker(PickerModal::new(
+            " Rollback Agent Run ",
+            format!("Select rollback target for run {short} (previews with `--dry-run --json`):"),
             items,
-            selected: 0,
-            action: PickerAction::AgentRollbackTarget { run_id },
-        }));
+            PickerAction::AgentRollbackTarget { run_id },
+        )));
     }
 
     pub(crate) fn open_agent_compare_picker(&mut self) {
@@ -190,16 +173,15 @@ impl App {
             self.set_info("need at least two recorded agent runs to compare");
             return;
         }
-        self.modal = Some(ActiveModal::Picker(PickerModal {
-            title: " Compare Agent Runs ".to_owned(),
-            subtitle: format!(
+        self.modal = Some(ActiveModal::Picker(PickerModal::new(
+            " Compare Agent Runs ",
+            format!(
                 "Select a second run to compare against {}:",
                 short_id(&first_run, 12)
             ),
             items,
-            selected: 0,
-            action: PickerAction::AgentCompareSelect { first_run },
-        }));
+            PickerAction::AgentCompareSelect { first_run },
+        )));
     }
 
     pub(crate) fn preview_agent_promote(&mut self) {

@@ -189,6 +189,11 @@ impl AgentArgs {
             command,
         }
     }
+
+    /// Configures `--sandbox=off` on these run arguments.
+    pub fn disable_sandbox(&mut self) {
+        self.sandbox = Some(SandboxModeArg::Off);
+    }
 }
 
 /// Arguments of `ord agent list`.

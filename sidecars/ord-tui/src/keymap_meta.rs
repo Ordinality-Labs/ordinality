@@ -1,13 +1,23 @@
-//! Action catalog metadata (names, labels, and tab scopes) for the command palette.
+//! Action catalog metadata (names, labels, categories, and tab scopes) for the command palette and help overlay.
 
 use crate::app::Tab;
 use crate::keymap::Action;
+
+/// Structured catalog entry pairing an [`Action`] with its human-readable title, category, and scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActionMeta {
+    pub action: Action,
+    pub title: &'static str,
+    pub category: &'static str,
+    pub scope: &'static str,
+}
 
 impl Action {
     /// Complete ordered list of all normal-mode [`Action`] variants exposed in the command palette.
     pub const ALL: &'static [Self] = &[
         Self::CommandPalette,
         Self::AdHocCommand,
+        Self::SwitchTheme,
         Self::OpenEditor,
         Self::Quit,
         Self::Help,
@@ -45,11 +55,13 @@ impl Action {
         Self::SearchNext,
         Self::SearchPrev,
         Self::OpenBlame,
+        Self::OpenDiff,
         Self::OpenEvolog,
         Self::ScrollLeft,
         Self::ScrollRight,
         Self::ResetHScroll,
         Self::ToggleWrap,
+        Self::ToggleDiffLayout,
         Self::NextBlock,
         Self::PrevBlock,
         Self::ToggleHunk,
@@ -108,6 +120,7 @@ impl Action {
         match self {
             Self::CommandPalette => "command_palette",
             Self::AdHocCommand => "ad_hoc_command",
+            Self::SwitchTheme => "switch_theme",
             Self::OpenEditor => "open_editor",
             Self::Quit => "quit",
             Self::Help => "help",
@@ -145,11 +158,13 @@ impl Action {
             Self::SearchNext => "search_next",
             Self::SearchPrev => "search_prev",
             Self::OpenBlame => "open_blame",
+            Self::OpenDiff => "open_diff",
             Self::OpenEvolog => "open_evolog",
             Self::ScrollLeft => "scroll_left",
             Self::ScrollRight => "scroll_right",
             Self::ResetHScroll => "reset_hscroll",
             Self::ToggleWrap => "toggle_wrap",
+            Self::ToggleDiffLayout => "toggle_diff_layout",
             Self::NextBlock => "next_block",
             Self::PrevBlock => "prev_block",
             Self::ToggleHunk => "toggle_hunk",
@@ -209,6 +224,7 @@ impl Action {
         match self {
             Self::CommandPalette => "Open Command Palette",
             Self::AdHocCommand => "Run Ad-Hoc Command (:)",
+            Self::SwitchTheme => "Switch Theme Preset (Dark / Light / High-Contrast)",
             Self::OpenEditor => "Open Selected File in $EDITOR",
             Self::Quit => "Quit ord-tui",
             Self::Help => "Toggle Help Overlay",
@@ -246,11 +262,13 @@ impl Action {
             Self::SearchNext => "Next Detail Search Match",
             Self::SearchPrev => "Previous Detail Search Match",
             Self::OpenBlame => "Open Blame for Selected File",
+            Self::OpenDiff => "Open Read-Only Diff (Oplog/Agents/Evolog)",
             Self::OpenEvolog => "Open Evolution Log for Revision",
             Self::ScrollLeft => "Scroll Code Left",
             Self::ScrollRight => "Scroll Code Right",
             Self::ResetHScroll => "Reset Horizontal Code Scroll",
             Self::ToggleWrap => "Toggle Code Line Wrapping",
+            Self::ToggleDiffLayout => "Toggle Diff Layout (Unified / Side-by-Side)",
             Self::NextBlock => "Jump to Next Hunk / Conflict Block",
             Self::PrevBlock => "Jump to Previous Hunk / Conflict Block",
             Self::ToggleHunk => "Toggle Diff Hunk Selection",
@@ -311,7 +329,7 @@ impl Action {
     pub const fn scope_label(self) -> &'static str {
         match self {
             Self::LogRevset | Self::Rebase | Self::Abandon => "Log",
-            Self::ToggleHunk | Self::ClearHunks => "Diff",
+            Self::ToggleHunk | Self::ClearHunks | Self::ToggleDiffLayout => "Diff",
             Self::ConflictResolveHunk
             | Self::ConflictNextHunk
             | Self::ConflictPrevHunk
@@ -338,6 +356,7 @@ impl Action {
             }
             Self::Clean => "Status",
             Self::OpenEditor => "Status, Diff, Conflicts",
+            Self::OpenDiff => "Oplog, Agents, Evolog",
             Self::Restore => "Status, Diff",
             Self::Squash => "Log, Diff",
             Self::Split => "Status, Log, Diff",
@@ -364,7 +383,7 @@ impl Action {
     pub const fn primary_tab(self) -> Option<Tab> {
         match self {
             Self::LogRevset | Self::Rebase | Self::Abandon => Some(Tab::Log),
-            Self::ToggleHunk | Self::ClearHunks => Some(Tab::Diff),
+            Self::ToggleHunk | Self::ClearHunks | Self::ToggleDiffLayout => Some(Tab::Diff),
             Self::ConflictResolveHunk
             | Self::ConflictNextHunk
             | Self::ConflictPrevHunk
@@ -391,6 +410,118 @@ impl Action {
             }
             Self::Clean => Some(Tab::Status),
             _ => None,
+        }
+    }
+
+    /// Logical category used to group actions in the help overlay and command catalog.
+    pub const fn category(self) -> &'static str {
+        match self {
+            Self::CommandPalette
+            | Self::AdHocCommand
+            | Self::SwitchTheme
+            | Self::OpenEditor
+            | Self::Quit
+            | Self::Help
+            | Self::ErrorInspector
+            | Self::CopyIdentifier
+            | Self::CancelOrClear
+            | Self::CancelRemote
+            | Self::Refresh => "General & Commands",
+            Self::TogglePane
+            | Self::NextTab
+            | Self::PrevTab
+            | Self::TabStatus
+            | Self::TabLog
+            | Self::TabDiff
+            | Self::TabBlame
+            | Self::TabEvolog
+            | Self::TabConflicts
+            | Self::TabAgents
+            | Self::TabProof
+            | Self::TabPrs
+            | Self::TabWorkspaces
+            | Self::TabOplog
+            | Self::MoveDown
+            | Self::MoveUp
+            | Self::JumpTop
+            | Self::JumpBottom
+            | Self::HalfPageDown
+            | Self::HalfPageUp
+            | Self::PageDown
+            | Self::PageUp
+            | Self::Activate
+            | Self::OpenBlame
+            | Self::OpenDiff
+            | Self::OpenEvolog => "Navigation & Tabs",
+            Self::LogRevset
+            | Self::Filter
+            | Self::PaneSearch
+            | Self::SearchNext
+            | Self::SearchPrev => "Search & Filter",
+            Self::ScrollLeft
+            | Self::ScrollRight
+            | Self::ResetHScroll
+            | Self::ToggleWrap
+            | Self::ToggleDiffLayout
+            | Self::NextBlock
+            | Self::PrevBlock
+            | Self::ToggleHunk
+            | Self::ClearHunks => "Diff & Code View",
+            Self::Undo
+            | Self::Redo
+            | Self::Save
+            | Self::Describe
+            | Self::BranchSwitch
+            | Self::BranchCreate
+            | Self::BranchDelete
+            | Self::Restore
+            | Self::Squash
+            | Self::Split
+            | Self::Rebase
+            | Self::Abandon
+            | Self::OpRestore
+            | Self::Merge
+            | Self::Revert
+            | Self::Clean
+            | Self::Stash => "Working Copy & History",
+            Self::ConflictResolveHunk
+            | Self::ConflictNextHunk
+            | Self::ConflictPrevHunk
+            | Self::ConflictTakeFile
+            | Self::ConflictMarkResolved => "Conflicts",
+            Self::AgentDiff
+            | Self::AgentClose
+            | Self::AgentCheckpoint
+            | Self::AgentRollback
+            | Self::AgentCompare
+            | Self::AgentPromote => "Agents",
+            Self::WatchToggle
+            | Self::WatchFilterToggle
+            | Self::WatchClear
+            | Self::WorkspaceAdd
+            | Self::WorkspaceRename
+            | Self::WorkspaceRemove
+            | Self::WorkspaceForget
+            | Self::WorkspacePrune
+            | Self::WorkspaceUpdateStale => "Workspaces",
+            Self::RemoteFetch
+            | Self::RemotePull
+            | Self::RemotePush
+            | Self::GitSync
+            | Self::GitMenu => "Remote & Git",
+            Self::PrSync | Self::PrCheck | Self::PrCheckout | Self::PrCreate | Self::PrReady => {
+                "Pull Requests"
+            }
+        }
+    }
+
+    /// Returns the structured [`ActionMeta`] catalog entry for this action.
+    pub const fn meta(self) -> ActionMeta {
+        ActionMeta {
+            action: self,
+            title: self.label(),
+            category: self.category(),
+            scope: self.scope_label(),
         }
     }
 }

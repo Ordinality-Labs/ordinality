@@ -153,11 +153,14 @@ jobs:
               fh.write(f"changed_keys={changed}\n")
               fh.write(f"drift_report={sys.argv[1]}\n")
 
+          manifest = json.loads(Path(".config/windows-shard-weights.json").read_text(encoding="utf-8"))
+          m7_overhead = manifest.get("m7_probe_overhead_secs")
           lines = [
               "## Windows Shard Weights Refresh",
               "",
               f"- Aggregated **{xmls}** JUnit XML file(s) from **{runs}** recent `main` `check.yml` run(s).",
               f"- Max absolute weight drift: **{max_delta}s** (threshold: **{threshold}s**, changed keys: **{changed}**).",
+              f"- Calibrated `m7_probe_overhead_secs`: **{m7_overhead}s**.",
               f"- Drift exceeds threshold: **{'yes' if exceeded else 'no'}**.",
               "",
           ]

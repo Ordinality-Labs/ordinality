@@ -9,7 +9,7 @@ use crate::config::ConfigLoadResult;
 use crate::keymap::Action;
 use crate::modal::{ActiveModal, ConfirmAction, ConfirmModal, PromptAction, TextPromptModal};
 use crate::model::{short_id, RestoreData, SquashData};
-use crate::ui_diff::{build_selected_diff_patch_lines, hunk_line_offsets, hunk_row_offsets};
+use crate::ui_diff::{hunk_line_offsets, project_selected_diff_patch};
 use crate::ui_modals::wrapped_lines_rows;
 use crate::worker::RequestKind;
 
@@ -33,11 +33,15 @@ pub(crate) fn append_preview_diff_lines(lines: &mut Vec<String>, preview_diff: O
 }
 
 impl App {
-    /// Applies a loaded TOML configuration (theme, keymap, custom commands, and non-fatal warnings).
+    /// Applies a loaded TOML configuration (theme, keymap, diff defaults, custom commands, and non-fatal warnings).
     pub fn apply_config(&mut self, loaded: ConfigLoadResult) {
         self.theme = loaded.theme;
         self.keymap = loaded.keymap;
         self.custom_commands = loaded.custom_commands;
+        self.diff_layout = loaded.diff_layout;
+        if let Some(wrap) = loaded.diff_wrap {
+            self.wrap_code = wrap;
+        }
         if !loaded.warnings.is_empty() {
             self.set_info(format!("config warning: {}", loaded.warnings.join("; ")));
         }
@@ -80,39 +84,36 @@ impl App {
             .map_or(80, |r| r.width.saturating_sub(2).max(1))
     }
 
-    /// Returns 0-based row offsets for `@@` hunk headers in the selected diff file,
-    /// using wrapped visual rows when `wrap_code` is enabled and logical lines otherwise.
+    /// Returns the rendered logical/visual line count of the selected diff file
+    /// in the active diff layout.
+    pub(crate) fn diff_rendered_line_count(&self) -> usize {
+        let projected =
+            project_selected_diff_patch(self, &self.theme, self.diff_right_pane_inner_width());
+        projected.lines.len().max(1)
+    }
+
+    /// Returns 0-based visual row offsets for `@@` hunk headers in the selected diff file
+    /// for the active layout (unified or side-by-side) and wrap mode.
     pub(crate) fn diff_hunk_row_offsets(&self) -> Vec<u16> {
-        let Some(patch) = self.selected_diff_file().and_then(|f| f.patch.as_deref()) else {
-            return Vec::new();
-        };
-        if !self.wrap_code {
-            return hunk_line_offsets(patch);
-        }
-        let styled_lines = build_selected_diff_patch_lines(self, &self.theme);
-        hunk_row_offsets(
-            patch,
-            &styled_lines,
-            true,
-            self.diff_right_pane_inner_width(),
-        )
+        let projected =
+            project_selected_diff_patch(self, &self.theme, self.diff_right_pane_inner_width());
+        projected.hunk_row_offsets
     }
 
     /// Computes the vertical scroll ceiling for the selected diff file in the
-    /// current wrap mode.
+    /// current layout and wrap mode.
     fn diff_max_scroll_for_current_mode(&self) -> u16 {
         if self.active_tab == Tab::Diff
             && let Some(cached) = self.cached_pane_max_scroll(PaneFocus::Right)
         {
             return cached;
         }
-        let total_rows = if self.wrap_code {
-            let styled_lines = build_selected_diff_patch_lines(self, &self.theme);
-            wrapped_lines_rows(&styled_lines, self.diff_right_pane_inner_width())
+        let width = self.diff_right_pane_inner_width();
+        let projected = project_selected_diff_patch(self, &self.theme, width);
+        let total_rows = if projected.paragraph_wrap {
+            wrapped_lines_rows(&projected.lines, width)
         } else {
-            self.selected_diff_file()
-                .and_then(|file| file.patch.as_deref())
-                .map_or(1, |patch| patch.lines().count().max(1))
+            projected.lines.len().max(1)
         };
         let viewport = usize::from(self.viewport_height.get().max(1));
         u16::try_from(total_rows.saturating_sub(viewport)).unwrap_or(u16::MAX)
@@ -157,6 +158,10 @@ impl App {
 
     /// Toggles selection of the currently focused hunk in `Tab::Diff`.
     pub fn toggle_focused_diff_hunk(&mut self) {
+        if self.diff_target.is_read_only() {
+            self.set_info("diff is read-only; hunk selection and mutations are disabled");
+            return;
+        }
         let Some(path) = self.selected_diff_file().map(|f| f.path.clone()) else {
             self.set_info("no diff file selected");
             return;
@@ -241,6 +246,10 @@ impl App {
 
     /// Starts a dry-run preview of `ord restore --hunk ...` from `Tab::Diff`.
     pub fn preview_restore_diff_hunks(&mut self) {
+        if self.diff_target.is_read_only() {
+            self.set_info("diff is read-only; hunk restore is disabled");
+            return;
+        }
         let hunks = self.effective_diff_hunk_specs();
         if hunks.is_empty() {
             self.set_info("no diff hunk selected to restore (press Space on a hunk)");
@@ -264,12 +273,16 @@ impl App {
 
     /// Starts a dry-run preview of `ord split --hunk ...` from `Tab::Diff`.
     pub fn open_split_from_diff(&mut self) {
+        if self.diff_target.is_read_only() {
+            self.set_info("diff is read-only; hunk split is disabled");
+            return;
+        }
         let hunks = self.effective_diff_hunk_specs();
         if hunks.is_empty() {
             self.set_info("no diff hunk selected to split (press Space on a hunk)");
             return;
         }
-        let revision = self.diff_rev.clone();
+        let revision = self.diff_target.revision().map(str::to_owned);
         let rev_label = revision.as_deref().unwrap_or("@");
         let message = format!(
             "Running `ord split -r {rev_label} --hunk {} --dry-run`...",
@@ -292,12 +305,16 @@ impl App {
 
     /// Opens the destination revset prompt for `ord squash --hunk ...` from `Tab::Diff`.
     pub fn open_squash_from_diff(&mut self) {
+        if self.diff_target.is_read_only() {
+            self.set_info("diff is read-only; hunk squash is disabled");
+            return;
+        }
         let hunks = self.effective_diff_hunk_specs();
         if hunks.is_empty() {
             self.set_info("no diff hunk selected to squash (press Space on a hunk)");
             return;
         }
-        let source = self.diff_rev.clone().unwrap_or_else(|| "@".to_owned());
+        let source = self.diff_target.revision().unwrap_or("@").to_owned();
         let short = short_id(&source, 12);
         let expected_tree = self.diff.to_tree.clone();
         self.modal = Some(ActiveModal::TextPrompt(TextPromptModal::new(
@@ -468,7 +485,9 @@ impl App {
                 if !self.tab_filters[self.active_tab.index()].is_empty() {
                     self.tab_filters[self.active_tab.index()].clear();
                     self.on_filter_changed();
+                    return;
                 }
+                let _ = self.return_from_diff();
             }
             Action::CancelRemote => {
                 if !self.cancel_in_flight_remote() {
@@ -542,6 +561,7 @@ impl App {
                 }
             }
             Action::OpenBlame => self.open_blame_for_selected_status(),
+            Action::OpenDiff => self.open_diff_for_active_tab(),
             Action::OpenEvolog => self.open_evolog_for_selected_log(),
             Action::ScrollLeft => {
                 if matches!(self.active_tab, Tab::Diff | Tab::Blame) {
@@ -561,6 +581,11 @@ impl App {
             Action::ToggleWrap => {
                 if matches!(self.active_tab, Tab::Diff | Tab::Blame) {
                     self.toggle_wrap_code();
+                }
+            }
+            Action::ToggleDiffLayout => {
+                if self.active_tab == Tab::Diff {
+                    self.toggle_diff_layout();
                 }
             }
             Action::NextBlock => {
@@ -744,6 +769,7 @@ impl App {
             }
             Action::CommandPalette => self.open_command_palette(),
             Action::AdHocCommand => self.open_adhoc_command_prompt(),
+            Action::SwitchTheme => self.open_theme_picker(),
             Action::OpenEditor => self.open_editor_for_selected_file(),
             other => self.dispatch_lifecycle_action(other),
         }

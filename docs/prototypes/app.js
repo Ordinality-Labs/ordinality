@@ -6,52 +6,11 @@
       ? shellBus.cloneRepoFixtures(repoId)
       : JSON.parse(JSON.stringify(window.ORD_FIXTURES));
   }
-  var ALL_VIEWS = [
-    'working-copy',
-    'action-log',
-    'conflict-resolver',
-    'offline-proofs',
-    'git-bridge',
-    'pr-workbench',
-    'rehearsal-matrix',
-    'agent-guardrails',
-    'op-diff-evolog',
-    'key-trust-blame',
-    'hosted-policy-gates'
-  ];
-  var MORE_VIEWS = [
-    'rehearsal-matrix',
-    'agent-guardrails',
-    'op-diff-evolog',
-    'key-trust-blame',
-    'hosted-policy-gates'
-  ];
-  var VIEW_LABELS = {
-    'working-copy': 'Working Copy',
-    'action-log': 'Action Log',
-    'conflict-resolver': 'Conflict Resolver',
-    'offline-proofs': 'Offline Proofs',
-    'git-bridge': 'Git Bridge',
-    'pr-workbench': 'Pull Requests',
-    'rehearsal-matrix': 'Rehearsal Matrix',
-    'agent-guardrails': 'Agent Guardrails',
-    'op-diff-evolog': 'Op Diff & Evolog',
-    'key-trust-blame': 'Key Trust & Blame',
-    'hosted-policy-gates': 'Hosted Policy'
-  };
-  var VIEW_TITLES = {
-    'working-copy': 'Working Copy — Ordinality Prototype Suite',
-    'action-log': 'Action Log — Ordinality Prototype Suite',
-    'conflict-resolver': 'Conflict Resolver — Ordinality Prototype Suite',
-    'offline-proofs': 'Offline Proofs — Ordinality Prototype Suite',
-    'git-bridge': 'Git Bridge — Ordinality Prototype Suite',
-    'pr-workbench': 'Pull Requests — Ordinality Prototype Suite',
-    'rehearsal-matrix': 'Rehearsal Matrix — Ordinality Prototype Suite',
-    'agent-guardrails': 'Agent Guardrails — Ordinality Prototype Suite',
-    'op-diff-evolog': 'Op Diff & Evolog — Ordinality Prototype Suite',
-    'key-trust-blame': 'Key Trust & Blame — Ordinality Prototype Suite',
-    'hosted-policy-gates': 'Hosted Policy — Ordinality Prototype Suite'
-  };
+  var ALL_VIEWS = ['working-copy', 'action-log', 'conflict-resolver', 'offline-proofs', 'git-bridge', 'pr-workbench', 'rehearsal-matrix', 'agent-guardrails', 'op-diff-evolog', 'key-trust-blame', 'hosted-policy-gates'];
+  var MORE_VIEWS = ['rehearsal-matrix', 'agent-guardrails', 'op-diff-evolog', 'key-trust-blame', 'hosted-policy-gates'];
+  var VIEW_LABELS = { 'working-copy': 'Working Copy', 'action-log': 'Action Log', 'conflict-resolver': 'Conflict Resolver', 'offline-proofs': 'Offline Proofs', 'git-bridge': 'Git Bridge', 'pr-workbench': 'Pull Requests', 'rehearsal-matrix': 'Rehearsal Matrix', 'agent-guardrails': 'Agent Guardrails', 'op-diff-evolog': 'Op Diff & Evolog', 'key-trust-blame': 'Key Trust & Blame', 'hosted-policy-gates': 'Hosted Policy' };
+  var VIEW_TITLES = {};
+  ALL_VIEWS.forEach(function (v) { VIEW_TITLES[v] = VIEW_LABELS[v] + ' — Ordinality Prototype Suite'; });
   function getChangeToActionId() {
     return (state && state.data && state.data.changeToActionId) || {};
   }
@@ -200,27 +159,42 @@
     }).length;
   }
 
+  var DEFAULT_REPO_ID = shellBus.DEFAULT_REPO_ID || 'my-team/app-repo@main';
+
   function parseHashRoute(rawHash) {
     var cleaned = String(rawHash || '').replace(/^#/, '');
-    if (!cleaned) return { view: null, repo: null, rev: null, unknownView: null, search: '' };
-    var parts = cleaned.split('?');
-    var rawView = parts[0] || null;
+    if (!cleaned) return { view: null, repo: null, rev: null, cli: false, unknownView: null, search: '' };
+    var parts = cleaned.split('?'), rawView = parts[0] || null;
     var unknownView = rawView && ALL_VIEWS.indexOf(rawView) === -1 ? rawView : null;
-    var repo = null, rev = null;
+    var repo = null, rev = null, cli = false;
     if (parts[1]) {
-      var params = new URLSearchParams(parts[1]);
+      var params = new URLSearchParams(parts[1]), rawCli = params.get('cli');
       repo = params.get('repo'); rev = params.get('rev');
+      cli = rawCli === '1' || (rawCli !== null && rawCli.toLowerCase() === 'true');
     }
-    return { view: unknownView ? 'working-copy' : rawView, repo: repo, rev: rev, unknownView: unknownView, search: parts[1] || '' };
+    return { view: unknownView ? 'working-copy' : rawView, repo: repo, rev: rev, cli: cli, unknownView: unknownView, search: parts[1] || '' };
   }
 
-  function serializeHashRoute(viewName) {
-    var params = new URLSearchParams();
+  function serializeHashRoute(viewName, options) {
+    var opts = options || {}, params = new URLSearchParams();
     if (state.repoId) params.set('repo', state.repoId);
     if (state.activeRevId) params.set('rev', state.activeRevId);
-    var qs = params.toString();
-    return '#' + viewName + (qs ? '?' + qs : '');
+    if (opts.cli !== undefined ? Boolean(opts.cli) : parseHashRoute(window.location.hash).cli) params.set('cli', '1');
+    var qs = params.toString(); return '#' + viewName + (qs ? '?' + qs : '');
   }
+
+  var routeCoordinator = {
+    normalizeHashRoute: function (rawHash) {
+      var parsed = parseHashRoute(rawHash), cleanRev = parsed.rev ? String(parsed.rev).replace(/^#/, '') : null;
+      return { view: parsed.view || 'working-copy', hasExplicitView: Boolean(parsed.view), repo: parsed.repo || null, repoId: parsed.repo || DEFAULT_REPO_ID, rev: cleanRev || null, revId: cleanRev || null, cli: Boolean(parsed.cli), unknownView: parsed.unknownView, search: parsed.search };
+    },
+    setIntent: function (intent) { return shellBus.setRouteIntent ? shellBus.setRouteIntent(intent) : intent; },
+    getIntent: function () { return shellBus.getRouteIntent ? shellBus.getRouteIntent() : { token: 0, view: state.activeView, repoId: state.repoId, revId: state.activeRevId || null, explicitRev: false }; },
+    syncIntentFromState: function (explicitRev) { return this.setIntent({ view: state.activeView, repoId: state.repoId, revId: state.activeRevId || null, explicitRev: Boolean(explicitRev) }); },
+    getTargetRevForRepo: function (repoId) { var intent = this.getIntent(); return intent && intent.repoId === repoId && intent.revId ? intent.revId : null; },
+    replaceHashRoute: function (viewName, historyState) { var nextHash = serializeHashRoute(viewName || state.activeView); window.history.replaceState(historyState !== undefined ? historyState : null, '', nextHash); return nextHash; },
+    pushHashRoute: function (viewName, historyState) { var targetView = viewName || state.activeView, nextHash = serializeHashRoute(targetView); window.history.pushState(historyState !== undefined ? historyState : { view: targetView }, '', nextHash); return nextHash; }
+  };
 
   function findActionLogEntryById(id) {
     var clean = String(id || '').replace(/^#/, '');
@@ -371,14 +345,17 @@
 
   function applyRepositoryState(repoId, options) {
     var opts = options || {}, byRepo = window.ORD_FIXTURES_BY_REPO || {}, fixtureChunk = REPO_FIXTURE_CHUNKS[repoId];
-    if (fixtureChunk && !byRepo[repoId] && window.OrdWorkbenchLoader) {
+    var neededChunks = [];
+    if (!shellBus.saveStateSnapshot && window.OrdWorkbenchLoader) neededChunks.push('shell-state-cache');
+    if (fixtureChunk && !byRepo[repoId] && window.OrdWorkbenchLoader) neededChunks.push(fixtureChunk);
+    if (neededChunks.length > 0 && window.OrdWorkbenchLoader) {
       var token = ++repoSwitchToken;
-      coreHelpers.loadChunkWithRecovery(fixtureChunk, { label: 'repository fixtures for ' + repoId, isStale: function () { return token !== repoSwitchToken; }, onLoaded: function () { if (token === repoSwitchToken) applyRepositoryState(repoId, options); }, onRetry: function () { applyRepositoryState(repoId, options); } });
+      coreHelpers.loadChunkWithRecovery(neededChunks, { label: 'repository fixtures for ' + repoId, isStale: function () { return token !== repoSwitchToken; }, onLoaded: function () { if (shellBus.registerAppBaseline && state && state.repoId) shellBus.registerAppBaseline(state.repoId, state.activeWorkspaceName || 'default', state); if (token === repoSwitchToken) applyRepositoryState(repoId, options); }, onRetry: function () { applyRepositoryState(repoId, options); } });
       return;
     }
     if (coreHelpers.clearChunkLoadError) { coreHelpers.clearChunkLoadError('repo-fixtures-auth-v2'); coreHelpers.clearChunkLoadError('repo-fixtures-core-sdk'); }
     repoSwitchToken += 1;
-    var resolvedRepoId = byRepo[repoId] ? repoId : 'my-team/app-repo@main';
+    var resolvedRepoId = byRepo[repoId] ? repoId : DEFAULT_REPO_ID;
     if (!opts.skipSave && state && state.repoId && shellBus.saveStateSnapshot) {
       shellBus.saveStateSnapshot(state.repoId, state.activeWorkspaceName || 'default', state);
     }
@@ -389,20 +366,22 @@
       Object.assign(state, cached.slice);
       state.activeWorkspaceName = targetWs;
       if (shellBus.restoreBanners) shellBus.restoreBanners(cached.banners);
+      if (opts.revId) syncSharedRevisionContext(opts.revId, { fromWorkingCopy: Boolean(opts.fromWorkingCopy), revIndex: opts.revIndex });
     } else {
       var nextData = cloneRepoFixtures(resolvedRepoId);
       Object.assign(state, buildRepoSelections(nextData));
       state.activeWorkspaceName = targetWs;
       if (shellBus.clearAllBanners) shellBus.clearAllBanners();
       var targetRev = opts.revId || nextData.defaultRevId;
-      if (targetRev) syncSharedRevisionContext(targetRev, { fromWorkingCopy: true, revIndex: opts.revIndex });
+      if (targetRev) syncSharedRevisionContext(targetRev, { fromWorkingCopy: Boolean(opts.fromWorkingCopy), revIndex: opts.revIndex });
     }
     if (shellBus.setRepoWorkspace) shellBus.setRepoWorkspace(resolvedRepoId, targetWs);
     if (shellBus.store) shellBus.store.reset(state, { reason: 'repo-switch', repoId: resolvedRepoId });
     if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.setRepository === 'function') {
       window.OrdPrWorkbench.setRepository(resolvedRepoId, { silent: true, workspaceName: targetWs, force: Boolean(opts.forceFresh) });
     }
-    renderAll(); if (opts.updateHash) window.history.replaceState(null, '', serializeHashRoute(state.activeView));
+    routeCoordinator.syncIntentFromState(Boolean(opts.revId));
+    renderAll(); if (window.OrdMobileChrome) window.OrdMobileChrome.syncMobileContextPill(state, VIEW_LABELS); if (opts.updateHash) routeCoordinator.replaceHashRoute(state.activeView);
     if (!cached && shellBus.registerAppBaseline) { shellBus.registerAppBaseline(resolvedRepoId, targetWs, state); if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); }
     if (!opts.silent) announceStatus('Switched repository to ' + state.data.repo.name + ' on ' + state.data.repo.branch + ' in ' + (VIEW_LABELS[state.activeView] || state.activeView) + '.');
   }
@@ -444,51 +423,56 @@
     }
     if ((viewName === 'pr-workbench' || viewName === 'git-bridge') && window.OrdWorkbenchLoader) {
       var prToken = ++viewSwitchToken;
-      var prChunks = window.OrdPrWorkbench ? [] : ['pr-workbench'];
-      var prStyles = viewName === 'pr-workbench' ? ['pr-workbench'] : [];
+      var prChunks = coreHelpers.prependCoreLazyChunks(window.OrdPrWorkbench ? [] : ['pr-workbench'], shellBus);
+      var prStyles = viewName === 'pr-workbench' ? ['workbench-views', 'pr-workbench'] : [];
       coreHelpers.loadChunkWithRecovery(prChunks, { styles: prStyles, errorKey: 'pr-workbench', label: viewName === 'pr-workbench' ? 'Pull Requests workbench' : 'Git Bridge PR tools', isStale: function () { return prToken !== viewSwitchToken; }, container: function () { return document.querySelector('#view-' + viewName + ' .workbench-container') || document.getElementById('view-' + viewName); }, onLoaded: function () { if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.setRepository === 'function') window.OrdPrWorkbench.setRepository(state.repoId, { silent: true, workspaceName: state.activeWorkspaceName || 'default' }); if (prToken === viewSwitchToken && state.activeView === 'pr-workbench' && window.OrdPrWorkbench && window.OrdPrWorkbench.render) window.OrdPrWorkbench.render(); if (prToken === viewSwitchToken && state.activeView === 'git-bridge') renderGitBridge(); }, onRetry: function () { switchView(viewName, false, { silent: true }); } });
     } else { viewSwitchToken += 1; }
-    renderViewByName(viewName);
+    renderViewByName(viewName); if (window.OrdMobileChrome) window.OrdMobileChrome.syncMobileContextPill(state, VIEW_LABELS);
     if (cliDrawerModule && typeof cliDrawerModule.renderQuickChips === 'function') cliDrawerModule.renderQuickChips();
     if (VIEW_TITLES[viewName]) document.title = VIEW_TITLES[viewName];
     if (updateHash !== false) {
       var nextHash = serializeHashRoute(viewName);
-      if (prevView !== viewName && window.location.hash !== nextHash) window.history.pushState({ view: viewName }, '', nextHash);
-      else if (window.location.hash !== nextHash) window.history.replaceState({ view: viewName }, '', nextHash);
+      routeCoordinator.syncIntentFromState(false);
+      if (prevView !== viewName && window.location.hash !== nextHash) routeCoordinator.pushHashRoute(viewName, { view: viewName });
+      else if (window.location.hash !== nextHash) routeCoordinator.replaceHashRoute(viewName, { view: viewName });
     }
     if (shouldRelocateFocus && incomingPanel && window.OrdFocusManager && window.OrdFocusManager.focusContainer) window.OrdFocusManager.focusContainer(incomingPanel, { focusTarget: opts.focusTarget });
     if (prevView !== viewName && !opts.silent && MORE_VIEWS.indexOf(viewName) !== -1) announceStatus('Switched view to ' + (VIEW_LABELS[viewName] || viewName) + '.');
   }
 
   function applyHashRoute(rawHash) {
-    var parsed = parseHashRoute(rawHash);
-    if (parsed.repo && parsed.repo !== state.repoId) {
-      applyRepositoryState(parsed.repo, { silent: true, revId: parsed.rev });
-      if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.setRepo === 'function') window.OrdWorkingCopy.setRepo(parsed.repo, { silent: true });
-    } else if (parsed.rev && parsed.rev !== state.activeRevId) {
-      syncSharedRevisionContext(parsed.rev, {});
-      renderActiveView();
+    var route = routeCoordinator.normalizeHashRoute(rawHash);
+    routeCoordinator.setIntent({ view: route.view, repoId: route.repoId, revId: route.revId, explicitRev: Boolean(route.revId) });
+    if (route.repoId !== state.repoId) {
+      applyRepositoryState(route.repoId, { silent: true, revId: route.revId, fromWorkingCopy: false });
+      if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.setRepo === 'function') window.OrdWorkingCopy.setRepo(route.repoId, { silent: true, revId: route.revId });
+    } else {
+      repoSwitchToken += 1;
+      if (route.revId && route.revId !== state.activeRevId) {
+        syncSharedRevisionContext(route.revId, {});
+        renderActiveView();
+      }
     }
-    if (parsed.unknownView) {
-      window.history.replaceState({ view: 'working-copy' }, '', '#working-copy' + (parsed.search ? '?' + parsed.search : ''));
+    if (route.unknownView) {
+      window.history.replaceState({ view: 'working-copy' }, '', '#working-copy' + (route.search ? '?' + route.search : ''));
       if (state.activeView !== 'working-copy') switchView('working-copy', false, { silent: true });
-      announceStatus('Unknown view "' + parsed.unknownView + '"; showing Working Copy.');
-    } else if (parsed.view) { if (parsed.view !== state.activeView) switchView(parsed.view, false, { silent: true }); }
+      announceStatus('Unknown view "' + route.unknownView + '"; showing Working Copy.');
+    } else if (route.hasExplicitView) { if (route.view !== state.activeView) switchView(route.view, false, { silent: true }); }
     else if (state.activeView !== 'working-copy') switchView('working-copy', false, { silent: true });
+    if (route.cli && typeof openCliDrawerRef === 'function') openCliDrawerRef();
   }
 
-
   /* ── Lazy View & Style Dispatch ───────────────────────────────────────── */
-
-
   function runLazyView(chunks, styles, ensureFn, method, viewName, args) {
     var loader = window.OrdWorkbenchLoader;
+    var allChunks = coreHelpers.prependCoreLazyChunks(chunks, shellBus);
     var stylesReady = !loader || typeof loader.isStyleLoaded !== 'function' || (styles || []).every(function (s) { return loader.isStyleLoaded(s); });
+    var runtimeReady = !loader || (window.OrdCommandRouter && shellBus.saveStateSnapshot && window.OrdFocusManager);
     var mod = ensureFn();
-    if (mod && stylesReady) return mod[method].apply(null, args);
+    if (mod && stylesReady && runtimeReady) return mod[method].apply(null, args);
     if (loader && state.activeView === viewName) {
       var token = viewSwitchToken;
-      coreHelpers.loadChunkWithRecovery(chunks, { styles: styles, label: (VIEW_LABELS[viewName] || viewName) + ' view', isStale: function () { return token !== viewSwitchToken || state.activeView !== viewName; }, container: function () { var p = document.getElementById('view-' + viewName); return (p && p.querySelector('.workbench-container')) || p || document.getElementById('main-content'); }, onLoaded: function () { var loaded = ensureFn(); if (loaded && token === viewSwitchToken && state.activeView === viewName) loaded[method](); }, onRetry: function () { runLazyView(chunks, styles, ensureFn, method, viewName, args); } });
+      coreHelpers.loadChunkWithRecovery(allChunks, { styles: styles, label: (VIEW_LABELS[viewName] || viewName) + ' view', isStale: function () { return token !== viewSwitchToken || state.activeView !== viewName; }, container: function () { var p = document.getElementById('view-' + viewName); return (p && p.querySelector('.workbench-container')) || p || document.getElementById('main-content'); }, onLoaded: function () { var loaded = ensureFn(); if (loaded && token === viewSwitchToken && state.activeView === viewName) { loaded[method](); if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); } }, onRetry: function () { runLazyView(chunks, styles, ensureFn, method, viewName, args); } });
     } else if (mod) {
       return mod[method].apply(null, args);
     }
@@ -723,76 +707,62 @@
   }
   if (window.OrdAppViewAdapters) {
     ensureAppViewAdaptersRegistered();
-  } else if (window.OrdWorkbenchLoader && window.OrdCommandRouter && typeof window.OrdCommandRouter.registerAdapter === 'function') {
-    window.OrdCommandRouter.registerAdapter('conflict-resolver', {
-      label: 'Conflict Resolver',
-      view: 'conflict-resolver',
-      verbs: ['resolve'],
-      execute: function (parsed, opts) {
-        coreHelpers.loadChunkWithRecovery(['app-view-adapters', 'proof-eval', 'view-conflict-resolver'], {
-          styles: ['workbench-views'],
-          errorKey: 'app-view-adapters',
-          container: coreHelpers.getCliChunkErrorContainer,
-          label: 'Conflict Resolver command adapter',
-          onLoaded: function () {
-            if (ensureAppViewAdaptersRegistered()) window.OrdCommandRouter.dispatch(parsed.raw, opts);
-          },
-          onRetry: function () { window.OrdCommandRouter.dispatch(parsed.raw, opts); }
-        });
-        return { output: 'Loading Conflict Resolver...', exitCode: 0, announcement: false, isError: false, skipCliLog: true };
-      }
+  }
+
+  function ensureStatusFixtures(chunks, onLoaded, onRetry) {
+    if (!window.OrdWorkbenchLoader || !coreHelpers.loadChunkWithRecovery) return false;
+    var needed = (Array.isArray(chunks) ? chunks : []).filter(Boolean);
+    if (needed.length === 0) return false;
+    coreHelpers.loadChunkWithRecovery(needed, {
+      errorKey: 'status-fixtures',
+      container: coreHelpers.getCliChunkErrorContainer,
+      label: 'repository status fixtures',
+      onLoaded: onLoaded,
+      onRetry: onRetry
     });
-    window.OrdCommandRouter.registerAdapter('git-bridge', {
-      label: 'Git Bridge',
-      view: 'git-bridge',
-      verbs: ['git'],
-      routes: [
-        { verb: 'git', subcommand: 'status' },
-        { verb: 'git', subcommand: 'sync' },
-        { verb: 'git', subcommand: 'mapping' },
-        { verb: 'git', subcommand: 'push' },
-        { verb: 'git', subcommand: 'export' }
-      ],
-      execute: function (parsed, opts) {
-        coreHelpers.loadChunkWithRecovery(['app-view-adapters', 'view-git-bridge', 'workbench-extensions'], {
-          styles: ['workbench-views'],
-          errorKey: 'app-view-adapters',
-          container: coreHelpers.getCliChunkErrorContainer,
-          label: 'Git Bridge command adapter',
-          onLoaded: function () {
-            if (ensureAppViewAdaptersRegistered()) window.OrdCommandRouter.dispatch(parsed.raw, opts);
-          },
-          onRetry: function () { window.OrdCommandRouter.dispatch(parsed.raw, opts); }
-        });
-        return { output: 'Loading Git Bridge...', exitCode: 0, announcement: false, isError: false, skipCliLog: true };
-      }
-    });
+    return true;
+  }
+
+  function ensureWorkbenchExtensions() {
+    if (window.OrdWorkbenchExtensions && typeof window.OrdWorkbenchExtensions.initAll === 'function') {
+      window.OrdWorkbenchExtensions.initAll();
+      return true;
+    }
+    return false;
   }
 
   var openCliDrawerRef = null;
   var cliDrawerModule = null;
   function ensureCliDrawerModule() {
     if (!cliDrawerModule && window.OrdCliDrawer) {
-      cliDrawerModule = window.OrdCliDrawer.create({ getState: function () { return state; }, announceAlert: announceAlert, announceStatus: announceStatus, appendCliLog: appendCliLog, cliEnvelope: cliEnvelope, escapeHtml: escapeHtml, evaluateProofBundle: evaluateProofBundle, formatActionStreamAnnouncement: formatActionStreamAnnouncement, getActionLogUndo: getActionLogUndo, getParkedCount: getParkedCount, getSelectedActionLogEntry: getSelectedActionLogEntry, matchesActionLogFilters: matchesActionLogFilters, openDrawer: function () { if (typeof openCliDrawerRef === 'function') openCliDrawerRef(); }, preserveFocus: preserveFocus, renderActionLog: renderActionLog, renderConflictResolver: renderConflictResolver, renderOfflineProofs: renderOfflineProofs, shellBus: shellBus, syncSharedRevisionContext: syncSharedRevisionContext });
+      cliDrawerModule = window.OrdCliDrawer.create({ getState: function () { return state; }, announceAlert: announceAlert, announceStatus: announceStatus, appendCliLog: appendCliLog, cliEnvelope: cliEnvelope, ensureStatusFixtures: ensureStatusFixtures, escapeHtml: escapeHtml, evaluateProofBundle: evaluateProofBundle, formatActionStreamAnnouncement: formatActionStreamAnnouncement, getActionLogUndo: getActionLogUndo, getParkedCount: getParkedCount, getSelectedActionLogEntry: getSelectedActionLogEntry, matchesActionLogFilters: matchesActionLogFilters, openDrawer: function () { if (typeof openCliDrawerRef === 'function') openCliDrawerRef(); }, preserveFocus: preserveFocus, renderActionLog: renderActionLog, renderConflictResolver: renderConflictResolver, renderOfflineProofs: renderOfflineProofs, shellBus: shellBus, syncSharedRevisionContext: syncSharedRevisionContext });
     }
     return cliDrawerModule;
   }
   if (window.OrdCliDrawer) {
     ensureCliDrawerModule();
-  } else if (window.OrdWorkbenchLoader && window.OrdCommandRouter && typeof window.OrdCommandRouter.registerAdapter === 'function') {
-    window.OrdCommandRouter.registerAdapter('cli-drawer', {
+  } else if (window.OrdWorkbenchLoader && coreHelpers.registerCommandAdapter) {
+    coreHelpers.registerCommandAdapter('cli-drawer', {
       getActiveView: function () { return state.activeView; },
       appendCliLog: appendCliLog,
       openDrawer: function () { if (typeof openCliDrawerRef === 'function') openCliDrawerRef(); },
-      execute: function (parsed, opts) { coreHelpers.loadChunkWithRecovery(['proof-eval', 'view-action-log', 'cli-drawer'], { styles: ['cli-drawer'], errorKey: 'cli-drawer', container: coreHelpers.getCliChunkErrorContainer, label: 'CLI command handler', onLoaded: function () { if (ensureCliDrawerModule()) window.OrdCommandRouter.dispatch(parsed.raw, opts); }, onRetry: function () { window.OrdCommandRouter.dispatch(parsed.raw, opts); } }); return { output: 'Loading CLI drawer...', exitCode: 0, announcement: false, isError: false, skipCliLog: true }; },
-      executeUndo: function (parsed) { coreHelpers.loadChunkWithRecovery(['proof-eval', 'view-action-log', 'cli-drawer'], { styles: ['cli-drawer'], errorKey: 'cli-drawer', container: coreHelpers.getCliChunkErrorContainer, label: 'CLI undo handler', onLoaded: function () { if (ensureCliDrawerModule()) window.OrdCommandRouter.dispatch(parsed.raw, { surface: 'cli-drawer', activeView: state.activeView }); }, onRetry: function () { window.OrdCommandRouter.dispatch(parsed.raw, { surface: 'cli-drawer', activeView: state.activeView }); } }); return { output: 'Loading CLI drawer...', exitCode: 0, announcement: false, isError: false, skipCliLog: true }; }
+      execute: function (parsed, opts) {
+        var chunks = ['command-router', 'proof-eval', 'view-action-log', 'cli-drawer'];
+        if (parsed && parsed.verb === 'status') {
+          if (!Array.isArray(state.data.conflicts)) chunks.push('view-conflict-resolver');
+          if (!Array.isArray(state.data.bridgeRevisions)) chunks.push('view-git-bridge');
+        }
+        coreHelpers.loadChunkWithRecovery(chunks, { styles: ['cli-drawer'], errorKey: 'cli-drawer', container: coreHelpers.getCliChunkErrorContainer, label: 'CLI command handler', onLoaded: function () { if (ensureCliDrawerModule()) window.OrdCommandRouter.dispatch(parsed.raw, opts); }, onRetry: function () { window.OrdCommandRouter.dispatch(parsed.raw, opts); } });
+        return { output: 'Loading CLI drawer...', exitCode: 0, announcement: false, isError: false, skipCliLog: true };
+      },
+      executeUndo: function (parsed) { coreHelpers.loadChunkWithRecovery(['command-router', 'proof-eval', 'view-action-log', 'cli-drawer'], { styles: ['cli-drawer'], errorKey: 'cli-drawer', container: coreHelpers.getCliChunkErrorContainer, label: 'CLI undo handler', onLoaded: function () { if (ensureCliDrawerModule()) window.OrdCommandRouter.dispatch(parsed.raw, { surface: 'cli-drawer', activeView: state.activeView }); }, onRetry: function () { window.OrdCommandRouter.dispatch(parsed.raw, { surface: 'cli-drawer', activeView: state.activeView }); } }); return { output: 'Loading CLI drawer...', exitCode: 0, announcement: false, isError: false, skipCliLog: true }; }
     });
   }
   function copyCliText(text, btn) { var mod = ensureCliDrawerModule(); return mod ? mod.copyCliText(text, btn) : copyValueText('command', text, null, btn); }
   function executeCliCommand(rawCmd) {
     var mod = ensureCliDrawerModule();
-    if (mod) return mod.executeCliCommand(rawCmd);
-    if (window.OrdWorkbenchLoader) coreHelpers.loadChunkWithRecovery(['proof-eval', 'view-action-log', 'cli-drawer'], { styles: ['cli-drawer'], errorKey: 'cli-drawer', container: coreHelpers.getCliChunkErrorContainer, label: 'CLI command runner', onLoaded: function () { var loaded = ensureCliDrawerModule(); if (loaded) loaded.executeCliCommand(rawCmd); }, onRetry: function () { executeCliCommand(rawCmd); } });
+    if (mod && window.OrdCommandRouter) return mod.executeCliCommand(rawCmd);
+    if (window.OrdWorkbenchLoader) coreHelpers.loadChunkWithRecovery(['command-router', 'proof-eval', 'view-action-log', 'cli-drawer'], { styles: ['cli-drawer'], errorKey: 'cli-drawer', container: coreHelpers.getCliChunkErrorContainer, label: 'CLI command runner', onLoaded: function () { var loaded = ensureCliDrawerModule(); if (loaded) loaded.executeCliCommand(rawCmd); }, onRetry: function () { executeCliCommand(rawCmd); } });
   }
   function renderCliDrawer() { var mod = ensureCliDrawerModule(); if (mod) return mod.renderCliDrawer(); }
 
@@ -826,36 +796,30 @@
       var detail = e.detail || {};
       var repoChanged = Boolean(detail.repoId && (detail.repoId !== state.repoId || detail.source === 'repo'));
       if (repoChanged) {
-        applyRepositoryState(detail.repoId, { revId: detail.revId, revIndex: detail.revIndex, workspaceName: detail.workspaceName, silent: detail.source === 'init' || state.activeView === 'working-copy', updateHash: detail.source !== 'init' });
+        applyRepositoryState(detail.repoId, { revId: detail.revId, revIndex: detail.revIndex, workspaceName: detail.workspaceName, fromWorkingCopy: true, silent: detail.source === 'init' || state.activeView === 'working-copy', updateHash: detail.source !== 'init' });
       } else if (detail.revId) {
         syncSharedRevisionContext(detail.revId, { fromWorkingCopy: true, revIndex: detail.revIndex });
+        routeCoordinator.syncIntentFromState(false);
         renderAll();
-        if (detail.source !== 'init') window.history.replaceState(null, '', serializeHashRoute(state.activeView));
+        if (detail.source !== 'init') routeCoordinator.replaceHashRoute(state.activeView);
       }
     });
 
     document.addEventListener('ord:workspace-changed', function (e) {
       var detail = (e && e.detail) || {};
-      var repoId = detail.repoId || state.repoId;
-      var nextWs = detail.workspaceName || 'default';
-      var prevWs = detail.prevWorkspaceName || state.activeWorkspaceName || 'default';
-      if (shellBus.saveStateSnapshot && prevWs !== nextWs) shellBus.saveStateSnapshot(repoId, prevWs, state);
-      var cached = shellBus.getStateSnapshot ? shellBus.getStateSnapshot(repoId, nextWs) : null;
-      if (cached) {
-        Object.assign(state, cached.slice);
-        state.activeWorkspaceName = nextWs;
-        if (shellBus.restoreBanners) shellBus.restoreBanners(cached.banners);
-      } else {
-        var freshData = cloneRepoFixtures(repoId);
-        Object.assign(state, buildRepoSelections(freshData));
-        state.activeWorkspaceName = nextWs;
-        if (shellBus.clearAllBanners) shellBus.clearAllBanners();
-      }
-      if (detail.revId) syncSharedRevisionContext(detail.revId, { fromWorkingCopy: true, revIndex: detail.revIndex });
-      if (shellBus.store) shellBus.store.reset(state, { reason: 'workspace-switch', repoId: repoId, workspaceName: nextWs });
-      if (shellBus.setRepoWorkspace) shellBus.setRepoWorkspace(repoId, nextWs);
-      renderAll(); if (!cached && shellBus.registerAppBaseline) { shellBus.registerAppBaseline(repoId, nextWs, state); shellBus.updateHeaderIndicators(state); }
-      window.history.replaceState(null, '', serializeHashRoute(state.activeView));
+      coreHelpers.withShellStateCache(shellBus, function () {
+        var repoId = detail.repoId || state.repoId, nextWs = detail.workspaceName || 'default', prevWs = detail.prevWorkspaceName || state.activeWorkspaceName || 'default';
+        if (shellBus.saveStateSnapshot && prevWs !== nextWs) shellBus.saveStateSnapshot(repoId, prevWs, state);
+        var cached = shellBus.getStateSnapshot ? shellBus.getStateSnapshot(repoId, nextWs) : null;
+        if (cached) { Object.assign(state, cached.slice); state.activeWorkspaceName = nextWs; if (shellBus.restoreBanners) shellBus.restoreBanners(cached.banners); }
+        else { var freshData = cloneRepoFixtures(repoId); Object.assign(state, buildRepoSelections(freshData)); state.activeWorkspaceName = nextWs; if (shellBus.clearAllBanners) shellBus.clearAllBanners(); }
+        if (detail.revId) syncSharedRevisionContext(detail.revId, { fromWorkingCopy: true, revIndex: detail.revIndex });
+        if (shellBus.store) shellBus.store.reset(state, { reason: 'workspace-switch', repoId: repoId, workspaceName: nextWs });
+        if (shellBus.setRepoWorkspace) shellBus.setRepoWorkspace(repoId, nextWs);
+        routeCoordinator.syncIntentFromState(false);
+        renderAll(); if (!cached && shellBus.registerAppBaseline) { shellBus.registerAppBaseline(repoId, nextWs, state); shellBus.updateHeaderIndicators(state); }
+        routeCoordinator.replaceHashRoute(state.activeView);
+      });
     });
 
     document.addEventListener('ord:working-copy-command', function (e) {
@@ -927,23 +891,22 @@
       if (window.OrdWorkbenchLoader && typeof window.OrdWorkbenchLoader.loadStyle === 'function' && (!window.OrdWorkbenchLoader.isStyleLoaded || !window.OrdWorkbenchLoader.isStyleLoaded('cli-drawer'))) {
         window.OrdWorkbenchLoader.loadStyle('cli-drawer').catch(function () {});
       }
-      if (ensureCliDrawerModule()) renderCliDrawer();
-      else if (window.OrdWorkbenchLoader) coreHelpers.loadChunkWithRecovery(['proof-eval', 'view-action-log', 'cli-drawer'], { styles: ['cli-drawer'], errorKey: 'cli-drawer', container: function () { return document.getElementById('cli-log-entries') || cliDrawer; }, label: 'CLI command log drawer', onLoaded: renderCliDrawer, onRetry: openCliDrawer });
+      if (ensureCliDrawerModule() && window.OrdCommandRouter) renderCliDrawer();
+      else if (window.OrdWorkbenchLoader) coreHelpers.loadChunkWithRecovery(['command-router', 'proof-eval', 'view-action-log', 'cli-drawer'], { styles: ['cli-drawer'], errorKey: 'cli-drawer', container: function () { return document.getElementById('cli-log-entries') || cliDrawer; }, label: 'CLI command log drawer', onLoaded: renderCliDrawer, onRetry: openCliDrawer });
     }
     openCliDrawerRef = function () { if (!cliDrawer.classList.contains('is-open')) openCliDrawer(); };
     function closeCliDrawer() {
       syncSharedOverlay('cli-drawer', false);
       setOverlayOpen(cliDrawer, toggleCliBtn, false, { rootClass: 'cli-drawer-open' });
+      if (parseHashRoute(window.location.hash).cli) window.history.replaceState({ view: state.activeView }, '', serializeHashRoute(state.activeView, { cli: false }));
     }
 
     window.OrdShellCommandDispatcher = function (rawCmd) {
       var cleaned = String(rawCmd || '').replace(/^\$\s*/, '').trim();
       var paletteInput = document.getElementById('command-palette-input');
       if (paletteInput && cleaned) paletteInput.value = '$ ' + cleaned;
-      if (window.OrdCommandRouter && typeof window.OrdCommandRouter.dispatch === 'function') {
-        return window.OrdCommandRouter.dispatch(rawCmd, { surface: 'palette', activeView: state.activeView });
-      }
-      return executeCliCommand(rawCmd);
+      var dispatched = coreHelpers.dispatchOrLoadCommand(rawCmd, { surface: 'palette', activeView: state.activeView }, function () { window.OrdShellCommandDispatcher(rawCmd); });
+      return dispatched.dispatched ? dispatched.result : executeCliCommand(rawCmd);
     };
     function openSettingsPopover() {
       setOverlayOpen(settingsPopover, toggleSettingsBtn, true, { initialFocusEl: resetFixturesBtn });
@@ -1026,30 +989,36 @@
     var resetRepoBtn = document.getElementById('reset-repo-fixtures-btn');
     if (resetRepoBtn) {
       resetRepoBtn.addEventListener('click', function () {
-        var activeRepo = state.repoId;
-        if (shellBus.clearRepoCache) shellBus.clearRepoCache(activeRepo);
-        if (shellBus.clearAllBanners) shellBus.clearAllBanners();
-        if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.resetRepo === 'function') window.OrdWorkingCopy.resetRepo(activeRepo);
-        if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.resetRepo === 'function') window.OrdPrWorkbench.resetRepo(activeRepo);
-        applyRepositoryState(activeRepo, { skipSave: true, forceFresh: true, workspaceName: 'default', silent: true });
-        announceStatus('Reset fixtures for ' + state.data.repo.name + ' on ' + state.data.repo.branch + '.');
+        coreHelpers.withShellStateCache(shellBus, function () {
+          var activeRepo = state.repoId;
+          if (shellBus.clearRepoCache) shellBus.clearRepoCache(activeRepo);
+          if (shellBus.clearAllBanners) shellBus.clearAllBanners();
+          if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.resetRepo === 'function') window.OrdWorkingCopy.resetRepo(activeRepo);
+          if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.resetRepo === 'function') window.OrdPrWorkbench.resetRepo(activeRepo);
+          applyRepositoryState(activeRepo, { skipSave: true, forceFresh: true, workspaceName: 'default', fromWorkingCopy: true, silent: true, updateHash: true });
+          announceStatus('Reset fixtures for ' + state.data.repo.name + ' on ' + state.data.repo.branch + '.');
+        });
       });
     }
     resetFixturesBtn.addEventListener('click', function () {
-      var currentView = state.activeView;
-      if (shellBus.clearAllCaches) shellBus.clearAllCaches();
-      if (shellBus.clearAllBanners) shellBus.clearAllBanners();
-      state = createInitialState();
-      state.activeView = currentView;
-      if (shellBus.store) shellBus.store.reset(state, { reason: 'reset', repoId: state.repoId });
-      if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.reset === 'function') window.OrdWorkingCopy.reset();
-      if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.reset === 'function') window.OrdPrWorkbench.reset();
-      moveFocusSafely([toggleSettingsBtn]);
-      renderAll();
-      if (shellBus.registerAppBaseline) { shellBus.registerAppBaseline(state.repoId, state.activeWorkspaceName || 'default', state); shellBus.updateHeaderIndicators(state); }
-      closeSettingsPopover();
-      announceStatus('Prototype fixtures reset to initial state.');
+      coreHelpers.withShellStateCache(shellBus, function () {
+        var currentView = state.activeView;
+        repoSwitchToken += 1;
+        if (shellBus.clearAllCaches) shellBus.clearAllCaches();
+        if (shellBus.clearAllBanners) shellBus.clearAllBanners();
+        state = createInitialState(); state.activeView = currentView;
+        if (shellBus.store) shellBus.store.reset(state, { reason: 'reset', repoId: state.repoId });
+        if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.reset === 'function') window.OrdWorkingCopy.reset();
+        if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.reset === 'function') window.OrdPrWorkbench.reset();
+        routeCoordinator.syncIntentFromState(false);
+        routeCoordinator.replaceHashRoute(state.activeView);
+        moveFocusSafely([toggleSettingsBtn]); renderAll();
+        if (shellBus.registerAppBaseline) { shellBus.registerAppBaseline(state.repoId, state.activeWorkspaceName || 'default', state); shellBus.updateHeaderIndicators(state); }
+        closeSettingsPopover(); announceStatus('Prototype fixtures reset to initial state.');
+      });
     });
+
+    coreHelpers.warmFocusManagerOnKeydown();
 
     ensureConflictResolverView(); ensureGitBridgeView(); ensureOfflineProofsView(); ensureActionLogView(); ensureRehearsalMatrixView();
     var onRouteEvent = function () { applyHashRoute(window.location.hash); };
@@ -1111,6 +1080,8 @@
         var extra = existingUserEntries.filter(function (e) { return !existingIds[e.id]; });
         if (extra.length > 0) state.data.actionLog = extra.concat(state.data.actionLog || []);
       }
+      var desiredActionRev = routeCoordinator.getTargetRevForRepo(state.repoId) || state.activeRevId;
+      if (desiredActionRev) syncSharedRevisionContext(desiredActionRev, { fromWorkingCopy: true });
       if (!state.selectedOpId && state.data.actionLog && state.data.actionLog[0]) state.selectedOpId = state.data.actionLog[0].opId;
       domains.push('actionLog');
     }
@@ -1155,15 +1126,15 @@
     }
   }
 
-  window.OrdAppBridge = { mergeBaseFixture: mergeBaseFixture, appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert, showChunkLoadError: coreHelpers.showChunkLoadError, clearChunkLoadError: coreHelpers.clearChunkLoadError, getRepoId: function () { return state.repoId; }, getState: function () { return state; }, cliEnvelope: cliEnvelope, renderRehearsalMatrix: renderRehearsalMatrix, renderOfflineProofs: renderOfflineProofs, renderGitBridge: renderGitBridge, refreshIndicators: function () { if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); } };
+  window.OrdAppBridge = { mergeBaseFixture: mergeBaseFixture, appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert, showChunkLoadError: coreHelpers.showChunkLoadError, clearChunkLoadError: coreHelpers.clearChunkLoadError, ensureAppViewAdaptersRegistered: ensureAppViewAdaptersRegistered, ensureAgentOpsViews: ensureAgentOpsViews, ensureTrustHostedViews: ensureTrustHostedViews, ensureWorkbenchExtensions: ensureWorkbenchExtensions, getRepoId: function () { return state.repoId; }, getState: function () { return state; }, cliEnvelope: cliEnvelope, renderRehearsalMatrix: renderRehearsalMatrix, renderOfflineProofs: renderOfflineProofs, renderGitBridge: renderGitBridge, refreshIndicators: function () { if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); } };
   var mainEl = document.getElementById('main-content');
   if (mainEl) {
     var syncAfterUi = function () { Promise.resolve().then(function () { if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); }); };
     mainEl.addEventListener('click', syncAfterUi); mainEl.addEventListener('change', syncAfterUi);
   }
-  wireEvents();
+  wireEvents(); if (window.OrdMobileChrome) window.OrdMobileChrome.initStickyMastheadObserver();
   if (window.location.hash) applyHashRoute(window.location.hash);
   else renderActiveView();
-  if (VIEW_TITLES[state.activeView]) document.title = VIEW_TITLES[state.activeView];
+  if (window.OrdMobileChrome) window.OrdMobileChrome.syncMobileContextPill(state, VIEW_LABELS); if (VIEW_TITLES[state.activeView]) document.title = VIEW_TITLES[state.activeView];
   if (shellBus.registerAppBaseline) { shellBus.registerAppBaseline(state.repoId, state.activeWorkspaceName || 'default', state); shellBus.updateHeaderIndicators(state); }
 })();

@@ -167,8 +167,32 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
     def test_docs_only_skips_both_visual_tools(self) -> None:
         flags = self._classify_paths(["README.md", "docs/README.md"])
         self.assertEqual(flags["ord_tui"], "false")
+        self.assertEqual(flags["ord_mcp"], "false")
         self.assertEqual(flags["vscode_extension"], "false")
         self.assertEqual(flags["neovim_plugin"], "false")
+
+        for path, exp_automation in (
+            ("sidecars/ord-tui/README.md", "true"),
+            ("sidecars/ord-mcp/README.md", "false"),
+            ("editors/vscode/README.md", "false"),
+        ):
+            with self.subTest(package_readme=path):
+                pkg_flags = self._classify_paths([path])
+                self.assertEqual(pkg_flags["ord_tui"], "false")
+                self.assertEqual(pkg_flags["ord_mcp"], "false")
+                self.assertEqual(pkg_flags["vscode_extension"], "false")
+                self.assertEqual(pkg_flags["docs_static"], "true")
+                self.assertEqual(pkg_flags["automation"], exp_automation)
+
+        for paths, active_key in (
+            (["sidecars/ord-tui/README.md", "sidecars/ord-tui/src/main.rs"], "ord_tui"),
+            (["sidecars/ord-mcp/README.md", "sidecars/ord-mcp/src/main.rs"], "ord_mcp"),
+            (["editors/vscode/README.md", "editors/vscode/src/extension.ts"], "vscode_extension"),
+        ):
+            with self.subTest(mixed_paths=paths):
+                mixed_flags = self._classify_paths(paths)
+                self.assertEqual(mixed_flags[active_key], "true")
+                self.assertEqual(mixed_flags["docs_static"], "true")
 
     def test_graph_closure_triggers_visual_tools_for_cli_subcrates_and_transitive_deps(
         self,

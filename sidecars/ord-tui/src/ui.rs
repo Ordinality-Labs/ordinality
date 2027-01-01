@@ -102,15 +102,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
     } else if app.show_error_inspector {
         render_error_inspector_modal_with_cache(frame, app, &mut app.mouse.layout.borrow_mut());
     } else if let Some(modal) = &app.modal {
-        render_modal_with_cache(
-            frame,
-            modal,
-            app.spinner_tick,
-            &app.mouse.picker_scroll_offset,
-            &app.confirm_max_scroll,
-            &mut app.mouse.layout.borrow_mut(),
-            &app.theme,
-        );
+        render_modal_with_cache(frame, app, modal, &mut app.mouse.layout.borrow_mut());
     }
 }
 
@@ -462,14 +454,16 @@ fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
     }
 
     let mut wrap_footer = false;
+    let err_key =
+        sanitize_display(&app.keymap.label(crate::keymap::Action::ErrorInspector)).into_owned();
     let lines: Vec<Line<'_>> = match &app.banner {
         Some(banner) if banner.is_error => {
             wrap_footer = true;
             let extra_errors = app.total_error_count().saturating_sub(1);
             let title = if extra_errors > 0 {
-                format!(" +{extra_errors} more | E: Errors ")
+                format!(" +{extra_errors} more | {err_key}: Errors ")
             } else {
-                " E: Errors ".to_owned()
+                format!(" {err_key}: Errors ")
             };
             block = block
                 .border_style(Style::default().fg(theme.error))
@@ -478,7 +472,7 @@ fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         }
         Some(banner) => {
             if !app.error_history.is_empty() {
-                block = block.title(format!(" E: Errors ({}) ", app.error_history.len()));
+                block = block.title(format!(" {err_key}: Errors ({}) ", app.error_history.len()));
             }
             let mut first_line = prefix_spans;
             first_line.push(Span::styled("INFO: ", Style::default().fg(theme.success)));
@@ -487,16 +481,21 @@ fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         }
         None => {
             if !app.error_history.is_empty() {
-                block = block.title(format!(" E: Errors ({}) ", app.error_history.len()));
+                block = block.title(format!(" {err_key}: Errors ({}) ", app.error_history.len()));
             }
-            let inner_width = area.width.saturating_sub(2);
-            let mut first_line = prefix_spans;
-            first_line.push(Span::raw(footer_hints(
+            let prefix_width: u16 = prefix_spans
+                .iter()
+                .map(|span| u16::try_from(span.width()).unwrap_or(u16::MAX))
+                .fold(0u16, u16::saturating_add);
+            let inner_width = area.width.saturating_sub(2).saturating_sub(prefix_width);
+            let hints = app.keymap.footer_hints(
                 app.active_tab,
                 app.focused_pane,
                 app.has_active_pane_search(),
                 inner_width,
-            )));
+            );
+            let mut first_line = prefix_spans;
+            first_line.push(Span::raw(sanitize_display(&hints).into_owned()));
             vec![Line::from(first_line)]
         }
     };
@@ -506,57 +505,4 @@ fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         footer = footer.wrap(Wrap { trim: false });
     }
     frame.render_widget(footer, area);
-}
-
-fn footer_hints(
-    tab: Tab,
-    focused_pane: PaneFocus,
-    has_active_search: bool,
-    inner_width: u16,
-) -> &'static str {
-    if tab.is_split() && focused_pane == PaneFocus::Right {
-        if has_active_search {
-            return if inner_width >= 88 {
-                "/: Search | n/N: Next/Prev match | Esc: Clear search | f: List filter | Tab: Switch pane | ?: Help"
-            } else {
-                "/:Search n/N:Match Esc:Clr | f:Filter Tab:Pane | ?:Help"
-            };
-        }
-        return if inner_width >= 88 {
-            "/: Search pane | f: List filter | Tab: Switch pane | j/k: Scroll | ?: Help | q: Quit"
-        } else {
-            "/:Search f:Filter Tab:Pane | j/k:Scroll | ?:Help | q:Quit"
-        };
-    }
-    match tab {
-        Tab::Diff => {
-            if inner_width >= 95 {
-                "1-9,0,-/[/]: Tabs | {/}: Hunk | Space: Toggle | c: Clear | x: Restore L: Split S: Squash | ?: Help"
-            } else {
-                "{/}:Hunk Space:Sel c:Clr | x:Rest L:Split S:Sq | ?:Help | q:Quit"
-            }
-        }
-        Tab::PullRequests => {
-            if inner_width >= 97 {
-                "1-9,0,-/[/]: Tabs | PR: K:Check y:Sync o:Checkout N:Create M:Ready | r: Forge | ?: Help | q: Quit"
-            } else {
-                "1-9,0,-:Tabs | PR K:Chk y:Sync o:Out N:New M:Rdy | r:Forge | ?:Help | q:Quit"
-            }
-        }
-        Tab::Status => {
-            if inner_width >= 91 {
-                "1-9,0,-/[/]: Tabs | F/p/P/Y/y: Remote/Git | z/M/L/v/X: Ops | r: Refresh | ?: Help | q: Quit"
-            } else {
-                "1-9,0,-:Tabs | F/p/P/Y/y:Git | z/M/L/v/X:Ops | r:Refresh | ?:Help | q:Quit"
-            }
-        }
-        Tab::Log => {
-            if inner_width >= 89 {
-                "1-9,0,-/[/]: Tabs | F/p/P/Y/y: Remote/Git | z/M/L/v: Ops | r: Refresh | ?: Help | q: Quit"
-            } else {
-                "1-9,0,-:Tabs | F/p/P/Y/y:Git | z/M/L/v:Ops | r:Refresh | ?:Help | q:Quit"
-            }
-        }
-        _ => "1-9,0,-/[/]: Tabs | F/p/P/Y/y: Remote/Git | r: Refresh | ?: Help | q: Quit",
-    }
 }

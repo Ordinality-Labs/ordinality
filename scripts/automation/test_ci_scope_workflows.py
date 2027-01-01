@@ -122,7 +122,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                     for line in perm_match.group(1).splitlines()
                     if line.strip()
                 }
-                self.assertEqual(perm_lines, {"actions: read", "contents: read"})
+                self.assertEqual(perm_lines, {"actions: read", "contents: read", "pull-requests: read"})
 
                 step_match = re.search(
                     r"^      - name: Classify changed paths\n(.*?)(?=^      - |\Z)",
@@ -149,16 +149,18 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         for out_name in ("linux_rust", "linux_rust_static", "cli_smoke", "windows_rust", "static_scripts", "conformance_static"):
             self.assertIn(f"{out_name}: ${{{{ steps.scope.outputs.{out_name} }}}}", scope_block)
 
-        conformance_static_block = self._extract_check_workflow_job_body(
-            workflow_text, "linux_conformance_static"
-        )
-        self.assertIn(
+        conformance_static_block = self._extract_check_workflow_job_body(workflow_text, "linux_conformance_static")
+        for expected in (
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.conformance_static == 'true' && needs.scope.outputs.linux_rust != 'true'",
-            conformance_static_block,
-        )
-        self.assertIn("python3 docs/m4/gen_wire_table.py --check", conformance_static_block)
-        self.assertIn("python3 docs/m7/gen_wire_table.py --check", conformance_static_block)
-        self.assertIn("! -name 'test_qualification_cases.py'", conformance_static_block)
+            "python3 docs/m4/gen_wire_table.py --check", "python3 docs/m7/gen_wire_table.py --check", "! -name 'test_qualification_cases.py'",
+        ):
+            self.assertIn(expected, conformance_static_block)
+        boundary_if = "if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true'"
+        nightly_boundary = self._extract_check_workflow_job_body((CHECK_WORKFLOW.parent / "nightly.yml").read_text(encoding="utf-8"), "tier4_milestone_python")
+        for job_body in (conformance_static_block, nightly_boundary):
+            self.assertIn(f"      - name: Setup CI tools\n        {boundary_if}\n        uses: ./actions/setup-ci-tools\n", job_body)
+            self.assertNotIn("save:", job_body.split("- name: Setup CI tools\n", 1)[1].split("\n      - ", 1)[0])
+            self.assertIn("          CARGO_PROFILE_DEV_STRIP: symbols\n", job_body.split("- name: Prebuild aws_lc_primitive_boundary\n", 1)[1].split("\n      - ", 1)[0])
 
         for job_name in ("linux_build", "linux_shard"):
             with self.subTest(linux_job=job_name):
@@ -167,7 +169,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                     self._extract_check_workflow_job_body(workflow_text, job_name),
                 )
         self.assertIn(
-            "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && ((needs.scope.outputs.linux_rust == 'true' && needs.linux_build.result == 'success') || (needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.cli_smoke == 'true'))\"",
+            "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && needs.scope.outputs.cli_smoke == 'true' && ((needs.scope.outputs.linux_rust == 'true' && needs.linux_build.result == 'success') || needs.scope.outputs.linux_rust != 'true')\"",
             self._extract_check_workflow_job_body(workflow_text, "linux_cli_smoke"),
         )
         self.assertIn(
@@ -253,7 +255,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 )
         windows_static_body = self._extract_check_workflow_job_body(workflow_text, "windows_static")
         self.assertIn("ORD_BUILD_COMMIT: static-check", windows_static_body)
-        self.assertIn('./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT" -ScopeSignHttps "$env:SCOPE_SIGN_HTTPS" -ScopeClippyPackages "$env:SCOPE_CLIPPY_PACKAGES"', windows_static_body)
+        self.assertIn('./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT" -ScopeSignHttps "$env:SCOPE_SIGN_HTTPS" -ScopeFirewallProvenance "$env:SCOPE_FIREWALL_PROVENANCE" -ScopeClippyPackages "$env:SCOPE_CLIPPY_PACKAGES"', windows_static_body)
         for job_name in ("linux_build", "linux_e5", "linux_cli_smoke", "linux_secondary", "linux_ord_tui", "linux_vscode_extension", "windows_build", "windows_e5", "windows_secondary_fault_build", "windows_secondary_no_default_build", "windows_pr_core_build", "windows_ord_tui", "windows_vscode_extension", "macos_ord_tui", "macos_vscode_extension"):
             with self.subTest(ord_build_commit_job=job_name):
                 self.assertIn("ORD_BUILD_COMMIT: ci-build", self._extract_check_workflow_job_body(workflow_text, job_name))
@@ -483,7 +485,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn("name: check (linux cli smoke)", cli_smoke_lines)
         self.assertIn("needs: [scope, linux_build]", cli_smoke_lines)
         self.assertIn(
-            "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && ((needs.scope.outputs.linux_rust == 'true' && needs.linux_build.result == 'success') || (needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.cli_smoke == 'true'))\"",
+            "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && needs.scope.outputs.cli_smoke == 'true' && ((needs.scope.outputs.linux_rust == 'true' && needs.linux_build.result == 'success') || needs.scope.outputs.linux_rust != 'true')\"",
             cli_smoke_lines,
         )
         cli_smoke_standalone = (
@@ -552,7 +554,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn("SCOPE_LINUX_RUST_STATIC: ${{ needs.scope.outputs.linux_rust_static }}", linux_body)
         self.assertIn("SCOPE_CLI_SMOKE: ${{ needs.scope.outputs.cli_smoke }}", linux_body)
         self.assertIn("LINUX_CLI_SMOKE_RESULT: ${{ needs.linux_cli_smoke.result }}", linux_body)
-        self.assertIn('"linux_cli_smoke:$LINUX_CLI_SMOKE_RESULT"', linux_body)
+        self.assertIn('if [[ "$SCOPE_CLI_SMOKE" == "true" || "$EVENT_NAME" != "pull_request" || "$FULL_CI" == "true" ]]; then', linux_body)
 
     def test_check_workflow_linux_sign_action_smoke_job(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
@@ -564,12 +566,9 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
 
         sign_body = self._extract_check_workflow_job_body(workflow_text, "linux_sign_action")
         sign_lines = {line.strip() for line in sign_body.splitlines()}
-        self.assertIn("runs-on: ubuntu-latest", sign_lines)
-        self.assertIn("if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.sign_action == 'true'", sign_lines)
+        for line in ("runs-on: ubuntu-latest", "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.sign_action == 'true'", "CARGO_PROFILE_TEST_DEBUG: 0", "CARGO_PROFILE_DEV_STRIP: symbols", "CARGO_PROFILE_TEST_STRIP: symbols", "uses: ./actions/setup-rust-toolchain", "uses: ./actions/sign", "upload: none"):
+            self.assertIn(line, sign_lines)
         self.assertNotIn("contents: write", sign_body)
-        self.assertIn("uses: ./actions/setup-rust-toolchain", sign_lines)
-        self.assertIn("uses: ./actions/sign", sign_lines)
-        self.assertIn("upload: none", sign_lines)
         self.assertIn('echo "::add-mask::$key"', sign_body)
         self.assertIn("crates/pqvcs-kernel/vectors/onramp/secret-key-rfc-composite.txt", sign_body)
         self.assertIn('"$pqvcs_sign_bin" keygen --profile default --out "$keygen_file"', sign_body)
@@ -699,22 +698,20 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
     def test_appliance_container_scope_and_workflow_contract(self) -> None:
         from ci_scope_pulumi_test import LINUX_GATE_BASE_ENV
 
-        for path in (
-            "deploy/appliance/Dockerfile",
-            "deploy/appliance/docker-compose.yml",
-            "deploy/appliance/.env.example",
-            "deploy/appliance/README.md",
-        ):
+        for path in ("deploy/appliance/Dockerfile", "deploy/appliance/docker-compose.yml", "deploy/appliance/.env.example"):
             with self.subTest(appliance_path=path):
                 out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
-                self.assertEqual(out["appliance_container"], "true")
-                self.assertEqual(out["automation"], "true")
+                self.assertEqual((out["appliance_container"], out["automation"]), ("true", "true"))
                 for key in ("rust", "linux_rust", "windows_rust", "macos_rust"):
                     self.assertEqual(out[key], "false")
 
                 codeql_out = self.run_classify_stdin(f"{path}\n", mode="codeql", include_metadata=True)
                 for key in ("rust", "linux_rust", "windows_rust", "macos_rust"):
                     self.assertEqual(codeql_out[key], "false")
+
+        readme_out = self.run_classify_stdin("deploy/appliance/README.md\n", mode="check", include_metadata=True)
+        self.assertEqual((readme_out["appliance_container"], readme_out["automation"], readme_out["docs_static"]), ("false", "true", "true"))
+        self.assertEqual([readme_out[k] for k in ("rust", "linux_rust", "windows_rust", "macos_rust")], ["false"] * 4)
 
         dockerignore_out = self.run_classify_stdin(".dockerignore\n", mode="check", include_metadata=True)
         self.assertEqual(dockerignore_out["appliance_container"], "true")

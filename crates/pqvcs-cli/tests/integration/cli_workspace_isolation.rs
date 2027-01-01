@@ -665,7 +665,7 @@ fn workspace_resolve_text_mode_returns_cli_errors_and_keeps_stdout_clean() {
     );
     let missing_err = stderr(&missing_out);
     assert!(
-        missing_err.contains("workspace 'does-not-exist' not found")
+        missing_err.contains("workspace 'does-not-exist' does not exist")
             && missing_err.contains("ord workspace list"),
         "{missing_err}"
     );

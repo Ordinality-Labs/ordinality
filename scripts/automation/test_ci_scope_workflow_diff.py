@@ -260,7 +260,7 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
         self.assertFalse(win_res.fail_closed, win_res.reason)
         self.assertEqual(
             win_res.flags,
-            frozenset({"actions", "action_pins", "automation", "windows_rust"}),
+            frozenset({"actions", "action_pins", "automation", "windows_rust", "windows_pr_core"}),
         )
 
         # Secondary-only edit: linux_secondary enables linux_fault & linux_no_default without OS rust or Windows/macOS.
@@ -282,8 +282,8 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
         # macos_build enables macos_specific; macos_clippy/macos_pr_core_build enable macos_rust only.
         for mac_job, expected_flags in (
             ("macos_build", frozenset({"actions", "action_pins", "automation", "macos_rust", "macos_specific"})),
-            ("macos_clippy", frozenset({"actions", "action_pins", "automation", "macos_rust"})),
-            ("macos_pr_core_build", frozenset({"actions", "action_pins", "automation", "macos_rust"})),
+            ("macos_clippy", frozenset({"actions", "action_pins", "automation", "macos_rust", "macos_clippy"})),
+            ("macos_pr_core_build", frozenset({"actions", "action_pins", "automation", "macos_rust", "macos_pr_core"})),
         ):
             with self.subTest(mac_job=mac_job):
                 mac_res = wf_diff.classify_git_workflow_diff(repo, base_sha, shas[mac_job], "pull_request")
@@ -394,14 +394,13 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
         )
         self.assertEqual(out["check_workflow_scoped"], "false")
         self.assertEqual(out["tier"], "high-risk-core")
+        self.assertEqual((out["local_rust"], out["local_rust_workspace"]), ("false", "false"))
         for expected_true in (
             "rust",
             "linux_rust",
             "windows_rust",
             "macos_rust",
             "rust_workspace",
-            "local_rust",
-            "local_rust_workspace",
             "prototype_browser",
             "deps",
             "actions",

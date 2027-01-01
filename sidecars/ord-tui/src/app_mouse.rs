@@ -7,6 +7,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use ratatui::layout::{Position, Rect};
 
 use crate::app::{App, PaneFocus, Tab};
+use crate::config::DiffLayout;
 use crate::modal::ActiveModal;
 
 /// Number of text lines scrolled per mouse wheel tick in detail panes and confirmation previews.
@@ -19,6 +20,7 @@ pub const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(400);
 pub(crate) struct CachedPaneScrollBound {
     pub(crate) tab: Tab,
     pub(crate) wrap_code: bool,
+    pub(crate) diff_layout: DiffLayout,
     pub(crate) logical_lines: usize,
     pub(crate) max_scroll: u16,
 }
@@ -141,6 +143,7 @@ impl App {
         let entry = CachedPaneScrollBound {
             tab: self.active_tab,
             wrap_code: self.wrap_code,
+            diff_layout: self.diff_layout,
             logical_lines: self.detail_content_lines(pane),
             max_scroll,
         };
@@ -161,6 +164,7 @@ impl App {
         }?;
         if entry.tab == self.active_tab
             && entry.wrap_code == self.wrap_code
+            && entry.diff_layout == self.diff_layout
             && entry.logical_lines == self.detail_content_lines(pane)
         {
             Some(entry.max_scroll)
@@ -245,7 +249,7 @@ impl App {
                     {
                         let row_offset = usize::from(pos.y.saturating_sub(area.y));
                         let target_idx = self.mouse.picker_scroll_offset.get() + row_offset;
-                        if target_idx < picker.items.len() {
+                        if target_idx < picker.filtered.len() {
                             let now = Instant::now();
                             let is_double = self.mouse.last_picker_click.is_some_and(|prev| {
                                 prev.index == target_idx
@@ -275,21 +279,57 @@ impl App {
                     false
                 }
             },
-            ActiveModal::CommandPalette(mut palette) => {
-                let changed = match kind {
-                    MouseEventKind::ScrollDown => {
-                        palette.move_down();
-                        true
+            ActiveModal::CommandPalette(mut palette) => match kind {
+                MouseEventKind::ScrollDown => {
+                    palette.move_down();
+                    self.mouse.last_picker_click = None;
+                    self.modal = Some(ActiveModal::CommandPalette(palette));
+                    true
+                }
+                MouseEventKind::ScrollUp => {
+                    palette.move_up();
+                    self.mouse.last_picker_click = None;
+                    self.modal = Some(ActiveModal::CommandPalette(palette));
+                    true
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if let Some(area) = picker_list_area
+                        && area.contains(pos)
+                    {
+                        let row_offset = usize::from(pos.y.saturating_sub(area.y));
+                        let target_idx = self.mouse.picker_scroll_offset.get() + row_offset;
+                        if target_idx < palette.filtered.len() {
+                            let now = Instant::now();
+                            let is_double = self.mouse.last_picker_click.is_some_and(|prev| {
+                                prev.index == target_idx
+                                    && now.duration_since(prev.at) <= DOUBLE_CLICK_WINDOW
+                            });
+                            palette.selected = target_idx;
+                            if is_double {
+                                self.mouse.last_picker_click = None;
+                                self.mouse.picker_scroll_offset.set(0);
+                                if let Some(entry) = palette.selected_entry().cloned() {
+                                    self.execute_palette_entry(entry);
+                                }
+                                return true;
+                            }
+                            self.mouse.last_picker_click = Some(LastPickerClick {
+                                index: target_idx,
+                                at: now,
+                            });
+                            self.modal = Some(ActiveModal::CommandPalette(palette));
+                            return true;
+                        }
                     }
-                    MouseEventKind::ScrollUp => {
-                        palette.move_up();
-                        true
-                    }
-                    _ => false,
-                };
-                self.modal = Some(ActiveModal::CommandPalette(palette));
-                changed
-            }
+                    self.mouse.last_picker_click = None;
+                    self.modal = Some(ActiveModal::CommandPalette(palette));
+                    false
+                }
+                _ => {
+                    self.modal = Some(ActiveModal::CommandPalette(palette));
+                    false
+                }
+            },
             ActiveModal::Output(mut output) => {
                 let max_scroll = self.confirm_max_scroll.get();
                 let changed = match kind {

@@ -31,6 +31,8 @@ labels not shipped in this repository.
 | [04-signed-records.md](04-signed-records.md) | The signed header, Entry_IDs, the signature-bytes rule (E1), the M1 action, approval, delegation, identity and local operation records, and the M5 agent change warrant, hosted policy release and hosted policy decision records |
 | [05-logs.md](05-logs.md) | Server envelopes, stored entries, the log file, Merkle trees and proofs, checkpoints, log-key certificates |
 | [06-verifier.md](06-verifier.md) | Every check a verifier makes, in order: signatures, repository logs, identity logs, local operation chains, checkpoints, chunks |
+| [bundle.md](bundle.md) | Offline `.ordb` bundle wire formats (`ordinality-bundle/v1` and `ordinality-bundle/v2`), outer framing, payload fields, ref/object validation, and verification rules |
+| [resolution-cache-bundle.md](resolution-cache-bundle.md) | `pqvcs/resolution-cache-bundle/v1` wire layout, canonical SHA-384 `digest` vs. raw `file_sha384`, parser bounds, fail-closed import rules, and golden vectors |
 
 ## Conventions
 

@@ -196,7 +196,7 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
         {"linux_e5", "linux_cli_smoke", "windows_pr_core_build", "windows_e5", "macos_pr_core_build", "linux_ord_mcp"} | visual_tools_jobs
     )
     expected_cache_key_prefix_jobs = {
-        "linux_build", "windows_build",
+        "linux_build", "windows_build", "macos_build",
         "windows_secondary_fault_build",
         "windows_secondary_no_default_build",
     }
@@ -300,8 +300,8 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
                 )
 
                 static_full_scope_guard = (
-                    "needs.scope.outputs.fault == 'true' && "
-                    "needs.scope.outputs.no_default == 'true'"
+                    "needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true'"
+                    + (" && needs.scope.outputs.doctest == 'true'" if job_id == "windows_static" else "")
                 )
                 if job_id in ("linux_static", "windows_static"):
                     test_case.assertIn(

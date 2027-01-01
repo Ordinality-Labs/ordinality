@@ -7,6 +7,7 @@ import argparse
 from collections.abc import Iterator
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import subprocess
 
@@ -267,7 +268,7 @@ def _serve_bundled_worker() -> Iterator[int]:
     """Build site/dist/worker.mjs and serve it on an ephemeral localhost port via Node."""
     subprocess.run(
         ["node", str(REPO_ROOT / "site" / "build.mjs")],
-        cwd=REPO_ROOT,
+        cwd=REPO_ROOT, env={**os.environ, "ORD_ALLOW_SHALLOW_LASTMOD": "1"},
         check=True,
         capture_output=True,
         text=True,
@@ -487,6 +488,53 @@ def _verify_bundled_workbench_action_log_fresh_load(
                 assert page.locator("#action-cards .action-card:not(.is-hidden)").count() == 3
 
             context.close()
+
+        _verify_bundled_cli_filter_bar_toggle(browser, worker_port, console_errors, page_errors, screenshots_dir)
+
+
+def _verify_bundled_cli_filter_bar_toggle(
+    browser, worker_port: int, console_errors: list[str], page_errors: list[str], screenshots_dir: Path | None = None
+) -> None:
+    """Verify #cli-filter-bar starts collapsed on /workbench/#working-copy before workbench-views loads."""
+    metrics_js = """() => {
+        const bar = document.getElementById('cli-filter-bar');
+        const btn = document.getElementById('cli-filter-btn');
+        return {
+            display: getComputedStyle(bar).display,
+            height: bar.getBoundingClientRect().height,
+            hidden: bar.classList.contains('is-hidden'),
+            pressed: btn.getAttribute('aria-pressed'),
+            viewsLoaded: Boolean(window.OrdWorkbenchLoader && window.OrdWorkbenchLoader.isLoaded('workbench-views')),
+        };
+    }"""
+    for width, height in ((1280, 800), (375, 812)):
+        context = browser.new_context(viewport={"width": width, "height": height})
+        page = context.new_page()
+        page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+        page.on("pageerror", lambda err: page_errors.append(str(err)))
+        page.goto(f"http://127.0.0.1:{worker_port}/workbench/#working-copy", wait_until="load")
+        page.locator("#toggle-cli-btn").click()
+        page.wait_for_function(
+            "() => { const d = document.getElementById('cli-drawer'); return Boolean(d && d.classList.contains('is-open') && getComputedStyle(d).display === 'flex'); }",
+            timeout=10000,
+        )
+        initial = page.evaluate(metrics_js)
+        assert not initial["viewsLoaded"] and initial["hidden"] and initial["pressed"] == "false", initial
+        assert initial["display"] == "none" and initial["height"] == 0, f"{width}x{height} initial: {initial}"
+        if screenshots_dir is not None and (width, height) == (1280, 800):
+            screenshots_dir.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=str(screenshots_dir / "working-copy-cli-drawer-filter-collapsed.png"), full_page=False)
+        page.locator("#cli-filter-btn").click()
+        expanded = page.evaluate(metrics_js)
+        assert not expanded["hidden"] and expanded["pressed"] == "true", expanded
+        assert expanded["display"] == "flex" and expanded["height"] > 0, f"{width}x{height} expanded: {expanded}"
+        if screenshots_dir is not None and (width, height) == (1280, 800):
+            page.screenshot(path=str(screenshots_dir / "working-copy-cli-drawer-filter-expanded.png"), full_page=False)
+        page.locator("#cli-filter-btn").click()
+        collapsed = page.evaluate(metrics_js)
+        assert collapsed["hidden"] and collapsed["pressed"] == "false", collapsed
+        assert collapsed["display"] == "none" and collapsed["height"] == 0, f"{width}x{height} collapsed: {collapsed}"
+        context.close()
 
 
 def _assert_mobile_cli_drawer_geometry(

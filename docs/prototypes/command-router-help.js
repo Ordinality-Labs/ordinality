@@ -31,21 +31,195 @@
     ]
   };
 
-  var PR_WORKBENCH_META = {
-    label: 'Pull Requests',
-    view: 'pr-workbench',
-    verbs: ['pr', 'rehearse'],
-    help: [
-      'ord pr list | ord pr view 1786 | ord pr checks 1786',
-      'ord rehearse inventory | ord rehearse pairs --base main --json | ord rehearse plan --base main --json'
-    ],
-    suggestions: [
-      { cmd: 'ord pr list', label: 'Pull Requests', view: 'pr-workbench' },
-      { cmd: 'ord pr view 1786', label: 'Pull Requests', view: 'pr-workbench' },
-      { cmd: 'ord rehearse pairs --base main --json', label: 'Rehearsal Matrix', view: 'rehearsal-matrix' },
-      { cmd: 'ord rehearse plan --base main --json', label: 'Rehearsal Matrix', view: 'rehearsal-matrix' }
-    ]
+  var LAZY_ADAPTER_META = {
+    'pr-workbench': {
+      label: 'Pull Requests',
+      view: 'pr-workbench',
+      verbs: ['pr', 'rehearse'],
+      chunks: ['pr-workbench'],
+      styles: [],
+      errorKey: 'pr-workbench',
+      loadingText: 'Loading PR workbench...',
+      errorLabel: 'Pull Requests command module',
+      help: [
+        'ord pr list | ord pr view 1786 | ord pr checks 1786',
+        'ord rehearse inventory | ord rehearse pairs --base main --json | ord rehearse plan --base main --json'
+      ],
+      suggestions: [
+        { cmd: 'ord pr list', label: 'Pull Requests', view: 'pr-workbench' },
+        { cmd: 'ord pr view 1786', label: 'Pull Requests', view: 'pr-workbench' },
+        { cmd: 'ord rehearse pairs --base main --json', label: 'Rehearsal Matrix', view: 'rehearsal-matrix' },
+        { cmd: 'ord rehearse plan --base main --json', label: 'Rehearsal Matrix', view: 'rehearsal-matrix' }
+      ]
+    },
+    'conflict-resolver': {
+      label: 'Conflict Resolver',
+      view: 'conflict-resolver',
+      verbs: ['resolve'],
+      chunks: ['command-router', 'app-view-adapters', 'proof-eval', 'view-conflict-resolver'],
+      styles: ['workbench-views'],
+      errorKey: 'app-view-adapters',
+      loadingText: 'Loading Conflict Resolver...',
+      errorLabel: 'Conflict Resolver command adapter',
+      initHook: 'ensureAppViewAdaptersRegistered',
+      help: [
+        'ord resolve --show | ord resolve --take ours --hunk 1 src/auth/token.rs | ord resolve --mark-resolved src/auth/token.rs'
+      ],
+      suggestions: [
+        { cmd: 'ord resolve --take ours --hunk 1', label: 'Conflict Resolver', view: 'conflict-resolver' },
+        { cmd: 'ord resolve --show', label: 'Conflict Resolver', view: 'conflict-resolver' },
+        { cmd: 'ord resolve --take theirs --hunk 1 src/auth/token.rs', label: 'Conflict Resolver', view: 'conflict-resolver' },
+        { cmd: 'ord resolve --mark-resolved src/auth/token.rs', label: 'Conflict Resolver', view: 'conflict-resolver' }
+      ]
+    },
+    'git-bridge': {
+      label: 'Git Bridge',
+      view: 'git-bridge',
+      verbs: ['git'],
+      routes: [
+        { verb: 'git', subcommand: 'status' },
+        { verb: 'git', subcommand: 'sync' },
+        { verb: 'git', subcommand: 'mapping' },
+        { verb: 'git', subcommand: 'push' },
+        { verb: 'git', subcommand: 'export' }
+      ],
+      chunks: ['command-router', 'app-view-adapters', 'view-git-bridge', 'workbench-extensions'],
+      styles: ['workbench-views'],
+      errorKey: 'app-view-adapters',
+      loadingText: 'Loading Git Bridge...',
+      errorLabel: 'Git Bridge command adapter',
+      initHook: 'ensureAppViewAdaptersRegistered',
+      help: [
+        'ord git sync | ord git mapping --json | ord git push --dry-run origin main | ord git colocate --json'
+      ],
+      suggestions: [
+        { cmd: 'ord git sync', label: 'Git Bridge', view: 'git-bridge' },
+        { cmd: 'ord git mapping --json', label: 'Git Bridge', view: 'git-bridge' },
+        { cmd: 'ord git push --dry-run origin main', label: 'Git Bridge', view: 'git-bridge' }
+      ]
+    },
+    'agent-guardrails': {
+      label: 'Agent Guardrails',
+      view: 'agent-guardrails',
+      verbs: ['agent'],
+      chunks: ['view-agent-ops'],
+      styles: ['workbench-views', 'workbench-agent-rehearsal'],
+      errorKey: 'view-agent-ops',
+      loadingText: 'Loading Agent Guardrails...',
+      errorLabel: 'Agent Guardrails command module',
+      initHook: 'ensureAgentOpsViews',
+      help: [
+        'ord agent list | ord agent show dc1b867b --stat --json | ord agent diff dc1b867b --json | ord agent policy --json | ord agent close dc1b867b'
+      ],
+      suggestions: [
+        { cmd: 'ord agent list', label: 'Agent Guardrails', view: 'agent-guardrails' },
+        { cmd: 'ord agent show dc1b867b --stat --json', label: 'Agent Guardrails', view: 'agent-guardrails' },
+        { cmd: 'ord agent diff dc1b867b --stat --json', label: 'Agent Guardrails', view: 'agent-guardrails' },
+        { cmd: 'ord agent policy --json', label: 'Agent Guardrails', view: 'agent-guardrails' }
+      ]
+    },
+    'op-diff-evolog': {
+      label: 'Op Diff & Evolog',
+      view: 'op-diff-evolog',
+      verbs: ['op', 'evolog', 'redo'],
+      chunks: ['view-agent-ops'],
+      styles: ['workbench-views', 'workbench-agent-rehearsal'],
+      errorKey: 'view-agent-ops',
+      loadingText: 'Loading Op Diff & Evolog...',
+      errorLabel: 'Op Diff & Evolog command module',
+      initHook: 'ensureAgentOpsViews',
+      help: [
+        'ord op log --json | ord op show op_91f4c2 --stat --json | ord op diff --from op_91f1d0 --to op_91f4c2 --stat',
+        'ord evolog -r @ --stat --json | ord redo --json'
+      ],
+      suggestions: [
+        { cmd: 'ord op log --json', label: 'Op Diff & Evolog', view: 'op-diff-evolog' },
+        { cmd: 'ord op diff --from op_91f1d0 --to op_91f4c2 --stat', label: 'Op Diff & Evolog', view: 'op-diff-evolog' },
+        { cmd: 'ord evolog -r @ --stat --json', label: 'Op Diff & Evolog', view: 'op-diff-evolog' },
+        { cmd: 'ord redo --json', label: 'Op Diff & Evolog', view: 'op-diff-evolog' }
+      ]
+    },
+    'key-trust-blame': {
+      label: 'Key Trust & Blame',
+      view: 'key-trust-blame',
+      verbs: ['key', 'blame', 'provenance'],
+      chunks: ['view-trust-hosted'],
+      styles: ['workbench-views'],
+      errorKey: 'view-trust-hosted',
+      loadingText: 'Loading Key Trust & Blame...',
+      errorLabel: 'Key Trust & Blame command module',
+      initHook: 'ensureTrustHostedViews',
+      help: [
+        'ord key list --json | ord key trust 9c3f11d05a62 --local | ord key untrust 9c3f11d05a62 | ord key rotate',
+        'ord blame src/auth/token.rs --json | ord provenance main..@ --format json'
+      ],
+      suggestions: [
+        { cmd: 'ord key list --json', label: 'Key Trust & Blame', view: 'key-trust-blame' },
+        { cmd: 'ord key trust 9c3f11d05a62 --local', label: 'Key Trust & Blame', view: 'key-trust-blame' },
+        { cmd: 'ord blame src/auth/token.rs --json', label: 'Key Trust & Blame', view: 'key-trust-blame' },
+        { cmd: 'ord provenance main..@ --format json', label: 'Key Trust & Blame', view: 'key-trust-blame' }
+      ]
+    },
+    'hosted-policy-gates': {
+      label: 'Hosted Policy Gates',
+      view: 'hosted-policy-gates',
+      verbs: ['hosted'],
+      chunks: ['view-trust-hosted'],
+      styles: ['workbench-views'],
+      errorKey: 'view-trust-hosted',
+      loadingText: 'Loading Hosted Policy Gates...',
+      errorLabel: 'Hosted Policy Gates command module',
+      initHook: 'ensureTrustHostedViews',
+      help: [
+        'ord hosted status --json | ord hosted preview --json | ord hosted policy-import policy-release-v4-draft.rec --dry-run | ord hosted enable-sync | ord hosted disable-sync'
+      ],
+      suggestions: [
+        { cmd: 'ord hosted status --json', label: 'Hosted Policy Gates', view: 'hosted-policy-gates' },
+        { cmd: 'ord hosted preview --json', label: 'Hosted Policy Gates', view: 'hosted-policy-gates' },
+        { cmd: 'ord hosted policy-import policy-release-v4-draft.rec --dry-run --json', label: 'Hosted Policy Gates', view: 'hosted-policy-gates' }
+      ]
+    },
+    'rehearsal-merge': {
+      label: 'Rehearsal Matrix',
+      view: 'rehearsal-matrix',
+      verbs: ['merge'],
+      chunks: ['view-rehearsal-matrix', 'workbench-extensions'],
+      styles: ['workbench-views', 'workbench-agent-rehearsal'],
+      errorKey: 'workbench-extensions',
+      loadingText: 'Loading Rehearsal Matrix...',
+      errorLabel: 'Rehearsal Matrix merge adapter',
+      initHook: 'ensureWorkbenchExtensions',
+      help: [
+        'ord merge --from-rehearsal .ord/rehearsal-plan.json --wave 1 [--dry-run] [--strict-all-candidates]'
+      ],
+      suggestions: [
+        { cmd: 'ord merge --from-rehearsal .ord/rehearsal-plan.json --wave 1', label: 'Rehearsal Matrix', view: 'rehearsal-matrix' },
+        { cmd: 'ord merge --from-rehearsal .ord/rehearsal-plan.json --wave 1 --dry-run', label: 'Rehearsal Matrix', view: 'rehearsal-matrix' }
+      ]
+    },
+    'git-colocate': {
+      label: 'Git Bridge',
+      view: 'git-bridge',
+      routes: [{ verb: 'git', subcommand: 'colocate' }],
+      chunks: ['workbench-extensions'],
+      styles: [],
+      errorKey: 'workbench-extensions',
+      loadingText: 'Loading Git Bridge...',
+      errorLabel: 'Git Bridge colocate adapter',
+      initHook: 'ensureWorkbenchExtensions',
+      help: ['ord git colocate --json'],
+      suggestions: [
+        { cmd: 'ord git colocate --json', label: 'Git Bridge', view: 'git-bridge' }
+      ]
+    }
   };
+
+  var PR_WORKBENCH_META = LAZY_ADAPTER_META['pr-workbench'];
+
+  function getMetaFallback(name) {
+    if (name === 'working-copy') return WORKING_COPY_META;
+    return LAZY_ADAPTER_META[name] || null;
+  }
 
   function buildHelpOutput(adapters, adapterOrder, getAdapter) {
     var cliAdapter = getAdapter('cli-drawer');
@@ -58,7 +232,7 @@
       var adapter = adapters[name];
       if (!adapter) return;
       var label = adapter.label || name;
-      var metaFallback = name === 'working-copy' ? WORKING_COPY_META : name === 'pr-workbench' ? PR_WORKBENCH_META : null;
+      var metaFallback = getMetaFallback(name);
       var helpSource = adapter.help || (metaFallback && metaFallback.help);
       var helpLines = [];
       if (typeof helpSource === 'function') {
@@ -125,7 +299,7 @@
       if (!adapter) return;
       var label = adapter.label || name;
       var view = adapter.view || name;
-      var metaFallback = name === 'working-copy' ? WORKING_COPY_META : name === 'pr-workbench' ? PR_WORKBENCH_META : null;
+      var metaFallback = getMetaFallback(name);
       var suggestionSource = adapter.suggestions || (metaFallback && metaFallback.suggestions);
       var rawSuggestions =
         typeof suggestionSource === 'function'
@@ -438,6 +612,7 @@
   global.OrdCommandRouterHelp = {
     WORKING_COPY_META: WORKING_COPY_META,
     PR_WORKBENCH_META: PR_WORKBENCH_META,
+    LAZY_ADAPTER_META: LAZY_ADAPTER_META,
     buildHelpOutput: buildHelpOutput,
     getAutocompleteSuggestions: getAutocompleteSuggestions,
     parseUndoArgs: parseUndoArgs

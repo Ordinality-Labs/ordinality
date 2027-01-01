@@ -2,7 +2,9 @@
 //! customer license portal logic backed by ML-DSA-87 [`SignedApplianceLicense::sign`].
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use pqvcs_kernel::crypto::{KeyPair, SigAlgorithm};
 use serde_json::Value;
 
@@ -11,14 +13,16 @@ use crate::license::{
     DEFAULT_PILOT_VALIDITY_MS,
 };
 
-use super::store::{sign_portal_token, verify_portal_token, BillingStore};
+use super::email::{PortalEmailSender, UnconfiguredPortalEmailSender};
+use super::portal_token::{compute_challenge_mac, sign_portal_token, verify_portal_token};
+use super::store::BillingStore;
 use super::stripe::{verify_stripe_webhook_signature, StripeCheckoutParams, StripeClient};
 use super::{
     parse_tenant_id_hex, validate_email, BillingConfig, BillingError, CheckoutRequest,
     CheckoutSessionResult, IssuedLicenseRecord, PilotTrialRequest, PortalAuthRequest,
-    PortalAuthResult, PortalSessionResult, SubscriptionStatus, WebhookOutcome, PILOT_MAX_REPOS,
-    PILOT_MAX_SEATS, TEAM_MAX_REPOS, TEAM_MAX_SEATS, TEAM_PRICE_PER_SEAT_MONTHLY_USD,
-    TEAM_VALIDITY_MS,
+    PortalAuthResult, PortalChallengeRecord, PortalSessionResult, SubscriptionStatus,
+    WebhookOutcome, PILOT_MAX_REPOS, PILOT_MAX_SEATS, PORTAL_CHALLENGE_ACCEPTED_MSG,
+    TEAM_MAX_REPOS, TEAM_MAX_SEATS, TEAM_PRICE_PER_SEAT_MONTHLY_USD, TEAM_VALIDITY_MS,
 };
 
 /// Isolated billing and ML-DSA-87 license-signing service.
@@ -26,6 +30,7 @@ pub struct BillingService<S: StripeClient> {
     config: BillingConfig,
     issuer_key: KeyPair,
     stripe: S,
+    email_sender: Arc<dyn PortalEmailSender>,
     store: BillingStore,
 }
 
@@ -36,16 +41,37 @@ impl<S: StripeClient> BillingService<S> {
         issuer_key: KeyPair,
         stripe: S,
     ) -> Result<Self, BillingError> {
+        Self::with_email_sender(
+            config,
+            issuer_key,
+            stripe,
+            Arc::new(UnconfiguredPortalEmailSender),
+        )
+    }
+
+    /// Creates a new [`BillingService`] with a configured out-of-band [`PortalEmailSender`].
+    pub fn with_email_sender(
+        config: BillingConfig,
+        issuer_key: KeyPair,
+        stripe: S,
+        email_sender: Arc<dyn PortalEmailSender>,
+    ) -> Result<Self, BillingError> {
         if issuer_key.alg() != SigAlgorithm::MlDsa87 {
             return Err(BillingError::InvalidRequest(
                 "license issuer key must be ML-DSA-87".to_owned(),
             ));
         }
-        let store = BillingStore::open(config.state_file.clone(), config.gcs_store.clone())?;
+        let store = BillingStore::open_with_compaction(
+            config.state_file.clone(),
+            config.gcs_store.clone(),
+            config.journal_compact_entries,
+            config.journal_compact_bytes,
+        )?;
         Ok(Self {
             config,
             issuer_key,
             stripe,
+            email_sender,
             store,
         })
     }
@@ -201,8 +227,80 @@ impl<S: StripeClient> BillingService<S> {
         }
     }
 
-    /// Authenticates a billing owner (matching a tenant's recorded billing email)
-    /// and issues a signed HMAC-SHA256 bearer session token for `/portal/`.
+    /// Initiates a single-use out-of-band email verification challenge for `/portal/`.
+    ///
+    /// Always returns an identical generic `(message, expires_in_secs)` response whether
+    /// or not the `(email, tenant_id_hex)` pair exists or email delivery fails, preventing
+    /// tenant enumeration.
+    pub fn request_portal_challenge(
+        &self,
+        raw_email: &str,
+        raw_tenant_id_hex: &str,
+        now_secs: u64,
+    ) -> Result<(String, u64), BillingError> {
+        let email = validate_email(raw_email, false)?;
+        let (_, tenant_id_hex) = parse_tenant_id_hex(raw_tenant_id_hex)?;
+        self.store.check_and_record_portal_challenge_request(
+            &email,
+            &tenant_id_hex,
+            now_secs,
+            self.config.portal_challenge_rate_limit_window_secs,
+            self.config.portal_challenge_max_requests_per_window,
+        )?;
+
+        if let Some(customer) = self.store.find_customer_by_tenant(&tenant_id_hex)
+            && customer.billing_email == email
+        {
+            let mut raw = [0u8; 16];
+            if SystemRandom::new().fill(&mut raw).is_ok() {
+                let verification_code = hex::encode(raw);
+                let mac = compute_challenge_mac(
+                    &self.config.portal_token_secret,
+                    &tenant_id_hex,
+                    &customer.billing_email,
+                    &verification_code,
+                );
+                let record = PortalChallengeRecord {
+                    tenant_id_hex: tenant_id_hex.clone(),
+                    billing_email: customer.billing_email.clone(),
+                    code_mac_hex: hex::encode(mac),
+                    issued_at_secs: now_secs,
+                    expires_at_secs: now_secs.saturating_add(self.config.portal_challenge_ttl_secs),
+                    failed_attempts: 0,
+                };
+                if self
+                    .store
+                    .store_portal_challenge(
+                        record,
+                        now_secs,
+                        self.config.portal_challenge_rate_limit_window_secs,
+                    )
+                    .is_ok()
+                    && self
+                        .email_sender
+                        .send_portal_challenge(
+                            &customer.billing_email,
+                            &tenant_id_hex,
+                            &verification_code,
+                            self.config.portal_challenge_ttl_secs,
+                        )
+                        .is_err()
+                {
+                    // Never leak tenant existence on email delivery failure; revoke
+                    // the undelivered challenge so it cannot be redeemed.
+                    let _ = self.store.remove_portal_challenge(&tenant_id_hex);
+                }
+            }
+        }
+
+        Ok((
+            PORTAL_CHALLENGE_ACCEPTED_MSG.to_owned(),
+            self.config.portal_challenge_ttl_secs,
+        ))
+    }
+
+    /// Verifies a single-use email challenge code in constant time, atomically
+    /// consumes it, and issues a signed HMAC-SHA256 bearer session token for `/portal/`.
     pub fn authenticate_portal_owner(
         &self,
         req: PortalAuthRequest,
@@ -210,16 +308,27 @@ impl<S: StripeClient> BillingService<S> {
     ) -> Result<PortalAuthResult, BillingError> {
         let email = validate_email(&req.email, false)?;
         let (_, tenant_id_hex) = parse_tenant_id_hex(&req.tenant_id_hex)?;
-        let Some(customer) = self.store.find_customer_by_tenant(&tenant_id_hex) else {
-            return Err(BillingError::Unauthorized(
-                "no billing record found for that email and tenant ID".to_owned(),
-            ));
-        };
-        if customer.billing_email != email {
-            return Err(BillingError::Unauthorized(
-                "email does not match the billing owner for this tenant ID".to_owned(),
+        let normalized_code = req.challenge_code.trim().to_ascii_lowercase();
+        if normalized_code.is_empty() {
+            return Err(BillingError::InvalidRequest(
+                "challenge_code is required".to_owned(),
             ));
         }
+        let candidate_mac = compute_challenge_mac(
+            &self.config.portal_token_secret,
+            &tenant_id_hex,
+            &email,
+            &normalized_code,
+        );
+        self.store.verify_and_consume_portal_challenge(
+            &tenant_id_hex,
+            &email,
+            &candidate_mac,
+            now_secs,
+            self.config.portal_challenge_rate_limit_window_secs,
+            self.config.portal_auth_max_attempts_per_window,
+            self.config.portal_challenge_max_attempts,
+        )?;
         let expires_at_secs = now_secs.saturating_add(self.config.portal_token_ttl_secs);
         let access_token = sign_portal_token(
             &self.config.portal_token_secret,

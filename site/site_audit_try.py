@@ -15,6 +15,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
+from site_audit_fixture_specs import COMPANION_FIXTURE_SCHEMAS, audit_try_fixtures
 from site_audit_try_envelope import (
     _PROOF_VERIFY_CONTRACT,
     _PROOF_VERIFY_EVIDENCE_KEYS,
@@ -340,9 +341,10 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
     button_cmds = [b["cmd"] for b in parser.buttons if b["cmd"]]
     button_cmd_set = set(button_cmds)
     fixture_keys = set(fixtures.keys())
+    allowed_keys = button_cmd_set | set(COMPANION_FIXTURE_SCHEMAS.keys())
 
     missing_fixtures = sorted(button_cmd_set - fixture_keys)
-    extra_fixtures = sorted(fixture_keys - button_cmd_set)
+    extra_fixtures = sorted(fixture_keys - allowed_keys)
     if missing_fixtures:
         errors.append(
             f"site/try-fixtures.generated.json: missing fixture(s) for try.html buttons: {', '.join(missing_fixtures)}"
@@ -395,7 +397,13 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
             if not isinstance(notice, str) or not notice.strip():
                 errors.append(f"{label}: json is null without non-empty 'json_text' or 'jsonNotice'")
         else:
-            errors.extend(_validate_cli_v1_envelope(payload, label))
+            errors.extend(
+                _validate_cli_v1_envelope(
+                    payload,
+                    label,
+                    expected_schema=COMPANION_FIXTURE_SCHEMAS.get(key, "ordinality.cli.v1"),
+                )
+            )
 
         if isinstance(fx.get("diff"), str):
             for raw_cmd in _extract_fixture_diff_commands(fx["diff"]):
@@ -477,6 +485,151 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
                 "site/build.mjs: must read try-fixtures.generated.json to populate try.html placeholders"
             )
 
+    errors.extend(audit_try_simulator_engine(site_dir, repo_root))
+
+    return errors
+
+
+_SIMULATOR_PROBE_JS = r"""
+const fs = require('node:fs');
+const vm = require('node:vm');
+const [enginePath, fixturesPath] = process.argv.slice(1);
+const code = fs.readFileSync(enginePath, 'utf8');
+const fixtures = JSON.parse(fs.readFileSync(fixturesPath, 'utf8'));
+const ctx = vm.createContext({});
+vm.runInContext(code, ctx, { filename: enginePath });
+const engine = ctx.createTrySimulatorEngine(fixtures);
+const out = {};
+out.diff_dirty = engine.executeCommand('ord diff --json').json;
+out.log_ops = engine.executeCommand('ord log --ops --json').json;
+out.log_revisions = engine.executeCommand('ord log --json').json;
+out.restore_dry_run = engine.executeCommand('ord restore --dry-run --json').json;
+out.restore_apply = engine.executeCommand('ord restore --json').json;
+out.diff_clean = engine.executeCommand('ord diff --json').json;
+out.err_undo_missing = engine.executeCommand('ord undo --run deadbeef --json').json;
+out.err_proof_missing = engine.executeCommand('ord proof verify missing.ocp --json').json;
+out.err_proof_usage = engine.executeCommand('ord proof bogus --json').json;
+out.err_parse_usage = engine.executeCommand('git status').json;
+out.err_unsupported = engine.executeCommand('ord bisect --json').json;
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+def audit_try_simulator_engine(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]:
+    """Execute site/site-try-engine.js dynamically and verify Rust CLI JSON schema parity."""
+    del repo_root
+    engine_path = site_dir / "site-try-engine.js"
+    fixtures_path = site_dir / "try-fixtures.generated.json"
+    if not engine_path.is_file():
+        return ["missing site/site-try-engine.js"]
+    if not fixtures_path.is_file():
+        return ["missing site/try-fixtures.generated.json"]
+
+    proc = subprocess.run(
+        ["node", "-e", _SIMULATOR_PROBE_JS, str(engine_path), str(fixtures_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        return [f"site/site-try-engine.js: dynamic simulator probe failed (exit {proc.returncode}): {detail}"]
+
+    try:
+        results = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        return [f"site/site-try-engine.js: invalid probe JSON output ({exc})"]
+    if not isinstance(results, dict):
+        return ["site/site-try-engine.js: probe output must be a JSON object"]
+
+    errors: list[str] = []
+    for name, payload in results.items():
+        errors.extend(_validate_cli_v1_envelope(payload, f"site/site-try-engine.js[{name}]"))
+
+    for diff_key in ("diff_dirty", "diff_clean"):
+        payload = results.get(diff_key)
+        label = f"site/site-try-engine.js[{diff_key}]"
+        if not isinstance(payload, dict) or payload.get("ok") is not True or not isinstance(payload.get("data"), dict):
+            errors.append(f"{label}: expected ok:true diff object payload")
+            continue
+        data = payload["data"]
+        if "revision" in data:
+            errors.append(f"{label}: forbidden drifted key 'revision' in diff payload")
+        for req_str in ("from", "to", "to_tree"):
+            if not isinstance(data.get(req_str), str) or not data[req_str]:
+                errors.append(f"{label}: diff payload missing non-empty string {req_str!r}")
+        files = data.get("files")
+        if not isinstance(files, list):
+            errors.append(f"{label}: diff payload 'files' must be a list")
+        else:
+            for idx, entry in enumerate(files):
+                if not isinstance(entry, dict):
+                    errors.append(f"{label}: files[{idx}] must be an object")
+                    continue
+                for fkey in ("path", "change", "before_kind", "after_kind", "binary", "insertions", "deletions"):
+                    if fkey not in entry:
+                        errors.append(f"{label}: files[{idx}] missing canonical key {fkey!r}")
+        summary = data.get("summary")
+        if not isinstance(summary, dict) or any(not isinstance(summary.get(k), int) for k in ("files", "insertions", "deletions")):
+            errors.append(f"{label}: diff payload 'summary' must include integer files, insertions, deletions")
+
+    log_ops = results.get("log_ops")
+    label = "site/site-try-engine.js[log_ops]"
+    if not isinstance(log_ops, dict) or log_ops.get("ok") is not True or not isinstance(log_ops.get("data"), dict):
+        errors.append(f"{label}: expected ok:true log --ops payload")
+    else:
+        data = log_ops["data"]
+        if data.get("schema") != "pqvcs/log/v1":
+            errors.append(f"{label}: expected schema='pqvcs/log/v1', got {data.get('schema')!r}")
+        if data.get("mode") != "operations":
+            errors.append(f"{label}: expected mode='operations', got {data.get('mode')!r}")
+        if "revisions" in data:
+            errors.append(f"{label}: log --ops must not emit 'revisions'")
+        ops = data.get("operations")
+        if not isinstance(ops, list) or not ops:
+            errors.append(f"{label}: log --ops must emit a non-empty 'operations' array")
+        else:
+            for req_key in ("op_id", "position", "time", "timestamp", "op_type", "signer", "signer_key_id", "output_view", "created", "undone"):
+                if req_key not in ops[0]:
+                    errors.append(f"{label}: operations[0] missing canonical key {req_key!r}")
+
+    for restore_key, expect_dry in (("restore_dry_run", True), ("restore_apply", False)):
+        payload = results.get(restore_key)
+        label = f"site/site-try-engine.js[{restore_key}]"
+        if not isinstance(payload, dict) or payload.get("ok") is not True or not isinstance(payload.get("data"), dict):
+            errors.append(f"{label}: expected ok:true restore payload")
+            continue
+        data = payload["data"]
+        if data.get("schema") != "pqvcs/restore/v1":
+            errors.append(f"{label}: expected schema='pqvcs/restore/v1', got {data.get('schema')!r}")
+        if data.get("dry_run") is not expect_dry:
+            errors.append(f"{label}: expected dry_run={expect_dry!r}, got {data.get('dry_run')!r}")
+        if "restored_paths" in data:
+            errors.append(f"{label}: forbidden drifted key 'restored_paths' in restore payload")
+        if not isinstance(data.get("from"), str) or not data["from"]:
+            errors.append(f"{label}: restore payload missing string 'from'")
+        if not isinstance(data.get("paths"), list):
+            errors.append(f"{label}: restore payload missing list 'paths'")
+        if expect_dry:
+            if not isinstance(data.get("working_copy_changes"), list):
+                errors.append(f"{label}: dry-run restore missing 'working_copy_changes' list")
+            wc_sum = data.get("working_copy_summary")
+            if not isinstance(wc_sum, dict) or any(not isinstance(wc_sum.get(k), int) for k in ("total", "revert", "remove", "restore")):
+                errors.append(f"{label}: dry-run restore missing integer 'working_copy_summary' counts")
+        else:
+            for req_str in ("op_id", "working_copy"):
+                if not isinstance(data.get(req_str), str) or not data[req_str]:
+                    errors.append(f"{label}: restore payload missing string {req_str!r}")
+            co = data.get("checkout")
+            if not isinstance(co, dict) or any(not isinstance(co.get(k), int) for k in ("written", "removed", "rescued", "unmaterialized", "pending")):
+                errors.append(f"{label}: restore payload missing integer 'checkout' counts")
+
+    for err_key in ("err_undo_missing", "err_proof_missing", "err_proof_usage", "err_parse_usage", "err_unsupported"):
+        payload = results.get(err_key)
+        label = f"site/site-try-engine.js[{err_key}]"
+        if not isinstance(payload, dict) or payload.get("ok") is not False:
+            errors.append(f"{label}: expected ok:false error envelope")
+
     return errors
 
 
@@ -553,6 +706,50 @@ def audit_copy_and_snippets(site_dir: Path) -> list[str]:
         errors.append("site/site.js: selectSystem does not support comma-separated data-system values")
     if "copyTarget" not in js_text:
         errors.append("site/site.js: clipboard controller missing data-copy-target support")
+    if "code.step-code, pre > code" not in js_text:
+        errors.append("site/site.js: clipboard controller missing hardened 'code.step-code, pre > code' fallback lookup")
+
+    copy_containers = {"snippet", "fixture-card", "probe-readout", "reference-example", "try-output-pane", "example", "step-row"}
+
+    class _CopyBlockParser(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.stack: list[tuple[str, set[str], list[bool], list[dict[str, str]]]] = []
+            self.containers: list[tuple[list[bool], list[dict[str, str]]]] = []
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            tag_l = tag.lower()
+            attr_map = {k.lower(): (v or "") for k, v in attrs}
+            classes = set(attr_map.get("class", "").split())
+            if tag_l == "code":
+                is_cmd = ("step-code" in classes) or (bool(self.stack) and self.stack[-1][0] == "pre")
+                for _, anc_cls, codes, _ in self.stack:
+                    if anc_cls & copy_containers:
+                        codes.append(is_cmd)
+            if "copy" in classes:
+                for _, anc_cls, _, copies in reversed(self.stack):
+                    if anc_cls & copy_containers:
+                        copies.append(attr_map)
+                        break
+            if tag_l not in _HTML_VOID_ELEMENTS:
+                self.stack.append((tag_l, classes, [], []))
+        def handle_endtag(self, tag: str) -> None:
+            tag_l = tag.lower()
+            for idx in range(len(self.stack) - 1, -1, -1):
+                if self.stack[idx][0] == tag_l:
+                    for _, cls, codes, copies in self.stack[idx:]:
+                        if (cls & copy_containers) and copies:
+                            self.containers.append((codes, copies))
+                    del self.stack[idx:]
+                    break
+    for html_path in sorted(site_dir.glob("*.html")):
+        parser = _CopyBlockParser()
+        parser.feed(html_path.read_text(encoding="utf-8"))
+        for codes, copies in parser.containers:
+            if any(codes) and not codes[0]:
+                for copy_attrs in copies:
+                    if not copy_attrs.get("data-copy-target", "").strip():
+                        label = copy_attrs.get("aria-label") or "(unlabeled .copy)"
+                        errors.append(f"site/{html_path.name}: fallback .copy button {label!r} places inline <code> ahead of command target without data-copy-target")
 
     return errors
 
@@ -597,104 +794,4 @@ def audit_proof_refusal_codes(site_dir: Path, repo_root: Path = REPO_ROOT) -> li
                 f"site/site.js: unknown proof refusal code {code!r} "
                 f"(must be 'OK' or a canonical code from crates/pqvcs-wire-proofs/src/change_proof/refusal.rs)"
             )
-    return errors
-
-
-def audit_try_fixtures(site_dir: Path) -> list[str]:
-    """Verify generated /try/ CLI fixtures cover all 23 buttons and use ordinality.cli.v1."""
-    errors: list[str] = []
-    try_html_path = site_dir / "try.html"
-    fixtures_path = site_dir / "try-fixtures.generated.json"
-    if not try_html_path.is_file():
-        return ["missing site/try.html"]
-    if not fixtures_path.is_file():
-        return ["missing site/try-fixtures.generated.json"]
-
-    try_html = try_html_path.read_text(encoding="utf-8")
-    button_cmds = re.findall(r'data-cmd="([^"]+)"', try_html)
-    if not button_cmds:
-        return ["site/try.html: no data-cmd buttons found"]
-
-    try:
-        fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        return [f"site/try-fixtures.generated.json: invalid JSON ({exc})"]
-    if not isinstance(fixtures, dict):
-        return ["site/try-fixtures.generated.json: top-level value must be a JSON object"]
-
-    expected_keys = set(button_cmds)
-    actual_keys = set(fixtures.keys())
-    missing = sorted(expected_keys - actual_keys)
-    extra = sorted(actual_keys - expected_keys)
-    if missing:
-        errors.append(f"site/try-fixtures.generated.json: missing button keys {missing}")
-    if extra:
-        errors.append(f"site/try-fixtures.generated.json: unexpected extra keys {extra}")
-
-    non_json_cmds = {"agent", "restore", "proof-warrant", "proof-protect"}
-
-    def _has_forbidden_key(obj: Any, forbidden: str) -> bool:
-        if isinstance(obj, dict):
-            if forbidden in obj:
-                return True
-            return any(_has_forbidden_key(v, forbidden) for v in obj.values())
-        if isinstance(obj, list):
-            return any(_has_forbidden_key(v, forbidden) for v in obj)
-        return False
-
-    for key in button_cmds:
-        entry = fixtures.get(key)
-        if not isinstance(entry, dict):
-            continue
-        for req_field in ("status", "diff", "json_pill"):
-            if not isinstance(entry.get(req_field), str) or not entry[req_field].strip():
-                errors.append(f"site/try-fixtures.generated.json[{key!r}]: missing non-empty {req_field}")
-        payload = entry.get("json")
-        if key in non_json_cmds:
-            if payload is not None:
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: non-JSON command must have json: null"
-                )
-            if "ok: true" in str(entry.get("json_pill", "")).lower():
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: non-JSON command must not show 'ok: true' pill"
-                )
-            if not isinstance(entry.get("json_text"), str) or not entry["json_text"].strip():
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: non-JSON command missing json_text"
-                )
-        else:
-            if not isinstance(payload, dict):
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: expected JSON envelope object"
-                )
-                continue
-            expected_env_keys = {"schema", "command", "ok", "data"}
-            if set(payload.keys()) != expected_env_keys:
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: expected envelope keys "
-                    f"{sorted(expected_env_keys)}, got {sorted(payload.keys())}"
-                )
-            if payload.get("schema") != "ordinality.cli.v1":
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: expected schema 'ordinality.cli.v1', "
-                    f"got {payload.get('schema')!r}"
-                )
-            if payload.get("ok") is not True:
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: expected ok: true"
-                )
-            if not isinstance(payload.get("data"), dict):
-                errors.append(
-                    f"site/try-fixtures.generated.json[{key!r}]: expected data object"
-                )
-            for forbidden in ("schema_version", "result"):
-                if _has_forbidden_key(payload, forbidden):
-                    errors.append(
-                        f"site/try-fixtures.generated.json[{key!r}]: contains forbidden key {forbidden!r}"
-                    )
-
-    if '"schema_version"' in try_html or '"result"' in try_html:
-        errors.append("site/try.html: contains drifted 'schema_version' or 'result' JSON keys")
-
     return errors

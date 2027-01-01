@@ -381,8 +381,8 @@
       "path": "docs/format-spec/README.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 4910,
-      "sha384": "sha384:ec3f013e0436ee0c8a6dafbcad31ffa6b01034c4c5109caa6b36578e05488ba26d4f17daf76acc3c6c24264728121fc8",
+      "bytes": 5326,
+      "sha384": "sha384:3db992c509dd5a087e6d36b35e354fafc709be8581a0b8906388037cb7ebe82ba2b681a236ba4a358daa994a2c55fc11",
       "notes": "kernel format-spec index and open points"
     },
     {
@@ -390,8 +390,8 @@
       "path": "docs/format-spec/01-encoding.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 15731,
-      "sha384": "sha384:dffba8bbdb0b47e895cbef088b6515eac22f706b47a5c9b0811705b7cff3373d9c11b8ba6a100e36fe90d9ea0c9fd224",
+      "bytes": 15889,
+      "sha384": "sha384:48dc3ed052e8013068df89df1487c34cf42df9278f88421cfca3370333b7ddfe62f786276a72f77be0c3463a4d6966cb",
       "notes": "canonical encoding and domain-tag rules"
     },
     {
@@ -435,8 +435,8 @@
       "path": "docs/format-spec/06-verifier.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 16533,
-      "sha384": "sha384:06c16d759cb21f0bcc35164ebc39aa4e1d88494d02ea7f43f56c06fc4ee022c5d55b5d08dd7635eed4e78caee3a79f2c",
+      "bytes": 16844,
+      "sha384": "sha384:6ffb17a0bb96750be94ca307ccfd0573f621855087ce39d91d57444e5819f4793a3ee502e78f278ed6f12e41430f0655",
       "notes": "kernel verifier contract"
     },
     {
@@ -453,8 +453,8 @@
       "path": "docs/m2/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 111828,
-      "sha384": "sha384:e01682098304f49682ee09030efc456bce2515960e31d25e28be1c23bcbf8c5ffd87abdd5ac4a17052880b38e8e04c72",
+      "bytes": 124442,
+      "sha384": "sha384:98c17bba79dc61905273faaff364577a7d39cdad18bb17126edeb5b2041be19be3231d25fa4968360d62e3e4ba67462a",
       "notes": "M2 local daily-driver formats"
     },
     {

@@ -101,7 +101,7 @@ class CiScopeWorkflowContractsTest(
                 body = self._extract_check_workflow_job_body(workflow_text, job_name)
                 pr_clause = "(github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')"
                 cache_gate = static_drift_refresh_cache_clause(job_name) if job_name in DRIFT_REFRESH_JOBS else "steps.target_cache.outputs.cache-hit != 'true'"
-                static_full_scope_main_clause = f"(github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && {cache_gate} && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true') || {pr_clause}"
+                static_full_scope_guard = "needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true'" + (" && needs.scope.outputs.doctest == 'true'" if job_name == "windows_static" else "")
 
                 prep_match = re.search(
                     r"^      - name: Prepare target cache pruning\n(.*?)(?=^      - |\Z)",
@@ -130,7 +130,7 @@ class CiScopeWorkflowContractsTest(
                 assert prune_match is not None
                 self.assertIn(pr_clause, prune_match.group(1))
                 if job_name in ("linux_static", "windows_static"):
-                    self.assertIn(static_full_scope_main_clause, prune_match.group(1))
+                    self.assertIn(f"(github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && {cache_gate} && {static_full_scope_guard}) || {pr_clause}", prune_match.group(1))
                 self.assertIn("--active-units", prune_match.group(1))
                 self.assertIn("--dry-run", prune_match.group(1))
 
@@ -146,8 +146,8 @@ class CiScopeWorkflowContractsTest(
                 if job_name == "linux_static":
                     expected_save_if = f"if: (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && {cache_gate}"
                 if job_name in ("linux_static", "windows_static"):
-                    expected_save_if += " && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true'"
-                if job_name in ("linux_build", "windows_build", "windows_secondary_fault_build", "windows_secondary_no_default_build"):
+                    expected_save_if += f" && {static_full_scope_guard}"
+                if job_name in ("linux_build", "windows_build", "macos_build", "windows_secondary_fault_build", "windows_secondary_no_default_build"):
                     expected_save_if += " && steps.prune_target_cache.outputs.should_save == 'true'"
                 self.assertEqual(save_if, expected_save_if)
 
@@ -376,7 +376,7 @@ class CiScopeWorkflowContractsTest(
                     "sign_action": "false", "verify_proof_action": "false", "verify_provenance_action": "false",
                     "ord_tui": "false", "ord_mcp": "false", "vscode_extension": "false", "neovim_plugin": "false", "appliance_container": "false",
                     "static_clippy_packages": "pqvcs-bench", "no_default_clippy": "false", "sign_https_clippy": "false", "firewall_provenance_clippy": "false",
-                    "linux_test_packages": "pqvcs-bench", "linux_shard_matrix": "[1]", "linux_shard_count": "1",
+                    "windows_pr_core": "false", "macos_pr_core": "false", "macos_clippy": "false", "cli_smoke": "false", "linux_test_packages": "pqvcs-bench", "linux_shard_matrix": "[1]", "linux_shard_count": "1",
                 },
             )
 
@@ -674,6 +674,7 @@ class CiScopeWorkflowContractsTest(
             "scripts/prune-target-cache.py",
             "scripts/prune_target_cache.py",
             "scripts/prune_target_cache_units.py",
+            "scripts/check_sh/ci_modes.sh", "scripts/check_ps1/sharding.ps1",
             "scripts/cargo-env.sh",
             "scripts/cargo-tee-active-units.sh",
             "scripts/cargo-tee-active-units.cmd",
@@ -682,12 +683,11 @@ class CiScopeWorkflowContractsTest(
             "scripts/aws-lc-prefix.py",
             "scripts/aws_lc_prefix.py",
             "scripts/generate-firewall-graph.py", "scripts/generate_firewall_graph.py",
-            "scripts/partition-nextest-archive.py", "scripts/partition_nextest_archive.py",
+            "scripts/partition-nextest-archive.py", "scripts/partition_nextest_archive.py", "scripts/partition_nextest_archive_io.py",
             "actions/batch-upload-artifacts/*", "actions/cargo-registry-cache/*",
             "actions/export-gha-cache-env/*",
             "actions/restore-aws-lc-prefix/*",
-            "actions/setup-ci-tools/*",
-            "actions/setup-rust-toolchain/*",
+            "actions/setup-ci-tools/*", "actions/setup-rust-toolchain/*",
         )
         self.assertEqual(graph.NON_SECONDARY_CI_CONFIG_PATTERNS, expected_ci_config_paths)
         for ci_cfg_path in expected_ci_config_paths:
@@ -785,7 +785,7 @@ class CiScopeWorkflowContractsTest(
             "docs/m4/operations-guide.md",
             "rust-toolchain.toml",
             "scripts/generate-firewall-graph.py", "scripts/generate_firewall_graph.py",
-            "scripts/partition-nextest-archive.py", "scripts/partition_nextest_archive.py",
+            "scripts/partition-nextest-archive.py", "scripts/partition_nextest_archive.py", "scripts/partition_nextest_archive_io.py",
         }
         actual_all_os_fallthrough: set[str] = set()
         for path, scoped in tracked_scopes.items():

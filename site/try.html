@@ -33,21 +33,21 @@
           <button type="button" data-cmd="who" data-example="ord who charts/Sales.tsx" data-note="See who signed each revision of the sales chart.">who</button>
           <button type="button" data-cmd="verify" data-example="ord verify" data-note="Check signed repository history on this machine, without a server.">verify</button>
         </div>
-        <div>
+        <div hidden>
           <button type="button" data-cmd="agent" data-example="ord agent --name agent --scope &quot;charts/**&quot; -- ./update-chart" data-note="Run your coding agent under path-scoped guardrails. Ordinality records its work under this run and refuses out-of-scope edits.">agent</button>
           <button type="button" data-cmd="agent-list" data-example="ord agent list" data-note="Find recorded runs and their IDs. Choose a unique run ID prefix for inspection or undo.">agent list</button>
           <button type="button" data-cmd="agent-show" data-example="ord agent show 8f2a" data-note="Inspect one run and the paths it changed. Substitute your actual run ID prefix for 8f2a.">agent show</button>
           <button type="button" data-cmd="undo" data-example="ord undo --run 8f2a --dry-run" data-note="Preview a selective undo without writing. Remove --dry-run and confirm to apply the plan.">undo</button>
           <button type="button" data-cmd="resolve" data-example="ord resolve --list" data-note="List conflicted paths and their sides before choosing a version or resolving the conflict manually.">resolve</button>
         </div>
-        <div>
-          <button type="button" data-cmd="proof-verify" data-example="ord proof verify change.ocp --trust-anchors signers --json" data-note="Check the signatures and permissions in a proof against copied public signer keys.">proof verify</button>
+        <div hidden>
+          <button type="button" data-cmd="proof-verify" data-example="ord proof verify change.ocp --trust-anchors signers --evaluation-time 1768478400000 --json" data-note="Check the signatures and permissions in a proof against copied public signer keys.">proof verify</button>
           <button type="button" data-cmd="proof-warrant" data-example="ord proof warrant --help" data-note="From outside the active agent run, use the delegating device to authorize it. Pass --run with an unambiguous hex prefix (or --latest) and an --output path.">proof warrant</button>
-          <button type="button" data-cmd="proof-create" data-example="ord proof create --warrant allowed.acw --json" data-note="Inside the matching agent run, submit the change with its device-signed warrant. An accepted change produces a proof bundle.">proof create</button>
+          <button type="button" data-cmd="proof-create" data-example="ord proof create --warrant allowed.acw --output change.ocp --json" data-note="Inside the matching agent run, submit the change with its device-signed warrant. An accepted change produces a proof bundle.">proof create</button>
           <button type="button" data-cmd="proof-show" data-example="ord proof show change.ocp" data-note="See what the proof contains. Use proof verify to check the evidence.">proof show</button>
           <button type="button" data-cmd="proof-protect" data-example="ord proof protect --help" data-note="Review the local evidence and options required to compose a protected proof.">proof protect</button>
         </div>
-        <div>
+        <div hidden>
           <button type="button" data-cmd="init-no-git" data-example="ord init --no-git" data-note="Standalone option: start an Ordinality repository without Git colocation.">init --no-git</button>
           <button type="button" data-cmd="config" data-example="ord config list" data-note="Read the configuration keys and values for this repository.">config</button>
           <button type="button" data-cmd="version" data-example="ord version --json" data-note="Identify the executable. Check that the product field says Ordinality.">version</button>
@@ -65,7 +65,7 @@
           <span class="example-hint" aria-hidden="true">Enter to run</span>
         </div>
         <div class="example-bar-actions">
-          <button type="button" class="copy" data-copy-target="example" data-copy-status="example-copy-status" aria-label="Copy example command" hidden>Copy</button>
+          <button type="button" class="copy" data-copy-target="example" data-copy-status="example-copy-status" aria-label="Copy example command">Copy</button>
           <button type="button" class="sandbox-btn primary run-cmd-btn" id="run-cmd-btn">Run command</button>
           <button type="button" class="sandbox-btn outline run-cmd-btn" id="reset-sandbox-btn">Reset sandbox</button>
           <a class="sandbox-open-link" id="family-workbench-link" href="/workbench/#working-copy">Open Working Copy in Workbench <span aria-hidden="true">&#8599;</span></a>
@@ -81,7 +81,7 @@
             <span class="micro">Working-copy status &amp; diff</span>
             <div class="try-output-actions">
               <span class="try-status-pill is-ok" id="cmd-status-pill">{{try_init_status}}</span>
-              <button type="button" class="copy" data-copy-target="cmd-diff-output" aria-label="Copy working-copy status and diff output" hidden>Copy</button>
+              <button type="button" class="copy" data-copy-target="cmd-diff-output" aria-label="Copy working-copy status and diff output">Copy</button>
             </div>
           </div>
           <pre><code id="cmd-diff-output">{{try_init_diff}}</code></pre>
@@ -92,7 +92,7 @@
             <span class="micro">ordinality.cli.v1 JSON output</span>
             <div class="try-output-actions">
               <span class="try-status-pill is-ok" id="cmd-json-pill">{{try_init_json_pill}}</span>
-              <button type="button" class="copy" data-copy-target="cmd-json-output" aria-label="Copy JSON output" hidden>Copy</button>
+              <button type="button" class="copy" data-copy-target="cmd-json-output" aria-label="Copy JSON output">Copy</button>
             </div>
           </div>
           <pre><code id="cmd-json-output">{{try_init_json}}</code></pre>
@@ -111,7 +111,7 @@
       </div>
       <div class="try-sandbox-foot">
         <span>Simulated client-side fixture state (no server, daemon, or network calls).</span>
-        <a class="sandbox-open-link" href="/workbench/#working-copy">Open full CLI drawer in Workbench <span aria-hidden="true">&#8599;</span></a>
+        <a class="sandbox-open-link" href="/workbench/#working-copy?cli=1">Open full CLI drawer in Workbench <span aria-hidden="true">&#8599;</span></a>
       </div>
     </div>
     <noscript><p>Read the <a href="/docs/">command guides</a>, browse the <a href="{{docs}}/index.md">repository documentation</a>, or open the <a href="/workbench/#working-copy">interactive Workbench</a> for examples without JavaScript.</p></noscript>
@@ -187,7 +187,7 @@ gh attestation verify $Archive --repo Ordinality-Labs/ordinality</code></pre>
   </div>
   <div class="setup-panel" role="tabpanel" id="panel-container" aria-labelledby="tab-container">
     <h3>GHCR evaluation container &amp; 5-minute demo</h3>
-    <p>Works on <strong>macOS, Linux, and Windows</strong> hosts without installing Rust or native C toolchains locally. Run the published GHCR evaluation container (includes <code>ord</code> and <code>pqvcs-sign</code>), or open <a href="{{repo}}/blob/main/.devcontainer/devcontainer.json"><code>.devcontainer/devcontainer.json</code></a> in GitHub Codespaces or VS Code Dev Containers (with <code>/usr/local/bin/ord</code> on <code>PATH</code>).</p>
+    <p>Works on <strong>macOS, Linux, and Windows</strong> hosts without installing Rust or native C toolchains locally. Run the published GHCR evaluation container (includes <code>ord</code>, <code>pqvcs-sign</code>, <code>ord-tui</code>, and <code>ord-mcp</code>), or open <a href="{{repo}}/blob/main/.devcontainer/devcontainer.json"><code>.devcontainer/devcontainer.json</code></a> in GitHub Codespaces or VS Code Dev Containers (with <code>/usr/local/bin/ord</code> on <code>PATH</code>).</p>
     <div class="snippet">
       <div class="row"><span class="micro">GHCR Container &middot; Non-interactive checks (macOS, Linux &amp; Windows)</span><button type="button" class="copy" aria-label="Copy non-interactive GHCR container commands" hidden>Copy</button></div>
       <pre><code>docker run --rm ghcr.io/ordinality-labs/ordinality:preview ord version --json
@@ -209,8 +209,8 @@ bash scripts/m5-demo-contract.sh</code></pre>
       <p role="status"></p>
     </div>
     <div class="snippet" data-system="macos">
-      <div class="row"><span class="micro">5-minute demo &middot; macOS (Docker <code>ord-demo</code> or <code>--offline-runner</code>)</span><button type="button" class="copy" aria-label="Copy macOS five-minute demo command" hidden>Copy</button></div>
-      <pre><code>docker run --rm --network=none ghcr.io/ordinality-labs/ordinality:preview ord-demo
+      <div class="row"><span class="micro">5-minute demo &middot; macOS (Docker <code>ord-demo</code> or <code>--offline-runner</code>)</span><button type="button" class="copy" data-copy-target="macos-five-minute-demo-command" aria-label="Copy macOS five-minute demo command" hidden>Copy</button></div>
+      <pre><code id="macos-five-minute-demo-command">docker run --rm --network=none ghcr.io/ordinality-labs/ordinality:preview ord-demo
 # Or from a checkout with an isolated runner command:
 # git clone https://github.com/Ordinality-Labs/ordinality.git &amp;&amp; cd ordinality
 # bash scripts/m5-demo-contract.sh --offline-runner "&lt;isolated-runner-cmd&gt;"</code></pre>
@@ -265,11 +265,11 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
           <li class="step-row" data-step-id="qs-init">
             <div class="step-main">
               <div class="step-title"><span class="step-num">01</span><span>Initialize Git-colocated Ordinality beside <code>.git</code></span></div>
-              <code class="step-code">ord init</code>
+              <code class="step-code" id="qs-init-command">ord init</code>
             </div>
             <div class="step-actions">
               <button type="button" class="sandbox-btn primary step-action js-only" data-run-step="ord init">Run step</button>
-              <button type="button" class="copy" aria-label="Copy step 1 ord init command" hidden>Copy</button>
+              <button type="button" class="copy" data-copy-target="qs-init-command" aria-label="Copy step 1 ord init command" hidden>Copy</button>
             </div>
             <p class="copy-status" role="status"></p>
           </li>

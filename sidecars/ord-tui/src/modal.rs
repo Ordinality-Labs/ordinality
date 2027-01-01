@@ -40,6 +40,16 @@ impl OutputModal {
         };
         self.scroll = clamped.saturating_sub(amount);
     }
+
+    pub fn jump_top(&mut self) {
+        self.scroll = 0;
+    }
+
+    pub fn jump_bottom(&mut self, max_scroll: Option<u16>) {
+        self.scroll = max_scroll.unwrap_or_else(|| {
+            u16::try_from(self.lines.len().saturating_sub(1)).unwrap_or(u16::MAX)
+        });
+    }
 }
 
 /// Non-blocking loading overlay shown while a modal read, dry-run preview, or write mutation runs.
@@ -330,19 +340,68 @@ pub struct PickerItem {
     pub value: String,
 }
 
-/// Selectable list picker modal (branches, dirty-switch strategies, conflict sides).
+/// Selectable list picker modal with toggleable incremental filtering (branches, dirty-switch
+/// strategies, conflict sides, theme presets, commands).
 #[derive(Debug, Clone)]
 pub struct PickerModal {
     pub title: String,
     pub subtitle: String,
     pub items: Vec<PickerItem>,
+    pub query: String,
+    /// Whether the picker is currently in explicit filter input mode.
+    pub filter_active: bool,
+    /// Indices into `items` matching `query`, ordered by relevance.
+    pub filtered: Vec<usize>,
+    /// Selected index into `filtered`.
     pub selected: usize,
     pub action: PickerAction,
 }
 
 impl PickerModal {
+    /// Creates a new [`PickerModal`] with an empty filter query, browsing mode, and all items visible.
+    pub fn new(
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        items: Vec<PickerItem>,
+        action: PickerAction,
+    ) -> Self {
+        let filtered: Vec<usize> = (0..items.len()).collect();
+        Self {
+            title: title.into(),
+            subtitle: subtitle.into(),
+            items,
+            query: String::new(),
+            filter_active: false,
+            filtered,
+            selected: 0,
+            action,
+        }
+    }
+
+    /// Sets the initial selected index (clamped to the visible filtered list).
+    pub fn with_selected(mut self, selected: usize) -> Self {
+        if self.filtered.is_empty() {
+            self.selected = 0;
+        } else {
+            self.selected = selected.min(self.filtered.len() - 1);
+        }
+        self
+    }
+
+    pub fn filter_query(&self) -> &str {
+        &self.query
+    }
+
+    pub fn start_filter(&mut self) {
+        self.filter_active = true;
+    }
+
+    pub fn stop_filter(&mut self) {
+        self.filter_active = false;
+    }
+
     pub fn move_down(&mut self) {
-        if self.selected + 1 < self.items.len() {
+        if self.selected + 1 < self.filtered.len() {
             self.selected += 1;
         }
     }
@@ -351,9 +410,115 @@ impl PickerModal {
         self.selected = self.selected.saturating_sub(1);
     }
 
-    pub fn selected_item(&self) -> Option<&PickerItem> {
-        self.items.get(self.selected)
+    pub fn page_down(&mut self, amount: usize) {
+        if self.filtered.is_empty() {
+            self.selected = 0;
+            return;
+        }
+        let max_idx = self.filtered.len() - 1;
+        self.selected = self.selected.saturating_add(amount).min(max_idx);
     }
+
+    pub fn page_up(&mut self, amount: usize) {
+        self.selected = self.selected.saturating_sub(amount);
+    }
+
+    pub fn jump_top(&mut self) {
+        self.selected = 0;
+    }
+
+    pub fn jump_bottom(&mut self) {
+        if self.filtered.is_empty() {
+            self.selected = 0;
+        } else {
+            self.selected = self.filtered.len() - 1;
+        }
+    }
+
+    pub fn selected_item(&self) -> Option<&PickerItem> {
+        let idx = *self.filtered.get(self.selected)?;
+        self.items.get(idx)
+    }
+
+    pub fn insert_char(&mut self, ch: char) {
+        self.query.push(ch);
+        self.refilter();
+    }
+
+    pub fn backspace(&mut self) {
+        self.query.pop();
+        self.refilter();
+    }
+
+    pub fn delete_word_backward(&mut self) {
+        while self
+            .query
+            .chars()
+            .last()
+            .is_some_and(|c| matches!(c, ' ' | '\t'))
+        {
+            self.query.pop();
+        }
+        while self
+            .query
+            .chars()
+            .last()
+            .is_some_and(|c| !c.is_whitespace())
+        {
+            self.query.pop();
+        }
+        self.refilter();
+    }
+
+    pub fn clear_query(&mut self) {
+        self.query.clear();
+        self.refilter();
+    }
+
+    pub fn refilter(&mut self) {
+        let q = self.query.trim();
+        if q.is_empty() {
+            self.filtered = (0..self.items.len()).collect();
+            self.selected = 0;
+            return;
+        }
+        let mut scored: Vec<(i32, usize)> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, item)| score_picker_item(item, q).map(|score| (score, idx)))
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        self.filtered = scored.into_iter().map(|(_, idx)| idx).collect();
+        self.selected = 0;
+    }
+}
+
+fn substring_or_subsequence_score(haystack: &str, query: &str, weight: i32) -> Option<i32> {
+    let h_lower = haystack.to_ascii_lowercase();
+    let q_lower = query.to_ascii_lowercase();
+    if let Some(pos) = h_lower.find(&q_lower) {
+        let prefix_bonus = if pos == 0 { 40 } else { 0 };
+        let len_penalty = i32::try_from(h_lower.len().min(60)).unwrap_or(60) / 4;
+        return Some(200 + weight + prefix_bonus - len_penalty);
+    }
+    crate::command_palette::fuzzy_score(haystack, query).map(|s| s + weight)
+}
+
+fn score_picker_item(item: &PickerItem, query: &str) -> Option<i32> {
+    let label_score = substring_or_subsequence_score(&item.label, query, 40);
+    let value_score = substring_or_subsequence_score(&item.value, query, 20);
+    let detail_score = substring_or_subsequence_score(&item.detail, query, 0);
+    let visible_score = if item.detail.is_empty() {
+        None
+    } else {
+        let visible = format!("{} {}", item.label, item.detail);
+        crate::command_palette::fuzzy_score(&visible, query)
+    };
+    [label_score, value_score, detail_score, visible_score]
+        .into_iter()
+        .flatten()
+        .max()
 }
 
 /// Action executed when an item in a [`PickerModal`] is chosen via `Enter`.
@@ -372,6 +537,8 @@ pub enum PickerAction {
     PrCreateMode,
     AgentRollbackTarget { run_id: String },
     AgentCompareSelect { first_run: String },
+    RunCommand,
+    SelectTheme,
 }
 
 /// Dry-run confirmation preview modal before applying destructive or history-rewriting mutations.
@@ -399,6 +566,16 @@ impl ConfirmModal {
             None => self.scroll,
         };
         self.scroll = clamped.saturating_sub(amount);
+    }
+
+    pub fn jump_top(&mut self) {
+        self.scroll = 0;
+    }
+
+    pub fn jump_bottom(&mut self, max_scroll: Option<u16>) {
+        self.scroll = max_scroll.unwrap_or_else(|| {
+            u16::try_from(self.lines.len().saturating_sub(1)).unwrap_or(u16::MAX)
+        });
     }
 }
 

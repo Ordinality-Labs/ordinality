@@ -25,7 +25,9 @@ STATIC_DRIFT_REFRESH_SUFFIX = "${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml
 
 def drift_refresh_threshold_suffix(job_id: str) -> str:
     """Return the --refresh-threshold flag for drift-refreshed target-cache jobs."""
-    if job_id in DRIFT_REFRESH_JOBS:
+    if job_id in BUILD_DRIFT_REFRESH_JOBS:
+        return " --refresh-threshold 40"
+    if job_id in STATIC_DRIFT_REFRESH_JOBS:
         return " --refresh-threshold 15"
     return ""
 
@@ -84,8 +86,14 @@ def static_drift_refresh_prepare_clause(
 ) -> str:
     """Return the main-branch Prepare target cache pruning guard for drift-refreshed jobs."""
     base = f"github.event_name == 'push' && github.ref == 'refs/heads/main' && {aws_lc_guard}"
-    if job_id in ("linux_static", "windows_static"):
+    if job_id == "linux_static":
         return f"{base} && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true'"
+    if job_id == "windows_static":
+        return (
+            f"{base} && needs.scope.outputs.fault == 'true' "
+            "&& needs.scope.outputs.no_default == 'true' "
+            "&& needs.scope.outputs.doctest == 'true'"
+        )
     return base
 
 
@@ -102,7 +110,11 @@ def assert_static_drift_refresh_duration_step(
         expected_min_secs = 60 if job_id == "macos_clippy" else 120
     else:
         step_id = "build_archive"
-        expected_min_secs = 90 if job_id == "windows_build" else 75
+        expected_min_secs = {
+            "linux_build": 150,
+            "windows_build": 240,
+            "macos_build": 180,
+        }[job_id]
     test_case.assertIn(f"id: {step_id}", body)
     test_case.assertIn("--check-duration --marker ", body)
     test_case.assertIn(f"--min-duration-seconds {expected_min_secs}", body)

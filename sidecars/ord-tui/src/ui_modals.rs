@@ -5,28 +5,26 @@ use std::cell::Cell;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::app::App;
 use crate::app_mouse::LayoutCache;
-use crate::command_palette::CommandPaletteModal;
 use crate::keymap::Keymap;
-use crate::modal::{
-    ActiveModal, ConfirmModal, LoadingModal, OutputModal, PickerModal, TextPromptModal,
-};
+use crate::modal::{ActiveModal, ConfirmModal, LoadingModal, OutputModal, TextPromptModal};
 use crate::sanitize::sanitize_display;
 use crate::theme::Theme;
+use crate::ui_modal_picker::{render_command_palette_modal, render_picker_modal};
 
 const SPINNER_FRAMES: [&str; 4] = ["|", "/", "-", "\\"];
 
-struct ModalShell {
-    header: Rect,
-    body: Rect,
-    footer: Rect,
+pub(crate) struct ModalShell {
+    pub(crate) header: Rect,
+    pub(crate) body: Rect,
+    pub(crate) footer: Rect,
 }
 
-fn render_modal_shell(
+pub(crate) fn render_modal_shell(
     frame: &mut Frame<'_>,
     area: Rect,
     title: String,
@@ -65,29 +63,48 @@ fn render_modal_shell(
 
 pub(crate) fn render_modal_with_cache(
     frame: &mut Frame<'_>,
+    app: &App,
     modal: &ActiveModal,
-    spinner_tick: u64,
-    picker_offset: &Cell<usize>,
-    confirm_max_scroll: &Cell<Option<u16>>,
     cache: &mut LayoutCache,
-    theme: &Theme,
 ) {
+    let theme = &app.theme;
+    let keymap = &app.keymap;
     match modal {
         ActiveModal::Loading(loading) => {
-            render_loading_modal(frame, loading, spinner_tick, cache, theme);
+            render_loading_modal(frame, loading, app.spinner_tick, cache, theme);
         }
         ActiveModal::TextPrompt(prompt) => render_text_prompt_modal(frame, prompt, cache, theme),
         ActiveModal::Picker(picker) => {
-            render_picker_modal(frame, picker, picker_offset, cache, theme);
+            render_picker_modal(
+                frame,
+                picker,
+                &app.mouse.picker_scroll_offset,
+                cache,
+                theme,
+                keymap,
+            );
         }
         ActiveModal::Confirm(confirm) => {
-            render_confirm_modal(frame, confirm, confirm_max_scroll, cache, theme);
+            render_confirm_modal(
+                frame,
+                confirm,
+                &app.confirm_max_scroll,
+                cache,
+                theme,
+                keymap,
+            );
         }
         ActiveModal::CommandPalette(palette) => {
-            render_command_palette_modal(frame, palette, picker_offset, cache, theme);
+            render_command_palette_modal(
+                frame,
+                palette,
+                &app.mouse.picker_scroll_offset,
+                cache,
+                theme,
+            );
         }
         ActiveModal::Output(output) => {
-            render_output_modal(frame, output, confirm_max_scroll, cache, theme);
+            render_output_modal(frame, output, &app.confirm_max_scroll, cache, theme, keymap);
         }
     }
 }
@@ -247,73 +264,13 @@ fn render_text_prompt_modal(
     frame.render_widget(footer, shell.footer);
 }
 
-fn render_picker_modal(
-    frame: &mut Frame<'_>,
-    modal: &PickerModal,
-    picker_offset: &Cell<usize>,
-    cache: &mut LayoutCache,
-    theme: &Theme,
-) {
-    let area = bounded_centered_rect(70, 55, 56, 12, frame.area());
-    let shell = render_modal_shell(
-        frame,
-        area,
-        sanitize_display(&modal.title).into_owned(),
-        Style::default().fg(theme.border_focused),
-        2,
-        1,
-        cache,
-    );
-
-    let subtitle = Paragraph::new(Line::from(Span::styled(
-        sanitize_display(&modal.subtitle),
-        Style::default().fg(theme.warning),
-    )))
-    .wrap(Wrap { trim: false });
-    frame.render_widget(subtitle, shell.header);
-
-    let items: Vec<ListItem<'_>> = modal
-        .items
-        .iter()
-        .map(|item| {
-            let mut spans = vec![Span::raw(sanitize_display(&item.label))];
-            if !item.detail.is_empty() {
-                spans.push(Span::styled(
-                    format!("  {}", sanitize_display(&item.detail)),
-                    Style::default().fg(theme.muted),
-                ));
-            }
-            ListItem::new(Line::from(spans))
-        })
-        .collect();
-
-    let mut list_state = ListState::default().with_offset(picker_offset.get());
-    if !modal.items.is_empty() {
-        list_state.select(Some(modal.selected));
-    }
-    let list = List::new(items).highlight_style(
-        Style::default()
-            .bg(theme.highlight_bg)
-            .fg(theme.highlight_fg)
-            .add_modifier(Modifier::BOLD),
-    );
-    frame.render_stateful_widget(list, shell.body, &mut list_state);
-    picker_offset.set(list_state.offset());
-    cache.picker_list_area = Some(shell.body);
-
-    let footer = Paragraph::new(Line::from(Span::styled(
-        "j/k/Up/Down/Wheel: Select | Enter/Double-click: Choose | Esc: Cancel",
-        Style::default().fg(theme.accent),
-    )));
-    frame.render_widget(footer, shell.footer);
-}
-
 fn render_confirm_modal(
     frame: &mut Frame<'_>,
     modal: &ConfirmModal,
     max_scroll_cell: &Cell<Option<u16>>,
     cache: &mut LayoutCache,
     theme: &Theme,
+    keymap: &Keymap,
 ) {
     let area = bounded_centered_rect(74, 65, 58, 14, frame.area());
     let shell = render_modal_shell(
@@ -374,94 +331,9 @@ fn render_confirm_modal(
         .wrap(Wrap { trim: false });
     frame.render_widget(body, shell.body);
 
+    let footer_text = keymap.confirm_modal_footer(&modal.confirm_prompt);
     let footer = Paragraph::new(Line::from(Span::styled(
-        sanitize_display(&modal.confirm_prompt),
-        Style::default().fg(theme.accent),
-    )));
-    frame.render_widget(footer, shell.footer);
-}
-
-fn render_command_palette_modal(
-    frame: &mut Frame<'_>,
-    modal: &CommandPaletteModal,
-    list_offset: &Cell<usize>,
-    cache: &mut LayoutCache,
-    theme: &Theme,
-) {
-    let area = bounded_centered_rect(78, 72, 62, 16, frame.area());
-    let title = format!(
-        " Command Palette ({}/{}) ",
-        modal.filtered.len(),
-        modal.all_entries.len()
-    );
-    let shell = render_modal_shell(
-        frame,
-        area,
-        title,
-        Style::default().fg(theme.border_focused),
-        1,
-        1,
-        cache,
-    );
-
-    let query_display = sanitize_display(&modal.query);
-    let header = Paragraph::new(Line::from(vec![
-        Span::styled(
-            "> ",
-            Style::default()
-                .fg(theme.accent)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(query_display),
-        Span::styled("_", Style::default().fg(theme.accent)),
-    ]));
-    frame.render_widget(header, shell.header);
-
-    let items: Vec<ListItem<'_>> = if modal.filtered.is_empty() {
-        vec![ListItem::new(Span::styled(
-            "No matching commands",
-            Style::default().fg(theme.muted),
-        ))]
-    } else {
-        modal
-            .filtered
-            .iter()
-            .map(|&idx| {
-                let entry = &modal.all_entries[idx];
-                let mut spans = vec![Span::raw(sanitize_display(&entry.title))];
-                spans.push(Span::styled(
-                    format!("  [{}]", sanitize_display(&entry.scope)),
-                    Style::default().fg(theme.muted),
-                ));
-                if !entry.keybinding.is_empty() {
-                    spans.push(Span::styled(
-                        format!("  <{}>", sanitize_display(&entry.keybinding)),
-                        Style::default()
-                            .fg(theme.accent)
-                            .add_modifier(Modifier::BOLD),
-                    ));
-                }
-                ListItem::new(Line::from(spans))
-            })
-            .collect()
-    };
-
-    let mut list_state = ListState::default().with_offset(list_offset.get());
-    if !modal.filtered.is_empty() {
-        list_state.select(Some(modal.selected));
-    }
-    let list = List::new(items).highlight_style(
-        Style::default()
-            .bg(theme.highlight_bg)
-            .fg(theme.highlight_fg)
-            .add_modifier(Modifier::BOLD),
-    );
-    frame.render_stateful_widget(list, shell.body, &mut list_state);
-    list_offset.set(list_state.offset());
-    cache.picker_list_area = Some(shell.body);
-
-    let footer = Paragraph::new(Line::from(Span::styled(
-        "Type to search | Up/Down/Ctrl+n/p: Select | Enter: Run | Esc: Close",
+        sanitize_display(&footer_text).into_owned(),
         Style::default().fg(theme.accent),
     )));
     frame.render_widget(footer, shell.footer);
@@ -473,6 +345,7 @@ fn render_output_modal(
     max_scroll_cell: &Cell<Option<u16>>,
     cache: &mut LayoutCache,
     theme: &Theme,
+    keymap: &Keymap,
 ) {
     let area = bounded_centered_rect(80, 74, 60, 14, frame.area());
     let shell = render_modal_shell(
@@ -509,8 +382,9 @@ fn render_output_modal(
         .wrap(Wrap { trim: false });
     frame.render_widget(body, shell.body);
 
+    let footer_text = keymap.output_modal_footer();
     let footer = Paragraph::new(Line::from(Span::styled(
-        "j/k/PgUp/PgDn: Scroll | Enter/q/Esc: Close",
+        sanitize_display(&footer_text).into_owned(),
         Style::default().fg(theme.accent),
     )));
     frame.render_widget(footer, shell.footer);
@@ -560,8 +434,7 @@ pub(crate) fn render_help_modal_with_cache(
 
     frame.render_widget(body.scroll((effective_scroll, 0)), shell.body);
 
-    let footer_text = format!(
-        "j/k/PgUp/PgDn/g/G: Scroll ({}/{}) | ?/q/Esc: Close",
+    let footer_text = keymap.help_overlay_footer(
         effective_scroll.saturating_add(1),
         max_scroll.saturating_add(1),
     );
@@ -664,8 +537,7 @@ pub(crate) fn render_error_inspector_modal_with_cache(
 
     frame.render_widget(body.scroll((effective_scroll, 0)), shell.body);
 
-    let footer_text = format!(
-        "j/k/PgUp/PgDn/g/G: Scroll ({}/{}) | E/q/Esc: Close",
+    let footer_text = app.keymap.error_inspector_footer(
         effective_scroll.saturating_add(1),
         max_scroll.saturating_add(1),
     );

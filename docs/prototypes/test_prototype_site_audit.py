@@ -142,28 +142,28 @@ class PrototypeSiteAuditTest(unittest.TestCase):
             self.assertTrue(any("schema_version" in err for err in report["errors"]), report["errors"])
 
     def test_cli_site_only_flag_passes_and_emits_json(self) -> None:
+        import contextlib
+        import io
         import json
-        import subprocess
-        import sys
 
-        script = PROTOTYPE_DIR / "prototype_audit.py"
-        res = subprocess.run(
-            [sys.executable, str(script), "--site-only"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("SITE AUDIT:", res.stdout)
+        try:
+            import docs.prototypes.prototype_audit as pa
+        except ModuleNotFoundError:
+            import prototype_audit as pa  # type: ignore[import-not-found,no-redef]
 
-        json_res = subprocess.run(
-            [sys.executable, str(script), "--site-only", "--json"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(json_res.returncode, 0, json_res.stdout + json_res.stderr)
-        payload = json.loads(json_res.stdout)
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            rc = pa.main(["--site-only"])
+        self.assertEqual(rc, 0, stdout.getvalue() + stderr.getvalue())
+        self.assertIn("SITE AUDIT:", stdout.getvalue())
+
+        json_stdout = io.StringIO()
+        json_stderr = io.StringIO()
+        with contextlib.redirect_stdout(json_stdout), contextlib.redirect_stderr(json_stderr):
+            json_rc = pa.main(["--site-only", "--json"])
+        self.assertEqual(json_rc, 0, json_stdout.getvalue() + json_stderr.getvalue())
+        payload = json.loads(json_stdout.getvalue())
         self.assertTrue(payload["passed"])
         self.assertEqual(payload["error_count"], 0)
         self.assertGreater(payload["files_checked"], 0)
@@ -254,6 +254,14 @@ class PrototypeSiteAuditTest(unittest.TestCase):
         )
         errs = _validate_cli_v1_json_block(pending_bad, "pending_bad")
         self.assertTrue(any("verified_offline" in err for err in errs), errs)
+
+    def test_workbench_proof_contract_matches_rust_verifier(self) -> None:
+        from docs.prototypes.test_workbench_proof_contract_parity import (
+            run_repo_workbench_proof_contract_audit,
+        )
+
+        errors = run_repo_workbench_proof_contract_audit()
+        self.assertEqual(errors, [], "\n".join(errors))
 
 
 if __name__ == "__main__":

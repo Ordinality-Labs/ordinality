@@ -335,10 +335,10 @@
                 '<button type="button" class="affected-file-row affected-file-btn" data-agent-stat-file="' +
                 escapeHtml(f.path) +
                 '">' +
-                '<span class="mono" style="font-size: 12px;">' +
+                '<span class="mono text-xs">' +
                 escapeHtml(f.path) +
                 '</span>' +
-                '<span class="mono text-muted" style="font-size: var(--text-xs);">' +
+                '<span class="mono text-muted text-xs">' +
                 escapeHtml(f.kind + ' (+' + f.added + ' -' + f.removed + ')') +
                 ' \u2192</span>' +
                 '</button>'
@@ -550,7 +550,7 @@
               '" aria-pressed="' +
               String(isEnabled) +
               '">' +
-              '<span class="mono" style="font-size: 12px;">' +
+              '<span class="mono text-xs">' +
               escapeHtml(rule.pattern) +
               '</span>' +
               '<span class="kv-control-group">' +
@@ -813,7 +813,7 @@
               '" aria-pressed="' +
               String(isActive) +
               '">' +
-              '<span class="mono" style="font-size: 12px;">' +
+              '<span class="mono text-xs">' +
               escapeHtml(b.name) +
               '</span>' +
               '<span class="badge badge-accent">' +
@@ -853,12 +853,12 @@
             '<button type="button" class="affected-file-row affected-file-btn" data-opdiff-blame-path="' +
             escapeHtml(s.path) +
             '">' +
-            '<span class="mono" style="font-size: 12px;"><strong class="text-accent">' +
+            '<span class="mono text-xs"><strong class="text-accent">' +
             escapeHtml(s.code) +
             '</strong> ' +
             escapeHtml(s.path) +
             '</span>' +
-            '<span class="mono text-muted" style="font-size: var(--text-xs);">' +
+            '<span class="mono text-muted text-xs">' +
             escapeHtml(s.status) +
             ' \u2192</span>' +
             '</button>'
@@ -882,65 +882,25 @@
         });
       });
 
-      /* Right Evolog */
-      var evoKeys = Object.keys(data.evologByRev);
-      var evo = data.evologByRev[state.selectedEvologRev] || data.evologByRev['@'] || data.evologByRev[evoKeys[0]];
-      var evoEntries = state.evologWcFilter
-        ? evo.entries.filter(function (entry) {
-            return entry.change_id === state.evologWcFilter;
-          })
-        : evo.entries;
-      if (evoEntries.length === 0) evoEntries = evo.entries;
-      syncSelectOptions(
-        document.getElementById('evolog-rev-select'),
-        evoKeys.map(function (k) {
-          return { value: k, label: k === '@' ? '@ (working copy)' : k };
-        }),
-        state.selectedEvologRev
-      );
-      document.getElementById('evolog-count-label').textContent =
-        evoEntries.length +
-        (evoEntries.length === 1 ? ' predecessor snapshot' : ' predecessor snapshots');
-      document.getElementById('evolog-timeline-list').innerHTML = evoEntries
-        .map(function (entry) {
-          var isFocused =
-            Boolean(state.focusedEvologRev) &&
-            entry.revision.indexOf(state.focusedEvologRev) !== -1;
-          return (
-            '<div class="evolog-item' +
-            (isFocused ? ' is-focused' : '') +
-            '"' +
-            (isFocused ? ' aria-current="true"' : '') +
-            '>' +
-            '<div class="evolog-head">' +
-            '<span class="mono" style="font-size: var(--text-xs); font-weight: 600;">' +
-            escapeHtml(entry.revision) +
-            '</span>' +
-            '<span class="code-chip">' +
-            escapeHtml(entry.op_type) +
-            '</span>' +
-            '</div>' +
-            '<div style="font-size: 12px; margin-bottom: 4px;">' +
-            escapeHtml(entry.description) +
-            '</div>' +
-            '<div class="mono text-muted" style="font-size: var(--text-xs); margin-bottom: 4px;">' +
-            escapeHtml(entry.signer + ' \u00b7 ' + entry.op_id) +
-            '</div>' +
-            '<div class="tag-list">' +
-            entry.stat
-              .map(function (st) {
-                return (
-                  '<span class="code-chip">' +
-                  escapeHtml(st.status + ': ' + st.path) +
-                  '</span>'
-                );
-              })
-              .join('') +
-            '</div>' +
-            '</div>'
-          );
-        })
-        .join('');
+      /* Right Evolog & Center Snapshot Diff */
+      if (window.OrdAgentEvolog && typeof window.OrdAgentEvolog.renderCenterAndEvolog === 'function') {
+        window.OrdAgentEvolog.renderCenterAndEvolog(
+          {
+            announceStatus: announceStatus,
+            appendCliLog: appendCliLog,
+            cliEnvelope: cliEnvelope,
+            escapeHtml: escapeHtml,
+            getState: ctx.getState,
+            preserveFocus: preserveFocus,
+            renderKeyTrustBlame: renderKeyTrustBlame,
+            switchView: switchView,
+            syncSelectOptions: syncSelectOptions
+          },
+          state,
+          data,
+          renderOpDiffEvolog
+        );
+      }
     }
 
     // app.js replaces its state object on reset, so re-read it on every entry.

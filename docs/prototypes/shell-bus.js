@@ -189,7 +189,7 @@
       opDiffBranchFilter: '',
       selectedEvologRev: '@',
       evologWcFilter: '',
-      focusedEvologRev: '',
+      focusedEvologRev: '', opDiffMode: 'op-diff', evologSnapRev: '', evologCompareRev: '',
       selectedBlameFile: blameKeys[0] || '',
       selectedBlameRev: '',
       blameSignerFilter: '',
@@ -967,15 +967,13 @@
     }
   }
 
-  global.OrdShellBus = {
-    cloneRepoFixtures: cloneRepoFixtures,
-    normalizeActionLog: normalizeActionLog,
-    syncSelectOptions: syncSelectOptions,
-    buildRepoSelections: buildRepoSelections,
-    renderActionLogRepoStructure: renderActionLogRepoStructure,
-    formatCliLogOutput: formatCliLogOutput,
-    store: workbenchStore,
-    renderOfflineProofSyncBanner: renderOfflineProofSyncBanner,
-    syncPrLifecycleGate: syncPrLifecycleGate
-  };
+  var DEFAULT_REPO_ID = 'my-team/app-repo@main', routeIntentToken = 0;
+  var activeRouteIntent = { token: 0, view: 'working-copy', repoId: DEFAULT_REPO_ID, revId: null, explicitRev: false };
+  function normalizeRouteIntent(route) {
+    var r = route || {}, rawRev = r.revId !== undefined ? r.revId : r.rev, cleanRev = rawRev ? String(rawRev).replace(/^#/, '') : null;
+    return { view: r.view || 'working-copy', repoId: r.repoId || r.repo || DEFAULT_REPO_ID, revId: cleanRev || null, explicitRev: Boolean(r.explicitRev !== undefined ? r.explicitRev : cleanRev) };
+  }
+  function setRouteIntent(route) { var n = normalizeRouteIntent(route); activeRouteIntent = { token: ++routeIntentToken, view: n.view, repoId: n.repoId, revId: n.revId, explicitRev: n.explicitRev }; return Object.assign({}, activeRouteIntent); }
+  function getRouteIntent() { return Object.assign({}, activeRouteIntent); }
+  global.OrdShellBus = { DEFAULT_REPO_ID: DEFAULT_REPO_ID, normalizeRouteIntent: normalizeRouteIntent, setRouteIntent: setRouteIntent, getRouteIntent: getRouteIntent, cloneRepoFixtures: cloneRepoFixtures, normalizeActionLog: normalizeActionLog, syncSelectOptions: syncSelectOptions, buildRepoSelections: buildRepoSelections, renderActionLogRepoStructure: renderActionLogRepoStructure, formatCliLogOutput: formatCliLogOutput, store: workbenchStore, renderOfflineProofSyncBanner: renderOfflineProofSyncBanner, syncPrLifecycleGate: syncPrLifecycleGate };
 })(window);
