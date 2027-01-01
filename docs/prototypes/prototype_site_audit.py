@@ -98,6 +98,16 @@ def _run_cli_contract_audit(
         return audit_directory(target_dir, repo_root=repo_root, rel_prefix=rel_prefix)
     except ModuleNotFoundError:
         verifier = repo_root / "scripts" / "cli_contract_audit.py"
+        if verifier.is_file():
+            root_str = str(repo_root.resolve())
+            if root_str not in sys.path:
+                sys.path[:0] = [root_str]
+            try:
+                from scripts.cli_contract_audit import audit_directory
+
+                return audit_directory(target_dir, repo_root=repo_root, rel_prefix=rel_prefix)
+            except ModuleNotFoundError:
+                pass
         if not verifier.is_file():
             return {
                 "passed": False,
