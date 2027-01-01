@@ -592,6 +592,37 @@ pub(super) const JS_CORE: &str = r#"
   if (zoomReset) zoomReset.addEventListener("click", () => setZoom(100));
   if (zoomFit) zoomFit.addEventListener("click", () => fitActiveView());
 
+  const shortcutsToggle = document.getElementById("shortcuts-toggle");
+  const SHORTCUTS_STORAGE_KEY = "ord-rehearse-shortcuts-enabled";
+  let shortcutsEnabled = true;
+  try {
+    if (window.localStorage && window.localStorage.getItem(SHORTCUTS_STORAGE_KEY) === "false") {
+      shortcutsEnabled = false;
+    }
+  } catch (_err) {}
+  function applyShortcutsState() {
+    if (!shortcutsToggle) return;
+    shortcutsToggle.setAttribute("aria-pressed", shortcutsEnabled ? "true" : "false");
+    shortcutsToggle.textContent = "Keys";
+    shortcutsToggle.setAttribute(
+      "aria-label",
+      shortcutsEnabled ? "Keys: single-key shortcuts on" : "Keys: single-key shortcuts off"
+    );
+  }
+  applyShortcutsState();
+  if (shortcutsToggle) {
+    shortcutsToggle.addEventListener("click", () => {
+      shortcutsEnabled = !shortcutsEnabled;
+      applyShortcutsState();
+      try {
+        if (window.localStorage) {
+          window.localStorage.setItem(SHORTCUTS_STORAGE_KEY, shortcutsEnabled ? "true" : "false");
+        }
+      } catch (_err) {}
+      announce(shortcutsEnabled ? "Single-key shortcuts enabled" : "Single-key shortcuts disabled");
+    });
+  }
+
   const themeBtn = document.getElementById("theme-toggle");
   const themeOrder = ["auto", "light", "dark"];
   if (themeBtn) {
@@ -662,6 +693,7 @@ pub(super) const JS_CORE: &str = r#"
     }
 
     if (inInput) return;
+    if (!shortcutsEnabled) return;
 
     if (e.key === "/") {
       e.preventDefault();
