@@ -674,15 +674,26 @@ fn run_prepared_command(
         command.process_group(0);
     }
 
+    let captured = pqvcs_cli_core::stderr::captured_buffers();
+    if captured.is_some() {
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    }
+
     let mut child =
         spawn_with_retry(command).map_err(|err| hook_failed(stage, label, err.to_string()))?;
+    let capture =
+        captured.map(|sinks| pqvcs_cli_core::stderr::ChildOutputCapture::attach(&mut child, sinks));
 
-    let status = match timeout {
+    let wait_result = match timeout {
         None => child
             .wait()
-            .map_err(|err| hook_failed(stage, label, err.to_string()))?,
-        Some(limit) => wait_with_timeout(&mut child, limit, stage, label)?,
+            .map_err(|err| hook_failed(stage, label, err.to_string())),
+        Some(limit) => wait_with_timeout(&mut child, limit, stage, label),
     };
+    if let Some(capture) = capture {
+        capture.finish();
+    }
+    let status = wait_result?;
 
     if status.success() {
         return Ok(());
