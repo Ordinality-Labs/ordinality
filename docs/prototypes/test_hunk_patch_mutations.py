@@ -159,8 +159,8 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
 
             # 3b. Explicit --json invocations on interactive -p verbs fail with ordinality.cli.v1 error envelopes and do not mutate
             for cmd, expected_cmd, expected_kind in [
-                ("ord split -p --json", "split -p", "json_unsupported"),
-                ("ord split --patch --json", "split -p", "json_unsupported"),
+                ("ord split -p --json", "split", "json_unsupported"),
+                ("ord split --patch --json", "split", "json_unsupported"),
                 ("ord save -p --json", "save", "editor_error"),
                 ("ord squash -p --json", "squash", "interactive_required"),
             ]:
