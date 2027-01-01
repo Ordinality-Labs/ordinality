@@ -6,7 +6,7 @@ use clap::ValueEnum;
 /// Named toolset profile selectable via `--toolset`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Toolset {
-    /// Focused daily coding-agent workflow (14 tools: core inspect + safe local mutations).
+    /// Focused daily coding-agent workflow (14 tools: core inspect + safe local mutations; default when `--toolset` is omitted).
     Core,
     /// Read-only local repository inspection, file search/show/annotate, and verification tools.
     Inspect,
@@ -16,7 +16,7 @@ pub enum Toolset {
     Agent,
     /// Pull-request readiness and forge inspection/creation tools.
     Pr,
-    /// All registered MCP tools (default when `--toolset` is omitted).
+    /// All registered MCP tools.
     Full,
 }
 
@@ -35,7 +35,7 @@ impl ValueEnum for Toolset {
     fn to_possible_value(&self) -> Option<PossibleValue> {
         Some(match self {
             Self::Core => PossibleValue::new("core").help(
-                "Focused daily coding-agent workflow (14 tools: core inspect + safe local mutations).",
+                "Focused daily coding-agent workflow (14 tools: core inspect + safe local mutations; default when `--toolset` is omitted).",
             ),
             Self::Inspect => PossibleValue::new("inspect").help(
                 "Read-only local repository inspection, file search/show/annotate, and verification tools.",
@@ -47,8 +47,7 @@ impl ValueEnum for Toolset {
                 .help("Delegated agent run lifecycle, checkpoint, rollback, and policy tools."),
             Self::Pr => PossibleValue::new("pr")
                 .help("Pull-request readiness and forge inspection/creation tools."),
-            Self::Full => PossibleValue::new("full")
-                .help("All registered MCP tools (default when `--toolset` is omitted)."),
+            Self::Full => PossibleValue::new("full").help("All registered MCP tools."),
         })
     }
 }
@@ -110,6 +109,8 @@ pub const INSPECT_TOOLS: &[&str] = &[
     "ord_file_annotate",
     "ord_range_diff",
     "ord_provenance",
+    "ord_rehearse_inventory",
+    "ord_rehearse_pairs",
     "ord_rehearse_plan",
     "ord_rehearse_package",
     "ord_doctor",
@@ -196,18 +197,42 @@ pub const PR_TOOLS: &[&str] = &[
     "ord_pr_create",
 ];
 
-/// Bitmask of active [`Toolset`] profiles. Defaults to [`ToolsetMask::FULL`].
+/// Returns the focused [`Toolset`] profiles (excluding [`Toolset::Full`]) that include `tool_name`.
+pub fn profiles_for_tool(tool_name: &str) -> Vec<Toolset> {
+    let mut profiles = Vec::new();
+    if CORE_TOOLS.contains(&tool_name) {
+        profiles.push(Toolset::Core);
+    }
+    if INSPECT_TOOLS.contains(&tool_name) {
+        profiles.push(Toolset::Inspect);
+    }
+    if MUTATE_TOOLS.contains(&tool_name) {
+        profiles.push(Toolset::Mutate);
+    }
+    if AGENT_TOOLS.contains(&tool_name) {
+        profiles.push(Toolset::Agent);
+    }
+    if PR_TOOLS.contains(&tool_name) {
+        profiles.push(Toolset::Pr);
+    }
+    profiles
+}
+
+/// Bitmask of active [`Toolset`] profiles. Defaults to [`ToolsetMask::CORE`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ToolsetMask(u8);
 
 impl ToolsetMask {
+    /// Focused daily coding-agent profile (`CORE_TOOLS`, 14 tools).
+    pub const CORE: Self = Self(Toolset::Core.bit());
+
     /// Allows every tool in the catalog.
     pub const FULL: Self = Self(Toolset::Full.bit());
 
-    /// Builds a mask from one or more selected profiles. An empty slice defaults to [`Self::FULL`].
+    /// Builds a mask from one or more selected profiles. An empty slice defaults to [`Self::CORE`].
     pub fn from_toolsets(toolsets: &[Toolset]) -> Self {
         if toolsets.is_empty() {
-            return Self::FULL;
+            return Self::CORE;
         }
         let mut bits = 0u8;
         for &ts in toolsets {
@@ -219,6 +244,26 @@ impl ToolsetMask {
     /// Returns `true` when the active mask includes `Toolset::Full`.
     pub const fn is_full(self) -> bool {
         (self.0 & Toolset::Full.bit()) != 0
+    }
+
+    /// Returns the active [`Toolset`] profiles in deterministic order.
+    pub fn active_toolsets(self) -> Vec<Toolset> {
+        if self.is_full() {
+            return vec![Toolset::Full];
+        }
+        let mut active = Vec::new();
+        for ts in [
+            Toolset::Core,
+            Toolset::Inspect,
+            Toolset::Mutate,
+            Toolset::Agent,
+            Toolset::Pr,
+        ] {
+            if self.contains(ts) {
+                active.push(ts);
+            }
+        }
+        active
     }
 
     /// Returns `true` if `tool_name` belongs to at least one active profile in this mask.
@@ -260,6 +305,6 @@ impl ToolsetMask {
 
 impl Default for ToolsetMask {
     fn default() -> Self {
-        Self::FULL
+        Self::CORE
     }
 }

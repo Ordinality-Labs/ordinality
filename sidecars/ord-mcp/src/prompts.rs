@@ -8,6 +8,7 @@ use crate::protocol::{
 };
 use crate::server::CapabilityPolicy;
 use crate::tools;
+use crate::toolsets::profiles_for_tool;
 
 /// Errors produced when looking up or rendering an MCP prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,13 +89,34 @@ fn prompt_block_reason(name: &str, policy: CapabilityPolicy) -> Option<String> {
         format!("required tools {tools_list} are unavailable")
     };
 
+    let mut needed_profiles: Vec<&'static str> = Vec::new();
+    if blocked_toolset {
+        for &tool_name in &blocked_tools {
+            if !policy.toolsets.allows_tool(tool_name) {
+                for ts in profiles_for_tool(tool_name) {
+                    let label = ts.as_str();
+                    if !needed_profiles.contains(&label) {
+                        needed_profiles.push(label);
+                    }
+                }
+            }
+        }
+    }
+
+    let profile_hint = if needed_profiles.is_empty() {
+        String::new()
+    } else {
+        let joined = needed_profiles.join(",");
+        format!("; enable with `--toolset {joined}` (or `--toolset full`)")
+    };
+
     if flags.is_empty() {
         Some(format!(
-            "prompt `{name}` is unavailable because {tool_clause}"
+            "prompt `{name}` is unavailable because {tool_clause}{profile_hint}"
         ))
     } else {
         Some(format!(
-            "prompt `{name}` is blocked by active server mode (`{}`) because {tool_clause}",
+            "prompt `{name}` is blocked by active server mode (`{}`) because {tool_clause}{profile_hint}",
             flags.join(" ")
         ))
     }
@@ -268,7 +290,7 @@ fn render_resolve_conflicts(
     } else {
         (
             "Read-only conflict inspection and resolution recommendation workflow",
-            "3. Because conflict-resolution mutation tools are unavailable under the active server policy, do not modify repository state; instead, summarize each conflict and recommend whether an operator should take `ours`, take `theirs`, or perform a manual merge.",
+            "3. Because applying conflict resolutions requires `--toolset mutate` (or `--toolset full`), do not modify repository state; instead, summarize each conflict and recommend whether an operator should take `ours`, take `theirs`, or perform a manual merge.",
         )
     };
 
@@ -283,13 +305,13 @@ fn render_resolve_conflicts(
             "4. After applying resolutions, check {status_ref} and run `ord_verify` to confirm a clean, signed state before saving."
         ),
         (true, false) => format!(
-            "4. After applying resolutions, check {status_ref} to confirm a clean working-copy state before saving (signature verification tools are unavailable under the active server policy)."
+            "4. After applying resolutions, check {status_ref} to confirm a clean working-copy state before saving (signature verification requires `--toolset inspect` or `--toolset full`)."
         ),
         (false, true) => format!(
             "4. Check {status_ref} and run `ord_verify` to include current repository and signature status in your summary."
         ),
         (false, false) => format!(
-            "4. Check {status_ref} to include current repository status in your summary."
+            "4. Check {status_ref} to include current repository status in your summary (signature verification requires `--toolset inspect` or `--toolset full`)."
         ),
     };
 
@@ -339,7 +361,7 @@ fn render_review_agent_run(
     let step_four = if can_verify {
         "4. Call `ord_verify` to verify signatures and delegation provenance."
     } else {
-        "4. Signature verification tools are unavailable under the active server policy; review the run metadata from step 1 and hand off signature or provenance verification to an operator if required."
+        "4. Signature verification requires `--toolset inspect` (or `--toolset full`); review the run metadata from step 1 and hand off signature or provenance verification to an operator if required."
     };
 
     let description = if can_promote || can_rollback || can_undo {
@@ -357,7 +379,7 @@ fn render_review_agent_run(
         (false, true, false) => "5. Summarize your findings and recommend whether an operator should promote this run or roll it back (`ord_agent_rollback`).",
         (false, false, true) => "5. Summarize your findings and recommend whether an operator should promote this run or roll it back (`ord_undo`).",
         (false, false, false) if policy.read_only => "5. Because the server is running in `--read-only` mode, summarize your findings and recommend whether an operator should promote or roll back this run instead of invoking mutation tools.",
-        (false, false, false) => "5. Because promotion and rollback tools are unavailable under the active server policy, summarize your findings and recommend whether an operator should promote or roll back this run.",
+        (false, false, false) => "5. Because promotion and rollback require `--toolset agent` or `--toolset mutate` (or `--toolset full`), summarize your findings and recommend whether an operator should promote or roll back this run.",
     };
 
     let text = format!(
