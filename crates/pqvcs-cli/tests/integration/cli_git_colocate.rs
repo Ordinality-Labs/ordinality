@@ -24,10 +24,12 @@ mod tests {
     use pqvcs_kernel::store::ObjectStore;
 
     use super::*;
+    #[cfg(unix)]
+    use pqvcs_cli_test_support::git::read_refs_in_process_or_git;
     use pqvcs_cli_test_support::git::{
         colocated_repo, colocated_with_save_repo, git_head_oid, git_ignorecase, git_ref_exists,
-        git_ref_oid, git_repo, git_repo_executable, ok_ord_in_process, read_refs_in_process_or_git,
-        run_ord_in_process, run_ord_in_process_with_env,
+        git_ref_oid, git_repo, git_repo_executable, ok_ord_in_process, run_ord_in_process,
+        run_ord_in_process_with_env,
     };
 
     fn tree(path: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
