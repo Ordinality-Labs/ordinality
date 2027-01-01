@@ -71,6 +71,8 @@ pub fn isolate_git(command: &mut Command, ord: &OrdHarness) {
 
 mod config_cache;
 mod disk_cache;
+#[cfg(not(windows))]
+mod hooks;
 mod probe;
 mod remote;
 mod template_cache;
@@ -87,6 +89,8 @@ pub use config_cache::{
     rebase_config_cache, rebase_config_cache_paths, rebase_config_cache_paths_with,
 };
 pub use disk_cache::{colocated_repo, colocated_with_save_repo, DISABLE_TEMPLATE_CACHE_ENV};
+#[cfg(not(windows))]
+pub use hooks::{colocated_hooks_saved, colocated_hooks_unborn};
 pub use probe::GitProbe;
 pub use remote::{
     bare_remote_with_seed, cloned_bare_remote_with_seed, colocated_with_backend,
@@ -96,8 +100,6 @@ pub use remote::{
     copy_cached_ssh_signing_fixture, diverged_cloned_bare_remote_with_seed, git_in_dir,
     promisor_sparse_remote, rewrite_origin_url,
 };
-#[cfg(not(windows))]
-pub use remote::{colocated_hooks_saved, colocated_hooks_unborn};
 pub use template_cache::SharedTemplateCache;
 pub(crate) use version::git_version_text;
 pub use version::{git_executable, git_version, verify_git_version};
