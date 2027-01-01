@@ -291,3 +291,28 @@ export interface PrReadyData {
   dry_run: boolean;
   command?: string[];
 }
+
+export interface InitData {
+  schema: string;
+  root: string;
+  op_id: string;
+  colocated: boolean;
+  git_colocation: string;
+  signing_profile: string;
+  hash: string;
+  device_key_id: string;
+  tracked_files: number;
+}
+
+export interface CloneData {
+  schema: string;
+  url: string;
+  root: string;
+  branch?: string | null;
+  depth?: number | null;
+  filter?: string | null;
+  sparse: boolean;
+  single_branch: boolean;
+  recursive: boolean;
+  colocated: boolean;
+}
