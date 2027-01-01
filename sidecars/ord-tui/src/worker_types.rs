@@ -11,6 +11,7 @@ use crate::model::{
     ResolveApplyData, ResolveListData, ResolveShowData, RestoreData, SaveData, SquashData,
     StatusData, SwitchData, UndoOpData, UndoPlanData, VerifyData, WatchEvent, WorkspaceListData,
 };
+use crate::model_diff::DiffTarget;
 use crate::model_ext::{
     CleanData, GitColocateData, MergeData, RevertData, SplitData, StashApplyData, StashDropData,
     StashListData, StashPushData,
@@ -80,8 +81,7 @@ pub enum RequestKind {
         limit: usize,
     },
     Diff {
-        rev: Option<String>,
-        path: Option<String>,
+        target: DiffTarget,
         label: String,
     },
     Files,
@@ -317,10 +317,6 @@ pub enum RequestKind {
         target: String,
     },
     // Agent lifecycle actions
-    AgentDiff {
-        run_id: String,
-        label: String,
-    },
     AgentClose {
         run_id: Option<String>,
         all: bool,
@@ -587,10 +583,6 @@ pub enum WorkerPayload {
     StashPop(Result<StashApplyData, ClientError>),
     StashApply(Result<StashApplyData, ClientError>),
     StashDrop(Result<StashDropData, ClientError>),
-    AgentDiff {
-        label: String,
-        result: Result<DiffData, ClientError>,
-    },
     AgentClose(Result<AgentCloseData, ClientError>),
     AgentCheckpoint(Result<AgentCheckpointData, ClientError>),
     AgentRollback {

@@ -501,8 +501,13 @@ fn blame_enter_diff_and_e_evolog_jumps_and_empty_revision_guards() {
     app.handle_key(key(KeyCode::Enter));
     assert_eq!(app.active_tab, Tab::Diff);
     assert_eq!(app.focused_pane, PaneFocus::Left);
-    assert_eq!(app.diff_rev.as_deref(), Some("rev_111122223333"));
-    assert_eq!(app.diff_path, None);
+    assert_eq!(
+        app.diff_target,
+        ord_tui::model_diff::DiffTarget::Revision {
+            rev: "rev_111122223333".to_owned(),
+            read_only: false,
+        }
+    );
     assert!(app.diff_target_label.contains("rev_11112222"));
 
     // Return to Blame right pane: 'e' jumps to Tab::Evolog for that revision.
