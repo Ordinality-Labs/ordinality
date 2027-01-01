@@ -15,9 +15,17 @@ try:
     from scripts.clap_manual_parser import (
         extract_manual_args_long_flags as _extract_manual_args_long_flags,
     )
+    from scripts.cli_docs_hosted_checks import (
+        check_hosted_diagnostics_docs_parity,
+        check_hosted_guide_subcommands_parity,
+    )
 except ModuleNotFoundError:
     from clap_manual_parser import (  # type: ignore[import-not-found,no-redef]
         extract_manual_args_long_flags as _extract_manual_args_long_flags,
+    )
+    from cli_docs_hosted_checks import (  # type: ignore[import-not-found,no-redef]
+        check_hosted_diagnostics_docs_parity,
+        check_hosted_guide_subcommands_parity,
     )
 
 _NEXT_H3_OR_HIGHER_RE = re.compile(r"^#{1,3}\s+", re.MULTILINE)

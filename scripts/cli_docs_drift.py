@@ -664,7 +664,7 @@ def check_revsets_help_paths(help_rs: Path, root: Path) -> list[str]:
 
 REVERSE_FLAG_PARITY_COMMANDS: tuple[str, ...] = (
     "doctor", "merge", "agent", "rebase", "next", "prev", "edit", "push",
-    "apply", "verify", "key import", "restore", "squash", "split",
+    "apply", "verify", "key import", "restore", "squash", "split", "hosted unenroll", "hosted logout",
 )
 
 try:
@@ -673,6 +673,7 @@ try:
         check_agent_readonly_lock_classification, check_agent_scope_violation_modes,
         check_agent_workflows_pref_keys, check_agent_workflows_shipped_flags,
         check_context_min_max_bytes, check_docs_editor_links_parity,
+        check_hosted_diagnostics_docs_parity, check_hosted_guide_subcommands_parity,
         check_m3_git_surface_and_push_flags, check_ord_mcp_guide_parity,
         check_ord_tui_cli_flags, extract_ord_tui_cli_flags,
         resolve_and_check_ord_tui_cli_flags,
@@ -683,6 +684,7 @@ except ModuleNotFoundError:
         check_agent_readonly_lock_classification, check_agent_scope_violation_modes,
         check_agent_workflows_pref_keys, check_agent_workflows_shipped_flags,
         check_context_min_max_bytes, check_docs_editor_links_parity,
+        check_hosted_diagnostics_docs_parity, check_hosted_guide_subcommands_parity,
         check_m3_git_surface_and_push_flags, check_ord_mcp_guide_parity,
         check_ord_tui_cli_flags, extract_ord_tui_cli_flags,
         resolve_and_check_ord_tui_cli_flags,
@@ -719,16 +721,11 @@ def check_reverse_primary_flags(
     return errors
 
 
-def check_guide_detail_parity(
-    root: Path,
-    *,
-    commands: Mapping[str, Any] | None = None,
-) -> list[str]:
+def check_guide_detail_parity(root: Path, *, commands: Mapping[str, Any] | None = None) -> list[str]:
     """Run detailed guide and built-in help parity checks against CLI Rust sources."""
     errors: list[str] = []
     m2_readme, m3_readme = root / "docs/m2/README.md", root / "docs/m3/README.md"
-    agent_workflows_md = root / "docs/guides/agent-workflows.md"
-    prefs_rs = root / "crates/pqvcs-cli-core/src/prefs.rs"
+    agent_workflows_md, prefs_rs = root / "docs/guides/agent-workflows.md", root / "crates/pqvcs-cli-core/src/prefs.rs"
     agent_dir = root / "crates/pqvcs-cli-agent/src/commands/agent"
     agent_args_rs = agent_dir / "args.rs"
 
@@ -739,6 +736,7 @@ def check_guide_detail_parity(
         errors.extend(check_agent_exit_status_subcommands(m2_readme, _visible_subcommands_for(commands, "agent")))
         errors.extend(check_m3_git_surface_and_push_flags(m3_readme, commands))
         errors.extend(check_agent_workflows_shipped_flags(agent_workflows_md, commands))
+        errors.extend(check_hosted_guide_subcommands_parity(root / "docs/guides/proofs-and-hosted.md", m2_readme, root / "crates/pqvcs-cli-hosted/src/hosted.rs", commands))
     errors.extend(check_agent_scope_violation_modes(agent_args_rs, agent_workflows_md))
     errors.extend(check_agent_workflows_pref_keys(prefs_rs, root / "crates/pqvcs-cli-core/src/prefs/agent.rs", agent_workflows_md))
     errors.extend(check_ord_mcp_guide_parity(root / "sidecars/ord-mcp/src/main.rs", root / "sidecars/ord-mcp/src/resources.rs", agent_workflows_md))
@@ -746,6 +744,7 @@ def check_guide_detail_parity(
     errors.extend(check_context_min_max_bytes(root / "crates/pqvcs-cli-inspect/src/commands/context.rs", m2_readme))
     errors.extend(check_agent_base_default(agent_args_rs, m2_readme))
     errors.extend(check_agent_readonly_lock_classification(m2_readme, agent_dir / "close.rs", agent_dir / "review.rs"))
+    errors.extend(check_hosted_diagnostics_docs_parity(root / "crates/pqvcs-cli-inspect/src/commands/doctor/hosted.rs", root / "crates/pqvcs-cli-inspect/src/commands/bugreport/hosted.rs", m2_readme, m3_readme))
     return errors
 
 
@@ -756,7 +755,8 @@ _USER_GUIDE_REL_PATHS: frozenset[str] = frozenset({
 _EXTRA_CLI_DOC_REL_PATHS: frozenset[str] = frozenset({"AGENTS.md", "deploy/appliance/README.md", "deploy/helm/ordinality-appliance/README.md", "editors/vscode/README.md", "editors/neovim/README.md"})
 _FULL_SCOPE_SCRIPTS: frozenset[str] = frozenset({
     "scripts/check-cli-docs-coverage.py", "scripts/check_cli_docs_coverage.py",
-    "scripts/cli_docs_parity.py", "scripts/cli_docs_drift.py", "scripts/cli_docs_guide_checks.py",
+    "scripts/cli_docs_parity.py", "scripts/cli_docs_drift.py",
+    "scripts/cli_docs_guide_checks.py", "scripts/cli_docs_hosted_checks.py",
 })
 
 
