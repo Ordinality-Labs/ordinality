@@ -102,14 +102,18 @@ if [[ -e src/secrets/key.txt ]]; then
 fi
 
 echo "==> 4. Proof bundle creation and offline verification"
-printf 'release notes\n' > NOTES.md
-"$ORD" proof create -m "add notes" --output notes.ocp
+"$ORD" proof create --revision @- --output change.ocp
+verify_default_out="$("$ORD" proof verify change.ocp)"
+if [[ "$verify_default_out" != *"proof accepted"* ]]; then
+    echo "error: expected proof accepted with default auto-repo verification, got: $verify_default_out" >&2
+    exit 1
+fi
 set +e
-missing_anchors_out="$("$ORD" proof verify notes.ocp 2>&1)"
+missing_anchors_out="$("$ORD" proof verify --no-auto-repo change.ocp 2>&1)"
 missing_anchors_rc=$?
 set -e
 if [[ "$missing_anchors_rc" -ne 1 ]]; then
-    echo "error: expected ord proof verify without trust anchors to exit 1, got $missing_anchors_rc" >&2
+    echo "error: expected ord proof verify --no-auto-repo without trust anchors to exit 1, got $missing_anchors_rc" >&2
     echo "$missing_anchors_out" >&2
     exit 1
 fi
@@ -123,17 +127,17 @@ if [[ "$missing_anchors_out" == *"resign-action"* ]]; then
     echo "$missing_anchors_out" >&2
     exit 1
 fi
-verify_out="$("$ORD" proof verify --repo . notes.ocp)"
+verify_out="$("$ORD" proof verify --repo . change.ocp)"
 if [[ "$verify_out" != *"proof accepted"* ]]; then
     echo "error: expected proof accepted with --repo ., got: $verify_out" >&2
     exit 1
 fi
-verify_anchors_out="$("$ORD" proof verify --trust-anchors .ord/signers notes.ocp)"
+verify_anchors_out="$("$ORD" proof verify --trust-anchors .ord/signers change.ocp)"
 if [[ "$verify_anchors_out" != *"proof accepted"* ]]; then
     echo "error: expected proof accepted with --trust-anchors .ord/signers, got: $verify_anchors_out" >&2
     exit 1
 fi
-rm -f notes.ocp
+rm -f change.ocp
 
 echo "==> 5. Inspect agent runs and roll back accepted run"
 agent_list_out="$("$ORD" agent list)"
