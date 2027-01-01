@@ -945,7 +945,7 @@ pub mod dirc;
 mod mark;
 #[doc(hidden)]
 pub mod refresh;
-mod state;
+pub(crate) mod state;
 #[doc(hidden)]
 pub use state::{cached_index_tree, read_marked, state_path, write_last_index_state, write_marked};
 use state::{last_index_state_path, write_last_index_state_with_checksum};
