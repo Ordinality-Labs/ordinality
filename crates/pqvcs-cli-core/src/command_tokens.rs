@@ -16,7 +16,8 @@
 //!   literal, double quotes unescape `\"` and `\\`, and unquoted backslashes
 //!   escape whitespace, `"`, `'`, and `\`.
 
-use thiserror::Error;
+use std::error::Error;
+use std::fmt;
 
 /// Quoting and backslash handling rules for [`tokenize_command_with_mode`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,15 +57,24 @@ impl Default for CommandTokenizerMode {
 }
 
 /// Error returned when a command string contains an unclosed quote.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandTokenizeError {
     /// A single-quoted segment (`'...'`) was not closed before the end of input.
-    #[error("unterminated single quote")]
     UnterminatedSingleQuote,
     /// A double-quoted segment (`"..."`) was not closed before the end of input.
-    #[error("unterminated double quote")]
     UnterminatedDoubleQuote,
 }
+
+impl fmt::Display for CommandTokenizeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnterminatedSingleQuote => f.write_str("unterminated single quote"),
+            Self::UnterminatedDoubleQuote => f.write_str("unterminated double quote"),
+        }
+    }
+}
+
+impl Error for CommandTokenizeError {}
 
 /// Splits `input` into command tokens using the current target OS's default
 /// [`CommandTokenizerMode`] without invoking a shell.
