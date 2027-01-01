@@ -765,22 +765,26 @@ jobs:
             aarch64-pc-windows-msvc
           )
 
-          for target in "${unix_targets[@]}"; do
+          for TARGET in "${unix_targets[@]}"; do
             (
-              cd "release-binaries/release-binaries-${target}"
-              sha256sum -c "../../repro-checksums/repro-verified-checksums-${target}/repro-sha256sums-${target}.txt"
+              cd "release-binaries/release-binaries-${TARGET}"
+              sha256sum -c "../../repro-checksums/repro-verified-checksums-${TARGET}/repro-sha256sums-${TARGET}.txt"
             )
-            for tool in ord pqvcs-sign; do
-              stage_dir="stage/${target}/${tool}"
-              rm -rf "$stage_dir"
-              mkdir -p "$stage_dir"
-              install -m 0755 "release-binaries/release-binaries-${target}/${tool}" "${stage_dir}/${tool}"
-              install -m 0644 LICENSE "${stage_dir}/LICENSE"
-              install -m 0644 NOTICE "${stage_dir}/NOTICE"
-              cp -R "release-assets/release-assets-${target}/${tool}/completions" "${stage_dir}/completions"
-              cp -R "release-assets/release-assets-${target}/${tool}/share" "${stage_dir}/share"
-              tar -C "$stage_dir" -czf "dist/${tool}-${TAG}-${target}.tar.gz" "$tool" LICENSE NOTICE completions share
-            done
+            rm -rf "stage/${TARGET}"
+            mkdir -p "stage/${TARGET}/ord" "stage/${TARGET}/pqvcs-sign"
+            install -m 0755 "release-binaries/release-binaries-${TARGET}/ord" "stage/${TARGET}/ord/ord"
+            install -m 0644 LICENSE "stage/${TARGET}/ord/LICENSE"
+            install -m 0644 NOTICE "stage/${TARGET}/ord/NOTICE"
+            cp -R "release-assets/release-assets-${TARGET}/ord/completions" "stage/${TARGET}/ord/completions"
+            cp -R "release-assets/release-assets-${TARGET}/ord/share" "stage/${TARGET}/ord/share"
+            tar -C "stage/${TARGET}/ord" -czf "dist/ord-${TAG}-${TARGET}.tar.gz" ord LICENSE NOTICE completions share
+
+            install -m 0755 "release-binaries/release-binaries-${TARGET}/pqvcs-sign" "stage/${TARGET}/pqvcs-sign/pqvcs-sign"
+            install -m 0644 LICENSE "stage/${TARGET}/pqvcs-sign/LICENSE"
+            install -m 0644 NOTICE "stage/${TARGET}/pqvcs-sign/NOTICE"
+            cp -R "release-assets/release-assets-${TARGET}/pqvcs-sign/completions" "stage/${TARGET}/pqvcs-sign/completions"
+            cp -R "release-assets/release-assets-${TARGET}/pqvcs-sign/share" "stage/${TARGET}/pqvcs-sign/share"
+            tar -C "stage/${TARGET}/pqvcs-sign" -czf "dist/pqvcs-sign-${TAG}-${TARGET}.tar.gz" pqvcs-sign LICENSE NOTICE completions share
           done
 
           for target in "${windows_targets[@]}"; do
