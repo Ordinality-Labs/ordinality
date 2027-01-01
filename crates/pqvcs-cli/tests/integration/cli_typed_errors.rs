@@ -1,6 +1,7 @@
 //! Integration tests for typed user-input `CliError` diagnostics and
 //! `ordinality.cli.v1` JSON error envelopes.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use pqvcs_cli_test_support::{set_case_insensitive, stderr, OrdHarness};
 
 fn assert_no_bug_report_or_kernel_error(err: &str, context: &str) {

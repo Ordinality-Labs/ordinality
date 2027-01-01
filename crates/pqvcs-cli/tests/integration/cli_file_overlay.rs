@@ -1,6 +1,7 @@
 //! Integration tests for live read-only `ScanOverlayStore` resolution across
 //! `ord file {annotate, show, list, search}` and `ord blame`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::path::Path;
 

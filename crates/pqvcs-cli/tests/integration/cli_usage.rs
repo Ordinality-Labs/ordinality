@@ -1,6 +1,7 @@
 //! Exit statuses that hold for every build of `ord` (Requirement 18.1): usage
 //! errors exit 2, and a command run outside any repository fails with 1.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use pqvcs_cli_test_support::OrdHarness;
 
 #[test]
@@ -596,9 +597,9 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         .collect();
 
     #[cfg(not(feature = "hosted-client"))]
-    let expected_visible_count = 59;
-    #[cfg(feature = "hosted-client")]
     let expected_visible_count = 60;
+    #[cfg(feature = "hosted-client")]
+    let expected_visible_count = 61;
     assert_eq!(
         listed_commands.len(),
         expected_visible_count,
@@ -628,6 +629,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "diff",
         "show",
         "range-diff",
+        "archive",
         "branch",
         "switch",
         "stash",

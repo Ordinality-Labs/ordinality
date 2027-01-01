@@ -1,6 +1,7 @@
 //! End-to-end CLI integration tests for `ord fix` and layered formatter
 //! preferences (`fix.tool.<name>.*`, `fix.default_revset`).
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::path::Path;
 use std::process::Command;

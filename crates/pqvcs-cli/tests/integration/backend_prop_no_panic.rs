@@ -4,6 +4,8 @@
 //! `ord` process. Case `n` is generated from `Rng::new(n)`; a failure prints
 //! that seed, the target and command, and the exact input bytes.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
+
 use std::fs;
 use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};

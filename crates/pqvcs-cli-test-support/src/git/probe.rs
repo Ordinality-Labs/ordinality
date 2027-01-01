@@ -4,12 +4,12 @@ use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
 use std::sync::OnceLock;
 
 use super::{
-    git_executable, isolate_git_env, ord_command, run_ord_in_process_with_env, test_git_shim,
-    try_save_with_git_shim_in_process, try_status_with_git_shim_in_process,
+    git_executable, isolate_git_env, ord_command, test_git_shim, try_save_with_git_shim_in_process,
+    try_status_with_git_shim_in_process,
 };
 use crate::{OrdHarness, TestDir};
 
@@ -140,7 +140,17 @@ impl GitProbe {
         fs::write(&self.trace, "").unwrap();
     }
 
-    fn configure_env(&self, env: &mut pqvcs_cli::test_env::EnvGuard) {
+    /// Path to the real `git` executable wrapped by this probe shim.
+    pub fn real_git(&self) -> &Path {
+        &self.real_git
+    }
+
+    /// Path to the trace file recording each invocation of this probe shim.
+    pub fn trace(&self) -> &Path {
+        &self.trace
+    }
+
+    fn configure_env(&self, env: &mut pqvcs_cli_core::test_env::EnvGuard) {
         let path = env::var_os("PATH").unwrap();
         let path = env::join_paths(
             [self.exe.parent().unwrap().to_path_buf()]
@@ -156,64 +166,14 @@ impl GitProbe {
         env.remove("TEST_GIT_RELEASE");
     }
 
-    /// Runs `ord` in-process through this probe's Git shim with optional extra environment overrides.
-    pub fn run_in_process_with_env<I, S>(
-        &self,
-        ord: &OrdHarness,
-        cwd: &Path,
-        args: I,
-        extra_env: &[(&str, Option<&OsStr>)],
-    ) -> Output
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
-        let path = env::var_os("PATH").unwrap();
-        let path = env::join_paths(
-            [self.exe.parent().unwrap().to_path_buf()]
-                .into_iter()
-                .chain(env::split_paths(&path)),
-        )
-        .unwrap();
-        let mut env_entries: Vec<(&str, Option<&OsStr>)> = vec![
-            ("PATH", Some(path.as_os_str())),
-            ("ORD_GIT", Some(self.exe.as_os_str())),
-            ("TEST_REAL_GIT", Some(self.real_git.as_os_str())),
-            ("TEST_GIT_STARTS", Some(self.trace.as_os_str())),
-            ("TEST_GIT_MODE", None),
-            ("TEST_GIT_READY", None),
-            ("TEST_GIT_RELEASE", None),
-        ];
-        env_entries.extend_from_slice(extra_env);
-        run_ord_in_process_with_env(ord, cwd, args, &env_entries)
-    }
-
-    /// Runs `ord` in-process in `ord.work()` through this probe's Git shim with
-    /// optional extra environment overrides and asserts success.
-    pub fn ok_in_process_with_env(
-        &self,
-        ord: &OrdHarness,
-        args: &[&str],
-        extra_env: &[(&str, Option<&OsStr>)],
-    ) -> Output {
-        let out = self.run_in_process_with_env(ord, &ord.work(), args, extra_env);
-        assert!(out.status.success(), "probed ord {args:?}: {out:?}");
-        out
-    }
-
-    /// Runs `ord` in-process in `ord.work()` through this probe's Git shim and asserts success.
-    pub fn ok_in_process(&self, ord: &OrdHarness, args: &[&str]) -> Output {
-        self.ok_in_process_with_env(ord, args, &[])
-    }
-
     /// Runs default `ord init` (colocated Git enabled) in-process through this
     /// probe's Git shim.
     pub fn init_default_in_process(&self, ord: &OrdHarness) {
         let mut env = isolate_git_env(ord);
         self.configure_env(&mut env);
         let ctx = crate::run_context(ord).with_git_executable(&self.exe);
-        pqvcs_cli::commands::init::init(
-            &pqvcs_cli::commands::init::InitArgs {
+        pqvcs_cli_mutate::commands::init::init(
+            &pqvcs_cli_mutate::commands::init::InitArgs {
                 git: false,
                 no_git: false,
                 strict: false,
@@ -229,7 +189,7 @@ impl GitProbe {
     pub fn status_in_process(&self, ord: &OrdHarness) {
         try_status_with_git_shim_in_process(
             ord,
-            &pqvcs_cli::commands::status::StatusArgs::default(),
+            &pqvcs_cli_inspect::commands::status::StatusArgs::default(),
             Some(&self.exe),
             |env| self.configure_env(env),
         )
@@ -237,7 +197,11 @@ impl GitProbe {
     }
 
     /// Runs `ord save` in-process through this probe's Git shim.
-    pub fn save_in_process(&self, ord: &OrdHarness, args: &pqvcs_cli::commands::save::SaveArgs) {
+    pub fn save_in_process(
+        &self,
+        ord: &OrdHarness,
+        args: &pqvcs_cli_proof::commands::save::SaveArgs,
+    ) {
         try_save_with_git_shim_in_process(ord, args, &self.exe, |env| self.configure_env(env))
             .unwrap_or_else(|error| panic!("in-process probed ord save failed: {error}"));
     }

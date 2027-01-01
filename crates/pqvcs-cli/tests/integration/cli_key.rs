@@ -2,15 +2,15 @@
 //! signer label display across `log`, `who`, `file annotate`, `blame`, and
 //! `verify`, and `ord verify --trusted-only`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli::keys::{ensure_signer_file, signer_path, Signer};
 use pqvcs_cli::term::strip_ansi;
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyPair, Profile};
-use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::{ChangeId, EntryKind};
 use pqvcs_kernel::record::{op_type, PublicKeyFile};
+use pqvcs_kernel::{encoding::Canonical, hash::HashAlgorithm};
 
 use pqvcs_cli_test_support::fixture::{Built, By, Hist, Item};
 use pqvcs_cli_test_support::{ok_output as ok, stderr, stdout, OrdHarness};

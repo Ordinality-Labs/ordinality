@@ -17,7 +17,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use super::OrdHarness;
-use pqvcs_cli_test_support::git::{ok_ord_in_process, ok_ord_in_process_in};
+use crate::in_process_runner::{ok_ord_in_process, ok_ord_in_process_in};
 
 fn load_current_view(repo: &Repo, idx: &OpIndex) -> View {
     let view_id = idx.current_view().unwrap();

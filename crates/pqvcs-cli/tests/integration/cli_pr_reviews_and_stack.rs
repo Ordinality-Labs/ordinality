@@ -10,12 +10,12 @@ mod unix_pr_reviews_and_stack_tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
+    use crate::in_process_runner::{
+        run_ord_in_process, run_ord_with_env_plain as run_ord_with_env,
+    };
     use pqvcs_cli::term::strip_ansi;
     use pqvcs_cli_test_support::forge::{arg_value, mock_forge_commands, ForgeCommandOutput};
-    use pqvcs_cli_test_support::git::{
-        colocated_with_bare_origin, colocated_with_remote, git_ok, run_ord_in_process,
-        run_ord_with_env_plain as run_ord_with_env,
-    };
+    use pqvcs_cli_test_support::git::{colocated_with_bare_origin, colocated_with_remote, git_ok};
     use pqvcs_cli_test_support::{stderr, stdout, write_executable, OrdHarness, TestDir};
 
     use crate::unix_pty::run_ord_in_pty_with_env;

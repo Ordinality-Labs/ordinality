@@ -1,9 +1,8 @@
 use std::fs;
 
+use crate::in_process_runner::{ok_ord_in_process as ok_ord, run_ord_in_process_with_env};
 use pqvcs_cli::repo::{LockMode, Repo};
-use pqvcs_cli_test_support::git::{
-    colocated_with_bare_remote, ok_ord_in_process as ok_ord, run_ord_in_process_with_env,
-};
+use pqvcs_cli_test_support::git::colocated_with_bare_remote;
 use pqvcs_cli_test_support::OrdHarness;
 
 use crate::git_commands::{git_in, run_ord, setup_colocated_with_bare_remote};

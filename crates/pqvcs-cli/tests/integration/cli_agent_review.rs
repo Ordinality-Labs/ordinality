@@ -1,15 +1,15 @@
 //! CLI integration tests for `ord agent review`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, Cursor, Read};
 use std::path::PathBuf;
 
-use pqvcs_cli::commands::RunContext;
-use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::test_env::EnvGuard;
 use pqvcs_cli::wc::scan;
+use pqvcs_cli::{commands::RunContext, keys::Signer};
 use pqvcs_cli_agent::commands::agent::{
     agent_review_with_terminal_and_input_for_test, AgentReviewArgs,
 };

@@ -7,18 +7,17 @@
 //! The compiled CLI records interleaved device work, saves as the agent,
 //! closes dead runs, and performs the undo and checkout.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
-use std::path::Path;
-use std::rc::Rc;
+use std::{path::Path, rc::Rc};
 
 use pqvcs_cli::keys::{AGENT_KEY_VAR, AGENT_RUN_VAR};
 use pqvcs_cli::ops::{record_batch_coalesced, CheckpointPolicy, IndexedOp, OpIndex, PendingOp};
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::scan;
-use pqvcs_kernel::chunk::read_file;
-use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{
@@ -26,6 +25,7 @@ use pqvcs_kernel::history::{
 };
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::{chunk::read_file, crypto::KeyId};
 
 use pqvcs_cli_test_support::fixture::{disk_files as read_disk_files, DiskSkip};
 use pqvcs_cli_test_support::reference::undo_run_model::{

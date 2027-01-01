@@ -390,6 +390,33 @@ pub(crate) fn open_show_file<'a>(
     )?)
 }
 
+/// Hydrates a single target if it is a deferred [`GitPromisorRef`], returning
+/// the hydrated [`ObjectId`] (or the original `target` when already local).
+pub(crate) fn hydrate_single_target(
+    repo: &Repo,
+    overlay: &ScanOverlayStore<'_>,
+    tree_id: Option<&ObjectId>,
+    path: &[u8],
+    kind: EntryKind,
+    target: &ObjectId,
+) -> Result<ObjectId, CliError> {
+    let Some(promisor) = try_load_promisor_ref(overlay, target)? else {
+        return Ok(target.clone());
+    };
+    let entry = PromisorEntry {
+        path: path.to_vec(),
+        kind,
+        target: target.clone(),
+        promisor,
+    };
+    let key = entry.key();
+    let hydrated = hydrate_entries_read_only(repo, overlay, tree_id, std::slice::from_ref(&entry))?;
+    Ok(hydrated
+        .get(&key)
+        .cloned()
+        .unwrap_or_else(|| target.clone()))
+}
+
 fn join_path_names(names: &[Vec<u8>]) -> Vec<u8> {
     let mut out = Vec::new();
     for (idx, part) in names.iter().enumerate() {

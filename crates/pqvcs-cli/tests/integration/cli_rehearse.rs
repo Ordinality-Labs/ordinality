@@ -1,14 +1,14 @@
 //! `ord rehearse inventory` (M9a-1, SCRUM-324): availability states, order,
 //! bound, opt-in GitHub listing and read-only behavior.
 
-use std::ffi::OsStr;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::OnceLock;
+use std::{ffi::OsStr, fs};
 
+use crate::in_process_runner::{run_ord_in_process, run_ord_in_process_with_env};
 use pqvcs_cli::term::strip_ansi;
-use pqvcs_cli_test_support::git::{git_ok, run_ord_in_process, run_ord_in_process_with_env};
+use pqvcs_cli_test_support::git::git_ok;
 use pqvcs_cli_test_support::git::{git_stdin, git_text, init_git, RepoTemplate};
 use pqvcs_cli_test_support::git_in_process::{
     init_default_in_process, init_in_process, save_message_in_process,
@@ -45,7 +45,7 @@ fn colocated(name: &str) -> OrdHarness {
 fn inventory(ord: &OrdHarness, extra: &[&str]) -> Output {
     let mut args = vec!["rehearse", "inventory", "--json"];
     args.extend_from_slice(extra);
-    pqvcs_cli_test_support::git::run_ord_in_process(ord, &args)
+    crate::in_process_runner::run_ord_in_process(ord, &args)
 }
 
 /// `(source, name, state)` of every candidate in a JSON listing.
@@ -179,7 +179,7 @@ fn m9_rehearse_inventory_reports_a_shallow_base_and_never_calls_it_available() {
         ],
     );
     pqvcs_cli_test_support::git::disable_git_maintenance_at(&ord.work());
-    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init"]);
+    crate::in_process_runner::ok_ord_in_process(&ord, &["init"]);
 
     let json = stdout(&inventory(&ord, &[]));
     let rows = rows(&json);
@@ -413,7 +413,7 @@ fn many(ord: &OrdHarness, count: usize, extra: &[&str]) -> String {
     let mut args = vec!["rehearse", "inventory", "--json"];
     args.extend(names.iter().map(String::as_str));
     args.extend_from_slice(extra);
-    let out = pqvcs_cli_test_support::git::run_ord_in_process(ord, &args);
+    let out = crate::in_process_runner::run_ord_in_process(ord, &args);
     assert!(out.status.success(), "{out:?}");
     stdout(&out)
 }
@@ -509,7 +509,7 @@ fn m9_rehearse_inventory_leaves_the_working_tree_ord_directory_git_and_refs_unch
 
     let plain = standalone("m9-inv-readonly-standalone");
     let before = tree_digest(&plain.work());
-    pqvcs_cli_test_support::git::ok_ord_in_process(
+    crate::in_process_runner::ok_ord_in_process(
         &plain,
         &["rehearse", "inventory", "--candidate", "@-"],
     );

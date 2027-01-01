@@ -15,7 +15,7 @@ pub struct TestDir {
 
 impl TestDir {
     fn alloc_path(root: PathBuf, name: &str) -> PathBuf {
-        pqvcs_cli::register_runtime_hooks();
+        crate::register_runtime_hooks();
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let p = root.join(format!("pqvcs-cli-{name}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
@@ -25,7 +25,7 @@ impl TestDir {
     /// Wraps an existing persistent or externally managed directory (such as a
     /// cross-process template cache entry) without deleting it when dropped.
     pub(crate) fn persistent(path: PathBuf) -> Self {
-        pqvcs_cli::register_runtime_hooks();
+        crate::register_runtime_hooks();
         Self {
             path,
             remove_on_drop: false,
@@ -36,7 +36,7 @@ impl TestDir {
     /// `/dev/shm` when `/dev/shm` exists and is writable unless
     /// `ORD_TEST_DISK_TMP` is set, falling back to [`std::env::temp_dir`].
     pub fn new(name: &str) -> Self {
-        let p = Self::alloc_path(pqvcs_cli::test_tmp::temp_root(), name);
+        let p = Self::alloc_path(pqvcs_cli_core::test_tmp::temp_root(), name);
         if std::fs::create_dir_all(&p).is_ok() {
             return Self {
                 path: p,
@@ -62,7 +62,7 @@ impl TestDir {
     /// writable and executable unless `ORD_TEST_DISK_TMP` is set, falling back
     /// to [`std::env::temp_dir`].
     pub fn new_executable(name: &str) -> Self {
-        let p = Self::alloc_path(pqvcs_cli::test_tmp::executable_root(), name);
+        let p = Self::alloc_path(pqvcs_cli_core::test_tmp::executable_root(), name);
         if std::fs::create_dir_all(&p).is_ok() {
             return Self {
                 path: p,

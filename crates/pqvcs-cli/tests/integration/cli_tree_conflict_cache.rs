@@ -3,6 +3,7 @@
 //! callers (`log`, `log --json`, `conflicts()` revset, `workspace list`,
 //! `pr check`).
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli::repo::{LockMode, Repo};

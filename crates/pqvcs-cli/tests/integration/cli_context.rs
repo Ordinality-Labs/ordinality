@@ -1,5 +1,6 @@
 //! Integration tests for top-level `ord context`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;

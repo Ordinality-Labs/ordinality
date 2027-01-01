@@ -1,5 +1,6 @@
 //! Live CLI schema validation tests for `ord log --json` against `docs/m9/schemas/log-v1.schema.json`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 use crate::m9_schema::assert_valid_against_schema;

@@ -1,5 +1,6 @@
 //! Integration tests for `lock_timeout_ms` configuration and `--lock-timeout`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::path::Path;
 
