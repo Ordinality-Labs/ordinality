@@ -5,6 +5,7 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
+autotests = false
 
 # Standalone workspace boundary. This crate is deliberately not a member of the
 # firewall-protected workspace rooted at ../../Cargo.toml so the default `ord`
@@ -13,6 +14,10 @@ license = "Apache-2.0"
 
 [lints.clippy]
 wildcard_imports = "deny"
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
 
 [dependencies]
 clap = { version = "=4.6.10", default-features = false, features = ["std", "help", "usage", "error-context"] }
@@ -27,10 +32,16 @@ lto = "thin"
 codegen-units = 1
 
 [profile.dev]
-debug = "line-tables-only"
+debug = 0
+strip = "symbols"
 codegen-units = 16
 debug-assertions = true
 overflow-checks = true
+
+[profile.dev-debug]
+inherits = "dev"
+debug = "line-tables-only"
+strip = "none"
 
 [profile.dev.build-override]
 codegen-units = 16
@@ -39,8 +50,14 @@ codegen-units = 16
 debug = 0
 
 [profile.test]
-debug = "line-tables-only"
+debug = 0
+strip = "symbols"
 codegen-units = 16
+
+[profile.test-debug]
+inherits = "test"
+debug = "line-tables-only"
+strip = "none"
 
 [profile.test.build-override]
 codegen-units = 16
