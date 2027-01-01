@@ -398,6 +398,28 @@ fn cli_parses_pairs_and_plan_html_format_and_rejects_json_conflict() {
 }
 
 #[test]
+fn html_includes_direct_manipulation_controls_and_print_rules() {
+    let html = render_html(&sample_plan_rehearsal());
+    assert!(html.contains("id=\"sidebar-splitter\""));
+    assert!(html.contains("role=\"separator\""));
+    assert!(html.contains("aria-orientation=\"vertical\""));
+    assert!(html.contains("id=\"export-svg\""));
+    assert!(html.contains("class=\"legend-btn\""));
+    assert!(html.contains("class=\"neighbor-btn"));
+    assert!(html.contains("data-filter-path="));
+    assert!(html.contains("__ordZoomVirtualMatrix"));
+    assert!(html.contains("__ordExportGraphSvg"));
+    assert!(html.contains("__ordFocusCandidate"));
+    assert!(html.contains("ord rehearse pairs --candidate "));
+    assert!(html.contains("ord rehearse plan --group-size "));
+    assert!(html.contains("ord rehearse inventory --candidate "));
+    assert!(html.contains("@media (max-width: 960px)"));
+    assert!(html.contains("@media print"));
+    assert!(!html.contains("https://"));
+    assert!(!html.contains("http://"));
+}
+
+#[test]
 fn html_enforces_flat_cobalt_tokens_a11y_and_keyboard_controls() {
     let html = render_html(&sample_plan_rehearsal());
     assert!(

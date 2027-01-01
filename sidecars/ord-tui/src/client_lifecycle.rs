@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::client::{ClientError, OrdClient, ProcessHandle};
 use crate::model::DiffData;
+use crate::model_diff::AgentDiffData;
 use crate::model_lifecycle::{
     AgentCheckpointData, AgentCloseData, AgentCompareData, AgentPromoteData, AgentRollbackData,
     WorkspaceAddData, WorkspaceForgetData, WorkspacePruneData, WorkspaceRemoveData,
@@ -153,7 +154,8 @@ impl OrdClient {
         handle: &Arc<ProcessHandle>,
     ) -> Result<DiffData, ClientError> {
         let args = build_agent_diff_args(run_id);
-        self.call_owned_args_cancellable(&args, handle)
+        self.call_owned_args_cancellable::<AgentDiffData>(&args, handle)
+            .map(AgentDiffData::into_diff_data)
     }
 
     pub(crate) fn agent_close_cancellable(

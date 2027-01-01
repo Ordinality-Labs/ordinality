@@ -157,6 +157,10 @@ impl App {
 
     /// Toggles selection of the currently focused hunk in `Tab::Diff`.
     pub fn toggle_focused_diff_hunk(&mut self) {
+        if self.diff_target.is_read_only() {
+            self.set_info("diff is read-only; hunk selection and mutations are disabled");
+            return;
+        }
         let Some(path) = self.selected_diff_file().map(|f| f.path.clone()) else {
             self.set_info("no diff file selected");
             return;
@@ -241,6 +245,10 @@ impl App {
 
     /// Starts a dry-run preview of `ord restore --hunk ...` from `Tab::Diff`.
     pub fn preview_restore_diff_hunks(&mut self) {
+        if self.diff_target.is_read_only() {
+            self.set_info("diff is read-only; hunk restore is disabled");
+            return;
+        }
         let hunks = self.effective_diff_hunk_specs();
         if hunks.is_empty() {
             self.set_info("no diff hunk selected to restore (press Space on a hunk)");
@@ -264,12 +272,16 @@ impl App {
 
     /// Starts a dry-run preview of `ord split --hunk ...` from `Tab::Diff`.
     pub fn open_split_from_diff(&mut self) {
+        if self.diff_target.is_read_only() {
+            self.set_info("diff is read-only; hunk split is disabled");
+            return;
+        }
         let hunks = self.effective_diff_hunk_specs();
         if hunks.is_empty() {
             self.set_info("no diff hunk selected to split (press Space on a hunk)");
             return;
         }
-        let revision = self.diff_rev.clone();
+        let revision = self.diff_target.revision().map(str::to_owned);
         let rev_label = revision.as_deref().unwrap_or("@");
         let message = format!(
             "Running `ord split -r {rev_label} --hunk {} --dry-run`...",
@@ -292,12 +304,16 @@ impl App {
 
     /// Opens the destination revset prompt for `ord squash --hunk ...` from `Tab::Diff`.
     pub fn open_squash_from_diff(&mut self) {
+        if self.diff_target.is_read_only() {
+            self.set_info("diff is read-only; hunk squash is disabled");
+            return;
+        }
         let hunks = self.effective_diff_hunk_specs();
         if hunks.is_empty() {
             self.set_info("no diff hunk selected to squash (press Space on a hunk)");
             return;
         }
-        let source = self.diff_rev.clone().unwrap_or_else(|| "@".to_owned());
+        let source = self.diff_target.revision().unwrap_or("@").to_owned();
         let short = short_id(&source, 12);
         let expected_tree = self.diff.to_tree.clone();
         self.modal = Some(ActiveModal::TextPrompt(TextPromptModal::new(
@@ -468,7 +484,9 @@ impl App {
                 if !self.tab_filters[self.active_tab.index()].is_empty() {
                     self.tab_filters[self.active_tab.index()].clear();
                     self.on_filter_changed();
+                    return;
                 }
+                let _ = self.return_from_diff();
             }
             Action::CancelRemote => {
                 if !self.cancel_in_flight_remote() {
@@ -542,6 +560,7 @@ impl App {
                 }
             }
             Action::OpenBlame => self.open_blame_for_selected_status(),
+            Action::OpenDiff => self.open_diff_for_active_tab(),
             Action::OpenEvolog => self.open_evolog_for_selected_log(),
             Action::ScrollLeft => {
                 if matches!(self.active_tab, Tab::Diff | Tab::Blame) {

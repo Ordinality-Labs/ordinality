@@ -126,6 +126,8 @@ def _tokenize_shell_cmd(cmd: str) -> list[str]:
 def check_appliance_cli_flags(
     repo_root: Path,
     iter_shell_commands: Callable[[str], list[tuple[int, str]]],
+    *,
+    skip_subcommands: frozenset[str] = frozenset(),
 ) -> list[str]:
     """Verify every `pqvcs-appliance` shell example in `deploy/appliance/README.md` uses valid flags."""
     readme_path = repo_root / APPLIANCE_README_REL_PATH
@@ -149,7 +151,7 @@ def check_appliance_cli_flags(
         if not rest:
             continue
         subcmd = rest[0]
-        if subcmd in ("--help", "-h", "help"):
+        if subcmd in ("--help", "-h", "help") or subcmd in skip_subcommands:
             continue
         if subcmd not in schema:
             violations.append(
@@ -286,6 +288,7 @@ def make_discovery_and_appliance_flags_test_case(
                     "pqvcs-appliance license-install \\\n"
                     "  --license-file /path/to/license.txt \\\n"
                     "  --admin-endpoint https://127.0.0.1:8448 \\\n"
+                    "  --server-name appliance.ordinality.local \\\n"
                     "  --ca-cert /var/lib/ordinality/tls/ca.der \\\n"
                     "  --admin-token-env PQVCS_ADMIN_TOKEN\n"
                     "```\n",

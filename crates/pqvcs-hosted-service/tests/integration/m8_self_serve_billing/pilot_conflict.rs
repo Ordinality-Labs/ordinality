@@ -1,22 +1,68 @@
 //! Regression tests ensuring unauthenticated `POST /v1/billing/pilot` rejects
 //! tenants that already have a customer record in `BillingStore`.
 
-use std::net::SocketAddr;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::sync::Arc;
+use std::time::Duration;
 
 use pqvcs_hosted_service::billing::{
     compute_stripe_signature, BillingConfig, BillingError, BillingHttpServer, BillingService,
-    PilotTrialRequest, PortalAuthRequest, WebhookOutcome,
+    PilotTrialRequest, PortalAuthRequest, PortalEmailSender, WebhookOutcome,
 };
 use pqvcs_hosted_service::license::current_time_ms;
 use serde_json::{json, Value};
 
-use super::{ml_dsa_keypair, plain_http_request, MockStripeClient, TENANT_A_HEX, TENANT_B};
+use super::{ml_dsa_keypair, CaptureEmailSender, MockStripeClient, TENANT_A_HEX, TENANT_B};
+
+fn plain_http_request(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> (u16, String) {
+    let mut tcp = TcpStream::connect(addr).expect("connect HTTP");
+    let _ = tcp.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = tcp.set_write_timeout(Some(Duration::from_secs(5)));
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
+    for (k, v) in headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    if !body.is_empty() {
+        req.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    req.push_str("\r\n");
+    tcp.write_all(req.as_bytes()).expect("write head");
+    if !body.is_empty() {
+        tcp.write_all(body).expect("write body");
+    }
+    tcp.flush().expect("flush");
+    let mut raw = Vec::new();
+    let _ = tcp.read_to_end(&mut raw);
+    let text = String::from_utf8(raw).expect("utf8 response");
+    let (head, resp_body) = text.split_once("\r\n\r\n").expect("http split");
+    let status = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse::<u16>().ok())
+        .expect("http status");
+    (status, resp_body.to_owned())
+}
 
 #[test]
 fn pilot_issuance_rejects_existing_paid_team_tenant_without_overwriting_owner() {
     let issuer = ml_dsa_keypair();
     let cfg = BillingConfig::new("whsec_team_protect", "price_team", "portal_secret_protect");
-    let svc = BillingService::new(cfg, issuer, MockStripeClient).expect("init service");
+    let emails = Arc::new(CaptureEmailSender::default());
+    let svc = BillingService::with_email_sender(
+        cfg,
+        issuer,
+        MockStripeClient,
+        Arc::clone(&emails) as Arc<dyn PortalEmailSender>,
+    )
+    .expect("init service");
     let now_ms = current_time_ms();
     let now_secs = now_ms / 1000;
 
@@ -81,7 +127,8 @@ fn pilot_issuance_rejects_existing_paid_team_tenant_without_overwriting_owner() 
     // Second email must be rejected on portal auth (HTTP 401).
     let attacker_auth_body = serde_json::to_vec(&json!({
         "email": "other@othercorp.example",
-        "tenant_id_hex": TENANT_A_HEX
+        "tenant_id_hex": TENANT_A_HEX,
+        "challenge_code": "00000000000000000000000000000000"
     }))
     .unwrap();
     let (status, _) = plain_http_request(
@@ -94,9 +141,24 @@ fn pilot_issuance_rejects_existing_paid_team_tenant_without_overwriting_owner() 
     assert_eq!(status, 401);
 
     // Original owner must retain portal auth (HTTP 200), Stripe portal access, and Team license state.
-    let owner_auth_body = serde_json::to_vec(&json!({
+    let owner_challenge_body = serde_json::to_vec(&json!({
         "email": "owner@corp.example",
         "tenant_id_hex": TENANT_A_HEX
+    }))
+    .unwrap();
+    let (status, _) = plain_http_request(
+        handle.addr(),
+        "POST",
+        "/v1/billing/portal/auth/challenge",
+        &[("Content-Type", "application/json")],
+        &owner_challenge_body,
+    );
+    assert_eq!(status, 202);
+    let owner_code = emails.last_code();
+    let owner_auth_body = serde_json::to_vec(&json!({
+        "email": "owner@corp.example",
+        "tenant_id_hex": TENANT_A_HEX,
+        "challenge_code": owner_code
     }))
     .unwrap();
     let (status, owner_auth_resp) = plain_http_request(
@@ -155,7 +217,14 @@ fn pilot_issuance_rejects_existing_pilot_tenant_after_cooldown_expiry() {
     let issuer = ml_dsa_keypair();
     let mut cfg = BillingConfig::new("whsec_pilot_protect", "price_x", "portal_pilot_protect");
     cfg.pilot_rate_limit_ms = 10_000;
-    let svc = BillingService::new(cfg, issuer, MockStripeClient).expect("init service");
+    let emails = Arc::new(CaptureEmailSender::default());
+    let svc = BillingService::with_email_sender(
+        cfg,
+        issuer,
+        MockStripeClient,
+        Arc::clone(&emails) as Arc<dyn PortalEmailSender>,
+    )
+    .expect("init service");
     let now_ms = current_time_ms();
     let now_secs = now_ms / 1000;
 
@@ -200,17 +269,22 @@ fn pilot_issuance_rejects_existing_pilot_tenant_after_cooldown_expiry() {
         PortalAuthRequest {
             email: "other@othercorp.example".to_owned(),
             tenant_id_hex: TENANT_A_HEX.to_owned(),
+            challenge_code: "00000000000000000000000000000000".to_owned(),
         },
         now_secs,
     );
     assert!(matches!(attacker_auth, Err(BillingError::Unauthorized(_))));
 
     // Original owner retains portal access and unmodified Pilot license state.
+    svc.request_portal_challenge("owner@corp.example", TENANT_A_HEX, now_secs)
+        .expect("original owner challenge");
+    let owner_code = emails.last_code();
     let owner_auth = svc
         .authenticate_portal_owner(
             PortalAuthRequest {
                 email: "owner@corp.example".to_owned(),
                 tenant_id_hex: TENANT_A_HEX.to_owned(),
+                challenge_code: owner_code,
             },
             now_secs,
         )

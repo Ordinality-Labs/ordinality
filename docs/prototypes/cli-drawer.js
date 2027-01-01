@@ -361,11 +361,11 @@
                 })
               : proofText;
           } else if (verification.verdict === 'incomplete') {
-            proofExitCode = 1;
+            proofExitCode = 3;
             proofText = prefix + verification.badgeText + ' | missing [' + verification.missingObjects.join(', ') + '] | 0 network calls';
             proofOut = proofEnv
               ? proofEnv.buildProofVerify({
-                  accepted: false, code: 'ERR_PCC_MISSING_DEPENDENCY', field: 'repository.objects',
+                  accepted: false, code: 'ERR_PCC_MISSING_OBJECT', field: 'repository.objects',
                   path: bundle.filePath || null, missing_dependencies: verification.missingObjects || [], message: proofText
                 })
               : proofText;
