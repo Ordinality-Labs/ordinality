@@ -585,7 +585,7 @@ pub fn validate_agent_pref_value(key: &PrefKey, value: &str) -> Result<(), CliEr
             field: AgentProfileField::NetworkAllowlist,
             ..
         } => {
-            let _ = super::parse_agent_host_list(&key_str, value)?;
+            let _ = super::sandbox::parse_agent_host_list(&key_str, value)?;
             Ok(())
         }
         PrefKey::AgentAllowRead
@@ -594,7 +594,7 @@ pub fn validate_agent_pref_value(key: &PrefKey, value: &str) -> Result<(), CliEr
             field: AgentProfileField::AllowRead | AgentProfileField::AllowWrite,
             ..
         } => {
-            let _ = super::parse_agent_path_list(&key_str, value)?;
+            let _ = super::sandbox::parse_agent_path_list(&key_str, value)?;
             Ok(())
         }
         PrefKey::AgentAllowEnv
@@ -602,7 +602,7 @@ pub fn validate_agent_pref_value(key: &PrefKey, value: &str) -> Result<(), CliEr
             field: AgentProfileField::AllowEnv,
             ..
         } => {
-            let _ = super::parse_agent_env_list(&key_str, value)?;
+            let _ = super::sandbox::parse_agent_env_list(&key_str, value)?;
             Ok(())
         }
         PrefKey::AgentDefaultMaxFiles

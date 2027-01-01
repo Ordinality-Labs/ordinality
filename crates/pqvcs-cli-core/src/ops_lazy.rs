@@ -437,6 +437,21 @@ impl OpIndex {
         }
     }
 
+    /// Returns whether this read-only index observed operations beyond the
+    /// persisted `.ord/opindex.cache` checkpoint (or replayed from byte 0
+    /// because no matching checkpoint was present).
+    ///
+    /// Write-capable fast paths (such as optimistic read-only `ord status`)
+    /// must escalate to [`OpIndex::open`] when this returns `true` so
+    /// crash-recovery validation for uncheckpointed trailing `SNAPSHOT` frames
+    /// and checkpoint persistence run under `LockMode::Write`.
+    pub fn has_uncheckpointed_ops(&self) -> bool {
+        match &self.state {
+            OpIndexState::Lazy(lazy) => !lazy.tail_ops.is_empty(),
+            OpIndexState::Eager(_) => true,
+        }
+    }
+
     /// Returns up to `limit` most recent operations in newest-first order.
     ///
     /// On a lazy read-only index with no trailing `UNDO` operations, this
