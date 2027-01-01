@@ -329,6 +329,7 @@ class CrossOsPrLaneScopeAndGateTest(CiScopeTestBase):
             "SCOPE_ORD_TUI": "false",
             "SCOPE_ORD_MCP": "false",
             "SCOPE_VSCODE_EXTENSION": "false",
+            "SCOPE_NEOVIM_PLUGIN": "false",
             "LINUX_SECONDARY_LANES": "[]",
             "LINUX_AUTOMATION_RESULT": "success",
             "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
@@ -351,6 +352,7 @@ class CrossOsPrLaneScopeAndGateTest(CiScopeTestBase):
             "LINUX_ORD_TUI_RESULT": "skipped",
             "LINUX_ORD_MCP_RESULT": "skipped",
             "LINUX_VSCODE_EXTENSION_RESULT": "skipped",
+            "LINUX_NEOVIM_PLUGIN_RESULT": "skipped",
             "PRUNE_TARGET_CACHES_DRY_RUN_RESULT": "skipped",
             "GITHUB_OUTPUT": os.devnull,
         }
