@@ -184,6 +184,33 @@ pub(super) fn canonical_win32_path(path: &Path) -> PathBuf {
     PathBuf::from(acl_object_path(&canonical).into_owned())
 }
 
+/// Filters `paths` to existing entries, canonicalizes them to Win32 paths,
+/// sorts ancestors before descendants, and deduplicates exact canonical matches.
+pub(super) fn sort_ancestors_first<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Vec<PathBuf> {
+    let mut resolved: Vec<PathBuf> = paths
+        .into_iter()
+        .filter(|p| p.exists())
+        .map(canonical_win32_path)
+        .collect();
+    resolved.sort_by_key(|p| {
+        (
+            p.as_os_str().len(),
+            p.to_string_lossy().to_ascii_lowercase(),
+        )
+    });
+    let mut deduped: Vec<PathBuf> = Vec::with_capacity(resolved.len());
+    for path in resolved {
+        if !deduped.iter().any(|existing| {
+            existing
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&path.to_string_lossy())
+        }) {
+            deduped.push(path);
+        }
+    }
+    deduped
+}
+
 /// Merges or revokes an explicit ACE for `sid` on `path` while preserving all
 /// existing explicit and inherited DACL entries.
 pub(super) fn apply_appcontainer_acl(path: &Path, sid: &Sid, mode: AclMode) -> io::Result<()> {

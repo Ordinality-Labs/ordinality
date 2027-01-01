@@ -21,6 +21,17 @@ fn windows_batch_command_line_wraps_inner_command_for_cmd_c() {
         decode(&cmd),
         r#"C:\Windows\System32\cmd.exe /D /S /C ""C:\Users\runner\shim bin\ord-agent-shim.cmd" alpha "beta gamma"""#
     );
+
+    let spaceless = build_windows_batch_command_line_utf16(
+        &to_u16(r"C:\Windows\System32\cmd.exe"),
+        &to_u16(r"C:\Users\runner\shim-bin\ord-agent-shim.cmd"),
+        &[to_u16("alpha"), to_u16("beta gamma")],
+    )
+    .unwrap();
+    assert_eq!(
+        decode(&spaceless),
+        r#"C:\Windows\System32\cmd.exe /D /S /C ""C:\Users\runner\shim-bin\ord-agent-shim.cmd" alpha "beta gamma"""#
+    );
 }
 
 #[test]
@@ -372,6 +383,131 @@ fn windows_appcontainer_runs_cmd_batch_shim_with_default_workspace_cwd() {
     assert!(
         status.success(),
         "AppContainer .cmd batch shim failed with exit code {:?}",
+        status.code()
+    );
+    assert_eq!(
+        std::fs::read_to_string(base.join("shim-args.txt"))
+            .unwrap()
+            .trim(),
+        "alpha|beta gamma"
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace_root.join("shim-output.txt"))
+            .unwrap()
+            .trim(),
+        "from-shim"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_appcontainer_resolves_and_runs_extensionless_path_cmd_shim() {
+    use std::ffi::{OsStr, OsString};
+    use std::path::PathBuf;
+
+    use pqvcs_cli_core::env::EnvGuard;
+    use pqvcs_cli_core::prefs::{NetworkPolicy, SandboxMode};
+    use pqvcs_kernel::crypto::{KeyPair, Profile};
+
+    use super::super::{
+        create_sandbox_temp_dir, probe_sandbox_backend, resolve_allow_paths, spawn_sandboxed,
+        SandboxBackend, SandboxConfig,
+    };
+    use crate::keys::{AGENT_KEY_VAR, AGENT_RUN_VAR};
+    use crate::prefs::ScopeViolationAction;
+
+    struct TempDirGuard(PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let backend = probe_sandbox_backend(SandboxMode::Workspace, NetworkPolicy::Off).unwrap();
+    assert_eq!(backend, SandboxBackend::WindowsAppContainer);
+
+    let base = std::env::temp_dir().join(format!(
+        "ord-win-appcontainer-pathext-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    let workspace_root = base.join("work");
+    let repo_dir = workspace_root.join(".ord");
+    let bin_dir = base.join("shim-bin");
+    let key_store_dir = std::env::temp_dir().join(format!(
+        "ord-win-appcontainer-pathext-keys-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&key_store_dir);
+    for d in [&workspace_root, &repo_dir, &bin_dir, &key_store_dir] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let _cleanup = TempDirGuard(base.clone());
+    let _key_cleanup = TempDirGuard(key_store_dir.clone());
+
+    std::fs::write(bin_dir.join("ord-agent-shim"), "#!/bin/sh\nexit 99\n").unwrap();
+    std::fs::write(
+        bin_dir.join("ord-agent-shim.cmd"),
+        format!(
+            "@echo off\r\n\
+             if not defined {AGENT_RUN_VAR} exit /b 2\r\n\
+             if not defined {AGENT_KEY_VAR} exit /b 3\r\n\
+             > \"..\\shim-args.txt\" echo %~1^|%~2\r\n\
+             > \"shim-output.txt\" echo from-shim\r\n",
+        ),
+    )
+    .unwrap();
+
+    let mut path_entries = vec![bin_dir];
+    if let Some(existing) = std::env::var_os("PATH") {
+        path_entries.extend(std::env::split_paths(&existing));
+    }
+    let joined_path = std::env::join_paths(path_entries).unwrap();
+    let mut env_guard = EnvGuard::new();
+    env_guard.set("PATH", &joined_path);
+
+    let resolved = crate::executable::resolve_executable_or_error(
+        OsStr::new("ord-agent-shim"),
+        Some(&workspace_root),
+    )
+    .unwrap();
+
+    let run = [0x6Bu8; 16];
+    let temp_dir = create_sandbox_temp_dir(&run).unwrap();
+    let allow_write = resolve_allow_paths(&workspace_root, &[base.to_string_lossy().into_owned()]);
+    let cfg = SandboxConfig {
+        mode: SandboxMode::Workspace,
+        network: NetworkPolicy::Off,
+        network_allowlist: Vec::new(),
+        workspace_root: workspace_root.clone(),
+        repo_dir,
+        git_dir: None,
+        key_store_dir,
+        deny_paths: Vec::new(),
+        allow_read: Vec::new(),
+        allow_write,
+        allow_env: Vec::new(),
+        temp_dir,
+        budget: Default::default(),
+    };
+
+    let (_, secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
+    let args = [OsString::from("alpha"), OsString::from("beta gamma")];
+    let mut child = spawn_sandboxed(
+        resolved.as_os_str(),
+        &args,
+        &run,
+        secret,
+        ScopeViolationAction::Revert,
+        Some(workspace_root.as_path()),
+        &cfg,
+        backend,
+    )
+    .unwrap();
+    let status = child.wait().unwrap();
+    assert!(
+        status.success(),
+        "AppContainer extensionless PATH .cmd shim failed with exit code {:?}",
         status.code()
     );
     assert_eq!(

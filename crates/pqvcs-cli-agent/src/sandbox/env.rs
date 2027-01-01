@@ -362,7 +362,7 @@ pub(crate) fn build_windows_command_line_utf16(
     Ok(cmdline)
 }
 
-/// Builds a NUL-terminated UTF-16 `cmd.exe /D /S /C "<batch> <args...>"`
+/// Builds a NUL-terminated UTF-16 `cmd.exe /D /S /C ""batch" <args...>"`
 /// command line for launching `.bat`/`.cmd` shims under `CreateProcessW`.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn build_windows_batch_command_line_utf16(
@@ -370,9 +370,18 @@ pub(crate) fn build_windows_batch_command_line_utf16(
     batch: &[u16],
     args: &[Vec<u16>],
 ) -> Result<Vec<u16>, CliError> {
-    let mut inner = build_windows_command_line_utf16(batch, args)?;
-    if inner.last() == Some(&0) {
-        inner.pop();
+    if batch.is_empty() || batch.contains(&0) || batch.contains(&(b'"' as u16)) {
+        return Err(CliError::BadAgentArgs(
+            "Windows batch script path must be non-empty and must not contain NUL or quotes",
+        ));
+    }
+    let mut inner = Vec::with_capacity(batch.len().saturating_add(2));
+    inner.push(b'"' as u16);
+    inner.extend_from_slice(batch);
+    inner.push(b'"' as u16);
+    for arg in args {
+        inner.push(b' ' as u16);
+        append_windows_arg_utf16(arg, &mut inner)?;
     }
     let d_flag: Vec<u16> = "/D".encode_utf16().collect();
     let s_flag: Vec<u16> = "/S".encode_utf16().collect();

@@ -55,7 +55,8 @@ pub(crate) mod test_support;
 
 use self::acl::{
     apply_appcontainer_acl, canonical_win32_path, create_appcontainer_sid, is_under_system_root,
-    network_capability_sids, path_within_any, to_wide_nul, to_wide_units, AclMode, LocalBuf, Sid,
+    network_capability_sids, path_within_any, sort_ancestors_first, to_wide_nul, to_wide_units,
+    AclMode, LocalBuf, Sid,
 };
 
 /// `SE_GROUP_ENABLED` from `winnt.h` for `SID_AND_ATTRIBUTES.Attributes`.
@@ -650,11 +651,17 @@ pub(crate) fn spawn(
     };
 
     let mut allowed_paths = Vec::new();
-    let rw_dirs = [&config.workspace_root, &config.repo_dir, &config.temp_dir]
+    let rw_dirs = sort_ancestors_first(
+        [
+            config.workspace_root.as_path(),
+            config.repo_dir.as_path(),
+            config.temp_dir.as_path(),
+        ]
         .into_iter()
-        .chain(config.git_dir.iter())
-        .chain(config.allow_write.iter());
-    for rw in rw_dirs {
+        .chain(config.git_dir.as_deref())
+        .chain(config.allow_write.iter().map(PathBuf::as_path)),
+    );
+    for rw in &rw_dirs {
         grant_dir_acl(
             rw,
             &appcontainer_sid,
@@ -664,7 +671,7 @@ pub(crate) fn spawn(
             &mut allowed_paths,
         )?;
     }
-    for ro in &config.allow_read {
+    for ro in &sort_ancestors_first(config.allow_read.iter().map(PathBuf::as_path)) {
         grant_dir_acl(
             ro,
             &appcontainer_sid,
