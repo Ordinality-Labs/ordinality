@@ -17,11 +17,13 @@ from typing import TextIO
 
 try:
     from scripts.automation.agent_corpus_budget_support import (
+        INLINE_TEST_CFG_RE,
         MAX_INLINE_RUST_TEST_BYTES,
         MAX_UNIGNORED_DOCS_CORPUS_BYTES,
         MAX_UNIGNORED_SCRIPTS_CORPUS_BYTES,
         MAX_UNIGNORED_SITE_CORPUS_BYTES,
         UNIGNORED_AREA_CORPUS_BUDGETS,
+        compile_ignore_patterns,
         find_over_cap_area_budgets,
         find_unignored_site_harnesses,
         find_unignored_test_only_support_modules,
@@ -33,20 +35,27 @@ try:
         MAX_UNIGNORED_REPO_CORPUS_BYTES,
         WARN_UNIGNORED_REPO_CORPUS_RATIO,
         collect_unignored_repo_files,
+        find_large_unignored_data_files,
+        find_large_unignored_docs_dirs,
+        find_unignored_lockfiles,
         format_repo_corpus_headroom_warning,
         format_repo_corpus_over_cap_error,
         is_ignored_by_patterns,
         parse_ignore_patterns,
         summarize_top_contributing_dirs,
+        total_unignored_docs_bytes,
         total_unignored_repo_bytes,
     )
+    from scripts.rust_lexer import find_inline_test_module_spans
 except ModuleNotFoundError:
     from agent_corpus_budget_support import (
+        INLINE_TEST_CFG_RE,
         MAX_INLINE_RUST_TEST_BYTES,
         MAX_UNIGNORED_DOCS_CORPUS_BYTES,
         MAX_UNIGNORED_SCRIPTS_CORPUS_BYTES,
         MAX_UNIGNORED_SITE_CORPUS_BYTES,
         UNIGNORED_AREA_CORPUS_BUDGETS,
+        compile_ignore_patterns,
         find_over_cap_area_budgets,
         find_unignored_site_harnesses,
         find_unignored_test_only_support_modules,
@@ -58,13 +67,18 @@ except ModuleNotFoundError:
         MAX_UNIGNORED_REPO_CORPUS_BYTES,
         WARN_UNIGNORED_REPO_CORPUS_RATIO,
         collect_unignored_repo_files,
+        find_large_unignored_data_files,
+        find_large_unignored_docs_dirs,
+        find_unignored_lockfiles,
         format_repo_corpus_headroom_warning,
         format_repo_corpus_over_cap_error,
         is_ignored_by_patterns,
         parse_ignore_patterns,
         summarize_top_contributing_dirs,
+        total_unignored_docs_bytes,
         total_unignored_repo_bytes,
     )
+    from rust_lexer import find_inline_test_module_spans
 
 ROOT = Path(__file__).resolve().parents[2]
 IGNORE_PATH = ROOT / ".ignore"
@@ -86,6 +100,25 @@ SITE_SEARCHABLE_SOURCE_PATHS: tuple[str, ...] = (
 
 class AgentCorpusBudgetMixin:
     """Mixin with repo/area corpus budgets and ignore-drift guardrail checks."""
+
+    _cached_root_ignore_patterns: tuple[str, ...] | None = None
+    _cached_root_unignored_files: tuple[tuple[str, int], ...] | None = None
+
+    @classmethod
+    def _root_ignore_patterns(cls) -> tuple[str, ...]:
+        if cls._cached_root_ignore_patterns is None:
+            cls._cached_root_ignore_patterns = tuple(
+                parse_ignore_patterns(IGNORE_PATH.read_text(encoding="utf-8"))
+            )
+        return cls._cached_root_ignore_patterns
+
+    @classmethod
+    def _root_unignored_files(cls) -> tuple[tuple[str, int], ...]:
+        if cls._cached_root_unignored_files is None:
+            cls._cached_root_unignored_files = tuple(
+                collect_unignored_repo_files(ROOT, cls._root_ignore_patterns())
+            )
+        return cls._cached_root_unignored_files
 
     def _assert_repo_corpus_within_cap(
         self,
@@ -140,8 +173,7 @@ class AgentCorpusBudgetMixin:
                 print(f"{prefix}{headline}\n{details}", file=out, flush=True)
 
     def test_total_unignored_repo_bytes_within_cap(self) -> None:
-        patterns = parse_ignore_patterns(IGNORE_PATH.read_text(encoding="utf-8"))
-        files = collect_unignored_repo_files(ROOT, patterns)
+        files = self._root_unignored_files()
         self._assert_repo_corpus_within_cap(files)
 
     def test_repo_corpus_budget_below_warning_warning_band_and_over_cap(self) -> None:
@@ -291,7 +323,7 @@ class AgentCorpusBudgetMixin:
             self.assertLessEqual(reduced_total, MAX_UNIGNORED_REPO_CORPUS_BYTES)
 
     def test_no_unignored_test_only_automation_support_modules(self) -> None:
-        patterns = parse_ignore_patterns(IGNORE_PATH.read_text(encoding="utf-8"))
+        patterns = self._root_ignore_patterns()
         offenders = find_unignored_test_only_support_modules(
             ROOT, patterns, is_ignored_by_patterns
         )
@@ -343,8 +375,7 @@ class AgentCorpusBudgetMixin:
             self.assertEqual(cleared, [])
 
     def test_no_unignored_site_smoke_parity_or_audit_harnesses(self) -> None:
-        patterns = parse_ignore_patterns(IGNORE_PATH.read_text(encoding="utf-8"))
-        files = collect_unignored_repo_files(ROOT, patterns)
+        files = self._root_unignored_files()
         searchable_set = frozenset(SITE_SEARCHABLE_SOURCE_PATHS)
         offenders = find_unignored_site_harnesses(files, searchable_source_paths=searchable_set)
         self.assertEqual(
@@ -373,8 +404,7 @@ class AgentCorpusBudgetMixin:
         )
 
     def test_unignored_inline_rust_test_bytes_within_ratchet(self) -> None:
-        patterns = parse_ignore_patterns(IGNORE_PATH.read_text(encoding="utf-8"))
-        files = collect_unignored_repo_files(ROOT, patterns)
+        files = self._root_unignored_files()
         total_bytes, per_file = measure_unignored_inline_rust_test_bytes(ROOT, files)
         self.assertLessEqual(
             total_bytes,
@@ -409,3 +439,187 @@ class AgentCorpusBudgetMixin:
                 measured_files,
                 [("crates/demo/src/lib.rs", len(inline_block.encode("utf-8")))],
             )
+
+    def test_compiled_ignore_rules_indexing_and_negation_semantics(self) -> None:
+        positive_patterns = (
+            "docs/m7/wire-vectors/manifest.json",
+            "Cargo.lock",
+            "*.log",
+            "tests/",
+            "*_tests/",
+            "docs/m2/**",
+            "crates/pqvcs-server-sim/",
+            "crates/*/tests/**",
+            "docs/**/*.json",
+            "docs/single/*",
+            "docs/q?",
+        )
+        compiled_pos = compile_ignore_patterns(positive_patterns)
+        self.assertTrue(compiled_pos.can_prune_dirs)
+        self.assertIs(compiled_pos, compile_ignore_patterns(list(positive_patterns)))
+
+        positive_cases = (
+            ("docs/m7/wire-vectors/manifest.json", True),
+            ("docs/m7/wire-vectors/other.json", True),
+            ("docs/m7/wire-vectors/other.md", False),
+            ("Cargo.lock", True),
+            ("nested/Cargo.lock", True),
+            ("nested/debug.log", True),
+            ("tests/unit.rs", True),
+            ("crates/a/tests/unit.rs", True),
+            ("crates/a/tests", False),
+            ("crates/a/unit_tests/case.rs", True),
+            ("docs/m2/sub/file.md", True),
+            ("docs/m2", True),
+            ("docs/m20/file.md", False),
+            ("crates/pqvcs-server-sim/src/lib.rs", True),
+            ("crates/pqvcs-server-sim-extra/src/lib.rs", False),
+            ("docs/single/top.md", True),
+            ("docs/single/nested/deep.md", False),
+            ("docs/qa", True),
+            ("docs/q/child.md", False),
+        )
+        for rel_path, expected in positive_cases:
+            with self.subTest(mode="positive", rel_path=rel_path):
+                self.assertEqual(is_ignored_by_patterns(rel_path, positive_patterns), expected)
+
+        # File-level globs must not mark directories as prunable.
+        self.assertTrue(compiled_pos.is_dir_ignored("docs/m2"))
+        self.assertTrue(compiled_pos.is_dir_ignored("crates/pqvcs-server-sim"))
+        self.assertTrue(compiled_pos.is_dir_ignored("crates/foo/tests"))
+        self.assertTrue(compiled_pos.is_dir_ignored("crates/foo/bar_tests"))
+        self.assertFalse(compiled_pos.is_dir_ignored("docs/single"))
+        self.assertFalse(compiled_pos.is_dir_ignored("docs/q"))
+        self.assertFalse(compiled_pos.is_dir_ignored("docs"))
+
+        negated_patterns = (
+            "docs/generated/**",
+            "!docs/generated/keep.json",
+            "docs/generated/keep.json",
+            "!docs/generated/keep.json",
+            "*.lock",
+            "!Cargo.lock",
+        )
+        compiled_neg = compile_ignore_patterns(negated_patterns)
+        self.assertFalse(compiled_neg.can_prune_dirs)
+        self.assertFalse(compiled_neg.is_dir_ignored("docs/generated"))
+
+        negated_cases = (
+            ("docs/generated/drop.json", True),
+            ("docs/generated/keep.json", False),
+            ("yarn.lock", True),
+            ("Cargo.lock", False),
+            ("crates/demo/Cargo.lock", False),
+        )
+        for rel_path, expected in negated_cases:
+            with self.subTest(mode="negated", rel_path=rel_path):
+                self.assertEqual(is_ignored_by_patterns(rel_path, negated_patterns), expected)
+
+    def test_directory_walkers_disable_pruning_under_negated_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            gen_dir = tmp_root / "docs" / "generated"
+            gen_dir.mkdir(parents=True)
+            (gen_dir / "drop.json").write_bytes(b"x" * 2048)
+            (gen_dir / "keep.json").write_bytes(b"k" * 1024)
+            (gen_dir / "Cargo.lock").write_text("lock\n", encoding="utf-8")
+
+            # Without negations, docs/generated/ is pruned completely.
+            pos_patterns = ("docs/generated/",)
+            self.assertEqual(
+                find_large_unignored_data_files(
+                    tmp_root, pos_patterns, scan_dirs=("docs",), max_bytes=512, max_data_bytes=512
+                ),
+                [],
+            )
+            self.assertEqual(find_unignored_lockfiles(tmp_root, pos_patterns), [])
+            self.assertEqual(
+                find_large_unignored_docs_dirs(tmp_root, pos_patterns, max_dir_bytes=512), []
+            )
+            self.assertEqual(total_unignored_docs_bytes(tmp_root, pos_patterns), 0)
+
+            # With negated re-include rules, directory pruning is disabled so re-included files are seen.
+            neg_patterns = (
+                "docs/generated/",
+                "!docs/generated/keep.json",
+                "!docs/generated/Cargo.lock",
+            )
+            self.assertEqual(
+                find_large_unignored_data_files(
+                    tmp_root, neg_patterns, scan_dirs=("docs",), max_bytes=512, max_data_bytes=512
+                ),
+                [("docs/generated/keep.json", 1024)],
+            )
+            self.assertEqual(
+                find_unignored_lockfiles(tmp_root, neg_patterns),
+                ["docs/generated/Cargo.lock"],
+            )
+            self.assertEqual(
+                find_large_unignored_docs_dirs(tmp_root, neg_patterns, max_dir_bytes=512),
+                [("docs/generated", 1029)],
+            )
+            self.assertEqual(total_unignored_docs_bytes(tmp_root, neg_patterns), 1029)
+
+    def test_inline_rust_test_prefilter_matches_unprefiltered_lexing(self) -> None:
+        samples = {
+            "crates/demo/src/inline_simple.rs": (
+                "pub fn prod() {}\n\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    #[test]\n"
+                "    fn works() {}\n"
+                "}\n"
+            ),
+            "crates/demo/src/inline_all.rs": (
+                "#[cfg(all(test, feature = \"extra\"))]\n"
+                "mod extra_tests {\n"
+                "    fn helper() {}\n"
+                "}\n"
+            ),
+            "crates/demo/src/external_mod.rs": (
+                "pub fn prod() {}\n\n#[cfg(test)]\nmod tests;\n"
+            ),
+            "crates/demo/src/non_module_cfg_test.rs": (
+                "pub struct S {\n"
+                "    #[cfg(test)]\n"
+                "    pub debug_id: usize,\n"
+                "}\n\n"
+                "#[cfg(test)]\n"
+                "pub fn test_only_helper() -> usize {\n"
+                "    42\n"
+                "}\n"
+            ),
+            "crates/demo/src/no_cfg_test.rs": (
+                "pub mod inner {\n    pub fn f() {}\n}\n"
+            ),
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            file_entries: list[tuple[str, int]] = []
+            expected_per_file: list[tuple[str, int]] = []
+            expected_total = 0
+
+            for rel_path, content in samples.items():
+                full_path = tmp_root / rel_path
+                full_path.parent.mkdir(parents=True, exist_ok=True)
+                full_path.write_text(content, encoding="utf-8")
+                file_entries.append((rel_path, full_path.stat().st_size))
+
+                spans = find_inline_test_module_spans(content, INLINE_TEST_CFG_RE)
+                lines = content.splitlines(keepends=True)
+                unprefiltered_bytes = sum(
+                    len(line.encode("utf-8"))
+                    for start_line, end_line in spans
+                    for line in lines[start_line - 1 : end_line]
+                )
+                if unprefiltered_bytes > 0:
+                    expected_total += unprefiltered_bytes
+                    expected_per_file.append((rel_path, unprefiltered_bytes))
+
+            expected_per_file.sort(key=lambda item: (-item[1], item[0]))
+            actual_total, actual_per_file = measure_unignored_inline_rust_test_bytes(
+                tmp_root, file_entries
+            )
+            self.assertEqual(actual_total, expected_total)
+            self.assertEqual(actual_per_file, expected_per_file)
