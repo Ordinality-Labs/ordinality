@@ -2,12 +2,14 @@
 //! [`pqvcs_cli_bridge_api::git_wc_rules`].
 
 use pqvcs_cli_bridge_api::{
-    git_wc_rules, git_wc_rules_read_only, git_wc_rules_read_only_with_context, BridgeContext,
+    git_wc_rules, git_wc_rules_read_only, git_wc_rules_read_only_with_context, is_colocated,
+    BridgeContext,
 };
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_core::wc::tree::SnapshotRetention;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
 
@@ -61,12 +63,13 @@ pub fn snapshot_with_context(
     include: &[Vec<u8>],
     ctx: &mut BridgeContext,
 ) -> Result<SnapshotReport, CliError> {
-    snapshot_with_context_options(repo, idx, signer, include, ctx, true, true)
+    let retention = SnapshotRetention::for_colocated(is_colocated(repo, Some(ctx)));
+    snapshot_with_context_options(repo, idx, signer, include, ctx, true, retention)
 }
 
 /// Same as [`snapshot_with_context`], with explicit control over whether Step 6
-/// runs `portability_warnings` and whether [`SnapshotTreeState`] is retained in
-/// `ctx` (used by `ord status`).
+/// runs `portability_warnings` and which [`SnapshotTreeState`] fields are
+/// retained in `ctx`.
 pub(crate) fn snapshot_with_context_options(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -74,7 +77,7 @@ pub(crate) fn snapshot_with_context_options(
     include: &[Vec<u8>],
     ctx: &mut BridgeContext,
     check_portability: bool,
-    retain_snapshot_tree: bool,
+    retention: SnapshotRetention,
 ) -> Result<SnapshotReport, CliError> {
     let cached_wc_state = ctx.take_wc_state();
     let rules = git_wc_rules(repo, Some(ctx))?;
@@ -87,7 +90,7 @@ pub(crate) fn snapshot_with_context_options(
         rules,
         cached_wc_state,
         check_portability,
-        retain_snapshot_tree,
+        retention,
     )?;
     ctx.set_wc_state(state);
     if let Some(tree) = snapshot_tree {
@@ -131,7 +134,7 @@ pub fn snapshot_preserving_conflicts_with_context(
         rules,
         cached_wc_state,
         true,
-        false,
+        SnapshotRetention::NONE,
     )?;
     ctx.set_wc_state(state);
     if let Some(tree) = snapshot_tree {
@@ -164,8 +167,9 @@ pub fn scan_revision_with_store(
     scan_revision_with_store_at(repo, idx, include, scan_store, None)
 }
 
-/// [`scan_revision_with_store`] that retains [`SnapshotTreeState`] on the
-/// returned [`RevisionScan`] for downstream read-only callers such as
+/// [`scan_revision_with_store`] that retains [`SnapshotTreeState`] with
+/// [`CachedTrees`](pqvcs_cli_core::wc::tree::CachedTrees) only on the returned
+/// [`RevisionScan`] for downstream read-only callers such as
 /// `ord apply --dry-run`.
 pub(crate) fn scan_revision_with_store_retaining_tree(
     repo: &Repo,
@@ -183,7 +187,7 @@ pub(crate) fn scan_revision_with_store_retaining_tree(
         None,
         rules,
         None,
-        true,
+        SnapshotRetention::CACHED_TREES,
     )
 }
 
@@ -316,7 +320,11 @@ pub fn scan_revision_with_store_and_context(
 ) -> Result<RevisionScan, CliError> {
     let cached_wc_state = ctx.as_deref_mut().and_then(BridgeContext::take_wc_state);
     let rules = git_wc_rules(repo, ctx.as_deref_mut())?;
-    let retain_snapshot_tree = ctx.is_some();
+    let retention = if ctx.is_some() {
+        SnapshotRetention::for_colocated(is_colocated(repo, ctx.as_deref_mut()))
+    } else {
+        SnapshotRetention::NONE
+    };
     let mut scan = scan_revision_with_store_and_rules_options(
         repo,
         idx,
@@ -326,7 +334,7 @@ pub fn scan_revision_with_store_and_context(
         None,
         rules,
         cached_wc_state,
-        retain_snapshot_tree,
+        retention,
     )?;
     if let Some(ctx) = ctx
         && let Some(snapshot_tree) = scan.take_snapshot_tree()

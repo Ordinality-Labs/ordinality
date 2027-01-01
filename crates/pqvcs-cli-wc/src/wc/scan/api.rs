@@ -10,7 +10,7 @@ use pqvcs_kernel::history::View;
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::wc::state::WcState;
-use crate::wc::tree::SnapshotTreeState;
+use crate::wc::tree::{SnapshotRetention, SnapshotTreeState};
 
 use super::helpers::{RevisionScan, SnapshotReport};
 use super::{
@@ -68,15 +68,15 @@ pub fn snapshot_with_rules(
         git_rules,
         cached_wc_state,
         true,
-        false,
+        SnapshotRetention::NONE,
     )?;
     Ok((report, state))
 }
 
 /// Same as [`snapshot_with_rules`], optionally returning the retained
-/// [`SnapshotTreeState`] (for callers such as `ord status` that reuse it) and
-/// allowing callers that perform their own full-repository portability pass to
-/// skip Step 6's duplicate `portability_warnings` scan.
+/// [`SnapshotTreeState`] according to `retention` and allowing callers that
+/// perform their own full-repository portability pass to skip Step 6's
+/// duplicate `portability_warnings` scan.
 #[allow(clippy::too_many_arguments)]
 pub fn snapshot_with_rules_and_options(
     repo: &Repo,
@@ -87,7 +87,7 @@ pub fn snapshot_with_rules_and_options(
     git_rules: GitWcRules,
     cached_wc_state: Option<WcState>,
     check_portability: bool,
-    retain_snapshot_tree: bool,
+    retention: SnapshotRetention,
 ) -> Result<(SnapshotReport, WcState, Option<SnapshotTreeState>), CliError> {
     let batch = repo.store().batch();
     let scan = scan_revision_with_store_and_rules_inner(
@@ -101,7 +101,7 @@ pub fn snapshot_with_rules_and_options(
         git_rules,
         cached_wc_state,
         check_portability,
-        retain_snapshot_tree,
+        retention,
         None,
     )?;
     super::commit::record_scan_returning_context_with_batch(repo, idx, signer, scan, Some(batch))
@@ -191,7 +191,7 @@ pub fn scan_revision_with_rules(
         git_rules,
         cached_wc_state,
         true,
-        false,
+        SnapshotRetention::NONE,
     )
 }
 
@@ -204,7 +204,7 @@ fn scan_revision_with_rules_options(
     git_rules: GitWcRules,
     cached_wc_state: Option<WcState>,
     check_portability: bool,
-    retain_snapshot_tree: bool,
+    retention: SnapshotRetention,
 ) -> Result<RevisionScan, CliError> {
     let batch = repo.store().batch();
     let scan = scan_revision_with_store_and_rules_inner(
@@ -218,7 +218,7 @@ fn scan_revision_with_rules_options(
         git_rules,
         cached_wc_state,
         check_portability,
-        retain_snapshot_tree,
+        retention,
         None,
     )?;
     batch.finish()?;
@@ -339,7 +339,7 @@ fn scan_revision_with_store_scoped_inner(
         git_rules,
         None,
         true,
-        false,
+        SnapshotRetention::NONE,
         None,
         None,
         parallel::PARALLEL_MIN_ENTRIES,
@@ -367,13 +367,13 @@ pub fn scan_revision_with_store_and_rules(
         change_time,
         git_rules,
         cached_wc_state,
-        false,
+        SnapshotRetention::NONE,
     )
 }
 
 /// Full working-copy scan over a caller-supplied object store and [`GitWcRules`],
-/// optionally retaining [`SnapshotTreeState`] for downstream reuse in the same
-/// command invocation.
+/// optionally retaining [`SnapshotTreeState`] according to `retention` for
+/// downstream reuse in the same command invocation.
 #[allow(clippy::too_many_arguments)]
 pub fn scan_revision_with_store_and_rules_options(
     repo: &Repo,
@@ -384,7 +384,7 @@ pub fn scan_revision_with_store_and_rules_options(
     change_time: Option<u64>,
     git_rules: GitWcRules,
     cached_wc_state: Option<WcState>,
-    retain_snapshot_tree: bool,
+    retention: SnapshotRetention,
 ) -> Result<RevisionScan, CliError> {
     scan_revision_with_store_and_rules_inner(
         repo,
@@ -397,7 +397,7 @@ pub fn scan_revision_with_store_and_rules_options(
         git_rules,
         cached_wc_state,
         true,
-        retain_snapshot_tree,
+        retention,
         None,
     )
 }
@@ -418,7 +418,7 @@ pub fn scan_revision_with_store_from_view(
     git_rules: GitWcRules,
     cached_wc_state: Option<WcState>,
     check_portability: bool,
-    retain_snapshot_tree: bool,
+    retention: SnapshotRetention,
 ) -> Result<RevisionScan, CliError> {
     scan_revision_with_store_and_rules_configured(
         repo,
@@ -435,7 +435,7 @@ pub fn scan_revision_with_store_from_view(
         git_rules,
         cached_wc_state,
         check_portability,
-        retain_snapshot_tree,
+        retention,
         None,
         None,
         parallel::PARALLEL_MIN_ENTRIES,
@@ -463,13 +463,14 @@ pub fn scan_revision_with_store_against_tree(
         git_rules,
         Some(WcState::default()),
         true,
-        false,
+        SnapshotRetention::NONE,
         Some(base_tree),
     )
 }
 
 /// Read-only working-copy scan for `ord status --no-snapshot`, skipping
-/// duplicate Step 6 portability checks and retaining [`SnapshotTreeState`].
+/// duplicate Step 6 portability checks and retaining [`SnapshotTreeState`]
+/// with flattened entries (without computing `attr_summaries`).
 pub fn scan_revision_with_store_for_status(
     repo: &Repo,
     idx: &OpIndex,
@@ -487,7 +488,7 @@ pub fn scan_revision_with_store_for_status(
         git_rules,
         None,
         false,
-        true,
+        SnapshotRetention::FOR_STATUS,
         None,
     )
 }

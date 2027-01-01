@@ -316,7 +316,7 @@ fn stale_base_tree_scan_reads_only_changed_dirs_and_updates_state() {
         GitWcRules::default(),
         None,
         false,
-        true,
+        SnapshotRetention::FOR_STATUS,
         None,
     )
     .unwrap();
@@ -329,9 +329,10 @@ fn stale_base_tree_scan_reads_only_changed_dirs_and_updates_state() {
         counting.tree_get_count()
     );
     let retained = scan.snapshot_tree.as_ref().unwrap();
-    assert_eq!(retained.entries.len(), dir_count);
+    let retained_entries = retained.entries.as_ref().unwrap();
+    assert_eq!(retained_entries.len(), dir_count);
     assert_eq!(
-        retained.entries.get(b"d17/f.txt".as_slice()),
+        retained_entries.get(b"d17/f.txt".as_slice()),
         entries.get(b"d17/f.txt".as_slice())
     );
 
@@ -364,7 +365,7 @@ fn stale_base_tree_scan_reads_only_changed_dirs_and_updates_state() {
         GitWcRules::default(),
         None,
         false,
-        true,
+        SnapshotRetention::FOR_STATUS,
         None,
     )
     .unwrap();
@@ -419,7 +420,7 @@ fn stale_base_tree_empty_dir_addition_recomputes_summary_flags() {
         GitWcRules::default(),
         None,
         false,
-        true,
+        SnapshotRetention::FOR_STATUS,
         None,
     )
     .unwrap();
@@ -434,6 +435,8 @@ fn stale_base_tree_empty_dir_addition_recomputes_summary_flags() {
         .as_ref()
         .unwrap()
         .entries
+        .as_ref()
+        .unwrap()
         .contains_key(b"empty_added".as_slice()));
     record_scan(&f.repo, &mut f.idx, &f.device, scan).unwrap();
     let persisted = WcState::load(&f.repo).unwrap();

@@ -1,7 +1,8 @@
 //! Owned snapshot tree-state handoff types shared between working-copy scan
 //! and downstream command phases (such as `ord status`).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use pqvcs_kernel::hash::ObjectId;
@@ -11,7 +12,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::{DecodeError, KernelError};
 
 use crate::error::CliError;
-use crate::wc::state::FlatEntries;
+use crate::wc::state::{Entry, FlatEntries, WcRecords};
 use crate::wc::tree::{
     SubtreeConflictSummary, TreeCache, TreeStats, DEFAULT_BLOB_CACHE_BUDGET,
     DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY, DEFAULT_MAX_CACHED_BLOB_BYTES,
@@ -246,6 +247,76 @@ impl std::fmt::Debug for CachedBlobs {
     }
 }
 
+/// Policy controlling which optional fields of [`SnapshotTreeState`] a
+/// working-copy scan materializes and retains for downstream command phases.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SnapshotRetention {
+    /// Retain [`SnapshotTreeState`] with [`CachedTrees`] (plus `view_id`,
+    /// `view`, and `working_copy`).
+    pub cached_trees: bool,
+    /// Retain materialized [`FlatEntries`] for `ord status`.
+    pub entries: bool,
+    /// Compute and retain [`TreeAttrSummary`] entries for colocated Git export.
+    pub attr_summaries: bool,
+}
+
+impl SnapshotRetention {
+    /// Retain nothing (`snapshot_tree` will be `None`).
+    pub const NONE: Self = Self {
+        cached_trees: false,
+        entries: false,
+        attr_summaries: false,
+    };
+
+    /// Retain only [`CachedTrees`] (plus `view_id`, `view`, and `working_copy`),
+    /// skipping both [`FlatEntries`] cloning and [`TreeAttrSummary`] passes.
+    pub const CACHED_TREES: Self = Self {
+        cached_trees: true,
+        entries: false,
+        attr_summaries: false,
+    };
+
+    /// Retain [`CachedTrees`] and [`FlatEntries`] for `ord status`, skipping
+    /// [`TreeAttrSummary`] computation.
+    pub const FOR_STATUS: Self = Self {
+        cached_trees: true,
+        entries: true,
+        attr_summaries: false,
+    };
+
+    /// Retain [`CachedTrees`] and [`TreeAttrSummary`] for colocated Git export,
+    /// skipping [`FlatEntries`] cloning.
+    pub const FOR_COLOCATED_EXPORT: Self = Self {
+        cached_trees: true,
+        entries: false,
+        attr_summaries: true,
+    };
+
+    /// Returns [`Self::FOR_COLOCATED_EXPORT`] when `colocated` is `true`, or
+    /// [`Self::CACHED_TREES`] otherwise.
+    #[inline]
+    pub const fn for_colocated(colocated: bool) -> Self {
+        if colocated {
+            Self::FOR_COLOCATED_EXPORT
+        } else {
+            Self::CACHED_TREES
+        }
+    }
+
+    /// Returns whether any [`SnapshotTreeState`] should be retained.
+    #[inline]
+    pub const fn retains_snapshot_tree(self) -> bool {
+        self.cached_trees || self.entries || self.attr_summaries
+    }
+
+    /// Returns a copy with `attr_summaries` disabled (used on non-colocated repos).
+    #[inline]
+    pub const fn without_attr_summaries(mut self) -> Self {
+        self.attr_summaries = false;
+        self
+    }
+}
+
 /// Precomputed root-level tree budget counts and `.gitattributes` entries
 /// derived from a flat working-copy entry map without decoding unchanged
 /// sibling directory `Tree` objects.
@@ -258,42 +329,157 @@ pub struct TreeAttrSummary {
     pub attr_files: Vec<(Vec<u8>, ObjectId)>,
 }
 
+/// Zero-allocation sorted merge iterator over [`WcRecords`] overlaid with an
+/// `entry_delta` (`Some(entry)` upsert, `None` delete).
+struct MergedRecordEntries<'a> {
+    records: std::iter::Peekable<crate::wc::state::WcRecordsIter<'a>>,
+    delta: std::iter::Peekable<std::collections::btree_map::Iter<'a, Vec<u8>, Option<Entry>>>,
+}
+
+impl<'a> MergedRecordEntries<'a> {
+    fn new(records: &'a WcRecords, delta: &'a BTreeMap<Vec<u8>, Option<Entry>>) -> Self {
+        Self {
+            records: records.iter().peekable(),
+            delta: delta.iter().peekable(),
+        }
+    }
+}
+
+impl<'a> Iterator for MergedRecordEntries<'a> {
+    type Item = (&'a [u8], EntryKind, &'a ObjectId);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            while let Some(&(_, rec)) = self.records.peek() {
+                if rec.state.entry_ref().is_some() {
+                    break;
+                }
+                let _ = self.records.next();
+            }
+            let cmp = match (self.records.peek(), self.delta.peek()) {
+                (Some(&(rp, _)), Some(&(dp, _))) => rp.cmp(dp.as_slice()),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => return None,
+            };
+            match cmp {
+                Ordering::Less => {
+                    let (rp, rec) = self.records.next()?;
+                    if let Some((kind, target)) = rec.state.entry_ref() {
+                        return Some((rp, kind, target));
+                    }
+                }
+                Ordering::Equal => {
+                    let _ = self.records.next();
+                    if let Some((dp, Some(entry))) = self.delta.next() {
+                        return Some((dp.as_slice(), entry.kind, &entry.target));
+                    }
+                }
+                Ordering::Greater => {
+                    if let Some((dp, Some(entry))) = self.delta.next() {
+                        return Some((dp.as_slice(), entry.kind, &entry.target));
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl TreeAttrSummary {
     /// Computes [`TreeAttrSummary`] directly from `entries` for a tree with no
     /// empty-directory markers.
     pub fn from_flat_entries(entries: &FlatEntries) -> Result<Self, CliError> {
+        Self::from_sorted_entries(
+            entries
+                .iter()
+                .map(|(path, entry)| (path, entry.kind, &entry.target)),
+        )
+    }
+
+    /// Computes [`TreeAttrSummary`] directly from `records` without
+    /// materializing [`FlatEntries`].
+    pub fn from_wc_records(records: &WcRecords) -> Result<Self, CliError> {
+        Self::from_wc_records_with_delta(records, None)
+    }
+
+    /// Computes [`TreeAttrSummary`] directly from `records` overlaid with an
+    /// optional `entry_delta` (`Some(entry)` upsert, `None` delete) without
+    /// materializing [`FlatEntries`].
+    pub fn from_wc_records_with_delta(
+        records: &WcRecords,
+        entry_delta: Option<&BTreeMap<Vec<u8>, Option<Entry>>>,
+    ) -> Result<Self, CliError> {
+        match entry_delta {
+            Some(delta) if !delta.is_empty() => {
+                Self::from_sorted_entries(MergedRecordEntries::new(records, delta))
+            }
+            _ => Self::from_sorted_entries(
+                records
+                    .iter()
+                    .filter_map(|(path, rec)| rec.state.entry_ref().map(|(k, t)| (path, k, t))),
+            ),
+        }
+    }
+
+    fn from_sorted_entries<'a>(
+        entries: impl IntoIterator<Item = (&'a [u8], EntryKind, &'a ObjectId)>,
+    ) -> Result<Self, CliError> {
         let exceeded = |field| KernelError::from(DecodeError::InvalidValue { field });
-        let mut seen_dirs: HashSet<&[u8]> = HashSet::new();
         let mut total_entries: usize = 0;
         let mut total_path_bytes: usize = 0;
         let mut max_depth: usize = 0;
         let mut attr_files: Vec<(Vec<u8>, ObjectId)> = Vec::new();
+        let mut prev_dir: &[u8] = b"";
 
-        for (path, entry) in entries.iter() {
-            if entry.kind == EntryKind::Directory {
+        for (path, kind, target) in entries {
+            if kind == EntryKind::Directory {
                 return Err(exceeded("working-copy tree summary").into());
             }
-            let mut depth: usize = 0;
-            for (idx, &byte) in path.iter().enumerate() {
-                if byte == b'/' {
+            let dir_prefix = match path.iter().rposition(|&b| b == b'/') {
+                Some(pos) => path.get(..pos).unwrap_or_default(),
+                None => b"",
+            };
+            if dir_prefix != prev_dir && !dir_prefix.is_empty() {
+                let mut prev_parts = if prev_dir.is_empty() {
+                    None
+                } else {
+                    Some(prev_dir.split(|&b| b == b'/'))
+                };
+                let mut diverged = false;
+                let mut depth: usize = 0;
+                let mut prefix_len: usize = 0;
+                for comp in dir_prefix.split(|&b| b == b'/') {
                     depth = depth
                         .checked_add(1)
                         .ok_or_else(|| exceeded("working-copy tree depth limit"))?;
-                    if let Some(dir) = path.get(..idx)
-                        && seen_dirs.insert(dir)
-                    {
-                        total_entries = total_entries
+                    if prefix_len > 0 {
+                        prefix_len = prefix_len
                             .checked_add(1)
-                            .ok_or_else(|| exceeded("working-copy tree entry limit"))?;
-                        total_path_bytes = total_path_bytes
-                            .checked_add(dir.len())
                             .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
+                    }
+                    prefix_len = prefix_len
+                        .checked_add(comp.len())
+                        .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
+                    if !diverged {
+                        let prev_comp = prev_parts.as_mut().and_then(Iterator::next);
+                        if prev_comp == Some(comp) {
+                            continue;
+                        }
+                        diverged = true;
+                    }
+                    total_entries = total_entries
+                        .checked_add(1)
+                        .ok_or_else(|| exceeded("working-copy tree entry limit"))?;
+                    total_path_bytes = total_path_bytes
+                        .checked_add(prefix_len)
+                        .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
+                    if depth > max_depth {
+                        max_depth = depth;
                     }
                 }
             }
-            if depth > max_depth {
-                max_depth = depth;
-            }
+            prev_dir = dir_prefix;
+
             total_entries = total_entries
                 .checked_add(1)
                 .ok_or_else(|| exceeded("working-copy tree entry limit"))?;
@@ -301,11 +487,11 @@ impl TreeAttrSummary {
                 .checked_add(path.len())
                 .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
 
-            if matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
+            if matches!(kind, EntryKind::File | EntryKind::Executable) {
                 if path == b".gitattributes" {
-                    attr_files.push((Vec::new(), entry.target.clone()));
+                    attr_files.push((Vec::new(), target.clone()));
                 } else if let Some(dir) = path.strip_suffix(b"/.gitattributes") {
-                    attr_files.push((dir.to_vec(), entry.target.clone()));
+                    attr_files.push((dir.to_vec(), target.clone()));
                 }
             }
         }
@@ -341,8 +527,13 @@ pub struct SnapshotTreeState {
     pub view: View,
     /// Decoded working-copy [`Change`] (`view.working_copy`).
     pub working_copy: Change,
-    /// Flattened working-copy entries under [`super::tree::EmptyDirs::Keep`].
-    pub entries: FlatEntries,
+    /// Flattened working-copy entries under [`super::tree::EmptyDirs::Keep`],
+    /// retained only when requested (for example by `ord status`).
+    pub entries: Option<FlatEntries>,
+    /// Whether [`Self::entries`] is guaranteed to contain no
+    /// `EntryKind::Directory` entries (materialized from the directory-free
+    /// [`crate::wc::state::WcState`] fast path).
+    pub entries_directory_free: bool,
     /// Bounded decoded [`Tree`] cache populated during the snapshot scan.
     pub cached_trees: CachedTrees,
     /// Precomputed root tree stats and `.gitattributes` entries derived from
@@ -521,3 +712,7 @@ mod tests {
         assert!(TreeAttrSummary::from_flat_entries(&flat).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "tree_snapshot_tests.rs"]
+mod record_tests;
