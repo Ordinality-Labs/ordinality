@@ -17,6 +17,41 @@ use crate::record::action::decode_key_id;
 /// [`OpCheckpointState`] v1 payload.
 const OP_CHECKPOINT_MAGIC: &[u8] = b"ord/op-checkpoint/v1\0";
 
+/// Required byte length of an agent `Run_ID` in [`CheckpointAgentRun::run_id`].
+const AGENT_RUN_ID_LEN: usize = 16;
+
+fn validate_signer_heads(
+    signer_heads: &[(KeyId, Vec<u8>)],
+    expected_digest_len: usize,
+) -> Result<(), DecodeError> {
+    let mut prev_key: Option<&[u8; KeyId::LEN]> = None;
+    for (key_id, head) in signer_heads {
+        if prev_key.is_some_and(|prev| key_id.as_bytes() <= prev) {
+            return Err(DecodeError::InvalidValue {
+                field: "checkpoint signer heads",
+            });
+        }
+        if head.len() != expected_digest_len {
+            return Err(DecodeError::InvalidValue {
+                field: "checkpoint signer head",
+            });
+        }
+        prev_key = Some(key_id.as_bytes());
+    }
+    Ok(())
+}
+
+fn validate_open_agent_runs(open_agent_runs: &[CheckpointAgentRun]) -> Result<(), DecodeError> {
+    for run in open_agent_runs {
+        if run.run_id.len() != AGENT_RUN_ID_LEN {
+            return Err(DecodeError::InvalidValue {
+                field: "checkpoint agent run id",
+            });
+        }
+    }
+    Ok(())
+}
+
 /// An active stash entry preserved across a forced checkpoint boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckpointStash {
@@ -75,6 +110,8 @@ pub struct OpCheckpointState {
 impl OpCheckpointState {
     /// Encodes this checkpoint state into a canonical [`Blob`] object.
     pub fn to_blob(&self) -> Result<Blob, KernelError> {
+        validate_signer_heads(&self.signer_heads, self.boundary_op_id.alg().len())?;
+        validate_open_agent_runs(&self.open_agent_runs)?;
         let mut e = Encoder::new(DomainTag::BLOB);
         e.u64(self.pruned_count);
         self.boundary_op_id.encode_into(&mut e);
@@ -135,12 +172,15 @@ impl OpCheckpointState {
         let mut d = Decoder::new(&framed, DomainTag::BLOB)?;
         let pruned_count = d.u64()?;
         let boundary_op_id = ObjectId::decode_from(&mut d)?;
-        let signer_item_min = KeyId::LEN.saturating_add(8);
+        let signer_item_min = Decoder::MIN_BYTES_LEN
+            .saturating_add(KeyId::LEN)
+            .saturating_add(Decoder::MIN_BYTES_LEN);
         let signer_heads = d.list(signer_item_min, |d| {
             let key_id = decode_key_id(d, "checkpoint signer key id")?;
             let head = d.bytes()?.to_vec();
             Ok((key_id, head))
         })?;
+        validate_signer_heads(&signer_heads, boundary_op_id.alg().len())?;
         let has_sync = d.u64()?;
         let git_sync_point = match has_sync {
             0 => None,
@@ -152,7 +192,7 @@ impl OpCheckpointState {
             }
         };
         let git_commit_records = d.list(ObjectId::MIN_ENCODED_LEN, ObjectId::decode_from)?;
-        let run_min = 4usize.saturating_add(ObjectId::MIN_ENCODED_LEN);
+        let run_min = Decoder::MIN_BYTES_LEN.saturating_add(ObjectId::MIN_ENCODED_LEN);
         let open_agent_runs = d.list(run_min, |d| {
             let run_id = d.bytes()?.to_vec();
             let start_op_id = ObjectId::decode_from(d)?;
@@ -161,6 +201,7 @@ impl OpCheckpointState {
                 start_op_id,
             })
         })?;
+        validate_open_agent_runs(&open_agent_runs)?;
         let stash_min = ObjectId::MIN_ENCODED_LEN.saturating_mul(3);
         let active_stashes = d.list(stash_min, |d| {
             let push_op_id = ObjectId::decode_from(d)?;
