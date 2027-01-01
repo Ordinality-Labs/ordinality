@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use super::InvalidPathReason;
+use super::{EntityKind, InvalidPathReason};
 
 impl std::fmt::Display for InvalidPathReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -62,6 +62,15 @@ pub(super) fn format_locked(
             holder_parts.join(", ")
         )
     }
+}
+
+pub(super) fn format_entity_not_found(kind: EntityKind, name: &str) -> String {
+    let label = match kind {
+        EntityKind::Branch | EntityKind::SwitchBranch => "branch",
+        EntityKind::Tag => "tag",
+        EntityKind::Workspace => "workspace",
+    };
+    format!("{label} '{name}' does not exist")
 }
 
 pub(super) fn format_not_conflicted(path: &str, conflicted: &[String]) -> String {
@@ -136,6 +145,12 @@ impl super::CliError {
             Self::Apply(_) => "apply_error",
             Self::Editor(_) => "editor_error",
             Self::InteractiveRequired { .. } => "interactive_required",
+            Self::EntityNotFound { kind, .. } => match kind {
+                EntityKind::Branch => "branch_error",
+                EntityKind::SwitchBranch => "switch_error",
+                EntityKind::Tag => "tag_error",
+                EntityKind::Workspace => "workspace_error",
+            },
             Self::Tag(_) => "tag_error",
             Self::Workspace(_) => "workspace_error",
             Self::StaleWorkspace { .. } => "stale_workspace",

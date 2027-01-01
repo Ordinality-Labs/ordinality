@@ -77,7 +77,7 @@ pub mod test_tmp;
 #[doc(hidden)]
 pub use ops_rebase::syncfs_hook as oplog_syncfs_hook;
 
-pub use error::{CliDiagnostic, CliError};
+pub use error::{CliDiagnostic, CliError, EntityKind};
 
 /// Creates a Unix FIFO at `path` with the given `mkfifo -m` mode for test
 /// fixtures.

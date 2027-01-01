@@ -74,9 +74,12 @@ pub(super) fn root(args: &WorkspaceRootArgs, ctx: &RunContext) -> Result<(), Cli
             ))?;
             let view = load_view(&repo, view_id)?;
             if view.workspace(name.as_bytes()).is_none() {
-                return Err(CliError::Workspace(format!(
-                    "workspace '{name}' does not exist"
-                )));
+                return Err(CliError::entity_not_found(
+                    crate::error::EntityKind::Workspace,
+                    name.as_bytes(),
+                    std::iter::once(Repo::DEFAULT_WORKSPACE_NAME.as_bytes())
+                        .chain(view.workspaces().iter().map(|(k, _)| k.as_slice())),
+                ));
             }
             let path = if name == repo.workspace_name() {
                 repo.root().to_path_buf()
@@ -133,10 +136,11 @@ pub(super) fn rename(args: &WorkspaceRenameArgs, ctx: &RunContext) -> Result<(),
         ))?;
     let view = load_view(&repo, &view_id)?;
     let Some(existing_rev) = view.workspace(args.old_name.as_bytes()).cloned() else {
-        return Err(CliError::Workspace(format!(
-            "workspace '{}' does not exist",
-            args.old_name
-        )));
+        return Err(CliError::entity_not_found(
+            crate::error::EntityKind::Workspace,
+            args.old_name.as_bytes(),
+            view.workspaces().iter().map(|(k, _)| k.as_slice()),
+        ));
     };
     if view.workspace(args.new_name.as_bytes()).is_some() {
         return Err(CliError::Workspace(format!(

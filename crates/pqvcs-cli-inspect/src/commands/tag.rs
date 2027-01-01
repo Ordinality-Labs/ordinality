@@ -173,10 +173,11 @@ fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let name_bytes = args.name.as_bytes();
     let Some(previous) = view.tag(name_bytes).cloned() else {
-        return Err(CliError::Tag(format!(
-            "tag '{}' does not exist",
-            escape(name_bytes)
-        )));
+        return Err(CliError::entity_not_found(
+            crate::error::EntityKind::Tag,
+            name_bytes,
+            view.tags().iter().map(|(k, _)| k.as_slice()),
+        ));
     };
 
     let mut tags = view.tags().to_vec();
@@ -238,10 +239,11 @@ fn delete_dry_run(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError
 
     let name_bytes = args.name.as_bytes();
     let Some(previous) = view.tag(name_bytes).cloned() else {
-        return Err(CliError::Tag(format!(
-            "tag '{}' does not exist",
-            escape(name_bytes)
-        )));
+        return Err(CliError::entity_not_found(
+            crate::error::EntityKind::Tag,
+            name_bytes,
+            view.tags().iter().map(|(k, _)| k.as_slice()),
+        ));
     };
 
     if ctx.is_json() {
