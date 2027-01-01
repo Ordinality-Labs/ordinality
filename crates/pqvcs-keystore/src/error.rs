@@ -3,6 +3,8 @@
 //! No variant holds key material, and no message echoes a key file's content
 //! (Requirement 7.9). Messages name the entry or the path concerned.
 
+use std::error::Error;
+use std::fmt;
 use std::path::PathBuf;
 
 use pqvcs_kernel::KernelError;
@@ -28,14 +30,12 @@ pub const NO_ATOMIC_CREATE: &str = "can't be created safely: this volume has no 
                                     on another volume";
 
 /// Why a key store operation failed.
-#[derive(thiserror::Error, Debug)]
+#[derive(Debug)]
 pub enum KeyStoreError {
     /// No `ORD_KEY_DIR` (or legacy `PQVCS_KEY_DIR`), and no `LOCALAPPDATA` on
     /// Windows or `XDG_DATA_HOME`/`HOME` elsewhere.
-    #[error("no place for device keys was found; set {DEVICE_KEY_DIR_VAR} to a directory")]
     NoLocation,
     /// A stored entry exists but can't be read.
-    #[error("key entry {entry} can't be read: {source}")]
     Unreadable {
         /// The entry's name.
         entry: String,
@@ -44,19 +44,16 @@ pub enum KeyStoreError {
     },
     /// A stored entry doesn't parse, is too long, or its Key_ID doesn't match
     /// its private key. Never echoes the content.
-    #[error("key entry {entry}: {DAMAGED}")]
     Damaged {
         /// The entry's name.
         entry: String,
     },
     /// A key file or its directory grants group or others access (Unix).
-    #[error("{}: {PERMISSIONS}", path.display())]
     Permissions {
         /// The file or directory concerned.
         path: PathBuf,
     },
     /// A key file or its directory is owned by another user (Unix).
-    #[error("{}: {WRONG_OWNER}", path.display())]
     WrongOwner {
         /// The file or directory concerned.
         path: PathBuf,
@@ -64,10 +61,8 @@ pub enum KeyStoreError {
     /// A kernel operation failed: key generation, or
     /// [`KernelError::ContextUnavailable`] for an RFC-bound key in an
     /// Interim_Build.
-    #[error("{0}")]
-    Kernel(#[from] KernelError),
+    Kernel(KernelError),
     /// An I/O error on a named path.
-    #[error("{}: {source}", path.display())]
     Io {
         /// The path concerned.
         path: PathBuf,
@@ -77,7 +72,6 @@ pub enum KeyStoreError {
     /// A new entry can't be put in place without risking an existing key:
     /// hard links failed and no rename that refuses to replace is available
     /// (issue #30). Nothing was changed.
-    #[error("key entry {entry} in {}: {NO_ATOMIC_CREATE} ({source})", dir.display())]
     NoAtomicCreate {
         /// The entry's name.
         entry: String,
@@ -90,10 +84,6 @@ pub enum KeyStoreError {
     /// that publication was attempted, but a required directory flush failed.
     /// The key file may be present; a retry must load it rather than generate
     /// a replacement. Nothing reports durable creation here.
-    #[error(
-        "key entry {entry} in {} was published, but its directory could not be synchronized; durability is uncertain ({source})",
-        dir.display()
-    )]
     PublicationUncertain {
         /// The entry's name.
         entry: String,
@@ -104,11 +94,59 @@ pub enum KeyStoreError {
     },
     /// A pluggable signer backend (OS keychain, PKCS#11 HSM, or cloud KMS)
     /// failed to parse a URI, locate a key handle, or sign a payload.
-    #[error("{backend} signer backend: {reason}")]
     Backend {
         /// The backend kind name (e.g. `os-keychain`, `pkcs11`, `cloud-kms`).
         backend: &'static str,
         /// Safe error description (never includes secret key material).
         reason: String,
     },
+}
+
+impl fmt::Display for KeyStoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoLocation => write!(
+                f,
+                "no place for device keys was found; set {DEVICE_KEY_DIR_VAR} to a directory"
+            ),
+            Self::Unreadable { entry, source } => {
+                write!(f, "key entry {entry} can't be read: {source}")
+            }
+            Self::Damaged { entry } => write!(f, "key entry {entry}: {DAMAGED}"),
+            Self::Permissions { path } => write!(f, "{}: {PERMISSIONS}", path.display()),
+            Self::WrongOwner { path } => write!(f, "{}: {WRONG_OWNER}", path.display()),
+            Self::Kernel(err) => write!(f, "{err}"),
+            Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
+            Self::NoAtomicCreate { entry, dir, source } => write!(
+                f,
+                "key entry {entry} in {}: {NO_ATOMIC_CREATE} ({source})",
+                dir.display()
+            ),
+            Self::PublicationUncertain { entry, dir, source } => write!(
+                f,
+                "key entry {entry} in {} was published, but its directory could not be synchronized; durability is uncertain ({source})",
+                dir.display()
+            ),
+            Self::Backend { backend, reason } => write!(f, "{backend} signer backend: {reason}"),
+        }
+    }
+}
+
+impl Error for KeyStoreError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Kernel(err) => Some(err),
+            Self::Unreadable { source, .. }
+            | Self::Io { source, .. }
+            | Self::NoAtomicCreate { source, .. }
+            | Self::PublicationUncertain { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
+
+impl From<KernelError> for KeyStoreError {
+    fn from(err: KernelError) -> Self {
+        Self::Kernel(err)
+    }
 }
