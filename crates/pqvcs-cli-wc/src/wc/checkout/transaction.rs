@@ -11,11 +11,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 #[cfg(target_os = "linux")]
-use std::{
-    fs::{self, File},
-    io::Write,
-    path::PathBuf,
-};
+use std::{fs, path::PathBuf};
 
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::head::{self, HeadTransition, StagedHead};
@@ -35,12 +31,12 @@ use super::fault::{self, Point};
 use super::is_real_dir;
 use super::plan::{plan_and_diff_trees, Plan};
 use super::staging::PreparedWrite;
+#[cfg(target_os = "linux")]
+use super::Staged;
 use super::{
     ancestors, depth, random_hex, run_with_coalesced, write_marker, CheckoutReport, Marker,
     MarkerDirty, Mode,
 };
-#[cfg(target_os = "linux")]
-use super::{format_marker, marker_path, Staged};
 use crate::wc::state::{Entry, PathState, WcState};
 use crate::wc::tree::{CachedBlobs, CachedTrees, TreeCache};
 
@@ -50,6 +46,8 @@ mod hooks;
 mod hooks_tests;
 #[cfg(target_os = "linux")]
 mod prestage;
+#[cfg(target_os = "linux")]
+mod staged_marker;
 #[cfg(any(unix, test))]
 pub(super) use self::finalize::note_resume_dirty_dirs;
 pub(super) use self::finalize::{finalize_coalesced, write_entries_with_prestaged};
@@ -63,6 +61,8 @@ use self::hooks::NoopCheckoutTxHooks;
 pub use self::hooks::{CheckoutTxHooks, ExtraPendingOp};
 #[cfg(target_os = "linux")]
 use self::prestage::pre_stage_writes_linux;
+#[cfg(target_os = "linux")]
+use self::staged_marker::StagedMarker;
 
 /// Parameters for executing a coalesced checkout transaction.
 #[derive(Debug)]
@@ -132,6 +132,10 @@ pub(super) struct CoalescedRun<'h> {
     /// Optional transaction-scoped decoded blobs from [`compute_upfront_plan`]
     /// to reattach to `ctx.cache` for Step 4 staging.
     pub(super) cached_blobs: Option<CachedBlobs>,
+    /// Pre-warmed [`dir_cache::DirFdCache`] handed off from Linux Barrier 2
+    /// pre-staging into [`super::Ctx`] so Steps 3 and 4 reuse opened parent FDs.
+    #[cfg(target_os = "linux")]
+    pub(super) dir_cache: Option<dir_cache::DirFdCache>,
     /// Lifecycle hooks invoked before Barrier 3 `syncfs(2)`.
     #[cfg(target_os = "linux")]
     pub(super) hooks: &'h mut dyn CheckoutTxHooks,
@@ -149,6 +153,11 @@ pub(super) struct PreStagedWrites {
 impl PreStagedWrites {
     pub(super) fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
     }
 
     pub(super) fn remove(&mut self, path: &[u8]) -> Option<PreparedWrite> {
@@ -186,71 +195,6 @@ impl Drop for PreStagedWrites {
     fn drop(&mut self) {
         for (_, mut prepared) in self.entries.drain() {
             prepared.cleanup();
-        }
-    }
-}
-
-/// RAII guard for a staged `.ord/checkout-pending` temporary file.
-#[cfg(target_os = "linux")]
-pub(super) struct StagedMarker {
-    temp: PathBuf,
-    target: PathBuf,
-    published: bool,
-}
-
-#[cfg(target_os = "linux")]
-impl StagedMarker {
-    fn stage(repo: &Repo, marker: &Marker) -> Result<Self, CliError> {
-        let text = format_marker(marker);
-        let dir = repo.workspace_dir();
-        let target = marker_path(repo);
-        let (temp, mut f) = pqvcs_cli_core::temp_name::create_prefixed_temp_file(
-            dir,
-            pqvcs_cli_core::temp_name::CHECKOUT_PENDING_TEMP_PREFIX,
-        )
-        .map_err(|(path, e)| CliError::io(path, e))?;
-        if let Err(e) = f.write_all(text.as_bytes()) {
-            drop(f);
-            let _ = fs::remove_file(&temp);
-            return Err(CliError::io(temp.as_path(), e));
-        }
-        drop(f);
-        Ok(Self {
-            temp,
-            target,
-            published: false,
-        })
-    }
-
-    pub(super) fn publish_nosync(&mut self) -> Result<(), CliError> {
-        if let Err(e) = pqvcs_kernel::atomic_rename::rename_with_retry(&self.temp, &self.target) {
-            let _ = fs::remove_file(&self.temp);
-            self.published = true;
-            return Err(CliError::io(self.target.as_path(), e));
-        }
-        self.published = true;
-        Ok(())
-    }
-
-    pub(super) fn sync_and_publish(mut self, repo: &Repo) -> Result<(), CliError> {
-        let file = File::open(&self.temp).map_err(|e| CliError::io(self.temp.as_path(), e))?;
-        let sync_res = file.sync_all();
-        drop(file);
-        if let Err(e) = sync_res {
-            let _ = fs::remove_file(&self.temp);
-            self.published = true;
-            return Err(CliError::io(self.temp.as_path(), e));
-        }
-        self.publish_nosync()?;
-        flush_dir(repo.workspace_dir())
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl Drop for StagedMarker {
-    fn drop(&mut self) {
-        if !self.published {
-            let _ = fs::remove_file(&self.temp);
         }
     }
 }
@@ -553,6 +497,8 @@ pub fn execute_transaction_with_hooks(
     // working-copy temp files before the coalesced oplog `syncfs(2)` barrier.
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut pre_staged = PreStagedWrites::default();
+    #[cfg(target_os = "linux")]
+    let mut pre_staged_dir_cache: Option<dir_cache::DirFdCache> = None;
     let mut staged_head: Option<StagedHead> = None;
     let head_transition = tx.head_transition;
     #[cfg(target_os = "linux")]
@@ -576,20 +522,24 @@ pub fn execute_transaction_with_hooks(
         if syncfs_enabled
             && let Some(dev) = repo_dev
             && let Some(ref upfront) = upfront
-            && pre_stage_writes_linux(
+        {
+            match pre_stage_writes_linux(
                 repo,
                 upfront,
                 cached_blobs.as_ref(),
                 &nonce,
                 dev,
                 &mut pre_staged,
-            )
-            .is_err()
-        {
-            // Pre-staging is a best-effort latency optimization; defer any
-            // blob/filesystem error to checkout after the oplog is recorded
-            // so callers see `CliError::RecordedThenFailed` as expected.
-            pre_staged = PreStagedWrites::default();
+            ) {
+                Ok(dir_cache) => pre_staged_dir_cache = dir_cache,
+                Err(_) => {
+                    // Pre-staging is a best-effort latency optimization; defer any
+                    // blob/filesystem error to checkout after the oplog is recorded
+                    // so callers see `CliError::RecordedThenFailed` as expected.
+                    pre_staged = PreStagedWrites::default();
+                    pre_staged_dir_cache = None;
+                }
+            }
         }
         Ok(())
     };
@@ -640,6 +590,8 @@ pub fn execute_transaction_with_hooks(
         coalesce_final_syncfs_dev,
         precomputed_plan: upfront.map(|plan| plan.precomputed),
         cached_blobs,
+        #[cfg(target_os = "linux")]
+        dir_cache: pre_staged_dir_cache,
         #[cfg(target_os = "linux")]
         hooks,
         #[cfg(not(target_os = "linux"))]
