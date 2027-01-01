@@ -30,6 +30,20 @@ import shutil
 import subprocess
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent
+REPO_ROOT = PROTOTYPE_DIR.parent.parent
+COMMAND_NAME_RS = REPO_ROOT / "crates" / "pqvcs-cli" / "src" / "cli" / "command_name.rs"
+_COMMAND_NAME_ARM_RE = re.compile(r'=>\s*\{?\s*"([a-z0-9][a-z0-9 -]*)"')
+_STATIC_CLI_ENVELOPE_CALL_RE = re.compile(
+    r"\bcli(?:Error)?Envelope\s*\(\s*(['\"])([^'\"]+)\1\s*(?:,|\))"
+)
+
+
+def extract_canonical_command_names(command_name_rs: Path = COMMAND_NAME_RS) -> frozenset[str]:
+    """Extract canonical `ord` command names from `crates/pqvcs-cli/src/cli/command_name.rs`."""
+    if not command_name_rs.exists():
+        return frozenset()
+    text = command_name_rs.read_text(encoding="utf-8")
+    return frozenset(_COMMAND_NAME_ARM_RE.findall(text))
 
 _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ...] = (
     (
@@ -94,6 +108,11 @@ _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ..
         re.compile(r"\bmax_envelope_bytes\b"),
         frozenset(),
     ),
+    (
+        "merge_refused_in_success_envelope",
+        re.compile(r"\bemitPr\s*\([^;]{0,300}\bmerge_refused\b", re.DOTALL),
+        frozenset(),
+    ),
 )
 
 _NODE_CONTRACT_SCRIPT = r"""
@@ -123,10 +142,28 @@ function parseEnv(raw, expectedCmd, expectOk = true) {
   return obj;
 }
 
+// 0. Canonical command tag allowlist must match Rust command_name.rs
+const expectedCanonical = process.argv[2] ? JSON.parse(process.argv[2]) : [];
+if (expectedCanonical.length > 0) {
+  assert(Array.isArray(env.CANONICAL_COMMANDS), 'cli-envelope.js must export CANONICAL_COMMANDS array');
+  assert(typeof env.isCanonicalCommand === 'function', 'cli-envelope.js must export isCanonicalCommand()');
+  if (Array.isArray(env.CANONICAL_COMMANDS)) {
+    const jsSet = new Set(env.CANONICAL_COMMANDS);
+    const rustSet = new Set(expectedCanonical);
+    const missingFromJs = expectedCanonical.filter((c) => !jsSet.has(c));
+    const extraInJs = env.CANONICAL_COMMANDS.filter((c) => !rustSet.has(c));
+    assert(missingFromJs.length === 0, `CANONICAL_COMMANDS missing Rust command(s): ${missingFromJs.join(', ')}`);
+    assert(extraInJs.length === 0, `CANONICAL_COMMANDS has extra non-Rust command(s): ${extraInJs.join(', ')}`);
+    assert(env.isCanonicalCommand('split') === true && env.isCanonicalCommand('split -p') === true && env.isCanonicalCommand('split --patch') === true, 'isCanonicalCommand must accept split and split -p/--patch');
+    assert(env.isCanonicalCommand('file annotate') === true && env.isCanonicalCommand('blame') === false, 'isCanonicalCommand must accept file annotate and reject blame');
+  }
+}
+
 // 1. Unsupported --json commands must return json_unsupported error envelope
-for (const cmd of ['key trust', 'key untrust', 'key revoke', 'proof protect', 'split -p', 'hosted enroll', 'hosted unenroll', 'hosted disable-sync', 'hosted enable-sync', 'file show', 'completions']) {
+for (const cmd of ['key trust', 'key untrust', 'key revoke', 'proof protect', 'split -p', 'split --patch', 'hosted enroll', 'hosted unenroll', 'hosted disable-sync', 'hosted enable-sync', 'file show', 'completions']) {
   assert(env.supportsJson(cmd) === false, `supportsJson(${cmd}) must be false`);
-  const errObj = parseEnv(env.cliEnvelope(cmd, { dummy: 1 }), cmd, false);
+  const expectedTag = cmd === 'split -p' || cmd === 'split --patch' ? 'split' : cmd;
+  const errObj = parseEnv(env.cliEnvelope(cmd, { dummy: 1 }), expectedTag, false);
   if (errObj) {
     assert(errObj.error.kind === 'json_unsupported', `${cmd}: expected error.kind=json_unsupported, got ${errObj.error.kind}`);
   }
@@ -222,6 +259,11 @@ if (rp) {
   assert(rp.data.overlay_cap_bytes === 64 * 1024 * 1024, 'rehearse pairs overlay_cap_bytes must be bytes');
   assert(!('overlay_cap_mib' in rp.data), 'rehearse pairs must not emit overlay_cap_mib');
   assert(rp.data.totals && rp.data.totals.clean_disjoint === 1 && rp.data.totals.pairs === 1, 'rehearse pairs missing totals');
+}
+
+const rinv = parseEnv(env.buildRehearseInventory({ candidates: [{ source: 'github-pr', name: '#1 feat', head: 'feat', base: 'main', state: 'available', reason: null, next_step: null }] }), 'rehearse inventory');
+if (rinv) {
+  assert(rinv.data.schema === 'pqvcs/rehearsal-inventory/v1' && rinv.data.total === 1 && Array.isArray(rinv.data.candidates), 'rehearse inventory schema/total/candidates mismatch');
 }
 
 const rpl = parseEnv(env.buildRehearsePlan({ overlay_cap_bytes: 67108864, candidates: [], pairs: [] }), 'rehearse plan');
@@ -480,10 +522,21 @@ def _find_unwrapped_var_json_stringify(text: str) -> list[tuple[int, str]]:
     return findings
 
 
-def audit_json_envelopes(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, object]:
+def audit_json_envelopes(
+    prototype_dir: Path = PROTOTYPE_DIR,
+    command_name_rs: Path = COMMAND_NAME_RS,
+) -> dict[str, object]:
     """Audit prototype JS/HTML files and `cli-envelope.js` against `ordinality.cli.v1`."""
     errors: list[dict[str, object]] = []
     checked_files = 0
+    canonical_commands = extract_canonical_command_names(command_name_rs)
+    if not canonical_commands:
+        errors.append({
+            "file": str(command_name_rs),
+            "line": 1,
+            "rule": "missing_canonical_command_names",
+            "error": f"could not extract canonical command names from {command_name_rs}",
+        })
 
     envelope_js = prototype_dir / "cli-envelope.js"
     if not envelope_js.exists():
@@ -521,6 +574,17 @@ def audit_json_envelopes(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, objec
                     "rule": rule_name,
                     "error": f"JSON envelope/schema drift ({rule_name}): {match.group(0)[:80]}",
                 })
+        if canonical_commands:
+            for match in _STATIC_CLI_ENVELOPE_CALL_RE.finditer(text):
+                cmd_tag = match.group(2).strip()
+                if cmd_tag not in canonical_commands:
+                    line_no = text.count("\n", 0, match.start()) + 1
+                    errors.append({
+                        "file": rel,
+                        "line": line_no,
+                        "rule": "unlisted_cli_envelope_command",
+                        "error": f"Unlisted CLI envelope command tag '{cmd_tag}' (not in command_name.rs): {match.group(0)[:80]}",
+                    })
         if rel != "cli-envelope.js":
             for line_no, snippet in _find_unwrapped_var_json_stringify(text):
                 errors.append({
@@ -534,7 +598,13 @@ def audit_json_envelopes(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, objec
     if envelope_js.exists() and shutil.which("node"):
         node_checked = True
         proc = subprocess.run(
-            ["node", "-e", _NODE_CONTRACT_SCRIPT, str(envelope_js)],
+            [
+                "node",
+                "-e",
+                _NODE_CONTRACT_SCRIPT,
+                str(envelope_js),
+                json.dumps(sorted(canonical_commands)),
+            ],
             capture_output=True,
             text=True,
             check=False,

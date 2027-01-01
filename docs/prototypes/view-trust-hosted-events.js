@@ -77,7 +77,7 @@
         var lines = state.data.keyTrustBlame.blameFiles[state.selectedBlameFile] || [];
         appendCliLog(
           '$ ord blame ' + state.selectedBlameFile + ' --json',
-          cliEnvelope('blame', { path: state.selectedBlameFile, lines: lines })
+          cliEnvelope('file annotate', { path: state.selectedBlameFile, lines: lines })
         );
         announceStatus(
           'Loaded blame for ' +
