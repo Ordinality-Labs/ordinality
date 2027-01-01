@@ -375,19 +375,46 @@ function Invoke-AdapterLibTests([switch]$NoExit, [string[]]$Packages = @("pqvcs-
     }
 }
 
+function Get-M7ProbeTimingPath([string]$junitPath) {
+    if ([string]::IsNullOrWhiteSpace($junitPath)) { return "" }
+    if ($junitPath -match '(?i)-junit\.xml$') { return ($junitPath -replace '(?i)-junit\.xml$', '-m7-probe-timing.json') }
+    if ($junitPath -match '(?i)\.xml$') { return ($junitPath -replace '(?i)\.xml$', '-m7-probe-timing.json') }
+    return "$junitPath.m7-probe-timing.json"
+}
+
 function Invoke-M7OfflinePreflightProbe {
+    param(
+        [string]$TimingOutputPath = ""
+    )
     if ($env:CI -and -not $CiBuild -and -not $CiStatic -and -not $CiDoctests -and -not $CiPrCore -and $CiLane -eq "" -and -not $hadM7OfflineProbeReceipt) {
         if ($env:ORD_M6_OFFLINE_RUNNER -eq $offlineRunnerPrefix -or $env:ORD_M5_OFFLINE_RUNNER -eq $offlineRunnerPrefix) {
             $probeReceiptBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
             $offlineProbeReceiptPath = Join-Path $probeReceiptBase ("ord-m7-probe-receipt-{0}.json" -f [Guid]::NewGuid().ToString("N"))
             $script:offlineProbeReceiptPath = $offlineProbeReceiptPath
             $env:ORD_M7_OFFLINE_PROBE_NONCE = [Guid]::NewGuid().ToString("N")
+            $probeTimer = [System.Diagnostics.Stopwatch]::StartNew()
             Step "M7 offline isolation preflight probe" { & $offlinePython $offlineRunnerPath probe --receipt-out $offlineProbeReceiptPath }
+            $probeTimer.Stop()
             if (-not (Test-Path -LiteralPath $offlineProbeReceiptPath -PathType Leaf)) {
                 Write-Host "FAILED: M7 offline isolation preflight probe (missing probe receipt)" -ForegroundColor Red
                 exit 2
             }
             $env:ORD_M7_OFFLINE_PROBE_RECEIPT = $offlineProbeReceiptPath
+            $elapsedSecs = [Math]::Round($probeTimer.Elapsed.TotalSeconds, 3)
+            if (-not [string]::IsNullOrWhiteSpace($TimingOutputPath)) {
+                $timingParent = Split-Path -Parent $TimingOutputPath
+                if ($timingParent -and -not (Test-Path -LiteralPath $timingParent)) {
+                    New-Item -ItemType Directory -Force -Path $timingParent | Out-Null
+                }
+                $timingPayload = [ordered]@{
+                    schema_version = 1
+                    m7_probe_elapsed_secs = $elapsedSecs
+                }
+                if ($CiShard -gt 0) {
+                    $timingPayload["shard"] = $CiShard
+                }
+                [IO.File]::WriteAllText($TimingOutputPath, (($timingPayload | ConvertTo-Json -Compress) + "`n"), [Text.UTF8Encoding]::new($false))
+            }
         }
     }
 }
