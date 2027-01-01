@@ -198,7 +198,7 @@ class PrototypeJsonEnvelopeAuditTest(unittest.TestCase):
         unsupported = parse_rust_unsupported_json_commands(RUST_CLI_METADATA_RS)
         self.assertEqual(
             unsupported,
-            ["agent", "completions", "git lfs", "git submodule", "split --patch", "split -p"],
+            ["completions", "git lfs", "git submodule", "split --patch", "split -p"],
         )
 
     def test_flags_synthetic_rust_metadata_added_unsupported_arm(self) -> None:

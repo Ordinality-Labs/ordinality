@@ -148,6 +148,7 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/python_imports" "$python" scripts/check-python-imports.py --receipt-path "$static_python_imports_receipt"
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py --receipt-path "$static_wildcard_receipt"
         bg_pool_launch "$worker_b_jobs" "$static_tmp/prototype_css_audit_tests" "$python" -m unittest docs/prototypes/test_prototype_css_audit.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/prototype_json_envelope_audit_tests" "$python" -m unittest docs/prototypes/test_prototype_json_envelope_audit.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/prototype_audit" "$python" docs/prototypes/prototype_audit.py --json
         bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_contract_audit" "$python" scripts/cli_contract_audit.py
         if [[ "$ci_static_scope_linux_rust" != "false" ]]; then
@@ -259,6 +260,7 @@ if [[ -n "$ci_static" ]]; then
     flush_bg_step "prototype suite audit" "$static_tmp/prototype_audit" || bg_rc=$?
     flush_bg_step "prototype audit unit tests" "$static_tmp/prototype_audit_tests" || bg_rc=$?
     flush_bg_step "prototype CSS audit unit tests" "$static_tmp/prototype_css_audit_tests" || bg_rc=$?
+    flush_bg_step "prototype JSON envelope audit unit tests" "$static_tmp/prototype_json_envelope_audit_tests" || bg_rc=$?
     flush_bg_step "experiment-2 harness self-test" "$static_tmp/experiment2" || bg_rc=$?
     if [[ "$onramp_launched" -eq 1 ]]; then
         flush_bg_step "signing action tests (default profile)" "$static_tmp/onramp_default" || bg_rc=$?
