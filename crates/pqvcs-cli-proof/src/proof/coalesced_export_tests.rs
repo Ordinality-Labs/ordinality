@@ -232,6 +232,8 @@ fn warm_proof_create_and_agent_save_skip_read_uncached_and_keep_refusal_memory_o
     proof_create::create(
         &ProofCreateArgs {
             message: Some("warm proof".to_owned()),
+            revision: None,
+            run: None,
             warrant: None,
             output: Some(proof_out.clone()),
         },
@@ -398,6 +400,8 @@ fn warm_proof_create_and_agent_save_skip_read_uncached_and_keep_refusal_memory_o
     let refused = proof_create::create(
         &ProofCreateArgs {
             message: Some("should refuse".to_owned()),
+            revision: None,
+            run: None,
             warrant: Some(bad_warrant_path),
             output: Some(home.join("refused.ocp")),
         },
