@@ -7,12 +7,10 @@ use std::io::{self, BufRead};
 use std::path::PathBuf;
 
 use pqvcs_cli_core::keys::{device_signer_verified, ensure_key_store_outside_repo};
-use pqvcs_cli_engine::commands::diff_core::{
-    diff_path_entries, is_regular_file, render_stat_entries_styled,
-};
+use pqvcs_cli_engine::blast_radius::{measure_tree_diff_blast_radius, BlastRadiusMeasurement};
+use pqvcs_cli_engine::commands::diff_core::{diff_path_entries, render_stat_entries_styled};
 use pqvcs_cli_engine::commands::file_diff::DEFAULT_CONTEXT_LINES;
 use pqvcs_cli_engine::commands::restore_paths::apply_restore_paths;
-use pqvcs_kernel::chunk::open_file;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::ActionType;
@@ -29,37 +27,10 @@ use crate::prefs::{BlastRadiusBudget, ScopeViolationAction};
 use crate::repo::Repo;
 use crate::wc;
 use crate::wc::scan::RevisionScan;
-use crate::wc::state::{Entry, WcState};
+use crate::wc::state::WcState;
 use crate::wc::tree::TreeCache;
 
 use super::ScopePromptDecision;
-
-/// Measured working-copy diff size between a run's pre-run and post-run trees.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(super) struct BlastRadiusMeasurement {
-    pub(super) files: u64,
-    pub(super) lines: u64,
-    pub(super) bytes: u64,
-}
-
-impl BlastRadiusMeasurement {
-    pub(super) fn exceeds(self, budget: BlastRadiusBudget) -> bool {
-        budget.max_files.is_some_and(|limit| self.files > limit)
-            || budget.max_lines.is_some_and(|limit| self.lines > limit)
-            || budget.max_bytes.is_some_and(|limit| self.bytes > limit)
-    }
-}
-
-fn entry_file_len(store: &dyn ObjectStore, entry: Option<&Entry>) -> Result<u64, CliError> {
-    let Some(entry) = entry else {
-        return Ok(0);
-    };
-    if !is_regular_file(entry.kind) {
-        return Ok(0);
-    }
-    let reader = open_file(store, &entry.target)?;
-    Ok(reader.total_length())
-}
 
 /// Measures changed files, added/deleted lines across regular text files, and
 /// total diff byte size between `idx.current_view()` and `new_view`, returning
@@ -83,60 +54,20 @@ pub(super) fn check_view_diff_blast_radius(
     let before_change = Change::decode(&repo.store().get(before_wc)?).map_err(KernelError::from)?;
     let after_change = Change::decode(&repo.store().get(after_wc)?).map_err(KernelError::from)?;
 
-    let mut changed_paths = BTreeSet::new();
-    let mut tree_cache = TreeCache::new(repo.store());
-    tree_cache.diff_paths_into(&before_change.tree, &after_change.tree, &mut changed_paths)?;
-    if changed_paths.is_empty() {
-        return Ok(None);
-    }
-
-    let raw_files = u64::try_from(changed_paths.len()).unwrap_or(u64::MAX);
     // Fast path: when only max_files is configured and the diff is within budget,
     // skip reading file contents altogether.
-    if budget.max_lines.is_none()
-        && budget.max_bytes.is_none()
-        && budget.max_files.is_some_and(|limit| raw_files <= limit)
-    {
-        return Ok(None);
-    }
-
-    let mut files: u64 = 0;
-    let mut lines: u64 = 0;
-    let mut bytes: u64 = 0;
-    for path in &changed_paths {
-        let before = tree_cache.flat_entry_at(&before_change.tree, path)?;
-        let after = tree_cache.flat_entry_at(&after_change.tree, path)?;
-        if before == after {
-            continue;
-        }
-        files = files.saturating_add(1);
-        let diff = diff_path_entries(
-            repo.store(),
-            path,
-            before.as_ref(),
-            after.as_ref(),
-            DEFAULT_CONTEXT_LINES,
-            true,
-        )?;
-        let ins = u64::try_from(diff.insertions.unwrap_or(0)).unwrap_or(u64::MAX);
-        let del = u64::try_from(diff.deletions.unwrap_or(0)).unwrap_or(u64::MAX);
-        lines = lines.saturating_add(ins).saturating_add(del);
-        if diff.binary {
-            let before_len = entry_file_len(repo.store(), before.as_ref())?;
-            let after_len = entry_file_len(repo.store(), after.as_ref())?;
-            bytes = bytes.saturating_add(before_len).saturating_add(after_len);
-        } else {
-            let patch_len =
-                u64::try_from(diff.patch.as_deref().map_or(0, str::len)).unwrap_or(u64::MAX);
-            bytes = bytes.saturating_add(patch_len);
+    if budget.max_lines.is_none() && budget.max_bytes.is_none() {
+        let mut changed_paths = BTreeSet::new();
+        let mut tree_cache = TreeCache::new(repo.store());
+        tree_cache.diff_paths_into(&before_change.tree, &after_change.tree, &mut changed_paths)?;
+        let raw_files = u64::try_from(changed_paths.len()).unwrap_or(u64::MAX);
+        if budget.max_files.is_some_and(|limit| raw_files <= limit) {
+            return Ok(None);
         }
     }
 
-    let measured = BlastRadiusMeasurement {
-        files,
-        lines,
-        bytes,
-    };
+    let measured =
+        measure_tree_diff_blast_radius(repo.store(), &before_change.tree, &after_change.tree)?;
     if measured.exceeds(budget) {
         Ok(Some(measured))
     } else {
