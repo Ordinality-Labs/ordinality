@@ -268,6 +268,13 @@ commits = ["075ec454852abc2f917be82e9b37d45cf293d2c7"]
 paths = ['''^crates/pqvcs-sign/src/sshsig\.rs$''']
 regexes = ['''-----BEGIN OPENSSH PRIVATE KEY-----''']
 
+[[rules.allowlists]]
+description = "Allowlist historical synthetic appliance diagnostics PEM redaction test fixture in commit 14b81d22"
+condition = "AND"
+commits = ["14b81d22dce7b7b1cd7fbe1dad2100897e6a5d72"]
+paths = ['''^crates/pqvcs-hosted-service/src/appliance/diagnostics_tests\.rs$''']
+regexes = ['''MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgSECRET''']
+
 [[rules]]
 id = "jwt"
 

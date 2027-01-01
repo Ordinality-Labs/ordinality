@@ -440,7 +440,7 @@ exit 1
 
     // 3. Slow stash_list opens LoadingModal immediately and Esc terminates the subprocess.
     app.handle_key(key(KeyCode::Char('z')));
-    app.handle_key(key(KeyCode::Char('j'))); // Stash Pop
+    app.handle_key(key(KeyCode::Down)); // Stash Pop
     let start = Instant::now();
     app.handle_key(key(KeyCode::Enter));
     assert!(

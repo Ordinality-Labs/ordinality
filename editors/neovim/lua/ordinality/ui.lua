@@ -1300,7 +1300,7 @@ local function render_log_lines(data)
   end
 
   table.insert(lines, "")
-  local footer = "[<CR> details · s switch · d describe · y yank · r refresh · ? help · q close]"
+  local footer = "[<CR> details · e evolog · s switch · d describe · y yank · r refresh · ? help · q close]"
   table.insert(lines, footer)
   table.insert(marks, { #lines - 1, 0, #footer, "OrdinalityFooter" })
 
@@ -1326,6 +1326,7 @@ local function open_log_window(repo_root, query, initial_data, opts)
     render = render_log_lines,
     help_items = {
       { "<CR>", "Open Revision Details (drill down into file diffs)" },
+      { "e", "Open Change ID evolution history (ord evolog)" },
       { "s", "Switch working copy to selected branch/revision" },
       { "d", "Describe selected revision" },
       { "y", "Yank selected change ID" },
@@ -1421,6 +1422,33 @@ local function open_log_window(repo_root, query, initial_data, opts)
       end)
     end)
   end, { buffer = bufnr, silent = true, desc = "Describe selected revision and refresh log" })
+
+  vim.keymap.set("n", "e", function()
+    local row = controller.current_row()
+    local rev = row and controller.state.line_map[row]
+    if not rev or not is_non_empty_str(rev.revision) then
+      return
+    end
+    local evolog_opts = {
+      repo_root = repo_root,
+      env = opts and opts.env,
+      origin_win = controller.origin_win,
+      parent_win = controller.winid,
+      async = opts and opts.async,
+    }
+    if opts and opts.async then
+      M.open_evolog_async(rev.revision, evolog_opts, function(_, _, ev_err)
+        if ev_err and ev_err ~= "stale" then
+          vim.notify(ev_err, vim.log.levels.ERROR)
+        end
+      end)
+      return
+    end
+    local _, _, ev_err = M.open_evolog(rev.revision, evolog_opts)
+    if ev_err then
+      vim.notify(ev_err, vim.log.levels.ERROR)
+    end
+  end, { buffer = bufnr, silent = true, desc = "Open evolution history for selected revision" })
 
   return controller.bufnr, controller.winid
 end
@@ -1808,6 +1836,255 @@ function M.open_ops_async(opts, callback)
       return
     end
     local bufnr, winid = render_ops_window(repo_root, data, async_opts)
+    if callback then
+      callback(bufnr, winid, nil)
+    end
+  end)
+  return expected_gen
+end
+
+---@param target_rev string
+---@param data table
+---@return string[] lines, table[] marks, table line_to_entry
+local function render_evolog_lines(target_rev, data)
+  local entries = (type(data) == "table" and type(data.entries) == "table") and data.entries or {}
+  local chg_label = (#entries > 0 and is_non_empty_str(entries[1].change_id)) and cli.short_id(entries[1].change_id, 12)
+    or nil
+  local hdr_prefix = "Ordinality Evolution Log"
+  local header = hdr_prefix
+  local marks = {}
+  if chg_label then
+    local mid = " — "
+    local rev_suffix = " (" .. tostring(target_rev) .. ")"
+    header = hdr_prefix .. mid .. chg_label .. rev_suffix
+    table.insert(marks, { 0, 0, #hdr_prefix + #mid, "OrdinalityHeader" })
+    table.insert(marks, { 0, #hdr_prefix + #mid, #hdr_prefix + #mid + #chg_label, "OrdinalityChangeId" })
+    table.insert(marks, { 0, #hdr_prefix + #mid + #chg_label, #header, "OrdinalityDim" })
+  else
+    header = hdr_prefix .. " (" .. tostring(target_rev) .. ")"
+    table.insert(marks, { 0, 0, #header, "OrdinalityHeader" })
+  end
+
+  local sep = string.rep("─", 76)
+  local lines = { header, sep }
+  table.insert(marks, { 1, 0, #sep, "OrdinalitySeparator" })
+
+  local line_to_entry = {}
+  if #entries == 0 then
+    local empty_line = "  (no evolution entries found)"
+    table.insert(lines, empty_line)
+    table.insert(marks, { #lines - 1, 0, #empty_line, "OrdinalityDim" })
+  else
+    for _, entry in ipairs(entries) do
+      local is_wc = entry.is_working_copy == true
+      local marker = is_wc and "@" or "o"
+      local marker_hl = is_wc and "OrdinalityWorkingCopy" or "OrdinalityGlyph"
+      local rev_short = cli.short_id(entry.revision, 8)
+      local op_type = is_non_empty_str(entry.op_type) and entry.op_type or "unknown"
+      local op_col = string.format("%-14s", op_type:sub(1, 14))
+      local ts = (type(entry.timestamp) == "string" and entry.timestamp:sub(1, 19)) or ""
+      local signer = (is_non_empty_str(entry.signer) and entry.signer or ""):sub(1, 18)
+      local signer_col = string.format("%-18s", signer)
+
+      local tag_str = ""
+      if type(entry.tags) == "table" and #entry.tags > 0 then
+        tag_str = " [" .. table.concat(entry.tags, ", ") .. "]"
+      end
+
+      local raw_desc = is_non_empty_str(entry.description) and entry.description or ""
+      local first_line = vim.split(raw_desc, "\n", { plain = true })[1]
+      local is_empty_desc = not is_non_empty_str(first_line)
+      if is_empty_desc then
+        first_line = "(no description)"
+      end
+
+      local line = string.format("%s %s  %s  %s  %s%s  %s", marker, rev_short, op_col, ts, signer_col, tag_str, first_line)
+      table.insert(lines, line)
+
+      local row0 = #lines - 1
+      local pos = 0
+      table.insert(marks, { row0, pos, pos + #marker, marker_hl })
+      pos = pos + #marker + 1
+      table.insert(marks, { row0, pos, pos + #rev_short, "OrdinalityRevisionId" })
+      pos = pos + #rev_short + 2
+      table.insert(marks, { row0, pos, pos + #op_col, "OrdinalitySection" })
+      pos = pos + #op_col + 2
+      if #ts > 0 then
+        table.insert(marks, { row0, pos, pos + #ts, "OrdinalityDate" })
+      end
+      pos = pos + #ts + 2
+      if #signer > 0 then
+        table.insert(marks, { row0, pos, pos + #signer, "OrdinalitySigner" })
+      end
+      pos = pos + #signer_col
+      if #tag_str > 0 then
+        table.insert(marks, { row0, pos + 1, pos + #tag_str, "OrdinalityTag" })
+        pos = pos + #tag_str
+      end
+      pos = pos + 2
+      if is_empty_desc then
+        table.insert(marks, { row0, pos, pos + #first_line, "OrdinalityDim" })
+      end
+
+      line_to_entry[#lines] = entry
+    end
+  end
+
+  table.insert(lines, "")
+  local footer = "[<CR> details · r refresh · y yank · ? help · q close]"
+  table.insert(lines, footer)
+  table.insert(marks, { #lines - 1, 0, #footer, "OrdinalityFooter" })
+
+  return lines, marks, line_to_entry
+end
+
+---@param repo_root string
+---@param revision string
+---@param initial_data table|nil
+---@param opts { repo_root?: string, limit?: integer, env?: table, origin_win?: integer, parent_win?: integer, async?: boolean }|nil
+---@return integer bufnr, integer winid
+local function open_evolog_window(repo_root, revision, initial_data, opts)
+  local cli_opts = {
+    repo_root = repo_root,
+    env = opts and opts.env,
+    limit = opts and opts.limit,
+  }
+
+  local controller = create_managed_window({
+    title = "Ordinality Evolution Log",
+    filetype = "ordinality-evolog",
+    repo_root = repo_root,
+    origin_win = opts and opts.origin_win,
+    parent_win = opts and opts.parent_win,
+    initial_data = initial_data,
+    fetch_async = function(on_done)
+      cli.evolog_async(revision, cli_opts, on_done)
+    end,
+    render = function(data)
+      return render_evolog_lines(revision, data)
+    end,
+    help_items = {
+      { "<CR>", "Open Revision Details (drill down into file diffs)" },
+      { "r", "Refresh evolution log asynchronously in place" },
+      { "y", "Yank selected revision ID or change ID" },
+      { "?", "Toggle this keymap legend" },
+      { "q", "Close window" },
+    },
+    get_yank_value = function(row, line_map)
+      local entry = line_map[row]
+      if not entry then
+        return nil
+      end
+      return (is_non_empty_str(entry.revision) and entry.revision)
+        or (is_non_empty_str(entry.change_id) and entry.change_id)
+        or nil
+    end,
+  })
+
+  local bufnr = controller.bufnr
+
+  vim.keymap.set("n", "<CR>", function()
+    local row = controller.current_row()
+    local entry = row and controller.state.line_map[row]
+    if not entry or not is_non_empty_str(entry.revision) then
+      return
+    end
+    local detail_opts = {
+      repo_root = repo_root,
+      env = opts and opts.env,
+      origin_win = controller.origin_win,
+      parent_win = controller.winid,
+      async = opts and opts.async,
+    }
+    if opts and opts.async then
+      local expected_show_gen = next_generation("show")
+      cli.show_async(entry.revision, { repo_root = repo_root, env = opts and opts.env }, function(shown, show_err)
+        if ui_generations.show ~= expected_show_gen then
+          return
+        end
+        if show_err or not shown then
+          vim.notify(show_err or "Failed to show revision", vim.log.levels.ERROR)
+          return
+        end
+        open_revision_details_window(entry, repo_root, shown, detail_opts)
+      end)
+      return
+    end
+    local _, _, detail_err = M.open_revision_details(entry, detail_opts)
+    if detail_err then
+      vim.notify(detail_err, vim.log.levels.ERROR)
+    end
+  end, { buffer = bufnr, silent = true, desc = "Inspect historical revision details" })
+
+  return controller.bufnr, controller.winid
+end
+
+--- Render Change ID evolution history (`ord evolog -r <rev> --json`) in a managed floating window.
+---@param revision string|nil
+---@param opts { repo_root?: string, limit?: integer, env?: table, origin_win?: integer, parent_win?: integer, async?: boolean }|nil
+---@return integer|nil bufnr, integer|nil winid, string|nil err
+function M.open_evolog(revision, opts)
+  local repo_root = (opts and opts.repo_root) or cli.find_repo_root()
+  if not repo_root then
+    return nil, nil, "Not inside an Ordinality (.ord) repository."
+  end
+  local target_rev = is_non_empty_str(revision) and revision or "@"
+  local cli_opts = {
+    repo_root = repo_root,
+    env = opts and opts.env,
+    limit = opts and opts.limit,
+  }
+
+  local initial_data = nil
+  if not (opts and opts.async) then
+    local data, err = cli.evolog(target_rev, cli_opts)
+    if err or not data then
+      return nil, nil, err or "Failed to load evolution log."
+    end
+    initial_data = data
+  end
+
+  local bufnr, winid = open_evolog_window(repo_root, target_rev, initial_data, opts)
+  return bufnr, winid, nil
+end
+
+--- Render Change ID evolution history asynchronously in a managed floating window.
+---@param revision string|nil
+---@param opts { repo_root?: string, limit?: integer, env?: table, origin_win?: integer, parent_win?: integer }|nil
+---@param callback fun(bufnr: integer|nil, winid: integer|nil, err: string|nil)|nil
+---@return integer|nil generation
+function M.open_evolog_async(revision, opts, callback)
+  local repo_root = (opts and opts.repo_root) or cli.find_repo_root()
+  if not repo_root then
+    if callback then
+      vim.schedule(function()
+        callback(nil, nil, "Not inside an Ordinality (.ord) repository.")
+      end)
+    end
+    return nil
+  end
+  local target_rev = is_non_empty_str(revision) and revision or "@"
+  local expected_gen = next_generation("evolog")
+  local async_opts = vim.tbl_extend("force", opts or {}, { async = true })
+  local cli_opts = {
+    repo_root = repo_root,
+    env = opts and opts.env,
+    limit = opts and opts.limit,
+  }
+  cli.evolog_async(target_rev, cli_opts, function(data, err)
+    if ui_generations.evolog ~= expected_gen then
+      if callback then
+        callback(nil, nil, "stale")
+      end
+      return
+    end
+    if err or not data then
+      if callback then
+        callback(nil, nil, err or "Failed to load evolution log.")
+      end
+      return
+    end
+    local bufnr, winid = open_evolog_window(repo_root, target_rev, data, async_opts)
     if callback then
       callback(bufnr, winid, nil)
     end

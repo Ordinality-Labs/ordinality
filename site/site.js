@@ -1,6 +1,9 @@
 const byId = id => document.getElementById(id);
-// Populated at build time by site/build.mjs from site/try-fixtures.generated.json.
-const cliFixtures = /*__TRY_CLI_FIXTURES__*/ {};
+// Populated via /assets/site-cli-fixtures.<hash>.js on /try/, /docs/, and /status/,
+// or at build time by site/build.mjs for standalone prototypes.
+const getCliFixtures = () =>
+  (typeof window !== 'undefined' && window.__ORD_CLI_FIXTURES__) ||
+  /*__TRY_CLI_FIXTURES__*/ {};
 // Populated at build time by site/build.mjs from site/workflow-proof-fixtures.generated.json.
 const workflowProofFixtures = /*__WORKFLOW_PROOF_FIXTURES__*/ {};
 
@@ -524,107 +527,11 @@ if (byId('commands')) {
     });
     syncBuildSystemPicker(setupTabs.querySelector('[role="tab"][aria-selected="true"]'));
   }
-  const groups = document.querySelectorAll('.commands > div');
-  const commands = [...document.querySelectorAll('.commands button')];
-  const outputContainer = byId('try-sandbox-output');
-  const diffOutput = byId('cmd-diff-output');
-  const jsonOutput = byId('cmd-json-output');
-  const statusPill = byId('cmd-status-pill');
-  const jsonPill = byId('cmd-json-pill');
-  const runStatus = byId('cmd-run-status');
-  const familyLink = byId('family-workbench-link');
-  const runCmdBtn = byId('run-cmd-btn');
-  const resetSandboxBtn = byId('reset-sandbox-btn');
-  const outputCopyBtns = [
-    document.querySelector('.copy[data-copy-target="cmd-diff-output"]'),
-    document.querySelector('.copy[data-copy-target="cmd-json-output"]')
-  ].filter(Boolean);
-  let activeButton = commands[0];
-  const commandState = new Map();
-
-  function renderCommand(button, execute = false) {
-    activeButton = button;
-    const cmdId = button.dataset.cmd;
-    if (execute) {
-      const prev = commandState.get(cmdId);
-      const runs = (prev?.runs || 0) + 1;
-      commandState.set(cmdId, { executed: true, runs });
-    }
-    const entry = commandState.get(cmdId);
-    const hasRun = Boolean(entry && entry.executed);
-    byId('example').textContent = button.dataset.example;
-    byId('note').textContent = button.dataset.note;
-    if (outputContainer) outputContainer.classList.toggle('is-ready', !hasRun);
-    for (const copyBtn of outputCopyBtns) {
-      copyBtn.disabled = !hasRun;
-    }
-    if (!hasRun) {
-      if (statusPill) {
-        statusPill.textContent = 'ready · not run';
-        statusPill.classList.remove('is-ok');
-      }
-      if (diffOutput) {
-        diffOutput.textContent = `Ready to run: $ ${button.dataset.example}\nClick "Run command" to simulate local fixture output.`;
-      }
-      if (jsonOutput) {
-        jsonOutput.textContent = '// Ready — click "Run command" to inspect the ordinality.cli.v1 JSON envelope.';
-      }
-      if (jsonPill) {
-        jsonPill.textContent = 'ready';
-        jsonPill.classList.remove('is-ok');
-      }
-      if (runStatus) runStatus.textContent = '';
-      if (runCmdBtn) runCmdBtn.textContent = 'Run command';
-      return;
-    }
-    const fx = cliFixtures[cmdId] || cliFixtures.init || cliFixtures.status;
-    if (!fx) return;
-    if (statusPill) statusPill.textContent = fx.status;
-    if (diffOutput) diffOutput.textContent = fx.diff;
-    const hasJson = fx.json !== null && fx.json !== undefined;
-    if (jsonOutput) {
-      jsonOutput.textContent = hasJson
-        ? JSON.stringify(fx.json, null, 2)
-        : (fx.json_text || fx.jsonNotice || 'Plain-text output (no JSON envelope).');
-    }
-    if (jsonPill) {
-      const ok = hasJson && Boolean(fx.json?.ok);
-      jsonPill.textContent = fx.json_pill || (hasJson ? (ok ? 'ok: true' : 'ok: false') : 'plain text');
-      jsonPill.classList.toggle('is-ok', ok);
-    }
-    const runs = entry.runs || 1;
-    if (runStatus) runStatus.textContent = `Ran ${button.dataset.example} · run #${runs}`;
-    if (runCmdBtn) runCmdBtn.textContent = 'Run again';
-  }
-
-  const choose = selector('.commands', (_, button) => {
-    renderCommand(button, false);
-  });
-  selector('.families', (index, button, initial) => {
-    groups.forEach((group, i) => group.hidden = i !== index);
-    if (familyLink && button.dataset.wbHref) {
-      familyLink.href = button.dataset.wbHref;
-      familyLink.innerHTML = `${button.dataset.wbLabel} <span aria-hidden="true">&#8599;</span>`;
-    }
-    if (!initial) choose(commands.indexOf(groups[index].querySelector('button')));
-  });
-
-  if (runCmdBtn) {
-    runCmdBtn.addEventListener('click', () => {
-      renderCommand(activeButton, true);
-    });
-  }
-  if (resetSandboxBtn) {
-    resetSandboxBtn.addEventListener('click', () => {
-      commandState.clear();
-      renderCommand(activeButton, false);
-    });
-  }
 }
 
 for (const button of document.querySelectorAll('.copy')) {
   const targetId = button.dataset.copyTarget;
-  const block = button.closest('.snippet, .fixture-card, .reference-example, .try-output-pane, .example');
+  const block = button.closest('.snippet, .fixture-card, .probe-readout, .reference-example, .try-output-pane, .example, .step-row');
   const code = targetId ? byId(targetId) : block?.querySelector('code');
   const statusId = button.dataset.copyStatus;
   const note = statusId ? byId(statusId) : block?.querySelector('[role="status"]');
@@ -635,15 +542,18 @@ for (const button of document.querySelectorAll('.copy')) {
   button.addEventListener('click', async () => {
     if (button.disabled) return;
     clearTimeout(timer);
+    const isField = /^(?:input|textarea)$/i.test(code.tagName || '');
+    const copyText = isField ? code.value : code.textContent;
     try {
-      await navigator.clipboard.writeText(code.textContent);
+      await navigator.clipboard.writeText(copyText);
       button.textContent = 'Copied';
       if (note) {
         note.classList.remove('is-error');
         note.textContent = 'Copied to clipboard.';
       }
     } catch {
-      window.getSelection()?.selectAllChildren(code);
+      if (isField && typeof code.select === 'function') code.select();
+      else window.getSelection()?.selectAllChildren(code);
       button.textContent = 'Selected';
       if (note) {
         note.classList.add('is-error');

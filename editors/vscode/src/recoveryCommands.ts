@@ -2,6 +2,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { showMutationToast } from "./dialogFormatting";
 import type { RepoClientResolver } from "./extension";
+import { buildOpShowUri } from "./opLogProvider";
 import { OrdClient } from "./ordClient";
 import { toPosixRepoRelative } from "./paths";
 import { pickOperation } from "./pickers";
@@ -433,6 +434,32 @@ export function registerRecoveryCommands(
             `Discarded changes to '${relPath}' from ${applied.from} (op ${applied.op_id?.slice(0, 12) ?? "-"}).`,
             { repoRoot, showError }
           );
+        } catch (err) {
+          showError(err);
+        }
+      }
+    ),
+
+    vscode.commands.registerCommand(
+      "ordinality.inspectOperation",
+      async (target?: OpLogTreeItem | string | vscode.SourceControl) => {
+        const resolved = await resolveRepoClient(target);
+        if (!resolved) {
+          return;
+        }
+        const { repoRoot, client } = resolved;
+        const opId =
+          target instanceof OpLogTreeItem
+            ? target.entry.op_id
+            : await pickOperation(client);
+        if (!opId) {
+          return;
+        }
+        try {
+          const doc = await vscode.workspace.openTextDocument(
+            buildOpShowUri(opId, repoRoot)
+          );
+          await vscode.window.showTextDocument(doc, { preview: true });
         } catch (err) {
           showError(err);
         }
