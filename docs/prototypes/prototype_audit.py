@@ -81,6 +81,7 @@ try:
     )
     from docs.prototypes.prototype_dag_viewer_audit import audit_html_dag_viewer, audit_html_rehearse_viewer
     from docs.prototypes.prototype_control_states_audit import CONTROL_STATE_CONTRAST_PAIRS, audit_control_states
+    from docs.prototypes.prototype_inline_style_audit import INLINE_STYLE_PATTERNS, audit_inline_styles
     from docs.prototypes.prototype_site_audit import (
         SITE_EXTERNAL_CDN_PATTERNS as EXTERNAL_CDN_PATTERNS, audit_prototype_cli_contract, audit_site_assets, run_site_only_audit,
     )
@@ -104,6 +105,7 @@ except ModuleNotFoundError:
     )
     from prototype_dag_viewer_audit import audit_html_dag_viewer, audit_html_rehearse_viewer  # type: ignore[import-not-found,no-redef]
     from prototype_control_states_audit import CONTROL_STATE_CONTRAST_PAIRS, audit_control_states  # type: ignore[import-not-found,no-redef]
+    from prototype_inline_style_audit import INLINE_STYLE_PATTERNS, audit_inline_styles  # type: ignore[import-not-found,no-redef]
     from prototype_site_audit import (  # type: ignore[import-not-found,no-redef]
         SITE_EXTERNAL_CDN_PATTERNS as EXTERNAL_CDN_PATTERNS, audit_prototype_cli_contract, audit_site_assets, run_site_only_audit,
     )
@@ -287,13 +289,6 @@ SUITE_CLUTTER_PATTERNS = (
         "emoji_glyph",
         re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]"),
     ),
-)
-
-INLINE_STYLE_PATTERNS = (
-    ("inline_style_attr", re.compile(r"""(?<![a-zA-Z0-9_-])style\s*=\s*\\?["']""", re.IGNORECASE)),
-    ("inline_style_tag", re.compile(r"<\s*style\b", re.IGNORECASE)),
-    ("set_attribute_style", re.compile(r"""setAttribute\s*\(\s*['"]style['"]""", re.IGNORECASE)),
-    ("css_text_mutation", re.compile(r"\.cssText\b")),
 )
 
 CORE_VIEWS = (
@@ -716,33 +711,6 @@ def audit_walkthrough_pages(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, ob
     }
 
 
-def audit_inline_styles(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, object]:
-    """Fail on inline style= attributes, <style> tags, setAttribute('style', ...), or .cssText in index.html and *.js."""
-    targets: list[Path] = []
-    index_html = prototype_dir / "index.html"
-    if index_html.is_file():
-        targets.append(index_html)
-    targets.extend(sorted(p for p in prototype_dir.glob("*.js") if p.is_file()))
-
-    errors: list[str] = []
-    for path in targets:
-        rel_name = path.relative_to(prototype_dir).as_posix()
-        text = path.read_text(encoding="utf-8")
-        for line_no, line in enumerate(text.splitlines(), start=1):
-            for rule, pattern in INLINE_STYLE_PATTERNS:
-                if pattern.search(line):
-                    errors.append(
-                        f"{rel_name}:{line_no}: forbidden {rule}; use shared CSS utility classes in interactive-readouts.css instead"
-                    )
-
-    return {
-        "passed": len(errors) == 0,
-        "files_checked": len(targets),
-        "error_count": len(errors),
-        "errors": errors,
-    }
-
-
 def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
     legacy_hits: list[dict[str, object]] = []
     honesty_hits: list[dict[str, object]] = []
@@ -933,21 +901,14 @@ def main(argv: list[str] | None = None) -> int:
             PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS, exec_ord_bin=args.exec_ord_bin, emit_json=args.json)
 
     if args.site_only:
-        return run_site_only_audit(
-            emit_json=args.json,
-            external_cdn_patterns=EXTERNAL_CDN_PATTERNS,
-            audit_fn=audit_site_assets,
-        )
+        return run_site_only_audit(emit_json=args.json, external_cdn_patterns=EXTERNAL_CDN_PATTERNS, audit_fn=audit_site_assets)
 
     if args.readme_anchors_only:
         report = audit_readme_anchors(PROTOTYPE_DIR, README_MD)
         if args.json:
             print(json.dumps(report, indent=2))
             return 0 if report["passed"] else 1
-        print(
-            f"README ANCHORS: checked={report['checked_anchor_count']}, "
-            f"errors={report['error_count']}"
-        )
+        print(f"README ANCHORS: checked={report['checked_anchor_count']}, errors={report['error_count']}")
         for err in report["errors"]:
             print(f"  FAIL: {err['file']}:{err['line']}: {err['error']}", file=sys.stderr)
         assert report["passed"], f"Prototype README anchor audit failed: {json.dumps(report)}"
@@ -988,8 +949,7 @@ def main(argv: list[str] | None = None) -> int:
             f"contrast={report['contrast_error_count']}, crypto={report['crypto_violation_count']}, "
             f"cli={report['cli_error_count']}, json_env={report['json_envelope_error_count']}, anchors={report['readme_anchor_error_count']}, "
             f"staging={report['staging_violation_count']}, walkthrough={report['walkthrough_error_count']}, site={report['site_error_count']}, "
-            f"tokens={report['design_token_error_count']}, control_states={report['control_states_error_count']}, "
-            f"inline_styles={report['inline_style_error_count']}"
+            f"tokens={report['design_token_error_count']}, control_states={report['control_states_error_count']}, inline_styles={report['inline_style_error_count']}"
         )
         assert report["passed"], f"Core workflow prototype suite audit failed: {json.dumps(report)}"
 

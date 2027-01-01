@@ -25,7 +25,6 @@ from docs.prototypes.prototype_audit import (
     audit_home_workbench,
     audit_html_icon_and_wordmark_a11y,
     audit_html_text,
-    audit_inline_styles,
     audit_page_structural_a11y,
     audit_prototype_html_a11y,
     audit_readme_anchors,
@@ -987,40 +986,6 @@ class PrototypeAuditTest(unittest.TestCase):
         parser.feed(try_html)
         for btn_id in ("tab-prebuilt", "tab-container", "tab-source", "copy", "run-cmd-btn"):
             self.assertIn(btn_id, parser.buttons_by_id)
-
-    def test_inline_style_audit_passes_shipped_files_and_rejects_regressions(self) -> None:
-        shipped = audit_inline_styles(PROTOTYPES_DIR)
-        self.assertTrue(shipped["passed"], f"Expected zero inline style errors, got: {shipped['errors']}")
-        self.assertGreater(shipped["files_checked"], 1)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_dir = Path(tmp)
-            (tmp_dir / "index.html").write_text(
-                '<!DOCTYPE html><html lang="en"><body><div class="text-xs">ok</div></body></html>\n',
-                encoding="utf-8",
-            )
-            (tmp_dir / "ok.js").write_text(
-                "var style = window.getComputedStyle(el);\n"
-                "el.style.display = 'none';\n"
-                "const html = '<span class=\"mono text-xs\">ok</span>';\n",
-                encoding="utf-8",
-            )
-            clean = audit_inline_styles(tmp_dir)
-            self.assertTrue(clean["passed"], clean["errors"])
-
-            (tmp_dir / "bad.js").write_text(
-                "const a = '<span style=\"font-size: 12px;\">x</span>';\n"
-                "const b = '<style>.x{color:red}</style>';\n"
-                "el.setAttribute('style', 'color: red');\n"
-                "el.style.cssText = 'color: red';\n",
-                encoding="utf-8",
-            )
-            bad = audit_inline_styles(tmp_dir)
-            self.assertFalse(bad["passed"])
-            self.assertEqual(bad["error_count"], 4)
-            joined = "\n".join(bad["errors"])
-            for rule in ("inline_style_attr", "inline_style_tag", "set_attribute_style", "css_text_mutation"):
-                self.assertIn(rule, joined)
 
 
 try:
