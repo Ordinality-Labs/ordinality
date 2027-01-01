@@ -755,6 +755,20 @@ impl App {
             | WorkerPayload::StashPop(_)
             | WorkerPayload::StashApply(_)
             | WorkerPayload::StashDrop(_)) => self.apply_local_ops_modal_payload(id, payload),
+            payload @ (WorkerPayload::AgentDiff { .. }
+            | WorkerPayload::AgentClose(_)
+            | WorkerPayload::AgentCheckpoint(_)
+            | WorkerPayload::AgentRollback { .. }
+            | WorkerPayload::AgentCompare { .. }
+            | WorkerPayload::AgentPromote { .. }
+            | WorkerPayload::WorkspaceAdd(_)
+            | WorkerPayload::WorkspaceRename(_)
+            | WorkerPayload::WorkspaceRemove(_)
+            | WorkerPayload::WorkspaceForget(_)
+            | WorkerPayload::WorkspacePrune { .. }
+            | WorkerPayload::WorkspaceUpdateStale(_)) => {
+                self.apply_lifecycle_worker_payload(id, payload);
+            }
             other => self.apply_modal_worker_payload(id, other),
         }
     }
