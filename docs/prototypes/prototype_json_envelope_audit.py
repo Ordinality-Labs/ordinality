@@ -407,8 +407,57 @@ if (rb) assert(rb.data.schema === 'pqvcs/rebase/v1' && rb.data.dry_run === true,
 const kl = parseEnv(env.buildKeyList([{ id: 'k1' }]), 'key list');
 if (kl) assert(Array.isArray(kl.data.keys) && kl.data.keys.length === 1, 'key list must wrap keys in { keys: [...] }');
 
-const pr = parseEnv(env.buildPr('list', { prs: [] }), 'pr list');
-if (pr) assert(Array.isArray(pr.data.prs), 'pr list data mismatch');
+const prList = parseEnv(env.buildPr('list', { forge: 'github', repo: 'my-team/app-repo', state: 'open', cli: 'gh', count: 1, prs: [], requests: [{ number: 1786, title: 'Multi-forge PR', state: 'open', author: 'dev', base_ref: 'main', head_ref: 'feat/pr', head_oid: 'abc123', url: 'https://github.com/my-team/app-repo/pull/1786', branch: 'feat/pr', base: 'main', stack: 'Stack 1/1', proof_verified: true }] }), 'pr list');
+if (prList) {
+  assert(prList.data.forge === 'github' && prList.data.repo === 'my-team/app-repo' && prList.data.state === 'open', 'pr list missing forge/repo/state');
+  assert(Array.isArray(prList.data.requests) && prList.data.requests.length === 1, 'pr list missing requests array');
+  const item = prList.data.requests[0];
+  for (const k of ['number', 'title', 'state', 'author', 'base_ref', 'head_ref', 'head_oid', 'url']) assert(k in item, `pr list request missing ${k}`);
+  for (const bad of ['cli', 'count', 'prs']) assert(!(bad in prList.data), `pr list must not emit legacy key ${bad}`);
+  for (const bad of ['branch', 'base', 'stack', 'proof_verified']) assert(!(bad in item), `pr list request must not emit legacy key ${bad}`);
+}
+parseEnv(env.buildPrList({ forge: 'gitlab', repo: 'org/repo', state: 'open', requests: [] }), 'pr list');
+
+const prCreate = parseEnv(env.buildPr('create', { forge: 'github', repo: 'my-team/app-repo', cli: 'gh', dry_run: true, stack: true, attach_proof: true, proof_bundle: '.ord/p.ocp', planned_requests: ['feat/a'], pushed_branches: ['feat/a'], requests: [{ action: 'would_create', number: 1786, head_ref: 'feat/a', base_ref: 'main', title: 'Add PR', url: 'https://github.com/my-team/app-repo/pull/1786', draft: true, reviewers: ['alice'], proof_digest: 'sha384:abcd', provenance_attached: true, command: ['gh', 'pr', 'create'] }], warnings: [] }), 'pr create');
+if (prCreate) {
+  for (const k of ['forge', 'repo', 'dry_run', 'stack', 'pushed_branches', 'requests', 'warnings']) assert(k in prCreate.data, `pr create missing ${k}`);
+  for (const bad of ['cli', 'draft', 'attach_proof', 'proof_bundle', 'planned_requests']) assert(!(bad in prCreate.data), `pr create must not emit legacy key ${bad}`);
+  const req = prCreate.data.requests[0];
+  for (const k of ['action', 'number', 'head_ref', 'base_ref', 'title', 'url', 'draft', 'reviewers', 'proof_digest', 'provenance_attached', 'command']) assert(k in req, `pr create request missing ${k}`);
+}
+const prCreateNoCmd = parseEnv(env.buildPrCreate({ forge: 'github', repo: 'org/repo', requests: [{ head_ref: 'feat/b', base_ref: 'main', title: 'T' }] }), 'pr create');
+if (prCreateNoCmd) assert(!('command' in prCreateNoCmd.data.requests[0]), 'pr create request must omit command when not provided');
+
+const prCheck = parseEnv(env.buildPr('check', { repo: 'my-team/app-repo', stack_size: 1, read_only: true, stack: true, branches: [{ head_ref: 'feat/a', base_ref: 'main', status: 'ready', verdict: 'ready', rehearsal_clean: true, proof_verified: true, proof: { required: false, status: 'verified', bundle_id: 'pcc_1', path: '.ord/p.ocp' } }] }), 'pr check');
+if (prCheck) {
+  for (const k of ['status', 'ready', 'stack', 'advisory_note', 'verification', 'warnings', 'working_copy_conflicts', 'reasons', 'branches']) assert(k in prCheck.data, `pr check missing ${k}`);
+  for (const bad of ['repo', 'stack_size', 'read_only']) assert(!(bad in prCheck.data), `pr check must not emit legacy key ${bad}`);
+  const br = prCheck.data.branches[0];
+  for (const k of ['head_ref', 'base_ref', 'status', 'reasons', 'branch_conflicts', 'provenance', 'rehearsal', 'range_diff', 'proof']) assert(k in br, `pr check branch missing ${k}`);
+  for (const bad of ['verdict', 'branch', 'rehearsal_clean', 'proof_verified', 'number']) assert(!(bad in br), `pr check branch must not emit legacy key ${bad}`);
+}
+parseEnv(env.buildPrCheck({ stack: false, branches: [] }), 'pr check');
+
+const prSync = parseEnv(env.buildPr('sync', { forge: 'github', repo: 'my-team/app-repo', base: 'main', objects_written: 0, remote: 'origin', trunk: 'main', dry_run: true, push: true, refresh_provenance: false, stack_branches: [{ head_ref: 'feat/a', base_ref: 'main' }], pruned_branches: [], rebased_branches: [], pushed_branches: [], retargeted: [], refreshed_descriptions: [] }), 'pr sync');
+if (prSync) {
+  for (const k of ['forge', 'repo', 'remote', 'trunk', 'dry_run', 'push', 'refresh_provenance', 'stack_branches', 'pruned_branches', 'rebased_branches', 'pushed_branches', 'retargeted', 'refreshed_descriptions']) assert(k in prSync.data, `pr sync missing ${k}`);
+  for (const bad of ['base', 'objects_written', 'hosted_sync_gate']) assert(!(bad in prSync.data), `pr sync must not emit legacy key ${bad}`);
+}
+parseEnv(env.buildPrSync({ forge: 'gitlab', repo: 'org/repo', trunk: 'main' }), 'pr sync');
+
+const prChecks = parseEnv(env.buildPr('checks', { forge: 'github', repo: 'my-team/app-repo', number: 1786, checks: [{ name: 'cargo test', status: 'pass', duration: '18s' }, { name: 'ocp-verify', status: 'fail', duration: '2s' }] }), 'pr checks');
+if (prChecks) {
+  for (const k of ['forge', 'repo', 'number', 'summary', 'checks']) assert(k in prChecks.data, `pr checks missing ${k}`);
+  assert(prChecks.data.summary.total === 2 && prChecks.data.summary.pass === 1 && prChecks.data.summary.fail === 1 && prChecks.data.summary.summary === 'fail', 'pr checks summary counts mismatch');
+  assert(!('watched' in prChecks.data) && !('timed_out' in prChecks.data) && !('polls' in prChecks.data), 'pr checks must omit watch fields when not watching');
+  const chk = prChecks.data.checks[0];
+  for (const k of ['name', 'state', 'bucket', 'url', 'job_id', 'run_id']) assert(k in chk, `pr checks item missing ${k}`);
+  for (const bad of ['status', 'duration']) assert(!(bad in chk), `pr checks item must not emit legacy key ${bad}`);
+}
+const prChecksWatch = parseEnv(env.buildPrChecks({ forge: 'github', repo: 'org/repo', number: 1786, checks: [], watched: true, timed_out: false, polls: 3 }), 'pr checks');
+if (prChecksWatch) assert(prChecksWatch.data.watched === true && prChecksWatch.data.timed_out === false && prChecksWatch.data.polls === 3, 'pr checks watch fields mismatch');
+const prViewPass = parseEnv(env.buildPr('view', { forge: 'github', number: 1786 }), 'pr view');
+if (prViewPass) assert(prViewPass.data.number === 1786, 'buildPr pass-through for non-typed subcommands broken');
 
 const hp = parseEnv(env.buildHosted('preview', { target: 'refs/heads/main' }), 'hosted preview');
 if (hp) assert(hp.data.schema === 'ordinality.hosted-enrollment-preview.v1', 'hosted preview inner schema mismatch');

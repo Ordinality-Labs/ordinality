@@ -576,19 +576,9 @@
       renderAllPr();
       var listCmd = 'ord pr list --forge ' + forge.id + ' --json';
       emitPr(listCmd, 'list', {
-        forge: forge.id,
-        cli: forge.cli,
-        repo: forge.repo,
-        state: 'open',
-        count: forge.items.length,
+        forge: forge.id, repo: forge.repo, state: 'open',
         requests: forge.items.map(function (it) {
-          return {
-            number: it.number,
-            branch: it.branch,
-            base: it.base,
-            stack: it.stackLabel,
-            proof_verified: it.proofVerified
-          };
+          return { number: it.number, title: it.title, state: it.state || 'open', author: it.author || 'local-dev', base_ref: it.base, head_ref: it.branch, head_oid: it.headOid || ('000000000000000000000000000000000000' + String(it.number).padStart(4, '0')), url: it.url || '' };
         })
       });
       announce('Switched forge to ' + forge.label + '. Showing ' + forge.items.length + ' requests.');
@@ -663,15 +653,15 @@
           announce('Previewed merge for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
         }
       } else {
+        var pPath = state.opts.attachProof ? (pr.proofPath || getDefaultProof(forge).path) : null;
+        var pDigest = pPath ? ('sha384:' + String(pPath).replace(/[^a-f0-9]/gi, '').slice(-16).padEnd(16, '0')) : null;
+        var parentPr = state.opts.stack ? forge.items.find(function (it) { return it.branch === pr.base; }) : null;
+        var createTargets = parentPr ? [parentPr, pr] : [pr];
         emitPr(cmd, 'create', {
-          forge: forge.id,
-          cli: forge.cli,
-          repo: forge.repo,
-          stack: state.opts.stack,
-          draft: state.opts.draft,
-          attach_proof: state.opts.attachProof,
-          proof_bundle: state.opts.attachProof ? pr.proofPath || getDefaultProof(forge).path : null,
-          planned_requests: state.opts.stack ? [pr.base, pr.branch] : [pr.branch]
+          forge: forge.id, repo: forge.repo, dry_run: true, stack: state.opts.stack,
+          pushed_branches: createTargets.map(function (it) { return it.branch; }),
+          requests: createTargets.map(function (it) { return { action: 'would_create', number: it.number, head_ref: it.branch, base_ref: it.base, title: it.title, draft: state.opts.draft || Boolean(it.draft), reviewers: [], proof_digest: pDigest, provenance_attached: state.opts.attachProof }; }),
+          warnings: []
         });
         announce('Previewed ' + cmd + ' for ' + forge.label + '.');
       }
@@ -747,16 +737,18 @@
       var forge = getForge();
       var cmd = 'ord pr check --stack';
       emitPr(cmd, 'check', {
-        repo: forge.repo,
-        stack_size: forge.items.length,
-        read_only: true,
+        stack: true,
+        verification: { status: 'verified', operations: forge.items.length * 4, signers: 1, objects: forge.items.length * 3, error: null },
+        warnings: [], working_copy_conflicts: [], reasons: [],
         branches: forge.items.map(function (it) {
+          var ready = Boolean(it.rehearsal.clean && it.proofVerified);
           return {
-            number: it.number,
-            branch: it.branch,
-            rehearsal_clean: it.rehearsal.clean,
-            proof_verified: it.proofVerified,
-            verdict: it.rehearsal.clean && it.proofVerified ? 'ready' : 'blocked'
+            head_ref: it.branch, base_ref: it.base, status: ready ? 'ready' : 'blocked',
+            reasons: ready ? [] : [it.rehearsal.clean ? 'proof missing or unverified' : it.rehearsal.summary],
+            branch_conflicts: it.rehearsal.clean ? [] : [relDiffPath(it.diffFile)],
+            provenance: null, rehearsal: { clean: it.rehearsal.clean, base_conflicts: it.rehearsal.clean ? [] : [{ path: relDiffPath(it.diffFile), kind: 'content' }] },
+            range_diff: null,
+            proof: it.proofVerified ? { required: false, status: 'verified', bundle_id: String(it.proofFile || '').replace(/\.ocp$/i, ''), change_id: 'ord-change-' + it.number, path: it.proofPath || '' } : { required: false, status: 'missing' }
           };
         })
       });
@@ -769,10 +761,10 @@
       var cmd = 'ord pr sync --dry-run' + forgeSuffix();
       var syncGate = global.OrdShellBus && global.OrdShellBus.store ? global.OrdShellBus.store.getHostedSyncStatus() : { syncEnabled: true };
       emitPr(cmd, 'sync', {
-        forge: forge.id, repo: forge.repo, base: repo.branch, dry_run: true,
-        hosted_sync_gate: syncGate.syncEnabled ? 'enabled' : 'local_only_disabled',
-        rebased_branches: forge.items.map(function (it) { return it.branch; }),
-        objects_written: 0
+        forge: forge.id, repo: forge.repo, remote: 'origin', trunk: repo.branch, dry_run: true,
+        push: Boolean(syncGate.syncEnabled), refresh_provenance: false,
+        stack_branches: forge.items.map(function (it) { return { head_ref: it.branch, base_ref: it.base }; }),
+        pruned_branches: [], rebased_branches: [], pushed_branches: [], retargeted: [], refreshed_descriptions: []
       });
       announce(syncGate.syncEnabled ? 'Previewed stack sync for ' + forge.repo + '.' : 'Hosted transfer sync disabled; local-only dry-run previewed for ' + forge.repo + '.');
     });

@@ -257,3 +257,66 @@ def assert_thread_reply_and_resolve_cli_flows(tc: unittest.TestCase, page: Any) 
         "Reopen",
     )
     page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+
+
+def assert_typed_pr_envelope_schemas(tc: unittest.TestCase, page: Any) -> None:
+    """Assert canonical Rust JSON schemas for pr list, create, check, sync, and checks in PR Workbench."""
+    forbidden_top = ("cli", "count", "planned_requests", "stack_size", "verdict", "base", "objects_written")
+
+    # 1. ord pr list
+    page.evaluate("window.OrdPrWorkbench.executeCommand('ord pr list')")
+    list_data = _parse_pr_output_envelope(tc, page.locator("#pr-cli-output-pre").text_content() or "", "pr list")
+    for k in ("forge", "repo", "state", "requests"):
+        tc.assertIn(k, list_data)
+    for bad in forbidden_top:
+        tc.assertNotIn(bad, list_data)
+    tc.assertGreater(len(list_data["requests"]), 0)
+    for k in ("number", "title", "state", "author", "base_ref", "head_ref", "head_oid", "url"):
+        tc.assertIn(k, list_data["requests"][0])
+    for bad in ("branch", "base", "stack", "proof_verified"):
+        tc.assertNotIn(bad, list_data["requests"][0])
+
+    # 2. ord pr create
+    page.evaluate("window.OrdPrWorkbench.executeCommand('ord pr create --stack --draft --attach-proof')")
+    create_data = _parse_pr_output_envelope(tc, page.locator("#pr-cli-output-pre").text_content() or "", "pr create")
+    for k in ("forge", "repo", "dry_run", "stack", "pushed_branches", "requests", "warnings"):
+        tc.assertIn(k, create_data)
+    for bad in forbidden_top + ("attach_proof", "proof_bundle"):
+        tc.assertNotIn(bad, create_data)
+    tc.assertGreater(len(create_data["requests"]), 0)
+    for k in ("action", "number", "head_ref", "base_ref", "title", "url", "draft", "reviewers", "proof_digest", "provenance_attached"):
+        tc.assertIn(k, create_data["requests"][0])
+
+    # 3. ord pr check
+    page.evaluate("window.OrdPrWorkbench.executeCommand('ord pr check --stack')")
+    check_data = _parse_pr_output_envelope(tc, page.locator("#pr-cli-output-pre").text_content() or "", "pr check")
+    for k in ("status", "ready", "stack", "advisory_note", "verification", "warnings", "working_copy_conflicts", "reasons", "branches"):
+        tc.assertIn(k, check_data)
+    for bad in forbidden_top + ("repo", "read_only"):
+        tc.assertNotIn(bad, check_data)
+    tc.assertGreater(len(check_data["branches"]), 0)
+    for k in ("head_ref", "base_ref", "status", "reasons", "branch_conflicts", "provenance", "rehearsal", "range_diff", "proof"):
+        tc.assertIn(k, check_data["branches"][0])
+    for bad in ("verdict", "branch", "rehearsal_clean", "proof_verified"):
+        tc.assertNotIn(bad, check_data["branches"][0])
+
+    # 4. ord pr sync
+    page.evaluate("window.OrdPrWorkbench.executeCommand('ord pr sync --dry-run')")
+    sync_data = _parse_pr_output_envelope(tc, page.locator("#pr-cli-output-pre").text_content() or "", "pr sync")
+    for k in ("forge", "repo", "remote", "trunk", "dry_run", "push", "refresh_provenance", "stack_branches", "pruned_branches", "rebased_branches", "pushed_branches", "retargeted", "refreshed_descriptions"):
+        tc.assertIn(k, sync_data)
+    for bad in forbidden_top:
+        tc.assertNotIn(bad, sync_data)
+
+    # 5. ord pr checks
+    page.evaluate("window.OrdPrWorkbench.executeCommand('ord pr checks 204')")
+    checks_data = _parse_pr_output_envelope(tc, page.locator("#pr-cli-output-pre").text_content() or "", "pr checks")
+    for k in ("forge", "repo", "number", "summary", "checks"):
+        tc.assertIn(k, checks_data)
+    for bad in forbidden_top + ("watched", "timed_out", "polls"):
+        tc.assertNotIn(bad, checks_data)
+    for k in ("summary", "total", "pass", "fail", "pending", "skipping", "cancel"):
+        tc.assertIn(k, checks_data["summary"])
+    tc.assertGreater(len(checks_data["checks"]), 0)
+    for k in ("name", "state", "bucket", "url", "job_id", "run_id"):
+        tc.assertIn(k, checks_data["checks"][0])

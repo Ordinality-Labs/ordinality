@@ -188,12 +188,19 @@
       if (sub === 'list') {
         emitPr(fullCmd, 'list', {
           forge: forge.id,
-          cli: forge.cli,
           repo: forge.repo,
           state: readFlagValue(args, '--state') || 'open',
-          count: forge.items.length,
           requests: forge.items.map(function (it) {
-            return { number: it.number, branch: it.branch, base: it.base, stack: it.stackLabel, proof_verified: it.proofVerified };
+            return {
+              number: it.number,
+              title: it.title,
+              state: it.state || 'open',
+              author: it.author || 'local-dev',
+              base_ref: it.base,
+              head_ref: it.branch,
+              head_oid: it.headOid || ('000000000000000000000000000000000000' + String(it.number).padStart(4, '0')),
+              url: it.url || (forge.id === 'gitlab' ? 'https://gitlab.com/' + forge.repo + '/-/merge_requests/' + it.number : 'https://github.com/' + forge.repo + '/pull/' + it.number)
+            };
           })
         });
         ctx.announce('Listed ' + forge.items.length + ' requests for ' + forge.repo + ' (' + forge.label + ').');
@@ -206,32 +213,66 @@
         var useDraft = hasFlag(args, '--draft');
         var useProof = hasFlag(args, '--attach-proof') || Boolean(readFlagValue(args, '--proof'));
         var proofPath = readFlagValue(args, '--proof') || (activePr && activePr.proofPath) || ctx.getDefaultProof(forge).path;
+        var parentPr = useStack ? forge.items.find(function (it) { return it.branch === activePr.base; }) : null;
+        var targets = parentPr ? [parentPr, activePr] : [activePr];
+        var proofDigest = useProof ? ('sha384:' + String(proofPath || '').replace(/[^a-f0-9]/gi, '').slice(-16).padEnd(16, '0')) : null;
         emitPr(fullCmd, 'create', {
           forge: forge.id,
-          cli: forge.cli,
           repo: forge.repo,
+          dry_run: true,
           stack: useStack,
-          draft: useDraft,
-          attach_proof: useProof,
-          proof_bundle: useProof ? proofPath : null,
-          planned_requests: useStack ? [activePr.base, activePr.branch] : [activePr.branch]
+          pushed_branches: targets.map(function (it) { return it.branch; }),
+          requests: targets.map(function (it) {
+            return {
+              action: 'would_create',
+              number: it.number,
+              head_ref: it.branch,
+              base_ref: it.base,
+              title: it.title,
+              url: it.url || (forge.id === 'gitlab' ? 'https://gitlab.com/' + forge.repo + '/-/merge_requests/' + it.number : 'https://github.com/' + forge.repo + '/pull/' + it.number),
+              draft: useDraft || Boolean(it.draft),
+              reviewers: [],
+              proof_digest: useProof ? proofDigest : null,
+              provenance_attached: useProof
+            };
+          }),
+          warnings: []
         });
         ctx.announce('Previewed ' + fullCmd + ' for ' + forge.label + '.');
         return;
       }
 
       if (sub === 'check') {
+        var useStackCheck = hasFlag(args, '--stack');
         emitPr(fullCmd, 'check', {
-          repo: forge.repo,
-          stack_size: forge.items.length,
-          read_only: true,
+          stack: useStackCheck,
+          verification: { status: 'verified', operations: forge.items.length * 4, signers: 1, objects: forge.items.length * 3, error: null },
+          warnings: [],
+          working_copy_conflicts: [],
+          reasons: [],
           branches: forge.items.map(function (it) {
+            var ready = Boolean(it.rehearsal.clean && it.proofVerified);
             return {
-              number: it.number,
-              branch: it.branch,
-              rehearsal_clean: it.rehearsal.clean,
-              proof_verified: it.proofVerified,
-              verdict: it.rehearsal.clean && it.proofVerified ? 'ready' : 'blocked'
+              head_ref: it.branch,
+              base_ref: it.base,
+              status: ready ? 'ready' : 'blocked',
+              reasons: ready ? [] : [it.rehearsal.clean ? 'proof missing or unverified' : it.rehearsal.summary],
+              branch_conflicts: it.rehearsal.clean ? [] : [ctx.relDiffPath(it.diffFile)],
+              provenance: null,
+              rehearsal: {
+                base: { head: 'sha384:0123456789abcdef', tree: 'sha384:fedcba9876543210' },
+                head: 'sha384:' + String(it.number).padStart(16, '0'),
+                head_state: it.rehearsal.clean ? 'clean' : 'conflicts',
+                head_reason: it.rehearsal.clean ? null : it.rehearsal.summary,
+                completion: 'complete',
+                incomplete_reason: null,
+                base_conflicts: it.rehearsal.clean ? [] : [{ path: ctx.relDiffPath(it.diffFile), kind: 'content' }],
+                siblings: []
+              },
+              range_diff: null,
+              proof: it.proofVerified
+                ? { required: false, status: 'verified', schema: 'pqvcs/change-proof/v1', proof_digest: 'sha384:' + String(it.proofFile || '').replace(/[^a-f0-9]/gi, '').slice(0, 16).padEnd(16, '0'), bundle_id: String(it.proofFile || '').replace(/\.ocp$/i, ''), change_id: 'ord-change-' + it.number, path: it.proofPath || '', message: null }
+                : { required: false, status: 'missing', path: null, message: null }
             };
           })
         });
@@ -243,10 +284,17 @@
         emitPr(fullCmd, 'sync', {
           forge: forge.id,
           repo: forge.repo,
-          base: repo.branch,
+          remote: 'origin',
+          trunk: repo.branch,
           dry_run: true,
-          rebased_branches: forge.items.map(function (it) { return it.branch; }),
-          objects_written: 0
+          push: !hasFlag(args, '--no-push'),
+          refresh_provenance: hasFlag(args, '--refresh-provenance'),
+          stack_branches: forge.items.map(function (it) { return { head_ref: it.branch, base_ref: it.base }; }),
+          pruned_branches: [],
+          rebased_branches: [],
+          pushed_branches: [],
+          retargeted: [],
+          refreshed_descriptions: []
         });
         ctx.announce('Previewed stack sync for ' + forge.repo + '.');
         return;
@@ -287,7 +335,9 @@
       }
 
       if (sub === 'checks') {
-        emitPr(fullCmd, 'checks', { forge: forge.id, repo: forge.repo, number: pr.number, checks: pr.checks || [] });
+        var checksPayload = { forge: forge.id, repo: forge.repo, number: pr.number, checks: pr.checks || [] };
+        if (hasFlag(args, '--watch')) { checksPayload.watched = true; checksPayload.timed_out = false; checksPayload.polls = 1; }
+        emitPr(fullCmd, 'checks', checksPayload);
         ctx.announce('Loaded CI checks for ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
         return;
       }

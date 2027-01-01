@@ -322,7 +322,114 @@
 
   function buildRehearsePlan(input, options) { return cliEnvelope('rehearse plan', buildRehearsePlanData(input), options); }
   function buildRehearsePr(data, options) { return cliEnvelope('rehearse pr', data || {}, options); }
-  function buildPr(subcommand, data, options) { return cliEnvelope('pr ' + String(subcommand || 'list').trim(), data || {}, options); }
+  var PR_CHECK_ADVISORY_NOTE = "Git author fields and Git trailers are advisory claims until verified offline by 'ord verify' or 'ord proof verify'.";
+  function prUrl(forge, repo, num) { return (!repo || !num) ? '' : (forge === 'gitlab' ? 'https://gitlab.com/' + repo + '/-/merge_requests/' + num : 'https://github.com/' + repo + '/pull/' + num); }
+  function optStr(v) { return v !== undefined && v !== null ? String(v) : null; }
+
+  function buildPrListData(input) {
+    var s = input || {}, forge = String(s.forge || 'github'), repo = String(s.repo || '');
+    return {
+      forge: forge, repo: repo, state: String(s.state || 'open'),
+      requests: arrVal(s.requests).map(function (r) {
+        var it = r || {}, num = Number(it.number) || 0;
+        return { number: num, title: String(it.title || ''), state: String(it.state || 'open'), author: String(it.author || 'local-dev'), base_ref: String(it.base_ref || it.base || 'main'), head_ref: String(it.head_ref || it.head || it.branch || ''), head_oid: String(it.head_oid || ''), url: String(it.url || prUrl(forge, repo, num)) };
+      })
+    };
+  }
+  function buildPrList(input, options) { return cliEnvelope('pr list', buildPrListData(input), options); }
+
+  function buildPrCreateData(input) {
+    var s = input || {}, forge = String(s.forge || 'github'), repo = String(s.repo || ''), dryRun = s.dry_run !== undefined ? Boolean(s.dry_run) : true;
+    return {
+      forge: forge, repo: repo, dry_run: dryRun, stack: Boolean(s.stack), pushed_branches: strArr(s.pushed_branches),
+      requests: arrVal(s.requests).map(function (r) {
+        var it = r || {}, num = Number(it.number) || 0;
+        var out = { action: String(it.action || (dryRun ? 'would_create' : 'created')), number: num, head_ref: String(it.head_ref || it.branch || ''), base_ref: String(it.base_ref || it.base || 'main'), title: String(it.title || ''), url: String(it.url || prUrl(forge, repo, num)), draft: Boolean(it.draft), reviewers: strArr(it.reviewers), proof_digest: optStr(it.proof_digest), provenance_attached: Boolean(it.provenance_attached) };
+        if (Array.isArray(it.command)) out.command = it.command.map(String);
+        return out;
+      }),
+      warnings: strArr(s.warnings)
+    };
+  }
+  function buildPrCreate(input, options) { return cliEnvelope('pr create', buildPrCreateData(input), options); }
+
+  function buildPrCheckRehearsal(r) {
+    var o = r && typeof r === 'object' ? r : {}, clean = o.clean !== undefined ? Boolean(o.clean) : (o.head_state ? o.head_state === 'clean' : true);
+    return {
+      base: o.base && typeof o.base === 'object' ? { head: String(o.base.head || ''), tree: String(o.base.tree || '') } : null,
+      head: optVal(o.head), head_state: String(o.head_state || (clean ? 'clean' : 'conflicts')), head_reason: optVal(o.head_reason),
+      completion: String(o.completion || 'complete'), incomplete_reason: optVal(o.incomplete_reason),
+      base_conflicts: arrVal(o.base_conflicts).map(function (c) { return { path: String((c && c.path) || ''), kind: String((c && c.kind) || 'content') }; }),
+      siblings: arrVal(o.siblings)
+    };
+  }
+
+  function buildPrCheckProof(p) {
+    var o = p && typeof p === 'object' ? p : {}, st = String(o.status || 'missing');
+    if (st === 'verified') return { required: Boolean(o.required), status: 'verified', schema: String(o.schema || 'pqvcs/change-proof/v1'), proof_digest: String(o.proof_digest || ''), bundle_id: String(o.bundle_id || ''), change_id: String(o.change_id || ''), path: String(o.path || ''), message: null };
+    if (st === 'refused') return { required: Boolean(o.required), status: 'refused', path: String(o.path || ''), code: String(o.code || ''), field: String(o.field || ''), message: String(o.message || '') };
+    if (st === 'incomplete') return { required: Boolean(o.required), status: 'incomplete', path: String(o.path || ''), message: String(o.message || '') };
+    return { required: Boolean(o.required), status: 'missing', path: null, message: null };
+  }
+
+  function buildPrCheckData(input) {
+    var s = input || {}, v = s.verification && typeof s.verification === 'object' ? s.verification : {};
+    var branches = arrVal(s.branches).map(function (b) {
+      var it = b || {};
+      return { head_ref: String(it.head_ref || it.branch || ''), base_ref: String(it.base_ref || it.base || 'main'), status: String(it.status || 'ready'), reasons: strArr(it.reasons), branch_conflicts: strArr(it.branch_conflicts), provenance: optVal(it.provenance), rehearsal: buildPrCheckRehearsal(it.rehearsal), range_diff: optVal(it.range_diff), proof: buildPrCheckProof(it.proof) };
+    });
+    var status = s.status ? String(s.status) : (branches.some(function (b) { return b.status === 'blocked'; }) ? 'blocked' : (branches.some(function (b) { return b.status === 'incomplete'; }) ? 'incomplete' : 'ready'));
+    var vStatus = String(v.status || 'verified');
+    return {
+      status: status, ready: status === 'ready', stack: Boolean(s.stack), advisory_note: String(s.advisory_note || PR_CHECK_ADVISORY_NOTE),
+      verification: { status: vStatus, operations: Number(v.operations) || 0, signers: Number(v.signers) || 0, objects: Number(v.objects) || 0, error: vStatus === 'failed' ? String(v.error || 'verification failed') : null },
+      warnings: strArr(s.warnings), working_copy_conflicts: strArr(s.working_copy_conflicts), reasons: strArr(s.reasons), branches: branches
+    };
+  }
+  function buildPrCheck(input, options) { return cliEnvelope('pr check', buildPrCheckData(input), options); }
+
+  function buildPrSyncData(input) {
+    var s = input || {};
+    return {
+      forge: String(s.forge || 'github'), repo: String(s.repo || ''), remote: String(s.remote || 'origin'), trunk: String(s.trunk || s.base || 'main'),
+      dry_run: s.dry_run !== undefined ? Boolean(s.dry_run) : true, push: s.push !== undefined ? Boolean(s.push) : true, refresh_provenance: Boolean(s.refresh_provenance),
+      stack_branches: arrVal(s.stack_branches).map(function (b) { var it = b || {}; return { head_ref: String(it.head_ref || it.branch || ''), base_ref: String(it.base_ref || it.base || 'main') }; }),
+      pruned_branches: strArr(s.pruned_branches), rebased_branches: strArr(s.rebased_branches), pushed_branches: strArr(s.pushed_branches),
+      retargeted: arrVal(s.retargeted).map(function (r) { var it = r || {}; return { number: Number(it.number) || 0, head_ref: String(it.head_ref || ''), base_ref: String(it.base_ref || '') }; }),
+      refreshed_descriptions: arrVal(s.refreshed_descriptions).map(function (r) { var it = r || {}; return { number: Number(it.number) || 0, head_ref: String(it.head_ref || ''), base_ref: String(it.base_ref || ''), stack_updated: Boolean(it.stack_updated), proof_digest: optStr(it.proof_digest), provenance_updated: Boolean(it.provenance_updated) }; })
+    };
+  }
+  function buildPrSync(input, options) { return cliEnvelope('pr sync', buildPrSyncData(input), options); }
+
+  function buildPrChecksData(input) {
+    var s = input || {}, counts = { pass: 0, fail: 0, pending: 0, skipping: 0, cancel: 0 };
+    var checks = arrVal(s.checks).map(function (c) {
+      var it = c || {}, raw = String(it.bucket || it.status || 'pending').toLowerCase();
+      var bucket = (raw === 'pass' || raw === 'fail' || raw === 'skipping' || raw === 'cancel') ? raw : 'pending';
+      counts[bucket] += 1;
+      var defState = bucket === 'pass' ? 'PASS' : (bucket === 'fail' ? 'FAIL' : (bucket === 'skipping' ? 'SKIPPED' : (bucket === 'cancel' ? 'CANCEL' : 'PENDING')));
+      var item = { name: String(it.name || ''), state: String(it.state || defState), bucket: bucket, url: String(it.url || ''), job_id: optStr(it.job_id), run_id: optStr(it.run_id) };
+      if (it.failed_log && typeof it.failed_log === 'object') {
+        var fl = it.failed_log;
+        item.failed_log = { content: String(fl.content || ''), truncated: Boolean(fl.truncated), original_bytes: Number(fl.original_bytes) || 0, returned_bytes: Number(fl.returned_bytes) || 0, error: optStr(fl.error) };
+      }
+      return item;
+    });
+    var sm = s.summary && typeof s.summary === 'object' ? s.summary : {};
+    var total = typeof sm.total === 'number' ? sm.total : checks.length, pass = typeof sm.pass === 'number' ? sm.pass : counts.pass, fail = typeof sm.fail === 'number' ? sm.fail : counts.fail;
+    var pending = typeof sm.pending === 'number' ? sm.pending : counts.pending, skipping = typeof sm.skipping === 'number' ? sm.skipping : counts.skipping, cancel = typeof sm.cancel === 'number' ? sm.cancel : counts.cancel;
+    var overall = typeof sm.summary === 'string' ? sm.summary : (total === 0 ? 'none' : (fail > 0 || cancel > 0 ? 'fail' : (pending > 0 ? 'pending' : 'pass')));
+    var out = { forge: String(s.forge || 'github'), repo: String(s.repo || ''), number: Number(s.number) || 0, summary: { summary: overall, total: total, pass: pass, fail: fail, pending: pending, skipping: skipping, cancel: cancel }, checks: checks };
+    if (s.watched) { out.watched = true; out.timed_out = Boolean(s.timed_out); out.polls = Number(s.polls) || 1; }
+    return out;
+  }
+  function buildPrChecks(input, options) { return cliEnvelope('pr checks', buildPrChecksData(input), options); }
+
+  var PR_TYPED_BUILDERS = { list: buildPrListData, create: buildPrCreateData, check: buildPrCheckData, sync: buildPrSyncData, checks: buildPrChecksData };
+  function buildPr(subcommand, data, options) {
+    var sub = String(subcommand || 'list').trim(), builder = PR_TYPED_BUILDERS[sub];
+    return cliEnvelope('pr ' + sub, builder ? builder(data) : (data || {}), options);
+  }
 
   function buildDoctorCounts(counts) {
     var c = counts && typeof counts === 'object' ? counts : {};
@@ -634,6 +741,11 @@
     buildRehearsePairsData: buildRehearsePairsData, buildRehearsePairs: buildRehearsePairs,
     buildRehearsePlanData: buildRehearsePlanData, buildRehearsePlan: buildRehearsePlan,
     buildRehearsePr: buildRehearsePr, buildPr: buildPr,
+    buildPrListData: buildPrListData, buildPrList: buildPrList,
+    buildPrCreateData: buildPrCreateData, buildPrCreate: buildPrCreate,
+    buildPrCheckData: buildPrCheckData, buildPrCheck: buildPrCheck,
+    buildPrSyncData: buildPrSyncData, buildPrSync: buildPrSync,
+    buildPrChecksData: buildPrChecksData, buildPrChecks: buildPrChecks,
     buildDoctorData: buildDoctorData, buildDoctor: buildDoctor,
     buildVerifyData: buildVerifyData, buildVerify: buildVerify,
     buildWhoData: buildWhoData, buildWho: buildWho,

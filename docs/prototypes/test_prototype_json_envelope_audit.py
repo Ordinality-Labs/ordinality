@@ -348,6 +348,50 @@ console.log(JSON.stringify(results));
             self.assertIs(item["ok"], True, item)
             self.assertIs(item["hasData"], True, item)
 
+    def test_flags_drifted_pr_builder_emitting_legacy_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            env_text = (PROTOTYPE_DIR / "cli-envelope.js").read_text(encoding="utf-8")
+            drifted_env = (
+                env_text.replace(
+                    "forge: forge, repo: repo, state: String(s.state || 'open'),",
+                    "forge: forge, cli: 'gh', count: 1, repo: repo, state: String(s.state || 'open'),",
+                )
+                .replace(
+                    "forge: forge, repo: repo, dry_run: dryRun, stack: Boolean(s.stack), pushed_branches: strArr(s.pushed_branches),",
+                    "forge: forge, repo: repo, dry_run: dryRun, stack: Boolean(s.stack), planned_requests: [], pushed_branches: strArr(s.pushed_branches),",
+                )
+                .replace(
+                    "status: status, ready: status === 'ready', stack: Boolean(s.stack),",
+                    "status: status, ready: status === 'ready', stack: Boolean(s.stack), stack_size: 1,",
+                )
+                .replace(
+                    "head_ref: String(it.head_ref || it.branch || ''), base_ref: String(it.base_ref || it.base || 'main'), status: String(it.status || 'ready'),",
+                    "head_ref: String(it.head_ref || it.branch || ''), base_ref: String(it.base_ref || it.base || 'main'), status: String(it.status || 'ready'), verdict: 'ready',",
+                )
+                .replace(
+                    "forge: String(s.forge || 'github'), repo: String(s.repo || ''), remote: String(s.remote || 'origin'), trunk: String(s.trunk || s.base || 'main'),",
+                    "forge: String(s.forge || 'github'), repo: String(s.repo || ''), base: 'main', objects_written: 0, remote: String(s.remote || 'origin'), trunk: String(s.trunk || s.base || 'main'),",
+                )
+            )
+            (tmp_dir / "cli-envelope.js").write_text(drifted_env, encoding="utf-8")
+            (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            (tmp_dir / "HowItWorks.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            report = audit_json_envelopes(tmp_dir)
+            self.assertFalse(report["passed"])
+            self.assertTrue(report["node_contract_checked"])
+            messages = [str(err.get("error", "")) for err in report["errors"]]
+            for expected in (
+                "pr list must not emit legacy key cli",
+                "pr list must not emit legacy key count",
+                "pr create must not emit legacy key planned_requests",
+                "pr check must not emit legacy key stack_size",
+                "pr check branch must not emit legacy key verdict",
+                "pr sync must not emit legacy key base",
+                "pr sync must not emit legacy key objects_written",
+            ):
+                self.assertTrue(any(expected in m for m in messages), (expected, messages))
+
 
 if __name__ == "__main__":
     unittest.main()

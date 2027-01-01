@@ -426,6 +426,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                     assert_inline_comment_focus_flows,
                     assert_repo_switch_inline_and_title_edit_focus,
                     assert_title_edit_focus_flows,
+                    assert_typed_pr_envelope_schemas,
                 )
             except ModuleNotFoundError:
                 from pr_workbench_focus_gitlab_checks import (
@@ -433,6 +434,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                     assert_inline_comment_focus_flows,
                     assert_repo_switch_inline_and_title_edit_focus,
                     assert_title_edit_focus_flows,
+                    assert_typed_pr_envelope_schemas,
                 )
 
             assert_gitlab_parity_and_comments_focus(self, page)
@@ -500,6 +502,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
             self.assertIn("ord pr diff 204", page.locator("#pr-cli-output-pre").text_content() or "")
             page.locator("#pr-status-btn").click()
             self.assertIn("ord pr status", page.locator("#pr-cli-output-pre").text_content() or "")
+            assert_typed_pr_envelope_schemas(self, page)
 
             overflow_after = page.evaluate(
                 "document.documentElement.scrollWidth > document.documentElement.clientWidth"
