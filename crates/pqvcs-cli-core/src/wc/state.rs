@@ -735,7 +735,7 @@ impl Canonical for WcState {
         }
         if let Some(base_tree) = &self.base_tree {
             base_tree.encode_into(&mut e);
-            e.u64(self.summary_flags & Self::KNOWN_SUMMARY_FLAGS);
+            e.u64(self.effective_summary_flags());
             if let Some(stats) = self.base_tree_stats {
                 encode_base_tree_stats(&mut e, stats);
             }
@@ -846,6 +846,7 @@ impl Canonical for WcState {
         if !order_ok {
             return Err(invalid("wc-state path order"));
         }
+        records.clear_summary_dirty();
         Ok(Self {
             written_ms,
             records,

@@ -316,6 +316,82 @@ fn can_derive_flat_entries_is_o1_on_clean_state_and_exact_on_fallback() {
 }
 
 #[test]
+fn direct_record_mutations_invalidate_cached_summary_flags_and_refresh_on_encode() {
+    use pqvcs_kernel::encoding::Canonical;
+
+    let tree = id(31);
+    let mut state = WcState::new(100);
+    let init_flags = state.summary_flags_from_records(false);
+    state.set_base_tree(Some(tree.clone()), init_flags);
+    assert!(state.has_extended_summary());
+    assert!(!state.has_conflicts());
+    assert!(!state.has_submodules());
+    assert!(!state.has_unmaterialized());
+    assert!(!state.has_pending());
+    assert!(!state.may_have_portability_warnings(Path::new("/w")));
+
+    // Out-of-band direct record mutations (as used by `ord sparse` or test
+    // fixtures) must invalidate cached summary flags in memory.
+    state.records.insert(
+        b"NUL".to_vec(),
+        WcRecord {
+            state: PathState::Unmaterialized {
+                entry: entry(EntryKind::File, 2),
+                reason: b"reserved name".to_vec(),
+            },
+            size: 0,
+            mtime_ns: 0,
+            fingerprint: None,
+        },
+    );
+    state.records.insert(
+        b"conflict.txt".to_vec(),
+        WcRecord {
+            state: PathState::ConflictWritten {
+                conflict: id(3),
+                written: None,
+            },
+            size: 0,
+            mtime_ns: 0,
+            fingerprint: None,
+        },
+    );
+
+    assert!(!state.has_extended_summary());
+    assert!(state.has_conflicts());
+    assert!(state.has_submodules());
+    assert!(state.has_unmaterialized());
+    assert!(state.has_pending());
+    assert!(state.may_have_portability_warnings(Path::new("/w")));
+
+    // Encoding/persisting a directly mutated state recomputes exact flags.
+    let decoded = WcState::decode(&state.encode().unwrap()).unwrap();
+    let expected = decoded.summary_flags_from_records(false);
+    assert_eq!(decoded.summary_flags, expected);
+    assert!(decoded.has_extended_summary());
+    assert!(decoded.has_conflicts());
+    assert!(decoded.has_unmaterialized());
+    assert!(!decoded.has_pending());
+    assert!(!decoded.has_submodules());
+    assert!(decoded.may_have_portability_warnings(Path::new("/w")));
+
+    // Calling apply_delta_and_update_summary_flags on a directly mutated
+    // in-memory state falls back to full recomputation instead of trusting
+    // stale flags.
+    reset_summary_full_scan_count();
+    let refreshed = state.apply_delta_and_update_summary_flags(
+        &[(b"clean.txt".to_vec(), normal_rec(4))],
+        &[],
+        false,
+    );
+    assert_eq!(summary_full_scan_count(), 1);
+    assert_eq!(refreshed, state.summary_flags_from_records(false));
+    assert_ne!(refreshed & WcState::FLAG_HAS_CONFLICTS, 0);
+    assert_ne!(refreshed & WcState::FLAG_HAS_UNMATERIALIZED, 0);
+    assert_ne!(refreshed & WcState::FLAG_HAS_PORTABILITY_ISSUES, 0);
+}
+
+#[test]
 fn randomized_delta_sequences_match_full_summary_recomputation() {
     let paths: &[&[u8]] = &[
         b"a.txt",

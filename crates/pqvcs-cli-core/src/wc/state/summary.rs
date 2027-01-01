@@ -120,17 +120,17 @@ impl WcState {
 
     /// Whether the bound `base_tree` has submodule entries.
     pub fn has_submodules(&self) -> bool {
-        self.summary_flags & Self::FLAG_HAS_SUBMODULES != 0
+        self.records.is_summary_dirty() || (self.summary_flags & Self::FLAG_HAS_SUBMODULES != 0)
     }
 
     /// Whether the bound `base_tree` has conflict entries.
     pub fn has_conflicts(&self) -> bool {
-        self.summary_flags & Self::FLAG_HAS_CONFLICTS != 0
+        self.records.is_summary_dirty() || (self.summary_flags & Self::FLAG_HAS_CONFLICTS != 0)
     }
 
     /// Whether `summary_flags` includes the extended summary validity marker.
     pub fn has_extended_summary(&self) -> bool {
-        self.summary_flags & Self::FLAG_EXTENDED_SUMMARY != 0
+        !self.records.is_summary_dirty() && (self.summary_flags & Self::FLAG_EXTENDED_SUMMARY != 0)
     }
 
     /// Whether `records` may contain [`PathState::Unmaterialized`] entries.
@@ -201,6 +201,7 @@ impl WcState {
         summary_flags: u64,
         base_tree_stats: Option<TreeStats>,
     ) {
+        self.records.clear_summary_dirty();
         match base_tree {
             Some(tree) => {
                 self.base_tree = Some(tree);
@@ -213,6 +214,18 @@ impl WcState {
                 self.base_tree_stats = None;
             }
         }
+    }
+
+    /// Returns the summary flags to encode for a bound `base_tree`,
+    /// recomputing from `self.records` when out-of-band record mutations may
+    /// have invalidated the cached bitmask.
+    pub(crate) fn effective_summary_flags(&self) -> u64 {
+        let flags = if self.records.is_summary_dirty() {
+            self.summary_flags_from_records(self.has_empty_dirs())
+        } else {
+            self.summary_flags
+        };
+        flags & Self::KNOWN_SUMMARY_FLAGS
     }
 
     /// Computes summary flags from `self.records` combined with `has_empty_dirs`.
@@ -269,7 +282,7 @@ impl WcState {
         let records_changed = !upserts.is_empty() || !deletes.is_empty();
         if !self.has_extended_summary() {
             if records_changed {
-                self.records.apply_delta(upserts, deletes);
+                self.records.apply_delta_trusted(upserts, deletes);
             }
             return self.summary_flags_from_records(has_empty_dirs);
         }
@@ -370,7 +383,7 @@ impl WcState {
             }
         }
 
-        self.records.apply_delta(upserts, deletes);
+        self.records.apply_delta_trusted(upserts, deletes);
 
         if needs_full_recompute {
             return self.summary_flags_from_records(has_empty_dirs);
