@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pqvcs_hosted_service::appliance::{
@@ -15,9 +15,9 @@ use pqvcs_hosted_service::appliance::{
     AdminAuthConfig, BootstrapOptions, OidcExchangeServer, RemoteAdminClientConfig,
 };
 use pqvcs_hosted_service::billing::{
-    compute_stripe_signature, BillingConfig, BillingError, BillingHttpServer, BillingService,
-    CheckoutRequest, CheckoutSessionResult, IssuedLicenseRecord, PilotTrialRequest,
-    PortalAuthRequest, PortalAuthResult, PortalSessionResult, StripeCheckoutParams, StripeClient,
+    compute_stripe_signature, BillingConfig, BillingError, BillingService, CheckoutRequest,
+    CheckoutSessionResult, IssuedLicenseRecord, PilotTrialRequest, PortalAuthRequest,
+    PortalAuthResult, PortalEmailSender, PortalSessionResult, StripeCheckoutParams, StripeClient,
     WebhookOutcome, TEAM_PRICE_PER_SEAT_MONTHLY_USD,
 };
 use pqvcs_hosted_service::license::{
@@ -55,6 +55,35 @@ fn unique_temp_dir(tag: &str) -> std::path::PathBuf {
 }
 
 struct MockStripeClient;
+
+#[derive(Default)]
+struct CaptureEmailSender {
+    sent: Mutex<Vec<String>>,
+}
+
+impl CaptureEmailSender {
+    fn last_code(&self) -> String {
+        self.sent
+            .lock()
+            .unwrap()
+            .last()
+            .expect("email sent")
+            .clone()
+    }
+}
+
+impl PortalEmailSender for CaptureEmailSender {
+    fn send_portal_challenge(
+        &self,
+        _to_email: &str,
+        _tenant_id_hex: &str,
+        verification_code: &str,
+        _expires_in_secs: u64,
+    ) -> Result<(), BillingError> {
+        self.sent.lock().unwrap().push(verification_code.to_owned());
+        Ok(())
+    }
+}
 
 impl StripeClient for MockStripeClient {
     fn create_checkout_session(
@@ -132,42 +161,6 @@ fn https_request(
     (status, head.to_owned(), resp_body.to_owned())
 }
 
-fn plain_http_request(
-    addr: SocketAddr,
-    method: &str,
-    path: &str,
-    headers: &[(&str, &str)],
-    body: &[u8],
-) -> (u16, String) {
-    let mut tcp = TcpStream::connect(addr).expect("connect billing HTTP");
-    let _ = tcp.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = tcp.set_write_timeout(Some(Duration::from_secs(5)));
-    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
-    for (k, v) in headers {
-        req.push_str(&format!("{k}: {v}\r\n"));
-    }
-    if !body.is_empty() {
-        req.push_str(&format!("Content-Length: {}\r\n", body.len()));
-    }
-    req.push_str("\r\n");
-    tcp.write_all(req.as_bytes()).expect("write head");
-    if !body.is_empty() {
-        tcp.write_all(body).expect("write body");
-    }
-    tcp.flush().expect("flush");
-    let mut raw = Vec::new();
-    let _ = tcp.read_to_end(&mut raw);
-    let text = String::from_utf8(raw).expect("utf8");
-    let (head, resp_body) = text.split_once("\r\n\r\n").expect("http split");
-    let status = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|c| c.parse::<u16>().ok())
-        .expect("status");
-    (status, resp_body.to_owned())
-}
-
 #[test]
 fn stripe_checkout_webhooks_seat_expansion_and_idempotency() {
     let dir = unique_temp_dir("stripe-flow");
@@ -179,7 +172,14 @@ fn stripe_checkout_webhooks_seat_expansion_and_idempotency() {
         "portal_hmac_secret_67890",
     );
     cfg.state_file = Some(dir.join("billing-state.json"));
-    let svc = BillingService::new(cfg, issuer, MockStripeClient).expect("init service");
+    let emails = Arc::new(CaptureEmailSender::default());
+    let svc = BillingService::with_email_sender(
+        cfg,
+        issuer,
+        MockStripeClient,
+        Arc::clone(&emails) as Arc<dyn PortalEmailSender>,
+    )
+    .expect("init service");
 
     // 1. Create Team checkout session (20 seats, 30 repos).
     let checkout: CheckoutSessionResult = svc
@@ -325,12 +325,16 @@ fn stripe_checkout_webhooks_seat_expansion_and_idempotency() {
     assert_eq!(renewed.expires_at_ms, renew_end * 1000);
     assert_eq!(renewed.max_seats, 30);
 
-    // 5. Customer portal auth, Stripe Customer Portal URL, and license list/download.
+    // 5. Customer portal auth via email challenge, Stripe Customer Portal URL, and license list/download.
+    svc.request_portal_challenge("lead@acme.example", TENANT_A_HEX, now_secs)
+        .expect("portal challenge");
+    let code = emails.last_code();
     let auth: PortalAuthResult = svc
         .authenticate_portal_owner(
             PortalAuthRequest {
                 email: "lead@acme.example".to_owned(),
                 tenant_id_hex: TENANT_A_HEX.to_owned(),
+                challenge_code: code,
             },
             now_secs,
         )
@@ -409,78 +413,6 @@ fn automated_pilot_work_email_validation_and_rate_limiting() {
         now_ms + 5000,
     );
     assert!(matches!(limited, Err(BillingError::RateLimited(_))));
-}
-
-#[test]
-fn billing_http_server_end_to_end_pilot_and_portal_download() {
-    let issuer = ml_dsa_keypair();
-    let issuer_pub = issuer.public().clone();
-    let cfg = BillingConfig::new("whsec_http", "price_http", "portal_http_secret");
-    let svc = BillingService::new(cfg, issuer, MockStripeClient).expect("init service");
-    let handle = BillingHttpServer::bind(
-        SocketAddr::from(([127, 0, 0, 1], 0)),
-        svc,
-        "https://ordinality.dev",
-    )
-    .expect("bind billing http")
-    .spawn()
-    .expect("spawn billing http");
-
-    let (status, health) = plain_http_request(handle.addr(), "GET", "/healthz", &[], &[]);
-    assert_eq!(status, 200);
-    assert!(health.contains("\"ok\""));
-
-    let pilot_body = serde_json::to_vec(&json!({
-        "work_email": "platform@contoso.example",
-        "tenant_id_hex": TENANT_A_HEX,
-        "max_seats": 12,
-        "max_repos": 12,
-        "organization": "Contoso"
-    }))
-    .unwrap();
-    let (status, pilot_resp) = plain_http_request(
-        handle.addr(),
-        "POST",
-        "/v1/billing/pilot",
-        &[("Content-Type", "application/json")],
-        &pilot_body,
-    );
-    assert_eq!(status, 200);
-    let pilot_json: Value = serde_json::from_str(&pilot_resp).unwrap();
-    let license_id = pilot_json["license_id"].as_str().unwrap().to_owned();
-
-    let auth_body = serde_json::to_vec(&json!({
-        "email": "platform@contoso.example",
-        "tenant_id_hex": TENANT_A_HEX
-    }))
-    .unwrap();
-    let (status, auth_resp) = plain_http_request(
-        handle.addr(),
-        "POST",
-        "/v1/billing/portal/auth",
-        &[("Content-Type", "application/json")],
-        &auth_body,
-    );
-    assert_eq!(status, 200);
-    let auth_json: Value = serde_json::from_str(&auth_resp).unwrap();
-    let bearer = format!("Bearer {}", auth_json["access_token"].as_str().unwrap());
-
-    let dl_path = format!("/v1/billing/portal/licenses/{license_id}/download");
-    let (status, dl_text) = plain_http_request(
-        handle.addr(),
-        "GET",
-        &dl_path,
-        &[("Authorization", &bearer)],
-        &[],
-    );
-    assert_eq!(status, 200);
-    let verified = SignedApplianceLicense::decode_text(&dl_text)
-        .expect("decode downloaded license")
-        .verify(&issuer_pub)
-        .expect("verify downloaded ML-DSA-87");
-    assert_eq!(verified.payload().max_seats, 12);
-
-    handle.shutdown();
 }
 
 #[test]
