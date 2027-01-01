@@ -9,8 +9,8 @@
 #                 tests on every check; checkpoint tasks use the full run.
 #                 Also runs at most 16 cases per property test (PROPTEST_CASES),
 #                 since Linux CI runs the full counts on every PR.
-#   -WithDebugInfo opt back into line-tables-only debuginfo (overrides CI default
-#                 debug=0; local runs inherit Cargo.toml)
+#   -WithDebugInfo opt back into line-tables-only debuginfo and unstripped symbols
+#                 (overrides default debug=0/strip=symbols)
 #   -Worker       local static checks plus targeted nextest runs with
 #                 PROPTEST_CASES=16, not full CI (counterpart of check.sh --worker).
 #   -CiBuild      build the workspace nextest archive at -ArchiveFile for Windows CI shards
@@ -174,6 +174,10 @@ $hadCargoProfileDevDebug = Test-Path Env:CARGO_PROFILE_DEV_DEBUG
 $originalCargoProfileDevDebug = $env:CARGO_PROFILE_DEV_DEBUG
 $hadCargoProfileTestDebug = Test-Path Env:CARGO_PROFILE_TEST_DEBUG
 $originalCargoProfileTestDebug = $env:CARGO_PROFILE_TEST_DEBUG
+$hadCargoProfileDevStrip = Test-Path Env:CARGO_PROFILE_DEV_STRIP
+$originalCargoProfileDevStrip = $env:CARGO_PROFILE_DEV_STRIP
+$hadCargoProfileTestStrip = Test-Path Env:CARGO_PROFILE_TEST_STRIP
+$originalCargoProfileTestStrip = $env:CARGO_PROFILE_TEST_STRIP
 $hadM5OfflineRunner = Test-Path Env:ORD_M5_OFFLINE_RUNNER
 $originalM5OfflineRunner = $env:ORD_M5_OFFLINE_RUNNER
 $hadM6OfflineRunner = Test-Path Env:ORD_M6_OFFLINE_RUNNER
@@ -369,6 +373,8 @@ try {
     if ($WithDebugInfo) {
         $env:CARGO_PROFILE_DEV_DEBUG = "line-tables-only"
         $env:CARGO_PROFILE_TEST_DEBUG = "line-tables-only"
+        $env:CARGO_PROFILE_DEV_STRIP = "none"
+        $env:CARGO_PROFILE_TEST_STRIP = "none"
     } elseif ($env:CI) {
         if ([string]::IsNullOrEmpty($env:CARGO_PROFILE_DEV_DEBUG)) { $env:CARGO_PROFILE_DEV_DEBUG = "0" }
         if ([string]::IsNullOrEmpty($env:CARGO_PROFILE_TEST_DEBUG)) { $env:CARGO_PROFILE_TEST_DEBUG = "0" }
@@ -690,6 +696,8 @@ try {
     $env:CARGO_INCREMENTAL = $originalIncremental
     if ($hadCargoProfileDevDebug) { $env:CARGO_PROFILE_DEV_DEBUG = $originalCargoProfileDevDebug } else { Remove-Item Env:CARGO_PROFILE_DEV_DEBUG -ErrorAction SilentlyContinue }
     if ($hadCargoProfileTestDebug) { $env:CARGO_PROFILE_TEST_DEBUG = $originalCargoProfileTestDebug } else { Remove-Item Env:CARGO_PROFILE_TEST_DEBUG -ErrorAction SilentlyContinue }
+    if ($hadCargoProfileDevStrip) { $env:CARGO_PROFILE_DEV_STRIP = $originalCargoProfileDevStrip } else { Remove-Item Env:CARGO_PROFILE_DEV_STRIP -ErrorAction SilentlyContinue }
+    if ($hadCargoProfileTestStrip) { $env:CARGO_PROFILE_TEST_STRIP = $originalCargoProfileTestStrip } else { Remove-Item Env:CARGO_PROFILE_TEST_STRIP -ErrorAction SilentlyContinue }
     if ($hadM5OfflineRunner) { $env:ORD_M5_OFFLINE_RUNNER = $originalM5OfflineRunner } else { Remove-Item Env:ORD_M5_OFFLINE_RUNNER -ErrorAction SilentlyContinue }
     if ($hadM6OfflineRunner) { $env:ORD_M6_OFFLINE_RUNNER = $originalM6OfflineRunner } else { Remove-Item Env:ORD_M6_OFFLINE_RUNNER -ErrorAction SilentlyContinue }
     if ($hadM7OfflineProbeReceipt) { $env:ORD_M7_OFFLINE_PROBE_RECEIPT = $originalM7OfflineProbeReceipt } else { Remove-Item Env:ORD_M7_OFFLINE_PROBE_RECEIPT -ErrorAction SilentlyContinue }
