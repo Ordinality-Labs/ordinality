@@ -120,6 +120,68 @@ impl TerminalGuard {
         MOUSE_CAPTURED.store(enabled, Ordering::SeqCst);
         Ok(())
     }
+
+    /// Suspends raw mode, mouse capture, and the alternate screen so an interactive external
+    /// command (such as `$EDITOR`, `:`, or a custom command) can own the foreground terminal,
+    /// then reliably restores the alternate screen, raw mode, and mouse capture before returning —
+    /// even when `f` returns an error or the child exits with a non-zero status.
+    pub fn suspend_for<T, F>(&mut self, f: F) -> io::Result<T>
+    where
+        F: FnOnce() -> T,
+    {
+        let restore_mouse = self.mouse_captured;
+        suspend_and_resume_with(
+            || {
+                if restore_mouse && MOUSE_CAPTURED.swap(false, Ordering::SeqCst) {
+                    let _ = execute!(io::stdout(), DisableMouseCapture);
+                }
+                let _ = disable_raw_mode();
+                let _ = execute!(io::stdout(), LeaveAlternateScreen);
+                TERMINAL_ACTIVE.store(false, Ordering::SeqCst);
+                io::stdout().flush()
+            },
+            f,
+            || {
+                let mut first_err: Option<io::Error> = None;
+                if let Err(err) = execute!(io::stdout(), EnterAlternateScreen) {
+                    first_err.get_or_insert(err);
+                }
+                if let Err(err) = enable_raw_mode() {
+                    first_err.get_or_insert(err);
+                } else {
+                    TERMINAL_ACTIVE.store(true, Ordering::SeqCst);
+                }
+                if restore_mouse {
+                    if let Err(err) = execute!(io::stdout(), EnableMouseCapture) {
+                        first_err.get_or_insert(err);
+                    } else {
+                        MOUSE_CAPTURED.store(true, Ordering::SeqCst);
+                    }
+                }
+                if let Err(err) = io::stdout().flush() {
+                    first_err.get_or_insert(err);
+                }
+                match first_err {
+                    Some(err) => Err(err),
+                    None => Ok(()),
+                }
+            },
+        )
+    }
+}
+
+/// Deterministic helper implementing the suspend -> run -> always-resume protocol.
+/// Exposed for unit tests verifying teardown/restore ordering on both success and failure.
+pub fn suspend_and_resume_with<T, S, F, R>(suspend: S, run: F, resume: R) -> io::Result<T>
+where
+    S: FnOnce() -> io::Result<()>,
+    F: FnOnce() -> T,
+    R: FnOnce() -> io::Result<()>,
+{
+    suspend()?;
+    let output = run();
+    resume()?;
+    Ok(output)
 }
 
 /// Writes an OSC 52 clipboard sequence for `text` to `writer` and flushes it.

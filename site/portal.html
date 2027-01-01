@@ -14,14 +14,19 @@
       <form id="portal-auth-form" class="billing-form" novalidate>
         <div class="form-field">
           <label for="portal-email">Billing owner email</label>
-          <input id="portal-email" name="email" type="email" autocomplete="email" placeholder="ops@company.com" required>
+          <input id="portal-email" name="email" type="email" autocomplete="email" placeholder="ops@ordinality.dev" required>
         </div>
         <div class="form-field">
           <label for="portal-tenant">Appliance Tenant ID (32-char hex)</label>
           <input id="portal-tenant" name="tenant_id_hex" type="text" pattern="[0-9a-fA-F]{32}" maxlength="32" placeholder="00112233445566778899aabbccddeeff" required>
         </div>
+        <div class="form-field" id="portal-code-field" hidden>
+          <label for="portal-code">Email verification code</label>
+          <input id="portal-code" name="challenge_code" type="text" autocomplete="one-time-code" placeholder="Paste single-use code from email">
+        </div>
         <div class="form-actions">
-          <button type="submit" class="button primary" id="portal-auth-submit">Sign in</button>
+          <button type="submit" class="button primary" id="portal-auth-submit">Send verification code</button>
+          <button type="button" class="button outline" id="portal-resend-btn" hidden>Resend code</button>
           <button type="button" class="button outline" id="portal-logout-btn" hidden>Sign out</button>
         </div>
         <p id="portal-auth-status" class="form-status" role="status" aria-live="polite"></p>
@@ -94,7 +99,7 @@
   --license-file ./license.txt \
   --admin-endpoint https://appliance.internal:8443 \
   --ca-cert /etc/ordinality/ca.der \
-  --admin-token-file /etc/ordinality/operator.secret</code></pre>
+  --credentials /etc/ordinality/operator-credentials.conf</code></pre>
         <button class="copy" type="button" aria-label="Copy remote license-install command" hidden>Copy</button>
         <span class="sr-only" role="status" aria-live="polite"></span>
       </div>

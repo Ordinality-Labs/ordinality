@@ -129,32 +129,68 @@ pub(crate) fn render_log(frame: &mut Frame<'_>, app: &App, area: Rect) {
     } else {
         filtered
             .iter()
-            .map(|&i| {
+            .enumerate()
+            .map(|(vis_idx, &i)| {
                 let rev = &app.log.revisions[i];
-                let spans = build_log_row_spans(rev, app.log_graph_prefixes.get(i), theme);
+                let mut spans = Vec::new();
+                if let Some(sel) = &app.log_target_select {
+                    if rev.revision == sel.source_revision {
+                        spans.push(Span::styled(
+                            "[SRC] ",
+                            Style::default()
+                                .fg(theme.warning)
+                                .add_modifier(Modifier::BOLD),
+                        ));
+                    } else if vis_idx == sel.target_index {
+                        spans.push(Span::styled(
+                            "[DST->] ",
+                            Style::default()
+                                .fg(theme.success)
+                                .add_modifier(Modifier::BOLD),
+                        ));
+                    }
+                }
+                spans.extend(build_log_row_spans(
+                    rev,
+                    app.log_graph_prefixes.get(i),
+                    theme,
+                ));
                 ListItem::new(Line::from(spans))
             })
             .collect()
     };
 
-    let base_title = match &app.log_revset {
-        Some(expr) => format!(
-            "Revision Graph [revset: {}] (/: Revset, f: Filter, d: Describe, S: Squash, R: Rebase)",
-            sanitize_display(expr)
-        ),
-        None => {
-            "Revision Graph (/: Revset, f: Filter, d: Describe, S: Squash, R: Rebase)".to_owned()
+    let base_title = if let Some(sel) = &app.log_target_select {
+        format!(
+            "Select {} Target for {} (j/k: Move, Enter: Preview, m: Manual revset, Esc: Cancel)",
+            sel.op.label(),
+            sanitize_display(short_id(&sel.source_revision, 8))
+        )
+    } else {
+        match &app.log_revset {
+            Some(expr) => format!(
+                "Revision Graph [revset: {}] (/: Revset, f: Filter, d: Describe, S: Squash, R: Rebase)",
+                sanitize_display(expr)
+            ),
+            None => {
+                "Revision Graph (/: Revset, f: Filter, d: Describe, S: Squash, R: Rebase)".to_owned()
+            }
         }
     };
     let list_title =
         format_list_title(&base_title, filter, filtered.len(), app.log.revisions.len());
+    let selected_idx = app
+        .log_target_select
+        .as_ref()
+        .map(|sel| sel.target_index)
+        .unwrap_or(app.log_selected);
     render_tab_list(
         frame,
         app,
         Tab::Log,
         panes[0],
         items,
-        (!filtered.is_empty()).then_some(app.log_selected),
+        (!filtered.is_empty()).then_some(selected_idx),
         pane_block(list_title, app.focused_pane == PaneFocus::Left, theme),
     );
 

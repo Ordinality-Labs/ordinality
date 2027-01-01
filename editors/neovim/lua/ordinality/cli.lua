@@ -459,6 +459,33 @@ function M.show_async(revision, opts, callback)
   return M.call_json_async({ "show", "--stat", revision }, opts, callback)
 end
 
+---@param revision string|nil
+---@param query { limit?: integer }|nil
+---@return string[]
+local function build_evolog_args(revision, query)
+  local rev = (type(revision) == "string" and revision ~= "") and revision or "@"
+  local args = { "evolog", "-r", rev }
+  local limit = query and tonumber(query.limit)
+  if limit and limit > 0 then
+    table.insert(args, "-n")
+    table.insert(args, tostring(math.floor(limit)))
+  end
+  return args
+end
+
+---@param revision string|nil
+---@param opts { repo_root?: string, env?: table, limit?: integer }|nil
+function M.evolog(revision, opts)
+  return M.call_json(build_evolog_args(revision, opts), opts)
+end
+
+---@param revision string|nil
+---@param opts { repo_root?: string, env?: table, limit?: integer }|nil
+---@param callback fun(data: table|nil, err: string|nil)
+function M.evolog_async(revision, opts, callback)
+  return M.call_json_async(build_evolog_args(revision, opts), opts, callback)
+end
+
 local function build_save_args(message)
   return { "save", "-m", message, "--non-interactive" }
 end

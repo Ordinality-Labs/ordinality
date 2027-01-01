@@ -51,12 +51,14 @@ fn capability_gates_filter_tools_list_and_block_calls_without_spawning_ord() {
     #[cfg(not(unix))]
     let sentinel_ord = base.join("nonexistent-ord-binary");
 
+    let full_catalog_len = ord_mcp::tools::catalog().len();
+
     // 1. --read-only omits all mutating tools and blocks mutating tools/call.
     {
         let mut mcp = McpSession::spawn_with_args(&sentinel_ord, &repo, &["--read-only"], &[]);
         let tools = list_tools(&mut mcp, 1);
         assert!(!tools.is_empty());
-        assert!(tools.len() < 70);
+        assert!(tools.len() < full_catalog_len);
         for tool in &tools {
             assert_eq!(
                 tool["annotations"]["readOnlyHint"], true,
@@ -98,7 +100,7 @@ fn capability_gates_filter_tools_list_and_block_calls_without_spawning_ord() {
         let mut mcp = McpSession::spawn_with_args(&sentinel_ord, &repo, &["--local-only"], &[]);
         let tools = list_tools(&mut mcp, 1);
         assert!(!tools.is_empty());
-        assert!(tools.len() < 70);
+        assert!(tools.len() < full_catalog_len);
         for tool in &tools {
             assert_eq!(
                 tool["annotations"]["openWorldHint"], false,
@@ -428,6 +430,111 @@ fn prompts_and_read_only_stash_tools_respect_server_policy_end_to_end() {
         let (status, stderr) = mcp.close_and_wait();
         assert!(status.success(), "ord-mcp exited abnormally: {stderr}");
     }
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[test]
+fn ord_agent_policy_reports_live_blast_radius_usage_and_headroom_in_active_run() {
+    let ord = ord_binary();
+    let (base, repo, key_dir) = init_repo_and_keys("mcp-agent-policy-live-usage");
+    run_ord(&ord, &repo, &key_dir, &["init", "--no-git"]);
+    let key_dir_str = key_dir.to_string_lossy().into_owned();
+
+    // Start a real delegated agent run via `ord agent` that modifies a file
+    // and queries `ord agent policy --json` before closing, then verify
+    // `ord_agent_policy` over MCP JSON-RPC surfaces live `usage`, `headroom`,
+    // and `exceeded` fields.
+    let snap_path = base.join("policy_snapshot.json");
+    let out = std::process::Command::new(&ord)
+        .current_dir(&repo)
+        .env("PQVCS_KEY_DIR", &key_dir)
+        .env("ORD_ALLOW_UNENCRYPTED_KEY", "1")
+        .env("TEST_ORD_BIN", &ord)
+        .env("TEST_SNAP_PATH", &snap_path)
+        .args([
+            "agent",
+            "--sandbox",
+            "off",
+            "--max-files",
+            "2",
+            "--max-lines",
+            "10",
+            "--",
+            "sh",
+            "-c",
+            "printf 'a\\nb\\n' > live_one.txt && \"$TEST_ORD_BIN\" agent policy --json > \"$TEST_SNAP_PATH\"",
+        ])
+        .output()
+        .expect("run ord agent");
+    assert!(
+        out.status.success(),
+        "ord agent failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    let snap: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&snap_path).expect("policy_snapshot.json"))
+            .expect("valid policy snapshot json");
+    assert_eq!(snap["data"]["active_run"], true);
+    assert_eq!(snap["data"]["usage"]["files"], 1);
+    assert_eq!(snap["data"]["usage"]["lines"], 2);
+    assert!(snap["data"]["usage"]["bytes"].as_u64().unwrap_or(0) > 0);
+    assert_eq!(snap["data"]["headroom"]["files"], 1);
+    assert_eq!(snap["data"]["headroom"]["lines"], 8);
+    assert!(snap["data"]["headroom"]["bytes"].is_null());
+    assert_eq!(snap["data"]["exceeded"], false);
+
+    // Verify MCP tools/list description documents live blast-radius usage and
+    // headroom, and that calling ord_agent_policy inside an active run returns
+    // those fields over MCP JSON-RPC.
+    let run_id = snap["data"]["run_id"].as_str().expect("run_id").to_owned();
+    fs::write(repo.join("live_two.txt"), "c\nd\ne\n").unwrap();
+    let mut mcp = McpSession::spawn(
+        &ord,
+        &repo,
+        &[
+            ("PQVCS_KEY_DIR", &key_dir_str),
+            ("ORD_AGENT_RUN", &run_id),
+            ("ORD_AGENT_MAX_FILES", "2"),
+            ("ORD_AGENT_MAX_LINES", "10"),
+        ],
+    );
+    mcp.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list",
+        "params": {}
+    }));
+    let list_resp = mcp.recv();
+    let tools = list_resp["result"]["tools"]
+        .as_array()
+        .expect("tools array");
+    let policy_tool = tools
+        .iter()
+        .find(|t| t["name"] == "ord_agent_policy")
+        .expect("ord_agent_policy tool");
+    let desc = policy_tool["description"].as_str().unwrap_or_default();
+    assert!(
+        desc.contains("blast-radius") && desc.contains("headroom"),
+        "expected ord_agent_policy description to document live blast-radius usage & headroom: {desc}"
+    );
+
+    let (payload, is_err) = parse_tool_payload(&mcp.call_tool(2, "ord_agent_policy", json!({})));
+    assert!(!is_err, "ord_agent_policy failed: {payload}");
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["data"]["active_run"], true);
+    assert_eq!(payload["data"]["usage"]["files"], 1);
+    assert_eq!(payload["data"]["usage"]["lines"], 3);
+    assert!(payload["data"]["usage"]["bytes"].as_u64().unwrap_or(0) > 0);
+    assert_eq!(payload["data"]["headroom"]["files"], 1);
+    assert_eq!(payload["data"]["headroom"]["lines"], 7);
+    assert!(payload["data"]["headroom"]["bytes"].is_null());
+    assert_eq!(payload["data"]["exceeded"], false);
+
+    let (status, stderr) = mcp.close_and_wait();
+    assert!(status.success(), "ord-mcp exited abnormally: {stderr}");
 
     let _ = fs::remove_dir_all(&base);
 }

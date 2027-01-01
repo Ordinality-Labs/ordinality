@@ -97,7 +97,18 @@
   font-size: var(--text-xs);
   color: var(--ink);
   cursor: pointer;
+  flex: 1 1 auto;
   min-width: 0;
+}
+
+.candidate-label span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.candidate-row .code-chip {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .candidate-row.is-disabled .candidate-label {
@@ -363,24 +374,7 @@
   color: var(--del-fg);
 }
 
-/* ── View 7–9: Evolog, Blame, Hosted Lists ─────────────────────────────── */
-
-.evolog-item {
-  padding: var(--space-2-5) var(--space-3);
-  border-bottom: 1px solid var(--border);
-}
-
-.evolog-item:last-child {
-  border-bottom: none;
-}
-
-.evolog-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-1-5);
-  margin-bottom: var(--space-1);
-}
+/* ── View 8–9: Blame & Hosted Lists ────────────────────────────────────── */
 
 .tag-list {
   display: flex;

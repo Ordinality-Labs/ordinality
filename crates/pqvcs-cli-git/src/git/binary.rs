@@ -282,6 +282,10 @@ impl Git {
         allow_prompts: bool,
         allow_hooks: bool,
     ) -> Result<(), CliError> {
+        #[cfg(any(test, debug_assertions))]
+        if let Some(res) = test_hook::try_intercept_unit(args) {
+            return res;
+        }
         let mut command = Command::new(&self.exe);
         command
             .arg(prefixed_os("--git-dir=", &self.git_dir))
@@ -361,6 +365,10 @@ impl Git {
 
     /// Runs one Git command, writing `stdin` and returning its standard output.
     pub fn run(&self, args: &[&OsStr], stdin: &[u8]) -> Result<Vec<u8>, CliError> {
+        #[cfg(any(test, debug_assertions))]
+        if let Some(res) = test_hook::try_intercept_output(args) {
+            return res;
+        }
         execute_configured(self.command(args), args, stdin)
     }
 
@@ -912,23 +920,6 @@ pub fn resolved_path(path: &Path) -> PathBuf {
         .unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn execute_configured(
-    mut command: Command,
-    args: &[&OsStr],
-    stdin: &[u8],
-) -> Result<Vec<u8>, CliError> {
-    command
-        .stdin(if stdin.is_empty() {
-            Stdio::null()
-        } else {
-            Stdio::piped()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let name = command_name(args);
-    execute(command, &name, stdin)
-}
-
 fn digits_only(text: &str) -> Option<u32> {
     (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
         .then(|| text.parse().ok())
@@ -945,8 +936,11 @@ fn digits_prefix(text: &str) -> Option<u32> {
         .flatten()
 }
 
+use self::hooks::execute_configured;
 mod config;
 mod hooks;
+#[cfg(any(test, debug_assertions))]
+pub mod test_hook;
 #[cfg(debug_assertions)]
 #[allow(
     missing_docs,

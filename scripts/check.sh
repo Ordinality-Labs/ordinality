@@ -11,7 +11,7 @@
 #   scripts/check.sh --ci-shard <1-N> [--ci-shard-count <N>] [--packages <csv|workspace>] [--archive-file <path>] [--test-list-json <path>] [--firewall-graph-json <path>] [--evidence-dir <dir>] [features]
 #
 #   features         extra Cargo features for pqvcs-kernel (for example "mldsa-context")
-#   --with-debuginfo opt back into line-tables-only debuginfo (overrides CI default debug=0; local runs inherit Cargo.toml)
+#   --with-debuginfo opt back into line-tables-only debuginfo and unstripped symbols (overrides default debug=0/strip=symbols)
 #   --worker         local static checks plus targeted tests, not full CI
 #   --ci-build       build the full workspace nextest archive at --archive-file, optional precomputed list at --test-list-json, optional precomputed firewall graph at --firewall-graph-json, and build the qualification and E5 adapters
 #   --ci-static      run Linux CI static checks, hosted-client unit tests, experiment-2 selftest, signing action tests, and cargo-deny
@@ -309,6 +309,8 @@ fi
 if [[ -n "$with_debuginfo" ]]; then
     export CARGO_PROFILE_DEV_DEBUG="line-tables-only"
     export CARGO_PROFILE_TEST_DEBUG="line-tables-only"
+    export CARGO_PROFILE_DEV_STRIP="none"
+    export CARGO_PROFILE_TEST_STRIP="none"
 elif [[ -n "${CI:-}" ]]; then
     if [[ -z "${CARGO_PROFILE_DEV_DEBUG:-}" ]]; then
         export CARGO_PROFILE_DEV_DEBUG=0
@@ -329,7 +331,14 @@ fi
 check_sh_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check_sh"
 # shellcheck source=scripts/check_sh/helpers.sh
 . "$check_sh_dir/helpers.sh"
+if [[ ( "$ci_mode_count" -gt 0 || -n "${CI:-}" ) && ( -z "$ci_shard" || -z "$archive_file" ) ]]; then
+    restore_sparse_registry_config
+fi
+if [[ "$ci_mode_count" -gt 0 ]]; then
 # shellcheck source=scripts/check_sh/ci_modes.sh
 . "$check_sh_dir/ci_modes.sh"
+fi
+# shellcheck source=scripts/check_sh/worker.sh
+. "$check_sh_dir/worker.sh"
 # shellcheck source=scripts/check_sh/local_run.sh
 . "$check_sh_dir/local_run.sh"

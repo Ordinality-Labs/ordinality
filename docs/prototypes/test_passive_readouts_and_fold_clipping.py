@@ -163,6 +163,7 @@ def run_suite() -> None:
             assert (page.locator("#wf-proof-sig").text_content() or "").strip() == "ML-DSA-87 (Strict)"
             sig_out = page.locator("#wf-proof-json").text_content() or ""
             assert '"schema": "ordinality.cli.v1"' in sig_out and '"ok": true' in sig_out, sig_out
+            assert '"pqvcs/read-only-verifier-contract/v1"' in sig_out, sig_out
             assert sig_out != comp_out, "Switching signature profile must update CLI proof fixture"
 
             page.click("#wf-proof-tamper")
@@ -174,6 +175,156 @@ def run_suite() -> None:
             scope_out = page.locator("#wf-proof-json").text_content() or ""
             assert '"proof_refused"' in scope_out and '"ERR_ACW_SCOPE"' in scope_out, scope_out
             assert '"ok": false' in scope_out and '"accepted": false' in scope_out, scope_out
+
+            # 6. 1280x800 unclipped CLI command chips, readiness badges, checkpoint labels, and clipboard copy
+            clip_page = browser.new_page(viewport={"width": 1280, "height": 800})
+            clip_page.add_init_script(
+                """
+                (() => {
+                    window.__ordClipboardWrites = [];
+                    window.__ordAllowClipboard = true;
+                    Object.defineProperty(navigator, 'clipboard', {
+                        configurable: true,
+                        value: {
+                            writeText: (text) => {
+                                if (window.__ordAllowClipboard) {
+                                    window.__ordClipboardWrites.push(String(text));
+                                    return Promise.resolve();
+                                }
+                                return Promise.reject(new DOMException('Clipboard permission denied', 'NotAllowedError'));
+                            },
+                        },
+                    });
+                })();
+                """
+            )
+            clip_page.on(
+                "console",
+                lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+            )
+            clip_page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+            # 6a. #conflict-resolver: #resolver-proof-cmd wraps cleanly inside 260px rail, has title, and copies
+            clip_page.goto(f"http://127.0.0.1:{port}/index.html#conflict-resolver", wait_until="load")
+            clip_page.wait_for_selector("#view-conflict-resolver.is-active")
+            resolver_cmd_metrics = clip_page.evaluate(
+                """() => {
+                    const cmd = document.getElementById('resolver-proof-cmd');
+                    const rail = document.getElementById('resolver-proof-rail');
+                    const copyBtn = document.getElementById('resolver-copy-cmd-btn');
+                    return {
+                        text: (cmd?.textContent || '').trim(),
+                        title: (cmd?.getAttribute('title') || '').trim(),
+                        clientWidth: cmd ? cmd.clientWidth : 0,
+                        scrollWidth: cmd ? cmd.scrollWidth : 0,
+                        railWidth: rail ? Math.ceil(rail.getBoundingClientRect().width) : 0,
+                        hasCopyBtn: Boolean(copyBtn),
+                        docScrollWidth: document.documentElement.scrollWidth,
+                    };
+                }"""
+            )
+            assert resolver_cmd_metrics["hasCopyBtn"], f"Missing #resolver-copy-cmd-btn: {resolver_cmd_metrics}"
+            assert resolver_cmd_metrics["text"].startswith("ord proof verify "), resolver_cmd_metrics
+            assert resolver_cmd_metrics["title"] == resolver_cmd_metrics["text"], resolver_cmd_metrics
+            assert resolver_cmd_metrics["scrollWidth"] <= resolver_cmd_metrics["clientWidth"], (
+                f"#resolver-proof-cmd clipped: {resolver_cmd_metrics}"
+            )
+            assert resolver_cmd_metrics["railWidth"] <= 260, f"Right rail exceeded 260px: {resolver_cmd_metrics}"
+            assert resolver_cmd_metrics["docScrollWidth"] <= 1280, resolver_cmd_metrics
+
+            clip_page.click("#resolver-copy-cmd-btn")
+            clip_page.wait_for_function(
+                "() => (document.getElementById('resolver-copy-cmd-btn')?.textContent || '').trim() === 'Copied'"
+            )
+            assert clip_page.evaluate("() => window.__ordClipboardWrites.at(-1)") == resolver_cmd_metrics["text"]
+
+            # Clipboard permission denial falls back to Copy failed + is-warn status
+            clip_page.evaluate("() => { window.__ordAllowClipboard = false; }")
+            clip_page.click("#resolver-copy-cmd-btn")
+            clip_page.wait_for_function(
+                "() => (document.getElementById('resolver-copy-cmd-btn')?.textContent || '').trim() === 'Copy failed'"
+            )
+            assert clip_page.locator("#resolver-proof-verify-status").evaluate("el => el.classList.contains('is-warn')")
+            clip_page.evaluate("() => { window.__ordAllowClipboard = true; }")
+
+            # 6b. #offline-proofs: #proof-detail-cmd wraps cleanly, has title, and copies full command
+            clip_page.goto(f"http://127.0.0.1:{port}/index.html#offline-proofs", wait_until="load")
+            clip_page.wait_for_selector("#view-offline-proofs.is-active")
+            proof_cmd_metrics = clip_page.evaluate(
+                """() => {
+                    const cmd = document.getElementById('proof-detail-cmd');
+                    const copyBtn = document.getElementById('proof-copy-cmd-btn');
+                    return {
+                        text: (cmd?.textContent || '').trim(),
+                        title: (cmd?.getAttribute('title') || '').trim(),
+                        clientWidth: cmd ? cmd.clientWidth : 0,
+                        scrollWidth: cmd ? cmd.scrollWidth : 0,
+                        hasCopyBtn: Boolean(copyBtn),
+                        docScrollWidth: document.documentElement.scrollWidth,
+                    };
+                }"""
+            )
+            assert proof_cmd_metrics["hasCopyBtn"], f"Missing #proof-copy-cmd-btn: {proof_cmd_metrics}"
+            assert proof_cmd_metrics["text"].endswith("--json"), proof_cmd_metrics
+            assert proof_cmd_metrics["title"] == proof_cmd_metrics["text"], proof_cmd_metrics
+            assert proof_cmd_metrics["scrollWidth"] <= proof_cmd_metrics["clientWidth"], (
+                f"#proof-detail-cmd clipped: {proof_cmd_metrics}"
+            )
+            assert proof_cmd_metrics["docScrollWidth"] <= 1280, proof_cmd_metrics
+
+            clip_page.click("#proof-copy-cmd-btn")
+            clip_page.wait_for_function(
+                "() => (document.getElementById('proof-copy-cmd-btn')?.textContent || '').trim() === 'Copied'"
+            )
+            assert clip_page.evaluate("() => window.__ordClipboardWrites.at(-1)") == proof_cmd_metrics["text"]
+
+            # 6c. #rehearsal-matrix: candidate readiness badges never clip
+            clip_page.goto(f"http://127.0.0.1:{port}/index.html#rehearsal-matrix", wait_until="load")
+            clip_page.wait_for_selector("#view-rehearsal-matrix.is-active")
+            rehearsal_metrics = clip_page.evaluate(
+                """() => {
+                    const chips = Array.from(document.querySelectorAll('#rehearsal-candidate-list .candidate-row .code-chip'));
+                    return {
+                        badges: chips.map((el) => ({
+                            text: (el.textContent || '').trim(),
+                            clientWidth: el.clientWidth,
+                            scrollWidth: el.scrollWidth,
+                        })),
+                        docScrollWidth: document.documentElement.scrollWidth,
+                    };
+                }"""
+            )
+            assert rehearsal_metrics["badges"], "Expected rehearsal readiness badges"
+            assert any("(missing head)" in b["text"] for b in rehearsal_metrics["badges"]), rehearsal_metrics
+            assert any("(ready)" in b["text"] for b in rehearsal_metrics["badges"]), rehearsal_metrics
+            for badge in rehearsal_metrics["badges"]:
+                assert badge["scrollWidth"] <= badge["clientWidth"], f"Rehearsal badge clipped: {badge}"
+            assert rehearsal_metrics["docScrollWidth"] <= 1280, rehearsal_metrics
+
+            # 6d. #agent-guardrails: checkpoint labels are not 22-char sliced or clipped, with full title
+            clip_page.goto(f"http://127.0.0.1:{port}/index.html#agent-guardrails", wait_until="load")
+            clip_page.wait_for_selector("#view-agent-guardrails.is-active")
+            cp_metrics = clip_page.evaluate(
+                """() => {
+                    const labels = Array.from(document.querySelectorAll('#agent-checkpoint-list .agent-checkpoint-label'));
+                    return {
+                        labels: labels.map((el) => ({
+                            text: (el.textContent || '').trim(),
+                            title: (el.getAttribute('title') || '').trim(),
+                            clientWidth: el.clientWidth,
+                            scrollWidth: el.scrollWidth,
+                        })),
+                        docScrollWidth: document.documentElement.scrollWidth,
+                    };
+                }"""
+            )
+            assert cp_metrics["labels"], "Expected agent checkpoint labels"
+            for label in cp_metrics["labels"]:
+                assert label["title"] == label["text"], f"Checkpoint title mismatch: {label}"
+                assert "helpe ·" not in label["text"], f"Checkpoint label mid-word sliced: {label}"
+                assert label["scrollWidth"] <= label["clientWidth"], f"Checkpoint label clipped: {label}"
+            assert cp_metrics["docScrollWidth"] <= 1280, cp_metrics
+            clip_page.close()
 
             assert not console_errors, f"Console errors encountered: {console_errors}"
             assert not page_errors, f"Page errors encountered: {page_errors}"

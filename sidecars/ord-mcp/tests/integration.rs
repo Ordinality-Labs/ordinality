@@ -19,6 +19,7 @@ use common::{
 
 const OPEN_WORLD_TOOLS: &[&str] = &[
     "ord_bisect_run",
+    "ord_fix",
     "ord_pr_status",
     "ord_pr_view",
     "ord_pr_comments",
@@ -79,7 +80,7 @@ fn stdio_lifecycle_tools_list_reads_and_writes_against_real_repo() {
     let tools = list_resp["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 72);
+    assert_eq!(tools.len(), 84);
     for tool in tools {
         let name = tool["name"].as_str().expect("tool name");
         assert_eq!(tool["inputSchema"]["type"], "object");

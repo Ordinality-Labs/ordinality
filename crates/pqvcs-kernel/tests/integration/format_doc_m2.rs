@@ -410,3 +410,118 @@ fn every_run_metadata_version_is_documented() {
         "expected MAX_WORKSPACE_NAME_BYTES constant in run_meta.rs"
     );
 }
+
+fn format_with_commas(value: usize) -> String {
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (idx, ch) in digits.chars().enumerate() {
+        if idx > 0 && (digits.len() - idx).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn parse_const_usize(line: &str, name: &str) -> Option<usize> {
+    let rest = line
+        .strip_prefix("pub(super) const ")
+        .or_else(|| line.strip_prefix("pub(crate) const "))
+        .or_else(|| line.strip_prefix("pub const "))
+        .or_else(|| line.strip_prefix("const "))?;
+    let after_name = rest.strip_prefix(name)?;
+    if after_name
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return None;
+    }
+    let (_, rhs) = after_name
+        .split_once('=')
+        .unwrap_or_else(|| panic!("malformed {name} line: {line}"));
+    let digits: String = rhs
+        .trim()
+        .trim_end_matches(';')
+        .trim()
+        .chars()
+        .filter(|c| *c != '_')
+        .collect();
+    let value: usize = digits
+        .parse()
+        .unwrap_or_else(|e| panic!("bad {name} value in `{line}`: {e}"));
+    Some(value)
+}
+
+#[test]
+fn run_checkpoints_format_is_documented() {
+    let doc = std::fs::read_to_string(repo_root().join("docs/m2/format.md")).unwrap();
+    let sec10 = section(&doc, "## 10. ", "## 11. ");
+
+    // Parse `CHECKPOINTS_MAGIC` and all five size/count limits directly from
+    // `crates/pqvcs-cli-agent/src/commands/agent/checkpoint.rs` so any magic
+    // or bound drift fails CI until Section 10 is updated.
+    let checkpoint_src = std::fs::read_to_string(
+        repo_root().join("crates/pqvcs-cli-agent/src/commands/agent/checkpoint.rs"),
+    )
+    .unwrap();
+
+    let expected_limits = [
+        "MAX_CHECKPOINTS_FILE_BYTES",
+        "MAX_CHECKPOINTS_PER_RUN",
+        "MAX_CHECKPOINT_NAME_BYTES",
+        "MAX_CHECKPOINT_MESSAGE_BYTES",
+        "MAX_OBJECT_ID_BYTES",
+    ];
+    let mut found_magic = false;
+    let mut found_limits = BTreeSet::new();
+
+    for raw_line in checkpoint_src.lines() {
+        let line = raw_line.trim();
+        if let Some(rest) = line
+            .strip_prefix("pub(super) const CHECKPOINTS_MAGIC")
+            .or_else(|| line.strip_prefix("pub(crate) const CHECKPOINTS_MAGIC"))
+            .or_else(|| line.strip_prefix("pub const CHECKPOINTS_MAGIC"))
+            .or_else(|| line.strip_prefix("const CHECKPOINTS_MAGIC"))
+        {
+            let (_, rhs) = rest
+                .split_once('=')
+                .unwrap_or_else(|| panic!("malformed CHECKPOINTS_MAGIC line: {line}"));
+            let trimmed = rhs.trim().trim_end_matches(';').trim();
+            let inner = trimmed
+                .strip_prefix("b\"")
+                .and_then(|s| s.strip_suffix("\\0\""))
+                .unwrap_or_else(|| panic!("unexpected CHECKPOINTS_MAGIC literal in `{line}`"));
+            let doc_header = format!("\"{inner}\"");
+            assert!(
+                sec10.contains(&doc_header) && sec10.contains("`CHECKPOINTS_MAGIC`"),
+                "docs/m2/format.md Section 10 is missing checkpoint magic header {doc_header} (`CHECKPOINTS_MAGIC`)"
+            );
+            found_magic = true;
+            continue;
+        }
+
+        for &limit_name in &expected_limits {
+            if let Some(limit) = parse_const_usize(line, limit_name) {
+                let doc_const = format!("`{limit_name}`");
+                let doc_value = format!("`{}`", format_with_commas(limit));
+                assert!(
+                    sec10.contains(&doc_const) && sec10.contains(&doc_value),
+                    "docs/m2/format.md Section 10 is missing {doc_const} ({doc_value})"
+                );
+                found_limits.insert(limit_name);
+            }
+        }
+    }
+
+    assert!(
+        found_magic,
+        "expected CHECKPOINTS_MAGIC constant in checkpoint.rs"
+    );
+    for &limit_name in &expected_limits {
+        assert!(
+            found_limits.contains(limit_name),
+            "expected {limit_name} constant in checkpoint.rs"
+        );
+    }
+}

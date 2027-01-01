@@ -1,0 +1,54 @@
+/* Interactive sales chart and live diff inspector (/how-it-works/) */
+.sales-svg { width: 100%; max-height: 195px; height: auto; color: var(--cobalt); overflow: visible }
+.sales-grid line { stroke: var(--hairline); stroke-width: 1 }
+.sales-guide { stroke: var(--ink-subtle); stroke-width: 1; stroke-dasharray: 3 3; pointer-events: none }
+.sales-point-ring { pointer-events: none; stroke: var(--cobalt) }
+.sales-bar, .sales-point { cursor: pointer }
+.sales-bar.is-selected { stroke: var(--ink); stroke-width: 2 }
+.sales-point.is-selected { stroke: var(--panel); stroke-width: 2 }
+.sales-bar:focus-visible, .sales-point:focus-visible { outline: 2px solid var(--cobalt); outline-offset: 2px }
+.sales-months text { font: 13px var(--font-sans); fill: var(--ink-muted) }
+.sales-months text.is-selected { fill: var(--cobalt); font-weight: 600 }
+.sales-inspector {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1-5) var(--space-3);
+  margin-top: var(--space-2);
+  padding: var(--space-1-5) var(--space-2-5);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  color: var(--ink-secondary);
+}
+.sales-inspector-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.sales-inspector-month { color: var(--ink); font-weight: 600 }
+.sales-inspector-val {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--ink);
+  background: none;
+  padding: 0;
+}
+.sales-inspector-summary code:not(.sales-inspector-val) {
+  font-size: inherit;
+  color: var(--ink-muted);
+  background: none;
+  padding: 0;
+}
+.sales-inspector-sep { color: var(--ink-subtle) }
+.sales-inspector-hint {
+  color: var(--ink-subtle);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.sales-note { margin-top: var(--space-2); font-size: var(--text-md); font-weight: 500; color: var(--ok); max-width: none }

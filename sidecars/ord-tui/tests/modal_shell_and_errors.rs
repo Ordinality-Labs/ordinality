@@ -357,17 +357,16 @@ fn bounded_modal_shell_renders_cleanly_on_tiny_terminals() {
     app.show_error_inspector = false;
 
     // Picker modal on tiny 24x8 terminal
-    app.modal = Some(ActiveModal::Picker(PickerModal {
-        title: " Pick ".to_owned(),
-        subtitle: "Choose".to_owned(),
-        items: vec![PickerItem {
+    app.modal = Some(ActiveModal::Picker(PickerModal::new(
+        " Pick ",
+        "Choose",
+        vec![PickerItem {
             label: "main".to_owned(),
             detail: "current".to_owned(),
             value: "main".to_owned(),
         }],
-        selected: 0,
-        action: PickerAction::SwitchBranch,
-    }));
+        PickerAction::SwitchBranch,
+    )));
     let _ = render_at(&app, 24, 8);
 
     // Confirm modal on tiny 24x8 terminal

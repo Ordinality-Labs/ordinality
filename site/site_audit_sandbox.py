@@ -19,6 +19,7 @@ from site_audit_fixture_specs import (
     audit_fixture_fields_and_refusal_codes,
     audit_workflow_proof_fixtures,
 )
+from site_audit_warranted_proofs import audit_warranted_proof_semantics
 
 SITE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SITE_DIR.parent
@@ -580,10 +581,11 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
                         errors.append(
                             f"site/try-fixtures.generated.json: fixture '{cmd}' missing required envelope key {required_key!r}"
                         )
-                if expected_schema and fx_json.get("schema") != expected_schema:
+                cmd_expected_schema = "ordinality.sign.v1" if cmd == "pqvcs-sign" else expected_schema
+                if cmd_expected_schema and fx_json.get("schema") != cmd_expected_schema:
                     errors.append(
                         f"site/try-fixtures.generated.json: fixture '{cmd}' schema={fx_json.get('schema')!r}, "
-                        f"expected {expected_schema!r}"
+                        f"expected {cmd_expected_schema!r}"
                     )
                 if not isinstance(fx_json.get("data"), dict):
                     errors.append(
@@ -706,6 +708,7 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
             repo_root, site_js_path, fixtures, _extract_rust_brace_block
         )
     )
+    errors.extend(audit_warranted_proof_semantics(site_dir, fixtures, try_parser.buttons))
 
     # 12. Validate /how-it-works/ CLI-generated proof fixtures and pending JSON gating.
     errors.extend(

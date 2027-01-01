@@ -39,6 +39,7 @@ impl NestedChild {
             Self::HostedPolicyImport => "policy-import",
             Self::HostedDisableSync => "disable-sync",
             Self::HostedEnableSync => "enable-sync",
+            Self::HostedLogout => "logout",
             #[cfg(feature = "hosted-client")]
             Self::HostedLogin => "login",
             #[cfg(feature = "hosted-client")]
@@ -85,6 +86,7 @@ impl NestedChild {
             Self::FileTrack => "track",
             Self::FileCheckIgnore => "check-ignore",
             Self::TagList => "list",
+            Self::TagDescribe => "describe",
             Self::TagSet => "set",
             Self::TagShow => "show",
             Self::TagVerify => "verify",
@@ -98,6 +100,8 @@ impl NestedChild {
             Self::KeyLabel => "label",
             Self::KeyTrust => "trust",
             Self::KeyUntrust => "untrust",
+            Self::KeyBackup => "backup",
+            Self::KeyRestore => "restore",
             Self::RehearseInventory => "inventory",
             Self::RehearsePairs => "pairs",
             Self::RehearsePlan => "plan",
@@ -215,6 +219,7 @@ impl NestedChild {
                 Self::HostedPolicyImport,
                 Self::HostedDisableSync,
                 Self::HostedEnableSync,
+                Self::HostedLogout,
                 #[cfg(feature = "hosted-client")]
                 Self::HostedLogin,
                 #[cfg(feature = "hosted-client")]
@@ -276,6 +281,7 @@ impl NestedChild {
             ],
             TopCommand::Tag => &[
                 Self::TagList,
+                Self::TagDescribe,
                 Self::TagSet,
                 Self::TagShow,
                 Self::TagVerify,
@@ -291,6 +297,8 @@ impl NestedChild {
                 Self::KeyLabel,
                 Self::KeyTrust,
                 Self::KeyUntrust,
+                Self::KeyBackup,
+                Self::KeyRestore,
             ],
             TopCommand::Rehearse => &[
                 Self::RehearseInventory,

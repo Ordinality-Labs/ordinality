@@ -155,6 +155,16 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
                     ArgValueCompleter::new(complete_revisions),
                 )
             }
+            "list" => with_args_completer(
+                nested,
+                &["contains", "points_at"],
+                ArgValueCompleter::new(complete_revisions),
+            ),
+            "describe" => with_arg_completer(
+                nested,
+                "revision",
+                ArgValueCompleter::new(complete_revisions),
+            ),
             _ => nested,
         }),
         "edit" => with_arg_completer(sub, "target", ArgValueCompleter::new(complete_revisions)),
@@ -236,10 +246,21 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
                     let nested = with_arg_completer(nested, "run", runs.clone());
                     with_arg_completer(nested, "name", ArgValueCompleter::new(complete_checkpoints))
                 }
-                "checkpoint" => nested.mut_subcommands(|leaf| match leaf.get_name() {
-                    "list" => with_arg_completer(leaf, "run", runs.clone()),
-                    _ => leaf,
-                }),
+                "checkpoint" => {
+                    let checkpoints = ArgValueCompleter::new(complete_checkpoints);
+                    nested.mut_subcommands(|leaf| match leaf.get_name() {
+                        "list" => with_arg_completer(leaf, "run", runs.clone()),
+                        "show" => {
+                            let leaf = with_arg_completer(leaf, "run", runs.clone());
+                            with_arg_completer(leaf, "name", checkpoints.clone())
+                        }
+                        "diff" => {
+                            let leaf = with_arg_completer(leaf, "run", runs.clone());
+                            with_args_completer(leaf, &["from", "to"], checkpoints.clone())
+                        }
+                        _ => leaf,
+                    })
+                }
                 _ => nested,
             })
         }

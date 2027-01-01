@@ -9,10 +9,10 @@ import unittest
 
 try:
     from scripts.automation.ci_scope_toolchain_contracts_test import CiScopeToolchainContractsMixin
-    from scripts.automation.workflow_linker_hash_support import DRIFT_REFRESH_JOBS, STATIC_DRIFT_REFRESH_JOBS, static_drift_refresh_cache_clause, static_drift_refresh_prepare_clause
+    from scripts.automation.workflow_linker_hash_support import DRIFT_REFRESH_JOBS, static_drift_refresh_cache_clause, static_drift_refresh_prepare_clause
 except ModuleNotFoundError:
     from ci_scope_toolchain_contracts_test import CiScopeToolchainContractsMixin
-    from workflow_linker_hash_support import DRIFT_REFRESH_JOBS, STATIC_DRIFT_REFRESH_JOBS, static_drift_refresh_cache_clause, static_drift_refresh_prepare_clause
+    from workflow_linker_hash_support import DRIFT_REFRESH_JOBS, static_drift_refresh_cache_clause, static_drift_refresh_prepare_clause
 
 from ci_scope_test_support import (
     BASH,
@@ -101,7 +101,7 @@ class CiScopeWorkflowContractsTest(
                 body = self._extract_check_workflow_job_body(workflow_text, job_name)
                 pr_clause = "(github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')"
                 cache_gate = static_drift_refresh_cache_clause(job_name) if job_name in DRIFT_REFRESH_JOBS else "steps.target_cache.outputs.cache-hit != 'true'"
-                static_full_scope_main_clause = f"(github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && {cache_gate} && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true') || {pr_clause}"
+                static_full_scope_guard = "needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true'" + (" && needs.scope.outputs.doctest == 'true'" if job_name == "windows_static" else "")
 
                 prep_match = re.search(
                     r"^      - name: Prepare target cache pruning\n(.*?)(?=^      - |\Z)",
@@ -111,7 +111,7 @@ class CiScopeWorkflowContractsTest(
                 self.assertIsNotNone(prep_match, f"{job_name} missing Prepare target cache pruning")
                 assert prep_match is not None
                 self.assertIn(pr_clause, prep_match.group(1))
-                if job_name in STATIC_DRIFT_REFRESH_JOBS:
+                if job_name in DRIFT_REFRESH_JOBS:
                     self.assertIn(f"({static_drift_refresh_prepare_clause(job_name)}) || {pr_clause}", prep_match.group(1))
                 self.assertIn("--prepare", prep_match.group(1))
                 self.assertIn("CARGO_ACTIVE_UNITS_FILE=", prep_match.group(1))
@@ -130,7 +130,7 @@ class CiScopeWorkflowContractsTest(
                 assert prune_match is not None
                 self.assertIn(pr_clause, prune_match.group(1))
                 if job_name in ("linux_static", "windows_static"):
-                    self.assertIn(static_full_scope_main_clause, prune_match.group(1))
+                    self.assertIn(f"(github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && {cache_gate} && {static_full_scope_guard}) || {pr_clause}", prune_match.group(1))
                 self.assertIn("--active-units", prune_match.group(1))
                 self.assertIn("--dry-run", prune_match.group(1))
 
@@ -146,7 +146,7 @@ class CiScopeWorkflowContractsTest(
                 if job_name == "linux_static":
                     expected_save_if = f"if: (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && {cache_gate}"
                 if job_name in ("linux_static", "windows_static"):
-                    expected_save_if += " && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true'"
+                    expected_save_if += f" && {static_full_scope_guard}"
                 if job_name in ("linux_build", "windows_build", "windows_secondary_fault_build", "windows_secondary_no_default_build"):
                     expected_save_if += " && steps.prune_target_cache.outputs.should_save == 'true'"
                 self.assertEqual(save_if, expected_save_if)
@@ -674,6 +674,7 @@ class CiScopeWorkflowContractsTest(
             "scripts/prune-target-cache.py",
             "scripts/prune_target_cache.py",
             "scripts/prune_target_cache_units.py",
+            "scripts/check_sh/ci_modes.sh", "scripts/check_ps1/sharding.ps1",
             "scripts/cargo-env.sh",
             "scripts/cargo-tee-active-units.sh",
             "scripts/cargo-tee-active-units.cmd",
@@ -686,8 +687,7 @@ class CiScopeWorkflowContractsTest(
             "actions/batch-upload-artifacts/*", "actions/cargo-registry-cache/*",
             "actions/export-gha-cache-env/*",
             "actions/restore-aws-lc-prefix/*",
-            "actions/setup-ci-tools/*",
-            "actions/setup-rust-toolchain/*",
+            "actions/setup-ci-tools/*", "actions/setup-rust-toolchain/*",
         )
         self.assertEqual(graph.NON_SECONDARY_CI_CONFIG_PATTERNS, expected_ci_config_paths)
         for ci_cfg_path in expected_ci_config_paths:

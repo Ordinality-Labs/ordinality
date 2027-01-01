@@ -1,8 +1,8 @@
 //! Manual `clap` trait implementations for `key`.
 
 use super::{
-    KeyCommand, KeyExportArgs, KeyExportManifestArgs, KeyImportArgs, KeyLabelArgs, KeyListArgs,
-    KeyRevokeArgs, KeyRotateArgs, KeyTrustArgs, KeyUntrustArgs,
+    KeyBackupArgs, KeyCommand, KeyExportArgs, KeyExportManifestArgs, KeyImportArgs, KeyLabelArgs,
+    KeyListArgs, KeyRestoreArgs, KeyRevokeArgs, KeyRotateArgs, KeyTrustArgs, KeyUntrustArgs,
 };
 
 impl clap::Subcommand for KeyCommand {
@@ -33,6 +33,15 @@ impl clap::Subcommand for KeyCommand {
                 "Clear local trust for a signer Key_ID without deleting repository signer files",
             ),
         ));
+        cmd = cmd.subcommand(<KeyBackupArgs as clap::Args>::augment_args(
+            clap::Command::new("backup")
+                .about("Write a passphrase-encrypted backup of the active device signing key"),
+        ));
+        cmd = cmd.subcommand(<KeyRestoreArgs as clap::Args>::augment_args(
+            clap::Command::new("restore").about(
+                "Restore a device signing key from a passphrase-encrypted backup after verifying its Key_ID",
+            ),
+        ));
         cmd
     }
 
@@ -52,6 +61,8 @@ impl clap::Subcommand for KeyCommand {
                 | "label"
                 | "trust"
                 | "untrust"
+                | "backup"
+                | "restore"
         )
     }
 }
@@ -95,6 +106,12 @@ impl clap::FromArgMatches for KeyCommand {
             )),
             "untrust" => Ok(Self::Untrust(
                 <KeyUntrustArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
+            )),
+            "backup" => Ok(Self::Backup(
+                <KeyBackupArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
+            )),
+            "restore" => Ok(Self::Restore(
+                <KeyRestoreArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
             )),
             _ => Err(pqvcs_cli_runtime::cli_args::unknown_subcommand(&name)),
         }
@@ -378,6 +395,122 @@ impl clap::FromArgMatches for KeyUntrustArgs {
         Ok(Self {
             key_id: pqvcs_cli_runtime::cli_args::take_req(matches, "key_id")?,
             local: pqvcs_cli_runtime::cli_args::take_flag(matches, "local"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for KeyBackupArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::path("output")
+                .short('o')
+                .long("output")
+                .required(true)
+                .value_name("PATH")
+                .help("Destination path for the encrypted device key backup file"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("passphrase_env")
+                .long("passphrase-env")
+                .value_name("VAR")
+                .conflicts_with_all(["passphrase_file", "passphrase_stdin"])
+                .help("Read the backup passphrase from environment variable <VAR>"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::path("passphrase_file")
+                .long("passphrase-file")
+                .value_name("PATH")
+                .conflicts_with_all(["passphrase_env", "passphrase_stdin"])
+                .help("Read the backup passphrase from the first line of <PATH>"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("passphrase_stdin")
+                .long("passphrase-stdin")
+                .conflicts_with_all(["passphrase_env", "passphrase_file"])
+                .help("Read the backup passphrase from standard input"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for KeyBackupArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            output: pqvcs_cli_runtime::cli_args::take_req(matches, "output")?,
+            passphrase_env: pqvcs_cli_runtime::cli_args::take_opt(matches, "passphrase_env")?,
+            passphrase_file: pqvcs_cli_runtime::cli_args::take_opt(matches, "passphrase_file")?,
+            passphrase_stdin: pqvcs_cli_runtime::cli_args::take_flag(matches, "passphrase_stdin"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for KeyRestoreArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::path("backup")
+                .required(true)
+                .value_name("BACKUP_FILE")
+                .help("Path to an encrypted device key backup file created by 'ord key backup --output <PATH>'"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("passphrase_env")
+                .long("passphrase-env")
+                .value_name("VAR")
+                .conflicts_with_all(["passphrase_file", "passphrase_stdin"])
+                .help("Read the backup passphrase from environment variable <VAR>"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::path("passphrase_file")
+                .long("passphrase-file")
+                .value_name("PATH")
+                .conflicts_with_all(["passphrase_env", "passphrase_stdin"])
+                .help("Read the backup passphrase from the first line of <PATH>"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("passphrase_stdin")
+                .long("passphrase-stdin")
+                .conflicts_with_all(["passphrase_env", "passphrase_file"])
+                .help("Read the backup passphrase from standard input"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for KeyRestoreArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            backup: pqvcs_cli_runtime::cli_args::take_req(matches, "backup")?,
+            passphrase_env: pqvcs_cli_runtime::cli_args::take_opt(matches, "passphrase_env")?,
+            passphrase_file: pqvcs_cli_runtime::cli_args::take_opt(matches, "passphrase_file")?,
+            passphrase_stdin: pqvcs_cli_runtime::cli_args::take_flag(matches, "passphrase_stdin"),
         })
     }
 

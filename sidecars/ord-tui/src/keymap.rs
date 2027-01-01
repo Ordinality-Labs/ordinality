@@ -15,6 +15,10 @@ use crate::app::Tab;
 /// Logical user actions dispatched from normal mode in `ord-tui`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Action {
+    CommandPalette,
+    AdHocCommand,
+    SwitchTheme,
+    OpenEditor,
     Quit,
     Help,
     ErrorInspector,
@@ -51,11 +55,13 @@ pub enum Action {
     SearchNext,
     SearchPrev,
     OpenBlame,
+    OpenDiff,
     OpenEvolog,
     ScrollLeft,
     ScrollRight,
     ResetHScroll,
     ToggleWrap,
+    ToggleDiffLayout,
     NextBlock,
     PrevBlock,
     ToggleHunk,
@@ -82,9 +88,21 @@ pub enum Action {
     ConflictPrevHunk,
     ConflictTakeFile,
     ConflictMarkResolved,
+    AgentDiff,
+    AgentClose,
+    AgentCheckpoint,
+    AgentRollback,
+    AgentCompare,
+    AgentPromote,
     WatchToggle,
     WatchFilterToggle,
     WatchClear,
+    WorkspaceAdd,
+    WorkspaceRename,
+    WorkspaceRemove,
+    WorkspaceForget,
+    WorkspacePrune,
+    WorkspaceUpdateStale,
     RemoteFetch,
     RemotePull,
     RemotePush,
@@ -102,6 +120,10 @@ impl Action {
     pub fn from_name(name: &str) -> Option<Self> {
         let norm = name.trim().to_ascii_lowercase().replace('-', "_");
         match norm.as_str() {
+            "command_palette" | "palette" => Some(Self::CommandPalette),
+            "ad_hoc_command" | "command" | "shell" => Some(Self::AdHocCommand),
+            "switch_theme" | "theme" => Some(Self::SwitchTheme),
+            "open_editor" | "editor" | "edit" => Some(Self::OpenEditor),
             "quit" => Some(Self::Quit),
             "help" => Some(Self::Help),
             "error_inspector" | "errors" => Some(Self::ErrorInspector),
@@ -138,11 +160,15 @@ impl Action {
             "search_next" => Some(Self::SearchNext),
             "search_prev" => Some(Self::SearchPrev),
             "open_blame" | "blame" => Some(Self::OpenBlame),
+            "open_diff" | "diff" => Some(Self::OpenDiff),
             "open_evolog" | "evolog" => Some(Self::OpenEvolog),
             "scroll_left" => Some(Self::ScrollLeft),
             "scroll_right" => Some(Self::ScrollRight),
             "reset_hscroll" => Some(Self::ResetHScroll),
             "toggle_wrap" => Some(Self::ToggleWrap),
+            "toggle_diff_layout" | "diff_layout" | "side_by_side" | "split_diff" => {
+                Some(Self::ToggleDiffLayout)
+            }
             "next_block" | "next_hunk" => Some(Self::NextBlock),
             "prev_block" | "prev_hunk" => Some(Self::PrevBlock),
             "toggle_hunk" => Some(Self::ToggleHunk),
@@ -169,9 +195,21 @@ impl Action {
             "conflict_prev_hunk" => Some(Self::ConflictPrevHunk),
             "conflict_take_file" => Some(Self::ConflictTakeFile),
             "conflict_mark_resolved" => Some(Self::ConflictMarkResolved),
+            "agent_diff" => Some(Self::AgentDiff),
+            "agent_close" => Some(Self::AgentClose),
+            "agent_checkpoint" => Some(Self::AgentCheckpoint),
+            "agent_rollback" => Some(Self::AgentRollback),
+            "agent_compare" => Some(Self::AgentCompare),
+            "agent_promote" => Some(Self::AgentPromote),
             "watch_toggle" => Some(Self::WatchToggle),
             "watch_filter_toggle" => Some(Self::WatchFilterToggle),
             "watch_clear" => Some(Self::WatchClear),
+            "workspace_add" => Some(Self::WorkspaceAdd),
+            "workspace_rename" => Some(Self::WorkspaceRename),
+            "workspace_remove" => Some(Self::WorkspaceRemove),
+            "workspace_forget" => Some(Self::WorkspaceForget),
+            "workspace_prune" => Some(Self::WorkspacePrune),
+            "workspace_update_stale" => Some(Self::WorkspaceUpdateStale),
             "remote_fetch" => Some(Self::RemoteFetch),
             "remote_pull" => Some(Self::RemotePull),
             "remote_push" => Some(Self::RemotePush),
@@ -188,11 +226,13 @@ impl Action {
 
     /// Returns whether this action is active on `tab` and its resolution priority
     /// (higher priority wins when two scoped actions share a default key).
-    fn tab_priority(self, tab: Tab) -> Option<u8> {
+    pub fn tab_priority(self, tab: Tab) -> Option<u8> {
         match self {
             // Tab-specific highest-priority actions (priority 3)
             Self::LogRevset if tab == Tab::Log => Some(3),
-            Self::ToggleHunk | Self::ClearHunks if tab == Tab::Diff => Some(3),
+            Self::ToggleHunk | Self::ClearHunks | Self::ToggleDiffLayout if tab == Tab::Diff => {
+                Some(3)
+            }
             Self::ConflictResolveHunk
             | Self::ConflictNextHunk
             | Self::ConflictPrevHunk
@@ -202,11 +242,31 @@ impl Action {
             {
                 Some(3)
             }
-            Self::WatchToggle | Self::WatchFilterToggle | Self::WatchClear
+            Self::WatchToggle
+            | Self::WatchFilterToggle
+            | Self::WatchClear
+            | Self::WorkspaceAdd
+            | Self::WorkspaceRename
+            | Self::WorkspaceRemove
+            | Self::WorkspaceForget
+            | Self::WorkspacePrune
+            | Self::WorkspaceUpdateStale
                 if tab == Tab::Workspaces =>
             {
                 Some(3)
             }
+            Self::OpenDiff if matches!(tab, Tab::Oplog | Tab::Agents | Tab::Evolog) => Some(3),
+            Self::AgentClose
+            | Self::AgentCheckpoint
+            | Self::AgentRollback
+            | Self::AgentCompare
+            | Self::AgentPromote
+                if tab == Tab::Agents =>
+            {
+                Some(3)
+            }
+            Self::AgentDiff if tab == Tab::Agents => Some(2),
+            Self::OpenEditor if matches!(tab, Tab::Status | Tab::Diff | Tab::Conflicts) => Some(3),
             Self::OpRestore if tab == Tab::Oplog => Some(3),
             Self::PrSync | Self::PrCheck | Self::PrCheckout | Self::PrCreate | Self::PrReady
                 if tab == Tab::PullRequests =>
@@ -244,7 +304,10 @@ impl Action {
             Self::GitMenu if tab != Tab::PullRequests => Some(2),
 
             // Global actions (priority 1)
-            Self::Quit
+            Self::CommandPalette
+            | Self::AdHocCommand
+            | Self::SwitchTheme
+            | Self::Quit
             | Self::Help
             | Self::ErrorInspector
             | Self::CopyIdentifier
@@ -471,6 +534,10 @@ impl Default for Keymap {
     fn default() -> Self {
         let mut bindings = BTreeMap::new();
         let defaults: &[(Action, &[KeyBinding])] = &[
+            (Action::CommandPalette, &[KeyBinding::ctrl('p')]),
+            (Action::AdHocCommand, &[KeyBinding::char(':')]),
+            (Action::SwitchTheme, &[KeyBinding::char('T')]),
+            (Action::OpenEditor, &[KeyBinding::char('e')]),
             (Action::Quit, &[KeyBinding::char('q')]),
             (Action::Help, &[KeyBinding::char('?')]),
             (Action::ErrorInspector, &[KeyBinding::char('E')]),
@@ -543,6 +610,7 @@ impl Default for Keymap {
             (Action::SearchNext, &[KeyBinding::char('n')]),
             (Action::SearchPrev, &[KeyBinding::char('N')]),
             (Action::OpenBlame, &[KeyBinding::char('b')]),
+            (Action::OpenDiff, &[KeyBinding::char('d')]),
             (Action::OpenEvolog, &[KeyBinding::char('e')]),
             (
                 Action::ScrollLeft,
@@ -563,6 +631,7 @@ impl Default for Keymap {
                 &[KeyBinding::new(KeyCode::Home, KeyModifiers::NONE)],
             ),
             (Action::ToggleWrap, &[KeyBinding::char('W')]),
+            (Action::ToggleDiffLayout, &[KeyBinding::char('v')]),
             (Action::NextBlock, &[KeyBinding::char('}')]),
             (Action::PrevBlock, &[KeyBinding::char('{')]),
             (Action::ToggleHunk, &[KeyBinding::char(' ')]),
@@ -589,9 +658,21 @@ impl Default for Keymap {
             (Action::ConflictPrevHunk, &[KeyBinding::char('N')]),
             (Action::ConflictTakeFile, &[KeyBinding::char('t')]),
             (Action::ConflictMarkResolved, &[KeyBinding::char('m')]),
+            (Action::AgentDiff, &[KeyBinding::char('d')]),
+            (Action::AgentClose, &[KeyBinding::char('x')]),
+            (Action::AgentCheckpoint, &[KeyBinding::char('c')]),
+            (Action::AgentRollback, &[KeyBinding::char('R')]),
+            (Action::AgentCompare, &[KeyBinding::char('m')]),
+            (Action::AgentPromote, &[KeyBinding::char('P')]),
             (Action::WatchToggle, &[KeyBinding::char('w')]),
             (Action::WatchFilterToggle, &[KeyBinding::char('a')]),
             (Action::WatchClear, &[KeyBinding::char('c')]),
+            (Action::WorkspaceAdd, &[KeyBinding::char('n')]),
+            (Action::WorkspaceRename, &[KeyBinding::char('R')]),
+            (Action::WorkspaceRemove, &[KeyBinding::char('x')]),
+            (Action::WorkspaceForget, &[KeyBinding::char('D')]),
+            (Action::WorkspacePrune, &[KeyBinding::char('P')]),
+            (Action::WorkspaceUpdateStale, &[KeyBinding::char('U')]),
             (Action::RemoteFetch, &[KeyBinding::char('F')]),
             (Action::RemotePull, &[KeyBinding::char('p')]),
             (Action::RemotePush, &[KeyBinding::char('P')]),

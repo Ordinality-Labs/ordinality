@@ -287,13 +287,14 @@ class CiScopeWorkflowDiffGateMixin:
         self.assertEqual(alt_out["macos_specific"], "true")
         self.assertEqual(alt_out["linux_rust"], "false")
         self.assertEqual(alt_out["windows_rust"], "false")
-        self.assertEqual(alt_out["local_rust"], "true")
-        self.assertEqual(alt_out["local_rust_workspace"], "true")
+        self.assertEqual(alt_out["rust_workspace"], "true")
+        self.assertEqual(alt_out["local_rust"], "false")
+        self.assertEqual(alt_out["local_rust_workspace"], "false")
         self.assertEqual(alt_out["rust_compile"], "true")
         self.assertEqual(alt_out["deps"], "false")
         self.assertEqual(alt_out["pulumi"], "false")
 
-        # Default index with malformed YAML fails closed.
+        # Default index with malformed YAML fails closed for CI flags while keeping local_rust=false.
         bad_out = self.run_classify_stdin(
             ".github/workflows/check.yml\n",
             mode="check",
@@ -304,4 +305,7 @@ class CiScopeWorkflowDiffGateMixin:
         )
         self.assertEqual(bad_out["check_workflow_scoped"], "false")
         self.assertEqual(bad_out["deps"], "true")
-        self.assertEqual(bad_out["local_rust"], "true")
+        self.assertEqual(bad_out["rust"], "true")
+        self.assertEqual(bad_out["rust_workspace"], "true")
+        self.assertEqual(bad_out["local_rust"], "false")
+        self.assertEqual(bad_out["local_rust_workspace"], "false")
