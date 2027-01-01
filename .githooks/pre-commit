@@ -249,6 +249,7 @@ staged_has_ord_tui() {
     printf '%s\n' "$staged_files" | (
         while IFS= read -r _path; do
             case "$_path" in
+                sidecars/ord-tui/*.md) ;;
                 sidecars/ord-tui/*) exit 0 ;;
             esac
         done
@@ -260,6 +261,7 @@ staged_has_vscode_extension() {
     printf '%s\n' "$staged_files" | (
         while IFS= read -r _path; do
             case "$_path" in
+                editors/vscode/*.md) ;;
                 editors/vscode/*) exit 0 ;;
             esac
         done
@@ -271,6 +273,7 @@ staged_has_pulumi_policy() {
     printf '%s\n' "$staged_files" | (
         while IFS= read -r _path; do
             case "$_path" in
+                infra/pulumi/policy/*.md) ;;
                 infra/pulumi/policy/*) exit 0 ;;
             esac
         done
@@ -282,7 +285,7 @@ staged_has_pulumi_root() {
     printf '%s\n' "$staged_files" | (
         while IFS= read -r _path; do
             case "$_path" in
-                infra/pulumi/policy/*) ;;
+                infra/pulumi/policy/*|infra/pulumi/*.md) ;;
                 infra/pulumi/*) exit 0 ;;
             esac
         done
