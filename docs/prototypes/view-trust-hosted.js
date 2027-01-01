@@ -337,13 +337,16 @@
             state.selectedEvologRev = match.evoRev;
             state.focusedEvologRev = rev;
             state.evologWcFilter = '';
+            var ops = (state.data.opDiffEvolog && state.data.opDiffEvolog.operations) || [];
+            var matchedOpObj = ops.find(function (o) { return o.op_id === match.opId; }) || { op_id: match.opId };
             appendCliLog(
               '$ ord op show ' + match.opId + ' --stat --json',
-              cliEnvelope('op show', {
-                op_id: match.opId,
-                revision: rev,
-                file: state.selectedBlameFile
-              })
+              window.OrdCliEnvelope.buildOpShow(
+                Object.assign({}, matchedOpObj, {
+                  include_stat: true,
+                  stat: state.selectedBlameFile ? [{ status: 'modified', path: state.selectedBlameFile }] : []
+                })
+              )
             );
             var msg =
               'Highlighted revision ' +
@@ -447,7 +450,9 @@
             });
             appendCliLog(
               '$ ord agent show ' + runPrefix + ' --stat --json',
-              cliEnvelope('agent show', run || { run_prefix: runPrefix })
+              window.OrdCliEnvelope.buildAgentShow(
+                Object.assign({}, run || { run_id: runPrefix }, { include_stat: true })
+              )
             );
             announceStatus('Opened Agent Guardrails for run ' + runPrefix + '.');
             renderAgentGuardrails();

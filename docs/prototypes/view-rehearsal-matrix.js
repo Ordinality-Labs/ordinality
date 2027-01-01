@@ -456,10 +456,8 @@
           auditLogBtn.addEventListener('click', function () {
             appendCliLog(
               '$ ord op log --json',
-              cliEnvelope('op log', {
-                mutations_written: 0,
-                read_only: true,
-                recent_ops: state.data.opDiffEvolog.operations.length
+              window.OrdCliEnvelope.buildOpLog({
+                operations: (state.data.opDiffEvolog && state.data.opDiffEvolog.operations) || []
               })
             );
             announceStatus('Opened Action Log (0 rehearsal mutations written).');

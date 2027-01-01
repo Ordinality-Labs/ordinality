@@ -48,12 +48,7 @@
               });
         appendCliLog(
           '$ ord agent list' + flag + ' --json',
-          cliEnvelope('agent list', {
-            status_filter: state.agentStatusFilter,
-            runs: matching.map(function (r) {
-              return { prefix: r.prefix, status: r.status, workload: r.workload, ops: r.ops };
-            })
-          })
+          global.OrdCliEnvelope.buildAgentList({ runs: matching })
         );
         var filterLabel = (btn.textContent || state.agentStatusFilter || '').trim();
         announceStatus(
@@ -79,7 +74,7 @@
         if (run) {
           appendCliLog(
             '$ ord agent diff ' + run.prefix + ' --json',
-            cliEnvelope('agent diff', { run_id: run.run_id, files: run.files.length })
+            global.OrdCliEnvelope.buildAgentDiff(Object.assign({}, run, { stat: false }))
           );
         }
         announceStatus(
@@ -100,7 +95,7 @@
         if (run) {
           appendCliLog(
             '$ ord agent diff ' + run.prefix + ' --stat --json',
-            cliEnvelope('agent diff', { run_id: run.run_id, stat: run.files })
+            global.OrdCliEnvelope.buildAgentDiff(Object.assign({}, run, { stat: true }))
           );
         }
         announceStatus(
@@ -120,7 +115,7 @@
           state.data.agentGuardrails.policies.default;
         var flag =
           state.selectedAgentProfile === 'default' ? '' : ' --profile ' + state.selectedAgentProfile;
-        appendCliLog('$ ord agent policy' + flag + ' --json', cliEnvelope('agent policy', policy));
+        appendCliLog('$ ord agent policy' + flag + ' --json', global.OrdCliEnvelope.buildAgentPolicy(policy));
         var profileLabel =
           state.selectedAgentProfile === 'default' ? 'default' : state.selectedAgentProfile;
         announceStatus('Loaded ' + profileLabel + ' guardrail profile (' + policy.name + ').');
@@ -144,10 +139,7 @@
         announceStatus(closeMsg);
         appendCliLog(
           '$ ord agent close ' + run.prefix + ' --json',
-          cliEnvelope('agent close', {
-            closed_runs: [run.run_id],
-            status: 'closed'
-          })
+          global.OrdCliEnvelope.buildAgentClose({ closed: [{ run_id: run.run_id }] })
         );
         renderAgentGuardrails();
       });

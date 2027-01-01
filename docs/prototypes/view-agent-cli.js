@@ -68,9 +68,23 @@
         return { output: 'error: agent guardrails fixture unavailable.', exitCode: 1, isError: true };
       }
       var args = parsed.args || [];
-      var sub = args[0] && args[0].charAt(0) !== '-' ? String(args[0]).toLowerCase() : 'list';
-      var rest = args[0] && args[0].charAt(0) !== '-' ? args.slice(1) : args.slice();
+      var sub = args[0] && args[0].charAt(0) !== '-' ? String(args[0]).toLowerCase() : null;
+      var rest = sub ? args.slice(1) : args.slice();
       var feedbackEl = document.getElementById('agent-action-feedback');
+
+      if (!sub) {
+        var bareRun = findAgentRun(state, ag, null);
+        if (bareRun) {
+          state.selectedAgentRun = bareRun.prefix;
+        }
+        var isolated = rest.indexOf('--isolated') !== -1 || Boolean(bareRun && bareRun.isolated);
+        renderAgentGuardrails();
+        return {
+          output: window.OrdCliEnvelope.buildAgent(Object.assign({}, bareRun || {}, { isolated: isolated })),
+          exitCode: 0,
+          announcement: 'ord agent exited 0' + (bareRun ? ' for ' + bareRun.prefix + '.' : '.')
+        };
+      }
 
       if (sub === 'list') {
         var statusFilter = readFlag(rest, ['--status']);
@@ -82,13 +96,7 @@
             ? ag.runs
             : ag.runs.filter(function (r) { return r.status === state.agentStatusFilter; });
         renderAgentGuardrails();
-        var listOut = cliEnvelope('agent list', {
-          status_filter: state.agentStatusFilter,
-          count: runs.length,
-          runs: runs.map(function (r) {
-            return { prefix: r.prefix, run_id: r.run_id, workload: r.workload, status: r.status, ops: r.ops };
-          })
-        });
+        var listOut = window.OrdCliEnvelope.buildAgentList({ runs: runs });
         return {
           output: listOut,
           exitCode: 0,
@@ -109,15 +117,12 @@
           if (feedbackEl) feedbackEl.textContent = 'Inspected agent run ' + run.prefix + ' (' + run.workload + ').';
           renderAgentGuardrails();
         }
+        var showStat = rest.indexOf('--stat') !== -1;
+        var showPatch = rest.indexOf('--patch') !== -1;
         return {
-          output: cliEnvelope('agent show', {
-            run_id: run.run_id,
-            prefix: run.prefix,
-            workload: run.workload,
-            status: run.status,
-            ops: run.ops,
-            files: run.files
-          }),
+          output: window.OrdCliEnvelope.buildAgentShow(
+            Object.assign({}, run, { include_stat: showStat, include_patch: showPatch })
+          ),
           exitCode: 0,
           announcement: 'ord agent show exited 0 for ' + run.prefix + ' (' + run.workload + ').'
         };
@@ -132,16 +137,12 @@
         }
         state.agentStatusFilter = 'all';
         state.selectedAgentRun = diffRun.prefix;
-        state.agentPaneMode = rest.indexOf('--stat') !== -1 ? 'stat' : 'diff';
+        var diffStat = rest.indexOf('--stat') !== -1;
+        state.agentPaneMode = diffStat ? 'stat' : 'diff';
         if (feedbackEl) feedbackEl.textContent = 'Loaded ' + (state.agentPaneMode === 'stat' ? 'file stat' : 'unified diff') + ' for ' + diffRun.prefix + '.';
         renderAgentGuardrails();
         return {
-          output: cliEnvelope('agent diff', {
-            run_id: diffRun.run_id,
-            prefix: diffRun.prefix,
-            mode: state.agentPaneMode,
-            files: diffRun.files
-          }),
+          output: window.OrdCliEnvelope.buildAgentDiff(Object.assign({}, diffRun, { stat: diffStat })),
           exitCode: 0,
           announcement: 'ord agent diff exited 0 for ' + diffRun.prefix + '.'
         };
@@ -155,7 +156,7 @@
         var policy = ag.policies[state.selectedAgentProfile] || ag.policies.default;
         renderAgentGuardrails();
         return {
-          output: cliEnvelope('agent policy', { profile: state.selectedAgentProfile, policy: policy }),
+          output: window.OrdCliEnvelope.buildAgentPolicy(policy),
           exitCode: 0,
           announcement: 'ord agent policy exited 0 for profile ' + state.selectedAgentProfile + '.'
         };
@@ -176,26 +177,23 @@
         if (feedbackEl) feedbackEl.textContent = closeMsg;
         renderAgentGuardrails();
         return {
-          output: cliEnvelope('agent close', { closed_runs: [closeRun.run_id], status: 'closed' }),
+          output: window.OrdCliEnvelope.buildAgentClose({ closed: [{ run_id: closeRun.run_id }] }),
           exitCode: 0,
           announcement: closeMsg
         };
       }
 
-      var fallbackRun = findAgentRun(state, ag, firstPositional(rest, { '--profile': true }));
-      if (fallbackRun) {
-        state.selectedAgentRun = fallbackRun.prefix;
-      }
-      renderAgentGuardrails();
+      var unknownMsg = "unknown agent subcommand '" + sub + "'";
       return {
-        output: cliEnvelope('agent ' + sub, {
-          subcommand: sub,
-          run_id: fallbackRun ? fallbackRun.run_id : null,
-          prefix: fallbackRun ? fallbackRun.prefix : null,
-          status: fallbackRun ? fallbackRun.status : 'ok'
-        }),
-        exitCode: 0,
-        announcement: 'ord agent ' + sub + ' exited 0.'
+        output: window.OrdCliEnvelope.cliErrorEnvelope(
+          'agent ' + sub,
+          'unknown_subcommand',
+          unknownMsg,
+          "Try 'ord agent list', 'ord agent show', 'ord agent diff', 'ord agent policy', or 'ord agent close'."
+        ),
+        exitCode: 2,
+        announcement: 'error: ' + unknownMsg,
+        isError: true
       };
     }
 
@@ -267,8 +265,12 @@
         state.selectedOpLogId = matchedOp.op_id;
         if (feedbackEl) feedbackEl.textContent = 'Focused operation ' + matchedOp.op_id + '.';
         renderOpDiffEvolog();
+        var opShowStat = rest.indexOf('--stat') !== -1;
+        var opShowPatch = rest.indexOf('--patch') !== -1;
         return {
-          output: cliEnvelope('op show', matchedOp),
+          output: window.OrdCliEnvelope.buildOpShow(
+            Object.assign({}, matchedOp, { include_stat: opShowStat, include_patch: opShowPatch })
+          ),
           exitCode: 0,
           announcement: 'ord op show exited 0 for ' + matchedOp.op_id + '.'
         };
@@ -302,7 +304,7 @@
 
       renderOpDiffEvolog();
       return {
-        output: cliEnvelope('op log', { count: data.operations.length, operations: data.operations }),
+        output: window.OrdCliEnvelope.buildOpLog({ operations: data.operations }),
         exitCode: 0,
         announcement: 'ord op log exited 0 (' + data.operations.length + ' operations).'
       };

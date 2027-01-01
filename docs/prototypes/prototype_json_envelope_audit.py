@@ -103,6 +103,46 @@ _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ..
         frozenset({"cli-envelope.js"}),
     ),
     (
+        "inline_agent_payload",
+        re.compile(r"cliEnvelope\(\s*['\"]agent['\"]"),
+        frozenset({"cli-envelope.js"}),
+    ),
+    (
+        "inline_agent_list_payload",
+        re.compile(r"cliEnvelope\(\s*['\"]agent list['\"]"),
+        frozenset({"cli-envelope.js"}),
+    ),
+    (
+        "inline_agent_show_payload",
+        re.compile(r"cliEnvelope\(\s*['\"]agent show['\"]"),
+        frozenset({"cli-envelope.js"}),
+    ),
+    (
+        "inline_agent_diff_payload",
+        re.compile(r"cliEnvelope\(\s*['\"]agent diff['\"]"),
+        frozenset({"cli-envelope.js"}),
+    ),
+    (
+        "inline_agent_policy_payload",
+        re.compile(r"cliEnvelope\(\s*['\"]agent policy['\"]"),
+        frozenset({"cli-envelope.js"}),
+    ),
+    (
+        "inline_agent_close_payload",
+        re.compile(r"cliEnvelope\(\s*['\"]agent close['\"]"),
+        frozenset({"cli-envelope.js"}),
+    ),
+    (
+        "inline_op_log_payload",
+        re.compile(r"cliEnvelope\(\s*['\"]op log['\"]"),
+        frozenset({"cli-envelope.js"}),
+    ),
+    (
+        "inline_op_show_payload",
+        re.compile(r"cliEnvelope\(\s*['\"]op show['\"]"),
+        frozenset({"cli-envelope.js"}),
+    ),
+    (
         "fabricated_proof_verify_contract",
         re.compile(r"pqvcs/proof-verify/v1"),
         frozenset(),
@@ -540,6 +580,100 @@ if (mDry) {
 const mUpToDate = parseEnv(env.buildMerge({ dry_run: true, up_to_date: true }), 'merge');
 if (mUpToDate) {
   assert(mUpToDate.data.schema === 'pqvcs/merge/v1' && mUpToDate.data.dry_run === true && mUpToDate.data.up_to_date === true && Array.isArray(mUpToDate.data.conflicts), 'merge dry-run up_to_date mismatch');
+}
+
+const RUN_SUMMARY_KEYS = ['run_id', 'workload', 'status', 'started_at', 'ended_at', 'start_op', 'end_op', 'operations', 'undone', 'duration_secs', 'description', 'command', 'exit_code', 'sandbox', 'sandbox_backend', 'network'];
+function assertRunSummaryFields(obj, label) {
+  for (const k of RUN_SUMMARY_KEYS) {
+    assert(k in obj, `${label}: missing RunSummary field ${k}`);
+  }
+  assert(!('prefix' in obj) && !('ops' in obj), `${label}: must not emit legacy prefix/ops keys`);
+}
+
+const OP_METADATA_KEYS = ['op_id', 'position', 'time', 'timestamp', 'op_type', 'signer', 'signer_key_id', 'agent_run', 'workload', 'input_view', 'output_view', 'second_input', 'created', 'undone', 'git_sync'];
+function assertOpMetadataFields(obj, label) {
+  for (const k of OP_METADATA_KEYS) {
+    assert(k in obj, `${label}: missing op metadata field ${k}`);
+  }
+  assert(Array.isArray(obj.created), `${label}: created must be array`);
+}
+
+// Bare `ord agent --json` exit summary
+const agBare = parseEnv(env.buildAgent({ run_id: 'dc1b867b08551005a822c134434a93e6', workload: 'local:coder', status: 'ended', ops: 5, isolated: true, workspace: 'agent-dc1b867b' }), 'agent');
+if (agBare) {
+  assertRunSummaryFields(agBare.data, 'agent');
+  assert(agBare.data.run_prefix === 'dc1b867b', 'agent: run_prefix mismatch');
+  assert(agBare.data.isolated === true && agBare.data.workspace === 'agent-dc1b867b' && typeof agBare.data.workspace_path === 'string', 'agent: isolated workspace fields mismatch');
+  assert(agBare.data.next_commands && typeof agBare.data.next_commands.show === 'string' && typeof agBare.data.next_commands.diff === 'string' && typeof agBare.data.next_commands.undo === 'string' && typeof agBare.data.next_commands.promote === 'string', 'agent: next_commands mismatch');
+  assert(!('runs' in agBare.data) && !('status_filter' in agBare.data), 'agent: must not emit agent list wrapper fields');
+}
+
+// `ord agent list --json`
+const agList = parseEnv(env.buildAgentList({ runs: [{ run_id: 'dc1b867b08551005a822c134434a93e6', workload: 'local:coder', status: 'active', ops: 5 }] }), 'agent list');
+if (agList) {
+  assert(Array.isArray(agList.data.runs) && agList.data.runs.length === 1, 'agent list: missing runs array');
+  assertRunSummaryFields(agList.data.runs[0], 'agent list runs[0]');
+  assert(!('status_filter' in agList.data) && !('count' in agList.data), 'agent list: must not emit status_filter or count');
+}
+
+// `ord agent show --json` (without and with --stat)
+const agShowPlain = parseEnv(env.buildAgentShow({ run_id: 'dc1b867b08551005a822c134434a93e6', workload: 'local:coder', status: 'active', ops: 5, scope: ['src/**'], deny_paths: ['.ord/**'], files: [{ path: 'src/a.rs', kind: 'modified', added: 4, removed: 1 }] }), 'agent show');
+if (agShowPlain) {
+  assertRunSummaryFields(agShowPlain.data, 'agent show plain');
+  assert(Array.isArray(agShowPlain.data.scope) && Array.isArray(agShowPlain.data.deny_paths) && Array.isArray(agShowPlain.data.changed_paths) && Array.isArray(agShowPlain.data.changes) && Array.isArray(agShowPlain.data.checkpoints) && Array.isArray(agShowPlain.data.timeline), 'agent show plain: missing canonical arrays');
+  assert(!('files' in agShowPlain.data) && !('summary' in agShowPlain.data), 'agent show plain: must omit files and summary without --stat/--patch');
+}
+const agShowStat = parseEnv(env.buildAgentShow({ run_id: 'dc1b867b08551005a822c134434a93e6', workload: 'local:coder', status: 'active', ops: 5, files: [{ path: 'src/a.rs', kind: 'modified', added: 4, removed: 1 }], include_stat: true }), 'agent show');
+if (agShowStat) {
+  assert(Array.isArray(agShowStat.data.files) && agShowStat.data.files.length === 1 && agShowStat.data.summary && agShowStat.data.summary.files === 1 && agShowStat.data.summary.insertions === 4 && agShowStat.data.summary.deletions === 1, 'agent show --stat: missing files or summary');
+}
+
+// `ord agent diff --json`
+const agDiff = parseEnv(env.buildAgentDiff({ run_id: 'dc1b867b08551005a822c134434a93e6', files: [{ path: 'src/a.rs', kind: 'modified', added: 4, removed: 1 }], stat: true }), 'agent diff');
+if (agDiff) {
+  assert(agDiff.data.run_id === 'dc1b867b08551005a822c134434a93e6' && Array.isArray(agDiff.data.files) && agDiff.data.summary && agDiff.data.summary.files === 1, 'agent diff: missing run_id/files/summary');
+  assert(!('prefix' in agDiff.data) && !('mode' in agDiff.data), 'agent diff: must not emit prefix or mode');
+}
+
+// `ord agent policy --json`
+const agPolicy = parseEnv(env.buildAgentPolicy({ profile: 'strict-auth', name: 'auth-bot', name_source: 'local', hours: 2, hours_source: 'local', scope: ['src/auth/**'], deny_rules: [{ pattern: '.ord/**', source: 'default' }], profiles: ['strict-auth'] }), 'agent policy');
+if (agPolicy) {
+  assert(agPolicy.data.profile === 'strict-auth' && agPolicy.data.name === 'auth-bot' && agPolicy.data.name_source === 'local', 'agent policy: missing flat profile/name fields');
+  assert(agPolicy.data.hours === 2 && agPolicy.data.ttl === '2h' && agPolicy.data.ttl_ms === 7200000, 'agent policy: missing hours/ttl/ttl_ms');
+  assert('timeout' in agPolicy.data && 'on_scope_violation' in agPolicy.data && 'remote_actions' in agPolicy.data && 'max_files' in agPolicy.data && 'sandbox' in agPolicy.data && 'sandbox_backend' in agPolicy.data && 'network' in agPolicy.data, 'agent policy: missing flat guardrail/sandbox fields');
+  assert(Array.isArray(agPolicy.data.scope) && Array.isArray(agPolicy.data.deny_paths) && Array.isArray(agPolicy.data.deny_path_sources) && Array.isArray(agPolicy.data.profiles), 'agent policy: missing scope/deny/profiles arrays');
+  assert(!('policy' in agPolicy.data), 'agent policy: must not emit nested policy wrapper');
+}
+
+// `ord agent close --json`
+const agClose = parseEnv(env.buildAgentClose({ closed: [{ run_id: '8f2a9c417e3041b9d204a6c8e910f3b2' }] }), 'agent close');
+if (agClose) {
+  assert(Array.isArray(agClose.data.closed) && agClose.data.closed.length === 1, 'agent close: missing closed array');
+  const c0 = agClose.data.closed[0];
+  assert(c0.run_id === '8f2a9c417e3041b9d204a6c8e910f3b2' && typeof c0.op_id === 'string' && typeof c0.snapshot === 'boolean' && 'revision' in c0, 'agent close: closed entry missing run_id/op_id/snapshot/revision');
+  assert(!('closed_runs' in agClose.data) && !('status' in agClose.data), 'agent close: must not emit closed_runs or status');
+}
+
+// `ord op log --json`
+const opLog = parseEnv(env.buildOpLog({ operations: [{ op_id: 'op_91f4c2', op_type: 'run_end', timestamp: '2026-12-23T15:52:10Z', signer: 'local:coder' }] }), 'op log');
+if (opLog) {
+  assert(Array.isArray(opLog.data.operations) && opLog.data.operations.length === 1, 'op log: missing operations array');
+  assertOpMetadataFields(opLog.data.operations[0], 'op log operations[0]');
+  assert(!('count' in opLog.data), 'op log: must not emit count');
+}
+
+// `ord op show --json` (without and with --stat)
+const opShowPlain = parseEnv(env.buildOpShow({ op_id: 'op_91f4c2', op_type: 'run_end', timestamp: '2026-12-23T15:52:10Z', signer: 'local:coder', working_copy: 'ord-change-3e90' }), 'op show');
+if (opShowPlain) {
+  assertOpMetadataFields(opShowPlain.data, 'op show plain');
+  assert(Array.isArray(opShowPlain.data.created_revisions) && Array.isArray(opShowPlain.data.branches), 'op show plain: missing created_revisions/branches');
+  assert(opShowPlain.data.working_copy && 'before' in opShowPlain.data.working_copy && opShowPlain.data.working_copy.after === 'ord-change-3e90' && typeof opShowPlain.data.working_copy.changed === 'boolean', 'op show plain: working_copy must be { before, after, changed }');
+  assert(!('stat' in opShowPlain.data), 'op show plain: must omit stat without --stat/--patch');
+}
+const opShowStat = parseEnv(env.buildOpShow({ op_id: 'op_91f4c2', op_type: 'run_end', working_copy: { before: 'ord-change-4092', after: 'ord-change-3e90', changed: true }, branches: [{ name: 'main', kind: 'moved', before: 'a', after: 'b' }], include_stat: true, stat: [{ status: 'modified', path: 'src/a.rs', insertions: 3, deletions: 1 }] }), 'op show');
+if (opShowStat) {
+  assert(Array.isArray(opShowStat.data.stat) && opShowStat.data.stat.length === 1 && opShowStat.data.stat[0].path === 'src/a.rs' && opShowStat.data.stat[0].status === 'modified', 'op show --stat: missing stat array');
+  assert(opShowStat.data.branches[0].status === 'moved', 'op show --stat: branch delta must use status field');
 }
 
 console.log(JSON.stringify({ passed: errors.length === 0, errors }));

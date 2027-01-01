@@ -115,13 +115,7 @@
             if (run) {
               appendCliLog(
                 '$ ord agent show ' + run.prefix + ' --stat --json',
-                cliEnvelope('agent show', {
-                  run_id: run.run_id,
-                  workload: run.workload,
-                  status: run.status,
-                  ops: run.ops,
-                  files: run.files
-                })
+                window.OrdCliEnvelope.buildAgentShow(Object.assign({}, run, { include_stat: true }))
               );
             }
             renderAgentGuardrails();
@@ -202,7 +196,7 @@
               copyValueText(lbl, val, document.getElementById('agent-action-feedback'));
               appendCliLog(
                 '$ ord agent show ' + selected.prefix + ' --stat --json',
-                cliEnvelope('agent show', { run_id: selected.run_id, message: selected.message })
+                window.OrdCliEnvelope.buildAgentShow(Object.assign({}, selected, { include_stat: true }))
               );
               renderAgentGuardrails();
             });
@@ -216,12 +210,12 @@
                 ? 'Filtered run files to scope ' + state.agentScopeFilter + '.'
                 : 'Cleared scope glob filter.';
               document.getElementById('agent-action-feedback').textContent = msg;
+              var scopedFiles = state.agentScopeFilter
+                ? selected.files.filter(function (f) { return globMatchesPath(state.agentScopeFilter, f.path); })
+                : selected.files;
               appendCliLog(
                 '$ ord agent diff ' + selected.prefix + ' --stat --json',
-                cliEnvelope('agent diff', {
-                  run_id: selected.run_id,
-                  scope_filter: state.agentScopeFilter || 'all'
-                })
+                window.OrdCliEnvelope.buildAgentDiff(Object.assign({}, selected, { files: scopedFiles, stat: true }))
               );
               announceStatus(msg);
               renderAgentGuardrails();
@@ -349,9 +343,12 @@
             btn.addEventListener('click', function () {
               var filePath = btn.getAttribute('data-agent-stat-file');
               state.agentPaneMode = 'diff';
+              var focusedFiles = selected.files.filter(function (f) { return f.path === filePath; });
               appendCliLog(
                 '$ ord agent diff ' + selected.prefix + ' --json',
-                cliEnvelope('agent diff', { run_id: selected.run_id, focus_path: filePath })
+                window.OrdCliEnvelope.buildAgentDiff(
+                  Object.assign({}, selected, { files: focusedFiles.length ? focusedFiles : selected.files, stat: false })
+                )
               );
               announceStatus('Viewing Unified Diff for ' + filePath + '.');
               renderAgentGuardrails();
@@ -476,7 +473,7 @@
             policy.name_source = 'local';
             var flag =
               state.selectedAgentProfile === 'default' ? '' : ' --profile ' + state.selectedAgentProfile;
-            appendCliLog('$ ord agent policy' + flag + ' --json', cliEnvelope('agent policy', policy));
+            appendCliLog('$ ord agent policy' + flag + ' --json', window.OrdCliEnvelope.buildAgentPolicy(policy));
             var msg = 'Switched workload name to ' + policy.name + '.';
             document.getElementById('agent-action-feedback').textContent = msg;
             announceStatus(msg);
@@ -493,7 +490,7 @@
             policy.hours_source = 'local';
             var flag =
               state.selectedAgentProfile === 'default' ? '' : ' --profile ' + state.selectedAgentProfile;
-            appendCliLog('$ ord agent policy' + flag + ' --json', cliEnvelope('agent policy', policy));
+            appendCliLog('$ ord agent policy' + flag + ' --json', window.OrdCliEnvelope.buildAgentPolicy(policy));
             var msg = 'Set delegation TTL to ' + policy.hours + 'h.';
             document.getElementById('agent-action-feedback').textContent = msg;
             announceStatus(msg);
@@ -509,7 +506,7 @@
               state.selectedAgentProfile === 'default' ? '' : ' --profile ' + state.selectedAgentProfile;
             appendCliLog(
               '$ ord agent policy' + flag + ' --json',
-              cliEnvelope('agent policy', { scope_filter: state.agentScopeFilter || 'all', policy: policy })
+              window.OrdCliEnvelope.buildAgentPolicy(policy)
             );
             var msg = state.agentScopeFilter
               ? 'Filtered run files by policy scope ' + state.agentScopeFilter + '.'
@@ -581,11 +578,7 @@
               state.selectedAgentProfile === 'default' ? '' : ' --profile ' + state.selectedAgentProfile;
             appendCliLog(
               '$ ord agent policy' + flag + ' --json',
-              cliEnvelope('agent policy', {
-                toggled_rule: rule.pattern,
-                enabled: rule.enabled,
-                blocked_files: activeBlocked
-              })
+              window.OrdCliEnvelope.buildAgentPolicy(policy)
             );
             var msg =
               (rule.enabled ? 'Enabled' : 'Disabled') +
@@ -686,7 +679,7 @@
             if (op) {
               appendCliLog(
                 '$ ord op show ' + op.op_id + ' --stat --json',
-                cliEnvelope('op show', op)
+                window.OrdCliEnvelope.buildOpShow(Object.assign({}, op, { include_stat: true }))
               );
             }
             renderOpDiffEvolog();
@@ -830,7 +823,7 @@
             state.opDiffBranchFilter = state.opDiffBranchFilter === branchName ? '' : branchName;
             appendCliLog(
               '$ ord op log --json',
-              cliEnvelope('op log', { branch_filter: state.opDiffBranchFilter || 'all' })
+              window.OrdCliEnvelope.buildOpLog({ operations: data.operations })
             );
             var msg = state.opDiffBranchFilter
               ? 'Filtered Operation Log by branch ' + state.opDiffBranchFilter + '.'

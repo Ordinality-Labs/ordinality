@@ -181,7 +181,7 @@
     };
     ctx.appendCliLog(
       '$ ord op show ' + opId + ' --stat --json',
-      ctx.cliEnvelope('op show', payload)
+      global.OrdCliEnvelope.buildOpShow(Object.assign({}, payload, { include_stat: true }))
     );
     setFeedback('Highlighted operation ' + opId + ' in Operation Log.', ctx.announceStatus);
     persistShellState(state);

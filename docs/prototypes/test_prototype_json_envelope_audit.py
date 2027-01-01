@@ -348,6 +348,217 @@ console.log(JSON.stringify(results));
             self.assertIs(item["ok"], True, item)
             self.assertIs(item["hasData"], True, item)
 
+    def test_flags_inline_agent_and_op_payloads(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            shutil.copy(PROTOTYPE_DIR / "cli-envelope.js", tmp_dir / "cli-envelope.js")
+            (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            (tmp_dir / "HowItWorks.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            (tmp_dir / "bad_agent_op.js").write_text(
+                "cliEnvelope('agent', { run_id: 'r1' });\n"
+                "cliEnvelope('agent list', { status_filter: 'all', count: 1, runs: [] });\n"
+                "cliEnvelope('agent show', { run_id: 'r1', prefix: 'r1' });\n"
+                "cliEnvelope('agent diff', { run_id: 'r1', prefix: 'r1', mode: 'diff' });\n"
+                "cliEnvelope('agent policy', { profile: 'default', policy: {} });\n"
+                "cliEnvelope('agent close', { closed_runs: ['r1'], status: 'closed' });\n"
+                "cliEnvelope('op log', { count: 0, operations: [] });\n"
+                "cliEnvelope('op show', { op_id: 'op_1' });\n",
+                encoding="utf-8",
+            )
+            report = audit_json_envelopes(tmp_dir)
+            self.assertFalse(report["passed"])
+            rules = {err.get("rule") for err in report["errors"]}
+            for expected_rule in (
+                "inline_agent_payload",
+                "inline_agent_list_payload",
+                "inline_agent_show_payload",
+                "inline_agent_diff_payload",
+                "inline_agent_policy_payload",
+                "inline_agent_close_payload",
+                "inline_op_log_payload",
+                "inline_op_show_payload",
+            ):
+                self.assertIn(expected_rule, rules)
+
+    def test_flags_synthetic_agent_and_op_builder_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            env_text = (PROTOTYPE_DIR / "cli-envelope.js").read_text(encoding="utf-8")
+            regressed = (
+                env_text.replace(
+                    "return { runs: rawRuns.map(buildRunSummaryFields) };",
+                    "return { status_filter: 'all', count: rawRuns.length, runs: rawRuns.map(buildRunSummaryFields) };",
+                )
+                .replace(
+                    "run_id: String(src.run_id || ''),\n      files: files,",
+                    "run_id: String(src.run_id || ''),\n      prefix: 'dc1b867b',\n      mode: 'stat',\n      files: files,",
+                )
+                .replace(
+                    "profile: optVal(src.profile),",
+                    "profile: optVal(src.profile),\n      policy: {},",
+                )
+                .replace(
+                    "closed: raw.map(function (entry) {",
+                    "closed_runs: [], status: 'closed', closed: raw.map(function (entry) {",
+                )
+                .replace(
+                    "return { operations: rawOps.map(buildOpMetadataFields) };",
+                    "return { count: rawOps.length, operations: rawOps.map(buildOpMetadataFields) };",
+                )
+            )
+            (tmp_dir / "cli-envelope.js").write_text(regressed, encoding="utf-8")
+            (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            (tmp_dir / "HowItWorks.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            report = audit_json_envelopes(tmp_dir)
+            self.assertFalse(report["passed"])
+            self.assertTrue(report["node_contract_checked"])
+            messages = [str(err.get("error", "")) for err in report["errors"]]
+            self.assertTrue(any("agent list: must not emit status_filter or count" in m for m in messages), messages)
+            self.assertTrue(any("agent diff: must not emit prefix or mode" in m for m in messages), messages)
+            self.assertTrue(any("agent policy: must not emit nested policy wrapper" in m for m in messages), messages)
+            self.assertTrue(any("agent close: must not emit closed_runs or status" in m for m in messages), messages)
+            self.assertTrue(any("op log: must not emit count" in m for m in messages), messages)
+
+    def test_view_agent_cli_handlers_match_rust_schemas_and_reject_unknown_subcommand(self) -> None:
+        if not shutil.which("node"):
+            self.skipTest("node is required to execute prototype JS handlers")
+        script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const env = require(process.argv[1]);
+const fixturesSrc = fs.readFileSync(process.argv[2], 'utf8');
+const cliSrc = fs.readFileSync(process.argv[3], 'utf8');
+
+const adapters = {};
+const sandbox = {
+  window: {
+    OrdCliEnvelope: env,
+    OrdCommandRouter: {
+      registerAdapter(name, adapter) { adapters[name] = adapter; }
+    },
+    ORD_FIXTURES: {}
+  },
+  document: { getElementById() { return null; } },
+  Object, Array, String, Number, Boolean, JSON, Date, Math
+};
+vm.runInNewContext(fixturesSrc, sandbox);
+vm.runInNewContext(cliSrc, sandbox);
+
+const state = {
+  agentStatusFilter: 'all',
+  selectedAgentRun: 'dc1b867b',
+  selectedAgentProfile: 'default',
+  agentPaneMode: 'diff',
+  selectedOpLogId: 'op_91f4c2',
+  selectedOpDiffRange: 'op_91f1d0..op_91f4c2',
+  opDiffReversed: false,
+  selectedEvologRev: '@',
+  data: sandbox.window.ORD_FIXTURES
+};
+
+sandbox.window.OrdAgentOpsCli.register({
+  getState: () => state,
+  cliEnvelope: env.cliEnvelope,
+  renderAgentGuardrails: () => {},
+  renderOpDiffEvolog: () => {}
+});
+
+const agentExec = adapters['agent-guardrails'].execute;
+const opExec = adapters['op-diff-evolog'].execute;
+
+const out = {
+  bareAgent: (() => { const r = agentExec({ verb: 'agent', args: [] }); return { exitCode: r.exitCode, body: JSON.parse(r.output) }; })(),
+  agentList: (() => { const r = agentExec({ verb: 'agent', args: ['list'] }); return { exitCode: r.exitCode, body: JSON.parse(r.output) }; })(),
+  agentShowPlain: (() => { const r = agentExec({ verb: 'agent', args: ['show', 'dc1b867b'] }); return { exitCode: r.exitCode, body: JSON.parse(r.output) }; })(),
+  agentShowStat: (() => { const r = agentExec({ verb: 'agent', args: ['show', 'dc1b867b', '--stat'] }); return { exitCode: r.exitCode, body: JSON.parse(r.output) }; })(),
+  agentDiff: (() => { const r = agentExec({ verb: 'agent', args: ['diff', 'dc1b867b', '--stat'] }); return { exitCode: r.exitCode, body: JSON.parse(r.output) }; })(),
+  agentPolicy: (() => { const r = agentExec({ verb: 'agent', args: ['policy', '--profile', 'strict-auth'] }); return { exitCode: r.exitCode, body: JSON.parse(r.output) }; })(),
+  agentClose: (() => { const r = agentExec({ verb: 'agent', args: ['close', '8f2a9c41'] }); return { exitCode: r.exitCode, body: JSON.parse(r.output) }; })(),
+  agentUnknown: (() => { const r = agentExec({ verb: 'agent', args: ['bogus'] }); return { exitCode: r.exitCode, isError: Boolean(r.isError), body: JSON.parse(r.output) }; })(),
+  opLog: (() => { const r = opExec({ verb: 'op', args: ['log'] }); return { exitCode: r.exitCode, body: JSON.parse(r.output) }; })(),
+  opShowPlain: (() => { const r = opExec({ verb: 'op', args: ['show', 'op_91f4c2'] }); return { exitCode: r.exitCode, body: JSON.parse(r.output) }; })(),
+  opShowStat: (() => { const r = opExec({ verb: 'op', args: ['show', 'op_91f4c2', '--stat'] }); return { exitCode: r.exitCode, body: JSON.parse(r.output) }; })()
+};
+console.log(JSON.stringify(out));
+"""
+        proc = subprocess.run(
+            [
+                "node",
+                "-e",
+                script,
+                str(PROTOTYPE_DIR / "cli-envelope.js"),
+                str(PROTOTYPE_DIR / "fixtures-agent-ops.js"),
+                str(PROTOTYPE_DIR / "view-agent-cli.js"),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        res = json.loads(proc.stdout)
+
+        # Bare `ord agent` -> exit summary, not `agent list`
+        bare = res["bareAgent"]
+        self.assertEqual(bare["exitCode"], 0)
+        self.assertEqual(bare["body"]["command"], "agent")
+        self.assertIs(bare["body"]["ok"], True)
+        self.assertIn("run_prefix", bare["body"]["data"])
+        self.assertIn("next_commands", bare["body"]["data"])
+        self.assertNotIn("runs", bare["body"]["data"])
+
+        # `ord agent list`
+        al = res["agentList"]
+        self.assertEqual(al["body"]["command"], "agent list")
+        self.assertIn("runs", al["body"]["data"])
+        self.assertNotIn("status_filter", al["body"]["data"])
+        self.assertNotIn("count", al["body"]["data"])
+
+        # `ord agent show` (plain vs --stat)
+        asp = res["agentShowPlain"]["body"]["data"]
+        self.assertNotIn("files", asp)
+        self.assertNotIn("summary", asp)
+        self.assertIn("changed_paths", asp)
+        self.assertIn("timeline", asp)
+        ass = res["agentShowStat"]["body"]["data"]
+        self.assertIn("files", ass)
+        self.assertIn("summary", ass)
+
+        # `ord agent diff`
+        ad = res["agentDiff"]["body"]["data"]
+        self.assertEqual(set(ad.keys()), {"run_id", "files", "summary"})
+
+        # `ord agent policy`
+        ap = res["agentPolicy"]["body"]["data"]
+        self.assertEqual(ap["profile"], "strict-auth")
+        self.assertNotIn("policy", ap)
+        self.assertIn("deny_path_sources", ap)
+        self.assertIn("sandbox_backend", ap)
+
+        # `ord agent close`
+        ac = res["agentClose"]["body"]["data"]
+        self.assertEqual(list(ac.keys()), ["closed"])
+        self.assertEqual(set(ac["closed"][0].keys()), {"run_id", "op_id", "snapshot", "revision"})
+
+        # Unknown `ord agent <unknown>`
+        au = res["agentUnknown"]
+        self.assertNotEqual(au["exitCode"], 0)
+        self.assertTrue(au["isError"])
+        self.assertIs(au["body"]["ok"], False)
+        self.assertEqual(au["body"]["error"]["kind"], "unknown_subcommand")
+
+        # `ord op log`
+        ol = res["opLog"]["body"]["data"]
+        self.assertEqual(list(ol.keys()), ["operations"])
+
+        # `ord op show` (plain vs --stat)
+        osp = res["opShowPlain"]["body"]["data"]
+        self.assertIn("created_revisions", osp)
+        self.assertIn("working_copy", osp)
+        self.assertIsInstance(osp["working_copy"], dict)
+        self.assertIn("branches", osp)
+        self.assertNotIn("stat", osp)
+        oss = res["opShowStat"]["body"]["data"]
+        self.assertIn("stat", oss)
+
 
 if __name__ == "__main__":
     unittest.main()

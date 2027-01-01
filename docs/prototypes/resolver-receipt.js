@@ -300,9 +300,12 @@
           if (matchingRun) {
             state.selectedAgentRun = matchingRun.prefix;
           }
+          var agPolicies = state.data.agentGuardrails && state.data.agentGuardrails.policies;
+          var activePolicy =
+            (agPolicies && (agPolicies[state.selectedAgentProfile] || agPolicies.default)) || { scope: [scope] };
           appendCliLog(
             '$ ord agent policy --json',
-            cliEnvelope('agent policy', { warrant_scope: scope, bundle_id: file.proof.bundleId })
+            window.OrdCliEnvelope.buildAgentPolicy(activePolicy)
           );
           if (typeof renderAgentGuardrails === 'function') {
             renderAgentGuardrails();
