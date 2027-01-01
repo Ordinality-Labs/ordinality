@@ -96,6 +96,10 @@ end
 
 local run_inspection_hardening_tests
 local run_mutation_sync_and_ops_tests
+local run_signs_tests
+local run_conflicts_tests
+local run_daily_workflows_tests
+local run_vimdoc_and_commands_tests
 local run_evolog_provenance_and_hover_tests
 
 local function run_suite()
@@ -1584,6 +1588,452 @@ run_mutation_sync_and_ops_tests = function(ord)
   vim.api.nvim_win_close(ops_win, true)
 
   ord.sync_after_mutation = orig_sync
+
+  run_signs_tests(ord, test_repo, test_env)
+  run_conflicts_tests(ord, test_repo, test_env)
+  run_daily_workflows_tests(ord, test_repo, test_env)
+  run_vimdoc_and_commands_tests(ord, plugin_dir)
+end
+
+run_signs_tests = function(ord, test_repo, test_env)
+  local signs_path = test_repo .. "/signs_demo.txt"
+  vim.fn.writefile({ "alpha", "beta", "gamma", "delta", "epsilon" }, signs_path)
+  local _, save_err = ord.save("signs baseline", { repo_root = test_repo, env = test_env })
+  assert_eq(save_err, nil, "signs baseline save error")
+
+  vim.cmd("edit " .. vim.fn.fnameescape(signs_path))
+  local buf = vim.api.nvim_get_current_buf()
+
+  -- Enable signs and introduce change (line 2), delete (line 4), and add (line 6).
+  assert_eq(ord.toggle_signs(true), true, "toggle_signs(true) enables signs")
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "alpha", "BETA", "gamma", "epsilon", "zeta" })
+  vim.cmd("silent write")
+
+  local refreshed = false
+  local got_hunks, got_err = nil, nil
+  ord.refresh_signs(buf, { repo_root = test_repo }, function(hunks, err)
+    got_hunks, got_err = hunks, err
+    refreshed = true
+  end)
+  assert_ok(vim.wait(5000, function() return refreshed end, 15), "signs.refresh completed")
+  assert_eq(got_err, nil, "signs.refresh error")
+  assert_ok(type(got_hunks) == "table" and #got_hunks >= 2, "signs.refresh detected multiple hunks")
+
+  local marks = vim.api.nvim_buf_get_extmarks(buf, ord.signs.namespace, 0, -1, { details = true })
+  assert_ok(#marks > 0, "signs rendered extmarks in ordinality_signs namespace")
+  local seen_hls = {}
+  for _, m in ipairs(marks) do
+    if m[4] and m[4].sign_hl_group then
+      seen_hls[m[4].sign_hl_group] = true
+    end
+  end
+  assert_ok(seen_hls.OrdinalityModified, "signs rendered OrdinalityModified extmark")
+  assert_ok(seen_hls.OrdinalityAdded or seen_hls.OrdinalityDeleted, "signs rendered add/delete extmark")
+
+  -- Hunk navigation (]c / [c).
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  local h1 = ord.next_hunk(buf)
+  assert_ok(h1 ~= nil, "next_hunk jumped to first hunk")
+  local line_after_h1 = vim.api.nvim_win_get_cursor(0)[1]
+  local h2 = ord.next_hunk(buf)
+  assert_ok(h2 ~= nil, "next_hunk jumped to second hunk")
+  local line_after_h2 = vim.api.nvim_win_get_cursor(0)[1]
+  assert_ok(line_after_h2 ~= line_after_h1, "next_hunk moved to a different hunk line")
+  local hp = ord.prev_hunk(buf)
+  assert_ok(hp ~= nil, "prev_hunk jumped back")
+  assert_eq(vim.api.nvim_win_get_cursor(0)[1], line_after_h1, "prev_hunk returned to previous hunk")
+
+  -- Floating hunk preview.
+  local pbuf, pwin = ord.preview_hunk(buf)
+  assert_ok(pbuf and pwin and vim.api.nvim_win_is_valid(pwin), "preview_hunk opened floating window")
+  local plines = vim.api.nvim_buf_get_lines(pbuf, 0, -1, false)
+  assert_ok(plines[1] and plines[1]:find("@@", 1, true) ~= nil, "preview_hunk rendered unified header")
+  vim.api.nvim_win_close(pwin, true)
+
+  -- Reset hunk with dry-run confirmation: Cancel preserves edit, Confirm restores hunk.
+  local orig_select = vim.ui.select
+  local cancel_done = false
+  vim.ui.select = function(items, _, on_choice)
+    on_choice(items[2]) -- Cancel
+  end
+  ord.reset_hunk_async(buf, { confirm = true }, function()
+    cancel_done = true
+  end)
+  assert_ok(vim.wait(5000, function() return cancel_done end, 15), "reset_hunk cancel settled")
+  assert_eq(vim.fn.readfile(signs_path)[2], "BETA", "cancelled reset_hunk left file modified")
+
+  local confirm_done, confirm_err = false, nil
+  vim.ui.select = function(items, _, on_choice)
+    on_choice(items[1]) -- Confirm
+  end
+  ord.reset_hunk_async(buf, { confirm = true }, function(_, err)
+    confirm_err = err
+    confirm_done = true
+  end)
+  assert_ok(vim.wait(5000, function() return confirm_done end, 15), "reset_hunk confirm settled")
+  assert_eq(confirm_err, nil, "reset_hunk confirm error")
+  assert_eq(vim.fn.readfile(signs_path)[2], "beta", "confirmed reset_hunk restored line 2")
+
+  -- Reset entire file via ord restore.
+  local rf_done, rf_err = false, nil
+  ord.reset_file_async(buf, { confirm = true }, function(_, err)
+    rf_err = err
+    rf_done = true
+  end)
+  assert_ok(vim.wait(5000, function() return rf_done end, 15), "reset_file confirm settled")
+  vim.ui.select = orig_select
+  assert_eq(rf_err, nil, "reset_file confirm error")
+  assert_eq(vim.fn.readfile(signs_path)[4], "delta", "reset_file restored whole file")
+
+  -- Toggle off clears signs.
+  assert_eq(ord.toggle_signs(false, buf), false, "toggle_signs(false) disables signs")
+  assert_eq(#vim.api.nvim_buf_get_extmarks(buf, ord.signs.namespace, 0, -1, {}), 0, "toggle_signs(false) cleared extmarks")
+end
+
+run_conflicts_tests = function(ord, test_repo, test_env)
+  local cfile = test_repo .. "/conflict_demo.txt"
+  vim.fn.writefile({ "base-line" }, cfile)
+  local _, base_err = ord.save("conflict base", { repo_root = test_repo, env = test_env })
+  assert_eq(base_err, nil, "conflict base save error")
+
+  -- Create branch-a with side-a edit.
+  local _, sw_a_err = ord.cli.switch("conflict-a", { create = true }, { repo_root = test_repo, env = test_env })
+  assert_eq(sw_a_err, nil, "switch -c conflict-a error")
+  vim.fn.writefile({ "side-a-line" }, cfile)
+  local _, save_a_err = ord.save("side a change", { repo_root = test_repo, env = test_env })
+  assert_eq(save_a_err, nil, "save side-a error")
+
+  -- Switch back to main with side-b edit.
+  local _, sw_m_err = ord.cli.switch("main", {}, { repo_root = test_repo, env = test_env })
+  assert_eq(sw_m_err, nil, "switch main error")
+  vim.fn.writefile({ "side-b-line" }, cfile)
+  local _, save_b_err = ord.save("side b change", { repo_root = test_repo, env = test_env })
+  assert_eq(save_b_err, nil, "save side-b error")
+
+  -- Switch to conflict-a and rebase onto main to produce a real conflict.
+  local _, sw_a2_err = ord.cli.switch("conflict-a", {}, { repo_root = test_repo, env = test_env })
+  assert_eq(sw_a2_err, nil, "switch conflict-a error")
+  local _, reb_err = ord.cli.rebase({ destination = "main" }, { repo_root = test_repo, env = test_env })
+  assert_eq(reb_err, nil, "rebase to trigger conflict error")
+
+  local list_data, list_err = ord.cli.resolve_list({}, { repo_root = test_repo, env = test_env })
+  assert_eq(list_err, nil, "resolve_list error")
+  assert_ok(type(list_data) == "table" and #(list_data.conflicts or {}) >= 1, "resolve_list found conflict")
+
+  -- Open :OrdConflicts floating browser and resolve via `t` keymap.
+  local opened, cbuf, cwin, cerr = false, nil, nil, nil
+  ord.conflicts_async({}, { repo_root = test_repo }, function(b, w, e)
+    cbuf, cwin, cerr = b, w, e
+    opened = true
+  end)
+  assert_ok(vim.wait(5000, function() return opened end, 15), "conflicts_async opened")
+  assert_eq(cerr, nil, "conflicts_async error")
+  assert_ok(cbuf and cwin and vim.api.nvim_win_is_valid(cwin), "conflicts browser window valid")
+
+  local conflict_line = nil
+  for i, l in ipairs(vim.api.nvim_buf_get_lines(cbuf, 0, -1, false)) do
+    if l:find("conflict_demo.txt", 1, true) then
+      conflict_line = i
+      break
+    end
+  end
+  assert_ok(conflict_line ~= nil, "conflicts browser listed conflict_demo.txt")
+
+  -- Take side via `t` keymap.
+  local orig_select = vim.ui.select
+  vim.api.nvim_win_set_cursor(cwin, { conflict_line, 0 })
+  vim.ui.select = function(items, _, on_choice)
+    on_choice(items[1])
+  end
+  local maps = vim.api.nvim_buf_get_keymap(cbuf, "n")
+  local t_cb = nil
+  for _, m in ipairs(maps) do
+    if m.lhs == "t" then
+      t_cb = m.callback
+      break
+    end
+  end
+  assert_ok(type(t_cb) == "function", "conflicts browser mapped `t`")
+  t_cb()
+  assert_ok(vim.wait(5000, function()
+    local d = ord.cli.resolve_list({}, { repo_root = test_repo, env = test_env })
+    return type(d) == "table" and #(d.conflicts or {}) == 0
+  end, 50), "conflicts browser `t` resolved conflict")
+  vim.ui.select = orig_select
+  if vim.api.nvim_win_is_valid(cwin) then
+    vim.api.nvim_win_close(cwin, true)
+  end
+
+  -- Clean up back to main and delete conflict-a.
+  ord.cli.switch("main", {}, { repo_root = test_repo, env = test_env })
+  ord.cli.branch_delete("conflict-a", { repo_root = test_repo, env = test_env })
+end
+
+run_daily_workflows_tests = function(ord, test_repo, test_env)
+  local orig_select = vim.ui.select
+
+  -- 1. Branch create & delete.
+  local bc_done, bc_err = false, nil
+  ord.branch_create_async("daily-branch", {}, { repo_root = test_repo }, function(_, err)
+    bc_err = err
+    bc_done = true
+  end)
+  assert_ok(vim.wait(5000, function() return bc_done end, 15), "branch_create_async settled")
+  assert_eq(bc_err, nil, "branch_create_async error")
+  local blist = ord.cli.branch_list({ repo_root = test_repo, env = test_env })
+  local found_branch = false
+  for _, b in ipairs((blist and blist.branches) or {}) do
+    if b.name == "daily-branch" then
+      found_branch = true
+      break
+    end
+  end
+  assert_ok(found_branch, "branch_create created daily-branch")
+
+  local bd_cancel_done, bd_cancel_meta = false, nil
+  vim.ui.select = function(items, _, on_choice)
+    on_choice(items[2]) -- Cancel
+  end
+  ord.branch_delete_async("daily-branch", { repo_root = test_repo }, function(_, _, meta)
+    bd_cancel_meta = meta
+    bd_cancel_done = true
+  end)
+  assert_ok(vim.wait(5000, function() return bd_cancel_done end, 15), "branch_delete_async cancel settled")
+  assert_eq(bd_cancel_meta and bd_cancel_meta.cancelled, true, "branch_delete_async cancel reported cancelled")
+
+  vim.ui.select = function(items, _, on_choice)
+    on_choice(items[1]) -- Confirm
+  end
+  local bd_done, bd_err = false, nil
+  ord.branch_delete_async("daily-branch", { repo_root = test_repo }, function(_, err)
+    bd_err = err
+    bd_done = true
+  end)
+  assert_ok(vim.wait(5000, function() return bd_done end, 15), "branch_delete_async settled")
+  assert_eq(bd_err, nil, "branch_delete_async error")
+
+  -- 2. Evolog browser.
+  local evo_done, evo_buf, evo_win, evo_err = false, nil, nil, nil
+  ord.evolog_async({}, { repo_root = test_repo }, function(b, w, e)
+    evo_buf, evo_win, evo_err = b, w, e
+    evo_done = true
+  end)
+  assert_ok(vim.wait(5000, function() return evo_done end, 15), "evolog_async settled")
+  assert_eq(evo_err, nil, "evolog_async error")
+  assert_ok(evo_buf and evo_win and vim.api.nvim_win_is_valid(evo_win), "evolog window valid")
+  assert_ok(vim.api.nvim_buf_get_lines(evo_buf, 0, 1, false)[1]:find("Ordinality Evolution Log", 1, true) ~= nil, "evolog header rendered")
+  vim.api.nvim_win_close(evo_win, true)
+
+  -- 3. Stash push, list browser, apply, drop (with dry-run cancel + confirm).
+  local sfile = test_repo .. "/stash_demo.txt"
+  vim.fn.writefile({ "stash-v1" }, sfile)
+  ord.save("stash base", { repo_root = test_repo, env = test_env })
+  vim.fn.writefile({ "stash-v2" }, sfile)
+
+  local sp_done, sp_err = false, nil
+  ord.stash_push_async({ message = "nvim-wip" }, { repo_root = test_repo }, function(_, err)
+    sp_err = err
+    sp_done = true
+  end)
+  assert_ok(vim.wait(5000, function() return sp_done end, 15), "stash_push_async settled")
+  assert_eq(sp_err, nil, "stash_push_async error")
+  assert_eq(vim.fn.readfile(sfile)[1], "stash-v1", "stash_push reset working copy")
+
+  local sl_done, sl_buf, sl_win, sl_err = false, nil, nil, nil
+  ord.stash_async({ repo_root = test_repo }, function(b, w, e)
+    sl_buf, sl_win, sl_err = b, w, e
+    sl_done = true
+  end)
+  assert_ok(vim.wait(5000, function() return sl_done end, 15), "stash_async browser settled")
+  assert_eq(sl_err, nil, "stash_async browser error")
+  local stash_text = table.concat(vim.api.nvim_buf_get_lines(sl_buf, 0, -1, false), "\n")
+  assert_ok(stash_text:find("nvim-wip", 1, true) ~= nil, "stash browser listed nvim-wip")
+  vim.api.nvim_win_close(sl_win, true)
+
+  local sa_done, sa_err = false, nil
+  ord.stash_apply_async({ selector = "0" }, { repo_root = test_repo }, function(_, err)
+    sa_err = err
+    sa_done = true
+  end)
+  assert_ok(vim.wait(5000, function() return sa_done end, 15), "stash_apply_async settled")
+  assert_eq(sa_err, nil, "stash_apply_async error")
+  assert_eq(vim.fn.readfile(sfile)[1], "stash-v2", "stash_apply re-applied edit")
+
+  -- Stash drop: dry-run cancel then confirm.
+  local sd_cancel_done, sd_cancel_meta = false, nil
+  vim.ui.select = function(items, _, on_choice)
+    on_choice(items[2]) -- Cancel
+  end
+  ord.stash_drop_async({ selector = "0" }, { repo_root = test_repo }, function(_, _, meta)
+    sd_cancel_meta = meta
+    sd_cancel_done = true
+  end)
+  assert_ok(vim.wait(5000, function() return sd_cancel_done end, 15), "stash_drop cancel settled")
+  assert_eq(sd_cancel_meta and sd_cancel_meta.cancelled, true, "stash_drop cancel reported cancelled")
+
+  local sd_ok_done, sd_ok_err = false, nil
+  vim.ui.select = function(items, _, on_choice)
+    on_choice(items[1]) -- Confirm
+  end
+  ord.stash_drop_async({ selector = "0" }, { repo_root = test_repo }, function(_, err)
+    sd_ok_err = err
+    sd_ok_done = true
+  end)
+  assert_ok(vim.wait(5000, function() return sd_ok_done end, 15), "stash_drop confirm settled")
+  assert_eq(sd_ok_err, nil, "stash_drop confirm error")
+
+  -- 4. Restore with dry-run cancel + confirm.
+  local r_cancel_done, r_cancel_meta = false, nil
+  vim.ui.select = function(items, _, on_choice)
+    on_choice(items[2]) -- Cancel
+  end
+  ord.restore_async({ paths = { "stash_demo.txt" } }, { repo_root = test_repo }, function(_, _, meta)
+    r_cancel_meta = meta
+    r_cancel_done = true
+  end)
+  assert_ok(vim.wait(5000, function() return r_cancel_done end, 15), "restore cancel settled")
+  assert_eq(r_cancel_meta and r_cancel_meta.cancelled, true, "restore cancel reported cancelled")
+  assert_eq(vim.fn.readfile(sfile)[1], "stash-v2", "restore cancel kept modified file")
+
+  local r_ok_done, r_ok_err = false, nil
+  vim.ui.select = function(items, _, on_choice)
+    on_choice(items[1]) -- Confirm
+  end
+  ord.restore_async({ paths = { "stash_demo.txt" } }, { repo_root = test_repo }, function(_, err)
+    r_ok_err = err
+    r_ok_done = true
+  end)
+  assert_ok(vim.wait(5000, function() return r_ok_done end, 15), "restore confirm settled")
+  assert_eq(r_ok_err, nil, "restore confirm error")
+  assert_eq(vim.fn.readfile(sfile)[1], "stash-v1", "restore confirm reverted file")
+
+  -- 5. Squash with dry-run confirm.
+  vim.fn.writefile({ "squash-child" }, sfile)
+  local sq_done, sq_err = false, nil
+  ord.squash_async({ message = "squashed into parent" }, { repo_root = test_repo }, function(_, err)
+    sq_err = err
+    sq_done = true
+  end)
+  assert_ok(vim.wait(5000, function() return sq_done end, 15), "squash_async settled")
+  assert_eq(sq_err, nil, "squash_async error")
+
+  -- 6. Abandon with dry-run confirm.
+  vim.fn.writefile({ "abandon-me" }, test_repo .. "/abandon_demo.txt")
+  ord.save("throwaway commit", { repo_root = test_repo, env = test_env })
+  local ab_done, ab_err = false, nil
+  ord.abandon_async({ revisions = { "@-" } }, { repo_root = test_repo }, function(_, err)
+    ab_err = err
+    ab_done = true
+  end)
+  assert_ok(vim.wait(5000, function() return ab_done end, 15), "abandon_async settled")
+  assert_eq(ab_err, nil, "abandon_async error")
+
+  -- 7. Undo + Redo with dry-run confirm.
+  local _, u_err = ord.cli.undo({}, { repo_root = test_repo, env = test_env })
+  assert_eq(u_err, nil, "undo before redo error")
+  local rd_done, rd_err = false, nil
+  ord.redo_async({ repo_root = test_repo }, function(_, err)
+    rd_err = err
+    rd_done = true
+  end)
+  assert_ok(vim.wait(5000, function() return rd_done end, 15), "redo_async settled")
+  assert_eq(rd_err, nil, "redo_async error")
+
+  -- 8. Agent runs browser + agent rollback dry-run preview & confirm flow.
+  local ag_done, ag_buf, ag_win, ag_err = false, nil, nil, nil
+  ord.agents_async({ repo_root = test_repo }, function(b, w, e)
+    ag_buf, ag_win, ag_err = b, w, e
+    ag_done = true
+  end)
+  assert_ok(vim.wait(5000, function() return ag_done end, 15), "agents_async settled")
+  assert_eq(ag_err, nil, "agents_async error")
+  assert_ok(ag_buf and ag_win and vim.api.nvim_win_is_valid(ag_win), "agents browser window valid")
+  local ag_maps = vim.api.nvim_buf_get_keymap(ag_buf, "n")
+  local has_cr, has_u = false, false
+  for _, km in ipairs(ag_maps) do
+    if km.lhs == "<CR>" then has_cr = true end
+    if km.lhs == "u" then has_u = true end
+  end
+  assert_ok(has_cr, "agents browser binds <CR> to rollback")
+  assert_ok(has_u, "agents browser binds u to rollback")
+  vim.api.nvim_win_close(ag_win, true)
+
+  -- Verify agent_rollback_async executes --dry-run first and --yes only on confirm.
+  local orig_undo_run_async = ord.cli.undo_run_async
+  local calls = {}
+  ord.cli.undo_run_async = function(run_id, run_opts, _, cb)
+    table.insert(calls, { run_id = run_id, dry_run = run_opts.dry_run == true, yes = run_opts.yes == true })
+    vim.schedule(function()
+      cb({ run_id = run_id, dry_run = run_opts.dry_run == true, plans = { { path = "a.txt", action = "revert" } } }, nil)
+    end)
+  end
+
+  local rb_cancel_done, rb_cancel_meta = false, nil
+  vim.ui.select = function(items, _, on_choice)
+    on_choice(items[2]) -- Cancel
+  end
+  ord.agent_rollback_async("run-42", { repo_root = test_repo }, function(_, _, meta)
+    rb_cancel_meta = meta
+    rb_cancel_done = true
+  end)
+  assert_ok(vim.wait(5000, function() return rb_cancel_done end, 15), "agent_rollback cancel settled")
+  assert_eq(rb_cancel_meta and rb_cancel_meta.cancelled, true, "agent_rollback cancel reported cancelled")
+  assert_eq(#calls, 1, "agent_rollback cancel only called dry-run")
+  assert_eq(calls[1].dry_run, true, "agent_rollback first call used --dry-run")
+
+  local rb_ok_done, rb_ok_err = false, nil
+  vim.ui.select = function(items, _, on_choice)
+    on_choice(items[1]) -- Confirm
+  end
+  ord.agent_rollback_async("run-42", { repo_root = test_repo }, function(_, err)
+    rb_ok_err = err
+    rb_ok_done = true
+  end)
+  assert_ok(vim.wait(5000, function() return rb_ok_done end, 15), "agent_rollback confirm settled")
+  ord.cli.undo_run_async = orig_undo_run_async
+  vim.ui.select = orig_select
+  assert_eq(rb_ok_err, nil, "agent_rollback confirm error")
+  assert_eq(#calls, 3, "agent_rollback confirm called dry-run then --yes")
+  assert_eq(calls[3].yes, true, "agent_rollback execution passed --yes")
+end
+
+run_vimdoc_and_commands_tests = function(_, plugin_root)
+  local cmds = vim.api.nvim_get_commands({})
+  local required = {
+    "OrdSigns",
+    "OrdNextHunk",
+    "OrdPrevHunk",
+    "OrdPreviewHunk",
+    "OrdResetHunk",
+    "OrdConflicts",
+    "OrdResolveTake",
+    "OrdResolveMark",
+    "OrdEvolog",
+    "OrdRestore",
+    "OrdRebase",
+    "OrdSquash",
+    "OrdAbandon",
+    "OrdStash",
+    "OrdRedo",
+    "OrdBranchCreate",
+    "OrdBranchDelete",
+    "OrdAgents",
+    "OrdAgentRollback",
+  }
+  for _, name in ipairs(required) do
+    assert_ok(cmds[name] ~= nil, "user command :" .. name .. " registered")
+  end
+
+  local doc_dir = plugin_root .. "/doc"
+  vim.cmd("helptags " .. vim.fn.fnameescape(doc_dir))
+  local ok_help, help_err = pcall(vim.cmd, "help ordinality")
+  assert_ok(ok_help, ":help ordinality succeeded (" .. tostring(help_err) .. ")")
+  local help_buf = vim.api.nvim_get_current_buf()
+  local first_line = vim.api.nvim_buf_get_lines(help_buf, 0, 1, false)[1] or ""
+  assert_ok(first_line:find("ordinality.txt", 1, true) ~= nil, ":help ordinality opened ordinality.txt")
+  vim.cmd("helpclose")
+  -- Clean up generated tags file so the working tree stays clean.
+  vim.fn.delete(doc_dir .. "/tags")
 end
 
 run_evolog_provenance_and_hover_tests = function(ord)

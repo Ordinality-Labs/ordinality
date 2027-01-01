@@ -238,6 +238,13 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/ruleset_drift_alert_test.py": ("test_required_checks",),
     "scripts/automation/ruleset_drift_issue.py": ("test_required_checks",),
     "scripts/automation/ruleset_sync.py": ("test_required_checks",),
+    ".github/workflows/linux-neovim-plugin.yml": (
+        "test_ci_scope_visual_tools",
+        "test_gha_sccache_and_scoped_caches",
+        "test_workflow_cache_keys",
+        "test_workflow_concurrency",
+        "test_workflow_permissions",
+    ),
     ".github/workflows/codeql.yml": (
         "test_ci_scope_workflows",
         "test_gha_sccache_and_scoped_caches",
