@@ -1,7 +1,9 @@
 //! Stripe webhook HMAC-SHA256 signature verification and TLS 1.3 Stripe API client.
 
+use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,6 +13,15 @@ use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use serde_json::Value;
 
 use super::BillingError;
+
+const MAX_STRIPE_RESPONSE_BYTES: usize = 1024 * 1024;
+const MAX_STRIPE_HEADER_BYTES: usize = 16 * 1024;
+const SYSTEM_CA_BUNDLE_PATHS: &[&str] = &[
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/ssl/cert.pem",
+];
 
 /// Parameters for creating a Stripe Checkout Session.
 #[derive(Debug, Clone)]
@@ -148,6 +159,20 @@ impl HttpStripeClient {
         }
     }
 
+    /// Overrides the target Stripe API host and port (used by local TLS 1.3 tests).
+    pub fn with_endpoint(mut self, host: impl Into<String>, port: u16) -> Self {
+        self.api_host = host.into();
+        self.api_port = port;
+        self
+    }
+
+    /// Configures an explicit PEM CA certificate bundle override (used by local
+    /// TLS 1.3 tests or private CA environments).
+    pub fn with_ca_cert_pem(mut self, ca_cert_pem: Vec<u8>) -> Self {
+        self.ca_cert_pem = Some(ca_cert_pem);
+        self
+    }
+
     fn post_form(&self, path: &str, pairs: &[(&str, String)]) -> Result<Value, BillingError> {
         let body: String = pairs
             .iter()
@@ -155,13 +180,7 @@ impl HttpStripeClient {
             .collect::<Vec<_>>()
             .join("&");
 
-        let mut roots = RootCertStore::empty();
-        if let Some(pem) = &self.ca_cert_pem {
-            let mut cursor = std::io::Cursor::new(pem);
-            for cert in rustls_pemfile_certs(&mut cursor) {
-                let _ = roots.add(cert);
-            }
-        }
+        let roots = build_tls13_root_store(self.ca_cert_pem.as_deref())?;
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let tls_cfg = ClientConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
@@ -178,48 +197,78 @@ impl HttpStripeClient {
             .map_err(|err| BillingError::Upstream(format!("init Stripe TLS: {err}")))?;
         let mut tls = StreamOwned::new(conn, tcp);
 
+        let host_header = if self.api_port == 443 {
+            self.api_host.clone()
+        } else {
+            format!("{}:{}", self.api_host, self.api_port)
+        };
         let request = format!(
             "POST {path} HTTP/1.1\r\n\
-             Host: {}\r\n\
+             Host: {host_header}\r\n\
              Authorization: Bearer {}\r\n\
              Content-Type: application/x-www-form-urlencoded\r\n\
              Content-Length: {}\r\n\
              Connection: close\r\n\r\n\
              {body}",
-            self.api_host,
             self.api_key,
             body.len()
         );
         tls.write_all(request.as_bytes())
             .and_then(|()| tls.flush())
             .map_err(|err| BillingError::Upstream(format!("write Stripe request: {err}")))?;
-        let mut raw = Vec::new();
-        let _ = tls.read_to_end(&mut raw);
-        let text = String::from_utf8_lossy(&raw);
-        let Some((head, resp_body)) = text.split_once("\r\n\r\n") else {
-            return Err(BillingError::Upstream(
-                "malformed Stripe HTTP response".to_owned(),
-            ));
-        };
+        let raw = read_bounded_tls_response(
+            &mut tls,
+            MAX_STRIPE_RESPONSE_BYTES + MAX_STRIPE_HEADER_BYTES,
+        )?;
+        let (head, raw_body) = split_http_response(&raw)?;
         let status: u16 = head
             .lines()
             .next()
             .and_then(|l| l.split_whitespace().nth(1))
             .and_then(|code| code.parse().ok())
-            .unwrap_or(502);
-        let json: Value = serde_json::from_str(resp_body.trim())
-            .map_err(|err| BillingError::Upstream(format!("parse Stripe JSON: {err}")))?;
+            .ok_or_else(|| {
+                BillingError::Upstream("malformed Stripe HTTP status line".to_owned())
+            })?;
+        let is_chunked = head.lines().skip(1).any(|line| {
+            line.split_once(':').is_some_and(|(k, v)| {
+                k.trim().eq_ignore_ascii_case("transfer-encoding")
+                    && v.to_ascii_lowercase().contains("chunked")
+            })
+        });
+        let decoded_body = if is_chunked {
+            decode_chunked_body(raw_body, MAX_STRIPE_RESPONSE_BYTES)?
+        } else {
+            if raw_body.len() > MAX_STRIPE_RESPONSE_BYTES {
+                return Err(BillingError::Upstream(
+                    "Stripe HTTP response body exceeds maximum allowed size".to_owned(),
+                ));
+            }
+            raw_body.to_vec()
+        };
         if !(200..300).contains(&status) {
-            let msg = json
-                .get("error")
-                .and_then(|e| e.get("message"))
-                .and_then(Value::as_str)
-                .unwrap_or("Stripe API error");
+            let msg = serde_json::from_slice::<Value>(&decoded_body)
+                .ok()
+                .and_then(|json| {
+                    json.get("error")
+                        .and_then(|e| e.get("message"))
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned)
+                })
+                .unwrap_or_else(|| {
+                    let snippet = String::from_utf8_lossy(&decoded_body);
+                    let trimmed = snippet.trim();
+                    if trimmed.is_empty() {
+                        "Stripe API error".to_owned()
+                    } else {
+                        trimmed.chars().take(200).collect()
+                    }
+                });
             return Err(BillingError::Upstream(format!(
                 "Stripe returned HTTP {status}: {msg}"
             )));
         }
-        Ok(json)
+        serde_json::from_slice(&decoded_body)
+            .map_err(|err| BillingError::Upstream(format!("parse Stripe JSON: {err}")))
     }
 }
 
@@ -285,7 +334,130 @@ impl StripeClient for HttpStripeClient {
     }
 }
 
-fn form_urlencode(input: &str) -> String {
+pub(super) fn build_tls13_root_store(
+    ca_cert_pem: Option<&[u8]>,
+) -> Result<RootCertStore, BillingError> {
+    let mut roots = RootCertStore::empty();
+    if let Some(pem) = ca_cert_pem {
+        let mut added = 0usize;
+        for cert in rustls_pemfile_certs(pem) {
+            if roots.add(cert).is_ok() {
+                added += 1;
+            }
+        }
+        if added == 0 {
+            return Err(BillingError::Upstream(
+                "configured CA certificate override contained no valid certificates".to_owned(),
+            ));
+        }
+        return Ok(roots);
+    }
+
+    let mut candidates: Vec<String> = Vec::new();
+    if let Ok(env_path) = std::env::var("SSL_CERT_FILE")
+        && !env_path.trim().is_empty()
+    {
+        candidates.push(env_path);
+    }
+    candidates.extend(SYSTEM_CA_BUNDLE_PATHS.iter().map(|p| (*p).to_owned()));
+
+    for candidate in candidates {
+        let path = Path::new(&candidate);
+        if let Ok(bytes) = fs::read(path) {
+            let mut added = 0usize;
+            for cert in rustls_pemfile_certs(&bytes) {
+                if roots.add(cert).is_ok() {
+                    added += 1;
+                }
+            }
+            if added > 0 {
+                return Ok(roots);
+            }
+        }
+    }
+    Err(BillingError::Upstream(
+        "no trusted public TLS root CA certificates found (set SSL_CERT_FILE or install ca-certificates)".to_owned(),
+    ))
+}
+
+pub(super) fn read_bounded_tls_response<R: Read>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Vec<u8>, BillingError> {
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if raw.len().saturating_add(n) > max_bytes {
+                    return Err(BillingError::Upstream(
+                        "upstream HTTP response exceeds maximum allowed size".to_owned(),
+                    ));
+                }
+                raw.extend_from_slice(&buf[..n]);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof && !raw.is_empty() => {
+                break;
+            }
+            Err(err) => {
+                return Err(BillingError::Upstream(format!(
+                    "read upstream TLS response: {err}"
+                )));
+            }
+        }
+    }
+    Ok(raw)
+}
+
+pub(super) fn split_http_response(raw: &[u8]) -> Result<(&str, &[u8]), BillingError> {
+    let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return Err(BillingError::Upstream(
+            "malformed upstream HTTP response".to_owned(),
+        ));
+    };
+    let head = std::str::from_utf8(&raw[..pos])
+        .map_err(|_| BillingError::Upstream("non-UTF-8 upstream HTTP headers".to_owned()))?;
+    Ok((head, &raw[pos + 4..]))
+}
+
+pub(super) fn decode_chunked_body(
+    mut input: &[u8],
+    max_bytes: usize,
+) -> Result<Vec<u8>, BillingError> {
+    let mut out = Vec::new();
+    loop {
+        let Some(crlf) = input.windows(2).position(|w| w == b"\r\n") else {
+            return Err(BillingError::Upstream(
+                "truncated chunked HTTP response".to_owned(),
+            ));
+        };
+        let size_line = std::str::from_utf8(&input[..crlf])
+            .map_err(|_| BillingError::Upstream("invalid chunked size header".to_owned()))?;
+        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        let chunk_len = usize::from_str_radix(size_hex, 16)
+            .map_err(|_| BillingError::Upstream("invalid chunked hex length".to_owned()))?;
+        input = &input[crlf + 2..];
+        if chunk_len == 0 {
+            break;
+        }
+        if out.len().saturating_add(chunk_len) > max_bytes {
+            return Err(BillingError::Upstream(
+                "chunked HTTP response exceeds maximum allowed size".to_owned(),
+            ));
+        }
+        if input.len() < chunk_len + 2 || &input[chunk_len..chunk_len + 2] != b"\r\n" {
+            return Err(BillingError::Upstream(
+                "malformed chunked HTTP framing".to_owned(),
+            ));
+        }
+        out.extend_from_slice(&input[..chunk_len]);
+        input = &input[chunk_len + 2..];
+    }
+    Ok(out)
+}
+
+pub(super) fn form_urlencode(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.bytes() {
         match byte {
@@ -301,10 +473,8 @@ fn form_urlencode(input: &str) -> String {
     out
 }
 
-fn rustls_pemfile_certs(
-    cursor: &mut std::io::Cursor<&Vec<u8>>,
-) -> Vec<rustls::pki_types::CertificateDer<'static>> {
-    let text = String::from_utf8_lossy(cursor.get_ref());
+fn rustls_pemfile_certs(pem_bytes: &[u8]) -> Vec<rustls::pki_types::CertificateDer<'static>> {
+    let text = String::from_utf8_lossy(pem_bytes);
     let mut certs = Vec::new();
     let mut in_block = false;
     let mut b64 = String::new();
