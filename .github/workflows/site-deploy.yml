@@ -188,6 +188,19 @@ jobs:
             --retries 3 \
             --retry-delay-ms 5000 \
             --step-summary "${GITHUB_STEP_SUMMARY}"
+      - name: Run scheduled live-site drift audit
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if python3 site/site_audit.py --check-live; then
+              exit 0
+            fi
+            if [ "${attempt}" -lt 3 ]; then
+              echo "Live-site audit attempt ${attempt} failed; waiting 5s for edge propagation..." >&2
+              sleep 5
+            fi
+          done
+          exit 1
 
   deploy-alert:
     name: Reconcile deduplicated site deploy alert issue

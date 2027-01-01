@@ -28,7 +28,7 @@ import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { routeToPublicPath } from './assets_shim.mjs';
-import { SECURITY_HEADERS } from './handler.mjs';
+import { SECURITY_HEADERS, createCspResolver } from './handler.mjs';
 
 const DEFAULT_ORIGIN = 'https://ordinality.dev';
 const DEFAULT_RETRIES = 1;
@@ -48,6 +48,8 @@ const WWW_NON_CANONICAL_ORIGINS = [
 ];
 
 const EXPECTED_HSTS = SECURITY_HEADERS.strictTransportSecurity;
+const EXPECTED_PERMISSIONS_POLICY = SECURITY_HEADERS.permissionsPolicy;
+const EXPECTED_X_FRAME_OPTIONS = SECURITY_HEADERS.xFrameOptions;
 const EXPECTED_CONTENT_TYPE_OPTIONS = SECURITY_HEADERS.xContentTypeOptions;
 const EXPECTED_REFERRER_POLICY = SECURITY_HEADERS.referrerPolicy;
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
@@ -149,22 +151,25 @@ function etagMatches(actual, expected) {
   return trimmed === expected || trimmed === `W/${expected}`;
 }
 
-function checkSecurityHeaders(live, expectHsts) {
+function checkSecurityHeaders(live, expectHsts, expectedCsp) {
   const reasons = [];
+  if ((live.contentSecurityPolicy || '').trim() !== expectedCsp) {
+    reasons.push(`Content-Security-Policy "${live.contentSecurityPolicy || '(none)'}" != "${expectedCsp}"`);
+  }
+  if (normalizeHeader(live.permissionsPolicy) !== normalizeHeader(EXPECTED_PERMISSIONS_POLICY)) {
+    reasons.push(`Permissions-Policy "${live.permissionsPolicy || '(none)'}" != "${EXPECTED_PERMISSIONS_POLICY}"`);
+  }
+  if (normalizeHeader(live.xFrameOptions) !== normalizeHeader(EXPECTED_X_FRAME_OPTIONS)) {
+    reasons.push(`X-Frame-Options "${live.xFrameOptions || '(none)'}" != "${EXPECTED_X_FRAME_OPTIONS}"`);
+  }
   if (normalizeHeader(live.xContentTypeOptions) !== normalizeHeader(EXPECTED_CONTENT_TYPE_OPTIONS)) {
-    reasons.push(
-      `X-Content-Type-Options "${live.xContentTypeOptions || '(none)'}" != "${EXPECTED_CONTENT_TYPE_OPTIONS}"`
-    );
+    reasons.push(`X-Content-Type-Options "${live.xContentTypeOptions || '(none)'}" != "${EXPECTED_CONTENT_TYPE_OPTIONS}"`);
   }
   if (normalizeHeader(live.referrerPolicy) !== normalizeHeader(EXPECTED_REFERRER_POLICY)) {
-    reasons.push(
-      `Referrer-Policy "${live.referrerPolicy || '(none)'}" != "${EXPECTED_REFERRER_POLICY}"`
-    );
+    reasons.push(`Referrer-Policy "${live.referrerPolicy || '(none)'}" != "${EXPECTED_REFERRER_POLICY}"`);
   }
   if (expectHsts && normalizeHeader(live.strictTransportSecurity) !== normalizeHeader(EXPECTED_HSTS)) {
-    reasons.push(
-      `Strict-Transport-Security "${live.strictTransportSecurity || '(none)'}" != "${EXPECTED_HSTS}"`
-    );
+    reasons.push(`Strict-Transport-Security "${live.strictTransportSecurity || '(none)'}" != "${EXPECTED_HSTS}"`);
   }
   return reasons;
 }
@@ -195,19 +200,13 @@ async function loadPackagedWorker(skipBuild) {
     throw new Error('Built site/dist/worker.mjs must export a routes manifest.');
   }
 
-  const source = readFileSync(workerPath, 'utf8');
-  const marker = '\nconst manifest=';
-  const startIdx = source.indexOf(marker);
-  if (startIdx === -1) {
-    throw new Error('Could not locate packaged route manifest (`const manifest=`) in site/dist/worker.mjs');
+  if (!workerMod.manifest || typeof workerMod.manifest !== 'object') {
+    throw new Error('Built site/dist/worker.mjs must export a manifest object.');
   }
-  const jsonStart = startIdx + marker.length;
-  const endMarker = ';\nexport ';
-  const endIdx = source.indexOf(endMarker, jsonStart);
-  if (endIdx === -1) {
-    throw new Error('Could not locate end of packaged route manifest in site/dist/worker.mjs');
-  }
-  const rawManifest = JSON.parse(source.slice(jsonStart, endIdx));
+  const rawManifest = workerMod.manifest;
+  const cspHashes = workerMod.cspHashes && typeof workerMod.cspHashes === 'object' ? workerMod.cspHashes : {};
+  const billingOrigin = typeof workerMod.billingOrigin === 'string' ? workerMod.billingOrigin : '';
+  const resolveCsp = createCspResolver(cspHashes, billingOrigin);
 
   const assets = new Map();
   for (const [route, entry] of Object.entries(rawManifest)) {
@@ -246,7 +245,7 @@ async function loadPackagedWorker(skipBuild) {
     ...directoryRoutes.map(route => [`${route}index.html`, route]),
   ];
 
-  return { assets, sitemapPaths, pathRedirects };
+  return { assets, sitemapPaths, pathRedirects, resolveCsp };
 }
 
 async function fetchManual(url, timeoutMs, extraHeaders = {}) {
@@ -269,6 +268,9 @@ async function fetchManual(url, timeoutMs, extraHeaders = {}) {
       status: res.status,
       contentType: res.headers.get('content-type') || '',
       location: res.headers.get('location') || '',
+      contentSecurityPolicy: res.headers.get('content-security-policy') || '',
+      permissionsPolicy: res.headers.get('permissions-policy') || '',
+      xFrameOptions: res.headers.get('x-frame-options') || '',
       strictTransportSecurity: res.headers.get('strict-transport-security') || '',
       xContentTypeOptions: res.headers.get('x-content-type-options') || '',
       referrerPolicy: res.headers.get('referrer-policy') || '',
@@ -285,6 +287,9 @@ async function fetchManual(url, timeoutMs, extraHeaders = {}) {
       status: null,
       contentType: '',
       location: '',
+      contentSecurityPolicy: '',
+      permissionsPolicy: '',
+      xFrameOptions: '',
       strictTransportSecurity: '',
       xContentTypeOptions: '',
       referrerPolicy: '',
@@ -327,7 +332,7 @@ function extractSitemapLocs(xmlText) {
 }
 
 async function runSingleCheck(origin, packaged, timeoutMs, concurrency, { checkWww = false, lookup = dnsLookup } = {}) {
-  const { assets, sitemapPaths, pathRedirects } = packaged;
+  const { assets, sitemapPaths, pathRedirects, resolveCsp } = packaged;
   const non404Routes = [...assets.keys()].filter(route => route !== '/404.html').sort();
   const expectHsts = origin.startsWith('https://');
   const failures = [];
@@ -357,7 +362,7 @@ async function runSingleCheck(origin, packaged, timeoutMs, concurrency, { checkW
           `sha256 ${live.sha256.slice(0, 12)} (${live.body.byteLength}B) != ${expected.sha256.slice(0, 12)} (${expected.bytes}B)`
         );
       }
-      const secReasons = checkSecurityHeaders(live, expectHsts);
+      const secReasons = checkSecurityHeaders(live, expectHsts, resolveCsp(route));
       if (secReasons.length > 0) {
         routeHeadersFailed = true;
         reasons.push(...secReasons);
@@ -388,7 +393,7 @@ async function runSingleCheck(origin, packaged, timeoutMs, concurrency, { checkW
         if (cond.body.byteLength !== 0) {
           condReasons.push(`304 response body not empty (${cond.body.byteLength}B)`);
         }
-        const condSecReasons = checkSecurityHeaders(cond, expectHsts);
+        const condSecReasons = checkSecurityHeaders(cond, expectHsts, resolveCsp(route));
         if (condSecReasons.length > 0) {
           routeHeadersFailed = true;
           condReasons.push(...condSecReasons);
@@ -479,7 +484,7 @@ async function runSingleCheck(origin, packaged, timeoutMs, concurrency, { checkW
       if (live.location !== expectedLocation) {
         reasons.push(`Location "${live.location}" != "${expectedLocation}"`);
       }
-      const secReasons = checkSecurityHeaders(live, expectHsts);
+      const secReasons = checkSecurityHeaders(live, expectHsts, resolveCsp(fromPath));
       if (secReasons.length > 0) {
         redirectHeadersFailed = true;
         reasons.push(...secReasons);
@@ -543,7 +548,7 @@ async function runSingleCheck(origin, packaged, timeoutMs, concurrency, { checkW
           if (live.location !== expectedLocation) {
             reasons.push(`Location "${live.location}" != "${expectedLocation}"`);
           }
-          const secReasons = checkSecurityHeaders(live, probeExpectHsts);
+          const secReasons = checkSecurityHeaders(live, probeExpectHsts, resolveCsp(fromPath));
           if (secReasons.length > 0) {
             originHeadersFailed = true;
             reasons.push(...secReasons);
@@ -606,7 +611,7 @@ async function runSingleCheck(origin, packaged, timeoutMs, concurrency, { checkW
         `sha256 ${live404.sha256.slice(0, 12)} (${live404.body.byteLength}B) != ${expected404.sha256.slice(0, 12)} (${expected404.bytes}B)`
       );
     }
-    const secReasons404 = checkSecurityHeaders(live404, expectHsts);
+    const secReasons404 = checkSecurityHeaders(live404, expectHsts, resolveCsp(UNKNOWN_PROBE_PATH));
     if (secReasons404.length > 0) {
       headersOk = false;
       notFoundReasons.push(...secReasons404);
