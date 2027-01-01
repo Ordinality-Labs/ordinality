@@ -690,20 +690,12 @@ pub(super) fn finalize_wc_state(
     let prev_flags = old.summary_flags;
     let has_empty = old.has_empty_dirs() || saw_empty_dir;
     let records_changed = !upserts.is_empty() || !deletes.is_empty();
-    if records_changed {
-        old.records.apply_delta(&upserts, &deletes);
-    }
     let flags = if target_tree.is_some() {
-        if !records_changed
-            && old.base_tree.as_ref() == target_tree
-            && old.has_empty_dirs() == has_empty
-            && old.has_extended_summary()
-        {
-            old.summary_flags
-        } else {
-            old.summary_flags_from_records(has_empty)
-        }
+        old.apply_delta_and_update_summary_flags(&upserts, &deletes, has_empty)
     } else {
+        if records_changed {
+            old.records.apply_delta(&upserts, &deletes);
+        }
         0
     };
     old.set_base_tree(target_tree.cloned(), flags);
