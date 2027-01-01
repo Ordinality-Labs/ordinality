@@ -2,14 +2,16 @@
 //! cross-workspace `<prefix>`), `RunMetadata` v3 `workspace_name` persistence,
 //! `ord workspace list --status`, and graceful `unavailable` workspace handling.
 
+use std::ffi::OsStr;
 use std::fs;
-use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::path::Path;
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use pqvcs_cli::test_env::EnvGuard;
+use pqvcs_cli_agent::commands::agent::test_hook::{AgentChildGuard, AgentChildOutcome};
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 use pqvcs_kernel::json::{
     parse_with_options, DuplicateKeyPolicy, JsonValue, LeadingZeroPolicy, NumberMode, ParseOptions,
@@ -18,80 +20,91 @@ use pqvcs_kernel::json::{
 
 use crate::backend_agent::{init_repository, ord_with_private_key_dir};
 
+fn bind_ord_env(key_dir: &Path, sign_key_dir: &Path, config_home: &Path) -> EnvGuard {
+    let mut env = EnvGuard::new();
+    env.remove("ORD_DEVICE_KEY_DIR");
+    env.set("PQVCS_KEY_DIR", key_dir);
+    env.set("PQVCS_SIGN_KEY_DIR", sign_key_dir);
+    env.set("ORD_CONFIG_HOME", config_home);
+    env.remove("ORD_AGENT_RUN");
+    env.remove("ORD_AGENT_KEY");
+    env
+}
+
 fn spawn_ws_agent(
     ord: &OrdHarness,
     ws_dir: &Path,
     extra_args: &[&str],
-    ready_file: &Path,
-    stop_file: &Path,
     allowed_file: &str,
     denied_file: Option<&str>,
-) -> std::process::Child {
-    let test_exe = std::env::current_exe().unwrap();
-    let mut cmd = ord.command([
-        "agent",
-        "--allow-env=ORD_MULTI_WS_DIR",
-        "--allow-env=ORD_MULTI_WS_READY",
-        "--allow-env=ORD_MULTI_WS_STOP",
-        "--allow-env=ORD_MULTI_WS_ALLOWED",
-        "--allow-env=ORD_MULTI_WS_DENIED",
-        "--allow-write",
-        ready_file.parent().unwrap().to_str().unwrap(),
-    ]);
-    cmd.current_dir(ws_dir);
-    cmd.args(extra_args);
-    cmd.args([
-        "--",
-        test_exe.to_str().unwrap(),
-        "--exact",
-        "backend_multi_workspace_supervision::multi_ws_child_helper",
-        "--ignored",
-        "--nocapture",
-        "--test-threads=1",
-    ])
-    .env("ORD_MULTI_WS_DIR", ws_dir)
-    .env("ORD_MULTI_WS_READY", ready_file)
-    .env("ORD_MULTI_WS_STOP", stop_file)
-    .env("ORD_MULTI_WS_ALLOWED", allowed_file)
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
-    if let Some(denied) = denied_file {
-        cmd.env("ORD_MULTI_WS_DENIED", denied);
-    }
-    cmd.spawn().unwrap()
+) -> (
+    mpsc::Receiver<()>,
+    mpsc::Sender<()>,
+    thread::JoinHandle<pqvcs_cli::InProcessOutput>,
+) {
+    let key_dir = ord.key_dir().to_path_buf();
+    let sign_key_dir = ord.sign_key_dir().to_path_buf();
+    let config_home = ord.dir().join("config-home");
+    let ws_dir = ws_dir.to_path_buf();
+    let extra_args: Vec<String> = extra_args.iter().map(|s| (*s).to_owned()).collect();
+    let allowed_file = allowed_file.to_owned();
+    let denied_file = denied_file.map(ToOwned::to_owned);
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (stop_tx, stop_rx) = mpsc::channel();
+
+    let handle = thread::spawn(move || {
+        let _env = bind_ord_env(&key_dir, &sign_key_dir, &config_home);
+        let _guard = AgentChildGuard::install(move |ctx| {
+            let allowed_path = ctx.work_dir.join(&allowed_file);
+            if let Some(parent) = allowed_path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(&allowed_path, b"live workspace edit\n").unwrap();
+            if let Some(denied) = &denied_file {
+                fs::write(ctx.work_dir.join(denied), b"out of scope edit\n").unwrap();
+            }
+            let _ = ready_tx.send(());
+            let _ = stop_rx.recv_timeout(Duration::from_secs(20));
+            AgentChildOutcome::exit(0)
+        });
+        let mut args: Vec<String> = vec!["agent".to_owned()];
+        args.extend(extra_args);
+        args.push("--".to_owned());
+        args.push("in-process-ws-agent".to_owned());
+        pqvcs_cli::run_in_process(&ws_dir, args.iter().map(OsStr::new))
+    });
+
+    (ready_rx, stop_tx, handle)
 }
 
-#[test]
-#[ignore]
-fn multi_ws_child_helper() {
-    let Ok(ws_dir) = std::env::var("ORD_MULTI_WS_DIR") else {
-        return;
-    };
-    let ws_path = PathBuf::from(ws_dir);
-    let ready = PathBuf::from(std::env::var("ORD_MULTI_WS_READY").unwrap());
-    let stop = PathBuf::from(std::env::var("ORD_MULTI_WS_STOP").unwrap());
-    let allowed = std::env::var("ORD_MULTI_WS_ALLOWED").unwrap();
-    let allowed_path = ws_path.join(&allowed);
-    if let Some(parent) = allowed_path.parent() {
-        fs::create_dir_all(parent).unwrap();
-    }
-    fs::write(&allowed_path, b"live workspace edit\n").unwrap();
-    if let Ok(denied) = std::env::var("ORD_MULTI_WS_DENIED") {
-        fs::write(ws_path.join(denied), b"out of scope edit\n").unwrap();
-    }
-    fs::write(&ready, b"ready").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !stop.exists() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(25));
-    }
+type SharedBuf = Arc<Mutex<Vec<u8>>>;
+
+fn spawn_in_process_watch(
+    ord: &OrdHarness,
+    args: Vec<String>,
+) -> (SharedBuf, SharedBuf, thread::JoinHandle<i32>) {
+    let key_dir = ord.key_dir().to_path_buf();
+    let sign_key_dir = ord.sign_key_dir().to_path_buf();
+    let config_home = ord.dir().join("config-home");
+    let work_dir = ord.work().to_path_buf();
+    let stdout_shared = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let stderr_shared = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let stdout_buf = Arc::clone(&stdout_shared);
+    let stderr_buf = Arc::clone(&stderr_shared);
+    let handle = thread::spawn(move || {
+        let _env = bind_ord_env(&key_dir, &sign_key_dir, &config_home);
+        pqvcs_cli::run_in_process_with_buffers(
+            &work_dir,
+            args.iter().map(OsStr::new),
+            stdout_buf,
+            stderr_buf,
+        )
+    });
+    (stdout_shared, stderr_shared, handle)
 }
 
-fn wait_for_file(path: &Path, timeout: Duration) {
-    let deadline = Instant::now() + timeout;
-    while !path.exists() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(20));
-    }
-    assert!(path.exists(), "timed out waiting for {}", path.display());
+fn snapshot_buffer(buf: &Arc<Mutex<Vec<u8>>>) -> String {
+    String::from_utf8_lossy(&buf.lock().unwrap_or_else(|e| e.into_inner())).into_owned()
 }
 
 fn parse_json(text: &str) -> JsonValue {
@@ -142,35 +155,28 @@ fn multi_workspace_watch_all_and_workspace_list_status_end_to_end() {
     let plain_out = stdout(&plain);
     assert!(!plain_out.contains("\"dirty_count\""), "{plain_out}");
 
-    let sig_dir = ord.work().parent().unwrap().join("multi-ws-signals");
-    fs::create_dir_all(&sig_dir).unwrap();
-    let ready_a = sig_dir.join("ready-a");
-    let stop_a = sig_dir.join("stop-a");
-    let ready_b = sig_dir.join("ready-b");
-    let stop_b = sig_dir.join("stop-b");
-
     // Start two concurrent scoped agent runs in linked workspaces `alpha` and `beta`.
-    let mut child_a = spawn_ws_agent(
+    let (ready_a, stop_a, child_a) = spawn_ws_agent(
         &ord,
         &ws_a,
         &["--scope", "src/**", "--on-scope-violation", "keep"],
-        &ready_a,
-        &stop_a,
         "src/from-alpha.txt",
         Some("secret.txt"),
     );
-    let mut child_b = spawn_ws_agent(
+    let (ready_b, stop_b, child_b) = spawn_ws_agent(
         &ord,
         &ws_b,
         &["--scope", "src/**", "--on-scope-violation", "keep"],
-        &ready_b,
-        &stop_b,
         "src/from-beta.txt",
         None,
     );
 
-    wait_for_file(&ready_a, Duration::from_secs(12));
-    wait_for_file(&ready_b, Duration::from_secs(12));
+    ready_a
+        .recv_timeout(Duration::from_secs(12))
+        .expect("timed out waiting for alpha agent ready");
+    ready_b
+        .recv_timeout(Duration::from_secs(12))
+        .expect("timed out waiting for beta agent ready");
 
     // Verify `ord workspace list --status --json` reports active runs, dirty counts,
     // out-of-scope counts, and unavailable state from the primary workspace.
@@ -280,194 +286,97 @@ fn multi_workspace_watch_all_and_workspace_list_status_end_to_end() {
 
     // Start `ord agent watch --all --interval 25ms --json` from the PRIMARY workspace
     // while both linked-workspace agents are active.
-    let mut watch_all = ord
-        .command(["agent", "watch", "--all", "--interval", "25ms", "--json"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let (watch_all_out_buf, watch_all_err_buf, watch_all) = spawn_in_process_watch(
+        &ord,
+        vec![
+            "agent".to_owned(),
+            "watch".to_owned(),
+            "--all".to_owned(),
+            "--interval".to_owned(),
+            "25ms".to_owned(),
+            "--json".to_owned(),
+        ],
+    );
 
     // Also start single-run `ord agent watch <alpha_prefix>` from PRIMARY workspace
     // to verify cross-workspace single-prefix watching.
-    let mut watch_alpha = ord
-        .command([
-            "agent",
-            "watch",
-            &alpha_run_id[..12],
-            "--interval",
-            "25ms",
-            "--json",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let (watch_alpha_out_buf, watch_alpha_err_buf, watch_alpha) = spawn_in_process_watch(
+        &ord,
+        vec![
+            "agent".to_owned(),
+            "watch".to_owned(),
+            alpha_run_id[..12].to_owned(),
+            "--interval".to_owned(),
+            "25ms".to_owned(),
+            "--json".to_owned(),
+        ],
+    );
 
-    #[derive(Clone, Copy)]
-    enum WatchStream {
-        All,
-        Alpha,
-    }
-
-    let watch_all_stdout = watch_all.stdout.take().unwrap();
-    let watch_alpha_stdout = watch_alpha.stdout.take().unwrap();
-    let (tx, rx) = mpsc::channel();
-    let tx_all = tx.clone();
-    let reader_all = thread::spawn(move || {
-        let mut reader = BufReader::new(watch_all_stdout);
-        let mut line = String::new();
-        while reader.read_line(&mut line).unwrap_or(0) > 0 {
-            if tx_all
-                .send((WatchStream::All, std::mem::take(&mut line)))
-                .is_err()
-            {
-                break;
-            }
-        }
-    });
-    let reader_alpha = thread::spawn(move || {
-        let mut reader = BufReader::new(watch_alpha_stdout);
-        let mut line = String::new();
-        while reader.read_line(&mut line).unwrap_or(0) > 0 {
-            if tx
-                .send((WatchStream::Alpha, std::mem::take(&mut line)))
-                .is_err()
-            {
-                break;
-            }
-        }
-    });
-
-    let cleanup_children = |watch_all: &mut std::process::Child,
-                            watch_alpha: &mut std::process::Child,
-                            child_a: &mut std::process::Child,
-                            child_b: &mut std::process::Child| {
-        let _ = fs::write(&stop_a, b"stop");
-        let _ = fs::write(&stop_b, b"stop");
-        let _ = watch_all.kill();
-        let _ = watch_alpha.kill();
-        let _ = child_a.kill();
-        let _ = child_b.kill();
-        let _ = watch_all.wait();
-        let _ = watch_alpha.wait();
-        let _ = child_a.wait();
-        let _ = child_b.wait();
-    };
-
-    // Stream NDJSON lines until all expected change events arrive on both watchers,
+    // Poll the shared NDJSON buffers until all expected change events arrive on both watchers,
     // then release the agent children.
     let watch_deadline = Instant::now() + Duration::from_secs(15);
-    let mut all_lines = Vec::new();
-    let mut alpha_lines = Vec::new();
-    let mut saw_all_alpha_in_scope = false;
-    let mut saw_all_alpha_out_of_scope = false;
-    let mut saw_all_beta_in_scope = false;
-    let mut saw_alpha_in_scope = false;
-    while !(saw_all_alpha_in_scope
-        && saw_all_alpha_out_of_scope
-        && saw_all_beta_in_scope
-        && saw_alpha_in_scope)
-    {
-        let remaining = watch_deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            cleanup_children(&mut watch_all, &mut watch_alpha, &mut child_a, &mut child_b);
-            panic!(
-                "timed out waiting for expected watch change events;\nwatch_all:\n{}\nwatch_alpha:\n{}",
-                all_lines.concat(),
-                alpha_lines.concat()
-            );
-        }
-        match rx.recv_timeout(remaining) {
-            Ok((WatchStream::All, line)) => {
-                if line.contains("\"event\":\"change\"")
-                    && line.contains("\"workspace\":\"alpha\"")
-                    && line.contains("\"path\":\"src/from-alpha.txt\"")
-                {
-                    saw_all_alpha_in_scope = true;
-                }
-                if line.contains("\"event\":\"change\"")
-                    && line.contains("\"workspace\":\"alpha\"")
-                    && line.contains("\"path\":\"secret.txt\"")
-                {
-                    saw_all_alpha_out_of_scope = true;
-                }
-                if line.contains("\"event\":\"change\"")
-                    && line.contains("\"workspace\":\"beta\"")
-                    && line.contains("\"path\":\"src/from-beta.txt\"")
-                {
-                    saw_all_beta_in_scope = true;
-                }
-                all_lines.push(line);
-            }
-            Ok((WatchStream::Alpha, line)) => {
-                if line.contains("\"event\":\"change\"")
-                    && line.contains("\"workspace\":\"alpha\"")
-                    && line.contains("\"path\":\"src/from-alpha.txt\"")
-                {
-                    saw_alpha_in_scope = true;
-                }
-                alpha_lines.push(line);
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                cleanup_children(&mut watch_all, &mut watch_alpha, &mut child_a, &mut child_b);
-                panic!(
-                    "timed out waiting for expected watch change events;\nwatch_all:\n{}\nwatch_alpha:\n{}",
-                    all_lines.concat(),
-                    alpha_lines.concat()
-                );
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        }
-    }
-
-    fs::write(&stop_a, b"stop").unwrap();
-    fs::write(&stop_b, b"stop").unwrap();
-
-    // Drain remaining lines until both watchers finish and emit their `ended` events.
     loop {
-        let remaining = watch_deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            cleanup_children(&mut watch_all, &mut watch_alpha, &mut child_a, &mut child_b);
+        let all_ndjson = snapshot_buffer(&watch_all_out_buf);
+        let alpha_ndjson = snapshot_buffer(&watch_alpha_out_buf);
+        let saw_all_alpha_in_scope = all_ndjson.lines().any(|line| {
+            line.contains("\"event\":\"change\"")
+                && line.contains("\"workspace\":\"alpha\"")
+                && line.contains("\"path\":\"src/from-alpha.txt\"")
+        });
+        let saw_all_alpha_out_of_scope = all_ndjson.lines().any(|line| {
+            line.contains("\"event\":\"change\"")
+                && line.contains("\"workspace\":\"alpha\"")
+                && line.contains("\"path\":\"secret.txt\"")
+        });
+        let saw_all_beta_in_scope = all_ndjson.lines().any(|line| {
+            line.contains("\"event\":\"change\"")
+                && line.contains("\"workspace\":\"beta\"")
+                && line.contains("\"path\":\"src/from-beta.txt\"")
+        });
+        let saw_alpha_in_scope = alpha_ndjson.lines().any(|line| {
+            line.contains("\"event\":\"change\"")
+                && line.contains("\"workspace\":\"alpha\"")
+                && line.contains("\"path\":\"src/from-alpha.txt\"")
+        });
+        if saw_all_alpha_in_scope
+            && saw_all_alpha_out_of_scope
+            && saw_all_beta_in_scope
+            && saw_alpha_in_scope
+        {
+            break;
+        }
+        if Instant::now() >= watch_deadline {
+            let _ = stop_a.send(());
+            let _ = stop_b.send(());
             panic!(
-                "timed out waiting for watch processes to exit after stop;\nwatch_all:\n{}\nwatch_alpha:\n{}",
-                all_lines.concat(),
-                alpha_lines.concat()
+                "timed out waiting for expected watch change events;\nwatch_all:\n{all_ndjson}\nwatch_alpha:\n{alpha_ndjson}"
             );
         }
-        match rx.recv_timeout(remaining) {
-            Ok((WatchStream::All, line)) => all_lines.push(line),
-            Ok((WatchStream::Alpha, line)) => alpha_lines.push(line),
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                cleanup_children(&mut watch_all, &mut watch_alpha, &mut child_a, &mut child_b);
-                panic!(
-                    "timed out waiting for watch processes to exit after stop;\nwatch_all:\n{}\nwatch_alpha:\n{}",
-                    all_lines.concat(),
-                    alpha_lines.concat()
-                );
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        }
+        thread::sleep(Duration::from_millis(10));
     }
-    reader_all.join().unwrap();
-    reader_alpha.join().unwrap();
 
-    let watch_all_out = watch_all.wait_with_output().unwrap();
-    let watch_alpha_out = watch_alpha.wait_with_output().unwrap();
-    let _ = child_a.wait_with_output().unwrap();
-    let _ = child_b.wait_with_output().unwrap();
+    let _ = stop_a.send(());
+    let _ = stop_b.send(());
 
-    assert!(
-        watch_all_out.status.success(),
+    let watch_all_code = watch_all.join().unwrap();
+    let watch_alpha_code = watch_alpha.join().unwrap();
+    let _ = child_a.join().unwrap();
+    let _ = child_b.join().unwrap();
+
+    assert_eq!(
+        watch_all_code,
+        0,
         "ord agent watch --all failed: {}",
-        stderr(&watch_all_out)
+        snapshot_buffer(&watch_all_err_buf)
     );
-    assert!(
-        watch_alpha_out.status.success(),
+    assert_eq!(
+        watch_alpha_code,
+        0,
         "ord agent watch <prefix> failed: {}",
-        stderr(&watch_alpha_out)
+        snapshot_buffer(&watch_alpha_err_buf)
     );
 
-    let all_ndjson = all_lines.concat();
+    let all_ndjson = snapshot_buffer(&watch_all_out_buf);
     assert!(
         all_ndjson
             .lines()
@@ -504,7 +413,7 @@ fn multi_workspace_watch_all_and_workspace_list_status_end_to_end() {
         "expected ended events for both runs: {all_ndjson}"
     );
 
-    let alpha_ndjson = alpha_lines.concat();
+    let alpha_ndjson = snapshot_buffer(&watch_alpha_out_buf);
     assert!(
         alpha_ndjson
             .lines()
