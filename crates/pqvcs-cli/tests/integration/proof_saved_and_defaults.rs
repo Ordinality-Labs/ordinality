@@ -8,6 +8,7 @@ use std::path::Path;
 
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli_agent::commands::agent::test_hook::{AgentChildGuard, AgentChildOutcome};
 use pqvcs_wire_proofs::change_proof::{self, RecordKind, W_EXPIRY, W_NOT_BEFORE};
 
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
@@ -24,16 +25,22 @@ fn run_agent_save_and_get_run_id(
     content: &str,
     message: &str,
 ) -> String {
-    let ord_bin = pqvcs_cli_test_support::binary();
-    let script = format!(
-        "printf '%s' '{}' > '{}' && '{}' save -m '{}'",
-        content,
-        filename,
-        ord_bin.display(),
-        message,
-    );
-    let out = ord.run([
-        "agent", "--name", "bot", "--scope", "**", "--", "sh", "-c", &script,
+    let filename = filename.to_owned();
+    let content = content.to_owned();
+    let message = message.to_owned();
+    let _guard = AgentChildGuard::install(move |ctx| {
+        fs::write(ctx.work_dir.join(&filename), &content).expect("write agent file");
+        let save_out = pqvcs_cli::run_in_process(&ctx.work_dir, ["save", "-m", &message]);
+        AgentChildOutcome::with_output(save_out.exit_code, save_out.stdout, save_out.stderr)
+    });
+    let out = ord.run_in_process([
+        "agent",
+        "--name",
+        "bot",
+        "--scope",
+        "**",
+        "--",
+        "in-process-agent-save",
     ]);
     assert_eq!(
         out.status.code(),
