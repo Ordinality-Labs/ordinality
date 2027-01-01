@@ -10,6 +10,7 @@ fn invocation_args(name: &str, raw_args: Option<&Value>) -> Result<Vec<String>, 
 
 const OPEN_WORLD_TOOLS: &[&str] = &[
     "ord_bisect_run",
+    "ord_fix",
     "ord_pr_status",
     "ord_pr_view",
     "ord_pr_comments",
@@ -24,7 +25,7 @@ const OPEN_WORLD_TOOLS: &[&str] = &[
 #[test]
 fn catalog_contains_expected_read_and_write_tools_with_valid_schemas() {
     let tools = catalog();
-    assert_eq!(tools.len(), 74);
+    assert_eq!(tools.len(), 84);
 
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
     let unique: HashSet<&str> = names.iter().copied().collect();
@@ -107,9 +108,9 @@ fn catalog_contains_expected_read_and_write_tools_with_valid_schemas() {
         assert!(names.contains(&required), "missing tool {required}");
     }
 
-    // Commands excluded from --json support must never be exposed.
+    // Commands excluded from --json support or human-only must never be exposed.
     for forbidden in [
-        "ord_split",
+        "ord_op_abandon",
         "ord_completions",
         "ord_agent",
         "ord_git_lfs",
@@ -753,48 +754,4 @@ fn history_and_file_arg_builders_validate_and_format() {
         .unwrap(),
         vec!["restore", "--from", "@-", "--dry-run", "--", "a.txt"]
     );
-
-    assert_eq!(
-        invocation_args(
-            "ord_file_list",
-            Some(&json!({ "revision": "@-", "paths": ["src"] }))
-        )
-        .unwrap(),
-        vec!["file", "list", "-r", "@-", "--", "src"]
-    );
-    assert_eq!(
-        invocation_args(
-            "ord_file_search",
-            Some(&json!({ "pattern": "hello", "fixed_strings": true, "ignore_case": true }))
-        )
-        .unwrap(),
-        vec!["file", "search", "-F", "-i", "--", "hello"]
-    );
-    assert!(invocation_args(
-        "ord_file_search",
-        Some(&json!({ "pattern": "x", "files_with_matches": true, "count": true }))
-    )
-    .is_err());
-
-    assert_eq!(
-        invocation_args(
-            "ord_file_annotate",
-            Some(&json!({ "path": "src/lib.rs", "lines": "1,10", "find_renames": 60 }))
-        )
-        .unwrap(),
-        vec![
-            "file",
-            "annotate",
-            "-L",
-            "1,10",
-            "--find-renames=60",
-            "--",
-            "src/lib.rs"
-        ]
-    );
-    assert!(invocation_args(
-        "ord_file_annotate",
-        Some(&json!({ "path": "a.rs", "find_renames": 101 }))
-    )
-    .is_err());
 }

@@ -173,7 +173,7 @@ bg_pool_launch() {
     local max_jobs="$1" prefix="$2"
     shift 2
     bg_pool_wait_slot "$max_jobs"
-    run_bg_step "$prefix" "$@" &
+    run_bg_step --direct "$prefix" "$@" &
     bg_pool_pids+=("$!")
 }
 
@@ -194,10 +194,16 @@ bg_pool_cleanup() {
 }
 
 run_bg_step() {
+    local direct=0
+    if [[ "${1:-}" == "--direct" ]]; then direct=1; shift; fi
     local prefix="$1" rc=0 rc_tmp; shift
     if "$@" >"${prefix}.log" 2>&1; then rc=0; else rc=$?; fi
-    rc_tmp="${prefix}.rc.tmp.${BASHPID:-$$}"
-    printf '%s\n' "$rc" > "$rc_tmp" && mv "$rc_tmp" "${prefix}.rc"
+    if (( direct )); then
+        printf '%s\n' "$rc" > "${prefix}.rc"
+    else
+        rc_tmp="${prefix}.rc.tmp.${BASHPID:-$$}"
+        printf '%s\n' "$rc" > "$rc_tmp" && mv "$rc_tmp" "${prefix}.rc"
+    fi
 }
 
 wait_bg_step_rc() {

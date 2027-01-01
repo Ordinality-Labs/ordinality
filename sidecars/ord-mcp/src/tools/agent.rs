@@ -193,22 +193,22 @@ pub(super) fn mutation_tools() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "ord_agent_promote".to_owned(),
-            description: "Promote a finished winning agent run into the current workspace (`ord agent promote --json`).".to_owned(),
+            description: "Promote a finished winning agent run into the current workspace, automatically 3-way merging if the target workspace has drifted (`ord agent promote --json`).".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "required": ["run"],
                 "properties": {
                     "run": { "type": "string", "minLength": 1, "description": "Finished winning agent Run_ID hex prefix to promote." },
-                    "save": { "type": "boolean", "description": "Record a Device-signed SAVE revision after restoring the winning tree (requires `message` unless `dry_run` is true)." },
+                    "save": { "type": "boolean", "description": "Record a Device-signed SAVE revision after restoring or merging the winning tree (requires `message` unless `dry_run` is true)." },
                     "message": { "type": "string", "minLength": 1, "description": "Save message for the promoted revision (implies `--save`)." },
                     "discard": {
                         "type": "array",
                         "items": { "type": "string", "minLength": 1 },
                         "description": "Losing agent Run_ID prefixes to mark as discarded in local metadata (`--discard`)."
                     },
-                    "dry_run": { "type": "boolean", "description": "Preview promotion changes without modifying `.ord/` or the working copy." },
+                    "dry_run": { "type": "boolean", "description": "Preview promotion changes, drift status, and predicted conflicts without modifying `.ord/` or the working copy." },
                     "keep_workspaces": { "type": "boolean", "description": "Preserve ephemeral secondary workspaces created by `ord agent --isolated` instead of removing them after promotion (`--keep-workspaces`)." },
-                    "force": { "type": "boolean", "description": "Allow promotion during an active Git operation." }
+                    "force": { "type": "boolean", "description": "Bypass 3-way drift merge to restore the winning snapshot verbatim, and allow promotion during an active Git operation (`--force`)." }
                 },
                 "additionalProperties": false
             }),
