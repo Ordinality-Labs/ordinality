@@ -11,12 +11,14 @@ import tempfile
 import unittest
 
 try:
+    from docs.prototypes.browser_test_harness import serve_prototypes
     from docs.prototypes.prototype_content_audit import audit_json_envelopes
     from docs.prototypes.prototype_json_envelope_audit import (
         RUST_CLI_METADATA_RS,
         parse_rust_unsupported_json_commands,
     )
 except ModuleNotFoundError:
+    from browser_test_harness import serve_prototypes
     from prototype_content_audit import audit_json_envelopes
     from prototype_json_envelope_audit import (
         RUST_CLI_METADATA_RS,
@@ -193,6 +195,137 @@ class PrototypeJsonEnvelopeAuditTest(unittest.TestCase):
             self.assertIn("proof_verify_expected_scope_type", rules)
             self.assertIn("fabricated_proof_verify_error_kind", rules)
             self.assertIn("pascal_case_refusal_code", rules)
+
+    def test_flags_unlisted_command_tags_and_merge_refused_in_emit_pr(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            shutil.copy(PROTOTYPE_DIR / "cli-envelope.js", tmp_dir / "cli-envelope.js")
+            (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            (tmp_dir / "bad_tags.js").write_text(
+                "var a = cliEnvelope('blame', { path: 'src/a.rs' });\n"
+                "var b = env.cliErrorEnvelope('split -p', 'json_unsupported', 'no json');\n"
+                "emitPr(cmd, 'merge', { forge: 'github', action: 'merge_refused', status: 'refused' });\n",
+                encoding="utf-8",
+            )
+            report = audit_json_envelopes(tmp_dir)
+            self.assertFalse(report["passed"])
+            rules = {err.get("rule") for err in report["errors"]}
+            self.assertIn("unlisted_cli_envelope_command", rules)
+            self.assertIn("merge_refused_in_success_envelope", rules)
+            unlisted = [e for e in report["errors"] if e.get("rule") == "unlisted_cli_envelope_command"]
+            self.assertEqual(len(unlisted), 2, unlisted)
+
+    def test_flags_drifted_canonical_commands_allowlist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            env_text = (PROTOTYPE_DIR / "cli-envelope.js").read_text(encoding="utf-8")
+            drifted_env = env_text.replace("'file annotate',", "'blame',", 1)
+            (tmp_dir / "cli-envelope.js").write_text(drifted_env, encoding="utf-8")
+            (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            report = audit_json_envelopes(tmp_dir)
+            self.assertFalse(report["passed"])
+            self.assertTrue(report["node_contract_checked"])
+            messages = [str(err.get("error", "")) for err in report["errors"]]
+            self.assertTrue(any("missing Rust command(s): file annotate" in m for m in messages), messages)
+            self.assertTrue(any("extra non-Rust command(s): blame" in m for m in messages), messages)
+
+    def test_workbench_rehearse_refused_merge_and_blame_envelopes_playwright(self) -> None:
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("playwright not installed")
+
+        console_errors: list[str] = []
+        page_errors: list[str] = []
+
+        def parse_pr_output(text: str) -> dict:
+            lines = text.strip().splitlines()
+            body = "\n".join(lines[1:]) if lines and lines[0].startswith("$ ") else text.strip()
+            env = json.loads(body)
+            self.assertEqual(env.get("schema"), "ordinality.cli.v1")
+            return env
+
+        with serve_prototypes(PROTOTYPE_DIR) as port:
+            with sync_playwright() as p:
+                browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+                page = browser.new_page(viewport={"width": 1280, "height": 800})
+                page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+                page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+                def ensure_cli_drawer_open() -> None:
+                    if not page.locator("#cli-drawer.is-open").is_visible():
+                        page.locator("#toggle-cli-btn").click()
+
+                # 1. Rehearse subcommands in pr-workbench-cli.js emit distinct canonical command tags
+                page.goto(f"http://127.0.0.1:{port}/index.html#pr-workbench", wait_until="load")
+                ensure_cli_drawer_open()
+                for cmd, expected_tag in [
+                    ("ord rehearse pairs --base main", "rehearse pairs"),
+                    ("ord rehearse plan --base main", "rehearse plan"),
+                    ("ord rehearse inventory", "rehearse inventory"),
+                    ("ord rehearse pr 1786", "rehearse pr"),
+                ]:
+                    page.locator("#cli-command-input").fill(cmd)
+                    page.locator("#cli-run-btn").click()
+                    out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+                    env = json.loads(out.strip())
+                    self.assertEqual(env.get("schema"), "ordinality.cli.v1")
+                    self.assertEqual(env.get("command"), expected_tag, f"{cmd}: {env}")
+                    self.assertIs(env.get("ok"), True, f"{cmd}: {env}")
+
+                # 2. Refused ord pr merge emits ok: false in both pr-workbench-cli.js and pr-workbench.js
+                page.goto(f"http://127.0.0.1:{port}/index.html#key-trust-blame", wait_until="load")
+                page.locator("#key-revoke-reason-input").fill("lost-device")
+                page.locator('#key-trust-list [data-key-revoke="8f2a9c8f2a30"]').click()
+                page.locator('.unified-header .nav-tab[data-view="pr-workbench"]').click()
+                page.wait_for_selector("#view-pr-workbench.is-active")
+                ensure_cli_drawer_open()
+                page.locator("#cli-command-input").fill("ord pr merge 1786")
+                page.locator("#cli-run-btn").click()
+                cli_merge_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+                cli_merge_env = json.loads(cli_merge_out.strip())
+                self.assertEqual(cli_merge_env.get("schema"), "ordinality.cli.v1")
+                self.assertEqual(cli_merge_env.get("command"), "pr merge")
+                self.assertIs(cli_merge_env.get("ok"), False)
+                self.assertTrue(cli_merge_env.get("error") and cli_merge_env["error"].get("kind") == "merge_refused")
+
+                # Trigger pr-workbench.js runPreviewedCommand merge path directly
+                page.evaluate("const btn = document.getElementById('pr-merge-btn'); btn.disabled = false; btn.click();")
+                ui_merge_env = parse_pr_output(page.locator("#pr-cli-output-pre").text_content() or "")
+                self.assertEqual(ui_merge_env.get("command"), "pr merge")
+                self.assertIs(ui_merge_env.get("ok"), False)
+                self.assertTrue(ui_merge_env.get("error") and ui_merge_env["error"].get("kind") == "merge_refused")
+
+                # 3. All three blame entry points emit command: "file annotate"
+                page.goto(f"http://127.0.0.1:{port}/index.html#key-trust-blame", wait_until="load")
+                # 3a. view-trust-hosted-events.js (#blame-file-select change)
+                page.locator("#blame-file-select").select_option("src/session/store.rs")
+                ev_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+                ev_env = json.loads(ev_out.strip())
+                self.assertEqual(ev_env.get("command"), "file annotate")
+                self.assertIs(ev_env.get("ok"), True)
+
+                # 3b. view-trust-hosted-cli.js (CLI drawer `ord blame ...`)
+                ensure_cli_drawer_open()
+                page.locator("#cli-command-input").fill("ord blame src/auth/token.rs --json")
+                page.locator("#cli-run-btn").click()
+                cli_blame_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+                cli_blame_env = json.loads(cli_blame_out.strip())
+                self.assertEqual(cli_blame_env.get("command"), "file annotate")
+                self.assertIs(cli_blame_env.get("ok"), True)
+
+                # 3c. view-agent-ops.js (Op Diff path jump to blame)
+                page.goto(f"http://127.0.0.1:{port}/index.html#op-diff-evolog", wait_until="load")
+                page.locator('#opdiff-path-stats button[data-opdiff-blame-path="src/session/store.rs"]').click()
+                op_blame_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+                op_blame_env = json.loads(op_blame_out.strip())
+                self.assertEqual(op_blame_env.get("command"), "file annotate")
+                self.assertIs(op_blame_env.get("ok"), True)
+
+                browser.close()
+
+        self.assertEqual(console_errors, [])
+        self.assertEqual(page_errors, [])
 
     def test_parses_real_rust_metadata_supports_json(self) -> None:
         unsupported = parse_rust_unsupported_json_commands(RUST_CLI_METADATA_RS)
