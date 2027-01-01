@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 
 use clap_complete::env::{Bash, EnvCompleter, Fish, Powershell, Zsh};
 use clap_complete::{generate, Shell};
-use pqvcs_kernel::KernelError;
 
 use super::RunContext;
 use crate::error::CliError;
@@ -81,10 +80,9 @@ fn resolve_command_name(explicit: Option<&str>) -> Result<String, CliError> {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         {
-            return Err(KernelError::InvalidParams(
-                "command name must be non-empty ASCII alphanumeric, '-', or '_'",
-            )
-            .into());
+            return Err(CliError::InvalidUsage(
+                "command name must be non-empty ASCII alphanumeric, '-', or '_'".to_owned(),
+            ));
         }
         return Ok(name.to_owned());
     }
