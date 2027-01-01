@@ -319,6 +319,9 @@ impl App {
         } else {
             *scroll = (*scroll).min(max_scroll).saturating_sub(MOUSE_WHEEL_LINES);
         }
+        if pane == PaneFocus::Right {
+            self.sync_diff_focused_hunk_to_scroll();
+        }
         true
     }
 
