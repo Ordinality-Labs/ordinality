@@ -290,11 +290,11 @@ def _verify_workbench_cli_flags_hunk_sparse_and_proof_args(browser: object, port
     # 1. Working Copy proof verify verb button carries active bundle + trust anchors
     proof_btn = page.locator(".ord-verb-btn[data-ord-cmd^='ord proof verify ']")
     assert proof_btn.get_attribute("data-ord-cmd") == (
-        "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers"
+        "ord proof verify --trust-anchors .ord/signers .ord/proofs/pcc_8f2a9c41.ocp"
     )
     page.locator("#repo-selector").select_option("my-team/core-sdk@main")
     assert proof_btn.get_attribute("data-ord-cmd") == (
-        "ord proof verify .ord/proofs/pcc_2203c9e1.ocp --trust-anchors .ord/signers"
+        "ord proof verify --trust-anchors .ord/signers .ord/proofs/pcc_2203c9e1.ocp"
     )
     page.locator("#repo-selector").select_option("my-team/app-repo@main")
 

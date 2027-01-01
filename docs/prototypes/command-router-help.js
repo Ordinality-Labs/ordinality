@@ -268,7 +268,7 @@
         '  ord save | ord save -p | ord split -p | ord squash -p | ord absorb --dry-run',
         '  ord undo --dry-run --run 8f2a | ord undo --run 8f2a --yes | ord undo --op op_91f4c2',
         '  ord log [--author <TEXT>]',
-        '  ' + sampleProofCmd,
+        '  ' + sampleProofCmd + ' | ord proof show ' + proofPath,
         '  ord stash list | ord shelve show wip-hunks | ord git sparse list | ord bisect status | ord workspace list',
         '  ord pr list | ord pr view 1786',
         '  ord clone https://github.com/' + repoName + '.git | ord pull --dry-run',
