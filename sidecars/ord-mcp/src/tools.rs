@@ -26,11 +26,12 @@ pub enum ToolArgsError {
     InvalidParams(String),
 }
 
-/// Validated MCP tool invocation: `ord` CLI arguments plus optional workspace target.
+/// Validated MCP tool invocation: `ord` CLI arguments plus optional workspace and root targets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolInvocation {
     pub args: Vec<String>,
     pub workspace: Option<String>,
+    pub root: Option<String>,
 }
 
 fn read_only_annotations(title: &str) -> ToolAnnotations {
@@ -315,6 +316,7 @@ pub fn catalog() -> Vec<ToolDefinition> {
     tools.extend(history::mutation_tools());
     tools.extend(workspace_pr::mutation_tools());
     crate::workspace::attach_workspace_schema(&mut tools);
+    crate::roots::attach_root_schema(&mut tools);
     tools
 }
 
@@ -349,6 +351,7 @@ pub fn build_tool_invocation(
     } else {
         None
     };
+    let root = opt_str(args, "root")?.map(str::to_owned);
 
     let ord_args = match name {
         "ord_context" => crate::tools_context::build_context_args(args),
@@ -428,6 +431,7 @@ pub fn build_tool_invocation(
     Ok(ToolInvocation {
         args: ord_args,
         workspace,
+        root,
     })
 }
 

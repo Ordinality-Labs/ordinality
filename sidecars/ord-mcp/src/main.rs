@@ -1,17 +1,19 @@
-//! Entry point for `ord-mcp`, a standalone MCP stdio server over `ord --json`.
+//! Entry point for `ord-mcp`, a standalone MCP stdio server over `ord --json`
+//! with one-command client `setup` and `doctor` subcommands.
 
 use std::io::{self, BufReader};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use serde::Serialize;
 
 use ord_mcp::client::OrdClient;
+use ord_mcp::doctor::{format_doctor_report, run_doctor_checks, DoctorArgs};
 use ord_mcp::server::{CapabilityPolicy, McpServer};
+use ord_mcp::setup::{run_setup, SetupArgs, MCP_CLI_SCHEMA};
 use ord_mcp::toolsets::{Toolset, ToolsetMask};
-
-const VERSION_SCHEMA: &str = "ordinality.mcp.v1";
 
 #[derive(Serialize)]
 struct VersionData {
@@ -27,13 +29,25 @@ struct VersionEnvelope {
     data: VersionData,
 }
 
+/// Optional CLI subcommands; bare `ord-mcp` runs the stdio MCP server.
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Configure an MCP client (Claude Code, Codex, Cursor, VS Code, Windsurf, or Claude Desktop).
+    Setup(SetupArgs),
+    /// Verify `ord` binary availability, repository access, and MCP handshake.
+    Doctor(DoctorArgs),
+}
+
 /// Standalone MCP stdio sidecar for Ordinality over the `ordinality.cli.v1` JSON contract.
 #[derive(Debug, Parser)]
 #[command(name = "ord-mcp", about, disable_version_flag = true)]
 struct Args {
-    /// Target Ordinality repository directory (defaults to current directory).
-    #[arg(short = 'C', long = "repo", default_value = ".")]
-    repo: PathBuf,
+    /// Optional subcommand (`setup` or `doctor`). Omit to start the stdio MCP server.
+    #[command(subcommand)]
+    command: Option<Command>,
+    /// Target Ordinality repository directory (overrides MCP roots; defaults to current directory).
+    #[arg(short = 'C', long = "repo")]
+    repo: Option<PathBuf>,
     /// Path to the `ord` binary (defaults to `ORD_BIN` env var or `ord` on PATH).
     #[arg(long = "ord-bin")]
     ord_bin: Option<PathBuf>,
@@ -57,12 +71,58 @@ struct Args {
     toolsets: Vec<Toolset>,
 }
 
+fn env_duration_ms(var: &str) -> Option<Duration> {
+    std::env::var(var)
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(Duration::from_millis)
+}
+
 fn main() -> ExitCode {
     let args = Args::parse();
+
+    if let Some(subcommand) = args.command {
+        return match subcommand {
+            Command::Setup(setup_args) => match run_setup(&setup_args) {
+                Ok(output) => {
+                    print!("{output}");
+                    if !output.ends_with('\n') {
+                        println!();
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("ord-mcp setup: {err}");
+                    ExitCode::FAILURE
+                }
+            },
+            Command::Doctor(doctor_args) => {
+                let report = run_doctor_checks(&doctor_args);
+                match format_doctor_report(&report, doctor_args.json) {
+                    Ok(output) => {
+                        print!("{output}");
+                        if !output.ends_with('\n') {
+                            println!();
+                        }
+                        if report.ok {
+                            ExitCode::SUCCESS
+                        } else {
+                            ExitCode::FAILURE
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("ord-mcp doctor: {err}");
+                        ExitCode::FAILURE
+                    }
+                }
+            }
+        };
+    }
+
     if args.version {
         if args.json {
             let envelope = VersionEnvelope {
-                schema: VERSION_SCHEMA,
+                schema: MCP_CLI_SCHEMA,
                 command: "version",
                 ok: true,
                 data: VersionData {
@@ -90,13 +150,20 @@ fn main() -> ExitCode {
         .or_else(|| std::env::var_os("ORD_BIN").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("ord"));
 
-    let client = OrdClient::from_env(ord_bin, args.repo, args.lock_timeout);
+    let fallback_repo = args.repo.clone().unwrap_or_else(|| PathBuf::from("."));
+    let client = OrdClient::from_env(ord_bin, fallback_repo, args.lock_timeout);
     let policy = CapabilityPolicy {
         read_only: args.read_only,
         local_only: args.local_only,
         toolsets: ToolsetMask::from_toolsets(&args.toolsets),
     };
-    let server = McpServer::new(client, policy);
+    let mut server = McpServer::new(client, policy).with_explicit_repo(args.repo);
+    if let Some(poll_ms) = env_duration_ms("ORD_MCP_POLL_INTERVAL_MS") {
+        server = server.with_poll_interval(poll_ms);
+    }
+    if let Some(hb_ms) = env_duration_ms("ORD_MCP_PROGRESS_HEARTBEAT_MS") {
+        server = server.with_progress_heartbeat_interval(hb_ms);
+    }
 
     let stdin = io::stdin();
     let stdout = io::stdout();
