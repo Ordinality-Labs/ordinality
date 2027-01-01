@@ -9,6 +9,7 @@
 //!   files via [`crate::license::SignedApplianceLicense::sign`].
 //! - Customer appliances remain 100% offline with zero phone-home calls.
 
+mod gcs_store;
 mod http;
 mod service;
 mod store;
@@ -17,6 +18,7 @@ mod stripe;
 use std::fmt;
 use std::path::PathBuf;
 
+pub use gcs_store::GcsStoreConfig;
 pub use http::BillingHttpServer;
 pub use service::BillingService;
 pub use stripe::{compute_stripe_signature, HttpStripeClient, StripeCheckoutParams, StripeClient};
@@ -71,6 +73,8 @@ pub struct BillingConfig {
     pub public_site_origin: String,
     /// Optional path to persist billing state JSON atomically.
     pub state_file: Option<PathBuf>,
+    /// Optional durable Google Cloud Storage backend for multi-instance Cloud Run persistence.
+    pub gcs_store: Option<GcsStoreConfig>,
     /// Webhook replay tolerance in seconds.
     pub webhook_tolerance_secs: u64,
     /// Cooldown in ms for repeated Pilot trial requests per email or tenant.
@@ -92,6 +96,7 @@ impl BillingConfig {
             portal_token_secret: portal_token_secret.into(),
             public_site_origin: "https://ordinality.dev".to_owned(),
             state_file: None,
+            gcs_store: None,
             webhook_tolerance_secs: DEFAULT_STRIPE_WEBHOOK_TOLERANCE_SECS,
             pilot_rate_limit_ms: DEFAULT_PILOT_RATE_LIMIT_MS,
             portal_token_ttl_secs: DEFAULT_PORTAL_TOKEN_TTL_SECS,
@@ -213,6 +218,8 @@ pub(crate) struct CustomerSubscriptionRecord {
     pub stripe_subscription_id: Option<String>,
     /// Active tier name (`enterprise-pilot` or `team`).
     pub tier: String,
+    /// Latest Stripe subscription lifecycle status (`active`, `trialing`, `past_due`, `canceled`, etc.).
+    pub subscription_status: String,
     /// Current licensed seat limit.
     pub max_seats: u64,
     /// Current licensed repository limit.
@@ -263,6 +270,62 @@ pub enum WebhookOutcome {
         /// Stripe event type.
         event_type: String,
     },
+    /// Subscription status was updated in the store without minting a new license.
+    StatusUpdated {
+        /// Stripe event type (`customer.subscription.deleted`, `invoice.payment_failed`, etc.).
+        event_type: String,
+        /// Tenant ID whose subscription status was updated.
+        tenant_id_hex: String,
+        /// Recorded Stripe subscription status.
+        subscription_status: String,
+    },
+}
+
+/// The eight Stripe Subscription API lifecycle statuses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubscriptionStatus {
+    Incomplete,
+    IncompleteExpired,
+    Trialing,
+    Active,
+    PastDue,
+    Canceled,
+    Unpaid,
+    Paused,
+}
+
+impl SubscriptionStatus {
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "incomplete" => Some(Self::Incomplete),
+            "incomplete_expired" => Some(Self::IncompleteExpired),
+            "trialing" => Some(Self::Trialing),
+            "active" => Some(Self::Active),
+            "past_due" => Some(Self::PastDue),
+            "canceled" => Some(Self::Canceled),
+            "unpaid" => Some(Self::Unpaid),
+            "paused" => Some(Self::Paused),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Incomplete => "incomplete",
+            Self::IncompleteExpired => "incomplete_expired",
+            Self::Trialing => "trialing",
+            Self::Active => "active",
+            Self::PastDue => "past_due",
+            Self::Canceled => "canceled",
+            Self::Unpaid => "unpaid",
+            Self::Paused => "paused",
+        }
+    }
+
+    /// Only `active` and `trialing` subscriptions are entitled to a minted Team license.
+    pub(crate) const fn is_entitled(self) -> bool {
+        matches!(self, Self::Active | Self::Trialing)
+    }
 }
 
 /// Request to authenticate a billing owner for the customer license portal.
