@@ -145,14 +145,14 @@ pub use backup::{RestoredKey, KEY_BACKUP_SCHEMA};
 pub use durability::durability_marker_name;
 pub use platform::{check_private, create_private};
 use private_io::check_private_dir;
-#[cfg(not(unix))]
-use private_io::read_private_entry;
 #[cfg(unix)]
 use private_io::{
     open_private_dir, read_optional_private_entry_with_dir, read_private_entry_with_dir,
     require_regular_file,
 };
 pub use private_io::{read_key_file, read_private_key_file};
+#[cfg(not(unix))]
+use private_io::{read_optional_private_entry, read_private_entry};
 pub use rotate::RotatedKey;
 /// The Device_Key entry name for an algorithm binding (Requirement 7.5).
 pub fn device_entry_name(alg: SigAlgorithm) -> &'static str {
@@ -536,11 +536,11 @@ impl KeyStore {
         entry: &str,
         decode: impl FnOnce(&str) -> Result<T, KernelError>,
     ) -> Result<Option<T>, KeyStoreError> {
-        match fs::symlink_metadata(self.path(entry)) {
-            Ok(_) => self.read_existing_with(entry, decode).map(Some),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(source) => Err(unreadable(entry, source)),
-        }
+        let path = self.path(entry);
+        let Some(bytes) = read_optional_private_entry(&self.dir, entry, &path)? else {
+            return Ok(None);
+        };
+        decode_key_bytes(entry, bytes, decode).map(Some)
     }
 
     fn load_or_create_with_pair(
