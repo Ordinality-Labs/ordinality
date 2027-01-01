@@ -429,7 +429,7 @@ def _verify_pr_workbench_direct_load_styles(
     assert styles_info["sectionPadding"] == "12px", (
         f"[{label}] Expected 12px .card-section padding, got {styles_info['sectionPadding']!r}"
     )
-    expected_last_sec = "8px 12px" if is_desktop else "12px"
+    expected_last_sec = "10px 12px" if is_desktop else "12px"
     assert styles_info["lastColSectionPadding"] == expected_last_sec, (
         f"[{label}] Expected {expected_last_sec!r} on last-column .card-section, "
         f"got {styles_info['lastColSectionPadding']!r}"
