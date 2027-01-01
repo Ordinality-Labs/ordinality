@@ -1,4 +1,3 @@
-import ast
 import json
 import os
 import re
@@ -9,10 +8,26 @@ import unittest
 from pathlib import Path
 
 try:
-    from scripts.automation.ci_scope_test_support import CHECK_WORKFLOW, CiScopeTestBase, ROOT, SCRIPT, ZERO_OID, git, is_repo_root_subscript
+    from scripts.automation.ci_scope_test_support import (
+        CHECK_WORKFLOW,
+        CiScopeTestBase,
+        ROOT,
+        SCRIPT,
+        ZERO_OID,
+        extract_referenced_repo_paths,
+        git,
+    )
     from scripts.automation import path_maps
 except ModuleNotFoundError:
-    from ci_scope_test_support import CHECK_WORKFLOW, CiScopeTestBase, ROOT, SCRIPT, ZERO_OID, git, is_repo_root_subscript
+    from ci_scope_test_support import (
+        CHECK_WORKFLOW,
+        CiScopeTestBase,
+        ROOT,
+        SCRIPT,
+        ZERO_OID,
+        extract_referenced_repo_paths,
+        git,
+    )
     import path_maps
 
 
@@ -376,70 +391,50 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
         cached = self._referenced_repo_paths_cache.get(test_file)
         if cached is not None:
             return set(cached)
-        tree = ast.parse(test_file.read_text(encoding="utf-8"), filename=str(test_file))
-        root_names: set[str] = {"ROOT"}
-
-        def eval_root_div(
-            node: ast.AST,
-            loop_vars: dict[str, list[str]],
-        ) -> list[str] | None:
-            if isinstance(node, ast.Name) and node.id in root_names:
-                return [""]
-            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-                left = eval_root_div(node.left, loop_vars)
-                if left is None:
-                    return None
-                if isinstance(node.right, ast.Constant) and isinstance(node.right.value, str):
-                    rights = [node.right.value]
-                elif isinstance(node.right, ast.Name) and node.right.id in loop_vars:
-                    rights = loop_vars[node.right.id]
-                else:
-                    return None
-                return [f"{prefix}/{part}" if prefix else part for prefix in left for part in rights]
-            return None
-
-        discovered: set[str] = set()
-
-        def visit(node: ast.AST, loop_vars: dict[str, list[str]]) -> None:
-            if (
-                isinstance(node, ast.Assign)
-                and len(node.targets) == 1
-                and isinstance(node.targets[0], ast.Name)
-                and is_repo_root_subscript(node.value)
-            ):
-                root_names.add(node.targets[0].id)
-                return
-
-            if isinstance(node, ast.For) and isinstance(node.target, ast.Name):
-                if isinstance(node.iter, (ast.Tuple, ast.List, ast.Set)) and all(
-                    isinstance(elt, ast.Constant) and isinstance(elt.value, str)
-                    for elt in node.iter.elts
-                ):
-                    next_vars = dict(loop_vars)
-                    next_vars[node.target.id] = [
-                        elt.value for elt in node.iter.elts if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
-                    ]
-                    for child in node.body:
-                        visit(child, next_vars)
-                    for child in node.orelse:
-                        visit(child, loop_vars)
-                    return
-
-            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-                paths = eval_root_div(node, loop_vars)
-                if paths is not None:
-                    for rel in paths:
-                        normalized = rel.strip("/")
-                        if normalized:
-                            discovered.add(normalized)
-                    return
-
-            for child in ast.iter_child_nodes(node):
-                visit(child, loop_vars)
-
-        visit(tree, {})
+        discovered = extract_referenced_repo_paths(test_file, automation_dir=ROOT / "scripts" / "automation")
         self._referenced_repo_paths_cache[test_file] = frozenset(discovered)
         return discovered
+
+    def test_extract_referenced_repo_paths_resolves_sibling_imports_and_cycles(self) -> None:
+        fake_dir = self.tmp_root / "ast_import_scan"
+        fake_dir.mkdir()
+        (fake_dir / "mod_a.py").write_text(
+            "from pathlib import Path\n"
+            "REPO_ROOT = Path(__file__).resolve().parents[2]\n"
+            'SH_PATH = REPO_ROOT / "scripts" / "install-ord.sh"\n'
+            'NON_PATH = "plain-string"\n'
+            "def helper():\n    return 1\n",
+            encoding="utf-8",
+        )
+        (fake_dir / "mod_b.py").write_text(
+            "from scripts.automation.mod_a import REPO_ROOT, SH_PATH, helper\n"
+            'EXTRA = REPO_ROOT / "scripts" / "extra.sh"\n',
+            encoding="utf-8",
+        )
+        (fake_dir / "cyc_a.py").write_text(
+            "from scripts.automation.cyc_b import CYC_B\n"
+            "from pathlib import Path\n"
+            "ROOT = Path(__file__).resolve().parents[2]\n"
+            'CYC_A = ROOT / "scripts" / "a.sh"\n',
+            encoding="utf-8",
+        )
+        (fake_dir / "cyc_b.py").write_text(
+            "from scripts.automation.cyc_a import CYC_A\n"
+            "from pathlib import Path\n"
+            "ROOT = Path(__file__).resolve().parents[2]\n"
+            'CYC_B = ROOT / "scripts" / "b.sh"\n',
+            encoding="utf-8",
+        )
+        consumer = fake_dir / "test_consumer.py"
+        consumer.write_text(
+            "from scripts.automation.mod_b import SH_PATH, EXTRA, helper\n"
+            "from scripts.automation.mod_a import NON_PATH\n"
+            "from scripts.automation.cyc_a import CYC_A, CYC_B\n"
+            "from scripts.automation.missing_mod import DOES_NOT_EXIST\n",
+            encoding="utf-8",
+        )
+        paths = extract_referenced_repo_paths(consumer, automation_dir=fake_dir)
+        self.assertEqual(paths, {"scripts/install-ord.sh", "scripts/extra.sh", "scripts/a.sh", "scripts/b.sh"})
 
     def test_automation_suite_referenced_non_rust_paths_classify_as_automation(self) -> None:
         automation_dir = ROOT / "scripts" / "automation"
@@ -517,9 +512,9 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 [
                     "test_aws_lc_prefix",
                     "test_check_archive_bin_allowlist",
-                    "test_ci_scope_action_cold", "test_ci_scope_linux_pr",
+                    "test_ci_scope_action_cold", "test_ci_scope_automation_runner", "test_ci_scope_linux_pr",
                     "test_ci_scope_push_doctest",
-                    "test_ci_scope_secondary_lanes", "test_ci_scope_static_clippy",
+                    "test_ci_scope_secondary_lanes", "test_ci_scope_sentry_sidecar", "test_ci_scope_static_clippy",
                     "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
                     "test_ci_scope_workflow_diff",
@@ -602,8 +597,9 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (["scripts/render_homebrew_formula.py"], ["test_file_size_ratchet", "test_release_distribution"]),
             (["scripts/fetch-release-binary.sh"], ["test_file_size_ratchet", "test_release_distribution"]),
             (["actions/fetch-preview-binary.sh"], ["test_file_size_ratchet", "test_preview_release"]),
-            (["scripts/install-ord.sh"], ["test_file_size_ratchet", "test_install_ord", "test_release_distribution"]),
+            (["scripts/install-ord.sh"], ["test_file_size_ratchet", "test_install_ord", "test_install_ord_mcp", "test_release_distribution"]),
             (["scripts/install-ord.ps1"], ["test_file_size_ratchet", "test_install_ord", "test_release_distribution"]),
+            (["scripts/automation/test_install_ord.py"], ["test_file_size_ratchet", "test_install_ord", "test_install_ord_mcp"]),
             (
                 [".github/workflows/sample.yml"],
                 [
