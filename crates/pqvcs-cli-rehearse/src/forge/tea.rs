@@ -13,9 +13,9 @@ use crate::forge::{
     validate_label_name, validate_list_state, validate_milestone, validate_pr_number,
     ChangeRequestSummary, ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest,
     EditChangeRequest, ForgeAdapter, ForgeCapabilities, ForgeKind, ForgeStatus, ForgeTarget,
-    ListChangeRequestFilters, MergeMethod, MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest,
-    ReopenChangeRequest, ResolveThreadRequest, ReviewAction, ReviewFeedback, ReviewRequest,
-    SummaryFilterOptions, ThreadReplyRequest,
+    ListChangeRequestFilters, MergeMethod, MergeOutcome, MergeRequestOptions, PlannedForgeOp,
+    ReadyChangeRequest, ReopenChangeRequest, ResolveThreadRequest, ReviewAction, ReviewFeedback,
+    ReviewRequest, SummaryFilterOptions, ThreadReplyRequest,
 };
 
 /// Environment variable overriding the `tea` executable (used in tests and custom installs).
@@ -370,7 +370,7 @@ impl ForgeAdapter for TeaAdapter {
         target: &ForgeTarget,
         options: &MergeRequestOptions,
         approval: &pqvcs_cli_runtime::RemoteActionApproval,
-    ) -> Result<(), CliError> {
+    ) -> Result<MergeOutcome, CliError> {
         if let Some(auth) = self.native_auth(target) {
             return gitea_http::merge(self.kind, target, &auth, options, approval);
         }
@@ -385,7 +385,7 @@ impl ForgeAdapter for TeaAdapter {
         }
         let args = build_merge_args(target, options);
         let _ = self.run(&args)?;
-        Ok(())
+        Ok(MergeOutcome::Merged)
     }
 
     fn plan_command(

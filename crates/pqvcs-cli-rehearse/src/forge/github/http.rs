@@ -13,9 +13,10 @@ use crate::forge::{
     derive_decision_from_reviews, validate_branch_name, validate_line_number, validate_list_state,
     validate_pr_number, validate_review_path, validate_thread_id, ChangeRequestSummary,
     ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest, EditChangeRequest,
-    ForgeStatus, ForgeTarget, ListChangeRequestFilters, MergeMethod, MergeRequestOptions,
-    ReadyChangeRequest, ReopenChangeRequest, ResolveThreadRequest, ReviewAction, ReviewEntry,
-    ReviewFeedback, ReviewRequest, SummaryFilterOptions, ThreadReplyRequest, TopLevelComment,
+    ForgeStatus, ForgeTarget, ListChangeRequestFilters, MergeMethod, MergeOutcome,
+    MergeRequestOptions, ReadyChangeRequest, ReopenChangeRequest, ResolveThreadRequest,
+    ReviewAction, ReviewEntry, ReviewFeedback, ReviewRequest, SummaryFilterOptions,
+    ThreadReplyRequest, TopLevelComment,
 };
 
 const GH_HEADERS: &[(&str, &str)] = &[("X-GitHub-Api-Version", "2022-11-28")];
@@ -561,7 +562,7 @@ pub(crate) fn merge(
     auth: &ForgeAuth,
     options: &MergeRequestOptions,
     _approval: &RemoteActionApproval,
-) -> Result<(), CliError> {
+) -> Result<MergeOutcome, CliError> {
     target.validate()?;
     validate_pr_number(options.number)?;
     if options.queue {
@@ -585,7 +586,7 @@ pub(crate) fn merge(
             GH_HEADERS,
             "github",
         )?;
-        return Ok(());
+        return Ok(MergeOutcome::Queued);
     }
     let method = match options.method {
         MergeMethod::Merge => "merge",
@@ -599,8 +600,11 @@ pub(crate) fn merge(
         options.number
     );
     let payload = format!(r#"{{"merge_method":"{method}"}}"#);
-    let _ = ForgeHttpClient.put_json(&url, Some(auth), &payload, GH_HEADERS, "github")?;
-    Ok(())
+    let resp = ForgeHttpClient.put_json(&url, Some(auth), &payload, GH_HEADERS, "github")?;
+    if options.auto && !resp.get("merged").and_then(Value::as_bool).unwrap_or(false) {
+        return Ok(MergeOutcome::AutoMergeScheduled);
+    }
+    Ok(MergeOutcome::Merged)
 }
 
 fn parse_gh_pr_list(val: &Value) -> Vec<ChangeRequestSummary> {

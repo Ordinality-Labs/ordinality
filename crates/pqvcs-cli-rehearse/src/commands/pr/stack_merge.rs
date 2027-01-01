@@ -1,27 +1,145 @@
 //! Stack landing (`ord pr merge --stack [--upto <BRANCH|NUMBER>]`):
-//! fail-closed preflight validation, `--dry-run` command planning, bottom-to-top
-//! merging, immediate child base retargeting to trunk, and surviving stack link
-//! refreshes.
+//! fail-closed preflight validation, `--dry-run` command planning, layer-by-layer
+//! merging with queue/auto-merge polling, between-layer restack & `--force-with-lease`
+//! push, child retargeting + CI check waits, and surviving stack link refreshes.
+
+pub(super) mod orchestrate;
+#[cfg(test)]
+mod orchestrate_tests;
+mod render;
 
 use std::fmt::Write as _;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use pqvcs_cli_engine::commands::{open_index_read_only, RunContext};
 use pqvcs_cli_git::git::remotes::resolve_remote_trunk;
+use pqvcs_cli_runtime::RemoteActionApproval;
 
+use self::orchestrate::{orchestrate_stack_merge, OrchestrateConfig, StackRestacker};
+use self::render::{render_merge_stack_dry_run, render_merge_stack_output, PlannedStep};
+use super::checks::{WATCH_INTERVAL_ENV, WATCH_TIMEOUT_ENV};
 use super::stack::{collect_ordered_stack, upsert_stack_section, StackEntry, StackLink};
 use super::stack_status::CheckBucketSummary;
-use super::sync::select_best_pr;
-use super::PrMergeArgs;
+use super::sync::{restack_after_layer_merge, select_best_pr, LayerRestackOutcome};
+use super::{
+    escape_command, resolve_pr_number, resolve_target_releasing_lock, style_pr_id, PrMergeArgs,
+};
+use crate::display::escape;
 use crate::error::CliError;
 use crate::forge::parallel::{run_bounded_parallel, DEFAULT_FORGE_CONCURRENCY};
 use crate::forge::remote::resolve_from_git;
 use crate::forge::{
-    adapter_for, validate_branch_name, validate_remote_name, ChangeRequestView, CheckStatus,
-    EditChangeRequest, MergeMethod, MergeRequestOptions, PlannedForgeOp, ReviewFeedback,
+    adapter_for, require_capability, validate_branch_name, validate_remote_name, ChangeRequestView,
+    CheckStatus, EditChangeRequest, MergeMethod, MergeOutcome, MergeRequestOptions, PlannedForgeOp,
+    ReviewFeedback,
 };
 use crate::git::binary::Git;
 use crate::json;
 use crate::repo::LockMode;
+
+/// Entrypoint for `ord pr merge` (single PR or `--stack`).
+pub(super) fn merge_single_or_stack(args: &PrMergeArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let method = if args.squash {
+        MergeMethod::Squash
+    } else if args.rebase {
+        MergeMethod::Rebase
+    } else {
+        MergeMethod::Merge
+    };
+    if args.stack {
+        return merge_stack(args, method, ctx);
+    }
+
+    let overrides = args.overrides.to_overrides();
+    let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
+    let adapter = adapter_for(target.kind);
+    if args.queue {
+        require_capability(
+            target.kind,
+            adapter.capabilities(&target).merge_queue,
+            "merge queue",
+        )?;
+    }
+    let number = resolve_pr_number(args.number, ctx, adapter.as_ref(), &target)?;
+    let options = MergeRequestOptions {
+        number,
+        method,
+        delete_branch: args.delete_branch,
+        auto: args.auto,
+        queue: args.queue,
+    };
+    let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Merge(&options))?;
+
+    let outcome = if !args.dry_run {
+        let repo_dir = ctx.discover_repo_dir()?;
+        let summary = format!(
+            "{} #{} ({}) in {} [{}]",
+            target.kind.short_label(),
+            number,
+            method.as_str(),
+            target.repo_arg(),
+            planned_cmd.join(" "),
+        );
+        let approval =
+            ctx.authorize_remote_action(repo_dir.as_deref(), "ord pr merge", &summary)?;
+        Some(adapter.merge(&target, &options, &approval)?)
+    } else {
+        None
+    };
+
+    if ctx.is_json() {
+        let repo_arg = target.repo_arg();
+        json::print_success_stream(ctx, "pr merge", |w| {
+            w.object(|obj| {
+                obj.field_str("forge", target.kind.as_str());
+                obj.field_str("repo", &repo_arg);
+                obj.field_u64("number", number);
+                obj.field_str("method", method.as_str());
+                obj.field_bool("delete_branch", args.delete_branch);
+                obj.field_bool("auto", args.auto);
+                obj.field_bool("queue", args.queue);
+                obj.field_bool("dry_run", args.dry_run);
+                if let Some(outcome) = outcome {
+                    obj.field_str("outcome", outcome.as_str());
+                }
+                if args.dry_run {
+                    obj.field_array("command", |arr| {
+                        for arg in &planned_cmd {
+                            arr.str(arg);
+                        }
+                    });
+                }
+            });
+        })
+    } else {
+        let style = ctx.presentation().style();
+        let verb = match (args.dry_run, outcome, args.queue, args.auto) {
+            (true, _, true, _) => style.warning("Would enqueue"),
+            (true, _, false, true) => style.warning("Would schedule auto-merge for"),
+            (true, _, false, false) => style.warning("Would merge"),
+            (false, Some(MergeOutcome::Queued), _, _) => style.ok("Enqueued"),
+            (false, Some(MergeOutcome::AutoMergeScheduled), _, _) => {
+                style.ok("Scheduled auto-merge for")
+            }
+            (false, _, _, _) => style.ok("Merged"),
+        };
+        let mut out = format!(
+            "{verb} {} ({}) in {}.\n",
+            style_pr_id(style, target.kind.short_label(), number),
+            style.dim(method.as_str()),
+            escape(target.repo_arg().as_bytes())
+        );
+        if args.dry_run {
+            let _ = writeln!(
+                out,
+                "{}",
+                style.dim(&format!("  command: {}", escape_command(&planned_cmd)))
+            );
+        }
+        ctx.print_human(&out)
+    }
+}
 
 /// One stack branch joined with its forge PR details for stack landing.
 #[derive(Debug, Clone)]
@@ -157,23 +275,77 @@ pub(super) fn preflight_blockers_with_options(
     reasons
 }
 
-struct PlannedStep {
-    kind: &'static str,
-    number: u64,
-    head_ref: String,
-    base_ref: Option<String>,
-    command: Vec<String>,
+pub(super) fn build_surviving_edit(
+    rel_idx: usize,
+    node: &StackMergeNode,
+    trunk: &str,
+    surviving_links: &[StackLink],
+) -> Option<EditChangeRequest> {
+    let view = node.pr.as_ref()?;
+    let new_base = if rel_idx == 0 { Some(trunk) } else { None };
+    let base_changed = new_base.is_some_and(|expected| view.base_ref != expected);
+    let should_update_stack =
+        surviving_links.len() > 1 || view.body.contains("<!-- ord-stack:begin -->");
+    let updated_body = if should_update_stack && !surviving_links.is_empty() {
+        let mut desired = view.body.clone();
+        upsert_stack_section(&mut desired, surviving_links, &node.head_ref);
+        (desired != view.body).then_some(desired)
+    } else {
+        None
+    };
+    if !base_changed && updated_body.is_none() {
+        return None;
+    }
+    Some(EditChangeRequest {
+        number: view.number,
+        base_ref: base_changed.then(|| trunk.to_owned()),
+        body: updated_body,
+        ..EditChangeRequest::default()
+    })
 }
 
-struct RetargetRecord {
-    number: u64,
-    head_ref: String,
-    base_ref: String,
+struct LiveStackRestacker<'a> {
+    ctx: &'a RunContext,
+    git: &'a Git,
+    remote: &'a str,
+    trunk: &'a str,
 }
 
-struct MergedRecord {
-    number: u64,
-    head_ref: String,
+impl StackRestacker for LiveStackRestacker<'_> {
+    fn restack_after_merge(
+        &mut self,
+        stack_pairs: &[(String, String)],
+        merged_head: &str,
+        approval: &RemoteActionApproval,
+    ) -> Result<LayerRestackOutcome, CliError> {
+        restack_after_layer_merge(
+            self.ctx,
+            self.git,
+            self.remote,
+            self.trunk,
+            stack_pairs,
+            merged_head,
+            approval,
+        )
+    }
+}
+
+fn effective_poll_interval(args: &PrMergeArgs) -> Duration {
+    if let Ok(raw) = std::env::var(WATCH_INTERVAL_ENV)
+        && let Ok(ms) = raw.trim().parse::<u64>()
+    {
+        return Duration::from_millis(ms);
+    }
+    Duration::from_secs(args.poll_interval)
+}
+
+fn effective_timeout(args: &PrMergeArgs) -> Duration {
+    if let Ok(raw) = std::env::var(WATCH_TIMEOUT_ENV)
+        && let Ok(ms) = raw.trim().parse::<u64>()
+    {
+        return Duration::from_millis(ms);
+    }
+    Duration::from_secs(args.timeout)
 }
 
 pub(super) fn merge_stack(
@@ -181,6 +353,22 @@ pub(super) fn merge_stack(
     method: MergeMethod,
     ctx: &RunContext,
 ) -> Result<(), CliError> {
+    if args.no_wait && !args.queue && !args.auto {
+        return Err(CliError::Forge(
+            "--no-wait requires --queue or --auto".to_owned(),
+        ));
+    }
+    if args.poll_interval == 0 {
+        return Err(CliError::Forge(
+            "--poll-interval must be at least 1 second".to_owned(),
+        ));
+    }
+    if args.timeout == 0 {
+        return Err(CliError::Forge(
+            "--timeout must be at least 1 second".to_owned(),
+        ));
+    }
+
     let overrides = args.overrides.to_overrides();
 
     // Phase 1: open repo under LockMode::Read, resolve target, trunk, and
@@ -244,6 +432,9 @@ pub(super) fn merge_stack(
     // Phase 2: resolve linked PRs across the stack and slice `--upto`.
     let adapter = adapter_for(target.kind);
     let caps = adapter.capabilities(&target);
+    if args.queue {
+        require_capability(target.kind, caps.merge_queue, "merge queue")?;
+    }
     let lookup_results = run_bounded_parallel(&stack, DEFAULT_FORGE_CONCURRENCY, |entry| {
         adapter.find_by_head(&target, &entry.head_ref, "all")
     })?;
@@ -259,7 +450,11 @@ pub(super) fn merge_stack(
         .collect();
 
     let upto_idx = resolve_upto_index(&matched_numbers, args.upto.as_deref())?;
-    let target_count = upto_idx.saturating_add(1);
+    let target_count = if args.no_wait {
+        1
+    } else {
+        upto_idx.saturating_add(1)
+    };
 
     // Phase 3: fetch views/checks/reviews for targeted PRs (and views for
     // surviving PRs so we can refresh their stack navigation links).
@@ -352,37 +547,6 @@ pub(super) fn merge_stack(
         })
         .collect();
 
-    let build_surviving_edit =
-        |rel_idx: usize, node: &StackMergeNode| -> Option<EditChangeRequest> {
-            let view = node.pr.as_ref()?;
-            let new_base = if rel_idx == 0 {
-                Some(trunk.clone())
-            } else {
-                None
-            };
-            let base_changed = new_base
-                .as_deref()
-                .is_some_and(|expected| view.base_ref != expected);
-            let should_update_stack =
-                surviving_links.len() > 1 || view.body.contains("<!-- ord-stack:begin -->");
-            let updated_body = if should_update_stack && !surviving_links.is_empty() {
-                let mut desired = view.body.clone();
-                upsert_stack_section(&mut desired, &surviving_links, &node.head_ref);
-                (desired != view.body).then_some(desired)
-            } else {
-                None
-            };
-            if !base_changed && updated_body.is_none() {
-                return None;
-            }
-            Some(EditChangeRequest {
-                number: view.number,
-                base_ref: base_changed.then(|| trunk.clone()),
-                body: updated_body,
-                ..EditChangeRequest::default()
-            })
-        };
-
     if args.dry_run {
         let mut steps = Vec::new();
         let mut warnings = Vec::new();
@@ -401,69 +565,142 @@ pub(super) fn merge_stack(
                 auto: args.auto,
                 queue: args.queue,
             };
+            let merge_action = if args.no_wait && args.queue {
+                "enqueue"
+            } else if args.no_wait && args.auto {
+                "schedule-auto-merge"
+            } else {
+                "merge"
+            };
             steps.push(PlannedStep {
-                kind: "merge",
+                kind: merge_action,
                 number: view.number,
                 head_ref: node.head_ref.clone(),
                 base_ref: None,
                 command: adapter.plan_command(&target, PlannedForgeOp::Merge(&opts))?,
             });
 
+            if args.no_wait {
+                break;
+            }
+
+            steps.push(PlannedStep {
+                kind: "wait-merge",
+                number: view.number,
+                head_ref: node.head_ref.clone(),
+                base_ref: None,
+                command: Vec::new(),
+            });
+
+            let remaining_branches: Vec<String> = nodes
+                .get(pos.saturating_add(1)..)
+                .unwrap_or(&[])
+                .iter()
+                .map(|n| n.head_ref.clone())
+                .collect();
+            steps.push(PlannedStep {
+                kind: "restack",
+                number: view.number,
+                head_ref: node.head_ref.clone(),
+                base_ref: Some(trunk.clone()),
+                command: vec![
+                    "git".to_owned(),
+                    "fetch".to_owned(),
+                    "--prune".to_owned(),
+                    remote.clone(),
+                    trunk.clone(),
+                ],
+            });
+            if !remaining_branches.is_empty() {
+                let mut push_cmd = vec![
+                    "git".to_owned(),
+                    "push".to_owned(),
+                    "--force-with-lease".to_owned(),
+                    remote.clone(),
+                ];
+                push_cmd.extend(remaining_branches.iter().cloned());
+                steps.push(PlannedStep {
+                    kind: "push",
+                    number: view.number,
+                    head_ref: remaining_branches
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| node.head_ref.clone()),
+                    base_ref: Some(remote.clone()),
+                    command: push_cmd,
+                });
+            }
+
             let next_pos = pos.saturating_add(1);
             if next_pos < target_count
                 && let Some(child) = nodes.get(next_pos)
                 && let Some(child_view) = &child.pr
-                && child_view.base_ref != trunk
             {
-                if caps.edit {
-                    let retarget_req = EditChangeRequest {
-                        number: child_view.number,
-                        base_ref: Some(trunk.clone()),
-                        ..EditChangeRequest::default()
-                    };
+                if child_view.base_ref != trunk {
+                    if caps.edit {
+                        let retarget_req = EditChangeRequest {
+                            number: child_view.number,
+                            base_ref: Some(trunk.clone()),
+                            ..EditChangeRequest::default()
+                        };
+                        steps.push(PlannedStep {
+                            kind: "retarget",
+                            number: child_view.number,
+                            head_ref: child.head_ref.clone(),
+                            base_ref: Some(trunk.clone()),
+                            command: adapter
+                                .plan_command(&target, PlannedForgeOp::Edit(&retarget_req))?,
+                        });
+                    } else {
+                        warnings.push(format!(
+                            "would skip retargeting {label} #{} ({}) -> {trunk}: pr edit is not supported by the {} adapter",
+                            child_view.number,
+                            child.head_ref,
+                            target.kind.as_str()
+                        ));
+                    }
+                }
+                if !args.skip_checks && caps.checks {
                     steps.push(PlannedStep {
-                        kind: "retarget",
+                        kind: "wait-checks",
                         number: child_view.number,
                         head_ref: child.head_ref.clone(),
-                        base_ref: Some(trunk.clone()),
-                        command: adapter
-                            .plan_command(&target, PlannedForgeOp::Edit(&retarget_req))?,
+                        base_ref: None,
+                        command: Vec::new(),
                     });
-                } else {
-                    warnings.push(format!(
-                        "would skip retargeting {label} #{} ({}) -> {trunk}: pr edit is not supported by the {} adapter",
-                        child_view.number,
-                        child.head_ref,
-                        target.kind.as_str()
-                    ));
                 }
             }
         }
 
-        for (rel_idx, node) in surviving_nodes.iter().enumerate() {
-            if let Some(edit_req) = build_surviving_edit(rel_idx, node) {
-                if caps.edit {
-                    let kind = if edit_req.base_ref.is_some() && edit_req.body.is_some() {
-                        "retarget-and-refresh"
-                    } else if edit_req.base_ref.is_some() {
-                        "retarget"
+        if !args.no_wait {
+            for (rel_idx, node) in surviving_nodes.iter().enumerate() {
+                if let Some(edit_req) =
+                    build_surviving_edit(rel_idx, node, &trunk, &surviving_links)
+                {
+                    if caps.edit {
+                        let kind = if edit_req.base_ref.is_some() && edit_req.body.is_some() {
+                            "retarget-and-refresh"
+                        } else if edit_req.base_ref.is_some() {
+                            "retarget"
+                        } else {
+                            "refresh-links"
+                        };
+                        steps.push(PlannedStep {
+                            kind,
+                            number: edit_req.number,
+                            head_ref: node.head_ref.clone(),
+                            base_ref: edit_req.base_ref.clone(),
+                            command: adapter
+                                .plan_command(&target, PlannedForgeOp::Edit(&edit_req))?,
+                        });
                     } else {
-                        "refresh-links"
-                    };
-                    steps.push(PlannedStep {
-                        kind,
-                        number: edit_req.number,
-                        head_ref: node.head_ref.clone(),
-                        base_ref: edit_req.base_ref.clone(),
-                        command: adapter.plan_command(&target, PlannedForgeOp::Edit(&edit_req))?,
-                    });
-                } else {
-                    warnings.push(format!(
-                        "would skip updating {label} #{} ({}): pr edit is not supported by the {} adapter",
-                        edit_req.number,
-                        node.head_ref,
-                        target.kind.as_str()
-                    ));
+                        warnings.push(format!(
+                            "would skip updating {label} #{} ({}): pr edit is not supported by the {} adapter",
+                            edit_req.number,
+                            node.head_ref,
+                            target.kind.as_str()
+                        ));
+                    }
                 }
             }
         }
@@ -475,268 +712,38 @@ pub(super) fn merge_stack(
         return Ok(());
     };
 
-    // Phase 4: execute bottom-to-top merges, retargeting each immediate child
-    // to trunk and stopping immediately on any failure.
-    let mut merged: Vec<MergedRecord> = Vec::new();
-    let mut retargeted = Vec::new();
-    let mut refreshed = Vec::new();
-    let mut warnings: Vec<String> = Vec::new();
-    let label = target.kind.short_label();
+    // Phase 4: orchestrate bottom-to-top merges with polling, restack, push,
+    // child retargeting, CI check waits, and post-merge surviving stack edits.
+    let config = OrchestrateConfig {
+        trunk: trunk.clone(),
+        method,
+        delete_branch: args.delete_branch,
+        auto: args.auto,
+        queue: args.queue,
+        no_wait: args.no_wait,
+        skip_checks: args.skip_checks,
+        poll_interval: effective_poll_interval(args),
+        timeout: effective_timeout(args),
+    };
+    let mut restacker = LiveStackRestacker {
+        ctx,
+        git: &git,
+        remote: &remote,
+        trunk: &trunk,
+    };
+    let started = Instant::now();
+    let exec = orchestrate_stack_merge(
+        adapter.as_ref(),
+        &target,
+        &nodes,
+        target_count,
+        &surviving_links,
+        &config,
+        &approval,
+        &mut restacker,
+        thread::sleep,
+        || started.elapsed(),
+    )?;
 
-    for pos in 0..target_count {
-        let Some(node) = nodes.get(pos) else {
-            continue;
-        };
-        let Some(view) = &node.pr else {
-            continue;
-        };
-        let opts = MergeRequestOptions {
-            number: view.number,
-            method,
-            delete_branch: args.delete_branch,
-            auto: args.auto,
-            queue: args.queue,
-        };
-        if let Err(err) = adapter.merge(&target, &opts, &approval) {
-            let merged_summary = if merged.is_empty() {
-                "none".to_owned()
-            } else {
-                merged
-                    .iter()
-                    .map(|m| format!("{label} #{} ({})", m.number, m.head_ref))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            let remaining_summary = nodes
-                .get(pos..)
-                .unwrap_or(&[])
-                .iter()
-                .filter_map(|rem| {
-                    rem.pr
-                        .as_ref()
-                        .map(|v| format!("{label} #{} ({})", v.number, rem.head_ref))
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Err(CliError::Forge(format!(
-                "stack merge stopped at {label} #{} ({}): {err}\n  already merged: {merged_summary}\n  remaining: {remaining_summary}\n  run 'ord pr sync' to reconcile remaining branches and pull/merge requests",
-                view.number, node.head_ref
-            )));
-        }
-        merged.push(MergedRecord {
-            number: view.number,
-            head_ref: node.head_ref.clone(),
-        });
-
-        let next_pos = pos.saturating_add(1);
-        if next_pos < target_count
-            && let Some(child) = nodes.get(next_pos)
-            && let Some(child_view) = &child.pr
-            && child_view.base_ref != trunk
-        {
-            if caps.edit {
-                let retarget_req = EditChangeRequest {
-                    number: child_view.number,
-                    base_ref: Some(trunk.clone()),
-                    ..EditChangeRequest::default()
-                };
-                let _ = adapter.edit(&target, &retarget_req, &approval)?;
-                retargeted.push(RetargetRecord {
-                    number: child_view.number,
-                    head_ref: child.head_ref.clone(),
-                    base_ref: trunk.clone(),
-                });
-            } else {
-                warnings.push(format!(
-                    "skipped retargeting {label} #{} ({}) -> {trunk}: pr edit is not supported by the {} adapter",
-                    child_view.number,
-                    child.head_ref,
-                    target.kind.as_str()
-                ));
-            }
-        }
-    }
-
-    // Retarget first surviving PR (if any) and refresh surviving stack links.
-    for (rel_idx, node) in surviving_nodes.iter().enumerate() {
-        if let Some(edit_req) = build_surviving_edit(rel_idx, node) {
-            if caps.edit {
-                let did_retarget = edit_req.base_ref.is_some();
-                let did_refresh = edit_req.body.is_some();
-                let _ = adapter.edit(&target, &edit_req, &approval)?;
-                if did_retarget {
-                    retargeted.push(RetargetRecord {
-                        number: edit_req.number,
-                        head_ref: node.head_ref.clone(),
-                        base_ref: trunk.clone(),
-                    });
-                }
-                if did_refresh {
-                    refreshed.push(MergedRecord {
-                        number: edit_req.number,
-                        head_ref: node.head_ref.clone(),
-                    });
-                }
-            } else {
-                warnings.push(format!(
-                    "skipped updating {label} #{} ({}): pr edit is not supported by the {} adapter",
-                    edit_req.number,
-                    node.head_ref,
-                    target.kind.as_str()
-                ));
-            }
-        }
-    }
-
-    if ctx.is_json() {
-        let repo_arg = target.repo_arg();
-        json::print_success_stream(ctx, "pr merge", |w| {
-            w.object(|obj| {
-                obj.field_str("forge", target.kind.as_str());
-                obj.field_str("repo", &repo_arg);
-                obj.field_bool("stack", true);
-                obj.field_str("trunk", &trunk);
-                obj.field_opt_str("upto", args.upto.as_deref());
-                obj.field_str("method", method.as_str());
-                obj.field_bool("delete_branch", args.delete_branch);
-                obj.field_bool("auto", args.auto);
-                obj.field_bool("dry_run", false);
-                obj.field_array("merged", |arr| {
-                    for m in &merged {
-                        arr.object(|o| {
-                            o.field_u64("number", m.number);
-                            o.field_str("head_ref", &m.head_ref);
-                        });
-                    }
-                });
-                obj.field_array("retargeted", |arr| {
-                    for r in &retargeted {
-                        arr.object(|o| {
-                            o.field_u64("number", r.number);
-                            o.field_str("head_ref", &r.head_ref);
-                            o.field_str("base_ref", &r.base_ref);
-                        });
-                    }
-                });
-                obj.field_array("refreshed_descriptions", |arr| {
-                    for r in &refreshed {
-                        arr.object(|o| {
-                            o.field_u64("number", r.number);
-                            o.field_str("head_ref", &r.head_ref);
-                        });
-                    }
-                });
-                obj.field_array("warnings", |arr| {
-                    for warning in &warnings {
-                        arr.str(warning);
-                    }
-                });
-            });
-        })
-    } else {
-        if !ctx.presentation().is_quiet() {
-            for warning in &warnings {
-                ctx.write_warning(warning);
-            }
-        }
-        let mut out = String::new();
-        let _ = writeln!(
-            out,
-            "Merged stack ({}) into {trunk} in {}:",
-            method.as_str(),
-            target.repo_arg()
-        );
-        for m in &merged {
-            let _ = writeln!(out, "  merged {label} #{} ({})", m.number, m.head_ref);
-        }
-        for r in &retargeted {
-            let _ = writeln!(
-                out,
-                "  retargeted {label} #{} ({}) -> {}",
-                r.number, r.head_ref, r.base_ref
-            );
-        }
-        for r in &refreshed {
-            let _ = writeln!(
-                out,
-                "  refreshed stack links on {label} #{} ({})",
-                r.number, r.head_ref
-            );
-        }
-        ctx.print_human(&out)
-    }
-}
-
-fn render_merge_stack_dry_run(
-    ctx: &RunContext,
-    target: &crate::forge::ForgeTarget,
-    trunk: &str,
-    args: &PrMergeArgs,
-    method: MergeMethod,
-    steps: &[PlannedStep],
-    warnings: &[String],
-) -> Result<(), CliError> {
-    if ctx.is_json() {
-        let repo_arg = target.repo_arg();
-        json::print_success_stream(ctx, "pr merge", |w| {
-            w.object(|obj| {
-                obj.field_str("forge", target.kind.as_str());
-                obj.field_str("repo", &repo_arg);
-                obj.field_bool("stack", true);
-                obj.field_str("trunk", trunk);
-                obj.field_opt_str("upto", args.upto.as_deref());
-                obj.field_str("method", method.as_str());
-                obj.field_bool("delete_branch", args.delete_branch);
-                obj.field_bool("auto", args.auto);
-                obj.field_bool("dry_run", true);
-                obj.field_array("steps", |arr| {
-                    for step in steps {
-                        arr.object(|o| {
-                            o.field_str("action", step.kind);
-                            o.field_u64("number", step.number);
-                            o.field_str("head_ref", &step.head_ref);
-                            o.field_opt_str("base_ref", step.base_ref.as_deref());
-                            o.field_array("command", |cmd_arr| {
-                                for arg in &step.command {
-                                    cmd_arr.str(arg);
-                                }
-                            });
-                        });
-                    }
-                });
-                obj.field_array("warnings", |arr| {
-                    for warning in warnings {
-                        arr.str(warning);
-                    }
-                });
-            });
-        })
-    } else {
-        if !ctx.presentation().is_quiet() {
-            for warning in warnings {
-                ctx.write_warning(warning);
-            }
-        }
-        let label = target.kind.short_label();
-        let mut out = String::new();
-        let _ = writeln!(
-            out,
-            "Would merge stack ({}) into {trunk} in {}:",
-            method.as_str(),
-            target.repo_arg()
-        );
-        for step in steps {
-            let base_part = match &step.base_ref {
-                Some(b) => format!(" -> {b}"),
-                None => String::new(),
-            };
-            let _ = writeln!(
-                out,
-                "  {}: {label} #{} ({}){base_part}",
-                step.kind, step.number, step.head_ref
-            );
-            let _ = writeln!(out, "    command: {}", step.command.join(" "));
-        }
-        ctx.print_human(&out)
-    }
+    render_merge_stack_output(ctx, &target, &trunk, args, method, &exec)
 }

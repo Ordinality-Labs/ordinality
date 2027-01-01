@@ -5,7 +5,6 @@
 
 mod checkout;
 pub(crate) mod checks;
-#[cfg(test)]
 mod checks_watch;
 #[cfg(test)]
 mod checks_watch_tests;
@@ -67,7 +66,7 @@ use crate::forge::remote::{resolve_explicit_target, resolve_from_git, ForgeOverr
 use crate::forge::{
     adapter_for, require_capability, validate_line_number, validate_list_state,
     validate_review_path, validate_thread_id, ForgeKind, ForgeTarget, ListChangeRequestFilters,
-    MergeMethod, MergeRequestOptions, PlannedForgeOp, ReviewAction, ReviewRequest,
+    PlannedForgeOp, ReviewAction, ReviewRequest,
 };
 use crate::git::binary::Git;
 use crate::json;
@@ -311,6 +310,12 @@ pub struct PrMergeArgs {
     pub auto: bool,
     /// Enqueue the request in the forge merge queue / merge train.
     pub queue: bool,
+    /// Submit only the bottom-most trunk-targeted PR without waiting for completion (requires `--stack` with `--queue` or `--auto`).
+    pub no_wait: bool,
+    /// Polling interval in seconds when waiting for merge completion or CI checks during `--stack` merge.
+    pub poll_interval: u64,
+    /// Maximum wait time in seconds per layer during `--stack` merge.
+    pub timeout: u64,
     /// Print the planned forge command without contacting the network.
     pub dry_run: bool,
     /// Shared forge overrides.
@@ -762,96 +767,7 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn merge(args: &PrMergeArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let method = if args.squash {
-        MergeMethod::Squash
-    } else if args.rebase {
-        MergeMethod::Rebase
-    } else {
-        MergeMethod::Merge
-    };
-    if args.stack {
-        return stack_merge::merge_stack(args, method, ctx);
-    }
-
-    let overrides = args.overrides.to_overrides();
-    let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
-    let adapter = adapter_for(target.kind);
-    if args.queue {
-        require_capability(
-            target.kind,
-            adapter.capabilities(&target).merge_queue,
-            "merge queue",
-        )?;
-    }
-    let number = resolve_pr_number(args.number, ctx, adapter.as_ref(), &target)?;
-    let options = MergeRequestOptions {
-        number,
-        method,
-        delete_branch: args.delete_branch,
-        auto: args.auto,
-        queue: args.queue,
-    };
-    let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Merge(&options))?;
-
-    if !args.dry_run {
-        let repo_dir = ctx.discover_repo_dir()?;
-        let summary = format!(
-            "{} #{} ({}) in {} [{}]",
-            target.kind.short_label(),
-            number,
-            method.as_str(),
-            target.repo_arg(),
-            planned_cmd.join(" "),
-        );
-        let approval =
-            ctx.authorize_remote_action(repo_dir.as_deref(), "ord pr merge", &summary)?;
-        adapter.merge(&target, &options, &approval)?;
-    }
-
-    if ctx.is_json() {
-        let repo_arg = target.repo_arg();
-        json::print_success_stream(ctx, "pr merge", |w| {
-            w.object(|obj| {
-                obj.field_str("forge", target.kind.as_str());
-                obj.field_str("repo", &repo_arg);
-                obj.field_u64("number", number);
-                obj.field_str("method", method.as_str());
-                obj.field_bool("delete_branch", args.delete_branch);
-                obj.field_bool("auto", args.auto);
-                obj.field_bool("queue", args.queue);
-                obj.field_bool("dry_run", args.dry_run);
-                if args.dry_run {
-                    obj.field_array("command", |arr| {
-                        for arg in &planned_cmd {
-                            arr.str(arg);
-                        }
-                    });
-                }
-            });
-        })
-    } else {
-        let style = ctx.presentation().style();
-        let verb = match (args.dry_run, args.queue) {
-            (true, true) => style.warning("Would enqueue"),
-            (true, false) => style.warning("Would merge"),
-            (false, true) => style.ok("Enqueued"),
-            (false, false) => style.ok("Merged"),
-        };
-        let mut out = format!(
-            "{verb} {} ({}) in {}.\n",
-            style_pr_id(style, target.kind.short_label(), number),
-            style.dim(method.as_str()),
-            escape(target.repo_arg().as_bytes())
-        );
-        if args.dry_run {
-            let _ = writeln!(
-                out,
-                "{}",
-                style.dim(&format!("  command: {}", escape_command(&planned_cmd)))
-            );
-        }
-        ctx.print_human(&out)
-    }
+    stack_merge::merge_single_or_stack(args, ctx)
 }
 
 mod cli_args;

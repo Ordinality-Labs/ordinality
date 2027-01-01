@@ -13,7 +13,7 @@ use crate::forge::{
     validate_pr_number, validate_review_path, validate_thread_id, ChangeRequestSummary,
     ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest, EditChangeRequest,
     ForgeKind, ForgeStatus, ForgeTarget, InlineComment, InlineThread, ListChangeRequestFilters,
-    MergeMethod, MergeRequestOptions, ReadyChangeRequest, ReopenChangeRequest,
+    MergeMethod, MergeOutcome, MergeRequestOptions, ReadyChangeRequest, ReopenChangeRequest,
     ResolveThreadRequest, ReviewAction, ReviewEntry, ReviewFeedback, ReviewRequest,
     SummaryFilterOptions, ThreadReplyRequest, TopLevelComment,
 };
@@ -432,7 +432,7 @@ pub(crate) fn merge(
     auth: &ForgeAuth,
     options: &MergeRequestOptions,
     _approval: &RemoteActionApproval,
-) -> Result<(), CliError> {
+) -> Result<MergeOutcome, CliError> {
     target.validate()?;
     validate_pr_number(options.number)?;
     let base = repo_api_base(kind, target);
@@ -451,7 +451,7 @@ pub(crate) fn merge(
     );
     let url = format!("{base}/pulls/{}/merge", options.number);
     let _ = ForgeHttpClient.post_json(&url, Some(auth), &payload, &[], kind.as_str())?;
-    Ok(())
+    Ok(MergeOutcome::Merged)
 }
 
 fn parse_gitea_pr_list(val: &Value) -> Vec<ChangeRequestSummary> {

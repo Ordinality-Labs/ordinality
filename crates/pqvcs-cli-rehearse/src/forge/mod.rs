@@ -531,6 +531,28 @@ impl MergeMethod {
     }
 }
 
+/// Outcome reported by [`ForgeAdapter::merge`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MergeOutcome {
+    /// Pull/merge request was merged immediately.
+    Merged,
+    /// Pull/merge request was enqueued in a forge merge queue or merge train.
+    Queued,
+    /// Auto-merge was scheduled to land once checks and reviews satisfy branch rules.
+    AutoMergeScheduled,
+}
+
+impl MergeOutcome {
+    /// Stable lowercase identifier for JSON output and display.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Merged => "merged",
+            Self::Queued => "queued",
+            Self::AutoMergeScheduled => "auto_merge_scheduled",
+        }
+    }
+}
+
 /// Parameters for merging a pull/merge request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MergeRequestOptions {
@@ -718,13 +740,13 @@ pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
     /// Fetches failure logs for a single CI check or pipeline job.
     fn check_logs(&self, target: &ForgeTarget, check: &CheckStatus) -> Result<String, CliError>;
 
-    /// Merges a change request.
+    /// Merges (or enqueues / schedules auto-merge for) a change request.
     fn merge(
         &self,
         target: &ForgeTarget,
         options: &MergeRequestOptions,
         approval: &RemoteActionApproval,
-    ) -> Result<(), CliError>;
+    ) -> Result<MergeOutcome, CliError>;
 
     /// Returns the argv that would be executed for a mutating operation (used by `--dry-run`).
     fn plan_command(

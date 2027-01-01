@@ -23,9 +23,9 @@ use crate::forge::{
     validate_line_number, validate_list_state, validate_numeric_id, validate_pr_number,
     validate_review_path, validate_thread_id, ChangeRequestSummary, ChangeRequestView, CheckStatus,
     CloseChangeRequest, CreateChangeRequest, EditChangeRequest, ForgeAdapter, ForgeCapabilities,
-    ForgeKind, ForgeStatus, ForgeTarget, ListChangeRequestFilters, MergeRequestOptions,
-    PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest, ResolveThreadRequest, ReviewAction,
-    ReviewFeedback, ReviewRequest, ThreadReplyRequest,
+    ForgeKind, ForgeStatus, ForgeTarget, ListChangeRequestFilters, MergeOutcome,
+    MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest,
+    ResolveThreadRequest, ReviewAction, ReviewFeedback, ReviewRequest, ThreadReplyRequest,
 };
 
 /// Environment variable overriding the `az` executable (used in tests and custom installs).
@@ -479,7 +479,7 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         target: &ForgeTarget,
         options: &MergeRequestOptions,
         approval: &pqvcs_cli_runtime::RemoteActionApproval,
-    ) -> Result<(), CliError> {
+    ) -> Result<MergeOutcome, CliError> {
         if let Some(auth) = Self::native_auth(target) {
             return azure_http::merge(target, &auth, options, approval);
         }
@@ -494,7 +494,11 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         }
         let args = build_merge_args(target, options)?;
         let _ = self.run(&args)?;
-        Ok(())
+        if options.auto {
+            Ok(MergeOutcome::AutoMergeScheduled)
+        } else {
+            Ok(MergeOutcome::Merged)
+        }
     }
 
     fn plan_command(

@@ -713,6 +713,28 @@ impl clap::Args for PrMergeArgs {
                 .help("Enqueue the request in the forge merge queue / merge train"),
         );
         cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("no_wait")
+                .long("no-wait")
+                .requires("stack")
+                .help("Submit only the bottom-most trunk-targeted PR when using `--queue` or `--auto`, without waiting or retargeting children (requires `--stack`)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::u64_arg("poll_interval")
+                .long("poll-interval")
+                .value_name("SECS")
+                .default_value("10")
+                .requires("stack")
+                .help("Polling interval in seconds while waiting for merge completion or CI checks during `--stack` merge (default 10)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::u64_arg("timeout")
+                .long("timeout")
+                .value_name("SECS")
+                .default_value("1800")
+                .requires("stack")
+                .help("Maximum wait time in seconds per layer while waiting for merge completion or CI checks during `--stack` merge (default 1800)"),
+        );
+        cmd = cmd.arg(
             pqvcs_cli_runtime::cli_args::flag("dry_run")
                 .short('n')
                 .long("dry-run")
@@ -746,6 +768,9 @@ impl clap::FromArgMatches for PrMergeArgs {
             delete_branch: pqvcs_cli_runtime::cli_args::take_flag(matches, "delete_branch"),
             auto: pqvcs_cli_runtime::cli_args::take_flag(matches, "auto"),
             queue: pqvcs_cli_runtime::cli_args::take_flag(matches, "queue"),
+            no_wait: pqvcs_cli_runtime::cli_args::take_flag(matches, "no_wait"),
+            poll_interval: pqvcs_cli_runtime::cli_args::take_req(matches, "poll_interval")?,
+            timeout: pqvcs_cli_runtime::cli_args::take_req(matches, "timeout")?,
             dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
             overrides: <ForgeOverrideArgs as clap::FromArgMatches>::from_arg_matches_mut(matches)?,
         })
