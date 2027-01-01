@@ -1209,7 +1209,7 @@ button.badge.badge-danger { border-color: var(--danger-border); }
 input[type="range"].timeline-scrubber {
   -webkit-appearance: none;
   appearance: none;
-  width: 100%;
+  width: 100%; min-height: var(--target-size-min, 24px);
   background: transparent;
   cursor: pointer;
   margin: 0;
@@ -1222,13 +1222,12 @@ input[type="range"].timeline-scrubber::-webkit-slider-runnable-track {
 input[type="range"].timeline-scrubber::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 14px;
-  height: 14px;
+  box-sizing: border-box; width: var(--target-size-min, 24px); height: var(--target-size-min, 24px);
   background: var(--cobalt);
   border: 2px solid var(--panel);
   outline: 1px solid var(--cobalt);
   border-radius: var(--radius-sm);
-  margin-top: calc(var(--space-1-5) * -1);
+  margin-top: calc((var(--space-0-5) - var(--target-size-min)) / 2);
 }
 
 input[type="range"].timeline-scrubber::-moz-range-track {
@@ -1236,8 +1235,7 @@ input[type="range"].timeline-scrubber::-moz-range-track {
 }
 
 input[type="range"].timeline-scrubber::-moz-range-thumb {
-  width: 14px;
-  height: 14px;
+  box-sizing: border-box; width: var(--target-size-min, 24px); height: var(--target-size-min, 24px);
   background: var(--cobalt);
   border: 2px solid var(--panel);
   outline: 1px solid var(--cobalt);
