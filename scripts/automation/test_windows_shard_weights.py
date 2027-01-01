@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 UPDATE_SCRIPT = ROOT / "scripts" / "update-windows-shard-weights.py"
 WEIGHTS_MANIFEST = ROOT / ".config" / "windows-shard-weights.json"
 LINUX_WEIGHTS_MANIFEST = ROOT / ".config" / "linux-shard-weights.json"
+MACOS_WEIGHTS_MANIFEST = ROOT / ".config" / "macos-shard-weights.json"
 REFRESH_WORKFLOW = ROOT / ".github" / "workflows" / "refresh-windows-shard-weights.yml"
 
 
@@ -139,6 +140,46 @@ class WindowsShardWeightsManifestTest(unittest.TestCase):
         self.assertGreater(len(data["test_weights_secs"]), 100)
         for prefix in ("pqvcs-cli-git::", "pqvcs-kernel-store::", "pqvcs-server-sim::"):
             self.assertTrue(any(key.startswith(prefix) for key in data["test_weights_secs"]), prefix)
+
+    def test_linux_and_macos_manifests_are_not_scaled_windows_clones(self) -> None:
+        mod = _load_update_module()
+        win_tests = json.loads(WEIGHTS_MANIFEST.read_text(encoding="utf-8"))["test_weights_secs"]
+        for platform, path in (("linux", LINUX_WEIGHTS_MANIFEST), ("macos", MACOS_WEIGHTS_MANIFEST)):
+            with self.subTest(platform=platform):
+                data = self._load_and_validate_manifest(path, max_shard=4)
+                violation = mod.find_scaled_clone_violation(data["test_weights_secs"], win_tests)
+                self.assertIsNone(violation, f"{path.name}: {violation}")
+                provenance = data.get("provenance")
+                self.assertIsInstance(provenance, dict, f"{path.name} missing provenance metadata")
+                self.assertEqual(provenance.get("platform"), platform)
+                self.assertIsInstance(provenance.get("junit_file_count"), int)
+                self.assertGreater(provenance["junit_file_count"], 0)
+                self.assertIsInstance(provenance.get("testcase_record_count"), int)
+                self.assertGreater(provenance["testcase_record_count"], 0)
+
+    def test_scaled_clone_guard_rejects_synthetic_scaled_fixtures(self) -> None:
+        mod = _load_update_module()
+        win_tests = {f"crate::bin::mod::t_{idx}": round(1.0 + idx * 0.73, 3) for idx in range(40)}
+        exact_quarter = {key: round(val * 0.25, 3) for key, val in win_tests.items()}
+        jittered_quarter = {
+            key: round(val * (0.25 + (0.002 if idx % 2 == 0 else -0.002)), 3)
+            for idx, (key, val) in enumerate(win_tests.items())
+        }
+        native_like = {
+            key: round(val * (0.04 + ((idx * 17) % 31) * 0.015), 3)
+            for idx, (key, val) in enumerate(win_tests.items())
+        }
+
+        exact_err = mod.find_scaled_clone_violation(exact_quarter, win_tests)
+        self.assertIsNotNone(exact_err)
+        self.assertIn("constant factor", exact_err)
+        self.assertIn("0.2500", exact_err)
+
+        jitter_err = mod.find_scaled_clone_violation(jittered_quarter, win_tests)
+        self.assertIsNotNone(jitter_err)
+        self.assertIn("constant factor", jitter_err)
+
+        self.assertIsNone(mod.find_scaled_clone_violation(native_like, win_tests))
 
 
 class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
@@ -474,6 +515,10 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         self.assertEqual(manifest["shard_overhead_secs"], {"4": 12.0})
         self.assertNotIn("m7_probe_overhead_secs", manifest)
         self.assertEqual(
+            manifest["provenance"],
+            {"platform": "macos", "junit_file_count": 2, "testcase_record_count": 3},
+        )
+        self.assertEqual(
             manifest["test_weights_secs"][
                 "pqvcs-cli::cli_git_integration::prop_git_export::exported_history_is_what_git_expects_shard_0"
             ],
@@ -532,6 +577,10 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         self.assertEqual(manifest["default_weight_secs"], 0.05)
         self.assertEqual(manifest["shard_overhead_secs"], {"1": 3.0})
         self.assertNotIn("m7_probe_overhead_secs", manifest)
+        self.assertEqual(
+            manifest["provenance"],
+            {"platform": "linux", "junit_file_count": 2, "testcase_record_count": 3},
+        )
         self.assertEqual(
             manifest["test_weights_secs"][
                 "pqvcs-cli::cli_git_integration::prop_git_export::exported_history_is_what_git_expects_shard_0"
