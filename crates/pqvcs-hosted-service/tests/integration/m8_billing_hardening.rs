@@ -15,7 +15,8 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair as _, ECDSA_P256_SHA256_ASN1_SIGNING};
 use pqvcs_hosted_service::billing::{
     compute_stripe_signature, BillingConfig, BillingError, BillingService, GcsStoreConfig,
-    HttpStripeClient, PortalAuthRequest, StripeCheckoutParams, StripeClient, WebhookOutcome,
+    HttpStripeClient, PortalAuthRequest, PortalEmailSender, StripeCheckoutParams, StripeClient,
+    WebhookOutcome,
 };
 use pqvcs_hosted_service::license::{current_time_ms, SignedApplianceLicense};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
@@ -281,12 +282,46 @@ fn http_stripe_client_tls13_content_length_chunked_errors_and_untrusted_ca() {
     handle.join().unwrap();
 }
 
+#[derive(Default)]
+struct RecordingEmailSender {
+    codes: Mutex<Vec<String>>,
+}
+
+impl RecordingEmailSender {
+    fn take_last(&self) -> String {
+        self.codes.lock().unwrap().pop().expect("challenge code")
+    }
+}
+
+impl PortalEmailSender for RecordingEmailSender {
+    fn send_portal_challenge(
+        &self,
+        _to_email: &str,
+        _tenant_id_hex: &str,
+        verification_code: &str,
+        _expires_in_secs: u64,
+    ) -> Result<(), BillingError> {
+        self.codes
+            .lock()
+            .unwrap()
+            .push(verification_code.to_owned());
+        Ok(())
+    }
+}
+
 #[test]
 fn stripe_subscription_lifecycle_states_deletion_payment_failure_and_no_fallback() {
     let issuer = ml_dsa_keypair();
     let issuer_pub = issuer.public().clone();
     let cfg = BillingConfig::new("whsec_lifecycle", "price_team", "portal_secret");
-    let svc = BillingService::new(cfg, issuer, MockStripeClient).expect("init service");
+    let emails = Arc::new(RecordingEmailSender::default());
+    let svc = BillingService::with_email_sender(
+        cfg,
+        issuer,
+        MockStripeClient,
+        Arc::clone(&emails) as Arc<dyn PortalEmailSender>,
+    )
+    .expect("init service");
     let now_ms = current_time_ms();
     let now_secs = now_ms / 1000;
 
@@ -311,11 +346,14 @@ fn stripe_subscription_lifecycle_states_deletion_payment_failure_and_no_fallback
         WebhookOutcome::Issued(_)
     ));
 
+    svc.request_portal_challenge("owner@acme.example", TENANT_A_HEX, now_secs)
+        .unwrap();
     let auth = svc
         .authenticate_portal_owner(
             PortalAuthRequest {
                 email: "owner@acme.example".to_owned(),
                 tenant_id_hex: TENANT_A_HEX.to_owned(),
+                challenge_code: emails.take_last(),
             },
             now_secs,
         )
@@ -662,7 +700,14 @@ fn durable_gcs_store_survives_restarts_and_retries_412_cas_conflict() {
     let issuer_2 = ml_dsa_keypair();
     let mut cfg2 = BillingConfig::new("whsec_gcs", "price_team", "portal_gcs");
     cfg2.gcs_store = Some(gcs_cfg);
-    let svc2 = BillingService::new(cfg2, issuer_2, MockStripeClient).expect("init svc2");
+    let emails2 = Arc::new(RecordingEmailSender::default());
+    let svc2 = BillingService::with_email_sender(
+        cfg2,
+        issuer_2,
+        MockStripeClient,
+        Arc::clone(&emails2) as Arc<dyn PortalEmailSender>,
+    )
+    .expect("init svc2");
 
     // Processed event ID survives restart (idempotent duplicate).
     assert_eq!(
@@ -673,11 +718,14 @@ fn durable_gcs_store_survives_restarts_and_retries_412_cas_conflict() {
         }
     );
     // Customer record and downloadable license survive restart.
+    svc2.request_portal_challenge("ops@acme.example", TENANT_A_HEX, now_secs)
+        .expect("portal challenge after restart");
     let auth = svc2
         .authenticate_portal_owner(
             PortalAuthRequest {
                 email: "ops@acme.example".to_owned(),
                 tenant_id_hex: TENANT_A_HEX.to_owned(),
+                challenge_code: emails2.take_last(),
             },
             now_secs,
         )

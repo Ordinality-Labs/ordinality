@@ -129,6 +129,7 @@ scripts/*-smoke.sh
 scripts/site_try_smoke.py
 site/smoke.mjs
 site/sandbox_smoke.mjs
+site/sandbox_smoke_billing.mjs
 site/sandbox_smoke_workflow.mjs
 site/try_sandbox_smoke.mjs
 site/live_parity.mjs
@@ -152,7 +153,6 @@ site/**/*.pdf
 site/**/*.woff
 site/**/*.woff2
 site/ordinality-icon.svg
-site/cli-fixtures.json
 site/try-fixtures.generated.json
 site/workflow-proof-fixtures.generated.json
 

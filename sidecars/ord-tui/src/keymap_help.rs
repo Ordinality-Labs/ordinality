@@ -150,9 +150,14 @@ impl Keymap {
                         .map(ToString::to_string)
                         .collect::<Vec<_>>()
                         .join(" / "),
-                    self.join_labels(&[Action::Activate, Action::OpenBlame, Action::OpenEvolog]),
+                    self.join_labels(&[
+                        Action::Activate,
+                        Action::OpenDiff,
+                        Action::OpenBlame,
+                        Action::OpenEvolog,
+                    ]),
                 ),
-                "Toggle pane | Activate | Blame | Evolog",
+                "Toggle pane | Activate | Diff | Blame | Evolog",
             ),
             row(
                 format!(
@@ -174,9 +179,8 @@ impl Keymap {
                     self.label(Action::ClearHunks),
                 ),
                 &format!(
-                    "{} / {}",
-                    Action::ToggleHunk.meta().title,
-                    Action::ClearHunks.meta().title,
+                    "Hunk select / clear | {}: Diff layout (unified / split)",
+                    self.label(Action::ToggleDiffLayout),
                 ),
             ),
         ];

@@ -348,12 +348,72 @@ on:
             ".github/workflows/repro.yml",
             "Cargo.toml",
             "scripts/ci-scope-graph.py",
+            "scripts/repro-record.sh",
             "crates/pqvcs-cli/Cargo.toml",
             "crates/pqvcs-sign/Cargo.toml",
         ):
             with self.subTest(path=path):
                 selected = run_tests.select_modules_for_paths([path], discovered)
                 self.assertIn("test_repro_paths", selected)
+
+    def test_repro_workflow_covers_all_six_native_targets(self) -> None:
+        workflow_text = REPRO_WORKFLOW.read_text(encoding="utf-8")
+        trigger_paths = extract_trigger_paths(workflow_text)
+        for event in ("push", "pull_request"):
+            paths = trigger_paths[event]
+            self.assertIn("scripts/repro-record.ps1", paths, event)
+            self.assertIn("scripts/repro-record.sh", paths, event)
+        expected_targets = (
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+            "x86_64-apple-darwin",
+            "aarch64-apple-darwin",
+            "x86_64-pc-windows-msvc",
+            "aarch64-pc-windows-msvc",
+        )
+        for target in expected_targets:
+            self.assertIn(target, workflow_text)
+        for runner in ("ubuntu-latest", "ubuntu-24.04-arm", "macos-15-intel", "macos-15", "windows-latest", "windows-11-arm"):
+            self.assertIn(runner, workflow_text)
+        for token in (
+            "name: record-${{ matrix.target }}-${{ matrix.env }}",
+            "scripts/repro-record.sh",
+            "scripts/repro-record.ps1",
+            "-Target $env:TARGET",
+            "checksums-file: repro-sha256sums-${{ matrix.target }}.txt",
+            "checksums-artifact: repro-verified-checksums-${{ matrix.target }}",
+            "subject-checksums: repro-sha256sums-${{ matrix.target }}.txt",
+        ):
+            self.assertIn(token, workflow_text)
+
+    def test_repro_record_scripts_support_all_target_families(self) -> None:
+        sh_path = ROOT / "scripts" / "repro-record.sh"
+        ps1_path = ROOT / "scripts" / "repro-record.ps1"
+        self.assertTrue(sh_path.is_file())
+        sh_text = sh_path.read_text(encoding="utf-8")
+        for token in (
+            "LC_ALL=C",
+            "TZ=UTC",
+            "SOURCE_DATE_EPOCH",
+            "--remap-path-prefix=",
+            "link-arg=-Wl,--build-id=none",
+            "link-arg=-Wl,-z,pack-relative-relocs",
+            "link-arg=-Wl,-no_uuid",
+            "ZERO_AR_DATE=1",
+            'meta_key="sysroot_version"',
+            'meta_key="sdk_version"',
+            "zero_ar_date=1",
+        ):
+            self.assertIn(token, sh_text)
+        ps1_text = ps1_path.read_text(encoding="utf-8")
+        for token in (
+            "x86_64-pc-windows-msvc",
+            "aarch64-pc-windows-msvc",
+            "[string]$Target = ''",
+            "target=$resolvedTarget",
+            "/Brepro",
+        ):
+            self.assertIn(token, ps1_text)
 
 
 if __name__ == "__main__":

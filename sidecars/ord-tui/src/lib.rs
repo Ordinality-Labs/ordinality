@@ -4,6 +4,7 @@ pub mod app;
 mod app_code_nav;
 pub mod app_commands;
 mod app_conflicts;
+mod app_diff;
 mod app_hunks;
 mod app_lifecycle;
 mod app_lifecycle_worker;
@@ -30,6 +31,8 @@ pub mod clipboard;
 pub mod command_palette;
 pub mod config;
 pub mod custom_commands;
+#[cfg(test)]
+mod diff_drilldown_tests;
 pub mod graph;
 #[cfg(test)]
 mod graph_tests;
@@ -40,6 +43,7 @@ pub mod modal;
 pub mod model;
 mod model_blame;
 mod model_conflicts;
+pub mod model_diff;
 pub mod model_ext;
 pub mod model_lifecycle;
 mod model_oplog;
@@ -57,6 +61,8 @@ mod ui_blame;
 mod ui_conflicts;
 mod ui_detail_lines;
 mod ui_diff;
+mod ui_diff_cells;
+mod ui_diff_split;
 mod ui_log;
 #[cfg(test)]
 mod ui_log_tests;

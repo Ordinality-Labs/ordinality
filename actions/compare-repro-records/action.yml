@@ -1,11 +1,59 @@
 name: Compare repro records
-description: Download Windows reproducible build records, compare them with a cached pqvcs-build-firewall binary, upload verified checksums, and diagnose PE mismatches on failure.
+description: Download reproducible build records, compare them with a cached pqvcs-build-firewall binary, upload verified checksums, and diagnose PE/ELF/Mach-O mismatches on failure.
 
 inputs:
   record-pattern:
     description: Glob pattern for build record artifacts to download.
     required: false
     default: "record-*"
+  record-a:
+    description: Filename of the first build record inside the downloaded records directory.
+    required: false
+    default: "record-a.txt"
+  record-b:
+    description: Filename of the second build record inside the downloaded records directory.
+    required: false
+    default: "record-b.txt"
+  checksums-file:
+    description: Output path for verified SHA-256 checksums.
+    required: false
+    default: "repro-sha256sums.txt"
+  checksums-artifact:
+    description: Artifact name for uploading verified SHA-256 checksums.
+    required: false
+    default: "repro-verified-checksums"
+  pe-summary-a:
+    description: Filename of the first ord.exe PE summary inside records/.
+    required: false
+    default: "record-a.pe.txt"
+  pe-summary-b:
+    description: Filename of the second ord.exe PE summary inside records/.
+    required: false
+    default: "record-b.pe.txt"
+  sign-pe-summary-a:
+    description: Filename of the first pqvcs-sign.exe PE summary inside records/.
+    required: false
+    default: "record-a.pqvcs-sign.pe.txt"
+  sign-pe-summary-b:
+    description: Filename of the second pqvcs-sign.exe PE summary inside records/.
+    required: false
+    default: "record-b.pqvcs-sign.pe.txt"
+  summary-a:
+    description: Filename of the first ord ELF/Mach-O summary inside records/.
+    required: false
+    default: "record-a.summary.txt"
+  summary-b:
+    description: Filename of the second ord ELF/Mach-O summary inside records/.
+    required: false
+    default: "record-b.summary.txt"
+  sign-summary-a:
+    description: Filename of the first pqvcs-sign ELF/Mach-O summary inside records/.
+    required: false
+    default: "record-a.pqvcs-sign.summary.txt"
+  sign-summary-b:
+    description: Filename of the second pqvcs-sign ELF/Mach-O summary inside records/.
+    required: false
+    default: "record-b.pqvcs-sign.summary.txt"
 
 runs:
   using: composite
@@ -44,20 +92,48 @@ runs:
     - name: Compare
       id: compare
       shell: bash
-      run: ./target/debug/pqvcs-build-firewall compare-builds --checksums-out repro-sha256sums.txt records/record-a.txt records/record-b.txt
+      env:
+        RECORD_A: ${{ inputs.record-a }}
+        RECORD_B: ${{ inputs.record-b }}
+        CHECKSUMS_FILE: ${{ inputs.checksums-file }}
+      run: ./target/debug/pqvcs-build-firewall compare-builds --checksums-out "$CHECKSUMS_FILE" "records/$RECORD_A" "records/$RECORD_B"
 
     - name: Upload verified checksums
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: repro-verified-checksums
-        path: repro-sha256sums.txt
+        name: ${{ inputs.checksums-artifact }}
+        path: ${{ inputs.checksums-file }}
         if-no-files-found: error
 
-    - name: Diagnose PE mismatch
+    - name: Diagnose binary mismatch
       if: ${{ failure() && steps.compare.outcome == 'failure' }}
       shell: bash
+      env:
+        PE_SUMMARY_A: ${{ inputs.pe-summary-a }}
+        PE_SUMMARY_B: ${{ inputs.pe-summary-b }}
+        SIGN_PE_SUMMARY_A: ${{ inputs.sign-pe-summary-a }}
+        SIGN_PE_SUMMARY_B: ${{ inputs.sign-pe-summary-b }}
+        SUMMARY_A: ${{ inputs.summary-a }}
+        SUMMARY_B: ${{ inputs.summary-b }}
+        SIGN_SUMMARY_A: ${{ inputs.sign-summary-a }}
+        SIGN_SUMMARY_B: ${{ inputs.sign-summary-b }}
       run: |
-        echo "=== ord.exe ==="
-        python3 scripts/diff-pe-summary.py records/record-a.pe.txt records/record-b.pe.txt
-        echo "=== pqvcs-sign.exe ==="
-        python3 scripts/diff-pe-summary.py records/record-a.pqvcs-sign.pe.txt records/record-b.pqvcs-sign.pe.txt
+        set -euo pipefail
+        if [[ -f "records/$PE_SUMMARY_A" && -f "records/$PE_SUMMARY_B" ]]; then
+          echo "=== ord.exe (PE summary) ==="
+          python3 scripts/diff-pe-summary.py "records/$PE_SUMMARY_A" "records/$PE_SUMMARY_B"
+        elif [[ -f "records/$SUMMARY_A" && -f "records/$SUMMARY_B" ]]; then
+          echo "=== ord (ELF/Mach-O summary diff) ==="
+          diff -u "records/$SUMMARY_A" "records/$SUMMARY_B" || true
+        else
+          echo "No ord binary summary files found for mismatch diagnostics."
+        fi
+        if [[ -f "records/$SIGN_PE_SUMMARY_A" && -f "records/$SIGN_PE_SUMMARY_B" ]]; then
+          echo "=== pqvcs-sign.exe (PE summary) ==="
+          python3 scripts/diff-pe-summary.py "records/$SIGN_PE_SUMMARY_A" "records/$SIGN_PE_SUMMARY_B"
+        elif [[ -f "records/$SIGN_SUMMARY_A" && -f "records/$SIGN_SUMMARY_B" ]]; then
+          echo "=== pqvcs-sign (ELF/Mach-O summary diff) ==="
+          diff -u "records/$SIGN_SUMMARY_A" "records/$SIGN_SUMMARY_B" || true
+        else
+          echo "No pqvcs-sign binary summary files found for mismatch diagnostics."
+        fi

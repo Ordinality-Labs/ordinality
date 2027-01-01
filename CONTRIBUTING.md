@@ -183,10 +183,9 @@ MCP stdio server workspace, see [`sidecars/ord-mcp/README.md`](sidecars/ord-mcp/
 and `editors/vscode` (VS Code extension) require a locally built
 `target/debug/ord` binary for their integration tests. In CI, `sidecars/ord-tui`
 is validated by `linux_ord_tui`, `windows_ord_tui`, and `macos_ord_tui`;
-`sidecars/ord-mcp` is validated by `linux_ord_mcp` (tracked Git hooks in
-`.githooks/` do not run `sidecars/ord-mcp` checks automatically); and
-`editors/vscode` is validated by `linux_vscode_extension`,
-`windows_vscode_extension`, and `macos_vscode_extension`:
+`sidecars/ord-mcp` is validated by `linux_ord_mcp`; and `editors/vscode` is
+validated by `linux_vscode_extension`, `windows_vscode_extension`, and
+`macos_vscode_extension`:
 
 ```console
 # Build the local ord binary once (shared by ord-tui, ord-mcp, and editors/vscode tests)
@@ -198,9 +197,8 @@ cargo check --locked --manifest-path sidecars/ord-tui/Cargo.toml
 cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
 cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml
 
-# ord-mcp standalone workspace (use `cargo test` as fallback when `cargo-nextest` is absent)
+# ord-mcp standalone workspace (falls back to `cargo test --locked --manifest-path sidecars/ord-mcp/Cargo.toml` when cargo-nextest is absent)
 cargo fmt --manifest-path sidecars/ord-mcp/Cargo.toml -- --check
-cargo check --locked --manifest-path sidecars/ord-mcp/Cargo.toml
 cargo clippy --locked --manifest-path sidecars/ord-mcp/Cargo.toml --all-targets -- -D warnings
 cargo nextest run --locked --manifest-path sidecars/ord-mcp/Cargo.toml
 
@@ -214,8 +212,8 @@ python3 -m zipfile -t editors/vscode/ordinality-vscode-*.vsix
 Enable the repository's tracked Git hooks once per clone (`core.hooksPath=.githooks`)
 to run `scripts/privacy-guard.py`, formatting, Clippy, policy checks, and scoped
 standalone package checks (`sidecars/sentry-telemetry`, `sidecars/ord-tui`,
-`editors/vscode`, and `infra/pulumi`) automatically on commit and push (set
-`ORD_FULL_PREPUSH=1` to run the full validation suite locally on push):
+`sidecars/ord-mcp`, `editors/vscode`, and `infra/pulumi`) automatically on commit
+and push (set `ORD_FULL_PREPUSH=1` to run the full validation suite locally on push):
 
 ```console
 scripts/install-hooks.sh        # Linux/POSIX

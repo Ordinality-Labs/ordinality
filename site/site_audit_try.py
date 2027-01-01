@@ -485,6 +485,151 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
                 "site/build.mjs: must read try-fixtures.generated.json to populate try.html placeholders"
             )
 
+    errors.extend(audit_try_simulator_engine(site_dir, repo_root))
+
+    return errors
+
+
+_SIMULATOR_PROBE_JS = r"""
+const fs = require('node:fs');
+const vm = require('node:vm');
+const [enginePath, fixturesPath] = process.argv.slice(1);
+const code = fs.readFileSync(enginePath, 'utf8');
+const fixtures = JSON.parse(fs.readFileSync(fixturesPath, 'utf8'));
+const ctx = vm.createContext({});
+vm.runInContext(code, ctx, { filename: enginePath });
+const engine = ctx.createTrySimulatorEngine(fixtures);
+const out = {};
+out.diff_dirty = engine.executeCommand('ord diff --json').json;
+out.log_ops = engine.executeCommand('ord log --ops --json').json;
+out.log_revisions = engine.executeCommand('ord log --json').json;
+out.restore_dry_run = engine.executeCommand('ord restore --dry-run --json').json;
+out.restore_apply = engine.executeCommand('ord restore --json').json;
+out.diff_clean = engine.executeCommand('ord diff --json').json;
+out.err_undo_missing = engine.executeCommand('ord undo --run deadbeef --json').json;
+out.err_proof_missing = engine.executeCommand('ord proof verify missing.ocp --json').json;
+out.err_proof_usage = engine.executeCommand('ord proof bogus --json').json;
+out.err_parse_usage = engine.executeCommand('git status').json;
+out.err_unsupported = engine.executeCommand('ord bisect --json').json;
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+def audit_try_simulator_engine(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]:
+    """Execute site/site-try-engine.js dynamically and verify Rust CLI JSON schema parity."""
+    del repo_root
+    engine_path = site_dir / "site-try-engine.js"
+    fixtures_path = site_dir / "try-fixtures.generated.json"
+    if not engine_path.is_file():
+        return ["missing site/site-try-engine.js"]
+    if not fixtures_path.is_file():
+        return ["missing site/try-fixtures.generated.json"]
+
+    proc = subprocess.run(
+        ["node", "-e", _SIMULATOR_PROBE_JS, str(engine_path), str(fixtures_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        return [f"site/site-try-engine.js: dynamic simulator probe failed (exit {proc.returncode}): {detail}"]
+
+    try:
+        results = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        return [f"site/site-try-engine.js: invalid probe JSON output ({exc})"]
+    if not isinstance(results, dict):
+        return ["site/site-try-engine.js: probe output must be a JSON object"]
+
+    errors: list[str] = []
+    for name, payload in results.items():
+        errors.extend(_validate_cli_v1_envelope(payload, f"site/site-try-engine.js[{name}]"))
+
+    for diff_key in ("diff_dirty", "diff_clean"):
+        payload = results.get(diff_key)
+        label = f"site/site-try-engine.js[{diff_key}]"
+        if not isinstance(payload, dict) or payload.get("ok") is not True or not isinstance(payload.get("data"), dict):
+            errors.append(f"{label}: expected ok:true diff object payload")
+            continue
+        data = payload["data"]
+        if "revision" in data:
+            errors.append(f"{label}: forbidden drifted key 'revision' in diff payload")
+        for req_str in ("from", "to", "to_tree"):
+            if not isinstance(data.get(req_str), str) or not data[req_str]:
+                errors.append(f"{label}: diff payload missing non-empty string {req_str!r}")
+        files = data.get("files")
+        if not isinstance(files, list):
+            errors.append(f"{label}: diff payload 'files' must be a list")
+        else:
+            for idx, entry in enumerate(files):
+                if not isinstance(entry, dict):
+                    errors.append(f"{label}: files[{idx}] must be an object")
+                    continue
+                for fkey in ("path", "change", "before_kind", "after_kind", "binary", "insertions", "deletions"):
+                    if fkey not in entry:
+                        errors.append(f"{label}: files[{idx}] missing canonical key {fkey!r}")
+        summary = data.get("summary")
+        if not isinstance(summary, dict) or any(not isinstance(summary.get(k), int) for k in ("files", "insertions", "deletions")):
+            errors.append(f"{label}: diff payload 'summary' must include integer files, insertions, deletions")
+
+    log_ops = results.get("log_ops")
+    label = "site/site-try-engine.js[log_ops]"
+    if not isinstance(log_ops, dict) or log_ops.get("ok") is not True or not isinstance(log_ops.get("data"), dict):
+        errors.append(f"{label}: expected ok:true log --ops payload")
+    else:
+        data = log_ops["data"]
+        if data.get("schema") != "pqvcs/log/v1":
+            errors.append(f"{label}: expected schema='pqvcs/log/v1', got {data.get('schema')!r}")
+        if data.get("mode") != "operations":
+            errors.append(f"{label}: expected mode='operations', got {data.get('mode')!r}")
+        if "revisions" in data:
+            errors.append(f"{label}: log --ops must not emit 'revisions'")
+        ops = data.get("operations")
+        if not isinstance(ops, list) or not ops:
+            errors.append(f"{label}: log --ops must emit a non-empty 'operations' array")
+        else:
+            for req_key in ("op_id", "position", "time", "timestamp", "op_type", "signer", "signer_key_id", "output_view", "created", "undone"):
+                if req_key not in ops[0]:
+                    errors.append(f"{label}: operations[0] missing canonical key {req_key!r}")
+
+    for restore_key, expect_dry in (("restore_dry_run", True), ("restore_apply", False)):
+        payload = results.get(restore_key)
+        label = f"site/site-try-engine.js[{restore_key}]"
+        if not isinstance(payload, dict) or payload.get("ok") is not True or not isinstance(payload.get("data"), dict):
+            errors.append(f"{label}: expected ok:true restore payload")
+            continue
+        data = payload["data"]
+        if data.get("schema") != "pqvcs/restore/v1":
+            errors.append(f"{label}: expected schema='pqvcs/restore/v1', got {data.get('schema')!r}")
+        if data.get("dry_run") is not expect_dry:
+            errors.append(f"{label}: expected dry_run={expect_dry!r}, got {data.get('dry_run')!r}")
+        if "restored_paths" in data:
+            errors.append(f"{label}: forbidden drifted key 'restored_paths' in restore payload")
+        if not isinstance(data.get("from"), str) or not data["from"]:
+            errors.append(f"{label}: restore payload missing string 'from'")
+        if not isinstance(data.get("paths"), list):
+            errors.append(f"{label}: restore payload missing list 'paths'")
+        if expect_dry:
+            if not isinstance(data.get("working_copy_changes"), list):
+                errors.append(f"{label}: dry-run restore missing 'working_copy_changes' list")
+            wc_sum = data.get("working_copy_summary")
+            if not isinstance(wc_sum, dict) or any(not isinstance(wc_sum.get(k), int) for k in ("total", "revert", "remove", "restore")):
+                errors.append(f"{label}: dry-run restore missing integer 'working_copy_summary' counts")
+        else:
+            for req_str in ("op_id", "working_copy"):
+                if not isinstance(data.get(req_str), str) or not data[req_str]:
+                    errors.append(f"{label}: restore payload missing string {req_str!r}")
+            co = data.get("checkout")
+            if not isinstance(co, dict) or any(not isinstance(co.get(k), int) for k in ("written", "removed", "rescued", "unmaterialized", "pending")):
+                errors.append(f"{label}: restore payload missing integer 'checkout' counts")
+
+    for err_key in ("err_undo_missing", "err_proof_missing", "err_proof_usage", "err_parse_usage", "err_unsupported"):
+        payload = results.get(err_key)
+        label = f"site/site-try-engine.js[{err_key}]"
+        if not isinstance(payload, dict) or payload.get("ok") is not False:
+            errors.append(f"{label}: expected ok:false error envelope")
+
     return errors
 
 

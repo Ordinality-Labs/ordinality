@@ -15,7 +15,7 @@
       <button type="button" class="pill-control filter-btn" data-status-cat="signing" aria-pressed="false">Signing</button>
       <button type="button" class="pill-control filter-btn" data-status-cat="companion" aria-pressed="false">Companion tools</button>
     </div>
-    <span class="status-filter-count" id="status-capability-count" role="status" aria-live="polite">Showing 9 of 9 local capabilities</span>
+    <span class="status-filter-count" id="status-capability-count" role="status" aria-live="polite">Showing 10 of 10 local capabilities</span>
   </div>
   <table>
     <caption>
@@ -223,6 +223,32 @@
                 <button type="button" class="copy pill-control fixture-action" data-copy-target="probe-cmd-vscode" hidden aria-label="Copy VS Code SCM status command">Copy</button>
                 <span class="fixture-status" data-probe-status></span>
                 <div class="fixture-format-group" role="group" aria-label="Output format for VS Code extension probe">
+                  <button type="button" class="pill-control fixture-format" data-format="text" aria-pressed="false">Text</button>
+                  <button type="button" class="pill-control fixture-format" data-format="json" aria-pressed="true">JSON</button>
+                </div>
+              </div>
+            </div>
+            <pre class="fixture-pre" data-probe-text hidden></pre>
+            <pre class="fixture-pre" data-probe-json></pre>
+            <p class="probe-live" role="status" aria-live="polite"></p>
+          </div>
+        </td>
+      </tr>
+      <tr data-status-category="companion">
+        <th scope="row">Neovim plugin (<code>editors/neovim</code> / <code>ordinality.nvim</code>)</th>
+        <td>
+          <div>Use the dependency-light Neovim 0.10+ Lua plugin backed by <code>ord --json</code> (<a href="{{repo}}/blob/main/editors/neovim/README.md"><code>editors/neovim</code> &#8599;</a>)</div>
+          <div class="capability-actions">
+            <button type="button" class="pill-control capability-probe" data-probe-cmd="editors-neovim" data-probe-cli="ord status --no-snapshot --json" data-default-format="json" aria-expanded="false" aria-controls="probe-panel-neovim">Try probe</button>
+            <a class="inline capability-wb-link" href="/workbench/#working-copy">Open Working Copy <span aria-hidden="true">&#8599;</span></a>
+          </div>
+          <div class="probe-readout" id="probe-panel-neovim" hidden>
+            <div class="probe-head">
+              <code class="probe-cmd" id="probe-cmd-neovim">ord status --no-snapshot --json</code>
+              <div class="probe-head-right">
+                <button type="button" class="copy pill-control fixture-action" data-copy-target="probe-cmd-neovim" hidden aria-label="Copy Neovim plugin status command">Copy</button>
+                <span class="fixture-status" data-probe-status></span>
+                <div class="fixture-format-group" role="group" aria-label="Output format for Neovim plugin probe">
                   <button type="button" class="pill-control fixture-format" data-format="text" aria-pressed="false">Text</button>
                   <button type="button" class="pill-control fixture-format" data-format="json" aria-pressed="true">JSON</button>
                 </div>

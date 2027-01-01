@@ -674,6 +674,7 @@ class CiScopeWorkflowContractsTest(
             "scripts/prune-target-cache.py",
             "scripts/prune_target_cache.py",
             "scripts/prune_target_cache_units.py",
+            "scripts/check_sh/ci_modes.sh", "scripts/check_ps1/sharding.ps1",
             "scripts/cargo-env.sh",
             "scripts/cargo-tee-active-units.sh",
             "scripts/cargo-tee-active-units.cmd",
@@ -682,12 +683,11 @@ class CiScopeWorkflowContractsTest(
             "scripts/aws-lc-prefix.py",
             "scripts/aws_lc_prefix.py",
             "scripts/generate-firewall-graph.py", "scripts/generate_firewall_graph.py",
-            "scripts/partition-nextest-archive.py", "scripts/partition_nextest_archive.py",
+            "scripts/partition-nextest-archive.py", "scripts/partition_nextest_archive.py", "scripts/partition_nextest_archive_io.py",
             "actions/batch-upload-artifacts/*", "actions/cargo-registry-cache/*",
             "actions/export-gha-cache-env/*",
             "actions/restore-aws-lc-prefix/*",
-            "actions/setup-ci-tools/*",
-            "actions/setup-rust-toolchain/*",
+            "actions/setup-ci-tools/*", "actions/setup-rust-toolchain/*",
         )
         self.assertEqual(graph.NON_SECONDARY_CI_CONFIG_PATTERNS, expected_ci_config_paths)
         for ci_cfg_path in expected_ci_config_paths:
@@ -785,7 +785,7 @@ class CiScopeWorkflowContractsTest(
             "docs/m4/operations-guide.md",
             "rust-toolchain.toml",
             "scripts/generate-firewall-graph.py", "scripts/generate_firewall_graph.py",
-            "scripts/partition-nextest-archive.py", "scripts/partition_nextest_archive.py",
+            "scripts/partition-nextest-archive.py", "scripts/partition_nextest_archive.py", "scripts/partition_nextest_archive_io.py",
         }
         actual_all_os_fallthrough: set[str] = set()
         for path, scoped in tracked_scopes.items():

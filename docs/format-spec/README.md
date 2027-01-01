@@ -32,6 +32,7 @@ labels not shipped in this repository.
 | [05-logs.md](05-logs.md) | Server envelopes, stored entries, the log file, Merkle trees and proofs, checkpoints, log-key certificates |
 | [06-verifier.md](06-verifier.md) | Every check a verifier makes, in order: signatures, repository logs, identity logs, local operation chains, checkpoints, chunks |
 | [bundle.md](bundle.md) | Offline `.ordb` bundle wire formats (`ordinality-bundle/v1` and `ordinality-bundle/v2`), outer framing, payload fields, ref/object validation, and verification rules |
+| [resolution-cache-bundle.md](resolution-cache-bundle.md) | `pqvcs/resolution-cache-bundle/v1` wire layout, canonical SHA-384 `digest` vs. raw `file_sha384`, parser bounds, fail-closed import rules, and golden vectors |
 
 ## Conventions
 

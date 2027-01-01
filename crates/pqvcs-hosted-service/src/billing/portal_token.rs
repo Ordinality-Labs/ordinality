@@ -100,6 +100,24 @@ impl<'de> Deserialize<'de> for PortalTokenClaims {
     }
 }
 
+/// Computes a domain-separated keyed HMAC-SHA256 digest for a portal challenge code.
+pub(super) fn compute_challenge_mac(
+    secret: &str,
+    tenant_id_hex: &str,
+    email: &str,
+    normalized_code: &str,
+) -> Vec<u8> {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
+    let mut ctx = hmac::Context::with_key(&key);
+    ctx.update(b"pqvcs/portal-challenge/v1|");
+    ctx.update(tenant_id_hex.as_bytes());
+    ctx.update(b"|");
+    ctx.update(email.as_bytes());
+    ctx.update(b"|");
+    ctx.update(normalized_code.as_bytes());
+    ctx.sign().as_ref().to_vec()
+}
+
 /// Signs a stateless HMAC-SHA256 portal bearer token bound to `(email, tenant, exp_secs)`.
 pub(super) fn sign_portal_token(
     secret: &str,
