@@ -121,6 +121,10 @@ pub const INSPECT_TOOLS: &[&str] = &[
     "ord_stash_show",
     "ord_bisect_status",
     "ord_workspace_list",
+    "ord_evolog",
+    "ord_op_log",
+    "ord_op_show",
+    "ord_op_diff",
 ];
 
 /// Working-copy, history, branch, conflict, bisect, workspace, and remote mutation tools.
@@ -134,6 +138,12 @@ pub const MUTATE_TOOLS: &[&str] = &[
     "ord_squash",
     "ord_absorb",
     "ord_merge",
+    "ord_split",
+    "ord_fix",
+    "ord_cherry_pick",
+    "ord_abandon",
+    "ord_revert",
+    "ord_op_restore",
     "ord_stash",
     "ord_restore",
     "ord_resolve_apply",
