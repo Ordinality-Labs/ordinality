@@ -69,6 +69,7 @@ pub fn isolate_git(command: &mut Command, ord: &OrdHarness) {
     }
 }
 
+mod colocated_fixtures;
 mod config_cache;
 mod disk_cache;
 mod probe;
@@ -84,6 +85,9 @@ pub use crate::git_in_process::{
     try_save_with_git_shim_in_process, try_status_with_git_shim_in_process, undo_in_process,
     undo_run_in_process,
 };
+#[cfg(not(windows))]
+pub use colocated_fixtures::{colocated_hooks_saved, colocated_hooks_unborn};
+pub use colocated_fixtures::{colocated_with_backend, copy_cached_ssh_signing_fixture};
 pub use config_cache::{
     rebase_config_cache, rebase_config_cache_paths, rebase_config_cache_paths_with,
 };
@@ -96,7 +100,7 @@ pub use remote::{
     bare_remote_with_seed, cloned_bare_remote_with_seed, colocated_with_bare_origin,
     colocated_with_bare_remote, colocated_with_remote,
     colocated_with_three_branch_stack_bare_origin, colocated_with_two_branch_stack_bare_origin,
-    colocated_with_two_branch_stack_bare_remote, copy_cached_ssh_signing_fixture, git_in_dir,
+    colocated_with_two_branch_stack_bare_remote, diverged_cloned_bare_remote_with_seed, git_in_dir,
     promisor_sparse_remote, rewrite_origin_url,
 };
 pub use template_cache::SharedTemplateCache;
@@ -229,8 +233,8 @@ pub fn init_git(ord: &OrdHarness, autocrlf: &str) {
 
 mod repo_template;
 
-pub use self::repo_template::RepoTemplate;
 pub(crate) use self::repo_template::TemplateBacking;
+pub use self::repo_template::{airgapped_bundle_pair, RepoTemplate};
 
 /// Initializes a colocated `.ord` repository inside `ord.work()` in-process,
 /// producing the same on-disk `.ord` and `.git` layout as `init_git(ord, "false")`

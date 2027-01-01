@@ -453,7 +453,6 @@ fn effective_config_and_cache_round_trip_branch_tracking_and_fetch_refspecs() {
         cfg.remote_fetches.get(b"Upstream".as_slice()),
         Some(&vec![b"+refs/heads/*:refs/remotes/Upstream/*".to_vec()])
     );
-
     let cache = Cache {
         version: (2, 44, 0),
         binary: FileKey {
@@ -462,6 +461,7 @@ fn effective_config_and_cache_round_trip_branch_tracking_and_fetch_refspecs() {
             mtime_ns: 2,
         },
         git_dir: PathBuf::from("/tmp/example/.git"),
+        head_state: None,
         files: Vec::new(),
         candidates: Vec::new(),
         home: None,
@@ -475,7 +475,7 @@ fn effective_config_and_cache_round_trip_branch_tracking_and_fetch_refspecs() {
         config: cfg.clone(),
     };
     let rendered = render_cache(&cache);
-    assert!(rendered.starts_with("format = 10\n"));
+    assert!(rendered.starts_with("format = 11\n"));
     let round_tripped = parse_cache(rendered.as_bytes()).expect("parse rendered cache");
     assert_eq!(round_tripped.config.branch_remotes, cfg.branch_remotes);
     assert_eq!(round_tripped.config.branch_merges, cfg.branch_merges);

@@ -287,45 +287,19 @@ impl App {
         self.resync_diff_scroll_after_wrap_toggle();
     }
 
-    fn active_block_offsets(&self) -> Vec<u16> {
-        match self.active_tab {
-            Tab::Diff => self.diff_hunk_row_offsets(),
-            Tab::Conflicts => self
-                .conflict_preview
-                .as_ref()
-                .map(crate::ui_conflicts::conflict_block_offsets)
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        }
-    }
-
     pub(crate) fn jump_next_block(&mut self) {
-        if self.active_tab == Tab::Diff {
-            self.focus_next_diff_hunk();
-            return;
-        }
-        let targets = self.active_block_offsets();
-        let Some(&last) = targets.last() else {
-            return;
-        };
-        if self.active_tab == Tab::Conflicts {
-            let cur = self.conflict_scroll;
-            self.conflict_scroll = targets.iter().copied().find(|&t| t > cur).unwrap_or(last);
+        match self.active_tab {
+            Tab::Diff => self.focus_next_diff_hunk(),
+            Tab::Conflicts => self.jump_next_conflict_hunk(),
+            _ => {}
         }
     }
 
     pub(crate) fn jump_prev_block(&mut self) {
-        if self.active_tab == Tab::Diff {
-            self.focus_prev_diff_hunk();
-            return;
-        }
-        let targets = self.active_block_offsets();
-        let Some(&first) = targets.first() else {
-            return;
-        };
-        if self.active_tab == Tab::Conflicts {
-            let cur = self.conflict_scroll;
-            self.conflict_scroll = targets.iter().copied().rfind(|&t| t < cur).unwrap_or(first);
+        match self.active_tab {
+            Tab::Diff => self.focus_prev_diff_hunk(),
+            Tab::Conflicts => self.jump_prev_conflict_hunk(),
+            _ => {}
         }
     }
 

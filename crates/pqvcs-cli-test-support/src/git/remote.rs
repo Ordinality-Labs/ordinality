@@ -9,7 +9,7 @@ use crate::git::disk_cache::cached_repo_template;
 use crate::git::{
     append_git_config, append_git_config_at, disable_git_maintenance_at, git_executable, git_ok,
     init_colocated_in_process, init_git_on_branch, isolate_git, ok_ord_in_process,
-    ok_ord_in_process_in, rebase_config_cache, RepoTemplate,
+    ok_ord_in_process_in, rebase_config_cache, rebase_config_cache_paths, RepoTemplate,
 };
 use crate::OrdHarness;
 
@@ -21,8 +21,8 @@ static COLOCATED_WITH_BARE_REMOTE: OnceLock<RepoTemplate> = OnceLock::new();
 static COLOCATED_WITH_TWO_BRANCH_STACK_BARE_REMOTE: OnceLock<RepoTemplate> = OnceLock::new();
 static BARE_REMOTE_WITH_SEED: OnceLock<RepoTemplate> = OnceLock::new();
 static CLONED_BARE_REMOTE_WITH_SEED: OnceLock<RepoTemplate> = OnceLock::new();
+static DIVERGED_CLONED_BARE_REMOTE_WITH_SEED: OnceLock<RepoTemplate> = OnceLock::new();
 static PROMISOR_SPARSE_REMOTE: OnceLock<RepoTemplate> = OnceLock::new();
-static SSH_SIGNING_FIXTURE: OnceLock<RepoTemplate> = OnceLock::new();
 
 /// Runs Git in `dir` with `ord`'s isolated environment and asserts success.
 pub fn git_in_dir(dir: &Path, ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
@@ -575,64 +575,64 @@ pub fn promisor_sparse_remote(name: &str) -> (OrdHarness, PathBuf, PathBuf) {
     (ord, bare, seed)
 }
 
-/// Copies a cross-process disk-cached Ed25519 SSH signing keypair
-/// (`id_ed25519`, `id_ed25519.pub`) and `allowed_signers` file for the default
-/// test signing principal into `dest_dir`, returning
-/// `(ssh_key, allowed_signers)`.
-///
-/// Copying into a per-test directory keeps every test isolated while allowing
-/// `ord git setup-signing` to reuse the existing keypair and skip Ed25519 key
-/// generation while still exercising Git signing config writes.
-pub fn copy_cached_ssh_signing_fixture(dest_dir: &Path) -> (PathBuf, PathBuf) {
-    let template = SSH_SIGNING_FIXTURE.get_or_init(|| {
-        cached_repo_template("shared-ssh-signing-fixture", |ord| {
-            init_colocated_in_process(ord);
-            let fixture_dir = ord.sign_key_dir().join("ssh-fixture");
-            let ssh_key = fixture_dir.join("id_ed25519");
-            let allowed = fixture_dir.join("allowed_signers");
-            ok_ord_in_process(
+/// Instantiates a fresh pre-cloned colocated repository (`ord.work()`) paired
+/// with a bare remote (`origin.git`) and a seeded clone (`seed`) that have
+/// already diverged (`seed` pushed `remote2.txt = "remote 2\n"` to `origin/main`
+/// while `ord.work()` saved `local.txt = "local work\n"` locally), copied from
+/// a run-scoped cached [`RepoTemplate`].
+pub fn diverged_cloned_bare_remote_with_seed(name: &str) -> (OrdHarness, PathBuf, PathBuf) {
+    let template = DIVERGED_CLONED_BARE_REMOTE_WITH_SEED.get_or_init(|| {
+        RepoTemplate::cached("shared-diverged-cloned-bare-remote-seed", |ord| {
+            let bare = ord.dir().join("origin.git");
+            let seed = ord.dir().join("seed");
+            init_bare_remote_at(&bare, ord);
+
+            fs::create_dir_all(&seed).unwrap();
+            git_in_dir(
+                &seed,
                 ord,
-                &[
-                    "git",
-                    "setup-signing",
-                    "--format",
-                    "ssh",
-                    "--ssh-key",
-                    ssh_key.to_str().unwrap(),
-                    "--allowed-signers",
-                    allowed.to_str().unwrap(),
-                    "--program",
-                    "ssh-keygen",
-                    "--principal",
-                    "alice@example.test",
-                ],
+                &["init", "--quiet", "--template=", "-b", "main"],
             );
+            disable_git_maintenance_at(&seed);
+            append_git_config_at(
+                &seed,
+                "\n[core]\n\tautocrlf = false\n[user]\n\tname = Remote Author\n\temail = remote@example.com\n",
+            );
+            fs::write(seed.join("readme.txt"), b"hello remote\n").unwrap();
+            git_in_dir(&seed, ord, &["add", "readme.txt"]);
+            git_in_dir(&seed, ord, &["commit", "-q", "-m", "initial remote commit"]);
+            git_in_dir(
+                &seed,
+                ord,
+                &["remote", "add", "origin", bare.to_str().unwrap()],
+            );
+            git_in_dir(&seed, ord, &["push", "-q", "-u", "origin", "main"]);
+
+            let work = ord.work();
+            fs::remove_dir(&work).unwrap();
+            ok_ord_in_process_in(
+                ord,
+                ord.dir(),
+                &["clone", bare.to_str().unwrap(), work.to_str().unwrap()],
+            );
+            disable_git_maintenance_at(&work);
+
+            fs::write(seed.join("remote2.txt"), b"remote 2\n").unwrap();
+            git_in_dir(&seed, ord, &["add", "remote2.txt"]);
+            git_in_dir(&seed, ord, &["commit", "-q", "-m", "remote commit 2"]);
+            git_in_dir(&seed, ord, &["push", "-q", "origin", "main"]);
+
+            fs::write(work.join("local.txt"), b"local work\n").unwrap();
+            ok_ord_in_process(ord, &["save", "-m", "local commit"]);
         })
     });
-    let src_dir = template.sign_key_dir().join("ssh-fixture");
-    fs::create_dir_all(dest_dir).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(dest_dir, fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    for (file, mode) in [
-        ("id_ed25519", 0o600u32),
-        ("id_ed25519.pub", 0o644u32),
-        ("allowed_signers", 0o644u32),
-    ] {
-        let dst = dest_dir.join(file);
-        fs::copy(src_dir.join(file), &dst).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&dst, fs::Permissions::from_mode(mode)).unwrap();
-        }
-        #[cfg(not(unix))]
-        let _ = mode;
-    }
-    (
-        dest_dir.join("id_ed25519"),
-        dest_dir.join("allowed_signers"),
-    )
+    let ord = template.instantiate_raw(name);
+    let bare = ord.dir().join("origin.git");
+    let seed = ord.dir().join("seed");
+    template.copy_dir(&template.dir().join("origin.git"), &bare);
+    template.copy_dir(&template.dir().join("seed"), &seed);
+    rewrite_origin_url(&ord.work(), &bare);
+    rewrite_origin_url(&seed, &bare);
+    rebase_config_cache_paths(&template.work(), &ord.work(), template.dir(), ord.dir());
+    (ord, bare, seed)
 }
