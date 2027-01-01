@@ -6,7 +6,8 @@ use pqvcs_cli::repo::{LockMode, Repo};
 use crate::cli_git_colocate::git_ok;
 use crate::git_commands::{run_ord, setup_colocated_with_bare_remote};
 use pqvcs_cli_test_support::git::{
-    colocated_with_bare_origin, ok_ord_in_process as ok_ord, run_ord_in_process_with_env,
+    colocated_with_bare_origin, colocated_with_two_branch_stack_bare_remote, git_ref_exists_in,
+    git_ref_oid, git_ref_oid_in, ok_ord_in_process as ok_ord, run_ord_in_process_with_env,
 };
 use pqvcs_cli_test_support::{snapshot_tree, OrdHarness};
 
@@ -184,8 +185,8 @@ fn git_push_stack_from_lowest_branch_pushes_rebased_descendants_in_topological_o
     );
 
     for branch in ["feat-1", "feat-2", "feat-3"] {
-        let local_oid = git_in(&ord.work(), &["rev-parse", &format!("refs/heads/{branch}")]);
-        let bare_oid = git_in(&bare, &["rev-parse", &format!("refs/heads/{branch}")]);
+        let local_oid = git_ref_oid(&ord, &format!("refs/heads/{branch}"));
+        let bare_oid = git_ref_oid_in(&bare, &ord, &format!("refs/heads/{branch}"));
         assert_eq!(local_oid, bare_oid, "bare {branch} must match local");
         let log_remote = ok_ord(&ord, &["log", "-r", &format!("origin/{branch}")]);
         let log_stderr = String::from_utf8_lossy(&log_remote.stderr);
@@ -195,12 +196,11 @@ fn git_push_stack_from_lowest_branch_pushes_rebased_descendants_in_topological_o
         );
     }
     // Unrelated branch was not pushed.
-    let unrelated_bare = std::process::Command::new("git")
-        .args(["rev-parse", "--verify", "refs/heads/unrelated-branch"])
-        .current_dir(&bare)
-        .output()
-        .unwrap();
-    assert!(!unrelated_bare.status.success());
+    assert!(!git_ref_exists_in(
+        &bare,
+        &ord,
+        "refs/heads/unrelated-branch"
+    ));
 }
 
 #[test]
@@ -220,8 +220,8 @@ fn git_push_tags_and_delete_succeed_and_validate_leading_hyphens() {
         tags_stdout.contains("Pushed tags to origin"),
         "{tags_stdout}"
     );
-    let bare_tag = git_in(&bare, &["rev-parse", "refs/tags/v1.0.0"]);
-    let local_tag = git_in(&ord.work(), &["rev-parse", "refs/tags/v1.0.0"]);
+    let bare_tag = git_ref_oid_in(&bare, &ord, "refs/tags/v1.0.0");
+    let local_tag = git_ref_oid(&ord, "refs/tags/v1.0.0");
     assert_eq!(bare_tag, local_tag);
 
     // Push a temporary branch, then delete it on remote with `ord git push --delete`.
@@ -229,7 +229,7 @@ fn git_push_tags_and_delete_succeed_and_validate_leading_hyphens() {
     fs::write(ord.work().join("tmp.txt"), b"temp\n").unwrap();
     ok_ord(&ord, &["save", "-m", "temp commit"]);
     ok_ord(&ord, &["git", "push", "-u", "origin", "temp-remote"]);
-    assert!(!git_in(&bare, &["rev-parse", "refs/heads/temp-remote"]).is_empty());
+    assert!(!git_ref_oid_in(&bare, &ord, "refs/heads/temp-remote").is_empty());
 
     let del_dry = ok_ord(
         &ord,
@@ -246,13 +246,8 @@ fn git_push_tags_and_delete_succeed_and_validate_leading_hyphens() {
         del_stdout.contains("Deleted temp-remote on origin"),
         "{del_stdout}"
     );
-    let bare_check = std::process::Command::new("git")
-        .args(["rev-parse", "--verify", "refs/heads/temp-remote"])
-        .current_dir(&bare)
-        .output()
-        .unwrap();
     assert!(
-        !bare_check.status.success(),
+        !git_ref_exists_in(&bare, &ord, "refs/heads/temp-remote"),
         "remote branch temp-remote should be deleted on bare remote"
     );
 
@@ -264,20 +259,7 @@ fn git_push_tags_and_delete_succeed_and_validate_leading_hyphens() {
 }
 
 fn setup_two_branch_stack(name: &str) -> (OrdHarness, PathBuf, PathBuf) {
-    let (ord, bare, peer) = setup_colocated_with_bare_remote(name);
-
-    // Build a 2-branch stack: main -> feat-1 -> feat-2.
-    ok_ord(&ord, &["switch", "-c", "feat-1"]);
-    fs::write(ord.work().join("f1.txt"), b"feat-1\n").unwrap();
-    ok_ord(&ord, &["save", "-m", "feat 1"]);
-
-    ok_ord(&ord, &["switch", "-c", "feat-2"]);
-    fs::write(ord.work().join("f2.txt"), b"feat-2\n").unwrap();
-    ok_ord(&ord, &["save", "-m", "feat 2"]);
-
-    // Switch back to lower branch feat-1.
-    ok_ord(&ord, &["switch", "feat-1"]);
-    (ord, bare, peer)
+    colocated_with_two_branch_stack_bare_remote(name)
 }
 
 #[test]
@@ -289,7 +271,7 @@ fn git_pull_stack_restacks_attached_head_with_undo_and_redo() {
     git_in(&peer, &["add", "trunk1.txt"]);
     git_in(&peer, &["commit", "-q", "-m", "trunk advance 1"]);
     git_in(&peer, &["push", "-q", "origin", "main"]);
-    let peer_main_1 = git_in(&peer, &["rev-parse", "refs/heads/main"]);
+    let peer_main_1 = git_ref_oid_in(&peer, &ord, "refs/heads/main");
 
     // Run `ord git pull --stack` while attached to feat-1.
     let pull_attached = ok_ord(&ord, &["git", "pull", "--stack"]);
@@ -298,10 +280,7 @@ fn git_pull_stack_restacks_attached_head_with_undo_and_redo() {
         pull_stdout.contains("Restacked 2 branches onto origin/main"),
         "{pull_stdout}"
     );
-    assert_eq!(
-        git_in(&ord.work(), &["rev-parse", "refs/heads/main"]),
-        peer_main_1
-    );
+    assert_eq!(git_ref_oid(&ord, "refs/heads/main"), peer_main_1);
     // Both feat-1 and feat-2 must descend from peer_main_1.
     git_in(
         &ord.work(),
@@ -344,7 +323,7 @@ fn git_pull_stack_restacks_detached_head() {
     git_in(&peer, &["add", "trunk2.txt"]);
     git_in(&peer, &["commit", "-q", "-m", "trunk advance 2"]);
     git_in(&peer, &["push", "-q", "origin", "main"]);
-    let peer_main_2 = git_in(&peer, &["rev-parse", "refs/heads/main"]);
+    let peer_main_2 = git_ref_oid_in(&peer, &ord, "refs/heads/main");
 
     let pull_detached = ok_ord(&ord, &["git", "pull", "--stack"]);
     let pull_det_stdout = String::from_utf8_lossy(&pull_detached.stdout);
@@ -352,10 +331,7 @@ fn git_pull_stack_restacks_detached_head() {
         pull_det_stdout.contains("Restacked 2 branches onto origin/main"),
         "{pull_det_stdout}"
     );
-    assert_eq!(
-        git_in(&ord.work(), &["rev-parse", "refs/heads/main"]),
-        peer_main_2
-    );
+    assert_eq!(git_ref_oid(&ord, "refs/heads/main"), peer_main_2);
     git_in(
         &ord.work(),
         &[
