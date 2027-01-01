@@ -1,11 +1,11 @@
 //! Single-attempt Git export execution (steps 3 to 6).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
-use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState};
+use pqvcs_kernel::git::{GitSyncRecord, HeadState};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
 
@@ -22,14 +22,15 @@ use super::fault;
 use super::marker::StagedExportMarker;
 use super::staged_save::{can_defer_linux_barrier, resolve_actual_state};
 use super::{
-    apply_carried_deletions, apply_refs_and_head_with_barrier, build_sync_record, copy_state,
-    copy_updates, current_view, deletion_names, filter_updates, first_sync_has_unreconciled_commit,
-    head_commit, import_interference_if_needed, load, mark_plan_with_cache, marker_exists,
-    parse_marker, perform_index_update_with_barrier, planned_interference, planned_refs,
-    print_warning, record_export_operation_with_barrier, remove_marker, remove_marker_coalesced,
-    resolve_git_and_config, same_git_state, store_in, summarize_ref_updates, sync_ref_map,
-    write_marker, ApplyRefsError, ApplyRefsOutcome, AttemptError, AttemptOutcome, BridgeContext,
-    ExportSummary, IndexUpdateOutcome, Marker, PendingStage,
+    apply_carried_deletions, apply_refs_and_head_with_barrier, build_marker_refs,
+    build_sync_record, copy_state, copy_updates, current_view, deletion_names, filter_updates,
+    first_sync_has_unreconciled_commit, head_commit, import_interference_if_needed, load,
+    mark_plan_with_cache, marker_exists, parse_marker, perform_index_update_with_barrier,
+    planned_interference, planned_refs, print_warning, record_export_operation_with_barrier,
+    remove_marker, remove_marker_coalesced, resolve_git_and_config, same_git_state, store_in,
+    summarize_ref_updates, sync_ref_map, write_marker, ApplyRefsError, ApplyRefsOutcome,
+    AttemptError, AttemptOutcome, BridgeContext, ExportSummary, IndexUpdateOutcome, Marker,
+    PendingStage,
 };
 use crate::bridge_context::{BridgeContextGitExt, DesiredHead};
 
@@ -283,26 +284,17 @@ pub(super) fn export_once(
         }
         None => (None, None),
     };
+    let (before_refs, before_raw_tags, planned_raw_tags) =
+        build_marker_refs(&report.observed, &updates, &report.peeled_targets);
     let mut marker = Marker {
         workspace: Some(repo.workspace_name().to_owned()),
         sync: planned_id,
         from,
         before_head: Some(report.observed.head.clone()),
         before_head_commit: Some(index_base_commit.clone()),
-        before_refs: Some({
-            let mut before: BTreeMap<Vec<u8>, Option<GitId>> = report
-                .observed
-                .refs
-                .iter()
-                .map(|(name, value)| (name.clone(), Some(value.clone())))
-                .collect();
-            for update in &updates {
-                before
-                    .entry(update.name.clone())
-                    .or_insert_with(|| update.old.clone());
-            }
-            before
-        }),
+        before_refs: Some(before_refs),
+        before_raw_tags,
+        planned_raw_tags,
         index: carried_index,
         rescue: carried_rescue,
         exported: None,
