@@ -337,16 +337,10 @@
             state.selectedEvologRev = match.evoRev;
             state.focusedEvologRev = rev;
             state.evologWcFilter = '';
-            var ops = (state.data.opDiffEvolog && state.data.opDiffEvolog.operations) || [];
-            var matchedOpObj = ops.find(function (o) { return o.op_id === match.opId; }) || { op_id: match.opId };
+            var matchedOpObj = ((state.data.opDiffEvolog && state.data.opDiffEvolog.operations) || []).find(function (o) { return o.op_id === match.opId; }) || { op_id: match.opId };
             appendCliLog(
               '$ ord op show ' + match.opId + ' --stat --json',
-              window.OrdCliEnvelope.buildOpShow(
-                Object.assign({}, matchedOpObj, {
-                  include_stat: true,
-                  stat: state.selectedBlameFile ? [{ status: 'modified', path: state.selectedBlameFile }] : []
-                })
-              )
+              window.OrdCliEnvelope.buildOpShow(Object.assign({}, matchedOpObj, { include_stat: true, stat: state.selectedBlameFile ? [{ status: 'modified', path: state.selectedBlameFile }] : [] }))
             );
             var msg =
               'Highlighted revision ' +
@@ -450,9 +444,7 @@
             });
             appendCliLog(
               '$ ord agent show ' + runPrefix + ' --stat --json',
-              window.OrdCliEnvelope.buildAgentShow(
-                Object.assign({}, run || { run_id: runPrefix }, { include_stat: true })
-              )
+              window.OrdCliEnvelope.buildAgentShow(Object.assign({}, run || { run_id: runPrefix }, { include_stat: true }))
             );
             announceStatus('Opened Agent Guardrails for run ' + runPrefix + '.');
             renderAgentGuardrails();

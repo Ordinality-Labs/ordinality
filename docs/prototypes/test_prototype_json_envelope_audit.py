@@ -26,6 +26,11 @@ except ModuleNotFoundError:
 PROTOTYPE_DIR = Path(__file__).resolve().parent
 
 
+def _copy_envelope_modules(tmp_dir: Path) -> None:
+    shutil.copy(PROTOTYPE_DIR / "cli-envelope.js", tmp_dir / "cli-envelope.js")
+    shutil.copy(PROTOTYPE_DIR / "cli-envelope-agent.js", tmp_dir / "cli-envelope-agent.js")
+
+
 class PrototypeJsonEnvelopeAuditTest(unittest.TestCase):
     def test_real_prototypes_pass_json_envelope_audit(self) -> None:
         report = audit_json_envelopes(PROTOTYPE_DIR)
@@ -36,7 +41,7 @@ class PrototypeJsonEnvelopeAuditTest(unittest.TestCase):
     def test_flags_invented_proof_draft_and_overlay_cap_mib(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
-            shutil.copy(PROTOTYPE_DIR / "cli-envelope.js", tmp_dir / "cli-envelope.js")
+            _copy_envelope_modules(tmp_dir)
             (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
             (tmp_dir / "HowItWorks.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
             (tmp_dir / "bad.js").write_text(
@@ -57,7 +62,7 @@ class PrototypeJsonEnvelopeAuditTest(unittest.TestCase):
     def test_flags_variable_bound_payload_and_mixed_text_json_output(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
-            shutil.copy(PROTOTYPE_DIR / "cli-envelope.js", tmp_dir / "cli-envelope.js")
+            _copy_envelope_modules(tmp_dir)
             (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
             (tmp_dir / "HowItWorks.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
             (tmp_dir / "bad_var.js").write_text(
@@ -85,7 +90,7 @@ class PrototypeJsonEnvelopeAuditTest(unittest.TestCase):
     def test_flags_missing_cli_envelope_script_tag(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
-            shutil.copy(PROTOTYPE_DIR / "cli-envelope.js", tmp_dir / "cli-envelope.js")
+            _copy_envelope_modules(tmp_dir)
             (tmp_dir / "index.html").write_text("<html></html>", encoding="utf-8")
             (tmp_dir / "HowItWorks.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
             report = audit_json_envelopes(tmp_dir)
@@ -95,7 +100,7 @@ class PrototypeJsonEnvelopeAuditTest(unittest.TestCase):
     def test_flags_inline_agent_compare_promote_and_merge_payloads(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
-            shutil.copy(PROTOTYPE_DIR / "cli-envelope.js", tmp_dir / "cli-envelope.js")
+            _copy_envelope_modules(tmp_dir)
             (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
             (tmp_dir / "HowItWorks.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
             (tmp_dir / "bad.js").write_text(
@@ -114,7 +119,7 @@ class PrototypeJsonEnvelopeAuditTest(unittest.TestCase):
     def test_flags_unwrapped_set_output_calls(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
-            shutil.copy(PROTOTYPE_DIR / "cli-envelope.js", tmp_dir / "cli-envelope.js")
+            _copy_envelope_modules(tmp_dir)
             (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
             (tmp_dir / "HowItWorks.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
             (tmp_dir / "unwrapped.js").write_text(
@@ -130,7 +135,7 @@ class PrototypeJsonEnvelopeAuditTest(unittest.TestCase):
     def test_flags_fabricated_proof_verify_contract_and_max_envelope_bytes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
-            shutil.copy(PROTOTYPE_DIR / "cli-envelope.js", tmp_dir / "cli-envelope.js")
+            _copy_envelope_modules(tmp_dir)
             (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
             (tmp_dir / "HowItWorks.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
             (tmp_dir / "drifted.js").write_text(
@@ -156,6 +161,7 @@ class PrototypeJsonEnvelopeAuditTest(unittest.TestCase):
                 "schema: 'ordinality.doctor.v1', strict: false, orphan_count: 0,",
             )
             (tmp_dir / "cli-envelope.js").write_text(drifted_env, encoding="utf-8")
+            shutil.copy(PROTOTYPE_DIR / "cli-envelope-agent.js", tmp_dir / "cli-envelope-agent.js")
             (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
             (tmp_dir / "HowItWorks.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
             report = audit_json_envelopes(tmp_dir)
@@ -169,7 +175,7 @@ class PrototypeJsonEnvelopeAuditTest(unittest.TestCase):
     def test_flags_proof_verify_fabricated_keys_wrong_kind_non_array_scope_and_pascal_codes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
-            shutil.copy(PROTOTYPE_DIR / "cli-envelope.js", tmp_dir / "cli-envelope.js")
+            _copy_envelope_modules(tmp_dir)
             (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
             (tmp_dir / "HowItWorks.html").write_text(
                 '<script src="./cli-envelope.js"></script>\n'
@@ -204,7 +210,7 @@ class PrototypeJsonEnvelopeAuditTest(unittest.TestCase):
     def test_flags_synthetic_rust_metadata_added_unsupported_arm(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
-            shutil.copy(PROTOTYPE_DIR / "cli-envelope.js", tmp_dir / "cli-envelope.js")
+            _copy_envelope_modules(tmp_dir)
             (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
             synthetic_meta = tmp_dir / "metadata.rs"
             meta_text = RUST_CLI_METADATA_RS.read_text(encoding="utf-8").replace(
@@ -221,7 +227,7 @@ class PrototypeJsonEnvelopeAuditTest(unittest.TestCase):
     def test_flags_synthetic_rust_metadata_removed_unsupported_arm(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
-            shutil.copy(PROTOTYPE_DIR / "cli-envelope.js", tmp_dir / "cli-envelope.js")
+            _copy_envelope_modules(tmp_dir)
             (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
             synthetic_meta = tmp_dir / "metadata.rs"
             meta_text = RUST_CLI_METADATA_RS.read_text(encoding="utf-8").replace(
@@ -243,6 +249,7 @@ class PrototypeJsonEnvelopeAuditTest(unittest.TestCase):
                 "completions: true,\n    'file show': true,\n    'hosted enable-sync': true,",
             )
             (tmp_dir / "cli-envelope.js").write_text(env_text, encoding="utf-8")
+            shutil.copy(PROTOTYPE_DIR / "cli-envelope-agent.js", tmp_dir / "cli-envelope-agent.js")
             (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
             report = audit_json_envelopes(tmp_dir)
             self.assertFalse(report["passed"])
@@ -351,7 +358,7 @@ console.log(JSON.stringify(results));
     def test_flags_inline_agent_and_op_payloads(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
-            shutil.copy(PROTOTYPE_DIR / "cli-envelope.js", tmp_dir / "cli-envelope.js")
+            _copy_envelope_modules(tmp_dir)
             (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
             (tmp_dir / "HowItWorks.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
             (tmp_dir / "bad_agent_op.js").write_text(
@@ -383,9 +390,10 @@ console.log(JSON.stringify(results));
     def test_flags_synthetic_agent_and_op_builder_regressions(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
-            env_text = (PROTOTYPE_DIR / "cli-envelope.js").read_text(encoding="utf-8")
+            shutil.copy(PROTOTYPE_DIR / "cli-envelope.js", tmp_dir / "cli-envelope.js")
+            agent_text = (PROTOTYPE_DIR / "cli-envelope-agent.js").read_text(encoding="utf-8")
             regressed = (
-                env_text.replace(
+                agent_text.replace(
                     "return { runs: rawRuns.map(buildRunSummaryFields) };",
                     "return { status_filter: 'all', count: rawRuns.length, runs: rawRuns.map(buildRunSummaryFields) };",
                 )
@@ -406,7 +414,7 @@ console.log(JSON.stringify(results));
                     "return { count: rawOps.length, operations: rawOps.map(buildOpMetadataFields) };",
                 )
             )
-            (tmp_dir / "cli-envelope.js").write_text(regressed, encoding="utf-8")
+            (tmp_dir / "cli-envelope-agent.js").write_text(regressed, encoding="utf-8")
             (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
             (tmp_dir / "HowItWorks.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
             report = audit_json_envelopes(tmp_dir)

@@ -35,6 +35,7 @@ try:
         PROTOTYPE_DIR,
         REPO_ROOT,
         RUST_CLI_METADATA_RS,
+        _FORBIDDEN_DRIFT_PATTERNS,
         _extract_brace_block,
         _validate_html_proof_verify_blocks,
         parse_rust_unsupported_json_commands,
@@ -44,125 +45,11 @@ except ModuleNotFoundError:
         PROTOTYPE_DIR,
         REPO_ROOT,
         RUST_CLI_METADATA_RS,
+        _FORBIDDEN_DRIFT_PATTERNS,
         _extract_brace_block,
         _validate_html_proof_verify_blocks,
         parse_rust_unsupported_json_commands,
     )
-
-_FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ...] = (
-    (
-        "invented_proof_show_draft_schema",
-        re.compile(r"ord/proof-show/v1-draft"),
-        frozenset(),
-    ),
-    (
-        "rehearse_overlay_cap_mib_unit_drift",
-        re.compile(r"\boverlay_cap_mib\b"),
-        frozenset({"cli-envelope.js"}),
-    ),
-    (
-        "unwrapped_cli_json_missing_schema",
-        re.compile(r"JSON\.stringify\(\s*\{\s*(?:ok\s*:\s*true|command\s*:)"),
-        frozenset(),
-    ),
-    (
-        "mixed_text_and_json_stringify_output",
-        re.compile(r"(?:['\"]\\n['\"]\s*\+\s*JSON\.stringify\s*\(|\\n\$\{\s*JSON\.stringify\s*\()"),
-        frozenset(),
-    ),
-    (
-        "bare_pr_or_cmd_json_output",
-        re.compile(
-            r"(?:renderOutput|(?:ctx\.)?setOutput)\s*\([^,]+,\s*\{"
-        ),
-        frozenset(),
-    ),
-    (
-        "bare_append_cli_log_json_stringify",
-        re.compile(r"appendCliLog\s*\([^,]+,\s*JSON\.stringify\("),
-        frozenset(),
-    ),
-    (
-        "key_trust_logged_as_key_list",
-        re.compile(r"ord key (?:un)?trust[^\n]{0,120}cliEnvelope\(\s*['\"]key list['\"]"),
-        frozenset(),
-    ),
-    (
-        "inline_agent_compare_payload",
-        re.compile(r"cliEnvelope\(\s*['\"]agent compare['\"]"),
-        frozenset({"cli-envelope.js"}),
-    ),
-    (
-        "inline_agent_promote_payload",
-        re.compile(r"cliEnvelope\(\s*['\"]agent promote['\"]"),
-        frozenset({"cli-envelope.js"}),
-    ),
-    (
-        "inline_merge_payload",
-        re.compile(r"cliEnvelope\(\s*['\"]merge['\"]"),
-        frozenset({"cli-envelope.js"}),
-    ),
-    (
-        "inline_agent_payload",
-        re.compile(r"cliEnvelope\(\s*['\"]agent['\"]"),
-        frozenset({"cli-envelope.js"}),
-    ),
-    (
-        "inline_agent_list_payload",
-        re.compile(r"cliEnvelope\(\s*['\"]agent list['\"]"),
-        frozenset({"cli-envelope.js"}),
-    ),
-    (
-        "inline_agent_show_payload",
-        re.compile(r"cliEnvelope\(\s*['\"]agent show['\"]"),
-        frozenset({"cli-envelope.js"}),
-    ),
-    (
-        "inline_agent_diff_payload",
-        re.compile(r"cliEnvelope\(\s*['\"]agent diff['\"]"),
-        frozenset({"cli-envelope.js"}),
-    ),
-    (
-        "inline_agent_policy_payload",
-        re.compile(r"cliEnvelope\(\s*['\"]agent policy['\"]"),
-        frozenset({"cli-envelope.js"}),
-    ),
-    (
-        "inline_agent_close_payload",
-        re.compile(r"cliEnvelope\(\s*['\"]agent close['\"]"),
-        frozenset({"cli-envelope.js"}),
-    ),
-    (
-        "inline_op_log_payload",
-        re.compile(r"cliEnvelope\(\s*['\"]op log['\"]"),
-        frozenset({"cli-envelope.js"}),
-    ),
-    (
-        "inline_op_show_payload",
-        re.compile(r"cliEnvelope\(\s*['\"]op show['\"]"),
-        frozenset({"cli-envelope.js"}),
-    ),
-    (
-        "fabricated_proof_verify_contract",
-        re.compile(r"pqvcs/proof-verify/v1"),
-        frozenset(),
-    ),
-    (
-        "fabricated_max_envelope_bytes",
-        re.compile(r"\bmax_envelope_bytes\b"),
-        frozenset(),
-    ),
-    (
-        "fabricated_proof_verify_error_kind",
-        re.compile(r"""\bkind\s*:\s*['"](?:DIGEST_MISMATCH|SCOPE_VIOLATION)['"]"""),
-        frozenset(),
-    ),
-    (
-        "pascal_case_refusal_code",
-        re.compile(r"""['"](?:(?:Pcc|Acw)[A-Z][A-Za-z0-9]+|NeedsYes)['"]"""),
-        frozenset(),
-    ),
-)
 
 _NODE_CONTRACT_SCRIPT = r"""
 const path = require('path');
@@ -760,7 +647,7 @@ def audit_json_envelopes(
                     "rule": rule_name,
                     "error": f"JSON envelope/schema drift ({rule_name}): {match.group(0)[:80]}",
                 })
-        if rel != "cli-envelope.js":
+        if rel not in {"cli-envelope.js", "cli-envelope-agent.js"}:
             for line_no, snippet in _find_unwrapped_var_json_stringify(text):
                 errors.append({
                     "file": rel,

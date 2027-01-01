@@ -43,6 +43,7 @@ export const workbenchCoreJsFiles = [
 
 export const workbenchLazyChunks = {
   'command-router': [
+    'cli-envelope-agent.js',
     'ord-cli-builders.js',
     'command-router.js'
   ],
