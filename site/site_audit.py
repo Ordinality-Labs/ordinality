@@ -127,6 +127,7 @@ from site_audit_try import (
     audit_standalone_prototypes,
     audit_try_cli_sandbox,
     audit_try_fixtures,
+    audit_try_simulator_engine,
     extract_wire_proof_refusal_codes,
 )
 
