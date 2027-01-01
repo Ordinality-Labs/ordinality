@@ -71,14 +71,12 @@ impl App {
                 value: "colocate".to_owned(),
             },
         ];
-        self.modal = Some(ActiveModal::Picker(PickerModal {
-            title: " Git Sync & Remote Operations ".to_owned(),
-            subtitle: "All Git commands run off the UI thread (Esc / Ctrl+x cancels in-flight):"
-                .to_owned(),
+        self.modal = Some(ActiveModal::Picker(PickerModal::new(
+            " Git Sync & Remote Operations ",
+            "All Git commands run off the UI thread (Esc / Ctrl+x cancels in-flight):",
             items,
-            selected: 0,
-            action: PickerAction::GitMenu,
-        }));
+            PickerAction::GitMenu,
+        )));
     }
 
     /// Opens the Stash workflow menu (`push`, `list`, `pop`, `apply`, `drop`).
@@ -105,13 +103,12 @@ impl App {
                 value: "drop".to_owned(),
             },
         ];
-        self.modal = Some(ActiveModal::Picker(PickerModal {
-            title: " Stash Workflows ".to_owned(),
-            subtitle: "Choose a stash operation (`ord stash --json`):".to_owned(),
+        self.modal = Some(ActiveModal::Picker(PickerModal::new(
+            " Stash Workflows ",
+            "Choose a stash operation (`ord stash --json`):",
             items,
-            selected: 0,
-            action: PickerAction::StashMenu,
-        }));
+            PickerAction::StashMenu,
+        )));
     }
 
     fn open_stash_picker(&mut self, op: &str) {
@@ -241,13 +238,12 @@ impl App {
                 value: "ignored".to_owned(),
             },
         ];
-        self.modal = Some(ActiveModal::Picker(PickerModal {
-            title: " Clean Working Copy ".to_owned(),
-            subtitle: "Choose which files to preview for `ord clean --dry-run`:".to_owned(),
+        self.modal = Some(ActiveModal::Picker(PickerModal::new(
+            " Clean Working Copy ",
+            "Choose which files to preview for `ord clean --dry-run`:",
             items,
-            selected: 0,
-            action: PickerAction::CleanMode,
-        }));
+            PickerAction::CleanMode,
+        )));
     }
 
     /// Dispatches `ord clean --dry-run [--ignored] --json` on the modal worker pool.
