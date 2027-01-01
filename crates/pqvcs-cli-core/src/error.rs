@@ -278,6 +278,14 @@ pub enum CliError {
         /// The revision expression or ID prefix being undone.
         revision: String,
     },
+    /// A path requested for `ord undo --op <OP> --selective` was not changed by that operation.
+    #[error("path {} was not changed by operation {op}", crate::display::escape(.path))]
+    PathNotChangedByOperation {
+        /// The repository-relative path that was requested.
+        path: Vec<u8>,
+        /// The operation prefix or ID being selectively undone.
+        op: String,
+    },
     /// `ord undo --revision` met an existing conflict entry it cannot nest.
     #[error("undo --revision refused at {path}; resolve the conflict, then run 'ord save'")]
     UndoRevisionExistingConflict {

@@ -1,0 +1,13 @@
+.git
+target
+site
+docs
+editors
+infra
+packaging
+sidecars
+artifacts
+examples
+scripts
+*.log
+*.md

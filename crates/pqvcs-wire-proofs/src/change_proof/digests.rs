@@ -1,6 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use pqvcs_wire::rec_codec::{put_b, put_n};
+
+use super::object_lookup::{EmptyObjectLookup, ObjectLookup};
 
 use super::{
     bool_field, bytes_field, domain_digest, encode_record_body, explicit_human_warrant_absence,
@@ -522,7 +524,7 @@ pub fn check_witness_intake_reconciliation(
 pub(super) fn check_protected_v2_evidence(
     envelope: &ProofEnvelope,
     evaluation_time: Option<u64>,
-    objects: Option<&BTreeMap<Vec<u8>, Vec<u8>>>,
+    objects: Option<&dyn ObjectLookup>,
     witness: Option<&crate::protected_proof::WitnessReplayContext<'_>>,
 ) -> Result<(), EvalFailure> {
     if envelope.version != ProofVersion::V2 {
@@ -567,11 +569,11 @@ pub(super) fn check_protected_v2_evidence(
         .into());
     };
     let required = descriptor.required_external_objects();
-    let empty = BTreeMap::new();
-    let objects = objects.unwrap_or(&empty);
+    let empty = EmptyObjectLookup;
+    let objects: &dyn ObjectLookup = objects.unwrap_or(&empty);
     let missing: BTreeSet<MissingDependency> = required
         .into_iter()
-        .filter(|object_id| !objects.contains_key(object_id))
+        .filter(|object_id| !objects.contains_object(object_id))
         .map(|object_id| MissingDependency::Object {
             field: "publication.evidenceDescriptor",
             object_id,
@@ -580,7 +582,7 @@ pub(super) fn check_protected_v2_evidence(
     if !missing.is_empty() {
         return Err(EvalFailure::Incomplete(missing));
     }
-    crate::protected_proof::replay_witness_evidence(
+    crate::protected_proof::replay_witness_evidence_with_lookup(
         &descriptor,
         objects,
         strict_required,
