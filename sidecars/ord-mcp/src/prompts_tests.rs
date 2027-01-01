@@ -28,9 +28,16 @@ fn extract_ord_tool_refs(text: &str) -> Vec<&str> {
     out
 }
 
+fn full_policy() -> CapabilityPolicy {
+    CapabilityPolicy {
+        toolsets: ToolsetMask::FULL,
+        ..CapabilityPolicy::default()
+    }
+}
+
 #[test]
 fn catalog_lists_three_guided_prompts() {
-    let items = catalog(CapabilityPolicy::default());
+    let items = catalog(full_policy());
     let names: Vec<&str> = items.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(
         names,
@@ -44,7 +51,7 @@ fn catalog_lists_three_guided_prompts() {
 
 #[test]
 fn get_prompt_renders_all_templates_and_validates_args() {
-    let policy = CapabilityPolicy::default();
+    let policy = full_policy();
     let conflicts = get_prompt(
         "resolve_conflicts",
         Some(&json!({ "path": "src/lib.rs" })),
@@ -94,22 +101,22 @@ fn prompts_adapt_to_capability_policy_and_never_reference_blocked_tools() {
         CapabilityPolicy {
             read_only: false,
             local_only: false,
-            ..CapabilityPolicy::default()
+            toolsets: ToolsetMask::FULL,
         },
         CapabilityPolicy {
             read_only: true,
             local_only: false,
-            ..CapabilityPolicy::default()
+            toolsets: ToolsetMask::FULL,
         },
         CapabilityPolicy {
             read_only: false,
             local_only: true,
-            ..CapabilityPolicy::default()
+            toolsets: ToolsetMask::FULL,
         },
         CapabilityPolicy {
             read_only: true,
             local_only: true,
-            ..CapabilityPolicy::default()
+            toolsets: ToolsetMask::FULL,
         },
     ];
 
@@ -162,7 +169,7 @@ fn prompts_adapt_to_capability_policy_and_never_reference_blocked_tools() {
     let ro = CapabilityPolicy {
         read_only: true,
         local_only: false,
-        ..CapabilityPolicy::default()
+        toolsets: ToolsetMask::FULL,
     };
     let ro_conflicts = get_prompt("resolve_conflicts", None, ro).unwrap();
     assert!(!ro_conflicts.messages[0]
@@ -181,7 +188,7 @@ fn prompts_adapt_to_capability_policy_and_never_reference_blocked_tools() {
     let local = CapabilityPolicy {
         read_only: false,
         local_only: true,
-        ..CapabilityPolicy::default()
+        toolsets: ToolsetMask::FULL,
     };
     let local_pr = get_prompt("check_pr_readiness", None, local).unwrap();
     let local_pr_text = &local_pr.messages[0].content.text;
@@ -195,7 +202,7 @@ fn prompts_adapt_to_capability_policy_and_never_reference_blocked_tools() {
     let both = CapabilityPolicy {
         read_only: true,
         local_only: true,
-        ..CapabilityPolicy::default()
+        toolsets: ToolsetMask::FULL,
     };
     let both_defs = catalog(both);
     assert!(both_defs
