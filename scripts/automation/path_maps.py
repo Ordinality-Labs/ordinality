@@ -374,6 +374,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "scripts/partition-nextest-archive.py": ("test_partition_nextest_archive",),
     "scripts/partition_nextest_archive.py": ("test_partition_nextest_archive",),
+    "scripts/partition_nextest_archive_io.py": ("test_partition_nextest_archive",),
     "scripts/check-file-size-ratchet.py": ("test_file_size_ratchet", "test_file_size_ratchet_git"),
     "scripts/check_file_size_ratchet.py": ("test_file_size_ratchet", "test_file_size_ratchet_git"),
     "scripts/file-size-ratchet-baseline.json": ("test_file_size_ratchet", "test_file_size_ratchet_git"),
