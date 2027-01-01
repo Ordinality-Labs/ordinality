@@ -82,8 +82,14 @@ impl KeyStore {
                         drop(new_secret);
                         #[cfg(unix)]
                         {
-                            let (dir_file, (key, pair)) = self.load_existing_with_dir(entry)?;
-                            self.confirm_durability_for_in_dir(&dir_file, entry, key.key_id())?;
+                            let (dir_file, expected_uid, (key, pair)) =
+                                self.load_existing_with_dir(entry)?;
+                            self.confirm_durability_for_in_dir(
+                                &dir_file,
+                                expected_uid,
+                                entry,
+                                key.key_id(),
+                            )?;
                             drop(key);
                             Ok(RotatedKey {
                                 new_key: pair,
