@@ -5,8 +5,6 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use clap::{Args, ValueEnum};
-use serde::Serialize;
 use serde_json::{json, Map, Value};
 
 use crate::toolsets::Toolset;
@@ -15,8 +13,7 @@ use crate::toolsets::Toolset;
 pub const MCP_CLI_SCHEMA: &str = "ordinality.mcp.v1";
 
 /// Supported MCP client targets for `ord-mcp setup <client>`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientTarget {
     ClaudeCode,
     Codex,
@@ -71,8 +68,7 @@ impl fmt::Display for ClientTarget {
 }
 
 /// Target configuration scope for `ord-mcp setup`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigScope {
     Project,
     User,
@@ -94,54 +90,40 @@ impl fmt::Display for ConfigScope {
 }
 
 /// CLI arguments for `ord-mcp setup`.
-#[derive(Debug, Clone, Args)]
+#[derive(Debug, Clone)]
 pub struct SetupArgs {
     /// MCP client to configure.
-    #[arg(value_enum)]
     pub client: ClientTarget,
     /// Configuration scope (`project` or `user`; defaults per client).
-    #[arg(long = "scope", value_enum)]
     pub scope: Option<ConfigScope>,
     /// Preview the config diff without writing to disk.
-    #[arg(long = "dry-run")]
     pub dry_run: bool,
     /// Print the generated configuration snippet to stdout without writing to disk.
-    #[arg(long = "print")]
     pub print: bool,
     /// Emit structured JSON output (`ordinality.mcp.v1`).
-    #[arg(long = "json")]
     pub json: bool,
     /// MCP server entry name in client configuration.
-    #[arg(long = "server-name", default_value = "ordinality")]
     pub server_name: String,
     /// Optional explicit `--repo` flag to embed in the client config (omit for MCP roots discovery).
-    #[arg(short = 'C', long = "repo")]
     pub repo: Option<PathBuf>,
     /// Optional `--ord-bin` path to embed in the client config.
-    #[arg(long = "ord-bin")]
     pub ord_bin: Option<PathBuf>,
     /// Optional `--lock-timeout` duration to embed in the client config.
-    #[arg(long = "lock-timeout")]
     pub lock_timeout: Option<String>,
     /// Optional `ord-mcp` command path to embed in the client config (defaults to `ord-mcp`).
-    #[arg(long = "command", default_value = "ord-mcp")]
     pub command: String,
     /// Embed `--read-only` in the client config.
-    #[arg(long = "read-only")]
     pub read_only: bool,
     /// Embed `--local-only` in the client config.
-    #[arg(long = "local-only")]
     pub local_only: bool,
     /// Embed `--toolset` profile(s) in the client config.
-    #[arg(long = "toolset", value_enum, value_delimiter = ',')]
     pub toolsets: Vec<Toolset>,
     /// Override the target configuration file path.
-    #[arg(long = "config-path")]
     pub config_path: Option<PathBuf>,
 }
 
 /// Structured result of planning or applying an `ord-mcp setup` operation.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct SetupPlan {
     pub client: ClientTarget,
     pub scope: ConfigScope,
@@ -157,12 +139,11 @@ pub struct SetupPlan {
     pub after: String,
 }
 
-#[derive(Serialize)]
-struct SetupEnvelope<'a> {
-    schema: &'static str,
-    command: &'static str,
-    ok: bool,
-    data: &'a SetupPlan,
+pub(crate) struct SetupEnvelope<'a> {
+    pub(crate) schema: &'static str,
+    pub(crate) command: &'static str,
+    pub(crate) ok: bool,
+    pub(crate) data: &'a SetupPlan,
 }
 
 /// Executes `ord-mcp setup`, returning formatted stdout output or an error message.

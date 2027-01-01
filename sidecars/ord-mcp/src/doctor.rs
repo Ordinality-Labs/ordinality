@@ -6,8 +6,11 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use clap::Args;
-use serde::Serialize;
+use clap::builder::ValueParser;
+use clap::error::ErrorKind;
+use clap::{Arg, ArgAction, ArgMatches, Args as ClapArgs, Command as ClapCommand, FromArgMatches};
+use serde::ser::SerializeStruct;
+use serde::{Serialize, Serializer};
 use serde_json::{json, Value};
 
 use crate::client::{OrdClient, ProcessHandle};
@@ -16,34 +19,112 @@ use crate::server::{CapabilityPolicy, McpServer};
 use crate::setup::MCP_CLI_SCHEMA;
 
 /// CLI arguments for `ord-mcp doctor`.
-#[derive(Debug, Clone, Args)]
+#[derive(Debug, Clone)]
 pub struct DoctorArgs {
     /// Target Ordinality repository directory (defaults to current directory).
-    #[arg(short = 'C', long = "repo", default_value = ".")]
     pub repo: PathBuf,
     /// Path to the `ord` binary (defaults to `ORD_BIN` env var or `ord` on PATH).
-    #[arg(long = "ord-bin")]
     pub ord_bin: Option<PathBuf>,
     /// Repository lock timeout passed to `ord --lock-timeout`.
-    #[arg(long = "lock-timeout", default_value = "5s")]
     pub lock_timeout: String,
     /// Emit structured JSON output (`ordinality.mcp.v1`).
-    #[arg(long = "json")]
     pub json: bool,
 }
 
+impl ClapArgs for DoctorArgs {
+    fn augment_args(cmd: ClapCommand) -> ClapCommand {
+        cmd.arg(
+            Arg::new("repo")
+                .short('C')
+                .long("repo")
+                .value_name("REPO")
+                .default_value(".")
+                .value_parser(ValueParser::path_buf())
+                .help("Target Ordinality repository directory (defaults to current directory)."),
+        )
+        .arg(
+            Arg::new("ord_bin")
+                .long("ord-bin")
+                .value_name("ORD_BIN")
+                .value_parser(ValueParser::path_buf())
+                .help("Path to the `ord` binary (defaults to `ORD_BIN` env var or `ord` on PATH)."),
+        )
+        .arg(
+            Arg::new("lock_timeout")
+                .long("lock-timeout")
+                .value_name("LOCK_TIMEOUT")
+                .default_value("5s")
+                .help("Repository lock timeout passed to `ord --lock-timeout`."),
+        )
+        .arg(
+            Arg::new("json")
+                .long("json")
+                .action(ArgAction::SetTrue)
+                .help("Emit structured JSON output (`ordinality.mcp.v1`)."),
+        )
+    }
+
+    fn augment_args_for_update(cmd: ClapCommand) -> ClapCommand {
+        Self::augment_args(cmd)
+    }
+}
+
+impl FromArgMatches for DoctorArgs {
+    fn from_arg_matches(matches: &ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut ArgMatches) -> Result<Self, clap::Error> {
+        let map_err = |err: clap::parser::MatchesError| {
+            clap::Error::raw(ErrorKind::ValueValidation, err.to_string())
+        };
+        Ok(Self {
+            repo: matches
+                .try_remove_one::<PathBuf>("repo")
+                .map_err(map_err)?
+                .unwrap_or_else(|| PathBuf::from(".")),
+            ord_bin: matches
+                .try_remove_one::<PathBuf>("ord_bin")
+                .map_err(map_err)?,
+            lock_timeout: matches
+                .try_remove_one::<String>("lock_timeout")
+                .map_err(map_err)?
+                .unwrap_or_else(|| "5s".to_owned()),
+            json: matches.get_flag("json"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
 /// Single diagnostic check result.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct DoctorCheck {
     pub name: &'static str,
     pub ok: bool,
     pub detail: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
 }
 
+impl Serialize for DoctorCheck {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let field_count = 3 + usize::from(self.hint.is_some());
+        let mut state = serializer.serialize_struct("DoctorCheck", field_count)?;
+        state.serialize_field("name", self.name)?;
+        state.serialize_field("ok", &self.ok)?;
+        state.serialize_field("detail", &self.detail)?;
+        if let Some(hint) = &self.hint {
+            state.serialize_field("hint", hint)?;
+        }
+        state.end()
+    }
+}
+
 /// Aggregated report produced by `ord-mcp doctor`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct DoctorReport {
     pub ok: bool,
     pub ord_bin: String,
@@ -51,12 +132,33 @@ pub struct DoctorReport {
     pub checks: Vec<DoctorCheck>,
 }
 
-#[derive(Serialize)]
+impl Serialize for DoctorReport {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut state = serializer.serialize_struct("DoctorReport", 4)?;
+        state.serialize_field("ok", &self.ok)?;
+        state.serialize_field("ord_bin", &self.ord_bin)?;
+        state.serialize_field("repo", &self.repo)?;
+        state.serialize_field("checks", &self.checks)?;
+        state.end()
+    }
+}
+
 struct DoctorEnvelope<'a> {
     schema: &'static str,
     command: &'static str,
     ok: bool,
     data: &'a DoctorReport,
+}
+
+impl Serialize for DoctorEnvelope<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut state = serializer.serialize_struct("DoctorEnvelope", 4)?;
+        state.serialize_field("schema", self.schema)?;
+        state.serialize_field("command", self.command)?;
+        state.serialize_field("ok", &self.ok)?;
+        state.serialize_field("data", self.data)?;
+        state.end()
+    }
 }
 
 /// Runs all `ord-mcp doctor` checks and returns the structured report.

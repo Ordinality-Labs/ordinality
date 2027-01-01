@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Expected `schema` field on every `ord --json` envelope.
@@ -27,16 +26,15 @@ pub const MAX_STDOUT_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_STDERR_BYTES: usize = 4 * 1024 * 1024;
 
 /// Structured error payload from an `ordinality.cli.v1` error envelope.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvelopeError {
     pub kind: String,
     pub message: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
 }
 
 /// Top-level `ordinality.cli.v1` envelope.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct CliEnvelope {
     pub schema: String,
     pub command: String,
@@ -46,7 +44,7 @@ pub struct CliEnvelope {
 }
 
 /// Parsed success result from an `ord --json` invocation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrdSuccess {
     pub schema: &'static str,
     pub command: String,
