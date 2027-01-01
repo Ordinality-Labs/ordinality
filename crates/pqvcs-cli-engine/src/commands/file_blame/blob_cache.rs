@@ -186,7 +186,7 @@ mod tests {
     use pqvcs_kernel::hash::HashAlgorithm;
     use pqvcs_kernel_test_support::CountingStore;
 
-    use super::*;
+    use super::{BlobCache, Rc};
 
     #[test]
     fn blob_cache_evicts_lru_within_byte_budget_and_supports_two_active_handles() {

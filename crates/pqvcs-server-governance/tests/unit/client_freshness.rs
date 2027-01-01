@@ -1,54 +1,15 @@
-use pqvcs_server_error::error::StorageFailure;
 use pqvcs_server_foundation::rec_codec::{HashAlg, RecordError, RecordErrorKind, TypedId};
-use pqvcs_server_foundation::storage::{StorageFs, StoragePath};
+use pqvcs_server_foundation::storage::StoragePath;
 use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_foundation_test_support::NoopStorageFs;
 use pqvcs_server_identity::verify::FreshnessStatus;
 
-use pqvcs_server_foundation::storage::{PublishMode, PublishReceipt, StorageObjectMetadata};
 use pqvcs_server_governance::client_freshness::{
     validate_head_shape, ClientFreshnessClock, ClientFreshnessError, ClientFreshnessPaths,
     ClientFreshnessPin, ClockContinuity, ContinuityAttestation, DurableState,
     FreshnessUnknownReason, HeadPin, NowPin, ObservedPublicationHead, PersistedFreshnessEvaluation,
     SHA256_ROOT_BYTES,
 };
-
-struct NoopStorage;
-
-impl StorageFs for NoopStorage {
-    fn read_at(
-        &mut self,
-        _path: &StoragePath,
-        _offset: u64,
-        _buf: &mut [u8],
-    ) -> Result<usize, StorageFailure> {
-        Err(StorageFailure::NotFound)
-    }
-
-    fn stat(&mut self, _path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
-        Err(StorageFailure::NotFound)
-    }
-
-    fn create_exclusive(
-        &mut self,
-        _path: &StoragePath,
-        _bytes: &[u8],
-    ) -> Result<(), StorageFailure> {
-        Err(StorageFailure::AlreadyExists)
-    }
-
-    fn publish(
-        &mut self,
-        _path: &StoragePath,
-        _bytes: &[u8],
-        _mode: PublishMode,
-    ) -> Result<PublishReceipt, StorageFailure> {
-        Err(StorageFailure::Corrupted)
-    }
-
-    fn sync_dir(&mut self, _path: &StoragePath) -> Result<(), StorageFailure> {
-        Ok(())
-    }
-}
 
 fn interval(lo: u64, hi: u64) -> TimeIntervalMs {
     TimeIntervalMs::new(lo, hi).expect("test interval")
@@ -233,7 +194,7 @@ fn age_classification_is_exact_and_checked() {
         evaluation: None,
     };
     let mut clock = ClientFreshnessClock {
-        storage: NoopStorage,
+        storage: NoopStorageFs::failing(),
         paths: ClientFreshnessPaths::new(StoragePath::parse(b"x").expect("path")).expect("paths"),
         pin,
         state_head: None,
@@ -272,7 +233,7 @@ fn age_classification_is_exact_and_checked() {
 fn future_observation_is_unknown_not_stale_or_fresh() {
     let pin = pin();
     let clock = ClientFreshnessClock {
-        storage: NoopStorage,
+        storage: NoopStorageFs::failing(),
         paths: ClientFreshnessPaths::new(StoragePath::parse(b"x").expect("path")).expect("paths"),
         pin,
         state_head: None,

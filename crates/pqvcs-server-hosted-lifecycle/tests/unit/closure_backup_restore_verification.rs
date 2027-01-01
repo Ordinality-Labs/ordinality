@@ -1,16 +1,17 @@
 use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
 use pqvcs_server_foundation::storage::{StorageFs, StoragePath};
+use pqvcs_server_foundation_test_support::MockFloorFs;
 use pqvcs_server_hosted_lifecycle::closure_backup::{
     ClosureBackupError, ClosureBackupStore, RestoreOutcome,
 };
 
-use crate::closure_backup_fixture::{install_bundle, test_paths, BundleFixture, CountingFs, MemFs};
+use crate::closure_backup_fixture::{install_bundle, test_paths, BundleFixture, CountingFs};
 
 #[test]
 fn fresh_restore_skips_readback_for_newly_created_objects() {
     let fixture = BundleFixture::new(64, true);
     let paths = test_paths();
-    let mut store = ClosureBackupStore::new(CountingFs::new(MemFs::default()), paths.clone());
+    let mut store = ClosureBackupStore::new(CountingFs::new(MockFloorFs::new()), paths.clone());
     let bundle = install_bundle(&mut store, &fixture);
     let receipts = fixture.receipt_verifier();
     let input = fixture.verification_input(&receipts);
@@ -33,7 +34,7 @@ fn fresh_restore_skips_readback_for_newly_created_objects() {
             "newly created object must not be read back"
         );
         assert_eq!(
-            store.storage().inner.objects.get(&path).map(Vec::as_slice),
+            store.storage().inner.bytes(&path),
             Some(object.encode().unwrap().as_slice())
         );
     }
@@ -49,7 +50,7 @@ fn fresh_restore_skips_readback_for_newly_created_objects() {
 fn partial_restore_verifies_only_already_existing_paths() {
     let fixture = BundleFixture::new(4, true);
     let paths = test_paths();
-    let mut store = ClosureBackupStore::new(CountingFs::new(MemFs::default()), paths.clone());
+    let mut store = ClosureBackupStore::new(CountingFs::new(MockFloorFs::new()), paths.clone());
     let bundle = install_bundle(&mut store, &fixture);
 
     let existing_0 = paths
@@ -109,7 +110,7 @@ fn partial_restore_verifies_only_already_existing_paths() {
 fn partial_restore_fails_closed_when_existing_object_bytes_differ() {
     let fixture = BundleFixture::new(3, true);
     let paths = test_paths();
-    let mut store = ClosureBackupStore::new(CountingFs::new(MemFs::default()), paths.clone());
+    let mut store = ClosureBackupStore::new(CountingFs::new(MockFloorFs::new()), paths.clone());
     let bundle = install_bundle(&mut store, &fixture);
 
     let existing_path = paths
@@ -142,7 +143,7 @@ fn partial_restore_fails_closed_when_existing_object_bytes_differ() {
 fn restore_empty_bundle_syncs_directories_without_batch_write() {
     let fixture = BundleFixture::new(0, false);
     let paths = test_paths();
-    let mut store = ClosureBackupStore::new(CountingFs::new(MemFs::default()), paths.clone());
+    let mut store = ClosureBackupStore::new(CountingFs::new(MockFloorFs::new()), paths.clone());
     install_bundle(&mut store, &fixture);
 
     let receipts = fixture.receipt_verifier();
@@ -164,7 +165,7 @@ fn restore_empty_bundle_syncs_directories_without_batch_write() {
 fn restore_rejects_mismatched_create_exclusive_batch_outcome_count() {
     let fixture = BundleFixture::new(2, true);
     let paths = test_paths();
-    let mut store = ClosureBackupStore::new(CountingFs::new(MemFs::default()), paths.clone());
+    let mut store = ClosureBackupStore::new(CountingFs::new(MockFloorFs::new()), paths.clone());
     install_bundle(&mut store, &fixture);
     store.storage_mut().truncate_batch_outcomes = true;
 

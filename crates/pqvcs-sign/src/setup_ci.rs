@@ -14,7 +14,7 @@ use pqvcs_kernel::crypto::{KeyPair, Profile, SecretText};
 use crate::display::escape;
 use crate::error::ToolError;
 use crate::json;
-use crate::keys::{create_private, profile_name, write_key, ProfileArg, SIGNING_KEY_VAR};
+use crate::keys::{create_private, profile_from_arg, profile_name, write_key, SIGNING_KEY_VAR};
 use crate::output::{OutputFormat, OutputMode};
 use crate::style::SignStyle;
 use crate::version::interim_key_note;
@@ -22,69 +22,13 @@ use crate::version::interim_key_note;
 /// The Actions secret `setup-ci` writes unless `--secret-name` says otherwise.
 pub const DEFAULT_SECRET_NAME: &str = "PQVCS_SIGNING_KEY";
 
-/// Flags for `pqvcs-sign setup-ci`.
-#[derive(Debug)]
-pub struct SetupCiArgs {
-    /// The GitHub repository, as owner/name.
-    pub repo: String,
-    /// The Actions secret's name (default PQVCS_SIGNING_KEY).
-    pub secret_name: Option<String>,
-    /// The new key's profile (default: default).
-    pub profile: Option<ProfileArg>,
-    /// Replace an existing secret of the same name. Destroys the old key for good.
-    pub replace: bool,
-    /// Print the secret to standard output instead of running gh.
-    pub print_secret: bool,
-}
-
-/// Flags for `pqvcs-sign keygen`.
-#[derive(Debug)]
-pub struct KeygenArgs {
-    /// The new key file. Must not exist.
-    pub out: PathBuf,
-    /// The new key's profile (default: default).
-    pub profile: Option<ProfileArg>,
-}
-
-/// `owner/name`, each part letters, digits, `-`, `_` or `.`, and not starting
-/// with `-`, so it can't be read as a `gh` flag.
-fn parse_repo(s: &str) -> Result<String, String> {
-    let part_ok = |p: &str| {
-        !p.is_empty()
-            && !p.starts_with('-')
-            && p.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    };
-    match s.split_once('/') {
-        Some((owner, name)) if part_ok(owner) && part_ok(name) => Ok(s.to_owned()),
-        _ => Err("expected owner/name, for example octo-org/octo-repo".to_owned()),
-    }
-}
-
-/// A GitHub secret name: letters, digits and `_`, not starting with a digit
-/// or `GITHUB_`.
-fn parse_secret_name(s: &str) -> Result<String, String> {
-    let ok = s
-        .bytes()
-        .next()
-        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        && !s.to_ascii_uppercase().starts_with("GITHUB_");
-    if ok {
-        Ok(s.to_owned())
-    } else {
-        Err(
-            "a secret name has only letters, digits and _, and can't start with a digit or GITHUB_"
-                .to_owned(),
-        )
-    }
-}
+pub use pqvcs_sign_cli_schema::{KeygenArgs, SetupCiArgs};
 
 /// `pqvcs-sign setup-ci`: creates a CI key and stores it as an Actions secret
 /// (Requirements 4.1 to 4.5, 4.9, 4.10), formatting output according to `mode`.
 pub fn setup_ci_with_mode(args: &SetupCiArgs, mode: OutputMode) -> Result<(), ToolError> {
     let name = args.secret_name.as_deref().unwrap_or(DEFAULT_SECRET_NAME);
-    let profile = args.profile.map_or(Profile::Default, Profile::from);
+    let profile = args.profile.map_or(Profile::Default, profile_from_arg);
 
     if args.print_secret {
         let (pair, text) = generate(profile)?;
@@ -183,7 +127,7 @@ pub fn setup_ci_with_mode(args: &SetupCiArgs, mode: OutputMode) -> Result<(), To
 /// `pqvcs-sign keygen`: writes a new CI key to a new file (Requirement 4.8),
 /// mode 0600 on Unix, formatting output according to `mode`. Never replaces a file.
 pub fn keygen_with_mode(args: &KeygenArgs, mode: OutputMode) -> Result<(), ToolError> {
-    let profile = args.profile.map_or(Profile::Default, Profile::from);
+    let profile = args.profile.map_or(Profile::Default, profile_from_arg);
     let (pair, text) = generate(profile)?;
     let path = &args.out;
     let mut file = create_private(path).map_err(|source| {
@@ -359,112 +303,4 @@ fn gh_set_secret(name: &str, repo: &str, text: &SecretText) -> Result<(), ToolEr
         return Err(gh_failed("gh secret set", out.status, &stderr));
     }
     written.map_err(|e| ToolError::Gh(format!("could not send the secret to gh: {e}")))
-}
-
-impl clap::Args for SetupCiArgs {
-    fn augment_args(cmd: clap::Command) -> clap::Command {
-        let mut cmd = cmd;
-        cmd = cmd.arg(
-            clap::Arg::new("repo")
-                .value_parser(clap::builder::ValueParser::new(parse_repo))
-                .long("repo")
-                .required(true)
-                .value_name("OWNER/NAME")
-                .help("The GitHub repository, as owner/name"),
-        );
-        cmd = cmd.arg(
-            clap::Arg::new("secret_name")
-                .value_parser(clap::builder::ValueParser::new(parse_secret_name))
-                .long("secret-name")
-                .value_name("N")
-                .help("The Actions secret's name (default PQVCS_SIGNING_KEY)"),
-        );
-        cmd = cmd.arg(
-            crate::cli::args_helper::value_enum::<ProfileArg>("profile")
-                .long("profile")
-                .value_name("P")
-                .help("The new key's profile (default: default)"),
-        );
-        cmd = cmd.arg(
-            crate::cli::args_helper::flag("replace")
-                .long("replace")
-                .help("Replace an existing secret of the same name. Destroys the old key for good"),
-        );
-        cmd = cmd.arg(
-            crate::cli::args_helper::flag("print_secret")
-                .long("print-secret")
-                .conflicts_with_all(["json", "quiet"])
-                .help("Print the secret to standard output instead of running gh"),
-        );
-        cmd
-    }
-
-    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
-        Self::augment_args(cmd)
-    }
-}
-
-impl clap::FromArgMatches for SetupCiArgs {
-    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
-        Self::from_arg_matches_mut(&mut matches.clone())
-    }
-
-    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
-        Ok(Self {
-            repo: crate::cli::args_helper::take_req(matches, "repo")?,
-            secret_name: crate::cli::args_helper::take_opt(matches, "secret_name")?,
-            profile: crate::cli::args_helper::take_opt(matches, "profile")?,
-            replace: crate::cli::args_helper::take_flag(matches, "replace"),
-            print_secret: crate::cli::args_helper::take_flag(matches, "print_secret"),
-        })
-    }
-
-    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
-        *self = Self::from_arg_matches(matches)?;
-        Ok(())
-    }
-}
-
-impl clap::Args for KeygenArgs {
-    fn augment_args(cmd: clap::Command) -> clap::Command {
-        let mut cmd = cmd;
-        cmd = cmd.arg(
-            crate::cli::args_helper::path("out")
-                .short('o')
-                .long("output")
-                .required(true)
-                .value_name("PATH")
-                .visible_alias("out")
-                .help("The new key file. Must not exist"),
-        );
-        cmd = cmd.arg(
-            crate::cli::args_helper::value_enum::<ProfileArg>("profile")
-                .long("profile")
-                .value_name("P")
-                .help("The new key's profile (default: default)"),
-        );
-        cmd
-    }
-
-    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
-        Self::augment_args(cmd)
-    }
-}
-
-impl clap::FromArgMatches for KeygenArgs {
-    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
-        Self::from_arg_matches_mut(&mut matches.clone())
-    }
-
-    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
-        Ok(Self {
-            out: crate::cli::args_helper::take_req(matches, "out")?,
-            profile: crate::cli::args_helper::take_opt(matches, "profile")?,
-        })
-    }
-
-    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
-        *self = Self::from_arg_matches(matches)?;
-        Ok(())
-    }
 }

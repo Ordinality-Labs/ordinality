@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 try:
-    from scripts.automation.harness_helpers import parse_kv
+    from scripts.automation.harness_helpers import parse_kv, read_check_sh_text
 except ModuleNotFoundError:
     from harness_helpers import parse_kv
 
@@ -452,10 +452,10 @@ cat "{caches_file.as_posix()}"
         self.assertNotIn("& sccache --version", text)
         self.assertNotIn("& sccache --version", tools_action_text)
 
-        check_sh = CHECK_SH.read_text(encoding="utf-8")
+        check_sh = read_check_sh_text(CHECK_SH)
         self.assertNotIn("prune_nextest_archive.py", check_sh)
         self.assertIn(
-            'cargo nextest archive --archive-file "$archive_file" --zstd-level "$nextest_zstd_level" --locked "${ci_archive_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
+            'cargo nextest archive --archive-file "$archive_file" --zstd-level "$nextest_zstd_level" --locked "${ci_archive_build_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
             check_sh,
         )
         self.assertIn("ci_archive_target_args=(--tests)", check_sh)

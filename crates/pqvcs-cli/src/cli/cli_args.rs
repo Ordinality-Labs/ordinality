@@ -355,7 +355,7 @@ impl clap::Subcommand for Command {
                 .subcommand_required(true)
                 .arg_required_else_help(true),
         ));
-        cmd = cmd.subcommand(<PrCommand as clap::Subcommand>::augment_subcommands(clap::Command::new("pr").about("Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab").subcommand_required(true).arg_required_else_help(true)));
+        cmd = cmd.subcommand(<PrCommand as clap::Subcommand>::augment_subcommands(clap::Command::new("pr").about("Check readiness and manage pull/merge requests across GitHub, GitLab, Gitea, Forgejo, and Azure DevOps (gh, glab, tea, az)").subcommand_required(true).arg_required_else_help(true)));
         cmd = cmd.subcommand(<FileCommand as clap::Subcommand>::augment_subcommands(
             clap::Command::new("file")
                 .about("Inspect files at any revision without modifying the working copy")

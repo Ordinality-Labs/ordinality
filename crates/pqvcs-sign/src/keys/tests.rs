@@ -1,5 +1,5 @@
 use super::{
-    create_private, key_with_env_and_mode, laptop_key,
+    create_private, key_with_env_and_mode, laptop_key, profile_from_arg,
     select_existing_key_metadata_with_env_and_mode,
     select_existing_signer_key_id_with_env_and_mode,
     select_key_metadata_for_args_with_env_and_mode, select_signer_with_env_and_mode, write_key,
@@ -380,7 +380,7 @@ fn key_uri_metadata_lookups_match_open_and_enforce_profile_and_errors() {
             Some(uri),
             None,
             None,
-            Some(Profile::from(ok_profile)),
+            Some(profile_from_arg(ok_profile)),
             env,
             OutputMode::QUIET,
         )
@@ -406,7 +406,7 @@ fn key_uri_metadata_lookups_match_open_and_enforce_profile_and_errors() {
             Some(uri),
             None,
             None,
-            Some(Profile::from(ok_profile)),
+            Some(profile_from_arg(ok_profile)),
             env,
             OutputMode::QUIET,
         )
@@ -425,7 +425,7 @@ fn key_uri_metadata_lookups_match_open_and_enforce_profile_and_errors() {
             matches!(
                 err,
                 ToolError::ProfileFixed { key, asked }
-                    if key == Profile::from(ok_profile) && asked == Profile::from(wrong_profile)
+                    if key == profile_from_arg(ok_profile) && asked == profile_from_arg(wrong_profile)
             ),
             "unexpected error for {uri}: {err:?}"
         );
@@ -434,7 +434,7 @@ fn key_uri_metadata_lookups_match_open_and_enforce_profile_and_errors() {
             Some(uri),
             None,
             None,
-            Some(Profile::from(wrong_profile)),
+            Some(profile_from_arg(wrong_profile)),
             env,
             OutputMode::QUIET,
         )
@@ -443,7 +443,7 @@ fn key_uri_metadata_lookups_match_open_and_enforce_profile_and_errors() {
             matches!(
                 err,
                 ToolError::ProfileFixed { key, asked }
-                    if key == Profile::from(ok_profile) && asked == Profile::from(wrong_profile)
+                    if key == profile_from_arg(ok_profile) && asked == profile_from_arg(wrong_profile)
             ),
             "unexpected error for {uri}: {err:?}"
         );

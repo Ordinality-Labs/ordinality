@@ -1,0 +1,26 @@
+name: Batch upload artifacts
+description: Uploads a JSON manifest of build artifacts concurrently with bounded concurrency, strict missing-file checks, and retries on transient errors.
+
+inputs:
+  manifest:
+    description: JSON array of artifact entries ({ name, paths, compressionLevel?, retentionDays?, enabled? }).
+    required: false
+  manifest-file:
+    description: Path to a JSON file containing the artifact manifest array.
+    required: false
+  concurrency:
+    description: Maximum number of concurrent artifact uploads.
+    required: false
+    default: "4"
+  max-attempts:
+    description: Maximum upload attempts per artifact on transient errors.
+    required: false
+    default: "3"
+  initial-backoff-ms:
+    description: Initial exponential backoff delay in milliseconds before retrying a transient error.
+    required: false
+    default: "1000"
+
+runs:
+  using: node24
+  main: dist/index.cjs

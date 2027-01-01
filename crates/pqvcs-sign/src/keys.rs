@@ -37,9 +37,9 @@ use zeroize::Zeroizing;
 use crate::display::escape;
 use crate::error::ToolError;
 use crate::json;
-use crate::oidc::{self, AttestOidcArgs};
+use crate::oidc;
 use crate::output::{OutputFormat, OutputMode};
-use crate::revocation::{self, KeyRevokeArgs, KeyRotateArgs};
+use crate::revocation;
 use crate::version::interim_key_note;
 
 mod uri;
@@ -63,50 +63,24 @@ pub const KEY_DIR_NAME: &str = "pqvcs-sign";
 /// The Laptop_Key file's name inside the Key_Store.
 pub const KEY_FILE_NAME: &str = "signing-key";
 
-/// Shared `--signer-backend` CLI help text across `pqvcs-sign` subcommands.
-pub(crate) const SIGNER_BACKEND_HELP: &str = "Select a signer backend (`software`, native `os-keychain` on macOS Keychain / Linux Secret Service / Windows Credential Manager, native `pkcs11` via `cryptoki` (requires `--features pkcs11`) or optional `PQVCS_PKCS11_HELPER`, or native HTTPS / proxy / helper `cloud-kms`; native HTTPS cloud KMS and `PQVCS_KMS_ENDPOINT` require `--features https-transport`).";
-/// Shared `--key-uri` CLI help text across `pqvcs-sign` subcommands.
-pub(crate) const KEY_URI_HELP: &str = "Key URI for a pluggable signer backend (`keychain://...`, `pkcs11:...`, `awskms://...`, `gcpkms://...`, `azurekms://...`, `kms://...`).";
+pub use pqvcs_sign_cli_schema::{KeyArgs, ProfileArg, SignerBackendArg};
+pub(crate) use pqvcs_sign_cli_schema::{KeyBaseArgs, KeyCommand};
 
-/// A `--signer-backend` value selecting which signing backend to use.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SignerBackendArg {
-    /// Local software key (`--key-file`, `PQVCS_SIGNING_KEY`, or laptop key).
-    Software,
-    /// Native OS keychain lookup (`keychain://...` on macOS Keychain, Linux Secret Service, and Windows Credential Manager).
-    OsKeychain,
-    /// Native PKCS#11 module loading (`pkcs11:...` via `cryptoki`, requires `--features pkcs11`) or optional external helper bridge (`PQVCS_PKCS11_HELPER`).
-    Pkcs11,
-    /// Native HTTPS cloud KMS signers (`awskms://...`, `gcpkms://...`, `azurekms://...`, `kms://...`; AWS KMS SigV4, GCP KMS, Azure Key Vault) or custom proxy/helper bridges (`PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`; native HTTPS and `PQVCS_KMS_ENDPOINT` require `--features https-transport`).
-    CloudKms,
-}
-
-impl From<SignerBackendArg> for SignerBackendKind {
-    fn from(arg: SignerBackendArg) -> Self {
-        match arg {
-            SignerBackendArg::Software => SignerBackendKind::Software,
-            SignerBackendArg::OsKeychain => SignerBackendKind::OsKeychain,
-            SignerBackendArg::Pkcs11 => SignerBackendKind::Pkcs11,
-            SignerBackendArg::CloudKms => SignerBackendKind::CloudKms,
-        }
+/// Converts a CLI [`SignerBackendArg`] into the keystore [`SignerBackendKind`].
+pub(crate) fn signer_backend_kind_from_arg(arg: SignerBackendArg) -> SignerBackendKind {
+    match arg {
+        SignerBackendArg::Software => SignerBackendKind::Software,
+        SignerBackendArg::OsKeychain => SignerBackendKind::OsKeychain,
+        SignerBackendArg::Pkcs11 => SignerBackendKind::Pkcs11,
+        SignerBackendArg::CloudKms => SignerBackendKind::CloudKms,
     }
 }
 
-/// A `--profile` value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProfileArg {
-    /// Composite ML-DSA-87 + ECDSA P-384.
-    Default,
-    /// ML-DSA-87 only.
-    Strict,
-}
-
-impl From<ProfileArg> for Profile {
-    fn from(p: ProfileArg) -> Self {
-        match p {
-            ProfileArg::Default => Profile::Default,
-            ProfileArg::Strict => Profile::Strict,
-        }
+/// Converts a CLI [`ProfileArg`] into the kernel [`Profile`].
+pub(crate) fn profile_from_arg(p: ProfileArg) -> Profile {
+    match p {
+        ProfileArg::Default => Profile::Default,
+        ProfileArg::Strict => Profile::Strict,
     }
 }
 
@@ -126,79 +100,6 @@ pub fn profile_label(pair: &KeyPair) -> String {
 /// Formats `<profile> (<algorithm id>)` for any [`SignerBackend`] or [`PublicKey`].
 pub fn profile_label_for(profile: Profile, alg: SigAlgorithm) -> String {
     format!("{} ({})", profile_name(profile), escape(alg.id()))
-}
-
-/// Flags for `pqvcs-sign key` without nested lifecycle subcommands, used by
-/// two-stage lazy dispatch so `pqvcs-sign key` avoids constructing child
-/// subcommand parsers when no child is requested.
-#[derive(Debug)]
-pub(crate) struct KeyBaseArgs {
-    /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
-    pub key_file: Option<PathBuf>,
-    /// Pluggable signer backend selection (see [`SIGNER_BACKEND_HELP`]).
-    pub signer_backend: Option<SignerBackendArg>,
-    /// Key URI for a pluggable signer backend (see [`KEY_URI_HELP`]).
-    pub key_uri: Option<String>,
-    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`; requires `--features https-transport`).
-    pub ca_bundle: Option<PathBuf>,
-    /// The profile the key must have.
-    pub profile: Option<ProfileArg>,
-}
-
-impl KeyBaseArgs {
-    pub(crate) fn into_key_args(self, action: Option<KeyCommand>) -> KeyArgs {
-        KeyArgs {
-            key_file: self.key_file,
-            signer_backend: self.signer_backend,
-            key_uri: self.key_uri,
-            ca_bundle: self.ca_bundle,
-            profile: self.profile,
-            action,
-        }
-    }
-}
-
-/// Flags for `pqvcs-sign key`.
-#[derive(Debug)]
-pub struct KeyArgs {
-    /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
-    pub key_file: Option<PathBuf>,
-    /// Pluggable signer backend selection (see [`SIGNER_BACKEND_HELP`]).
-    pub signer_backend: Option<SignerBackendArg>,
-    /// Key URI for a pluggable signer backend (see [`KEY_URI_HELP`]).
-    pub key_uri: Option<String>,
-    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`; requires `--features https-transport`).
-    pub ca_bundle: Option<PathBuf>,
-    /// The profile the key must have.
-    pub profile: Option<ProfileArg>,
-    /// Optional key lifecycle subcommand (`rotate`, `revoke`, `attest-oidc`).
-    pub(crate) action: Option<KeyCommand>,
-}
-
-impl KeyArgs {
-    /// Constructs `KeyArgs` for a plain `pqvcs-sign key` invocation without a
-    /// lifecycle subcommand or pluggable signer backend flags.
-    pub fn plain(key_file: Option<PathBuf>, profile: Option<ProfileArg>) -> Self {
-        Self {
-            key_file,
-            signer_backend: None,
-            key_uri: None,
-            ca_bundle: None,
-            profile,
-            action: None,
-        }
-    }
-}
-
-/// Lifecycle subcommands under `pqvcs-sign key`.
-#[derive(Debug)]
-pub(crate) enum KeyCommand {
-    /// Rotate a signing key, generating a replacement key and signed rotation manifest.
-    Rotate(KeyRotateArgs),
-    /// Revoke a signing key, emitting or updating a signed revocation manifest.
-    Revoke(KeyRevokeArgs),
-    /// Bind an ephemeral signing key to a GitHub OIDC JWT and optional RFC 3161 timestamp.
-    AttestOidc(AttestOidcArgs),
 }
 
 /// Where the signing key came from.
@@ -566,7 +467,7 @@ fn select_key_metadata_for_args_with_env_and_mode(
     env: impl Fn(&str) -> Option<OsString>,
     mode: OutputMode,
 ) -> Result<SelectedKeyMetadata, ToolError> {
-    let profile = args.profile.map(Profile::from);
+    let profile = args.profile.map(profile_from_arg);
     if let Some((_uri_str, parsed)) = resolve_effective_key_uri(
         args.signer_backend,
         args.key_uri.as_deref(),
@@ -916,5 +817,3 @@ fn load_confirmed_laptop_key(
 
 #[cfg(all(test, unix))]
 mod tests;
-
-mod cli_args;

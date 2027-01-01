@@ -16,13 +16,14 @@ use pqvcs_kernel::artifact::{
     ArtifactVerifier, ArtifactVerifyScratch, DecodedSigner, SignatureFile, VerifiedArtifact,
     VerifyOptions,
 };
-use pqvcs_kernel::crypto::{KeyId, Profile};
+use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::ArtifactError;
 
 use crate::error::ToolError;
 use crate::json;
-use crate::keys::ProfileArg;
+use crate::keys::profile_from_arg;
 use crate::oidc::{
     check_signing_time_within_oidc_window, check_witnessed_time_within_oidc_window,
     load_trusted_tsa_keys, resolve_attestation_path, verify_oidc_attestation_text_with_tsa_keys,
@@ -61,79 +62,30 @@ const PARALLEL_BATCH_THRESHOLD: usize = 2;
 /// verification with Step 7 streaming hashing in single-file verification.
 const PARALLEL_HASH_SIG_THRESHOLD: u64 = 256 * 1024;
 
-/// Flags for `pqvcs-sign verify`.
-#[derive(Debug, PartialEq, Eq)]
-pub struct VerifyArgs {
-    /// The files to verify.
-    pub files: Vec<PathBuf>,
-    /// A Key_ID the project publishes (96 hex characters). Repeat for several.
-    pub keys: Vec<KeyId>,
-    /// Read pinned Key_IDs from this file (one 96-hex Key_ID per line; blank lines and `#` comments ignored). Repeat for several.
-    pub key_files: Vec<PathBuf>,
-    /// Verify an OIDC-attested ephemeral key issued by this issuer URL (default: GitHub Actions; online JWKS discovery requires `--features https-transport`, pass `--oidc-jwks` or `--offline` in default builds).
-    pub oidc_issuer: Option<String>,
-    /// Verify an OIDC-attested ephemeral key scoped to this repository (`owner/name`; online JWKS discovery requires `--features https-transport`, pass `--oidc-jwks` or `--offline` in default builds).
-    pub oidc_repo: Option<String>,
-    /// Verify an OIDC-attested ephemeral key scoped to this subject (`sub` or verified `email` claim).
-    pub oidc_subject: Option<String>,
-    /// Path to an offline OIDC JWKS JSON snapshot (or set PQVCS_OIDC_JWKS_FILE).
-    pub oidc_jwks: Option<PathBuf>,
-    /// Explicit OIDC attestation file (default: <FILE>.pqsig.oidc.json or oidc-attestation.json).
-    pub oidc_attestation: Option<PathBuf>,
-    /// Disable online HTTPS OIDC discovery (which requires `--features https-transport`); require explicit --oidc-jwks or cached JWKS.
-    pub offline: bool,
-    /// Optional PEM CA bundle for HTTPS OIDC discovery (or set PQVCS_CA_BUNDLE; requires `--features https-transport`).
-    pub ca_bundle: Option<PathBuf>,
-    /// Explicit transparency log proof file (requires --tlog-key or --tlog-root; default: <FILE>.pqsig.tlog.json when pinned; one input only).
-    pub tlog_proof: Option<PathBuf>,
-    /// Require and pin this transparency log operator Key_ID (96 hex characters).
-    pub tlog_key: Option<KeyId>,
-    /// Require and pin this transparency log checkpoint Merkle root hash (hex).
-    pub tlog_root: Option<String>,
-    /// Trusted RFC 3161 TSA certificate (PEM or DER) to verify bound timestamp tokens (or set PQVCS_TSA_CERT_FILE).
-    pub tsa_cert: Option<PathBuf>,
-    /// Signed revocation manifest (`pqvcs-sign key revoke` / `key rotate`) checked offline.
-    pub revocation_file: Option<PathBuf>,
-    /// Pinned revocation authority Key_ID allowed to sign revocations for other keys (96 hex chars). Repeat for several.
-    pub revocation_authorities: Vec<KeyId>,
-    /// The signature file (default: FILE.pqsig; one input only).
-    pub sig: Option<PathBuf>,
-    /// Look for .pqsig files in this directory instead of next to each file.
-    pub sig_dir: Option<PathBuf>,
-    /// Single-file offline verification bundle (`<FILE>.pqbundle`; one input only).
-    pub bundle: Option<PathBuf>,
-    /// Also require this digest, as sha384:<hex> or sha512:<hex> (one input only).
-    pub digest: Option<ArtifactDigest>,
-    /// The profile the signature must use.
-    pub profile: Option<ProfileArg>,
-    /// The signed name to expect, instead of FILE's file name (one input only).
-    pub name: Option<String>,
-    /// The signed source repository to expect.
-    pub repo: Option<String>,
-    /// The signed source revision to expect.
-    pub revision: Option<String>,
-    /// The signed release tag to expect.
-    pub tag: Option<String>,
-    /// The signed CI run to expect.
-    pub run: Option<String>,
+use pqvcs_sign_cli_schema::{ArtifactDigestArg, KeyIdArg};
+pub use pqvcs_sign_cli_schema::{InspectArgs, VerifyArgs};
+
+/// Converts a CLI [`KeyIdArg`] into the kernel [`KeyId`].
+pub(crate) fn key_id_from_arg(arg: KeyIdArg) -> KeyId {
+    KeyId(arg.0)
 }
 
-/// Flags for `pqvcs-sign inspect`.
-#[derive(Debug, PartialEq, Eq)]
-pub struct InspectArgs {
-    /// The .pqsig or .pqbundle file to show.
-    pub signature: PathBuf,
+/// Converts a slice of CLI [`KeyIdArg`]s into kernel [`KeyId`]s.
+pub(crate) fn key_ids_from_args(args: &[KeyIdArg]) -> Vec<KeyId> {
+    args.iter().copied().map(key_id_from_arg).collect()
+}
+
+/// Converts a CLI [`ArtifactDigestArg`] into the kernel [`ArtifactDigest`].
+pub(crate) fn artifact_digest_from_arg(arg: &ArtifactDigestArg) -> Option<ArtifactDigest> {
+    match arg {
+        ArtifactDigestArg::Sha384(bytes) => ArtifactDigest::new(HashAlgorithm::Sha384, bytes).ok(),
+        ArtifactDigestArg::Sha512(bytes) => ArtifactDigest::new(HashAlgorithm::Sha512, bytes).ok(),
+    }
 }
 
 /// A Key_ID: exactly 96 hexadecimal characters, either case.
 pub(crate) fn parse_key_id(s: &str) -> Result<KeyId, String> {
-    let bad = || "expected a Key_ID: 96 hexadecimal characters".to_owned();
-    if s.len() != KeyId::LEN.saturating_mul(2) || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(bad());
-    }
-    let mut id = [0u8; KeyId::LEN];
-    hex::decode_to_slice(s, &mut id).map_err(|_| bad())?;
-    Ok(KeyId(id))
+    pqvcs_sign_cli_schema::parse_key_id(s).map(key_id_from_arg)
 }
 
 /// Parses 96-character hex Key_IDs from key-file bytes, ignoring blank lines
@@ -221,7 +173,7 @@ fn validate_sig_dir(dir: &Path) -> Result<(), ToolError> {
 /// Merges inline `--key` pins and `--key-file` pins, validating all key files
 /// before any artifact is read.
 fn load_pins(args: &VerifyArgs, oidc_mode: bool) -> Result<Vec<KeyId>, ToolError> {
-    let mut pins = args.keys.clone();
+    let mut pins = key_ids_from_args(&args.keys);
     for path in &args.key_files {
         for id in load_key_file(path)? {
             if !pins.contains(&id) {
@@ -233,12 +185,6 @@ fn load_pins(args: &VerifyArgs, oidc_mode: bool) -> Result<Vec<KeyId>, ToolError
         return Err(ToolError::Verify(ArtifactError::NoPins));
     }
     Ok(pins)
-}
-
-/// An Artifact_Digest in its rendered form (Requirement 5.3).
-pub(crate) fn parse_digest(s: &str) -> Result<ArtifactDigest, String> {
-    ArtifactDigest::parse(s)
-        .map_err(|_| "expected sha384:<96 lowercase hex> or sha512:<128 lowercase hex>".to_owned())
 }
 
 fn io_error(path: &Path, source: std::io::Error) -> ToolError {
@@ -490,10 +436,11 @@ fn verify_artifact_file(
         Some(n) => n.as_bytes().to_vec(),
         None => input.file_name().map(name_bytes).unwrap_or_default(),
     };
+    let digest_pin = args.digest.as_ref().and_then(artifact_digest_from_arg);
     let opts = VerifyOptions {
         pins: effective_pins,
-        profile: args.profile.map(Profile::from),
-        digest_pin: args.digest.as_ref(),
+        profile: args.profile.map(profile_from_arg),
+        digest_pin: digest_pin.as_ref(),
         expected_name: &expected_name,
         expected_repo: args.repo.as_deref().map(str::as_bytes),
         expected_revision: args.revision.as_deref().map(str::as_bytes),
@@ -693,10 +640,11 @@ fn verify_one_with(
         Some(n) => n.as_bytes().to_vec(),
         None => input.file_name().map(name_bytes).unwrap_or_default(),
     };
+    let digest_pin = args.digest.as_ref().and_then(artifact_digest_from_arg);
     let opts = VerifyOptions {
         pins: effective_pins,
-        profile: args.profile.map(Profile::from),
-        digest_pin: args.digest.as_ref(),
+        profile: args.profile.map(profile_from_arg),
+        digest_pin: digest_pin.as_ref(),
         expected_name: &expected_name,
         expected_repo: args.repo.as_deref().map(str::as_bytes),
         expected_revision: args.revision.as_deref().map(str::as_bytes),
@@ -774,11 +722,9 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
     if let Some(dir) = &args.sig_dir {
         validate_sig_dir(dir)?;
     }
+    let revocation_authorities = key_ids_from_args(&args.revocation_authorities);
     let revocations = match &args.revocation_file {
-        Some(path) => Some(load_revocation_manifest(
-            path,
-            &args.revocation_authorities,
-        )?),
+        Some(path) => Some(load_revocation_manifest(path, &revocation_authorities)?),
         None => None,
     };
     let oidc_jwks = if oidc_mode {
@@ -821,7 +767,7 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
         oidc_jwks,
         oidc_mode,
         tsa_keys,
-        tlog_key: args.tlog_key,
+        tlog_key: args.tlog_key.map(key_id_from_arg),
         tlog_root,
         require_tlog,
         batch_cache: BatchVerifyCache::default(),
@@ -959,5 +905,3 @@ pub use inspect::inspect_with_mode;
 mod cache_tests;
 #[cfg(test)]
 pub(crate) mod tests;
-
-mod cli_args;

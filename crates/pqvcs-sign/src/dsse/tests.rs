@@ -106,7 +106,9 @@ fn backend_verify_attestation_overlap_matches_serial_and_preserves_error_precede
             None,
             Some(&unrelated_rev_path),
         );
-        pinned_args.tlog_key = Some(tlog_key.key_id());
+        pinned_args.tlog_key = Some(pqvcs_sign_cli_schema::KeyIdArg(
+            *tlog_key.key_id().as_bytes(),
+        ));
         pinned_args.tsa_cert = Some(tsa_cert_path.clone());
         let seq = verify_attestation_with_parallelism(&pinned_args, 1);
         let par = verify_attestation_with_parallelism(&pinned_args, 4);
@@ -133,7 +135,9 @@ fn backend_verify_attestation_overlap_matches_serial_and_preserves_error_precede
             Some(&jwks_path),
             Some(&unrelated_rev_path),
         );
-        oidc_args.tlog_key = Some(tlog_key.key_id());
+        oidc_args.tlog_key = Some(pqvcs_sign_cli_schema::KeyIdArg(
+            *tlog_key.key_id().as_bytes(),
+        ));
         oidc_args.tsa_cert = Some(tsa_cert_path.clone());
         let seq = verify_attestation_with_parallelism(&oidc_args, 1);
         let par = verify_attestation_with_parallelism(&oidc_args, 4);
@@ -448,7 +452,9 @@ fn backend_verify_attestation_overlap_matches_serial_and_preserves_error_precede
         Some(&jwks_path),
         None,
     );
-    bad_tlog_args.tlog_key = Some(tlog_key.key_id());
+    bad_tlog_args.tlog_key = Some(pqvcs_sign_cli_schema::KeyIdArg(
+        *tlog_key.key_id().as_bytes(),
+    ));
     bad_tlog_args.tsa_cert = Some(tsa_cert_path.clone());
     let seq = verify_attestation_with_parallelism(&bad_tlog_args, 1);
     let par = verify_attestation_with_parallelism(&bad_tlog_args, 4);
@@ -488,7 +494,9 @@ fn backend_verify_attestation_overlap_matches_serial_and_preserves_error_precede
             Some(&jwks_path),
             None,
         );
-        bad_ts_args.tlog_key = Some(tlog_key.key_id());
+        bad_ts_args.tlog_key = Some(pqvcs_sign_cli_schema::KeyIdArg(
+            *tlog_key.key_id().as_bytes(),
+        ));
         bad_ts_args.tsa_cert = Some(tsa_cert_path.clone());
         let seq = verify_attestation_with_parallelism(&bad_ts_args, 1);
         let par = verify_attestation_with_parallelism(&bad_ts_args, 4);
@@ -520,7 +528,9 @@ fn backend_verify_attestation_overlap_matches_serial_and_preserves_error_precede
             Some(&jwks_path),
             None,
         );
-        win_args.tlog_key = Some(tlog_key.key_id());
+        win_args.tlog_key = Some(pqvcs_sign_cli_schema::KeyIdArg(
+            *tlog_key.key_id().as_bytes(),
+        ));
         win_args.tsa_cert = Some(tsa_cert_path.clone());
         let seq = verify_attestation_with_parallelism(&win_args, 1);
         let par = verify_attestation_with_parallelism(&win_args, 4);
@@ -546,7 +556,9 @@ fn backend_verify_attestation_overlap_matches_serial_and_preserves_error_precede
         None,
         None,
     );
-    req_tlog_args.tlog_key = Some(tlog_key.key_id());
+    req_tlog_args.tlog_key = Some(pqvcs_sign_cli_schema::KeyIdArg(
+        *tlog_key.key_id().as_bytes(),
+    ));
     let seq = verify_attestation_with_parallelism(&req_tlog_args, 1);
     let par = verify_attestation_with_parallelism(&req_tlog_args, 4);
     assert_eq!(
@@ -623,7 +635,9 @@ fn backend_verify_attestation_overlap_matches_serial_and_preserves_error_precede
         Some(&jwks_path),
         None,
     );
-    multi_args.tlog_key = Some(tlog_key.key_id());
+    multi_args.tlog_key = Some(pqvcs_sign_cli_schema::KeyIdArg(
+        *tlog_key.key_id().as_bytes(),
+    ));
     multi_args.tsa_cert = Some(tsa_cert_path.clone());
     let seq = verify_attestation_with_parallelism(&multi_args, 1);
     let par = verify_attestation_with_parallelism(&multi_args, 4);
@@ -653,7 +667,9 @@ fn backend_verify_attestation_overlap_matches_serial_and_preserves_error_precede
         None,
         None,
     );
-    bad_b64_args.tlog_key = Some(tlog_key.key_id());
+    bad_b64_args.tlog_key = Some(pqvcs_sign_cli_schema::KeyIdArg(
+        *tlog_key.key_id().as_bytes(),
+    ));
     bad_b64_args.tsa_cert = Some(tsa_cert_path);
     let seq = verify_attestation_with_parallelism(&bad_b64_args, 1);
     let par = verify_attestation_with_parallelism(&bad_b64_args, 4);
