@@ -619,3 +619,72 @@ textarea.hunk-card-editor:focus-visible {
   min-height: 16px;
 }
 
+/* Technique C31/C32/C33: Co-located responsive reflow for lazy chunk loading */
+@media (max-width: 960px) {
+  .resolver-workbench {
+    flex-direction: column;
+    min-height: auto;
+    overflow: visible;
+  }
+
+  .resolver-left,
+  .resolver-workbench.is-proof-collapsed .resolver-left,
+  .resolver-center,
+  .resolver-right {
+    width: 100%;
+    max-width: 100%;
+    flex: 0 0 auto;
+    min-width: 0;
+  }
+
+  .resolver-left,
+  .resolver-center {
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .resolver-right {
+    border-left: none;
+    border-right: none;
+  }
+
+  .diff-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .diff-col {
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .diff-col:last-child {
+    border-bottom: none;
+  }
+
+  .hunk-toolbar,
+  .hunk-toolbar-actions,
+  .resolved-header {
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .kv-row,
+  .attestation-row {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: var(--space-1) var(--space-2);
+  }
+
+  .file-header-path,
+  .kv-val,
+  .kv-label,
+  .save-feedback {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+}
+
