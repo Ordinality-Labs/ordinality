@@ -55,11 +55,13 @@ impl Action {
         Self::SearchNext,
         Self::SearchPrev,
         Self::OpenBlame,
+        Self::OpenDiff,
         Self::OpenEvolog,
         Self::ScrollLeft,
         Self::ScrollRight,
         Self::ResetHScroll,
         Self::ToggleWrap,
+        Self::ToggleDiffLayout,
         Self::NextBlock,
         Self::PrevBlock,
         Self::ToggleHunk,
@@ -156,11 +158,13 @@ impl Action {
             Self::SearchNext => "search_next",
             Self::SearchPrev => "search_prev",
             Self::OpenBlame => "open_blame",
+            Self::OpenDiff => "open_diff",
             Self::OpenEvolog => "open_evolog",
             Self::ScrollLeft => "scroll_left",
             Self::ScrollRight => "scroll_right",
             Self::ResetHScroll => "reset_hscroll",
             Self::ToggleWrap => "toggle_wrap",
+            Self::ToggleDiffLayout => "toggle_diff_layout",
             Self::NextBlock => "next_block",
             Self::PrevBlock => "prev_block",
             Self::ToggleHunk => "toggle_hunk",
@@ -258,11 +262,13 @@ impl Action {
             Self::SearchNext => "Next Detail Search Match",
             Self::SearchPrev => "Previous Detail Search Match",
             Self::OpenBlame => "Open Blame for Selected File",
+            Self::OpenDiff => "Open Read-Only Diff (Oplog/Agents/Evolog)",
             Self::OpenEvolog => "Open Evolution Log for Revision",
             Self::ScrollLeft => "Scroll Code Left",
             Self::ScrollRight => "Scroll Code Right",
             Self::ResetHScroll => "Reset Horizontal Code Scroll",
             Self::ToggleWrap => "Toggle Code Line Wrapping",
+            Self::ToggleDiffLayout => "Toggle Diff Layout (Unified / Side-by-Side)",
             Self::NextBlock => "Jump to Next Hunk / Conflict Block",
             Self::PrevBlock => "Jump to Previous Hunk / Conflict Block",
             Self::ToggleHunk => "Toggle Diff Hunk Selection",
@@ -323,7 +329,7 @@ impl Action {
     pub const fn scope_label(self) -> &'static str {
         match self {
             Self::LogRevset | Self::Rebase | Self::Abandon => "Log",
-            Self::ToggleHunk | Self::ClearHunks => "Diff",
+            Self::ToggleHunk | Self::ClearHunks | Self::ToggleDiffLayout => "Diff",
             Self::ConflictResolveHunk
             | Self::ConflictNextHunk
             | Self::ConflictPrevHunk
@@ -350,6 +356,7 @@ impl Action {
             }
             Self::Clean => "Status",
             Self::OpenEditor => "Status, Diff, Conflicts",
+            Self::OpenDiff => "Oplog, Agents, Evolog",
             Self::Restore => "Status, Diff",
             Self::Squash => "Log, Diff",
             Self::Split => "Status, Log, Diff",
@@ -376,7 +383,7 @@ impl Action {
     pub const fn primary_tab(self) -> Option<Tab> {
         match self {
             Self::LogRevset | Self::Rebase | Self::Abandon => Some(Tab::Log),
-            Self::ToggleHunk | Self::ClearHunks => Some(Tab::Diff),
+            Self::ToggleHunk | Self::ClearHunks | Self::ToggleDiffLayout => Some(Tab::Diff),
             Self::ConflictResolveHunk
             | Self::ConflictNextHunk
             | Self::ConflictPrevHunk
@@ -444,6 +451,7 @@ impl Action {
             | Self::PageUp
             | Self::Activate
             | Self::OpenBlame
+            | Self::OpenDiff
             | Self::OpenEvolog => "Navigation & Tabs",
             Self::LogRevset
             | Self::Filter
@@ -454,6 +462,7 @@ impl Action {
             | Self::ScrollRight
             | Self::ResetHScroll
             | Self::ToggleWrap
+            | Self::ToggleDiffLayout
             | Self::NextBlock
             | Self::PrevBlock
             | Self::ToggleHunk

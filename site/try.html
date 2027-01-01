@@ -41,9 +41,9 @@
           <button type="button" data-cmd="resolve" data-example="ord resolve --list" data-note="List conflicted paths and their sides before choosing a version or resolving the conflict manually.">resolve</button>
         </div>
         <div>
-          <button type="button" data-cmd="proof-verify" data-example="ord proof verify change.ocp --trust-anchors signers --json" data-note="Check the signatures and permissions in a proof against copied public signer keys.">proof verify</button>
+          <button type="button" data-cmd="proof-verify" data-example="ord proof verify change.ocp --trust-anchors signers --evaluation-time 1768478400000 --json" data-note="Check the signatures and permissions in a proof against copied public signer keys.">proof verify</button>
           <button type="button" data-cmd="proof-warrant" data-example="ord proof warrant --help" data-note="From outside the active agent run, use the delegating device to authorize it. Pass --run with an unambiguous hex prefix (or --latest) and an --output path.">proof warrant</button>
-          <button type="button" data-cmd="proof-create" data-example="ord proof create --warrant allowed.acw --json" data-note="Inside the matching agent run, submit the change with its device-signed warrant. An accepted change produces a proof bundle.">proof create</button>
+          <button type="button" data-cmd="proof-create" data-example="ord proof create --warrant allowed.acw --output change.ocp --json" data-note="Inside the matching agent run, submit the change with its device-signed warrant. An accepted change produces a proof bundle.">proof create</button>
           <button type="button" data-cmd="proof-show" data-example="ord proof show change.ocp" data-note="See what the proof contains. Use proof verify to check the evidence.">proof show</button>
           <button type="button" data-cmd="proof-protect" data-example="ord proof protect --help" data-note="Review the local evidence and options required to compose a protected proof.">proof protect</button>
         </div>
@@ -187,7 +187,7 @@ gh attestation verify $Archive --repo Ordinality-Labs/ordinality</code></pre>
   </div>
   <div class="setup-panel" role="tabpanel" id="panel-container" aria-labelledby="tab-container">
     <h3>GHCR evaluation container &amp; 5-minute demo</h3>
-    <p>Works on <strong>macOS, Linux, and Windows</strong> hosts without installing Rust or native C toolchains locally. Run the published GHCR evaluation container (includes <code>ord</code> and <code>pqvcs-sign</code>), or open <a href="{{repo}}/blob/main/.devcontainer/devcontainer.json"><code>.devcontainer/devcontainer.json</code></a> in GitHub Codespaces or VS Code Dev Containers (with <code>/usr/local/bin/ord</code> on <code>PATH</code>).</p>
+    <p>Works on <strong>macOS, Linux, and Windows</strong> hosts without installing Rust or native C toolchains locally. Run the published GHCR evaluation container (includes <code>ord</code>, <code>pqvcs-sign</code>, <code>ord-tui</code>, and <code>ord-mcp</code>), or open <a href="{{repo}}/blob/main/.devcontainer/devcontainer.json"><code>.devcontainer/devcontainer.json</code></a> in GitHub Codespaces or VS Code Dev Containers (with <code>/usr/local/bin/ord</code> on <code>PATH</code>).</p>
     <div class="snippet">
       <div class="row"><span class="micro">GHCR Container &middot; Non-interactive checks (macOS, Linux &amp; Windows)</span><button type="button" class="copy" aria-label="Copy non-interactive GHCR container commands" hidden>Copy</button></div>
       <pre><code>docker run --rm ghcr.io/ordinality-labs/ordinality:preview ord version --json

@@ -90,6 +90,7 @@ if (byId('home-preview')) {
   renderHomePreview();
 }
 
+/* @workflow-only-start */
 function createSalesChartInspector({ getStep, isBarChartActive }) {
   const chartBars = [...document.querySelectorAll('#wf-chart-bars rect')];
   const chartPoints = [...document.querySelectorAll('#wf-chart-line circle.sales-point')];
@@ -238,3 +239,4 @@ function createSalesChartInspector({ getStep, isBarChartActive }) {
 
   return renderChartInspector;
 }
+/* @workflow-only-end */

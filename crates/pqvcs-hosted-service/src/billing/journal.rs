@@ -109,6 +109,7 @@ pub(super) fn append_journal_line(path: &Path, line: &[u8]) -> Result<(), Billin
             .map_err(|err| BillingError::Upstream(format!("create journal directory: {err}")))?;
     }
     let mut file = open_journal_append(path)?;
+    ensure_regular_journal_file(&file)?;
     ensure_private_mode(path)?;
     file.write_all(line)
         .map_err(|err| BillingError::Upstream(format!("append billing journal: {err}")))?;
@@ -120,6 +121,7 @@ pub(super) fn append_journal_line(path: &Path, line: &[u8]) -> Result<(), Billin
 /// Truncates `path` to 0 bytes after an atomic snapshot compaction completes.
 pub(super) fn truncate_journal(path: &Path) -> Result<(), BillingError> {
     let file = open_journal_truncate(path)?;
+    ensure_regular_journal_file(&file)?;
     ensure_private_mode(path)?;
     file.sync_all()
         .map_err(|err| BillingError::Upstream(format!("sync truncated billing journal: {err}")))?;
@@ -406,11 +408,24 @@ fn repair_journal_tail(path: &Path, valid_len: u64) -> Result<(), BillingError> 
         .write(true)
         .open(path)
         .map_err(|err| BillingError::Upstream(format!("open billing journal for repair: {err}")))?;
+    ensure_regular_journal_file(&file)?;
     file.set_len(valid_len)
         .map_err(|err| BillingError::Upstream(format!("truncate billing journal tail: {err}")))?;
     ensure_private_mode(path)?;
     file.sync_all()
         .map_err(|err| BillingError::Upstream(format!("sync repaired billing journal: {err}")))?;
+    Ok(())
+}
+
+fn ensure_regular_journal_file(file: &File) -> Result<(), BillingError> {
+    let meta = file
+        .metadata()
+        .map_err(|err| BillingError::Upstream(format!("stat billing journal: {err}")))?;
+    if !meta.is_file() {
+        return Err(BillingError::Upstream(
+            "billing journal path must be a regular file".to_owned(),
+        ));
+    }
     Ok(())
 }
 

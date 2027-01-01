@@ -1,7 +1,8 @@
 name: repro
 
-# Task 1.69: build the pinned tree in two separated Windows environments (two runner
-# machines, two checkout paths) and refuse unless the artifacts are bit-identical.
+# Task 1.69: build the pinned tree in two separated environments per native
+# target (Linux x86_64/aarch64, macOS x86_64/aarch64, Windows x86_64/aarch64)
+# and refuse unless the artifacts are bit-identical.
 
 on:
   push:
@@ -38,6 +39,7 @@ on:
       - 'crates/pqvcs-wire-proofs/**'
       - 'crates/pqvcs-server-error/**'
       - 'scripts/repro-record.ps1'
+      - 'scripts/repro-record.sh'
       - 'scripts/diff-pe-summary.py'
       - 'actions/setup-rust-toolchain/**'
       - 'actions/compare-repro-records/**'
@@ -81,6 +83,7 @@ on:
       - 'crates/pqvcs-wire-proofs/**'
       - 'crates/pqvcs-server-error/**'
       - 'scripts/repro-record.ps1'
+      - 'scripts/repro-record.sh'
       - 'scripts/diff-pe-summary.py'
       - 'actions/setup-rust-toolchain/**'
       - 'actions/compare-repro-records/**'
@@ -102,18 +105,39 @@ concurrency:
 
 jobs:
   build:
-    name: build record (${{ matrix.env }})
+    name: build record (${{ matrix.target }}, ${{ matrix.env }})
     if: github.event_name != 'pull_request' || (github.event.pull_request.draft == false && ((github.event.action == 'labeled' && github.event.label.name == 'run-repro') || (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'run-repro'))))
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         env: [a, b]
+        target:
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+          - x86_64-apple-darwin
+          - aarch64-apple-darwin
+          - x86_64-pc-windows-msvc
+          - aarch64-pc-windows-msvc
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+          - target: aarch64-apple-darwin
+            os: macos-15
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
     env:
       CARGO_INCREMENTAL: 0
     steps:
       - name: Disable Defender real-time scanning
+        if: runner.os == 'Windows'
         shell: powershell
         run: |
           try {
@@ -163,22 +187,67 @@ jobs:
             cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
             cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-
       - name: Record build
+        if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+          REPRO_ENV: ${{ matrix.env }}
         run: |
           Remove-Item Env:AWS_LC_SYS_SYSTEM_DIR -ErrorAction SilentlyContinue
-          $work = if ('${{ matrix.env }}' -eq 'a') { 'C:\repro-a\tree' } else { 'D:\repro-b\src' }
+          $work = if ($env:REPRO_ENV -eq 'a') { 'C:\repro-a\tree' } else { 'D:\repro-b\src' }
           New-Item -ItemType Directory -Force (Split-Path $work) | Out-Null
-          scripts/repro-record.ps1 -EnvId "${{ matrix.env }}-$env:COMPUTERNAME" -Work $work -Out record-${{ matrix.env }}.txt -PeSummaryOut record-${{ matrix.env }}.pe.txt -SignPeSummaryOut record-${{ matrix.env }}.pqvcs-sign.pe.txt
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          scripts/repro-record.ps1 `
+            -EnvId "$($env:REPRO_ENV)-$env:COMPUTERNAME" `
+            -Target $env:TARGET `
+            -Work $work `
+            -Out "record-$($env:TARGET)-$($env:REPRO_ENV).txt" `
+            -PeSummaryOut "record-$($env:TARGET)-$($env:REPRO_ENV).pe.txt" `
+            -SignPeSummaryOut "record-$($env:TARGET)-$($env:REPRO_ENV).pqvcs-sign.pe.txt"
+      - name: Record build (POSIX)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          REPRO_ENV: ${{ matrix.env }}
+        run: |
+          set -euo pipefail
+          unset AWS_LC_SYS_SYSTEM_DIR
+          if [[ "$REPRO_ENV" == "a" ]]; then
+            work="/tmp/repro-a/tree"
+          else
+            work="/tmp/repro-b/src"
+          fi
+          rm -rf "$work"
+          bash scripts/repro-record.sh \
+            --env-id "${REPRO_ENV}-$(hostname)" \
+            --target "$TARGET" \
+            --work "$work" \
+            --out "record-${TARGET}-${REPRO_ENV}.txt" \
+            --summary-out "record-${TARGET}-${REPRO_ENV}.summary.txt" \
+            --sign-summary-out "record-${TARGET}-${REPRO_ENV}.pqvcs-sign.summary.txt"
+      - name: Upload Windows build record
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: record-${{ matrix.env }}
+          name: record-${{ matrix.target }}-${{ matrix.env }}
           path: |
-            record-${{ matrix.env }}.txt
-            record-${{ matrix.env }}.pe.txt
-            record-${{ matrix.env }}.pqvcs-sign.pe.txt
+            record-${{ matrix.target }}-${{ matrix.env }}.txt
+            record-${{ matrix.target }}-${{ matrix.env }}.pe.txt
+            record-${{ matrix.target }}-${{ matrix.env }}.pqvcs-sign.pe.txt
+          if-no-files-found: error
+      - name: Upload POSIX build record
+        if: runner.os != 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: record-${{ matrix.target }}-${{ matrix.env }}
+          path: |
+            record-${{ matrix.target }}-${{ matrix.env }}.txt
+            record-${{ matrix.target }}-${{ matrix.env }}.summary.txt
+            record-${{ matrix.target }}-${{ matrix.env }}.pqvcs-sign.summary.txt
+          if-no-files-found: error
 
   compare:
-    name: compare records
+    name: compare records (${{ matrix.target }})
     needs: build
     if: >-
       !((github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
@@ -187,15 +256,39 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+          - x86_64-apple-darwin
+          - aarch64-apple-darwin
+          - x86_64-pc-windows-msvc
+          - aarch64-pc-windows-msvc
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
       - name: Compare repro records
         uses: ./actions/compare-repro-records
+        with:
+          record-pattern: record-${{ matrix.target }}-*
+          record-a: record-${{ matrix.target }}-a.txt
+          record-b: record-${{ matrix.target }}-b.txt
+          checksums-file: repro-sha256sums-${{ matrix.target }}.txt
+          checksums-artifact: repro-verified-checksums-${{ matrix.target }}
+          pe-summary-a: record-${{ matrix.target }}-a.pe.txt
+          pe-summary-b: record-${{ matrix.target }}-b.pe.txt
+          sign-pe-summary-a: record-${{ matrix.target }}-a.pqvcs-sign.pe.txt
+          sign-pe-summary-b: record-${{ matrix.target }}-b.pqvcs-sign.pe.txt
+          summary-a: record-${{ matrix.target }}-a.summary.txt
+          summary-b: record-${{ matrix.target }}-b.summary.txt
+          sign-summary-a: record-${{ matrix.target }}-a.pqvcs-sign.summary.txt
+          sign-summary-b: record-${{ matrix.target }}-b.pqvcs-sign.summary.txt
 
   compare_and_attest:
-    name: compare and attest verified checksums
+    name: compare and attest verified checksums (${{ matrix.target }})
     needs: build
     if: >-
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
@@ -206,13 +299,37 @@ jobs:
       contents: read
       id-token: write
       attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+          - x86_64-apple-darwin
+          - aarch64-apple-darwin
+          - x86_64-pc-windows-msvc
+          - aarch64-pc-windows-msvc
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
       - name: Compare repro records
         uses: ./actions/compare-repro-records
+        with:
+          record-pattern: record-${{ matrix.target }}-*
+          record-a: record-${{ matrix.target }}-a.txt
+          record-b: record-${{ matrix.target }}-b.txt
+          checksums-file: repro-sha256sums-${{ matrix.target }}.txt
+          checksums-artifact: repro-verified-checksums-${{ matrix.target }}
+          pe-summary-a: record-${{ matrix.target }}-a.pe.txt
+          pe-summary-b: record-${{ matrix.target }}-b.pe.txt
+          sign-pe-summary-a: record-${{ matrix.target }}-a.pqvcs-sign.pe.txt
+          sign-pe-summary-b: record-${{ matrix.target }}-b.pqvcs-sign.pe.txt
+          summary-a: record-${{ matrix.target }}-a.summary.txt
+          summary-b: record-${{ matrix.target }}-b.summary.txt
+          sign-summary-a: record-${{ matrix.target }}-a.pqvcs-sign.summary.txt
+          sign-summary-b: record-${{ matrix.target }}-b.pqvcs-sign.summary.txt
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-checksums: repro-sha256sums.txt
+          subject-checksums: repro-sha256sums-${{ matrix.target }}.txt

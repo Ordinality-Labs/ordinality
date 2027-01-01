@@ -4,8 +4,10 @@ const byId = id => document.getElementById(id);
 const getCliFixtures = () =>
   (typeof window !== 'undefined' && window.__ORD_CLI_FIXTURES__) ||
   /*__TRY_CLI_FIXTURES__*/ {};
+/* @workflow-only-start */
 // Populated at build time by site/build.mjs from site/workflow-proof-fixtures.generated.json.
 const workflowProofFixtures = /*__WORKFLOW_PROOF_FIXTURES__*/ {};
+/* @workflow-only-end */
 
 function selector(container, select) {
   const group = document.querySelector(container);
@@ -67,6 +69,7 @@ for (const tablist of document.querySelectorAll('[role="tablist"]')) {
   tablist.hidden = false;
 }
 
+/* @workflow-only-start */
 if (byId('workflow-sandbox')) {
   const steps = [
     {
@@ -374,7 +377,7 @@ if (byId('workflow-sandbox')) {
       lensPanel.append(head);
       const rows = [
         'Allowed scope: charts/** (ord proof warrant --run 8f2a --output allowed.acw)',
-        'Proof bundle:  change.ocp (ord proof create --warrant allowed.acw)',
+        'Proof bundle:  change.ocp (ord proof create --warrant allowed.acw --output change.ocp)',
         proofState.lensChangedLine,
         proofState.lensSigLine,
         proofState.lensVerdictLine
@@ -490,6 +493,7 @@ if (byId('workflow-sandbox')) {
 
   renderWorkflow();
 }
+/* @workflow-only-end */
 
 if (byId('commands')) {
   const systems = [...document.querySelectorAll('.system-picker button')];

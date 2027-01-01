@@ -49,6 +49,13 @@ _CLI_FLAG_SPECS: tuple[tuple[str, str, str, Any, str], ...] = (
         "Optional initial seconds before doubling up to --poll-interval-seconds (defaults to --poll-interval-seconds for fixed-interval polling).",
     ),
     ("--skip-doc-drift-check", "skip_doc_drift_check", "bool", False, "Skip context doc-drift checks during snapshot build (when preflight already ran)."),
+    (
+        "--allow-ancestor-commit",
+        "allow_ancestor_commit",
+        "bool",
+        False,
+        "Accept an indexed ancestor commit SHA when no indexed code paths changed between spannercg.commit_sha and --commit-sha.",
+    ),
 )
 
 

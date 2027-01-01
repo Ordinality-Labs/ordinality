@@ -142,7 +142,7 @@
         resultEl.className = 'warrant-result is-in-scope';
       } else {
         resultEl.textContent =
-          'OUT OF SCOPE (expected ' + bundle.warrantScope + ') — WARRANT_SCOPE_VIOLATION';
+          'OUT OF SCOPE (expected ' + bundle.warrantScope + ') — ERR_ACW_SCOPE';
         resultEl.className = 'warrant-result is-out-of-scope';
       }
 

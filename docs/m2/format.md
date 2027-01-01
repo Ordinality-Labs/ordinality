@@ -700,7 +700,7 @@ Every change to the repository's View is exactly one Operation (Requirement 5.1)
 | 18 | undo selective | Device or Agent | [previous View, target Op_ID] | [View, new Revision] |
 | 19 | workspace | Device or Agent | [previous View] | [View, new Revision if workspace added] |
 | 20 | branch | Device or Agent | [previous View] | [View] |
-| 21 | switch | Device or Agent | [previous View] | [View, new Revision] |
+| 21 | switch | Device or Agent | [previous View] | [View, zero or more created Revisions] |
 | 22 | stash push | Device or Agent | [previous View] | [View, stashed Revision, new Working_Copy_Change Revision] |
 | 23 | stash pop | Device or Agent | [previous View, stash push Op_ID] | [View, new Revision] |
 | 24 | stash drop | Device or Agent | [current View, stash push Op_ID] | [current View (unchanged)] |
@@ -715,8 +715,9 @@ Every change to the repository's View is exactly one Operation (Requirement 5.1)
 - **undo selective** reverts selected paths from its second input (`target Op_ID`) and outputs `[View, new Revision]`.
 - **workspace** adds or forgets a named secondary workspace: adding outputs `[View, new Revision]`, while forgetting outputs `[View]` with zero created Revisions.
 - **branch** creates, moves, renames, or deletes a branch pointer in the View with zero created Revisions.
-- **switch** switches the active head and working-copy Change, outputting `[View, new Revision]`.
+- **switch** switches the active head and working-copy Change, outputting `[View, zero or more created Revisions]` (a new Working_Copy_Change Revision when creating one, or zero created Revisions when switching directly to an existing Revision).
 - **stash push** saves the current working-copy Change as a stashed Revision and resets the working copy to a new Working_Copy_Change Revision (`[View, stashed Revision, new Working_Copy_Change Revision]`). **stash pop** reapplies an earlier `stash push` named by its second input and outputs `[View, new Revision]`. **stash drop** discards an earlier `stash push` named by its second input while keeping the View unchanged.
+- **checkpoint** is Device-only, takes zero inputs (`[]`), and outputs `[surviving View, OpCheckpointState Blob]` when `ord op abandon` compacts `.ord/oplog`. Its wire format and chain-anchor verification rules are specified in [section 9](#opcheckpointstate-ordop-checkpointv1).
 
 ### Worked example: a Device-signed snapshot
 
@@ -809,7 +810,7 @@ ee79da22c134dc1da0fdb0531ba3d3d7efe562d63b659bfeb6523f4552d46cb7d60238c0703229a8
 00000006 736861333834 00000030 ee79da22c134dc1da0fdb0531ba3d3d7efe562d63b659bfeb6523f4552d46cb7d60238c0703229a8aacda9f9f18d35e6  ; second input: run-start's Op_ID
 ```
 
-The vector file's chains: the device's Operations, in order, are `init`, `snapshot`, `save`, `undo`, `restore`, `undo-run`, `rescue`, `run-closed`, `rebase`, `merge`, `duplicate` and `tag`, each with `previous` equal to the Op_ID of the one before; the agent's are `run-start` and `run-end`.
+The vector file's chains: the device's Operations, in order, are `init`, `snapshot`, `save`, `undo`, `restore`, `undo-run`, `rescue`, `run-closed`, `rebase`, `merge`, `duplicate`, `tag`, `op-restore`, `undo-selective`, `workspace`, `branch`, `switch`, `stash-push`, `stash-pop`, `stash-drop`, and `checkpoint`, each with `previous` equal to the Op_ID of the one before; the agent's are `run-start` and `run-end`.
 
 ## 9. The Operation_Log (`.ord/oplog`)
 
@@ -877,6 +878,87 @@ On corruption, from either classification, the reader reports `Corrupt { index }
 Under `TailRule::Strict`, an accepted tail is copied to a sidecar file next to the log, named `<log file name>.discarded-<unix-ms>-<offset>` (so `oplog.discarded-<unix-ms>-<offset>`), where `<offset>` is the file length after recovery. The sidecar, and on platforms other than Windows its directory, is flushed before the log is truncated to its last good frame (Requirement 4.4). If the sidecar can't be written, the log is left unchanged and the I/O error returned (Requirement 4.5). If the name is taken, the writer tries later millisecond values.
 
 Opening the log checks framing and decoding only. It doesn't verify signatures or chains; `ord verify` does (section 10).
+
+### `OpCheckpointState` (`ord/op-checkpoint/v1`)
+
+When `ord op abandon` compacts a prefix of `.ord/oplog`, it writes a Device-signed `checkpoint` Operation (type `25`) at position `0` whose second output (`outputs[1]`) is the `Object_ID` of a standard M1 `Blob` (`pqvcs/blob/v1`). Storing the checkpoint state inside a `Blob` lets the device key's signature over the `checkpoint` record commit cryptographically to the entire pruned-boundary state without adding a new tag to `DomainTag::ALL`.
+
+Inside `Blob::content`, an `OpCheckpointState` v1 payload begins with the 21-byte ASCII magic prefix `"ord/op-checkpoint/v1"` followed by `0x00` (`6f72642f6f702d636865636b706f696e742f763100`), immediately followed by 8 canonical fields encoded with M1 canonical primitives (no domain tag between the magic prefix and field 1):
+
+| # | Field | Encoding | Canonical encoder and decoder checks |
+| --- | --- | --- | --- |
+| — | magic prefix | `"ord/op-checkpoint/v1"` then `0x00` (21 bytes) | exact match inside `Blob::content` |
+| 1 | `pruned_count` | `u64` | cumulative number of historical operations pruned up to this boundary |
+| 2 | `boundary_op_id` | Object_ID | well-formed Object_ID (`sha384` or `sha512`) of the last pruned Operation; its digest MUST equal `checkpoint_op.previous` |
+| 3 | `signer_heads` | `list` of (`bytes` `Key_ID`, `bytes` `Op_Log_Head_Hash`) | each `Key_ID` is 48 bytes; entries MUST be strictly ascending by unsigned `Key_ID` byte order (rejecting unsorted or duplicate `Key_ID` entries); each `Op_Log_Head_Hash` length MUST equal `boundary_op_id`'s digest length (`48` bytes for `sha384`, `64` bytes for `sha512`) |
+| 4 | `git_sync_point` | `u64` flag (`0` absent; `1` present, then Object_ID) | flag MUST be `0` or `1`; when `1`, well-formed Object_ID of the latest compacted `GitSyncRecord` |
+| 5 | `git_commit_records` | `list` of Object_ID | well-formed Object_IDs of active `GitCommitRecord`s in parent-first topological order |
+| 6 | `open_agent_runs` | `list` of (`bytes` `run_id`, Object_ID `start_op_id`) | each `run_id` MUST be exactly 16 bytes; each `start_op_id` is a well-formed Object_ID |
+| 7 | `active_stashes` | `list` of (Object_ID `push_op_id`, Object_ID `stash_revision`, Object_ID `base_revision`) | each Object_ID is well-formed |
+| 8 | `referenced_pruned_ops` | `list` of (Object_ID `op_id`, `u64` `op_type`) | each `op_id` is a well-formed Object_ID |
+
+No trailing bytes may follow field 8 inside `Blob::content`. Both `OpCheckpointState::to_blob` and `OpCheckpointState::from_blob` enforce the canonical `signer_heads` ordering/uniqueness, `Op_Log_Head_Hash` digest length, and 16-byte `run_id` rules, rejecting non-canonical inputs with `InvalidValue`.
+
+#### Worked example: `OpCheckpointState` (`op-checkpoint.txt`)
+
+Vector `op-checkpoint.txt`, case `minimal`: a checkpoint after pruning 3 device operations with one signer head and empty optional/list fields.
+
+```hex op-checkpoint.txt minimal encoding
+70717663732f626c6f622f763100  ; domain tag "pqvcs/blob/v1", then 0x00
+000000df                      ; Blob::content length: 223 bytes
+{content}                     ; OpCheckpointState v1 payload
+```
+
+Inside `Blob::content`:
+
+```hex op-checkpoint.txt minimal content
+6f72642f6f702d636865636b706f696e742f763100  ; magic "ord/op-checkpoint/v1", then 0x00
+0000000000000003                            ; 1 pruned_count = 3
+00000006 736861333834                       ; 2 boundary_op_id: enc("sha384")
+00000030 {boundary_op_id_digest}            ; 2 boundary_op_id: enc(48-byte digest)
+00000001                                    ; 3 signer_heads: list of 1
+00000030 {signer_key_id}                    ;   Key_ID (48 bytes)
+00000030 {signer_head}                      ;   Op_Log_Head_Hash (48 bytes)
+0000000000000000                            ; 4 git_sync_point: flag 0 (absent)
+00000000                                    ; 5 git_commit_records: list of 0
+00000000                                    ; 6 open_agent_runs: list of 0
+00000000                                    ; 7 active_stashes: list of 0
+00000000                                    ; 8 referenced_pruned_ops: list of 0
+```
+
+Its SHA-384 `Object_ID` digest (the value placed in `checkpoint_op.outputs[1]`):
+
+```hex op-checkpoint.txt minimal sha384
+5752f1eda84e6f8b0cc77d067f8dc70802c36ec445e8e51e3f232847d0e20ba3d5b33625d56dcacfd915bd0498ab3e84
+```
+
+Case `full` exercises every field (two sorted signers, `git_sync_point`, two `git_commit_records`, one `open_agent_runs`, one `active_stashes`, and one `referenced_pruned_ops`); its SHA-384 `Object_ID` digest is:
+
+```hex op-checkpoint.txt full sha384
+4ce232c9e2ddead07d9b14529764bb53bc36424fe9398dcb049e695239d171bf8a9c81bbab4e457392f09379648b68f6
+```
+
+### Compacted Operation_Log verification
+
+An independent verifier auditing a compacted `.ord/oplog` applies the standard M1 local operation chain rules ([06-verifier.md, 6.9](../format-spec/06-verifier.md#69-local-operation-chains)) with the following checkpoint extensions:
+
+1. **Position-0 exclusivity.** Position `0` of `.ord/oplog` MUST be either `init` (`1`) or `checkpoint` (`25`), and neither `init` nor `checkpoint` may appear at any position `> 0`.
+2. **Checkpoint blob and boundary check.** When position `0` is `checkpoint` (`25`):
+   - It MUST be Device-signed (`delegation` and `agent_run` absent), with `0` inputs and `2` outputs `[surviving View, OpCheckpointState Blob]`.
+   - `outputs[1]` MUST exist in the object store, hash to its `Object_ID`, decode as a `pqvcs/blob/v1` `Blob`, and decode as a canonical `OpCheckpointState` (including sorted unique `signer_heads`, valid digest lengths, and 16-byte `run_id` values).
+   - `checkpoint_op.previous` MUST equal `state.boundary_op_id.digest()`.
+3. **Per-signer chain anchoring.** Partition surviving operations by `signer` `Key_ID` in log order, and verify each signer's chain with an anchor derived from `state`:
+   - **Signer whose surviving chain starts at log position `0` (the `checkpoint` signer):**
+     - Chain position `0` (`checkpoint_op`) MUST have `previous == state.boundary_op_id.digest()` (instead of the all-zero hash).
+     - Chain position `1` (if present) MUST have `previous == H(checkpoint_op.payload)` (for an operation recorded after compaction) OR, when `state.signer_head(signer)` is present, `previous == state.signer_head(signer)` (for a pre-compaction surviving operation whose chain link was recorded before compaction).
+     - Chain positions `>= 2` MUST have `previous == H(previous record's payload)`.
+   - **Signer whose surviving chain does not include log position `0`:**
+     - If `signer == checkpoint_op.signer` and the signer's first surviving operation has `previous == H(checkpoint_op.payload)`, its chain position `0` is anchored at `H(checkpoint_op.payload)`.
+     - Otherwise, if `state.signer_head(signer)` is present, its chain position `0` MUST have `previous == state.signer_head(signer)`.
+     - Otherwise (a signer with no pruned operations), its chain position `0` MUST have `previous == all-zero hash`.
+4. **Pruned references and walk roots.**
+   - Object reachability walks MUST also treat `state.git_sync_point` (if present), every ID in `state.git_commit_records`, and both `stash_revision` and `base_revision` of every entry in `state.active_stashes` as roots at position `0`.
+   - Surviving operations whose second input names an earlier `Op_ID` (types `4`, `8`, `10`, `17`, `18`, `23`, `24`) may resolve that target against `state.referenced_pruned_ops`, `state.open_agent_runs` (`start_op_id` as `run-start`), and `state.active_stashes` (`push_op_id` as `stash-push`).
 
 ## 10. Other repository files
 
@@ -992,6 +1074,41 @@ Size limits, writing, and defensive reading:
 - **Exit code**: preserves the child's signed `i32` exit code when available; on Unix signal termination, records `128 + signal`.
 - **Atomic writes**: written to a sibling temporary file (`metadata.tmp-<suffix>`), synced (`sync_all`), renamed into place, and the parent directory flushed.
 - **Defensive decode**: `decode_run_metadata` rejects wrong magic, invalid tags, invalid UTF-8, oversized files or fields, truncated input, and trailing bytes after the version's final field. `read_run_metadata` treats missing, unreadable, oversized, or malformed files as empty metadata so historical runs or damaged local files never break `ord agent list`, `ord agent show`, `ord agent watch`, or `ord workspace list --status`.
+
+### Run checkpoint files (`ord/run-checkpoints/v1`)
+
+`.ord/runs/<Run_ID hex>/checkpoints` stores local, unsigned named checkpoints for an agent run—created by `ord agent checkpoint` and read by `ord agent checkpoint list`/`show`/`diff`, `ord agent show`, `ord agent compare`, `ord agent rollback`, and shell completion—without modifying signed `Local_Operation_Record` payloads. Each entry references an existing operation (`SNAPSHOT`, `RUN_START`, or the current run operation) and its output `View`. It is never exchanged, never hashed and never signed, and an independent verifier never needs it. Environment variables (including `ORD_AGENT_KEY`) are never written to this file.
+
+The layout implemented in `crates/pqvcs-cli-agent/src/commands/agent/checkpoint.rs` is a standalone bounded binary format (not an M1/M2 canonical record: the message presence tag `msg_tag` is a 1-byte `u8`, entry counts and byte lengths are 4-byte big-endian `u32`, and `created_at` is an 8-byte big-endian `u64`):
+
+**Magic header (23 bytes):**
+
+| Version | Constant | Magic header (23 bytes) |
+| --- | --- | --- |
+| `v1` | `CHECKPOINTS_MAGIC` | `"ord/run-checkpoints/v1"` then `0x00` |
+
+**Field layout:**
+
+| # | Field | Encoding | Decoder checks |
+| --- | --- | --- | --- |
+| — | magic header | `"ord/run-checkpoints/v1"` then `0x00` (23 bytes) | exact match to `CHECKPOINTS_MAGIC` |
+| 1 | `count` | `u32` big-endian entry count | `count <= 256` (`MAX_CHECKPOINTS_PER_RUN`) |
+| 2 | `entries` | `count` consecutive entries of fields 2.1–2.5 | exact EOF immediately after the final entry (any trailing bytes rejected) |
+| 2.1 | `name` | `u32` big-endian byte length, then UTF-8 bytes | `1 <= length <= 128` (`MAX_CHECKPOINT_NAME_BYTES`); valid UTF-8; no whitespace (`char::is_whitespace`), control characters (`char::is_control`), or NUL (`\0`); unique within the run (duplicate names rejected) |
+| 2.2 | `message` | `u8` `msg_tag` (`0` absent; `1` present, then `u32` big-endian byte length, then UTF-8 bytes) | `msg_tag` is `0` or `1`; when `1`, `length <= 4,096` (`MAX_CHECKPOINT_MESSAGE_BYTES`) and valid UTF-8 (an empty `Some("")` encodes as `msg_tag = 1` with `length = 0`) |
+| 2.3 | `created_at` | `u64` big-endian Unix milliseconds | 8 bytes |
+| 2.4 | `op_id` | `u32` big-endian byte length, then UTF-8 canonical `ObjectId::render()` string | `1 <= length <= 128` (`MAX_OBJECT_ID_BYTES`); valid UTF-8; valid `ObjectId::parse` value |
+| 2.5 | `view_id` | `u32` big-endian byte length, then UTF-8 canonical `ObjectId::render()` string | `1 <= length <= 128` (`MAX_OBJECT_ID_BYTES`); valid UTF-8; valid `ObjectId::parse` value |
+
+Size limits, writing, and defensive reading:
+
+- **File size limit (`MAX_CHECKPOINTS_FILE_BYTES`)**: `65,536` bytes (64 KiB). Both `encode_checkpoints` and `decode_checkpoints` reject payloads larger than `65,536` bytes, and `read_run_checkpoints` bounds disk reads to `65,536` bytes.
+- **Per-run checkpoint limit (`MAX_CHECKPOINTS_PER_RUN`)**: `256` checkpoints per agent run.
+- **Checkpoint name limit (`MAX_CHECKPOINT_NAME_BYTES`)**: `128` UTF-8 bytes (non-empty; no whitespace, control characters, or NUL; unique within the file; `ord agent checkpoint` creation additionally rejects reserved subcommand names `list`, `show`, and `diff`).
+- **Checkpoint message limit (`MAX_CHECKPOINT_MESSAGE_BYTES`)**: `4,096` UTF-8 bytes (rejected on encode and decode if exceeded).
+- **Encoded `ObjectId` limit (`MAX_OBJECT_ID_BYTES`)**: `128` UTF-8 bytes per rendered `op_id` or `view_id` field.
+- **Atomic writes**: written to a sibling temporary file (`checkpoints.tmp-<suffix>`), synced (`sync_all`), renamed into place, and the parent directory flushed.
+- **Defensive decode**: `decode_checkpoints` rejects oversized files, wrong magic, `count > 256`, invalid or duplicate names, invalid `msg_tag` values, oversized messages or `ObjectId` strings, invalid UTF-8, unparseable `ObjectId` values, truncated input, and any trailing bytes after the `count`-th entry (exact EOF check). `read_run_checkpoints` treats missing, unreadable, oversized, or malformed files as an empty list so historical runs or damaged local files never break `ord agent list`, `ord agent show`, `ord agent checkpoint list`, `ord agent compare`, `ord agent rollback`, shell completion, or `ord verify`.
 
 ### WC_State (`pqvcs/wcstate/v1`)
 
@@ -1471,4 +1588,4 @@ Every `hex` and `text` worked example above is verified on every `cargo test` ru
 3. requires every `.txt` file in `crates/pqvcs-kernel/vectors/history/` and `crates/pqvcs-kernel/vectors/pack/` to appear in at least one verified worked example block;
 4. asserts that every M2 domain tag in `DomainTag::ALL` is documented in section 2's domain tag table, every `ConflictOrigin` code is documented in section 7, and every packfile magic version and `comp` mode defined in `crates/pqvcs-kernel-store/src/pack.rs` is documented in section 10.
 
-Separately, `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs` verifies the kernel and reference encoders against all history object and operation vectors (`tree.txt`, `change.txt`, `view.txt`, `view-v2.txt`, `view-v3.txt`, `conflict.txt`, `conflict-v2.txt`, `operations.txt`, `stored-record.txt`, `public-key.txt`), `crates/pqvcs-kernel/tests/integration/backend_golden_view_v4.rs` verifies `view-v4.txt`, `crates/pqvcs-kernel/tests/integration/backend_golden_tag.rs` verifies `tag.txt` (including `pqvcs/tag/v1` and `pqvcs/tag-sig/v1`), `crates/pqvcs-kernel-store/tests/unit/golden_pack/` verifies the kernel store and an independent reference decoder against all packfile, index, and LEB128 delta vectors (`pack/pack-v1.txt`, `pack/pack-v2.txt`, `pack/pack-v3.txt`, `pack/delta.txt`), `crates/pqvcs-cli/tests/integration/golden_wc_state.rs` verifies `wc-state.txt` (including Unix fingerprints and optional `\0ORDWC\x01` on-disk Zstd framing) against `WcState::decode`, `WcState::encode`, `WcState::load_from_optional`, and `WcState::save_to`, and `crates/pqvcs-cli-runtime/tests/format_doc_m2_trust.rs` plus `crates/pqvcs-cli-inspect/tests/manifest_conformance.rs` verify the Section 10 `key-trust` and `format = 1` team signer manifest golden vectors (`crates/pqvcs-cli-runtime/vectors/key-trust.txt`, `crates/pqvcs-cli-runtime/vectors/team-manifest.manifest`) and specification conformance against `ScopeStore`, `TrustStore::merge`, `TrustManifest`, and `ord key import` / `export-manifest`.
+Separately, `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs` verifies the kernel and reference encoders against all history object and operation vectors (`tree.txt`, `change.txt`, `view.txt`, `view-v2.txt`, `view-v3.txt`, `conflict.txt`, `conflict-v2.txt`, `operations.txt`, `stored-record.txt`, `public-key.txt`), `crates/pqvcs-kernel/tests/integration/backend_golden_op_checkpoint.rs` verifies `op-checkpoint.txt` (`OpCheckpointState` v1), `crates/pqvcs-kernel/tests/integration/backend_golden_view_v4.rs` verifies `view-v4.txt`, `crates/pqvcs-kernel/tests/integration/backend_golden_tag.rs` verifies `tag.txt` (including `pqvcs/tag/v1` and `pqvcs/tag-sig/v1`), `crates/pqvcs-kernel-store/tests/unit/golden_pack/` verifies the kernel store and an independent reference decoder against all packfile, index, and LEB128 delta vectors (`pack/pack-v1.txt`, `pack/pack-v2.txt`, `pack/pack-v3.txt`, `pack/delta.txt`), `crates/pqvcs-cli/tests/integration/golden_wc_state.rs` verifies `wc-state.txt` (including Unix fingerprints and optional `\0ORDWC\x01` on-disk Zstd framing) against `WcState::decode`, `WcState::encode`, `WcState::load_from_optional`, and `WcState::save_to`, and `crates/pqvcs-cli-runtime/tests/format_doc_m2_trust.rs` plus `crates/pqvcs-cli-inspect/tests/manifest_conformance.rs` verify the Section 10 `key-trust` and `format = 1` team signer manifest golden vectors (`crates/pqvcs-cli-runtime/vectors/key-trust.txt`, `crates/pqvcs-cli-runtime/vectors/team-manifest.manifest`) and specification conformance against `ScopeStore`, `TrustStore::merge`, `TrustManifest`, and `ord key import` / `export-manifest`.

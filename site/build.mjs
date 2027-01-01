@@ -4,6 +4,11 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { routeToPublicPath } from './assets_shim.mjs';
+import {
+  buildMarketingJsBundles,
+  buildRouteStyles,
+  routeScriptUrls
+} from './build_bundles.mjs';
 import { buildLlmsFullTxt, buildLlmsTxt } from './build_llms.mjs';
 import { writeStandalonePrototypes } from './build_standalone.mjs';
 import {
@@ -82,29 +87,28 @@ const repoDocEntries = [
   ['GitHub repository', repo, 'Source code, releases, ord-tui sidecar, and editors/vscode extension.']
 ];
 const billingRoutes = new Set(['/pricing/', '/portal/']);
-const cliFixtureRoutes = new Set(['/try/', '/docs/', '/status/']);
 const layout = read('layout.html');
 const tokensCss = read('../docs/prototypes/tokens.css');
 const controlStatesCss = read('../docs/prototypes/control-states.css');
-const sitePortalCss = read('site-portal.css');
-const siteCss = `${read('site.css')}\n${read('site-sandbox.css')}\n${read('site-pages.css')}\n${read('site-try.css')}\n${read('site-chart.css')}`;
-const siteCssInlined = siteCss.replace(/@import\s+["']\.\/control-states\.css["'];\s*/g, '');
-const billingSiteCssInlined = `${siteCssInlined}\n${sitePortalCss}`.replace(
-  /@import\s+["']\.\/control-states\.css["'];\s*/g,
-  ''
-);
-const inlineStyles = `<style>${minifyCss(`${tokensCss}\n${controlStatesCss}\n${siteCssInlined}`)}</style>`;
-const billingInlineStyles = `<style>${minifyCss(`${tokensCss}\n${controlStatesCss}\n${billingSiteCssInlined}`)}</style>`;
-const inlineCss = inlineStyles.slice('<style>'.length, -'</style>'.length);
-const billingInlineCss = billingInlineStyles.slice('<style>'.length, -'</style>'.length);
-const inlineScriptMatch = layout.match(/<script>([\s\S]*?)<\/script>/);
-const cspHashes = {
-  styleHash: `'sha256-${createHash('sha256').update(inlineCss).digest('base64')}'`,
-  billingStyleHash: `'sha256-${createHash('sha256').update(billingInlineCss).digest('base64')}'`,
-  ...(inlineScriptMatch
-    ? { scriptHash: `'sha256-${createHash('sha256').update(inlineScriptMatch[1]).digest('base64')}'` }
-    : {})
-};
+const {
+  fullSiteCss: siteCss,
+  siteCssInlined,
+  defaultInlineStyles: inlineStyles,
+  billingInlineStyles,
+  routeInlineStyles,
+  cspHashes
+} = buildRouteStyles({
+  tokensCss,
+  controlStatesCss,
+  siteCssRaw: read('site.css'),
+  siteSandboxCss: read('site-sandbox.css'),
+  sitePagesCss: read('site-pages.css'),
+  siteTryCss: read('site-try.css'),
+  siteChartCss: read('site-chart.css'),
+  sitePortalCss: read('site-portal.css'),
+  layout,
+  wrapInlineStyle: siteCss => `<style>${minifyCss(`${tokensCss}\n${controlStatesCss}\n${siteCss}`)}</style>`
+});
 const tryFixtures = JSON.parse(read('try-fixtures.generated.json'));
 const initFixture = tryFixtures.init;
 if (!initFixture || !initFixture.json) {
@@ -526,22 +530,14 @@ function addStaticBinary(path, type, content, urlMap) {
 addStaticText('/assets/tokens.css', 'text/css', tokensCss, assetUrls);
 addStaticText('/assets/control-states.css', 'text/css', controlStatesCss, assetUrls);
 addStaticText('/assets/site.css', 'text/css', siteCss, assetUrls);
-const siteJsSource = `${read('site.js')}\n${read('site-widgets.js')}\n${read('site-try-engine.js')}\n${read('site-try.js')}\n${read('site-pages.js')}`;
-const fixturesMarker = '/*__TRY_CLI_FIXTURES__*/ {}';
-if (!siteJsSource.includes(fixturesMarker)) {
-  throw new Error('site/site.js is missing the /*__TRY_CLI_FIXTURES__*/ {} placeholder.');
+const { assets: marketingJsAssets, siteJsWithoutEnvelope } = buildMarketingJsBundles({
+  read,
+  workflowProofFixtures,
+  tryFixtures
+});
+for (const [assetPath, assetCode] of marketingJsAssets) {
+  addStaticText(assetPath, 'text/javascript', assetCode, assetUrls);
 }
-const wfFixturesMarker = '/*__WORKFLOW_PROOF_FIXTURES__*/ {}';
-if (!siteJsSource.includes(wfFixturesMarker)) {
-  throw new Error('site/site.js is missing the /*__WORKFLOW_PROOF_FIXTURES__*/ {} placeholder.');
-}
-const siteJsForWorkerCore = siteJsSource.replace(wfFixturesMarker, () => JSON.stringify(workflowProofFixtures));
-const siteJsWithoutEnvelope = siteJsForWorkerCore.replace(fixturesMarker, () => JSON.stringify(tryFixtures));
-const siteJsForWorker = `${read('../docs/prototypes/cli-envelope.js')}\n;\n${siteJsForWorkerCore}`;
-const siteCliFixturesJs = `window.__ORD_CLI_FIXTURES__=${JSON.stringify(tryFixtures)};`;
-addStaticText('/assets/site.js', 'text/javascript', minifyJs(siteJsForWorker, 'site.js'), assetUrls);
-addStaticText('/assets/site-cli-fixtures.js', 'text/javascript', siteCliFixturesJs, assetUrls);
-addStaticText('/assets/site-billing.js', 'text/javascript', minifyJs(read('site-billing.js'), 'site-billing.js'), assetUrls);
 addStaticText('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'), assetUrls);
 addStaticBinary('/assets/ordinality-logo.png', 'image/png', readFileSync(file('ordinality-logo.png')), assetUrls);
 addStaticBinary('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')), assetUrls);
@@ -622,13 +618,11 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '', 
   }
   const jsonld = buildRouteJsonLd(path, title, description, mainHtml);
   const isBilling = billingRoutes.has(path);
-  const scriptUrls = [];
-  if (interactive) {
-    if (cliFixtureRoutes.has(path)) scriptUrls.push('/assets/site-cli-fixtures.js');
-    scriptUrls.push('/assets/site.js');
-    if (isBilling) scriptUrls.push('/assets/site-billing.js');
-  }
+  const scriptUrls = routeScriptUrls(path, interactive, isBilling);
   const scripts = scriptUrls.map(src => `\n  <script defer src="${src}"></script>`).join('');
+  const pageStyles = isBilling
+    ? billingInlineStyles
+    : (routeInlineStyles.get(path) || inlineStyles);
   const parts = {
     id: bodyClass,
     nav,
@@ -640,7 +634,7 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '', 
     docs,
     walkthrough,
     seoHead,
-    styles: isBilling ? billingInlineStyles : inlineStyles,
+    styles: pageStyles,
     scripts,
     jsonld,
     main: mainHtml

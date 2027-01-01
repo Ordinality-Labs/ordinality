@@ -47,7 +47,7 @@ pub(super) fn read_only_tools() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "ord_agent_policy".to_owned(),
-            description: "Show effective layered agent guardrails and their source layers (`ord agent policy --json`).".to_owned(),
+            description: "Show effective layered agent guardrails and their source layers, plus live blast-radius usage (`files`, `lines`, `bytes`), per-cap remaining headroom, and `exceeded` status during an active run (`ord agent policy --json`).".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "properties": {

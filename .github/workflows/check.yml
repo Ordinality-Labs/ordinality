@@ -94,6 +94,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     outputs:
       skip: ${{ steps.gate.outputs.skip }}
       cache_bucket: ${{ steps.cache_bucket.outputs.date }}
@@ -154,14 +155,25 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           IS_DRAFT: ${{ github.event.pull_request.draft }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           # Mergify tests each merge-queue batch in a draft PR, so those drafts must run the suite.
           if [[ "$EVENT_NAME" == "pull_request" && "$IS_DRAFT" == "true" && "$HEAD_REF" != mergify/merge-queue/* ]]; then
             echo "Draft PR: skipping full check suite until marked ready for review."
             echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          if [[ "$EVENT_NAME" == "pull_request" && -n "${PR_NUMBER:-}" && -n "${GH_REPO:-}" && -n "${GH_TOKEN:-}" ]]; then
+            pr_state="$(gh api "repos/${GH_REPO}/pulls/${PR_NUMBER}" --jq '.state' 2>/dev/null || true)"
+            if [[ "$pr_state" == "closed" ]]; then
+              echo "PR #${PR_NUMBER} is already closed: skipping full check suite."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
       - name: Compute UTC cache bucket
         id: cache_bucket
         if: steps.gate.outputs.skip != 'true'
@@ -251,6 +263,9 @@ jobs:
       - name: Setup pinned Rust toolchain
         if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true'
         uses: ./actions/setup-rust-toolchain
+      - name: Setup CI tools
+        if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true'
+        uses: ./actions/setup-ci-tools
       - name: Cache Cargo registry and tools
         if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true'
         uses: ./actions/cargo-registry-cache
@@ -274,6 +289,7 @@ jobs:
         env:
           CARGO_INCREMENTAL: 0
           CARGO_PROFILE_DEV_DEBUG: 0
+          CARGO_PROFILE_DEV_STRIP: symbols
         run: cargo build --locked -p pqvcs-primitive-boundary --bin aws_lc_primitive_boundary
       - name: Run wire-table and static conformance suites
         shell: bash
@@ -1639,8 +1655,6 @@ jobs:
         run: python3 scripts/site_try_smoke.py --ord "$ORD_BIN"
       - name: Check /try/ CLI fixtures freshness
         run: python3 scripts/generate_try_fixtures.py --ord "$ORD_BIN" --check
-      - name: Verify site CLI sandbox fixtures against ord binary
-        run: python3 scripts/generate_cli_fixtures.py --ord "$ORD_BIN" --check
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
@@ -1655,6 +1669,9 @@ jobs:
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -4652,8 +4669,9 @@ jobs:
           SCOPE_FAULT: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true' && needs.scope.outputs.static_clippy_packages != 'workspace') && needs.scope.outputs.fault || 'true' }}
           SCOPE_NO_DEFAULT: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.no_default_clippy || 'true' }}
           SCOPE_SIGN_HTTPS: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.sign_https_clippy || 'true' }}
+          SCOPE_FIREWALL_PROVENANCE: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.firewall_provenance_clippy || 'true' }}
         run: |
-          ./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT" -ScopeSignHttps "$env:SCOPE_SIGN_HTTPS" -ScopeClippyPackages "$env:SCOPE_CLIPPY_PACKAGES" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
+          ./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT" -ScopeSignHttps "$env:SCOPE_SIGN_HTTPS" -ScopeFirewallProvenance "$env:SCOPE_FIREWALL_PROVENANCE" -ScopeClippyPackages "$env:SCOPE_CLIPPY_PACKAGES" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/prune-target-cache.py --check-duration --marker "$env:RUNNER_TEMP\target-cache-marker.json" --min-duration-seconds 120
       - name: Run Windows doctests
@@ -7349,20 +7367,23 @@ jobs:
           rm -rf "$extract_dir"
           mkdir -p "$extract_dir"
           if command -v zstd >/dev/null 2>&1; then
-            set +o pipefail
             zstd -dc "${RUNNER_TEMP}/macos-nextest-archive-shard-${{ matrix.shard }}.tar.zst" \
-              | tar -xf - -C "$extract_dir" target/debug/pqvcs-sign target/debug/ord
-            pipe_status=("${PIPESTATUS[@]}")
-            set -o pipefail
-            zstd_rc="${pipe_status[0]}"
-            tar_rc="${pipe_status[1]}"
-            if (( tar_rc != 0 )) || (( zstd_rc != 0 && zstd_rc != 141 )); then
-              echo "Failed to extract pqvcs-sign and ord from macos-nextest-archive-shard-${{ matrix.shard }}.tar.zst (zstd=$zstd_rc, tar=$tar_rc)" >&2
-              exit 1
-            fi
+              | {
+                  tar_rc=0
+                  tar -xf - -C "$extract_dir" target/debug/pqvcs-sign target/debug/ord || tar_rc=$?
+                  cat >/dev/null || true
+                  exit "$tar_rc"
+                }
           else
             tar -xf "${RUNNER_TEMP}/macos-nextest-archive-shard-${{ matrix.shard }}.tar.zst" -C "$extract_dir" target/debug/pqvcs-sign target/debug/ord
           fi
+          for bin_name in pqvcs-sign ord; do
+            extracted_bin="$extract_dir/target/debug/$bin_name"
+            if [[ ! -f "$extracted_bin" || ! -s "$extracted_bin" ]]; then
+              echo "Expected non-empty extracted binary at $extracted_bin" >&2
+              exit 1
+            fi
+          done
           cp "$extract_dir/target/debug/pqvcs-sign" "${RUNNER_TEMP}/pqvcs-sign"
           cp "$extract_dir/target/debug/ord" "${RUNNER_TEMP}/ord"
           chmod +x "${RUNNER_TEMP}/pqvcs-sign" "${RUNNER_TEMP}/ord"
