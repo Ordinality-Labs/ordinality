@@ -191,6 +191,8 @@ bg_pool_launch "$local_tail_jobs" "$local_tmp/automation_tests" "$python" script
 bg_pool_launch "$local_tail_jobs" "$local_tmp/m9_corpus" "$python" -m unittest discover -s docs/m9 -p 'test_*.py'
 bg_pool_launch "$local_tail_jobs" "$local_tmp/prototype_audit" "$python" docs/prototypes/prototype_audit.py --json
 bg_pool_launch "$local_tail_jobs" "$local_tmp/prototype_audit_tests" "$python" -m unittest docs/prototypes/test_prototype_audit.py
+bg_pool_launch "$local_tail_jobs" "$local_tmp/prototype_css_audit_tests" "$python" -m unittest docs/prototypes/test_prototype_css_audit.py
+bg_pool_launch "$local_tail_jobs" "$local_tmp/cli_contract_audit" "$python" scripts/cli_contract_audit.py
 bg_pool_launch "$local_tail_jobs" "$local_tmp/check_fmt_tests" env ORD_CARGO_METADATA_PATH="$local_static_metadata_json" ORD_FMT_PARITY_RECEIPT="$local_static_fmt_receipt" "$python" -m unittest scripts/test_check_fmt.py
 bg_pool_launch "$local_tail_jobs" "$local_tmp/static_guard_tests" env ORD_PYTHON_IMPORTS_RECEIPT="$local_static_python_imports_receipt" ORD_WILDCARD_REEXPORTS_RECEIPT="$local_static_wildcard_receipt" "$python" -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py scripts/test_check_feature_parity.py
 bg_pool_launch "$local_tail_jobs" "$local_tmp/artifact_schemas" "$python" -m unittest scripts/test_artifact_schemas.py scripts/test_artifact_schemas_batch.py
@@ -222,8 +224,10 @@ flush_bg_step "artifact JSON Schema validation" "$local_tmp/artifact_schemas" ||
 flush_bg_step "parallel rustfmt helper unit tests" "$local_tmp/check_fmt_tests" || local_tail_rc=$?
 flush_bg_step "static guardrail unit tests" "$local_tmp/static_guard_tests" || local_tail_rc=$?
 flush_bg_step "documentation honesty check" "$local_tmp/doc_honesty" || local_tail_rc=$?
+flush_bg_step "CLI contract audit" "$local_tmp/cli_contract_audit" || local_tail_rc=$?
 flush_bg_step "prototype suite audit" "$local_tmp/prototype_audit" || local_tail_rc=$?
 flush_bg_step "prototype audit unit tests" "$local_tmp/prototype_audit_tests" || local_tail_rc=$?
+flush_bg_step "prototype CSS audit unit tests" "$local_tmp/prototype_css_audit_tests" || local_tail_rc=$?
 if [[ "${ORD_PROTOTYPE_BROWSER:-0}" == "1" ]]; then flush_bg_step "prototype browser suites" "$local_tmp/prototype_browser" || local_tail_rc=$?; fi
 flush_bg_step "experiment-2 harness self-test" "$local_tmp/experiment2" || local_tail_rc=$?
 

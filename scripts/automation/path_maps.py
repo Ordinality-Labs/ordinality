@@ -251,6 +251,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_preview_release",
         "test_required_checks",
         "test_site_try_smoke",
+        "test_static_guardrail_parity",
         "test_windows_pr_core_sharding",
         "test_windows_secondary_sharding",
         "test_workflow_cache_keys",
@@ -262,6 +263,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_githooks_launcher_env",
         "test_githooks_pre_commit",
         "test_githooks_site",
+        "test_static_guardrail_parity",
     ),
     "scripts/staged_rustfmt.py": (
         "test_githooks_guards",
@@ -276,6 +278,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_githooks_worker",
         "test_githooks_zero_diff",
         "test_naming_guard",
+        "test_static_guardrail_parity",
         "test_worker_overlap",
     ),
     "scripts/ci-scope.sh": (
@@ -491,7 +494,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "sidecars/ord-mcp/Cargo.toml": ("test_sidecar_profiles",),
     "sidecars/ord-tui/Cargo.toml": ("test_sidecar_profiles",),
     "sidecars/sentry-telemetry/Cargo.toml": ("test_sidecar_profiles",),
-    "AGENTS.md": ("test_agent_navigation_hygiene", "test_stitch_snapshot"),
+    "AGENTS.md": ("test_agent_navigation_hygiene", "test_static_guardrail_parity", "test_stitch_snapshot"),
     "docs/agent-context/conventions.md": (
         "test_agent_navigation_hygiene",
         "test_check_static_workers",

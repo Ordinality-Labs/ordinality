@@ -77,6 +77,15 @@ def _setup_site_files(repo: Path) -> None:
         "    sys.exit(1)\n",
     )
     write_text(
+        repo / "scripts" / "cli_contract_audit.py",
+        "import os, sys\n"
+        "with open(os.environ['HOOK_TEST_SITE_PY_LOG'], 'a', encoding='utf-8') as f:\n"
+        "    f.write('cli_contract_audit\\n')\n"
+        "if os.environ.get('HOOK_TEST_FAIL_SITE_PY') == 'cli_contract_audit':\n"
+        "    sys.stderr.write('simulated failure: cli_contract_audit\\n')\n"
+        "    sys.exit(1)\n",
+    )
+    write_text(
         repo / "docs" / "prototypes" / "test_prototype_site_audit.py",
         "import os, unittest\n\n"
         "class PrototypeSiteStubTest(unittest.TestCase):\n"
@@ -86,6 +95,16 @@ def _setup_site_files(repo: Path) -> None:
         "        if os.environ.get('HOOK_TEST_FAIL_SITE_PY') == 'prototype_site_unittest':\n"
         "            self.fail('simulated prototype_site_unittest failure')\n",
     )
+    write_text(
+        repo / "docs" / "prototypes" / "test_prototype_css_audit.py",
+        "import os, unittest\n\n"
+        "class PrototypeCssStubTest(unittest.TestCase):\n"
+        "    def test_ok(self):\n"
+        "        with open(os.environ['HOOK_TEST_SITE_PY_LOG'], 'a', encoding='utf-8') as f:\n"
+        "            f.write('prototype_css_unittest\\n')\n"
+        "        if os.environ.get('HOOK_TEST_FAIL_SITE_PY') == 'prototype_css_unittest':\n"
+        "            self.fail('simulated prototype_css_unittest failure')\n",
+    )
     git(
         repo,
         "add",
@@ -94,8 +113,10 @@ def _setup_site_files(repo: Path) -> None:
         "site/site_audit.py",
         "site/run_tests.py",
         "site/test_site_audit.py",
+        "scripts/cli_contract_audit.py",
         "docs/prototypes/prototype_audit.py",
         "docs/prototypes/test_prototype_site_audit.py",
+        "docs/prototypes/test_prototype_css_audit.py",
     )
     git(repo, "commit", "-m", "add site scripts")
 
@@ -216,11 +237,11 @@ class SiteGitHooksTest(GitHooksTestBase):
         self.assertEqual(node_log.read_text(encoding="utf-8").splitlines(), ["site/build.mjs"])
         self.assertEqual(
             py_log.read_text(encoding="utf-8").splitlines(),
-            ["site_audit:--reuse-build", "site_run_tests", "prototype_audit:--site-only"],
+            ["cli_contract_audit", "site_audit:--reuse-build", "site_run_tests", "prototype_audit:--site-only"],
         )
         self.assertFalse(cargo_log.exists(), "site-only pre-commit should not invoke cargo")
 
-        for fail_target in ("site_audit:--reuse-build", "site_run_tests", "prototype_audit"):
+        for fail_target in ("cli_contract_audit", "site_audit:--reuse-build", "site_run_tests", "prototype_audit"):
             py_log.unlink(missing_ok=True)
             fail_env = env.copy()
             fail_env["HOOK_TEST_FAIL_SITE_PY"] = fail_target
@@ -247,16 +268,23 @@ class SiteGitHooksTest(GitHooksTestBase):
         self.assertEqual(node_log.read_text(encoding="utf-8").splitlines(), ["site/build.mjs"])
         self.assertEqual(
             py_log.read_text(encoding="utf-8").splitlines(),
-            ["site_audit:--reuse-build", "prototype_audit:--site-only", "prototype_site_unittest"],
+            [
+                "cli_contract_audit",
+                "site_audit:--reuse-build",
+                "prototype_audit:--site-only",
+                "prototype_site_unittest",
+                "prototype_css_unittest",
+            ],
         )
         self.assertFalse(cargo_log.exists(), "tokens.css pre-commit should not invoke cargo")
 
-        py_log.unlink(missing_ok=True)
-        fail_env = env.copy()
-        fail_env["HOOK_TEST_FAIL_SITE_PY"] = "prototype_site_unittest"
-        fail_res = self.run_hook(".githooks/pre-commit", fail_env)
-        self.assertNotEqual(fail_res.returncode, 0, "expected pre-commit failure on prototype_site_unittest")
-        self.assertIn("FAILED [pre-commit]:", fail_res.stderr)
+        for fail_target in ("prototype_site_unittest", "prototype_css_unittest"):
+            py_log.unlink(missing_ok=True)
+            fail_env = env.copy()
+            fail_env["HOOK_TEST_FAIL_SITE_PY"] = fail_target
+            fail_res = self.run_hook(".githooks/pre-commit", fail_env)
+            self.assertNotEqual(fail_res.returncode, 0, f"expected pre-commit failure on {fail_target}")
+            self.assertIn("FAILED [pre-commit]:", fail_res.stderr)
 
     def test_pre_push_docs_only_fast_path_and_fail_closed(self) -> None:
         base_sha = self._use_site_template()
@@ -301,11 +329,11 @@ class SiteGitHooksTest(GitHooksTestBase):
         )
         self.assertEqual(
             py_log.read_text(encoding="utf-8").splitlines(),
-            ["site_audit:--reuse-build", "site_run_tests", "prototype_audit:--site-only"],
+            ["cli_contract_audit", "site_audit:--reuse-build", "site_run_tests", "prototype_audit:--site-only"],
         )
         self.assertFalse(cargo_log.exists(), "site-only pre-push should not invoke cargo")
 
-        for fail_target in ("site_audit:--reuse-build", "site_run_tests"):
+        for fail_target in ("cli_contract_audit", "site_audit:--reuse-build", "site_run_tests"):
             py_log.unlink(missing_ok=True)
             fail_env = env.copy()
             fail_env["HOOK_TEST_FAIL_SITE_PY"] = fail_target
@@ -340,8 +368,17 @@ class SiteGitHooksTest(GitHooksTestBase):
             ["site/build.mjs", "site/smoke.mjs"],
         )
         ran_steps = py_log.read_text(encoding="utf-8").splitlines()
-        for expected in ("site_audit:--reuse-build", "site_run_tests", "prototype_audit", "prototype_site_unittest"):
+        for expected in (
+            "cli_contract_audit",
+            "site_audit:--reuse-build",
+            "site_run_tests",
+            "prototype_audit",
+            "prototype_site_unittest",
+            "prototype_css_unittest",
+        ):
             self.assertIn(expected, ran_steps)
+        self.assertEqual(ran_steps.count("cli_contract_audit"), 1, ran_steps)
+        self.assertEqual(ran_steps.count("prototype_css_unittest"), 1, ran_steps)
         self.assertNotIn("site_audit_json", ran_steps)
 
     def test_hooks_fall_back_to_unittest_discover_when_run_tests_missing(self) -> None:
@@ -356,7 +393,7 @@ class SiteGitHooksTest(GitHooksTestBase):
         self.assertEqual(node_log.read_text(encoding="utf-8").splitlines(), ["site/build.mjs"])
         self.assertEqual(
             py_log.read_text(encoding="utf-8").splitlines(),
-            ["site_audit:--reuse-build", "site_unittest", "prototype_audit:--site-only"],
+            ["cli_contract_audit", "site_audit:--reuse-build", "site_unittest", "prototype_audit:--site-only"],
         )
 
         git(self.repo, "commit", "-m", "remove site/run_tests.py")
@@ -375,8 +412,70 @@ class SiteGitHooksTest(GitHooksTestBase):
         )
         self.assertEqual(
             py_log.read_text(encoding="utf-8").splitlines(),
-            ["site_audit:--reuse-build", "site_unittest", "prototype_audit:--site-only"],
+            ["cli_contract_audit", "site_audit:--reuse-build", "site_unittest", "prototype_audit:--site-only"],
         )
+
+    def test_hooks_scope_cli_contract_and_prototype_css_audits(self) -> None:
+        base_sha = self._use_site_template()
+        write_executable(self.repo / "scripts" / "check.sh", "#!/usr/bin/env bash\nexit 0\n")
+        git(self.repo, "add", "scripts/check.sh")
+        git(self.repo, "commit", "-m", "stub check.sh")
+        stub_base = git(self.repo, "rev-parse", "HEAD")
+
+        # 1. Prototype HTML edit triggers both cli_contract_audit and prototype_css_unittest.
+        write_text(self.repo / "docs" / "prototypes" / "index.html", "<!doctype html><title>p</title>\n")
+        git(self.repo, "add", "docs/prototypes/index.html")
+        env, _, _, py_log = self._make_site_env()
+        pre_commit_res = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(pre_commit_res.returncode, 0, pre_commit_res.stderr + pre_commit_res.stdout)
+        self.assertEqual(
+            py_log.read_text(encoding="utf-8").splitlines(),
+            ["cli_contract_audit", "prototype_css_unittest"],
+        )
+
+        git(self.repo, "commit", "-m", "edit prototype html")
+        proto_sha = git(self.repo, "rev-parse", "HEAD")
+        py_log.unlink(missing_ok=True)
+        pre_push_res = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/main {proto_sha} refs/heads/main {stub_base}\n",
+        )
+        self.assertEqual(pre_push_res.returncode, 0, pre_push_res.stderr + pre_push_res.stdout)
+        ran_push = set(py_log.read_text(encoding="utf-8").splitlines())
+        self.assertIn("cli_contract_audit", ran_push)
+        self.assertIn("prototype_css_unittest", ran_push)
+
+        # 2. CLI source edit triggers cli_contract_audit without paying prototype_css_unittest.
+        git(self.repo, "checkout", "-b", "cli-edit", stub_base)
+        write_text(self.repo / "crates" / "pqvcs-cli" / "src" / "cli.rs", "pub fn cli() {}\n")
+        git(self.repo, "add", "crates/pqvcs-cli/src/cli.rs")
+        py_log.unlink(missing_ok=True)
+        cli_commit_res = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(cli_commit_res.returncode, 0, cli_commit_res.stderr + cli_commit_res.stdout)
+        self.assertEqual(py_log.read_text(encoding="utf-8").splitlines(), ["cli_contract_audit"])
+
+        git(self.repo, "commit", "-m", "edit cli.rs")
+        cli_sha = git(self.repo, "rev-parse", "HEAD")
+        py_log.unlink(missing_ok=True)
+        cli_push_res = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/cli-edit {cli_sha} refs/heads/cli-edit {stub_base}\n",
+        )
+        self.assertEqual(cli_push_res.returncode, 0, cli_push_res.stderr + cli_push_res.stdout)
+        ran_cli_push = set(py_log.read_text(encoding="utf-8").splitlines())
+        self.assertIn("cli_contract_audit", ran_cli_push)
+        self.assertNotIn("prototype_css_unittest", ran_cli_push)
+
+        # 3. Unrelated Rust edit skips both audits.
+        git(self.repo, "checkout", "-b", "kernel-edit", stub_base)
+        write_text(self.repo / "crates" / "pqvcs-kernel" / "src" / "lib.rs", "pub fn k() {}\n")
+        git(self.repo, "add", "crates/pqvcs-kernel/src/lib.rs")
+        py_log.unlink(missing_ok=True)
+        kernel_commit_res = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(kernel_commit_res.returncode, 0, kernel_commit_res.stderr + kernel_commit_res.stdout)
+        self.assertFalse(py_log.exists(), "unrelated Rust commit should not run CLI/CSS audits")
 
 
 if __name__ == "__main__":
