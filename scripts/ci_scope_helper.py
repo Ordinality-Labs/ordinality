@@ -324,6 +324,7 @@ class HelperDispatcher:
             "ord_tui": bool(visual_tool_lanes["ord_tui"]),
             "ord_mcp": bool(visual_tool_lanes["ord_mcp"]),
             "vscode_extension": bool(visual_tool_lanes["vscode_extension"]),
+            "neovim_plugin": bool(visual_tool_lanes["neovim_plugin"]),
             "appliance_container": bool(appliance_container),
             "static_clippy_packages": static_pkgs,
             "no_default_clippy": bool(static_clippy.no_default_clippy),
@@ -483,7 +484,7 @@ def format_worker_plan_stdout(
     for mapping, keys in (
         (lanes, ("fault", "no_default", "e5", "doctest")),
         (action_lanes, ("sign_action", "verify_proof_action", "verify_provenance_action")),
-        (visual_tool_lanes, ("ord_tui", "ord_mcp", "vscode_extension")),
+        (visual_tool_lanes, ("ord_tui", "ord_mcp", "vscode_extension", "neovim_plugin")),
     ):
         for key in keys:
             lines.append(f"{key}={'true' if mapping[key] else 'false'}")

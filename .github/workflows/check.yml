@@ -122,6 +122,7 @@ jobs:
       ord_tui: ${{ steps.scope.outputs.ord_tui }}
       ord_mcp: ${{ steps.scope.outputs.ord_mcp }}
       vscode_extension: ${{ steps.scope.outputs.vscode_extension }}
+      neovim_plugin: ${{ steps.scope.outputs.neovim_plugin }}
       pulumi: ${{ steps.scope.outputs.pulumi }}
       site: ${{ steps.scope.outputs.site }}
       appliance_container: ${{ steps.scope.outputs.appliance_container }}
@@ -3587,9 +3588,138 @@ jobs:
         continue-on-error: true
         run: sccache --show-stats
 
+  linux_neovim_plugin:
+    name: check (linux neovim plugin)
+    needs: [scope, linux_build]
+    if: "!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && needs.scope.outputs.neovim_plugin == 'true' && ((needs.scope.outputs.linux_rust == 'true' && needs.linux_build.result == 'success') || needs.scope.outputs.linux_rust != 'true')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
+      ORD_BUILD_COMMIT: ci-build
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Download Linux ord binary
+        if: needs.scope.outputs.linux_rust == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-ord-binary
+          path: target/debug
+      - name: Verify downloaded ord binary
+        if: needs.scope.outputs.linux_rust == 'true'
+        shell: bash
+        run: |
+          chmod +x target/debug/ord
+          test -x target/debug/ord
+      - name: Compute ord binary cache key (standalone)
+        id: ord_cache_key
+        if: needs.scope.outputs.linux_rust != 'true'
+        shell: bash
+        run: |
+          hash="$(python3 scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli)"
+          echo "hash=${hash}" >> "$GITHUB_OUTPUT"
+      - name: Restore ord binary cache (standalone)
+        id: ord_cache
+        if: needs.scope.outputs.linux_rust != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/ord
+          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}
+      - name: Setup pinned Rust toolchain
+        if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: ./actions/setup-rust-toolchain
+      - name: Setup CI tools
+        if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: ./actions/setup-ci-tools
+      - name: Cache Cargo registry and tools
+        if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: ./actions/cargo-registry-cache
+      - name: Restore AWS-LC static prefix
+        id: aws_lc_prefix
+        if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+      - name: Restore target cache
+        id: target_cache
+        if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}-r${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && (runner.environment != 'github-hosted' || steps.target_cache.outputs.cache-matched-key == '')
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: scripts/sccache-probe.sh
+      - name: Restore source mtimes from target cache
+        if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
+      - name: Restore Neovim cache
+        id: nvim_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/nvim-0.10.4
+          key: neovim-${{ runner.os }}-${{ runner.arch }}-v0.10.4
+      - name: Install Neovim 0.10.4
+        if: steps.nvim_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/nvim-0.10.4"
+          curl -fsSL https://github.com/neovim/neovim/releases/download/v0.10.4/nvim-linux-x86_64.tar.gz \
+            | tar -xz --strip-components=1 -C "$HOME/.local/nvim-0.10.4"
+          "$HOME/.local/nvim-0.10.4/bin/nvim" --version | head -n 3
+      - name: Build ord CLI binary
+        if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: cargo build --locked -p pqvcs-cli --bin ord
+      - name: Save ord binary cache (standalone)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target/debug/ord
+          key: ${{ steps.ord_cache.outputs.cache-primary-key }}
+      - name: Test Neovim plugin
+        shell: bash
+        run: |
+          set -euo pipefail
+          NVIM_BIN="$HOME/.local/nvim-0.10.4/bin/nvim" bash editors/neovim/tests/run.sh < /dev/null
+      - name: Save Neovim cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.nvim_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ~/.local/nvim-0.10.4
+          key: ${{ steps.nvim_cache.outputs.cache-primary-key }}
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        continue-on-error: true
+        run: sccache --show-stats
+
   linux:
     name: check (linux)
-    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_prototype_browser, linux_pulumi, linux_site, linux_appliance_container, linux_build, linux_static, linux_secondary, linux_shard, linux_e5, linux_cli_smoke, linux_sign_action, linux_sign_action_cold, linux_verify_proof_action, linux_verify_proof_action_cold, linux_verify_provenance_action, linux_verify_provenance_action_cold, linux_sentry_sidecar, linux_ord_tui, linux_ord_mcp, linux_vscode_extension, prune_target_caches_dry_run]
+    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_prototype_browser, linux_pulumi, linux_site, linux_appliance_container, linux_build, linux_static, linux_secondary, linux_shard, linux_e5, linux_cli_smoke, linux_sign_action, linux_sign_action_cold, linux_verify_proof_action, linux_verify_proof_action_cold, linux_verify_provenance_action, linux_verify_provenance_action_cold, linux_sentry_sidecar, linux_ord_tui, linux_ord_mcp, linux_vscode_extension, linux_neovim_plugin, prune_target_caches_dry_run]
     if: always() && !cancelled()
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -3622,6 +3752,7 @@ jobs:
           SCOPE_ORD_TUI: ${{ needs.scope.outputs.ord_tui }}
           SCOPE_ORD_MCP: ${{ needs.scope.outputs.ord_mcp }}
           SCOPE_VSCODE_EXTENSION: ${{ needs.scope.outputs.vscode_extension }}
+          SCOPE_NEOVIM_PLUGIN: ${{ needs.scope.outputs.neovim_plugin }}
           SCOPE_PULUMI: ${{ needs.scope.outputs.pulumi }}
           SCOPE_SITE: ${{ needs.scope.outputs.site }}
           SCOPE_APPLIANCE_CONTAINER: ${{ needs.scope.outputs.appliance_container }}
@@ -3656,6 +3787,7 @@ jobs:
           LINUX_ORD_TUI_RESULT: ${{ needs.linux_ord_tui.result }}
           LINUX_ORD_MCP_RESULT: ${{ needs.linux_ord_mcp.result }}
           LINUX_VSCODE_EXTENSION_RESULT: ${{ needs.linux_vscode_extension.result }}
+          LINUX_NEOVIM_PLUGIN_RESULT: ${{ needs.linux_neovim_plugin.result }}
           PRUNE_TARGET_CACHES_DRY_RUN_RESULT: ${{ needs.prune_target_caches_dry_run.result }}
         run: |
           FULL_CI="${FULL_CI:-false}"
@@ -3682,7 +3814,7 @@ jobs:
           LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="${LINUX_VERIFY_PROOF_ACTION_COLD_RESULT:-$LINUX_VERIFY_PROOF_ACTION_RESULT}"
           LINUX_VERIFY_PROVENANCE_ACTION_RESULT="${LINUX_VERIFY_PROVENANCE_ACTION_RESULT:-skipped}"
           LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT="${LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT:-$LINUX_VERIFY_PROVENANCE_ACTION_RESULT}"
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, linux_rust_static=$SCOPE_LINUX_RUST_STATIC, cli_smoke=$SCOPE_CLI_SMOKE, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, prototype_browser=$SCOPE_PROTOTYPE_BROWSER, binary_replay=$SCOPE_BINARY_REPLAY, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, verify_provenance_action=$SCOPE_VERIFY_PROVENANCE_ACTION, action_cold=$SCOPE_ACTION_COLD, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, ord_tui=$SCOPE_ORD_TUI, ord_mcp=$SCOPE_ORD_MCP, vscode_extension=$SCOPE_VSCODE_EXTENSION, pulumi=$SCOPE_PULUMI, site=$SCOPE_SITE, appliance_container=$SCOPE_APPLIANCE_CONTAINER, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$LINUX_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, linux_rust_static=$SCOPE_LINUX_RUST_STATIC, cli_smoke=$SCOPE_CLI_SMOKE, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, prototype_browser=$SCOPE_PROTOTYPE_BROWSER, binary_replay=$SCOPE_BINARY_REPLAY, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, verify_provenance_action=$SCOPE_VERIFY_PROVENANCE_ACTION, action_cold=$SCOPE_ACTION_COLD, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, ord_tui=$SCOPE_ORD_TUI, ord_mcp=$SCOPE_ORD_MCP, vscode_extension=$SCOPE_VSCODE_EXTENSION, neovim_plugin=$SCOPE_NEOVIM_PLUGIN, pulumi=$SCOPE_PULUMI, site=$SCOPE_SITE, appliance_container=$SCOPE_APPLIANCE_CONTAINER, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$LINUX_SECONDARY_LANES)"
           echo "linux_automation result: $LINUX_AUTOMATION_RESULT"
           echo "linux_conformance_static result: $LINUX_CONFORMANCE_STATIC_RESULT"
           echo "linux_docs_static result: $LINUX_DOCS_STATIC_RESULT"
@@ -3706,6 +3838,7 @@ jobs:
           echo "linux_ord_tui result: $LINUX_ORD_TUI_RESULT"
           echo "linux_ord_mcp result: $LINUX_ORD_MCP_RESULT"
           echo "linux_vscode_extension result: $LINUX_VSCODE_EXTENSION_RESULT"
+          echo "linux_neovim_plugin result: $LINUX_NEOVIM_PLUGIN_RESULT"
           echo "prune_target_caches_dry_run result: $PRUNE_TARGET_CACHES_DRY_RUN_RESULT"
           if [[ "$SCOPE_RESULT" != "success" ]]; then
             echo "Scope classification failed, was cancelled, or did not complete."
@@ -3851,6 +3984,20 @@ jobs:
           else
             if [[ "$LINUX_VSCODE_EXTENSION_RESULT" == "skipped" || "$LINUX_VSCODE_EXTENSION_RESULT" == "success" ]]; then
               vscode_extension_ok=true
+            fi
+          fi
+          need_neovim_plugin=false
+          if [[ "${SCOPE_NEOVIM_PLUGIN:-false}" == "true" ]]; then
+            need_neovim_plugin=true
+          fi
+          neovim_plugin_ok=false
+          if [[ "$need_neovim_plugin" == "true" ]]; then
+            if [[ "${LINUX_NEOVIM_PLUGIN_RESULT:-}" == "success" ]]; then
+              neovim_plugin_ok=true
+            fi
+          else
+            if [[ -z "${LINUX_NEOVIM_PLUGIN_RESULT:-}" || "$LINUX_NEOVIM_PLUGIN_RESULT" == "skipped" || "$LINUX_NEOVIM_PLUGIN_RESULT" == "success" ]]; then
+              neovim_plugin_ok=true
             fi
           fi
           need_linux_pulumi=false
@@ -4014,7 +4161,8 @@ jobs:
                   "$sentry_sidecar_ok" == "true" &&
                   "$ord_tui_ok" == "true" &&
                   "$ord_mcp_ok" == "true" &&
-                  "$vscode_extension_ok" == "true" ]]; then
+                  "$vscode_extension_ok" == "true" &&
+                  "$neovim_plugin_ok" == "true" ]]; then
               echo "Linux Rust checks were skipped because this run did not require Linux Rust checks."
               echo "verify=false" >> "$GITHUB_OUTPUT"
               exit 0
@@ -4072,6 +4220,9 @@ jobs:
             fi
             if [[ "$vscode_extension_ok" != "true" ]]; then
               echo "linux_vscode_extension failed, was cancelled, or did not complete (result=$LINUX_VSCODE_EXTENSION_RESULT, required=$need_vscode_extension)."
+            fi
+            if [[ "$neovim_plugin_ok" != "true" ]]; then
+              echo "linux_neovim_plugin failed, was cancelled, or did not complete (result=${LINUX_NEOVIM_PLUGIN_RESULT:-}, required=$need_neovim_plugin)."
             fi
             exit 1
           fi
@@ -4156,6 +4307,10 @@ jobs:
           fi
           if [[ "$vscode_extension_ok" != "true" ]]; then
             echo "linux_vscode_extension failed, was cancelled, or did not complete (result=$LINUX_VSCODE_EXTENSION_RESULT, required=$need_vscode_extension)."
+            failed=1
+          fi
+          if [[ "$neovim_plugin_ok" != "true" ]]; then
+            echo "linux_neovim_plugin failed, was cancelled, or did not complete (result=${LINUX_NEOVIM_PLUGIN_RESULT:-}, required=$need_neovim_plugin)."
             failed=1
           fi
           if [[ "$SCOPE_LINUX_FAULT" == "true" || "$SCOPE_LINUX_NO_DEFAULT" == "true" ]]; then

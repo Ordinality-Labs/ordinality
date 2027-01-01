@@ -12,6 +12,16 @@ M.defaults = {
     mode = "all", -- "all" | "current_line"
     relative_time = true,
   },
+  signs = {
+    enabled = false,
+    debounce_ms = 120,
+    priority = 6,
+    add = "┃",
+    change = "┃",
+    delete = "▁",
+    topdelete = "‾",
+    changedelete = "~",
+  },
   keymaps = {
     enabled = false,
     prefix = "<leader>o",

@@ -327,6 +327,7 @@ class CiScopeToolchainContractsMixin:
                         "ord_tui": "false",
                         "ord_mcp": "false",
                         "vscode_extension": "false",
+                        "neovim_plugin": "false",
                         "appliance_container": "false",
                     },
                 )

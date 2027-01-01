@@ -112,6 +112,7 @@ local function build_json_cmd(args, opts)
     table.insert(cmd, config.values.lock_timeout or "5s")
   end
   table.insert(cmd, "--no-pager")
+  table.insert(cmd, "--non-interactive")
   table.insert(cmd, "--json")
   for _, a in ipairs(args) do
     table.insert(cmd, a)
@@ -424,6 +425,13 @@ local function build_undo_args(undo_opts)
     table.insert(args, "--op")
     table.insert(args, undo_opts.op)
   end
+  if undo_opts.run and undo_opts.run ~= "" then
+    table.insert(args, "--run")
+    table.insert(args, undo_opts.run)
+  end
+  if undo_opts.yes then
+    table.insert(args, "--yes")
+  end
   if undo_opts.dry_run then
     table.insert(args, "--dry-run")
   end
@@ -493,6 +501,406 @@ end
 
 function M.undo_async(undo_opts, opts, callback)
   return M.call_json_async(build_undo_args(undo_opts), opts, callback)
+end
+
+---@param run_id string
+---@param run_opts { dry_run?: boolean, yes?: boolean }|nil
+---@param opts { repo_root?: string, env?: table }|nil
+function M.undo_run(run_id, run_opts, opts)
+  local merged = vim.tbl_extend("force", run_opts or {}, { run = run_id })
+  return M.call_json(build_undo_args(merged), opts)
+end
+
+---@param run_id string
+---@param run_opts { dry_run?: boolean, yes?: boolean }|nil
+---@param opts { repo_root?: string, env?: table }|nil
+---@param callback fun(data: table|nil, err: string|nil)
+function M.undo_run_async(run_id, run_opts, opts, callback)
+  local merged = vim.tbl_extend("force", run_opts or {}, { run = run_id })
+  return M.call_json_async(build_undo_args(merged), opts, callback)
+end
+
+---@param redo_opts { dry_run?: boolean }|nil
+---@return string[]
+local function build_redo_args(redo_opts)
+  redo_opts = redo_opts or {}
+  local args = { "redo" }
+  if redo_opts.dry_run then
+    table.insert(args, "--dry-run")
+  end
+  return args
+end
+
+function M.redo(redo_opts, opts)
+  return M.call_json(build_redo_args(redo_opts), opts)
+end
+
+function M.redo_async(redo_opts, opts, callback)
+  return M.call_json_async(build_redo_args(redo_opts), opts, callback)
+end
+
+---@param query { revision?: string }|nil
+---@return string[]
+local function build_evolog_args(query)
+  query = query or {}
+  local args = { "evolog" }
+  if query.revision and query.revision ~= "" then
+    table.insert(args, "-r")
+    table.insert(args, query.revision)
+  end
+  return args
+end
+
+function M.evolog(query, opts)
+  return M.call_json(build_evolog_args(query), opts)
+end
+
+function M.evolog_async(query, opts, callback)
+  return M.call_json_async(build_evolog_args(query), opts, callback)
+end
+
+---@param query { revision?: string }|nil
+---@return string[]
+local function build_resolve_list_args(query)
+  query = query or {}
+  local args = { "resolve", "--list" }
+  if query.revision and query.revision ~= "" then
+    table.insert(args, "-r")
+    table.insert(args, query.revision)
+  end
+  return args
+end
+
+function M.resolve_list(query, opts)
+  return M.call_json(build_resolve_list_args(query), opts)
+end
+
+function M.resolve_list_async(query, opts, callback)
+  return M.call_json_async(build_resolve_list_args(query), opts, callback)
+end
+
+---@param take_opts { side: string, paths: string[], hunk?: integer, revision?: string, dry_run?: boolean }
+---@return string[]
+local function build_resolve_take_args(take_opts)
+  take_opts = take_opts or {}
+  local args = { "resolve", "--take", tostring(take_opts.side or "") }
+  if take_opts.hunk then
+    table.insert(args, "--hunk")
+    table.insert(args, tostring(math.floor(take_opts.hunk)))
+  end
+  if take_opts.revision and take_opts.revision ~= "" then
+    table.insert(args, "-r")
+    table.insert(args, take_opts.revision)
+  end
+  if take_opts.dry_run then
+    table.insert(args, "--dry-run")
+  end
+  local paths = take_opts.paths or {}
+  if #paths > 0 then
+    table.insert(args, "--")
+    for _, p in ipairs(paths) do
+      table.insert(args, p)
+    end
+  end
+  return args
+end
+
+function M.resolve_take(take_opts, opts)
+  return M.call_json(build_resolve_take_args(take_opts), opts)
+end
+
+function M.resolve_take_async(take_opts, opts, callback)
+  return M.call_json_async(build_resolve_take_args(take_opts), opts, callback)
+end
+
+---@param mark_opts { paths: string[], allow_markers?: boolean, revision?: string, dry_run?: boolean }
+---@return string[]
+local function build_resolve_mark_resolved_args(mark_opts)
+  mark_opts = mark_opts or {}
+  local args = { "resolve", "--mark-resolved" }
+  if mark_opts.allow_markers then
+    table.insert(args, "--allow-markers")
+  end
+  if mark_opts.revision and mark_opts.revision ~= "" then
+    table.insert(args, "-r")
+    table.insert(args, mark_opts.revision)
+  end
+  if mark_opts.dry_run then
+    table.insert(args, "--dry-run")
+  end
+  local paths = mark_opts.paths or {}
+  if #paths > 0 then
+    table.insert(args, "--")
+    for _, p in ipairs(paths) do
+      table.insert(args, p)
+    end
+  end
+  return args
+end
+
+function M.resolve_mark_resolved(mark_opts, opts)
+  return M.call_json(build_resolve_mark_resolved_args(mark_opts), opts)
+end
+
+function M.resolve_mark_resolved_async(mark_opts, opts, callback)
+  return M.call_json_async(build_resolve_mark_resolved_args(mark_opts), opts, callback)
+end
+
+---@param restore_opts { from?: string, paths?: string[], hunk?: string, dry_run?: boolean }|nil
+---@return string[]
+local function build_restore_args(restore_opts)
+  restore_opts = restore_opts or {}
+  local args = { "restore" }
+  if restore_opts.from and restore_opts.from ~= "" then
+    table.insert(args, "--from")
+    table.insert(args, restore_opts.from)
+  end
+  if restore_opts.hunk and restore_opts.hunk ~= "" then
+    table.insert(args, "--hunk")
+    table.insert(args, restore_opts.hunk)
+  end
+  if restore_opts.dry_run then
+    table.insert(args, "--dry-run")
+  end
+  local paths = restore_opts.paths or {}
+  if #paths > 0 then
+    table.insert(args, "--")
+    for _, p in ipairs(paths) do
+      table.insert(args, p)
+    end
+  end
+  return args
+end
+
+function M.restore(restore_opts, opts)
+  return M.call_json(build_restore_args(restore_opts), opts)
+end
+
+function M.restore_async(restore_opts, opts, callback)
+  return M.call_json_async(build_restore_args(restore_opts), opts, callback)
+end
+
+---@param rebase_opts { source?: string, branch?: string, revision?: string, destination: string|string[], dry_run?: boolean }
+---@return string[]
+local function build_rebase_args(rebase_opts)
+  rebase_opts = rebase_opts or {}
+  local args = { "rebase" }
+  if rebase_opts.source and rebase_opts.source ~= "" then
+    table.insert(args, "-s")
+    table.insert(args, rebase_opts.source)
+  elseif rebase_opts.branch and rebase_opts.branch ~= "" then
+    table.insert(args, "-b")
+    table.insert(args, rebase_opts.branch)
+  elseif rebase_opts.revision and rebase_opts.revision ~= "" then
+    table.insert(args, "-r")
+    table.insert(args, rebase_opts.revision)
+  end
+  local dest = rebase_opts.destination
+  if type(dest) == "table" then
+    for _, d in ipairs(dest) do
+      if d and d ~= "" then
+        table.insert(args, "-d")
+        table.insert(args, d)
+      end
+    end
+  elseif type(dest) == "string" and dest ~= "" then
+    table.insert(args, "-d")
+    table.insert(args, dest)
+  end
+  if rebase_opts.dry_run then
+    table.insert(args, "--dry-run")
+  end
+  return args
+end
+
+function M.rebase(rebase_opts, opts)
+  return M.call_json(build_rebase_args(rebase_opts), opts)
+end
+
+function M.rebase_async(rebase_opts, opts, callback)
+  return M.call_json_async(build_rebase_args(rebase_opts), opts, callback)
+end
+
+---@param squash_opts { from?: string, into?: string, revision?: string, message?: string, dry_run?: boolean }|nil
+---@return string[]
+local function build_squash_args(squash_opts)
+  squash_opts = squash_opts or {}
+  local args = { "squash" }
+  if squash_opts.from and squash_opts.from ~= "" then
+    table.insert(args, "--from")
+    table.insert(args, squash_opts.from)
+  end
+  if squash_opts.into and squash_opts.into ~= "" then
+    table.insert(args, "--into")
+    table.insert(args, squash_opts.into)
+  end
+  if squash_opts.revision and squash_opts.revision ~= "" then
+    table.insert(args, "-r")
+    table.insert(args, squash_opts.revision)
+  end
+  if squash_opts.message and squash_opts.message ~= "" then
+    table.insert(args, "-m")
+    table.insert(args, squash_opts.message)
+  end
+  if squash_opts.dry_run then
+    table.insert(args, "--dry-run")
+  end
+  return args
+end
+
+function M.squash(squash_opts, opts)
+  return M.call_json(build_squash_args(squash_opts), opts)
+end
+
+function M.squash_async(squash_opts, opts, callback)
+  return M.call_json_async(build_squash_args(squash_opts), opts, callback)
+end
+
+---@param abandon_opts { revisions?: string[], dry_run?: boolean }|nil
+---@return string[]
+local function build_abandon_args(abandon_opts)
+  abandon_opts = abandon_opts or {}
+  local args = { "abandon" }
+  if abandon_opts.dry_run then
+    table.insert(args, "--dry-run")
+  end
+  local revs = abandon_opts.revisions or {}
+  if #revs > 0 then
+    table.insert(args, "--")
+    for _, r in ipairs(revs) do
+      table.insert(args, r)
+    end
+  end
+  return args
+end
+
+function M.abandon(abandon_opts, opts)
+  return M.call_json(build_abandon_args(abandon_opts), opts)
+end
+
+function M.abandon_async(abandon_opts, opts, callback)
+  return M.call_json_async(build_abandon_args(abandon_opts), opts, callback)
+end
+
+---@param push_opts { name?: string, message?: string, paths?: string[], dry_run?: boolean }|nil
+---@return string[]
+local function build_stash_push_args(push_opts)
+  push_opts = push_opts or {}
+  local args = { "stash", "push" }
+  if push_opts.name and push_opts.name ~= "" then
+    table.insert(args, "--name")
+    table.insert(args, push_opts.name)
+  end
+  if push_opts.message and push_opts.message ~= "" then
+    table.insert(args, "-m")
+    table.insert(args, push_opts.message)
+  end
+  if push_opts.dry_run then
+    table.insert(args, "--dry-run")
+  end
+  local paths = push_opts.paths or {}
+  if #paths > 0 then
+    table.insert(args, "--")
+    for _, p in ipairs(paths) do
+      table.insert(args, p)
+    end
+  end
+  return args
+end
+
+function M.stash_push(push_opts, opts)
+  return M.call_json(build_stash_push_args(push_opts), opts)
+end
+
+function M.stash_push_async(push_opts, opts, callback)
+  return M.call_json_async(build_stash_push_args(push_opts), opts, callback)
+end
+
+function M.stash_list(opts)
+  return M.call_json({ "stash", "list" }, opts)
+end
+
+function M.stash_list_async(opts, callback)
+  return M.call_json_async({ "stash", "list" }, opts, callback)
+end
+
+---@param action "pop"|"apply"|"drop"
+---@param select_opts { selector?: string, dry_run?: boolean }|nil
+---@return string[]
+local function build_stash_select_args(action, select_opts)
+  select_opts = select_opts or {}
+  local args = { "stash", action }
+  if select_opts.dry_run then
+    table.insert(args, "--dry-run")
+  end
+  if select_opts.selector and select_opts.selector ~= "" then
+    table.insert(args, "--")
+    table.insert(args, select_opts.selector)
+  end
+  return args
+end
+
+function M.stash_pop(select_opts, opts)
+  return M.call_json(build_stash_select_args("pop", select_opts), opts)
+end
+
+function M.stash_pop_async(select_opts, opts, callback)
+  return M.call_json_async(build_stash_select_args("pop", select_opts), opts, callback)
+end
+
+function M.stash_apply(select_opts, opts)
+  return M.call_json(build_stash_select_args("apply", select_opts), opts)
+end
+
+function M.stash_apply_async(select_opts, opts, callback)
+  return M.call_json_async(build_stash_select_args("apply", select_opts), opts, callback)
+end
+
+function M.stash_drop(select_opts, opts)
+  return M.call_json(build_stash_select_args("drop", select_opts), opts)
+end
+
+function M.stash_drop_async(select_opts, opts, callback)
+  return M.call_json_async(build_stash_select_args("drop", select_opts), opts, callback)
+end
+
+---@param name string
+---@param create_opts { revision?: string }|nil
+---@return string[]
+local function build_branch_create_args(name, create_opts)
+  create_opts = create_opts or {}
+  local args = { "branch", "create" }
+  if create_opts.revision and create_opts.revision ~= "" then
+    table.insert(args, "-r")
+    table.insert(args, create_opts.revision)
+  end
+  table.insert(args, "--")
+  table.insert(args, name)
+  return args
+end
+
+function M.branch_create(name, create_opts, opts)
+  return M.call_json(build_branch_create_args(name, create_opts), opts)
+end
+
+function M.branch_create_async(name, create_opts, opts, callback)
+  return M.call_json_async(build_branch_create_args(name, create_opts), opts, callback)
+end
+
+function M.branch_delete(name, opts)
+  return M.call_json({ "branch", "delete", "--", name }, opts)
+end
+
+function M.branch_delete_async(name, opts, callback)
+  return M.call_json_async({ "branch", "delete", "--", name }, opts, callback)
+end
+
+function M.agent_list(opts)
+  return M.call_json({ "agent", "list" }, opts)
+end
+
+function M.agent_list_async(opts, callback)
+  return M.call_json_async({ "agent", "list" }, opts, callback)
 end
 
 return M

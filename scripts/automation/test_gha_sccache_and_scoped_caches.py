@@ -328,7 +328,7 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(text.count(expected_rw_expr), export_count)
         self.assertNotIn("runner.environment != 'github-hosted' && steps.sccache.outputs.enabled", text)
         self.assertEqual(text.count("run: sccache --show-stats"), export_count)
-        self.assertEqual(export_count, 24)
+        self.assertEqual(export_count, 25)
         target_cached_jobs = {
             "linux_build": ("Restore target cache", "target_cache"), "linux_e5": ("Restore target cache", "target_cache"), "linux_cli_smoke": ("Restore target cache", "target_cache"),
             "linux_secondary": ("Restore target cache", "target_cache"),
@@ -338,7 +338,7 @@ cat "{caches_file.as_posix()}"
             "linux_sentry_sidecar": ("Restore sidecar target cache", "sidecar_target_cache"),
             "linux_ord_tui": ("Restore ord-tui target cache", "ord_tui_target_cache"),
             "linux_ord_mcp": ("Restore ord-mcp target cache", "ord_mcp_target_cache"),
-            "linux_vscode_extension": ("Restore target cache", "target_cache"),
+            "linux_vscode_extension": ("Restore target cache", "target_cache"), "linux_neovim_plugin": ("Restore target cache", "target_cache"),
             "windows_build": ("Restore target cache", "target_cache"),
             "windows_e5": ("Restore target cache", "target_cache"),
             "windows_secondary_fault_build": ("Restore target cache", "target_cache"),
@@ -396,7 +396,7 @@ cat "{caches_file.as_posix()}"
                 expected_sccache_if = f"if: runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '' || {cold_ord_expr}"
                 self.assertLess(job_body.index("- name: Restore source mtimes from target cache"), job_body.index(f"- name: {restore_name}"), f"{job_name} must restore sidecar target cache after restoring target cache mtimes")
                 self.assertLess(job_body.index("- name: Configure sccache"), job_body.index("- name: Build ord CLI binary"), f"{job_name} must configure sccache before building ord CLI binary")
-            elif job_name in ("linux_vscode_extension", "windows_vscode_extension", "macos_vscode_extension", "linux_e5", "linux_cli_smoke"):
+            elif job_name in ("linux_vscode_extension", "linux_neovim_plugin", "windows_vscode_extension", "macos_vscode_extension", "linux_e5", "linux_cli_smoke"):
                 prefix = ("((needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.cli_smoke == 'true') || (needs.scope.outputs.linux_rust == 'true' && needs.scope.outputs.linux_test_packages != 'workspace' && !contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-cli,')))" if job_name == "linux_cli_smoke" else ui_standalone_guards[job_name.split("_", 1)[0]] + {"linux_e5": " && needs.scope.outputs.binary_replay == 'true'"}.get(job_name, "")) + " && steps.ord_cache.outputs.cache-hit != 'true'"
                 expected_export_if = f"if: {prefix} && runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
                 expected_sccache_if = f"if: {prefix} && (runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
@@ -901,9 +901,9 @@ cat "{caches_file.as_posix()}"
         text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         cache_sha = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
         main_guard = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-        self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli"), 13)
+        self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli"), 14)
         for job_name in (
-            "linux_build", "linux_e5", "linux_cli_smoke", "linux_ord_tui", "linux_ord_mcp", "linux_vscode_extension",
+            "linux_build", "linux_e5", "linux_cli_smoke", "linux_ord_tui", "linux_ord_mcp", "linux_vscode_extension", "linux_neovim_plugin",
             "windows_build", "windows_e5", "windows_ord_tui", "windows_vscode_extension",
             "macos_build", "macos_ord_tui", "macos_vscode_extension",
         ):

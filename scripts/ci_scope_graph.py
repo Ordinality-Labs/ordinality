@@ -4,7 +4,7 @@
 Reads newline-delimited changed repo-relative paths from stdin and emits
 boolean flags (`fault`, `no_default`, `e5`, `doctest`, `sign_action`,
 `verify_proof_action`, `verify_provenance_action`, `ord_tui`, `ord_mcp`,
-`vscode_extension`, `appliance_container`). With `--worker-plan`, also emits
+`vscode_extension`, `neovim_plugin`, `appliance_container`). With `--worker-plan`, also emits
 worker scoping entries (`FAIL_CLOSED`, `RUN_CLIPPY`, `CLIPPY_*`, `CRATE`,
 `EXISTING`, `WILDCARD`). Exits non-zero on manifest/graph errors so
 `scripts/ci-scope.sh` fails closed.
@@ -73,12 +73,12 @@ E5_STATIC_ROOTS = frozenset({
     "pqvcs-server-proofs-witness", "pqvcs-server-qualification",
 })
 SIGN_ACTION_ROOTS = frozenset({"pqvcs-sign"})
-VERIFY_PROOF_ACTION_ROOTS = VERIFY_PROVENANCE_ACTION_ROOTS = ORD_TUI_ROOTS = ORD_MCP_ROOTS = VSCODE_EXTENSION_ROOTS = frozenset({"pqvcs-cli"})
+VERIFY_PROOF_ACTION_ROOTS = VERIFY_PROVENANCE_ACTION_ROOTS = ORD_TUI_ROOTS = ORD_MCP_ROOTS = VSCODE_EXTENSION_ROOTS = NEOVIM_PLUGIN_ROOTS = frozenset({"pqvcs-cli"})
 APPLIANCE_CONTAINER_ROOTS = frozenset({"pqvcs-m8-production-service", "pqvcs-hosted-service"})
 ACTION_LANES = frozenset({"sign_action", "verify_proof_action", "verify_provenance_action"})
-VISUAL_TOOL_LANES = frozenset({"ord_tui", "ord_mcp", "vscode_extension"})
+VISUAL_TOOL_LANES = frozenset({"ord_tui", "ord_mcp", "vscode_extension", "neovim_plugin"})
 NON_FIXTURE_LANES = ACTION_LANES | VISUAL_TOOL_LANES | frozenset({"appliance_container"})
-ROOT_NON_LIB_EXCLUDED_LANES = frozenset({"verify_proof_action", "verify_provenance_action", "ord_tui", "ord_mcp", "vscode_extension"})
+ROOT_NON_LIB_EXCLUDED_LANES = frozenset({"verify_proof_action", "verify_provenance_action", "ord_tui", "ord_mcp", "vscode_extension", "neovim_plugin"})
 
 CHECK_WORKFLOW_PATH = ".github/workflows/check.yml"
 CARGO_LOCK_PATH = "Cargo.lock"
@@ -440,9 +440,9 @@ def _load_workspace_graph_data(
         "sign_action": compute_closure(SIGN_ACTION_ROOTS, with_root_dev=False),
         "verify_proof_action": compute_closure(VERIFY_PROOF_ACTION_ROOTS, with_root_dev=False),
         "verify_provenance_action": compute_closure(VERIFY_PROVENANCE_ACTION_ROOTS, with_root_dev=False),
-        "ord_tui": compute_closure(ORD_TUI_ROOTS, with_root_dev=False),
-        "ord_mcp": compute_closure(ORD_MCP_ROOTS, with_root_dev=False),
+        "ord_tui": compute_closure(ORD_TUI_ROOTS, with_root_dev=False), "ord_mcp": compute_closure(ORD_MCP_ROOTS, with_root_dev=False),
         "vscode_extension": compute_closure(VSCODE_EXTENSION_ROOTS, with_root_dev=False),
+        "neovim_plugin": compute_closure(NEOVIM_PLUGIN_ROOTS, with_root_dev=False),
         "appliance_container": compute_closure(APPLIANCE_CONTAINER_ROOTS, with_root_dev=False),
     }
     return member_dir_to_pkg, closures, reverse_deps_with_dev
@@ -559,7 +559,7 @@ def classify_action_lanes_for_graph(graph: WorkspaceGraph, paths: list[str], *, 
 
 
 def classify_visual_tool_lanes_for_graph(graph: WorkspaceGraph, paths: list[str], *, check_workflow_scoped: bool = False, cargo_lock_internal_only: bool = False, cargo_lock_crates: Iterable[str] = ()) -> dict[str, bool]:
-    return _classify_lanes_for_graph(graph, paths, ("ord_tui", "ord_mcp", "vscode_extension"), check_workflow_scoped=check_workflow_scoped, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates)
+    return _classify_lanes_for_graph(graph, paths, ("ord_tui", "ord_mcp", "vscode_extension", "neovim_plugin"), check_workflow_scoped=check_workflow_scoped, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates)
 
 
 def classify_appliance_container_for_graph(graph: WorkspaceGraph, paths: list[str], *, check_workflow_scoped: bool = False, cargo_lock_internal_only: bool = False, cargo_lock_crates: Iterable[str] = ()) -> bool:
@@ -867,7 +867,7 @@ def main(argv: list[str] | None = None) -> int:
     action_lanes = classify_action_lanes_for_graph(graph, raw_paths, **kw)
     visual_tool_lanes = classify_visual_tool_lanes_for_graph(graph, raw_paths, **kw)
     appliance_container = classify_appliance_container_for_graph(graph, raw_paths, **kw)
-    for mapping, keys in ((lanes, ("fault", "no_default", "e5", "doctest")), (action_lanes, ("sign_action", "verify_proof_action", "verify_provenance_action")), (visual_tool_lanes, ("ord_tui", "ord_mcp", "vscode_extension"))):
+    for mapping, keys in ((lanes, ("fault", "no_default", "e5", "doctest")), (action_lanes, ("sign_action", "verify_proof_action", "verify_provenance_action")), (visual_tool_lanes, ("ord_tui", "ord_mcp", "vscode_extension", "neovim_plugin"))):
         for key in keys: print(f"{key}={'true' if mapping[key] else 'false'}")
     print(f"appliance_container={'true' if appliance_container else 'false'}")
     static_clippy = compute_static_clippy_plan_for_graph(graph, raw_paths, **kw)

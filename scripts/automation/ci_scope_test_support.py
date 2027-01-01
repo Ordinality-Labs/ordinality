@@ -229,7 +229,7 @@ class CiScopeTestBase(unittest.TestCase):
 
     def classify_visual_tool_graph_in_process(self, paths: list[str]) -> dict[str, str]:
         lanes = self._ci_scope_graph.classify_visual_tool_lanes_for_graph(self._workspace_graph, paths)
-        return {k: ("true" if lanes[k] else "false") for k in ("ord_tui", "ord_mcp", "vscode_extension")}
+        return {k: ("true" if lanes[k] else "false") for k in ("ord_tui", "ord_mcp", "vscode_extension", "neovim_plugin")}
 
     def classify_appliance_container_in_process(self, paths: list[str]) -> dict[str, str]:
         enabled = self._ci_scope_graph.classify_appliance_container_for_graph(self._workspace_graph, paths)
