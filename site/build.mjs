@@ -683,6 +683,7 @@ if (existsSync(new URL('index.html', protoDir))) {
     read('workbench-masthead.css')
   ].join('\n');
   const coreCssInline = minifyCss(coreCssRaw);
+  cspHashes.workbenchStyleHash = `'sha256-${createHash('sha256').update(coreCssInline).digest('base64')}'`;
 
   const styleUrlMap = {};
   for (const [styleName, files] of Object.entries(workbenchLazyCssChunks)) {

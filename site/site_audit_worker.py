@@ -132,7 +132,7 @@ const buildCsp = (styleHash, connectSrc = "'self'") => `default-src 'self'; scri
 const DEFAULT_CSP = buildCsp(cspHashes.styleHash);
 const BILLING_CSP = buildCsp(cspHashes.billingStyleHash || cspHashes.styleHash, billingOrigin ? `'self' ${billingOrigin}` : "'self'");
 const ROUTE_CSPS = new Map(Object.entries(cspHashes.routeStyleHashes || {}).map(([p, h]) => [p, buildCsp(h)]));
-const WORKBENCH_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+const WORKBENCH_CSP = `default-src 'self'; script-src 'self'; style-src ${cspHashes.workbenchStyleHash ? `'self' ${cspHashes.workbenchStyleHash}` : "'self'"}; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
 
 const isWorkbenchPath = path => { const p = path.split('?', 1)[0]; return p === '/workbench' || p.startsWith('/workbench/'); };
 const isBillingPath = path => { const p = path.split('?', 1)[0]; return p === '/pricing' || p.startsWith('/pricing/') || p === '/portal' || p.startsWith('/portal/'); };
