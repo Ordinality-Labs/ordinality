@@ -611,3 +611,50 @@ fn doctor_fix_builds_args_requires_dry_run_or_yes_and_keeps_doctor_read_only() {
         );
     }
 }
+
+#[test]
+fn file_list_search_and_annotate_validate_and_format_args() {
+    assert_eq!(
+        invocation_args(
+            "ord_file_list",
+            Some(&json!({ "revision": "@-", "paths": ["src"] }))
+        )
+        .unwrap(),
+        vec!["file", "list", "-r", "@-", "--", "src"]
+    );
+    assert_eq!(
+        invocation_args(
+            "ord_file_search",
+            Some(&json!({ "pattern": "hello", "fixed_strings": true, "ignore_case": true }))
+        )
+        .unwrap(),
+        vec!["file", "search", "-F", "-i", "--", "hello"]
+    );
+    assert!(invocation_args(
+        "ord_file_search",
+        Some(&json!({ "pattern": "x", "files_with_matches": true, "count": true }))
+    )
+    .is_err());
+
+    assert_eq!(
+        invocation_args(
+            "ord_file_annotate",
+            Some(&json!({ "path": "src/lib.rs", "lines": "1,10", "find_renames": 60 }))
+        )
+        .unwrap(),
+        vec![
+            "file",
+            "annotate",
+            "-L",
+            "1,10",
+            "--find-renames=60",
+            "--",
+            "src/lib.rs"
+        ]
+    );
+    assert!(invocation_args(
+        "ord_file_annotate",
+        Some(&json!({ "path": "a.rs", "find_renames": 101 }))
+    )
+    .is_err());
+}
