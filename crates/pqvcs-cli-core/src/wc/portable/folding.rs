@@ -95,6 +95,13 @@ impl NameFolding {
     /// folding, so `j\u{30c}`, `J\u{30c}` and `\u{1f0}` share a key.
     /// Names that aren't UTF-8 fold ASCII only.
     pub fn key(self, name: &[u8]) -> Vec<u8> {
+        if name.is_ascii() {
+            return if self.case {
+                name.to_ascii_uppercase()
+            } else {
+                name.to_vec()
+            };
+        }
         let Ok(s) = std::str::from_utf8(name) else {
             return if self.case {
                 name.to_ascii_uppercase()
@@ -124,12 +131,30 @@ impl NameFolding {
     /// repeated `/` separators are preserved at the same positions as
     /// `path.split(|&b| b == b'/')`.
     pub fn path_key(self, path: &[u8]) -> Vec<u8> {
+        if !self.any() {
+            return path.to_vec();
+        }
+        if path.is_ascii() {
+            return if self.case {
+                path.to_ascii_uppercase()
+            } else {
+                path.to_vec()
+            };
+        }
         let mut out = Vec::with_capacity(path.len());
         for (i, comp) in path.split(|&b| b == b'/').enumerate() {
             if i > 0 {
                 out.push(b'/');
             }
-            out.extend_from_slice(&self.key(comp));
+            if comp.is_ascii() {
+                if self.case {
+                    out.extend(comp.iter().map(u8::to_ascii_uppercase));
+                } else {
+                    out.extend_from_slice(comp);
+                }
+            } else {
+                out.extend_from_slice(&self.key(comp));
+            }
         }
         out
     }
