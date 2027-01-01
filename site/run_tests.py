@@ -40,6 +40,7 @@ ISOLATED_LIVE_BUILD_SUFFIXES: tuple[str, ...] = (
     ".test_metadata_and_social_passes_on_repo",
     ".test_skip_build_omits_cli_contract_and_in_process_import_avoids_subprocess",
     ".test_rendered_external_links_reports_non_2xx_and_passes_on_200",
+    ".test_main_json_flag_emits_valid_json_report",
 )
 
 _MAX_BATCH_CHUNK = 4
