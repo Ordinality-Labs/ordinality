@@ -23,6 +23,7 @@ try:
         get_single_crate_template,
         get_workspace_template,
     )
+    from scripts.automation.prune_target_cache_inputs_test import PruneTargetCacheInputsMixin
     from scripts.automation.prune_target_cache_macos_test import PruneTargetCacheMacosMixin
 except ModuleNotFoundError:
     from prune_target_cache_clippy_test import (
@@ -35,6 +36,7 @@ except ModuleNotFoundError:
         get_single_crate_template,
         get_workspace_template,
     )
+    from prune_target_cache_inputs_test import PruneTargetCacheInputsMixin
     from prune_target_cache_macos_test import PruneTargetCacheMacosMixin
 
 from scripts import prune_target_cache as _prune_target_cache
@@ -47,7 +49,12 @@ def _load_prune_module():
     return _prune_target_cache
 
 
-class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMixin, unittest.TestCase):
+class PruneTargetCacheTest(
+    PruneTargetCacheInputsMixin,
+    PruneTargetCacheMacosMixin,
+    PruneTargetCacheClippyMixin,
+    unittest.TestCase,
+):
     _git_template: Path | None = None
     _single_crate_ws: Path | None = None
     _single_crate_snapshot: Path | None = None
@@ -1226,102 +1233,6 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
                 self.assertFalse(modern_stale.exists())
                 self.assertFalse(c_dwo_stale.exists())
                 self.assertFalse(classic_fp_stale.exists())
-
-    @unittest.skipUnless(shutil.which("git"), "manifest tests require git")
-    def test_cargo_pathspecs_skip_non_cargo_files_and_keep_include_str_inputs(self) -> None:
-        mod = _load_prune_module()
-        repo = self.tmp_root / "scoped-repo"
-        (repo / "crates" / "demo" / "src").mkdir(parents=True)
-        (repo / ".cargo").mkdir(parents=True)
-        (repo / "artifacts" / "public-release-gate").mkdir(parents=True)
-        (repo / "docs" / "m4").mkdir(parents=True)
-        (repo / "scripts").mkdir(parents=True)
-        (repo / ".github" / "workflows").mkdir(parents=True)
-        (repo / ".gitignore").write_text("/target/\n", encoding="utf-8")
-
-        # Cargo build inputs + compile-time include_str! references (must be kept).
-        # Note: optional pathspecs like `src` and `sidecars` intentionally match zero files.
-        kept_files = {
-            "Cargo.toml": '[workspace]\nmembers = ["crates/demo"]\n',
-            "Cargo.lock": "# lockfile\n",
-            "rust-toolchain.toml": '[toolchain]\nchannel = "1.100.1"\n',
-            "clippy.toml": 'disallowed-methods = []\n',
-            ".clippy.toml": 'disallowed-methods = []\n',
-            ".cargo/config.toml": "[build]\n",
-            "crates/demo/src/lib.rs": "pub fn f() -> u32 { 1 }\n",
-            "artifacts/public-release-gate/public-release-packet.schema.json": "{}\n",
-            "docs/m4/operations-guide.md": "# Operations Guide\n",
-            "scripts/check.sh": "#!/usr/bin/env bash\n",
-        }
-        # Non-Cargo tracked files (must be skipped).
-        skipped_files = {
-            "docs/readme.md": "# Readme\n",
-            "scripts/helper.py": "print('helper')\n",
-            ".github/workflows/ci.yml": "name: ci\n",
-        }
-
-        for rel, content in {**kept_files, **skipped_files}.items():
-            p = repo.joinpath(*rel.split("/"))
-            p.write_text(content, encoding="utf-8")
-
-        self.init_git_repo(repo)
-        self.git_commit_all(repo, "initial")
-
-        old_ns = 1_700_000_000_333_444_500
-        for rel in {**kept_files, **skipped_files}:
-            os.utime(repo.joinpath(*rel.split("/")), ns=(old_ns, old_ns))
-        recorded_ns = {
-            rel: repo.joinpath(*rel.split("/")).stat().st_mtime_ns for rel in kept_files
-        }
-
-        target = repo / "target"
-        target.mkdir(parents=True)
-        prune_proc = self.run_script("--target", str(target), cwd=repo)
-        self.assertEqual(prune_proc.returncode, 0, prune_proc.stdout + prune_proc.stderr)
-
-        manifest_path = target / ".ci-source-mtimes.json"
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        files = manifest["files"]
-
-        for rel in kept_files:
-            self.assertIn(rel, files, f"{rel} should be included in manifest")
-        for rel in skipped_files:
-            self.assertNotIn(rel, files, f"{rel} should be excluded from manifest")
-
-        # Touch all files to fresh timestamps and verify restore updates only kept files.
-        fresh_ns = int(time.time() * 1_000_000_000)
-        for rel in {**kept_files, **skipped_files}:
-            os.utime(repo.joinpath(*rel.split("/")), ns=(fresh_ns, fresh_ns))
-        skipped_fresh_ns = {
-            rel: repo.joinpath(*rel.split("/")).stat().st_mtime_ns for rel in skipped_files
-        }
-
-        restore_proc = self.run_script("--restore-mtimes", "--target", str(target), cwd=repo)
-        self.assertEqual(restore_proc.returncode, 0, restore_proc.stdout + restore_proc.stderr)
-
-        for rel, expected_ns in recorded_ns.items():
-            self.assertEqual(repo.joinpath(*rel.split("/")).stat().st_mtime_ns, expected_ns)
-        for rel, expected_fresh in skipped_fresh_ns.items():
-            self.assertEqual(repo.joinpath(*rel.split("/")).stat().st_mtime_ns, expected_fresh)
-
-        # Optional pathspecs parameter supports custom filters, empty sequence, and None (unscoped).
-        custom = mod.discover_clean_tracked_files(repo, pathspecs=("docs/readme.md",))
-        self.assertIsNotNone(custom)
-        assert custom is not None
-        self.assertEqual(custom[1], ["docs/readme.md"])
-
-        empty = mod.discover_clean_tracked_files(repo, pathspecs=())
-        self.assertIsNotNone(empty)
-        assert empty is not None
-        self.assertEqual(empty[1], [])
-        self.assertEqual(empty[2], 0)
-
-        unscoped = mod.discover_clean_tracked_files(repo, pathspecs=None)
-        self.assertIsNotNone(unscoped)
-        assert unscoped is not None
-        self.assertIn("docs/readme.md", unscoped[1])
-        self.assertIn("scripts/helper.py", unscoped[1])
-        self.assertIn("crates/demo/src/lib.rs", unscoped[1])
 
     def test_remove_tree_single_pass_counts_handles_symlinks_and_oserror(self) -> None:
         mod = _load_prune_module()
