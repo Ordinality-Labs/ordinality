@@ -550,7 +550,7 @@ impl Attributes {
     ) -> Result<Self, CliError> {
         let mut attrs = Self::new(cfg.ignorecase);
         let work_tree = git.work_tree();
-        // Skip exact-case checks for attribute probes while keeping symlink containment isolated.
+        // Keep symlink containment isolated; non-Unix still enforces exact-entry checks.
         let mut resolver = WorktreeResolver::new(work_tree, false);
         if let Some(file) = &cfg.attributes_file {
             if needs_git_path_expansion(file) {
@@ -761,7 +761,7 @@ fn read_work_tree_attr_file(
     let display_path = || work_tree.join(String::from_utf8_lossy(rel_path).as_ref());
     match resolver.read_regular_file(rel_path, MAX_ATTRIBUTES_FILE_BYTES) {
         SafeRead::Bytes(bytes) => Ok(Some(bytes)),
-        SafeRead::NotFound if !must_exist => Ok(None),
+        SafeRead::NotFound | SafeRead::Blocked | SafeRead::InvalidPath if !must_exist => Ok(None),
         SafeRead::NotFound => Err(CliError::Io {
             path: display_path(),
             source: io::Error::new(
@@ -769,7 +769,6 @@ fn read_work_tree_attr_file(
                 "tracked .gitattributes is missing from working tree",
             ),
         }),
-        SafeRead::Blocked if !must_exist => Ok(None),
         SafeRead::Blocked => Err(CliError::Io {
             path: display_path(),
             source: io::Error::new(

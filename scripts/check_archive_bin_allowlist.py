@@ -235,9 +235,8 @@ def _iter_string_literals_fallback(source: str) -> list[tuple[str, int]]:
 
         # Line comment
         if ch == "/" and i + 1 < n and source[i + 1] == "/":
-            i += 2
-            while i < n and source[i] != "\n":
-                i += 1
+            nl = source.find("\n", i + 2)
+            i = n if nl == -1 else nl
             continue
 
         # Nested block comment
@@ -259,38 +258,27 @@ def _iter_string_literals_fallback(source: str) -> list[tuple[str, int]]:
             continue
 
         # Raw string literal: r"...", r#"..."#, br#"..."#, cr#"..."#
-        raw_prefix = 0
-        if ch == "r":
-            raw_prefix = 1
-        elif ch in ("b", "c") and i + 1 < n and source[i + 1] == "r":
-            raw_prefix = 2
+        raw_prefix = 1 if ch == "r" else (2 if ch in ("b", "c") and i + 1 < n and source[i + 1] == "r" else 0)
         if raw_prefix:
             j = i + raw_prefix
-            hashes = 0
             while j < n and source[j] == "#":
-                hashes += 1
                 j += 1
             if j < n and source[j] == '"':
                 start_line = line
+                end_seq = '"' + ("#" * (j - i - raw_prefix))
                 i = j + 1
-                end_seq = '"' + ("#" * hashes)
-                buf: list[str] = []
-                while i < n:
-                    if source.startswith(end_seq, i):
-                        i += len(end_seq)
-                        break
-                    if source[i] == "\n":
-                        line += 1
-                    buf.append(source[i])
-                    i += 1
-                strings.append(("".join(buf), start_line))
+                end_idx = source.find(end_seq, i)
+                body = source[i:] if end_idx == -1 else source[i:end_idx]
+                line += body.count("\n")
+                i = n if end_idx == -1 else end_idx + len(end_seq)
+                strings.append((body, start_line))
                 continue
 
         # Normal, byte, or C string literal
         if ch == '"' or (ch in ("b", "c") and i + 1 < n and source[i + 1] == '"'):
             start_line = line
             i += 1 if ch == '"' else 2
-            buf = []
+            buf: list[str] = []
             while i < n:
                 c = source[i]
                 if c == "\\":
@@ -342,23 +330,18 @@ def iter_string_literals(source: str) -> list[tuple[str, int]]:
 
     for match in _STRING_LITERAL_SCAN_RE.finditer(source):
         kind = match.lastgroup
-        if kind == "str":
+        if kind in ("str", "rawstr"):
             start = match.start()
             line += source.count("\n", last_pos, start)
             last_pos = start
-            text = match.group(0)
-            inner = text[1:-1] if text[0] == '"' else text[2:-1]
-            value = _UNESCAPE_RE.sub(r"\1", inner) if "\\" in inner else inner
+            if kind == "str":
+                text = match.group(0)
+                inner = text[1:-1] if text[0] == '"' else text[2:-1]
+                value = _UNESCAPE_RE.sub(r"\1", inner) if "\\" in inner else inner
+            else:
+                value = match.group("rawbody")
             append((value, line))
-        elif kind == "rawstr":
-            start = match.start()
-            line += source.count("\n", last_pos, start)
-            last_pos = start
-            append((match.group("rawbody"), line))
-        elif kind == "bcomment":
-            if "/*" in match.group(0)[2:]:
-                return _iter_string_literals_fallback(source)
-        elif kind == "fallback":
+        elif kind == "fallback" or (kind == "bcomment" and "/*" in match.group(0)[2:]):
             return _iter_string_literals_fallback(source)
 
     return strings
@@ -594,6 +577,33 @@ def required_bins_for_packages(
     return sorted(required)
 
 
+def provider_packages_for_packages(
+    packages: Iterable[str],
+    crate_bin_deps: Mapping[str, list[str]],
+    package_bins: Mapping[str, set[str]],
+) -> tuple[list[str], list[str]]:
+    """Return `(extra_provider_packages, errors)` needed to supply allowlisted binaries for `packages`."""
+    selected = list(packages)
+    selected_set = set(selected)
+    errors = [
+        f"unknown workspace package `{pkg}` (not declared under crates/*/Cargo.toml)"
+        for pkg in selected
+        if pkg not in crate_bin_deps
+    ]
+    if errors:
+        return [], errors
+
+    bin_to_pkg = {bin_name: pkg for pkg, bins in package_bins.items() for bin_name in bins}
+    extra_providers: set[str] = set()
+    for bin_name in required_bins_for_packages(selected, crate_bin_deps):
+        provider = bin_to_pkg.get(bin_name)
+        if provider is None:
+            errors.append(f"required allowlisted binary `{bin_name}` is not declared in any crates/*/Cargo.toml")
+        elif provider not in selected_set:
+            extra_providers.add(provider)
+    return ([], errors) if errors else (sorted(extra_providers), [])
+
+
 def validate_shard_manifest(
     manifest_path: Path,
     crate_bin_deps: Mapping[str, list[str]],
@@ -660,40 +670,22 @@ def main(argv: list[str] | None = None) -> int:
             "appears in .config/nextest-archive-bins.txt."
         )
     )
+    parser.add_argument("--repo-root", default=str(ROOT), help="Repository root directory (default: detected from script path).")
     parser.add_argument(
-        "--repo-root",
-        default=str(ROOT),
-        help="Repository root directory (default: detected from script path).",
+        "-p", "--package", action="append", dest="packages", default=[],
+        help="Workspace package name(s) used to scope --print-bins, --print-crate-deps, or --print-provider-packages output.",
+    )
+    parser.add_argument("--print-bins", action="store_true", help="Print allowlisted binary names (one per line), optionally scoped to -p/--package.")
+    parser.add_argument("--print-crate-deps", action="store_true", help="Print JSON mapping workspace crates to required allowlisted binaries.")
+    parser.add_argument(
+        "--print-provider-packages", action="store_true",
+        help="Print extra workspace packages (one per line) providing allowlisted binaries required by -p/--package.",
     )
     parser.add_argument(
-        "-p",
-        "--package",
-        action="append",
-        dest="packages",
-        default=[],
-        help="Workspace package name(s) used to scope --print-bins or --print-crate-deps output.",
-    )
-    parser.add_argument(
-        "--print-bins",
-        action="store_true",
-        help="Print allowlisted binary names (one per line), optionally scoped to -p/--package.",
-    )
-    parser.add_argument(
-        "--print-crate-deps",
-        action="store_true",
-        help="Print JSON mapping workspace crates to required allowlisted binaries.",
-    )
-    parser.add_argument(
-        "--verify-shard-manifest",
-        type=Path,
-        default=None,
+        "--verify-shard-manifest", type=Path, default=None,
         help="Verify a partitioned shard manifest JSON includes every required binary per shard.",
     )
-    parser.add_argument(
-        "paths",
-        nargs="*",
-        help="Optional file or directory paths to scan (defaults to all crates/**/*.rs).",
-    )
+    parser.add_argument("paths", nargs="*", help="Optional file or directory paths to scan (defaults to all crates/**/*.rs).")
     args = parser.parse_args(argv)
     repo_root = Path(args.repo_root).resolve()
 
@@ -735,13 +727,22 @@ def main(argv: list[str] | None = None) -> int:
             print(bin_name)
         return 0
 
-    if args.print_crate_deps or args.verify_shard_manifest is not None:
+    if args.print_crate_deps or args.print_provider_packages or args.verify_shard_manifest is not None:
         crate_bin_deps, dep_violations = discover_crate_binary_dependencies(
             repo_root,
             allowlist_set,
             crate_graph=(manifests.pkg_dirs, manifests.normal_deps, manifests.dev_deps),
         )
         violations.extend(dep_violations)
+        provider_pkgs: list[str] = []
+        if args.print_provider_packages:
+            if not args.packages:
+                violations.append("--print-provider-packages requires at least one -p/--package")
+            else:
+                provider_pkgs, provider_errors = provider_packages_for_packages(
+                    args.packages, crate_bin_deps, package_bins
+                )
+                violations.extend(provider_errors)
         if args.verify_shard_manifest is not None:
             violations.extend(
                 validate_shard_manifest(args.verify_shard_manifest, crate_bin_deps, allowlist_set)
@@ -750,15 +751,16 @@ def main(argv: list[str] | None = None) -> int:
             for item in violations:
                 print(f"ERROR: {item}", file=sys.stderr)
             return 1
+        if args.print_provider_packages:
+            for pkg in provider_pkgs:
+                print(pkg)
+            return 0
         if args.print_crate_deps:
             if args.packages:
                 unknown = [pkg for pkg in args.packages if pkg not in crate_bin_deps]
                 if unknown:
                     for pkg in unknown:
-                        print(
-                            f"ERROR: unknown workspace package `{pkg}` (not declared under crates/*/Cargo.toml)",
-                            file=sys.stderr,
-                        )
+                        print(f"ERROR: unknown workspace package `{pkg}` (not declared under crates/*/Cargo.toml)", file=sys.stderr)
                     return 1
                 output_map = {pkg: crate_bin_deps[pkg] for pkg in sorted(set(args.packages)) if crate_bin_deps[pkg]}
             else:
