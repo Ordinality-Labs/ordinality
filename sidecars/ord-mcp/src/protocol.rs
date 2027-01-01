@@ -1,6 +1,5 @@
 //! MCP JSON-RPC 2.0 protocol types for stdio transport.
 
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::client::{ClientError, OrdSuccess, ENVELOPE_SCHEMA};
@@ -33,42 +32,35 @@ pub const DOMAIN_ERROR: i64 = -32001;
 pub const RESOURCE_NOT_FOUND: i64 = -32002;
 
 /// JSON-RPC 2.0 request identifier (string or integer).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RequestId {
     Number(i64),
     String(String),
 }
 
 /// Incoming JSON-RPC 2.0 request or notification.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct IncomingMessage {
     pub jsonrpc: String,
-    #[serde(default)]
     pub id: Option<RequestId>,
-    #[serde(default)]
     pub method: Option<String>,
-    #[serde(default)]
     pub params: Option<Value>,
 }
 
 /// JSON-RPC 2.0 error object.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct JsonRpcError {
     pub code: i64,
     pub message: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
 }
 
 /// Outgoing JSON-RPC 2.0 response.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct JsonRpcResponse {
     pub jsonrpc: &'static str,
     pub id: Option<RequestId>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<JsonRpcError>,
 }
 
@@ -109,8 +101,7 @@ impl JsonRpcResponse {
 }
 
 /// MCP tool safety annotations.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolAnnotations {
     pub title: String,
     pub read_only_hint: bool,
@@ -120,8 +111,7 @@ pub struct ToolAnnotations {
 }
 
 /// MCP tool definition returned by `tools/list`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct ToolDefinition {
     pub name: String,
     pub description: String,
@@ -130,21 +120,17 @@ pub struct ToolDefinition {
 }
 
 /// Text content item in an MCP `tools/call` response.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct TextContent {
-    #[serde(rename = "type")]
     pub content_type: &'static str,
     pub text: String,
 }
 
 /// MCP `tools/call` result payload.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct ToolCallResult {
     pub content: Vec<TextContent>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub structured_content: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub is_error: Option<bool>,
 }
 
@@ -196,8 +182,7 @@ impl ToolCallResult {
 }
 
 /// MCP resource definition returned by `resources/list`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourceDefinition {
     pub uri: String,
     pub name: String,
@@ -206,8 +191,7 @@ pub struct ResourceDefinition {
 }
 
 /// MCP resource template definition returned by `resources/templates/list`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourceTemplate {
     pub uri_template: String,
     pub name: String,
@@ -216,8 +200,7 @@ pub struct ResourceTemplate {
 }
 
 /// One text content item in an MCP `resources/read` response.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourceContents {
     pub uri: String,
     pub mime_type: String,
@@ -225,7 +208,7 @@ pub struct ResourceContents {
 }
 
 /// MCP `resources/read` result payload.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct ResourceReadResult {
     pub contents: Vec<ResourceContents>,
 }
@@ -243,7 +226,7 @@ pub fn negotiate_protocol_version(requested: Option<&str>) -> &'static str {
 }
 
 /// Argument descriptor for an MCP prompt returned by `prompts/list`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptArgument {
     pub name: String,
     pub description: String,
@@ -251,23 +234,22 @@ pub struct PromptArgument {
 }
 
 /// MCP prompt descriptor returned by `prompts/list`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptDefinition {
     pub name: String,
     pub description: String,
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub arguments: Vec<PromptArgument>,
 }
 
 /// Single prompt message returned by `prompts/get`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct PromptMessage {
     pub role: &'static str,
     pub content: TextContent,
 }
 
 /// MCP `prompts/get` result payload.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct GetPromptResult {
     pub description: String,
     pub messages: Vec<PromptMessage>,
