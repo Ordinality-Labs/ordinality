@@ -874,7 +874,7 @@
           state.selectedBlameFile = targetFile;
           appendCliLog(
             '$ ord blame ' + targetFile + ' --json',
-            cliEnvelope('blame', { path: targetFile, lines: kt.blameFiles[targetFile] || [] })
+            cliEnvelope('file annotate', { path: targetFile, lines: kt.blameFiles[targetFile] || [] })
           );
           announceStatus('Opened Line Blame for ' + targetFile + '.');
           renderKeyTrustBlame();
