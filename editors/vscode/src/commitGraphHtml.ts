@@ -54,6 +54,7 @@ export function buildCommitGraphHtml(options: CommitGraphHtmlOptions): string {
     <div id="repo-banner" class="repo-banner" hidden></div>
   </header>
   <main id="graph-container" class="graph-container" aria-label="Commit graph">
+    <div id="filter-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
     <div id="empty-state" class="empty-state" role="status" aria-live="polite" aria-atomic="true">Loading commit graph...</div>
     <div id="graph-rows" class="graph-rows" role="listbox" aria-label="Revisions"></div>
     <div id="footer-bar" class="footer-bar" hidden>
