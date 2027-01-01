@@ -31,15 +31,23 @@ use crate::helpers::load_view;
 use crate::json;
 use crate::repo::LockMode;
 
+/// Validates that `--no-rebase` is only used together with `--amend`.
+pub(super) fn validate_no_rebase(args: &SaveArgs) -> Result<(), CliError> {
+    if args.no_rebase && !args.amend {
+        return Err(CliError::InvalidUsage(
+            "--no-rebase requires --amend".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// Executes `ord save --dry-run` under [`LockMode::Read`].
 pub(super) fn save_dry_run(
     args: &SaveArgs,
     ctx: &RunContext,
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
-    if args.no_rebase && !args.amend {
-        return Err(KernelError::InvalidParams("--no-rebase requires --amend").into());
-    }
+    validate_no_rebase(args)?;
     let fixup_target = super::fixup::validate_fixup_args(args)?;
     args.message.validate(args.patch, "ord save -p/--patch")?;
     let explicit_message = message::read_message_source(&args.message, ctx, input)?;

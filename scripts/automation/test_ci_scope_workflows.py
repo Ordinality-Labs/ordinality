@@ -383,7 +383,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
 
         prototype_audit_lines = auto_step_lines("Audit prototype content and CLI syntax")
         self.assertIn(
-            "if: needs.scope.outputs.linux_rust != 'true' && (needs.scope.outputs.prototype_browser == 'true' || needs.scope.outputs.docs_static == 'true' || needs.scope.outputs.conformance_static == 'true')",
+            "if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.prototype_browser == 'true' && needs.scope.outputs.docs_static != 'true' && needs.scope.outputs.conformance_static != 'true'",
             prototype_audit_lines,
         )
         self.assertIn("python3 docs/prototypes/prototype_audit.py", prototype_audit_lines)
@@ -469,17 +469,14 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertNotIn("cargo build --locked --release -p pqvcs-cli --bin ord", linux_build_body)
         self.assertNotIn("scripts/agent-workflows-doc-smoke.sh", linux_build_body)
         self.assertNotIn("docs/prototypes/prototype_audit.py", linux_build_body)
-        upload_ord_match = re.search(
-            r"      - name: Upload Linux ord binary\n(.*?)(?=      - |\Z)",
-            linux_build_body,
-            flags=re.DOTALL,
-        )
-        self.assertIsNotNone(upload_ord_match, "missing Upload Linux ord binary step in linux_build")
+        upload_ord_match = re.search(r"      - name: Upload Linux build artifacts\n(.*?)(?=      - |\Z)", linux_build_body, flags=re.DOTALL)
+        self.assertIsNotNone(upload_ord_match, "missing Upload Linux build artifacts step in linux_build")
         assert upload_ord_match is not None
         upload_ord_step = upload_ord_match.group(1)
-        self.assertIn("name: linux-ord-binary", upload_ord_step)
-        self.assertIn("path: target/debug/ord", upload_ord_step)
-        self.assertIn("if: needs.scope.outputs.linux_test_packages == 'workspace' || contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-cli,')", upload_ord_step)
+        self.assertIn("uses: ./actions/batch-upload-artifacts", upload_ord_step)
+        self.assertIn('"name": "linux-ord-binary"', upload_ord_step)
+        self.assertIn('"paths": ["target/debug/ord"]', upload_ord_step)
+        self.assertIn('"enabled": ${{ needs.scope.outputs.linux_test_packages == \'workspace\' || contains(format(\',{0},\', needs.scope.outputs.linux_test_packages), \',pqvcs-cli,\') }}', upload_ord_step)
 
         cli_smoke_body = self._extract_check_workflow_job_body(workflow_text, "linux_cli_smoke")
         cli_smoke_lines = {line.strip() for line in cli_smoke_body.splitlines()}

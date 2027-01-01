@@ -40,7 +40,7 @@ fn colocated(name: &str) -> OrdHarness {
     colocated_with_save_repo(name)
 }
 
-fn faulted(ord: &OrdHarness, spec: &str, args: &[&str]) -> Command {
+pub(super) fn faulted(ord: &OrdHarness, spec: &str, args: &[&str]) -> Command {
     let mut command = ord_command(ord, args);
     command
         .env("ORD_TEST_FAULT", spec)
@@ -154,9 +154,13 @@ fn external_ord_git_sync_recovers_after_export_crash() {
 
     ok(ord_command(&ord, &["git", "sync"]));
     verify_recovered_repo(&ord);
-    assert!(git(&ord, ["ls-files", "--error-unmatch", "fault.txt"])
-        .status
-        .success());
+    assert!(
+        !git(&ord, ["ls-files", "--error-unmatch", "fault.txt"])
+            .status
+            .success(),
+        "uncommitted save rollback must remove fault.txt from .git/index"
+    );
+    assert!(git_text(&ord, &["diff", "--cached"]).is_empty());
 }
 
 #[test]
@@ -384,9 +388,13 @@ fn index_lock_acquired_exit_leaves_owned_lock_and_recovery_removes_it() {
 fn index_renamed_exit_leaves_owned_lock_after_installing_the_index() {
     let ord = colocated("export-fault-env-index-renamed");
     assert_interrupted_index_recovery(&ord, "index-renamed", false);
-    assert!(git(&ord, ["ls-files", "--error-unmatch", "fault.txt"])
-        .status
-        .success());
+    assert!(
+        !git(&ord, ["ls-files", "--error-unmatch", "fault.txt"])
+            .status
+            .success(),
+        "uncommitted save rollback must reset .git/index back to prior head"
+    );
+    assert!(git_text(&ord, &["diff", "--cached"]).is_empty());
 }
 
 #[test]

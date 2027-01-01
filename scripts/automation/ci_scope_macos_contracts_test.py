@@ -319,7 +319,7 @@ class CiScopeMacosContractsMixin:
             "ORD_REAL_CARGO",
             "ORD_ACTIVE_UNITS_FILE",
             "cargo nextest archive", "cargo nextest list", "macos-nextest-list.json",
-            "compression-level: 0", "rust-target-macosbuild-",
+            '"compressionLevel": 0', "rust-target-macosbuild-",
             "Extract AWS-LC static prefix", "Save AWS-LC static prefix cache", "Save target cache",
         ):
             self.assertIn(token, macos_build_body)
@@ -342,26 +342,27 @@ class CiScopeMacosContractsMixin:
         ):
             self.assertNotIn(forbidden, macos_build_body)
         self.assertEqual(macos_build_body.count("target/debug/ord"), 3)
-        self.assertEqual(macos_build_body.count("path: target/debug/ord"), 3)
-        self.assertIn(
-            "name: macos-ord-binary\n          path: target/debug/ord\n",
-            macos_build_body,
-        )
+        self.assertEqual(macos_build_body.count("path: target/debug/ord"), 2)
+        self.assertIn('"name": "macos-ord-binary"', macos_build_body)
+        self.assertIn('"paths": ["target/debug/ord"]', macos_build_body)
         upload_shared_step = macos_build_body[
-            macos_build_body.index("- name: Upload macOS nextest helpers"):
+            macos_build_body.index("- name: Upload macOS build artifacts"):
             macos_build_body.index("- name: Prune stale target artifacts")
         ]
         for shared_path in (
-            "${{ runner.temp }}/partitioned-archives/macos-nextest-archive-shard-1.tar.zst",
-            "${{ runner.temp }}/partitioned-archives/macos-nextest-archive-shard-4.tar.zst",
-            "${{ runner.temp }}/macos-nextest-list.json",
-            "${{ runner.temp }}/cargo-nextest",
+            "partitioned-archives/macos-nextest-archive-shard-1.tar.zst",
+            "partitioned-archives/macos-nextest-archive-shard-4.tar.zst",
+            "macos-nextest-list.json",
+            "cargo-nextest",
+            "macos-ord-binary",
+            "target/debug/ord",
+            "- name: Save ord binary cache",
         ):
             self.assertIn(shared_path, upload_shared_step)
         for excluded_from_shared in (
             "macos-pqvcs-sign-https-archive.tar.zst",
             "pqvcs-sign",
-            "/ord",
+            "${{ runner.temp }}/ord",
         ):
             self.assertNotIn(excluded_from_shared, upload_shared_step)
         self.assertIn(
@@ -378,20 +379,24 @@ class CiScopeMacosContractsMixin:
         )
         self.assertLess(
             macos_build_body.index("- name: Partition macOS nextest archives per shard"),
-            macos_build_body.index("- name: Upload macOS nextest helpers"),
+            macos_build_body.index("- name: Upload macOS build artifacts"),
         )
         self.assertLess(
-            macos_build_body.index("- name: Upload macOS nextest archive (shard 4)"),
+            macos_build_body.index("- name: Upload macOS build artifacts"),
+            macos_build_body.index("- name: Compute ord binary cache key"),
+        )
+        self.assertLess(
+            macos_build_body.index("- name: Save ord binary cache"),
             macos_build_body.index("- name: Prune stale target artifacts"),
         )
         between_upload_and_prune = macos_build_body[
-            macos_build_body.index("- name: Upload macOS nextest archive (shard 4)"):
+            macos_build_body.index("- name: Upload macOS build artifacts"):
             macos_build_body.index("- name: Prune stale target artifacts")
         ]
         self.assertEqual(
             between_upload_and_prune.count("- name: "),
-            1,
-            "macos_build must proceed directly to target cache pruning after uploading partitioned archives",
+            4,
+            "macos_build must upload all build artifacts and save ord-replay cache before target cache pruning",
         )
         self.assertLess(
             macos_build_body.index("- name: Prune stale target artifacts"),

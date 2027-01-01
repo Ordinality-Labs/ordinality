@@ -146,3 +146,125 @@ fn html_satisfies_wcag_aria_heading_shortcut_and_reflow_invariants() {
         ".controls, .legend, .shortcut-guide, .cli-actions, .conflict-chip { display: none; }"
     ));
 }
+
+fn extract_svg_rect_y_height(svg: &str, class_name: &str) -> Vec<(usize, usize)> {
+    let needle = format!("<rect class=\"{class_name}\"");
+    let mut rects = Vec::new();
+    let mut offset = 0usize;
+    while let Some(rel) = svg.get(offset..).and_then(|rest| rest.find(&needle)) {
+        let start = offset.saturating_add(rel);
+        let Some(end_rel) = svg.get(start..).and_then(|rest| rest.find("/>")) else {
+            break;
+        };
+        let tag = svg.get(start..start.saturating_add(end_rel)).unwrap_or("");
+        let parse_attr = |attr: &str| -> Option<usize> {
+            let pat = format!("{attr}=\"");
+            let idx = tag.find(&pat)?;
+            let after = tag.get(idx.saturating_add(pat.len())..)?;
+            let end = after.find('"')?;
+            after.get(..end)?.parse::<usize>().ok()
+        };
+        if let (Some(y), Some(h)) = (parse_attr("y"), parse_attr("height")) {
+            rects.push((y, h));
+        }
+        offset = start.saturating_add(end_rel).saturating_add(2);
+    }
+    rects
+}
+
+#[test]
+fn html_satisfies_scrollable_region_placeholder_pill_spacing_and_dialog_focus_trap() {
+    let html = render_html(&rich_nodes());
+
+    // SC 2.1.1: scrollable .cli-cmd and .range-delta-list are keyboard-focusable regions with focus rings.
+    assert!(html.contains("code.className = 'cli-cmd'; code.setAttribute('tabindex', '0'); code.setAttribute('role', 'region'); code.setAttribute('aria-label', ariaLabel ? ariaLabel.replace(/^Copy\\s+/i, 'CLI ') : 'CLI command');"));
+    assert!(html.contains("list.className = 'range-delta-list'; list.setAttribute('tabindex', '0'); list.setAttribute('role', 'region'); list.setAttribute('aria-label', 'Range file delta list');"));
+    assert!(html.contains(".cli-cmd:focus-visible, .range-delta-list:focus-visible"));
+
+    // SC 1.4.3: color-scheme declarations and high-contrast #search-input::placeholder with opacity: 1.
+    assert!(html.contains(":root {\n  color-scheme: light dark;"));
+    assert!(html.contains(":root[data-theme=\"light\"] { color-scheme: light; }"));
+    assert!(html.contains(":root:not([data-theme=\"light\"]) {\n    color-scheme: dark;"));
+    assert!(html.contains(":root[data-theme=\"dark\"] {\n  color-scheme: dark;"));
+    assert!(html.contains("#search-input::placeholder { color: var(--muted); opacity: 1; }"));
+
+    // SC 2.4.3: #shortcut-guide declares aria-modal="true", traps Tab/Shift+Tab, and unconditionally restores focus on close.
+    assert!(html.contains(
+        "<div id=\"shortcut-guide\" class=\"shortcut-guide\" role=\"dialog\" aria-modal=\"true\" aria-label=\"Keyboard shortcuts\" hidden>"
+    ));
+    assert!(html.contains("if (e.key === 'Tab' && shortcutGuide && !shortcutGuide.hidden)"));
+    assert!(html.contains("else if (!open && helpToggle) helpToggle.focus();"));
+    assert!(!html.contains(
+        "else if (!open && helpToggle && shortcutGuide.contains(document.activeElement)) helpToggle.focus();"
+    ));
+
+    // SC 2.5.8: run cluster pills clear .node-focus-ring and .node-card on both row 0 and lower rows.
+    let mut top_and_lower = rich_nodes();
+    if let Some(first) = top_and_lower.first_mut() {
+        first.run_id = Some("top00001".to_owned());
+        first.kind = NodeKind::Agent;
+    }
+    let cluster_html = render_html(&top_and_lower);
+    let pills = extract_svg_rect_y_height(&cluster_html, "run-cluster-pill-bg");
+    let rings = extract_svg_rect_y_height(&cluster_html, "node-focus-ring");
+    let cards = extract_svg_rect_y_height(&cluster_html, "node-card");
+
+    // Clusters start at row 0 (top00001), row 1 (aabbccdd), and row 2 (11223344).
+    assert_eq!(pills.len(), 3, "expected 3 run cluster pills");
+    assert_eq!(rings.len(), top_and_lower.len());
+    assert_eq!(cards.len(), top_and_lower.len());
+
+    // Row 0 cluster pill stays inside viewport (y > 0) and clears row 0 focus ring and card.
+    let (pill0_y, pill0_h) = *pills.first().expect("row 0 pill");
+    let (ring0_y, ring0_h) = *rings.first().expect("row 0 focus ring");
+    let (card0_y, card0_h) = *cards.first().expect("row 0 card");
+    assert!(pill0_y > 0, "top-row pill must not be clipped at y=0");
+    assert!(pill0_h >= 24, "pill height must be at least 24px");
+    assert!(
+        pill0_y.saturating_add(pill0_h) <= ring0_y,
+        "row 0 pill bottom ({}) must clear row 0 focus ring top ({ring0_y})",
+        pill0_y.saturating_add(pill0_h)
+    );
+    assert!(
+        pill0_y.saturating_add(pill0_h) <= card0_y,
+        "row 0 pill bottom ({}) must clear row 0 card top ({card0_y})",
+        pill0_y.saturating_add(pill0_h)
+    );
+
+    // Lower-row cluster pills (row 1 and row 2) clear both the previous row and their own row.
+    for (cluster_idx, row_idx) in [(1usize, 1usize), (2usize, 2usize)] {
+        let (pill_y, pill_h) = *pills.get(cluster_idx).expect("lower-row pill");
+        let (prev_ring_y, prev_ring_h) = *rings
+            .get(row_idx.saturating_sub(1))
+            .expect("previous focus ring");
+        let (prev_card_y, prev_card_h) =
+            *cards.get(row_idx.saturating_sub(1)).expect("previous card");
+        let (curr_ring_y, _) = *rings.get(row_idx).expect("current focus ring");
+        let (curr_card_y, _) = *cards.get(row_idx).expect("current card");
+
+        assert!(pill_h >= 24, "lower-row pill height must be at least 24px");
+        assert!(
+            pill_y >= prev_ring_y.saturating_add(prev_ring_h),
+            "row {row_idx} pill top ({pill_y}) must clear previous focus ring bottom ({})",
+            prev_ring_y.saturating_add(prev_ring_h)
+        );
+        assert!(
+            pill_y >= prev_card_y.saturating_add(prev_card_h),
+            "row {row_idx} pill top ({pill_y}) must clear previous card bottom ({})",
+            prev_card_y.saturating_add(prev_card_h)
+        );
+        assert!(
+            pill_y.saturating_add(pill_h) <= curr_ring_y,
+            "row {row_idx} pill bottom ({}) must clear current focus ring top ({curr_ring_y})",
+            pill_y.saturating_add(pill_h)
+        );
+        assert!(
+            pill_y.saturating_add(pill_h) <= curr_card_y,
+            "row {row_idx} pill bottom ({}) must clear current card top ({curr_card_y})",
+            pill_y.saturating_add(pill_h)
+        );
+    }
+
+    // Also keep row 0 bottom coordinates referenced cleanly.
+    assert!(ring0_y.saturating_add(ring0_h) >= card0_y.saturating_add(card0_h));
+}
