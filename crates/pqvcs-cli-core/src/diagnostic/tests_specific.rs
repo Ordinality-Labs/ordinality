@@ -305,3 +305,126 @@ fn every_keystore_error_variant_maps_to_plain_language_and_ord_key_dir() {
         }
     }
 }
+
+#[test]
+fn entity_not_found_diagnostics_include_suggestion_and_escape_controls() {
+    use crate::error::EntityKind;
+
+    let branch_hit = CliError::entity_not_found(
+        EntityKind::Branch,
+        b"mian",
+        [b"main".as_slice(), b"dev".as_slice()],
+    );
+    assert_eq!(branch_hit.stable_kind(), "branch_error");
+    let diag = branch_hit.diagnostic();
+    assert_plain_user_diagnostic("EntityNotFound::Branch hit", &diag, true);
+    assert_eq!(diag.summary, "branch 'mian' does not exist");
+    assert_eq!(
+        diag.hint.as_deref(),
+        Some("did you mean 'main'? Run 'ord branch list' to inspect existing local branches")
+    );
+
+    let switch_hit =
+        CliError::entity_not_found(EntityKind::SwitchBranch, b"mian", [b"main".as_slice()]);
+    assert_eq!(switch_hit.stable_kind(), "switch_error");
+    let diag = switch_hit.diagnostic();
+    assert_plain_user_diagnostic("EntityNotFound::SwitchBranch hit", &diag, true);
+    assert_eq!(diag.summary, "branch 'mian' does not exist");
+    let switch_hint = diag.hint.as_deref().unwrap_or("");
+    assert!(
+        switch_hint.starts_with("did you mean 'main'?"),
+        "{switch_hint}"
+    );
+    assert!(
+        switch_hint.contains("pass --create (-c) to create it or --detach to switch to a revision"),
+        "{switch_hint}"
+    );
+    assert!(switch_hint.contains("ord branch list"), "{switch_hint}");
+
+    let switch_miss = CliError::entity_not_found(
+        EntityKind::SwitchBranch,
+        b"unrelated-branch",
+        [b"main".as_slice()],
+    );
+    let diag = switch_miss.diagnostic();
+    assert_plain_user_diagnostic("EntityNotFound::SwitchBranch miss", &diag, true);
+    let miss_hint = diag.hint.as_deref().unwrap_or("");
+    assert!(!miss_hint.contains("did you mean"), "{miss_hint}");
+    assert!(
+        miss_hint.contains("pass --create (-c) to create it or --detach to switch to a revision"),
+        "{miss_hint}"
+    );
+
+    let tag_hit = CliError::entity_not_found(EntityKind::Tag, b"v1.0", [b"v1.0.0".as_slice()]);
+    assert_eq!(tag_hit.stable_kind(), "tag_error");
+    let diag = tag_hit.diagnostic();
+    assert_plain_user_diagnostic("EntityNotFound::Tag hit", &diag, true);
+    assert_eq!(diag.summary, "tag 'v1.0' does not exist");
+    assert_eq!(
+        diag.hint.as_deref(),
+        Some("did you mean 'v1.0.0'? Run 'ord tag list' to inspect existing tags")
+    );
+
+    let ws_hit = CliError::entity_not_found(EntityKind::Workspace, b"wkr", [b"work".as_slice()]);
+    assert_eq!(ws_hit.stable_kind(), "workspace_error");
+    let diag = ws_hit.diagnostic();
+    assert_plain_user_diagnostic("EntityNotFound::Workspace hit", &diag, true);
+    assert_eq!(diag.summary, "workspace 'wkr' does not exist");
+    assert_eq!(
+        diag.hint.as_deref(),
+        Some("did you mean 'work'? Run 'ord workspace list' to inspect workspaces tracked in this repository")
+    );
+
+    let hostile = CliError::entity_not_found(
+        EntityKind::Workspace,
+        "bad\x1b[31m\n\u{202e}".as_bytes(),
+        ["bad\x1b[32m\n\u{202e}".as_bytes()],
+    );
+    let diag = hostile.diagnostic();
+    assert_plain_user_diagnostic("EntityNotFound hostile", &diag, true);
+    assert!(
+        diag.summary.contains("\\x1b[31m\\x0a\\xe2\\x80\\xae"),
+        "{}",
+        diag.summary
+    );
+    assert!(
+        diag.hint
+            .as_deref()
+            .unwrap_or("")
+            .contains("did you mean 'bad\\x1b[32m\\x0a\\xe2\\x80\\xae'?"),
+        "{:?}",
+        diag.hint
+    );
+    assert!(!diag.render_terminal().contains('\x1b'));
+    assert!(!diag.render_terminal().contains('\u{202e}'));
+}
+
+#[test]
+fn suggest_entity_name_breaks_ties_deterministically_and_escapes_bytes() {
+    use crate::diag::suggest_entity_name;
+
+    assert_eq!(
+        suggest_entity_name(b"mian", [b"dev".as_slice(), b"main".as_slice()]),
+        Some("main".to_owned())
+    );
+    assert_eq!(
+        suggest_entity_name(
+            b"fob",
+            [b"foz".as_slice(), b"foa".as_slice(), b"fom".as_slice()]
+        ),
+        Some("foa".to_owned())
+    );
+    assert_eq!(
+        suggest_entity_name(b"completely-different", [b"main".as_slice()]),
+        None
+    );
+    let escaped = suggest_entity_name(b"bad\x1b[31m", [b"bad\x1b[32m".as_slice()]);
+    assert_eq!(escaped.as_deref(), Some("bad\\x1b[32m"));
+    assert!(!escaped.unwrap_or_default().contains('\x1b'));
+    let long_name = vec![b'a'; 200];
+    let long_cand = vec![b'a'; 199];
+    assert_eq!(
+        suggest_entity_name(&long_name, [long_cand.as_slice()]),
+        None
+    );
+}
