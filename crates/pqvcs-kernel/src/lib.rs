@@ -26,6 +26,8 @@ pub mod atomic_rename;
 pub mod chunk;
 pub mod clock;
 mod crc32c;
+#[cfg(test)]
+mod crc32c_tests;
 pub mod crypto;
 pub mod encoding;
 pub mod error;

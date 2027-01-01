@@ -327,7 +327,3 @@ mod x86_64_fusion {
         !tail32
     }
 }
-
-#[cfg(test)]
-#[path = "crc32c_tests.rs"]
-mod tests;
