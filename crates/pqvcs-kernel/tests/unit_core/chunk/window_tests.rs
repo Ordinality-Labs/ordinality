@@ -4,11 +4,12 @@ use std::rc::Rc;
 
 use pqvcs_kernel::chunk::cdc::{CdcConfig, ReaderCdc};
 use pqvcs_kernel::chunk::{
-    read_file, store_file, store_file_reader, ChunkerParams, CHUNK_THRESHOLD, MAX_BATCH_CHUNKS,
+    read_file, store_file, store_file_reader, store_file_reader_with_prefix, ChunkerParams,
+    CHUNK_THRESHOLD, MAX_BATCH_CHUNKS,
 };
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::store::{MemoryStore, ObjectStore, PreparedObject};
+use pqvcs_kernel::store::{worker_budget, MemoryStore, ObjectStore, PreparedObject};
 
 use super::{filler, manifest_of, ShortReader, MIB};
 
@@ -357,4 +358,246 @@ fn store_file_reader_double_buffered_error_paths_cancel_in_flight_cleanly() {
     .unwrap();
     assert_eq!(actual, expected);
     assert_eq!(len, data.len() as u64);
+}
+
+/// Reader that records every requested `buf.len()` passed to `io::Read::read`.
+struct RecordingReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+    read_buf_lens: Vec<usize>,
+}
+
+impl<'a> RecordingReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self {
+            data,
+            pos: 0,
+            read_buf_lens: Vec::new(),
+        }
+    }
+
+    fn probe_reads(&self) -> usize {
+        self.read_buf_lens
+            .iter()
+            .filter(|&&len| len == 4 << 10)
+            .count()
+    }
+}
+
+impl io::Read for RecordingReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.read_buf_lens.push(buf.len());
+        let remaining = &self.data[self.pos..];
+        let n = remaining.len().min(buf.len());
+        buf[..n].copy_from_slice(&remaining[..n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+#[test]
+fn store_file_reader_pools_window_buffers_and_presizes_second_buffer() {
+    // Run on a dedicated thread so the thread-local pool starts cold.
+    std::thread::spawn(|| {
+        let params = ChunkerParams::default();
+        let threshold = CHUNK_THRESHOLD as usize;
+
+        // 1. Repeated 2 MiB calls: cold call steps 64 KiB -> 1 MiB -> 9 MiB
+        //    (1 probe in serial mode when `worker_budget <= 1` e.g. under nextest,
+        //    2 probes in parallel window mode); warm call reuses the pooled 9 MiB
+        //    buffer with 0 probes and 0 extra reallocs.
+        let expected_cold_probes = if worker_budget(2) <= 1 { 1 } else { 2 };
+        let two_mib = filler(2 * MIB + 1_337);
+        let ref_store = MemoryStore::new(HashAlgorithm::Sha384);
+        let expected_2m = store_file(&ref_store, HashAlgorithm::Sha384, &two_mib, &params).unwrap();
+
+        let store = MemoryStore::new(HashAlgorithm::Sha384);
+        let mut cold_2m = RecordingReader::new(&two_mib);
+        let (cold_id, cold_len) =
+            store_file_reader(&store, HashAlgorithm::Sha384, &mut cold_2m, &params).unwrap();
+        assert_eq!(cold_id, expected_2m);
+        assert_eq!(cold_len, two_mib.len() as u64);
+        assert_eq!(
+            cold_2m.probe_reads(),
+            expected_cold_probes,
+            "cold 2 MiB stream should only probe {expected_cold_probes} time(s) (64 KiB -> 1 MiB -> 9 MiB), reads={:?}",
+            cold_2m.read_buf_lens
+        );
+
+        let mut warm_2m = RecordingReader::new(&two_mib);
+        let (warm_id, warm_len) =
+            store_file_reader(&store, HashAlgorithm::Sha384, &mut warm_2m, &params).unwrap();
+        assert_eq!(warm_id, expected_2m);
+        assert_eq!(warm_len, two_mib.len() as u64);
+        assert_eq!(
+            warm_2m.probe_reads(),
+            0,
+            "warm 2 MiB stream must reuse pooled buffer with zero 4 KiB probes, reads={:?}",
+            warm_2m.read_buf_lens
+        );
+        assert_eq!(warm_2m.read_buf_lens[0], threshold);
+        assert!(
+            warm_2m.read_buf_lens.len() <= 3,
+            "warm 2 MiB stream should complete in <= 3 reads, got {:?}",
+            warm_2m.read_buf_lens
+        );
+
+        // 2. Repeated 16 MiB calls: first call pre-sizes buffer B directly to 9 MiB
+        //    (0 probes on buffer B); second call reuses BOTH pooled 9 MiB buffers
+        //    with 0 probes and minimal reads.
+        let sixteen_mib = filler(16 * MIB + 5_555);
+        let expected_16m =
+            store_file(&ref_store, HashAlgorithm::Sha384, &sixteen_mib, &params).unwrap();
+
+        let mut first_16m = RecordingReader::new(&sixteen_mib);
+        let (id1, len1) =
+            store_file_reader(&store, HashAlgorithm::Sha384, &mut first_16m, &params).unwrap();
+        assert_eq!(id1, expected_16m);
+        assert_eq!(len1, sixteen_mib.len() as u64);
+        assert_eq!(
+            first_16m.probe_reads(),
+            0,
+            "16 MiB call with warm buffer A and pre-sized buffer B must have 0 probes, reads={:?}",
+            first_16m.read_buf_lens
+        );
+
+        let mut second_16m = RecordingReader::new(&sixteen_mib);
+        let (id2, len2) =
+            store_file_reader(&store, HashAlgorithm::Sha384, &mut second_16m, &params).unwrap();
+        assert_eq!(id2, expected_16m);
+        assert_eq!(len2, sixteen_mib.len() as u64);
+        assert_eq!(
+            second_16m.probe_reads(),
+            0,
+            "warm 16 MiB call must reuse both pooled buffers with 0 probes, reads={:?}",
+            second_16m.read_buf_lens
+        );
+        assert!(
+            second_16m.read_buf_lens.len() <= 6,
+            "warm 16 MiB stream should complete in <= 6 reads, got {:?}",
+            second_16m.read_buf_lens
+        );
+        assert_eq!(
+            store.get(&id2).unwrap(),
+            ref_store.get(&expected_16m).unwrap()
+        );
+
+        // 3. Stale-byte isolation: smaller files and non-empty prefixes on a warm
+        //    thread must produce bit-identical blobs/manifests without leaking tail bytes.
+        for (len, byte) in [
+            (32 << 10, 0x11_u8),
+            (threshold - 1, 0x22),
+            (threshold + 123, 0x33),
+        ] {
+            let data = vec![byte; len];
+            let expected = store_file(&ref_store, HashAlgorithm::Sha384, &data, &params).unwrap();
+            let (actual, actual_len) = store_file_reader(
+                &store,
+                HashAlgorithm::Sha384,
+                io::Cursor::new(&data),
+                &params,
+            )
+            .unwrap();
+            assert_eq!(actual, expected, "stale-byte parity failed for len={len}");
+            assert_eq!(actual_len, len as u64);
+            assert_eq!(read_file(&store, &actual).unwrap(), data);
+        }
+
+        // 4. Warm pool + single-chunk params (exercises fill_at_least(1) compaction
+        //    when buffer.len() > grow_limit).
+        let single_chunk_params = ChunkerParams {
+            min: 1 << 20,
+            avg: 1 << 20,
+            max: 4 << 20,
+            normalization: 1,
+        };
+        for len in [threshold, 2 * MIB + 99] {
+            let data = filler(len);
+            let expected = store_file(
+                &ref_store,
+                HashAlgorithm::Sha384,
+                &data,
+                &single_chunk_params,
+            )
+            .unwrap();
+            let (actual, actual_len) = store_file_reader(
+                &store,
+                HashAlgorithm::Sha384,
+                io::Cursor::new(&data),
+                &single_chunk_params,
+            )
+            .unwrap();
+            assert_eq!(actual, expected, "warm single-chunk params len={len}");
+            assert_eq!(actual_len, len as u64);
+            assert_eq!(read_file(&store, &actual).unwrap(), data);
+        }
+
+        // 5. Non-empty prefix path parity on a warm thread.
+        let prefixed_data = filler(2 * MIB + 4_096);
+        let expected_prefixed =
+            store_file(&ref_store, HashAlgorithm::Sha384, &prefixed_data, &params).unwrap();
+        let (actual_prefixed, len_prefixed) = store_file_reader_with_prefix(
+            &store,
+            HashAlgorithm::Sha384,
+            prefixed_data[..16_384].to_vec(),
+            io::Cursor::new(&prefixed_data[16_384..]),
+            &params,
+        )
+        .unwrap();
+        assert_eq!(actual_prefixed, expected_prefixed);
+        assert_eq!(len_prefixed, prefixed_data.len() as u64);
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn store_file_reader_cold_small_stream_bounds_and_oversized_pool_rejection() {
+    // Cold thread with 64 KiB stream must not grow past 64 KiB.
+    std::thread::spawn(|| {
+        let params = ChunkerParams::default();
+        let store = MemoryStore::new(HashAlgorithm::Sha384);
+        let small = filler(64 << 10);
+        let mut reader = RecordingReader::new(&small);
+        let (_id, len) =
+            store_file_reader(&store, HashAlgorithm::Sha384, &mut reader, &params).unwrap();
+        assert_eq!(len, small.len() as u64);
+        assert_eq!(
+            reader.read_buf_lens,
+            vec![64 << 10, 4 << 10],
+            "cold 64 KiB stream should read 64 KiB then hit EOF on 4 KiB probe"
+        );
+    })
+    .join()
+    .unwrap();
+
+    // Fresh thread with oversized (> 24 MiB MAX_CDC_BUFFER_LEN) prefix must reject
+    // the oversized buffer from the pool so the next call starts cold at 64 KiB.
+    std::thread::spawn(|| {
+        let params = ChunkerParams::default();
+        let store = MemoryStore::new(HashAlgorithm::Sha384);
+        let oversized = vec![0x5A_u8; 25 * MIB];
+        let (_id, len) = store_file_reader_with_prefix(
+            &store,
+            HashAlgorithm::Sha384,
+            oversized,
+            io::empty(),
+            &params,
+        )
+        .unwrap();
+        assert_eq!(len, (25 * MIB) as u64);
+
+        let small = filler(64 << 10);
+        let mut reader = RecordingReader::new(&small);
+        let (_id, small_len) =
+            store_file_reader(&store, HashAlgorithm::Sha384, &mut reader, &params).unwrap();
+        assert_eq!(small_len, small.len() as u64);
+        assert_eq!(
+            reader.read_buf_lens[0],
+            64 << 10,
+            "oversized (> 24 MiB) buffer must not be retained in the thread-local pool"
+        );
+    })
+    .join()
+    .unwrap();
 }

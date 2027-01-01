@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 try:
     from scripts.automation import site_audit
@@ -30,7 +32,8 @@ def _copy_site_tree(dst_root: Path) -> Path:
 
 class SiteAuditRepositoryTests(unittest.TestCase):
     def test_live_site_passes_honesty_content_and_worker_build(self) -> None:
-        findings = site_audit.find_site_drift(site_audit.DEFAULT_SITE_DIR, run_build=True)
+        with mock.patch.dict(os.environ, {"ORD_ALLOW_SHALLOW_LASTMOD": "1"}):
+            findings = site_audit.find_site_drift(site_audit.DEFAULT_SITE_DIR, run_build=True)
         self.assertEqual(findings, [], "\n".join(findings))
 
 

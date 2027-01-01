@@ -291,18 +291,28 @@ class SiteAuditTests(unittest.TestCase):
         worker_path = site_audit.SITE_DIR / "dist" / "worker.mjs"
         self.assertLessEqual(worker_path.stat().st_size, site_audit.MAX_WORKER_BUNDLE_BYTES)
         worker_source = worker_path.read_text(encoding="utf-8")
-        manifest_marker = "\nconst manifest="
-        m_start = worker_source.index(manifest_marker) + len(manifest_marker)
-        m_end = worker_source.index(";\nexport ", m_start)
-        manifest = json.loads(worker_source[m_start:m_end])
-        redirects_marker = "\nexport const assetRedirects="
-        r_start = worker_source.index(redirects_marker) + len(redirects_marker)
-        r_end = worker_source.index(";\nexport ", r_start)
-        asset_redirects = json.loads(worker_source[r_start:r_end])
+        proc = subprocess.run(
+            [
+                "node",
+                "--input-type=module",
+                "-e",
+                "import { pathToFileURL } from 'node:url'; "
+                "const mod = await import(pathToFileURL(process.argv[1]).href); "
+                "console.log(JSON.stringify({ manifest: mod.manifest, assetRedirects: mod.assetRedirects }));",
+                str(worker_path),
+            ],
+            cwd=str(site_audit.SITE_DIR.parent),
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        exported = json.loads(proc.stdout)
+        manifest = exported["manifest"]
+        asset_redirects = exported["assetRedirects"]
         tokens_target = asset_redirects["/assets/tokens.css"]
         self.assertIn(tokens_target, manifest)
         self.assertNotIn("/assets/tokens.css", manifest)
-        self.assertEqual(len(manifest), 49)
+        self.assertEqual(len(manifest), 58)
         self.assertNotIn('"/workbench/tokens.css":', worker_source)
         for legacy in ("Home.html", "HowItWorks.html", "TryIt.html"):
             self.assertNotIn(f'"/workbench/{legacy}":', worker_source)
@@ -332,6 +342,30 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("EXIT cleanup trap" in e for e in errors), errors)
             self.assertTrue(any("cmd-json-output" in e for e in errors), errors)
             self.assertTrue(any("site/docs.html" in e and ".copy" in e for e in errors), errors)
+
+    def test_rejects_fallback_copy_inline_code_collision_and_unhardened_selector(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            try_html = site_copy / "try.html"
+            try_html.write_text(
+                try_html.read_text(encoding="utf-8")
+                .replace(' data-copy-target="macos-five-minute-demo-command"', "", 1)
+                .replace(' data-copy-target="qs-init-command"', "", 1),
+                encoding="utf-8",
+            )
+            site_js = site_copy / "site.js"
+            site_js.write_text(
+                site_js.read_text(encoding="utf-8").replace(
+                    "(block?.querySelector('code.step-code, pre > code') || block?.querySelector('code'))",
+                    "block?.querySelector('code')",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_copy_and_snippets(site_copy)
+            self.assertTrue(any("Copy macOS five-minute demo command" in e for e in errors), errors)
+            self.assertTrue(any("Copy step 1 ord init command" in e for e in errors), errors)
+            self.assertTrue(any("code.step-code, pre > code" in e for e in errors), errors)
     def test_rejects_missing_jsonld_slot_in_layout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)

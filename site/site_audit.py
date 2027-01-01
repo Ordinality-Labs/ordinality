@@ -68,6 +68,7 @@ from site_audit_css import (
     _extract_media_blocks,
     audit_control_border_contrast_check,
     audit_control_states_completeness,
+    audit_css_layer_order,
     audit_mobile_css,
 )
 from site_audit_links import (
@@ -82,6 +83,7 @@ from site_audit_links import (
     _probe_external_url,
     _strip_markdown_code,
     audit_external_links,
+    audit_workbench_handoff_links,
     extract_worker_external_links,
 )
 from site_audit_worker import audit_build_and_worker
@@ -234,6 +236,22 @@ def audit_status_and_honesty(site_dir: Path) -> list[str]:
                 (
                     "unqualified support SLA promise",
                     re.compile(r"\bdedicated\s+onboarding\s+and\s+support\s+slas\b", re.IGNORECASE),
+                ),
+                (
+                    "hardcoded live-only automated Pilot trial card claim",
+                    re.compile(r"\bautomated\s+30-day\b[^<]*\btrial\s+license\b", re.IGNORECASE),
+                ),
+                (
+                    "hardcoded live-only Stripe Checkout tier card claim",
+                    re.compile(r"\binstant\s+stripe\s+checkout\b", re.IGNORECASE),
+                ),
+                (
+                    "hardcoded live-only Team self-serve eyebrow",
+                    re.compile(r"\bself-serve\s+annual\b", re.IGNORECASE),
+                ),
+                (
+                    "hardcoded live-only Team checkout CTA",
+                    re.compile(r"\bconfigure\s+team\s+plan\b", re.IGNORECASE),
                 ),
             )
             for label, pattern in forbidden_pricing_patterns:
@@ -463,11 +481,12 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
 
 
 def audit_pricing_parity(site_dir: Path) -> list[str]:
-    """Verify Community tier pricing lists shipped companion tools (ord-mcp and ordinality.nvim)."""
+    """Verify Community tier pricing lists shipped companion tools and tier cards are mode-aware."""
     pricing_path = site_dir / "pricing.html"
     if not pricing_path.is_file():
         return ["missing site/pricing.html"]
-    pricing_lower = pricing_path.read_text(encoding="utf-8").lower()
+    pricing_text = pricing_path.read_text(encoding="utf-8")
+    pricing_lower = pricing_text.lower()
     errors: list[str] = []
     for needle, label in (
         ("ord-mcp", "ord-mcp mention"),
@@ -475,6 +494,16 @@ def audit_pricing_parity(site_dir: Path) -> list[str]:
     ):
         if needle not in pricing_lower:
             errors.append(f"site/pricing.html: missing {label} ({needle!r})")
+    for placeholder, label in (
+        ("{{pilot_trial_feature}}", "mode-aware Pilot trial feature placeholder"),
+        ("{{team_card_eyebrow}}", "mode-aware Team card eyebrow placeholder"),
+        ("{{team_checkout_feature}}", "mode-aware Team checkout feature placeholder"),
+        ("{{team_card_cta}}", "mode-aware Team card CTA placeholder"),
+        ('id="team-estimator"', "visible Team seat estimator container"),
+        ('id="team-preview-mailto"', "preview Team mailto CTA"),
+    ):
+        if placeholder not in pricing_text:
+            errors.append(f"site/pricing.html: missing {label} ({placeholder!r})")
     return errors
 
 
@@ -513,8 +542,10 @@ def run_audit(
         "status_and_honesty": audit_status_and_honesty(site_dir),
         "install_parity": audit_install_parity(site_dir),
         "docs_links": audit_docs_links(site_dir, summary_md),
+        "workbench_handoff_links": audit_workbench_handoff_links(site_dir, repo_root),
         "pricing_parity": audit_pricing_parity(site_dir),
         "mobile_css": audit_mobile_css(site_dir),
+        "css_layer_order": audit_css_layer_order(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
         "try_fixtures": audit_try_fixtures(site_dir),
         "appliance_cli_parity": audit_portal_appliance_cli(site_dir, repo_root),

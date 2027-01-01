@@ -17,13 +17,14 @@ use std::fs;
 use std::path::PathBuf;
 
 use pqvcs_cli_core::hosted_state::LocalHostedState;
+use pqvcs_cli_git::{BridgeContext, BridgeContextGitExt};
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel_store::PackIndexIssue;
 
 use self::repair::RepairSummary;
-use super::bridge_config::{inspect_bridge_config, BridgeConfigInspection};
+use super::bridge_config::{inspect_bridge_config_with_context, BridgeConfigInspection};
 use super::orphan::{self, OrphanClass, OrphanReport, WorkingCopyMetadataStatus};
 use super::RunContext;
 use crate::display::escape;
@@ -178,6 +179,7 @@ pub(crate) fn collect_diagnostics(
     let mut repo_open_error: Option<String> = None;
     let mut pack_index_issues: Vec<PackIndexIssue> = Vec::new();
     let mut bridge_config: Option<BridgeConfigInspection> = None;
+    let mut bridge_ctx = BridgeContext::default();
     let mut hosted_state: Option<LocalHostedState> = None;
 
     if let Some(p) = progress.as_deref_mut() {
@@ -242,7 +244,11 @@ pub(crate) fn collect_diagnostics(
                         });
                     }
                     Some(_) => {
-                        bridge_config = Some(inspect_bridge_config(&repo, Some(&idx)));
+                        bridge_config = Some(inspect_bridge_config_with_context(
+                            &repo,
+                            Some(&idx),
+                            Some(&mut bridge_ctx),
+                        ));
                         let profile = match repo.config().profile {
                             Profile::Default => "default",
                             Profile::Strict => "strict",
@@ -299,7 +305,13 @@ pub(crate) fn collect_diagnostics(
                                 ),
                             });
                         }
-                        match orphan::scan_repo(&repo, &idx, lock_status, progress.as_deref_mut()) {
+                        match orphan::scan_repo_with_context(
+                            &repo,
+                            &idx,
+                            lock_status,
+                            &mut bridge_ctx,
+                            progress.as_deref_mut(),
+                        ) {
                             Ok(report) => {
                                 match &report.metadata_status {
                                     WorkingCopyMetadataStatus::Ok => {}
@@ -353,7 +365,11 @@ pub(crate) fn collect_diagnostics(
                 },
             }
             if bridge_config.is_none() {
-                bridge_config = Some(inspect_bridge_config(&repo, None));
+                bridge_config = Some(inspect_bridge_config_with_context(
+                    &repo,
+                    None,
+                    Some(&mut bridge_ctx),
+                ));
             }
             let (hosted_checks, state) = hosted::collect_hosted_checks(&repo);
             checks.extend(hosted_checks);
@@ -420,7 +436,11 @@ pub(crate) fn collect_diagnostics(
     let git_search_dir = opened_repo.as_ref().map_or(work_dir, |repo| repo.root());
     let mut git_version = None;
     let mut git_unavailable = None;
-    match Git::find(git_search_dir) {
+    let found_git = match bridge_ctx.take_git() {
+        Some(git) => Ok(git),
+        None => Git::find(git_search_dir),
+    };
+    match found_git {
         Ok(git) => {
             let (major, minor, patch) = git.version();
             let ver = format!("{major}.{minor}.{patch}");

@@ -198,8 +198,13 @@ def audit_design_tokens(
                 errors.append(f"tokens.css: missing required design token {tok}")
 
     css_targets: list[tuple[str, Path]] = []
-    if site_css_path is not None and site_css_path.is_file():
-        css_targets.append(("site/site.css", site_css_path))
+    if site_css_path is not None:
+        site_dir = site_css_path if site_css_path.is_dir() else (
+            site_css_path.parent if site_css_path.is_file() else None
+        )
+        if site_dir is not None:
+            for path in sorted(site_dir.glob("*.css"), key=lambda p: p.as_posix()):
+                css_targets.append((f"{site_dir.name}/{path.name}", path))
     for path in sorted(prototype_dir.rglob("*.css"), key=lambda p: p.as_posix()):
         if path.name == "tokens.css":
             continue

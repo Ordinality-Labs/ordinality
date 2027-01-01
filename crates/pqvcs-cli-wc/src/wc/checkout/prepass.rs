@@ -620,7 +620,20 @@ impl<'a> Ctx<'a> {
                 match want {
                     Some(e) => {
                         let st = self.done_state(e, &disk)?;
-                        self.set_record(path, st);
+                        #[cfg(any(unix, windows))]
+                        let captured = if matches!(disk, Disk::File { .. }) {
+                            self.prepass_files
+                                .remove(path)
+                                .map(|pf| pf.fingerprint.to_record_metadata())
+                        } else {
+                            None
+                        };
+                        self.set_record_with_metadata(
+                            path,
+                            st,
+                            #[cfg(any(unix, windows))]
+                            captured,
+                        );
                     }
                     None => {
                         self.next_remove(path);

@@ -194,18 +194,63 @@ export function runWorkflowSandboxSmoke({ loadPageIntoVm, MiniElement, MiniEvent
   assert.notEqual(strictEnv.data.proof_digest, verifiedEnv.data.proof_digest);
   assert.equal('signature_profile' in strictEnv.data, false);
 
-  // Tamper digest updates Action Log, Offline Proofs, JSON preview, and proof card to Rejected (ERR_PCC_DIGEST_MISMATCH)
+  const proofChanged = doc.getElementById('wf-proof-changed');
+  const proofValidBtn = doc.getElementById('wf-proof-valid');
+  const compositeBtn = doc.getElementById('wf-profile-composite');
+
+  // Switching to Tamper digest enters pending state and clears prior verdict/JSON
   proofTamperBtn.click();
+  assert.equal(proofTamperBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(proofValidBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(proofScopeBtn.getAttribute('aria-pressed'), 'false');
+  assert.ok(proofCard.classList.contains('is-pending'), 'Tamper mode must start pending');
+  assert.ok(!proofCard.classList.contains('is-error'), 'Pending tamper mode must not show error state');
+  assert.equal(proofChanged.textContent, 'charts/Sales.tsx');
+  assert.match(cliOutput.textContent, /Proof change\.ocp: Pending offline check/);
+  assert.ok(cliOutput.querySelector('.cli-pending'), 'Pending tamper Action Log status must use .cli-pending');
+  assert.match(lensPanel.textContent, /pending/);
+  assert.match(proofIntact.textContent, /Pending offline check/);
+  assert.match(proofVerdict.textContent, /Pending offline verification/);
+  assert.match(proofJson.textContent, /Pending offline verification/);
+  assert.doesNotMatch(proofJson.textContent, /ERR_PCC_DIGEST_MISMATCH|"ok"\s*:/);
+  assert.equal(verifyProofBtn.disabled, false, 'Verify button must re-enable in pending tamper mode');
+  assert.equal(proofCardVerifyBtn.disabled, false, 'Card verify button must re-enable in pending tamper mode');
+  assert.equal(resetProofBtn.hidden, true, 'Sandbox Reset button must hide in pending tamper mode');
+  assert.equal(proofCardResetBtn.hidden, true, 'Card Reset button must hide in pending tamper mode');
+  assert.equal(verifyProofBtn.textContent, 'Verify change.ocp');
+  assert.equal(proofCardVerifyBtn.textContent, 'Verify change.ocp');
+
+  // Switching signature profile while pending updates label only and keeps JSON pending
+  compositeBtn.click();
+  assert.equal(proofSig.textContent, 'ML-DSA-87 + ECDSA P-384');
+  assert.match(proofJson.textContent, /Pending offline verification/);
+  strictBtn.click();
+  assert.equal(proofSig.textContent, 'ML-DSA-87 (Strict)');
+  assert.match(proofJson.textContent, /Pending offline verification/);
+
+  // Clicking #wf-proof-verify in tamper mode preserves tamper, evaluates in one pass, and focuses card Reset
+  const beforeTamperVerifyCount = renderCount;
+  proofCardVerifyBtn.click();
+  assert.equal(renderCount, beforeTamperVerifyCount + 1, 'Card Verify in tamper mode must trigger renderWorkflow() once');
+  assert.equal(proofTamperBtn.getAttribute('aria-pressed'), 'true', 'Verify must preserve Tamper digest toggle');
+  assert.equal(proofValidBtn.getAttribute('aria-pressed'), 'false', 'Verify must not reset to Valid bundle');
+  assert.ok(proofCard.classList.contains('is-error'));
+  assert.ok(!proofCard.classList.contains('is-pending'));
   assert.match(cliOutput.textContent, /Proof change\.ocp: Rejected \(ERR_PCC_DIGEST_MISMATCH\)/);
   assert.ok(cliOutput.querySelector('.cli-error'), 'Tamper Action Log proof status must use .cli-error');
   assert.match(lensPanel.textContent, /code: "ERR_PCC_DIGEST_MISMATCH"/);
+  assert.equal(proofIntact.textContent, '✗ Tampered (SHA-384 MISMATCH)');
   assert.match(proofVerdict.textContent, /ERR_PCC_DIGEST_MISMATCH/);
   assert.match(proofVerdict.textContent, /proof_refused/);
-  assert.equal(verifyProofBtn.disabled, false, 'Verify button must re-enable in tamper mode');
-  assert.equal(proofCardVerifyBtn.disabled, false, 'Card verify button must re-enable in tamper mode');
-  assert.equal(proofCardResetBtn.hidden, false, 'Card Reset button must be visible in tamper mode');
-  assert.equal(verifyProofBtn.textContent, 'Verify change.ocp');
-  assert.equal(proofCardVerifyBtn.textContent, 'Verify change.ocp');
+  assert.equal(verifyProofBtn.disabled, true, 'Verify button must disable after tamper evaluation');
+  assert.equal(proofCardVerifyBtn.disabled, true, 'Card verify button must disable after tamper evaluation');
+  assert.ok(verifyProofBtn.classList.contains('is-error'));
+  assert.ok(proofCardVerifyBtn.classList.contains('is-error'));
+  assert.equal(verifyProofBtn.textContent, 'change.ocp Rejected ✗');
+  assert.equal(proofCardVerifyBtn.textContent, 'change.ocp Rejected ✗');
+  assert.equal(resetProofBtn.hidden, false, 'Sandbox Reset button must reveal after tamper evaluation');
+  assert.equal(proofCardResetBtn.hidden, false, 'Card Reset button must reveal after tamper evaluation');
+  assert.equal(doc.activeElement, proofCardResetBtn, 'Card Verify in tamper mode must focus Card Reset button');
   const tamperEnv = JSON.parse(proofJson.textContent);
   assert.equal(tamperEnv.schema, 'ordinality.cli.v1');
   assert.equal(tamperEnv.ok, false);
@@ -214,15 +259,60 @@ export function runWorkflowSandboxSmoke({ loadPageIntoVm, MiniElement, MiniEvent
   assert.equal(tamperEnv.error.kind, 'proof_refused');
   assert.equal(tamperEnv.error.next_action, 'supply-matching-bytes');
 
-  // Scope mismatch updates Action Log, Offline Proofs, JSON preview, and proof card to Rejected (ERR_ACW_SCOPE)
+  // Repeated clicks on disabled verify buttons in tamper mode must not re-render
+  verifyProofBtn.click();
+  proofCardVerifyBtn.click();
+  assert.equal(renderCount, beforeTamperVerifyCount + 1, 'Disabled rejected verify buttons must not re-render');
+
+  // Clicking card Reset in tamper mode restores pending state and focuses card Verify button
+  proofCardResetBtn.click();
+  assert.equal(proofTamperBtn.getAttribute('aria-pressed'), 'true', 'Reset must keep active tamper mode');
+  assert.ok(proofCard.classList.contains('is-pending'));
+  assert.equal(verifyProofBtn.disabled, false);
+  assert.equal(proofCardVerifyBtn.disabled, false);
+  assert.ok(!verifyProofBtn.classList.contains('is-error'));
+  assert.ok(!proofCardVerifyBtn.classList.contains('is-error'));
+  assert.equal(resetProofBtn.hidden, true);
+  assert.equal(proofCardResetBtn.hidden, true);
+  assert.match(proofJson.textContent, /Pending offline verification/);
+  assert.equal(doc.activeElement, proofCardVerifyBtn, 'Card Reset must return focus to Card Verify change.ocp');
+
+  // Switching to Scope mismatch enters pending state with updated Changed file
   proofScopeBtn.click();
+  assert.equal(proofScopeBtn.getAttribute('aria-pressed'), 'true');
+  assert.ok(proofCard.classList.contains('is-pending'), 'Scope mode must start pending');
+  assert.ok(!proofCard.classList.contains('is-error'));
+  assert.equal(proofChanged.textContent, 'charts/Sales.tsx, toolbar/Export.tsx');
+  assert.match(lensPanel.textContent, /charts\/Sales\.tsx, toolbar\/Export\.tsx/);
+  assert.match(proofJson.textContent, /Pending offline verification/);
+  assert.equal(verifyProofBtn.disabled, false);
+  assert.equal(proofCardVerifyBtn.disabled, false);
+  assert.equal(resetProofBtn.hidden, true);
+  assert.equal(proofCardResetBtn.hidden, true);
+
+  // Clicking #wf-verify-proof in #demo activates Offline Proofs tab and evaluates Scope mismatch in one pass
+  const actionLogTab = doc.getElementById('wf-tab-al');
+  actionLogTab.click();
+  assert.equal(proofTab.getAttribute('aria-selected'), 'false');
+  const beforeScopeVerifyCount = renderCount;
+  verifyProofBtn.click();
+  assert.equal(renderCount, beforeScopeVerifyCount + 1, 'Sandbox Verify in scope mode must trigger renderWorkflow() once');
+  assert.equal(proofTab.getAttribute('aria-selected'), 'true', 'Sandbox Verify must activate Offline Proofs tab');
+  assert.equal(lensPanel.hidden, false);
+  assert.equal(proofScopeBtn.getAttribute('aria-pressed'), 'true', 'Verify must preserve Scope mismatch toggle');
+  assert.ok(proofCard.classList.contains('is-error'));
   assert.match(cliOutput.textContent, /Proof change\.ocp: Rejected \(ERR_ACW_SCOPE\)/);
   assert.ok(cliOutput.querySelector('.cli-error'), 'Scope Action Log proof status must use .cli-error');
   assert.match(lensPanel.textContent, /code: "ERR_ACW_SCOPE"/);
   assert.match(proofVerdict.textContent, /ERR_ACW_SCOPE/);
   assert.match(proofVerdict.textContent, /proof_refused/);
-  assert.equal(verifyProofBtn.disabled, false);
-  assert.equal(proofCardVerifyBtn.disabled, false);
+  assert.equal(verifyProofBtn.disabled, true);
+  assert.equal(proofCardVerifyBtn.disabled, true);
+  assert.equal(verifyProofBtn.textContent, 'change.ocp Rejected ✗');
+  assert.equal(proofCardVerifyBtn.textContent, 'change.ocp Rejected ✗');
+  assert.equal(resetProofBtn.hidden, false);
+  assert.equal(proofCardResetBtn.hidden, false);
+  assert.equal(doc.activeElement, resetProofBtn, 'Sandbox Verify in scope mode must focus Sandbox Reset button');
   const scopeEnv = JSON.parse(proofJson.textContent);
   assert.equal(scopeEnv.schema, 'ordinality.cli.v1');
   assert.equal(scopeEnv.ok, false);
@@ -234,7 +324,19 @@ export function runWorkflowSandboxSmoke({ loadPageIntoVm, MiniElement, MiniEvent
   assert.equal(scopeEnv.error.path, 'toolbar/Export.tsx');
   assert.equal(scopeEnv.error.next_action, 'narrow-change-or-reissue');
 
-  // Clicking the inline #wf-proof-verify button re-verifies in a single renderWorkflow() pass and focuses card Reset
+  // Clicking sandbox Reset restores pending state in scope mode and returns focus to sandbox Verify
+  resetProofBtn.click();
+  assert.equal(proofScopeBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(verifyProofBtn.disabled, false);
+  assert.equal(proofCardVerifyBtn.disabled, false);
+  assert.equal(resetProofBtn.hidden, true);
+  assert.equal(proofCardResetBtn.hidden, true);
+  assert.equal(doc.activeElement, verifyProofBtn, 'Sandbox Reset must return focus to Sandbox Verify change.ocp');
+
+  // Switching back to Valid bundle and clicking #wf-proof-verify verifies in one pass and focuses card Reset
+  proofValidBtn.click();
+  assert.equal(proofValidBtn.getAttribute('aria-pressed'), 'true');
+  assert.ok(proofCard.classList.contains('is-pending'));
   const beforeCardVerifyCount = renderCount;
   proofCardVerifyBtn.click();
   assert.equal(renderCount, beforeCardVerifyCount + 1, 'Card Verify change.ocp must trigger renderWorkflow() exactly once');

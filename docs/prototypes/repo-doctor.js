@@ -317,6 +317,24 @@
   }
 
   function syncDrawerTopOffset() {
+    var masthead = document.querySelector('header.masthead.sticky');
+    if (masthead && typeof global.matchMedia === 'function' && global.matchMedia('(max-width: 960px)').matches) {
+      var mastRect = masthead.getBoundingClientRect();
+      if (mastRect.height > 0) {
+        document.documentElement.style.setProperty(
+          '--shell-header-h',
+          Math.ceil(mastRect.height) + 'px'
+        );
+      }
+      if (mastRect.bottom > 0) {
+        document.documentElement.style.setProperty(
+          '--doctor-drawer-top',
+          Math.round(mastRect.bottom) + 'px'
+        );
+      }
+      return;
+    }
+
     var header = document.querySelector('header.topbar, .workbench-subbar.unified-header');
     if (header) {
       var rect = header.getBoundingClientRect();

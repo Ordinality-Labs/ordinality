@@ -5,13 +5,36 @@ if [[ -n "$ci_build" ]]; then
         echo "cargo-nextest is required for --ci-build." >&2
         exit 1
     fi
-    nextest_zstd_level="${ORD_NEXTEST_ZSTD_LEVEL:-1}"
-    if [[ ! "$nextest_zstd_level" =~ ^[0-9]+$ ]] || (( nextest_zstd_level < 1 || nextest_zstd_level > 19 )); then echo "ORD_NEXTEST_ZSTD_LEVEL must be an integer between 1 and 19, got: $nextest_zstd_level" >&2; exit 2; fi
-    mkdir -p "$(dirname "$archive_file")"
-    if [[ -n "$active_units_file" ]]; then
-        mkdir -p "$(dirname "$active_units_file")"; tee_wrapper="$PWD/scripts/cargo-tee-active-units.sh"; real_cargo="${ORD_REAL_CARGO:-${CARGO:-}}"; [[ -z "$real_cargo" || "$real_cargo" == "$tee_wrapper" ]] && real_cargo="$(command -v cargo)"
-        step "cargo nextest archive" env CARGO="$tee_wrapper" ORD_REAL_CARGO="$real_cargo" ORD_ACTIVE_UNITS_FILE="$active_units_file" cargo-nextest nextest archive --archive-file "$archive_file" --zstd-level "$nextest_zstd_level" --locked "${ci_archive_build_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}
-    else step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level "$nextest_zstd_level" --locked "${ci_archive_build_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}; fi
+    if [[ -n "$binaries_metadata_json" ]]; then
+        mkdir -p "$(dirname "$binaries_metadata_json")" "$(dirname "$cargo_metadata_json")"
+        _write_binaries_metadata() {
+            local tmp_path="${binaries_metadata_json}.tmp.$$"
+            if [[ -n "$active_units_file" ]]; then
+                mkdir -p "$(dirname "$active_units_file")"; local tee_wrapper="$PWD/scripts/cargo-tee-active-units.sh"; local real_cargo="${ORD_REAL_CARGO:-${CARGO:-}}"; [[ -z "$real_cargo" || "$real_cargo" == "$tee_wrapper" ]] && real_cargo="$(command -v cargo)"
+                if env CARGO="$tee_wrapper" ORD_REAL_CARGO="$real_cargo" ORD_ACTIVE_UNITS_FILE="$active_units_file" cargo-nextest nextest list --list-type binaries-only --message-format json --locked "${ci_archive_build_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"} > "$tmp_path"; then
+                    mv "$tmp_path" "$binaries_metadata_json"
+                else rm -f "$tmp_path"; return 1; fi
+            else
+                if cargo nextest list --list-type binaries-only --message-format json --locked "${ci_archive_build_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"} > "$tmp_path"; then
+                    mv "$tmp_path" "$binaries_metadata_json"
+                else rm -f "$tmp_path"; return 1; fi
+            fi
+        }
+        _write_cargo_metadata() {
+            local tmp_path="${cargo_metadata_json}.tmp.$$"
+            if cargo metadata --format-version 1 --locked > "$tmp_path"; then mv "$tmp_path" "$cargo_metadata_json"; else rm -f "$tmp_path"; return 1; fi
+        }
+        step "cargo nextest list (binaries metadata)" _write_binaries_metadata
+        step "cargo metadata (direct packaging)" _write_cargo_metadata
+    else
+        nextest_zstd_level="${ORD_NEXTEST_ZSTD_LEVEL:-1}"
+        if [[ ! "$nextest_zstd_level" =~ ^[0-9]+$ ]] || (( nextest_zstd_level < 1 || nextest_zstd_level > 19 )); then echo "ORD_NEXTEST_ZSTD_LEVEL must be an integer between 1 and 19, got: $nextest_zstd_level" >&2; exit 2; fi
+        mkdir -p "$(dirname "$archive_file")"
+        if [[ -n "$active_units_file" ]]; then
+            mkdir -p "$(dirname "$active_units_file")"; tee_wrapper="$PWD/scripts/cargo-tee-active-units.sh"; real_cargo="${ORD_REAL_CARGO:-${CARGO:-}}"; [[ -z "$real_cargo" || "$real_cargo" == "$tee_wrapper" ]] && real_cargo="$(command -v cargo)"
+            step "cargo nextest archive" env CARGO="$tee_wrapper" ORD_REAL_CARGO="$real_cargo" ORD_ACTIVE_UNITS_FILE="$active_units_file" cargo-nextest nextest archive --archive-file "$archive_file" --zstd-level "$nextest_zstd_level" --locked "${ci_archive_build_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}
+        else step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level "$nextest_zstd_level" --locked "${ci_archive_build_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}; fi
+    fi
     if [[ "${ci_archive_pkg_args[0]}" != "--workspace" && ",${ci_packages}," == *",pqvcs-cli,"* ]]; then
         ci_build_target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
         if [[ ! -x "${ci_build_target_dir%/}/debug/ord" ]]; then
@@ -142,13 +165,14 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_mldsa_cfg" "$python" scripts/check-cli-mldsa-cfg.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/archive_bin_allowlist" "$python" scripts/check-archive-bin-allowlist.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/test_target_hygiene" "$python" scripts/check-test-target-hygiene.py
         if [[ "$ci_static_scope_linux_rust" != "false" ]]; then bg_pool_launch "$worker_b_jobs" "$static_tmp/firewall" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$firewall_bin" --metadata-path "$static_metadata_json" .; bg_pool_launch "$worker_b_jobs" "$static_tmp/feature_parity" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$python" scripts/check-feature-parity.py --metadata-path "$static_metadata_json"; bg_pool_launch "$worker_b_jobs" "$static_tmp/third_party_notice" "$python" scripts/update-third-party-notice.py --check; fi
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wire_m4" "$python" docs/m4/gen_wire_table.py --check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wire_m7" "$python" docs/m7/gen_wire_table.py --check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_docs" "$python" scripts/check-cli-docs-coverage.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/snapshot_drift" "$python" scripts/automation/stitch_snapshot.py check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/doc_honesty" "$python" -m unittest discover -s scripts -p 'test_doc_honesty.py'
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/static_guard_tests" "$python" -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py scripts/test_check_feature_parity.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/static_guard_tests" "$python" -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py scripts/test_check_feature_parity.py scripts/test_check_test_target_hygiene.py
         if [[ "$ci_static_scope_linux_rust" != "false" ]]; then bg_pool_launch "$worker_b_jobs" "$static_tmp/check_fmt_tests" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$python" -m unittest scripts/test_check_fmt.py; fi
         bg_pool_wait_all
         trap - EXIT INT TERM
@@ -211,6 +235,7 @@ if [[ -n "$ci_static" ]]; then
     flush_bg_step "python import hygiene check" "$static_tmp/python_imports" || bg_rc=$?
     flush_bg_step "CLI mldsa-context cfg guard" "$static_tmp/cli_mldsa_cfg" || bg_rc=$?
     flush_bg_step "archive binary allowlist" "$static_tmp/archive_bin_allowlist" || bg_rc=$?
+    flush_bg_step "test-target hygiene guard" "$static_tmp/test_target_hygiene" || bg_rc=$?
     flush_bg_step "file-size ratchet" "$static_tmp/file_size_ratchet" || bg_rc=$?
     flush_bg_step "visibility ratchet" "$static_tmp/visibility_ratchet" || bg_rc=$?
     if [[ "$ci_static_scope_linux_rust" != "false" ]]; then flush_bg_step "locked dependency qualification and build firewall" "$static_tmp/firewall" || bg_rc=$?; flush_bg_step "workspace feature parity" "$static_tmp/feature_parity" || bg_rc=$?; flush_bg_step "third-party NOTICE freshness" "$static_tmp/third_party_notice" || bg_rc=$?; fi
@@ -410,3 +435,4 @@ if [[ -n "$ci_shard" ]]; then
     printf '\033[32mLinux CI shard %s/%s checks passed.\033[0m\n' "$ci_shard" "$ci_shard_count"
     exit 0
 fi
+
