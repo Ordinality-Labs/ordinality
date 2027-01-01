@@ -4,7 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use super::{ok_ord_in_process, rebase_config_cache_paths, SharedTemplateCache};
+use super::{rebase_config_cache_paths, save_message_in_process, SharedTemplateCache};
+use crate::git_in_process::init_no_git_in_process;
 use crate::OrdHarness;
 
 pub(crate) enum TemplateBacking {
@@ -262,9 +263,9 @@ static AIRGAPPED_BUNDLE_BASE: OnceLock<RepoTemplate> = OnceLock::new();
 pub fn airgapped_bundle_pair(prefix: &str) -> (OrdHarness, OrdHarness) {
     let template = AIRGAPPED_BUNDLE_BASE.get_or_init(|| {
         RepoTemplate::cached("shared-airgapped-bundle-base", |ord| {
-            ok_ord_in_process(ord, &["init", "--no-git"]);
+            init_no_git_in_process(ord);
             fs::write(ord.work().join("base.txt"), "base content\n").unwrap();
-            ok_ord_in_process(ord, &["save", "-m", "base"]);
+            save_message_in_process(ord, "base", false);
         })
     });
     let alice = template.instantiate_with_copied_keys(&format!("{prefix}-alice"));

@@ -1,6 +1,7 @@
 //! Integration tests for delegated agent path-scope enforcement across
 //! colocated Git branch imports and writing CLI pre-snapshots.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;

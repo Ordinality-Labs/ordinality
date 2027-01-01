@@ -5,7 +5,8 @@ use std::process::Command;
 use std::sync::LazyLock;
 
 static RESOLVED_GIT: LazyLock<PathBuf> = LazyLock::new(|| {
-    let path = pqvcs_cli::git::binary::find_on_path().expect("Git executable not found on PATH");
+    let path =
+        pqvcs_cli_git::git::binary::find_on_path().expect("Git executable not found on PATH");
     if path.is_absolute() {
         path
     } else {
@@ -32,7 +33,7 @@ static GIT_VERSION: LazyLock<(String, (u32, u32))> = LazyLock::new(|| {
 });
 
 /// Resolves the system Git executable on `PATH` once per test binary, reusing
-/// `pqvcs_cli::git::binary::find_on_path` so Windows unwraps `Git\cmd\git.exe`.
+/// `pqvcs_cli_git::git::binary::find_on_path` so Windows unwraps `Git\cmd\git.exe`.
 pub fn git_executable() -> &'static Path {
     RESOLVED_GIT.as_path()
 }

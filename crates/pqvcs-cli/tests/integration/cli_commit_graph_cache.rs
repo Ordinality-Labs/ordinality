@@ -3,6 +3,7 @@
 //! preservation during `--dry-run`, read-only commands, and refused dirty
 //! `ord switch`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};

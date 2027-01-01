@@ -1,10 +1,10 @@
 //! End-to-end integration tests for native `ord bisect`.
 
-use std::collections::BTreeMap;
-use std::ffi::OsStr;
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::path::Path;
 use std::process::Output;
+use std::{collections::BTreeMap, ffi::OsStr};
 
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, OpIndex};

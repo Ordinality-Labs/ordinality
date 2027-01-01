@@ -1,8 +1,8 @@
 //! CLI integration tests for `ord status` (Requirements 8.1, 8.11, 10.7,
 //! 10.8, 11.4).
 
-use std::fs;
-use std::io;
+use crate::in_process_runner::OrdHarnessInProcessExt;
+use std::{fs, io};
 
 use pqvcs_cli::keys::{device_signer, Signer};
 use pqvcs_cli::ops::{record, OpIndex};

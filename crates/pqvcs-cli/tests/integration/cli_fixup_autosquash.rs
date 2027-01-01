@@ -2,6 +2,7 @@
 //! `rebase.auto_squash` preference, interactive `ord rebase -i --autosquash`,
 //! and non-interactive `ord rebase --autosquash`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 #[cfg(unix)]
 use std::fs;
 #[cfg(unix)]

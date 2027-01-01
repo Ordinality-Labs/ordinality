@@ -10,6 +10,7 @@
 //!    than losing data.
 //! 4. Applied reversals record `op_type::RESTORE` (code 5) and pass `ord verify`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::collections::BTreeMap;
 use std::fs;
 

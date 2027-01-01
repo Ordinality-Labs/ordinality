@@ -2,6 +2,7 @@
 //! and path (`PATH`, `--exclude`) selection across `ord undo --revision`,
 //! `ord undo --run`, and `ord undo --op <OP> --selective`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::io::{self, BufRead, Cursor, Read};
 use std::path::PathBuf;
