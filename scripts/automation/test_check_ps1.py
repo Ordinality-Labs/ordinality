@@ -360,8 +360,7 @@ class CheckPs1ActiveUnitsTest(
         self.assertEqual(invocations[1][:3], ["test", "--no-run", "--message-format=json"])
         self.assertIn("--zstd-level", invocations[1])
         self.assertEqual(invocations[1][invocations[1].index("--zstd-level") + 1], "1")
-        self.assertIn("fault_integration", invocations[1])
-        self.assertNotIn("fault-injection", invocations[1])
+        self.assertTrue("fault_integration" in invocations[1] and "fault-injection" not in invocations[1], invocations[1])
         self.assertEqual(len([c for c in invocations if c[:1] == ["test"]]), 1, invocations)
 
     @unittest.skipUnless(
