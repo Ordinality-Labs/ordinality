@@ -609,13 +609,65 @@ impl ObjectStore for FsStoreBatch<'_> {
     }
 
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        {
+        let target = self.store.object_path(id);
+        let dir = target
+            .parent()
+            .ok_or_else(|| io::Error::other("object path has no parent directory"))?
+            .to_path_buf();
+
+        let (cached_snapshot, known_dir, missing_dir) = {
             let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if state.contains_staged_or_packed(id) {
                 return Ok(true);
             }
+            (
+                state.pack_snapshot.clone(),
+                state.known_dirs.contains(&dir),
+                state.missing_dirs.contains(&dir),
+            )
+        };
+
+        let (pack_snapshot, loaded_snapshot) = match cached_snapshot {
+            Some(snapshot) => (snapshot, false),
+            None => (self.store.pack_index_snapshot()?, true),
+        };
+        if pack_snapshot.contains(id)? {
+            if loaded_snapshot {
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                if state.pack_snapshot.is_none() {
+                    state.pack_snapshot = Some(pack_snapshot);
+                }
+            }
+            return Ok(true);
         }
-        self.store.contains(id)
+
+        let dir_existed = if known_dir {
+            true
+        } else if missing_dir {
+            false
+        } else {
+            dir.try_exists()?
+        };
+
+        if loaded_snapshot || (!known_dir && !missing_dir) {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if loaded_snapshot && state.pack_snapshot.is_none() {
+                state.pack_snapshot = Some(pack_snapshot);
+            }
+            if !known_dir && !missing_dir {
+                if dir_existed {
+                    state.missing_dirs.remove(&dir);
+                    state.known_dirs.insert(dir);
+                } else if !state.known_dirs.contains(&dir) {
+                    state.missing_dirs.insert(dir);
+                }
+            }
+        }
+
+        if !dir_existed {
+            return Ok(false);
+        }
+        Ok(self.store.loose_path_exists(&target)?)
     }
 
     fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {

@@ -278,6 +278,8 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
         .clone();
     app.log_selected = part2_idx;
     send_key(&mut app, KeyCode::Char('S'));
+    assert!(app.log_target_select.is_some());
+    send_key(&mut app, KeyCode::Char('m'));
     assert!(matches!(app.modal, Some(ActiveModal::TextPrompt(_))));
     type_text(&mut app, &part1_rev);
     send_key(&mut app, KeyCode::Enter);
@@ -311,6 +313,8 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
         .expect("find squashed feat commit");
     app.log_selected = feat_idx;
     send_key(&mut app, KeyCode::Char('R'));
+    assert!(app.log_target_select.is_some());
+    send_key(&mut app, KeyCode::Char('m'));
     type_text(&mut app, &init_rev);
     send_key(&mut app, KeyCode::Enter);
     assert!(app.wait_for_idle(Duration::from_secs(15)));
