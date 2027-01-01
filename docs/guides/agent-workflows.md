@@ -304,8 +304,7 @@ $ ord agent --profile backend --no-default-deny --deny-path "src/secrets/**" -- 
 
 When running parallel or repeated agent attempts on the same task, compare two
 or more runs side by side without modifying `.ord/` or the working copy, then
-promote the winning attempt with a forward Device-signed `OP_RESTORE` (and
-optional Device-signed `SAVE` revision):
+promote the winning attempt (with an optional Device-signed `SAVE` revision):
 
 ```console
 $ ord agent compare <run-a> <run-b>
@@ -324,6 +323,21 @@ operation log (recording `--discard` only in local `.ord/runs/<run_id>/metadata`
 automatically removes ephemeral workspaces created by `ord agent --isolated`
 for the promoted and `--discard` runs (unless `--keep-workspaces` is passed),
 and never deletes user-managed workspaces created with `ord workspace add`.
+
+When the target workspace still matches the winning run's start `base_tree`,
+`ord agent promote` applies the winning tree directly via a forward
+Device-signed `OP_RESTORE`. When the target workspace has drifted since the run
+started (`current_tree` differs from `base_tree`), `ord agent promote` runs a
+deterministic 3-way tree merge by default: non-overlapping workspace edits are
+preserved, and overlapping edits are recorded as first-class `pqvcs/conflict/v1`
+entries that you can inspect and resolve with `ord resolve` (for example,
+`ord resolve --list` followed by `ord resolve`). If `--save` (or `-m`/`--message`)
+is supplied and the 3-way merge produces unresolved conflicts, `ord agent promote`
+refuses `--save` and leaves the working copy and history unchanged; re-run
+without `--save`, resolve the conflicts with `ord resolve`, and then run
+`ord save`. Pass `-f`/`--force` only when you want to bypass the 3-way drift
+merge and overwrite the drifted workspace with the winning run snapshot verbatim
+(in addition to overriding the active Git-operation guard).
 
 ---
 
