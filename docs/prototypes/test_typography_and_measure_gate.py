@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Playwright typography, heading-hierarchy, measure, and overflow gate for all 16 routes."""
+"""Playwright typography, heading-hierarchy, measure, and overflow gate for all 18 routes."""
 
 from __future__ import annotations
 
@@ -18,13 +18,29 @@ REPO_ROOT = PROTOTYPES_DIR.parents[1]
 SITE_DIR = REPO_ROOT / "site"
 
 VIEWPORT = {"width": 1280, "height": 800}
+MOBILE_VIEWPORT = {"width": 375, "height": 812}
+MARKETING_VIEWPORTS: tuple[tuple[str, dict[str, int]], ...] = (
+    ("1280x800", VIEWPORT),
+    ("375x812", MOBILE_VIEWPORT),
+)
 MIN_FONT_PX = 12.0
 MAX_PROSE_MEASURE_CH = 75.0
+
+SITE_CSS_FILES: tuple[str, ...] = (
+    "site.css",
+    "site-sandbox.css",
+    "site-pages.css",
+    "site-try.css",
+    "site-chart.css",
+    "site-portal.css",
+)
 
 MARKETING_PAGES: tuple[tuple[str, str, str, str], ...] = (
     ("/", "home", "Ordinality | Verifiable version control", "Home"),
     ("/how-it-works/", "workflow", "How Ordinality works", "How it works"),
     ("/try/", "try", "Try Ordinality", "Try it"),
+    ("/pricing/", "pricing", "Pricing | Ordinality self-hosted licensing", "Pricing"),
+    ("/portal/", "portal", "License portal | Ordinality", "Portal"),
     ("/docs/", "docs", "Ordinality documentation", "Docs"),
     ("/status/", "status", "Project status | Ordinality", "Status"),
 )
@@ -46,7 +62,9 @@ WORKBENCH_VIEWS: tuple[str, ...] = (
 NAV_ITEMS: tuple[tuple[str, str], ...] = (
     ("/how-it-works/", "How it works"),
     ("/try/", "Try it"),
+    ("/pricing/", "Pricing"),
     ("/docs/", "Docs"),
+    ("/status/", "Status"),
     ("/workbench/", "Workbench"),
 )
 
@@ -60,15 +78,19 @@ MIME_TYPES: dict[str, str] = {
 }
 
 FONT_DECL_RE = re.compile(
-    r"(font-size\s*:\s*([^;}\n]+)|font\s*:\s*([^;}\n]+))",
+    r"(?<![a-z-])(?:font-size|font|--text-[a-z0-9-]+)\s*:\s*([^;}\n]+)",
     re.IGNORECASE,
 )
 FONT_SIZE_NUM_RE = re.compile(r"(\d*\.?\d+)\s*(px|rem|em)\b", re.IGNORECASE)
+EM_FLOOR_CLAMP_RE = re.compile(
+    r"\bmax\s*\(\s*(?:(?:var\(\s*--text-xs\s*\)|12(?:\.0+)?px)\s*,|[^;]*,\s*(?:var\(\s*--text-xs\s*\)|12(?:\.0+)?px)\s*\))",
+    re.IGNORECASE,
+)
 TOKEN_DECL_RE = re.compile(r"(--text-[a-z0-9-]+)\s*:\s*(\d*\.?\d+)px\s*;")
 
 
 def _build_site_route_map() -> dict[str, tuple[str, bytes]]:
-    """Build an in-memory route map matching site/build.mjs for all 16 audited routes."""
+    """Build an in-memory route map matching site/build.mjs for all 18 audited routes."""
     origin = "https://ordinality.dev"
     repo = "https://github.com/Ordinality-Labs/ordinality"
     docs = "https://ordinality-labs.github.io/ordinality"
@@ -77,8 +99,7 @@ def _build_site_route_map() -> dict[str, tuple[str, bytes]]:
     tokens_css = (PROTOTYPES_DIR / "tokens.css").read_text(encoding="utf-8")
     control_states_css = (PROTOTYPES_DIR / "control-states.css").read_text(encoding="utf-8")
     site_css = "\n".join(
-        (SITE_DIR / name).read_text(encoding="utf-8")
-        for name in ("site.css", "site-sandbox.css", "site-pages.css", "site-chart.css", "site-portal.css")
+        (SITE_DIR / name).read_text(encoding="utf-8") for name in SITE_CSS_FILES
     ).replace('@import "./control-states.css";', "")
     inline_styles = f"<style>{tokens_css}\n{control_states_css}\n{site_css}</style>"
 
@@ -95,6 +116,10 @@ def _build_site_route_map() -> dict[str, tuple[str, bytes]]:
             .replace("{{repo}}", repo)
             .replace("{{docs}}", docs)
             .replace("{{walkthrough}}", walkthrough)
+            .replace("{{billing_mode}}", "preview")
+            .replace("{{billing_api}}", "")
+            .replace("{{preview_gate_hidden}}", "")
+            .replace("{{live_forms_hidden}}", " hidden")
         )
         parts = {
             "id": page_id,
@@ -158,7 +183,7 @@ def _build_site_route_map() -> dict[str, tuple[str, bytes]]:
 
 @contextmanager
 def serve_full_site(host: str = "127.0.0.1") -> Iterator[int]:
-    """Serve all 5 marketing pages and the /workbench/ app on an ephemeral local port."""
+    """Serve all 7 marketing pages and the /workbench/ app on an ephemeral local port."""
     routes = _build_site_route_map()
 
     class SiteHandler(BaseHTTPRequestHandler):
@@ -206,20 +231,26 @@ def assert_static_type_scale_and_css_floor() -> None:
         f"Heading type scale must be monotonic (h1 > h2 > h3 >= 12px): {tokens}"
     )
 
-    css_files = sorted(PROTOTYPES_DIR.glob("*.css")) + [
-        SITE_DIR / name
-        for name in ("site.css", "site-sandbox.css", "site-pages.css", "site-chart.css", "site-portal.css")
-    ]
+    css_files = sorted(PROTOTYPES_DIR.glob("*.css")) + [SITE_DIR / name for name in SITE_CSS_FILES]
     violations: list[str] = []
+    min_em_base = tokens["--text-xs"]
     for css_path in css_files:
         for line_no, line in enumerate(css_path.read_text(encoding="utf-8").splitlines(), 1):
             clean = re.sub(r"/\*.*?\*/", "", line)
             for match in FONT_DECL_RE.finditer(clean):
-                val = match.group(2) or match.group(3)
+                val = match.group(1)
+                has_em_floor_clamp = bool(EM_FLOOR_CLAMP_RE.search(val))
                 for num_match in FONT_SIZE_NUM_RE.finditer(val):
                     num = float(num_match.group(1))
                     unit = num_match.group(2).lower()
-                    px = num if unit == "px" else num * 16.0
+                    if unit == "px":
+                        px = num
+                    elif unit == "rem":
+                        px = num * 16.0
+                    else:
+                        if has_em_floor_clamp:
+                            continue
+                        px = num * min_em_base
                     if px < MIN_FONT_PX:
                         rel = css_path.relative_to(REPO_ROOT).as_posix()
                         violations.append(f"{rel}:{line_no} ({px:.2f}px): {line.strip()}")
@@ -230,7 +261,7 @@ def assert_static_type_scale_and_css_floor() -> None:
 
 def _audit_page(page: Any, label: str, *, active_panel: str | None = None) -> dict[str, Any]:
     return page.evaluate(
-        """({ activePanel, minFontPx }) => {
+        """({ activePanel, minFontPx, maxProseMeasureCh }) => {
             const doc = document.documentElement;
             const overflow = doc.scrollWidth - doc.clientWidth;
 
@@ -268,18 +299,18 @@ def _audit_page(page: Any, label: str, *, active_panel: str | None = None) -> di
             }
 
             const headings = { h1: [], h2: [], h3: [] };
-            if (activePanel) {
-                const root = document.querySelector(activePanel);
-                if (root) {
-                    for (const h1 of root.querySelectorAll('h1')) {
+            const headingRoot = activePanel ? document.querySelector(activePanel) : document.querySelector('main');
+            if (headingRoot) {
+                for (const h1 of headingRoot.querySelectorAll('h1')) {
+                    if (activePanel || isVisible(h1)) {
                         headings.h1.push(parseFloat(getComputedStyle(h1).fontSize));
                     }
-                    for (const h2 of root.querySelectorAll('h2')) {
-                        if (isVisible(h2)) headings.h2.push(parseFloat(getComputedStyle(h2).fontSize));
-                    }
-                    for (const h3 of root.querySelectorAll('h3')) {
-                        if (isVisible(h3)) headings.h3.push(parseFloat(getComputedStyle(h3).fontSize));
-                    }
+                }
+                for (const h2 of headingRoot.querySelectorAll('h2')) {
+                    if (isVisible(h2)) headings.h2.push(parseFloat(getComputedStyle(h2).fontSize));
+                }
+                for (const h3 of headingRoot.querySelectorAll('h3')) {
+                    if (isVisible(h3)) headings.h3.push(parseFloat(getComputedStyle(h3).fontSize));
                 }
             }
 
@@ -302,12 +333,12 @@ def _audit_page(page: Any, label: str, *, active_panel: str | None = None) -> di
                     const chWidth = measureProbe.getBoundingClientRect().width || 8;
                     const widthPx = p.getBoundingClientRect().width;
                     const ch = Math.round((widthPx / chWidth) * 10) / 10;
-                    if (ch > 75.0 && style.maxWidth === 'none') {
-                        // Only flag uncapped prose paragraphs that actually wrap or exceed 75ch
+                    if (ch > maxProseMeasureCh) {
                         longProse.push({
                             id: p.id || '',
                             cls: p.className || '',
                             ch,
+                            maxWidth: style.maxWidth,
                             widthPx: Math.round(widthPx),
                             text: text.slice(0, 48),
                         });
@@ -318,8 +349,31 @@ def _audit_page(page: Any, label: str, *, active_panel: str | None = None) -> di
 
             return { overflow, sub12, headings, longProse };
         }""",
-        {"activePanel": active_panel, "minFontPx": MIN_FONT_PX},
+        {
+            "activePanel": active_panel,
+            "minFontPx": MIN_FONT_PX,
+            "maxProseMeasureCh": MAX_PROSE_MEASURE_CH,
+        },
     )
+
+
+def _assert_heading_hierarchy(label: str, headings: dict[str, list[float]]) -> None:
+    h1s = headings["h1"]
+    h2s = headings["h2"]
+    h3s = headings["h3"]
+    assert h1s, f"[{label}] expected at least one h1 heading, got {headings}"
+    if h2s:
+        assert min(h1s) > max(h2s), (
+            f"[{label}] heading hierarchy violation (h1 must exceed h2): h1={h1s}, h2={h2s}"
+        )
+        if h3s:
+            assert min(h2s) > max(h3s), (
+                f"[{label}] heading hierarchy violation (h2 must exceed h3): h2={h2s}, h3={h3s}"
+            )
+    elif h3s:
+        assert min(h1s) > max(h3s), (
+            f"[{label}] heading hierarchy violation (h1 must exceed h3): h1={h1s}, h3={h3s}"
+        )
 
 
 def run_verification() -> None:
@@ -329,46 +383,71 @@ def run_verification() -> None:
         origin = f"http://127.0.0.1:{port}"
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
-            context = browser.new_context(viewport=VIEWPORT)
-            page = context.new_page()
 
-            # 1. Audit all 5 marketing pages
-            for path, _id, _title, _desc in MARKETING_PAGES:
-                page.goto(f"{origin}{path}", wait_until="networkidle")
-                result = _audit_page(page, path)
-                assert result["overflow"] <= 1, f"[{path}] horizontal overflow: {result['overflow']}px"
-                assert not result["sub12"], f"[{path}] sub-12px text elements found: {result['sub12'][:10]}"
-
-                if path == "/how-it-works/":
-                    lens_tab = page.locator("#wf-tab-wc")
-                    if lens_tab.count() > 0:
-                        lens_tab.click()
-                        page.wait_for_timeout(80)
-                    spot = page.evaluate(
-                        """() => {
-                            const sels = ['.sandbox-label', '.history-badge', '.sandbox-lens-panel .lens-head'];
-                            return sels.map(sel => {
-                                const el = document.querySelector(sel);
-                                return { sel, found: Boolean(el), fontSize: el ? parseFloat(getComputedStyle(el).fontSize) : 0 };
-                            });
-                        }"""
+            # 1. Audit all 7 marketing pages at both desktop (1280x800) and mobile (375x812)
+            h1_by_route: dict[str, dict[str, list[float]]] = {}
+            for vp_label, viewport in MARKETING_VIEWPORTS:
+                context = browser.new_context(viewport=viewport)
+                page = context.new_page()
+                for path, _id, _title, _desc in MARKETING_PAGES:
+                    page.goto(f"{origin}{path}", wait_until="networkidle")
+                    route_label = f"{path} @ {vp_label}"
+                    result = _audit_page(page, route_label)
+                    assert result["overflow"] <= 1, (
+                        f"[{route_label}] horizontal overflow: {result['overflow']}px"
                     )
-                    for item in spot:
-                        assert item["found"], f"[/how-it-works/] missing {item['sel']}"
-                        assert item["fontSize"] >= MIN_FONT_PX, (
-                            f"[/how-it-works/] {item['sel']} computed to {item['fontSize']}px (< 12px)"
+                    assert not result["sub12"], (
+                        f"[{route_label}] sub-12px text elements found: {result['sub12'][:10]}"
+                    )
+                    assert not result["longProse"], (
+                        f"[{route_label}] prose paragraphs exceeding {MAX_PROSE_MEASURE_CH:.0f}ch: "
+                        f"{result['longProse'][:10]}"
+                    )
+                    _assert_heading_hierarchy(route_label, result["headings"])
+                    h1_by_route.setdefault(path, {})[vp_label] = result["headings"]["h1"]
+
+                    if path == "/how-it-works/" and vp_label == "1280x800":
+                        lens_tab = page.locator("#wf-tab-wc")
+                        if lens_tab.count() > 0:
+                            lens_tab.click()
+                            page.wait_for_timeout(80)
+                        spot = page.evaluate(
+                            """() => {
+                                const sels = ['.sandbox-label', '.history-badge', '.sandbox-lens-panel .lens-head'];
+                                return sels.map(sel => {
+                                    const el = document.querySelector(sel);
+                                    return { sel, found: Boolean(el), fontSize: el ? parseFloat(getComputedStyle(el).fontSize) : 0 };
+                                });
+                            }"""
                         )
+                        for item in spot:
+                            assert item["found"], f"[/how-it-works/] missing {item['sel']}"
+                            assert item["fontSize"] >= MIN_FONT_PX, (
+                                f"[/how-it-works/] {item['sel']} computed to {item['fontSize']}px (< 12px)"
+                            )
 
-                if path == "/try/":
-                    pill_fs = page.evaluate(
-                        """() => {
-                            const el = document.querySelector('.try-status-pill');
-                            return el ? parseFloat(getComputedStyle(el).fontSize) : 0;
-                        }"""
-                    )
-                    assert pill_fs >= MIN_FONT_PX, f"[/try/] .try-status-pill computed to {pill_fs}px (< 12px)"
+                    if path == "/try/" and vp_label == "1280x800":
+                        pill_fs = page.evaluate(
+                            """() => {
+                                const el = document.querySelector('.try-status-pill');
+                                return el ? parseFloat(getComputedStyle(el).fontSize) : 0;
+                            }"""
+                        )
+                        assert pill_fs >= MIN_FONT_PX, (
+                            f"[/try/] .try-status-pill computed to {pill_fs}px (< 12px)"
+                        )
+                context.close()
+
+            for path, sizes_by_vp in h1_by_route.items():
+                desktop_h1 = min(sizes_by_vp["1280x800"])
+                mobile_h1 = max(sizes_by_vp["375x812"])
+                assert desktop_h1 >= mobile_h1, (
+                    f"[{path}] desktop h1 ({desktop_h1}px) must be >= mobile h1 ({mobile_h1}px)"
+                )
 
             # 2. Audit all 11 /workbench/ views
+            context = browser.new_context(viewport=VIEWPORT)
+            page = context.new_page()
             page.goto(f"{origin}/workbench/", wait_until="networkidle")
             for view in WORKBENCH_VIEWS:
                 page.evaluate(f"window.location.hash = '#{view}'")
@@ -380,15 +459,8 @@ def run_verification() -> None:
 
                 h1s = result["headings"]["h1"]
                 h2s = result["headings"]["h2"]
-                h3s = result["headings"]["h3"]
                 assert h1s and h2s, f"[{label}] expected h1 and h2 headings, got {result['headings']}"
-                assert min(h1s) > max(h2s), (
-                    f"[{label}] heading hierarchy violation (h1 must exceed h2): h1={h1s}, h2={h2s}"
-                )
-                if h3s:
-                    assert min(h2s) > max(h3s), (
-                        f"[{label}] heading hierarchy violation (h2 must exceed h3): h2={h2s}, h3={h3s}"
-                    )
+                _assert_heading_hierarchy(label, result["headings"])
 
                 if view == "action-log":
                     subtitle = page.evaluate(
@@ -423,11 +495,14 @@ def run_verification() -> None:
                         f"[/workbench/#action-log] p#inspector-action-subtitle measure={subtitle['measureCh']}ch (> 75ch)"
                     )
 
+            context.close()
             browser.close()
 
+    total_routes = len(MARKETING_PAGES) + len(WORKBENCH_VIEWS)
     print(
-        f"PASS typography & measure gate: {len(MARKETING_PAGES)} marketing pages + "
-        f"{len(WORKBENCH_VIEWS)} workbench views (16/16) at 1280x800."
+        f"PASS typography & measure gate: {len(MARKETING_PAGES)} marketing pages "
+        f"(1280x800 & 375x812) + {len(WORKBENCH_VIEWS)} workbench views "
+        f"({total_routes}/{total_routes})."
     )
 
 
