@@ -12,73 +12,45 @@
   var MIB_BYTES = 1024 * 1024;
 
   var UNSUPPORTED_JSON_COMMANDS = {
-    'split -p': true,
-    'split --patch': true,
+    'split -p': true, 'split --patch': true,
     completions: true,
-    'git lfs': true,
-    'git submodule': true
+    'git lfs': true, 'git submodule': true
   };
-
   var HOSTED_INNER_SCHEMAS = {
-    'hosted preview': 'ordinality.hosted-enrollment-preview.v1',
-    'hosted policy-import': 'ordinality.hosted-policy-import.v1',
-    'hosted login': 'ordinality.hosted-login.v1',
-    'hosted policy-pull': 'ordinality.hosted-policy-pull.v1',
-    'hosted proof-push': 'ordinality.hosted-proof-push.v1',
-    'hosted sync-status': 'ordinality.hosted-sync-status.v1'
+    'hosted preview': 'ordinality.hosted-enrollment-preview.v1', 'hosted policy-import': 'ordinality.hosted-policy-import.v1',
+    'hosted login': 'ordinality.hosted-login.v1', 'hosted policy-pull': 'ordinality.hosted-policy-pull.v1',
+    'hosted proof-push': 'ordinality.hosted-proof-push.v1', 'hosted sync-status': 'ordinality.hosted-sync-status.v1'
   };
 
   function normalizeCommand(command) {
-    return String(command || '')
-      .trim()
-      .replace(/^\$\s*/, '')
-      .replace(/^ord\s+/, '')
-      .replace(/\s+/g, ' ');
+    return String(command || '').trim().replace(/^\$\s*/, '').replace(/^ord\s+/, '').replace(/\s+/g, ' ');
   }
-
   function supportsJson(command) {
     var cmd = normalizeCommand(command);
-    if (!cmd) return false;
-    if (UNSUPPORTED_JSON_COMMANDS[cmd]) return false;
-    return true;
+    return Boolean(cmd && !UNSUPPORTED_JSON_COMMANDS[cmd]);
   }
-
   function serialize(obj, options) {
     var pretty = options && (options === true || options.pretty);
     return pretty ? JSON.stringify(obj, null, 2) : JSON.stringify(obj);
   }
-
   function cliErrorEnvelope(command, kind, message, hint, options) {
     var cmd = normalizeCommand(command) || String(command || '');
     var errObj = { kind: String(kind || 'cli_error'), message: String(message || 'command failed') };
     if (typeof hint === 'string' && hint.length > 0) errObj.hint = hint;
     return serialize({ schema: SCHEMA, command: cmd, ok: false, error: errObj }, options);
   }
-
   function cliEnvelope(command, data, options) {
     var cmd = normalizeCommand(command);
     if (!supportsJson(cmd)) {
       var label = cmd || String(command || '');
-      return cliErrorEnvelope(
-        label,
-        'json_unsupported',
-        "'ord " + label + "' does not support --json output",
-        "Run 'ord " + label + "' without --json for human-readable output.",
-        options
-      );
+      return cliErrorEnvelope(label, 'json_unsupported', "'ord " + label + "' does not support --json output", "Run 'ord " + label + "' without --json for human-readable output.", options);
     }
     return serialize({ schema: SCHEMA, command: cmd, ok: true, data: data === undefined ? null : data }, options);
   }
-
   function prettyEnvelope(raw) {
     if (!raw) return '';
-    try {
-      return JSON.stringify(JSON.parse(raw), null, 2);
-    } catch (_err) {
-      return String(raw);
-    }
+    try { return JSON.stringify(JSON.parse(raw), null, 2); } catch (_err) { return String(raw); }
   }
-
   function shortPrefix(value, len) {
     if (value === null || value === undefined) return null;
     var s = String(value);
@@ -247,71 +219,42 @@
   }
 
   function buildProofCreateData(input) {
-    var src = input || {};
-    var proofPath = src.proof_path || '.ord/proofs/pcc_local_01.ocp';
+    var src = input || {}, proofPath = src.proof_path || '.ord/proofs/pcc_local_01.ocp';
     return {
-      accepted: src.accepted !== undefined ? Boolean(src.accepted) : true,
-      code: src.code || 'OK',
+      accepted: src.accepted !== undefined ? Boolean(src.accepted) : true, code: src.code || 'OK',
       warrant_id: src.warrant_id !== undefined ? src.warrant_id : 'acw_4092_8f2a',
       warrant_path: src.warrant_path !== undefined ? src.warrant_path : '.ord/proofs/warrants/acw_4092_8f2a.acw',
-      proof_path: proofPath,
-      proof_digest: src.proof_digest || 'sha384:7a91c4e0b82d33e2801f55a91d2c7e04',
+      proof_path: proofPath, proof_digest: src.proof_digest || 'sha384:7a91c4e0b82d33e2801f55a91d2c7e04',
       capsule_digest: src.capsule_digest || 'sha384:4c8b19f2e10a77d4910e22b38c1a5f90',
       durable_receipt: src.durable_receipt || { operation_id: src.operation_id || 'op_91f4c2', position: typeof src.position === 'number' ? src.position : 14 },
       git_mapping: src.git_mapping || { present: true, branch: src.branch || 'main' },
       evidence: buildProofEvidence(src.evidence, EVIDENCE_CATEGORIES.map(function () { return 'verified'; }))
     };
   }
-
   function buildProofCreate(input, options) { return cliEnvelope('proof create', buildProofCreateData(input), options); }
 
   function computeRehearseTotals(candidates, pairs) {
-    var cleanDisjoint = 0;
-    var cleanOverlap = 0;
-    var conflict = 0;
-    var error = 0;
+    var cleanDisjoint = 0, cleanOverlap = 0, conflict = 0, error = 0;
     (pairs || []).forEach(function (pair) {
       if (pair.class === 'clean-disjoint' || pair.class === 'clean_disjoint') cleanDisjoint += 1;
       else if (pair.class === 'clean-overlap' || pair.class === 'clean_overlap') cleanOverlap += 1;
       else if (pair.class === 'conflict') conflict += 1;
       else if (pair.class === 'error') error += 1;
     });
-    return {
-      candidates: (candidates || []).length,
-      pairs: (pairs || []).length,
-      clean_disjoint: cleanDisjoint,
-      clean_overlap: cleanOverlap,
-      conflict: conflict,
-      error: error
-    };
+    return { candidates: (candidates || []).length, pairs: (pairs || []).length, clean_disjoint: cleanDisjoint, clean_overlap: cleanOverlap, conflict: conflict, error: error };
   }
-
   function buildRehearsePairsData(input) {
-    var src = input || {};
-    var baseSrc = src.base || {};
-    var candidates = Array.isArray(src.candidates) ? src.candidates : [];
-    var pairs = Array.isArray(src.pairs) ? src.pairs : [];
-    var capBytes = typeof src.overlay_cap_bytes === 'number'
-      ? src.overlay_cap_bytes
-      : Math.round((Number(src.overlay_cap_mib) || 64) * MIB_BYTES);
+    var src = input || {}, baseSrc = src.base || {};
+    var candidates = arrVal(src.candidates), pairs = arrVal(src.pairs);
+    var capBytes = typeof src.overlay_cap_bytes === 'number' ? src.overlay_cap_bytes : Math.round((Number(src.overlay_cap_mib) || 64) * MIB_BYTES);
     return {
-      schema: 'pqvcs/rehearsal/v1',
-      stage: 'pairs',
-      base: {
-        head: String(baseSrc.head || 'sha384:0123456789abcdef'),
-        tree: String(baseSrc.tree || 'sha384:fedcba9876543210')
-      },
-      complete: src.complete !== undefined ? Boolean(src.complete) : true,
-      incomplete_reason: src.incomplete_reason !== undefined ? src.incomplete_reason : null,
-      overlay_cap_bytes: capBytes,
-      candidates: candidates,
-      pairs: pairs,
-      totals: src.totals || computeRehearseTotals(candidates, pairs)
+      schema: 'pqvcs/rehearsal/v1', stage: 'pairs',
+      base: { head: String(baseSrc.head || 'sha384:0123456789abcdef'), tree: String(baseSrc.tree || 'sha384:fedcba9876543210') },
+      complete: src.complete !== undefined ? Boolean(src.complete) : true, incomplete_reason: optVal(src.incomplete_reason),
+      overlay_cap_bytes: capBytes, candidates: candidates, pairs: pairs, totals: src.totals || computeRehearseTotals(candidates, pairs)
     };
   }
-
   function buildRehearsePairs(input, options) { return cliEnvelope('rehearse pairs', buildRehearsePairsData(input), options); }
-
   function buildRehearsePlanData(input) {
     var src = input || {}, pairsData = buildRehearsePairsData(src);
     pairsData.stage = 'plan';
@@ -319,7 +262,6 @@
     else if (Array.isArray(src.steps)) pairsData.waves = src.steps;
     return pairsData;
   }
-
   function buildRehearsePlan(input, options) { return cliEnvelope('rehearse plan', buildRehearsePlanData(input), options); }
   function buildRehearsePr(data, options) { return cliEnvelope('rehearse pr', data || {}, options); }
   var PR_CHECK_ADVISORY_NOTE = "Git author fields and Git trailers are advisory claims until verified offline by 'ord verify' or 'ord proof verify'.";
@@ -440,10 +382,8 @@
       stale_lock_or_root: Number(c.stale_lock_or_root) || 0, stale_git_tracking: Number(c.stale_git_tracking) || 0
     };
   }
-
   function buildDoctorData(input) {
-    var src = input || {}, inRepo = src.in_repository !== undefined ? Boolean(src.in_repository) : true;
-    var orphans = arrVal(src.orphans);
+    var src = input || {}, inRepo = src.in_repository !== undefined ? Boolean(src.in_repository) : true, orphans = arrVal(src.orphans);
     var blockingGc = src.blocking_gc !== undefined ? Boolean(src.blocking_gc) : orphans.some(function (item) { return Boolean(item && item.blocks_gc); });
     var out = { schema: 'ordinality.doctor.v1', healthy: Boolean(src.healthy), in_repository: inRepo, blocking_gc: blockingGc };
     if (inRepo && src.root !== undefined && src.root !== null) out.root = String(src.root);
@@ -455,77 +395,50 @@
     }
     return out;
   }
-
   function buildDoctor(input, options) { return cliEnvelope('doctor', buildDoctorData(input), options); }
-
-  function buildVerifyData(input) {
-    var src = input || {};
-    return { operations: Number(src.operations) || 0, signers: Array.isArray(src.signers) ? src.signers : [] };
-  }
+  function buildVerifyData(input) { var src = input || {}; return { operations: Number(src.operations) || 0, signers: arrVal(src.signers) }; }
   function buildVerify(input, options) { return cliEnvelope('verify', buildVerifyData(input), options); }
-
   function buildWhoData(input) {
     var src = input || {};
     return {
       schema: 'pqvcs/who/v1', mode: src.mode || 'key',
-      key_id: src.key_id !== undefined ? src.key_id : '7f05f2e8812c4a91d0e8f3b2',
-      label: src.label !== undefined ? src.label : 'dan@local-workstation',
+      key_id: src.key_id !== undefined ? src.key_id : '7f05f2e8812c4a91d0e8f3b2', label: src.label !== undefined ? src.label : 'dan@local-workstation',
       profile: src.profile || 'default', algorithm: src.algorithm || 'id-MLDSA87-ECDSA-P384-SHA512',
-      key_store: src.key_store || 'local-keyring',
-      agent_run_id: src.agent_run_id !== undefined ? src.agent_run_id : null
+      key_store: src.key_store || 'local-keyring', agent_run_id: optVal(src.agent_run_id)
     };
   }
   function buildWho(input, options) { return cliEnvelope('who', buildWhoData(input), options); }
-
-  function buildVersionData(input) {
-    var src = input || {};
-    return { product: 'Ordinality', binary: 'ord', version: src.version || '0.1.0-preview', package: 'pqvcs-cli', commit: src.commit || 'local-preview' };
-  }
+  function buildVersionData(input) { var src = input || {}; return { product: 'Ordinality', binary: 'ord', version: src.version || '0.1.0-preview', package: 'pqvcs-cli', commit: src.commit || 'local-preview' }; }
   function buildVersion(input, options) { return cliEnvelope('version', buildVersionData(input), options); }
-
   function buildInitData(input) {
     var src = input || {};
     return {
       schema: 'pqvcs/init/v1', root: src.root || '.', op_id: src.op_id || 'op_0001_init',
-      colocated: src.colocated !== undefined ? Boolean(src.colocated) : true,
-      git_colocation: src.git_colocation || 'active', signing_profile: src.signing_profile || 'strict',
-      hash: src.hash || 'sha384', device_key_id: src.device_key_id || '7f05f2e8812c4a91d0e8f3b2',
-      tracked_files: Number(src.tracked_files) || 0
+      colocated: src.colocated !== undefined ? Boolean(src.colocated) : true, git_colocation: src.git_colocation || 'active',
+      signing_profile: src.signing_profile || 'strict', hash: src.hash || 'sha384',
+      device_key_id: src.device_key_id || '7f05f2e8812c4a91d0e8f3b2', tracked_files: Number(src.tracked_files) || 0
     };
   }
   function buildInit(input, options) { return cliEnvelope('init', buildInitData(input), options); }
-
-  function buildGitColocateData(input) {
-    var src = input || {};
-    return { schema: 'pqvcs/git-colocate/v1', already_colocated: Boolean(src.already_colocated), colocated: src.colocated !== undefined ? Boolean(src.colocated) : true };
-  }
+  function buildGitColocateData(input) { var src = input || {}; return { schema: 'pqvcs/git-colocate/v1', already_colocated: Boolean(src.already_colocated), colocated: src.colocated !== undefined ? Boolean(src.colocated) : true }; }
   function buildGitColocate(input, options) { return cliEnvelope('git colocate', buildGitColocateData(input), options); }
-
   function buildGitMappingData(input) {
-    var src = input || {};
-    var out = { entries: Array.isArray(src.entries) ? src.entries.map(function (e) { return { git: String(e.git || ''), revision: String(e.revision || '') }; }) : [] };
+    var src = input || {}, out = { entries: arrVal(src.entries).map(function (e) { return { git: String(e.git || ''), revision: String(e.revision || '') }; }) };
     if (Array.isArray(src.warnings) && src.warnings.length > 0) out.warnings = src.warnings;
     return out;
   }
   function buildGitMapping(input, options) { return cliEnvelope('git mapping', buildGitMappingData(input), options); }
-
   function buildSparseData(input) {
-    var src = input || {};
-    var out = { schema: 'pqvcs/sparse/v1', enabled: Boolean(src.enabled), patterns: Array.isArray(src.patterns) ? src.patterns : [] };
+    var src = input || {}, out = { schema: 'pqvcs/sparse/v1', enabled: Boolean(src.enabled), patterns: arrVal(src.patterns) };
     if (src.cone !== undefined) out.cone = Boolean(src.cone);
     return out;
   }
   function buildSparse(subcommand, input, options) { return cliEnvelope('sparse ' + String(subcommand || 'list').trim(), buildSparseData(input), options); }
-
   function buildBisectStatusData(input) {
     var src = input || {};
-    return {
-      active: Boolean(src.active), good: arrVal(src.good), bad: arrVal(src.bad), skipped: arrVal(src.skipped),
-      midpoint: optVal(src.midpoint), steps_left: Number(src.steps_left) || 0, culprit: optVal(src.culprit)
-    };
+    return { active: Boolean(src.active), good: arrVal(src.good), bad: arrVal(src.bad), skipped: arrVal(src.skipped), midpoint: optVal(src.midpoint), steps_left: Number(src.steps_left) || 0, culprit: optVal(src.culprit) };
   }
   function buildBisectStatus(input, options) { return cliEnvelope('bisect status', buildBisectStatusData(input), options); }
-
   function buildAbsorbData(input) {
     var src = input || {};
     return {
@@ -537,28 +450,134 @@
     };
   }
   function buildAbsorb(input, options) { return cliEnvelope('absorb', buildAbsorbData(input), options); }
-
   function buildRebaseData(input) {
     var src = input || {};
     return {
-      schema: 'pqvcs/rebase/v1', dry_run: Boolean(src.dry_run),
-      source_revision: src.source_revision || '', source_change_id: src.source_change_id || '',
+      schema: 'pqvcs/rebase/v1', dry_run: Boolean(src.dry_run), source_revision: src.source_revision || '', source_change_id: src.source_change_id || '',
       destination_revision: src.destination_revision || '', destination_change_id: src.destination_change_id || '',
       previous_parents: arrVal(src.previous_parents), planned_parents: arrVal(src.planned_parents), conflicts: arrVal(src.conflicts)
     };
   }
   function buildRebase(input, options) { return cliEnvelope('rebase', buildRebaseData(input), options); }
-
   function buildKeyListData(keys) { return { keys: Array.isArray(keys) ? keys : (keys && Array.isArray(keys.keys) ? keys.keys : []) }; }
   function buildKeyList(keys, options) { return cliEnvelope('key list', buildKeyListData(keys), options); }
 
-  function buildHostedData(subcommand, input) {
-    var cmd = 'hosted ' + String(subcommand || 'status').trim();
-    var src = input && typeof input === 'object' ? Object.assign({}, input) : {};
-    var innerSchema = HOSTED_INNER_SCHEMAS[cmd];
-    return innerSchema ? Object.assign({ schema: innerSchema }, src) : src;
+  var PROVENANCE_ADVISORY_NOTE = "Git author fields and Git trailers are advisory claims until verified offline by 'ord verify' or 'ord proof verify'.";
+
+  function provenanceTrustStatus(trusted, revoked, explicit) {
+    return typeof explicit === 'string' && explicit.length > 0 ? explicit : (revoked ? 'revoked' : (trusted ? 'trusted' : 'untrusted'));
   }
 
+  function normalizeProvenanceRevisions(revs, seed, label) {
+    if (Array.isArray(revs)) {
+      return revs.map(function (r, idx) {
+        var it = r && typeof r === 'object' ? r : {}, revId = String(it.revision_id || (seed + '0000' + (idx + 1)));
+        return { change_id_prefix: String(it.change_id_prefix || shortPrefix(it.change_id || ('chg' + seed + (idx + 1)), 8)), revision_prefix: String(it.revision_prefix || shortPrefix(revId, 8)), revision_id: revId, description: String(it.description || '') };
+      });
+    }
+    var count = typeof revs === 'number' && revs > 0 ? Math.floor(revs) : 0, out = [];
+    for (var i = 0; i < count; i += 1) {
+      var seq = String(i + 1), revHex = String(seed || 'rev00000').slice(0, 8) + '0000000' + seq;
+      out.push({ change_id_prefix: ('chg' + String(seed || '00000').slice(0, 4) + seq).slice(0, 8), revision_prefix: shortPrefix(revHex, 8), revision_id: revHex, description: label ? ('signed by ' + label + ' (#' + seq + ')') : ('revision #' + seq) });
+    }
+    return out;
+  }
+
+  function findProvenanceKey(keys, item) {
+    if (!Array.isArray(keys) || !item) return null;
+    for (var i = 0; i < keys.length; i += 1) {
+      var k = keys[i];
+      if (k && ((item.key_id && k.key_id === item.key_id) || (item.key_short && k.short_id === item.key_short) || (item.key_id_prefix && (k.short_id === item.key_id_prefix || (k.key_id && k.key_id.indexOf(item.key_id_prefix) === 0))) || (item.label && k.label === item.label))) return k;
+    }
+    return null;
+  }
+
+  function buildProvenanceData(input) {
+    var src = input || {}, keys = Array.isArray(src.keys) ? src.keys : [], activeKey = null;
+    for (var ki = 0; ki < keys.length; ki += 1) { if (keys[ki] && keys[ki].active_device) { activeKey = keys[ki]; break; } }
+    var humanSigners = arrVal(src.human_signers).map(function (h) {
+      var it = h || {}, m = findProvenanceKey(keys, it);
+      var keyId = String(it.key_id || (m && m.key_id) || it.key_short || ''), pfx = String(it.key_id_prefix || it.key_short || shortPrefix(keyId, 12) || '');
+      var label = it.label !== undefined ? it.label : (m ? optVal(m.label) : null);
+      var revoked = it.revoked !== undefined ? Boolean(it.revoked) : Boolean(m && m.revoked);
+      var trusted = it.trusted !== undefined ? Boolean(it.trusted) : (m ? Boolean(m.trusted) : !revoked);
+      var revs = normalizeProvenanceRevisions(it.revisions, pfx || 'human000', label || pfx);
+      return {
+        key_id: keyId, key_id_prefix: pfx,
+        is_local_device: it.is_local_device !== undefined ? Boolean(it.is_local_device) : Boolean(m && m.active_device),
+        label: label, trusted: trusted, revoked: revoked,
+        revocation_reason: it.revocation_reason !== undefined ? it.revocation_reason : (m ? optVal(m.revocation_reason) : null),
+        trust_status: provenanceTrustStatus(trusted, revoked, it.trust_status),
+        revision_count: typeof it.revision_count === 'number' ? it.revision_count : revs.length,
+        changed_files: Array.isArray(it.changed_files) ? it.changed_files.map(String) : strArr(it.files), revisions: revs
+      };
+    });
+    var agentRuns = arrVal(src.agent_runs).map(function (a) {
+      var it = a || {}, runId = String(it.run_id || it.run_prefix || ''), runPfx = String(it.run_id_prefix || it.run_prefix || shortPrefix(runId, 8) || '');
+      var agentKeyId = String(it.key_id || ('agent_' + (runPfx || '00000000'))), ds = it.delegator && typeof it.delegator === 'object' ? it.delegator : null;
+      var dk = ds ? optVal(ds.key_id) : (activeKey ? optVal(activeKey.key_id) : null);
+      var dRev = ds ? Boolean(ds.revoked) : Boolean(activeKey && activeKey.revoked);
+      var dTr = ds && ds.trusted !== undefined ? Boolean(ds.trusted) : (activeKey ? Boolean(activeKey.trusted) : !dRev);
+      var revs = normalizeProvenanceRevisions(it.revisions, runPfx || 'agent000', it.workload || runPfx);
+      return {
+        run_id: runId, run_id_prefix: runPfx, key_id: agentKeyId, key_id_prefix: String(it.key_id_prefix || shortPrefix(agentKeyId, 12) || ''),
+        workload: optVal(it.workload),
+        delegator: {
+          key_id: dk, key_id_prefix: ds ? (ds.key_id_prefix !== undefined ? ds.key_id_prefix : shortPrefix(dk, 12)) : (activeKey ? optVal(activeKey.short_id || shortPrefix(activeKey.key_id, 12)) : null),
+          label: ds ? optVal(ds.label) : (activeKey ? optVal(activeKey.label) : null), trusted: dTr, revoked: dRev,
+          revocation_reason: ds ? optVal(ds.revocation_reason) : (activeKey ? optVal(activeKey.revocation_reason) : null),
+          trust_status: provenanceTrustStatus(dTr, dRev, ds && ds.trust_status)
+        },
+        revision_count: typeof it.revision_count === 'number' ? it.revision_count : revs.length,
+        changed_files: Array.isArray(it.changed_files) ? it.changed_files.map(String) : strArr(it.files), revisions: revs
+      };
+    });
+    var hRevs = humanSigners.reduce(function (a, g) { return a + (Number(g.revision_count) || 0); }, 0);
+    var aRevs = agentRuns.reduce(function (a, g) { return a + (Number(g.revision_count) || 0); }, 0);
+    var tRevs = hRevs + aRevs, vs = src.verification && typeof src.verification === 'object' ? src.verification : {}, ss = src.summary && typeof src.summary === 'object' ? src.summary : {};
+    return {
+      revset: String(src.revset || 'main..@'),
+      verification: {
+        status: String(vs.status || 'verified'),
+        operations: typeof vs.operations === 'number' ? vs.operations : tRevs,
+        signers: typeof vs.signers === 'number' ? vs.signers : (humanSigners.length + agentRuns.length),
+        objects: typeof vs.objects === 'number' ? vs.objects : (tRevs * 3),
+        unknown_kind_objects: typeof vs.unknown_kind_objects === 'number' ? vs.unknown_kind_objects : 0,
+        unrecovered_tail_bytes: typeof vs.unrecovered_tail_bytes === 'number' ? vs.unrecovered_tail_bytes : 0
+      },
+      warnings: strArr(src.warnings), advisory_note: String(src.advisory_note || PROVENANCE_ADVISORY_NOTE),
+      summary: {
+        total_revisions: typeof ss.total_revisions === 'number' ? ss.total_revisions : tRevs,
+        human_revisions: typeof ss.human_revisions === 'number' ? ss.human_revisions : hRevs,
+        agent_revisions: typeof ss.agent_revisions === 'number' ? ss.agent_revisions : aRevs,
+        human_signers: typeof ss.human_signers === 'number' ? ss.human_signers : humanSigners.length,
+        agent_runs: typeof ss.agent_runs === 'number' ? ss.agent_runs : agentRuns.length
+      },
+      human_signers: humanSigners, agent_runs: agentRuns
+    };
+  }
+  function buildProvenance(input, options) { return cliEnvelope('provenance', buildProvenanceData(input), options); }
+
+  function buildKeyTrustData(input) {
+    var s = input || {}, installed = s.installed_in_repository !== undefined ? Boolean(s.installed_in_repository) : (s.in_repository !== undefined ? Boolean(s.in_repository) : true);
+    return { key_id: String(s.key_id || ''), scope: String(s.scope || 'global'), trusted: true, label: optVal(s.label), installed_in_repository: installed };
+  }
+  function buildKeyTrust(input, options) { return cliEnvelope('key trust', buildKeyTrustData(input), options); }
+  function buildKeyUntrustData(input) { var s = input || {}; return { key_id: String(s.key_id || ''), scope: String(s.scope || 'global'), trusted: false }; }
+  function buildKeyUntrust(input, options) { return cliEnvelope('key untrust', buildKeyUntrustData(input), options); }
+  function buildKeyRotateData(input) {
+    var s = input || {}, installed = s.installed_in_repository !== undefined ? Boolean(s.installed_in_repository) : (s.in_repository !== undefined ? Boolean(s.in_repository) : true);
+    return { key_id: String(s.key_id || ''), previous_key_id: optVal(s.previous_key_id), archive_entry: optVal(s.archive_entry), label: optVal(s.label), scope: optVal(s.scope), installed_in_repository: installed, key_store_dir: String(s.key_store_dir || '~/.config/ordinality/keys') };
+  }
+  function buildKeyRotate(input, options) { return cliEnvelope('key rotate', buildKeyRotateData(input), options); }
+  function buildKeyRevokeData(input) { var s = input || {}; return { key_id: String(s.key_id || ''), scope: String(s.scope || 'global'), revoked: s.revoked !== undefined ? Boolean(s.revoked) : true, reason: optVal(s.reason) }; }
+  function buildKeyRevoke(input, options) { return cliEnvelope('key revoke', buildKeyRevokeData(input), options); }
+  function buildKeyLabelData(input) { var s = input || {}; return { key_id: String(s.key_id || ''), label: String(s.label || ''), scope: String(s.scope || 'global') }; }
+  function buildKeyLabel(input, options) { return cliEnvelope('key label', buildKeyLabelData(input), options); }
+  function buildHostedData(subcommand, input) {
+    var cmd = 'hosted ' + String(subcommand || 'status').trim(), src = input && typeof input === 'object' ? Object.assign({}, input) : {}, innerSchema = HOSTED_INNER_SCHEMAS[cmd];
+    return innerSchema ? Object.assign({ schema: innerSchema }, src) : src;
+  }
   function buildHosted(subcommand, input, options) {
     var cmd = 'hosted ' + String(subcommand || 'status').trim();
     return cliEnvelope(cmd, supportsJson(cmd) ? buildHostedData(subcommand, input) : null, options);
@@ -735,35 +754,23 @@
     supportsJson: supportsJson, cliEnvelope: cliEnvelope, cliErrorEnvelope: cliErrorEnvelope, prettyEnvelope: prettyEnvelope,
     buildStatusData: buildStatusData, buildStatus: buildStatus,
     /* @cli-envelope-builders-exports-start */
-    buildProofShowData: buildProofShowData, buildProofShow: buildProofShow,
-    buildProofVerifyData: buildProofVerifyData, buildProofVerify: buildProofVerify,
-    buildProofCreateData: buildProofCreateData, buildProofCreate: buildProofCreate,
-    buildRehearsePairsData: buildRehearsePairsData, buildRehearsePairs: buildRehearsePairs,
-    buildRehearsePlanData: buildRehearsePlanData, buildRehearsePlan: buildRehearsePlan,
-    buildRehearsePr: buildRehearsePr, buildPr: buildPr,
-    buildPrListData: buildPrListData, buildPrList: buildPrList,
-    buildPrCreateData: buildPrCreateData, buildPrCreate: buildPrCreate,
-    buildPrCheckData: buildPrCheckData, buildPrCheck: buildPrCheck,
-    buildPrSyncData: buildPrSyncData, buildPrSync: buildPrSync,
-    buildPrChecksData: buildPrChecksData, buildPrChecks: buildPrChecks,
-    buildDoctorData: buildDoctorData, buildDoctor: buildDoctor,
-    buildVerifyData: buildVerifyData, buildVerify: buildVerify,
-    buildWhoData: buildWhoData, buildWho: buildWho,
-    buildVersionData: buildVersionData, buildVersion: buildVersion,
-    buildInitData: buildInitData, buildInit: buildInit,
-    buildGitColocateData: buildGitColocateData, buildGitColocate: buildGitColocate,
-    buildGitMappingData: buildGitMappingData, buildGitMapping: buildGitMapping,
-    buildSparseData: buildSparseData, buildSparse: buildSparse,
-    buildBisectStatusData: buildBisectStatusData, buildBisectStatus: buildBisectStatus,
-    buildAbsorbData: buildAbsorbData, buildAbsorb: buildAbsorb,
-    buildRebaseData: buildRebaseData, buildRebase: buildRebase,
-    buildKeyListData: buildKeyListData, buildKeyList: buildKeyList,
-    buildHostedData: buildHostedData, buildHosted: buildHosted,
-    buildAgentCompareData: buildAgentCompareData, buildAgentCompare: buildAgentCompare,
-    buildAgentPromoteData: buildAgentPromoteData, buildAgentPromote: buildAgentPromote,
-    buildMergeData: buildMergeData, buildMerge: buildMerge,
-    buildUndoData: buildUndoData, buildUndo: buildUndo,
-    buildLogData: buildLogData, buildLog: buildLog
+    buildProofShowData: buildProofShowData, buildProofShow: buildProofShow, buildProofVerifyData: buildProofVerifyData, buildProofVerify: buildProofVerify,
+    buildProofCreateData: buildProofCreateData, buildProofCreate: buildProofCreate, buildRehearsePairsData: buildRehearsePairsData, buildRehearsePairs: buildRehearsePairs,
+    buildRehearsePlanData: buildRehearsePlanData, buildRehearsePlan: buildRehearsePlan, buildRehearsePr: buildRehearsePr, buildPr: buildPr,
+    buildPrListData: buildPrListData, buildPrList: buildPrList, buildPrCreateData: buildPrCreateData, buildPrCreate: buildPrCreate,
+    buildPrCheckData: buildPrCheckData, buildPrCheck: buildPrCheck, buildPrSyncData: buildPrSyncData, buildPrSync: buildPrSync,
+    buildPrChecksData: buildPrChecksData, buildPrChecks: buildPrChecks, buildDoctorData: buildDoctorData, buildDoctor: buildDoctor,
+    buildVerifyData: buildVerifyData, buildVerify: buildVerify, buildWhoData: buildWhoData, buildWho: buildWho,
+    buildVersionData: buildVersionData, buildVersion: buildVersion, buildInitData: buildInitData, buildInit: buildInit,
+    buildGitColocateData: buildGitColocateData, buildGitColocate: buildGitColocate, buildGitMappingData: buildGitMappingData, buildGitMapping: buildGitMapping,
+    buildSparseData: buildSparseData, buildSparse: buildSparse, buildBisectStatusData: buildBisectStatusData, buildBisectStatus: buildBisectStatus,
+    buildAbsorbData: buildAbsorbData, buildAbsorb: buildAbsorb, buildRebaseData: buildRebaseData, buildRebase: buildRebase,
+    buildKeyListData: buildKeyListData, buildKeyList: buildKeyList, buildProvenanceData: buildProvenanceData, buildProvenance: buildProvenance,
+    buildKeyTrustData: buildKeyTrustData, buildKeyTrust: buildKeyTrust, buildKeyUntrustData: buildKeyUntrustData, buildKeyUntrust: buildKeyUntrust,
+    buildKeyRotateData: buildKeyRotateData, buildKeyRotate: buildKeyRotate, buildKeyRevokeData: buildKeyRevokeData, buildKeyRevoke: buildKeyRevoke,
+    buildKeyLabelData: buildKeyLabelData, buildKeyLabel: buildKeyLabel, buildHostedData: buildHostedData, buildHosted: buildHosted,
+    buildAgentCompareData: buildAgentCompareData, buildAgentCompare: buildAgentCompare, buildAgentPromoteData: buildAgentPromoteData, buildAgentPromote: buildAgentPromote,
+    buildMergeData: buildMergeData, buildMerge: buildMerge, buildUndoData: buildUndoData, buildUndo: buildUndo, buildLogData: buildLogData, buildLog: buildLog
     /* @cli-envelope-builders-exports-end */
   };
 

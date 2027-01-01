@@ -183,3 +183,116 @@ def parse_rust_unsupported_json_commands(metadata_rs: Path = RUST_CLI_METADATA_R
         else:
             raise ValueError(f"Unsupported supports_json arm expression {rhs!r} for pattern {lhs!r}")
     return sorted(unsupported)
+
+
+_FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ...] = (
+    (
+        "invented_proof_show_draft_schema",
+        re.compile(r"ord/proof-show/v1-draft"),
+        frozenset(),
+    ),
+    (
+        "rehearse_overlay_cap_mib_unit_drift",
+        re.compile(r"\boverlay_cap_mib\b"),
+        frozenset({"cli-envelope.js"}),
+    ),
+    (
+        "unwrapped_cli_json_missing_schema",
+        re.compile(r"JSON\.stringify\(\s*\{\s*(?:ok\s*:\s*true|command\s*:)"),
+        frozenset(),
+    ),
+    (
+        "mixed_text_and_json_stringify_output",
+        re.compile(r"(?:['\"]\\n['\"]\s*\+\s*JSON\.stringify\s*\(|\\n\$\{\s*JSON\.stringify\s*\()"),
+        frozenset(),
+    ),
+    (
+        "bare_pr_or_cmd_json_output",
+        re.compile(
+            r"(?:renderOutput|(?:ctx\.)?setOutput)\s*\([^,]+,\s*\{"
+        ),
+        frozenset(),
+    ),
+    (
+        "bare_append_cli_log_json_stringify",
+        re.compile(r"appendCliLog\s*\([^,]+,\s*JSON\.stringify\("),
+        frozenset(),
+    ),
+    (
+        "key_trust_logged_as_key_list",
+        re.compile(r"ord key (?:un)?trust[^\n]{0,120}cliEnvelope\(\s*['\"]key list['\"]"),
+        frozenset(),
+    ),
+    (
+        "inline_agent_compare_payload",
+        re.compile(r"cliEnvelope\(\s*['\"]agent compare['\"]"),
+        frozenset({"cli-envelope.js"}),
+    ),
+    (
+        "inline_agent_promote_payload",
+        re.compile(r"cliEnvelope\(\s*['\"]agent promote['\"]"),
+        frozenset({"cli-envelope.js"}),
+    ),
+    (
+        "inline_merge_payload",
+        re.compile(r"cliEnvelope\(\s*['\"]merge['\"]"),
+        frozenset({"cli-envelope.js"}),
+    ),
+    (
+        "fabricated_proof_verify_contract",
+        re.compile(r"pqvcs/proof-verify/v1"),
+        frozenset(),
+    ),
+    (
+        "fabricated_max_envelope_bytes",
+        re.compile(r"\bmax_envelope_bytes\b"),
+        frozenset(),
+    ),
+    (
+        "fabricated_proof_verify_error_kind",
+        re.compile(r"""\bkind\s*:\s*['"](?:DIGEST_MISMATCH|SCOPE_VIOLATION)['"]"""),
+        frozenset(),
+    ),
+    (
+        "pascal_case_refusal_code",
+        re.compile(r"""['"](?:(?:Pcc|Acw)[A-Z][A-Za-z0-9]+|NeedsYes)['"]"""),
+        frozenset(),
+    ),
+    (
+        "inline_provenance_payload",
+        re.compile(r"cliEnvelope\(\s*['\"]provenance['\"]"),
+        frozenset({"cli-envelope.js"}),
+    ),
+    (
+        "inline_key_mutation_payload",
+        re.compile(r"cliEnvelope\(\s*['\"]key (?:trust|untrust|rotate|revoke|label)['\"]"),
+        frozenset({"cli-envelope.js"}),
+    ),
+    (
+        "drifted_key_rotate_active_key",
+        re.compile(r"\bactive_key\b"),
+        frozenset(),
+    ),
+)
+
+_VAR_ASSIGN_OBJECT_RE = re.compile(r"\b([A-Za-z_$][\w$]*)\s*=\s*\{")
+_UNWRAPPED_CLI_PAYLOAD_FIELD_RE = re.compile(r"\bcommand\s*:\s*['\"]ord\b|\bok\s*:\s*true\b")
+_CLI_ENVELOPE_SCHEMA_RE = re.compile(r"ordinality\.cli\.v1")
+
+
+def _find_unwrapped_var_json_stringify(text: str) -> list[tuple[int, str]]:
+    """Find variable-bound CLI payload objects serialized via JSON.stringify(var) without ordinality.cli.v1."""
+    flagged_vars: set[str] = set()
+    for match in _VAR_ASSIGN_OBJECT_RE.finditer(text):
+        var_name = match.group(1)
+        block = _extract_brace_block(text, match.end() - 1)
+        if _UNWRAPPED_CLI_PAYLOAD_FIELD_RE.search(block) and not _CLI_ENVELOPE_SCHEMA_RE.search(block):
+            flagged_vars.add(var_name)
+
+    findings: list[tuple[int, str]] = []
+    for var_name in sorted(flagged_vars):
+        call_re = re.compile(rf"(?<!JSON\.parse\()JSON\.stringify\(\s*{re.escape(var_name)}\b")
+        for call_match in call_re.finditer(text):
+            line_no = text.count("\n", 0, call_match.start()) + 1
+            findings.append((line_no, call_match.group(0)))
+    return findings
