@@ -12,13 +12,9 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from scripts.clap_manual_parser import (
-        extract_manual_args_long_flags as _extract_manual_args_long_flags,
-    )
+    from scripts.clap_manual_parser import extract_manual_args_long_flags as _extract_manual_args_long_flags
 except ModuleNotFoundError:
-    from clap_manual_parser import (  # type: ignore[import-not-found,no-redef]
-        extract_manual_args_long_flags as _extract_manual_args_long_flags,
-    )
+    from clap_manual_parser import extract_manual_args_long_flags as _extract_manual_args_long_flags  # type: ignore[import-not-found,no-redef]
 
 _NEXT_H3_OR_HIGHER_RE = re.compile(r"^#{1,3}\s+", re.MULTILINE)
 _RUST_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
@@ -28,41 +24,22 @@ _BACKTICK_TOKEN_RE = re.compile(r"`([^`\n]+)`")
 _EXIT_STATUSES_HEADING_RE = re.compile(r"^###\s+Exit statuses\s*$", re.MULTILINE)
 _AGENT_EXIT_SUBS_RE = re.compile(r"`ord\s+agent\s+<([^>`]+)>`")
 _ON_SCOPE_VIOLATION_ENUM_RE = re.compile(r"\benum\s+OnScopeViolation\s*\{")
-_ON_SCOPE_VIOLATION_BULLET_RE = re.compile(
-    r"^-\s+`--on-scope-violation\b[^\n]*(?:\n(?:  |\t)[^\n]*)*",
-    re.MULTILINE,
-)
-_SHIPPED_AGENT_FLAGS_HEADING_RE = re.compile(
-    r"^###\s+Shipped\s+`ord\s+agent`\s+flags\s*$",
-    re.MULTILINE,
-)
+_ON_SCOPE_VIOLATION_BULLET_RE = re.compile(r"^-\s+`--on-scope-violation\b[^\n]*(?:\n(?:  |\t)[^\n]*)*", re.MULTILINE)
+_SHIPPED_AGENT_FLAGS_HEADING_RE = re.compile(r"^###\s+Shipped\s+`ord\s+agent`\s+flags\s*$", re.MULTILINE)
 _M3_GIT_HEADING_RE = re.compile(r"^###\s+`ord\s+git\s+<([^>`]+)>`\s*$", re.MULTILINE)
-_GIT_PUSH_BULLET_RE = re.compile(
-    r"^-\s+`ord\s+git\s+push\b[^\n]*(?:\n(?:  |\t|$)[^\n]*)*",
-    re.MULTILINE,
-)
+_GIT_PUSH_BULLET_RE = re.compile(r"^-\s+`ord\s+git\s+push\b[^\n]*(?:\n(?:  |\t|$)[^\n]*)*", re.MULTILINE)
 _CONTEXT_HEADING_RE = re.compile(r"^###\s+`ord\s+context\b[^\n]*$", re.MULTILINE)
-_MAX_BYTES_BULLET_RE = re.compile(
-    r"^-\s+`--max-bytes\b[^\n]*(?:\n(?:  |\t)[^\n]*)*",
-    re.MULTILINE,
-)
-_MIN_MAX_BYTES_CONST_RE = re.compile(
-    r"\bconst\s+MIN_MAX_BYTES\s*:\s*usize\s*=\s*([0-9_]+)\s*;"
-)
+_MAX_BYTES_BULLET_RE = re.compile(r"^-\s+`--max-bytes\b[^\n]*(?:\n(?:  |\t)[^\n]*)*", re.MULTILINE)
+_MIN_MAX_BYTES_CONST_RE = re.compile(r"\bconst\s+MIN_MAX_BYTES\s*:\s*usize\s*=\s*([0-9_]+)\s*;")
 _DOC_MIN_BYTES_RE = re.compile(r"\bminimum\s+`?([0-9_,]+)`?", re.IGNORECASE)
-_AGENT_MAIN_HEADING_RE = re.compile(
-    r"^###\s+`ord\s+agent\s+\[[^\n]*$",
-    re.MULTILINE,
-)
-_AGENT_BASE_BULLET_RE = re.compile(
-    r"^-\s+`--base\b[^\n]*(?:\n(?:  |\t)[^\n]*)*",
-    re.MULTILINE,
-)
+_AGENT_MAIN_HEADING_RE = re.compile(r"^###\s+`ord\s+agent\s+\[[^\n]*$", re.MULTILINE)
+_AGENT_BASE_BULLET_RE = re.compile(r"^-\s+`--base\b[^\n]*(?:\n(?:  |\t)[^\n]*)*", re.MULTILINE)
 _DEFAULTS_TO_REV_RE = re.compile(r"defaults\s+to\s+`([^`]+)`", re.IGNORECASE)
-_READ_ONLY_INTRO_RE = re.compile(
-    r"^Read-only commands take a shared read lock[^\n]*$",
-    re.MULTILINE,
-)
+_READ_ONLY_INTRO_RE = re.compile(r"^Read-only commands take a shared read lock[^\n]*$", re.MULTILINE)
+_GLOBAL_FLAGS_HEADING_RE = re.compile(r"^###\s+Global flags\s*$", re.MULTILINE)
+_M2_OP_HEADING_RE = re.compile(r"^###\s+`ord\s+op\s+<([^>`]+)>`\s*$", re.MULTILINE)
+_TOP_LEVEL_OPT_LINE_RE = re.compile(r"^\s{2,6}(-[A-Za-z](?:,\s*--[a-z][a-z0-9-]*)?|--[a-z][a-z0-9-]*)(?:\s|$)")
+_TOP_LEVEL_BUILTIN_FLAGS: frozenset[str] = frozenset({"-h", "--help", "-V", "--version"})
 
 
 def _strip_comments(source: str) -> str:
@@ -753,26 +730,55 @@ def check_docs_editor_links_parity(
     docs_readme_md: Path,
 ) -> list[str]:
     """Verify every `editors/*/README.md` link in `docs/index.md` has a repo-relative link in `docs/README.md`."""
-    for label, path in (
-        ("docs/index.md", docs_index_md),
-        ("docs/README.md", docs_readme_md),
-    ):
+    for label, path in (("docs/index.md", docs_index_md), ("docs/README.md", docs_readme_md)):
         if not path.is_file():
             return [f"Expected file not found for editor links parity check ({label}): {path.as_posix()}"]
-
-    index_text = docs_index_md.read_text(encoding="utf-8")
-    readme_text = docs_readme_md.read_text(encoding="utf-8")
-
-    editor_paths = sorted(set(_EDITOR_README_PATH_RE.findall(index_text)))
+    index_text, readme_text = docs_index_md.read_text(encoding="utf-8"), docs_readme_md.read_text(encoding="utf-8")
     errors: list[str] = []
-    for rel in editor_paths:
+    for rel in sorted(set(_EDITOR_README_PATH_RE.findall(index_text))):
         expected_target = f"(../{rel})"
         if expected_target not in readme_text:
-            errors.append(
-                f"docs/README.md omits repo-relative editor link `{expected_target}` present in docs/index.md."
-            )
+            errors.append(f"docs/README.md omits repo-relative editor link `{expected_target}` present in docs/index.md.")
         if f"github.com/Ordinality-Labs/ordinality/blob/main/{rel}" in readme_text:
-            errors.append(
-                f"docs/README.md must use repo-relative link `../{rel}` instead of an absolute GitHub URL."
-            )
+            errors.append(f"docs/README.md must use repo-relative link `../{rel}` instead of an absolute GitHub URL.")
+    return errors
+
+
+def check_m2_global_flags_parity(top_level_rs: Path, m2_readme: Path) -> list[str]:
+    """Verify every global CLI flag in `top_level.rs` appears in `docs/m2/README.md` `### Global flags`."""
+    if not top_level_rs.is_file():
+        return [f"Top-level help source not found: {top_level_rs.as_posix()}"]
+    if not m2_readme.is_file():
+        return [f"M2 user guide not found: {m2_readme.as_posix()}"]
+    macro_m = re.search(r"macro_rules!\s+long_options_plain\b.*?\\nOptions:\n(.*?)\nAdditional help topics:", top_level_rs.read_text(encoding="utf-8"), re.DOTALL)
+    if not macro_m:
+        return [f"Could not locate `long_options_plain!` Options block in {top_level_rs.as_posix()}."]
+    flags = list(dict.fromkeys(
+        tok for line in macro_m.group(1).splitlines() if (opt_m := _TOP_LEVEL_OPT_LINE_RE.match(line))
+        for tok in re.findall(r"--[a-z][a-z0-9-]*|-[A-Za-z]", opt_m.group(1)) if tok not in _TOP_LEVEL_BUILTIN_FLAGS
+    ))
+    if not flags:
+        return [f"Could not extract global flags from {top_level_rs.as_posix()}."]
+    section = _extract_section(m2_readme.read_text(encoding="utf-8"), _GLOBAL_FLAGS_HEADING_RE)
+    if section is None:
+        return ["docs/m2/README.md is missing the `### Global flags` section."]
+    return [f"docs/m2/README.md `### Global flags` omits global flag `{flag}` defined in top_level.rs." for flag in flags if not re.search(rf"(?<![A-Za-z0-9-]){re.escape(flag)}(?![A-Za-z0-9-])", section)]
+
+
+def check_m2_op_subcommands_parity(m2_readme: Path, commands: Mapping[str, Any]) -> list[str]:
+    """Verify `docs/m2/README.md` `ord op` heading and section match visible clap subcommands."""
+    visible_op_subs = _visible_subcommands_for(commands, "op")
+    if not visible_op_subs:
+        return []
+    if not m2_readme.is_file():
+        return [f"M2 user guide not found: {m2_readme.as_posix()}"]
+    text = m2_readme.read_text(encoding="utf-8")
+    heading_m = _M2_OP_HEADING_RE.search(text)
+    if not heading_m:
+        return ["docs/m2/README.md is missing the `### `ord op <...>`` heading."]
+    heading_subs = {tok.strip() for tok in heading_m.group(1).split("|") if tok.strip()}
+    section = _extract_section(text, _M2_OP_HEADING_RE) or ""
+    errors = [f"docs/m2/README.md `### `ord op <...>`` heading omits visible subcommand `{sub}`." for sub in sorted(visible_op_subs - heading_subs)]
+    errors.extend(f"docs/m2/README.md `ord op` section omits visible subcommand `ord op {sub}`." for sub in sorted(visible_op_subs) if not re.search(rf"`ord\s+op\s+{re.escape(sub)}\b", section))
+    errors.extend(f"docs/m2/README.md `### `ord op <...>`` heading lists unknown or hidden subcommand `{sub}`." for sub in sorted(heading_subs - visible_op_subs))
     return errors

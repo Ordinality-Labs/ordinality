@@ -220,6 +220,7 @@ Every command accepts these global options before or after the subcommand:
 - `--no-pager`: write output directly to standard output without spawning a pager.
 - `--time <format>`: timestamp format for human-readable output: `relative` (human-friendly relative ages such as `5m ago`, `3h ago`, or `YYYY-MM-DD`) or `utc` (exact UTC RFC 3339 timestamps `YYYY-MM-DDTHH:MM:SSZ`). Defaults to `relative` on interactive terminals and `utc` when output is redirected.
 - `--json`: write one minified `ordinality.cli.v1` JSON envelope instead of human prose (mutually exclusive with `-q`/`--quiet`; see [`ordinality.cli.v1` envelope commands](#ordinalitycliv1-envelope-commands) for excluded commands).
+- `--non-interactive`: disable interactive prompts and editor launches; fail fast or use non-interactive defaults.
 - `--lock-timeout <DURATION>`: maximum time to wait for the repository lock (accepts `ms`, `s`, or `m` suffixes, or bare milliseconds, such as `500ms`, `10s`, or `2m`).
 
 Passing both `-C` and `-R`/`--repository` is a usage error (exit status `2`). Passing both `--json` and `-q`/`--quiet` is also a usage error (exit status `2`).
@@ -798,9 +799,9 @@ Flags:
 
 Each entry shows the Change_ID prefix, Revision prefix, UTC timestamp, signer, creating `Op_ID` and operation type, optional `[rescue]`/`[run closed]` tag, and escaped description.
 
-### `ord op <log | show | diff | restore>`
+### `ord op <log | show | diff | restore | abandon>`
 
-Inspects signed operations in `.ord/oplog` (`log`, `show`, `diff` under a shared read lock without modifying repository state) or restores the repository and working copy to a past operation's output state (`restore` under an exclusive write lock, or a shared read lock with `-n`/`--dry-run`).
+Inspects signed operations in `.ord/oplog` (`log`, `show`, `diff` under a shared read lock without modifying repository state), restores the repository and working copy to a past operation's output state (`restore` under an exclusive write lock, or a shared read lock with `-n`/`--dry-run`), or compacts old prefix operations into a signed checkpoint (`abandon` under an exclusive write lock, or a shared read lock with `-n`/`--dry-run`).
 
 Subcommands:
 
@@ -808,7 +809,7 @@ Subcommands:
 - `ord op show <op> [--stat] [-p | --patch] [--json]`: resolves `<op>` (an `Op_ID` hex prefix, `<alg>:<hex>` prefix, or `@` for the latest operation) and displays operation metadata, signer or agent run, undone state, second input, Git sync summary, created revisions, working-copy change, branch deltas (added/moved/deleted), optional `--stat` working-copy file changes, and optional `-p` / `--patch` unified diffs. With `--json`, emits `"command":"op show"`.
 - `ord op diff --from <op1> [--to <op2>] [--stat] [-p | --patch] [--json]`: compares the output views of two operations (`--to` defaults to `@`), showing working-copy revision changes, branch deltas, optional `--stat` working-copy file changes, and optional `-p` / `--patch` unified diffs. With `--json`, emits `"command":"op diff"`.
 - `ord op restore <op> [-n | --dry-run] [--force] [--json]`: restores the repository view and working copy to `<op>`'s output state as a new signed `op_restore` operation (without deleting later operations). Pass `-n` / `--dry-run` to preview working-copy and branch changes under a read lock, or `--force` to proceed during an active Git operation. With `--json`, emits `"command":"op restore"`.
-- `ord op abandon [<range> | --before <date> | --keep <count>] [-n | --dry-run] [--force] [--json]`: compacts an old prefix of `.ord/oplog` into a device-signed `checkpoint` operation (type 25) preserving the surviving `View`, boundary hashes, active Git bridge mappings, and open agent-run/stash state, invalidating `.ord/opindex.cache` so subsequent `ord gc` can reclaim abandoned objects. Refuses to run inside `ord agent` sessions and refuses to prune operations required by open agent runs, active stashes, or blocking orphans unless `--force` is passed outside an agent run. Pass `-n` / `--dry-run` to preview under a read lock. With `--json`, emits `"command":"op abandon"`.
+- `ord op abandon (<range> | --before <date> | --keep <count>) [-n | --dry-run] [--force] [--json]`: compacts an old prefix of `.ord/oplog` into a device-signed `checkpoint` operation (type 25) preserving the surviving `View`, boundary hashes, active Git bridge mappings, and open agent-run/stash state, invalidating `.ord/opindex.cache` so subsequent `ord gc` can reclaim abandoned objects. Refuses to run inside `ord agent` sessions and refuses to prune operations required by open agent runs, active stashes, or blocking orphans unless `--force` is passed outside an agent run. Pass `-n` / `--dry-run` to preview under a read lock. With `--json`, emits `"command":"op abandon"`.
 
 ### `ord provenance <revset> [--format <text|markdown|json>]`
 
