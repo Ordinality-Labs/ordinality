@@ -153,7 +153,7 @@ class PruneGhaStaleHeadMixin:
         filtered, hw_flag, protected = mod.filter_stale_head_plan(raw_plan, caches, now=now_dt)
         self.assertFalse(hw_flag)
         self.assertEqual(protected, 2)
-        self.assertEqual({e["id"] for e in filtered.kept}, {9701, 9702, 9703, 9704})
+        self.assertEqual({e["id"] for e in filtered.kept}, {9701, 9702, 9703, 9704, 9705})
         self.assertEqual(filtered.to_delete, [])
         self.assertEqual(
             filtered.family_stats["rust-target"],
