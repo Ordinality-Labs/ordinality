@@ -27,14 +27,14 @@ pub(in crate::cli) struct TopLevelHelp {
 
 impl TopLevelHelp {
     pub(in crate::cli) fn write_and_exit_code(self) -> std::process::ExitCode {
-        match self.stream {
+        let _ = match self.stream {
             TopLevelHelpStream::Stdout => {
-                let _ = std::io::Write::write_all(&mut std::io::stdout(), self.text.as_bytes());
+                std::io::Write::write_all(&mut std::io::stdout(), self.text.as_bytes())
             }
             TopLevelHelpStream::Stderr => {
-                let _ = std::io::Write::write_all(&mut std::io::stderr(), self.text.as_bytes());
+                std::io::Write::write_all(&mut std::io::stderr(), self.text.as_bytes())
             }
-        }
+        };
         std::process::ExitCode::from(self.exit_code)
     }
 }
@@ -47,12 +47,9 @@ fn is_ord_binary_name(arg: &OsStr) -> bool {
     let Some(name) = Path::new(arg).file_name().and_then(OsStr::to_str) else {
         return false;
     };
-    #[cfg(windows)]
-    {
+    if cfg!(windows) {
         name.eq_ignore_ascii_case("ord") || name.eq_ignore_ascii_case("ord.exe")
-    }
-    #[cfg(not(windows))]
-    {
+    } else {
         name == "ord" || name.eq_ignore_ascii_case("ord.exe")
     }
 }
@@ -375,7 +372,7 @@ pub(in crate::cli) fn resolve_top_level_help(
 macro_rules! short_after_help {
     () => {
         "\
-Run `ord --help` for all 59 commands, or `ord help --all` for hidden commands and additional help topics.
+Run `ord --help` for all 60 commands, or `ord help --all` for hidden commands and additional help topics.
 Companion binaries: run `ord-tui` (interactive terminal UI) or `ord-mcp` (MCP stdio server)."
     };
 }
@@ -383,7 +380,7 @@ Companion binaries: run `ord-tui` (interactive terminal UI) or `ord-mcp` (MCP st
 macro_rules! short_after_help {
     () => {
         "\
-Run `ord --help` for all 60 commands, or `ord help --all` for hidden commands and additional help topics.
+Run `ord --help` for all 61 commands, or `ord help --all` for hidden commands and additional help topics.
 Companion binaries: run `ord-tui` (interactive terminal UI) or `ord-mcp` (MCP stdio server)."
     };
 }
@@ -516,6 +513,7 @@ Inspection and Git colocation:
   op           Inspect signed operations and compare repository views between operations
   file         Inspect files at any revision without modifying the working copy
   blame        Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`)
+  archive      Export a reproducible `.tar`, `.tar.gz`, or `.zip` source archive from a revision (read-only)
   bisect       Binary-search revision history to isolate a regression without recording operations
   git          Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository
   pr           Check readiness and manage pull/merge requests across GitHub, GitLab, Gitea, Forgejo, and Azure DevOps (gh, glab, tea, az)
@@ -711,6 +709,7 @@ macro_rules! long_categories_body_ansi {
   \x1b[1mop\x1b[0m           Inspect signed operations and compare repository views between operations
   \x1b[1mfile\x1b[0m         Inspect files at any revision without modifying the working copy
   \x1b[1mblame\x1b[0m        Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`)
+  \x1b[1marchive\x1b[0m      Export a reproducible `.tar`, `.tar.gz`, or `.zip` source archive from a revision (read-only)
   \x1b[1mbisect\x1b[0m       Binary-search revision history to isolate a regression without recording operations
   \x1b[1mgit\x1b[0m          Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository
   \x1b[1mpr\x1b[0m           Check readiness and manage pull/merge requests across GitHub, GitLab, Gitea, Forgejo, and Azure DevOps (gh, glab, tea, az)
