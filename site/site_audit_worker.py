@@ -38,7 +38,7 @@ def audit_build_and_worker(
 
     public_dir = site_dir / "dist" / "public"
     worker_source = worker_path.read_text(encoding="utf-8")
-    packaged_assets, manifest_errors = _extract_worker_manifest_keys(worker_source)
+    packaged_assets, manifest_errors = _extract_worker_manifest_keys(worker_path)
     errors.extend(manifest_errors)
     for forbidden in (
         "/workbench/tokens.css", "/workbench/app.js",
@@ -94,6 +94,7 @@ const assetRedirects = workerMod.assetRedirects || {};
 const expectedSocialBytes = readFileSync(process.argv[2]);
 const { createLocalAssetsEnv } = await import(pathToFileURL(process.argv[3]).href);
 const assetsEnv = createLocalAssetsEnv(process.argv[4]);
+const { workbenchLazyChunks, workbenchLazyCssChunks } = await import(pathToFileURL(process.argv[5]).href);
 const errors = [];
 const NO_CACHE = 'no-cache';
 const NO_STORE = 'no-store';
@@ -131,7 +132,7 @@ const buildCsp = (styleHash, connectSrc = "'self'") => `default-src 'self'; scri
 const DEFAULT_CSP = buildCsp(cspHashes.styleHash);
 const BILLING_CSP = buildCsp(cspHashes.billingStyleHash || cspHashes.styleHash, billingOrigin ? `'self' ${billingOrigin}` : "'self'");
 const ROUTE_CSPS = new Map(Object.entries(cspHashes.routeStyleHashes || {}).map(([p, h]) => [p, buildCsp(h)]));
-const WORKBENCH_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+const WORKBENCH_CSP = `default-src 'self'; script-src 'self'; style-src ${cspHashes.workbenchStyleHash ? `'self' ${cspHashes.workbenchStyleHash}` : "'self'"}; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
 
 const isWorkbenchPath = path => { const p = path.split('?', 1)[0]; return p === '/workbench' || p.startsWith('/workbench/'); };
 const isBillingPath = path => { const p = path.split('?', 1)[0]; return p === '/pricing' || p.startsWith('/pricing/') || p === '/portal' || p.startsWith('/portal/'); };
@@ -551,24 +552,24 @@ if (wbJs.status !== 200 || wbJs.ct !== 'text/javascript; charset=utf-8' || wbJs.
 checkSecurityHeaders(wbJs, `GET ${wbJsPath}`, true);
 const wbJsText = wbJs.text;
 
-const workbenchChunkAliases = [
-  '/workbench/chunks/command-router.js', '/workbench/chunks/shell-state-cache.js', '/workbench/chunks/focus-manager.js',
-  '/workbench/chunks/pr-workbench.js', '/workbench/chunks/view-agent-ops.js', '/workbench/chunks/view-trust-hosted.js',
-  '/workbench/chunks/cli-drawer.js', '/workbench/chunks/workbench-controls-cmds.js',
-  '/workbench/chunks/repo-fixtures-auth-v2.js', '/workbench/chunks/repo-fixtures-core-sdk.js'
+const workbenchJsChunkAliases = Object.keys(workbenchLazyChunks).map(name => `/workbench/chunks/${name}.js`);
+const workbenchCssChunkAliases = Object.keys(workbenchLazyCssChunks).map(name => `/workbench/chunks/${name}.css`);
+const workbenchChunkChecks = [
+  ...workbenchJsChunkAliases.map(alias => [alias, 'text/javascript; charset=utf-8']),
+  ...workbenchCssChunkAliases.map(alias => [alias, 'text/css; charset=utf-8']),
 ];
-for (const chunk of workbenchChunkAliases) {
+for (const [chunk, expectedCt] of workbenchChunkChecks) {
   const chunkPath = resolveFingerprinted(chunk);
   if (!chunkPath) { errors.push(`missing fingerprinted route for ${chunk}`); continue; }
   const c = await check(chunkPath, 'GET');
-  if (c.status !== 200 || c.ct !== 'text/javascript; charset=utf-8' || c.cc !== IMMUTABLE_CC) errors.push(`GET ${chunkPath}: unexpected response ${c.status} ${c.ct} cc=${c.cc}`);
+  if (c.status !== 200 || c.ct !== expectedCt || c.cc !== IMMUTABLE_CC) errors.push(`GET ${chunkPath}: unexpected response ${c.status} ${c.ct} cc=${c.cc}`);
   checkSecurityHeaders(c, `GET ${chunkPath}`, true);
 }
 
 const fingerprintedRefs = new Set([
   ...[...homeHtml.matchAll(/\\/assets\\/[a-z0-9-]+\\.[0-9a-f]{16}\\.(?:css|js|svg|jpg)/g)].map(m => m[0]),
   ...[...wbRoot.text.matchAll(/\\/(?:assets|workbench)\\/[a-z0-9-]+\\.[0-9a-f]{16}\\.(?:css|js|svg|jpg)/g)].map(m => m[0]),
-  ...[...wbJsText.matchAll(/\\/workbench\\/chunks\\/[a-z0-9-]+\\.[0-9a-f]{16}\\.js/g)].map(m => m[0]),
+  ...[...wbJsText.matchAll(/\\/workbench\\/chunks\\/[a-z0-9-]+\\.[0-9a-f]{16}\\.(?:js|css)/g)].map(m => m[0]),
 ]);
 if (fingerprintedRefs.size === 0) errors.push('expected fingerprinted static asset references in rendered HTML');
 for (const fpPath of fingerprintedRefs) {
@@ -578,10 +579,19 @@ for (const fpPath of fingerprintedRefs) {
   checkSecurityHeaders(fpRes, `GET ${fpPath}`, isWorkbenchPath(fpPath));
 }
 
-for (const excluded of ['/workbench/tokens.css', '/workbench/app.js', '/workbench/workbench-core.css', '/workbench/workbench-core.js', ...workbenchChunkAliases]) {
+for (const excluded of ['/workbench/tokens.css', '/workbench/app.js', '/workbench/workbench-core.css', '/workbench/workbench-core.js', ...workbenchJsChunkAliases, ...workbenchCssChunkAliases]) {
   const ex = await check(excluded, 'GET');
   if (ex.status !== 404 || ex.xRobotsTag !== 'noindex' || ex.cc !== 'no-store') errors.push(`GET ${excluded}: expected 404 (noindex, no-store), got ${ex.status} xRobotsTag=${ex.xRobotsTag} cc=${ex.cc}`);
-  checkSecurityHeaders(ex, `GET ${excluded}`, true);
+  checkSecurityHeaders(ex, `GET ${excluded}`, false);
+}
+
+for (const scoped404 of ['/pricing/nonexistent', '/portal/nonexistent', '/workbench/nonexistent']) {
+  for (const method of ['GET', 'HEAD']) {
+    const r = await check(scoped404, method);
+    if (r.status !== 404 || r.ct !== 'text/html; charset=utf-8' || r.cc !== NO_STORE || r.xRobotsTag !== 'noindex') errors.push(`${method} ${scoped404}: expected 404 (text/html, no-store, noindex), got ${r.status} ct=${r.ct} cc=${r.cc} xRobotsTag=${r.xRobotsTag}`);
+    if (method === 'HEAD' && r.bytes.length !== 0) errors.push(`HEAD ${scoped404}: expected empty body, got ${r.bytes.length} bytes`);
+    checkSecurityHeaders(r, `${method} ${scoped404}`, false);
+  }
 }
 
 const nfGet = await check('/definitely-not-a-route', 'GET');
@@ -768,6 +778,7 @@ console.log(JSON.stringify({ errors, statusFaq }));
             str(site_dir / "social.jpg"),
             str(site_dir / "assets_shim.mjs"),
             str(public_dir),
+            str(site_dir / "build_workbench.mjs"),
         ],
         cwd=str(site_dir.parent),
         capture_output=True,

@@ -26,7 +26,10 @@ export const SECURITY_HEADERS = Object.freeze({
   xContentTypeOptions: X_CONTENT_TYPE_OPTIONS,
   referrerPolicy: REFERRER_POLICY,
 });
-const WORKBENCH_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+function buildWorkbenchCsp(styleHash) {
+  const styleSrc = styleHash ? `'self' ${styleHash}` : "'self'";
+  return `default-src 'self'; script-src 'self'; style-src ${styleSrc}; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
+}
 
 function isBillingPath(pathname) {
   return (
@@ -110,8 +113,8 @@ async function fetchStaticAsset(env, requestUrl, assetPath) {
   return assetRes.body;
 }
 
-export function createHandler(manifest, cspHashes = {}, assetRedirects = {}, billingOrigin = '') {
-  const routes = manifest ?? {};
+export function createCspResolver(cspHashes = {}, billingOrigin = '') {
+  const WORKBENCH_CSP = buildWorkbenchCsp(cspHashes.workbenchStyleHash);
   const fallbackCsp = buildDefaultCsp(cspHashes);
   const normalizedBillingOrigin = normalizeBillingOrigin(billingOrigin);
   const billingConnectSrc = normalizedBillingOrigin ? `'self' ${normalizedBillingOrigin}` : "'self'";
@@ -126,15 +129,24 @@ export function createHandler(manifest, cspHashes = {}, assetRedirects = {}, bil
       buildDefaultCsp(cspHashes, "'self'", hash)
     ])
   );
+  return function resolveCsp(pathname) {
+    const path = String(pathname || '/').split('?', 1)[0];
+    if (path === '/workbench' || path.startsWith('/workbench/')) return WORKBENCH_CSP;
+    if (isBillingPath(path)) return billingCsp;
+    return routeCsps.get(path) ?? fallbackCsp;
+  };
+}
+
+export function createHandler(manifest, cspHashes = {}, assetRedirects = {}, billingOrigin = '') {
+  const routes = manifest ?? {};
+  const fallbackCsp = buildDefaultCsp(cspHashes);
+  const resolveCsp = createCspResolver(cspHashes, billingOrigin);
   const dataRedirects = assetRedirects ?? {};
   return {
     async fetch(request, env) {
       const { protocol, hostname, pathname, search } = new URL(request.url);
-      const isWorkbench = pathname === '/workbench' || pathname.startsWith('/workbench/');
-      const isBilling = isBillingPath(pathname);
-      const defaultCsp = routeCsps.get(pathname) ?? fallbackCsp;
       const headers = new Headers({
-        'Content-Security-Policy': isWorkbench ? WORKBENCH_CSP : isBilling ? billingCsp : defaultCsp,
+        'Content-Security-Policy': resolveCsp(pathname),
         'Permissions-Policy': PERMISSIONS_POLICY,
         'X-Frame-Options': X_FRAME_OPTIONS,
         'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS,
@@ -182,6 +194,7 @@ export function createHandler(manifest, cspHashes = {}, assetRedirects = {}, bil
           return assetUnavailableResponse(headers, head);
         }
         const [type, byteLength] = routes['/404.html'];
+        headers.set('Content-Security-Policy', fallbackCsp);
         headers.set('Content-Type', type);
         headers.set('Cache-Control', 'no-store');
         headers.set('Content-Length', String(byteLength));

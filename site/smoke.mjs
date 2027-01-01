@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -56,6 +57,7 @@ for (const route of ['/how-it-works/', '/try/', '/docs/', '/status/']) {
   assert.match(cspHashes.routeStyleHashes?.[route] ?? '', /^'sha256-[A-Za-z0-9+/=]+'$/, `Expected valid CSP routeStyleHash for ${route}.`);
 }
 assert.match(cspHashes.scriptHash ?? '', /^'sha256-[A-Za-z0-9+/=]+'$/, 'Expected valid CSP scriptHash.');
+assert.match(cspHashes.workbenchStyleHash ?? '', /^'sha256-[A-Za-z0-9+/=]+'$/, 'Expected valid CSP workbenchStyleHash.');
 
 const origin = 'https://ordinality.dev';
 const IMMUTABLE_CC = 'public, max-age=31536000, immutable';
@@ -590,6 +592,13 @@ const fingerprintedRefs = new Set([
   ...[...workbenchCoreJs.matchAll(/\/workbench\/chunks\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:js|css)/g)].map(m => m[0]),
 ]);
 assert.ok(fingerprintedRefs.size >= 12, `Expected fingerprinted static URLs in HTML and chunk loader, found ${fingerprintedRefs.size}`);
+const workbenchInlineStyleMatch = workbenchHtml.match(/<style>([\s\S]+?)<\/style>/);
+assert.ok(workbenchInlineStyleMatch, 'GET /workbench/: missing inline <style> block');
+assert.equal(
+  `'sha256-${createHash('sha256').update(workbenchInlineStyleMatch[1]).digest('base64')}'`,
+  cspHashes.workbenchStyleHash,
+  'GET /workbench/: inline <style> SHA-256 hash must match CSP workbenchStyleHash'
+);
 assert.ok(
   !/(?:href|src)="\.\/[^"]+\.(?:css|js)"/.test(workbenchHtml),
   'Found unhashed CSS/JS asset reference in /workbench/ HTML'
