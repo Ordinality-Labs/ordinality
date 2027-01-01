@@ -135,6 +135,7 @@ export function createHandler(manifest, cspHashes = {}, assetRedirects = {}, bil
       if (!found) headers.set('X-Robots-Tag', 'noindex');
       if (!found) {
         const [type, byteLength] = routes['/404.html'];
+        headers.set('Content-Security-Policy', fallbackCsp);
         headers.set('Content-Type', type);
         headers.set('Cache-Control', 'no-store');
         headers.set('Content-Length', String(byteLength));
