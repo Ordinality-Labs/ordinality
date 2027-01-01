@@ -20,6 +20,7 @@ import {
   workbenchLazyChunks,
   workbenchLazyCssChunks
 } from './build_workbench.mjs';
+import { normalizeBillingOrigin } from './handler.mjs';
 import { minifyCss, minifyHtml, minifyJs } from './minify.mjs';
 
 const file = name => new URL(name, import.meta.url);
@@ -31,10 +32,10 @@ const defaultDocs = 'https://github.com/Ordinality-Labs/ordinality/blob/main/doc
 const docs = (process.env.DOCS_BASE_URL || defaultDocs).replace(/\/+$/, '');
 const docsIsRepoBlob = docs.includes('/blob/');
 const defaultBillingOrigin = 'https://billing.ordinality.dev';
-const billingOrigin = (
-  process.env.ORD_BILLING_ORIGIN?.trim() ||
-  (process.env.ORD_BILLING_ENABLED === '1' ? defaultBillingOrigin : '')
-).replace(/\/+$/, '');
+const rawBillingOrigin = process.env.ORD_BILLING_ORIGIN;
+const billingOrigin = normalizeBillingOrigin(
+  rawBillingOrigin?.trim() ? rawBillingOrigin : (process.env.ORD_BILLING_ENABLED === '1' ? defaultBillingOrigin : '')
+);
 const billingMode = billingOrigin ? 'live' : 'preview';
 const walkthrough = '/workbench/';
 const navItems = [

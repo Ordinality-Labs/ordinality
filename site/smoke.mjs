@@ -12,6 +12,7 @@ import {
   createSecurityHeaderAssertions,
   isBillingPath,
   isWorkbenchPath,
+  runHandlerHardeningSmoke,
   runNotFoundAndExcludedSmoke,
   runOriginRedirectSmoke
 } from './smoke_redirects.mjs';
@@ -741,6 +742,7 @@ await runNotFoundAndExcludedSmoke({
   assertSecurityHeaders,
   extractJsonLdBlocks
 });
+await runHandlerHardeningSmoke({ worker, origin, cspHashes, assertSecurityHeaders });
 
 const {
   httpRedirectCount,

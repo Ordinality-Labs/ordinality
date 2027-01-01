@@ -54,8 +54,53 @@ function matchesIfNoneMatch(headerValue, etag) {
   return false;
 }
 
+export function normalizeBillingOrigin(value = '') {
+  if (value == null) return '';
+  if (typeof value !== 'string') {
+    throw new Error('Invalid billingOrigin: expected a string');
+  }
+  if (!value.trim()) return '';
+  if (/\s/.test(value)) {
+    throw new Error(`Invalid billingOrigin ${JSON.stringify(value)}: must not contain whitespace`);
+  }
+  const candidate = value.endsWith('/') ? value.slice(0, -1) : value;
+  let parsed;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    throw new Error(`Invalid billingOrigin ${JSON.stringify(value)}: must be a valid HTTPS origin`);
+  }
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.username ||
+    parsed.password ||
+    parsed.pathname !== '/' ||
+    parsed.search ||
+    parsed.hash ||
+    parsed.origin !== candidate
+  ) {
+    throw new Error(
+      `Invalid billingOrigin ${JSON.stringify(value)}: must be a strict HTTPS origin without credentials, path, query, or fragment`
+    );
+  }
+  return parsed.origin;
+}
+
+function hasAssetsBinding(env) {
+  return Boolean(env && env.ASSETS && typeof env.ASSETS.fetch === 'function');
+}
+
+function assetUnavailableResponse(headers, head) {
+  headers.delete('ETag');
+  headers.delete('Content-Length');
+  headers.set('Cache-Control', 'no-store');
+  headers.set('X-Robots-Tag', 'noindex');
+  headers.set('Content-Type', 'text/plain; charset=utf-8');
+  return new Response(head ? null : 'Service Unavailable', { status: 503, headers });
+}
+
 async function fetchStaticAsset(env, requestUrl, assetPath) {
-  if (!env || !env.ASSETS || typeof env.ASSETS.fetch !== 'function') {
+  if (!hasAssetsBinding(env)) {
     throw new Error('Missing env.ASSETS binding for Cloudflare Workers Static Assets');
   }
   const assetRes = await env.ASSETS.fetch(new Request(new URL(assetPath, requestUrl), { method: 'GET' }));
@@ -68,8 +113,7 @@ async function fetchStaticAsset(env, requestUrl, assetPath) {
 export function createHandler(manifest, cspHashes = {}, assetRedirects = {}, billingOrigin = '') {
   const routes = manifest ?? {};
   const fallbackCsp = buildDefaultCsp(cspHashes);
-  const normalizedBillingOrigin =
-    typeof billingOrigin === 'string' ? billingOrigin.trim().replace(/\/+$/, '') : '';
+  const normalizedBillingOrigin = normalizeBillingOrigin(billingOrigin);
   const billingConnectSrc = normalizedBillingOrigin ? `'self' ${normalizedBillingOrigin}` : "'self'";
   const billingCsp = buildDefaultCsp(
     cspHashes,
@@ -134,12 +178,19 @@ export function createHandler(manifest, cspHashes = {}, assetRedirects = {}, bil
       const found = pathname !== '/404.html' && hasRoute(pathname);
       if (!found) headers.set('X-Robots-Tag', 'noindex');
       if (!found) {
+        if (!hasAssetsBinding(env) || !routes['/404.html']) {
+          return assetUnavailableResponse(headers, head);
+        }
         const [type, byteLength] = routes['/404.html'];
         headers.set('Content-Type', type);
         headers.set('Cache-Control', 'no-store');
         headers.set('Content-Length', String(byteLength));
-        const body = head ? null : await fetchStaticAsset(env, request.url, '/404.html');
-        return new Response(body, { status: 404, headers });
+        try {
+          const body = head ? null : await fetchStaticAsset(env, request.url, '/404.html');
+          return new Response(body, { status: 404, headers });
+        } catch {
+          return assetUnavailableResponse(headers, head);
+        }
       }
       const [type, byteLength, hash, immutable] = routes[pathname];
       const etag = `"${hash}"`;
@@ -149,11 +200,18 @@ export function createHandler(manifest, cspHashes = {}, assetRedirects = {}, bil
       if (matchesIfNoneMatch(request.headers.get('If-None-Match'), etag)) {
         return new Response(null, { status: 304, headers });
       }
+      if (!hasAssetsBinding(env)) {
+        return assetUnavailableResponse(headers, head);
+      }
       headers.set('Content-Type', type);
       headers.set('Content-Length', String(byteLength));
       const assetPath = pathname.endsWith('/') ? `${pathname}index.html` : pathname;
-      const body = head ? null : await fetchStaticAsset(env, request.url, assetPath);
-      return new Response(body, { status: 200, headers });
+      try {
+        const body = head ? null : await fetchStaticAsset(env, request.url, assetPath);
+        return new Response(body, { status: 200, headers });
+      } catch {
+        return assetUnavailableResponse(headers, head);
+      }
     }
   };
 }
