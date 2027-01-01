@@ -390,6 +390,10 @@ impl ForgeAdapter for GitHubAdapter {
         if let Some(line) = request.line {
             validate_line_number(line)?;
         }
+        for comment in &request.comments {
+            validate_review_path(&comment.path)?;
+            validate_line_number(comment.line)?;
+        }
         if let Some(id) = request.reply_to.as_deref() {
             validate_thread_id(id)?;
         }
