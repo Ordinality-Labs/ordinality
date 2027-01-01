@@ -35,9 +35,15 @@ from live_parity_test_support import (
 )
 
 LIVE_PARITY_SCRIPT = SITE_DIR / "live_parity.mjs"
-DEPLOY_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "site-deploy.yml"
-SITE_AUDIT_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "site-audit.yml"
-CHECK_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "check.yml"
+WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
+DEPLOY_WORKFLOW = WORKFLOWS_DIR / "site-deploy.yml"
+SITE_AUDIT_WORKFLOW = WORKFLOWS_DIR / "site-audit.yml"
+CHECK_WORKFLOW = WORKFLOWS_DIR / "check.yml"
+STOREFRONT_DRIFT_WORKFLOW = WORKFLOWS_DIR / "storefront-drift.yml"
+STOREFRONT_SYNC_WORKFLOW = WORKFLOWS_DIR / "storefront-sync.yml"
+SITE_BUILD_INVOCATION_RE = re.compile(
+    r"(?:node\s+site/build\.mjs|python3\s+(?:site/site_audit\.py|scripts/automation/(?:site_audit|storefront_audit)\.py))"
+)
 
 
 def _extract_job_block(workflow_text: str, job_name: str) -> str:
@@ -432,13 +438,16 @@ class LiveParityTests(unittest.TestCase):
         # Ensure scheduled-parity also runs live-site drift auditing.
         sched_block = _extract_job_block(text, "scheduled-parity")
         self.assertIn("python3 site/site_audit.py --check-live", sched_block)
-        # Ensure all five site build/audit/parity workflow jobs use blobless full-history checkouts.
+        # Ensure all site build/audit/parity/storefront workflow jobs use blobless full-history checkouts.
         workflow_jobs = (
             (DEPLOY_WORKFLOW, "validate"),
             (DEPLOY_WORKFLOW, "deploy"),
             (DEPLOY_WORKFLOW, "scheduled-parity"),
             (SITE_AUDIT_WORKFLOW, "site-audit"),
             (CHECK_WORKFLOW, "linux_site"),
+            (STOREFRONT_DRIFT_WORKFLOW, "storefront-drift"),
+            (STOREFRONT_SYNC_WORKFLOW, "plan"),
+            (STOREFRONT_SYNC_WORKFLOW, "apply"),
         )
         for workflow_path, job_name in workflow_jobs:
             self.assertTrue(workflow_path.is_file(), f"missing {workflow_path}")
@@ -454,10 +463,38 @@ class LiveParityTests(unittest.TestCase):
                 checkout_with,
                 f"{workflow_path.name}:{job_name} checkout must set filter: blob:none",
             )
-        # Keep deploy-alert shallow because it does not build the site.
-        alert_checkout = _extract_checkout_with_block(_extract_job_block(text, "deploy-alert"))
-        self.assertIn("fetch-depth: 1", alert_checkout)
-        self.assertNotIn("fetch-depth: 0", alert_checkout)
+        # Keep alert-only jobs shallow because they do not build the site.
+        for workflow_path, job_name in (
+            (DEPLOY_WORKFLOW, "deploy-alert"),
+            (STOREFRONT_DRIFT_WORKFLOW, "drift-alert"),
+        ):
+            alert_checkout = _extract_checkout_with_block(
+                _extract_job_block(workflow_path.read_text(encoding="utf-8"), job_name)
+            )
+            self.assertIn("fetch-depth: 1", alert_checkout)
+            self.assertNotIn("fetch-depth: 0", alert_checkout)
+        # Ensure no workflow job invoking site/build.mjs (directly or via site/storefront audits) uses a shallow checkout.
+        for workflow_path in sorted(WORKFLOWS_DIR.glob("*.yml")):
+            wf_text = workflow_path.read_text(encoding="utf-8")
+            jobs_split = re.split(r"^jobs:\n", wf_text, maxsplit=1, flags=re.MULTILINE)
+            if len(jobs_split) < 2:
+                continue
+            for job_match in re.finditer(
+                r"^  ([A-Za-z0-9_-]+):\n(.*?)(?=\n  [A-Za-z0-9_-]+:\n|\Z)",
+                jobs_split[1],
+                flags=re.MULTILINE | re.DOTALL,
+            ):
+                job_name, job_block = job_match.group(1), job_match.group(2)
+                if not SITE_BUILD_INVOCATION_RE.search(job_block):
+                    continue
+                if "ORD_ALLOW_SHALLOW_LASTMOD" in job_block or "SOURCE_DATE_EPOCH" in job_block:
+                    continue
+                checkout_with = _extract_checkout_with_block(job_block)
+                self.assertIn(
+                    "fetch-depth: 0",
+                    checkout_with,
+                    f"{workflow_path.name}:{job_name} invokes site build/audit and must not use a shallow checkout",
+                )
         # Ensure no raw 32-hex Cloudflare account or zone IDs appear in the workflow.
         self.assertIsNone(
             re.search(r"(?:account_id|zone_id)\s*[:=]\s*['\"]?[0-9a-f]{32}", text, re.IGNORECASE)
