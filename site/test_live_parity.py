@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 import deploy_alert_issue
-from live_parity_test_helpers import (
+from live_parity_test_support import (
     BUILD_SCRIPT,
     HANDLER_SCRIPT,
     IMMUTABLE_CC,
