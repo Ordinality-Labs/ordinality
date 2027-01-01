@@ -31,6 +31,7 @@
 - [Git Bridge Formats](m3/format.md)
 - [Signing Artifact and Key Formats](onramp/format.md)
 - [Bundle Wire Format](format-spec/bundle.md)
+- [Resolution Cache Bundle Wire Format](format-spec/resolution-cache-bundle.md)
 
 # Interactive Prototypes
 
