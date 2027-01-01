@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use super::{
     adapter_for, CreateChangeRequest, EditChangeRequest, ForgeKind, ForgeTarget,
-    ListChangeRequestFilters, MergeMethod, MergeRequestOptions, ResolveThreadRequest, ReviewAction,
-    ReviewRequest, ThreadReplyRequest,
+    ListChangeRequestFilters, MergeMethod, MergeOutcome, MergeRequestOptions, ResolveThreadRequest,
+    ReviewAction, ReviewRequest, ThreadReplyRequest,
 };
 
 #[derive(Debug, Clone)]
@@ -606,5 +606,145 @@ fn azure_devops_native_http_full_lifecycle_without_temp_files() {
     assert_eq!(
         before_temp, after_temp,
         "Azure DevOps must not create temp files"
+    );
+}
+
+#[test]
+fn native_http_merge_classifies_merged_queued_and_auto_merge_outcomes() {
+    let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/repos/acme/widgets/pulls/42") => (
+            200,
+            "application/json",
+            r#"{"node_id":"PR_kwDO42"}"#.to_owned(),
+        ),
+        ("POST", "/graphql") => (
+            200,
+            "application/json",
+            r#"{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":"MQE_1"}}}}"#.to_owned(),
+        ),
+        ("PUT", "/repos/acme/widgets/pulls/42/merge") => {
+            (200, "application/json", r#"{"merged":true}"#.to_owned())
+        }
+        ("PUT", "/repos/acme/widgets/pulls/43/merge") => {
+            (200, "application/json", r#"{"merged":false}"#.to_owned())
+        }
+        ("PUT", "/projects/org%2Fwidgets/merge_requests/10/merge") => {
+            (200, "application/json", r#"{"state":"merged"}"#.to_owned())
+        }
+        ("PUT", "/projects/org%2Fwidgets/merge_requests/11/merge") => {
+            (200, "application/json", r#"{"state":"opened"}"#.to_owned())
+        }
+        other => panic!("unexpected merge outcome request: {other:?}"),
+    });
+
+    let mut env = crate::env::EnvGuard::new();
+    clear_all_forge_tokens(&mut env);
+    env.set("GITHUB_TOKEN", "ghp-test-token");
+    env.set("GITLAB_TOKEN", "glpat-test-token");
+    env.set("ORD_FORGE_API_BASE", &server.base_url);
+
+    let approval = test_approval();
+    let gh_target = ForgeTarget {
+        kind: ForgeKind::GitHub,
+        host: None,
+        repo: "acme/widgets".to_owned(),
+    };
+    let gh = adapter_for(ForgeKind::GitHub);
+    assert_eq!(
+        gh.merge(
+            &gh_target,
+            &MergeRequestOptions {
+                number: 42,
+                method: MergeMethod::Squash,
+                delete_branch: false,
+                auto: false,
+                queue: true,
+            },
+            &approval,
+        )
+        .unwrap(),
+        MergeOutcome::Queued
+    );
+    assert_eq!(
+        gh.merge(
+            &gh_target,
+            &MergeRequestOptions {
+                number: 42,
+                method: MergeMethod::Squash,
+                delete_branch: false,
+                auto: false,
+                queue: false,
+            },
+            &approval,
+        )
+        .unwrap(),
+        MergeOutcome::Merged
+    );
+    assert_eq!(
+        gh.merge(
+            &gh_target,
+            &MergeRequestOptions {
+                number: 43,
+                method: MergeMethod::Squash,
+                delete_branch: false,
+                auto: true,
+                queue: false,
+            },
+            &approval,
+        )
+        .unwrap(),
+        MergeOutcome::AutoMergeScheduled
+    );
+
+    let gl_target = ForgeTarget {
+        kind: ForgeKind::GitLab,
+        host: None,
+        repo: "org/widgets".to_owned(),
+    };
+    let gl = adapter_for(ForgeKind::GitLab);
+    assert_eq!(
+        gl.merge(
+            &gl_target,
+            &MergeRequestOptions {
+                number: 10,
+                method: MergeMethod::Squash,
+                delete_branch: false,
+                auto: false,
+                queue: false,
+            },
+            &approval,
+        )
+        .unwrap(),
+        MergeOutcome::Merged
+    );
+    assert_eq!(
+        gl.merge(
+            &gl_target,
+            &MergeRequestOptions {
+                number: 11,
+                method: MergeMethod::Squash,
+                delete_branch: false,
+                auto: false,
+                queue: true,
+            },
+            &approval,
+        )
+        .unwrap(),
+        MergeOutcome::Queued
+    );
+    assert_eq!(
+        gl.merge(
+            &gl_target,
+            &MergeRequestOptions {
+                number: 11,
+                method: MergeMethod::Squash,
+                delete_branch: false,
+                auto: true,
+                queue: false,
+            },
+            &approval,
+        )
+        .unwrap(),
+        MergeOutcome::AutoMergeScheduled
     );
 }
