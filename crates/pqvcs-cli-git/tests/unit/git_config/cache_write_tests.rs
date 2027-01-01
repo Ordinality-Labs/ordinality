@@ -129,10 +129,10 @@ fn config_cache_rejects_empty_zero_filled_legacy_and_tail_truncated_inputs() {
         key: None,
     });
     let rendered = render_cache(&cache);
-    assert!(rendered.starts_with("format = 10\n") && rendered.ends_with("end = 1\n"));
+    assert!(rendered.starts_with("format = 11\n") && rendered.ends_with("end = 1\n"));
     assert!(parse_cache(rendered.as_bytes()).is_some());
 
-    // Round-trip every Normalization variant through format 10.
+    // Round-trip every Normalization variant through format 11.
     for norm in [
         pqvcs_cli_core::wc::portable::Normalization::None,
         pqvcs_cli_core::wc::portable::Normalization::Canonical,
@@ -140,29 +140,26 @@ fn config_cache_rejects_empty_zero_filled_legacy_and_tail_truncated_inputs() {
     ] {
         cache.config.normalization = norm;
         let text = render_cache(&cache);
-        let parsed = parse_cache(text.as_bytes()).expect("format 10 round-trip");
+        let parsed = parse_cache(text.as_bytes()).expect("format 11 round-trip");
         assert_eq!(parsed.config.normalization, norm);
     }
     cache.config.normalization = pqvcs_cli_core::wc::portable::Normalization::None;
 
-    // Empty, zero-filled, and legacy format-4..format-9 inputs are rejected.
+    // Empty, zero-filled, and legacy format-4..format-10 inputs are rejected.
     assert!(parse_cache(b"").is_none());
     assert!(parse_cache(&vec![0u8; rendered.len()]).is_none());
     assert!(parse_cache(b"\0\0\0\n").is_none());
     let legacy_v4 = rendered
-        .replacen("format = 10\n", "format = 4\n", 1)
+        .replacen("format = 11\n", "format = 4\n", 1)
         .replacen("end = 1\n", "", 1);
     assert!(parse_cache(legacy_v4.as_bytes()).is_none());
-    let legacy_v5 = rendered.replacen("format = 10\n", "format = 5\n", 1);
-    assert!(parse_cache(legacy_v5.as_bytes()).is_none());
-    let legacy_v6 = rendered.replacen("format = 10\n", "format = 6\n", 1);
-    assert!(parse_cache(legacy_v6.as_bytes()).is_none());
-    let legacy_v7 = rendered.replacen("format = 10\n", "format = 7\n", 1);
-    assert!(parse_cache(legacy_v7.as_bytes()).is_none());
-    let legacy_v8 = rendered.replacen("format = 10\n", "format = 8\n", 1);
-    assert!(parse_cache(legacy_v8.as_bytes()).is_none());
-    let legacy_v9 = rendered.replacen("format = 10\n", "format = 9\n", 1);
-    assert!(parse_cache(legacy_v9.as_bytes()).is_none());
+    for legacy in ["5", "6", "7", "8", "9", "10"] {
+        let legacy_text = rendered.replacen("format = 11\n", &format!("format = {legacy}\n"), 1);
+        assert!(
+            parse_cache(legacy_text.as_bytes()).is_none(),
+            "legacy format {legacy} must be rejected"
+        );
+    }
 
     // Tail truncation right after msystem, file, or candidate is rejected.
     for marker in ["msystem = none\n", "file = ", "candidate = "] {
