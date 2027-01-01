@@ -331,6 +331,7 @@ class HelperDispatcher:
             "ord_tui": bool(visual_tool_lanes["ord_tui"]),
             "ord_mcp": bool(visual_tool_lanes["ord_mcp"]),
             "vscode_extension": bool(visual_tool_lanes["vscode_extension"]),
+            "neovim_plugin": bool(visual_tool_lanes["neovim_plugin"]),
             "appliance_container": bool(appliance_container),
             "windows_pr_core": bool(cross_os_pr_lanes["windows_pr_core"]),
             "macos_pr_core": bool(cross_os_pr_lanes["macos_pr_core"]),
@@ -495,7 +496,7 @@ def format_worker_plan_stdout(
     for mapping, keys in (
         (lanes, ("fault", "no_default", "e5", "doctest")),
         (action_lanes, ("sign_action", "verify_proof_action", "verify_provenance_action")),
-        (visual_tool_lanes, ("ord_tui", "ord_mcp", "vscode_extension")),
+        (visual_tool_lanes, ("ord_tui", "ord_mcp", "vscode_extension", "neovim_plugin")),
         (cross_os_pr_lanes, ("windows_pr_core", "macos_pr_core", "macos_clippy", "cli_smoke")),
     ):
         for key in keys:
