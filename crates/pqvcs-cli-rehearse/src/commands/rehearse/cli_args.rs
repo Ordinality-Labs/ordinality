@@ -123,7 +123,7 @@ impl clap::Args for InventoryArgs {
                 .help("Add a revision or Git commit to the listing. May be repeated"),
         );
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::string("github").long("github").value_name("OWNER/REPO").help("Also list open pull requests of OWNER/REPO through `gh`. This is an opt-in read-only network call; it fetches nothing"));
-        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("forge").long("forge").help("Also list open pull/merge requests from the auto-detected Git remote forge (`gh`, `glab`, `tea`, or `az` for GitHub, GitLab, Gitea, Forgejo, or Azure DevOps; read-only, fetches nothing)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("forge").long("forge").help("Also list open pull/merge requests from the auto-detected Git remote forge (`gh`, `glab`, `tea`, or `az`, or native HTTPS for GitHub, GitLab, Gitea, Forgejo, Azure DevOps, Bitbucket Cloud, or Bitbucket Data Center; read-only, fetches nothing)"));
         cmd = cmd.arg(
             pqvcs_cli_runtime::cli_args::string("remote")
                 .long("remote")
