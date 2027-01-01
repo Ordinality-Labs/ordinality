@@ -240,6 +240,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_batch_upload_artifacts",
         "test_cancel_closed_pr_runs",
         "test_check_archive_bin_allowlist",
+        "test_check_workflow_runner_guard",
         "test_ci_scope_action_cold",
         "test_ci_scope_automation_runner",
         "test_ci_scope_linux_pr",
