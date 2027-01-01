@@ -29,6 +29,18 @@ except ModuleNotFoundError:
     )
 
 
+ORD_TUI_CLI_CONTRACT_TESTS = (
+    "--test git_and_workflow_parity "
+    "--test hunks_theme_config "
+    "--test integration "
+    "--test lazy_and_terminal "
+    "--test modal_guards "
+    "--test mutations "
+    "--test workspaces_supervision "
+    "--test write_modals"
+)
+
+
 def setup_visual_tools_packages(
     repo: Path,
     *,
@@ -421,8 +433,9 @@ class PrePushVisualToolsHooksMixin:
         check_log = self.tmp_root / "visual_matrix_pre_push_check.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log, HOOK_TEST_NPM_LOG=npm_log, HOOK_TEST_CHECK_LOG=check_log)
 
-        # 1. pqvcs-cli edit triggers BOTH ord_tui and vscode_extension, sharing one `ord` build,
-        # and skips VSIX packaging/verification when editors/vscode/* did not change.
+        # 1. pqvcs-cli edit triggers BOTH ord_tui and vscode_extension, defers the shared `ord`
+        # build until after the worker, runs only the 8 ord-spawning ord-tui integration targets
+        # (skipping fmt/clippy), and skips VSIX packaging/verification when editors/vscode/* did not change.
         write_text(self.repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() { let _ = 9; }\n")
         git(self.repo, "add", "crates/pqvcs-cli/src/main.rs")
         git(self.repo, "commit", "-m", "cli edit triggering visual tools")
@@ -431,15 +444,54 @@ class PrePushVisualToolsHooksMixin:
         res_cli = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {cli_sha} refs/heads/main {base_sha}\n", "origin")
         self.assertEqual(res_cli.returncode, 0, res_cli.stdout + res_cli.stderr)
         cargo_lines = cargo_log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(cargo_lines.count("build --locked -p pqvcs-cli --bin ord"), 1, cargo_lines)
-        self.assertIn("nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml", cargo_lines)
+        self.assertEqual(
+            cargo_lines,
+            [
+                "build --locked -p pqvcs-cli --bin ord",
+                f"nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml {ORD_TUI_CLI_CONTRACT_TESTS}",
+            ],
+        )
+        worker_banner = "pwsh scripts/check.ps1 -Worker" if os.name == "nt" else "scripts/check.sh --worker"
+        self.assertLess(res_cli.stdout.index(worker_banner), res_cli.stdout.index("==> [pre-push] build ord CLI binary"))
         npm_lines = npm_log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(npm_lines), 1, npm_lines)
         self.assertTrue(npm_lines[0].replace("\\", "/").endswith("/editors/vscode|test"), npm_lines)
         self.assertEqual(list((self.repo / "editors" / "vscode").glob("*.vsix")), [])
         self.assertIn("--package pqvcs-cli", check_log.read_text(encoding="utf-8"))
 
-        # 2. Docs-only push with ORD_FULL_PREPUSH=1 runs both ord-tui and full editors/vscode (including VSIX).
+        # 1b. Without cargo-nextest on PATH, CLI-only push falls back to cargo test with the same 8 targets.
+        no_nextest_bin = make_standalone_minimal_path(self.tmp_root, "pre_push_cli_only_no_nextest", include_cargo=True)
+        write_visual_tools_npm_stub(no_nextest_bin)
+        write_executable(no_nextest_bin / "pwsh", '#!/bin/sh\nprintf \'pwsh:%s\\n\' "$*" >> "$HOOK_TEST_CHECK_LOG"\nexit 0\n')
+        cargo_log_fallback = self.tmp_root / "visual_matrix_cli_fallback_cargo.log"
+        check_log_fallback = self.tmp_root / "visual_matrix_cli_fallback_check.log"
+        npm_log_fallback = self.tmp_root / "visual_matrix_cli_fallback_npm.log"
+        env_fallback = dict(
+            os.environ,
+            PATH=str(no_nextest_bin),
+            HOOK_TEST_CARGO_LOG=shell_path(cargo_log_fallback),
+            HOOK_TEST_NPM_LOG=shell_path(npm_log_fallback),
+            HOOK_TEST_CHECK_LOG=shell_path(check_log_fallback),
+        )
+        env_fallback.pop("OS", None)
+        if os.name == "nt":
+            env_fallback["PATH"] += os.pathsep + str(Path(shutil.which("git")).parent)
+        res_cli_fallback = self.run_hook(
+            ".githooks/pre-push",
+            env_fallback,
+            f"refs/heads/main {cli_sha} refs/heads/main {base_sha}\n",
+            "origin",
+        )
+        self.assertEqual(res_cli_fallback.returncode, 0, res_cli_fallback.stdout + res_cli_fallback.stderr)
+        self.assertEqual(
+            cargo_log_fallback.read_text(encoding="utf-8").splitlines(),
+            [
+                "build --locked -p pqvcs-cli --bin ord",
+                f"test --locked --manifest-path sidecars/ord-tui/Cargo.toml {ORD_TUI_CLI_CONTRACT_TESTS}",
+            ],
+        )
+
+        # 2. Docs-only push with ORD_FULL_PREPUSH=1 runs full ord-tui and full editors/vscode (including VSIX).
         cargo_log.unlink()
         npm_log.unlink()
         check_log.unlink()
@@ -456,21 +508,63 @@ class PrePushVisualToolsHooksMixin:
         )
         self.assertEqual(res_full.returncode, 0, res_full.stdout + res_full.stderr)
         cargo_lines = cargo_log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(cargo_lines.count("build --locked -p pqvcs-cli --bin ord"), 1, cargo_lines)
-        self.assertIn("nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml", cargo_lines)
+        self.assertEqual(
+            cargo_lines,
+            [
+                "build --locked -p pqvcs-cli --bin ord",
+                "fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check",
+                "clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings",
+                "nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml",
+            ],
+        )
         self.assertEqual(len(npm_log.read_text(encoding="utf-8").splitlines()), 2)
         self.assertFalse(check_log.exists())
 
-        # 3. Fail-open (empty stdin) runs both ord-tui and full editors/vscode (including VSIX) with a single ord build.
+        # 3. Fail-open (empty stdin) runs full ord-tui and full editors/vscode (including VSIX) with a single ord build.
         cargo_log.unlink()
         npm_log.unlink()
         res_fail_open = self.run_hook(".githooks/pre-push", env, "", "origin")
         self.assertEqual(res_fail_open.returncode, 0, res_fail_open.stdout + res_fail_open.stderr)
         cargo_lines = cargo_log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(cargo_lines.count("build --locked -p pqvcs-cli --bin ord"), 1, cargo_lines)
-        self.assertIn("nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml", cargo_lines)
+        self.assertEqual(
+            cargo_lines,
+            [
+                "build --locked -p pqvcs-cli --bin ord",
+                "fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check",
+                "clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings",
+                "nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml",
+            ],
+        )
         self.assertEqual(len(npm_log.read_text(encoding="utf-8").splitlines()), 2)
         self.assertTrue(check_log.exists())
+
+        # 4. Mixed pqvcs-cli + sidecars/ord-tui push runs full ord-tui checks after the worker and ord build.
+        cargo_log.unlink()
+        npm_log.unlink()
+        check_log.unlink()
+        write_text(self.repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() { let _ = 10; }\n")
+        write_text(self.repo / "sidecars" / "ord-tui" / "src" / "main.rs", "fn main() { let _ = 10; }\n")
+        git(self.repo, "add", "crates/pqvcs-cli/src/main.rs", "sidecars/ord-tui/src/main.rs")
+        git(self.repo, "commit", "-m", "mixed cli and ord-tui edit")
+        mixed_sha = git(self.repo, "rev-parse", "HEAD")
+
+        res_mixed = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/main {mixed_sha} refs/heads/main {docs_sha}\n",
+            "origin",
+        )
+        self.assertEqual(res_mixed.returncode, 0, res_mixed.stdout + res_mixed.stderr)
+        self.assertEqual(
+            cargo_log.read_text(encoding="utf-8").splitlines(),
+            [
+                "build --locked -p pqvcs-cli --bin ord",
+                "fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check",
+                "clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings",
+                "nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml",
+            ],
+        )
+        self.assertLess(res_mixed.stdout.index(worker_banner), res_mixed.stdout.index("==> [pre-push] build ord CLI binary"))
 
     def test_pre_push_cli_only_skips_vscode_when_node_deps_missing_but_strict_modes_fail_closed(self):
         self.init_hook_repo()
