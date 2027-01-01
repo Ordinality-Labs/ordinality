@@ -44,14 +44,12 @@ if (( ${#worker_tests[@]} )); then
     worker_tmp_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
     worker_tmp="$(mktemp -d "${worker_tmp_base%/}/ord-worker-static-XXXXXX")"
     worker_bg_pid=""
-    worker_metadata_pid=""
     cleanup_worker_static() {
         local pid
-        for pid in "${worker_bg_pid:-}" "${worker_metadata_pid:-}"; do
+        for pid in "${worker_bg_pid:-}"; do
             [[ -n "$pid" ]] && kill_pid_tree "$pid"
         done
         worker_bg_pid=""
-        worker_metadata_pid=""
         if [[ -n "${worker_tmp:-}" ]]; then
             rm -rf "$worker_tmp"
             worker_tmp=""
@@ -77,16 +75,13 @@ if (( ${#worker_tests[@]} )); then
         target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
         worker_firewall_bin="${target_dir%/}/debug/pqvcs-build-firewall"
         worker_metadata_json="$worker_tmp/cargo-metadata.json"
-        run_bg_step --direct "$worker_tmp/metadata" generate_static_cargo_metadata "$worker_metadata_json" &
-        worker_metadata_pid=$!
-        step "cargo build (pqvcs-build-firewall)" cargo build --locked -q -p pqvcs-build-firewall
-        wait "$worker_metadata_pid" || true
-        worker_metadata_pid=""
+        run_bg_step --direct "$worker_tmp/metadata" generate_static_cargo_metadata "$worker_metadata_json"
         worker_metadata_rc=0
         flush_bg_step "cargo metadata (shared static graph)" "$worker_tmp/metadata" || worker_metadata_rc=$?
         if [[ "$worker_metadata_rc" -ne 0 ]]; then
             exit "$worker_metadata_rc"
         fi
+        step "cargo build (pqvcs-build-firewall)" cargo build --locked -q -p pqvcs-build-firewall
     else
         printf '\033[36m==> locked dependency qualification and build firewall (skipped; no dependency or manifest changes)\033[0m\n'
     fi

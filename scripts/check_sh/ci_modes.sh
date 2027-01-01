@@ -46,10 +46,10 @@ fi
 if [[ -n "$ci_static" ]]; then
     static_tmp_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
     static_tmp="$(mktemp -d "${static_tmp_base%/}/ord-ci-static-XXXXXX")"
-    pid_metadata=""; pid_a=""; pid_b=""; pid_onramp_default=""; pid_onramp_strict=""
+    pid_a=""; pid_b=""; pid_onramp_default=""; pid_onramp_strict=""
     cleanup_ci_static() {
         local pid
-        for pid in "${pid_metadata:-}" "${pid_a:-}" "${pid_b:-}" "${pid_onramp_default:-}" "${pid_onramp_strict:-}"; do
+        for pid in "${pid_a:-}" "${pid_b:-}" "${pid_onramp_default:-}" "${pid_onramp_strict:-}"; do
             [[ -n "$pid" ]] && kill_pid_tree "$pid"
         done
         [[ -n "${static_tmp:-}" ]] && rm -rf "$static_tmp"
@@ -64,7 +64,7 @@ if [[ -n "$ci_static" ]]; then
     if [[ "$ci_static_scope_linux_rust" != "false" ]]; then
         target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
         firewall_bin="${target_dir%/}/debug/pqvcs-build-firewall"; boundary_bin="${target_dir%/}/debug/aws_lc_primitive_boundary"
-        run_bg_step "$static_tmp/metadata" generate_static_cargo_metadata "$static_metadata_json" & pid_metadata=$!
+        run_bg_step "$static_tmp/metadata" generate_static_cargo_metadata "$static_metadata_json"
         prebuild_args=(-p pqvcs-build-firewall --bin pqvcs-build-firewall -p pqvcs-primitive-boundary --bin aws_lc_primitive_boundary)
         if onramp_bash="$(resolve_onramp_bash)"; then
             if [[ -z "$sign_bin" ]]; then prebuild_args+=(-p pqvcs-sign --bin pqvcs-sign); sign_bin="${target_dir%/}/debug/pqvcs-sign"; fi
@@ -97,13 +97,22 @@ if [[ -n "$ci_static" ]]; then
     # Worker B: prebuilt firewall binary, Python suites, and experiment-2 selftest.
     # Run independent checks concurrently with a bounded worker pool (longest first
     # to avoid straggler tails) while flushing logs in exact deterministic order below.
+    # During Rust Clippy Pass 1, cap Worker B to 1 slot (configurable via
+    # ORD_WORKER_B_CLIPPY_JOBS) so foreground Clippy gets priority CPU access, then
+    # lift the cap to full bg_job_limit() as soon as Pass 1 completes.
     worker_b_jobs="$(bg_job_limit)"
+    clippy_pass1_done=""
+    if [[ "$ci_static_scope_linux_rust" != "false" ]]; then
+        clippy_pass1_done="$static_tmp/clippy_pass1.done"
+    fi
     (
         export PYTHONDONTWRITEBYTECODE=1
         if [[ "$ci_static_scope_linux_rust" != "false" ]]; then
             export ORD_CARGO_METADATA_PATH="$static_metadata_json"
             export ORD_FMT_PARITY_RECEIPT="$static_fmt_receipt"
             export ORD_FMT_PARITY_RC_PATH="$static_tmp/fmt.rc"
+            BG_POOL_CAP_UNTIL_FILE="$clippy_pass1_done"
+            BG_POOL_CAP_JOBS="${ORD_WORKER_B_CLIPPY_JOBS:-1}"
         fi
         export ORD_WILDCARD_REEXPORTS_RECEIPT="$static_wildcard_receipt"
         export ORD_WILDCARD_REEXPORTS_RC_PATH="$static_tmp/wildcard_reexports.rc"
@@ -154,6 +163,7 @@ if [[ -n "$ci_static" ]]; then
         fi
 
         record_cargo_json_units_rc "cargo clippy" env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked "${ci_static_clippy_pkg_args[@]}" --lib --bins --tests --examples ${feature_args[@]+"${feature_args[@]}"} ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
+        [[ -n "$clippy_pass1_done" ]] && : > "$clippy_pass1_done"
         # Secondary feature passes lint targets affected by each feature config (fault-injection,
         # --no-default-features on mldsa-context-gated crates, pqvcs-sign https-transport, and
         # pqvcs-build-firewall provenance); omitted or invalid scope flags fail closed to enabled.
@@ -184,7 +194,6 @@ if [[ -n "$ci_static" ]]; then
         if [[ "$fg_rc" -eq 0 ]]; then if [[ "$ci_static_scope_firewall_provenance" != "false" ]]; then run_firewall_provenance_tests_rc || fg_rc=$?; else printf '\033[36m==> cargo test (pqvcs-build-firewall provenance) (skipped; outside firewall_provenance closure)\033[0m\n'; fi; fi
     fi
 
-    if [[ -n "$pid_metadata" ]]; then wait "$pid_metadata" || true; pid_metadata=""; fi
     if [[ -n "$pid_a" ]]; then wait "$pid_a" || true; pid_a=""; fi
     wait "$pid_b" || true; pid_b=""
     if [[ "$onramp_launched" -eq 1 ]]; then wait "$pid_onramp_default" || true; wait "$pid_onramp_strict" || true; pid_onramp_default=""; pid_onramp_strict=""; fi

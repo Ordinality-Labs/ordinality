@@ -298,6 +298,16 @@
         "icon": "$(target)"
       },
       {
+        "command": "ordinality.evologToggleDiffMode",
+        "title": "Ordinality: Toggle Evolution Log Diff Mode (Predecessor / Parent)",
+        "icon": "$(git-compare)"
+      },
+      {
+        "command": "ordinality.evologDiffPredecessor",
+        "title": "Ordinality: Diff Against Predecessor",
+        "icon": "$(diff)"
+      },
+      {
         "command": "ordinality.copyChangeId",
         "title": "Ordinality: Copy Change ID",
         "icon": "$(copy)"
@@ -554,6 +564,10 @@
         {
           "command": "ordinality.copyRevisionId",
           "when": "false"
+        },
+        {
+          "command": "ordinality.evologDiffPredecessor",
+          "when": "false"
         }
       ],
       "scm/title": [
@@ -672,9 +686,14 @@
           "group": "navigation@1"
         },
         {
-          "command": "ordinality.refresh",
+          "command": "ordinality.evologToggleDiffMode",
           "when": "view == ordinality.evolog",
           "group": "navigation@2"
+        },
+        {
+          "command": "ordinality.refresh",
+          "when": "view == ordinality.evolog",
+          "group": "navigation@3"
         },
         {
           "command": "ordinality.refresh",
@@ -794,19 +813,29 @@
           "group": "3_clipboard@1"
         },
         {
-          "command": "ordinality.switch",
+          "command": "ordinality.evologDiffPredecessor",
           "when": "view == ordinality.evolog && viewItem == evologEntry",
           "group": "inline@1"
         },
         {
-          "command": "ordinality.copyRevisionId",
+          "command": "ordinality.switch",
           "when": "view == ordinality.evolog && viewItem == evologEntry",
           "group": "inline@2"
         },
         {
-          "command": "ordinality.switch",
+          "command": "ordinality.copyRevisionId",
+          "when": "view == ordinality.evolog && viewItem == evologEntry",
+          "group": "inline@3"
+        },
+        {
+          "command": "ordinality.evologDiffPredecessor",
           "when": "view == ordinality.evolog && viewItem == evologEntry",
           "group": "1_navigation@1"
+        },
+        {
+          "command": "ordinality.switch",
+          "when": "view == ordinality.evolog && viewItem == evologEntry",
+          "group": "1_navigation@2"
         },
         {
           "command": "ordinality.copyRevisionId",

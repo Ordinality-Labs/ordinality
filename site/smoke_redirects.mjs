@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 
 const EXPECTED_HSTS = 'max-age=31536000; includeSubDomains';
@@ -23,7 +24,8 @@ export function isBillingPath(rawPath) {
 
 export function createSecurityHeaderAssertions(cspHashes) {
   const defaultCsp = `default-src 'self'; script-src 'self' ${cspHashes.scriptHash}; style-src 'self' ${cspHashes.styleHash}; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
-  const billingCsp = `default-src 'self'; script-src 'self' ${cspHashes.scriptHash}; style-src 'self' ${cspHashes.styleHash}; img-src 'self'; font-src 'self'; connect-src 'self' ${BILLING_ORIGIN}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
+  const billingStyleHash = cspHashes.billingStyleHash || cspHashes.styleHash;
+  const billingCsp = `default-src 'self'; script-src 'self' ${cspHashes.scriptHash}; style-src 'self' ${billingStyleHash}; img-src 'self'; font-src 'self'; connect-src 'self' ${BILLING_ORIGIN}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
   return function assertSecurityHeaders(res, label, { workbench = false, billing = false, expectHsts = true } = {}) {
     const hsts = res.headers.get('Strict-Transport-Security');
     assert.equal(
@@ -162,7 +164,7 @@ export async function runOriginRedirectSmoke({
     ...directoryRoutes.filter(path => path !== '/').map(path => [path.slice(0, -1), path]),
     ...directoryRoutes.map(path => [`${path}index.html`, path]),
   ];
-  assert.equal(basePathRedirects.length, 28, `Expected 28 non-canonical path redirects, got ${basePathRedirects.length}`);
+  assert.equal(basePathRedirects.length, 30, `Expected 30 non-canonical path redirects, got ${basePathRedirects.length}`);
 
   let collapsedOriginPathRedirects = 0;
   for (const nonCanonicalOrigin of nonCanonicalOrigins) {
@@ -196,8 +198,8 @@ export async function runOriginRedirectSmoke({
   }
   assert.equal(
     collapsedOriginPathRedirects,
-    84,
-    `Expected 84 non-canonical origin+path combinations, verified ${collapsedOriginPathRedirects}`
+    90,
+    `Expected 90 non-canonical origin+path combinations, verified ${collapsedOriginPathRedirects}`
   );
 
   const localDevUrls = ['http://localhost/', 'http://127.0.0.1/'];
@@ -321,25 +323,62 @@ export async function runNotFoundAndExcludedSmoke({
 
 export function runStatusSandboxSmoke(doc) {
   const probeBtns = doc.querySelectorAll('.capability-probe[data-probe-cmd]');
+  const statusCatBtns = doc.querySelectorAll('#status-capability-filter [data-status-cat]');
+  const capabilityRows = doc.querySelectorAll('.availability tbody tr[data-status-category]');
+  const statusCountEl = doc.getElementById('status-capability-count');
   const platformBtns = doc.querySelectorAll('[data-status-platform]');
   const profileBtns = doc.querySelectorAll('[data-status-profile]');
   const caveats = doc.querySelectorAll('.limitations dl div[data-caveat-id]');
   const summary = doc.getElementById('status-readiness-summary');
 
-  assert.equal(probeBtns.length, 5, '/status/ must expose 5 capability probe buttons');
+  assert.equal(probeBtns.length, 9, '/status/ must expose 9 capability probe buttons');
+  assert.equal(statusCatBtns.length, 4, '/status/ must expose 4 capability category filter buttons');
+  assert.equal(capabilityRows.length, 9, '/status/ must expose 9 categorized capability rows');
   assert.equal(platformBtns.length, 3, '/status/ must expose 3 platform buttons');
   assert.equal(profileBtns.length, 2, '/status/ must expose 2 signature profile buttons');
   assert.equal(caveats.length, 5, '/status/ must preserve all 5 limitation caveats');
 
+  // Verify capability category filter strip
+  const companionCatBtn = statusCatBtns.find(b => b.dataset.statusCat === 'companion');
+  companionCatBtn.click();
+  assert.equal(companionCatBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(capabilityRows.filter(r => !r.hidden).length, 4, 'Companion tools filter must show 4 rows');
+  assert.match(statusCountEl.textContent, /Showing 4 of 9/);
+  statusCatBtns[0].click();
+  assert.equal(capabilityRows.filter(r => !r.hidden).length, 9, 'All filter must restore all 9 rows');
+
+  // Verify row 5 is bound to pqvcs-sign (not ord verify)
+  assert.equal(probeBtns[4].dataset.probeCmd, 'pqvcs-sign', 'Row 5 must bind to dedicated pqvcs-sign fixture');
+
+  const jsonDefaultCmds = new Set(['git-mapping', 'pqvcs-sign', 'ord-tui', 'ord-mcp', 'editors-vscode']);
   for (const btn of probeBtns) {
+    const cmdId = btn.dataset.probeCmd;
     const panel = doc.getElementById(btn.getAttribute('aria-controls'));
-    assert.ok(panel, `Missing probe panel for ${btn.dataset.probeCmd}`);
+    assert.ok(panel, `Missing probe panel for ${cmdId}`);
     assert.equal(panel.hidden, true);
+    const copyBtn = panel.querySelector('.copy');
+    assert.ok(copyBtn && copyBtn.hidden === false, `Probe ${cmdId} must expose a revealed Copy button`);
     btn.click();
-    assert.equal(panel.hidden, false, `Probe ${btn.dataset.probeCmd} should expand on click`);
+    assert.equal(panel.hidden, false, `Probe ${cmdId} should expand on click`);
     assert.equal(btn.getAttribute('aria-expanded'), 'true');
-    assert.ok(panel.querySelector('[data-probe-text]').textContent.length > 0);
-    assert.match(panel.querySelector('[data-probe-json]').textContent, /"schema": "ordinality\.cli\.v1"/);
+    const textPre = panel.querySelector('[data-probe-text]');
+    const jsonPre = panel.querySelector('[data-probe-json]');
+    const jsonBtn = panel.querySelector('[data-format="json"]');
+    const live = panel.querySelector('.probe-live');
+    assert.ok(textPre.textContent.length > 0);
+    const expectedSchemaRe = cmdId === 'pqvcs-sign'
+      ? /"schema": "ordinality\.sign\.v1"/
+      : /"schema": "ordinality\.cli\.v1"/;
+    assert.match(jsonPre.textContent, expectedSchemaRe);
+    const expectJson = jsonDefaultCmds.has(cmdId);
+    assert.equal(
+      jsonBtn.getAttribute('aria-pressed'),
+      String(expectJson),
+      `Probe ${cmdId} JSON button should have aria-pressed=${expectJson}`
+    );
+    assert.equal(jsonPre.hidden, !expectJson, `Probe ${cmdId} JSON pane visibility mismatch`);
+    assert.equal(textPre.hidden, expectJson, `Probe ${cmdId} Text pane visibility mismatch`);
+    assert.ok(live && live.textContent.length > 0, `Probe ${cmdId} must announce status in .probe-live`);
   }
 
   // Select Strict ML-DSA-87 and verify compliance caveat is highlighted while all 5 stay visible
@@ -488,66 +527,6 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
   }
 }
 
-export async function runDocsSandboxSmoke({ loadPageIntoVm, MiniEvent, docsHtml, siteJs }) {
-  const doc = loadPageIntoVm(docsHtml, siteJs);
-  const filterInput = doc.getElementById('docs-filter-input');
-  const catBtns = doc.querySelectorAll('#docs-quick-filter [data-docs-cat]');
-  const sections = doc.querySelectorAll('.paper.directory > section[data-docs-category]');
-  const cards = doc.querySelectorAll('.fixture-card[data-fixture-cmd]');
-
-  assert.ok(filterInput, '/docs/ must expose #docs-filter-input');
-  assert.equal(catBtns.length, 5, '/docs/ must expose 5 category filter buttons');
-  assert.equal(sections.length, 7, '/docs/ must expose 7 categorized sections');
-  assert.equal(cards.length, 3, '/docs/ must expose 3 runnable fixture cards');
-
-  // Category filter: Workbench Views hides non-workbench sections and surfaces #workbench-views
-  const wbBtn = catBtns.find(b => b.dataset.docsCat === 'workbench');
-  wbBtn.click();
-  assert.equal(doc.getElementById('history').hidden, true, 'Workbench Views filter should hide #history');
-  assert.equal(doc.getElementById('workbench-views').hidden, false, 'Workbench Views filter should show #workbench-views');
-
-  // Reset via All chip, then query for key-trust-blame
-  catBtns[0].click();
-  assert.equal(doc.getElementById('history').hidden, false, 'All filter should restore #history');
-  filterInput.value = 'key-trust-blame';
-  filterInput.dispatchEvent(new MiniEvent('input'));
-  assert.equal(doc.getElementById('workbench-views').hidden, false, 'Query key-trust-blame should show #workbench-views');
-  assert.equal(doc.getElementById('git').hidden, true, 'Query key-trust-blame should hide unrelated #git section');
-
-  // Run all 3 fixture cards and verify both Text and JSON outputs
-  for (const [cmdId, expectedDiff, expectedCmd] of [
-    ['who', /Try line chart/, /"command": "who"/],
-    ['proof-verify', /proof accepted/, /"command": "proof verify"/],
-    ['git-mapping', /sha384:/, /"command": "git mapping"/]
-  ]) {
-    const card = cards.find(c => c.dataset.fixtureCmd === cmdId);
-    assert.ok(card, `/docs/ missing fixture card for ${cmdId}`);
-    const copyBtn = card.querySelector('.copy');
-    const runBtn = card.querySelector('[data-fixture-run]');
-    const jsonBtn = card.querySelector('[data-format="json"]');
-    const output = card.querySelector('[data-fixture-output]');
-    const textPre = card.querySelector('[data-fixture-text]');
-    const jsonPre = card.querySelector('[data-fixture-json]');
-    const live = card.querySelector('[role="status"]');
-
-    assert.equal(copyBtn.hidden, false, `/docs/ ${cmdId} Copy button should be revealed`);
-    copyBtn.click();
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(live.textContent, 'Copied to clipboard.', `/docs/ ${cmdId} Copy must announce via aria-live`);
-
-    assert.equal(output.hidden, true, `/docs/ ${cmdId} output should start hidden`);
-    runBtn.click();
-    assert.equal(output.hidden, false, `/docs/ ${cmdId} output should open after Run fixture`);
-    assert.equal(textPre.hidden, false, `/docs/ ${cmdId} text output should be visible`);
-    assert.match(textPre.textContent, expectedDiff);
-    assert.match(jsonPre.textContent, expectedCmd);
-
-    jsonBtn.click();
-    assert.equal(jsonPre.hidden, false, `/docs/ ${cmdId} JSON output should show when JSON toggled`);
-    assert.equal(textPre.hidden, true, `/docs/ ${cmdId} text output should hide when JSON toggled`);
-  }
-}
-
 export function assertWorkbenchColdLoadBudget({
   bodiesByRoute,
   workbenchCoreCssPath,
@@ -572,4 +551,154 @@ export function assertWorkbenchColdLoadBudget({
     `/workbench/ cold-load gzip (level 6) transfer size ${totalBytes}B exceeds ${budgetBytes}B (100 KB) budget (${breakdownStr})`
   );
   return { totalBytes, budgetBytes, breakdownStr };
+}
+
+export function assertMarketingHtmlAssets({ html, path, isBilling, hasSiteJs, hasCliFixtures, cspHashes }) {
+  const inlineStyleMatch = html.match(/<style>([\s\S]+?)<\/style>/);
+  assert.ok(inlineStyleMatch, `GET ${path}: missing inline <style> block`);
+  const expectedStyleHash = isBilling ? cspHashes.billingStyleHash : cspHashes.styleHash;
+  assert.equal(
+    `'sha256-${createHash('sha256').update(inlineStyleMatch[1]).digest('base64')}'`,
+    expectedStyleHash,
+    `GET ${path}: inline <style> SHA-256 hash must match CSP ${isBilling ? 'billingStyleHash' : 'styleHash'}`
+  );
+  const inlineScriptMatch = html.match(/<script>([\s\S]+?)<\/script>/);
+  assert.ok(inlineScriptMatch, `GET ${path}: missing inline <script> block`);
+  assert.equal(
+    `'sha256-${createHash('sha256').update(inlineScriptMatch[1]).digest('base64')}'`,
+    cspHashes.scriptHash,
+    `GET ${path}: inline <script> SHA-256 hash must match CSP scriptHash`
+  );
+  assert.ok(
+    !/href="\/assets\/(?:tokens|control-states|site)(?:\.[0-9a-f]{16})?\.css"/.test(html),
+    `GET ${path}: unexpected external stylesheet link`
+  );
+  assert.ok(
+    !html.includes('@import "./control-states.css"'),
+    `GET ${path}: unexpected @import "./control-states.css" in inline <style>`
+  );
+  const checks = [
+    [hasSiteJs, /<script defer src="\/assets\/site\.[0-9a-f]{16}\.js"><\/script>/, /\/assets\/site(?:\.[0-9a-f]{16})?\.js/, '/assets/site.js'],
+    [hasCliFixtures, /<script defer src="\/assets\/site-cli-fixtures\.[0-9a-f]{16}\.js"><\/script>/, /\/assets\/site-cli-fixtures(?:\.[0-9a-f]{16})?\.js/, '/assets/site-cli-fixtures.js'],
+    [isBilling, /<script defer src="\/assets\/site-billing\.[0-9a-f]{16}\.js"><\/script>/, /\/assets\/site-billing(?:\.[0-9a-f]{16})?\.js/, '/assets/site-billing.js']
+  ];
+  for (const [expected, presentRe, anyRe, label] of checks) {
+    if (expected) {
+      assert.match(html, presentRe, `GET ${path}: expected fingerprinted ${label} script tag`);
+    } else {
+      assert.ok(!anyRe.test(html), `GET ${path}: unexpected ${label} reference`);
+    }
+  }
+}
+
+export async function runDocsSandboxSmoke({ loadPageIntoVm, MiniEvent, docsHtml, siteJs }) {
+  const doc = loadPageIntoVm(docsHtml, siteJs);
+  const filterInput = doc.getElementById('docs-filter-input');
+  const catBtns = doc.querySelectorAll('#docs-quick-filter [data-docs-cat]');
+  const sections = doc.querySelectorAll('.paper.directory > section[data-docs-category]');
+  const cards = doc.querySelectorAll('.fixture-card[data-fixture-cmd]');
+
+  assert.ok(filterInput, '/docs/ must expose #docs-filter-input');
+  assert.equal(catBtns.length, 5, '/docs/ must expose 5 category filter buttons');
+  assert.equal(sections.length, 7, '/docs/ must expose 7 categorized sections');
+  assert.equal(cards.length, 6, '/docs/ must expose 6 runnable fixture cards');
+
+  // Category filter: Workbench Views hides non-workbench sections and surfaces #workbench-views
+  const wbBtn = catBtns.find(b => b.dataset.docsCat === 'workbench');
+  wbBtn.click();
+  assert.equal(doc.getElementById('history').hidden, true, 'Workbench Views filter should hide #history');
+  assert.equal(doc.getElementById('workbench-views').hidden, false, 'Workbench Views filter should show #workbench-views');
+
+  // Filterable 12-view launch grid inside #workbench-views
+  const wbViewCatBtns = doc.querySelectorAll('#wb-views-filter [data-wb-cat]');
+  const wbViewItems = doc.querySelectorAll('#workbench-views .wb-view-grid li[data-wb-category]');
+  const wbViewStatus = doc.getElementById('wb-views-status');
+  assert.equal(wbViewCatBtns.length, 4, '#workbench-views must expose 4 category filter buttons');
+  assert.equal(wbViewItems.length, 12, '#workbench-views must expose all 12 workbench view cards');
+  const proofsCatBtn = wbViewCatBtns.find(b => b.dataset.wbCat === 'proofs');
+  proofsCatBtn.click();
+  assert.equal(proofsCatBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(wbViewItems.filter(item => !item.hidden).length, 3, 'Proofs & Trust filter must show 3 views');
+  assert.match(wbViewStatus.textContent, /Showing 3 of 12 views/);
+  wbViewCatBtns[0].click();
+  assert.equal(wbViewItems.filter(item => !item.hidden).length, 12, 'All (12) filter must restore all 12 views');
+
+  // Reset via All chip, then query for key-trust-blame
+  catBtns[0].click();
+  assert.equal(doc.getElementById('history').hidden, false, 'All filter should restore #history');
+  filterInput.value = 'key-trust-blame';
+  filterInput.dispatchEvent(new MiniEvent('input'));
+  assert.equal(doc.getElementById('workbench-views').hidden, false, 'Query key-trust-blame should show #workbench-views');
+  assert.equal(doc.getElementById('git').hidden, true, 'Query key-trust-blame should hide unrelated #git section');
+
+  // Run all 6 fixture cards and verify default format (--json -> JSON), live status, and format toggling
+  for (const [cmdId, expectedDiff, expectedCmd, expectedDefaultFormat] of [
+    ['who', /Try line chart/, /"command": "who"/, 'text'],
+    ['proof-verify', /proof accepted/, /"command": "proof verify"/, 'text'],
+    ['pqvcs-sign', /verified ord-v0\.1\.0/, /"schema": "ordinality\.sign\.v1"/, 'json'],
+    ['config', /hash = sha384/, /"command": "config list"/, 'json'],
+    ['git-mapping', /sha384:/, /"command": "git mapping"/, 'json'],
+    ['ord-mcp', /JSON-RPC 2\.0/, /"command": "ord-mcp"/, 'json']
+  ]) {
+    const card = cards.find(c => c.dataset.fixtureCmd === cmdId);
+    assert.ok(card, `/docs/ missing fixture card for ${cmdId}`);
+    const copyBtn = card.querySelector('.copy');
+    const runBtn = card.querySelector('[data-fixture-run]');
+    const textBtn = card.querySelector('[data-format="text"]');
+    const jsonBtn = card.querySelector('[data-format="json"]');
+    const output = card.querySelector('[data-fixture-output]');
+    const textPre = card.querySelector('[data-fixture-text]');
+    const jsonPre = card.querySelector('[data-fixture-json]');
+    const live = card.querySelector('.fixture-live');
+
+    assert.equal(
+      jsonBtn.getAttribute('aria-pressed'),
+      String(expectedDefaultFormat === 'json'),
+      `/docs/ ${cmdId} JSON button should initialize with aria-pressed=${expectedDefaultFormat === 'json'}`
+    );
+    assert.equal(
+      textBtn.getAttribute('aria-pressed'),
+      String(expectedDefaultFormat === 'text'),
+      `/docs/ ${cmdId} Text button should initialize with aria-pressed=${expectedDefaultFormat === 'text'}`
+    );
+
+    assert.equal(copyBtn.hidden, false, `/docs/ ${cmdId} Copy button should be revealed`);
+    copyBtn.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(live.textContent, 'Copied to clipboard.', `/docs/ ${cmdId} Copy must announce via aria-live`);
+
+    assert.equal(output.hidden, true, `/docs/ ${cmdId} output should start hidden`);
+    runBtn.click();
+    assert.equal(output.hidden, false, `/docs/ ${cmdId} output should open after Run fixture`);
+    assert.equal(
+      textPre.hidden,
+      expectedDefaultFormat !== 'text',
+      `/docs/ ${cmdId} text visibility should match default format ${expectedDefaultFormat}`
+    );
+    assert.equal(
+      jsonPre.hidden,
+      expectedDefaultFormat !== 'json',
+      `/docs/ ${cmdId} JSON visibility should match default format ${expectedDefaultFormat}`
+    );
+    assert.match(textPre.textContent, expectedDiff);
+    assert.match(jsonPre.textContent, expectedCmd);
+    assert.match(
+      live.textContent,
+      new RegExp(`Loaded ${expectedDefaultFormat.toUpperCase()} output`),
+      `/docs/ ${cmdId} must announce run status in .fixture-live`
+    );
+
+    const altBtn = expectedDefaultFormat === 'json' ? textBtn : jsonBtn;
+    altBtn.click();
+    assert.equal(
+      jsonPre.hidden,
+      expectedDefaultFormat === 'json',
+      `/docs/ ${cmdId} toggling format must switch JSON visibility`
+    );
+    assert.equal(
+      textPre.hidden,
+      expectedDefaultFormat === 'text',
+      `/docs/ ${cmdId} toggling format must switch Text visibility`
+    );
+  }
 }
