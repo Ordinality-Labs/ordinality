@@ -202,24 +202,24 @@
 
   function parseHashRoute(rawHash) {
     var cleaned = String(rawHash || '').replace(/^#/, '');
-    if (!cleaned) return { view: null, repo: null, rev: null, unknownView: null, search: '' };
-    var parts = cleaned.split('?');
-    var rawView = parts[0] || null;
+    if (!cleaned) return { view: null, repo: null, rev: null, cli: false, unknownView: null, search: '' };
+    var parts = cleaned.split('?'), rawView = parts[0] || null;
     var unknownView = rawView && ALL_VIEWS.indexOf(rawView) === -1 ? rawView : null;
-    var repo = null, rev = null;
+    var repo = null, rev = null, cli = false;
     if (parts[1]) {
-      var params = new URLSearchParams(parts[1]);
+      var params = new URLSearchParams(parts[1]), rawCli = params.get('cli');
       repo = params.get('repo'); rev = params.get('rev');
+      cli = rawCli === '1' || (rawCli !== null && rawCli.toLowerCase() === 'true');
     }
-    return { view: unknownView ? 'working-copy' : rawView, repo: repo, rev: rev, unknownView: unknownView, search: parts[1] || '' };
+    return { view: unknownView ? 'working-copy' : rawView, repo: repo, rev: rev, cli: cli, unknownView: unknownView, search: parts[1] || '' };
   }
 
-  function serializeHashRoute(viewName) {
-    var params = new URLSearchParams();
+  function serializeHashRoute(viewName, options) {
+    var opts = options || {}, params = new URLSearchParams();
     if (state.repoId) params.set('repo', state.repoId);
     if (state.activeRevId) params.set('rev', state.activeRevId);
-    var qs = params.toString();
-    return '#' + viewName + (qs ? '?' + qs : '');
+    if (opts.cli !== undefined ? Boolean(opts.cli) : parseHashRoute(window.location.hash).cli) params.set('cli', '1');
+    var qs = params.toString(); return '#' + viewName + (qs ? '?' + qs : '');
   }
 
   function findActionLogEntryById(id) {
@@ -478,12 +478,10 @@
       announceStatus('Unknown view "' + parsed.unknownView + '"; showing Working Copy.');
     } else if (parsed.view) { if (parsed.view !== state.activeView) switchView(parsed.view, false, { silent: true }); }
     else if (state.activeView !== 'working-copy') switchView('working-copy', false, { silent: true });
+    if (parsed.cli && typeof openCliDrawerRef === 'function') openCliDrawerRef();
   }
 
-
   /* ── Lazy View & Style Dispatch ───────────────────────────────────────── */
-
-
   function runLazyView(chunks, styles, ensureFn, method, viewName, args) {
     var loader = window.OrdWorkbenchLoader;
     var allChunks = coreHelpers.prependCoreLazyChunks(chunks, shellBus);
@@ -931,6 +929,7 @@
     function closeCliDrawer() {
       syncSharedOverlay('cli-drawer', false);
       setOverlayOpen(cliDrawer, toggleCliBtn, false, { rootClass: 'cli-drawer-open' });
+      if (parseHashRoute(window.location.hash).cli) window.history.replaceState({ view: state.activeView }, '', serializeHashRoute(state.activeView, { cli: false }));
     }
 
     window.OrdShellCommandDispatcher = function (rawCmd) {
