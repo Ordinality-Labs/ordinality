@@ -125,20 +125,29 @@ pub(crate) fn render_diff(frame: &mut Frame<'_>, app: &App, area: Rect) {
         pane_block(list_title, app.focused_pane == PaneFocus::Left, theme),
     );
 
-    let patch_lines = crate::ui_diff::build_selected_diff_patch_lines(app, theme);
+    let inner_width = panes[1].width.saturating_sub(2).max(1);
+    let projected = crate::ui_diff::project_selected_diff_patch(app, theme, inner_width);
 
+    let layout_label = match projected.effective_layout {
+        crate::ui_diff_split::EffectiveDiffLayout::Unified => "Unified Patch",
+        crate::ui_diff_split::EffectiveDiffLayout::SideBySide => "Side-by-Side Diff",
+        crate::ui_diff_split::EffectiveDiffLayout::UnifiedNarrowFallback => {
+            "Unified Patch [Narrow]"
+        }
+    };
+    let toggle_key = app.keymap.label(crate::keymap::Action::ToggleDiffLayout);
     let mode = code_view_mode_indicator(app.wrap_code, app.diff_hscroll);
     let patch_title =
-        format!(" Unified Patch{mode}{sel_tag} ({{/}}: hunk, Space: toggle, x/L/S: act) ");
+        format!(" {layout_label}{mode}{sel_tag} ({toggle_key}:view {{/}}:hunk Spc:sel x/L/S) ");
     render_code_pane(
         frame,
         app,
         PaneFocus::Right,
         panes[1],
         patch_title,
-        patch_lines,
-        (app.diff_scroll, app.diff_hscroll),
-        app.wrap_code,
+        projected.lines,
+        (app.diff_scroll, projected.paragraph_hscroll),
+        projected.paragraph_wrap,
         Some(app.pane_search(Tab::Diff)),
     );
 }

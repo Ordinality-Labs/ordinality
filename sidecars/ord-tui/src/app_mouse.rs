@@ -7,6 +7,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use ratatui::layout::{Position, Rect};
 
 use crate::app::{App, PaneFocus, Tab};
+use crate::config::DiffLayout;
 use crate::modal::ActiveModal;
 
 /// Number of text lines scrolled per mouse wheel tick in detail panes and confirmation previews.
@@ -19,6 +20,7 @@ pub const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(400);
 pub(crate) struct CachedPaneScrollBound {
     pub(crate) tab: Tab,
     pub(crate) wrap_code: bool,
+    pub(crate) diff_layout: DiffLayout,
     pub(crate) logical_lines: usize,
     pub(crate) max_scroll: u16,
 }
@@ -141,6 +143,7 @@ impl App {
         let entry = CachedPaneScrollBound {
             tab: self.active_tab,
             wrap_code: self.wrap_code,
+            diff_layout: self.diff_layout,
             logical_lines: self.detail_content_lines(pane),
             max_scroll,
         };
@@ -161,6 +164,7 @@ impl App {
         }?;
         if entry.tab == self.active_tab
             && entry.wrap_code == self.wrap_code
+            && entry.diff_layout == self.diff_layout
             && entry.logical_lines == self.detail_content_lines(pane)
         {
             Some(entry.max_scroll)

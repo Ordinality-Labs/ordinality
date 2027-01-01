@@ -50,6 +50,7 @@ impl Action {
         Self::ScrollRight,
         Self::ResetHScroll,
         Self::ToggleWrap,
+        Self::ToggleDiffLayout,
         Self::NextBlock,
         Self::PrevBlock,
         Self::ToggleHunk,
@@ -150,6 +151,7 @@ impl Action {
             Self::ScrollRight => "scroll_right",
             Self::ResetHScroll => "reset_hscroll",
             Self::ToggleWrap => "toggle_wrap",
+            Self::ToggleDiffLayout => "toggle_diff_layout",
             Self::NextBlock => "next_block",
             Self::PrevBlock => "prev_block",
             Self::ToggleHunk => "toggle_hunk",
@@ -251,6 +253,7 @@ impl Action {
             Self::ScrollRight => "Scroll Code Right",
             Self::ResetHScroll => "Reset Horizontal Code Scroll",
             Self::ToggleWrap => "Toggle Code Line Wrapping",
+            Self::ToggleDiffLayout => "Toggle Diff Layout (Unified / Side-by-Side)",
             Self::NextBlock => "Jump to Next Hunk / Conflict Block",
             Self::PrevBlock => "Jump to Previous Hunk / Conflict Block",
             Self::ToggleHunk => "Toggle Diff Hunk Selection",
@@ -311,7 +314,7 @@ impl Action {
     pub const fn scope_label(self) -> &'static str {
         match self {
             Self::LogRevset | Self::Rebase | Self::Abandon => "Log",
-            Self::ToggleHunk | Self::ClearHunks => "Diff",
+            Self::ToggleHunk | Self::ClearHunks | Self::ToggleDiffLayout => "Diff",
             Self::ConflictResolveHunk
             | Self::ConflictNextHunk
             | Self::ConflictPrevHunk
@@ -364,7 +367,7 @@ impl Action {
     pub const fn primary_tab(self) -> Option<Tab> {
         match self {
             Self::LogRevset | Self::Rebase | Self::Abandon => Some(Tab::Log),
-            Self::ToggleHunk | Self::ClearHunks => Some(Tab::Diff),
+            Self::ToggleHunk | Self::ClearHunks | Self::ToggleDiffLayout => Some(Tab::Diff),
             Self::ConflictResolveHunk
             | Self::ConflictNextHunk
             | Self::ConflictPrevHunk

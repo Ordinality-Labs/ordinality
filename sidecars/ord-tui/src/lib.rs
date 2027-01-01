@@ -56,6 +56,8 @@ mod ui_blame;
 mod ui_conflicts;
 mod ui_detail_lines;
 mod ui_diff;
+mod ui_diff_cells;
+mod ui_diff_split;
 mod ui_log;
 #[cfg(test)]
 mod ui_log_tests;

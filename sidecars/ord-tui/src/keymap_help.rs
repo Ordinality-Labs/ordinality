@@ -103,7 +103,10 @@ impl Keymap {
             ),
             row(
                 format!("{} (on Diff / Blame)", self.label(Action::ToggleWrap)),
-                "Toggle code line wrapping",
+                &format!(
+                    "Toggle code wrapping | {}: Diff layout (unified / split)",
+                    self.label(Action::ToggleDiffLayout)
+                ),
             ),
             row(
                 format!(
