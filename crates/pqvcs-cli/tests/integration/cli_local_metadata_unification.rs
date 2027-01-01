@@ -2,6 +2,7 @@
 //! `ord verify`, and `ord verify --repair`, plus non-circular hints for
 //! unrepairable operation logs.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::path::{Path, PathBuf};
 

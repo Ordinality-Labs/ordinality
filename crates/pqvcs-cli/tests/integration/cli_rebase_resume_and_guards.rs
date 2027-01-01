@@ -2,6 +2,7 @@
 //! JSON output across pause/abort/completion, and centralized active-rebase
 //! guards.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::path::PathBuf;
 

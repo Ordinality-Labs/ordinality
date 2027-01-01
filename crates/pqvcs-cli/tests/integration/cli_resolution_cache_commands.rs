@@ -2,6 +2,7 @@
 //! `--no-reuse-resolutions`, `merge.reuse_resolutions = false`, `auto_resolved`
 //! reporting, and rehearsal isolation across mutating commands.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use crate::m9_schema::assert_valid_against_schema;
 use pqvcs_cli_test_support::git::RepoTemplate;
 use pqvcs_cli_test_support::{init_repo, text, write_work, OrdHarness};

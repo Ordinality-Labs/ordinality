@@ -8,10 +8,10 @@ mod unix_pr_stack_batching_tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Barrier, Mutex};
 
+    use crate::in_process_runner::{ok_ord_in_process, run_ord_with_env};
     use pqvcs_cli_test_support::forge::{arg_value, mock_forge_commands, ForgeCommandOutput};
     use pqvcs_cli_test_support::git::{
-        colocated_with_three_branch_stack_bare_origin, git_ok, ok_ord_in_process,
-        rewrite_origin_url, run_ord_with_env,
+        colocated_with_three_branch_stack_bare_origin, git_ok, rewrite_origin_url,
     };
     use pqvcs_cli_test_support::stdout;
 

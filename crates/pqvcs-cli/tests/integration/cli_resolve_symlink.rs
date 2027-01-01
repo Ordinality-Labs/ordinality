@@ -1,5 +1,6 @@
 //! Unix symlink conflict integration tests for `ord resolve`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::os::unix::fs::symlink;
 

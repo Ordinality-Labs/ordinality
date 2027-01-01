@@ -1,13 +1,13 @@
 //! Integration tests for `ord doctor` (read-only orphan scanner) and the
 //! `ord gc` pre-prune safety guard + human-only `--force` RESCUE (9) path.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs::{self, File};
 
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
-use pqvcs_cli::wc::checkout;
-use pqvcs_cli::wc::RESCUE_DESCRIPTION;
+use pqvcs_cli::{wc::checkout, wc::RESCUE_DESCRIPTION};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};

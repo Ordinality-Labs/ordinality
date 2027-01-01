@@ -1,5 +1,6 @@
 //! CLI integration tests for `ord restore` (Requirements 11.5, 11.6).
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli::keys::device_signer;
@@ -8,8 +9,7 @@ use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::checkout;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, Tree, View};
-use pqvcs_kernel::object::Blob;
-use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::{object::Blob, record::op_type};
 use pqvcs_keystore::KeyStore;
 
 use pqvcs_cli_test_support::fixture::{Hist, Item};

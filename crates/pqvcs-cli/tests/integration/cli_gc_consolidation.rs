@@ -1,6 +1,7 @@
 //! Integration tests for `ord gc` v2 pack consolidation, unreachable packed
 //! object pruning, v1-to-v2 pack upgrade, and `--dry-run` parity.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::path::Path;
 

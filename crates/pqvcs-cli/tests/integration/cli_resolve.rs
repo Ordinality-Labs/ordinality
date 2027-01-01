@@ -1,8 +1,8 @@
 //! CLI integration tests for `ord resolve`.
 
-use std::ffi::OsStr;
-use std::fs;
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::sync::OnceLock;
+use std::{ffi::OsStr, fs};
 
 use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{record, OpIndex};

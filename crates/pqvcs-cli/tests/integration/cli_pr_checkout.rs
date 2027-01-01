@@ -9,9 +9,8 @@ mod unix_pr_checkout_tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 
-    use pqvcs_cli_test_support::git::{
-        colocated_with_remote, ok_ord_in_process, run_ord_in_process_with_env,
-    };
+    use crate::in_process_runner::{ok_ord_in_process, run_ord_in_process_with_env};
+    use pqvcs_cli_test_support::git::colocated_with_remote;
     use pqvcs_cli_test_support::{shared_keys, stderr, stdout, OrdHarness, TestDir};
 
     fn run_ord_with_env(

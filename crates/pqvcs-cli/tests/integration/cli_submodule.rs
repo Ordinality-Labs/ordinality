@@ -9,9 +9,10 @@ mod tests {
     use std::process::Command;
     use std::sync::OnceLock;
 
+    use crate::in_process_runner::ok_ord_in_process;
     use pqvcs_cli_test_support::git::{
         colocated_repo, disable_git_maintenance_at, git, git_executable, init_git, isolate_git,
-        ok_ord_in_process, RepoTemplate, SharedTemplateCache,
+        RepoTemplate, SharedTemplateCache,
     };
     use pqvcs_cli_test_support::{stdout, OrdHarness};
 
@@ -68,7 +69,7 @@ mod tests {
                         &ord.work(),
                         &["commit", "--quiet", "-m", "add submodule"],
                     );
-                    pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["init"]);
+                    crate::in_process_runner::ok_ord_in_process(ord, &["init"]);
                     first
                 },
                 |first| first.as_bytes().to_vec(),
@@ -83,14 +84,14 @@ mod tests {
         let (ord, first) = super_with_submodule("submodule-round-trip");
         let gitmodules = git_in(&ord, &ord.work(), &["show", "HEAD:.gitmodules"]);
 
-        let status = stdout(&pqvcs_cli_test_support::git::ok_ord_in_process(
+        let status = stdout(&crate::in_process_runner::ok_ord_in_process(
             &ord,
             &["status"],
         ));
         assert!(!status.contains("submodules"), "{status}");
 
         fs::write(ord.work().join("top.txt"), b"changed\n").unwrap();
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "edit top"]);
+        crate::in_process_runner::ok_ord_in_process(&ord, &["save", "-m", "edit top"]);
 
         let entry = git_in(&ord, &ord.work(), &["ls-tree", "HEAD", "libs/sub"]);
         assert!(
@@ -118,7 +119,7 @@ mod tests {
         );
         let second = git_in(&ord, &sub, &["rev-parse", "HEAD"]);
 
-        let status = stdout(&pqvcs_cli_test_support::git::ok_ord_in_process(
+        let status = stdout(&crate::in_process_runner::ok_ord_in_process(
             &ord,
             &["status"],
         ));
@@ -129,7 +130,7 @@ mod tests {
         );
         assert!(status.contains(&expected), "{status}");
 
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "no submodule edit"]);
+        crate::in_process_runner::ok_ord_in_process(&ord, &["save", "-m", "no submodule edit"]);
         let entry = git_in(&ord, &ord.work(), &["ls-tree", "HEAD", "libs/sub"]);
         assert!(
             entry.contains(&first),
@@ -151,7 +152,7 @@ mod tests {
             &["submodule", "deinit", "--quiet", "-f", "libs/sub"],
         );
 
-        let status = stdout(&pqvcs_cli_test_support::git::ok_ord_in_process(
+        let status = stdout(&crate::in_process_runner::ok_ord_in_process(
             &ord,
             &["status"],
         ));
@@ -255,9 +256,9 @@ mod tests {
         let attributes = "*.bin filter=lfs diff=lfs merge=lfs -text\n";
         fs::write(ord.work().join(".gitattributes"), attributes).unwrap();
         fs::write(ord.work().join("a.bin"), pointer()).unwrap();
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "pointer"]);
+        crate::in_process_runner::ok_ord_in_process(&ord, &["save", "-m", "pointer"]);
 
-        let status = stdout(&pqvcs_cli_test_support::git::ok_ord_in_process(
+        let status = stdout(&crate::in_process_runner::ok_ord_in_process(
             &ord,
             &["status"],
         ));
@@ -278,7 +279,7 @@ mod tests {
         let object = ord.work().join(".git/lfs/objects/aa/aa").join(OID);
         fs::create_dir_all(object.parent().unwrap()).unwrap();
         fs::write(&object, b"large").unwrap();
-        let after = stdout(&pqvcs_cli_test_support::git::ok_ord_in_process(
+        let after = stdout(&crate::in_process_runner::ok_ord_in_process(
             &ord,
             &["status"],
         ));
@@ -411,7 +412,7 @@ mod tests {
         let new_path = std::env::join_paths(paths).unwrap();
 
         let run_with_fake_lfs = |args: &[&str]| {
-            let out = pqvcs_cli_test_support::git::run_ord_in_process_with_env(
+            let out = crate::in_process_runner::run_ord_in_process_with_env(
                 &ord,
                 &ord.work(),
                 args,
