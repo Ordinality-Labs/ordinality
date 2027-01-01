@@ -215,6 +215,9 @@
       evoRevSel.addEventListener('change', function (e) {
         var state = getState();
         state.selectedEvologRev = e.target.value;
+        state.evologSnapRev = '';
+        state.evologCompareRev = '';
+        state.focusedEvologRev = '';
         var evo = state.data.opDiffEvolog.evologByRev[state.selectedEvologRev];
         if (evo) {
           appendCliLog(
@@ -229,6 +232,9 @@
               snapCount +
               (snapCount === 1 ? ' predecessor snapshot).' : ' predecessor snapshots).')
           );
+        }
+        if (global.OrdShellBus && typeof global.OrdShellBus.saveStateSnapshot === 'function') {
+          global.OrdShellBus.saveStateSnapshot(state.repoId, state.activeWorkspaceName || 'default', state);
         }
         renderOpDiffEvolog();
       });
