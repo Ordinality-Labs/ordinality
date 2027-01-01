@@ -154,15 +154,12 @@ impl App {
                 });
             }
         }
-        self.modal = Some(ActiveModal::Picker(PickerModal {
-            title: " Rollback Agent Run ".to_owned(),
-            subtitle: format!(
-                "Select rollback target for run {short} (previews with `--dry-run --json`):"
-            ),
+        self.modal = Some(ActiveModal::Picker(PickerModal::new(
+            " Rollback Agent Run ",
+            format!("Select rollback target for run {short} (previews with `--dry-run --json`):"),
             items,
-            selected: 0,
-            action: PickerAction::AgentRollbackTarget { run_id },
-        }));
+            PickerAction::AgentRollbackTarget { run_id },
+        )));
     }
 
     pub(crate) fn open_agent_compare_picker(&mut self) {
@@ -190,16 +187,15 @@ impl App {
             self.set_info("need at least two recorded agent runs to compare");
             return;
         }
-        self.modal = Some(ActiveModal::Picker(PickerModal {
-            title: " Compare Agent Runs ".to_owned(),
-            subtitle: format!(
+        self.modal = Some(ActiveModal::Picker(PickerModal::new(
+            " Compare Agent Runs ",
+            format!(
                 "Select a second run to compare against {}:",
                 short_id(&first_run, 12)
             ),
             items,
-            selected: 0,
-            action: PickerAction::AgentCompareSelect { first_run },
-        }));
+            PickerAction::AgentCompareSelect { first_run },
+        )));
     }
 
     pub(crate) fn preview_agent_promote(&mut self) {

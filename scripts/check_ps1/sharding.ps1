@@ -25,7 +25,7 @@ function Get-WindowsShardWeights([string]$workspaceRoot) {
     $moduleWeights = [System.Collections.Generic.Dictionary[string, long]]::new([System.StringComparer]::Ordinal)
     $shardOverhead = [System.Collections.Generic.Dictionary[int, long]]::new()
     $defaultWeightMs = [long]250
-    $m7ProbeOverheadMs = [long]8000
+    $m7ProbeOverheadMs = [long]9000
 
     if (-not (Test-Path -LiteralPath $weightsPath -PathType Leaf)) {
         Write-Warning "Windows shard weights manifest not found at '$weightsPath'; falling back to default weight (0.25s) and deterministic hash tie-breaking."
@@ -572,7 +572,7 @@ function Invoke-WeightedArchiveShard(
                 if ($hasPrecomputedFirewallGraph) { Write-Host "==> using precomputed firewall graph; skipping offline cargo metadata check" -ForegroundColor Cyan }
                 else { throw "Shard $CiShard/$CiShardCount received pqvcs-build-firewall tests (NeedsOfflineMetadata=True) without a precomputed firewall graph (-FirewallGraphJson / PQVCS_FIREWALL_PRECOMPUTED_GRAPH); prebuilt archive shards run without a Rust toolchain." }
             } else { Write-Host "==> shard $CiShard/$CiShardCount has no pqvcs-build-firewall tests; skipping offline cargo metadata check" -ForegroundColor Cyan }
-            if ($preflight.NeedsM7OfflineProbe) { Invoke-M7OfflinePreflightProbe }
+            if ($preflight.NeedsM7OfflineProbe) { Invoke-M7OfflinePreflightProbe -TimingOutputPath (Get-M7ProbeTimingPath $JunitOutput) }
             else { Write-Host "==> shard $CiShard/$CiShardCount has no pqvcs-server-sim offline tests; skipping M7 offline isolation preflight probe" -ForegroundColor Cyan }
         }
         $shardConfigPath = Join-Path $shardWorkDir $ConfigName

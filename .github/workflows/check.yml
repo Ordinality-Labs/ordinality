@@ -247,7 +247,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/debug/aws_lc_primitive_boundary
-          key: aws-lc-primitive-boundary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/pqvcs-primitive-boundary/Cargo.toml', 'crates/pqvcs-primitive-boundary/src/**', 'crates/pqvcs-kernel/Cargo.toml', 'crates/pqvcs-kernel/build.rs', 'crates/pqvcs-kernel/src/**', 'crates/pqvcs-path-guard/Cargo.toml', 'crates/pqvcs-path-guard/src/**', 'crates/pqvcs-server-error/Cargo.toml', 'crates/pqvcs-server-error/src/**', 'crates/pqvcs-server-foundation/Cargo.toml', 'crates/pqvcs-server-foundation/src/**', 'crates/pqvcs-server-identity/Cargo.toml', 'crates/pqvcs-server-identity/src/**', 'crates/pqvcs-wire/Cargo.toml', 'crates/pqvcs-wire/src/**') }}
+          key: aws-lc-primitive-boundary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/pqvcs-primitive-boundary/Cargo.toml', 'crates/pqvcs-primitive-boundary/src/**', 'crates/pqvcs-kernel/Cargo.toml', 'crates/pqvcs-kernel/src/**', 'crates/pqvcs-path-guard/Cargo.toml', 'crates/pqvcs-path-guard/src/**', 'crates/pqvcs-server-error/Cargo.toml', 'crates/pqvcs-server-error/src/**', 'crates/pqvcs-server-foundation/Cargo.toml', 'crates/pqvcs-server-foundation/src/**', 'crates/pqvcs-server-identity/Cargo.toml', 'crates/pqvcs-server-identity/src/**', 'crates/pqvcs-wire/Cargo.toml', 'crates/pqvcs-wire/src/**') }}
       - name: Setup pinned Rust toolchain
         if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true'
         uses: ./actions/setup-rust-toolchain
@@ -5594,7 +5594,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-shard-junit-${{ matrix.shard }}
-          path: ${{ runner.temp }}/windows-shard-${{ matrix.shard }}-junit.xml
+          path: |
+            ${{ runner.temp }}/windows-shard-${{ matrix.shard }}-junit.xml
+            ${{ runner.temp }}/windows-shard-${{ matrix.shard }}-m7-probe-timing.json
           retention-days: 14
           if-no-files-found: warn
 
@@ -5964,6 +5966,36 @@ jobs:
       CARGO_PROFILE_TEST_STRIP: symbols
       ORD_BUILD_COMMIT: ci-build
     steps:
+      - name: Disable Defender real-time scanning
+        shell: powershell
+        run: |
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            Write-Host "Windows Defender real-time monitoring disabled for this ephemeral runner."
+          } catch {
+            Write-Warning "Could not disable Windows Defender real-time monitoring; adding path exclusions instead. $($_.Exception.Message)"
+            $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+            $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+            $sccacheLocal = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "Mozilla\sccache" } else { $null }
+            $paths = @(
+              $env:TEMP,
+              $env:TMP,
+              $env:RUNNER_TEMP,
+              $env:GITHUB_WORKSPACE,
+              $cargoHome,
+              $rustupHome,
+              $env:SCCACHE_DIR,
+              $sccacheLocal
+            ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
+            foreach ($path in $paths) {
+              try {
+                Add-MpPreference -ExclusionPath $path -ErrorAction Stop
+                Write-Host "Defender exclusion added: $path"
+              } catch {
+                Write-Warning "Could not add Windows Defender path exclusion '$path'. $($_.Exception.Message)"
+              }
+            }
+          }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
@@ -6110,6 +6142,36 @@ jobs:
       CARGO_PROFILE_TEST_STRIP: symbols
       ORD_BUILD_COMMIT: ci-build
     steps:
+      - name: Disable Defender real-time scanning
+        shell: powershell
+        run: |
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            Write-Host "Windows Defender real-time monitoring disabled for this ephemeral runner."
+          } catch {
+            Write-Warning "Could not disable Windows Defender real-time monitoring; adding path exclusions instead. $($_.Exception.Message)"
+            $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+            $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+            $sccacheLocal = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "Mozilla\sccache" } else { $null }
+            $paths = @(
+              $env:TEMP,
+              $env:TMP,
+              $env:RUNNER_TEMP,
+              $env:GITHUB_WORKSPACE,
+              $cargoHome,
+              $rustupHome,
+              $env:SCCACHE_DIR,
+              $sccacheLocal
+            ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
+            foreach ($path in $paths) {
+              try {
+                Add-MpPreference -ExclusionPath $path -ErrorAction Stop
+                Write-Host "Defender exclusion added: $path"
+              } catch {
+                Write-Warning "Could not add Windows Defender path exclusion '$path'. $($_.Exception.Message)"
+              }
+            }
+          }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
