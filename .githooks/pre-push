@@ -354,15 +354,15 @@ has_pushed_scripts_python_files() {
 }
 
 has_pushed_vscode_extension_files() {
-    case "
-${pushed_changed_files}
-" in
-        *"
-editors/vscode/"*)
-            return 0
-            ;;
-    esac
-    return 1
+    printf '%s\n' "$pushed_changed_files" | (
+        while IFS= read -r _path; do
+            case "$_path" in
+                editors/vscode/*.md) ;;
+                editors/vscode/*) exit 0 ;;
+            esac
+        done
+        exit 1
+    )
 }
 
 verify_vscode_vsix() {
