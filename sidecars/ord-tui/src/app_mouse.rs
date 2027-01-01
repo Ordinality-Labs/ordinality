@@ -275,6 +275,37 @@ impl App {
                     false
                 }
             },
+            ActiveModal::CommandPalette(mut palette) => {
+                let changed = match kind {
+                    MouseEventKind::ScrollDown => {
+                        palette.move_down();
+                        true
+                    }
+                    MouseEventKind::ScrollUp => {
+                        palette.move_up();
+                        true
+                    }
+                    _ => false,
+                };
+                self.modal = Some(ActiveModal::CommandPalette(palette));
+                changed
+            }
+            ActiveModal::Output(mut output) => {
+                let max_scroll = self.confirm_max_scroll.get();
+                let changed = match kind {
+                    MouseEventKind::ScrollDown => {
+                        output.scroll_down(MOUSE_WHEEL_LINES, max_scroll);
+                        true
+                    }
+                    MouseEventKind::ScrollUp => {
+                        output.scroll_up(MOUSE_WHEEL_LINES, max_scroll);
+                        true
+                    }
+                    _ => false,
+                };
+                self.modal = Some(ActiveModal::Output(output));
+                changed
+            }
             other => {
                 // Loading and TextPrompt modals trap all mouse events.
                 self.modal = Some(other);
