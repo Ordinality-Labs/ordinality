@@ -40,8 +40,7 @@ fn dir_cache_indexed_invalidation_avoids_rescanning_1000_cached_dirs() {
         assert!(cache.is_verified(format!("Dir_{i:04}").as_bytes()));
         assert!(cache.is_verified(format!("Dir_{i:04}/Sub").as_bytes()));
     }
-    // Sanity bound: 1,000 indexed invalidations should stay well under 1s even
-    // on slow debug CI runners.
+    // Sanity bound: 1,000 indexed invalidations should stay well under 1s.
     assert!(
         elapsed < Duration::from_secs(1),
         "1,000 indexed DirCache invalidations took unexpectedly long: {elapsed:?}"
@@ -760,8 +759,7 @@ fn windows_checkout_captures_staged_handle_metadata_and_falls_back_for_symlinks_
         assert_eq!(sym_rec.fingerprint, None);
     }
 
-    // Staged::Absent has no staged file handle and must fall back to
-    // record_metadata_for_path (returning (0, 0, None) when absent on disk).
+    // Staged::Absent has no staged file handle and falls back to record_metadata_for_path.
     let absent_prepared = PreparedWrite::Staged {
         abs: wc_root.join("absent_conflict.txt"),
         staged: Staged::Absent {
@@ -797,3 +795,6 @@ fn windows_checkout_captures_staged_handle_metadata_and_falls_back_for_symlinks_
         (0, 0, None)
     );
 }
+
+#[cfg(windows)]
+mod prepass_metadata_tests;
