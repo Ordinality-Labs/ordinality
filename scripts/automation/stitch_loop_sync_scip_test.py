@@ -514,6 +514,7 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             else:
                 covered = (
                     (rel.startswith("site/") and rel.count("/") == 1)
+                    or rel.startswith("actions/batch-upload-artifacts/src/")
                     or rel in {"editors/vscode/media/commitGraph.js", "actions/export-gha-cache-env/index.js"}
                 )
             if not covered:
