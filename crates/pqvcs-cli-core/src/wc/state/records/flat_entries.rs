@@ -214,3 +214,15 @@ impl From<BTreeMap<Vec<u8>, Entry>> for FlatEntries {
         out
     }
 }
+
+impl WcRecords {
+    /// Returns the first index in `start..end` whose path is not under `prefix/`.
+    pub(crate) fn partition_point_after_prefix(
+        &self,
+        prefix: &[u8],
+        start: usize,
+        end: usize,
+    ) -> usize {
+        self.inner.partition_point_after_prefix(prefix, start, end)
+    }
+}

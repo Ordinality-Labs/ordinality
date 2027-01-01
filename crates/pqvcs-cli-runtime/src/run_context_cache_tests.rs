@@ -228,7 +228,7 @@ fn verified_handoff_is_one_shot_and_second_open_falls_back_to_full_verification(
         std::os::unix::fs::symlink(&external, &config_path).unwrap();
 
         let err = ctx
-            .open_repo_with_mode_selector(|_| LockMode::Read)
+            .open_repo_with_mode_selector(|_, _| LockMode::Read)
             .expect_err("second open must fall back to full verification and reject symlink");
         assert!(matches!(err, CliError::Io { .. }), "{err:?}");
     }
@@ -237,7 +237,7 @@ fn verified_handoff_is_one_shot_and_second_open_falls_back_to_full_verification(
     {
         fs::remove_dir_all(&ord_dir).unwrap();
         let err = ctx
-            .open_repo_with_mode_selector(|_| LockMode::Read)
+            .open_repo_with_mode_selector(|_, _| LockMode::Read)
             .expect_err("second open must fall back to full verification");
         assert!(matches!(err, CliError::NoRepository), "{err:?}");
     }

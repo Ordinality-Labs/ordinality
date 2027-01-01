@@ -19,7 +19,7 @@ use crate::forge::{
     validate_branch_name, validate_line_number, validate_list_state, validate_pr_number,
     validate_review_path, validate_thread_id, ChangeRequestSummary, ChangeRequestView, CheckStatus,
     CloseChangeRequest, CreateChangeRequest, EditChangeRequest, ForgeStatus, ForgeTarget,
-    ListChangeRequestFilters, MergeMethod, MergeRequestOptions, ReadyChangeRequest,
+    ListChangeRequestFilters, MergeMethod, MergeOutcome, MergeRequestOptions, ReadyChangeRequest,
     ReopenChangeRequest, ResolveThreadRequest, ReviewAction, ReviewFeedback, ReviewRequest,
     ThreadReplyRequest,
 };
@@ -630,7 +630,7 @@ pub(crate) fn merge(
     auth: &ForgeAuth,
     options: &MergeRequestOptions,
     _approval: &RemoteActionApproval,
-) -> Result<(), CliError> {
+) -> Result<MergeOutcome, CliError> {
     target.validate()?;
     validate_pr_number(options.number)?;
     let url = format!(
@@ -644,8 +644,21 @@ pub(crate) fn merge(
         options.delete_branch,
         options.auto || options.queue
     );
-    let _ = ForgeHttpClient.put_json(&url, Some(auth), &payload, &[], "gitlab")?;
-    Ok(())
+    let resp = ForgeHttpClient.put_json(&url, Some(auth), &payload, &[], "gitlab")?;
+    let merged_immediately = resp
+        .get("state")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.eq_ignore_ascii_case("merged"));
+    if merged_immediately {
+        return Ok(MergeOutcome::Merged);
+    }
+    if options.queue {
+        Ok(MergeOutcome::Queued)
+    } else if options.auto {
+        Ok(MergeOutcome::AutoMergeScheduled)
+    } else {
+        Ok(MergeOutcome::Merged)
+    }
 }
 
 fn parse_gitlab_job_values(jobs: &[Value], pipeline_id: &str) -> Vec<CheckStatus> {

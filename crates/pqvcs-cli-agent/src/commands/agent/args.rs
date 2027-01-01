@@ -1,6 +1,7 @@
 //! CLI argument definition for `ord agent`.
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use pqvcs_cli_core::prefs::{AgentDuration, NetworkPolicy, SandboxMode, ScopeViolationAction};
@@ -154,6 +155,8 @@ pub struct AgentArgs {
     pub allow_write: Vec<String>,
     /// Additional host environment variable name permitted in the sandboxed child (repeatable).
     pub allow_env: Vec<String>,
+    /// Write the 32-character hex run ID to this file right after the run starts.
+    pub run_id_file: Option<PathBuf>,
     /// The command to run, after `--`.
     pub command: Vec<OsString>,
 }
@@ -186,6 +189,7 @@ impl AgentArgs {
             allow_read: Vec::new(),
             allow_write: Vec::new(),
             allow_env: Vec::new(),
+            run_id_file: None,
             command,
         }
     }
@@ -319,6 +323,12 @@ impl clap::Args for AgentArgs {
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::strings("allow_write").long("allow-write").value_name("PATH").help("Additional host filesystem path permitted for write access inside the sandbox (repeatable)"));
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::strings("allow_env").long("allow-env").value_name("VAR").help("Additional host environment variable name permitted in the sandboxed child (repeatable)"));
         cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::path("run_id_file")
+                .long("run-id-file")
+                .value_name("PATH")
+                .help("Write the 32-character hex run ID to this file right after the run starts"),
+        );
+        cmd = cmd.arg(
             pqvcs_cli_runtime::cli_args::os_strings("command")
                 .required(true)
                 .num_args(1..)
@@ -375,6 +385,7 @@ impl clap::FromArgMatches for AgentArgs {
             allow_read: pqvcs_cli_runtime::cli_args::take_vec(matches, "allow_read")?,
             allow_write: pqvcs_cli_runtime::cli_args::take_vec(matches, "allow_write")?,
             allow_env: pqvcs_cli_runtime::cli_args::take_vec(matches, "allow_env")?,
+            run_id_file: pqvcs_cli_runtime::cli_args::take_opt(matches, "run_id_file")?,
             command: pqvcs_cli_runtime::cli_args::take_vec(matches, "command")?,
         })
     }

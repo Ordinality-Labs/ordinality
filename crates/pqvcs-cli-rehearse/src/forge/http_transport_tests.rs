@@ -17,7 +17,8 @@ use super::http_proxy::{
 };
 use super::http_retry::parse_retry_after;
 use super::http_tls::{cached_tls_config, resolve_ca_source, CaSource};
-use super::native_http_tests::MockServer;
+use super::native_http_tests::{clear_all_forge_tokens, MockServer};
+use super::{adapter_for, CheckStatus, ForgeKind, ForgeTarget};
 
 fn clear_proxy_envs(env: &mut crate::env::EnvGuard) {
     for var in [
@@ -492,4 +493,174 @@ fn git_http_proxy_fallback_is_used_when_env_vars_are_unset() {
         .is_none());
 
     let _ = std::fs::remove_file(&cfg_path);
+}
+
+#[test]
+fn follows_302_redirects_strips_cross_origin_auth_and_downloads_github_check_logs() {
+    let log_server = MockServer::start_with_headers(|req| {
+        assert!(
+            !req.headers.contains_key("authorization"),
+            "Authorization must be stripped on cross-origin redirect: {:?}",
+            req.headers
+        );
+        assert!(
+            !req.headers.contains_key("private-token"),
+            "PRIVATE-TOKEN must be stripped on cross-origin redirect: {:?}",
+            req.headers
+        );
+        assert_eq!(req.path, "/signed/job-42.log");
+        (
+            200,
+            vec![("Content-Type".to_owned(), "text/plain".to_owned())],
+            "step 1: failed assertion\n".to_owned(),
+        )
+    });
+
+    let signed_url = format!("{}/signed/job-42.log", log_server.base_url);
+    let api_server = MockServer::start_with_headers(move |req| match req.path.as_str() {
+        "/repos/acme/app/actions/jobs/999/logs" => {
+            assert_eq!(
+                req.headers.get("authorization").map(String::as_str),
+                Some("Bearer gh-log-secret")
+            );
+            (
+                302,
+                vec![("Location".to_owned(), signed_url.clone())],
+                String::new(),
+            )
+        }
+        "/relative-start" => (
+            301,
+            vec![("Location".to_owned(), "final-target".to_owned())],
+            String::new(),
+        ),
+        "/final-target" => {
+            assert_eq!(
+                req.headers.get("authorization").map(String::as_str),
+                Some("Bearer gh-log-secret"),
+                "same-origin redirect must preserve Authorization"
+            );
+            (
+                200,
+                vec![("Content-Type".to_owned(), "text/plain".to_owned())],
+                "same-origin-ok".to_owned(),
+            )
+        }
+        other => panic!("unexpected redirect path: {other}"),
+    });
+
+    let mut env = crate::env::EnvGuard::new();
+    clear_all_forge_tokens(&mut env);
+    env.set("GITHUB_TOKEN", "gh-log-secret");
+    env.set("ORD_FORGE_API_BASE", &api_server.base_url);
+    env.set("ORD_DISABLE_GIT_PROXY", "1");
+
+    let target = ForgeTarget {
+        kind: ForgeKind::GitHub,
+        host: None,
+        repo: "acme/app".to_owned(),
+    };
+    let check = CheckStatus {
+        name: "ci/test".to_owned(),
+        state: "FAIL".to_owned(),
+        bucket: "fail".to_owned(),
+        url: "https://github.com/acme/app/actions/runs/1/job/999".to_owned(),
+        job_id: Some("999".to_owned()),
+        run_id: Some("1".to_owned()),
+        required: Some(true),
+    };
+    let logs = adapter_for(ForgeKind::GitHub)
+        .check_logs(&target, &check)
+        .expect("check_logs should follow 302 redirect");
+    assert_eq!(logs, "step 1: failed assertion\n");
+
+    let auth = super::auth::ForgeAuth::Bearer("gh-log-secret".to_owned());
+    let same = ForgeHttpClient
+        .get_text(
+            &format!("{}/relative-start", api_server.base_url),
+            Some(&auth),
+            "text/plain",
+            &[("PRIVATE-TOKEN", "gl-tok")],
+            "test",
+        )
+        .expect("same-origin relative redirect");
+    assert_eq!(same, "same-origin-ok");
+}
+
+#[test]
+fn redirect_rewrites_post_on_303_enforces_hop_limit_and_rejects_https_downgrade() {
+    let server =
+        MockServer::start_with_headers(|req| match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/submit") => (
+                303,
+                vec![("Location".to_owned(), "/result".to_owned())],
+                String::new(),
+            ),
+            ("GET", "/result") => {
+                assert!(req.body.is_empty(), "303 GET must drop POST body");
+                (
+                    200,
+                    vec![("Content-Type".to_owned(), "application/json".to_owned())],
+                    r#"{"ok":true}"#.to_owned(),
+                )
+            }
+            ("GET", "/loop") => (
+                302,
+                vec![("Location".to_owned(), "/loop".to_owned())],
+                String::new(),
+            ),
+            other => panic!("unexpected request: {other:?}"),
+        });
+
+    let mut env = crate::env::EnvGuard::new();
+    env.set("ORD_DISABLE_GIT_PROXY", "1");
+
+    let resp = ForgeHttpClient
+        .request(
+            "POST",
+            &format!("{}/submit", server.base_url),
+            None,
+            Some(r#"{"a":1}"#),
+            Some("application/json"),
+            Some("application/json"),
+            &[],
+        )
+        .expect("303 redirect should rewrite POST to GET");
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.body, r#"{"ok":true}"#);
+
+    let loop_err = ForgeHttpClient
+        .get_text(
+            &format!("{}/loop", server.base_url),
+            None,
+            "*/*",
+            &[],
+            "test",
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        loop_err.contains("redirect limit exceeded"),
+        "expected redirect limit error, got: {loop_err}"
+    );
+    assert_eq!(
+        server
+            .recorded()
+            .iter()
+            .filter(|r| r.path == "/loop")
+            .count(),
+        6,
+        "should execute 1 initial request + 5 redirect hops before failing"
+    );
+
+    let downgrade_err = resolve_and_validate_redirect(
+        "https://api.github.com/repos/acme/app/actions/jobs/1/logs",
+        "http://127.0.0.1:8080/logs",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        downgrade_err.contains("HTTPS to HTTP redirect downgrade"),
+        "expected downgrade rejection, got: {downgrade_err}"
+    );
 }

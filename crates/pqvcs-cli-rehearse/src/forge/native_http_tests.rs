@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use super::{
     adapter_for, CreateChangeRequest, EditChangeRequest, ForgeKind, ForgeTarget,
-    ListChangeRequestFilters, MergeMethod, MergeRequestOptions, ResolveThreadRequest, ReviewAction,
-    ReviewRequest, ThreadReplyRequest,
+    ListChangeRequestFilters, MergeMethod, MergeOutcome, MergeRequestOptions, ResolveThreadRequest,
+    ReviewAction, ReviewRequest, ThreadReplyRequest,
 };
 
 #[derive(Debug, Clone)]
@@ -628,171 +628,141 @@ fn azure_devops_native_http_full_lifecycle_without_temp_files() {
 }
 
 #[test]
-fn follows_302_redirects_strips_cross_origin_auth_and_downloads_github_check_logs() {
-    let log_server = MockServer::start_with_headers(|req| {
-        assert!(
-            !req.headers.contains_key("authorization"),
-            "Authorization must be stripped on cross-origin redirect: {:?}",
-            req.headers
-        );
-        assert!(
-            !req.headers.contains_key("private-token"),
-            "PRIVATE-TOKEN must be stripped on cross-origin redirect: {:?}",
-            req.headers
-        );
-        assert_eq!(req.path, "/signed/job-42.log");
-        (
+fn native_http_merge_classifies_merged_queued_and_auto_merge_outcomes() {
+    let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/repos/acme/widgets/pulls/42") => (
             200,
-            vec![("Content-Type".to_owned(), "text/plain".to_owned())],
-            "step 1: failed assertion\n".to_owned(),
-        )
-    });
-
-    let signed_url = format!("{}/signed/job-42.log", log_server.base_url);
-    let api_server = MockServer::start_with_headers(move |req| match req.path.as_str() {
-        "/repos/acme/app/actions/jobs/999/logs" => {
-            assert_eq!(
-                req.headers.get("authorization").map(String::as_str),
-                Some("Bearer gh-log-secret")
-            );
-            (
-                302,
-                vec![("Location".to_owned(), signed_url.clone())],
-                String::new(),
-            )
-        }
-        "/relative-start" => (
-            301,
-            vec![("Location".to_owned(), "final-target".to_owned())],
-            String::new(),
+            "application/json",
+            r#"{"node_id":"PR_kwDO42"}"#.to_owned(),
         ),
-        "/final-target" => {
-            assert_eq!(
-                req.headers.get("authorization").map(String::as_str),
-                Some("Bearer gh-log-secret"),
-                "same-origin redirect must preserve Authorization"
-            );
-            (
-                200,
-                vec![("Content-Type".to_owned(), "text/plain".to_owned())],
-                "same-origin-ok".to_owned(),
-            )
+        ("POST", "/graphql") => (
+            200,
+            "application/json",
+            r#"{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":"MQE_1"}}}}"#.to_owned(),
+        ),
+        ("PUT", "/repos/acme/widgets/pulls/42/merge") => {
+            (200, "application/json", r#"{"merged":true}"#.to_owned())
         }
-        other => panic!("unexpected redirect path: {other}"),
+        ("PUT", "/repos/acme/widgets/pulls/43/merge") => {
+            (200, "application/json", r#"{"merged":false}"#.to_owned())
+        }
+        ("PUT", "/projects/org%2Fwidgets/merge_requests/10/merge") => {
+            (200, "application/json", r#"{"state":"merged"}"#.to_owned())
+        }
+        ("PUT", "/projects/org%2Fwidgets/merge_requests/11/merge") => {
+            (200, "application/json", r#"{"state":"opened"}"#.to_owned())
+        }
+        other => panic!("unexpected merge outcome request: {other:?}"),
     });
 
     let mut env = crate::env::EnvGuard::new();
     clear_all_forge_tokens(&mut env);
-    env.set("GITHUB_TOKEN", "gh-log-secret");
-    env.set("ORD_FORGE_API_BASE", &api_server.base_url);
-    env.set("ORD_DISABLE_GIT_PROXY", "1");
+    env.set("GITHUB_TOKEN", "ghp-test-token");
+    env.set("GITLAB_TOKEN", "glpat-test-token");
+    env.set("ORD_FORGE_API_BASE", &server.base_url);
 
-    let target = ForgeTarget {
+    let approval = test_approval();
+    let gh_target = ForgeTarget {
         kind: ForgeKind::GitHub,
         host: None,
-        repo: "acme/app".to_owned(),
+        repo: "acme/widgets".to_owned(),
     };
-    let check = super::CheckStatus {
-        name: "ci/test".to_owned(),
-        state: "FAIL".to_owned(),
-        bucket: "fail".to_owned(),
-        url: "https://github.com/acme/app/actions/runs/1/job/999".to_owned(),
-        job_id: Some("999".to_owned()),
-        run_id: Some("1".to_owned()),
-        required: Some(true),
-    };
-    let logs = adapter_for(ForgeKind::GitHub)
-        .check_logs(&target, &check)
-        .expect("check_logs should follow 302 redirect");
-    assert_eq!(logs, "step 1: failed assertion\n");
-
-    let auth = super::auth::ForgeAuth::Bearer("gh-log-secret".to_owned());
-    let same = super::http::ForgeHttpClient
-        .get_text(
-            &format!("{}/relative-start", api_server.base_url),
-            Some(&auth),
-            "text/plain",
-            &[("PRIVATE-TOKEN", "gl-tok")],
-            "test",
+    let gh = adapter_for(ForgeKind::GitHub);
+    assert_eq!(
+        gh.merge(
+            &gh_target,
+            &MergeRequestOptions {
+                number: 42,
+                method: MergeMethod::Squash,
+                delete_branch: false,
+                auto: false,
+                queue: true,
+            },
+            &approval,
         )
-        .expect("same-origin relative redirect");
-    assert_eq!(same, "same-origin-ok");
-}
-
-#[test]
-fn redirect_rewrites_post_on_303_enforces_hop_limit_and_rejects_https_downgrade() {
-    let server =
-        MockServer::start_with_headers(|req| match (req.method.as_str(), req.path.as_str()) {
-            ("POST", "/submit") => (
-                303,
-                vec![("Location".to_owned(), "/result".to_owned())],
-                String::new(),
-            ),
-            ("GET", "/result") => {
-                assert!(req.body.is_empty(), "303 GET must drop POST body");
-                (
-                    200,
-                    vec![("Content-Type".to_owned(), "application/json".to_owned())],
-                    r#"{"ok":true}"#.to_owned(),
-                )
-            }
-            ("GET", "/loop") => (
-                302,
-                vec![("Location".to_owned(), "/loop".to_owned())],
-                String::new(),
-            ),
-            other => panic!("unexpected request: {other:?}"),
-        });
-
-    let mut env = crate::env::EnvGuard::new();
-    env.set("ORD_DISABLE_GIT_PROXY", "1");
-
-    let resp = super::http::ForgeHttpClient
-        .request(
-            "POST",
-            &format!("{}/submit", server.base_url),
-            None,
-            Some(r#"{"a":1}"#),
-            Some("application/json"),
-            Some("application/json"),
-            &[],
-        )
-        .expect("303 redirect should rewrite POST to GET");
-    assert_eq!(resp.status, 200);
-    assert_eq!(resp.body, r#"{"ok":true}"#);
-
-    let loop_err = super::http::ForgeHttpClient
-        .get_text(
-            &format!("{}/loop", server.base_url),
-            None,
-            "*/*",
-            &[],
-            "test",
-        )
-        .unwrap_err()
-        .to_string();
-    assert!(
-        loop_err.contains("redirect limit exceeded"),
-        "expected redirect limit error, got: {loop_err}"
+        .unwrap(),
+        MergeOutcome::Queued
     );
     assert_eq!(
-        server
-            .recorded()
-            .iter()
-            .filter(|r| r.path == "/loop")
-            .count(),
-        6,
-        "should execute 1 initial request + 5 redirect hops before failing"
+        gh.merge(
+            &gh_target,
+            &MergeRequestOptions {
+                number: 42,
+                method: MergeMethod::Squash,
+                delete_branch: false,
+                auto: false,
+                queue: false,
+            },
+            &approval,
+        )
+        .unwrap(),
+        MergeOutcome::Merged
+    );
+    assert_eq!(
+        gh.merge(
+            &gh_target,
+            &MergeRequestOptions {
+                number: 43,
+                method: MergeMethod::Squash,
+                delete_branch: false,
+                auto: true,
+                queue: false,
+            },
+            &approval,
+        )
+        .unwrap(),
+        MergeOutcome::AutoMergeScheduled
     );
 
-    let downgrade_err = super::http::resolve_and_validate_redirect(
-        "https://api.github.com/repos/acme/app/actions/jobs/1/logs",
-        "http://127.0.0.1:8080/logs",
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(
-        downgrade_err.contains("HTTPS to HTTP redirect downgrade"),
-        "expected downgrade rejection, got: {downgrade_err}"
+    let gl_target = ForgeTarget {
+        kind: ForgeKind::GitLab,
+        host: None,
+        repo: "org/widgets".to_owned(),
+    };
+    let gl = adapter_for(ForgeKind::GitLab);
+    assert_eq!(
+        gl.merge(
+            &gl_target,
+            &MergeRequestOptions {
+                number: 10,
+                method: MergeMethod::Squash,
+                delete_branch: false,
+                auto: false,
+                queue: false,
+            },
+            &approval,
+        )
+        .unwrap(),
+        MergeOutcome::Merged
+    );
+    assert_eq!(
+        gl.merge(
+            &gl_target,
+            &MergeRequestOptions {
+                number: 11,
+                method: MergeMethod::Squash,
+                delete_branch: false,
+                auto: false,
+                queue: true,
+            },
+            &approval,
+        )
+        .unwrap(),
+        MergeOutcome::Queued
+    );
+    assert_eq!(
+        gl.merge(
+            &gl_target,
+            &MergeRequestOptions {
+                number: 11,
+                method: MergeMethod::Squash,
+                delete_branch: false,
+                auto: true,
+                queue: false,
+            },
+            &approval,
+        )
+        .unwrap(),
+        MergeOutcome::AutoMergeScheduled
     );
 }

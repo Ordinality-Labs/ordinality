@@ -6,9 +6,9 @@ use crate::error::CliError;
 use crate::forge::{
     azure, bitbucket, bitbucket_dc, github, gitlab, tea, ChangeRequestSummary, ChangeRequestView,
     CheckStatus, CloseChangeRequest, CreateChangeRequest, EditChangeRequest, ForgeCapabilities,
-    ForgeKind, ForgeStatus, ForgeTarget, ListChangeRequestFilters, MergeRequestOptions,
-    PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest, ResolveThreadRequest, ReviewFeedback,
-    ReviewRequest, ThreadReplyRequest,
+    ForgeKind, ForgeStatus, ForgeTarget, ListChangeRequestFilters, MergeOutcome,
+    MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest,
+    ResolveThreadRequest, ReviewFeedback, ReviewRequest, ThreadReplyRequest,
 };
 
 /// Multi-forge adapter trait abstracting pull/merge request operations across
@@ -133,13 +133,13 @@ pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
     /// Fetches failure logs for a single CI check or pipeline job.
     fn check_logs(&self, target: &ForgeTarget, check: &CheckStatus) -> Result<String, CliError>;
 
-    /// Merges a change request.
+    /// Merges (or enqueues / schedules auto-merge for) a change request.
     fn merge(
         &self,
         target: &ForgeTarget,
         options: &MergeRequestOptions,
         approval: &RemoteActionApproval,
-    ) -> Result<(), CliError>;
+    ) -> Result<MergeOutcome, CliError>;
 
     /// Returns the argv that would be executed for a mutating operation (used by `--dry-run`).
     fn plan_command(

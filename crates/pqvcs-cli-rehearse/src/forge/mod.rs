@@ -45,6 +45,7 @@ mod http_tls_windows;
 mod http_transport_tests;
 mod http_util;
 mod http_wire;
+mod merge;
 #[cfg(test)]
 mod native_http_bitbucket_tests;
 #[cfg(test)]
@@ -71,6 +72,7 @@ pub(crate) use self::adapter::{adapter_for, ForgeAdapter};
 pub(crate) use self::capabilities::{
     require_capability, require_planned_op_capability, ForgeCapabilities,
 };
+pub(crate) use self::merge::{MergeMethod, MergeOutcome, MergeRequestOptions};
 pub(crate) use self::reviews::{
     derive_decision_from_reviews, InlineComment, InlineThread, ReviewEntry, ReviewFeedback,
     TopLevelComment,
@@ -536,44 +538,6 @@ pub(crate) struct ReadyChangeRequest {
     pub number: u64,
     /// When true, convert back to draft instead of marking ready.
     pub undo: bool,
-}
-
-/// Merge strategy for [`ForgeAdapter::merge`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum MergeMethod {
-    /// Standard merge commit.
-    #[default]
-    Merge,
-    /// Squash and merge.
-    Squash,
-    /// Rebase and merge.
-    Rebase,
-}
-
-impl MergeMethod {
-    /// Stable lowercase name for JSON output and display.
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Merge => "merge",
-            Self::Squash => "squash",
-            Self::Rebase => "rebase",
-        }
-    }
-}
-
-/// Parameters for merging a pull/merge request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct MergeRequestOptions {
-    /// Request number.
-    pub number: u64,
-    /// Merge strategy.
-    pub method: MergeMethod,
-    /// Delete the source/head branch after merging.
-    pub delete_branch: bool,
-    /// Enable auto-merge when checks pass.
-    pub auto: bool,
-    /// Enqueue in the forge merge queue / merge train.
-    pub queue: bool,
 }
 
 /// Parameters for replying to an existing inline review thread.

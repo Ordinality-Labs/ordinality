@@ -8,7 +8,7 @@ use std::path::Path;
 
 use zeroize::Zeroizing;
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 use super::check_private;
 #[cfg(unix)]
 use super::check_private_unix;
@@ -114,17 +114,18 @@ pub(super) fn check_private_dir(dir: &Path) -> Result<(), KeyStoreError> {
 
 #[cfg(windows)]
 pub(super) fn check_private_dir(dir: &Path) -> Result<(), KeyStoreError> {
-    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    };
 
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-    let meta = fs::symlink_metadata(dir).map_err(|source| io_error(dir, source))?;
-    if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+    let attrs = crate::windows_acl::file_attributes(dir).map_err(|source| io_error(dir, source))?;
+    if attrs & FILE_ATTRIBUTE_DIRECTORY == 0 || attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(io_error(
             dir,
             io::Error::new(io::ErrorKind::InvalidData, "expected a directory"),
         ));
     }
-    check_private(dir, &meta)
+    Ok(())
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -233,6 +234,26 @@ pub(super) fn read_private_entry_with_dir(
     );
     let bytes = read_entry_from_open_file(entry, path, file, expected_uid)?;
     Ok((dir_file, expected_uid, bytes))
+}
+
+#[cfg(not(unix))]
+pub(super) fn read_optional_private_entry(
+    dir: &Path,
+    entry: &str,
+    path: &Path,
+) -> Result<Option<Option<Zeroizing<Vec<u8>>>>, KeyStoreError> {
+    let (mut file, meta) = match open_regular_nofollow(path) {
+        Ok(opened) => opened,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            check_private_dir(dir)?;
+            return Err(unreadable(entry, source));
+        }
+    };
+    check_private_dir(dir)?;
+    check_private_file_handle(path, &file, &meta)?;
+    let bytes = read_key_from_file(&mut file).map_err(|source| unreadable(entry, source))?;
+    Ok(Some(bytes))
 }
 
 #[cfg(not(unix))]
