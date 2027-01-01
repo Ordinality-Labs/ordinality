@@ -126,6 +126,7 @@ impl super::CliError {
             Self::PathNotChangedByRun { .. } => "path_not_changed_by_run",
             Self::UndoRunExistingConflict { .. } => "undo_run_existing_conflict",
             Self::PathNotChangedByRevision { .. } => "path_not_changed_by_revision",
+            Self::PathNotChangedByOperation { .. } => "path_not_changed_by_operation",
             Self::UndoRevisionExistingConflict { .. } => "undo_revision_existing_conflict",
             Self::UndoRevision(_) => "undo_revision_error",
             Self::NotConflicted { .. } => "not_conflicted",
