@@ -75,10 +75,32 @@ E5_STATIC_ROOTS = frozenset({
 SIGN_ACTION_ROOTS = frozenset({"pqvcs-sign"})
 VERIFY_PROOF_ACTION_ROOTS = VERIFY_PROVENANCE_ACTION_ROOTS = ORD_TUI_ROOTS = ORD_MCP_ROOTS = VSCODE_EXTENSION_ROOTS = frozenset({"pqvcs-cli"})
 APPLIANCE_CONTAINER_ROOTS = frozenset({"pqvcs-m8-production-service", "pqvcs-hosted-service"})
+WINDOWS_PR_CORE_ROOTS = frozenset({
+    "pqvcs-kernel", "pqvcs-kernel-store", "pqvcs-keystore", "pqvcs-sign-cli-schema", "pqvcs-sign",
+    "pqvcs-cli-core", "pqvcs-cli-wc", "pqvcs-cli-git", "pqvcs-cli", "pqvcs-proof-verifier", "pqvcs-test-git-shim",
+})
+MACOS_PR_CORE_ROOTS = frozenset({
+    "pqvcs-path-guard", "pqvcs-kernel", "pqvcs-kernel-store", "pqvcs-keystore", "pqvcs-sign",
+    "pqvcs-cli-core", "pqvcs-cli-bridge-api", "pqvcs-cli-wc", "pqvcs-cli-git", "pqvcs-cli",
+    "pqvcs-wire", "pqvcs-wire-proofs", "pqvcs-proof-verifier", "pqvcs-platform-signers", "pqvcs-test-git-shim",
+})
+MACOS_CLIPPY_ROOTS = frozenset({
+    "pqvcs-path-guard", "pqvcs-kernel", "pqvcs-kernel-store", "pqvcs-sign-cli-schema", "pqvcs-sign", "pqvcs-cli-core",
+    "pqvcs-cli-bridge-api", "pqvcs-cli-wc", "pqvcs-cli-git", "pqvcs-cli-runtime", "pqvcs-cli-hosted",
+    "pqvcs-cli-engine", "pqvcs-cli-proof", "pqvcs-cli-rehearse", "pqvcs-cli-agent", "pqvcs-cli-inspect",
+    "pqvcs-cli-mutate", "pqvcs-cli", "pqvcs-hosted-client", "pqvcs-platform-signers", "pqvcs-keystore",
+    "pqvcs-server-error", "pqvcs-wire", "pqvcs-wire-proofs", "pqvcs-proof-verifier", "pqvcs-server-foundation",
+    "pqvcs-server-hosted-ops", "pqvcs-server-hosted-runtime", "pqvcs-server-identity", "pqvcs-server-ops-core",
+    "pqvcs-server-proofs-change", "pqvcs-server-proofs-core", "pqvcs-server-proofs-custody", "pqvcs-server-proofs-witness",
+    "pqvcs-hosted-store", "pqvcs-hosted-net", "pqvcs-hosted-service", "pqvcs-test-git-shim",
+}) | SIGN_HTTPS_CLIPPY_ROOTS
+CLI_SMOKE_ROOTS = frozenset({"pqvcs-cli"})
 ACTION_LANES = frozenset({"sign_action", "verify_proof_action", "verify_provenance_action"})
 VISUAL_TOOL_LANES = frozenset({"ord_tui", "ord_mcp", "vscode_extension"})
-NON_FIXTURE_LANES = ACTION_LANES | VISUAL_TOOL_LANES | frozenset({"appliance_container"})
-ROOT_NON_LIB_EXCLUDED_LANES = frozenset({"verify_proof_action", "verify_provenance_action", "ord_tui", "ord_mcp", "vscode_extension"})
+NON_FIXTURE_LANES = ACTION_LANES | VISUAL_TOOL_LANES | frozenset({"appliance_container", "cli_smoke"})
+ROOT_NON_LIB_EXCLUDED_LANES = frozenset(
+    {"verify_proof_action", "verify_provenance_action", "ord_tui", "ord_mcp", "vscode_extension", "cli_smoke"}
+)
 
 CHECK_WORKFLOW_PATH = ".github/workflows/check.yml"
 CARGO_LOCK_PATH = "Cargo.lock"
@@ -116,72 +138,24 @@ E5_BINARY_REPLAY_PATTERNS = (
 # Non-Rust documentation/automation paths that do not trigger fail-closed
 # secondary-lane expansion when paired with a scoped crate change.
 NON_RUST_ALLOWLIST_PATTERNS = (
-    ".github/workflows/*",
-    "book.toml",
-    "docs/*",
-    "site/*",
-    "*.md",
-    ".kiro/*",
-    ".agents/*",
-    ".claude/*",
-    ".codex/*",
-    ".cursor/*",
-    ".factory/*",
-    ".opencode/*",
-    ".pi/*",
-    ".entire/*",
-    "scripts/automation/*",
-    "scripts/ci-scope.sh",
-    "scripts/ci_scope_helper.py",
-    "scripts/ci_scope_lock_diff.py", "scripts/ci_scope_workflow_*.py",
-    "scripts/ci-runner/*",
-    "scripts/ci_runner_staleness.py",
-    "scripts/m8_lab/*",
-    "LICENSE*",
-    "NOTICE",
-    ".gitignore",
-    ".gitattributes",
-    ".ignore", "crates/.ignore",
-    "scripts/.ignore",
-    ".spannercgignore",
-    "spannercg.json",
-    ".mergify.yml",
-    ".githooks/*", "scripts/staged_rustfmt.py",
-    "scripts/guard_git.py",
-    "scripts/privacy-guard.py",
-    "scripts/privacy_guard.py",
-    "scripts/naming-guard.py",
-    "scripts/naming_guard.py",
-    "scripts/naming-guard-baseline.json",
-    "scripts/check-action-pins.py",
-    "scripts/check_action_pins.py",
-    "scripts/diff-pe-summary.py",
-    "scripts/diff_pe_summary.py",
-    "scripts/check-pe-imports.py",
-    "scripts/check_pe_imports.py",
-    "scripts/install-hooks.*",
-    "scripts/install-ord.sh",
-    "scripts/prune-gha-target-caches.py",
-    "scripts/prune_gha_target_caches.py",
-    "scripts/prune_gha_api.py",
-    "scripts/stitch_loop_sync.py",
-    "scripts/update-windows-shard-weights.py",
-    "scripts/update_windows_shard_weights.py",
-    "scripts/m5-*",
-    "scripts/m6-*",
-    "scripts/m7-*",
-    "scripts/m7_*",
-    "scripts/m8-*",
-    "scripts/m8_*",
-    "scripts/qualify_common.py",
-    "scripts/experiment-2*",
-    "scripts/evidence-gate.*",
-    "scripts/final-unresolved-items-register.*",
-    "scripts/independent-acceptance.*",
-    "scripts/public-release-gate.*",
-    "scripts/repro-record.ps1", "scripts/repro-record.sh",
-    "scripts/update-third-party-notice.py",
-    "scripts/update_third_party_notice.py",
+    ".github/workflows/*", "book.toml", "docs/*", "site/*", "*.md",
+    ".kiro/*", ".agents/*", ".claude/*", ".codex/*", ".cursor/*", ".factory/*", ".opencode/*", ".pi/*", ".entire/*",
+    "scripts/automation/*", "scripts/ci-scope.sh", "scripts/ci_scope_helper.py", "scripts/ci_scope_lock_diff.py", "scripts/ci_scope_workflow_*.py",
+    "scripts/ci-runner/*", "scripts/ci_runner_staleness.py", "scripts/m8_lab/*",
+    "LICENSE*", "NOTICE", ".gitignore", ".gitattributes", ".ignore", "crates/.ignore", "scripts/.ignore",
+    ".spannercgignore", "spannercg.json", ".mergify.yml", ".githooks/*", "scripts/staged_rustfmt.py",
+    "scripts/guard_git.py", "scripts/privacy-guard.py", "scripts/privacy_guard.py",
+    "scripts/naming-guard.py", "scripts/naming_guard.py", "scripts/naming-guard-baseline.json",
+    "scripts/check-action-pins.py", "scripts/check_action_pins.py",
+    "scripts/diff-pe-summary.py", "scripts/diff_pe_summary.py",
+    "scripts/check-pe-imports.py", "scripts/check_pe_imports.py",
+    "scripts/install-hooks.*", "scripts/install-ord.sh",
+    "scripts/prune-gha-target-caches.py", "scripts/prune_gha_target_caches.py", "scripts/prune_gha_api.py",
+    "scripts/stitch_loop_sync.py", "scripts/update-windows-shard-weights.py", "scripts/update_windows_shard_weights.py",
+    "scripts/m5-*", "scripts/m6-*", "scripts/m7-*", "scripts/m7_*", "scripts/m8-*", "scripts/m8_*",
+    "scripts/qualify_common.py", "scripts/experiment-2*", "scripts/evidence-gate.*",
+    "scripts/final-unresolved-items-register.*", "scripts/independent-acceptance.*", "scripts/public-release-gate.*",
+    "scripts/repro-record.ps1", "scripts/repro-record.sh", "scripts/update-third-party-notice.py", "scripts/update_third_party_notice.py",
     "scripts/verifier-admission-checkpoint.*",
     ".github/codeql/*",
     ".github/dependabot.yml",
@@ -369,6 +343,10 @@ def _load_workspace_graph_data(
             | VSCODE_EXTENSION_ROOTS
             | APPLIANCE_CONTAINER_ROOTS
             | SIGN_HTTPS_CLIPPY_ROOTS
+            | WINDOWS_PR_CORE_ROOTS
+            | MACOS_PR_CORE_ROOTS
+            | MACOS_CLIPPY_ROOTS
+            | CLI_SMOKE_ROOTS
         )
     )
     missing_roots = sorted(required_roots - set(pkg_to_member_dir))
@@ -443,6 +421,10 @@ def _load_workspace_graph_data(
         "ord_mcp": compute_closure(ORD_MCP_ROOTS, with_root_dev=False),
         "vscode_extension": compute_closure(VSCODE_EXTENSION_ROOTS, with_root_dev=False),
         "appliance_container": compute_closure(APPLIANCE_CONTAINER_ROOTS, with_root_dev=False),
+        "windows_pr_core": compute_closure(WINDOWS_PR_CORE_ROOTS),
+        "macos_pr_core": compute_closure(MACOS_PR_CORE_ROOTS),
+        "macos_clippy": compute_closure(MACOS_CLIPPY_ROOTS),
+        "cli_smoke": compute_closure(CLI_SMOKE_ROOTS, with_root_dev=False),
     }
     return member_dir_to_pkg, closures, reverse_deps_with_dev
 
@@ -565,6 +547,10 @@ def classify_appliance_container_for_graph(graph: WorkspaceGraph, paths: list[st
     return _classify_lanes_for_graph(graph, paths, ("appliance_container",), check_workflow_scoped=check_workflow_scoped, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates)["appliance_container"]
 
 
+def classify_cross_os_pr_lanes_for_graph(graph: WorkspaceGraph, paths: list[str], *, check_workflow_scoped: bool = False, cargo_lock_internal_only: bool = False, cargo_lock_crates: Iterable[str] = ()) -> dict[str, bool]:
+    return _classify_lanes_for_graph(graph, paths, ("windows_pr_core", "macos_pr_core", "macos_clippy", "cli_smoke"), check_workflow_scoped=check_workflow_scoped, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates)
+
+
 def resolve_lane_name(lane: str) -> str:
     canonical = LANE_ALIASES.get(lane.strip())
     if canonical is None:
@@ -576,9 +562,9 @@ def resolve_lane_name(lane: str) -> str:
 def collect_lane_cache_inputs(repo_root: Path, lane: str) -> list[Path]:
     """Return sorted repo-relative Cargo manifest/config inputs in `lane`'s transitive closure."""
     canonical = resolve_lane_name(lane)
-    member_dir_to_pkg, closures = load_workspace_closures(repo_root)
+    member_dir_to_pkg, closures = load_workspace_closures(repo_root, roots={"fault": FAULT_ROOTS, "no_default": NO_DEFAULT_ROOTS, "e5": E5_STATIC_ROOTS}[canonical])
     pkg_to_member_dir = {pkg: member_dir for member_dir, pkg in member_dir_to_pkg.items()}
-    roots, non_root_deps = closures[canonical]
+    roots, non_root_deps = closures["custom"]
 
     inputs: set[Path] = {Path(r) for r in ("Cargo.toml", "Cargo.lock", ".cargo/config.toml") if (repo_root / r).is_file()}
     for pkg in sorted(roots | non_root_deps):
@@ -866,7 +852,8 @@ def main(argv: list[str] | None = None) -> int:
     action_lanes = classify_action_lanes_for_graph(graph, raw_paths, **kw)
     visual_tool_lanes = classify_visual_tool_lanes_for_graph(graph, raw_paths, **kw)
     appliance_container = classify_appliance_container_for_graph(graph, raw_paths, **kw)
-    for mapping, keys in ((lanes, ("fault", "no_default", "e5", "doctest")), (action_lanes, ("sign_action", "verify_proof_action", "verify_provenance_action")), (visual_tool_lanes, ("ord_tui", "ord_mcp", "vscode_extension"))):
+    cross_os_pr_lanes = classify_cross_os_pr_lanes_for_graph(graph, raw_paths, **kw)
+    for mapping, keys in ((lanes, ("fault", "no_default", "e5", "doctest")), (action_lanes, ("sign_action", "verify_proof_action", "verify_provenance_action")), (visual_tool_lanes, ("ord_tui", "ord_mcp", "vscode_extension")), (cross_os_pr_lanes, ("windows_pr_core", "macos_pr_core", "macos_clippy", "cli_smoke"))):
         for key in keys: print(f"{key}={'true' if mapping[key] else 'false'}")
     print(f"appliance_container={'true' if appliance_container else 'false'}")
     static_clippy = compute_static_clippy_plan_for_graph(graph, raw_paths, **kw)
