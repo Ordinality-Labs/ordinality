@@ -215,6 +215,7 @@
       evoRevSel.addEventListener('change', function (e) {
         var state = getState();
         state.selectedEvologRev = e.target.value;
+        state.opDiffMode = 'op-diff';
         state.evologSnapRev = '';
         state.evologCompareRev = '';
         state.focusedEvologRev = '';

@@ -143,8 +143,19 @@ def run_suite(screenshots_dir: Path | None = None) -> None:
             page.goto(f"http://127.0.0.1:{port}/index.html#op-diff-evolog", wait_until="load")
             page.locator('#evolog-timeline-list [data-evolog-file-path="src/auth/clock.rs"]').first.click()
             assert page.locator("#view-working-copy.is-active").count() == 1
+            assert page.locator("#active-file-label").inner_text().strip() == "src/auth/clock.rs"
             cmds = _get_cli_commands(page)
             assert any("ord diff src/auth/clock.rs --json" in c for c in cmds)
+
+            # 7. Changing #evolog-rev-select resets opDiffMode to op-diff cleanly
+            page.goto(f"http://127.0.0.1:{port}/index.html#op-diff-evolog", wait_until="load")
+            page.locator('#evolog-timeline-list [data-evolog-select="sha384:88c1e04d71a2"]').click()
+            assert page.locator("#opdiff-mode-snapshot-btn").get_attribute("aria-selected") == "true"
+            assert page.locator("#opdiff-snapshot-pane").is_visible()
+            page.locator("#evolog-rev-select").select_option("ord-change-4092")
+            assert page.locator("#opdiff-mode-state-btn").get_attribute("aria-selected") == "true"
+            assert page.locator("#opdiff-state-pane").is_visible()
+            assert not page.locator("#opdiff-snapshot-pane").is_visible()
 
             browser.close()
     print("PASS: Interactive Change Evolution timeline, Snapshot Diff interdiff, op cross-link, file drill-down, restore, and keyboard focus verified at 1280x800.")
