@@ -279,3 +279,125 @@ fn git_remote_rejects_leading_hyphens_and_non_colocated_repos() {
         "expected agent approval refusal, got: {agent_stderr}"
     );
 }
+
+#[test]
+fn git_remote_refreshes_stale_cache_parses_show_urls_and_falls_back_on_instead_of() {
+    let (ord, bare, _peer) = colocated_with_bare_remote("git-remote-cache-and-show");
+    let bare_url = bare.to_string_lossy().replace('\\', "/");
+    let cache_path = ord.work().join(".ord").join("git").join("config-cache");
+
+    // Warm config-cache via read-only `ord git remote list --json`.
+    let initial = run_ord(&ord, &["git", "remote", "list", "--json"]);
+    assert!(initial.status.success(), "{initial:?}");
+    let stale_cache_bytes = fs::read(&cache_path).expect("config-cache should exist");
+
+    // Mutate .git/config directly so config-cache becomes stale:
+    // - add a custom pushurl on `origin`
+    // - add a second remote `mirror`
+    // - add a fetch-only remote `fetchonly` (no URL)
+    let custom_push_url = format!("{bare_url}/push-target");
+    let mirror_url = format!("{bare_url}/mirror");
+    git_in(
+        &ord.work(),
+        &ord,
+        &["config", "remote.origin.pushurl", &custom_push_url],
+    );
+    git_in(
+        &ord.work(),
+        &ord,
+        &["config", "remote.mirror.url", &mirror_url],
+    );
+    git_in(
+        &ord.work(),
+        &ord,
+        &[
+            "config",
+            "remote.fetchonly.fetch",
+            "+refs/heads/*:refs/remotes/fetchonly/*",
+        ],
+    );
+
+    // Read-only `ord git remote list --json` under a shared read lock must
+    // see the updated remotes and best-effort refresh config-cache.
+    let read_lock = Repo::open(&ord.work(), LockMode::Read).unwrap();
+    let refreshed_list = run_ord(&ord, &["git", "remote", "list", "--json"]);
+    assert!(refreshed_list.status.success(), "{refreshed_list:?}");
+    let list_json = String::from_utf8(refreshed_list.stdout).unwrap();
+    assert!(
+        list_json.contains(&format!(
+            "\"name\":\"origin\",\"fetch_url\":\"{bare_url}\",\"push_url\":\"{custom_push_url}\""
+        )),
+        "{list_json}"
+    );
+    assert!(
+        list_json.contains(&format!(
+            "\"name\":\"mirror\",\"fetch_url\":\"{mirror_url}\",\"push_url\":\"{mirror_url}\""
+        )),
+        "{list_json}"
+    );
+    assert!(
+        list_json.contains("\"name\":\"fetchonly\",\"fetch_url\":null,\"push_url\":null"),
+        "{list_json}"
+    );
+
+    let refreshed_cache_bytes = fs::read(&cache_path).expect("refreshed config-cache");
+    assert_ne!(
+        refreshed_cache_bytes, stale_cache_bytes,
+        "read-only remote list must best-effort refresh stale config-cache"
+    );
+    let refreshed_cache_text = String::from_utf8_lossy(&refreshed_cache_bytes);
+    assert!(
+        refreshed_cache_text.contains("remote_url = "),
+        "{refreshed_cache_text}"
+    );
+    assert!(
+        refreshed_cache_text.contains("remote_push_url = "),
+        "{refreshed_cache_text}"
+    );
+
+    // `ord git remote show -n origin --json` parses Fetch URL and custom Push URL
+    // directly from `git remote show` output.
+    let show = run_ord(&ord, &["git", "remote", "show", "-n", "origin", "--json"]);
+    assert!(show.status.success(), "{show:?}");
+    let show_json = String::from_utf8(show.stdout).unwrap();
+    assert!(
+        show_json.contains(&format!("\"fetch_url\":\"{bare_url}\"")),
+        "{show_json}"
+    );
+    assert!(
+        show_json.contains(&format!("\"push_url\":\"{custom_push_url}\"")),
+        "{show_json}"
+    );
+    drop(read_lock);
+
+    // Configure `url.<base>.insteadOf` and verify `ord git remote list` falls
+    // back to `git remote -v` to preserve exact Git URL rewriting.
+    git_in(
+        &ord.work(),
+        &ord,
+        &[
+            "config",
+            "url.https://rewritten.example.com/.insteadOf",
+            "https://alias.example.com/",
+        ],
+    );
+    git_in(
+        &ord.work(),
+        &ord,
+        &[
+            "config",
+            "remote.aliased.url",
+            "https://alias.example.com/repo.git",
+        ],
+    );
+
+    let rewritten = run_ord(&ord, &["git", "remote", "list", "--json"]);
+    assert!(rewritten.status.success(), "{rewritten:?}");
+    let rewritten_json = String::from_utf8(rewritten.stdout).unwrap();
+    assert!(
+        rewritten_json.contains(
+            "\"name\":\"aliased\",\"fetch_url\":\"https://rewritten.example.com/repo.git\",\"push_url\":\"https://rewritten.example.com/repo.git\""
+        ),
+        "{rewritten_json}"
+    );
+}
