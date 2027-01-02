@@ -1,6 +1,7 @@
 use super::hunks::{
     format_bounded_hunk_preview, format_bounded_on_disk_preview, parse_conflict_hunks,
-    replace_conflict_hunk, ConflictBlockKind, HunkError, HunkSideSelector,
+    replace_conflict_hunk, replace_remaining_conflict_hunks, ConflictBlockKind, HunkError,
+    HunkSideSelector,
 };
 
 #[test]
@@ -349,5 +350,148 @@ fn replace_conflict_hunk_keep_both_splices_diff3_and_rejects_stacked_multi() {
             ref side,
             ..
         }) if side == "both"
+    ));
+}
+
+#[test]
+fn side_bytes_exposes_raw_slices_for_diff3_and_stacked_multi() {
+    let merge = concat!(
+        "<<<<<<< ours\n",
+        "ours line\n",
+        "||||||| base\n",
+        "base line\n",
+        "=======\n",
+        "theirs line\n",
+        ">>>>>>> theirs\n",
+    );
+    let hunks = parse_conflict_hunks(merge.as_bytes()).unwrap();
+    assert_eq!(
+        hunks[0].side_bytes(merge.as_bytes(), HunkSideSelector::Current),
+        Some(b"ours line\n" as &[u8])
+    );
+    assert_eq!(
+        hunks[0].side_bytes(merge.as_bytes(), HunkSideSelector::Base),
+        Some(b"base line\n" as &[u8])
+    );
+    assert_eq!(
+        hunks[0].side_bytes(merge.as_bytes(), HunkSideSelector::Other),
+        Some(b"theirs line\n" as &[u8])
+    );
+    assert_eq!(
+        hunks[0].side_bytes(merge.as_bytes(), HunkSideSelector::Both),
+        None
+    );
+    assert_eq!(
+        hunks[0].side_bytes(merge.as_bytes(), HunkSideSelector::AddIndex(2)),
+        None
+    );
+
+    let multi = concat!(
+        "<<<<<<< conflict (3 sides)\n",
+        "+++++++ side 1\n",
+        "one\n",
+        "+++++++ side 2\n",
+        "two\n",
+        "+++++++ side 3\n",
+        "three\n",
+        ">>>>>>> conflict ends\n",
+    );
+    let mhunks = parse_conflict_hunks(multi.as_bytes()).unwrap();
+    assert_eq!(
+        mhunks[0].side_bytes(multi.as_bytes(), HunkSideSelector::AddIndex(0)),
+        Some(b"one\n" as &[u8])
+    );
+    assert_eq!(
+        mhunks[0].side_bytes(multi.as_bytes(), HunkSideSelector::AddIndex(1)),
+        Some(b"two\n" as &[u8])
+    );
+    assert_eq!(
+        mhunks[0].side_bytes(multi.as_bytes(), HunkSideSelector::AddIndex(2)),
+        Some(b"three\n" as &[u8])
+    );
+    assert_eq!(
+        mhunks[0].side_bytes(multi.as_bytes(), HunkSideSelector::Base),
+        None
+    );
+}
+
+#[test]
+fn replace_remaining_conflict_hunks_replaces_from_start_and_fails_closed_on_missing_side() {
+    let input = concat!(
+        "head\r\n",
+        "<<<<<<< ours\r\n",
+        "o1\r\n",
+        "||||||| base\r\n",
+        "b1\r\n",
+        "=======\r\n",
+        "t1\r\n",
+        ">>>>>>> theirs\r\n",
+        "manual-1\r\n",
+        "<<<<<<< ours\r\n",
+        "o2\r\n",
+        "||||||| base\r\n",
+        "b2\r\n",
+        "=======\r\n",
+        "t2\r\n",
+        ">>>>>>> theirs\r\n",
+        "manual-2\r\n",
+        "<<<<<<< ours\r\n",
+        "o3\r\n",
+        "=======\r\n",
+        "t3\r\n",
+        ">>>>>>> theirs\r\n",
+        "tail\r\n",
+    );
+
+    // Replace from hunk 2 onward with theirs: hunk 1 and manual edits preserved verbatim.
+    let mid =
+        replace_remaining_conflict_hunks(input.as_bytes(), 2, HunkSideSelector::Other).unwrap();
+    assert_eq!(mid.replaced_hunks, 2);
+    assert_eq!(mid.remaining_hunks, 1);
+    assert!(mid.has_remaining_markers);
+    let mid_str = String::from_utf8(mid.bytes).unwrap();
+    assert!(mid_str.contains("<<<<<<< ours\r\no1\r\n"), "{mid_str:?}");
+    assert!(
+        mid_str.ends_with("manual-1\r\nt2\r\nmanual-2\r\nt3\r\ntail\r\n"),
+        "{mid_str:?}"
+    );
+
+    // Replace all from hunk 1 with both.
+    let all_both =
+        replace_remaining_conflict_hunks(input.as_bytes(), 1, HunkSideSelector::Both).unwrap();
+    assert_eq!(all_both.replaced_hunks, 3);
+    assert_eq!(all_both.remaining_hunks, 0);
+    assert!(!all_both.has_remaining_markers);
+    assert_eq!(
+        String::from_utf8(all_both.bytes).unwrap(),
+        "head\r\no1\r\nt1\r\nmanual-1\r\no2\r\nt2\r\nmanual-2\r\no3\r\nt3\r\ntail\r\n"
+    );
+
+    // Fail closed when hunk 3 lacks `base`, even though hunks 1 and 2 have `base`.
+    let err =
+        replace_remaining_conflict_hunks(input.as_bytes(), 1, HunkSideSelector::Base).unwrap_err();
+    assert!(matches!(
+        err,
+        HunkError::SideNotAvailable {
+            hunk: 3,
+            ref side,
+            ..
+        } if side == "base"
+    ));
+
+    // Out-of-range start indices fail closed.
+    assert!(matches!(
+        replace_remaining_conflict_hunks(input.as_bytes(), 0, HunkSideSelector::Current),
+        Err(HunkError::HunkOutOfRange {
+            requested: 0,
+            available: 3
+        })
+    ));
+    assert!(matches!(
+        replace_remaining_conflict_hunks(input.as_bytes(), 4, HunkSideSelector::Current),
+        Err(HunkError::HunkOutOfRange {
+            requested: 4,
+            available: 3
+        })
     ));
 }
