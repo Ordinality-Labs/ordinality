@@ -2,10 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use pqvcs_kernel::git::ObjectFormat;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
@@ -29,7 +26,7 @@ use self::parse::{
 pub use self::parse::{parse_bool, parse_entry_autocrlf};
 use self::path_helpers::{
     default_config_file, expand_tilde_path, home_dir, optional_config_path, path_from_bytes,
-    system_config_disabled, system_config_paths, LocalConfigMatcher,
+    stat_key, system_config_disabled, system_config_paths, LocalConfigMatcher,
 };
 
 #[doc(hidden)]
@@ -287,6 +284,12 @@ fn find_and_read_inner(
 /// Reads the effective Git configuration for the repository.
 pub fn read(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
     read_with_discovery(git, repo, true, CacheWritePolicy::Required)
+}
+
+/// Like [`read`], but strictly read-only: reuses a valid `config-cache`
+/// without writing to `.ord/` on cache miss.
+pub fn read_read_only(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
+    read_with_discovery(git, repo, true, CacheWritePolicy::Never)
 }
 
 /// Reads the effective Git configuration immediately after `ord` created a
@@ -805,21 +808,6 @@ fn config_candidates(
         .is_some_and(|file| push_candidate(work_tree.join(file)));
     let info_attributes_exists = push_candidate(common_dir.join("info").join("attributes"));
     (candidates, attributes_file_exists, info_attributes_exists)
-}
-
-/// The file's size and modification time in nanoseconds since the Unix epoch.
-fn stat_key(path: &Path) -> io::Result<FileKey> {
-    let metadata = fs::metadata(path)?;
-    let mtime_ns = metadata
-        .modified()?
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    Ok(FileKey {
-        path: path.to_path_buf(),
-        size: metadata.len(),
-        mtime_ns,
-    })
 }
 
 /// Verifies that `common_dir` is a real local directory and `common_dir/config`
