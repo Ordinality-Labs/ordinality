@@ -192,11 +192,10 @@
       view: 'git-bridge',
       verbs: ['git'],
       routes: [
-        { verb: 'git', subcommand: 'status' },
         { verb: 'git', subcommand: 'sync' },
         { verb: 'git', subcommand: 'mapping' },
         { verb: 'git', subcommand: 'push' },
-        { verb: 'git', subcommand: 'export' }
+        { verb: 'git', subcommand: 'colocate' }
       ],
       help: [
         'ord git sync | ord git mapping --json | ord git push --dry-run origin main | ord git colocate --json'
@@ -204,12 +203,30 @@
       suggestions: [
         { cmd: 'ord git sync', label: 'Git Bridge', view: 'git-bridge' },
         { cmd: 'ord git mapping --json', label: 'Git Bridge', view: 'git-bridge' },
-        { cmd: 'ord git push --dry-run origin main', label: 'Git Bridge', view: 'git-bridge' }
+        { cmd: 'ord git push --dry-run origin main', label: 'Git Bridge', view: 'git-bridge' },
+        { cmd: 'ord git colocate --json', label: 'Git Bridge', view: 'git-bridge' }
       ],
       execute: function (parsed) {
         var state = getState();
         var args = parsed.args || [];
-        var sub = args[0] && args[0].charAt(0) !== '-' ? String(args[0]).toLowerCase() : 'status';
+        var gitUsage = ['Usage:', 'ord', 'git', '<colocate|sync|mapping|push|sparse>', '[OPTIONS]'].join(' ');
+        var firstArg = args.length > 0 ? String(args[0] || '') : '';
+        var sub = firstArg.toLowerCase();
+
+        if (!firstArg || sub === '--help' || sub === '-h' || sub === 'help') {
+          return {
+            output: gitUsage,
+            exitCode: 0,
+            announcement: gitUsage,
+            isError: false
+          };
+        }
+
+        if (firstArg.charAt(0) === '-') {
+          var flagErr = 'error: unexpected option "' + firstArg + '" before a Git Bridge subcommand. ' + gitUsage;
+          return { output: flagErr, exitCode: 1, announcement: flagErr, isError: true };
+        }
+
         var repoLabel = (state.data.repo && state.data.repo.name) || 'my-team/app-repo';
         var branch = (state.data.repo && state.data.repo.branch) || 'main';
         var selected = getSelectedBridgeRevision();
@@ -250,33 +267,35 @@
           };
         }
 
-        if (sub === 'export') {
+        if (sub === 'colocate') {
+          var drift = (state.data.repo && state.data.repo.uncommittedDrift) || 0;
+          var parked = getParkedCount();
           renderGitBridge();
-          var exportOut =
-            ' Exported ' +
-            (state.data.bridgeRevisions || []).length +
-            ' Ordinality revisions to colocated .git refs (' +
+          var colocateMsg =
+            'Colocated .ord/ alongside .git/ in ' +
             repoLabel +
             ' @ ' +
             branch +
-            ').';
-          return { output: exportOut, exitCode: 0, announcement: exportOut, isError: false };
+            ' (' +
+            parked +
+            ' parked, ' +
+            drift +
+            ' drift).';
+          var wantsJson = args.indexOf('--json') !== -1;
+          var colocateOut =
+            wantsJson && window.OrdCliEnvelope && typeof window.OrdCliEnvelope.buildGitColocate === 'function'
+              ? window.OrdCliEnvelope.buildGitColocate({ already_colocated: true, colocated: true })
+              : colocateMsg;
+          return {
+            output: colocateOut,
+            exitCode: 0,
+            announcement: colocateMsg,
+            isError: false
+          };
         }
 
-        var drift = (state.data.repo && state.data.repo.uncommittedDrift) || 0;
-        var parked = getParkedCount();
-        renderGitBridge();
-        var bridgeStatusOut =
-          'git-bridge: ' +
-          repoLabel +
-          ' @ ' +
-          branch +
-          ' | colocated .ord <-> .git | ' +
-          parked +
-          ' parked | ' +
-          drift +
-          ' drift';
-        return { output: bridgeStatusOut, exitCode: 0, announcement: bridgeStatusOut, isError: false };
+        var unknownErr = 'error: unknown Git Bridge subcommand "' + firstArg + '". ' + gitUsage;
+        return { output: unknownErr, exitCode: 1, announcement: unknownErr, isError: true };
       }
     });
   }

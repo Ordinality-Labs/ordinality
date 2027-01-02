@@ -77,11 +77,10 @@
       view: 'git-bridge',
       verbs: ['git'],
       routes: [
-        { verb: 'git', subcommand: 'status' },
         { verb: 'git', subcommand: 'sync' },
         { verb: 'git', subcommand: 'mapping' },
         { verb: 'git', subcommand: 'push' },
-        { verb: 'git', subcommand: 'export' }
+        { verb: 'git', subcommand: 'colocate' }
       ],
       chunks: ['command-router', 'app-view-adapters', 'view-git-bridge', 'workbench-extensions'],
       styles: ['workbench-views'],

@@ -230,12 +230,69 @@ def run_verification() -> None:
             assert git_sparse_route["name"] == "working-copy", git_sparse_route
             assert git_sparse_route["label"] == "Working Copy", git_sparse_route
 
-            for sub in ("sync", "mapping", "push", "status", "export", "colocate"):
+            for sub in ("sync", "mapping", "push", "colocate"):
                 route = page.evaluate(
                     "(s) => window.OrdCommandRouter.resolveRoute('git', [s])",
                     sub,
                 )
                 assert route["label"] == "Git Bridge", f"ord git {sub} routed to {route}"
+                assert route["matchKind"] == "subcommand", f"ord git {sub} expected subcommand route, got {route}"
+
+            for removed_sub in ("status", "export"):
+                removed_route = page.evaluate(
+                    "(s) => window.OrdCommandRouter.resolveRoute('git', [s])",
+                    removed_sub,
+                )
+                assert removed_route is None or removed_route["matchKind"] != "subcommand", (
+                    f"Removed ord git {removed_sub} must not register a subcommand route: {removed_route}"
+                )
+
+            # Ensure git-bridge adapter is loaded before asserting dispatch outcomes
+            page.wait_for_function(
+                "() => { const a = window.OrdCommandRouter.getAdapter('git-bridge'); return a && typeof a.execute === 'function'; }"
+            )
+
+            def dispatch_git(raw_cmd: str) -> dict:
+                return page.evaluate(
+                    """(cmd) => {
+                        const res = window.OrdCommandRouter.dispatch(cmd, {
+                            source: 'test-git-routes',
+                            skipCliLog: true,
+                            silent: true,
+                        });
+                        return {
+                            exitCode: res && typeof res.exitCode === 'number' ? res.exitCode : -1,
+                            isError: Boolean(res && res.isError),
+                            output: res && typeof res.output === 'string' ? res.output : '',
+                        };
+                    }""",
+                    raw_cmd,
+                )
+
+            colocate_res = dispatch_git("ord git colocate")
+            assert colocate_res["exitCode"] == 0 and not colocate_res["isError"], colocate_res
+            assert ".ord/" in colocate_res["output"] and ".git/" in colocate_res["output"], colocate_res
+
+            colocate_json_res = dispatch_git("ord git colocate --json")
+            assert colocate_json_res["exitCode"] == 0 and not colocate_json_res["isError"], colocate_json_res
+            colocate_payload = json.loads(colocate_json_res["output"])
+            assert colocate_payload["command"] == "git colocate" and colocate_payload["ok"] is True, colocate_payload
+
+            for help_cmd in ("ord git", "ord git --help"):
+                help_res = dispatch_git(help_cmd)
+                assert help_res["exitCode"] == 0 and not help_res["isError"], (help_cmd, help_res)
+                assert "Usage: ord git <" in help_res["output"], (help_cmd, help_res)
+                assert "colocate" in help_res["output"] and "sync" in help_res["output"], (help_cmd, help_res)
+                assert "git-bridge:" not in help_res["output"], (help_cmd, help_res)
+
+            for bad_git_cmd in ("ord git status", "ord git export", "ord git --json sync", "ord git bogus"):
+                bad_res = dispatch_git(bad_git_cmd)
+                assert bad_res["exitCode"] == 1 and bad_res["isError"] is True, (bad_git_cmd, bad_res)
+                assert "Usage: ord git <" in bad_res["output"], (bad_git_cmd, bad_res)
+
+            for valid_git_cmd in ("ord git sync", "ord git mapping --json", "ord git push --dry-run origin main", "ord git sparse list"):
+                ok_res = dispatch_git(valid_git_cmd)
+                assert ok_res["exitCode"] == 0 and not ok_res["isError"], (valid_git_cmd, ok_res)
 
             # ord log with --author <TEXT> substring routes to CLI adapter and filters entries
             page.locator("#command-palette-input").fill("ord log --author dan")
