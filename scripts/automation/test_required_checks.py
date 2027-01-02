@@ -16,48 +16,32 @@ try:
     from scripts.automation import test_workflow_permissions as wf_permissions
     from scripts.automation.harness_helpers import strip_yaml_scalar
     from scripts.automation.required_checks_support import (
-        assert_mergify_full_ci_guards,
-        assert_mergify_queue_policy,
-        assert_ruleset_apply_preflight_behavior,
-        assert_ruleset_plan_preflight_behavior,
-        extract_job_property,
-        extract_mergify_block,
-        extract_mergify_check_names,
-        extract_mergify_conditions,
-        extract_mergify_queue_rules,
-        extract_pull_request_trigger_block,
-        extract_trigger_block,
-        extract_trigger_branches,
-        extract_trigger_paths,
-        extract_trigger_types,
-        extract_workflow_job_block,
-        extract_workflow_job_ids,
-        extract_workflow_step_script,
-        has_path_filters,
+        assert_mergify_full_ci_guards, assert_mergify_queue_policy,
+        assert_reusable_workflow_permission_gap_detection,
+        assert_reusable_workflow_permissions_superset,
+        assert_ruleset_apply_preflight_behavior, assert_ruleset_plan_preflight_behavior,
+        extract_job_property, extract_mergify_block, extract_mergify_check_names,
+        extract_mergify_conditions, extract_mergify_queue_rules,
+        extract_pull_request_trigger_block, extract_trigger_block,
+        extract_trigger_branches, extract_trigger_paths, extract_trigger_types,
+        extract_workflow_job_block, extract_workflow_job_ids,
+        extract_workflow_step_script, has_path_filters,
         sample_compliant_ruleset as _sample_compliant_ruleset,
     )
     from scripts.automation.ruleset_sync import EXPECTED_REQUIRED_CHECKS
 except ModuleNotFoundError:
     from harness_helpers import strip_yaml_scalar
     from required_checks_support import (
-        assert_mergify_full_ci_guards,
-        assert_mergify_queue_policy,
-        assert_ruleset_apply_preflight_behavior,
-        assert_ruleset_plan_preflight_behavior,
-        extract_job_property,
-        extract_mergify_block,
-        extract_mergify_check_names,
-        extract_mergify_conditions,
-        extract_mergify_queue_rules,
-        extract_pull_request_trigger_block,
-        extract_trigger_block,
-        extract_trigger_branches,
-        extract_trigger_paths,
-        extract_trigger_types,
-        extract_workflow_job_block,
-        extract_workflow_job_ids,
-        extract_workflow_step_script,
-        has_path_filters,
+        assert_mergify_full_ci_guards, assert_mergify_queue_policy,
+        assert_reusable_workflow_permission_gap_detection,
+        assert_reusable_workflow_permissions_superset,
+        assert_ruleset_apply_preflight_behavior, assert_ruleset_plan_preflight_behavior,
+        extract_job_property, extract_mergify_block, extract_mergify_check_names,
+        extract_mergify_conditions, extract_mergify_queue_rules,
+        extract_pull_request_trigger_block, extract_trigger_block,
+        extract_trigger_branches, extract_trigger_paths, extract_trigger_types,
+        extract_workflow_job_block, extract_workflow_job_ids,
+        extract_workflow_step_script, has_path_filters,
         sample_compliant_ruleset as _sample_compliant_ruleset,
     )
     import ruleset_sync
@@ -226,6 +210,14 @@ class RequiredChecksContractTest(unittest.TestCase):
             extract_job_property(full_ci_job, "uses"),
             "./.github/workflows/check.yml",
             "full-ci.yml must reuse ./.github/workflows/check.yml via workflow_call",
+        )
+        assert_reusable_workflow_permissions_superset(
+            self,
+            full_ci_text,
+            "full_ci",
+            check_text,
+            caller_name=FULL_CI_WORKFLOW.name,
+            callee_name=CHECK_WORKFLOW.name,
         )
 
         opt_in_workflows = (
@@ -451,6 +443,9 @@ class RequiredChecksContractTest(unittest.TestCase):
             extract_job_property(job_block, "if"),
             "github.event.pull_request.draft == false",
         )
+
+    def test_reusable_workflow_permission_superset_detects_missing_and_weaker_scopes(self) -> None:
+        assert_reusable_workflow_permission_gap_detection(self)
 
 
 class RulesetSyncContractTest(RulesetDriftAlertTestMixin, unittest.TestCase):
