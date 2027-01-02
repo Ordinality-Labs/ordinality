@@ -53,7 +53,7 @@ impl Ctx<'_> {
         }
         let temp = temp.clone();
         fault::hit(Point::BeforeReplace(path.to_vec()))?;
-        match self.rename_staged_no_replace(path, &temp) {
+        match self.rename_staged_no_replace(path, &temp, abs) {
             Ok(()) => {
                 note_no_replace_rename_hit();
                 self.finish_committed_write(
@@ -96,9 +96,15 @@ impl Ctx<'_> {
     /// does not already exist. Returns `ErrorKind::AlreadyExists` if an entry
     /// appeared concurrently, or `ErrorKind::Unsupported` / kernel unsupported
     /// errno when no-replace rename is unavailable on this platform or mount.
-    pub(super) fn rename_staged_no_replace(&mut self, path: &[u8], temp: &Path) -> io::Result<()> {
+    pub(super) fn rename_staged_no_replace(
+        &mut self,
+        path: &[u8],
+        temp: &Path,
+        abs: &Path,
+    ) -> io::Result<()> {
         #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
         {
+            let _ = abs;
             let (parent, name) = split_last(path);
             let name_os = os_name(name)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unnameable path"))?;
@@ -130,9 +136,19 @@ impl Ctx<'_> {
                 )),
             }
         }
-        #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+        #[cfg(windows)]
         {
-            let _ = (path, temp);
+            let _ = path;
+            pqvcs_cli_core::windows_file_info::rename_no_replace(temp, abs)
+        }
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "android",
+            target_vendor = "apple",
+            windows
+        )))]
+        {
+            let _ = (path, temp, abs);
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "no-replace rename unsupported on this platform",
@@ -151,7 +167,25 @@ pub(super) fn unsupported_no_replace_error(error: &io::Error) -> bool {
         })
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+#[cfg(windows)]
+pub(super) fn unsupported_no_replace_error(error: &io::Error) -> bool {
+    // Win32 `ERROR_INVALID_FUNCTION` (1) and `ERROR_NOT_SUPPORTED` (50).
+    const ERROR_INVALID_FUNCTION: i32 = 1;
+    const ERROR_NOT_SUPPORTED: i32 = 50;
+
+    error.kind() == io::ErrorKind::Unsupported
+        || matches!(
+            error.raw_os_error(),
+            Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED)
+        )
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    windows
+)))]
 pub(super) fn unsupported_no_replace_error(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::Unsupported
 }

@@ -10,17 +10,20 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::mem::MaybeUninit;
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 
-use windows_sys::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, FILETIME};
+use windows_sys::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, FILETIME,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     FileAttributeTagInfo, FileBasicInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
-    GetFileType, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DEVICE,
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+    GetFileType, MoveFileExW, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
+    FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
     FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
     FILE_WRITE_ATTRIBUTES,
 };
@@ -714,6 +717,52 @@ pub(crate) fn oplog_provenance_from_file(
         mtime_ns: info.mtime_ns,
         change_time_ns,
     }))
+}
+
+/// Encodes `path` as a NUL-terminated UTF-16 vector for Win32 wide APIs,
+/// rejecting paths containing interior NUL code units.
+fn encode_wide_nul(path: &Path) -> io::Result<Vec<u16>> {
+    let mut wide = Vec::new();
+    for unit in path.as_os_str().encode_wide() {
+        if unit == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "path contains interior NUL byte",
+            ));
+        }
+        wide.push(unit);
+    }
+    wide.push(0);
+    Ok(wide)
+}
+
+/// Atomically renames `from` to `to` on the same volume without replacing an
+/// existing entry (`MoveFileExW` with `dwFlags = 0`, omitting
+/// `MOVEFILE_REPLACE_EXISTING` and `MOVEFILE_COPY_ALLOWED`).
+///
+/// Returns [`io::ErrorKind::InvalidInput`] if either path contains an interior
+/// NUL code unit, and [`io::ErrorKind::AlreadyExists`] when `to` already exists
+/// (including an existing file, directory, symlink, or case-folded alias, which
+/// Windows reports as `ERROR_ALREADY_EXISTS` or `ERROR_FILE_EXISTS`).
+pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    let from_wide = encode_wide_nul(from)?;
+    let to_wide = encode_wide_nul(to)?;
+    // SAFETY: `from_wide` and `to_wide` are NUL-terminated UTF-16 strings live
+    // for the duration of this call. Passing `dwFlags = 0` omits
+    // `MOVEFILE_REPLACE_EXISTING` and `MOVEFILE_COPY_ALLOWED`, ensuring an
+    // atomic same-volume no-replace rename.
+    if unsafe { MoveFileExW(from_wide.as_ptr(), to_wide.as_ptr(), 0) } == 0 {
+        let err = io::Error::last_os_error();
+        if matches!(
+            err.raw_os_error().and_then(|code| u32::try_from(code).ok()),
+            Some(ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS)
+        ) && err.kind() != io::ErrorKind::AlreadyExists
+        {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, err));
+        }
+        return Err(err);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
