@@ -1,5 +1,6 @@
 //! Read-only pack index inspection and validated, deterministic `.idx` rebuild.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufReader, Read};
@@ -8,7 +9,7 @@ use std::sync::Arc;
 
 use super::base_cache::{DeltaBaseCache, DEFAULT_DELTA_CACHE_BYTES};
 use super::delta;
-use super::frame::read_exact_at;
+use super::frame::{read_at, read_exact_at};
 use super::writer::publish_index_file;
 use super::{
     byte_to_alg, list_index_files, list_orphaned_packs, load_index, read_u32_be, read_u64_be,
@@ -20,8 +21,12 @@ use super::{
 use crate::zstd_codec;
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::log::combine_prefix_crc;
 use pqvcs_kernel::regular_file;
 use pqvcs_kernel::store::MAX_OBJECT_LEN;
+
+mod hash_batch;
+use hash_batch::{rebuild_worker_count, record_hashed_entry, HashBatch, PendingHashEntry};
 
 /// Classification of a pack index health issue under `<root>/objects/packs/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +49,42 @@ pub struct PackIndexIssue {
     pub idx_path: PathBuf,
     /// Whether the `.idx` file is corrupt or missing.
     pub kind: PackIndexIssueKind,
+}
+
+/// Sequential [`Read`] adapter backed by explicit positional reads (`read_at`).
+///
+/// Unlike `BufReader::new(file.try_clone()?)`, this never relies on the OS
+/// kernel file cursor, which is shared across duplicated handles and mutated by
+/// `FileExt::seek_read` on Windows whenever `reconstruct_base_at` reads an
+/// ancestor frame.
+struct PositionalReader<'a> {
+    file: &'a File,
+    pos: u64,
+}
+
+impl<'a> PositionalReader<'a> {
+    fn new(file: &'a File) -> Self {
+        Self { file, pos: 0 }
+    }
+}
+
+impl Read for PositionalReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = read_at(self.file, buf, self.pos)?;
+        let n_u64 = u64::try_from(n).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "positional read length overflow",
+            )
+        })?;
+        self.pos = self.pos.checked_add(n_u64).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "positional read offset overflow",
+            )
+        })?;
+        Ok(n)
+    }
 }
 
 fn pack_file_err(pack_path: &Path, reason: impl Into<String>) -> KernelError {
@@ -97,6 +138,14 @@ pub fn inspect_pack_indexes(packs_dir: &Path) -> Result<Vec<PackIndexIssue>, Ker
 /// file. If validation fails, returns [`KernelError::PackFile`] and leaves
 /// `.ord/objects/packs/` untouched.
 pub fn rebuild_pack_index(pack_path: &Path) -> Result<PackSummary, KernelError> {
+    let (summary, _base_cache) = rebuild_pack_index_inner(pack_path, None)?;
+    Ok(summary)
+}
+
+fn rebuild_pack_index_inner(
+    pack_path: &Path,
+    worker_override: Option<usize>,
+) -> Result<(PackSummary, DeltaBaseCache), KernelError> {
     let (file, meta) = regular_file::open_with_metadata(pack_path, false).map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
             pack_file_err(pack_path, "paired pack file is missing")
@@ -115,7 +164,7 @@ pub fn rebuild_pack_index(pack_path: &Path) -> Result<PackSummary, KernelError> 
         .checked_sub(trailer_len_u64)
         .ok_or_else(|| pack_file_err(pack_path, "pack file trailer underflow"))?;
 
-    let mut reader = BufReader::new(file.try_clone()?);
+    let mut reader = BufReader::new(PositionalReader::new(&file));
     let mut header = [0u8; HEADER_LEN];
     reader
         .read_exact(&mut header)
@@ -156,6 +205,11 @@ pub fn rebuild_pack_index(pack_path: &Path) -> Result<PackSummary, KernelError> 
     let mut seen_digests: HashSet<Vec<u8>> = HashSet::with_capacity(object_count);
     let mut valid_offsets: HashMap<u64, usize> = HashMap::with_capacity(object_count);
     let base_cache = DeltaBaseCache::new(DEFAULT_DELTA_CACHE_BYTES);
+    let mut payload: Vec<u8> = Vec::new();
+    let workers = worker_override
+        .map(|w| w.max(1))
+        .unwrap_or_else(|| rebuild_worker_count(object_count));
+    let mut hash_batch = HashBatch::new(alg, workers);
     let mut uncompressed_bytes: u64 = 0;
 
     let entry_hdr_len_u64 = u64::try_from(ENTRY_HEADER_LEN).unwrap_or(9);
@@ -212,10 +266,12 @@ pub fn rebuild_pack_index(pack_path: &Path) -> Result<PackSummary, KernelError> 
             ));
         }
 
-        let mut payload = Vec::new();
-        payload
-            .try_reserve_exact(stored_usize)
-            .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
+        if payload.capacity() < stored_usize {
+            payload.clear();
+            payload
+                .try_reserve(stored_usize)
+                .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
+        }
         payload.resize(stored_usize, 0);
         reader
             .read_exact(&mut payload)
@@ -235,8 +291,10 @@ pub fn rebuild_pack_index(pack_path: &Path) -> Result<PackSummary, KernelError> 
             ));
         }
 
-        pack_crc = pqvcs_kernel::crc32c_append(pack_crc, &entry_hdr);
-        pack_crc = pqvcs_kernel::crc32c_append(pack_crc, &payload);
+        let entry_body_len = ENTRY_HEADER_LEN
+            .checked_add(stored_usize)
+            .ok_or_else(|| pack_file_err(pack_path, "pack entry length overflow"))?;
+        pack_crc = combine_prefix_crc(pack_crc, computed_entry_crc, entry_body_len);
         pack_crc = pqvcs_kernel::crc32c_append(pack_crc, &entry_crc_bytes);
 
         let (raw, depth) = decode_sequential_entry(
@@ -252,26 +310,36 @@ pub fn rebuild_pack_index(pack_path: &Path) -> Result<PackSummary, KernelError> 
             &base_cache,
         )?;
 
-        let id = ObjectId::of_encoded(alg, &raw);
-        let digest = id.digest().to_vec();
-        if !seen_digests.insert(digest.clone()) {
-            return Err(pack_file_err(
-                pack_path,
-                format!("duplicate object digest in pack at offset {entry_offset}"),
-            ));
-        }
-
         valid_offsets.insert(entry_offset, depth);
-        base_cache.insert(0, entry_offset, Arc::new(raw));
-        index_entries.push(IndexEntry {
-            digest,
-            offset: entry_offset,
-            stored_len,
-            uncompressed_len,
-        });
+        if workers > 1 {
+            hash_batch.push(
+                PendingHashEntry {
+                    raw: raw.into_owned(),
+                    offset: entry_offset,
+                    stored_len,
+                    uncompressed_len,
+                },
+                pack_path,
+                &mut seen_digests,
+                &mut index_entries,
+            )?;
+        } else {
+            let digest = ObjectId::of_encoded(alg, &raw).digest().to_vec();
+            record_hashed_entry(
+                pack_path,
+                entry_offset,
+                stored_len,
+                uncompressed_len,
+                digest,
+                &mut seen_digests,
+                &mut index_entries,
+            )?;
+        }
         uncompressed_bytes = uncompressed_bytes.saturating_add(u64::from(uncompressed_len));
         offset = next_offset;
     }
+
+    hash_batch.flush(pack_path, &mut seen_digests, &mut index_entries)?;
 
     if offset != body_end {
         return Err(pack_file_err(
@@ -293,29 +361,32 @@ pub fn rebuild_pack_index(pack_path: &Path) -> Result<PackSummary, KernelError> 
     let idx_path = pack_path.with_extension("idx");
     let idx_bytes = publish_index_file(&idx_path, alg, &index_entries)?;
 
-    Ok(PackSummary {
-        pack_path: pack_path.to_path_buf(),
-        idx_path,
-        object_count: u64::from(object_count_u32),
-        uncompressed_bytes,
-        pack_bytes,
-        idx_bytes,
-    })
+    Ok((
+        PackSummary {
+            pack_path: pack_path.to_path_buf(),
+            idx_path,
+            object_count: u64::from(object_count_u32),
+            uncompressed_bytes,
+            pack_bytes,
+            idx_bytes,
+        },
+        base_cache,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
-fn decode_sequential_entry(
+fn decode_sequential_entry<'a>(
     pack_path: &Path,
     file: &File,
     version: PackVersion,
     entry_offset: u64,
     comp: u8,
-    payload: &[u8],
+    payload: &'a [u8],
     uncompressed_usize: usize,
     max_output_len: usize,
     valid_offsets: &HashMap<u64, usize>,
     base_cache: &DeltaBaseCache,
-) -> Result<(Vec<u8>, usize), KernelError> {
+) -> Result<(Cow<'a, [u8]>, usize), KernelError> {
     match comp {
         COMP_RAW => {
             if payload.len() != uncompressed_usize {
@@ -324,7 +395,7 @@ fn decode_sequential_entry(
                     format!("raw entry length mismatch at offset {entry_offset}"),
                 ));
             }
-            Ok((payload.to_vec(), 0))
+            Ok((Cow::Borrowed(payload), 0))
         }
         COMP_LZ4 => {
             let decompressed =
@@ -340,7 +411,7 @@ fn decode_sequential_entry(
                     format!("decompressed length mismatch at offset {entry_offset}"),
                 ));
             }
-            Ok((decompressed, 0))
+            Ok((Cow::Owned(decompressed), 0))
         }
         COMP_ZSTD => {
             if version != PackVersion::V3 {
@@ -356,7 +427,7 @@ fn decode_sequential_entry(
                         format!("Zstd decompression failed at offset {entry_offset}"),
                     )
                 })?;
-            Ok((decompressed, 0))
+            Ok((Cow::Owned(decompressed), 0))
         }
         COMP_OFS_DELTA_RAW | COMP_OFS_DELTA_LZ4 | COMP_OFS_DELTA_ZSTD => {
             let allowed = match comp {
@@ -405,7 +476,7 @@ fn decode_sequential_entry(
                     format!("reconstructed delta length mismatch at offset {entry_offset}"),
                 ));
             }
-            Ok((reconstructed, depth))
+            Ok((Cow::Owned(reconstructed), depth))
         }
         _ => Err(pack_file_err(
             pack_path,
@@ -675,3 +746,6 @@ fn reconstruct_base_at(
 
     Ok(current_arc)
 }
+
+#[cfg(test)]
+mod tests;
