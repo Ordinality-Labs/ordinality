@@ -10,6 +10,7 @@ use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind};
+use pqvcs_kernel::object::FileManifest;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -605,16 +606,13 @@ fn single_pass_parent_resolution_and_get_batch_prefetch_with_chunked_fallback() 
         &single_2.target,
         &single_3.target,
         &single_4.target,
+        &chunked_id,
     ] {
         assert!(
             !get_ids.contains(id),
-            "single-blob target {id} must decode directly from get_batch without store.get"
+            "prefetched target {id} must stream directly from get_batch without store.get"
         );
     }
-    assert!(
-        get_ids.contains(&chunked_id),
-        "chunked file target must fall back to read_file via store.get"
-    );
 
     // Verify all 5 staged temp files contain the exact expected bytes (including chunked).
     let expected: [(&[u8], &[u8]); 5] = [
@@ -677,4 +675,110 @@ fn wave_max_dirs_limit_breaks_cleanly_without_evictions() {
         0,
         "respecting syncfs_wave_max_dirs must avoid intra-wave LRU evictions"
     );
+}
+
+struct WaveLimitsGuard;
+
+impl WaveLimitsGuard {
+    fn set(max_bytes: usize, max_files: usize) -> Self {
+        wc_syncfs_hook::set_wave_limits(Some((max_bytes, max_files)));
+        Self
+    }
+}
+
+impl Drop for WaveLimitsGuard {
+    fn drop(&mut self) {
+        wc_syncfs_hook::set_wave_limits(None);
+    }
+}
+
+#[test]
+fn chunked_file_exceeding_wave_budget_reads_zero_chunks() {
+    let f = setup();
+    fs::create_dir_all(root(&f).join("dir")).unwrap();
+    let repo_dev = fs::symlink_metadata(root(&f)).unwrap().dev();
+
+    let small_entry = file(&f, b"small-prefix-16!");
+    let chunked_len = usize::try_from(pqvcs_kernel::chunk::CHUNK_THRESHOLD)
+        .unwrap()
+        .saturating_add(4096);
+    let chunked_bytes: Vec<u8> = (0..chunked_len)
+        .map(|i| u8::try_from(i % 251).unwrap_or(0))
+        .collect();
+    let chunked_id = store_file(
+        f.repo.store(),
+        f.repo.config().hash,
+        &chunked_bytes,
+        &ChunkerParams::default(),
+    )
+    .unwrap();
+    let manifest = FileManifest::decode(&f.repo.store().get(&chunked_id).unwrap()).unwrap();
+    assert!(
+        manifest.chunks.len() >= 2,
+        "expected multi-chunk FileManifest"
+    );
+
+    let chunked_entry = Entry {
+        kind: EntryKind::File,
+        target: chunked_id.clone(),
+    };
+    let writes = vec![
+        (b"dir/0_small.txt".to_vec(), small_entry),
+        (b"dir/1_big.bin".to_vec(), chunked_entry),
+    ];
+    let verified_dir_devs = HashMap::from([(b"dir".to_vec(), repo_dev)]);
+    let upfront = upfront_with_writes(writes, verified_dir_devs);
+    let counting = CountingStore::new(f.repo.store());
+    let mut out = PreStagedWrites::default();
+
+    // Set wave budget so small.txt fits, but big.bin exceeds remaining max_bytes.
+    let _wave_guard = WaveLimitsGuard::set(chunked_len, SYNCFS_WAVE_MAX_FILES);
+    pre_stage_writes_linux_with_store(
+        &f.repo,
+        &counting,
+        &upfront,
+        None,
+        "nonce-budget",
+        repo_dev,
+        &mut out,
+    )
+    .unwrap();
+
+    assert!(
+        out.remove(b"dir/0_small.txt").is_some(),
+        "small file within budget must be pre-staged"
+    );
+    assert!(
+        out.remove(b"dir/1_big.bin").is_none(),
+        "chunked file exceeding remaining wave budget must defer to Step 4"
+    );
+    assert!(out.is_empty());
+
+    // Only the pre-staged small file's temp file should have been created.
+    let remaining_entries: Vec<_> = fs::read_dir(root(&f).join("dir"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        remaining_entries.len(),
+        1,
+        "over-budget chunked file must not open a temp file: {remaining_entries:?}"
+    );
+
+    let get_ids = counting.get_ids.lock().unwrap().clone();
+    let batch_ids = counting.get_batch_ids.lock().unwrap().clone();
+    assert!(
+        batch_ids.contains(&chunked_id),
+        "manifest must be prefetched via get_batch"
+    );
+    assert!(
+        !get_ids.contains(&chunked_id),
+        "prefetched manifest length must be inspected without store.get"
+    );
+    for (chunk_id, _) in &manifest.chunks {
+        assert!(
+            !get_ids.contains(chunk_id) && !batch_ids.contains(chunk_id),
+            "over-budget chunked file must read zero chunks, but fetched {chunk_id}"
+        );
+    }
 }

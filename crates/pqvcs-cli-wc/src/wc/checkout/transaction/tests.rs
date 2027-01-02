@@ -15,7 +15,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use super::finalize::collect_surviving_dirty_dirs;
-use super::prestage::{create_prestaged_temp, pre_stage_writes_linux};
+use super::prestage::{create_prestaged_temp, pre_stage_writes_linux, PrestageSource};
 use super::{
     compute_upfront_plan, execute_transaction, repo_and_wc_same_dev, CheckoutTx, PreStagedWrites,
     PrecomputedPlan, UpfrontPlan,
@@ -59,7 +59,7 @@ fn create_prestaged_temp_sets_expected_permissions_for_regular_and_executable_fi
     let regular = create_prestaged_temp(
         parent_dir.as_fd(),
         &abs,
-        b"plain-data\n",
+        PrestageSource::Bytes(b"plain-data\n"),
         false,
         "testnonce",
         &mut seq,
@@ -76,7 +76,7 @@ fn create_prestaged_temp_sets_expected_permissions_for_regular_and_executable_fi
     let executable = create_prestaged_temp(
         parent_dir.as_fd(),
         &abs,
-        b"#!/bin/sh\n",
+        PrestageSource::Bytes(b"#!/bin/sh\n"),
         true,
         "testnonce",
         &mut seq,

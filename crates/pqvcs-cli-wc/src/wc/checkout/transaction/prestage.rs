@@ -10,18 +10,16 @@ use std::path::{Path, PathBuf};
 
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::repo::Repo;
-use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::chunk::{read_file_length, read_file_length_from_encoded};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::EntryKind;
-use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::KernelError;
 use rustix::fs::{openat, unlinkat, AtFlags, Mode as FsMode, OFlags};
 use rustix::io::Errno;
 
 use super::{PreStagedWrites, UpfrontPlan};
 use crate::wc::checkout::dir_cache::{self, DirFdCache};
-use crate::wc::checkout::staging::PreparedWrite;
+use crate::wc::checkout::staging::{stream_object_to_file, PreparedWrite};
 use crate::wc::checkout::sync::{configured_syncfs_wave_limits, syncfs_wave_max_dirs, PendingSync};
 use crate::wc::checkout::{abs_path, ancestors, set_exec, split_last, temp_path_with, Staged};
 use crate::wc::portable::is_hfs_repository_alias;
@@ -39,19 +37,14 @@ struct EligibleWrite<'a> {
     abs: PathBuf,
 }
 
-fn read_prestaged_bytes(
-    store: &dyn ObjectStore,
-    id: &ObjectId,
-    prefetched: &HashMap<&ObjectId, Vec<u8>>,
-) -> Result<Vec<u8>, KernelError> {
-    if let Some(encoded) = prefetched.get(id)
-        && encoded
-            .strip_prefix(Blob::TAG.name().as_bytes())
-            .is_some_and(|rest| rest.first() == Some(&0))
-    {
-        return Ok(Blob::decode(encoded)?.content);
-    }
-    pqvcs_kernel::chunk::read_file(store, id)
+#[derive(Clone, Copy)]
+pub(super) enum PrestageSource<'a> {
+    Bytes(&'a [u8]),
+    Store {
+        store: &'a dyn ObjectStore,
+        id: &'a ObjectId,
+        encoded: Option<&'a [u8]>,
+    },
 }
 
 /// Pre-stages a bounded first wave of eligible regular-file writes into temp
@@ -211,35 +204,48 @@ pub(super) fn pre_stage_writes_linux_with_store(
                 continue;
             }
 
-            // Check cached planning blobs before reading from the object store.
+            // Check cached planning blobs before reading from the object store,
+            // and enforce the wave byte budget before opening a temp file or
+            // reading any chunk payloads.
             let cached = cached_blobs.and_then(|blobs| blobs.get(&item.entry.target));
-            let owned_bytes;
-            let (bytes, was_hit): (&[u8], bool) = if let Some(ref b) = cached {
-                (b, true)
+            let encoded = prefetched.get(&item.entry.target).map(Vec::as_slice);
+            let file_len: Option<usize> = if let Some(ref b) = cached {
+                Some(b.len())
             } else {
-                owned_bytes = read_prestaged_bytes(store, &item.entry.target, &prefetched)?;
-                (&owned_bytes, false)
+                let len_u64 = match encoded {
+                    Some(bytes) => read_file_length_from_encoded(&item.entry.target, bytes)?,
+                    None => read_file_length(store, &item.entry.target)?,
+                };
+                usize::try_from(len_u64).ok()
             };
-            if total_bytes.saturating_add(bytes.len()) > max_bytes {
+            let Some(file_len) =
+                file_len.filter(|&len| len <= max_bytes.saturating_sub(total_bytes))
+            else {
                 hit_limit = true;
                 break;
-            }
-            if was_hit {
+            };
+            let source = if let Some(ref b) = cached {
                 dir_cache::note_blob_handoff_hit();
+                PrestageSource::Bytes(b)
             } else {
                 dir_cache::note_blob_handoff_miss();
-            }
+                PrestageSource::Store {
+                    store,
+                    id: &item.entry.target,
+                    encoded,
+                }
+            };
 
             let temp = create_prestaged_temp(
                 parent_fd,
                 &item.abs,
-                bytes,
+                source,
                 item.entry.kind == EntryKind::Executable,
                 nonce,
                 &mut seq,
             )?;
             staged_files = staged_files.saturating_add(1);
-            total_bytes = total_bytes.saturating_add(bytes.len());
+            total_bytes = total_bytes.saturating_add(file_len);
             out.insert(
                 item.path.clone(),
                 PreparedWrite::Staged {
@@ -265,7 +271,7 @@ pub(super) fn pre_stage_writes_linux_with_store(
 pub(super) fn create_prestaged_temp(
     parent_fd: BorrowedFd<'_>,
     abs: &Path,
-    bytes: &[u8],
+    source: PrestageSource<'_>,
     exec: bool,
     nonce: &str,
     seq: &mut u64,
@@ -288,9 +294,17 @@ pub(super) fn create_prestaged_temp(
         ) {
             Ok(fd) => {
                 let mut file = File::from(fd);
-                let res = file.write_all(bytes).and_then(|()| {
+                let write_res: Result<(), CliError> = match source {
+                    PrestageSource::Bytes(bytes) => file
+                        .write_all(bytes)
+                        .map_err(|err| CliError::io(candidate.as_path(), err)),
+                    PrestageSource::Store { store, id, encoded } => {
+                        stream_object_to_file(store, id, encoded, &mut file, candidate.as_path())
+                    }
+                };
+                let res = write_res.and_then(|()| {
                     if exec {
-                        set_exec(&file, true)
+                        set_exec(&file, true).map_err(|err| CliError::io(candidate.as_path(), err))
                     } else {
                         Ok(())
                     }
@@ -298,7 +312,7 @@ pub(super) fn create_prestaged_temp(
                 drop(file);
                 if let Err(err) = res {
                     let _ = unlinkat(parent_fd, temp_name, AtFlags::empty());
-                    return Err(CliError::io(candidate.as_path(), err));
+                    return Err(err);
                 }
                 return Ok(candidate);
             }

@@ -406,6 +406,7 @@ mod parents;
 pub(crate) mod plan;
 mod prepass;
 mod staging;
+pub(crate) use self::staging::stream_object_to_file;
 mod sync;
 mod transaction;
 #[cfg(test)]
