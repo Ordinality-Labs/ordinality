@@ -10,8 +10,37 @@ use crate::prefs::{
     global_preferences_path, read_preferences_if_exists, LayeredPreferences, Preferences,
 };
 use crate::repo::Repo;
-use crate::term::Presentation;
+use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
+
+/// Returns whether explicit CLI flags already determine every `ui.*` setting
+/// consulted by [`Presentation::resolve_with_prefs`] (color, pager, and
+/// timestamp format), allowing startup to skip eager preference file reads.
+pub(super) fn cli_flags_decide_ui_prefs(
+    color: Option<ColorChoice>,
+    no_pager: bool,
+    time: Option<TimeChoice>,
+    verbosity: Verbosity,
+) -> bool {
+    matches!(color, Some(ColorChoice::Always | ColorChoice::Never))
+        && (no_pager || verbosity.is_quiet())
+        && time.is_some()
+}
+
+#[cfg(test)]
+thread_local! {
+    static STARTUP_UI_PREFS_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn reset_startup_ui_prefs_loads() {
+    STARTUP_UI_PREFS_LOADS.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub(super) fn startup_ui_prefs_loads() -> usize {
+    STARTUP_UI_PREFS_LOADS.with(std::cell::Cell::get)
+}
 
 /// Controls whether CLI startup performs repository discovery and preference
 /// loading before command dispatch.
@@ -111,6 +140,9 @@ impl StartupState {
         repository: Option<&Path>,
         mode: StartupPrefsMode,
     ) -> StartupUiContext {
+        #[cfg(test)]
+        STARTUP_UI_PREFS_LOADS.with(|c| c.set(c.get().saturating_add(1)));
+
         if mode == StartupPrefsMode::None || (!change_dir.is_empty() && repository.is_some()) {
             if let Some(stale) = self.cached.take() {
                 stale.ctx.invalidate_repo_cache();
@@ -184,6 +216,9 @@ impl StartupState {
     /// without querying the process working directory (`std::env::current_dir`),
     /// reusing any alias-cached global layer when `(-C, -R)` are absent.
     pub(super) fn load_global_ui_preferences_without_directory(&mut self) -> StartupUiContext {
+        #[cfg(test)]
+        STARTUP_UI_PREFS_LOADS.with(|c| c.set(c.get().saturating_add(1)));
+
         let matches_cached = self
             .cached
             .as_ref()

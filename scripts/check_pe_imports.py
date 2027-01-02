@@ -3,13 +3,14 @@
 
 Parses PE32 and PE32+ binaries using only the Python standard library so CI
 release workflows on both x86_64 and ARM64 Windows runners can fail closed if
-forbidden DLLs (such as `shell32.dll` or `ws2_32.dll`) appear in the eager
-Import Directory or if required delay-loaded DLLs are missing from the
+forbidden DLLs (such as `shell32.dll`, `userenv.dll`, or `ws2_32.dll`) appear in
+the eager Import Directory or if required delay-loaded DLLs are missing from the
 Delay-Load Import Directory.
 
 Usage:
     python3 scripts/check-pe-imports.py \\
         --forbid-eager shell32.dll \\
+        --forbid-eager userenv.dll \\
         --forbid-eager ws2_32.dll \\
         --require-delayload ws2_32.dll \\
         path/to/ord.exe path/to/pqvcs-sign.exe

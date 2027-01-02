@@ -116,6 +116,13 @@ pub enum Action {
     PrCheckout,
     PrCreate,
     PrReady,
+    PrCycleDetailView,
+    PrViewDiff,
+    PrViewThreads,
+    PrReview,
+    PrReply,
+    PrResolveThread,
+    PrMerge,
 }
 
 impl Action {
@@ -226,131 +233,13 @@ impl Action {
             "pr_checkout" => Some(Self::PrCheckout),
             "pr_create" => Some(Self::PrCreate),
             "pr_ready" => Some(Self::PrReady),
-            _ => None,
-        }
-    }
-
-    /// Returns whether this action is active on `tab` and its resolution priority
-    /// (higher priority wins when two scoped actions share a default key).
-    pub fn tab_priority(self, tab: Tab) -> Option<u8> {
-        match self {
-            // Tab-specific highest-priority actions (priority 3)
-            Self::LogRevset | Self::LogCompare if tab == Tab::Log => Some(3),
-            Self::ToggleHunk | Self::ClearHunks if tab == Tab::Diff => Some(3),
-            Self::ToggleDiffLayout if matches!(tab, Tab::Diff | Tab::Conflicts) => Some(3),
-            Self::ConflictResolveHunk
-            | Self::ConflictNextHunk
-            | Self::ConflictPrevHunk
-            | Self::ConflictTakeFile
-            | Self::ConflictMarkResolved
-                if tab == Tab::Conflicts =>
-            {
-                Some(3)
-            }
-            Self::WatchToggle
-            | Self::WatchFilterToggle
-            | Self::WatchClear
-            | Self::WorkspaceAdd
-            | Self::WorkspaceRename
-            | Self::WorkspaceRemove
-            | Self::WorkspaceForget
-            | Self::WorkspacePrune
-            | Self::WorkspaceUpdateStale
-                if tab == Tab::Workspaces =>
-            {
-                Some(3)
-            }
-            Self::OpenDiff if matches!(tab, Tab::Oplog | Tab::Agents | Tab::Evolog) => Some(3),
-            Self::AgentClose
-            | Self::AgentCheckpoint
-            | Self::AgentRollback
-            | Self::AgentCompare
-            | Self::AgentPromote
-                if tab == Tab::Agents =>
-            {
-                Some(3)
-            }
-            Self::AgentDiff if tab == Tab::Agents => Some(2),
-            Self::OpenEditor if matches!(tab, Tab::Status | Tab::Diff | Tab::Conflicts) => Some(3),
-            Self::OpRestore | Self::OpDiff | Self::OpCompare if tab == Tab::Oplog => Some(3),
-            Self::PrSync | Self::PrCheck | Self::PrCheckout | Self::PrCreate | Self::PrReady
-                if tab == Tab::PullRequests =>
-            {
-                Some(3)
-            }
-            Self::Clean if tab == Tab::Status => Some(3),
-            Self::Rebase | Self::Abandon if tab == Tab::Log => Some(3),
-
-            // Multi-tab scoped actions (priority 2)
-            Self::Restore if matches!(tab, Tab::Status | Tab::Diff) => Some(2),
-            Self::Squash if matches!(tab, Tab::Log | Tab::Diff) => Some(2),
-            Self::Split if matches!(tab, Tab::Status | Tab::Log | Tab::Diff) => Some(2),
-            Self::Save
-            | Self::Describe
-            | Self::BranchSwitch
-            | Self::BranchCreate
-            | Self::BranchDelete
-            | Self::Merge
-            | Self::Revert
-            | Self::Stash
-                if matches!(tab, Tab::Status | Tab::Log) =>
-            {
-                Some(2)
-            }
-            Self::ScrollLeft | Self::ScrollRight | Self::ResetHScroll | Self::ToggleWrap
-                if matches!(tab, Tab::Status | Tab::Diff | Tab::Blame | Tab::Conflicts) =>
-            {
-                Some(2)
-            }
-            Self::NextBlock | Self::PrevBlock if matches!(tab, Tab::Diff | Tab::Conflicts) => {
-                Some(2)
-            }
-            Self::Filter if tab.has_list() => Some(2),
-            Self::GitMenu if tab != Tab::PullRequests => Some(2),
-
-            // Global actions (priority 1)
-            Self::CommandPalette
-            | Self::AdHocCommand
-            | Self::SwitchTheme
-            | Self::Quit
-            | Self::Help
-            | Self::ErrorInspector
-            | Self::CopyIdentifier
-            | Self::CancelOrClear
-            | Self::CancelRemote
-            | Self::Refresh
-            | Self::TogglePane
-            | Self::NextTab
-            | Self::PrevTab
-            | Self::TabStatus
-            | Self::TabLog
-            | Self::TabDiff
-            | Self::TabBlame
-            | Self::TabEvolog
-            | Self::TabConflicts
-            | Self::TabAgents
-            | Self::TabProof
-            | Self::TabPrs
-            | Self::TabWorkspaces
-            | Self::TabOplog
-            | Self::MoveDown
-            | Self::MoveUp
-            | Self::JumpTop
-            | Self::JumpBottom
-            | Self::HalfPageDown
-            | Self::HalfPageUp
-            | Self::PageDown
-            | Self::PageUp
-            | Self::Activate
-            | Self::OpenBlame
-            | Self::OpenEvolog
-            | Self::Undo
-            | Self::Redo
-            | Self::RemoteFetch
-            | Self::RemotePull
-            | Self::RemotePush
-            | Self::GitSync => Some(1),
-
+            "pr_cycle_detail_view" | "pr_detail_view" => Some(Self::PrCycleDetailView),
+            "pr_view_diff" | "pr_diff" => Some(Self::PrViewDiff),
+            "pr_view_threads" | "pr_threads" => Some(Self::PrViewThreads),
+            "pr_review" => Some(Self::PrReview),
+            "pr_reply" => Some(Self::PrReply),
+            "pr_resolve_thread" | "pr_resolve" => Some(Self::PrResolveThread),
+            "pr_merge" => Some(Self::PrMerge),
             _ => None,
         }
     }
@@ -691,6 +580,13 @@ impl Default for Keymap {
             (Action::PrCheckout, &[KeyBinding::char('o')]),
             (Action::PrCreate, &[KeyBinding::char('N')]),
             (Action::PrReady, &[KeyBinding::char('M')]),
+            (Action::PrCycleDetailView, &[KeyBinding::char('s')]),
+            (Action::PrViewDiff, &[KeyBinding::char('d')]),
+            (Action::PrViewThreads, &[KeyBinding::char('t')]),
+            (Action::PrReview, &[KeyBinding::char('R')]),
+            (Action::PrReply, &[KeyBinding::char('a')]),
+            (Action::PrResolveThread, &[KeyBinding::char('x')]),
+            (Action::PrMerge, &[KeyBinding::char('m')]),
         ];
         for &(action, keys) in defaults {
             bindings.insert(action, keys.to_vec());

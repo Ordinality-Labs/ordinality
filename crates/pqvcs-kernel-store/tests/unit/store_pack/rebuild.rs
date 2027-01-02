@@ -177,3 +177,120 @@ fn rebuild_pack_index_rejects_corrupt_pack_without_publishing_idx() {
     ));
     assert_eq!(before, snapshot_dir(&packs));
 }
+
+#[test]
+fn rebuild_large_non_delta_packs_matches_original_bytes_and_restores_reads() {
+    let dir = TestDir::new("rebuild-large-non-delta-pack");
+    let packs_v1 = dir.path().join("packs-v1");
+    let packs_v3 = dir.path().join("packs-v3");
+
+    let mut objs = Vec::with_capacity(64);
+    for i in 0..64u32 {
+        // Vary sizes across small, medium, and larger entries to exercise scratch buffer reuse
+        // and exceed parallel hashing thresholds (>= 32 objects, >= 64 KiB).
+        let content: Vec<u8> = match i % 3 {
+            0 => format!("tiny-blob-{i}").into_bytes(),
+            1 => {
+                let mut x = i.wrapping_mul(0x9E37_79B9).wrapping_add(3);
+                let mut buf = Vec::with_capacity(3200);
+                for _ in 0..800 {
+                    x ^= x << 13;
+                    x ^= x >> 17;
+                    x ^= x << 5;
+                    buf.extend_from_slice(&x.to_be_bytes());
+                }
+                buf
+            }
+            _ => format!("compressible-entry-{i:04}-data ")
+                .repeat(200)
+                .into_bytes(),
+        };
+        objs.push(make_blob(content));
+    }
+
+    for (packs_dir, summary) in [
+        (
+            &packs_v1,
+            write_v1_pack(&packs_v1, HashAlgorithm::Sha384, objs.clone()).unwrap(),
+        ),
+        (
+            &packs_v3,
+            write_pack(&packs_v3, HashAlgorithm::Sha384, objs.clone()).unwrap(),
+        ),
+    ] {
+        let orig_idx = fs::read(&summary.idx_path).unwrap();
+        fs::remove_file(&summary.idx_path).unwrap();
+
+        let rebuilt = rebuild_pack_index(&summary.pack_path).unwrap();
+        assert_eq!(rebuilt.object_count, summary.object_count);
+        assert_eq!(rebuilt.uncompressed_bytes, summary.uncompressed_bytes);
+        assert_eq!(fs::read(&summary.idx_path).unwrap(), orig_idx);
+        assert!(inspect_pack_indexes(packs_dir).unwrap().is_empty());
+
+        for (id, bytes) in &objs {
+            assert_eq!(get_from_packs(packs_dir, id).unwrap().as_ref(), Some(bytes));
+        }
+    }
+}
+
+#[test]
+fn rebuild_v3_offset_delta_chain_matches_original_bytes_and_restores_reads() {
+    let dir = TestDir::new("rebuild-v3-delta-chain");
+    let packs = dir.path().join("packs");
+
+    let mut current: Vec<u8> = (0..2048u32).flat_map(|n| n.to_be_bytes()).collect();
+    let mut objs = Vec::with_capacity(48);
+    // Incremental mutations produce multi-step offset-delta chains.
+    for step in 0..40usize {
+        let pos = (step * 192) % (current.len() - 48);
+        current[pos..pos + 48].fill(u8::try_from(step + 17).unwrap());
+        objs.push(make_blob(current.clone()));
+    }
+    // Mix in independent non-delta entries of varying sizes.
+    for i in 0..8usize {
+        objs.push(make_blob(
+            format!("independent-entry-{i} ").repeat(120).into_bytes(),
+        ));
+    }
+
+    let summary = write_pack(&packs, HashAlgorithm::Sha384, objs.clone()).unwrap();
+    let orig_idx = fs::read(&summary.idx_path).unwrap();
+    fs::remove_file(&summary.idx_path).unwrap();
+
+    let rebuilt = rebuild_pack_index(&summary.pack_path).unwrap();
+    assert_eq!(rebuilt.object_count, summary.object_count);
+    assert_eq!(rebuilt.uncompressed_bytes, summary.uncompressed_bytes);
+    assert_eq!(fs::read(&summary.idx_path).unwrap(), orig_idx);
+    assert!(inspect_pack_indexes(&packs).unwrap().is_empty());
+
+    for (id, bytes) in &objs {
+        assert_eq!(get_from_packs(&packs, id).unwrap().as_ref(), Some(bytes));
+    }
+}
+
+#[test]
+fn rebuild_pack_index_rejects_corrupted_entry_crc_in_multi_entry_pack() {
+    let dir = TestDir::new("rebuild-corrupt-entry-crc");
+    let packs = dir.path().join("packs");
+
+    let objs: Vec<_> = (0..40u32)
+        .map(|i| make_blob(format!("crc-check-entry-{i:03} ").repeat(128).into_bytes()))
+        .collect();
+    let summary = write_v1_pack(&packs, HashAlgorithm::Sha384, objs).unwrap();
+    let orig_pack = fs::read(&summary.pack_path).unwrap();
+    fs::remove_file(&summary.idx_path).unwrap();
+
+    // Flip a payload byte in the first entry and near the middle of the pack.
+    for corrupt_offset in [HEADER_LEN + 12, orig_pack.len() / 2] {
+        let mut corrupted = orig_pack.clone();
+        corrupted[corrupt_offset] ^= 0x01;
+        fs::write(&summary.pack_path, &corrupted).unwrap();
+        let err = rebuild_pack_index(&summary.pack_path).unwrap_err();
+        assert!(matches!(
+            err,
+            KernelError::PackFile { ref path, ref reason }
+                if *path == summary.pack_path && reason.contains("CRC32C mismatch")
+        ));
+        assert!(!summary.idx_path.exists());
+    }
+}
