@@ -393,9 +393,7 @@ fn pathext_extensions() -> Vec<String> {
 
 #[cfg(windows)]
 fn probe_windows_path(base_path: &Path, extensions: &[String]) -> Option<PathBuf> {
-    windows_candidate_paths(base_path, extensions)
-        .into_iter()
-        .find(|candidate| is_executable(candidate))
+    probe_windows_path_with(base_path, extensions, is_executable)
 }
 
 /// Parses a `PATHEXT` value into non-empty extensions, falling back to
@@ -434,8 +432,8 @@ fn has_pathext_extension(path: &Path, extensions: &[String]) -> bool {
     })
 }
 
-/// Builds candidate paths to probe on Windows for `base_path` given parsed
-/// `PATHEXT` `extensions`.
+/// Probes Windows `PATHEXT` candidate paths lazily for `base_path`, returning
+/// the first candidate accepted by `predicate`.
 ///
 /// - When `base_path` already carries a `PATHEXT` extension (e.g. `code.cmd`),
 ///   `base_path` itself is probed first.
@@ -446,21 +444,34 @@ fn has_pathext_extension(path: &Path, extensions: &[String]) -> bool {
 ///   explicit `.exe` when `PATHEXT` omits `.EXE`), `PATHEXT` extensions are
 ///   appended via [`OsString::push`] first, then `base_path` itself is tried.
 #[cfg(any(windows, test))]
-fn windows_candidate_paths(base_path: &Path, extensions: &[String]) -> Vec<PathBuf> {
-    let mut candidates = Vec::with_capacity(extensions.len().saturating_add(1));
+fn probe_windows_path_with(
+    base_path: &Path,
+    extensions: &[String],
+    mut predicate: impl FnMut(&Path) -> bool,
+) -> Option<PathBuf> {
     let has_pathext = has_pathext_extension(base_path, extensions);
-    if has_pathext {
-        candidates.push(base_path.to_path_buf());
+    if has_pathext && predicate(base_path) {
+        return Some(base_path.to_path_buf());
     }
-    for ext in extensions {
-        let mut candidate = OsString::from(base_path.as_os_str());
-        candidate.push(ext);
-        candidates.push(PathBuf::from(candidate));
+
+    if !extensions.is_empty() {
+        let base_os = base_path.as_os_str();
+        let max_ext_len = extensions.iter().map(String::len).max().unwrap_or(0);
+        let mut candidate = OsString::with_capacity(base_os.len().saturating_add(max_ext_len));
+        for ext in extensions {
+            candidate.clear();
+            candidate.push(base_os);
+            candidate.push(ext);
+            if predicate(Path::new(&candidate)) {
+                return Some(PathBuf::from(candidate));
+            }
+        }
     }
-    if !has_pathext && base_path.extension().is_some() {
-        candidates.push(base_path.to_path_buf());
+
+    if !has_pathext && base_path.extension().is_some() && predicate(base_path) {
+        return Some(base_path.to_path_buf());
     }
-    candidates
+    None
 }
 
 #[cfg(test)]
