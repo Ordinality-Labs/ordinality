@@ -352,7 +352,7 @@ impl<'a> Scan<'a> {
                 return self.entry_dir(&child_abs, anchor, path, basename_start, ignored, true);
             }
             PreClassifiedEntry::PrunableNonDir => {
-                match lookup_if_not_ignored(&self.input, &self.rules, path, basename_start, ignored)
+                match lookup_if_not_ignored(self.input, &self.rules, path, basename_start, ignored)
                 {
                     Some(lookup) => Some(lookup),
                     None => return Ok(()),
@@ -390,7 +390,7 @@ impl<'a> Scan<'a> {
         let lookup = match prechecked {
             Some(l) => l,
             None => {
-                match lookup_if_not_ignored(&self.input, &self.rules, path, basename_start, ignored)
+                match lookup_if_not_ignored(self.input, &self.rules, path, basename_start, ignored)
                 {
                     Some(l) => l,
                     None => return Ok(()),

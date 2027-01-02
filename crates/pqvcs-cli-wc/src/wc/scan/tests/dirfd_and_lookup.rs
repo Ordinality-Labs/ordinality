@@ -424,33 +424,37 @@ fn set_unix_mtime_secs(path: &Path, secs: i64) {
 }
 
 #[cfg(unix)]
-fn make_test_scan<'a>(
-    f: &'a Fixture,
+fn make_test_scan_input<'a>(
     old: &'a FlatEntries,
     old_state: &'a WcState,
     include: &'a [Vec<u8>],
-) -> Scan<'a> {
+) -> ScanInput<'a> {
     use std::sync::atomic::AtomicUsize;
 
+    ScanInput {
+        max_new: 0,
+        include,
+        path_scope: Vec::new(),
+        scope_folded: Vec::new(),
+        old: old_tree::OldTree::Flattened(old),
+        old_state,
+        started: 0,
+        symlinks_as_files: false,
+        folding: NameFolding::default(),
+        skip_paths: BTreeSet::new(),
+        skip_folded: BTreeSet::new(),
+        watch_seen: HashSet::new(),
+        lookup_binary_searches: AtomicUsize::new(0),
+    }
+}
+
+#[cfg(unix)]
+fn make_test_scan<'a>(f: &'a Fixture, input: &'a ScanInput<'a>) -> Scan<'a> {
     Scan {
         batch: f.repo.store(),
         alg: f.repo.config().hash,
         params: ChunkerParams::default(),
-        input: ScanInput {
-            max_new: 0,
-            include,
-            path_scope: Vec::new(),
-            scope_folded: Vec::new(),
-            old: old_tree::OldTree::Flattened(old),
-            old_state,
-            started: 0,
-            symlinks_as_files: false,
-            folding: NameFolding::default(),
-            skip_paths: BTreeSet::new(),
-            skip_folded: BTreeSet::new(),
-            watch_seen: HashSet::new(),
-            lookup_binary_searches: AtomicUsize::new(0),
-        },
+        input,
         rules: IgnoreRules::new(),
         visited_old: Vec::new(),
         entry_delta: BTreeMap::new(),
@@ -507,7 +511,8 @@ fn post_open_fstat_records_replaced_file_mode_mtime_and_fingerprint() {
     let old_entries = FlatEntries::default();
     let old_state = WcState::default();
     let include = Vec::new();
-    let mut scan = make_test_scan(&f, &old_entries, &old_state, &include);
+    let input = make_test_scan_input(&old_entries, &old_state, &include);
+    let mut scan = make_test_scan(&f, &input);
     let anchor = dir_fd::DirAnchor::new(dir_borrowed, OsStr::new("script.sh"));
     let lookup = scan.input.lookup_entry(b"script.sh");
     scan.file(
@@ -539,7 +544,7 @@ fn post_open_fstat_records_replaced_file_mode_mtime_and_fingerprint() {
         b"script.sh",
         pre_meta,
         scan.input.lookup_entry(b"script.sh"),
-        &scan.input,
+        scan.input,
         &queue,
         &mut events,
         &mut file_opens,
@@ -587,7 +592,8 @@ fn mid_read_mutation_omits_fingerprint_in_serial_and_parallel() {
     meta::set_before_post_read_fstat_hook(Some(Box::new(move || {
         fs::set_permissions(&target_clone, fs::Permissions::from_mode(0o755)).unwrap();
     })));
-    let mut scan = make_test_scan(&f, &old_entries, &old_state, &include);
+    let input = make_test_scan_input(&old_entries, &old_state, &include);
+    let mut scan = make_test_scan(&f, &input);
     let anchor = dir_fd::DirAnchor::new(dir_borrowed, OsStr::new("mutated.txt"));
     let lookup = scan.input.lookup_entry(b"mutated.txt");
     scan.file(
@@ -621,7 +627,7 @@ fn mid_read_mutation_omits_fingerprint_in_serial_and_parallel() {
         b"mutated.txt",
         pre_meta,
         scan.input.lookup_entry(b"mutated.txt"),
-        &scan.input,
+        scan.input,
         &queue,
         &mut events,
         &mut file_opens,
