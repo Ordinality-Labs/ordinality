@@ -251,19 +251,19 @@ if ($CiBuild) {
             Invoke-NextestBinariesMetadata "cargo nextest list (Windows PR core binaries metadata)" (@("--locked") + $cargoWrapperArgs + $activePrCoreBuildPackages + $prCoreTargetArgs + $featureArgs) $BinariesMetadataJson
             $metaParent = Split-Path -Parent $CargoMetadataJson; if ($metaParent -and -not (Test-Path -LiteralPath $metaParent)) { New-Item -ItemType Directory -Force -Path $metaParent | Out-Null }
             Step "cargo metadata (Windows PR core direct packaging)" { $metaOut = (cargo metadata --format-version 1 --locked | Out-String); if ($LASTEXITCODE -eq 0) { Write-TextUtf8NoBom $CargoMetadataJson $metaOut } }
-        } else {
-            Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $activePrCoreBuildPackages + $prCoreTargetArgs + $featureArgs)
-        }
-        if ($activePrCorePackages -contains "pqvcs-cli") {
-            $ordExeName = if ($IsLinux -or $IsMacOS) { "ord" } else { "ord.exe" }
-            $ordCandidate = Join-Path (Join-Path (Resolve-CargoTargetDir) "debug") $ordExeName
-            if (-not (Test-Path -LiteralPath $ordCandidate -PathType Leaf)) {
-                if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                    Record-CargoJsonUnits "cargo build (pqvcs-cli ord)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-cli --bin ord }
-                } else {
-                    Step "cargo build (pqvcs-cli ord)" { cargo build @cargoWrapperArgs --locked -p pqvcs-cli --bin ord }
+            if ($activePrCorePackages -contains "pqvcs-cli") {
+                $ordExeName = if ($IsLinux -or $IsMacOS) { "ord" } else { "ord.exe" }
+                $ordCandidate = Join-Path (Join-Path (Resolve-CargoTargetDir) "debug") $ordExeName
+                if (-not (Test-Path -LiteralPath $ordCandidate -PathType Leaf)) {
+                    if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+                        Record-CargoJsonUnits "cargo build (pqvcs-cli ord)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-cli --bin ord }
+                    } else {
+                        Step "cargo build (pqvcs-cli ord)" { cargo build @cargoWrapperArgs --locked -p pqvcs-cli --bin ord }
+                    }
                 }
             }
+        } else {
+            Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $activePrCoreBuildPackages + $prCoreTargetArgs + $featureArgs)
         }
         if ($TestListJson -ne "") {
             Step "cargo nextest list (precomputed Windows PR core list)" {
