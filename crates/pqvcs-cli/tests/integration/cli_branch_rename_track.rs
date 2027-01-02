@@ -554,28 +554,28 @@ fn colocated_branch_list_succeeds_when_ord_git_is_read_only() {
         fs::remove_file(&config_cache_path).unwrap();
     }
 
+    #[cfg(unix)]
     struct RestoreDirMode {
         dir: std::path::PathBuf,
     }
 
+    #[cfg(unix)]
     impl Drop for RestoreDirMode {
         fn drop(&mut self) {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o755));
-            }
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o755));
         }
     }
 
-    let _restore_guard = RestoreDirMode {
-        dir: ord_git_dir.clone(),
-    };
     #[cfg(unix)]
-    {
+    let _restore_guard = {
         use std::os::unix::fs::PermissionsExt;
+        let guard = RestoreDirMode {
+            dir: ord_git_dir.clone(),
+        };
         fs::set_permissions(&ord_git_dir, fs::Permissions::from_mode(0o555)).unwrap();
-    }
+        guard
+    };
 
     // Best-effort cache refresh must ignore write failures and still succeed.
     let readonly_json = stdout(&ok_ord_in_process(&ord, &["branch", "list", "--json"]));
