@@ -300,5 +300,4 @@ fn decode_scoped(
 }
 
 #[cfg(test)]
-#[path = "scoped_tests.rs"]
 mod tests;
