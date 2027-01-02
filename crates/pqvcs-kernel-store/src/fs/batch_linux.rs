@@ -507,7 +507,7 @@ pub(super) fn cleanup_staged(staged: impl IntoIterator<Item = StagedWrite>) {
 pub(super) fn sync_staged_file(file: &File) -> io::Result<()> {
     #[cfg(debug_assertions)]
     sync_data_hook::before_call()?;
-    file.sync_data()
+    pqvcs_kernel::sync_policy::sync_file_data(file)
 }
 
 pub(super) fn syncfs_dir(dir: &File) -> io::Result<()> {

@@ -95,6 +95,9 @@ where
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
+        if crate::sync_policy::skip_os_fsync() {
+            return Ok(());
+        }
         File::open(dir)?.sync_all()
     }
     #[cfg(not(unix))]
@@ -273,8 +276,8 @@ pub fn atomic_publish_file(
         move |file, data| {
             file.write_all(data)?;
             match file_sync {
-                AtomicPublishSyncMode::SyncAll => file.sync_all(),
-                AtomicPublishSyncMode::SyncData => file.sync_data(),
+                AtomicPublishSyncMode::SyncAll => crate::sync_policy::sync_file_all(file),
+                AtomicPublishSyncMode::SyncData => crate::sync_policy::sync_file_data(file),
                 AtomicPublishSyncMode::None => Ok(()),
             }
         },

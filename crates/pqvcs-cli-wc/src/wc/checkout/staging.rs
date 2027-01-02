@@ -101,7 +101,7 @@ impl<'a> Ctx<'a> {
         } = &mut prepared
             && let PendingSync::File(file) = std::mem::take(pending_sync)
         {
-            let res = file.sync_all();
+            let res = crate::wc::sync_policy::wc_sync_file_all(&file);
             #[cfg(windows)]
             let captured = if res.is_ok() {
                 pqvcs_cli_core::windows_file_info::query_record_metadata(&file).ok()

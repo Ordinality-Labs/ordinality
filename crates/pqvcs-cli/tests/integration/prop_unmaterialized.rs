@@ -200,20 +200,14 @@ fn fixture(template: &FixtureTemplate) -> Fixture<'_> {
     }
 }
 
-fn blob(f: &Fixture<'_>, bytes: &[u8]) -> ObjectId {
-    store_file(
-        f.repo.store(),
-        f.repo.config().hash,
-        bytes,
-        &ChunkerParams::default(),
-    )
-    .unwrap()
+fn blob_in(store: &dyn ObjectStore, hash: HashAlgorithm, bytes: &[u8]) -> ObjectId {
+    store_file(store, hash, bytes, &ChunkerParams::default()).unwrap()
 }
 
-fn file_entry(f: &Fixture<'_>, bytes: &[u8]) -> Entry {
+fn file_entry_in(store: &dyn ObjectStore, hash: HashAlgorithm, bytes: &[u8]) -> Entry {
     Entry {
         kind: EntryKind::File,
-        target: blob(f, bytes),
+        target: blob_in(store, hash, bytes),
     }
 }
 
@@ -460,6 +454,9 @@ fn run_case(case: CaseInput, template: &FixtureTemplate) {
         });
     };
 
+    let hash = f.repo.config().hash;
+    let batch = f.repo.store().batch();
+
     // One to three platform-restricted names. On Linux they are ordinary names;
     // on Windows checkout must leave all of them unwritten; on macOS APFS
     // non-UTF-8 names must remain unmaterialized.
@@ -470,7 +467,7 @@ fn run_case(case: CaseInput, template: &FixtureTemplate) {
         }
         let mut path = if nest { b"w/".to_vec() } else { Vec::new() };
         path.extend_from_slice(&name);
-        let entry = file_entry(&f, &seeded_bytes(seed, &format!("name-{name:?}")));
+        let entry = file_entry_in(&batch, hash, &seeded_bytes(seed, &format!("name-{name:?}")));
         let expect = if (cfg!(windows) && windows_name_problem(&name).is_some())
             || (cfg!(target_os = "macos") && std::str::from_utf8(&name).is_err())
         {
@@ -490,7 +487,7 @@ fn run_case(case: CaseInput, template: &FixtureTemplate) {
         for (i, name) in [first, second].into_iter().enumerate() {
             let mut path = b"clash/".to_vec();
             path.extend_from_slice(name);
-            let entry = file_entry(&f, &seeded_bytes(seed, &format!("clash-{i}")));
+            let entry = file_entry_in(&batch, hash, &seeded_bytes(seed, &format!("clash-{i}")));
             let expect = if f.repo.config().case_insensitive && losers.contains(&i) {
                 Expect::Unmaterialized
             } else {
@@ -509,13 +506,13 @@ fn run_case(case: CaseInput, template: &FixtureTemplate) {
         let long_bytes = seeded_bytes(seed, "alias-long");
         fs::write(dir.join("longfilename.txt"), &long_bytes).unwrap();
         let alias_active = cfg!(windows) && fs::symlink_metadata(dir.join("LONGFI~1.TXT")).is_ok();
-        let long_entry = file_entry(&f, &long_bytes);
+        let long_entry = file_entry_in(&batch, hash, &long_bytes);
         add(
             b"alias/longfilename.txt".to_vec(),
             long_entry,
             Expect::Materialized,
         );
-        let alias_entry = file_entry(&f, &seeded_bytes(seed, "alias-short"));
+        let alias_entry = file_entry_in(&batch, hash, &seeded_bytes(seed, "alias-short"));
         let alias_expect = if alias_active {
             Expect::Unmaterialized
         } else {
@@ -536,11 +533,7 @@ fn run_case(case: CaseInput, template: &FixtureTemplate) {
     );
 
     // Requirement 3.6: known target kinds that don't fit their Entry_Kinds.
-    let empty_tree = f
-        .repo
-        .store()
-        .put(&Tree::empty().encode().unwrap())
-        .unwrap();
+    let empty_tree = batch.put(&Tree::empty().encode().unwrap()).unwrap();
     add(
         b"wrong-file".to_vec(),
         Entry {
@@ -549,7 +542,7 @@ fn run_case(case: CaseInput, template: &FixtureTemplate) {
         },
         Expect::Unmaterialized,
     );
-    let not_tree = blob(&f, &seeded_bytes(seed, "not-a-tree"));
+    let not_tree = blob_in(&batch, hash, &seeded_bytes(seed, "not-a-tree"));
     add(
         b"wrong-dir".to_vec(),
         Entry {
@@ -563,7 +556,7 @@ fn run_case(case: CaseInput, template: &FixtureTemplate) {
     // Snapshots still preserve their Tree entries byte-for-byte.
     let executable = Entry {
         kind: EntryKind::Executable,
-        target: blob(&f, &seeded_bytes(seed, "executable")),
+        target: blob_in(&batch, hash, &seeded_bytes(seed, "executable")),
     };
     add(
         b"kinds/executable".to_vec(),
@@ -572,30 +565,31 @@ fn run_case(case: CaseInput, template: &FixtureTemplate) {
     );
     let link = Entry {
         kind: EntryKind::Symlink,
-        target: blob(&f, b"kinds/executable"),
+        target: blob_in(&batch, hash, b"kinds/executable"),
     };
     add(b"kinds/link".to_vec(), link, Expect::Materialized);
 
     // Ordinary portable paths, used only for edits beside the special paths.
     for path in CONTROL {
-        let entry = file_entry(&f, &seeded_bytes(seed, path));
+        let entry = file_entry_in(&batch, hash, &seeded_bytes(seed, path));
         map.insert(path.as_bytes().to_vec(), entry);
     }
     let pending_path = b"pending.txt".to_vec();
-    let pending_old = file_entry(&f, &seeded_bytes(seed, "pending-old"));
+    let pending_old = file_entry_in(&batch, hash, &seeded_bytes(seed, "pending-old"));
     map.insert(pending_path.clone(), pending_old.clone());
     map.insert(
         b"nested/inner.txt".to_vec(),
-        file_entry(&f, &seeded_bytes(seed, "nested-old")),
+        file_entry_in(&batch, hash, &seeded_bytes(seed, "nested-old")),
     );
     if with_unreadable {
         map.insert(
             b"locked.txt".to_vec(),
-            file_entry(&f, &seeded_bytes(seed, "locked-old")),
+            file_entry_in(&batch, hash, &seeded_bytes(seed, "locked-old")),
         );
     }
 
-    let target = build_tree(f.repo.store(), &map).unwrap();
+    let target = build_tree(&batch, &map).unwrap();
+    batch.finish().unwrap();
     let (report, mut state) = checkout_tree(&mut f, &target, None);
 
     let want_unmat: BTreeSet<Vec<u8>> = specials
@@ -630,14 +624,16 @@ fn run_case(case: CaseInput, template: &FixtureTemplate) {
     fs::set_permissions(&pending_abs, readonly).unwrap();
 
     let mut target2_map = map.clone();
-    let pending_new = file_entry(&f, &seeded_bytes(seed, "pending-new"));
+    let batch2 = f.repo.store().batch();
+    let pending_new = file_entry_in(&batch2, hash, &seeded_bytes(seed, "pending-new"));
     let pending = PendingExpect {
         path: &pending_path,
         wanted: &pending_new,
         disk: &pending_old.target,
     };
     target2_map.insert(pending_path.clone(), pending_new.clone());
-    let target2 = build_tree(f.repo.store(), &target2_map).unwrap();
+    let target2 = build_tree(&batch2, &target2_map).unwrap();
+    batch2.finish().unwrap();
     let (second, next_state) = checkout_tree(&mut f, &target2, Some(state));
     state = next_state;
     flat = None;

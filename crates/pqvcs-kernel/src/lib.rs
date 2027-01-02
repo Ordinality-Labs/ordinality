@@ -45,6 +45,7 @@ pub mod record;
 pub mod regular_file;
 pub mod root;
 pub mod store;
+pub mod sync_policy;
 pub mod tag;
 pub mod verify;
 

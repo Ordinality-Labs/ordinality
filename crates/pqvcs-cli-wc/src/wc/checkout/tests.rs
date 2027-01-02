@@ -748,6 +748,7 @@ fn same_entry_tells_one_entry_from_two() {
 
 #[test]
 fn resume_reuses_the_rescue_recorded_before_a_crash() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     let mut f = setup();
     write(&f, "a.txt", b"tracked");
     assert!(snap(&mut f));
@@ -775,11 +776,9 @@ fn resume_reuses_the_rescue_recorded_before_a_crash() {
         .and_then(|op| op.created.first())
         .cloned()
         .unwrap();
-
     let report = resume_report(&f.repo, &mut f.idx, &f.device)
         .unwrap()
         .unwrap();
-
     let rescue_ops_after = f
         .idx
         .ops()
@@ -791,10 +790,9 @@ fn resume_reuses_the_rescue_recorded_before_a_crash() {
         "recovery must not append a duplicate rescue operation"
     );
     assert_eq!(content_in(&f, &recorded, "a.txt").unwrap(), b"local bytes");
-    // Resume is conservative for content that is neither side: it leaves
-    // the file for the following snapshot instead of rewriting or
-    // duplicating the rescue. The bytes remain reachable in the recorded
-    // rescue above.
+    // Resume is conservative for content that is neither side: it leaves the file
+    // for the following snapshot instead of rewriting or duplicating the rescue.
+    // The bytes remain reachable in the recorded rescue above.
     assert!(report.rescues.is_empty(), "{report:?}");
     assert!(report.left.contains(&b"a.txt".to_vec()), "{report:?}");
     assert_eq!(read(&f, "a.txt").unwrap(), b"local bytes");
@@ -980,7 +978,7 @@ fn resumed_checkout_succeeds_beneath_unchanged_search_only_ancestor() {
 #[test]
 fn resumed_checkout_fails_closed_when_changed_parent_is_unreadable() {
     use std::os::unix::fs::PermissionsExt;
-
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     let mut f = with_folding(setup(), NameFolding::default());
     write(&f, "private/keep.txt", b"keep");
     assert!(snap(&mut f));
@@ -1118,6 +1116,7 @@ fn resumed_checkout_flushes_parent_of_directory_recreated_after_plan() {
 
 #[test]
 fn resume_finishes_a_checkout_a_crash_stopped() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     let mut f = setup();
     write(&f, "a", b"1");
     write(&f, "b", b"2");
@@ -1420,6 +1419,7 @@ fn retry_remove_rescues_edits_saved_while_file_was_held_open() {
 
 #[test]
 fn case_only_rename_survives_crash_and_resume() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     // Crash before removal, unedited -> resume completes the rename.
     let mut f = setup();
     write(&f, "readme.txt", b"hello");

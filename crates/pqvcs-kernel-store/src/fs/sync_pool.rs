@@ -45,7 +45,7 @@ fn run_fs_sync_task(task: FsSyncTask) -> io::Result<()> {
             #[cfg(target_os = "linux")]
             let res = batch::sync_staged_file(&file);
             #[cfg(not(target_os = "linux"))]
-            let res = file.sync_data();
+            let res = pqvcs_kernel::sync_policy::sync_file_data(&file);
             drop(file);
             res
         }
@@ -74,6 +74,8 @@ struct FsSyncBatch {
     synced_ctx: Arc<Mutex<Vec<PathBuf>>>,
     #[cfg(all(debug_assertions, target_os = "linux"))]
     sync_data_ctx: sync_data_hook::Context,
+    #[cfg(debug_assertions)]
+    force_real_fsync: bool,
 }
 
 impl FsSyncBatch {
@@ -89,6 +91,8 @@ impl FsSyncBatch {
             synced_ctx: synced::current(),
             #[cfg(all(debug_assertions, target_os = "linux"))]
             sync_data_ctx: sync_data_hook::current(),
+            #[cfg(debug_assertions)]
+            force_real_fsync: pqvcs_kernel::sync_policy::is_force_real_fsync_active(),
         }
     }
 
@@ -242,6 +246,10 @@ impl FsSyncPoolCore {
                     synced::set_current(Arc::clone(&batch.synced_ctx));
                     #[cfg(all(debug_assertions, target_os = "linux"))]
                     sync_data_hook::set_current(batch.sync_data_ctx.clone());
+                    #[cfg(debug_assertions)]
+                    let _real_fsync = batch
+                        .force_real_fsync
+                        .then(pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter);
 
                     let res = run_fs_sync_task(task);
                     batch.finish_one(res);

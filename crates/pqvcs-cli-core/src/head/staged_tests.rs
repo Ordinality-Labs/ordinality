@@ -11,6 +11,7 @@ use crate::repo::Repo;
 
 #[test]
 fn staged_head_sync_file_opens_writable_handle_for_windows_flush() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     let dir = TestDir::new();
     let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
     let op_id = ObjectId::of_encoded(HashAlgorithm::Sha384, &[0x42]);

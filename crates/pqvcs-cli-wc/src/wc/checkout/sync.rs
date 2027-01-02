@@ -28,6 +28,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use crate::wc::state::Entry;
 #[cfg(target_os = "linux")]
 use crate::wc::state::PathState;
+use crate::wc::sync_policy;
 use pqvcs_cli_core::error::CliError;
 #[cfg(target_os = "linux")]
 use pqvcs_kernel::atomic_rename::is_syncfs_unsupported;
@@ -171,7 +172,7 @@ pub(super) type SyncBatchOutput = ();
 fn run_sync_task(task: SyncTask) -> Result<SyncTaskOutput, (usize, CliError)> {
     match task {
         SyncTask::File { idx, abs, file } => {
-            let res = file.sync_all();
+            let res = sync_policy::wc_sync_file_all(&file);
             #[cfg(windows)]
             let metadata = if res.is_ok() {
                 pqvcs_cli_core::windows_file_info::query_record_metadata(&file).ok()
@@ -180,27 +181,22 @@ fn run_sync_task(task: SyncTask) -> Result<SyncTaskOutput, (usize, CliError)> {
             };
             drop(file);
             #[cfg(windows)]
-            {
-                res.map(|()| (idx, metadata))
-                    .map_err(|err| (idx, CliError::io(abs, err)))
-            }
+            return res
+                .map(|()| (idx, metadata))
+                .map_err(|err| (idx, CliError::io(abs, err)));
             #[cfg(not(windows))]
-            {
-                res.map_err(|err| (idx, CliError::io(abs, err)))
-            }
+            res.map_err(|err| (idx, CliError::io(abs, err)))
         }
         #[cfg(target_os = "linux")]
         SyncTask::TempPath { idx, abs, temp } => File::open(&temp)
             .and_then(|file| {
-                let res = file.sync_all();
+                let res = sync_policy::wc_sync_file_all(&file);
                 drop(file);
                 res
             })
             .map_err(|err| (idx, CliError::io(abs, err))),
         #[cfg(unix)]
-        SyncTask::Dir { idx, dir } => {
-            pqvcs_cli_core::repo::flush_dir_raw(&dir).map_err(|err| (idx, err))
-        }
+        SyncTask::Dir { idx, dir } => sync_policy::wc_flush_dir_raw(&dir).map_err(|err| (idx, err)),
     }
 }
 
@@ -215,6 +211,7 @@ struct SyncBatch {
     first_err_idx: AtomicUsize,
     state: Mutex<BatchState>,
     done_cv: Condvar,
+    force_real_fsync: bool,
 }
 
 impl SyncBatch {
@@ -228,6 +225,7 @@ impl SyncBatch {
                 metadata: HashMap::with_capacity(total),
             }),
             done_cv: Condvar::new(),
+            force_real_fsync: sync_policy::capture_force_real_fsync(),
         }
     }
 
@@ -321,6 +319,7 @@ impl PoolCore {
                 continue;
             }
 
+            let _real_fsync = sync_policy::restore_force_real_fsync(queued.batch.force_real_fsync);
             let res = run_sync_task(queued.task);
             queued.batch.finish_one(res);
         }

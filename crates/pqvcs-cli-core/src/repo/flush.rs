@@ -11,6 +11,9 @@ use crate::error::CliError;
 /// Performs the OS directory `sync_all` without recording in `dir_flush_log`.
 #[cfg(unix)]
 pub fn flush_dir_raw(dir: &Path) -> Result<(), CliError> {
+    if pqvcs_kernel::sync_policy::skip_os_fsync() {
+        return Ok(());
+    }
     File::open(dir)
         .and_then(|d| d.sync_all())
         .map_err(|e| CliError::io(dir, e))

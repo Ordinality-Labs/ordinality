@@ -223,7 +223,7 @@ impl ResolutionCache {
             }
         }
 
-        if !try_syncfs_dir(&self.dir)? {
+        if !try_syncfs_dir(&self.dir)? && !crate::wc::sync_policy::wc_skip_os_fsync() {
             for (temp_path, _) in &staged.entries {
                 let file = OpenOptions::new()
                     .write(true)

@@ -763,7 +763,10 @@ pub fn write_atomically(target: &Path, bytes: &[u8]) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("object path has no parent directory"))?;
     create_dirs_durably(dir)?;
     let (temp, mut file) = create_temp(dir)?;
-    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| pqvcs_kernel::sync_policy::sync_file_all(&file));
+    if let Err(e) = written {
         drop(file);
         let _ = fs::remove_file(&temp);
         return Err(e);
@@ -807,13 +810,7 @@ pub fn create_dirs_durably(dir: &Path) -> io::Result<()> {
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(debug_assertions)]
     synced::record(dir);
-    #[cfg(unix)]
-    return fs::File::open(dir)?.sync_all();
-    #[cfg(not(unix))]
-    {
-        let _ = dir;
-        Ok(())
-    }
+    pqvcs_kernel::atomic_rename::sync_dir(dir)
 }
 
 /// Test hook: the directories this thread (and any scoped sync workers it
