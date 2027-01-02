@@ -252,8 +252,10 @@ fn read_only_commands_and_git_mapping_and_revset_stay_lazy_in_non_git_and_coloca
 
     for args in [
         &["log", "-n", "1"][..],
+        &["log", "-n", "2"][..],
         &["status", "--no-snapshot"][..],
         &["show"][..],
+        &["show", "@-"][..],
         &["file", "list", "-r", "main"][..],
     ] {
         let before = OpIndex::thread_full_index_load_count();
@@ -295,8 +297,10 @@ fn read_only_commands_and_git_mapping_and_revset_stay_lazy_in_non_git_and_coloca
 
     for args in [
         &["log", "-n", "1"][..],
+        &["log", "-n", "2"][..],
         &["status", "--no-snapshot"][..],
         &["show"][..],
+        &["show", "@-"][..],
         &["file", "list", "-r", "main"][..],
     ] {
         let before = OpIndex::thread_full_index_load_count();
