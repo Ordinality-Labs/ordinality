@@ -145,3 +145,49 @@ fn check_tags_preserves_same_position_tie_breaking_and_wording() {
         )
     );
 }
+
+#[test]
+fn check_tags_parallel_batch_reports_earliest_position_among_multiple_invalid_tags() {
+    let (_dir, repo) = init_test_repo("verify-tags-parallel-multi-invalid");
+    let kp_a = KeyPair::generate(Profile::Default).unwrap();
+    let kp_b = KeyPair::generate(Profile::Strict).unwrap();
+
+    let mut keys = SignerKeys::default();
+    keys.keys.insert(kp_a.key_id(), kp_a.public().clone());
+    keys.keys.insert(kp_b.key_id(), kp_b.public().clone());
+
+    // Build 20 tags (> VERIFY_INLINE_THRESHOLD) with invalid signatures at
+    // positions 17, 6, and 12, inserted out of position order.
+    let mut walk = Walk::new(&repo);
+    let mut earliest_bad_id = None;
+    let positions: [usize; 20] = [
+        19, 17, 15, 13, 12, 10, 8, 6, 4, 2, 18, 16, 14, 11, 9, 7, 5, 3, 1, 0,
+    ];
+    for (idx, pos) in positions.into_iter().enumerate() {
+        let i = u8::try_from(idx).unwrap();
+        let kp = if idx % 2 == 0 { &kp_a } else { &kp_b };
+        let tag_id = object(120 + i);
+        let mut tag = signed_tag(kp, 150 + i, &format!("v2.0.{pos}"));
+        if matches!(pos, 17 | 6 | 12) {
+            tag.message = format!("tampered-{pos}").into_bytes();
+            if pos == 6 {
+                earliest_bad_id = Some(tag_id.clone());
+            }
+        }
+        walk.tags.push((pos, tag_id.clone()));
+        walk.tag_records.insert(tag_id, tag);
+    }
+
+    let mut verify = Verify::new(&repo);
+    verify.check_tags(&walk, &keys);
+    let (pos, reason) = verify.first.expect("expected earliest invalid tag failure");
+    let expected_id = earliest_bad_id.expect("earliest bad tag id recorded");
+    assert_eq!(pos, 6);
+    assert!(
+        reason.starts_with(&format!(
+            "tag {} has invalid signature: ",
+            expected_id.render()
+        )),
+        "unexpected reason: {reason}"
+    );
+}
