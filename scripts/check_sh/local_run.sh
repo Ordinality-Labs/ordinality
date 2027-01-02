@@ -48,6 +48,7 @@ local_static_jobs="$(bg_job_limit)"
     if [[ -z "$compile_only" ]]; then
         bg_pool_launch "$local_static_jobs" "$local_static_tmp/visibility_ratchet" "$python" scripts/check-visibility-ratchet.py --check-slack
         bg_pool_launch "$local_static_jobs" "$local_static_tmp/deny" run_cargo_deny "$local_static_metadata_json"
+        bg_pool_launch "$local_static_jobs" "$local_static_tmp/sidecar_deny" "$python" scripts/check-sidecar-deny.py --all
         bg_pool_launch "$local_static_jobs" "$local_static_tmp/fmt" "$python" scripts/check_fmt.py --metadata-path "$local_static_metadata_json" --verify-parity --parity-receipt "$local_static_fmt_receipt"
     fi
     bg_pool_launch "$local_static_jobs" "$local_static_tmp/python_imports" "$python" scripts/check-python-imports.py --receipt-path "$local_static_python_imports_receipt"
@@ -99,7 +100,7 @@ flush_bg_step "archive binary allowlist" "$local_static_tmp/archive_bin_allowlis
 flush_bg_step "test-target hygiene guard" "$local_static_tmp/test_target_hygiene" || local_static_bg_rc=$?
 flush_bg_step "locked dependency qualification and build firewall" "$local_static_tmp/firewall" || local_static_bg_rc=$?; flush_bg_step "workspace feature parity" "$local_static_tmp/feature_parity" || local_static_bg_rc=$?
 if [[ -z "$compile_only" ]]; then
-    flush_bg_step "third-party NOTICE freshness" "$local_static_tmp/third_party_notice" || local_static_bg_rc=$?; flush_bg_step "cargo deny check" "$local_static_tmp/deny" || local_static_bg_rc=$?
+    flush_bg_step "third-party NOTICE freshness" "$local_static_tmp/third_party_notice" || local_static_bg_rc=$?; flush_bg_step "cargo deny check" "$local_static_tmp/deny" || local_static_bg_rc=$?; flush_bg_step "sidecar cargo deny check" "$local_static_tmp/sidecar_deny" || local_static_bg_rc=$?
 fi
 
 if [[ "$local_fg_rc" -ne 0 ]]; then exit "$local_fg_rc"; fi
