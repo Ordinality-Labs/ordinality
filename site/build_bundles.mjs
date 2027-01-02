@@ -33,7 +33,7 @@ function filterSandboxCss(css, included) {
 
 const sha256CspHash = content => `'sha256-${createHash('sha256').update(content).digest('base64')}'`;
 
-export const SITE_LAYER_ORDER = '@layer site-base, control-states, site-overrides;';
+export const SITE_LAYER_ORDER = '@layer control-primitives, site-base, control-states, site-overrides;';
 
 export function buildRouteStyles({
   tokensCss, controlStatesCss, siteCssRaw, siteSandboxCss,
