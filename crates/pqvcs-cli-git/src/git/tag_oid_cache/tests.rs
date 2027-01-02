@@ -426,7 +426,7 @@ fn native_unsigned_tag_export_works_with_warm_and_cold_cache() {
     };
     let native_tag_id = f.repo.store().put(&native_tag.encode().unwrap()).unwrap();
     let updated_view = View::new_with_tag_objects(
-        view.working_copy.clone(),
+        view.default_working_copy().clone(),
         view.branches().to_vec(),
         vec![(b"v-native".to_vec(), main_rev)],
         view.workspaces().to_vec(),
