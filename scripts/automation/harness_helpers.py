@@ -313,29 +313,69 @@ def commit_files(repo: Path, files: dict[str, str], message: str, *, all_tracked
 
 def fast_import_branches(
     repo: Path,
-    specs: list[tuple[str, str, dict[str, str | None], str]],
+    specs: list[
+        tuple[str, str, dict[str, str | tuple[str, str] | None], str]
+        | tuple[str, str, dict[str, str | tuple[str, str] | None], str, str | None]
+    ],
     *,
     author_email: str = "12345+hook-test@users.noreply.github.com",
 ) -> dict[str, str]:
     chunks: list[bytes] = []
-    for branch, parent_sha, files, message in specs:
+    branch_marks: dict[str, str] = {}
+    for idx, spec in enumerate(specs, start=1):
+        branch, parent_sha, files, message = spec[:4]
+        commit_email = spec[4] if len(spec) > 4 and spec[4] is not None else author_email
         ref = branch if branch.startswith("refs/") else f"refs/heads/{branch}"
+        resolved_parent = branch_marks.get(parent_sha, parent_sha) if parent_sha else ""
         msg = message.encode("utf-8")
+        ts = 1700000000 + idx
         chunks.append(
-            f"reset {ref}\ncommit {ref}\ncommitter Hook Test <{author_email}> 1700000000 +0000\ndata {len(msg)}\n".encode("utf-8")
+            f"reset {ref}\ncommit {ref}\nmark :{idx}\n"
+            f"author Hook Test <{commit_email}> {ts} +0000\n"
+            f"committer Hook Test <{commit_email}> {ts} +0000\n"
+            f"data {len(msg)}\n".encode("utf-8")
             + msg
             + b"\n"
         )
-        if parent_sha:
-            chunks.append(f"from {parent_sha}\n".encode("utf-8"))
-        for rel, content in files.items():
-            if content is None:
+        if resolved_parent:
+            chunks.append(f"from {resolved_parent}\n".encode("utf-8"))
+        for rel, entry in files.items():
+            if entry is None:
                 chunks.append(f"D {rel}\n".encode("utf-8"))
             else:
+                mode, content = entry if isinstance(entry, tuple) else ("100644", entry)
                 raw = content.encode("utf-8")
-                chunks.append(f"M 100644 inline {rel}\ndata {len(raw)}\n".encode("utf-8") + raw + b"\n")
+                chunks.append(f"M {mode} inline {rel}\ndata {len(raw)}\n".encode("utf-8") + raw + b"\n")
+        branch_marks[branch] = f":{idx}"
+        branch_marks[ref] = f":{idx}"
     chunks.append(b"done\n")
     proc = subprocess.run(["git", "fast-import", "--quiet", "--done"], cwd=repo, input=b"".join(chunks), capture_output=True)
     if proc.returncode != 0:
         raise RuntimeError(f"git fast-import failed: {proc.stderr.decode('utf-8', 'replace')}")
-    return {branch: read_ref_sha(repo, branch) for branch, _, _, _ in specs}
+    return {spec[0]: read_ref_sha(repo, spec[0]) for spec in specs}
+
+
+def fast_import_head(
+    repo: Path,
+    files: dict[str, str | tuple[str, str] | None],
+    message: str,
+    *,
+    sync_index: bool = False,
+) -> str:
+    """Write files to worktree, fast-import a commit on main, and optionally sync the index."""
+    for rel, entry in files.items():
+        target = repo / rel
+        if entry is None:
+            target.unlink(missing_ok=True)
+        elif isinstance(entry, tuple):
+            mode, content = entry
+            if mode == "100755":
+                write_executable(target, content)
+            else:
+                write_text(target, content)
+        else:
+            write_text(target, entry)
+    sha = fast_import_branches(repo, [("main", read_ref_sha(repo), files, message)])["main"]
+    if sync_index:
+        git(repo, "read-tree", "HEAD")
+    return sha

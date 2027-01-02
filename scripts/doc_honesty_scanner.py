@@ -17,13 +17,13 @@ import sys
 from pathlib import Path
 
 try:
-    from scripts import doc_honesty_appliance as _appliance, doc_honesty_homebrew as _homebrew, doc_honesty_onboarding as _onboarding
+    from scripts import doc_honesty_appliance as _appliance, doc_honesty_billing as _billing, doc_honesty_homebrew as _homebrew, doc_honesty_onboarding as _onboarding
     from scripts.doc_honesty_spec_paths import (
         ALLOWED_CONTACT_EMAIL_DOMAINS, CONTACT_EMAIL_RE, SPEC_PATH_CHECK_DIRS, SPEC_PATH_CHECK_FILES,
         iter_spec_markdown_files, scan_contact_email_domains, scan_spec_paths, scan_spec_paths_in_text,
     )
 except ModuleNotFoundError:
-    import doc_honesty_appliance as _appliance, doc_honesty_homebrew as _homebrew, doc_honesty_onboarding as _onboarding  # type: ignore[import-not-found,no-redef]
+    import doc_honesty_appliance as _appliance, doc_honesty_billing as _billing, doc_honesty_homebrew as _homebrew, doc_honesty_onboarding as _onboarding  # type: ignore[import-not-found,no-redef]
     from doc_honesty_spec_paths import (  # type: ignore[import-not-found,no-redef]
         ALLOWED_CONTACT_EMAIL_DOMAINS, CONTACT_EMAIL_RE, SPEC_PATH_CHECK_DIRS, SPEC_PATH_CHECK_FILES,
         iter_spec_markdown_files, scan_contact_email_domains, scan_spec_paths, scan_spec_paths_in_text,
@@ -286,7 +286,7 @@ HONESTY_PREFILTER_KEYWORDS = (
     "cnsa", "fips", "notarized", "macos", "silicon", "apple-darwin", "prebuilt",
     "homebrew", "brew", "source-only", "preview", "binaries", "--port", "hsm", "cryptoki",
     "yubikey", "pkcs", "hardware-backed", "kms", "keychain", "sdk", "soc", "27001",
-    "fedramp", "criteria", "daemon", "landing", "hosted", "never", "local-only", "sandboxing",
+    "fedramp", "criteria", "daemon", "landing", "hosted", "never", "local-only", "sandboxing", "appcontainer",
 )
 
 RUST_DOC_COMMENT_RE = re.compile(r"^\s*///(?:\s?(.*))?$")
@@ -873,7 +873,7 @@ def scan_repository(repo_root: Path) -> list[str]:
                 )
     for rel in iter_rust_cli_files(repo_root):
         violations.extend(scan_rust_cli_doc_comments(rel.as_posix(), (repo_root / rel).read_text(encoding="utf-8"), macos_ci_manual_only=macos_ci_manual_only, release_distribution_present=release_dist, homebrew_formula_present=homebrew_present, homebrew_stable_only=homebrew_stable_only, release_targets=release_targets))
-    violations.extend(_appliance.scan_appliance_and_hosted(repo_root))
+    violations.extend(_appliance.scan_appliance_and_hosted(repo_root) + _billing.check_commercial_billing_doc_parity(repo_root))
     return violations
 def _normalize_repo_rel_path(repo_root: Path, raw: str | Path) -> Path | None:
     text = str(raw).strip().replace("\\", "/")
@@ -900,8 +900,7 @@ def scan_paths(repo_root: Path, paths: Sequence[str | Path]) -> list[str]:
     macos_ci_manual_only, release_dist, homebrew_present, homebrew_stable_only, release_targets = _load_repo_workflow_state(repo_root)
     violations: list[str] = []
     seen: set[Path] = set()
-    check_dockerfile_pin = False
-    check_cli_help = False
+    check_dockerfile_pin = check_cli_help = check_commercial_billing = False
     for raw in paths:
         rel = _normalize_repo_rel_path(repo_root, raw)
         if rel is None or rel in seen:
@@ -910,6 +909,7 @@ def scan_paths(repo_root: Path, paths: Sequence[str | Path]) -> list[str]:
         abs_path = repo_root / rel
         if not abs_path.is_file():
             continue
+        if rel in _billing.COMMERCIAL_BILLING_PARITY_TRIGGER_PATHS: check_commercial_billing = True
         if rel in (_appliance.APPLIANCE_DOCKERFILE_REL_PATH, _appliance.RUST_TOOLCHAIN_REL_PATH):
             check_dockerfile_pin = True
         if rel in _appliance.APPLIANCE_PREVIEW_README_REL_PATHS:
@@ -944,10 +944,10 @@ def scan_paths(repo_root: Path, paths: Sequence[str | Path]) -> list[str]:
             violations.extend(scan_rust_cli_doc_comments(rel_posix, content, macos_ci_manual_only=macos_ci_manual_only, release_distribution_present=release_dist, homebrew_formula_present=homebrew_present, homebrew_stable_only=homebrew_stable_only, release_targets=release_targets))
         if is_spec_md:
             violations.extend(scan_spec_paths_in_text(repo_root, rel, content))
-    if check_dockerfile_pin:
-        violations.extend(_appliance.check_appliance_dockerfile_rust_pin(repo_root))
+    if check_dockerfile_pin: violations.extend(_appliance.check_appliance_dockerfile_rust_pin(repo_root))
     if check_cli_help:
         violations.extend(_appliance.scan_cli_help_and_prototype_sources(repo_root))
+    if check_commercial_billing: violations.extend(_billing.check_commercial_billing_doc_parity(repo_root))
     return violations
 
 

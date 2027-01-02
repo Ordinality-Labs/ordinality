@@ -14,19 +14,20 @@ copy.
 
 > **Native OS sandboxing by default.** In `workspace` (default) and `strict`
 > modes, `ord agent` enforces native OS process, filesystem, environment, and
-> network containment before spawning the child process—without Docker or any
-> background daemon. Writes are confined to the active (or `--isolated`)
-> workspace root, `.ord`, an approved per-run temporary directory, and explicit
-> `--allow-write` paths; the local device key store and concrete `--deny-path`
-> locations are blocked from reads and writes; inherited host environment
-> secrets are scrubbed by default; and outbound network access defaults to
-> `off`. If the host OS cannot enforce the requested sandbox mode, `ord agent`
-> fails closed instead of running unconfined. Pass `--sandbox off` to
-> explicitly opt out (in `--sandbox off`, attribution and path scopes are
-> cooperative only, and the child inherits the host environment and filesystem
-> permissions). Note that the ephemeral run-scoped `ORD_AGENT_KEY` is still
-> passed in the child's environment so in-run `ord save` commands can sign
-> operations under the run's delegation.
+> network containment on Linux (Landlock, namespaces, or `bwrap`) and macOS
+> (Seatbelt) before spawning the child process—without Docker or any background
+> daemon; Windows AppContainer containment remains in preview. Writes are
+> confined to the active (or `--isolated`) workspace root, `.ord`, an approved
+> per-run temporary directory, and explicit `--allow-write` paths; the local
+> device key store and concrete `--deny-path` locations are blocked from reads
+> and writes; inherited host environment secrets are scrubbed by default; and
+> outbound network access defaults to `off`. If the host OS cannot enforce the
+> requested sandbox mode, `ord agent` fails closed instead of running
+> unconfined. Pass `--sandbox off` to explicitly opt out (in `--sandbox off`,
+> attribution and path scopes are cooperative only, and the child inherits the
+> host environment and filesystem permissions). Note that the ephemeral
+> run-scoped `ORD_AGENT_KEY` is still passed in the child's environment so
+> in-run `ord save` commands can sign operations under the run's delegation.
 
 ---
 
@@ -118,8 +119,9 @@ closed with a remediation hint if containment cannot be enforced:
 - **macOS:** Uses native Seatbelt (`sandbox-exec`, `macos-seatbelt`) with a
   generated per-run profile confining writes, blocking the device key store and
   concrete `--deny-path` targets, and controlling outbound network access.
-- **Windows:** Uses Windows AppContainer isolation paired with a Windows Job
-  Object (`windows-appcontainer`) that terminates the entire process tree on
+- **Windows (preview):** Windows AppContainer containment remains in preview;
+  it uses AppContainer isolation paired with a Windows Job Object
+  (`windows-appcontainer`) that terminates the entire process tree on
   `--timeout` or delegation expiry.
 - **Explicit opt-out (`--sandbox off`):** Disables OS sandboxing and
   environment scrubbing for environments where host sandboxing is unavailable
@@ -229,17 +231,23 @@ reusable defaults and named profiles with `ord config set`.
   `agent.profile.<name>.allow_write`, and `agent.profile.<name>.allow_env`.
 
 Resolution precedence for `name`, `hours`/`ttl`, `timeout`,
-`on_scope_violation`, `remote_actions`, `scope`, and diff-size budgets
-(`max_files`, `max_lines`, `max_bytes`) is:
+`on_scope_violation`, `remote_actions`, `scope`, diff-size budgets
+(`max_files`, `max_lines`, `max_bytes`), and sandbox/network controls
+(`sandbox`, `network`, `network_allowlist`, `allow_read`, `allow_write`,
+`allow_env`) is:
 
-1. Built-in defaults (`agent`, `8`, `**`, `revert`, `deny`, unbounded budgets)
+1. Built-in defaults (`name`: `agent`, `hours`/`ttl`: `8`/`8h`, `scope`: `**`,
+   `on_scope_violation`: `revert`, `remote_actions`: `prompt`, `sandbox`:
+   `workspace`, `network`: `off`, empty allowlists, unbounded budgets)
 2. User-global preferences (`ord config set --global ...`)
 3. Repository-local preferences (`ord config set ...`)
 4. User-global named profile (`agent.profile.<name>.*`)
 5. Repository-local named profile (`agent.profile.<name>.*`)
 6. Explicit CLI flags (`--name`, `--hours`, `--ttl`, `--timeout`,
-   `--on-scope-violation`, `--remote-actions`, `--scope`, `--max-files`,
-   `--max-lines`, `--max-bytes`)
+   `--on-scope-violation`, `--scope`, `--max-files`, `--max-lines`,
+   `--max-bytes`, `--sandbox`, `--network`, `--allow-host`, `--allow-read`,
+   `--allow-write`, `--allow-env`). `remote_actions` has no CLI flag override
+   and is configured through preferences and profiles only.
 
 Deny paths (`agent.deny_paths`, `agent.profile.<name>.deny_paths`, and
 `--deny-path`) are **merged additively** across layers unless

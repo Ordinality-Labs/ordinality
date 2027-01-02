@@ -9,6 +9,8 @@ from pathlib import Path
 
 try:
     from scripts.automation.githooks_test_support import (
+        fast_import_branches,
+        fast_import_head,
         git,
         make_standalone_minimal_path,
         shell_path,
@@ -19,6 +21,8 @@ try:
     )
 except ModuleNotFoundError:
     from githooks_test_support import (
+        fast_import_branches,
+        fast_import_head,
         git,
         make_standalone_minimal_path,
         shell_path,
@@ -37,42 +41,21 @@ def setup_visual_tools_packages(
     *,
     include_workspace: bool = False,
     include_check_sh: bool = False,
-) -> None:
-    write_text(
-        repo / "sidecars" / "ord-tui" / "Cargo.toml",
-        '[package]\nname = "ord-tui"\nversion = "0.1.0"\nedition = "2024"\n\n[workspace]\n',
-    )
-    write_text(repo / "sidecars" / "ord-tui" / "src" / "main.rs", "fn main() {}\n")
-    write_text(
-        repo / "editors" / "vscode" / "package.json",
-        '{\n  "name": "ordinality-vscode",\n  "scripts": {"compile": "tsc", "test": "node --test", "package": "vsce package"}\n}\n',
-    )
-    write_text(repo / "editors" / "vscode" / "src" / "extension.ts", "export function activate() {}\n")
+) -> str:
     write_text(repo / "editors" / "vscode" / "node_modules" / ".keep", "")
-    add_paths = [
-        "sidecars/ord-tui",
-        "editors/vscode/package.json",
-        "editors/vscode/src/extension.ts",
-    ]
+    files: dict[str, str | tuple[str, str]] = {
+        "sidecars/ord-tui/Cargo.toml": '[package]\nname = "ord-tui"\nversion = "0.1.0"\nedition = "2024"\n\n[workspace]\n',
+        "sidecars/ord-tui/src/main.rs": "fn main() {}\n",
+        "editors/vscode/package.json": '{\n  "name": "ordinality-vscode",\n  "scripts": {"compile": "tsc", "test": "node --test", "package": "vsce package"}\n}\n',
+        "editors/vscode/src/extension.ts": "export function activate() {}\n",
+    }
     if include_workspace:
-        write_text(
-            repo / "Cargo.toml",
-            '[workspace]\nmembers = ["crates/pqvcs-cli"]\n\n[workspace.package]\nedition = "2021"\n',
-        )
-        write_text(
-            repo / "crates" / "pqvcs-cli" / "Cargo.toml",
-            '[package]\nname = "pqvcs-cli"\nversion = "0.1.0"\nedition.workspace = true\n',
-        )
-        write_text(repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() {}\n")
-        add_paths.extend(["Cargo.toml", "crates/pqvcs-cli"])
+        files["Cargo.toml"] = '[workspace]\nmembers = ["crates/pqvcs-cli"]\n\n[workspace.package]\nedition = "2021"\n'
+        files["crates/pqvcs-cli/Cargo.toml"] = '[package]\nname = "pqvcs-cli"\nversion = "0.1.0"\nedition.workspace = true\n'
+        files["crates/pqvcs-cli/src/main.rs"] = "fn main() {}\n"
     if include_check_sh:
-        write_executable(
-            repo / "scripts" / "check.sh",
-            '#!/usr/bin/env bash\nprintf \'sh:%s\\n\' "$*" >> "$HOOK_TEST_CHECK_LOG"\n',
-        )
-        add_paths.append("scripts/check.sh")
-    git(repo, "add", *add_paths)
-    git(repo, "commit", "-m", "add visual tool packages")
+        files["scripts/check.sh"] = ("100755", '#!/usr/bin/env bash\nprintf \'sh:%s\\n\' "$*" >> "$HOOK_TEST_CHECK_LOG"\n')
+    return fast_import_head(repo, files, "add visual tool packages", sync_index=True)
 
 
 def write_visual_tools_npm_stub(bin_dir: Path) -> None:
@@ -267,13 +250,11 @@ class PreCommitVisualToolsHooksMixin:
 class PrePushVisualToolsHooksMixin:
     def test_pre_push_ord_tui_only_builds_ord_and_runs_four_checks_with_nextest_fallback(self):
         self.init_hook_repo()
-        setup_visual_tools_packages(self.repo, include_check_sh=True)
-        base_sha = git(self.repo, "rev-parse", "HEAD")
-
-        write_text(self.repo / "sidecars" / "ord-tui" / "src" / "main.rs", "fn main() { let _ = 42; }\n")
-        git(self.repo, "add", "sidecars/ord-tui/src/main.rs")
-        git(self.repo, "commit", "-m", "edit ord-tui")
-        head_sha = git(self.repo, "rev-parse", "HEAD")
+        base_sha = setup_visual_tools_packages(self.repo, include_check_sh=True)
+        head_sha = fast_import_branches(
+            self.repo,
+            [("ord-tui-edit", base_sha, {"sidecars/ord-tui/src/main.rs": "fn main() { let _ = 42; }\n"}, "edit ord-tui")],
+        )["ord-tui-edit"]
 
         bin_dir = self.make_cargo_stubs()
         write_sidecar_cargo_stub(bin_dir)
@@ -335,13 +316,11 @@ class PrePushVisualToolsHooksMixin:
 
     def test_pre_push_vscode_extension_only_tests_packages_verifies_vsix_and_handles_missing_deps(self):
         self.init_hook_repo()
-        setup_visual_tools_packages(self.repo, include_check_sh=True)
-        base_sha = git(self.repo, "rev-parse", "HEAD")
-
-        write_text(self.repo / "editors" / "vscode" / "src" / "extension.ts", "export function activate() { return 2; }\n")
-        git(self.repo, "add", "editors/vscode/src/extension.ts")
-        git(self.repo, "commit", "-m", "edit vscode extension")
-        head_sha = git(self.repo, "rev-parse", "HEAD")
+        base_sha = setup_visual_tools_packages(self.repo, include_check_sh=True)
+        head_sha = fast_import_branches(
+            self.repo,
+            [("vscode-edit", base_sha, {"editors/vscode/src/extension.ts": "export function activate() { return 2; }\n"}, "edit vscode extension")],
+        )["vscode-edit"]
 
         bin_dir = self.make_cargo_stubs()
         write_sidecar_cargo_stub(bin_dir)
@@ -410,8 +389,26 @@ class PrePushVisualToolsHooksMixin:
 
     def test_pre_push_shared_ord_build_full_prepush_and_fail_open_for_visual_tools(self):
         self.init_hook_repo()
-        setup_visual_tools_packages(self.repo, include_workspace=True, include_check_sh=True)
-        base_sha = git(self.repo, "rev-parse", "HEAD")
+        base_sha = setup_visual_tools_packages(self.repo, include_workspace=True, include_check_sh=True)
+        shas = fast_import_branches(
+            self.repo,
+            [
+                ("cli-edit", base_sha, {"crates/pqvcs-cli/src/main.rs": "fn main() { let _ = 9; }\n"}, "cli edit triggering visual tools"),
+                ("docs-edit", "cli-edit", {"README.md": "# Ordinality\n"}, "docs edit for full prepush"),
+                (
+                    "mixed-edit",
+                    "docs-edit",
+                    {
+                        "crates/pqvcs-cli/src/main.rs": "fn main() { let _ = 10; }\n",
+                        "sidecars/ord-tui/src/main.rs": "fn main() { let _ = 10; }\n",
+                    },
+                    "mixed cli and ord-tui edit",
+                ),
+            ],
+        )
+        cli_sha = shas["cli-edit"]
+        docs_sha = shas["docs-edit"]
+        mixed_sha = shas["mixed-edit"]
 
         bin_dir = self.make_cargo_stubs()
         write_sidecar_cargo_stub(bin_dir)
@@ -427,11 +424,6 @@ class PrePushVisualToolsHooksMixin:
         # 1. pqvcs-cli edit triggers BOTH ord_tui and vscode_extension, defers the shared `ord`
         # build until after the worker, runs only the 8 ord-spawning ord-tui integration targets
         # (skipping fmt/clippy), and skips VSIX packaging/verification when editors/vscode/* did not change.
-        write_text(self.repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() { let _ = 9; }\n")
-        git(self.repo, "add", "crates/pqvcs-cli/src/main.rs")
-        git(self.repo, "commit", "-m", "cli edit triggering visual tools")
-        cli_sha = git(self.repo, "rev-parse", "HEAD")
-
         res_cli = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {cli_sha} refs/heads/main {base_sha}\n", "origin")
         self.assertEqual(res_cli.returncode, 0, res_cli.stdout + res_cli.stderr)
         cargo_lines = cargo_log.read_text(encoding="utf-8").splitlines()
@@ -486,10 +478,6 @@ class PrePushVisualToolsHooksMixin:
         cargo_log.unlink()
         npm_log.unlink()
         check_log.unlink()
-        write_text(self.repo / "README.md", "# Ordinality\n")
-        git(self.repo, "add", "README.md")
-        git(self.repo, "commit", "-m", "docs edit for full prepush")
-        docs_sha = git(self.repo, "rev-parse", "HEAD")
 
         res_full = self.run_hook(
             ".githooks/pre-push",
@@ -533,11 +521,6 @@ class PrePushVisualToolsHooksMixin:
         cargo_log.unlink()
         npm_log.unlink()
         check_log.unlink()
-        write_text(self.repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() { let _ = 10; }\n")
-        write_text(self.repo / "sidecars" / "ord-tui" / "src" / "main.rs", "fn main() { let _ = 10; }\n")
-        git(self.repo, "add", "crates/pqvcs-cli/src/main.rs", "sidecars/ord-tui/src/main.rs")
-        git(self.repo, "commit", "-m", "mixed cli and ord-tui edit")
-        mixed_sha = git(self.repo, "rev-parse", "HEAD")
 
         res_mixed = self.run_hook(
             ".githooks/pre-push",
@@ -559,20 +542,31 @@ class PrePushVisualToolsHooksMixin:
 
     def test_pre_push_cli_only_skips_vscode_when_node_deps_missing_but_strict_modes_fail_closed(self):
         self.init_hook_repo()
-        setup_visual_tools_packages(self.repo, include_workspace=True, include_check_sh=True)
-        write_text(
-            self.repo / "crates" / "pqvcs-cli-mutate" / "Cargo.toml",
-            '[package]\nname = "pqvcs-cli-mutate"\nversion = "0.1.0"\nedition.workspace = true\n',
+        init_sha = setup_visual_tools_packages(self.repo, include_workspace=True, include_check_sh=True)
+        subcrate_manifest = '[package]\nname = "pqvcs-cli-mutate"\nversion = "0.1.0"\nedition.workspace = true\n'
+        write_text(self.repo / "crates" / "pqvcs-cli-mutate" / "Cargo.toml", subcrate_manifest)
+        shas = fast_import_branches(
+            self.repo,
+            [
+                (
+                    "subcrate-base",
+                    init_sha,
+                    {
+                        "crates/pqvcs-cli-mutate/Cargo.toml": subcrate_manifest,
+                        "crates/pqvcs-cli-mutate/src/lib.rs": "pub fn mutate() {}\n",
+                    },
+                    "add cli subcrate",
+                ),
+                (
+                    "subcrate-edit",
+                    "subcrate-base",
+                    {"crates/pqvcs-cli-mutate/src/lib.rs": "pub fn mutate() -> u32 { 1 }\n"},
+                    "edit cli subcrate",
+                ),
+            ],
         )
-        write_text(self.repo / "crates" / "pqvcs-cli-mutate" / "src" / "lib.rs", "pub fn mutate() {}\n")
-        git(self.repo, "add", "crates/pqvcs-cli-mutate")
-        git(self.repo, "commit", "-m", "add cli subcrate")
-        base_sha = git(self.repo, "rev-parse", "HEAD")
-
-        write_text(self.repo / "crates" / "pqvcs-cli-mutate" / "src" / "lib.rs", "pub fn mutate() -> u32 { 1 }\n")
-        git(self.repo, "add", "crates/pqvcs-cli-mutate/src/lib.rs")
-        git(self.repo, "commit", "-m", "edit cli subcrate")
-        subcrate_sha = git(self.repo, "rev-parse", "HEAD")
+        base_sha = shas["subcrate-base"]
+        subcrate_sha = shas["subcrate-edit"]
 
         bin_dir = self.make_cargo_stubs()
         write_sidecar_cargo_stub(bin_dir)
@@ -627,8 +621,32 @@ class PrePushVisualToolsHooksMixin:
 
     def test_pre_push_package_markdown_skips_ord_build_and_strict_vscode_packaging(self):
         self.init_hook_repo()
-        setup_visual_tools_packages(self.repo, include_workspace=True, include_check_sh=True)
-        base_sha = git(self.repo, "rev-parse", "HEAD")
+        base_sha = setup_visual_tools_packages(self.repo, include_workspace=True, include_check_sh=True)
+        shas = fast_import_branches(
+            self.repo,
+            [
+                (
+                    "pkg-md",
+                    base_sha,
+                    {
+                        "sidecars/ord-tui/README.md": "# ord-tui\n",
+                        "editors/vscode/README.md": "# vscode\n",
+                    },
+                    "edit package readmes",
+                ),
+                (
+                    "pkg-mixed",
+                    "pkg-md",
+                    {
+                        "crates/pqvcs-cli/src/main.rs": "fn main() { let _ = 7; }\n",
+                        "editors/vscode/README.md": "# vscode updated\n",
+                    },
+                    "edit cli and vscode readme",
+                ),
+            ],
+        )
+        md_sha = shas["pkg-md"]
+        mixed_sha = shas["pkg-mixed"]
 
         bin_dir = self.make_cargo_stubs()
         write_sidecar_cargo_stub(bin_dir)
@@ -645,12 +663,6 @@ class PrePushVisualToolsHooksMixin:
         )
 
         # 1. Markdown-only push in sidecars/ord-tui and editors/vscode skips ord CLI build, Cargo, and npm.
-        write_text(self.repo / "sidecars" / "ord-tui" / "README.md", "# ord-tui\n")
-        write_text(self.repo / "editors" / "vscode" / "README.md", "# vscode\n")
-        git(self.repo, "add", "sidecars/ord-tui/README.md", "editors/vscode/README.md")
-        git(self.repo, "commit", "-m", "edit package readmes")
-        md_sha = git(self.repo, "rev-parse", "HEAD")
-
         res_md = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {md_sha} refs/heads/main {base_sha}\n", "origin")
         self.assertEqual(res_md.returncode, 0, res_md.stdout + res_md.stderr)
         self.assertFalse(cargo_log.exists())
@@ -658,12 +670,6 @@ class PrePushVisualToolsHooksMixin:
         self.assertFalse(check_log.exists())
 
         # 2. Mixed pqvcs-cli + editors/vscode/README.md push does NOT force strict VSIX packaging.
-        write_text(self.repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() { let _ = 7; }\n")
-        write_text(self.repo / "editors" / "vscode" / "README.md", "# vscode updated\n")
-        git(self.repo, "add", "crates/pqvcs-cli/src/main.rs", "editors/vscode/README.md")
-        git(self.repo, "commit", "-m", "edit cli and vscode readme")
-        mixed_sha = git(self.repo, "rev-parse", "HEAD")
-
         res_mixed = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {mixed_sha} refs/heads/main {md_sha}\n", "origin")
         self.assertEqual(res_mixed.returncode, 0, res_mixed.stdout + res_mixed.stderr)
         npm_lines = npm_log.read_text(encoding="utf-8").splitlines()

@@ -143,6 +143,7 @@ fn crash_trial(seed: u64) {
 
 #[test]
 fn sim_pilot_fs_batch_crash_durability_matrix() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     if std::env::var_os("ORD_SIM_SEED").is_some() {
         crash_trial(SimConfig::from_env_or(0, MAX_STEPS).seed);
     } else {

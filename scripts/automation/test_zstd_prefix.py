@@ -363,6 +363,8 @@ class ZstdPrefixTest(unittest.TestCase):
             "--require-pkg-config",
             "--allow-missing",
             "retry-on-miss",
+            "cache-hit:",
+            "value: ${{ (steps.cache.outputs.cache-hit == 'true' || steps.cache_retry_1.outputs.cache-hit == 'true' || steps.cache_retry_2.outputs.cache-hit == 'true') && 'true' || 'false' }}",
         ):
             self.assertIn(token, action_text)
 
@@ -372,6 +374,21 @@ class ZstdPrefixTest(unittest.TestCase):
         self.assertIn("Save Zstd static prefix cache", check_text)
         self.assertEqual(check_text.count("- name: Extract Zstd static prefix"), 3)
         self.assertEqual(check_text.count("- name: Save Zstd static prefix cache"), 3)
+        self.assertEqual(
+            check_text.count(
+                "- name: Extract Zstd static prefix\n"
+                "        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.zstd_prefix.outputs.cache-hit != 'true'"
+            ),
+            3,
+        )
+        self.assertEqual(
+            check_text.count(
+                "- name: Save Zstd static prefix cache\n"
+                "        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.zstd_prefix.outputs.cache-hit != 'true'"
+            ),
+            3,
+        )
+        self.assertNotIn("steps.zstd_prefix.outputs.valid != 'true'", check_text)
 
         # Release and reproducibility workflows must never enable ZSTD_SYS_USE_PKG_CONFIG
         # and must explicitly unset it before every repro-record invocation.

@@ -56,13 +56,24 @@ class SiteAuditLlmsTests(unittest.TestCase):
 
             self.assertLessEqual(
                 len(llms_full_bytes),
-                42734,
-                f"Expected /llms-full.txt <= 42,734 bytes, got {len(llms_full_bytes)}",
+                46000,
+                f"Expected /llms-full.txt <= 46,000 bytes, got {len(llms_full_bytes)}",
             )
-            self.assertIn("sidecars/ord-mcp/README.md", llms_txt)
-            self.assertIn("editors/neovim/README.md", llms_txt)
-            self.assertIn("ord-tui", llms_txt)
-            self.assertIn("editors/vscode", llms_txt)
+            for expected_surface in (
+                "sidecars/ord-mcp/README.md",
+                "editors/neovim/README.md",
+                "ord-tui",
+                "editors/vscode",
+                "actions/verify-proof/README.md",
+                "actions/verify-provenance/README.md",
+                "examples/parallel-agents-demo/README.md",
+                "examples/ci",
+                "deploy/appliance/README.md",
+                "deploy/helm/ordinality-appliance/README.md",
+                "LICENSE-COMMERCIAL",
+                "SUPPORT.md",
+            ):
+                self.assertIn(expected_surface, llms_txt)
 
             for cli in (
                 "`ord proof verify <proof.ocp> --trust-anchors <dir>`",
@@ -82,7 +93,7 @@ class SiteAuditLlmsTests(unittest.TestCase):
 
             for hidden in (
                 "Continue to Stripe Checkout",
-                "Issue 30-day Pilot license",
+                "Send verification code",
                 "Signed Pilot license ready",
                 "Open Stripe Customer Portal",
                 "Reset filter",
@@ -101,7 +112,7 @@ class SiteAuditLlmsTests(unittest.TestCase):
             self._build_site(tmp_root, site_copy, {"ORD_BILLING_ENABLED": "1"})
             live_full = (site_copy / "dist" / "public" / "llms-full.txt").read_text(encoding="utf-8")
             self.assertIn("Continue to Stripe Checkout", live_full)
-            self.assertIn("Issue 30-day Pilot license", live_full)
+            self.assertIn("Send verification code", live_full)
             self.assertIn("Open Stripe Customer Portal", live_full)
             self.assertIn("10 seats × $49/mo × 12 months · 10 repos", live_full)
             self.assertNotIn("Self-serve checkout is currently in preview contact mode", live_full)

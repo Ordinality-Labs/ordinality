@@ -19,14 +19,15 @@ try:
         NOOP_UNITTEST_FAIL_STUB_MARKER,
         NOOP_UNITTEST_STUB,
         POSIX_SHIM_STUB_MARKER,
-        posix_arg_log_stub,
-        posix_exit_stub,
+        posix_arg_log_stub, posix_exit_stub, posix_key_log_stub, posix_unittest_key_log_stub,
         python3_noop_shim_script,
     )
+    from scripts.automation.githooks_template_cache import load_shared_githooks_template_from_env
     from scripts.automation.githooks_warm_python import get_warm_python_dispatcher
     from scripts.automation.harness_helpers import (
         commit_files,
         fast_import_branches,
+        fast_import_head,
         git,
         read_ref_sha,
         with_hook_git_env,
@@ -40,14 +41,15 @@ except ModuleNotFoundError:
         NOOP_UNITTEST_FAIL_STUB_MARKER,
         NOOP_UNITTEST_STUB,
         POSIX_SHIM_STUB_MARKER,
-        posix_arg_log_stub,
-        posix_exit_stub,
+        posix_arg_log_stub, posix_exit_stub, posix_key_log_stub, posix_unittest_key_log_stub,
         python3_noop_shim_script,
     )
+    from githooks_template_cache import load_shared_githooks_template_from_env
     from githooks_warm_python import get_warm_python_dispatcher
     from harness_helpers import (
         commit_files,
         fast_import_branches,
+        fast_import_head,
         git,
         read_ref_sha,
         with_hook_git_env,
@@ -155,6 +157,50 @@ def cleanup_template_cache() -> None:
         shutil.rmtree(cache[0].name, ignore_errors=True)
 
 
+def build_template_fixture_in_dir(
+    template_root: Path, noreply_email: str, pinned_sha: str
+) -> tuple[Path, str, Path, str]:
+    rename_repo = template_root / "rename_repo"
+    rename_repo.mkdir()
+    git(rename_repo, "init")
+    (rename_repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    with (rename_repo / ".git" / "config").open("a", encoding="utf-8") as cfg:
+        cfg.write(f"\n[user]\n\tname = Hook Test\n\temail = {noreply_email}\n[commit]\n\tgpgsign = false\n[diff]\n\trenames = true\n")
+    (rename_repo / "deny.toml").write_text("[graph]\nall-features = true\n", encoding="utf-8", newline="\n")
+    git(rename_repo, "add", "deny.toml")
+    git(rename_repo, "commit", "-m", "initial policy")
+    rename_old_sha = git(rename_repo, "rev-parse", "HEAD")
+    (rename_repo / "docs").mkdir()
+    git(rename_repo, "mv", "deny.toml", "docs/deny.md")
+
+    hook_repo = template_root / "hook_repo"
+    hook_repo.mkdir()
+    git(hook_repo, "init")
+    (hook_repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    with (hook_repo / ".git" / "config").open("a", encoding="utf-8") as cfg:
+        cfg.write(f"\n[user]\n\tname = Hook Test\n\temail = {noreply_email}\n[commit]\n\tgpgsign = false\n")
+    copy_hook_support_into(hook_repo)
+    write_text(
+        hook_repo / ".github" / "workflows" / "sample.yml",
+        f"name: sample\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{pinned_sha}\n",
+    )
+    write_executable(
+        hook_repo / "scripts" / "check.sh",
+        "#!/usr/bin/env bash\n"
+        "if [ -n \"${GIT_DIR:-}\" ] || [ -n \"${GIT_WORK_TREE:-}\" ] || [ -n \"${GIT_INDEX_FILE:-}\" ]; then\n"
+        "  printf 'git environment leaked\\n' >&2\n  exit 99\nfi\n"
+        "printf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\n",
+    )
+    git(hook_repo, "add", ".")
+    git(hook_repo, "commit", "-m", "initial")
+    hook_head_sha = git(hook_repo, "rev-parse", "HEAD")
+    if os.name != "nt":
+        py_shim_dir = template_root / "py_shim"
+        py_shim_dir.mkdir(exist_ok=True)
+        write_executable(py_shim_dir / "python3", python3_noop_shim_script())
+    return rename_repo, rename_old_sha, hook_repo, hook_head_sha
+
+
 def get_template_fixture(
     noreply_email: str,
     pinned_sha: str,
@@ -170,54 +216,9 @@ def get_template_fixture(
         return _TEMPLATE_CACHE
 
     template_tmp = tempfile.TemporaryDirectory()
-    template_root = Path(template_tmp.name)
-
-    rename_repo = template_root / "rename_repo"
-    rename_repo.mkdir()
-    git(rename_repo, "init")
-    git(rename_repo, "symbolic-ref", "HEAD", "refs/heads/main")
-    git(rename_repo, "config", "user.name", "Hook Test")
-    git(rename_repo, "config", "user.email", noreply_email)
-    git(rename_repo, "config", "commit.gpgsign", "false")
-    git(rename_repo, "config", "diff.renames", "true")
-    with open(rename_repo / "deny.toml", "w", encoding="utf-8", newline="\n") as handle:
-        handle.write("[graph]\nall-features = true\n")
-    git(rename_repo, "add", "deny.toml")
-    git(rename_repo, "commit", "-m", "initial policy")
-    rename_old_sha = git(rename_repo, "rev-parse", "HEAD")
-    (rename_repo / "docs").mkdir()
-    git(rename_repo, "mv", "deny.toml", "docs/deny.md")
-
-    hook_repo = template_root / "hook_repo"
-    hook_repo.mkdir()
-    git(hook_repo, "init")
-    git(hook_repo, "symbolic-ref", "HEAD", "refs/heads/main")
-    git(hook_repo, "config", "user.name", "Hook Test")
-    git(hook_repo, "config", "user.email", noreply_email)
-    git(hook_repo, "config", "commit.gpgsign", "false")
-    copy_hook_support_into(hook_repo)
-    write_text(
-        hook_repo / ".github" / "workflows" / "sample.yml",
-        f"name: sample\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{pinned_sha}\n",
+    rename_repo, rename_old_sha, hook_repo, hook_head_sha = build_template_fixture_in_dir(
+        Path(template_tmp.name), noreply_email, pinned_sha
     )
-    write_executable(
-        hook_repo / "scripts" / "check.sh",
-        "#!/usr/bin/env bash\n"
-        "if [ -n \"${GIT_DIR:-}\" ] || [ -n \"${GIT_WORK_TREE:-}\" ] || [ -n \"${GIT_INDEX_FILE:-}\" ]; then\n"
-        "  printf 'git environment leaked\\n' >&2\n"
-        "  exit 99\n"
-        "fi\n"
-        "printf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\n",
-    )
-    git(hook_repo, "add", ".")
-    git(hook_repo, "commit", "-m", "initial")
-    hook_head_sha = git(hook_repo, "rev-parse", "HEAD")
-
-    if os.name != "nt":
-        py_shim_dir = template_root / "py_shim"
-        py_shim_dir.mkdir(exist_ok=True)
-        write_executable(py_shim_dir / "python3", python3_noop_shim_script())
-
     _TEMPLATE_CACHE = (template_tmp, rename_repo, rename_old_sha, hook_repo, hook_head_sha)
     _TEMPLATE_CACHE_PID = pid
     if _CLEANUP_REGISTERED_PID != pid:
@@ -252,6 +253,7 @@ def copy_hook_support_into(
     real_automation_runner: bool = False,
     real_m8_lab: bool = False,
     real_staged_rustfmt: bool = False,
+    real_sidecar_deny: bool = False,
 ) -> None:
     for relative in (
         ".githooks/pre-commit",
@@ -276,6 +278,7 @@ def copy_hook_support_into(
         ("scripts/check-action-pins.py", real_action_pins),
         ("scripts/automation/run_tests.py", real_automation_runner),
         ("scripts/staged_rustfmt.py", real_staged_rustfmt),
+        ("scripts/check-sidecar-deny.py", real_sidecar_deny),
         ("scripts/check-cli-docs-coverage.py", False),
         ("scripts/check-python-imports.py", False),
         ("docs/prototypes/prototype_audit.py", False),
@@ -461,13 +464,14 @@ class GitHooksTestBase(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        shared = load_shared_githooks_template_from_env()
         (
             cls._template_tmp,
             cls._template_rename_repo,
             cls._template_rename_old_sha,
             cls._template_hook_repo,
             cls._template_hook_head_sha,
-        ) = get_default_template_fixture()
+        ) = shared if shared is not None else get_default_template_fixture()
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -490,6 +494,7 @@ class GitHooksTestBase(unittest.TestCase):
         real_automation_runner=False,
         real_m8_lab=False,
         real_staged_rustfmt=False,
+        real_sidecar_deny=False,
     ):
         self._copy_hook_support_into(
             self.repo,
@@ -499,6 +504,7 @@ class GitHooksTestBase(unittest.TestCase):
             real_automation_runner=real_automation_runner,
             real_m8_lab=real_m8_lab,
             real_staged_rustfmt=real_staged_rustfmt,
+            real_sidecar_deny=real_sidecar_deny,
         )
 
     def make_cargo_stubs(self, include_rustfmt=True):
@@ -704,32 +710,24 @@ STANDALONE_PACKAGE_ADD_PATHS = (
 
 
 def setup_standalone_packages(repo: Path, *, include_workspace: bool = False, include_check_sh: bool = False) -> None:
-    write_text(
-        repo / "sidecars" / "sentry-telemetry" / "Cargo.toml",
-        '[package]\nname = "ord-sentry-sidecar"\nversion = "0.1.0"\nedition = "2024"\n\n[workspace]\n',
-    )
-    write_text(repo / "sidecars" / "sentry-telemetry" / "src" / "main.rs", "fn main() {}\n")
+    files: dict[str, str | tuple[str, str] | None] = {
+        "sidecars/sentry-telemetry/Cargo.toml": '[package]\nname = "ord-sentry-sidecar"\nversion = "0.1.0"\nedition = "2024"\n\n[workspace]\n',
+        "sidecars/sentry-telemetry/src/main.rs": "fn main() {}\n",
+    }
     for rel_dir in ("infra/pulumi", "infra/pulumi/policy"):
-        write_text(
-            repo / rel_dir / "package.json",
-            '{\n  "name": "test-pulumi",\n  "scripts": {"build": "tsc", "typecheck": "tsc --noEmit"}\n}\n',
-        )
-        write_text(repo / rel_dir / "index.ts", "export const ok = true;\n")
+        files[f"{rel_dir}/package.json"] = '{\n  "name": "test-pulumi",\n  "scripts": {"build": "tsc", "typecheck": "tsc --noEmit"}\n}\n'
+        files[f"{rel_dir}/index.ts"] = "export const ok = true;\n"
         write_text(repo / rel_dir / "node_modules" / ".keep", "")
-    add_paths = list(STANDALONE_PACKAGE_ADD_PATHS)
     if include_workspace:
-        write_text(repo / "Cargo.toml", '[workspace]\nmembers = ["crates/pqvcs-cli"]\n\n[workspace.package]\nedition = "2021"\n')
-        write_text(repo / "crates" / "pqvcs-cli" / "Cargo.toml", '[package]\nname = "pqvcs-cli"\nversion = "0.1.0"\nedition.workspace = true\n')
-        write_text(repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() {}\n")
-        add_paths.extend(["Cargo.toml", "crates/pqvcs-cli"])
+        files["Cargo.toml"] = '[workspace]\nmembers = ["crates/pqvcs-cli"]\n\n[workspace.package]\nedition = "2021"\n'
+        files["crates/pqvcs-cli/Cargo.toml"] = '[package]\nname = "pqvcs-cli"\nversion = "0.1.0"\nedition.workspace = true\n'
+        files["crates/pqvcs-cli/src/main.rs"] = "fn main() {}\n"
     if include_check_sh:
-        write_executable(
-            repo / "scripts" / "check.sh",
+        files["scripts/check.sh"] = (
+            "100755",
             '#!/usr/bin/env bash\nprintf \'sh:%s\\n\' "$*" >> "$HOOK_TEST_CHECK_LOG"\n',
         )
-        add_paths.append("scripts/check.sh")
-    git(repo, "add", *add_paths)
-    git(repo, "commit", "-m", "add standalone packages")
+    fast_import_head(repo, files, "add standalone packages", sync_index=True)
 
 
 def write_npm_stub(bin_dir: Path) -> None:

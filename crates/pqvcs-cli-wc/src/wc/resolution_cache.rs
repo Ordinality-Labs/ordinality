@@ -8,7 +8,7 @@
 
 pub mod bundle;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -88,6 +88,17 @@ pub struct CachedEntryInfo {
     pub resolution: CachedResolution,
     /// Optional repository-relative path hint captured when the resolution was recorded.
     pub path_hint: Option<Vec<u8>>,
+}
+
+/// One committed conflict resolution passed to [`ResolutionCache::record_batch`].
+#[derive(Debug, Clone, Copy)]
+pub struct BatchRecordEntry<'a> {
+    /// The resolved conflict whose canonical `(bases, adds)` form the cache key.
+    pub conflict: &'a MultiConflict,
+    /// Optional repository-relative path hint captured when the resolution was recorded.
+    pub path_hint: Option<&'a [u8]>,
+    /// Recorded resolution outcome.
+    pub resolution: &'a CachedResolution,
 }
 
 /// Handle to a repository's local `.ord/resolution-cache/` directory.
@@ -223,7 +234,7 @@ impl ResolutionCache {
             }
         }
 
-        if !try_syncfs_dir(&self.dir)? {
+        if !try_syncfs_dir(&self.dir)? && !crate::wc::sync_policy::wc_skip_os_fsync() {
             for (temp_path, _) in &staged.entries {
                 let file = OpenOptions::new()
                     .write(true)
@@ -296,6 +307,58 @@ impl ResolutionCache {
         // Best-effort pruning of expired or excess entries.
         self.prune(now);
         Ok(key)
+    }
+
+    /// Records a batch of committed resolutions atomically using a single
+    /// directory flush and a single prune pass.
+    ///
+    /// Returns the deduplicated canonical cache keys written. If multiple
+    /// entries share the same canonical conflict key, the last entry wins.
+    pub fn record_batch(
+        &self,
+        entries: &[BatchRecordEntry<'_>],
+        now: u64,
+    ) -> Result<Vec<String>, CliError> {
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        for entry in entries {
+            if let CachedResolution::Entry(resolved) = entry.resolution
+                && resolved.kind == EntryKind::Conflict
+            {
+                return Err(CliError::Resolve(
+                    "cannot cache an unresolved conflict entry".to_owned(),
+                ));
+            }
+        }
+
+        let mut key_to_idx: HashMap<String, usize> = HashMap::with_capacity(entries.len());
+        let mut deduped: Vec<CachedEntryInfo> = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let key = multi_conflict_cache_key(entry.conflict);
+            let info = CachedEntryInfo {
+                key: key.clone(),
+                created_at: now,
+                resolution: entry.resolution.clone(),
+                path_hint: entry.path_hint.map(<[u8]>::to_vec),
+            };
+            if let Some(&idx) = key_to_idx.get(&key) {
+                if let Some(slot) = deduped.get_mut(idx) {
+                    *slot = info;
+                }
+            } else {
+                key_to_idx.insert(key, deduped.len());
+                deduped.push(info);
+            }
+        }
+
+        let refs: Vec<&CachedEntryInfo> = deduped.iter().collect();
+        self.write_entries_batch(&refs)?;
+
+        // Best-effort pruning of expired or excess entries once per batch.
+        self.prune(now);
+        Ok(deduped.into_iter().map(|entry| entry.key).collect())
     }
 
     /// Looks up a cached resolution for `(bases, adds)` and verifies that any

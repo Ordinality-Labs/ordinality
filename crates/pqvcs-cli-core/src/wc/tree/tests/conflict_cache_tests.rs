@@ -613,3 +613,89 @@ fn collect_and_first_conflict_path_still_traverse_cached_conflicted_subtrees() {
         vec![b"dir1/boom.txt".to_vec(), b"dir2/boom.txt".to_vec()]
     );
 }
+
+#[test]
+fn seeded_clean_tree_triggers_zero_loads_for_has_conflict_first_and_collect() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let file_target = ObjectId::of_encoded(HashAlgorithm::Sha384, b"clean-file");
+    let leaf = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"file.txt".to_vec(),
+            kind: EntryKind::File,
+            target: file_target,
+        }],
+    );
+    let mid = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"leaf".to_vec(),
+            kind: EntryKind::Directory,
+            target: leaf,
+        }],
+    );
+    let root = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"mid".to_vec(),
+            kind: EntryKind::Directory,
+            target: mid,
+        }],
+    );
+
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir_path = std::env::temp_dir().join(format!(
+        "pqvcs-seeded-conflict-cache-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir_path);
+    std::fs::create_dir_all(&dir_path).unwrap();
+    let mut warmer = TreeCache::new(&store);
+    assert!(!warmer.has_conflict(&root).unwrap());
+    warmer.persist_local_stats_to(&dir_path);
+
+    let stats_path = dir_path.join("tree-stats.cache");
+    let counting = CountingStore::new(&store);
+    let mut seeded = TreeCache::new(&counting);
+    seeded.load_local_stats_from(&stats_path);
+
+    assert!(!seeded.has_conflict(&root).unwrap());
+    assert_eq!(
+        counting.get_ids().len(),
+        0,
+        "seeded has_conflict should load zero tree objects on a warm clean tree"
+    );
+
+    assert_eq!(seeded.first_conflict_path(&root).unwrap(), None);
+    assert_eq!(
+        counting.get_ids().len(),
+        0,
+        "seeded first_conflict_path should load zero tree objects on a warm clean tree"
+    );
+
+    let mut budget = TreeBudget::default();
+    let mut out = Vec::new();
+    seeded
+        .collect_conflict_paths(&root, b"", 0, &mut budget, &mut out)
+        .unwrap();
+    assert!(out.is_empty());
+    assert_eq!(
+        counting.get_ids().len(),
+        0,
+        "seeded collect_conflict_paths should load zero tree objects on a warm clean tree"
+    );
+
+    // Corrupt cache file must fall back silently to normal tree loading.
+    std::fs::write(&stats_path, b"corrupt-tree-stats-payload").unwrap();
+    let mut fallback = TreeCache::new(&counting);
+    fallback.load_local_stats_from(&stats_path);
+    assert!(!fallback.has_conflict(&root).unwrap());
+    assert_eq!(
+        counting.get_ids().len(),
+        3,
+        "corrupt cache should fall back cleanly to traversing all 3 tree objects"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir_path);
+}

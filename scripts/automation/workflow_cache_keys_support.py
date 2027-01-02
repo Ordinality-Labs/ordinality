@@ -328,27 +328,20 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
     test_case.assertEqual(found_save_jobs, expected_save_jobs)
     test_case.assertEqual(found_cache_key_prefix_jobs, expected_cache_key_prefix_jobs)
 
-    # Also enforce the same AWS-LC prefix state contract on nightly.yml and bencher.yml.
-    for rel_path, expected_job, expect_save in (
-        (".github/workflows/nightly.yml", "tier4_rust", False),
-        (".github/workflows/bencher.yml", "bench", True),
-    ):
+    # Also enforce the same AWS-LC and Zstd prefix state contract on nightly.yml, bencher.yml, and linux-neovim-plugin.yml.
+    for rel_path, expected_job, expect_save in ((".github/workflows/nightly.yml", "tier4_rust", False), (".github/workflows/bencher.yml", "bench", True), (".github/workflows/linux-neovim-plugin.yml", "linux_neovim_plugin", False)):
         with test_case.subTest(workflow=rel_path, job=expected_job):
             wf_text = (ROOT / rel_path).read_text(encoding="utf-8")
             wf_jobs = wf_text.split("\njobs:\n", 1)[1]
-            wf_match = re.search(
-                rf"^  {re.escape(expected_job)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-                wf_jobs,
-                flags=re.MULTILINE | re.DOTALL,
-            )
+            wf_match = re.search(rf"^  {re.escape(expected_job)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", wf_jobs, flags=re.MULTILINE | re.DOTALL)
             test_case.assertIsNotNone(wf_match, f"{rel_path} missing job {expected_job}")
             assert wf_match is not None
             wf_body = wf_match.group(1)
 
-            aws_pos = wf_body.find("id: aws_lc_prefix")
-            restore_pos = wf_body.find("- name: Restore target cache")
+            aws_pos, zstd_pos, restore_pos = wf_body.find("id: aws_lc_prefix"), wf_body.find("id: zstd_prefix"), wf_body.find("- name: Restore target cache")
             test_case.assertNotEqual(aws_pos, -1, f"{rel_path}:{expected_job} missing id: aws_lc_prefix")
-            test_case.assertLess(aws_pos, restore_pos)
+            test_case.assertNotEqual(zstd_pos, -1, f"{rel_path}:{expected_job} missing id: zstd_prefix")
+            test_case.assertTrue(aws_pos < restore_pos and zstd_pos < restore_pos)
 
             restore_match = re.search(
                 r"^      - name: Restore target cache\n(.*?)(?=^      - |\Z)",
@@ -699,10 +692,8 @@ def assert_visual_tools_cache_and_ci_tools_contract(
         tui_save[0].with_inputs.get("key"),
         "${{ steps.ord_tui_target_cache.outputs.cache-primary-key }}",
     )
-    test_case.assertIn("if: steps.ord_tui_target_cache.outputs.cache-matched-key != ''", ord_tui_body)
-    test_case.assertIn("--restore-mtimes --target sidecars/ord-tui/target --repo .", ord_tui_body)
-    test_case.assertIn("--prepare --target sidecars/ord-tui/target --marker", ord_tui_body)
-    test_case.assertIn("--target sidecars/ord-tui/target --repo . --marker", ord_tui_body)
+    for tok in ("if: steps.ord_tui_target_cache.outputs.cache-matched-key != ''", "--restore-mtimes --target sidecars/ord-tui/target --repo .", "--prepare --skip-atime-rewind --target sidecars/ord-tui/target --marker", "--target sidecars/ord-tui/target --repo . --marker", "--active-units", "--strip-test-artifacts"):
+        test_case.assertIn(tok, ord_tui_body)
     test_case.assertIn(
         "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'",
         ord_tui_body,

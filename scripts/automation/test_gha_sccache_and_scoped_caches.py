@@ -385,8 +385,8 @@ cat "{caches_file.as_posix()}"
                     f"(runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
                 )
             elif job_name in ("linux_verify_proof_action", "linux_verify_provenance_action"):
-                expected_export_if = f"if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
-                expected_sccache_if = f"if: needs.scope.outputs.linux_rust != 'true' && (runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
+                expected_export_if = f"if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
+                expected_sccache_if = f"if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && (runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
                 mtime_step = "- name: Restore source mtimes from " + ("verify-proof" if job_name == "linux_verify_proof_action" else "verify-provenance") + " target cache"
                 self.assertLess(job_body.index("- name: Configure sccache"), job_body.index(mtime_step), f"{job_name} must configure sccache before restoring source mtimes")
             elif job_name in ("linux_ord_tui", "linux_ord_mcp", "windows_ord_tui", "macos_ord_tui"):
@@ -900,35 +900,26 @@ cat "{caches_file.as_posix()}"
         text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         cache_sha = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
         main_guard = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-        self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli"), 13)
+        self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli"), 15)
         for job_name in (
-            "linux_build", "linux_e5", "linux_cli_smoke", "linux_ord_tui", "linux_ord_mcp", "linux_vscode_extension",
+            "linux_build", "linux_e5", "linux_cli_smoke", "linux_verify_proof_action", "linux_verify_provenance_action", "linux_ord_tui", "linux_ord_mcp", "linux_vscode_extension",
             "windows_build", "windows_e5", "windows_ord_tui", "windows_vscode_extension",
             "macos_build", "macos_ord_tui", "macos_vscode_extension",
         ):
             with self.subTest(job=job_name):
-                match = re.search(
-                    rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-                    text,
-                    flags=re.MULTILINE | re.DOTALL,
-                )
-                self.assertIsNotNone(match, f"missing job {job_name}")
-                assert match is not None
+                match = re.search(rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", text, flags=re.MULTILINE | re.DOTALL)
+                self.assertIsNotNone(match, f"missing job {job_name}"); assert match is not None
                 body = match.group(1)
                 self.assertNotIn(f"uses: actions/cache@{cache_sha}", body)
                 self.assertIn("scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli", body)
                 self.assertIn(f"uses: actions/cache/restore@{cache_sha}", body)
+                if job_name in ("linux_verify_proof_action", "linux_verify_provenance_action"):
+                    self.assertIn("key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}", body); continue
                 self.assertIn(f"uses: actions/cache/save@{cache_sha}", body)
-                save_match = re.search(
-                    r"^      - name: Save ord binary cache[^\n]*\n((?:        [^\n]*\n)+)",
-                    body,
-                    flags=re.MULTILINE,
-                )
-                self.assertIsNotNone(save_match, f"missing Save ord binary cache step in {job_name}")
-                assert save_match is not None
+                save_match = re.search(r"^      - name: Save ord binary cache[^\n]*\n((?:        [^\n]*\n)+)", body, flags=re.MULTILINE)
+                self.assertIsNotNone(save_match, f"missing Save ord binary cache step in {job_name}"); assert save_match is not None
                 save_body = save_match.group(1)
-                self.assertIn(main_guard, save_body)
-                self.assertIn("continue-on-error: true", save_body)
+                self.assertIn(main_guard, save_body); self.assertIn("continue-on-error: true", save_body)
                 expected_bin_path = "path: target/debug/ord.exe" if job_name.startswith("windows_") else "path: target/debug/ord"
                 self.assertIn(expected_bin_path, save_body)
 

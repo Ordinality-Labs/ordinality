@@ -12,15 +12,17 @@ This guide documents `ord proof` (creating, warranting, protecting, inspecting, 
 
 `ord proof` creates, authorizes, composes, inspects, and verifies canonical `.ocp` proof-carrying change bundles offline.
 
-#### `ord proof create [-m <message>] [--warrant <path>] [--output <path>] [--json]`
+#### `ord proof create [-m <message>] [--revision <rev> | --run <run-id>] [--warrant <path>] [--output <path>] [--json]`
 
-Creates a proof-carrying change bundle from the current working copy under an exclusive write lock, performing pre-mutation agent change warrant (ACW) validation before mutating repository state.
+Creates a proof-carrying change bundle from the current working copy under an exclusive write lock, performing pre-mutation agent change warrant (ACW) validation before mutating repository state, or exports a proof bundle read-only for an already-saved revision (`--revision`) or agent run (`--run`).
 
 Flags:
 
-- `-m <message>` / `--message <message>`: description for the saved change.
-- `--warrant <path>`: path to an existing signed `.acw` agent change warrant (required when running inside an agent run).
-- `--output <path>`: write the `.ocp` proof bundle to `<path>` instead of the default digest-named path.
+- `-m <message>` / `--message <message>`: description for the saved change (conflicts with `--revision` and `--run`).
+- `--revision <rev>`: export a proof bundle read-only for an already-saved revision (for example `@-`; conflicts with `--run`, `--message`, and `--warrant`).
+- `--run <run-id>`: export a proof bundle read-only for the saved change from an agent run ID or prefix (conflicts with `--revision`, `--message`, and `--warrant`).
+- `--warrant <path>`: path to an existing signed `.acw` agent change warrant (required when running inside an agent run; conflicts with `--revision` and `--run`).
+- `-o <path>` / `--output <path>`: write the `.ocp` proof bundle to `<path>` instead of the default digest-named path.
 - `--json`: emit a minified `ordinality.cli.v1` JSON envelope:
   - on success (exit status `0`), written to standard output with `ok: true` and the proof-create result under `data`;
   - on pre-mutation refusal (exit status `1`), written to standard error with `ok: false`, `error.kind = "proof_refused"`, and structured refusal fields under `error`.
@@ -36,15 +38,16 @@ Flags:
 - `--output <path>`: destination path for the signed `.acw` warrant.
 - `--json`: emit an `ordinality.cli.v1` JSON envelope.
 
-#### `ord proof verify <path> [--trust-anchors <path>...] [--repo <path>] [--object-root <path>...] [--witness-trust-anchors <path>] [--evaluation-time <ms>] [--json]`
+#### `ord proof verify <path> [--trust-anchors <path>...] [--repo <path>] [--no-auto-repo] [--object-root <path>...] [--witness-trust-anchors <path>] [--evaluation-time <ms>] [--json]`
 
-Verifies a portable `.ocp` proof bundle completely offline without network access and without taking a repository write lock. At least one explicit signer trust-anchor source (`--trust-anchors` or `--repo`) is required; verification fails closed without ambient `.ord/signers` discovery.
+Verifies a portable `.ocp` proof bundle completely offline without network access and without taking a repository write lock. When both `--trust-anchors` and `--repo` are omitted (and `--no-auto-repo` is not passed), `ord proof verify` automatically discovers a matching enclosing `.ord` repository whose repository ID matches the proof bundle and uses its read-only `.ord/signers` trust anchors and `.ord/objects` store. Outside a matching repository, or when `--no-auto-repo` is passed without `--trust-anchors` or `--repo`, verification fails closed with a refusal.
 
 Arguments and flags:
 
 - `<path>`: path to the canonical `.ocp` proof bundle to verify.
-- `--trust-anchors <path>`: explicit trusted signer public key file or directory (such as `.ord/signers`; repeatable). At least one of `--trust-anchors` or `--repo` is required for signer verification; omitting both fails closed with a refusal.
+- `--trust-anchors <path>`: explicit trusted signer public key file or directory (such as `.ord/signers`; repeatable). Passing `--trust-anchors` skips automatic enclosing repository discovery; outside a matching enclosing `.ord` repository (or when `--no-auto-repo` is passed), at least one of `--trust-anchors` or `--repo` is required or verification fails closed with a refusal.
 - `--repo <path>`: optional read-only repository path used to resolve referenced objects and `.ord/signers` trust anchors.
+- `--no-auto-repo`: disable automatic enclosing `.ord` repository discovery when `--repo` and `--trust-anchors` are omitted, requiring explicit `--trust-anchors` or `--repo` for strict isolated verification.
 - `--object-root <path>`: explicit read-only content-addressed object root (may be repeated).
 - `--witness-trust-anchors <path>`: pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`).
 - `--evaluation-time <ms>`: logical evaluation time in milliseconds for warrant predicates. Required for warranted agent proofs; omitting it fails closed with `ERR_ACW_NOT_YET_VALID` (`warrant.notBefore`).

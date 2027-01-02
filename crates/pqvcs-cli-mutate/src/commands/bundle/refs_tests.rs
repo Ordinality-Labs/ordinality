@@ -241,3 +241,59 @@ fn verify_packaged_tags_flushes_earlier_bad_signature_before_later_errors() {
         other => panic!("expected CliError::Bundle, got {other:?}"),
     }
 }
+
+#[test]
+fn verify_packaged_tags_parallel_batch_preserves_earliest_failure_and_signer_order() {
+    let kp_a = KeyPair::generate(Profile::Default).unwrap();
+    let kp_b = KeyPair::generate(Profile::Strict).unwrap();
+    let target = obj_id(30);
+
+    let mut signer_keys: HashMap<KeyId, PublicKey> = HashMap::new();
+    signer_keys.insert(kp_a.key_id(), kp_a.public().clone());
+    signer_keys.insert(kp_b.key_id(), kp_b.public().clone());
+
+    // 1. All-valid 20-tag bundle (> VERIFY_INLINE_THRESHOLD) preserves exact
+    //    verified_tags order and deduplicated tag_signers first-appearance order.
+    let mut payload = empty_payload();
+    let mut tag_ids = Vec::with_capacity(20);
+    let mut tags = Vec::with_capacity(20);
+    for i in 0u8..20 {
+        let kp = if i == 0 || i % 3 == 0 { &kp_b } else { &kp_a };
+        let name = format!("v2.0.{i:02}").into_bytes();
+        let id = obj_id(60 + i);
+        let tag = signed_tag(kp, target.clone(), &format!("release-{i}"));
+        payload.tags.push((name.clone(), target.clone()));
+        payload.tag_objects.push((name, id.clone()));
+        tag_ids.push(id);
+        tags.push(tag);
+    }
+    let inspected: HashMap<&ObjectId, InspectedObject> = tag_ids
+        .iter()
+        .zip(tags.iter().cloned())
+        .map(|(id, tag)| (id, InspectedObject::Tag(tag)))
+        .collect();
+    let (verified, signers) =
+        verify_packaged_tags(&payload, &inspected, &signer_keys, &HashSet::new()).unwrap();
+    assert_eq!(verified.len(), 20);
+    assert_eq!(signers, vec![kp_b.key_id(), kp_a.key_id()]);
+
+    // 2. Tamper multiple tags (indices 5, 11, and 18) and confirm the earliest
+    //    failing tag in payload.tags order ('v2.0.05') is reported.
+    for bad_idx in [5usize, 11, 18] {
+        tags[bad_idx].message = format!("tampered-{bad_idx}").into_bytes();
+    }
+    let inspected_bad: HashMap<&ObjectId, InspectedObject> = tag_ids
+        .iter()
+        .zip(tags)
+        .map(|(id, tag)| (id, InspectedObject::Tag(tag)))
+        .collect();
+    let err =
+        verify_packaged_tags(&payload, &inspected_bad, &signer_keys, &HashSet::new()).unwrap_err();
+    match err {
+        CliError::Bundle(msg) => assert!(
+            msg.starts_with("bundle tag 'v2.0.05' native signature failed verification: "),
+            "expected earliest bad tag v2.0.05, got: {msg}"
+        ),
+        other => panic!("expected CliError::Bundle, got {other:?}"),
+    }
+}

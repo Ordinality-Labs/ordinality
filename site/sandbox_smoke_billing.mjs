@@ -282,7 +282,12 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
         history: { replaceState: () => {} }
       },
       fetch: async (url, init = {}) => {
-        requests.push({ url, method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null });
+        requests.push({
+          url,
+          method: init.method || 'GET',
+          headers: init.headers || {},
+          body: init.body ? JSON.parse(init.body) : null
+        });
         if (url.endsWith('/v1/billing/portal/auth/challenge')) {
           return {
             ok: true,
@@ -304,6 +309,9 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
             })
           };
         }
+        if (url.endsWith('/v1/billing/portal/logout')) {
+          return { ok: true, status: 200, json: async () => ({ status: 'signed_out' }) };
+        }
         return { ok: true, status: 200, json: async () => ({ licenses: [] }) };
       }
     });
@@ -323,5 +331,87 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
     assert.match(requests[1].url, /\/v1\/billing\/portal\/auth$/);
     assert.equal(requests[1].body.challenge_code, 'deadbeef0123456789abcdef01234567');
     assert.match(doc.getElementById('portal-auth-status').textContent, /Signed in as ops@company\.com/);
+
+    doc.getElementById('portal-logout-btn').dispatchEvent(new MiniEvent('click'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.length, 4);
+    assert.match(requests[3].url, /\/v1\/billing\/portal\/logout$/);
+    assert.equal(requests[3].method, 'POST');
+    assert.equal(requests[3].headers.Authorization, 'Bearer tok.sig');
+    assert.match(doc.getElementById('portal-auth-status').textContent, /Signed out/);
+  }
+
+  // 3. /pricing/ two-step Pilot work-email verification flow (live mode)
+  {
+    const requests = [];
+    const doc = loadPageIntoVm(livePricingHtml, siteJs, {
+      window: {
+        getSelection: () => null,
+        location: {
+          origin: 'https://ordinality.dev',
+          hostname: 'ordinality.dev',
+          pathname: '/pricing/',
+          search: '',
+          hash: '',
+          assign: () => {}
+        },
+        history: { replaceState: () => {} }
+      },
+      fetch: async (url, init = {}) => {
+        requests.push({
+          url,
+          method: init.method || 'GET',
+          body: init.body ? JSON.parse(init.body) : null
+        });
+        if (url.endsWith('/v1/billing/pilot/challenge')) {
+          return {
+            ok: true,
+            status: 202,
+            json: async () => ({
+              status: 'accepted',
+              message: 'Verification code sent to your work email.'
+            })
+          };
+        }
+        if (url.endsWith('/v1/billing/pilot')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              license_id: 'LIC-PILOT-001',
+              max_seats: 10,
+              max_repos: 10,
+              license_text: 'ORD-LIC-TEST'
+            })
+          };
+        }
+        throw new Error(`unexpected url: ${url}`);
+      }
+    });
+
+    const pilotForm = doc.getElementById('pilot-trial-form');
+    doc.getElementById('pilot-email').value = 'sec@company.com';
+    doc.getElementById('pilot-org').value = 'Acme Corp';
+    doc.getElementById('pilot-tenant').value = '00112233445566778899aabbccddeeff';
+    doc.getElementById('pilot-seats').value = '10';
+    doc.getElementById('pilot-repos').value = '10';
+
+    assert.equal(doc.getElementById('pilot-code-field').hidden, true);
+    pilotForm.dispatchEvent(new MiniEvent('submit'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.length, 1);
+    assert.match(requests[0].url, /\/v1\/billing\/pilot\/challenge$/);
+    assert.equal(doc.getElementById('pilot-code-field').hidden, false);
+    assert.equal(doc.getElementById('pilot-resend-btn').hidden, false);
+
+    doc.getElementById('pilot-code').value = 'cafe0123456789abcdef0123456789ab';
+    pilotForm.dispatchEvent(new MiniEvent('submit'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.length, 2);
+    assert.match(requests[1].url, /\/v1\/billing\/pilot$/);
+    assert.equal(requests[1].body.challenge_code, 'cafe0123456789abcdef0123456789ab');
+    assert.equal(doc.getElementById('pilot-result').hidden, false);
+    assert.equal(doc.getElementById('pilot-code-field').hidden, true);
+    assert.match(doc.getElementById('pilot-trial-status').textContent, /LIC-PILOT-001/);
   }
 }

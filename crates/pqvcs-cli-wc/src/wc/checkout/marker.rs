@@ -86,7 +86,9 @@ pub(super) fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError>
         pqvcs_cli_core::temp_name::CHECKOUT_PENDING_TEMP_PREFIX,
     )
     .map_err(|(path, e)| CliError::io(path, e))?;
-    let written = f.write_all(text.as_bytes()).and_then(|()| f.sync_all());
+    let written = f
+        .write_all(text.as_bytes())
+        .and_then(|()| crate::wc::sync_policy::wc_sync_file_all(&f));
     drop(f);
     let renamed =
         written.and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target));
@@ -320,6 +322,26 @@ pub fn retry_pending_report(
     retry_pending_with_state(repo, idx, signer).map(|(report, _)| report)
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static RETRY_PENDING_RECORD_SCAN_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn reset_retry_pending_record_scan_count() {
+    RETRY_PENDING_RECORD_SCAN_COUNT.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub(super) fn retry_pending_record_scan_count() -> usize {
+    RETRY_PENDING_RECORD_SCAN_COUNT.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn note_retry_pending_record_scan() {
+    RETRY_PENDING_RECORD_SCAN_COUNT.with(|c| c.set(c.get().saturating_add(1)));
+}
+
 /// [`retry_pending_report`], also returning the effective [`WcState`] so the
 /// caller can pass it to the following scan without decoding `.ord/wc-state`
 /// a second time.
@@ -331,6 +353,11 @@ pub fn retry_pending_with_state(
     let Some(old) = WcState::load_optional(repo)? else {
         return Ok((CheckoutReport::default(), None));
     };
+    if !old.has_pending() {
+        return Ok((CheckoutReport::default(), Some(old)));
+    }
+    #[cfg(test)]
+    note_retry_pending_record_scan();
     let mut pending_removals: Vec<(Vec<u8>, ObjectId)> = Vec::new();
     let mut pending_writes: Vec<(Vec<u8>, Entry, ObjectId)> = Vec::new();
     for (p, r) in &old.records {

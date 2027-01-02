@@ -279,10 +279,20 @@ fn failed_disk_write_does_not_mutate_in_memory_state() {
 
     let mut cfg = BillingConfig::new("whsec_fail", "price_fail", "portal_fail");
     cfg.state_file = Some(state_file);
-    let svc = BillingService::new(cfg, ml_dsa_keypair(), MockStripeClient).expect("open store");
+    let emails = Arc::new(RecordingEmailSender::default());
+    let svc = BillingService::with_email_sender(
+        cfg,
+        ml_dsa_keypair(),
+        MockStripeClient,
+        Arc::clone(&emails) as Arc<dyn PortalEmailSender>,
+    )
+    .expect("open store");
     let now_ms = current_time_ms();
     let now_secs = now_ms / 1000;
 
+    svc.request_pilot_challenge("ops@acme.example", TENANT_1, "Acme", now_secs)
+        .expect("pilot challenge");
+    let code1 = emails.take_last_code();
     let pilot_err = svc.issue_pilot_license(
         PilotTrialRequest {
             work_email: "ops@acme.example".to_owned(),
@@ -290,6 +300,7 @@ fn failed_disk_write_does_not_mutate_in_memory_state() {
             max_seats: 10,
             max_repos: 10,
             organization: "Acme".to_owned(),
+            challenge_code: code1,
         },
         now_ms,
     );
@@ -331,6 +342,9 @@ fn failed_disk_write_does_not_mutate_in_memory_state() {
     ));
 
     fs::remove_dir(&jpath).expect("remove blocking dir");
+    svc.request_pilot_challenge("ops@acme.example", TENANT_1, "Acme", (now_ms + 1000) / 1000)
+        .expect("pilot challenge retry");
+    let code2 = emails.take_last_code();
     svc.issue_pilot_license(
         PilotTrialRequest {
             work_email: "ops@acme.example".to_owned(),
@@ -338,6 +352,7 @@ fn failed_disk_write_does_not_mutate_in_memory_state() {
             max_seats: 10,
             max_repos: 10,
             organization: "Acme".to_owned(),
+            challenge_code: code2,
         },
         now_ms + 1000,
     )
@@ -431,8 +446,18 @@ fn restart_recovery_from_snapshot_only_journal_only_and_truncated_tail() {
     let mut cfg = BillingConfig::new("whsec_rec", "price_rec", "portal_rec");
     cfg.state_file = Some(state_file.clone());
     cfg.journal_compact_entries = 100;
-    let svc = BillingService::new(cfg.clone(), ml_dsa_keypair(), MockStripeClient).expect("open");
+    let emails_init = Arc::new(RecordingEmailSender::default());
+    let svc = BillingService::with_email_sender(
+        cfg.clone(),
+        ml_dsa_keypair(),
+        MockStripeClient,
+        Arc::clone(&emails_init) as Arc<dyn PortalEmailSender>,
+    )
+    .expect("open");
 
+    svc.request_pilot_challenge("pilot@acme.example", TENANT_1, "Acme", now_secs)
+        .expect("pilot challenge");
+    let pilot_code = emails_init.take_last_code();
     let pilot = svc
         .issue_pilot_license(
             PilotTrialRequest {
@@ -441,6 +466,7 @@ fn restart_recovery_from_snapshot_only_journal_only_and_truncated_tail() {
                 max_seats: 5,
                 max_repos: 5,
                 organization: "Acme".to_owned(),
+                challenge_code: pilot_code,
             },
             now_ms,
         )
@@ -481,6 +507,7 @@ fn restart_recovery_from_snapshot_only_journal_only_and_truncated_tail() {
                 max_seats: 5,
                 max_repos: 5,
                 organization: "Acme".to_owned(),
+                challenge_code: "00000000000000000000000000000000".to_owned(),
             },
             now_ms + 2000,
         ),

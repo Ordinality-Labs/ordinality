@@ -23,29 +23,41 @@ pulumi preview
 
 ## 4. Provision WIF Service Accounts & GitHub Actions Variables
 
-`infra/pulumi/index.ts` provisions the dedicated least-privilege write service account (`spannercg-index-writer`), unconditionally binds it to GitHub OIDC for `Ordinality-Labs/ordinality` on `refs/heads/main`, and manages the non-secret `GCP_WIF_INDEX_SERVICE_ACCOUNT` and `STITCH_API_URL` GitHub Actions repository variables via `@pulumi/github`:
+`infra/pulumi/index.ts` decouples `pqvcs-billing-service` Cloud Run, Artifact Registry, GCS, Secret Manager, and DNS resources behind `manageBillingService` (which defaults to `false` in both `index.ts` and `Pulumi.dev.yaml`). With `manageBillingService=false`, previewing and applying the `dev` stack provisions only the protected `spannercg-free` Spanner instance, the dedicated least-privilege write service account (`spannercg-index-writer`), its GitHub OIDC binding for `Ordinality-Labs/ordinality` on `refs/heads/main`, and the non-secret `GCP_WIF_INDEX_SERVICE_ACCOUNT` and `STITCH_API_URL` GitHub Actions repository variables via `@pulumi/github` — modifying zero `pqvcs-billing-service` resources:
 
 ```powershell
-# Required: set the GCP Workload Identity Pool resource path (preview/up fails if missing):
+# Confirm billing resources stay decoupled during WIF provisioning (default: false):
+pulumi config set manageBillingService false
+
+# Required: set the GCP Workload Identity Pool resource path (preview/up fails if missing or placeholder):
 pulumi config set wifPoolName projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/<POOL_ID>
 
-# Recommended: set the verified HTTPS Stitch snapshot endpoint so Pulumi manages `STITCH_API_URL`
-# and Stitch Loop Sync transitions from --dry-run fallback to live --update publishing:
+# Required: set the verified HTTPS Stitch snapshot endpoint (preview/up fails if missing,
+# non-HTTPS, containing credentials, or using a placeholder/localhost host) so Pulumi always
+# manages `STITCH_API_URL` and Stitch Loop Sync runs live `--update` publishing:
 pulumi config set stitchApiUrl https://<YOUR_STITCH_INGESTION_HOST>/v1/snapshots
 
 # Authenticate `@pulumi/github` with a GitHub token that can write repository Actions variables
 # (or set `pulumi config set --secret github:token <TOKEN>`):
 $env:GITHUB_TOKEN = gh auth token
+
+# Preview first and confirm only WIF IAM and GitHub Actions variable resources change
+# (zero `pqvcs-billing-service` Cloud Run, Artifact Registry, GCS, Secret Manager, or DNS resources):
+pulumi preview
+
+# Apply the decoupled WIF and Stitch GitHub Actions variable changes:
 pulumi up
 ```
+
+To deploy or update `pqvcs-billing-service` separately, explicitly opt in with `pulumi config set manageBillingService true` before running `pulumi preview` and `pulumi up`.
 
 Two isolated Google Cloud service accounts and the Stitch endpoint are configured in GitHub Actions repository variables (keeping read-only status queries strictly separate from write indexing, and keeping `STITCH_API_KEY` exclusively in GitHub Actions secrets — never in plaintext variables or tracked YAML):
 - `GCP_WIF_PROVIDER`: full Workload Identity Provider resource name (`projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/<POOL_ID>/providers/<PROVIDER_ID>`).
 - `GCP_WIF_INDEX_SERVICE_ACCOUNT` (managed by Pulumi): dedicated write service account (account ID `spannercg-index-writer` in project `ordinality-spannercg`, exported as `outSpannercgIndexServiceAccountEmail`), granted `roles/spanner.databaseUser` on `ordinality-spannercg` / `spannercg-free` (use `spannercgIndexSpannerRole=roles/spanner.databaseAdmin` only if initial graph database creation is required) and bound via `roles/iam.workloadIdentityUser` to `principal://iam.googleapis.com/<WIF_POOL>/subject/repo:Ordinality-Labs/ordinality:ref:refs/heads/main`. Used exclusively by `.github/workflows/spannercg-scip-index.yml` and incremental indexing in `.github/workflows/stitch-loop-sync.yml`.
 - `GCP_WIF_SERVICE_ACCOUNT`: dedicated read-only service account restricted to SpannerCG status queries (`roles/spanner.databaseReader` on `spannercg-free`). Never granted Spanner database write permissions; used only by status queries in `.github/workflows/stitch-loop-sync.yml`.
-- `STITCH_API_URL` (managed by Pulumi when `stitchApiUrl` is configured): verified non-placeholder `https://` Stitch snapshot ingestion endpoint.
+- `STITCH_API_URL` (managed by Pulumi; required via `stitchApiUrl`): verified non-placeholder `https://` Stitch snapshot ingestion endpoint.
 
-Before merging fail-closed workflow changes (or after running `pulumi up`), run the read-only verification command to confirm all four GitHub Actions repository variables are present, well-formed, and keep read/write service accounts distinct:
+Before merging fail-closed workflow changes (and immediately after running `pulumi up`), run the read-only verification command to confirm all four GitHub Actions repository variables are present, well-formed, and keep read/write service accounts distinct:
 
 ```powershell
 python3 scripts/automation/verify_wif_github_vars.py

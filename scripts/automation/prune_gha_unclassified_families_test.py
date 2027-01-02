@@ -16,14 +16,17 @@ class PruneGhaUnclassifiedFamiliesMixin:
             "playwright-venv",
             "ci-tools",
             "homebrew-bash",
+            "neovim",
         )
         for family in new_families:
             self.assertIn(family, mod.FAMILY_ORDER)
             self.assertNotIn(family, mod.AGE_ONLY_FAMILIES)
-        for pinned_family in ("rust-toolchain", "playwright-chromium", "playwright-venv", "ci-tools", "homebrew-bash"):
+        for pinned_family in ("rust-toolchain", "playwright-chromium", "playwright-venv", "ci-tools", "homebrew-bash", "neovim"):
             self.assertIn(pinned_family, mod.SUPERSEDED_ONLY_FAMILIES)
-        for standard_family in ("appliance-builder-base", "node-cache"):
+        for standard_family in ("node-cache",):
             self.assertNotIn(standard_family, mod.SUPERSEDED_ONLY_FAMILIES)
+        self.assertIn("appliance-builder-base", mod.RETIRED_FAMILIES)
+        self.assertIn("appliance-builder-base-", mod.PR_IMMEDIATE_PURGE_PREFIXES)
 
         h1 = "a" * 64
         h2 = "b" * 64
@@ -44,6 +47,8 @@ class PruneGhaUnclassifiedFamiliesMixin:
             ("ci-tools-Windows-X64-sccache-0.21.0-nextest-0.9.152-mold-3.0.0-deny-0.22.3", ("ci-tools", "ci-tools-Windows-X64")),
             ("ci-tools-macOS-ARM64-sccache-0.21.0-nextest-0.9.152-mold-3.0.0-deny-0.22.3", ("ci-tools", "ci-tools-macOS-ARM64")),
             ("homebrew-bash-macOS-ARM64-v1", ("homebrew-bash", "homebrew-bash-macOS-ARM64")),
+            ("neovim-Linux-X64-v0.10.4", ("neovim", "neovim-Linux-X64")),
+            ("neovim-Linux-X64-v0.10.4-95aaa8e89473", ("neovim", "neovim-Linux-X64")),
         ):
             self.assertEqual(mod.classify_cache_key(key), expected, key)
 
@@ -72,6 +77,8 @@ class PruneGhaUnclassifiedFamiliesMixin:
             "ci-tools-Linux-X64-",
             "homebrew-bash-macOS-ARM64",
             "homebrew-bash-macOS-ARM64-",
+            "neovim-Linux-X64",
+            "neovim-Linux-X64-",
         ):
             self.assertIsNone(mod.classify_cache_key(unmanaged), unmanaged)
 
@@ -80,7 +87,7 @@ class PruneGhaUnclassifiedFamiliesMixin:
         now_iso = "2027-01-01T12:00:00Z"
         h1, h2 = "1" * 64, "2" * 64
         caches = [
-            # appliance-builder-base: keep newest (10102), delete superseded (10101); stale single entry (10103) expires
+            # appliance-builder-base: retired family -> all entries purged regardless of age or keep
             self._cache_entry(10101, "refs/heads/main", f"appliance-builder-base-Linux-X64-{h1}", "2026-12-31T01:00:00Z", "2026-12-31T01:00:00Z", 637 * mib),
             self._cache_entry(10102, "refs/heads/main", f"appliance-builder-base-Linux-X64-{h2}", "2027-01-01T01:00:00Z", "2027-01-01T01:00:00Z", 637 * mib),
             self._cache_entry(10103, "refs/heads/main", f"appliance-builder-base-Linux-ARM64-{h1}", "2026-12-20T01:00:00Z", "2026-12-20T01:00:00Z", 600 * mib),
@@ -104,6 +111,8 @@ class PruneGhaUnclassifiedFamiliesMixin:
             self._cache_entry(10602, "refs/heads/main", "ci-tools-Linux-X64-sccache-0.21.0-nextest-0.9.152-mold-3.0.0-deny-0.22.3", "2026-11-10T01:00:00Z", "2026-11-10T01:00:00Z", 35 * mib),
             self._cache_entry(10701, "refs/heads/main", "homebrew-bash-macOS-ARM64-v1", "2026-11-01T01:00:00Z", "2026-11-01T01:00:00Z", 4 * mib),
             self._cache_entry(10702, "refs/heads/main", "homebrew-bash-macOS-ARM64-v2", "2026-11-10T01:00:00Z", "2026-11-10T01:00:00Z", 4 * mib),
+            self._cache_entry(10751, "refs/heads/main", "neovim-Linux-X64-v0.10.4", "2026-11-01T01:00:00Z", "2026-11-01T01:00:00Z", 11 * mib),
+            self._cache_entry(10752, "refs/heads/main", "neovim-Linux-X64-v0.10.4-95aaa8e89473", "2026-11-10T01:00:00Z", "2026-11-10T01:00:00Z", 11 * mib),
             # Excluded toolchain caches remain unclassified and untouched even when 60 days old with duplicates
             self._cache_entry(10801, "refs/heads/main", "ord-verify-proof-toolchain-Linux-X64-tc1", "2026-11-01T01:00:00Z", "2026-11-01T01:00:00Z", 200 * mib),
             self._cache_entry(10802, "refs/heads/main", "ord-verify-provenance-toolchain-Linux-X64-tc1", "2026-11-01T01:00:00Z", "2026-11-01T01:00:00Z", 200 * mib),
@@ -118,20 +127,21 @@ class PruneGhaUnclassifiedFamiliesMixin:
         )
         self.assertEqual(
             {e["id"] for e in plan.kept},
-            {10102, 10202, 10204, 10302, 10304, 10402, 10502, 10602, 10702},
+            {10202, 10204, 10302, 10304, 10402, 10502, 10602, 10702, 10752},
         )
         self.assertEqual(
             {a.entry["id"] for a in plan.to_delete},
-            {10101, 10103, 10201, 10203, 10205, 10301, 10303, 10401, 10501, 10601, 10701},
+            {10101, 10102, 10103, 10201, 10203, 10205, 10301, 10303, 10401, 10501, 10601, 10701, 10751},
         )
         reasons = {a.entry["id"]: a.reason for a in plan.to_delete}
-        self.assertEqual(reasons[10101], "superseded in appliance-builder-base-Linux-X64")
-        self.assertIn("stale main cache in appliance-builder-base-Linux-ARM64", reasons[10103])
+        for retired_id in (10101, 10102, 10103):
+            self.assertIn("retired appliance-builder-base cache family", reasons[retired_id])
         self.assertEqual(reasons[10201], "superseded in node-cache-Linux-X64-npm")
         self.assertEqual(reasons[10203], "superseded in node-cache-Linux-X64-vscode-npm")
         self.assertIn("stale main cache in node-cache-Windows-X64-npm", reasons[10205])
         self.assertEqual(reasons[10301], "superseded in rust-toolchain-Linux-X64")
         self.assertEqual(reasons[10303], "superseded in rust-toolchain-Linux-X64-rust-analyzer")
+        self.assertEqual(reasons[10751], "superseded in neovim-Linux-X64")
         self.assertEqual(plan.unclassified_count, 2)
         self.assertEqual(plan.unclassified_bytes, 400 * mib)
 
@@ -140,13 +150,14 @@ class PruneGhaUnclassifiedFamiliesMixin:
         dry = self.run_script(cfg, "--ref", "refs/heads/main", "--keep", "1", "--dry-run", "--now", now_iso)
         self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
         for token in (
-            "family=appliance-builder-base: keeping 1 (",
+            "family=appliance-builder-base: keeping 0 (0.0 MiB), pruning 3 (",
             "family=node-cache: keeping 2 (",
             "family=rust-toolchain: keeping 2 (",
             "family=playwright-chromium: keeping 1 (",
             "family=playwright-venv: keeping 1 (",
             "family=ci-tools: keeping 1 (",
             "family=homebrew-bash: keeping 1 (",
+            "family=neovim: keeping 1 (",
             "unclassified on refs/heads/main: 2 (400.0 MiB)",
         ):
             self.assertIn(token, dry.stdout)
@@ -188,10 +199,12 @@ class PruneGhaUnclassifiedFamiliesMixin:
         dry = self.run_script(cfg, "--ref", "refs/heads/main", "--keep", "1", "--dry-run", "--now", now_iso)
         self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
         self.assertIn("unclassified on refs/heads/main: 0 (0.0 MiB)", dry.stdout)
+        self.assertIn("family=appliance-builder-base: keeping 0 (0.0 MiB), pruning 1 (637.3 MiB)", dry.stdout)
         self.assertIn("family=node-cache: keeping 3 (74.5 MiB), pruning 2 (50.8 MiB)", dry.stdout)
+        self.assertIn("[dry-run] would delete id=20001", dry.stdout)
         self.assertIn("[dry-run] would delete id=20012", dry.stdout)
         self.assertIn("[dry-run] would delete id=20014", dry.stdout)
-        for kept_id in (20001, 20002, 20003, 20004, 20005, 20006, 20007, 20008, 20009, 20010, 20011, 20013, 20015):
+        for kept_id in (20002, 20003, 20004, 20005, 20006, 20007, 20008, 20009, 20010, 20011, 20013, 20015):
             self.assertNotIn(f"id={kept_id}", dry.stdout)
         self.assertEqual(deleted_log.read_text(encoding="utf-8").strip(), "")
 
@@ -200,9 +213,9 @@ class PruneGhaUnclassifiedFamiliesMixin:
         now_iso = "2027-01-01T12:00:00Z"
         mib = 1024 * 1024
         caches = [
-            # Recent superseded appliance-builder-base (3m old -> protected inside 10m grace window)
-            self._cache_entry(21001, "refs/heads/main", f"appliance-builder-base-Linux-X64-{'1' * 64}", "2027-01-01T11:57:00Z", "2027-01-01T11:57:00Z", 637 * mib),
-            self._cache_entry(21002, "refs/heads/main", f"appliance-builder-base-Linux-X64-{'2' * 64}", "2027-01-01T11:59:00Z", "2027-01-01T11:59:00Z", 637 * mib),
+            # Recent superseded node-cache (3m old -> protected inside 10m grace window)
+            self._cache_entry(21001, "refs/heads/main", f"node-cache-Linux-X64-vscode-npm-{'1' * 64}", "2027-01-01T11:57:00Z", "2027-01-01T11:57:00Z", 637 * mib),
+            self._cache_entry(21002, "refs/heads/main", f"node-cache-Linux-X64-vscode-npm-{'2' * 64}", "2027-01-01T11:59:00Z", "2027-01-01T11:59:00Z", 637 * mib),
             # Unclassified excluded cache -> count preserved through stale-head filter
             self._cache_entry(21003, "refs/heads/main", "ord-verify-proof-toolchain-Linux-X64-tc1", "2026-11-01T00:00:00Z", "2026-11-01T00:00:00Z", 200 * mib),
         ]
@@ -227,3 +240,50 @@ class PruneGhaUnclassifiedFamiliesMixin:
         self.assertEqual(hw_proc.returncode, 0, hw_proc.stdout + hw_proc.stderr)
         self.assertIn("high-water threshold exceeded", hw_proc.stdout)
         self.assertEqual(hw_deleted.read_text(encoding="utf-8").splitlines(), ["21001"])
+
+    def test_classify_and_prune_scip_artifact_and_ts_node_modules_caches(self) -> None:
+        mod = _prune_gha_target_caches
+        for family in ("scip-artifact", "scip-ts-node-modules"):
+            self.assertIn(family, mod.FAMILY_ORDER)
+            self.assertNotIn(family, mod.AGE_ONLY_FAMILIES)
+            self.assertNotIn(family, mod.SUPERSEDED_ONLY_FAMILIES)
+
+        h1, h2 = "a" * 64, "b" * 64
+        for key, expected in (
+            (f"scip-artifact-rust-root-Linux-X64-{h1}", ("scip-artifact", "scip-artifact-rust-root-Linux-X64")),
+            (f"scip-artifact-rust-ord-mcp-Linux-X64-{h1}", ("scip-artifact", "scip-artifact-rust-ord-mcp-Linux-X64")),
+            (f"scip-artifact-python-Linux-X64-{h1}", ("scip-artifact", "scip-artifact-python-Linux-X64")),
+            (f"scip-artifact-ts-pulumi-policy-Linux-X64-{h1}", ("scip-artifact", "scip-artifact-ts-pulumi-policy-Linux-X64")),
+            (f"scip-artifact-js-repo-Linux-X64-{h1}", ("scip-artifact", "scip-artifact-js-repo-Linux-X64")),
+            (f"scip-ts-node-modules-ts-vscode-Linux-X64-node22-{h1}", ("scip-ts-node-modules", "scip-ts-node-modules-ts-vscode-Linux-X64")),
+            (f"scip-ts-node-modules-ts-pulumi-Linux-X64-node22-{h1}", ("scip-ts-node-modules", "scip-ts-node-modules-ts-pulumi-Linux-X64")),
+            (f"scip-ts-node-modules-ts-pulumi-policy-Linux-X64-node22-{h1}", ("scip-ts-node-modules", "scip-ts-node-modules-ts-pulumi-policy-Linux-X64")),
+        ):
+            self.assertEqual(mod.classify_cache_key(key), expected, key)
+
+        for unmanaged in (
+            "scip-artifact-rust-root-Linux-X64",
+            "scip-artifact-rust-root-Linux-X64-",
+            f"scip-artifact-Linux-X64-{h1}",
+            f"scip-artifact--Linux-X64-{h1}",
+            "scip-ts-node-modules-ts-vscode-Linux-X64",
+            "scip-ts-node-modules-ts-vscode-Linux-X64-",
+            f"scip-ts-node-modules-Linux-X64-node22-{h1}",
+        ):
+            self.assertIsNone(mod.classify_cache_key(unmanaged), unmanaged)
+
+        caches = [
+            self._cache_entry(22001, "refs/heads/main", f"scip-artifact-rust-root-Linux-X64-{h1}", "2027-01-01T01:00:00Z", "2027-01-01T01:00:00Z", 40_000_000),
+            self._cache_entry(22002, "refs/heads/main", f"scip-artifact-rust-root-Linux-X64-{h2}", "2027-01-01T02:00:00Z", "2027-01-01T02:00:00Z", 41_000_000),
+            self._cache_entry(22003, "refs/heads/main", f"scip-artifact-python-Linux-X64-{h1}", "2027-01-01T01:00:00Z", "2027-01-01T01:00:00Z", 5_000_000),
+            self._cache_entry(22004, "refs/heads/main", f"scip-artifact-python-Linux-X64-{h2}", "2027-01-01T02:00:00Z", "2027-01-01T02:00:00Z", 5_100_000),
+            self._cache_entry(22011, "refs/heads/main", f"scip-ts-node-modules-ts-vscode-Linux-X64-node22-{h1}", "2027-01-01T01:00:00Z", "2027-01-01T01:00:00Z", 60_000_000),
+            self._cache_entry(22012, "refs/heads/main", f"scip-ts-node-modules-ts-vscode-Linux-X64-node22-{h2}", "2027-01-01T02:00:00Z", "2027-01-01T02:00:00Z", 61_000_000),
+            self._cache_entry(22013, "refs/heads/main", f"scip-ts-node-modules-ts-pulumi-Linux-X64-node22-{h1}", "2027-01-01T01:00:00Z", "2027-01-01T01:00:00Z", 70_000_000),
+        ]
+        now_iso = "2027-01-01T12:00:00Z"
+        plan = mod.plan_cache_pruning(caches, target_ref="refs/heads/main", keep=1, now=mod.parse_iso_timestamp(now_iso))
+        self.assertEqual({e["id"] for e in plan.kept}, {22002, 22004, 22012, 22013})
+        self.assertEqual({a.entry["id"] for a in plan.to_delete}, {22001, 22003, 22011})
+        self.assertEqual({a.entry["id"] for a in plan.to_delete if a.family == "scip-artifact"}, {22001, 22003})
+        self.assertEqual({a.entry["id"] for a in plan.to_delete if a.family == "scip-ts-node-modules"}, {22011})

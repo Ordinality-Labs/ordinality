@@ -170,59 +170,140 @@ def assert_action_windows_exe_cache_path_contract(
     test_case.assertIn('if [[ ! -x "$bin" && -x "${bin}.exe" ]]; then', build_step.run)
 
 
-def assert_action_cache_keys_execution_contract(
-    test_case: unittest.TestCase,
-    *,
-    action_name: str,
-    cache_keys_step_name: str,
-    crates: tuple[str, ...],
-    target_dir: str,
-    binary_name: str,
-    feature_tag: str | None = None,
-    expect_toolchain_outputs: bool = False,
-    check_secret_isolation: bool = False,
-) -> None:
+_STUB_RUSTC_HOST = "aarch64-unknown-linux-gnu"
+_FALLBACK_RUSTC_HOST = "x86_64-unknown-linux-gnu"
+_SECRET_ENV_VALUES: dict[str, str] = {
+    "PQVCS_SIGNING_KEY": "secret-signing-key",
+    "INPUT_KEY": "secret-input-key",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "secret-oidc-token",
+}
+
+
+def _require_bash_and_sha(test_case: unittest.TestCase) -> None:
     if shutil.which("bash") is None or (
         shutil.which("sha256sum") is None and shutil.which("shasum") is None
     ):
         test_case.skipTest("bash and sha256sum/shasum required")
 
-    text = (action_dir(action_name) / "action.yml").read_text(encoding="utf-8")
-    steps = {step.name: step for step in _extract_steps(text)}
-    cache_keys_step = steps.get(cache_keys_step_name)
-    test_case.assertIsNotNone(cache_keys_step, f"missing step {cache_keys_step_name!r}")
-    assert cache_keys_step is not None and cache_keys_step.run is not None
+
+def _seed_rustc_stub(bin_dir: Path, *, host: str = _STUB_RUSTC_HOST) -> Path:
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    stub = bin_dir / "rustc"
+    stub.write_text(f"#!/bin/sh\nprintf 'host: {host}\\n'\n", encoding="utf-8")
+    stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+    return stub
+
+
+def _build_path_without_rustc(bin_dir: Path) -> str:
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    for tool in (
+        "awk",
+        "bash",
+        "cat",
+        "dirname",
+        "env",
+        "find",
+        "grep",
+        "head",
+        "sed",
+        "sh",
+        "sha256sum",
+        "shasum",
+        "sort",
+        "tr",
+        "xargs",
+    ):
+        resolved = shutil.which(tool)
+        if resolved is None:
+            continue
+        target = bin_dir / Path(resolved).name
+        if not target.exists():
+            try:
+                target.symlink_to(resolved)
+            except OSError:
+                shutil.copy2(resolved, target)
+    return str(bin_dir)
+
+
+def _seed_temp_cache_keys_repo(repo: Path, crates: tuple[str, ...]) -> Path:
+    (repo / "actions").mkdir(parents=True, exist_ok=True)
+    temp_helper = repo / "actions" / "resolve-source-build-cache-keys.sh"
+    shutil.copy2(SHARED_CACHE_KEYS_HELPER, temp_helper)
+
+    (repo / "rust-toolchain.toml").write_text(
+        '[toolchain]\nchannel = "1.100.1"\n', encoding="utf-8"
+    )
+    (repo / "Cargo.lock").write_text("version = 4\n", encoding="utf-8")
+    (repo / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+    for crate in crates:
+        src = repo / "crates" / crate / "src"
+        src.mkdir(parents=True, exist_ok=True)
+        (repo / "crates" / crate / "Cargo.toml").write_text(
+            f'[package]\nname = "{crate}"\n', encoding="utf-8"
+        )
+        (src / "lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+    return temp_helper
+
+
+def _parse_and_validate_outputs(
+    test_case: unittest.TestCase,
+    out_file: Path,
+    *,
+    feature_tag: str | None = None,
+    expect_toolchain_outputs: bool = False,
+) -> dict[str, str]:
+    outputs = dict(
+        line.split("=", 1)
+        for line in out_file.read_text(encoding="utf-8").splitlines()
+        if "=" in line
+    )
+    digest = outputs["deps-env-hash"]
+    test_case.assertRegex(digest, r"^[0-9a-f]{64}$")
+    test_case.assertRegex(outputs["source-hash"], r"^[0-9a-f]{64}$")
+    test_case.assertTrue(
+        outputs["build-stamp"].endswith(f":{digest}"),
+        f"build-stamp missing deps-env-hash suffix: {outputs['build-stamp']!r}",
+    )
+    if feature_tag is not None:
+        test_case.assertIn(f":{feature_tag}:", outputs["build-stamp"])
+    if expect_toolchain_outputs:
+        test_case.assertIn("toolchain-dir", outputs)
+        test_case.assertIn("toolchain-installed", outputs)
+    return outputs
+
+
+def assert_shared_cache_keys_script_execution_contract(
+    test_case: unittest.TestCase,
+) -> None:
+    """Run the full 14-case execution matrix plus rustc-unavailable fallback directly against the shared helper."""
+    _require_bash_and_sha(test_case)
+
+    target_dir = "shared-source-build-target"
+    binary_name = "pqvcs-sign"
+    feature_tag = "https-transport"
+    crate_args = tuple(f"crates/{crate}" for crate in SIGN_SOURCE_BUILD_CRATES)
 
     with tempfile.TemporaryDirectory() as tmpdir:
-        repo = Path(tmpdir) / "repo"
-        temp_action_dir = repo / "actions" / action_name
-        temp_action_dir.mkdir(parents=True)
-        temp_helper = repo / "actions" / "resolve-source-build-cache-keys.sh"
-        shutil.copy2(SHARED_CACHE_KEYS_HELPER, temp_helper)
+        tmp_path = Path(tmpdir)
+        repo = tmp_path / "repo"
+        temp_helper = _seed_temp_cache_keys_repo(repo, SIGN_SOURCE_BUILD_CRATES)
 
-        (repo / "rust-toolchain.toml").write_text(
-            '[toolchain]\nchannel = "1.100.1"\n', encoding="utf-8"
-        )
-        (repo / "Cargo.lock").write_text("version = 4\n", encoding="utf-8")
-        (repo / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
-        for crate in crates:
-            src = repo / "crates" / crate / "src"
-            src.mkdir(parents=True)
-            (repo / "crates" / crate / "Cargo.toml").write_text(
-                f'[package]\nname = "{crate}"\n', encoding="utf-8"
-            )
-            (src / "lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
-
-        runner_temp = Path(tmpdir) / "runner-temp"
+        runner_temp = tmp_path / "runner-temp"
         runner_temp.mkdir()
+        stub_bin = tmp_path / "stub-bin"
+        _seed_rustc_stub(stub_bin, host=_STUB_RUSTC_HOST)
+        stub_path = f"{stub_bin}{os.pathsep}{os.environ.get('PATH', '')}"
 
-        def run_resolve(extra_env: dict[str, str] | None = None) -> dict[str, str]:
-            out_file = Path(tmpdir) / "github_output"
+        def run_resolve(
+            extra_env: dict[str, str] | None = None,
+            *,
+            path_override: str | None = None,
+        ) -> dict[str, str]:
+            out_file = tmp_path / "github_output"
             out_file.write_text("", encoding="utf-8")
             env = {
-                "PATH": os.environ.get("PATH", ""),
+                "PATH": stub_path if path_override is None else path_override,
                 "HOME": tmpdir,
-                "GITHUB_ACTION_PATH": str(temp_action_dir),
                 "GITHUB_OUTPUT": str(out_file),
                 "RUNNER_TEMP": str(runner_temp),
                 "RUNNER_OS": "Linux",
@@ -231,35 +312,43 @@ def assert_action_cache_keys_execution_contract(
             if extra_env:
                 env.update(extra_env)
             subprocess.run(
-                ["bash", "-c", cache_keys_step.run],
+                [
+                    "bash",
+                    str(temp_helper),
+                    "--target-dir",
+                    str(runner_temp / target_dir),
+                    "--binary",
+                    binary_name,
+                    "--feature-tag",
+                    feature_tag,
+                    "--resolve-toolchain",
+                    "--",
+                    *crate_args,
+                ],
                 env=env,
                 capture_output=True,
                 text=True,
                 check=True,
             )
-            outputs = dict(
-                line.split("=", 1)
-                for line in out_file.read_text(encoding="utf-8").splitlines()
-                if "=" in line
+            return _parse_and_validate_outputs(
+                test_case,
+                out_file,
+                feature_tag=feature_tag,
+                expect_toolchain_outputs=True,
             )
-            digest = outputs["deps-env-hash"]
-            test_case.assertRegex(digest, r"^[0-9a-f]{64}$")
-            test_case.assertTrue(
-                outputs["build-stamp"].endswith(f":{digest}"),
-                f"build-stamp missing deps-env-hash suffix: {outputs['build-stamp']!r}",
-            )
-            if feature_tag is not None:
-                test_case.assertIn(f":{feature_tag}:", outputs["build-stamp"])
-            if expect_toolchain_outputs:
-                test_case.assertIn("toolchain-dir", outputs)
-                test_case.assertIn("toolchain-installed", outputs)
-            return outputs
 
-        # Missing .cargo/config.toml succeeds with empty sentinel.
+        # 1. Missing .cargo/config.toml succeeds with empty sentinel and parses stub rustc host.
         without_config = run_resolve()
         test_case.assertEqual(without_config["bin-name"], binary_name)
+        test_case.assertEqual(without_config["build-profile"], "release")
+        test_case.assertEqual(without_config["local-bin-hit"], "false")
+        test_case.assertEqual(
+            without_config["toolchain-dir"],
+            f"{tmpdir}/.rustup/toolchains/1.100.1-{_STUB_RUSTC_HOST}",
+        )
+        test_case.assertEqual(without_config["toolchain-installed"], "false")
 
-        # Adding .cargo/config.toml changes both deps-env-hash and build-stamp.
+        # 2. Adding .cargo/config.toml changes both deps-env-hash and build-stamp.
         (repo / ".cargo").mkdir()
         (repo / ".cargo" / "config.toml").write_text(
             '[env]\nAWS_LC_SYS_NO_JITTER_ENTROPY = "1"\n',
@@ -268,11 +357,13 @@ def assert_action_cache_keys_execution_contract(
         baseline = run_resolve()
         test_case.assertNotEqual(baseline["deps-env-hash"], without_config["deps-env-hash"])
         test_case.assertNotEqual(baseline["build-stamp"], without_config["build-stamp"])
+
+        # 3. Repeat execution is deterministic.
         repeat = run_resolve()
         test_case.assertEqual(baseline["deps-env-hash"], repeat["deps-env-hash"])
         test_case.assertEqual(baseline["build-stamp"], repeat["build-stamp"])
 
-        # Seed a local binary and stamp for baseline and verify local-bin-hit.
+        # 4. Seed a local binary, stamp, and installed toolchain; verify local-bin-hit and toolchain-installed.
         profile_dir = runner_temp / target_dir / "release"
         profile_dir.mkdir(parents=True)
         bin_path = profile_dir / binary_name
@@ -281,35 +372,37 @@ def assert_action_cache_keys_execution_contract(
         (profile_dir / f"{binary_name}.cache-stamp").write_text(
             f"{baseline['build-stamp']}\n", encoding="utf-8"
         )
-        test_case.assertEqual(run_resolve()["local-bin-hit"], "true")
+        tc_bin_dir = tmp_path / ".rustup" / "toolchains" / f"1.100.1-{_STUB_RUSTC_HOST}" / "bin"
+        tc_bin_dir.mkdir(parents=True)
+        for tool in ("rustc", "cargo"):
+            tool_path = tc_bin_dir / tool
+            tool_path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            tool_path.chmod(tool_path.stat().st_mode | stat.S_IXUSR)
+        local_hit = run_resolve()
+        test_case.assertEqual(local_hit["local-bin-hit"], "true")
+        test_case.assertEqual(local_hit["toolchain-installed"], "true")
 
-        # Windows RUNNER_OS resolves .exe binary name.
+        # 5. Windows RUNNER_OS resolves .exe binary name.
         win_out = run_resolve({"RUNNER_OS": "Windows"})
         test_case.assertEqual(win_out["bin-name"], f"{binary_name}.exe")
 
-        if check_secret_isolation:
-            secret_out = run_resolve(
-                {
-                    "PQVCS_SIGNING_KEY": "secret-signing-key",
-                    "INPUT_KEY": "secret-input-key",
-                    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "secret-oidc-token",
-                }
-            )
-            test_case.assertEqual(secret_out["deps-env-hash"], baseline["deps-env-hash"])
-            test_case.assertEqual(secret_out["build-stamp"], baseline["build-stamp"])
-            for secret_val in ("secret-signing-key", "secret-input-key", "secret-oidc-token"):
-                test_case.assertNotIn(secret_val, "\n".join(secret_out.values()))
+        # 6. Secret env vars do not affect digests or leak into outputs.
+        secret_out = run_resolve(_SECRET_ENV_VALUES)
+        test_case.assertEqual(secret_out["deps-env-hash"], baseline["deps-env-hash"])
+        test_case.assertEqual(secret_out["build-stamp"], baseline["build-stamp"])
+        for secret_val in _SECRET_ENV_VALUES.values():
+            test_case.assertNotIn(secret_val, "\n".join(secret_out.values()))
 
-        # Mutating each tracked compiler env var changes deps-env-hash, build-stamp,
+        # 7-13. Mutating each tracked compiler env var changes deps-env-hash, build-stamp,
         # and invalidates local-bin-hit.
         for env_override in TRACKED_COMPILER_ENV_OVERRIDES:
-            with test_case.subTest(action=action_name, env_override=env_override):
+            with test_case.subTest(env_override=env_override):
                 mutated = run_resolve(env_override)
                 test_case.assertNotEqual(mutated["deps-env-hash"], baseline["deps-env-hash"])
                 test_case.assertNotEqual(mutated["build-stamp"], baseline["build-stamp"])
                 test_case.assertEqual(mutated["local-bin-hit"], "false")
 
-        # Mutating Cargo.toml changes deps-env-hash, build-stamp, and invalidates local-bin-hit.
+        # 14. Mutating Cargo.toml changes deps-env-hash, build-stamp, and invalidates local-bin-hit.
         (repo / "Cargo.toml").write_text(
             '[workspace]\n[profile.release]\nlto = "thin"\n', encoding="utf-8"
         )
@@ -317,6 +410,97 @@ def assert_action_cache_keys_execution_contract(
         test_case.assertNotEqual(cargo_toml_mutated["deps-env-hash"], baseline["deps-env-hash"])
         test_case.assertNotEqual(cargo_toml_mutated["build-stamp"], baseline["build-stamp"])
         test_case.assertEqual(cargo_toml_mutated["local-bin-hit"], "false")
+
+        # Fallback check: when rustc is unavailable in PATH, host falls back to x86_64-unknown-linux-gnu.
+        no_rustc_path = _build_path_without_rustc(tmp_path / "no-rustc-bin")
+        fallback_out = run_resolve(path_override=no_rustc_path)
+        test_case.assertEqual(
+            fallback_out["toolchain-dir"],
+            f"{tmpdir}/.rustup/toolchains/1.100.1-{_FALLBACK_RUSTC_HOST}",
+        )
+        test_case.assertEqual(fallback_out["toolchain-installed"], "false")
+
+
+def assert_action_cache_keys_smoke_contract(
+    test_case: unittest.TestCase,
+    *,
+    action_name: str,
+    cache_keys_step_name: str,
+    crates: tuple[str, ...],
+    binary_name: str,
+    feature_tag: str | None = None,
+    expect_toolchain_outputs: bool = False,
+    check_secret_isolation: bool = False,
+) -> None:
+    """Run a single end-to-end smoke execution of an action's real cache_keys step script."""
+    _require_bash_and_sha(test_case)
+
+    text = (action_dir(action_name) / "action.yml").read_text(encoding="utf-8")
+    steps = {step.name: step for step in _extract_steps(text)}
+    cache_keys_step = steps.get(cache_keys_step_name)
+    test_case.assertIsNotNone(cache_keys_step, f"missing step {cache_keys_step_name!r}")
+    assert cache_keys_step is not None and cache_keys_step.run is not None
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        repo = tmp_path / "repo"
+        temp_action_dir = repo / "actions" / action_name
+        temp_action_dir.mkdir(parents=True)
+        _seed_temp_cache_keys_repo(repo, crates)
+        (repo / ".cargo").mkdir()
+        (repo / ".cargo" / "config.toml").write_text(
+            '[env]\nAWS_LC_SYS_NO_JITTER_ENTROPY = "1"\n',
+            encoding="utf-8",
+        )
+
+        runner_temp = tmp_path / "runner-temp"
+        runner_temp.mkdir()
+        out_file = tmp_path / "github_output"
+        out_file.write_text("", encoding="utf-8")
+
+        path_value = os.environ.get("PATH", "")
+        if expect_toolchain_outputs:
+            stub_bin = tmp_path / "stub-bin"
+            _seed_rustc_stub(stub_bin, host=_STUB_RUSTC_HOST)
+            path_value = f"{stub_bin}{os.pathsep}{path_value}"
+
+        env = {
+            "PATH": path_value,
+            "HOME": tmpdir,
+            "GITHUB_ACTION_PATH": str(temp_action_dir),
+            "GITHUB_OUTPUT": str(out_file),
+            "RUNNER_TEMP": str(runner_temp),
+            "RUNNER_OS": "Linux",
+            "INPUT_BUILD_PROFILE": "release",
+        }
+        if check_secret_isolation:
+            env.update(_SECRET_ENV_VALUES)
+
+        subprocess.run(
+            ["bash", "-c", cache_keys_step.run],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        outputs = _parse_and_validate_outputs(
+            test_case,
+            out_file,
+            feature_tag=feature_tag,
+            expect_toolchain_outputs=expect_toolchain_outputs,
+        )
+        test_case.assertEqual(outputs["bin-name"], binary_name)
+        test_case.assertEqual(outputs["build-profile"], "release")
+        test_case.assertEqual(outputs["local-bin-hit"], "false")
+        if expect_toolchain_outputs:
+            test_case.assertEqual(
+                outputs["toolchain-dir"],
+                f"{tmpdir}/.rustup/toolchains/1.100.1-{_STUB_RUSTC_HOST}",
+            )
+            test_case.assertEqual(outputs["toolchain-installed"], "false")
+        if check_secret_isolation:
+            for secret_val in _SECRET_ENV_VALUES.values():
+                test_case.assertNotIn(secret_val, "\n".join(outputs.values()))
 
 
 def assert_cli_action_source_hash_closure_and_pruning(

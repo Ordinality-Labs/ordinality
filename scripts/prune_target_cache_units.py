@@ -8,7 +8,7 @@ import os
 import re
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -92,20 +92,30 @@ def unit_timestamps(unit_dir: Path) -> tuple[float, float]:
     """Return (max_mtime, max_atime_or_mtime) across all files in `unit_dir`."""
     max_mtime = 0.0
     max_touch = 0.0
-    for root, _dirs, files in os.walk(unit_dir):
-        for name in files:
-            fpath = Path(root) / name
-            try:
-                if fpath.is_symlink():
-                    continue
-                st = fpath.stat()
-                if st.st_mtime > max_mtime:
-                    max_mtime = st.st_mtime
-                touch = max(st.st_atime, st.st_mtime)
-                if touch > max_touch:
-                    max_touch = touch
-            except OSError:
-                continue
+    stack: list[str] = [os.fspath(unit_dir)]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                for entry in it:
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                            continue
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                        st = entry.stat(follow_symlinks=False)
+                        if st.st_mtime > max_mtime:
+                            max_mtime = st.st_mtime
+                        touch = max(st.st_atime, st.st_mtime)
+                        if touch > max_touch:
+                            max_touch = touch
+                    except OSError:
+                        continue
+        except OSError:
+            continue
     return max_mtime, max_touch
 
 
@@ -338,7 +348,7 @@ def is_dir_unit_retained(
 
 
 def is_file_unit_retained(
-    entry: Path,
+    entry: Path | os.DirEntry[str],
     unit_hash: str,
     *,
     active_unit_hashes: set[str] | None,
@@ -354,11 +364,12 @@ def is_file_unit_retained(
         if build_start is None:
             return False
         try:
-            return entry.stat().st_mtime >= build_start
+            st = entry.stat(follow_symlinks=False) if isinstance(entry, os.DirEntry) else entry.stat()
+            return st.st_mtime >= build_start
         except OSError:
             return True
     try:
-        st = entry.stat()
+        st = entry.stat(follow_symlinks=False) if isinstance(entry, os.DirEntry) else entry.stat()
     except OSError:
         return True
     if use_atime and build_start is not None:
@@ -366,14 +377,38 @@ def is_file_unit_retained(
     return st.st_mtime >= mtime_cutoff
 
 
-def _entry_timestamps(entry: Path, *, is_dir: bool) -> tuple[float, float] | None:
+def _entry_timestamps(entry: os.DirEntry[str], *, is_dir: bool) -> tuple[float, float] | None:
     if is_dir:
-        return unit_timestamps(entry)
+        return unit_timestamps(Path(entry.path))
     try:
-        st = entry.stat()
+        st = entry.stat(follow_symlinks=False)
     except OSError:
         return None
     return st.st_mtime, max(st.st_atime, st.st_mtime)
+
+
+def is_debug_artifact(name: str, *, is_dir: bool) -> bool:
+    """Return True for `.pdb`/`.dwp` debug files or `.dSYM` debug directories."""
+    lowered = name.lower()
+    if is_dir:
+        return lowered.endswith(".dsym")
+    return lowered.endswith((".pdb", ".dwp"))
+
+
+def is_strippable_deps_artifact(entry: Path | os.DirEntry[str], *, is_dir: bool) -> bool:
+    """Return True for non-reusable linked test/bin executables and debug artifacts in `deps/`.
+
+    Preserves `.rlib`, `.rmeta`, proc-macro dynamic libraries (`.so`, `.dylib`, `.dll`,
+    `.dll.lib`, `.dll.exp`), static libraries (`.a`, `.lib`), and `.d` dep-info files.
+    """
+    if is_debug_artifact(entry.name, is_dir=is_dir):
+        return True
+    if is_dir:
+        return False
+    lowered = entry.name.lower()
+    if lowered.endswith(".exe"):
+        return True
+    return bool(_TRAILING_HASH_RE.search(lowered))
 
 
 def prune_profile_top_level_artifacts(
@@ -386,6 +421,7 @@ def prune_profile_top_level_artifacts(
     stats: Any,
     remove_file_fn: Callable[..., None],
     remove_tree_fn: Callable[..., None],
+    strip_test_artifacts: bool = False,
     dry_run: bool = False,
 ) -> None:
     """Prune stale top-level binaries, `.dSYM` bundles, `.d` files, and `examples/` artifacts."""
@@ -403,16 +439,28 @@ def prune_profile_top_level_artifacts(
         skip_reserved: bool,
         strip_hash: bool,
     ) -> None:
-        for entry in sorted(directory.iterdir()):
-            if entry.is_symlink() or entry.name.startswith("."):
-                continue
-            is_dir = entry.is_dir()
-            if skip_reserved and is_dir and entry.name in _RESERVED_PROFILE_DIRS:
-                continue
-            if is_dir:
-                if not entry.name.lower().endswith(".dsym"):
+        try:
+            with os.scandir(directory) as it:
+                entries = sorted(it, key=lambda item: item.name)
+        except OSError:
+            return
+        for entry in entries:
+            try:
+                if entry.is_symlink() or entry.name.startswith("."):
                     continue
-            elif not entry.is_file():
+                is_dir = entry.is_dir(follow_symlinks=False)
+                if skip_reserved and is_dir and entry.name in _RESERVED_PROFILE_DIRS:
+                    continue
+                if is_dir:
+                    if not entry.name.lower().endswith(".dsym"):
+                        continue
+                elif not entry.is_file(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+
+            if strip_test_artifacts and is_debug_artifact(entry.name, is_dir=is_dir):
+                (remove_tree_fn if is_dir else remove_file_fn)(Path(entry.path), stats, dry_run=dry_run)
                 continue
 
             if use_cargo_units:
@@ -437,12 +485,147 @@ def prune_profile_top_level_artifacts(
                 elif max_mtime >= mtime_cutoff:
                     continue
 
-            (remove_tree_fn if is_dir else remove_file_fn)(entry, stats, dry_run=dry_run)
+            (remove_tree_fn if is_dir else remove_file_fn)(Path(entry.path), stats, dry_run=dry_run)
 
     _prune_dir(profile_dir, active_top_level_names, skip_reserved=True, strip_hash=False)
     examples_dir = profile_dir / "examples"
     if examples_dir.is_dir() and not examples_dir.is_symlink():
         _prune_dir(examples_dir, active_example_names, skip_reserved=False, strip_hash=True)
+
+
+def scandir_sorted(directory: Path) -> list[os.DirEntry[str]]:
+    try:
+        with os.scandir(directory) as it:
+            return sorted(it, key=lambda item: item.name)
+    except OSError:
+        return []
+
+
+def discover_profile_dirs(target_dir: Path, non_reusable_top_dirs: Sequence[str]) -> list[Path]:
+    """Find `<target>/<profile>` and `<target>/<triple>/<profile>` directories."""
+    profile_dirs: list[Path] = []
+    markers = ("build", ".fingerprint", "deps", "incremental")
+
+    def is_profile_dir(candidate: Path) -> bool:
+        return any((candidate / m).is_dir() for m in markers)
+
+    if not target_dir.is_dir():
+        return profile_dirs
+
+    for child_entry in scandir_sorted(target_dir):
+        try:
+            if not child_entry.is_dir(follow_symlinks=False):
+                continue
+        except OSError:
+            continue
+        if child_entry.name in non_reusable_top_dirs:
+            continue
+        child = Path(child_entry.path)
+        if is_profile_dir(child):
+            profile_dirs.append(child)
+        else:
+            for grand_entry in scandir_sorted(child):
+                try:
+                    if not grand_entry.is_dir(follow_symlinks=False):
+                        continue
+                except OSError:
+                    continue
+                grandchild = Path(grand_entry.path)
+                if is_profile_dir(grandchild):
+                    profile_dirs.append(grandchild)
+    return profile_dirs
+
+
+def remove_empty_dirs(
+    target_dir: Path,
+    stats: Any,
+    *,
+    profile_dirs: Sequence[Path] | None = None,
+    non_reusable_top_dirs: Sequence[str] = (),
+) -> None:
+    """Remove empty candidate directories and direct empty subdirs beneath `target_dir`."""
+    candidates: set[Path] = set(getattr(stats, "candidate_empty_dirs", ()))
+    scan_roots: list[Path] = [target_dir]
+    scan_roots.extend(
+        discover_profile_dirs(target_dir, non_reusable_top_dirs)
+        if profile_dirs is None
+        else profile_dirs
+    )
+    for root in scan_roots:
+        for entry in scandir_sorted(root):
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    candidates.add(Path(entry.path))
+            except OSError:
+                continue
+
+    visited: set[Path] = set()
+    for candidate in sorted(candidates, key=lambda p: len(p.parts), reverse=True):
+        current = candidate
+        while current != target_dir and target_dir in current.parents:
+            if current in visited:
+                break
+            visited.add(current)
+            try:
+                os.rmdir(current)
+                stats.dirs_removed += 1
+            except OSError:
+                break
+            current = current.parent
+
+
+def has_rebuilt_target_artifact(profile_dirs: Sequence[Path], build_start: float) -> bool:
+    """Return True if any surviving file in `deps`, `build`, or `.fingerprint` has `st_mtime >= build_start`."""
+    for profile_dir in profile_dirs:
+        for sub in ("deps", "build", ".fingerprint"):
+            sub_path = profile_dir / sub
+            if not sub_path.is_dir() or sub_path.is_symlink():
+                continue
+            stack: list[str] = [os.fspath(sub_path)]
+            while stack:
+                current = stack.pop()
+                try:
+                    with os.scandir(current) as it:
+                        for entry in it:
+                            try:
+                                if entry.is_symlink():
+                                    continue
+                                if entry.is_dir(follow_symlinks=False):
+                                    stack.append(entry.path)
+                                    continue
+                                if entry.is_file(follow_symlinks=False):
+                                    if entry.stat(follow_symlinks=False).st_mtime >= build_start:
+                                        return True
+                            except OSError:
+                                continue
+                except OSError:
+                    continue
+    return False
+
+
+def write_should_save_github_output(
+    output_path: Path | None,
+    *,
+    should_save: bool,
+    emit_to_env: bool = False,
+) -> None:
+    """Append `should_save=<true|false>` to a GitHub Actions output file."""
+    resolved = output_path
+    if resolved is None and emit_to_env:
+        env_out = os.environ.get("GITHUB_OUTPUT", "").strip()
+        if env_out:
+            resolved = Path(env_out)
+    if resolved is None:
+        return
+    payload = f"should_save={'true' if should_save else 'false'}\n"
+    try:
+        with resolved.open("a", encoding="utf-8") as fh:
+            fh.write(payload)
+    except OSError as exc:
+        print(
+            f"prune-target-cache: warning: failed to write GitHub output {resolved} ({exc}); continuing.",
+            file=sys.stderr,
+        )
 
 
 def write_restore_mtimes_github_output(
@@ -541,57 +724,24 @@ def check_duration_refresh(
     """Evaluate elapsed build seconds from `marker_path` and emit `duration_refresh` (fail-open)."""
     build_start, _atime_supported = load_marker(marker_path)
     if build_start is None:
-        print(
-            f"prune-target-cache: marker unavailable at {marker_path}; defaulting duration_refresh=false.",
-            file=sys.stderr,
-        )
-        write_duration_refresh_github_output(
-            github_output,
-            elapsed_seconds=0.0,
-            min_duration_seconds=min_duration_seconds,
-            allow_refresh=False,
-        )
+        print(f"prune-target-cache: marker unavailable at {marker_path}; defaulting duration_refresh=false.", file=sys.stderr)
+        write_duration_refresh_github_output(github_output, elapsed_seconds=0.0, min_duration_seconds=min_duration_seconds, allow_refresh=False)
         return 0
 
     current_time = time.time() if now is None else now
     if not math.isfinite(current_time):
-        print(
-            "prune-target-cache: warning: non-finite current time; defaulting duration_refresh=false.",
-            file=sys.stderr,
-        )
-        write_duration_refresh_github_output(
-            github_output,
-            elapsed_seconds=0.0,
-            min_duration_seconds=min_duration_seconds,
-            allow_refresh=False,
-        )
+        print("prune-target-cache: warning: non-finite current time; defaulting duration_refresh=false.", file=sys.stderr)
+        write_duration_refresh_github_output(github_output, elapsed_seconds=0.0, min_duration_seconds=min_duration_seconds, allow_refresh=False)
         return 0
 
     elapsed = current_time - build_start
     if elapsed < 0.0:
-        print(
-            f"prune-target-cache: warning: negative elapsed duration ({elapsed:.2f}s) from {marker_path}; "
-            "defaulting duration_refresh=false.",
-            file=sys.stderr,
-        )
-        write_duration_refresh_github_output(
-            github_output,
-            elapsed_seconds=0.0,
-            min_duration_seconds=min_duration_seconds,
-            allow_refresh=False,
-        )
+        print(f"prune-target-cache: warning: negative elapsed duration ({elapsed:.2f}s) from {marker_path}; defaulting duration_refresh=false.", file=sys.stderr)
+        write_duration_refresh_github_output(github_output, elapsed_seconds=0.0, min_duration_seconds=min_duration_seconds, allow_refresh=False)
         return 0
 
-    duration_refresh = write_duration_refresh_github_output(
-        github_output,
-        elapsed_seconds=elapsed,
-        min_duration_seconds=min_duration_seconds,
-        allow_refresh=True,
-    )
-    print(
-        f"prune-target-cache: elapsed {elapsed:.2f}s since build_start "
-        f"(threshold={min_duration_seconds:g}s, duration_refresh={'true' if duration_refresh else 'false'})"
-    )
+    duration_refresh = write_duration_refresh_github_output(github_output, elapsed_seconds=elapsed, min_duration_seconds=min_duration_seconds, allow_refresh=True)
+    print(f"prune-target-cache: elapsed {elapsed:.2f}s since build_start (threshold={min_duration_seconds:g}s, duration_refresh={'true' if duration_refresh else 'false'})")
     return 0
 
 
@@ -600,6 +750,8 @@ def validate_cli_args(parser: Any, args: Any) -> None:
         parser.error("--skip-atime-rewind requires --prepare")
     if args.dry_run and (args.prepare or args.restore_mtimes or args.check_duration):
         parser.error("--dry-run cannot be combined with --prepare, --restore-mtimes, or --check-duration")
+    if getattr(args, "strip_test_artifacts", False) and (args.prepare or args.restore_mtimes or args.check_duration):
+        parser.error("--strip-test-artifacts cannot be combined with --prepare, --restore-mtimes, or --check-duration")
     if args.check_duration and (args.prepare or args.restore_mtimes):
         parser.error("--check-duration cannot be combined with --prepare or --restore-mtimes")
     if args.check_duration and args.marker is None:
@@ -614,7 +766,9 @@ def validate_cli_args(parser: Any, args: Any) -> None:
         parser.error("--prepare requires --marker PATH")
     if args.refresh_threshold is not None and not args.restore_mtimes:
         parser.error("--refresh-threshold requires --restore-mtimes")
-    if args.github_output is not None and not (args.restore_mtimes or args.check_duration):
-        parser.error("--github-output requires --restore-mtimes or --check-duration")
+    if args.require_rebuilt_to_save and (args.prepare or args.restore_mtimes or args.check_duration):
+        parser.error("--require-rebuilt-to-save cannot be combined with --prepare, --restore-mtimes, or --check-duration")
+    if args.github_output is not None and args.prepare and not args.restore_mtimes:
+        parser.error("--github-output cannot be used with --prepare alone")
     if args.refresh_threshold is not None and args.refresh_threshold < 0:
         parser.error("--refresh-threshold must be >= 0")

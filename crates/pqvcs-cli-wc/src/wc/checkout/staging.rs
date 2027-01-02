@@ -77,6 +77,33 @@ impl PreparedWrite {
     }
 }
 
+pub(super) struct TrackedWriter<'a> {
+    pub(super) file: &'a mut std::fs::File,
+    pub(super) written: usize,
+    pub(super) write_err: Option<std::io::Error>,
+}
+
+impl std::io::Write for TrackedWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self.file.write(buf) {
+            Ok(n) => {
+                self.written = self.written.saturating_add(n);
+                Ok(n)
+            }
+            Err(e) => {
+                let kind = e.kind();
+                let msg = e.to_string();
+                self.write_err = Some(e);
+                Err(std::io::Error::new(kind, msg))
+            }
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
 pub(super) struct BatchGuard(pub(super) VecDeque<PreparedWrite>);
 
 impl Drop for BatchGuard {
@@ -101,7 +128,7 @@ impl<'a> Ctx<'a> {
         } = &mut prepared
             && let PendingSync::File(file) = std::mem::take(pending_sync)
         {
-            let res = file.sync_all();
+            let res = crate::wc::sync_policy::wc_sync_file_all(&file);
             #[cfg(windows)]
             let captured = if res.is_ok() {
                 pqvcs_cli_core::windows_file_info::query_record_metadata(&file).ok()

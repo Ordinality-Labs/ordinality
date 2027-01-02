@@ -678,6 +678,7 @@ fn search_only_ancestor_checkout_succeeds_under_apfs_folding() {
 
 #[test]
 fn search_only_mutated_parent_fails_closed_under_apfs_folding() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     use super::tests::{current_flat, tree_of, with, with_folding};
     use crate::wc::test_support::{file, read, record_restore, snap_changed as snap, write};
     use std::os::unix::fs::PermissionsExt;

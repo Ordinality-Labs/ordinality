@@ -26,7 +26,7 @@ const ALWAYS_HIDDEN_STRINGS = [
 
 const PREVIEW_HIDDEN_BILLING_STRINGS = [
   'Continue to Stripe Checkout',
-  'Issue 30-day Pilot license',
+  'Send verification code',
   'Open Stripe Customer Portal'
 ];
 
@@ -66,9 +66,22 @@ export function collectLlmsDiscoveryErrors(path, text, { origin = 'https://ordin
   }
 
   if (path === '/llms.txt') {
-    for (const needle of ['sidecars/ord-mcp/README.md', 'editors/neovim/README.md', 'ord-tui', 'editors/vscode']) {
+    for (const needle of [
+      'sidecars/ord-mcp/README.md',
+      'editors/neovim/README.md',
+      'ord-tui',
+      'editors/vscode',
+      'actions/verify-proof/README.md',
+      'actions/verify-provenance/README.md',
+      'examples/parallel-agents-demo/README.md',
+      'examples/ci',
+      'deploy/appliance/README.md',
+      'deploy/helm/ordinality-appliance/README.md',
+      'LICENSE-COMMERCIAL',
+      'SUPPORT.md'
+    ]) {
       if (!text.includes(needle)) {
-        errors.push(`${label}: missing companion tool reference ${needle}`);
+        errors.push(`${label}: missing repository surface reference ${needle}`);
       }
     }
   } else if (path === '/llms-full.txt') {

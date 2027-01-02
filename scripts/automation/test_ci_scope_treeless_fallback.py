@@ -4,17 +4,25 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ci_scope_test_support import (
-    _SHARED_FIXTURES,
-    CiScopeTestBase,
-    expected_check_outputs,
-    git,
-    write_executable,
-)
+try:
+    from scripts.automation.ci_scope_test_support import (
+        _SHARED_FIXTURES,
+        CiScopeTestBase,
+        expected_check_outputs,
+        git,
+        write_executable,
+    )
+except ModuleNotFoundError:
+    from ci_scope_test_support import (
+        _SHARED_FIXTURES,
+        CiScopeTestBase,
+        expected_check_outputs,
+        git,
+        write_executable,
+    )
 
 
 class CiScopeTreelessFallbackTest(CiScopeTestBase):
-    _remote_tmp: tempfile.TemporaryDirectory[str]
     _remote_url: str
     _remote_base_sha: str
     _pr_head: str
@@ -26,65 +34,14 @@ class CiScopeTreelessFallbackTest(CiScopeTestBase):
     @classmethod
     def setUpClass(cls) -> None:
         super().setUpClass()
-        cls._remote_tmp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(cls._remote_tmp.cleanup)
-        workspace_template, base_sha = _SHARED_FIXTURES.get_workspace_template_repo()
-        remote = Path(cls._remote_tmp.name) / "treeless_remote"
-        shutil.copytree(workspace_template, remote)
-        git(remote, "config", "uploadpack.allowFilter", "true")
-        git(remote, "config", "uploadpack.allowAnySHA1InWant", "true")
-        git(remote, "config", "uploadpack.allowReachableSHA1InWant", "true")
-
-        # Multi-commit PR branch with 2 Rust files in a single leaf crate, plus a later commit to verify rerun stability.
-        git(remote, "checkout", "-b", "pr-large", base_sha)
-        bench_dir = remote / "crates" / "pqvcs-bench" / "src"
-        bench_dir.mkdir(parents=True, exist_ok=True)
-        first_rel = "crates/pqvcs-bench/src/f0.rs"
-        (remote / first_rel).write_text("// bulk\n", encoding="utf-8")
-        git(remote, "add", first_rel)
-        git(remote, "commit", "-m", "first pr commit")
-        extra_rel = "crates/pqvcs-bench/src/extra.rs"
-        (remote / extra_rel).write_text("// extra\n", encoding="utf-8")
-        cls._pr_paths = [first_rel, extra_rel]
-        git(remote, "add", extra_rel)
-        git(remote, "commit", "-m", "second pr commit")
-        cls._pr_head = git(remote, "rev-parse", "HEAD")
-
-        wf_dir = remote / ".github" / "workflows"
-        wf_dir.mkdir(parents=True, exist_ok=True)
-        (wf_dir / "check.yml").write_text("name: newer\n", encoding="utf-8")
-        git(remote, "add", ".github/workflows/check.yml")
-        git(remote, "commit", "-m", "newer commit after rerun")
-
-        # Multi-commit push branch with 2 docs files.
-        git(remote, "checkout", "-b", "push-large", base_sha)
-        docs_dir = remote / "docs" / "bulk"
-        docs_dir.mkdir(parents=True, exist_ok=True)
-        (docs_dir / "d0.md").write_text("doc\n", encoding="utf-8")
-        git(remote, "add", "docs/bulk/d0.md")
-        git(remote, "commit", "-m", "bulk docs 1")
-        (docs_dir / "d1.md").write_text("doc\n", encoding="utf-8")
-        git(remote, "add", "docs/bulk/d1.md")
-        git(remote, "commit", "-m", "bulk docs 2")
-        cls._push_head = git(remote, "rev-parse", "HEAD")
-
-        # Zero-file merge branch whose HEAD has the exact same tree SHA as base_sha.
-        git(remote, "checkout", "-b", "noop-branch", base_sha)
-        (remote / "temp.txt").write_text("temp\n", encoding="utf-8")
-        git(remote, "add", "temp.txt")
-        git(remote, "commit", "-m", "add temp")
-        git(remote, "rm", "temp.txt")
-        git(remote, "commit", "-m", "remove temp")
-        git(remote, "checkout", "-b", "zero-main", base_sha)
-        git(remote, "merge", "--no-ff", "-m", "zero-file merge", "noop-branch")
-        cls._zero_head = git(remote, "rev-parse", "HEAD")
-        cls._zero_tree_sha = git(remote, "rev-parse", f"{base_sha}^{{tree}}")
-        if cls._zero_tree_sha != git(remote, "rev-parse", f"{cls._zero_head}^{{tree}}"):
-            raise AssertionError("zero-file merge tree mismatch")
-        git(remote, "checkout", "main")
-
+        remote, meta = _SHARED_FIXTURES.get_treeless_remote_fixture()
         cls._remote_url = remote.as_uri()
-        cls._remote_base_sha = base_sha
+        cls._remote_base_sha = str(meta["remote_base_sha"])
+        cls._pr_head = str(meta["pr_head"])
+        cls._pr_paths = list(meta["pr_paths"])
+        cls._push_head = str(meta["push_head"])
+        cls._zero_head = str(meta["zero_head"])
+        cls._zero_tree_sha = str(meta["zero_tree_sha"])
 
     def test_treeless_git_fallback_on_300_file_compare_ceiling(self) -> None:
         base_sha = self._remote_base_sha

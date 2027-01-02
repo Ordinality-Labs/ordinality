@@ -27,10 +27,10 @@ Tracked source files covered:
       * Python files under `scripts/`, `docs/`, `.opencode/`, `editors/`,
         `infra/`, `actions/`, and `site/` excluding unit test files (`test_*.py`
         or `*_test.py`).
-      * Shell, PowerShell, JavaScript, TypeScript, CSS, and HTML files
+      * Shell, PowerShell, JavaScript, TypeScript, CSS, HTML, and Lua files
         (`.sh`, `.ps1`, `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.tsx`, `.css`,
-        `.html`) under `scripts/`, `docs/`, `.opencode/`, `editors/`, `infra/`,
-        `actions/`, and `site/` excluding test scripts/files.
+        `.html`, `.lua`) under `scripts/`, `docs/`, `.opencode/`, `editors/`,
+        `infra/`, `actions/`, and `site/` excluding test scripts/files.
   - Test files:
       * Rust files under `crates/*/tests/**/*.rs` and `sidecars/*/tests/**/*.rs`,
         plus `tests.rs`, `*_tests.rs`, and
@@ -80,7 +80,7 @@ DEFAULT_MAX_INLINE_TEST_LINES = 0
 RUST_ROOTS = ("crates", "sidecars")
 SCAN_ROOTS = ("crates", "sidecars", "editors", "infra", "actions", "scripts", "docs", ".opencode", "site")
 SCRIPT_AND_WEB_ROOTS = ("scripts", "docs", ".opencode", "editors", "infra", "actions", "site")
-SCRIPT_AND_WEB_EXTENSIONS = (".sh", ".ps1", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".css", ".html")
+SCRIPT_AND_WEB_EXTENSIONS = (".sh", ".ps1", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".css", ".html", ".lua")
 TRACKED_EXTENSIONS = (".rs", ".py", *SCRIPT_AND_WEB_EXTENSIONS)
 SKIP_DIRS = frozenset({".git", "target", "__pycache__", ".venv", "venv", "node_modules", "dist"})
 TEST_CFG_RE = re.compile(r"^cfg\s*\(\s*(?:test\s*\)\s*$|all\s*\((?:[^()]*,\s*)?test(?:\s*,|\s*\)))")
@@ -337,12 +337,14 @@ def _ratchet_caps(
         cap_violations.append(
             f"{baseline_rel}: max_lines increased from {prior_max} to {max_lines} relative to {base_ref}"
         )
-    for section_name, section, prior in zip(
-        ("allowlist", "test_allowlist", "inline_test_allowlist"), sections, prior_sections
-    ):
-        cap_violations.extend(
-            check_section_cap_increases(section_name, section, prior, base_ref, unit="lines")
-        )
+    new_paths = sorted({rel for s, p in zip(sections[:2], prior_sections[:2]) for rel in s if rel not in p})
+    new_blobs = read_commit_blobs_batch(root, [(base_ref, rel) for rel in new_paths]) if new_paths else {}
+    onboard_caps = {rel: n for (_, rel), raw in new_blobs.items() if (n := _count_blob_metrics(rel, raw, "")[0]) > prior_max}
+    for section_name, section, prior in zip(("allowlist", "test_allowlist", "inline_test_allowlist"), sections, prior_sections):
+        cap_violations.extend(check_section_cap_increases(
+            section_name, section, prior, base_ref, unit="lines",
+            allowed_new_caps=onboard_caps if section_name != "inline_test_allowlist" else None,
+        ))
     compare_paths = {
         rel for section, prior in zip(sections, prior_sections)
         for rel, cap in section.items() if rel in prior and (not check_slack or prior[rel] == cap)

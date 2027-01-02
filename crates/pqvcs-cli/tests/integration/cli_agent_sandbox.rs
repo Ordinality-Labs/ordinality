@@ -2,10 +2,12 @@
 
 use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
-#[cfg(unix)]
 use std::path::Path;
 
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
+
+#[cfg(windows)]
+mod windows;
 
 fn init_repo_with(ord: OrdHarness) -> OrdHarness {
     let init = ord.run_in_process(["init"]);
@@ -20,7 +22,6 @@ fn init_repo(name: &str) -> OrdHarness {
     init_repo_with(OrdHarness::shared(name))
 }
 
-#[cfg(unix)]
 fn init_isolated_repo(name: &str) -> OrdHarness {
     init_repo_with(OrdHarness::new(name))
 }
@@ -242,7 +243,6 @@ printf "HAS_ACT=%s\n" "${ORD_AGENT_ON_SCOPE_VIOLATION:+yes}"
     );
 }
 
-#[cfg(unix)]
 #[test]
 #[ignore]
 fn sandbox_net_probe_child_helper() {
@@ -253,6 +253,255 @@ fn sandbox_net_probe_child_helper() {
     match std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(1)) {
         Ok(_) => std::process::exit(0),
         Err(_) => std::process::exit(42),
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sandbox_network_allowlist_blocks_direct_tcp_and_udp_and_routes_via_proxy() {
+    use std::io::Write as _;
+    use std::net::{TcpListener, UdpSocket};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::thread;
+    use std::time::Duration;
+
+    let ord = init_repo("agent-sandbox-allowlist-netns");
+
+    // Host TCP canary listener (NOT allowlisted).
+    let canary_tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+    let canary_tcp_port = canary_tcp.local_addr().unwrap().port();
+    canary_tcp.set_nonblocking(true).unwrap();
+    let canary_tcp_hit = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(AtomicBool::new(false));
+    let canary_tcp_hit_bg = Arc::clone(&canary_tcp_hit);
+    let stop_tcp = Arc::clone(&stop);
+    let tcp_thread = thread::spawn(move || {
+        while !stop_tcp.load(Ordering::Relaxed) {
+            match canary_tcp.accept() {
+                Ok(_) => {
+                    canary_tcp_hit_bg.store(true, Ordering::SeqCst);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    // Host UDP canary listener (NOT allowlisted).
+    let canary_udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let canary_udp_port = canary_udp.local_addr().unwrap().port();
+    canary_udp.set_nonblocking(true).unwrap();
+    let canary_udp_hit = Arc::new(AtomicBool::new(false));
+    let canary_udp_hit_bg = Arc::clone(&canary_udp_hit);
+    let stop_udp = Arc::clone(&stop);
+    let udp_thread = thread::spawn(move || {
+        let mut buf = [0u8; 64];
+        while !stop_udp.load(Ordering::Relaxed) {
+            match canary_udp.recv_from(&mut buf) {
+                Ok((n, _)) if n > 0 => {
+                    canary_udp_hit_bg.store(true, Ordering::SeqCst);
+                    break;
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    // Allowlisted host TCP listener.
+    let allowed_tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+    let allowed_port = allowed_tcp.local_addr().unwrap().port();
+    allowed_tcp.set_nonblocking(true).unwrap();
+    let stop_allowed = Arc::clone(&stop);
+    let allowed_thread = thread::spawn(move || {
+        while !stop_allowed.load(Ordering::Relaxed) {
+            match allowed_tcp.accept() {
+                Ok((mut conn, _)) => {
+                    let _ = conn.write_all(b"ORD_ALLOWED_OK");
+                    let _ = conn.flush();
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let helper = std::env::current_exe().unwrap();
+    let allow_host = format!("127.0.0.1:{allowed_port}");
+    let out = ord
+        .command([
+            "agent",
+            "--network",
+            "allowlist",
+            "--allow-host",
+            &allow_host,
+            "--allow-env",
+            "ORD_TEST_ALLOWLIST_PROBE",
+            "--allow-env",
+            "ORD_TEST_CANARY_TCP_PORT",
+            "--allow-env",
+            "ORD_TEST_CANARY_UDP_PORT",
+            "--allow-env",
+            "ORD_TEST_ALLOWED_PORT",
+            "--",
+            helper.to_str().unwrap(),
+            "cli_agent_sandbox::sandbox_allowlist_probe_child_helper",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("ORD_TEST_ALLOWLIST_PROBE", "1")
+        .env("ORD_TEST_CANARY_TCP_PORT", canary_tcp_port.to_string())
+        .env("ORD_TEST_CANARY_UDP_PORT", canary_udp_port.to_string())
+        .env("ORD_TEST_ALLOWED_PORT", allowed_port.to_string())
+        .output()
+        .unwrap();
+
+    // Give UDP listener a brief window to observe any leaked datagrams before stopping.
+    thread::sleep(Duration::from_millis(50));
+    stop.store(true, Ordering::Relaxed);
+    let _ = tcp_thread.join();
+    let _ = udp_thread.join();
+    let _ = allowed_thread.join();
+
+    assert!(
+        !canary_tcp_hit.load(Ordering::SeqCst),
+        "direct TCP connection bypassed Linux --network allowlist netns"
+    );
+    assert!(
+        !canary_udp_hit.load(Ordering::SeqCst),
+        "direct UDP datagram bypassed Linux --network allowlist netns"
+    );
+    assert!(
+        out.status.success(),
+        "allowlist netns child probe failed (exit={:?}):\nstdout={}\nstderr={}",
+        out.status.code(),
+        stdout(&out),
+        stderr(&out),
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore]
+fn sandbox_allowlist_probe_child_helper() {
+    use std::io::{Read as _, Write as _};
+    use std::net::{SocketAddr, TcpStream, UdpSocket};
+    use std::time::Duration;
+
+    if std::env::var_os("ORD_TEST_ALLOWLIST_PROBE").is_none() {
+        return;
+    }
+    let canary_tcp_port: u16 = std::env::var("ORD_TEST_CANARY_TCP_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let canary_udp_port: u16 = std::env::var("ORD_TEST_CANARY_UDP_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let allowed_port: u16 = std::env::var("ORD_TEST_ALLOWED_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // 1. Direct TCP to non-allowlisted host canary must fail in isolated netns.
+    let canary_addr = SocketAddr::from(([127, 0, 0, 1], canary_tcp_port));
+    if TcpStream::connect_timeout(&canary_addr, Duration::from_secs(1)).is_ok() {
+        std::process::exit(10);
+    }
+
+    // 2. Direct TCP even to the allowlisted host port must fail (must route via proxy).
+    let allowed_addr = SocketAddr::from(([127, 0, 0, 1], allowed_port));
+    if TcpStream::connect_timeout(&allowed_addr, Duration::from_secs(1)).is_ok() {
+        std::process::exit(11);
+    }
+
+    // 3. Direct UDP to host loopback canary and external DNS must be blocked by netns.
+    if let Ok(udp) = UdpSocket::bind("0.0.0.0:0") {
+        let _ = udp.send_to(b"ORD_UDP_BYPASS_CANARY", ("127.0.0.1", canary_udp_port));
+        let external_dns = SocketAddr::from(([1, 1, 1, 1], 53));
+        if udp.send_to(b"ORD_DNS_PROBE", external_dns).is_ok() {
+            std::process::exit(12);
+        }
+    }
+
+    // 4. HTTP_PROXY and HTTPS_PROXY must point to the isolated loopback proxy forwarder.
+    let http_proxy = std::env::var("HTTP_PROXY").unwrap_or_default();
+    let https_proxy = std::env::var("HTTPS_PROXY").unwrap_or_default();
+    let Some(proxy_host_port) = http_proxy.strip_prefix("http://") else {
+        std::process::exit(13);
+    };
+    if https_proxy != http_proxy || !proxy_host_port.starts_with("127.0.0.1:") {
+        std::process::exit(13);
+    }
+
+    // 5. Proxy CONNECT to non-allowlisted canary must return 403 Forbidden.
+    let Ok(mut denied) = TcpStream::connect(proxy_host_port) else {
+        std::process::exit(14);
+    };
+    let _ = denied.set_read_timeout(Some(Duration::from_secs(5)));
+    let deny_req = format!(
+        "CONNECT 127.0.0.1:{canary_tcp_port} HTTP/1.1\r\nHost: 127.0.0.1:{canary_tcp_port}\r\n\r\n"
+    );
+    if denied.write_all(deny_req.as_bytes()).is_err() {
+        std::process::exit(14);
+    }
+    let mut deny_resp = [0u8; 128];
+    let n = denied.read(&mut deny_resp).unwrap_or(0);
+    if !deny_resp
+        .get(..n)
+        .is_some_and(|b| b.starts_with(b"HTTP/1.1 403 Forbidden"))
+    {
+        std::process::exit(14);
+    }
+
+    // 6. Proxy CONNECT to allowlisted target must succeed and tunnel payload.
+    let Ok(mut allowed) = TcpStream::connect(proxy_host_port) else {
+        std::process::exit(15);
+    };
+    let _ = allowed.set_read_timeout(Some(Duration::from_secs(5)));
+    let allow_req = format!(
+        "CONNECT 127.0.0.1:{allowed_port} HTTP/1.1\r\nHost: 127.0.0.1:{allowed_port}\r\n\r\n"
+    );
+    if allowed.write_all(allow_req.as_bytes()).is_err() {
+        std::process::exit(15);
+    }
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 128];
+    while buf.len() < 256 {
+        match allowed.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(r) => {
+                if let Some(slice) = chunk.get(..r) {
+                    buf.extend_from_slice(slice);
+                }
+                if buf
+                    .windows(b"ORD_ALLOWED_OK".len())
+                    .any(|w| w == b"ORD_ALLOWED_OK")
+                {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    if !buf.starts_with(b"HTTP/1.1 200 Connection Established")
+        || !buf
+            .windows(b"ORD_ALLOWED_OK".len())
+            .any(|w| w == b"ORD_ALLOWED_OK")
+    {
+        std::process::exit(15);
     }
 }
 
@@ -305,6 +554,25 @@ fn sandbox_fails_closed_when_unavailable_and_supports_sandbox_off_opt_out() {
             .unwrap();
         assert!(off.status.success(), "{}", stderr(&off));
         assert_eq!(stdout(&off), "unconfined-ok");
+    }
+    #[cfg(windows)]
+    {
+        let off = ord
+            .command([
+                "agent",
+                "--sandbox",
+                "off",
+                "--",
+                "cmd",
+                "/C",
+                "echo %AWS_SECRET_ACCESS_KEY%",
+            ])
+            .env("ORD_TEST_FORCE_SANDBOX_UNAVAILABLE", "1")
+            .env("AWS_SECRET_ACCESS_KEY", "unconfined-ok")
+            .output()
+            .unwrap();
+        assert!(off.status.success(), "{}", stderr(&off));
+        assert_eq!(stdout(&off).trim(), "unconfined-ok");
     }
 }
 
@@ -361,20 +629,19 @@ fn sandbox_policy_show_and_list_report_mode_backend_network_and_sources() {
     assert!(pj.contains("\"allow_env_source\":\"local\""), "{pj}");
 
     // Run one sandboxed run and one `--sandbox off` run and inspect `show` + `list`.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
-        let r1 = ord.run([
-            "agent",
-            "--profile",
-            "ci",
-            "-m",
-            "sandboxed ci run",
-            "--",
-            "true",
-        ]);
+        #[cfg(unix)]
+        let noop_cmd: &[&str] = &["true"];
+        #[cfg(windows)]
+        let noop_cmd: &[&str] = &["cmd", "/C", "exit", "0"];
+
+        let mut r1_args = vec!["agent", "--profile", "ci", "-m", "sandboxed ci run", "--"];
+        r1_args.extend_from_slice(noop_cmd);
+        let r1 = ord.run(&r1_args);
         assert!(r1.status.success(), "{}", stderr(&r1));
 
-        let r2 = ord.run([
+        let mut r2_args = vec![
             "agent",
             "--sandbox",
             "off",
@@ -383,8 +650,9 @@ fn sandbox_policy_show_and_list_report_mode_backend_network_and_sources() {
             "-m",
             "unconfined run",
             "--",
-            "true",
-        ]);
+        ];
+        r2_args.extend_from_slice(noop_cmd);
+        let r2 = ord.run(&r2_args);
         assert!(r2.status.success(), "{}", stderr(&r2));
 
         let list_text = ord.run_in_process(["agent", "list"]);
@@ -399,6 +667,11 @@ fn sandbox_policy_show_and_list_report_mode_backend_network_and_sources() {
         assert!(lj.contains("\"sandbox\":\"workspace\""), "{lj}");
         assert!(lj.contains("\"sandbox\":\"off\""), "{lj}");
         assert!(lj.contains("\"sandbox_backend\":\"none\""), "{lj}");
+        #[cfg(windows)]
+        assert!(
+            lj.contains("\"sandbox_backend\":\"windows-appcontainer\""),
+            "{lj}"
+        );
         assert!(lj.contains("\"network\":\"off\""), "{lj}");
         assert!(lj.contains("\"network\":\"host\""), "{lj}");
 
@@ -423,7 +696,6 @@ fn sandbox_policy_show_and_list_report_mode_backend_network_and_sources() {
     }
 }
 
-#[cfg(unix)]
 fn tree_contains(path: &Path, needle: &[u8]) -> bool {
     let Ok(entries) = fs::read_dir(path) else {
         return false;

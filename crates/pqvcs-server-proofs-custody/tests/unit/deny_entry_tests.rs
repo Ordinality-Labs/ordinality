@@ -239,6 +239,26 @@ fn deny_entry_encode_into_matches_decode_errors_and_clears_on_failure() {
             e.stop_payload = vec![0x5a; MAX_RECORD_BYTES];
             e
         },
+        // Record exceeding MAX_RECORD_BYTES with an invalid package role still reports malformed(0)
+        {
+            let mut e = deny(0, Vec::new(), 21);
+            e.packages = vec![package(0)];
+            e.stop_payload = vec![0x5a; MAX_RECORD_BYTES];
+            e
+        },
+        // Invalid header field takes precedence over invalid package
+        {
+            let mut e = deny(0, vec![1; 48], 21);
+            e.packages = vec![package(10)];
+            e
+        },
+        // Large (> 512 bytes) entry with second-package ordering error
+        {
+            let mut e = deny(1, vec![0x38; 48], 22);
+            e.stop_payload = vec![0xab; 512];
+            e.packages = vec![package(5), package(4)];
+            e
+        },
     ];
 
     let mut buf = Vec::new();

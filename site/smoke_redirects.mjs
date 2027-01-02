@@ -348,7 +348,7 @@ export function runStatusSandboxSmoke(doc) {
   assert.equal(capabilityRows.length, 10, '/status/ must expose 10 categorized capability rows');
   assert.equal(platformBtns.length, 3, '/status/ must expose 3 platform buttons');
   assert.equal(profileBtns.length, 2, '/status/ must expose 2 signature profile buttons');
-  assert.equal(caveats.length, 5, '/status/ must preserve all 5 limitation caveats');
+  assert.equal(caveats.length, 6, '/status/ must preserve all 6 limitation caveats');
 
   // Verify capability category filter strip
   const companionCatBtn = statusCatBtns.find(b => b.dataset.statusCat === 'companion');
@@ -402,14 +402,16 @@ export function runStatusSandboxSmoke(doc) {
     assert.ok(live && live.textContent.length > 0, `Probe ${cmdId} must announce status in .probe-live`);
   }
 
-  // Select Strict ML-DSA-87 and verify compliance caveat is highlighted while all 5 stay visible
+  // Select Strict ML-DSA-87 and verify compliance and agent-sandbox caveats are highlighted while all 6 stay visible
   const strictBtn = profileBtns.find(b => b.dataset.statusProfile === 'strict');
   strictBtn.click();
   const complianceCaveat = caveats.find(c => c.dataset.caveatId === 'compliance');
+  const sandboxCaveat = caveats.find(c => c.dataset.caveatId === 'agent-sandbox');
   assert.ok(complianceCaveat.classList.contains('is-highlighted'), 'Strict ML-DSA-87 must highlight compliance caveat');
+  assert.ok(sandboxCaveat.classList.contains('is-highlighted'), 'Platform selection must highlight agent-sandbox caveat');
   assert.match(summary.textContent, /Strict ML-DSA-87/);
   for (const item of caveats) {
-    assert.equal(item.hidden, false, 'All 5 FAQ limitations must stay visible');
+    assert.equal(item.hidden, false, 'All 6 FAQ limitations must stay visible');
   }
 }
 

@@ -421,6 +421,7 @@ printf 'INPUT_KEY=%s\\n' "${{INPUT_KEY-UNSET}}" >> "{gh_log}"
 printf 'PQVCS_SIGNING_KEY=%s\\n' "${{PQVCS_SIGNING_KEY-UNSET}}" >> "{gh_log}"
 printf 'ACTIONS_ID_TOKEN_REQUEST_TOKEN=%s\\n' "${{ACTIONS_ID_TOKEN_REQUEST_TOKEN-UNSET}}" >> "{gh_log}"
 printf 'GH_TOKEN=%s\\n' "${{GH_TOKEN-UNSET}}" >> "{gh_log}"
+case " $* " in *" --signer-workflow "*) ;; *) echo "missing --signer-workflow" >&2; exit 1 ;; esac
 exit 0
 """,
                 encoding="utf-8",
@@ -452,9 +453,8 @@ exit 0
             self.assertTrue(Path(outputs["bin"]).is_file())
 
             log_text = gh_log.read_text(encoding="utf-8")
-            self.assertIn("attestation verify ", log_text)
-            self.assertIn(self.sign_v1_archive_name, log_text)
-            self.assertIn("--repo Ordinality-Labs/ordinality", log_text)
+            self.assertIn("attestation verify ", log_text); self.assertIn(self.sign_v1_archive_name, log_text)
+            self.assertIn("--repo Ordinality-Labs/ordinality --signer-workflow Ordinality-Labs/ordinality/.github/workflows/preview-release.yml", log_text)
             self.assertIn("INPUT_KEY=UNSET", log_text)
             self.assertIn("PQVCS_SIGNING_KEY=UNSET", log_text)
             self.assertIn("ACTIONS_ID_TOKEN_REQUEST_TOKEN=UNSET", log_text)

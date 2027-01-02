@@ -520,35 +520,35 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                     self.assertEqual(save_steps, [], f"{job_name} must not save packed registry cache")
 
     def test_repro_workflow_uses_readonly_windows_packed_cargo_registry_cache(self) -> None:
-        repro_path = ROOT / ".github" / "workflows" / "repro.yml"
-        text = repro_path.read_text(encoding="utf-8")
-
-        self.assertNotIn("Swatinem/rust-cache", text)
-        self.assertNotIn(CARGO_REGISTRY_CACHE_ACTION, text)
-        self.assertNotIn("'actions/cargo-registry-cache/**'", text)
-        self.assertEqual(text.count("'scripts/repro-record.ps1'"), 2)
-        self.assertEqual(text.count("'.github/workflows/repro.yml'"), 2)
-
+        text = (ROOT / ".github" / "workflows" / "repro.yml").read_text(encoding="utf-8")
+        for forbidden in ("Swatinem/rust-cache", CARGO_REGISTRY_CACHE_ACTION, "'actions/cargo-registry-cache/**'"):
+            self.assertNotIn(forbidden, text)
+        self.assertEqual((text.count("'scripts/repro-record.ps1'"), text.count("'.github/workflows/repro.yml'")), (2, 2))
+        guard = (
+            "github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.env == 'a' && "
+            "((runner.os == 'Linux' && runner.arch == 'ARM64') || (runner.os == 'Windows' && runner.arch == 'ARM64'))"
+        )
         steps = extract_steps(text)
+        tc_steps = [s for s in steps if s.uses_raw and strip_yaml_scalar(s.uses_raw) == "./actions/setup-rust-toolchain"]
+        self.assertEqual([s.with_inputs.get("save") for s in tc_steps], [f"${{{{ {guard} }}}}"])
         restore_steps = [s for s in steps if s.name == "Restore packed Cargo registry cache"]
         self.assertEqual(len(restore_steps), 1, "repro.yml missing packed registry restore step")
         restore_step = restore_steps[0]
-        self.assertEqual(
-            restore_step.uses_raw,
-            f"actions/cache/restore@{EXPECTED_ACTIONS_CACHE_SHA} # {EXPECTED_ACTIONS_CACHE_VERSION}",
-        )
-        cache_path = restore_step.with_inputs.get("path", "")
-        for expected_dir in ("~/.cargo/registry/cache", "~/.cargo/registry/index", "~/.cargo/git/db"):
-            self.assertIn(expected_dir, cache_path)
-        self.assertNotIn("~/.cargo/registry/src", cache_path)
-        self.assertEqual(restore_step.with_inputs.get("key"), WINDOWS_PACKED_REGISTRY_KEY)
-        self.assertEqual(restore_step.with_inputs.get("restore-keys"), WINDOWS_PACKED_REGISTRY_RESTORE_KEYS)
-
-        save_steps = [
-            s for s in steps
-            if s.uses_raw and strip_yaml_scalar(s.uses_raw).startswith("actions/cache/save@")
-        ]
-        self.assertEqual(save_steps, [], "repro.yml must stay a read-only packed registry cache consumer")
+        self.assertEqual(restore_step.uses_raw, f"actions/cache/restore@{EXPECTED_ACTIONS_CACHE_SHA} # {EXPECTED_ACTIONS_CACHE_VERSION}")
+        self.assertEqual((restore_step.with_inputs.get("key"), restore_step.with_inputs.get("restore-keys")), (WINDOWS_PACKED_REGISTRY_KEY, WINDOWS_PACKED_REGISTRY_RESTORE_KEYS))
+        save_steps = [s for s in steps if s.uses_raw and strip_yaml_scalar(s.uses_raw).startswith("actions/cache/save@")]
+        self.assertEqual(len(save_steps), 1, "repro.yml must have exactly one guarded packed registry save step")
+        save_step = save_steps[0]
+        self.assertEqual((save_step.name, save_step.uses_raw), ("Save packed Cargo registry cache", f"actions/cache/save@{EXPECTED_ACTIONS_CACHE_SHA} # {EXPECTED_ACTIONS_CACHE_VERSION}"))
+        self.assertEqual(save_step.if_expr, f"runner.environment == 'github-hosted' && {guard} && steps.cargo_registry_cache.outputs.cache-hit != 'true'")
+        self.assertEqual(save_step.with_inputs.get("key"), "${{ steps.cargo_registry_cache.outputs.cache-primary-key }}")
+        for step in (restore_step, save_step):
+            path = step.with_inputs.get("path", "")
+            self.assertTrue(all(d in path for d in ("~/.cargo/registry/cache", "~/.cargo/registry/index", "~/.cargo/git/db")))
+            self.assertTrue(all(f not in path for f in ("~/.cargo/registry/src", "~/.cargo/bin", "target")))
+        build_steps = [s for s in steps if s.name in ("Record build", "Record build (POSIX)")]
+        self.assertEqual(len(build_steps), 2)
+        self.assertTrue(all(b.line_no < save_step.line_no for b in build_steps))
 
     def test_secondary_and_windows_jobs_cache_nextest_precompute_list_and_gate_build_cache_save(
         self,
@@ -790,15 +790,15 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 next_step = "- name: Run actions/sign"
             else:
                 slug, cache_id = ("verify-proof", "verify_proof_target_cache") if job_name == "linux_verify_proof_action" else ("verify-provenance", "verify_provenance_target_cache")
-                self.assertEqual(body.count('cache: "false"'), 3)
-                self.assertIn("needs.scope.outputs.cache_bucket", body); self.assertNotIn("${{ github.sha }}", body)
-                for hook in (f'--restore-mtimes --target "${{RUNNER_TEMP}}/ord-{slug}-target" --repo .', f'--prepare --target "${{RUNNER_TEMP}}/ord-{slug}-target" --marker "${{RUNNER_TEMP}}/{slug}-target-cache-marker.json"', f'--target "${{RUNNER_TEMP}}/ord-{slug}-target" --repo . --marker "${{RUNNER_TEMP}}/{slug}-target-cache-marker.json"'):
-                    self.assertIn(f"python3 scripts/prune-target-cache.py {hook}", body)
-                save_if = f"if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.{cache_id}.outputs.cache-hit != 'true'"
+                self.assertEqual(body.count('cache: "false"'), 3); self.assertIn("needs.scope.outputs.cache_bucket", body); self.assertNotIn("${{ github.sha }}", body)
+                for tok in ("- name: Compute ord binary cache key", "python3 scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli", "- name: Restore ord binary cache", "key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}"): self.assertIn(tok, body)
+                self.assertLess(body.index("- name: Compute ord binary cache key"), body.index("- name: Restore ord binary cache")); self.assertLess(body.index("- name: Restore ord binary cache"), body.index("- name: Verify downloaded ord binary")); self.assertLess(body.index("- name: Verify downloaded ord binary"), body.index("- name: Setup pinned Rust toolchain"))
+                for hook in (f'--restore-mtimes --target "${{RUNNER_TEMP}}/ord-{slug}-target" --repo .', f'--prepare --target "${{RUNNER_TEMP}}/ord-{slug}-target" --marker "${{RUNNER_TEMP}}/{slug}-target-cache-marker.json"', f'--target "${{RUNNER_TEMP}}/ord-{slug}-target" --repo . --marker "${{RUNNER_TEMP}}/{slug}-target-cache-marker.json"'): self.assertIn(f"python3 scripts/prune-target-cache.py {hook}", body)
+                save_if = f"if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.{cache_id}.outputs.cache-hit != 'true'"
                 self.assertEqual(body.count(save_if), 3)
                 for step_name in ("Setup pinned Rust toolchain", "Setup CI tools", "Cache Cargo registry and tools", "Export GitHub Actions cache env", "Configure sccache", "Restore AWS-LC static prefix", f"Restore {slug} target cache"):
                     m = re.search(rf"^      - name: {re.escape(step_name)}\n(.*?)(?=^      - |\Z)", body, flags=re.MULTILINE | re.DOTALL)
-                    self.assertTrue(m is not None and "needs.scope.outputs.linux_rust != 'true'" in m.group(1), f"{step_name} must be gated on linux_rust != 'true'")
+                    self.assertTrue(m is not None and "needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'" in m.group(1), f"{step_name} must be gated on linux_rust != 'true' && ord_cache cache-hit != 'true'")
                 next_step = "- name: Prepare bootstrap placeholder for source-build"
                 self.assertLess(body.index(f"- name: Restore {slug} target cache"), body.index(f"- name: Restore source mtimes from {slug} target cache"))
                 self.assertLess(body.index(f"- name: Restore source mtimes from {slug} target cache"), body.index(f"- name: Prepare {slug} target cache pruning"))
@@ -910,10 +910,8 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                     body,
                 )
 
-                self.assertIn("if: steps.sidecar_target_cache.outputs.cache-matched-key != ''", body)
-                self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'", body)
-                self.assertIn("--restore-mtimes --target sidecars/sentry-telemetry/target --repo .", body)
-                self.assertIn("--prepare --target sidecars/sentry-telemetry/target --marker", body)
+                for tok in ("if: steps.sidecar_target_cache.outputs.cache-matched-key != ''", "if: (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')", "--restore-mtimes --target sidecars/sentry-telemetry/target --repo .", "--prepare --skip-atime-rewind --target sidecars/sentry-telemetry/target --marker", "--active-units", "--strip-test-artifacts"):
+                    self.assertIn(tok, body)
                 if job_name == "windows_sentry_sidecar":
                     self.assertEqual(steps[0].name, "Disable Defender real-time scanning")
                     self.assertIn("--max-age-days 1", body)

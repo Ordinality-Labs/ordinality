@@ -32,6 +32,8 @@ except ModuleNotFoundError:
 
 
 class CiScopeAutomationRunnerTest(CiScopeTestBase):
+    _bindings_cache: dict[Path, dict[str, frozenset[str]]] = {}
+    _resolved_automation_dir: Path = (ROOT / "scripts" / "automation").resolve()
     def test_classify_stdin_newly_classified_automation_paths(self) -> None:
         cases = (
             (
@@ -379,7 +381,9 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
         cached = self._referenced_repo_paths_cache.get(test_file)
         if cached is not None:
             return set(cached)
-        discovered = extract_referenced_repo_paths(test_file, automation_dir=ROOT / "scripts" / "automation")
+        discovered = extract_referenced_repo_paths(
+            test_file, resolved_automation_dir=self._resolved_automation_dir, bindings_cache=self._bindings_cache
+        )
         self._referenced_repo_paths_cache[test_file] = frozenset(discovered)
         return discovered
 
@@ -439,11 +443,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
         results = self.run_classify_stdin_batch([f"{p}\n" for p in sorted_refs], mode="check")
         for rel_path, out in zip(sorted_refs, results):
             with self.subTest(referenced_path=rel_path):
-                self.assertEqual(
-                    out["automation"],
-                    "true",
-                    f"{rel_path} is referenced by scripts/automation tests but classified automation=false",
-                )
+                self.assertEqual(out["automation"], "true", f"{rel_path} is referenced by scripts/automation tests but classified automation=false")
 
     def test_automation_runner_maps_every_test_module_referenced_repo_path(self) -> None:
         automation_dir = ROOT / "scripts" / "automation"
@@ -511,7 +511,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_docs_static_scope",
                     "test_gha_sccache_and_scoped_caches", "test_m7_probe_timing_and_publish", "test_partition_nextest_archive",
                     "test_preview_release",
-                    "test_required_checks",
+                    "test_required_checks", "test_sidecar_deny",
                     "test_site_try_smoke", "test_static_guardrail_parity", "test_trunk_integrity_guard",
                     "test_windows_pr_core_sharding",
                     "test_windows_secondary_sharding",
@@ -624,7 +624,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 [
                     "test_githooks_guards",
                     "test_githooks_launcher_env",
-                    "test_githooks_ord_mcp", "test_githooks_pre_commit", "test_githooks_site", "test_static_guardrail_parity",
+                    "test_githooks_neovim", "test_githooks_ord_mcp", "test_githooks_pre_commit", "test_githooks_site", "test_static_guardrail_parity",
                 ],
             ),
             (
@@ -633,7 +633,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_docs_static_scope",
                     "test_githooks_guards",
                     "test_githooks_launcher_env",
-                    "test_githooks_ord_mcp", "test_githooks_pre_push", "test_githooks_site",
+                    "test_githooks_neovim", "test_githooks_ord_mcp", "test_githooks_pre_push", "test_githooks_site",
                     "test_githooks_worker",
                     "test_githooks_zero_diff",
                     "test_naming_guard", "test_static_guardrail_parity",
@@ -652,7 +652,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_generate_firewall_graph",
                     "test_gha_sccache_and_scoped_caches",
                     "test_githooks_worker",
-                    "test_no_default_package_parity", "test_partition_nextest_archive",
+                    "test_no_default_package_parity", "test_partition_nextest_archive", "test_sidecar_deny",
                     "test_sparse_registry_config", "test_static_guardrail_parity",
                     "test_worker_overlap",
                 ],
@@ -666,7 +666,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_check_static_workers", "test_ci_scope_cross_os_pr_lanes",
                     "test_file_size_ratchet",
                     "test_generate_firewall_graph", "test_gha_sccache_and_scoped_caches", "test_m7_probe_timing_and_publish",
-                    "test_no_default_package_parity", "test_partition_nextest_archive",
+                    "test_no_default_package_parity", "test_partition_nextest_archive", "test_sidecar_deny",
                     "test_sparse_registry_config", "test_static_guardrail_parity",
                     "test_windows_pr_core_sharding",
                     "test_windows_secondary_sharding",

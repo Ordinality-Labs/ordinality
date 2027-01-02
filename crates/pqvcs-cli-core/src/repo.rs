@@ -399,9 +399,9 @@ impl Repo {
             return Err(bad("config", "too long"));
         }
         Config::parse(bytes)?;
-
+        use pqvcs_kernel::sync_policy::sync_file_all;
         let (temp, mut file) = make_config_temp(&self.dir)?;
-        if let Err(source) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        if let Err(source) = file.write_all(bytes).and_then(|()| sync_file_all(&file)) {
             drop(file);
             let _ = fs::remove_file(&temp);
             return Err(CliError::io(temp.as_path(), source));

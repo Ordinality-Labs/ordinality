@@ -13,7 +13,8 @@ use pqvcs_kernel::history::{ConflictOrigin, ConflictSide, EntryKind, MultiConfli
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 
 use crate::wc::resolution_cache::{
-    conflict_cache_key, multi_conflict_cache_key, CachedResolution, ResolutionCache,
+    conflict_cache_key, multi_conflict_cache_key, BatchRecordEntry, CachedResolution,
+    ResolutionCache,
 };
 use crate::wc::tree_merge::{merge_trees_deterministic, merge_trees_with_resolution_cache};
 
@@ -333,4 +334,270 @@ fn tree_merge_replays_cached_resolution_only_when_cache_is_provided() {
     .unwrap();
     assert_eq!(rehearsal.conflicts, vec![b"conflict.txt".to_vec()]);
     assert!(rehearsal.auto_resolved.is_empty());
+}
+
+#[test]
+fn record_batch_empty_is_noop() {
+    let dir = temp_dir("resolution-cache-batch-empty");
+    let cache = ResolutionCache::open(dir.path());
+
+    let keys = cache.record_batch(&[], 1_000).unwrap();
+    assert!(keys.is_empty());
+    assert!(!cache.dir().exists());
+}
+
+#[test]
+fn record_batch_writes_multiple_entries_and_roundtrips() {
+    let dir = temp_dir("resolution-cache-batch-multi");
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let cache = ResolutionCache::open(dir.path());
+
+    let b = ConflictSide::entry(EntryKind::File, put_blob(&store, b"base\n"));
+    let o1 = ConflictSide::entry(EntryKind::File, put_blob(&store, b"ours-1\n"));
+    let t1 = ConflictSide::entry(EntryKind::File, put_blob(&store, b"theirs-1\n"));
+    let o2 = ConflictSide::entry(EntryKind::File, put_blob(&store, b"ours-2\n"));
+    let res1 = CachedResolution::Entry(Entry {
+        kind: EntryKind::File,
+        target: put_blob(&store, b"resolved-1\n"),
+    });
+    let res2 = CachedResolution::Absent;
+
+    let c1 = MultiConflict {
+        origin: ConflictOrigin::Rebase,
+        bases: vec![b.clone()],
+        adds: vec![o1.clone(), t1.clone()],
+    };
+    let c2 = MultiConflict {
+        origin: ConflictOrigin::Merge,
+        bases: vec![b.clone()],
+        adds: vec![o2.clone(), ConflictSide::absent()],
+    };
+
+    let keys = cache
+        .record_batch(
+            &[
+                BatchRecordEntry {
+                    conflict: &c1,
+                    path_hint: Some(b"src/a.rs"),
+                    resolution: &res1,
+                },
+                BatchRecordEntry {
+                    conflict: &c2,
+                    path_hint: Some(b"src/b.rs"),
+                    resolution: &res2,
+                },
+            ],
+            2_000,
+        )
+        .unwrap();
+
+    assert_eq!(
+        keys,
+        vec![multi_conflict_cache_key(&c1), multi_conflict_cache_key(&c2),]
+    );
+    assert_eq!(cache.lookup(&store, &c1.bases, &c1.adds, 2_010), Some(res1));
+    assert_eq!(cache.lookup(&store, &c2.bases, &c2.adds, 2_010), Some(res2));
+    assert_eq!(cache.list(2_010).len(), 2);
+}
+
+#[test]
+fn record_batch_deduplicates_duplicate_keys_keeping_last_entry() {
+    let dir = temp_dir("resolution-cache-batch-dedup");
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let cache = ResolutionCache::open(dir.path());
+
+    let b = ConflictSide::entry(EntryKind::File, put_blob(&store, b"base\n"));
+    let o = ConflictSide::entry(EntryKind::File, put_blob(&store, b"ours\n"));
+    let t = ConflictSide::entry(EntryKind::File, put_blob(&store, b"theirs\n"));
+
+    let c_first = MultiConflict {
+        origin: ConflictOrigin::Rebase,
+        bases: vec![b.clone()],
+        adds: vec![o.clone(), t.clone()],
+    };
+    let c_equiv = MultiConflict {
+        origin: ConflictOrigin::Merge,
+        bases: vec![b.clone()],
+        adds: vec![t.clone(), o.clone()],
+    };
+
+    let res_first = CachedResolution::Entry(Entry {
+        kind: EntryKind::File,
+        target: put_blob(&store, b"first-resolution\n"),
+    });
+    let res_last = CachedResolution::Entry(Entry {
+        kind: EntryKind::File,
+        target: put_blob(&store, b"last-resolution\n"),
+    });
+
+    let keys = cache
+        .record_batch(
+            &[
+                BatchRecordEntry {
+                    conflict: &c_first,
+                    path_hint: Some(b"first.txt"),
+                    resolution: &res_first,
+                },
+                BatchRecordEntry {
+                    conflict: &c_equiv,
+                    path_hint: Some(b"last.txt"),
+                    resolution: &res_last,
+                },
+            ],
+            3_000,
+        )
+        .unwrap();
+
+    assert_eq!(keys, vec![multi_conflict_cache_key(&c_first)]);
+    assert_eq!(
+        cache.lookup(&store, &c_first.bases, &c_first.adds, 3_010),
+        Some(res_last)
+    );
+    let listed = cache.list(3_010);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].path_hint.as_deref(), Some(b"last.txt".as_slice()));
+
+    // Verify no leftover temp files remain in the cache directory.
+    let files: Vec<_> = fs::read_dir(cache.dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(files.len(), 1);
+}
+
+#[test]
+fn record_batch_rejects_unresolved_conflict_entry_without_writing() {
+    let dir = temp_dir("resolution-cache-batch-reject");
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let cache = ResolutionCache::open(dir.path());
+
+    let b = ConflictSide::entry(EntryKind::File, put_blob(&store, b"base\n"));
+    let o = ConflictSide::entry(EntryKind::File, put_blob(&store, b"ours\n"));
+    let t = ConflictSide::entry(EntryKind::File, put_blob(&store, b"theirs\n"));
+
+    let c1 = MultiConflict {
+        origin: ConflictOrigin::Rebase,
+        bases: vec![b.clone()],
+        adds: vec![o.clone(), t.clone()],
+    };
+    let c2 = MultiConflict {
+        origin: ConflictOrigin::Merge,
+        bases: vec![b.clone()],
+        adds: vec![o.clone(), ConflictSide::absent()],
+    };
+
+    let valid_res = CachedResolution::Entry(Entry {
+        kind: EntryKind::File,
+        target: put_blob(&store, b"resolved\n"),
+    });
+    let conflict_res = CachedResolution::Entry(Entry {
+        kind: EntryKind::Conflict,
+        target: put_blob(&store, b"conflict-obj\n"),
+    });
+
+    // Mixed valid + conflict entry is rejected and writes nothing.
+    let err = cache
+        .record_batch(
+            &[
+                BatchRecordEntry {
+                    conflict: &c1,
+                    path_hint: Some(b"valid.txt"),
+                    resolution: &valid_res,
+                },
+                BatchRecordEntry {
+                    conflict: &c2,
+                    path_hint: Some(b"invalid.txt"),
+                    resolution: &conflict_res,
+                },
+            ],
+            4_000,
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("unresolved conflict"));
+    assert!(!cache.dir().exists());
+
+    // Even if a later duplicate key has a valid resolution, the invalid earlier entry is still rejected.
+    let err_dup = cache
+        .record_batch(
+            &[
+                BatchRecordEntry {
+                    conflict: &c1,
+                    path_hint: Some(b"invalid-first.txt"),
+                    resolution: &conflict_res,
+                },
+                BatchRecordEntry {
+                    conflict: &c1,
+                    path_hint: Some(b"valid-second.txt"),
+                    resolution: &valid_res,
+                },
+            ],
+            4_000,
+        )
+        .unwrap_err();
+    assert!(err_dup.to_string().contains("unresolved conflict"));
+    assert!(!cache.dir().exists());
+}
+
+#[test]
+fn record_batch_prunes_to_max_entries_after_batch_write() {
+    let dir = temp_dir("resolution-cache-batch-prune");
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let cache = ResolutionCache::with_limits(dir.path(), 2, 1_000);
+
+    let b = ConflictSide::entry(EntryKind::File, put_blob(&store, b"base"));
+    let res = CachedResolution::Entry(Entry {
+        kind: EntryKind::File,
+        target: put_blob(&store, b"res"),
+    });
+
+    let c1 = MultiConflict {
+        origin: ConflictOrigin::Rebase,
+        bases: vec![b.clone()],
+        adds: vec![
+            ConflictSide::entry(EntryKind::File, put_blob(&store, b"a1")),
+            ConflictSide::entry(EntryKind::File, put_blob(&store, b"b1")),
+        ],
+    };
+    let c2 = MultiConflict {
+        origin: ConflictOrigin::Rebase,
+        bases: vec![b.clone()],
+        adds: vec![
+            ConflictSide::entry(EntryKind::File, put_blob(&store, b"a2")),
+            ConflictSide::entry(EntryKind::File, put_blob(&store, b"b2")),
+        ],
+    };
+    let c3 = MultiConflict {
+        origin: ConflictOrigin::Rebase,
+        bases: vec![b.clone()],
+        adds: vec![
+            ConflictSide::entry(EntryKind::File, put_blob(&store, b"a3")),
+            ConflictSide::entry(EntryKind::File, put_blob(&store, b"b3")),
+        ],
+    };
+
+    // Pre-populate an older entry, then record two newer entries in a single batch.
+    cache.record(&c1, Some(b"old.txt"), &res, 100).unwrap();
+    cache
+        .record_batch(
+            &[
+                BatchRecordEntry {
+                    conflict: &c2,
+                    path_hint: Some(b"new1.txt"),
+                    resolution: &res,
+                },
+                BatchRecordEntry {
+                    conflict: &c3,
+                    path_hint: Some(b"new2.txt"),
+                    resolution: &res,
+                },
+            ],
+            200,
+        )
+        .unwrap();
+
+    // Oldest entry (c1) was pruned after the single batch write; c2 and c3 remain.
+    assert!(cache.lookup(&store, &c1.bases, &c1.adds, 210).is_none());
+    assert!(cache.lookup(&store, &c2.bases, &c2.adds, 210).is_some());
+    assert!(cache.lookup(&store, &c3.bases, &c3.adds, 210).is_some());
+    assert_eq!(cache.list(210).len(), 2);
 }

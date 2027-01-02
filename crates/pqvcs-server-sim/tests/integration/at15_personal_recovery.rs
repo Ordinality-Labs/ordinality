@@ -63,16 +63,29 @@ pub(crate) struct Fixture {
     pub(crate) input: PersonalRecoveryInput,
 }
 
-pub(crate) fn fixture() -> Fixture {
-    let old_recovery = cached_key_pair(TEST_ONLY_STRICT_RECOVERY_OLD_KEY);
-    let new_recovery = cached_key_pair(TEST_ONLY_STRICT_RECOVERY_NEW_KEY);
-    let replacement_device = cached_key_pair(TEST_ONLY_STRICT_RECOVERY_REPLACEMENT_DEVICE_KEY);
-    let notice = cached_key_pair(TEST_ONLY_STRICT_RECOVERY_NOTICE_KEY);
-    let lost_device = cached_key_pair(TEST_ONLY_STRICT_RECOVERY_LOST_DEVICE_KEY);
-    let safe_device = cached_key_pair(TEST_ONLY_STRICT_RECOVERY_SAFE_DEVICE_KEY);
-    let lost_key = id(lost_device);
-    let safe_key = id(safe_device);
+fn strict_typed_pk(seed: u8) -> Vec<u8> {
+    const ALG: &[u8] = b"ML-DSA-87";
+    let public = [seed; 2592];
+    let mut out = Vec::with_capacity(4 + ALG.len() + 4 + public.len());
+    out.extend_from_slice(&(ALG.len() as u32).to_be_bytes());
+    out.extend_from_slice(ALG);
+    out.extend_from_slice(&(public.len() as u32).to_be_bytes());
+    out.extend_from_slice(&public);
+    out
+}
 
+fn strict_key_id(seed: u8) -> [u8; 48] {
+    derive_key(b"ML-DSA-87", &[seed; 2592]).expect("valid strict ML-DSA-87 public key")
+}
+
+fn build_input(
+    old_recovery: Vec<u8>,
+    new_recovery: Vec<u8>,
+    replacement_device: Vec<u8>,
+    notice: Vec<u8>,
+    lost_key: [u8; 48],
+    safe_key: [u8; 48],
+) -> PersonalRecoveryInput {
     let lineages = BTreeMap::from([
         (
             LOST,
@@ -101,10 +114,10 @@ pub(crate) fn fixture() -> Fixture {
         stop_edges: BTreeMap::from([(edge(LOST, SAFE), 2), (edge(SAFE, LOST), 1)]),
         used_lineages: BTreeSet::from([LOST, SAFE]),
         used_keys: BTreeSet::from([lost_key, safe_key]),
-        personal_credential: Some(typed(old_recovery)),
+        personal_credential: Some(old_recovery),
         notice_key: None,
     };
-    let input = PersonalRecoveryInput {
+    PersonalRecoveryInput {
         pins: PersonalRecoveryPins {
             domain: DOMAIN,
             journal: JOURNAL,
@@ -148,15 +161,43 @@ pub(crate) fn fixture() -> Fixture {
         ],
         replacement: Some(Replacement {
             fresh_lineage: CLEAN,
-            typed_pk: typed(replacement_device),
+            typed_pk: replacement_device,
             principal: 1,
             purpose_mask: 1,
             not_before_ms: 10,
             not_after_ms: 100,
         }),
-        next_recovery_typed_pk: typed(new_recovery),
-        next_notice_typed_pk: Some(typed(notice)),
-    };
+        next_recovery_typed_pk: new_recovery,
+        next_notice_typed_pk: Some(notice),
+    }
+}
+
+pub(crate) fn public_key_only_input() -> PersonalRecoveryInput {
+    build_input(
+        strict_typed_pk(0x41),
+        strict_typed_pk(0x42),
+        strict_typed_pk(0x43),
+        strict_typed_pk(0x44),
+        strict_key_id(0x45),
+        strict_key_id(0x46),
+    )
+}
+
+pub(crate) fn fixture() -> Fixture {
+    let old_recovery = cached_key_pair(TEST_ONLY_STRICT_RECOVERY_OLD_KEY);
+    let new_recovery = cached_key_pair(TEST_ONLY_STRICT_RECOVERY_NEW_KEY);
+    let replacement_device = cached_key_pair(TEST_ONLY_STRICT_RECOVERY_REPLACEMENT_DEVICE_KEY);
+    let notice = cached_key_pair(TEST_ONLY_STRICT_RECOVERY_NOTICE_KEY);
+    let lost_device = cached_key_pair(TEST_ONLY_STRICT_RECOVERY_LOST_DEVICE_KEY);
+    let safe_device = cached_key_pair(TEST_ONLY_STRICT_RECOVERY_SAFE_DEVICE_KEY);
+    let input = build_input(
+        typed(old_recovery),
+        typed(new_recovery),
+        typed(replacement_device),
+        typed(notice),
+        id(lost_device),
+        id(safe_device),
+    );
     Fixture {
         old_recovery,
         new_recovery,

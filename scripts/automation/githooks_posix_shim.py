@@ -52,6 +52,16 @@ def _validate_single_line(text: str, label: str) -> str:
     return text
 
 
+def _validate_no_whitespace(text: str, label: str) -> str:
+    if not text or any(ch.isspace() for ch in text):
+        raise ValueError(f"{label} must be non-empty without whitespace: {text!r}")
+    return text
+
+
+def _sh_single_quote(text: str) -> str:
+    return "'" + text.replace("'", "'\"'\"'") + "'"
+
+
 def posix_exit_stub(
     *,
     exit_code: int = 0,
@@ -141,6 +151,98 @@ def posix_arg_log_stub(
         stderr=stderr,
         log_env=log_env,
     )
+
+
+def posix_key_log_stub(
+    log_env: str,
+    base_key: str,
+    *,
+    with_args: bool = False,
+    json_key: str | None = None,
+    fail_env: str | None = None,
+    stdout_if_arg: tuple[str, str] | None = None,
+) -> str:
+    """Return a marked key-logging stub with optional fail-env and conditional stdout."""
+    _validate_ident(log_env, "log_env")
+    _validate_ident(base_key, "base_key")
+    header = [
+        POSIX_SHIM_STUB_MARKER,
+        f"# log-key: {log_env} {base_key}" + (" with-args" if with_args else ""),
+    ]
+    if json_key is not None:
+        header.append(f"# json-key: {_validate_ident(json_key, 'json_key')}")
+    if fail_env is not None:
+        header.append(f"# fail-env: {_validate_ident(fail_env, 'fail_env')}")
+    if stdout_if_arg is not None:
+        sia_flag, sia_text = stdout_if_arg
+        _validate_no_whitespace(sia_flag, "stdout_if_arg[0]")
+        _validate_single_line(sia_text, "stdout_if_arg[1]")
+        if not sia_text:
+            raise ValueError("stdout_if_arg[1] must be non-empty")
+        header.append(f"# stdout-if-arg: {sia_flag} {sia_text}")
+
+    body = ["import os, sys"]
+    if json_key is not None:
+        body.append("_args = ' '.join(sys.argv[1:])")
+        body.append(
+            f"_key = {json_key!r} if '--json' in sys.argv[1:] "
+            f"else ({base_key + ':'!r} + _args if _args else {base_key!r})"
+            if with_args
+            else f"_key = {json_key!r} if '--json' in sys.argv[1:] else {base_key!r}"
+        )
+    elif with_args:
+        body.append("_args = ' '.join(sys.argv[1:])")
+        body.append(f"_key = {base_key + ':'!r} + _args if _args else {base_key!r}")
+    else:
+        body.append(f"_key = {base_key!r}")
+    body.extend([
+        f"_log_path = os.environ.get({log_env!r}, '')",
+        "if _log_path:",
+        "    with open(_log_path, 'a', encoding='utf-8') as _f:",
+        "        _f.write(_key + '\\n')",
+    ])
+    if fail_env is not None:
+        body.extend([
+            f"_fail_target = os.environ.get({fail_env!r}, '')",
+            f"if _fail_target and _fail_target in (_key, {base_key!r}):",
+            "    sys.stderr.write(f'simulated failure: {_key}\\n')",
+            "    raise SystemExit(1)",
+        ])
+    if stdout_if_arg is not None:
+        sia_flag, sia_text = stdout_if_arg
+        body.extend([f"if {sia_flag!r} in sys.argv[1:]:", f"    print({sia_text!r})"])
+    return "\n".join([*header, *body]) + "\n"
+
+
+def posix_unittest_key_log_stub(
+    log_env: str,
+    base_key: str,
+    *,
+    fail_env: str | None = None,
+    class_name: str = "SiteStubTest",
+) -> str:
+    """Return a marked unittest stub short-circuited in POSIX sh and runnable by unittest on Windows."""
+    _validate_ident(log_env, "log_env")
+    _validate_ident(base_key, "base_key")
+    _validate_ident(class_name, "class_name")
+    header = [POSIX_SHIM_STUB_MARKER, f"# log-key: {log_env} {base_key}"]
+    if fail_env is not None:
+        header.append(f"# fail-env: {_validate_ident(fail_env, 'fail_env')}")
+    body = [
+        "import os, unittest",
+        f"class {class_name}(unittest.TestCase):",
+        "    def test_ok(self):",
+        f"        _log_path = os.environ.get({log_env!r}, '')",
+        "        if _log_path:",
+        "            with open(_log_path, 'a', encoding='utf-8') as _f:",
+        f"                _f.write({(base_key + chr(10))!r})",
+    ]
+    if fail_env is not None:
+        body.extend([
+            f"        if os.environ.get({fail_env!r}, '') == {base_key!r}:",
+            f"            self.fail({f'simulated {base_key} failure'!r})",
+        ])
+    return "\n".join([*header, *body]) + "\n"
 
 
 def warm_python_dispatch_sh_snippet(py_exec: str) -> str:
@@ -241,10 +343,44 @@ def python3_noop_shim_script() -> str:
     """Return a POSIX sh wrapper that short-circuits marked test stubs and routes eligible scripts to the warm dispatcher."""
     py_exec = str(sys.executable).replace("\\", "/")
     bash_bin = shutil.which("bash")
-    shebang = f"#!{bash_bin.replace(chr(92), '/')}\n" if bash_bin else "#!/bin/sh\n"
+    bash_exec = bash_bin.replace("\\", "/") if bash_bin else ""
+    basenames_pat = "|".join(CANONICAL_SCRIPT_BASENAMES)
+    warm_dispatch_block = ""
+    if bash_exec:
+        warm_bash_body = (
+            warm_python_dispatch_sh_snippet(py_exec)
+            + '_maybe_warm_dispatch "$@"\n'
+            + f'exec "{py_exec}" "$@"\n'
+        )
+        warm_dispatch_block = (
+            "_is_warm_dispatch_eligible() {\n"
+            '  [ -n "${ORD_WARM_PYTHON_ADDR:-}" ] && [ -n "${ORD_WARM_PYTHON_TOKEN:-}" ] && [ -n "${ORD_WARM_PYTHON_TMPDIR:-}" ] || return 1\n'
+            '  if [ "${1:-}" = "-m" ]; then\n'
+            '    case "${2:-}" in\n'
+            "      py_compile|zipfile) return 0 ;;\n"
+            "    esac\n"
+            "    return 1\n"
+            "  fi\n"
+            '  case "${1:-}" in\n'
+            '    ""|-*) return 1 ;;\n'
+            "    *)\n"
+            '      _w_base="${1##*/}"\n'
+            '      case "$_w_base" in\n'
+            f"        {basenames_pat})\n"
+            '          [ -f "$1" ] && return 0\n'
+            "          ;;\n"
+            "      esac\n"
+            "      ;;\n"
+            "  esac\n"
+            "  return 1\n"
+            "}\n"
+            'if _is_warm_dispatch_eligible "$@"; then\n'
+            f'  exec "{bash_exec}" -c {_sh_single_quote(warm_bash_body)} _ "$@"\n'
+            "fi\n"
+        )
     return (
-        shebang
-        + "_is_noop_stub_file() {\n"
+        "#!/bin/sh\n"
+        "_is_noop_stub_file() {\n"
         '  [ -f "$1" ] || return 1\n'
         '  _line=""\n'
         "  {\n"
@@ -336,11 +472,12 @@ def python3_noop_shim_script() -> str:
         "  done\n"
         "  printf '%s]\\n' \"$_out\"\n"
         "}\n"
-        "_maybe_run_posix_shim_stub() {\n"
+        "_parse_posix_shim_stub() {\n"
         '  _script="$1"\n'
         '  [ -f "$_script" ] || return 1\n'
-        "  shift\n"
-        '  _log_env="" _exit_code="0" _exit_env="" _stdout="" _stderr="" _sleep="" _lv_log="" _lv_prefix="" _lv_var="" _ok=0\n'
+        '  _log_env="" _exit_code="0" _exit_env="" _stdout="" _stderr="" _sleep="" _lv_log="" _lv_prefix="" _lv_var=""\n'
+        '  _lk_log="" _lk_base="" _lk_with_args=0 _json_key="" _fail_env="" _sia_flag="" _sia_text=""\n'
+        '  _lev_log="" _lev_var="" _req_env="" _ok=0\n'
         '  while IFS= read -r _line || [ -n "$_line" ]; do\n'
         '    if [ "$_ok" -eq 0 ]; then\n'
         f'      [ "$_line" = "{POSIX_SHIM_STUB_MARKER}" ] || return 1\n'
@@ -367,6 +504,46 @@ def python3_noop_shim_script() -> str:
         '        case "$_lv_var" in *" "*) return 1 ;; esac\n'
         '        _is_valid_ident "$_lv_log" && _is_valid_ident "$_lv_prefix" && _is_valid_ident "$_lv_var" || return 1\n'
         "        ;;\n"
+        '      "# log-key: "*)\n'
+        '        _lk_rest="${_line#\\# log-key: }"\n'
+        '        _lk_log="${_lk_rest%% *}"\n'
+        '        _lk_tail="${_lk_rest#*"$_lk_log"}"\n'
+        '        case "$_lk_tail" in " "*) _lk_tail="${_lk_tail# }" ;; *) return 1 ;; esac\n'
+        '        _lk_base="${_lk_tail%% *}"\n'
+        '        _lk_extra="${_lk_tail#*"$_lk_base"}"\n'
+        '        if [ -n "$_lk_extra" ]; then\n'
+        '          [ "$_lk_extra" = " with-args" ] || return 1\n'
+        "          _lk_with_args=1\n"
+        "        fi\n"
+        '        _is_valid_ident "$_lk_log" && _is_valid_ident "$_lk_base" || return 1\n'
+        "        ;;\n"
+        '      "# json-key: "*)\n'
+        '        _json_key="${_line#\\# json-key: }"\n'
+        '        _is_valid_ident "$_json_key" || return 1\n'
+        "        ;;\n"
+        '      "# fail-env: "*)\n'
+        '        _fail_env="${_line#\\# fail-env: }"\n'
+        '        _is_valid_ident "$_fail_env" || return 1\n'
+        "        ;;\n"
+        '      "# stdout-if-arg: "*)\n'
+        '        _sia_rest="${_line#\\# stdout-if-arg: }"\n'
+        '        _sia_flag="${_sia_rest%% *}"\n'
+        '        _sia_text="${_sia_rest#*"$_sia_flag"}"\n'
+        '        case "$_sia_text" in " "*) _sia_text="${_sia_text# }" ;; *) return 1 ;; esac\n'
+        '        [ -n "$_sia_flag" ] && [ -n "$_sia_text" ] || return 1\n'
+        "        ;;\n"
+        '      "# log-env-val: "*)\n'
+        '        _lev_rest="${_line#\\# log-env-val: }"\n'
+        '        _lev_log="${_lev_rest%% *}"\n'
+        '        _lev_var="${_lev_rest#*"$_lev_log"}"\n'
+        '        case "$_lev_var" in " "*) _lev_var="${_lev_var# }" ;; *) return 1 ;; esac\n'
+        '        case "$_lev_var" in *" "*) return 1 ;; esac\n'
+        '        _is_valid_ident "$_lev_log" && _is_valid_ident "$_lev_var" || return 1\n'
+        "        ;;\n"
+        '      "# require-env: "*)\n'
+        '        _req_env="${_line#\\# require-env: }"\n'
+        '        _is_valid_ident "$_req_env" || return 1\n'
+        "        ;;\n"
         '      "# exit-code: "*)\n'
         '        _exit_code="${_line#\\# exit-code: }"\n'
         '        _is_uint "$_exit_code" || return 1\n'
@@ -390,12 +567,23 @@ def python3_noop_shim_script() -> str:
         "    esac\n"
         '  done < "$_script" 2>/dev/null || return 1\n'
         '  [ "$_ok" -eq 1 ] || return 1\n'
-        '  _rc="$_exit_code"\n'
+        '  if [ -n "$_json_key" ] || [ -n "$_fail_env" ]; then\n'
+        '    [ -n "$_lk_base" ] || return 1\n'
+        "  fi\n"
         '  if [ -n "$_exit_env" ]; then\n'
         '    eval "_env_rc=\\"\\${${_exit_env}:-}\\""\n'
         '    if [ -n "$_env_rc" ]; then\n'
         '      _is_uint "$_env_rc" || return 1\n'
-        '      _rc="$_env_rc"\n'
+        "    fi\n"
+        "  fi\n"
+        "  return 0\n"
+        "}\n"
+        "_exec_posix_shim_stub() {\n"
+        '  _stub_rc="$_exit_code"\n'
+        '  if [ -n "$_exit_env" ]; then\n'
+        '    eval "_env_rc=\\"\\${${_exit_env}:-}\\""\n'
+        '    if [ -n "$_env_rc" ]; then\n'
+        '      _stub_rc="$_env_rc"\n'
         "    fi\n"
         "  fi\n"
         '  if [ -n "$_sleep" ]; then\n'
@@ -414,19 +602,82 @@ def python3_noop_shim_script() -> str:
         "      printf '%s:%s\\n' \"$_lv_prefix\" \"$_lv_val\" >> \"$_lv_path\"\n"
         "    fi\n"
         "  fi\n"
-        '  if [ -n "$_stdout" ]; then\n'
-        "    printf '%s\\n' \"$_stdout\"\n"
+        '  if [ -n "$_lev_log" ]; then\n'
+        '    eval "_lev_path=\\"\\${${_lev_log}:-}\\""\n'
+        '    if [ -n "$_lev_path" ]; then\n'
+        '      eval "_lev_val=\\"\\${${_lev_var}:-}\\""\n'
+        "      printf '%s\\n' \"$_lev_val\" >> \"$_lev_path\"\n"
+        "    fi\n"
         "  fi\n"
-        '  if [ -n "$_stderr" ]; then\n'
-        "    printf '%s\\n' \"$_stderr\" >&2\n"
+        '  if [ -n "$_req_env" ]; then\n'
+        '    eval "_req_val=\\"\\${${_req_env}:-}\\""\n'
+        '    if [ -z "$_req_val" ]; then\n'
+        "      printf 'missing required env: %s\\n' \"$_req_env\" >&2\n"
+        "      _stub_rc=1\n"
+        "      return 0\n"
+        "    fi\n"
         "  fi\n"
-        '  exit "$_rc"\n'
+        '  if [ -n "$_lk_log" ]; then\n'
+        "    _has_json=0\n"
+        '    if [ -n "$_json_key" ]; then\n'
+        '      for _a in "$@"; do\n'
+        '        if [ "$_a" = "--json" ]; then\n'
+        "          _has_json=1\n"
+        "          break\n"
+        "        fi\n"
+        "      done\n"
+        "    fi\n"
+        '    if [ "$_has_json" -eq 1 ]; then\n'
+        '      _key="$_json_key"\n'
+        '    elif [ "$_lk_with_args" -eq 1 ] && [ "$#" -gt 0 ]; then\n'
+        '      _args=""\n'
+        "      _first=1\n"
+        '      for _a in "$@"; do\n'
+        '        if [ "$_first" -eq 1 ]; then\n'
+        '          _args="$_a"\n'
+        "          _first=0\n"
+        "        else\n"
+        '          _args="${_args} ${_a}"\n'
+        "        fi\n"
+        "      done\n"
+        '      _key="${_lk_base}:${_args}"\n'
+        "    else\n"
+        '      _key="$_lk_base"\n'
+        "    fi\n"
+        '    eval "_lk_path=\\"\\${${_lk_log}:-}\\""\n'
+        '    if [ -n "$_lk_path" ]; then\n'
+        "      printf '%s\\n' \"$_key\" >> \"$_lk_path\"\n"
+        "    fi\n"
+        '    if [ -n "$_fail_env" ]; then\n'
+        '      eval "_fail_val=\\"\\${${_fail_env}:-}\\""\n'
+        '      if [ -n "$_fail_val" ] && { [ "$_fail_val" = "$_key" ] || [ "$_fail_val" = "$_lk_base" ]; }; then\n'
+        "        printf 'simulated failure: %s\\n' \"$_key\" >&2\n"
+        "        _stub_rc=1\n"
+        "        return 0\n"
+        "      fi\n"
+        "    fi\n"
+        "  fi\n"
+        '  if [ -n "$_sia_flag" ]; then\n'
+        '    for _a in "$@"; do\n'
+        '      if [ "$_a" = "$_sia_flag" ]; then printf \'%s\\n\' "$_sia_text"; break; fi\n'
+        "    done\n"
+        "  fi\n"
+        '  [ -n "$_stdout" ] && printf \'%s\\n\' "$_stdout"\n'
+        '  [ -n "$_stderr" ] && printf \'%s\\n\' "$_stderr" >&2\n'
+        "  return 0\n"
+        "}\n"
+        "_maybe_run_posix_shim_stub() {\n"
+        '  _parse_posix_shim_stub "$1" || return 1\n'
+        "  shift\n"
+        '  _exec_posix_shim_stub "$@"\n'
+        '  exit "$_stub_rc"\n'
         "}\n"
         "_maybe_noop_discover() {\n"
         "  shift 3\n"
         '  _dir=""\n'
         '  _pattern="test*.py"\n'
         "  _discover_rc=0\n"
+        "  _discover_noop_fail=0\n"
         '  while [ "$#" -gt 0 ]; do\n'
         '    case "$1" in\n'
         "      -s)\n"
@@ -463,7 +714,9 @@ def python3_noop_shim_script() -> str:
         '        if _is_noop_unittest_stub_file "$_entry"; then\n'
         "          :\n"
         '        elif _is_noop_unittest_fail_stub_file "$_entry"; then\n'
-        "          _discover_rc=1\n"
+        "          :\n"
+        '        elif _parse_posix_shim_stub "$_entry"; then\n'
+        "          :\n"
         "        else\n"
         "          return 1\n"
         "        fi\n"
@@ -471,14 +724,48 @@ def python3_noop_shim_script() -> str:
         "    esac\n"
         "  done\n"
         '  [ "$_matched" -eq 1 ] || return 1\n'
+        '  for _entry in "$_dir"/*; do\n'
+        '    [ -e "$_entry" ] || continue\n'
+        '    _base="${_entry##*/}"\n'
+        '    case "$_base" in\n'
+        "      $_pattern)\n"
+        '        if _is_noop_unittest_stub_file "$_entry"; then\n'
+        "          :\n"
+        '        elif _is_noop_unittest_fail_stub_file "$_entry"; then\n'
+        "          _discover_rc=1\n"
+        "          _discover_noop_fail=1\n"
+        '        elif _parse_posix_shim_stub "$_entry"; then\n'
+        "          _exec_posix_shim_stub\n"
+        '          if [ "$_stub_rc" -ne 0 ]; then\n'
+        '            _discover_rc="$_stub_rc"\n'
+        "          fi\n"
+        "        fi\n"
+        "        ;;\n"
+        "    esac\n"
+        "  done\n"
         "  return 0\n"
         "}\n"
-        'if [ "${1:-}" = "-m" ] && [ "${2:-}" = "unittest" ] && [ "${3:-}" = "discover" ]; then\n'
-        '  if _maybe_noop_discover "$@"; then\n'
-        '    if [ "$_discover_rc" -ne 0 ]; then\n'
-        "      printf 'FAIL: test_fail (NoopStubFailTest)\\n' >&2\n"
+        'if [ "${1:-}" = "-m" ] && [ "${2:-}" = "unittest" ]; then\n'
+        '  if [ "${3:-}" = "discover" ]; then\n'
+        '    if _maybe_noop_discover "$@"; then\n'
+        '      if [ "$_discover_noop_fail" -eq 1 ]; then\n'
+        "        printf 'FAIL: test_fail (NoopStubFailTest)\\n' >&2\n"
+        "      fi\n"
+        '      exit "$_discover_rc"\n'
         "    fi\n"
-        '    exit "$_discover_rc"\n'
+        '  elif [ "$#" -eq 3 ]; then\n'
+        '    case "$3" in\n'
+        '      ""|-*) ;;\n'
+        "      *.py)\n"
+        '        if _is_noop_unittest_stub_file "$3"; then\n'
+        "          exit 0\n"
+        '        elif _is_noop_unittest_fail_stub_file "$3"; then\n'
+        "          printf 'FAIL: test_fail (NoopStubFailTest)\\n' >&2\n"
+        "          exit 1\n"
+        "        fi\n"
+        '        _maybe_run_posix_shim_stub "$3"\n'
+        "        ;;\n"
+        "    esac\n"
         "  fi\n"
         "else\n"
         '  case "${1:-}" in\n'
@@ -491,7 +778,6 @@ def python3_noop_shim_script() -> str:
         "      ;;\n"
         "  esac\n"
         "fi\n"
-        + warm_python_dispatch_sh_snippet(py_exec)
-        + '_maybe_warm_dispatch "$@"\n'
+        + warm_dispatch_block
         + f'exec "{py_exec}" "$@"\n'
     )

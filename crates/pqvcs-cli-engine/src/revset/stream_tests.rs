@@ -402,3 +402,148 @@ fn warm_cache_avoids_historical_reads_for_bounded_mutable_and_eager_range() {
         counting.get_count()
     );
 }
+
+#[test]
+fn lazy_revset_stream_skips_stats_load_without_conflicts_and_uses_warm_cache_for_conflicts() {
+    use pqvcs_kernel::history::{EntryKind, TreeEntry};
+
+    let mut f = fixture();
+    init(&mut f);
+
+    let file_target = ObjectId::of_encoded(f.repo.config().hash, b"clean-file");
+    let clean_sub = f
+        .repo
+        .store()
+        .put(
+            &Tree::new(vec![TreeEntry {
+                name: b"a.txt".to_vec(),
+                kind: EntryKind::File,
+                target: file_target,
+            }])
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let clean_root = f
+        .repo
+        .store()
+        .put(
+            &Tree::new(vec![TreeEntry {
+                name: b"dir".to_vec(),
+                kind: EntryKind::Directory,
+                target: clean_sub.clone(),
+            }])
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let conflict_root = f
+        .repo
+        .store()
+        .put(
+            &Tree::new(vec![TreeEntry {
+                name: b"boom.txt".to_vec(),
+                kind: EntryKind::Conflict,
+                target: ObjectId::of_encoded(f.repo.config().hash, b"conflict-obj"),
+            }])
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+
+    let r_clean = put_rev(&f.repo, &clean_root, vec![], b"clean rev", 1_000);
+    let r_conflict = put_rev(
+        &f.repo,
+        &conflict_root,
+        vec![r_clean.clone()],
+        b"conflicted rev",
+        2_000,
+    );
+    let v = View::new(r_conflict.clone(), vec![]).unwrap();
+    record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::SNAPSHOT,
+        &v,
+        &[r_clean.clone(), r_conflict.clone()],
+        None,
+    )
+    .unwrap();
+
+    // Warm `.ord/tree-stats.cache` with the clean tree summary.
+    let mut warmer = crate::wc::tree::TreeCache::new(f.repo.store());
+    assert!(!warmer.has_conflict(&clean_root).unwrap());
+    warmer.persist_local_stats(&f.repo);
+
+    let aliases = BTreeMap::new();
+    let mut ctx = NoAuthorContext;
+
+    // 1. Non-conflict revsets must skip loading `.ord/tree-stats.cache`.
+    for expr in ["all()", "description(\"clean\")"] {
+        let mut changes = HashMap::new();
+        let plan = plan_log_stream(
+            &f.repo,
+            f.repo.store(),
+            &f.idx,
+            Some(&v),
+            false,
+            Some(expr),
+            &aliases,
+            &mut ctx,
+            &mut changes,
+        )
+        .unwrap();
+        let LogStreamPlan::Lazy(mut stream) = plan else {
+            panic!("expected LogStreamPlan::Lazy for `{expr}`");
+        };
+        assert!(
+            !stream.has_cached_clean_tree(&clean_root),
+            "non-conflict revset `{expr}` should not load .ord/tree-stats.cache"
+        );
+        while stream.next_step(&mut ctx, &mut changes).unwrap().is_some() {}
+        assert!(
+            !stream.has_cached_clean_tree(&clean_root),
+            "non-conflict revset `{expr}` should keep tree_cache unseeded after draining"
+        );
+    }
+
+    // 2. Conflict revsets seed from `.ord/tree-stats.cache` and avoid loading warm clean trees.
+    let counting = CountingStore::new(f.repo.store());
+    counting.reset();
+    let mut changes = HashMap::new();
+    let plan = plan_log_stream(
+        &f.repo,
+        &counting,
+        &f.idx,
+        Some(&v),
+        false,
+        Some("conflicts()"),
+        &aliases,
+        &mut ctx,
+        &mut changes,
+    )
+    .unwrap();
+    let LogStreamPlan::Lazy(mut stream) = plan else {
+        panic!("expected LogStreamPlan::Lazy for `conflicts()`");
+    };
+    assert!(
+        stream.has_cached_clean_tree(&clean_root),
+        "conflicts() stream should seed tree_cache from .ord/tree-stats.cache"
+    );
+    let mut matched = Vec::new();
+    while let Some(step) = stream.next_step(&mut ctx, &mut changes).unwrap() {
+        if let StreamStep::Matched(id) = step {
+            matched.push(id);
+        }
+    }
+    assert_eq!(matched, vec![r_conflict]);
+    let loaded = counting.get_ids();
+    assert!(
+        !loaded.contains(&clean_root) && !loaded.contains(&clean_sub),
+        "conflicts() stream should not load warm clean tree objects from store"
+    );
+}

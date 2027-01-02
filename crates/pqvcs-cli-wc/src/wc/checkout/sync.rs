@@ -11,9 +11,7 @@
 //! staged wave and falls back cleanly to per-file `File::sync_all()` and
 //! per-directory `flush_dir_raw()` via [`SyncPool`].
 
-#[cfg(target_os = "linux")]
-use std::collections::HashSet;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 #[cfg(any(unix, test))]
 use std::fs;
 use std::fs::File;
@@ -22,8 +20,6 @@ use std::io;
 #[cfg(target_os = "linux")]
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use crate::wc::state::Entry;
 #[cfg(target_os = "linux")]
@@ -31,16 +27,17 @@ use crate::wc::state::PathState;
 use pqvcs_cli_core::error::CliError;
 #[cfg(target_os = "linux")]
 use pqvcs_kernel::atomic_rename::is_syncfs_unsupported;
-#[cfg(target_os = "linux")]
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::EntryKind;
 
 #[cfg(any(unix, test))]
 use super::is_real_dir;
-#[cfg(windows)]
-use super::WindowsRecordMetadata;
 #[cfg(target_os = "linux")]
 use super::{ancestors, split_last, NameFolding, Staged};
 use super::{depth, Action, BatchGuard, Ctx, PreparedWrite};
+
+mod pool;
+pub(super) use self::pool::SyncPool;
 
 /// Maximum number of same-depth write entries staged before running parallel
 /// `File::sync_all()` calls on the fallback / non-Linux path, capping open file
@@ -128,433 +125,6 @@ pub(super) enum PendingSync {
         dev: u64,
         bytes: usize,
     },
-}
-
-enum SyncTask {
-    File {
-        idx: usize,
-        abs: PathBuf,
-        file: File,
-    },
-    #[cfg(target_os = "linux")]
-    TempPath {
-        idx: usize,
-        abs: PathBuf,
-        temp: PathBuf,
-    },
-    #[cfg(unix)]
-    Dir { idx: usize, dir: PathBuf },
-}
-
-impl SyncTask {
-    fn idx(&self) -> usize {
-        match self {
-            Self::File { idx, .. } => *idx,
-            #[cfg(target_os = "linux")]
-            Self::TempPath { idx, .. } => *idx,
-            #[cfg(unix)]
-            Self::Dir { idx, .. } => *idx,
-        }
-    }
-}
-
-#[cfg(windows)]
-type SyncTaskOutput = (usize, Option<WindowsRecordMetadata>);
-#[cfg(not(windows))]
-type SyncTaskOutput = ();
-
-#[cfg(windows)]
-pub(super) type SyncBatchOutput = HashMap<usize, WindowsRecordMetadata>;
-#[cfg(not(windows))]
-pub(super) type SyncBatchOutput = ();
-
-fn run_sync_task(task: SyncTask) -> Result<SyncTaskOutput, (usize, CliError)> {
-    match task {
-        SyncTask::File { idx, abs, file } => {
-            let res = file.sync_all();
-            #[cfg(windows)]
-            let metadata = if res.is_ok() {
-                pqvcs_cli_core::windows_file_info::query_record_metadata(&file).ok()
-            } else {
-                None
-            };
-            drop(file);
-            #[cfg(windows)]
-            {
-                res.map(|()| (idx, metadata))
-                    .map_err(|err| (idx, CliError::io(abs, err)))
-            }
-            #[cfg(not(windows))]
-            {
-                res.map_err(|err| (idx, CliError::io(abs, err)))
-            }
-        }
-        #[cfg(target_os = "linux")]
-        SyncTask::TempPath { idx, abs, temp } => File::open(&temp)
-            .and_then(|file| {
-                let res = file.sync_all();
-                drop(file);
-                res
-            })
-            .map_err(|err| (idx, CliError::io(abs, err))),
-        #[cfg(unix)]
-        SyncTask::Dir { idx, dir } => {
-            pqvcs_cli_core::repo::flush_dir_raw(&dir).map_err(|err| (idx, err))
-        }
-    }
-}
-
-struct BatchState {
-    remaining: usize,
-    first_err: Option<(usize, CliError)>,
-    #[cfg(windows)]
-    metadata: HashMap<usize, WindowsRecordMetadata>,
-}
-
-struct SyncBatch {
-    first_err_idx: AtomicUsize,
-    state: Mutex<BatchState>,
-    done_cv: Condvar,
-}
-
-impl SyncBatch {
-    fn new(total: usize) -> Self {
-        Self {
-            first_err_idx: AtomicUsize::new(usize::MAX),
-            state: Mutex::new(BatchState {
-                remaining: total,
-                first_err: None,
-                #[cfg(windows)]
-                metadata: HashMap::with_capacity(total),
-            }),
-            done_cv: Condvar::new(),
-        }
-    }
-
-    fn finish_one(&self, result: Result<SyncTaskOutput, (usize, CliError)>) {
-        if let Err((idx, _)) = &result {
-            self.first_err_idx.fetch_min(*idx, Ordering::AcqRel);
-        }
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        match result {
-            #[cfg(windows)]
-            Ok((idx, meta)) => {
-                if state.first_err.is_none()
-                    && let Some(meta) = meta
-                {
-                    state.metadata.insert(idx, meta);
-                }
-            }
-            #[cfg(not(windows))]
-            Ok(()) => {}
-            Err((idx, err)) => {
-                if state.first_err.as_ref().is_none_or(|(prev, _)| idx < *prev) {
-                    state.first_err = Some((idx, err));
-                }
-            }
-        }
-        state.remaining = state.remaining.saturating_sub(1);
-        if state.remaining == 0 {
-            self.done_cv.notify_one();
-        }
-    }
-
-    fn wait(&self) -> Result<SyncBatchOutput, CliError> {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        while state.remaining > 0 {
-            state = self.done_cv.wait(state).unwrap_or_else(|e| e.into_inner());
-        }
-        match state.first_err.take() {
-            Some((_, err)) => Err(err),
-            None => {
-                #[cfg(windows)]
-                {
-                    Ok(std::mem::take(&mut state.metadata))
-                }
-                #[cfg(not(windows))]
-                {
-                    Ok(())
-                }
-            }
-        }
-    }
-}
-
-struct QueuedTask {
-    batch: Arc<SyncBatch>,
-    task: SyncTask,
-}
-
-struct QueueState {
-    queue: VecDeque<QueuedTask>,
-    shutdown: bool,
-}
-
-struct PoolCore {
-    queue_lock: Mutex<QueueState>,
-    work_cv: Condvar,
-}
-
-impl PoolCore {
-    fn worker_loop(self: Arc<Self>) {
-        loop {
-            let queued = {
-                let mut state = self.queue_lock.lock().unwrap_or_else(|e| e.into_inner());
-                loop {
-                    if state.shutdown {
-                        return;
-                    }
-                    if let Some(queued) = state.queue.pop_front() {
-                        break queued;
-                    }
-                    state = self.work_cv.wait(state).unwrap_or_else(|e| e.into_inner());
-                }
-            };
-
-            let idx = queued.task.idx();
-            if idx > queued.batch.first_err_idx.load(Ordering::Acquire) {
-                drop(queued.task);
-                #[cfg(windows)]
-                queued.batch.finish_one(Ok((idx, None)));
-                #[cfg(not(windows))]
-                queued.batch.finish_one(Ok(()));
-                continue;
-            }
-
-            let res = run_sync_task(queued.task);
-            queued.batch.finish_one(res);
-        }
-    }
-}
-
-struct SharedSyncPool {
-    core: Arc<PoolCore>,
-    worker_count: AtomicUsize,
-    workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
-}
-
-impl SharedSyncPool {
-    fn new() -> Self {
-        Self {
-            core: Arc::new(PoolCore {
-                queue_lock: Mutex::new(QueueState {
-                    queue: VecDeque::new(),
-                    shutdown: false,
-                }),
-                work_cv: Condvar::new(),
-            }),
-            worker_count: AtomicUsize::new(0),
-            workers: Mutex::new(Vec::new()),
-        }
-    }
-
-    #[cfg(test)]
-    fn worker_count(&self) -> usize {
-        self.worker_count.load(Ordering::Acquire)
-    }
-
-    fn ensure_workers(&self, needed: usize) -> usize {
-        let target = needed.min(SYNC_WORKERS);
-        let current = self.worker_count.load(Ordering::Acquire);
-        if current >= target {
-            return current;
-        }
-        let mut workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
-        while workers.len() < target {
-            let core = Arc::clone(&self.core);
-            match std::thread::Builder::new()
-                .name(format!("ord-sync-{}", workers.len()))
-                .spawn(move || core.worker_loop())
-            {
-                Ok(handle) => {
-                    workers.push(handle);
-                    self.worker_count.store(workers.len(), Ordering::Release);
-                }
-                Err(_) => break,
-            }
-        }
-        workers.len()
-    }
-}
-
-impl Drop for SharedSyncPool {
-    fn drop(&mut self) {
-        let handles: Vec<_> = {
-            let mut workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
-            workers.drain(..).collect()
-        };
-        if handles.is_empty() {
-            return;
-        }
-        {
-            let mut state = self
-                .core
-                .queue_lock
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            state.shutdown = true;
-            state.queue.clear();
-        }
-        self.core.work_cv.notify_all();
-        for handle in handles {
-            let _ = handle.join();
-        }
-    }
-}
-
-static SHARED_SYNC_POOL: OnceLock<Arc<SharedSyncPool>> = OnceLock::new();
-
-fn global_sync_pool() -> Arc<SharedSyncPool> {
-    Arc::clone(SHARED_SYNC_POOL.get_or_init(|| Arc::new(SharedSyncPool::new())))
-}
-
-/// Handle to a bounded worker pool (up to [`SYNC_WORKERS`] threads) for
-/// fallback/non-Linux file and directory syncs.
-///
-/// Production checkouts share one lazily initialized process-wide pool via
-/// [`SyncPool::shared`]. Very small batches (`<=` [`SYNC_INLINE_THRESHOLD`])
-/// execute inline on the calling thread without touching the shared queue or
-/// spawning background workers. Larger batches spawn workers lazily up to
-/// [`SYNC_WORKERS`] and isolate per-batch completion and lowest-index error
-/// reporting across concurrent callers.
-pub(super) struct SyncPool {
-    inner: Arc<SharedSyncPool>,
-    #[cfg(test)]
-    dispatched_batches: AtomicUsize,
-}
-
-impl SyncPool {
-    pub(super) fn shared() -> Self {
-        Self {
-            inner: global_sync_pool(),
-            #[cfg(test)]
-            dispatched_batches: AtomicUsize::new(0),
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn new_isolated() -> Self {
-        Self {
-            inner: Arc::new(SharedSyncPool::new()),
-            dispatched_batches: AtomicUsize::new(0),
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn share_handle(&self) -> Self {
-        Self {
-            inner: Arc::clone(&self.inner),
-            dispatched_batches: AtomicUsize::new(0),
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn shares_pool_with(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.inner, &other.inner)
-    }
-
-    #[cfg(test)]
-    pub(super) fn worker_count(&self) -> usize {
-        self.inner.worker_count()
-    }
-
-    #[cfg(test)]
-    pub(super) fn dispatched_batches(&self) -> usize {
-        self.dispatched_batches.load(Ordering::Acquire)
-    }
-
-    fn run_inline(mut tasks: Vec<SyncTask>) -> Result<SyncBatchOutput, CliError> {
-        if tasks.len() > 1 {
-            tasks.sort_by_key(SyncTask::idx);
-        }
-        #[cfg(windows)]
-        let mut metadata = HashMap::with_capacity(tasks.len());
-        for task in tasks {
-            #[cfg(windows)]
-            if let (idx, Some(meta)) = run_sync_task(task).map_err(|(_, err)| err)? {
-                metadata.insert(idx, meta);
-            }
-            #[cfg(not(windows))]
-            run_sync_task(task).map_err(|(_, err)| err)?;
-        }
-        #[cfg(windows)]
-        {
-            Ok(metadata)
-        }
-        #[cfg(not(windows))]
-        {
-            Ok(())
-        }
-    }
-
-    fn run_tasks(&self, tasks: Vec<SyncTask>) -> Result<SyncBatchOutput, CliError> {
-        if tasks.is_empty() {
-            #[cfg(windows)]
-            return Ok(HashMap::new());
-            #[cfg(not(windows))]
-            return Ok(());
-        }
-        if tasks.len() <= SYNC_INLINE_THRESHOLD {
-            return Self::run_inline(tasks);
-        }
-        if self.inner.ensure_workers(tasks.len()) == 0 {
-            return Self::run_inline(tasks);
-        }
-
-        #[cfg(test)]
-        self.dispatched_batches.fetch_add(1, Ordering::AcqRel);
-
-        let batch = Arc::new(SyncBatch::new(tasks.len()));
-        {
-            let mut state = self
-                .inner
-                .core
-                .queue_lock
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            for task in tasks {
-                state.queue.push_back(QueuedTask {
-                    batch: Arc::clone(&batch),
-                    task,
-                });
-            }
-        }
-        self.inner.core.work_cv.notify_all();
-        batch.wait()
-    }
-
-    pub(super) fn sync_files(
-        &self,
-        pending: Vec<(usize, PathBuf, File)>,
-    ) -> Result<SyncBatchOutput, CliError> {
-        let tasks = pending
-            .into_iter()
-            .map(|(idx, abs, file)| SyncTask::File { idx, abs, file })
-            .collect();
-        self.run_tasks(tasks)
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(super) fn sync_temp_paths(
-        &self,
-        pending: Vec<(usize, PathBuf, PathBuf)>,
-    ) -> Result<(), CliError> {
-        let tasks = pending
-            .into_iter()
-            .map(|(idx, abs, temp)| SyncTask::TempPath { idx, abs, temp })
-            .collect();
-        self.run_tasks(tasks)
-    }
-
-    #[cfg(unix)]
-    pub(super) fn flush_dirs(&self, dirs: Vec<PathBuf>) -> Result<(), CliError> {
-        let tasks = dirs
-            .into_iter()
-            .enumerate()
-            .map(|(idx, dir)| SyncTask::Dir { idx, dir })
-            .collect();
-        self.run_tasks(tasks)
-    }
 }
 
 /// Tracks paths already included in the active Linux `syncfs` wave so any
@@ -739,6 +309,49 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
+    /// Prefetches up to [`WRITE_BATCH_SIZE`] unique uncached target objects for
+    /// eligible upcoming writes (`Action::Proceed`, kind `File`/`Executable`/
+    /// `Symlink`, absent from `TreeCache`) via [`ObjectStore::get_batch`]. On
+    /// any batch error or length mismatch, returns an empty map so staging
+    /// falls back cleanly to per-entry reads.
+    fn prefetch_write_batch<'w>(
+        &self,
+        writes: &'w [(Vec<u8>, Entry)],
+        actions: &HashMap<Vec<u8>, Action>,
+    ) -> HashMap<&'w ObjectId, Vec<u8>> {
+        let mut miss_ids: Vec<&'w ObjectId> = Vec::new();
+        let mut seen_ids: HashSet<&'w ObjectId> = HashSet::new();
+        for (path, entry) in writes {
+            if !matches!(actions.get(path), Some(Action::Proceed)) {
+                continue;
+            }
+            if !matches!(
+                entry.kind,
+                EntryKind::File | EntryKind::Executable | EntryKind::Symlink
+            ) {
+                continue;
+            }
+            if self.cache.get_blob(&entry.target).is_some() {
+                continue;
+            }
+            if seen_ids.insert(&entry.target) {
+                miss_ids.push(&entry.target);
+                if miss_ids.len() >= WRITE_BATCH_SIZE {
+                    break;
+                }
+            }
+        }
+        if miss_ids.is_empty() {
+            return HashMap::new();
+        }
+        match self.store().get_batch(&miss_ids) {
+            Ok(payloads) if payloads.len() == miss_ids.len() => {
+                miss_ids.into_iter().zip(payloads).collect()
+            }
+            _ => HashMap::new(),
+        }
+    }
+
     #[cfg(target_os = "linux")]
     fn write_entries_syncfs(
         &mut self,
@@ -760,6 +373,8 @@ impl<'a> Ctx<'a> {
             let mut wave_files: usize = 0;
             let mut syncfs_devs: HashSet<u64> = HashSet::new();
             let mut syncfs_dirs: Vec<PathBuf> = Vec::new();
+            let mut prefetched: HashMap<&ObjectId, Vec<u8>> = HashMap::new();
+            let mut prefetch_remaining: usize = 0;
 
             while let Some((item, rest)) = remaining.split_first() {
                 let (path, e) = item;
@@ -776,9 +391,21 @@ impl<'a> Ctx<'a> {
                 {
                     break;
                 }
+                if prefetch_remaining == 0 {
+                    drop(std::mem::take(&mut prefetched));
+                    let window_len = WRITE_BATCH_SIZE
+                        .min(remaining.len())
+                        .min(max_files.saturating_sub(wave_files).max(1));
+                    let window = remaining.get(..window_len).unwrap_or(remaining);
+                    prefetched = self.prefetch_write_batch(window, actions);
+                    prefetch_remaining = window.len();
+                }
+                prefetch_remaining = prefetch_remaining.saturating_sub(1);
                 remaining = rest;
                 let mut prepared = match action {
-                    Some(Action::Proceed) => self.stage_write_with_mode(path, e, true)?,
+                    Some(Action::Proceed) => {
+                        self.stage_write_with_mode(path, e, true, &prefetched)?
+                    }
                     Some(Action::Left) => PreparedWrite::Leave,
                     _ => PreparedWrite::Skip,
                 };
@@ -812,6 +439,7 @@ impl<'a> Ctx<'a> {
                     break;
                 }
             }
+            drop(prefetched);
 
             if !syncfs_dirs.is_empty() {
                 match self.syncfs_barrier(&syncfs_dirs)? {
@@ -866,10 +494,11 @@ impl<'a> Ctx<'a> {
     ) -> Result<(), CliError> {
         let mut guard = BatchGuard(VecDeque::with_capacity(batch.len()));
         let mut pending_syncs: Vec<(usize, PathBuf, File)> = Vec::new();
+        let prefetched = self.prefetch_write_batch(batch, actions);
 
         for (idx, (path, e)) in batch.iter().enumerate() {
             let mut prepared = match actions.get(path) {
-                Some(Action::Proceed) => self.stage_write(path, e)?,
+                Some(Action::Proceed) => self.stage_write_with_mode(path, e, false, &prefetched)?,
                 Some(Action::Left) => PreparedWrite::Leave,
                 _ => PreparedWrite::Skip,
             };
@@ -882,6 +511,7 @@ impl<'a> Ctx<'a> {
             }
             guard.0.push_back(prepared);
         }
+        drop(prefetched);
 
         #[cfg(windows)]
         let mut synced_metadata = self.sync_pool.sync_files(pending_syncs)?;

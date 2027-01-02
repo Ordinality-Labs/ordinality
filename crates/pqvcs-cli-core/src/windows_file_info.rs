@@ -151,6 +151,8 @@ mod path_probe_tracker {
 
     static ACTIVE_WATCHERS: AtomicUsize = AtomicUsize::new(0);
     static WATCHERS: Mutex<Vec<(PathBuf, Arc<AtomicUsize>)>> = Mutex::new(Vec::new());
+    static ACTIVE_REPARSE_WATCHERS: AtomicUsize = AtomicUsize::new(0);
+    static REPARSE_WATCHERS: Mutex<Vec<(PathBuf, Arc<AtomicUsize>)>> = Mutex::new(Vec::new());
 
     /// Scoped counter tracking `regular_file_info_for_path` calls under a root
     /// directory across all threads (including parallel scan workers).
@@ -208,11 +210,68 @@ mod path_probe_tracker {
             }
         }
     }
+
+    /// Scoped counter tracking `is_true_symlink_reparse_point` calls under a
+    /// root directory across all threads (including parallel scan workers).
+    #[derive(Debug)]
+    pub struct ReparseTagProbeWatcher {
+        count: Arc<AtomicUsize>,
+    }
+
+    impl ReparseTagProbeWatcher {
+        /// Starts counting `is_true_symlink_reparse_point` calls for paths
+        /// under `root`.
+        pub fn under(root: &Path) -> Self {
+            let count = Arc::new(AtomicUsize::new(0));
+            if let Ok(mut guard) = REPARSE_WATCHERS.lock() {
+                guard.push((root.to_path_buf(), Arc::clone(&count)));
+                ACTIVE_REPARSE_WATCHERS.fetch_add(1, Ordering::Relaxed);
+            }
+            Self { count }
+        }
+
+        /// Returns the number of matching `is_true_symlink_reparse_point` calls
+        /// observed so far.
+        pub fn count(&self) -> usize {
+            self.count.load(Ordering::Relaxed)
+        }
+
+        /// Resets the observed call count to zero.
+        pub fn reset(&self) {
+            self.count.store(0, Ordering::Relaxed);
+        }
+    }
+
+    impl Drop for ReparseTagProbeWatcher {
+        fn drop(&mut self) {
+            if let Ok(mut guard) = REPARSE_WATCHERS.lock() {
+                let before = guard.len();
+                guard.retain(|(_, c)| !Arc::ptr_eq(c, &self.count));
+                let removed = before.saturating_sub(guard.len());
+                if removed > 0 {
+                    ACTIVE_REPARSE_WATCHERS.fetch_sub(removed, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    pub(super) fn note_reparse_tag_query(path: &Path) {
+        if ACTIVE_REPARSE_WATCHERS.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        if let Ok(guard) = REPARSE_WATCHERS.lock() {
+            for (root, counter) in guard.iter() {
+                if path.starts_with(root) {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(any(test, debug_assertions))]
 #[doc(hidden)]
-pub use path_probe_tracker::RegularFileInfoPathWatcher;
+pub use path_probe_tracker::{RegularFileInfoPathWatcher, ReparseTagProbeWatcher};
 
 /// Queries [`WindowsFileInfo`] for `path` without following reparse points and
 /// without requesting read or write data access (`access_mode(0)`). Returns
@@ -429,6 +488,8 @@ pub fn open_regular_file_read_nofollow(path: &Path) -> io::Result<Option<(File, 
 /// such as NTFS directory junctions (`IO_REPARSE_TAG_MOUNT_POINT`) or
 /// non-reparse entries.
 pub(crate) fn is_true_symlink_reparse_point(path: &Path) -> io::Result<bool> {
+    #[cfg(any(test, debug_assertions))]
+    path_probe_tracker::note_reparse_tag_query(path);
     const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
     let file = OpenOptions::new()
         .access_mode(0)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import re
@@ -20,6 +21,7 @@ if not __package__:
 from scripts import ci_scope_graph as _ci_scope_graph
 from scripts.automation import githooks_test_support as support
 from scripts.automation.githooks_posix_shim import warm_python_dispatch_sh_snippet
+from scripts.automation.githooks_template_cache import get_or_init_worker_scope_cache
 from scripts.automation.githooks_warm_python import get_warm_python_dispatcher
 from scripts.automation.githooks_test_support import (
     GitHooksTestBase,
@@ -44,9 +46,24 @@ from scripts.ci_scope_helper import (
 )
 
 
+_WORKER_CARGO_META_CACHE: tuple[int, Path, tempfile.TemporaryDirectory[str]] | None = None
+
+
+def _cleanup_worker_cargo_meta() -> None:
+    global _WORKER_CARGO_META_CACHE
+    if _WORKER_CARGO_META_CACHE is not None and _WORKER_CARGO_META_CACHE[0] == os.getpid():
+        _, _, meta_tmp = _WORKER_CARGO_META_CACHE
+        _WORKER_CARGO_META_CACHE = None
+        meta_tmp.cleanup()
+
+
+atexit.register(_cleanup_worker_cargo_meta)
+
+
 class CheckShWorkerHooksTest(GitHooksTestBase):
     @classmethod
     def _init_cargo_metadata_cache(cls) -> None:
+        global _WORKER_CARGO_META_CACHE
         shared_metadata = os.environ.get("ORD_AUTOMATION_CARGO_METADATA_FILE")
         if shared_metadata:
             shared_path = Path(shared_metadata)
@@ -58,68 +75,43 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             if has_content:
                 cls._cached_cargo_metadata_path = shared_path
                 return
+        pid = os.getpid()
+        if _WORKER_CARGO_META_CACHE is not None and _WORKER_CARGO_META_CACHE[0] == pid and _WORKER_CARGO_META_CACHE[1].is_file():
+            cls._cached_cargo_metadata_path = _WORKER_CARGO_META_CACHE[1]
+            return
         real_cargo = shutil.which("cargo")
         if not real_cargo:
             return
         meta_tmp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(meta_tmp.cleanup)
         env = os.environ.copy()
         preinstalled_tc = resolve_preinstalled_rustup_toolchain()
         if preinstalled_tc and not env.get("RUSTUP_TOOLCHAIN"):
             env["RUSTUP_TOOLCHAIN"] = preinstalled_tc
         proc = subprocess.run(
             [real_cargo, "metadata", "--locked", "--format-version", "1", "--all-features", "--offline"],
-            cwd=ROOT,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
+            cwd=ROOT, env=env, capture_output=True, text=True, check=False,
         )
         if proc.returncode != 0:
             proc = subprocess.run(
                 [real_cargo, "metadata", "--locked", "--format-version", "1", "--all-features"],
-                cwd=ROOT,
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
+                cwd=ROOT, env=env, capture_output=True, text=True, check=False,
             )
         if proc.returncode == 0 and proc.stdout:
             cached_path = Path(meta_tmp.name) / "cargo-metadata.json"
             cached_path.write_text(proc.stdout, encoding="utf-8")
+            _WORKER_CARGO_META_CACHE = (pid, cached_path, meta_tmp)
             cls._cached_cargo_metadata_path = cached_path
+        else:
+            meta_tmp.cleanup()
 
     @classmethod
     def _init_scope_graph_cache_and_helper(cls) -> None:
-        try:
-            graph = _ci_scope_graph.load_workspace_graph(ROOT)
-        except Exception:  # noqa: BLE001
-            return
-
-        existing_cache = os.environ.get(CI_SCOPE_GRAPH_CACHE_ENV, "").strip()
-        if existing_cache and Path(existing_cache).is_file():
-            cls._cached_scope_graph_path = Path(existing_cache)
-        else:
-            try:
-                graph_tmp = tempfile.TemporaryDirectory()
-                cls.addClassCleanup(graph_tmp.cleanup)
-                payload = serialize_workspace_graph(ROOT, graph)
-                cache_path = Path(graph_tmp.name) / "workspace-scope-graph.json"
-                cache_path.write_text(
-                    json.dumps(payload, separators=(",", ":")),
-                    encoding="utf-8",
-                )
-                cls._cached_scope_graph_path = cache_path
-            except Exception:  # noqa: BLE001
-                cls._cached_scope_graph_path = None
-
-        try:
-            helper = _WorkerPlanTcpHelper(graph)
-        except OSError:
-            return
-        cls.addClassCleanup(helper.close)
-        cls._scope_helper_addr = helper.addr
-        cls._scope_helper_token = helper.token
+        cache_path, addr, token = get_or_init_worker_scope_cache(
+            ROOT, _ci_scope_graph, serialize_workspace_graph, _WorkerPlanTcpHelper, CI_SCOPE_GRAPH_CACHE_ENV
+        )
+        cls._cached_scope_graph_path = cache_path
+        cls._scope_helper_addr = addr
+        cls._scope_helper_token = token
 
     @classmethod
     def setUpClass(cls):
@@ -270,6 +262,12 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
         ("scripts/check-cli-mldsa-cfg.py",),
         ("scripts/check-visibility-ratchet.py",),
     }
+    WORKER_SILENT_STATIC_STUBS = (
+        "scripts/automation/review_check.py",
+        "scripts/check-archive-bin-allowlist.py",
+        "scripts/check-feature-parity.py",
+        "scripts/check-test-target-hygiene.py",
+    )
 
     def _make_check_sh_worker_runner(self):
         real_cargo = shutil.which("cargo")
@@ -316,17 +314,19 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             "_maybe_warm_dispatch \"$@\"\n"
             f"exec \"{shell_path(sys.executable)}\" \"$@\"\n",
         )
+        logged_static_pat = "|".join(sorted(call[0] for call in self.WORKER_EXPECTED_UNSCOPED_STATIC_CALLS))
+        silent_static_pat = "|".join(self.WORKER_SILENT_STATIC_STUBS)
         write_executable(
             bin_dir / "python3",
             "#!/bin/sh\n"
             "if [ -n \"${WORKER_TEST_STATIC_LOG_DIR:-}\" ]; then\n"
             "  if [ \"${WORKER_TEST_STUB_STATIC:-0}\" = \"1\" ]; then\n"
             "    case \"${1:-}\" in\n"
-            "      scripts/check_fmt.py|scripts/naming-guard.py|scripts/check-no-path-attrs.py|scripts/check-file-size-ratchet.py|scripts/check-wildcard-reexports.py|scripts/check-cli-mldsa-cfg.py|scripts/check-visibility-ratchet.py)\n"
+            f"      {logged_static_pat})\n"
             "        printf '%s\\0' \"$@\" > \"$WORKER_TEST_STATIC_LOG_DIR/call-$$\"\n"
             "        exit 0\n"
             "        ;;\n"
-            "      scripts/automation/review_check.py|scripts/check-archive-bin-allowlist.py)\n"
+            f"      {silent_static_pat})\n"
             "        exit 0\n"
             "        ;;\n"
             "    esac\n"
@@ -681,8 +681,6 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
 
     @unittest.skipIf(sys.platform == "win32", "POSIX cargo metadata caching test")
     def test_setup_class_reuses_shared_cargo_metadata_env_without_running_cargo(self):
-        from unittest import mock
-
         shared_meta = self.tmp_root / "shared-cargo-metadata.json"
         shared_meta.write_text('{"packages": []}\n', encoding="utf-8")
 
@@ -690,16 +688,8 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             pass
 
         with (
-            mock.patch.dict(
-                os.environ,
-                {"ORD_AUTOMATION_CARGO_METADATA_FILE": str(shared_meta)},
-                clear=False,
-            ),
-            mock.patch.object(
-                subprocess,
-                "run",
-                side_effect=AssertionError("cargo metadata must not run when shared file is provided"),
-            ),
+            mock.patch.dict(os.environ, {"ORD_AUTOMATION_CARGO_METADATA_FILE": str(shared_meta)}, clear=False),
+            mock.patch.object(subprocess, "run", side_effect=AssertionError("cargo metadata must not run when shared file is provided")),
         ):
             _ProbeHooksTest.setUpClass()
             try:
@@ -723,41 +713,36 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             ]
         )
 
-        with (
-            mock.patch.dict(support._RUSTUP_TOOLCHAIN_CACHE, {}, clear=True),
-            mock.patch.object(support.subprocess, "run", run_mock),
-        ):
-            with (
-                mock.patch.dict(os.environ, {"RUSTUP_HOME": home_a, "RUSTUP_TOOLCHAIN": ""}, clear=False),
-                mock.patch.object(support.shutil, "which", return_value=rustup_a),
-            ):
+        with mock.patch.dict(support._RUSTUP_TOOLCHAIN_CACHE, {}, clear=True), mock.patch.object(support.subprocess, "run", run_mock):
+            with mock.patch.dict(os.environ, {"RUSTUP_HOME": home_a, "RUSTUP_TOOLCHAIN": ""}, clear=False), mock.patch.object(support.shutil, "which", return_value=rustup_a):
                 self.assertEqual(support.resolve_preinstalled_rustup_toolchain(), "stable-x86_64")
                 self.assertEqual(support.resolve_preinstalled_rustup_toolchain(), "stable-x86_64")
                 self.assertEqual(run_mock.call_count, 1)
 
             # RUSTUP_TOOLCHAIN override returns None without invoking rustup.
-            with (
-                mock.patch.dict(os.environ, {"RUSTUP_HOME": home_a, "RUSTUP_TOOLCHAIN": "custom-tc"}, clear=False),
-                mock.patch.object(support.shutil, "which", return_value=rustup_a),
-            ):
+            with mock.patch.dict(os.environ, {"RUSTUP_HOME": home_a, "RUSTUP_TOOLCHAIN": "custom-tc"}, clear=False), mock.patch.object(support.shutil, "which", return_value=rustup_a):
                 self.assertIsNone(support.resolve_preinstalled_rustup_toolchain())
                 self.assertEqual(run_mock.call_count, 1)
 
             # Changing RUSTUP_HOME invalidates the cache key.
-            with (
-                mock.patch.dict(os.environ, {"RUSTUP_HOME": home_b, "RUSTUP_TOOLCHAIN": ""}, clear=False),
-                mock.patch.object(support.shutil, "which", return_value=rustup_a),
-            ):
+            with mock.patch.dict(os.environ, {"RUSTUP_HOME": home_b, "RUSTUP_TOOLCHAIN": ""}, clear=False), mock.patch.object(support.shutil, "which", return_value=rustup_a):
                 self.assertEqual(support.resolve_preinstalled_rustup_toolchain(), "1.99.0-x86_64")
                 self.assertEqual(run_mock.call_count, 2)
 
             # Changing resolved rustup binary path (e.g. via PATH) invalidates the cache key.
-            with (
-                mock.patch.dict(os.environ, {"RUSTUP_HOME": home_b, "RUSTUP_TOOLCHAIN": ""}, clear=False),
-                mock.patch.object(support.shutil, "which", return_value=rustup_b),
-            ):
+            with mock.patch.dict(os.environ, {"RUSTUP_HOME": home_b, "RUSTUP_TOOLCHAIN": ""}, clear=False), mock.patch.object(support.shutil, "which", return_value=rustup_b):
                 self.assertEqual(support.resolve_preinstalled_rustup_toolchain(), "nightly-x86_64")
                 self.assertEqual(run_mock.call_count, 3)
+
+    def test_worker_static_stub_covers_all_worker_sh_static_python_scripts(self):
+        worker_sh = (ROOT / "scripts" / "check_sh" / "worker.sh").read_text(encoding="utf-8")
+        invoked_scripts = set(re.findall(r'"\$python"\s+(scripts/[A-Za-z0-9_./-]+\.py)\b', worker_sh))
+        invoked_scripts.discard("scripts/ci-scope-graph.py")
+        self.assertIn("scripts/check-test-target-hygiene.py", invoked_scripts)
+        self.assertIn("scripts/automation/review_check.py", invoked_scripts)
+        stubbed_scripts = {call[0] for call in self.WORKER_EXPECTED_UNSCOPED_STATIC_CALLS} | set(self.WORKER_SILENT_STATIC_STUBS)
+        missing = sorted(invoked_scripts - stubbed_scripts)
+        self.assertEqual(missing, [], f"worker.sh static Python scripts missing from WORKER_TEST_STUB_STATIC=1 stub list: {missing}")
 
     @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
     def test_worker_plan_helper_matches_ci_scope_graph_cli(self):

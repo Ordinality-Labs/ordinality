@@ -4,12 +4,12 @@
 Queries the GitHub Actions Caches API via `gh api`, groups managed entries on
 the target git ref (default: `refs/heads/main`) across managed cache families
 (`rust-target-*`, `v0-rust-*`, `cargo-registry-packed-*`, `codeql-rust-target-*`,
-`scip-cargo-target-*`, `scip-python-cli-*`, `scip-typescript-cli-*`,
+`scip-cargo-target-*`, `scip-artifact-*`, `scip-ts-node-modules-*`, `scip-python-cli-*`, `scip-typescript-cli-*`,
 `spannercg-cli-*`, `action-build`, `cargo-deny-advisory-db-*`, `sentry-sidecar`,
 `ord-tui-target-*`, `ord-mcp-target-*`, `aws-lc-prefix-*`,
 `aws-lc-primitive-boundary-*`, `appliance-builder-base-*`, `node-cache-*`,
 `rust-toolchain-*`, `playwright-chromium-*`, `playwright-venv-*`, `ci-tools-*`,
-`homebrew-bash-*`, `sccache-gha-*`, `buildkit-index`, `buildkit-gha`
+`homebrew-bash-*`, `neovim-*`, `sccache-gha-*`, `buildkit-index`, `buildkit-gha`
 [purged by default when `--buildkit-max-mib 0`]), keeps `--keep` newest per
 group, expires aged entries (skipping `--main-max-age-days` for superseded-only
 pinned tool/runtime families), and prunes closed/stale PR caches.
@@ -54,17 +54,14 @@ DEFAULT_STALE_HEAD_GRACE_MINUTES = 10
 DEFAULT_STALE_HEAD_HIGH_WATER_MIB = 8704
 
 LANE_KEY_RE = re.compile(r"^(rust-target-[^-]+-[^-]+-[^-]+)-")
-V0_RUST_KEY_RE = re.compile(
-    r"^(v0-rust-.+?-(?:Linux|Windows|macOS)(?:-(?:X64|X86|ARM64|ARM))?)-",
-    re.IGNORECASE,
-)
+V0_RUST_KEY_RE = re.compile(r"^(v0-rust-.+?-(?:Linux|Windows|macOS)(?:-(?:X64|X86|ARM64|ARM))?)-", re.IGNORECASE)
 CARGO_REGISTRY_PACKED_KEY_RE = re.compile(r"^(cargo-registry-packed-[^-]+-[^-]+)-")
 CODEQL_TARGET_KEY_RE = re.compile(r"^(codeql-rust-target-[^-]+-[^-]+)-")
 SCIP_CARGO_TARGET_KEY_RE = re.compile(r"^(scip-cargo-target-[^-]+(?:-[^-]+)*-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
+SCIP_ARTIFACT_KEY_RE = re.compile(r"^(scip-artifact-[^-]+(?:-[^-]+)*-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
+SCIP_TS_NODE_MODULES_KEY_RE = re.compile(r"^(scip-ts-node-modules-[^-]+(?:-[^-]+)*-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
 SCIP_CLI_KEY_RE = re.compile(r"^((?:scip-python-cli|scip-typescript-cli|spannercg-cli)-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
-ACTION_BUILD_KEY_RE = re.compile(
-    r"^((?:ord-verify-proof-build|ord-verify-proof-deps|ord-verify-proof-target|ord-verify-provenance-build|ord-verify-provenance-deps|ord-verify-provenance-target|pqvcs-sign-build|pqvcs-sign-deps|pqvcs-sign-target|pqvcs-build-firewall)-[^-]+-[^-]+)-"
-)
+ACTION_BUILD_KEY_RE = re.compile(r"^((?:ord-verify-proof-build|ord-verify-proof-deps|ord-verify-proof-target|ord-verify-provenance-build|ord-verify-provenance-deps|ord-verify-provenance-target|pqvcs-sign-build|pqvcs-sign-deps|pqvcs-sign-target|pqvcs-build-firewall)-[^-]+-[^-]+)-")
 ADVISORY_DB_KEY_RE = re.compile(r"^(cargo-deny-advisory-db-[^-]+-[^-]+)-")
 SENTRY_SIDECAR_KEY_RE = re.compile(r"^(sentry-sidecar-(?:target|cargo-registry-packed|cargo-registry)-(?:Linux|Windows|macOS)-[^-]+)-", re.IGNORECASE)
 ORD_TUI_TARGET_KEY_RE = re.compile(r"^(ord-tui-target-(?:Linux|Windows|macOS)-[^-]+)-", re.IGNORECASE)
@@ -72,8 +69,9 @@ ORD_MCP_TARGET_KEY_RE = re.compile(r"^(ord-mcp-target-(?:Linux|Windows|macOS)-[^
 ORD_REPLAY_KEY_RE = re.compile(r"^(ord-replay-(?:Linux|Windows|macOS)-[^-]+)-", re.IGNORECASE)
 AWS_LC_PREFIX_KEY_RE = re.compile(r"^(aws-lc-prefix|zstd-prefix)-(?:v\d+-)?((?:Linux|Windows|macOS)-[^-]+)-([^-]+)-.+$", re.IGNORECASE)
 AWS_LC_PRIMITIVE_BOUNDARY_KEY_RE = re.compile(r"^(aws-lc-primitive-boundary-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
-SIMPLE_OS_ARCH_FAMILIES = ("appliance-builder-base", "playwright-chromium", "playwright-venv", "ci-tools", "homebrew-bash")
-SIMPLE_OS_ARCH_KEY_RE = re.compile(r"^((?:appliance-builder-base|playwright-chromium|playwright-venv|ci-tools|homebrew-bash)-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
+SIMPLE_OS_ARCH_FAMILIES = ("playwright-chromium", "playwright-venv", "ci-tools", "homebrew-bash", "neovim")
+SIMPLE_OS_ARCH_KEY_RE = re.compile(r"^((?:playwright-chromium|playwright-venv|ci-tools|homebrew-bash|neovim)-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
+APPLIANCE_BUILDER_BASE_KEY_RE = re.compile(r"^(appliance-builder-base-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
 NODE_CACHE_KEY_RE = re.compile(r"^(node-cache-(?:Linux|Windows|macOS)-[^-]+-[^-]+(?:-[^-]+)*)-[^-]+$", re.IGNORECASE)
 RUST_TOOLCHAIN_KEY_RE = re.compile(r"^rust-toolchain-((?:Linux|Windows|macOS)-[^-]+)-[^-]+(?:-([^-]+(?:-[^-]+)*))?$", re.IGNORECASE)
 SCCACHE_GHA_KEY_RE = re.compile(r"^(sccache-gha-[^-]+-[^-]+)-")
@@ -88,18 +86,17 @@ PR_REF_RE = re.compile(r"^refs/pull/(\d+)/merge$")
 # under one prefix and must be expired by inactivity age rather than `--keep N`.
 AGE_ONLY_FAMILIES = frozenset({"sccache-gha", "buildkit-gha"})
 
+# Retired cache families whose existing entries are unconditionally purged.
+RETIRED_FAMILIES = frozenset({"appliance-builder-base"})
+
 # Pinned tool/runtime cache families that retain `--keep` newest entries per
 # group indefinitely (deleting only superseded entries, skipping `--main-max-age-days`).
-SUPERSEDED_ONLY_FAMILIES = frozenset({"rust-toolchain", "playwright-chromium", "playwright-venv", "ci-tools", "homebrew-bash"})
+SUPERSEDED_ONLY_FAMILIES = frozenset({"rust-toolchain", "playwright-chromium", "playwright-venv", "ci-tools", "homebrew-bash", "neovim"})
 
 # PR cache key prefixes that are always purged on `refs/pull/*/merge` regardless
 # of whether the pull request is open or closed.
-PR_ACTION_BUILD_PURGE_PREFIXES = (
-    "ord-verify-proof-build-", "ord-verify-proof-deps-",
-    "ord-verify-provenance-build-", "ord-verify-provenance-deps-",
-    "pqvcs-sign-build-", "pqvcs-sign-deps-",
-)
-PR_IMMEDIATE_PURGE_PREFIXES = ("sccache/", "ord-replay-", *PR_ACTION_BUILD_PURGE_PREFIXES)
+PR_ACTION_BUILD_PURGE_PREFIXES = ("ord-verify-proof-build-", "ord-verify-proof-deps-", "ord-verify-provenance-build-", "ord-verify-provenance-deps-", "pqvcs-sign-build-", "pqvcs-sign-deps-")
+PR_IMMEDIATE_PURGE_PREFIXES = ("sccache/", "ord-replay-", "appliance-builder-base-", *PR_ACTION_BUILD_PURGE_PREFIXES)
 
 
 def _is_immediate_pr_purge_key(key: Any) -> bool:
@@ -107,11 +104,11 @@ def _is_immediate_pr_purge_key(key: Any) -> bool:
 
 FAMILY_ORDER = (
     "rust-target", "v0-rust", "cargo-registry-packed", "codeql-rust-target",
-    "scip-cargo-target", "scip-cli", "action-build", "cargo-deny-advisory-db",
+    "scip-cargo-target", "scip-artifact", "scip-ts-node-modules", "scip-cli", "action-build", "cargo-deny-advisory-db",
     "sentry-sidecar", "ord-tui-target", "ord-mcp-target", "ord-replay",
     "aws-lc-prefix", "zstd-prefix", "aws-lc-primitive-boundary", "appliance-builder-base",
     "node-cache", "rust-toolchain", "playwright-chromium", "playwright-venv",
-    "ci-tools", "homebrew-bash", "sccache-gha", "buildkit-index", "buildkit-gha",
+    "ci-tools", "homebrew-bash", "neovim", "sccache-gha", "buildkit-index", "buildkit-gha",
     "stale-pr",
 )
 
@@ -146,6 +143,8 @@ _PREFIX_KEY_MATCHERS: tuple[tuple[str | tuple[str, ...], str, re.Pattern[str]], 
     ("cargo-registry-packed-", "cargo-registry-packed", CARGO_REGISTRY_PACKED_KEY_RE),
     ("codeql-rust-target-", "codeql-rust-target", CODEQL_TARGET_KEY_RE),
     ("scip-cargo-target-", "scip-cargo-target", SCIP_CARGO_TARGET_KEY_RE),
+    ("scip-artifact-", "scip-artifact", SCIP_ARTIFACT_KEY_RE),
+    ("scip-ts-node-modules-", "scip-ts-node-modules", SCIP_TS_NODE_MODULES_KEY_RE),
     (("scip-python-cli-", "scip-typescript-cli-", "spannercg-cli-"), "scip-cli", SCIP_CLI_KEY_RE),
     ((*PR_ACTION_BUILD_PURGE_PREFIXES, "ord-verify-proof-target-", "ord-verify-provenance-target-", "pqvcs-sign-target-", "pqvcs-build-firewall-"), "action-build", ACTION_BUILD_KEY_RE),
     ("cargo-deny-advisory-db-", "cargo-deny-advisory-db", ADVISORY_DB_KEY_RE),
@@ -154,6 +153,7 @@ _PREFIX_KEY_MATCHERS: tuple[tuple[str | tuple[str, ...], str, re.Pattern[str]], 
     ("ord-mcp-target-", "ord-mcp-target", ORD_MCP_TARGET_KEY_RE),
     ("ord-replay-", "ord-replay", ORD_REPLAY_KEY_RE),
     ("aws-lc-primitive-boundary-", "aws-lc-primitive-boundary", AWS_LC_PRIMITIVE_BOUNDARY_KEY_RE),
+    ("appliance-builder-base-", "appliance-builder-base", APPLIANCE_BUILDER_BASE_KEY_RE),
     ("node-cache-", "node-cache", NODE_CACHE_KEY_RE),
     ("sccache-gha-", "sccache-gha", SCCACHE_GHA_KEY_RE),
 )
@@ -330,6 +330,18 @@ def plan_cache_pruning(
 
     for family, group_key in sorted(by_group):
         entries = sorted(by_group[(family, group_key)], key=_entry_sort_key, reverse=True)
+        if family in RETIRED_FAMILIES:
+            for entry in entries:
+                to_delete.append(
+                    PruneAction(
+                        entry=entry,
+                        family=family,
+                        reason=f"retired {family} cache family (migrated to GHCR)",
+                    )
+                )
+                stats_accum[family][2] += 1
+                stats_accum[family][3] += int(entry.get("size_in_bytes") or 0)
+            continue
         if family in ("buildkit-gha", "buildkit-index") and buildkit_max_mib == 0:
             for entry in entries:
                 to_delete.append(
@@ -429,14 +441,14 @@ def plan_cache_pruning(
                 reason = f"PR sccache entry on PR #{pr_number}"
             elif isinstance(key, str) and key.startswith("ord-replay-"):
                 reason = f"PR ord-replay entry on PR #{pr_number}"
+            elif isinstance(key, str) and key.startswith("appliance-builder-base-"):
+                reason = f"retired appliance-builder-base entry on PR #{pr_number}"
             elif isinstance(key, str) and key.startswith(PR_ACTION_BUILD_PURGE_PREFIXES):
                 reason = f"PR action-build entry on PR #{pr_number}"
             elif state == "closed":
                 reason = f"closed PR #{pr_number}"
             else:
-                last_activity = parse_iso_timestamp(entry.get("last_accessed_at")) or parse_iso_timestamp(
-                    entry.get("created_at")
-                )
+                last_activity = parse_iso_timestamp(entry.get("last_accessed_at")) or parse_iso_timestamp(entry.get("created_at"))
                 if last_activity is not None and (current_time - last_activity) > max_age:
                     age_days = (current_time - last_activity).total_seconds() / 86400.0
                     reason = f"inactive PR #{pr_number} ({age_days:.1f}d > {pr_max_age_days}d)"
@@ -456,23 +468,13 @@ def plan_cache_pruning(
                 retained_open_pr.append((pr_number, entry))
 
         for pr_number, family, group_key in sorted(open_pr_managed_groups):
-            entries = sorted(
-                open_pr_managed_groups[(pr_number, family, group_key)],
-                key=_entry_sort_key,
-                reverse=True,
-            )
+            entries = sorted(open_pr_managed_groups[(pr_number, family, group_key)], key=_entry_sort_key, reverse=True)
             group_kept = entries[:keep]
             group_delete = entries[keep:]
             for entry in group_kept:
                 retained_open_pr.append((pr_number, entry))
             for entry in group_delete:
-                to_delete.append(
-                    PruneAction(
-                        entry=entry,
-                        family="stale-pr",
-                        reason=f"superseded on PR #{pr_number} in {group_key}",
-                    )
-                )
+                to_delete.append(PruneAction(entry=entry, family="stale-pr", reason=f"superseded on PR #{pr_number} in {group_key}"))
                 stats_accum["stale-pr"][2] += 1
                 stats_accum["stale-pr"][3] += int(entry.get("size_in_bytes") or 0)
 
@@ -487,13 +489,7 @@ def plan_cache_pruning(
                     size_bytes = int(entry.get("size_in_bytes") or 0)
                     total_pr_bytes -= size_bytes
                     evicted_pr_objs.add(id(entry))
-                    to_delete.append(
-                        PruneAction(
-                            entry=entry,
-                            family="stale-pr",
-                            reason=f"PR cache budget exceeded on PR #{pr_number} (> {pr_max_mib} MiB)",
-                        )
-                    )
+                    to_delete.append(PruneAction(entry=entry, family="stale-pr", reason=f"PR cache budget exceeded on PR #{pr_number} (> {pr_max_mib} MiB)"))
                     stats_accum["stale-pr"][2] += 1
                     stats_accum["stale-pr"][3] += size_bytes
             for _, entry in retained_open_pr:
@@ -603,11 +599,11 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Delete superseded or stale rust-target-*, v0-rust-*, cargo-registry-packed-*, codeql-rust-target-*, "
-            "scip-cargo-target-*, scip-python-cli-*, scip-typescript-cli-*, spannercg-cli-*, ord-verify-proof-build-*, "
+            "scip-cargo-target-*, scip-artifact-*, scip-ts-node-modules-*, scip-python-cli-*, scip-typescript-cli-*, spannercg-cli-*, ord-verify-proof-build-*, "
             "ord-verify-provenance-build-*, pqvcs-sign-build-*, pqvcs-build-firewall-*, cargo-deny-advisory-db-*, "
             "sentry-sidecar-target-*, sentry-sidecar-cargo-registry-*, ord-tui-target-*, aws-lc-prefix-*, "
             "aws-lc-primitive-boundary-*, appliance-builder-base-*, node-cache-*, rust-toolchain-*, "
-            "playwright-chromium-*, playwright-venv-*, ci-tools-*, homebrew-bash-*, "
+            "playwright-chromium-*, playwright-venv-*, ci-tools-*, homebrew-bash-*, neovim-*, "
             "sccache-gha-*, index-<scope>-*, and buildkit-* "
             "GitHub Actions caches on main, plus all caches on stale PR refs."
         )

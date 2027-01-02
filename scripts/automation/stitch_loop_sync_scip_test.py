@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -12,6 +14,7 @@ from pathlib import Path
 from scripts import stitch_loop_sync as SYNC
 from scripts.automation import scip_index_helper as SCIP_HELPER
 from scripts.automation import stitch_snapshot
+from scripts.automation import sync_scip_ignores as SYNC_IGNORES
 from scripts.automation.agent_navigation_hygiene_support import (
     is_ignored_by_patterns,
     parse_ignore_patterns,
@@ -195,11 +198,13 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             ".spannercgignore",
             "HAS_WIF_INDEX_SA: ${{ vars.GCP_WIF_INDEX_SERVICE_ACCOUNT != '' }}",
             "service_account: ${{ vars.GCP_WIF_INDEX_SERVICE_ACCOUNT }}",
-            "SPANNERCG_SPANNER_DATABASE: ${{ vars.SPANNERCG_DATABASE || '' }}",
+            "SPANNERCG_DATABASE_OVERRIDE: ${{ vars.SPANNERCG_DATABASE }}",
+            'export SPANNERCG_SPANNER_DATABASE="${SPANNERCG_DATABASE_OVERRIDE}"',
             "SPANNERCG_REGISTRY_REPO_ID: ${{ vars.SPANNERCG_REPO_ID || 'Ordinality-Labs/ordinality' }}",
             "SPANNER_DISABLE_BUILTIN_METRICS: 'true'",
         ):
             self.assertIn(expected, wf_text)
+        self.assertNotIn("SPANNERCG_SPANNER_DATABASE: ${{ vars.SPANNERCG_DATABASE || '' }}", wf_text)
         self.assertNotIn("rustup component add rust-analyzer", wf_text)
         self.assertNotIn("npx --yes", wf_text)
         self.assertLess(
@@ -355,7 +360,9 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             "'pyproject.toml'",
             "'editors/vscode/**'",
             "'infra/pulumi/**'",
-            "'site/**'",
+            "'site/*.js'",
+            "'site/*.mjs'",
+            "'site/deploy_alert_issue.py'",
             "'actions/export-gha-cache-env/**'",
             "'rust-toolchain.toml'",
             "'.spannercgignore'",
@@ -365,6 +372,16 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             "'.github/workflows/spannercg-scip-index.yml'",
             "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0",
             "scip-cargo-target-${{ matrix.target }}-",
+            "scip-artifact-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.scip_input_hash.outputs.hash }}",
+            "scip-artifact-python-${{ runner.os }}-${{ runner.arch }}-${{ steps.scip_input_hash.outputs.hash }}",
+            "scip-artifact-js-repo-${{ runner.os }}-${{ runner.arch }}-${{ steps.scip_input_hash.outputs.hash }}",
+            "scip-ts-node-modules-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles(matrix.lockfile) }}",
+            "bypass_scip_cache:",
+            "if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.bypass_scip_cache) }}",
+            "steps.scip_artifact_cache.outputs.cache-hit != 'true'",
+            "steps.scip_artifact_cache.outputs.cache-hit != 'true' && steps.ts_node_modules_cache.outputs.cache-hit != 'true'",
+            "scip_index_helper.py compute-input-hash",
+            "path: ${{ matrix.cwd }}/node_modules",
             "path: .github/npm-tools/node_modules",
             "hashFiles('.github/npm-tools/package-lock.json')",
             "npm --prefix .github/npm-tools ci --ignore-scripts",
@@ -388,6 +405,63 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             publish_section.index('"$spannercg_bin" "$subcommand"'),
         )
         self.assertEqual(wf_text.count("id-token: write"), 1)
+        self.assertEqual(
+            wf_text.count("if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.bypass_scip_cache) }}"),
+            4,
+        )
+
+    def test_scip_index_workflow_is_valid_yaml_without_unquoted_bang_expressions(self) -> None:
+        wf_path = ROOT / ".github" / "workflows" / "spannercg-scip-index.yml"
+        wf_text = wf_path.read_text(encoding="utf-8")
+        bad_if_lines = [
+            f"line {lineno}: {line.strip()}"
+            for lineno, line in enumerate(wf_text.splitlines(), start=1)
+            if re.match(r"^\s*if:\s*!", line)
+        ]
+        self.assertEqual(
+            bad_if_lines,
+            [],
+            f"unquoted leading '!' in if: is parsed as a YAML tag by GitHub Actions: {bad_if_lines}",
+        )
+
+        expected_jobs = {
+            "gate",
+            "index_rust",
+            "index_python",
+            "index_typescript",
+            "index_javascript",
+            "publish",
+            "prune_caches",
+        }
+        try:
+            import yaml  # type: ignore[import-not-found]
+        except ModuleNotFoundError:
+            yaml = None
+
+        if yaml is not None:
+            parsed = yaml.safe_load(wf_text)
+            self.assertIsInstance(parsed, dict)
+            self.assertTrue(expected_jobs.issubset(set((parsed.get("jobs") or {}).keys())))
+        elif shutil.which("ruby") is not None:
+            ruby_check = (
+                "require 'psych'; require 'json'; "
+                "ast = Psych.parse_file(ARGV[0]); "
+                "tags = ast.grep(Psych::Nodes::Node)"
+                ".select { |n| n.respond_to?(:tag) && n.tag&.start_with?('!') }"
+                ".map { |n| [n.start_line + 1, n.tag] }; "
+                "doc = ast.to_ruby; "
+                "puts JSON.generate({tags: tags, jobs: (doc['jobs'] || {}).keys})"
+            )
+            proc = subprocess.run(
+                ["ruby", "-e", ruby_check, str(wf_path)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"YAML parse failed: {proc.stderr}")
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["tags"], [], f"unexpected YAML local tags: {payload['tags']}")
+            self.assertTrue(expected_jobs.issubset(set(payload["jobs"])))
 
     def test_scip_index_workflow_cancels_push_indexing_and_protects_publish(self) -> None:
         try:
@@ -625,3 +699,98 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             with self.assertRaises(ValueError) as ctx:
                 SCIP_HELPER.verify_and_normalize_scip_dir(scip_dir, ROOT, tracked_files=tracked)
             self.assertIn("do not resolve to tracked repo-root files", str(ctx.exception))
+
+    def test_scip_ignore_configs_stay_in_sync_with_spannercg_json(self) -> None:
+        ok, changed = SYNC_IGNORES.sync_scip_ignores(ROOT, check=True)
+        self.assertTrue(ok, f"SCIP ignore configs drifted from spannercg.json: {changed}")
+        self.assertEqual(changed, [])
+        self.assertEqual(SYNC_IGNORES.find_scip_ignore_parity_violations(ROOT), [])
+
+        js_tsconfig = json.loads((ROOT / SYNC_IGNORES.JS_TSCONFIG_REL).read_text(encoding="utf-8"))
+        js_excludes = set(js_tsconfig.get("exclude") or [])
+        for smoke in (
+            "../../../site/sandbox_smoke_billing.mjs",
+            "../../../site/sandbox_smoke_workflow.mjs",
+            "../../../site/smoke_jsonld.mjs",
+            "../../../site/smoke_llms.mjs",
+            "../../../site/try_sandbox_smoke.mjs",
+        ):
+            self.assertIn(smoke, js_excludes)
+
+        # Synthetic drift detection: dropping a smoke script from tsconfig.json must fail parity.
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp)
+            (fake / "spannercg.json").write_text(
+                (ROOT / "spannercg.json").read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            (fake / "pyproject.toml").write_text(
+                (ROOT / "pyproject.toml").read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            drifted_js = dict(js_tsconfig)
+            drifted_js["exclude"] = [
+                e for e in js_tsconfig["exclude"] if e != "../../../site/smoke_llms.mjs"
+            ]
+            js_path = fake / SYNC_IGNORES.JS_TSCONFIG_REL
+            js_path.parent.mkdir(parents=True, exist_ok=True)
+            js_path.write_text(json.dumps(drifted_js, indent=2) + "\n", encoding="utf-8")
+            violations = SYNC_IGNORES.find_scip_ignore_parity_violations(
+                fake,
+                tracked_files={"site/smoke_llms.mjs", "site/build.mjs", "scripts/stitch_loop_sync.py"},
+            )
+            self.assertTrue(any("site/smoke_llms.mjs" in v for v in violations), violations)
+
+    def test_scip_input_hash_is_deterministic_scoped_and_invalidated_by_global_configs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            files = {
+                "Cargo.toml": '[workspace]\nmembers = ["crates/a", "crates/excl"]\ndefault-members = ["crates/a"]\n',
+                "Cargo.lock": "# lock\n",
+                "rust-toolchain.toml": '[toolchain]\nchannel = "1.100.1"\n',
+                "spannercg.json": json.dumps({"exclude": ["**/test_*.py", "site/smoke.mjs"]}) + "\n",
+                ".github/npm-tools/package-lock.json": '{"lockfileVersion": 3}\n',
+                "scripts/automation/scip_index_helper.py": "# helper v1\n",
+                "pyproject.toml": '[tool.pyright]\ninclude = ["scripts"]\nexclude = ["**/test_*.py"]\n',
+                ".github/scip/js/tsconfig.json": json.dumps({"include": ["../../../site/*.mjs"], "exclude": ["../../../site/smoke.mjs"]}) + "\n",
+                "crates/a/src/lib.rs": "pub fn a() {}\n",
+                "crates/excl/src/lib.rs": "pub fn excl() {}\n",
+                "scripts/active.py": "x = 1\n",
+                "scripts/test_ignored.py": "x = 2\n",
+                "site/app.mjs": "export const a = 1;\n",
+                "site/smoke.mjs": "export const s = 1;\n",
+            }
+            for rel, content in files.items():
+                p = repo / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(content, encoding="utf-8")
+            tracked = set(files)
+
+            rust_h1 = SCIP_HELPER.compute_target_input_hash("rust-root", repo, tracked_files=tracked)
+            self.assertEqual(len(rust_h1), 64)
+            self.assertEqual(rust_h1, SCIP_HELPER.compute_target_input_hash("rust-root", repo, tracked_files=tracked))
+
+            # Non-default crate and Python edits do not invalidate rust-root.
+            (repo / "crates/excl/src/lib.rs").write_text("pub fn excl() { /* changed */ }\n", encoding="utf-8")
+            (repo / "scripts/active.py").write_text("x = 99\n", encoding="utf-8")
+            self.assertEqual(SCIP_HELPER.compute_target_input_hash("rust-root", repo, tracked_files=tracked), rust_h1)
+
+            # Ignored Python and JS files do not invalidate python / js-repo hashes.
+            py_h1 = SCIP_HELPER.compute_target_input_hash("python", repo, tracked_files=tracked)
+            js_h1 = SCIP_HELPER.compute_target_input_hash("js-repo", repo, tracked_files=tracked)
+            (repo / "scripts/test_ignored.py").write_text("x = 999\n", encoding="utf-8")
+            (repo / "site/smoke.mjs").write_text("export const s = 999;\n", encoding="utf-8")
+            self.assertEqual(SCIP_HELPER.compute_target_input_hash("python", repo, tracked_files=tracked), py_h1)
+            self.assertEqual(SCIP_HELPER.compute_target_input_hash("js-repo", repo, tracked_files=tracked), js_h1)
+
+            # Default-member crate edit invalidates rust-root.
+            (repo / "crates/a/src/lib.rs").write_text("pub fn a() -> i32 { 1 }\n", encoding="utf-8")
+            rust_h2 = SCIP_HELPER.compute_target_input_hash("rust-root", repo, tracked_files=tracked)
+            self.assertNotEqual(rust_h2, rust_h1)
+
+            # Global invalidators invalidate target hashes.
+            for global_rel in SCIP_HELPER.GLOBAL_HASH_INPUTS:
+                before = SCIP_HELPER.compute_target_input_hash("python", repo, tracked_files=tracked)
+                orig = (repo / global_rel).read_text(encoding="utf-8")
+                (repo / global_rel).write_text(orig + "\n", encoding="utf-8")
+                after = SCIP_HELPER.compute_target_input_hash("python", repo, tracked_files=tracked)
+                (repo / global_rel).write_text(orig, encoding="utf-8")
+                self.assertNotEqual(after, before, f"changing {global_rel} did not invalidate hash")
