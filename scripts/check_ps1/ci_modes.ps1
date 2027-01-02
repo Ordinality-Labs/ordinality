@@ -315,17 +315,24 @@ if ($CiBuild) {
         Step "cargo test --doc" { Invoke-DocTests }
     }
 } elseif ($CiPrCore) {
+    $hadOrdTestNoFsync = Test-Path Env:ORD_TEST_NO_FSYNC
+    $originalOrdTestNoFsync = $env:ORD_TEST_NO_FSYNC
     $prCorePartitionArgs = @(); $prCoreShardSuffix = ""
     if ($CiShard -ne 0) { $prCorePartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}"); $prCoreShardSuffix = " (shard ${CiShard}/${CiShardCount})" }
-    if ($ArchiveFile -ne "" -and $CiShard -ne 0) {
-        Invoke-WeightedArchiveShard -WorkPrefix "nextest-pr-core-extract-" -ConfigName "nextest-pr-core-shard.toml" -LogLabel "PR core shard" -StepLabel "cargo nextest run (archive, Windows PR core crates)$prCoreShardSuffix" -ListFailLabel "cargo nextest list (archive, Windows PR core crates)$prCoreShardSuffix" -ListFilterArgs @("-E", "not test(/prop_/)")
-    } elseif ($ArchiveFile -ne "") {
-        if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) { throw "Nextest archive not found: $ArchiveFile" }
-        $workspaceRoot = (Get-Location).Path
-        Step-TestRun "cargo nextest run (archive, Windows PR core crates)$prCoreShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @prCorePartitionArgs -E "not test(/prop_/)" }
-    } else {
-        Step-TestRun "cargo nextest run (Windows PR core crates)$prCoreShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @prCorePartitionArgs @activePrCorePackages @featureArgs -E "not test(/prop_/)" }
-        if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "record active Cargo units (Windows PR core crates)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @activePrCorePackages @featureArgs } }
+    try {
+        if (-not $hadOrdTestNoFsync) { $env:ORD_TEST_NO_FSYNC = "1" }
+        if ($ArchiveFile -ne "" -and $CiShard -ne 0) {
+            Invoke-WeightedArchiveShard -WorkPrefix "nextest-pr-core-extract-" -ConfigName "nextest-pr-core-shard.toml" -LogLabel "PR core shard" -StepLabel "cargo nextest run (archive, Windows PR core crates)$prCoreShardSuffix" -ListFailLabel "cargo nextest list (archive, Windows PR core crates)$prCoreShardSuffix" -ListFilterArgs @("-E", "not test(/prop_/)")
+        } elseif ($ArchiveFile -ne "") {
+            if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) { throw "Nextest archive not found: $ArchiveFile" }
+            $workspaceRoot = (Get-Location).Path
+            Step-TestRun "cargo nextest run (archive, Windows PR core crates)$prCoreShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @prCorePartitionArgs -E "not test(/prop_/)" }
+        } else {
+            Step-TestRun "cargo nextest run (Windows PR core crates)$prCoreShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @prCorePartitionArgs @activePrCorePackages @featureArgs -E "not test(/prop_/)" }
+            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "record active Cargo units (Windows PR core crates)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @activePrCorePackages @featureArgs } }
+        }
+    } finally {
+        if ($hadOrdTestNoFsync) { $env:ORD_TEST_NO_FSYNC = $originalOrdTestNoFsync } else { Remove-Item Env:ORD_TEST_NO_FSYNC -ErrorAction SilentlyContinue }
     }
 } elseif ($CiLane -ne "") {
     if (Test-StepEnabled "E5") {
@@ -360,15 +367,22 @@ if ($CiBuild) {
         }
     } elseif (Test-StepEnabled "ConformanceBinary") { Invoke-BinaryConformanceSuites }
     if (Test-StepEnabled "NoDefaultTests") {
+        $hadOrdTestNoFsync = Test-Path Env:ORD_TEST_NO_FSYNC
+        $originalOrdTestNoFsync = $env:ORD_TEST_NO_FSYNC
         $noDefaultPartitionArgs = @(); if ($CiShard -ne 0) { $noDefaultPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}") }
-        if ($ArchiveFile -ne "" -and $CiShard -ne 0) {
-            $noDefaultLibArchiveFile = Get-NoDefaultLibArchivePath $ArchiveFile; $noDefaultLibJunitOutput = Get-NoDefaultLibJunitPath $JunitOutput; foreach ($archivePath in @($noDefaultLibArchiveFile, $ArchiveFile)) { if (-not (Test-Path -LiteralPath $archivePath -PathType Leaf)) { throw "Nextest archive not found: $archivePath" } }
-            Invoke-WeightedArchiveShard -WorkPrefix "nextest-no-default-lib-extract-" -ConfigName "nextest-no-default-lib-shard.toml" -LogLabel "NoDefaultTests lib shard" -StepLabel "cargo nextest run (archive, no default features, lib backend_ tests)$nextestShardSuffix" -ListFailLabel "cargo nextest list (archive, no default features, lib backend_ tests)$nextestShardSuffix" -ListFilterArgs @("-E", "test(backend_)") -ArchiveFile $noDefaultLibArchiveFile -JunitOutput $noDefaultLibJunitOutput
-            Invoke-WeightedArchiveShard -WorkPrefix "nextest-no-default-int-extract-" -ConfigName "nextest-no-default-int-shard.toml" -LogLabel "NoDefaultTests integration shard" -StepLabel "cargo nextest run (archive, no default features, integration backend_ tests)$nextestShardSuffix" -ListFailLabel "cargo nextest list (archive, no default features, integration backend_ tests)$nextestShardSuffix" -ListFilterArgs @("-E", "test(backend_)") -ArchiveFile $ArchiveFile -JunitOutput $JunitOutput
-        } else {
-            Step-TestRun "cargo nextest run (no default features, lib backend_ tests)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @noDefaultPartitionArgs @interimLib --lib -E 'test(backend_)' }
-            Step-TestRun "cargo nextest run (no default features, integration backend_ tests)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @noDefaultPartitionArgs @interimTests --test integration --test unit_backend --test backend_integration -E 'test(backend_)' }
-            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "record active Cargo units (no default features, lib)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interimLib --lib }; Record-CargoJsonUnits "record active Cargo units (no default features, integration)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interimTests --test integration --test unit_backend --test backend_integration } }
+        try {
+            if (-not $hadOrdTestNoFsync) { $env:ORD_TEST_NO_FSYNC = "1" }
+            if ($ArchiveFile -ne "" -and $CiShard -ne 0) {
+                $noDefaultLibArchiveFile = Get-NoDefaultLibArchivePath $ArchiveFile; $noDefaultLibJunitOutput = Get-NoDefaultLibJunitPath $JunitOutput; foreach ($archivePath in @($noDefaultLibArchiveFile, $ArchiveFile)) { if (-not (Test-Path -LiteralPath $archivePath -PathType Leaf)) { throw "Nextest archive not found: $archivePath" } }
+                Invoke-WeightedArchiveShard -WorkPrefix "nextest-no-default-lib-extract-" -ConfigName "nextest-no-default-lib-shard.toml" -LogLabel "NoDefaultTests lib shard" -StepLabel "cargo nextest run (archive, no default features, lib backend_ tests)$nextestShardSuffix" -ListFailLabel "cargo nextest list (archive, no default features, lib backend_ tests)$nextestShardSuffix" -ListFilterArgs @("-E", "test(backend_)") -ArchiveFile $noDefaultLibArchiveFile -JunitOutput $noDefaultLibJunitOutput
+                Invoke-WeightedArchiveShard -WorkPrefix "nextest-no-default-int-extract-" -ConfigName "nextest-no-default-int-shard.toml" -LogLabel "NoDefaultTests integration shard" -StepLabel "cargo nextest run (archive, no default features, integration backend_ tests)$nextestShardSuffix" -ListFailLabel "cargo nextest list (archive, no default features, integration backend_ tests)$nextestShardSuffix" -ListFilterArgs @("-E", "test(backend_)") -ArchiveFile $ArchiveFile -JunitOutput $JunitOutput
+            } else {
+                Step-TestRun "cargo nextest run (no default features, lib backend_ tests)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @noDefaultPartitionArgs @interimLib --lib -E 'test(backend_)' }
+                Step-TestRun "cargo nextest run (no default features, integration backend_ tests)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @noDefaultPartitionArgs @interimTests --test integration --test unit_backend --test backend_integration -E 'test(backend_)' }
+                if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "record active Cargo units (no default features, lib)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interimLib --lib }; Record-CargoJsonUnits "record active Cargo units (no default features, integration)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interimTests --test integration --test unit_backend --test backend_integration } }
+            }
+        } finally {
+            if ($hadOrdTestNoFsync) { $env:ORD_TEST_NO_FSYNC = $originalOrdTestNoFsync } else { Remove-Item Env:ORD_TEST_NO_FSYNC -ErrorAction SilentlyContinue }
         }
     }
     if (Test-StepEnabled "FaultTests") {
