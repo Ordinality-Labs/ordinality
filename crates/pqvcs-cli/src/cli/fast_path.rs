@@ -2,23 +2,16 @@
 //! bypass full `clap::Command` construction.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::path::PathBuf;
+use std::time::Duration;
 
-use super::{finish_exit_code, StartupPrefsMode, StartupState, StartupUiContext};
-use crate::commands::branch::{self, BranchArgs, BranchCommand, BranchListArgs};
-use crate::commands::config::{self, ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs};
-use crate::commands::context;
-use crate::commands::diff::{self, DiffArgs};
-use crate::commands::log::{self, LogArgs};
-use crate::commands::show::{self, ShowArgs};
-use crate::commands::status::{self, StatusArgs};
-use crate::commands::version::{self, VersionArgs};
-use crate::commands::who::{self, WhoArgs};
-use crate::commands::{OutputBuffer, RunContext};
-use crate::term::{ColorChoice, Presentation, Verbosity};
-use crate::CliError;
-use pqvcs_cli_inspect::commands::context::ContextArgs;
+mod exec;
+
+pub(super) use exec::{execute_fast_path_binary, run_fast_path};
+
+use super::dispatch::parse_lock_timeout;
+use super::StartupPrefsMode;
+use crate::term::{ColorChoice, TimeChoice, Verbosity};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum FastPathCommand {
@@ -41,12 +34,23 @@ pub(super) enum FastPathCommand {
     },
     Who,
     BranchList,
-    Diff,
+    Diff {
+        revision: Option<String>,
+        stat: bool,
+    },
     Log {
         count: Option<u64>,
+        revision: Option<String>,
+        all: bool,
+        no_graph: bool,
+        stat: bool,
+        reverse: bool,
     },
     Context,
-    Show,
+    Show {
+        revision: Option<String>,
+        stat: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +59,9 @@ pub(super) struct FastPath {
     pub(super) json: bool,
     pub(super) color: Option<ColorChoice>,
     pub(super) no_pager: bool,
+    pub(super) time: Option<TimeChoice>,
+    pub(super) non_interactive: bool,
+    pub(super) lock_timeout: Option<Duration>,
     pub(super) quiet: bool,
     pub(super) verbose: bool,
     pub(super) change_dir: Vec<PathBuf>,
@@ -80,10 +87,10 @@ impl FastPath {
             | FastPathCommand::ConfigList { global: false, .. }
             | FastPathCommand::Who
             | FastPathCommand::BranchList
-            | FastPathCommand::Diff
+            | FastPathCommand::Diff { .. }
             | FastPathCommand::Log { .. }
             | FastPathCommand::Context
-            | FastPathCommand::Show => StartupPrefsMode::Repository,
+            | FastPathCommand::Show { .. } => StartupPrefsMode::Repository,
         }
     }
 
@@ -108,11 +115,19 @@ impl FastPath {
             FastPathCommand::ConfigGet { .. } => "config get",
             FastPathCommand::Who => "who",
             FastPathCommand::BranchList => "branch list",
-            FastPathCommand::Diff => "diff",
+            FastPathCommand::Diff { .. } => "diff",
             FastPathCommand::Log { .. } => "log",
             FastPathCommand::Context => "context",
-            FastPathCommand::Show => "show",
+            FastPathCommand::Show { .. } => "show",
         })
+    }
+}
+
+fn parse_time_choice(value: &str) -> Option<TimeChoice> {
+    match value {
+        "relative" => Some(TimeChoice::Relative),
+        "utc" => Some(TimeChoice::Utc),
+        _ => None,
     }
 }
 
@@ -121,6 +136,9 @@ struct SharedGlobalFlags {
     json: bool,
     color: Option<ColorChoice>,
     no_pager: bool,
+    time: Option<TimeChoice>,
+    non_interactive: bool,
+    lock_timeout: Option<Duration>,
     quiet: bool,
     verbose: bool,
     change_dir: Vec<PathBuf>,
@@ -152,6 +170,13 @@ impl SharedGlobalFlags {
                 self.no_pager = true;
                 Ok(Some(idx.saturating_add(1)))
             }
+            "--non-interactive" => {
+                if self.non_interactive {
+                    return Err(());
+                }
+                self.non_interactive = true;
+                Ok(Some(idx.saturating_add(1)))
+            }
             "-q" | "--quiet" => {
                 if self.quiet || self.verbose || self.json {
                     return Err(());
@@ -175,6 +200,28 @@ impl SharedGlobalFlags {
                     .and_then(|a| a.to_str())
                     .ok_or(())?;
                 self.color = Some(ColorChoice::parse(val).ok_or(())?);
+                Ok(Some(idx.saturating_add(2)))
+            }
+            "--time" => {
+                if self.time.is_some() {
+                    return Err(());
+                }
+                let val = args
+                    .get(idx.saturating_add(1))
+                    .and_then(|a| a.to_str())
+                    .ok_or(())?;
+                self.time = Some(parse_time_choice(val).ok_or(())?);
+                Ok(Some(idx.saturating_add(2)))
+            }
+            "--lock-timeout" => {
+                if self.lock_timeout.is_some() {
+                    return Err(());
+                }
+                let val = args
+                    .get(idx.saturating_add(1))
+                    .and_then(|a| a.to_str())
+                    .ok_or(())?;
+                self.lock_timeout = Some(parse_lock_timeout(val).map_err(|_| ())?);
                 Ok(Some(idx.saturating_add(2)))
             }
             "-C" => {
@@ -211,6 +258,18 @@ impl SharedGlobalFlags {
                         return Err(());
                     }
                     self.color = Some(ColorChoice::parse(rest).ok_or(())?);
+                    Ok(Some(idx.saturating_add(1)))
+                } else if let Some(rest) = text.strip_prefix("--time=") {
+                    if self.time.is_some() {
+                        return Err(());
+                    }
+                    self.time = Some(parse_time_choice(rest).ok_or(())?);
+                    Ok(Some(idx.saturating_add(1)))
+                } else if let Some(rest) = text.strip_prefix("--lock-timeout=") {
+                    if self.lock_timeout.is_some() {
+                        return Err(());
+                    }
+                    self.lock_timeout = Some(parse_lock_timeout(rest).map_err(|_| ())?);
                     Ok(Some(idx.saturating_add(1)))
                 } else if let Some(rest) = text.strip_prefix("-C") {
                     if rest.is_empty() || rest.starts_with('-') || self.repository.is_some() {
@@ -260,6 +319,9 @@ fn match_version_flag_fast_path(args: &[OsString]) -> Option<FastPath> {
                     json: false,
                     color,
                     no_pager,
+                    time: None,
+                    non_interactive: false,
+                    lock_timeout: None,
                     quiet: false,
                     verbose: false,
                     change_dir: Vec::new(),
@@ -350,19 +412,13 @@ pub(super) fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
             FastPathCommand::Who
         }
         "branch" | "bookmark" => parse_branch_fast_path(tail, &mut globals)?,
-        "diff" => {
-            consume_only_globals(tail, &mut globals)?;
-            FastPathCommand::Diff
-        }
+        "diff" => parse_diff_fast_path(tail, &mut globals)?,
         "log" => parse_log_fast_path(tail, &mut globals)?,
         "context" => {
             consume_only_globals(tail, &mut globals)?;
             FastPathCommand::Context
         }
-        "show" => {
-            consume_only_globals(tail, &mut globals)?;
-            FastPathCommand::Show
-        }
+        "show" => parse_show_fast_path(tail, &mut globals)?,
         _ => return None,
     };
 
@@ -371,6 +427,9 @@ pub(super) fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
         json: globals.json,
         color: globals.color,
         no_pager: globals.no_pager,
+        time: globals.time,
+        non_interactive: globals.non_interactive,
+        lock_timeout: globals.lock_timeout,
         quiet: globals.quiet,
         verbose: globals.verbose,
         change_dir: globals.change_dir,
@@ -384,6 +443,41 @@ fn consume_only_globals(tail: &[OsString], globals: &mut SharedGlobalFlags) -> O
         tail_idx = globals.try_consume(tail, tail_idx).ok()??;
     }
     Some(())
+}
+
+/// Attempts to consume `-r <REV>`, `-r<REV>`, `--revision <REV>`, or
+/// `--revision=<REV>` at `tail[idx]`.
+fn try_consume_revision_flag(
+    tail: &[OsString],
+    idx: usize,
+    revision: &mut Option<String>,
+) -> Result<Option<usize>, ()> {
+    let text = tail.get(idx).and_then(|a| a.to_str()).ok_or(())?;
+    if text == "-r" || text == "--revision" {
+        if revision.is_some() {
+            return Err(());
+        }
+        let val = tail
+            .get(idx.saturating_add(1))
+            .and_then(|a| a.to_str())
+            .ok_or(())?;
+        if val.is_empty() || val.starts_with('-') {
+            return Err(());
+        }
+        *revision = Some(val.to_owned());
+        return Ok(Some(idx.saturating_add(2)));
+    }
+    if let Some(rest) = text
+        .strip_prefix("--revision=")
+        .or_else(|| text.strip_prefix("-r"))
+    {
+        if revision.is_some() || rest.is_empty() || rest.starts_with('-') {
+            return Err(());
+        }
+        *revision = Some(rest.to_owned());
+        return Ok(Some(idx.saturating_add(1)));
+    }
+    Ok(None)
 }
 
 fn parse_branch_fast_path(
@@ -417,11 +511,108 @@ fn parse_branch_fast_path(
     Some(FastPathCommand::BranchList)
 }
 
+fn parse_diff_fast_path(
+    tail: &[OsString],
+    globals: &mut SharedGlobalFlags,
+) -> Option<FastPathCommand> {
+    let mut revision: Option<String> = None;
+    let mut stat = false;
+    let mut idx: usize = 0;
+    while let Some(arg) = tail.get(idx) {
+        if let Some(next_idx) = globals.try_consume(tail, idx).ok()? {
+            idx = next_idx;
+            continue;
+        }
+        if let Some(next_idx) = try_consume_revision_flag(tail, idx, &mut revision).ok()? {
+            idx = next_idx;
+            continue;
+        }
+        match arg.to_str()? {
+            "--stat" if !stat => {
+                stat = true;
+                idx = idx.saturating_add(1);
+            }
+            _ => return None,
+        }
+    }
+    Some(FastPathCommand::Diff { revision, stat })
+}
+
 fn parse_log_fast_path(
     tail: &[OsString],
     globals: &mut SharedGlobalFlags,
 ) -> Option<FastPathCommand> {
     let mut count: Option<u64> = None;
+    let mut revision: Option<String> = None;
+    let mut all = false;
+    let mut no_graph = false;
+    let mut stat = false;
+    let mut reverse = false;
+    let mut idx: usize = 0;
+    while let Some(arg) = tail.get(idx) {
+        if let Some(next_idx) = globals.try_consume(tail, idx).ok()? {
+            idx = next_idx;
+            continue;
+        }
+        if let Some(next_idx) = try_consume_revision_flag(tail, idx, &mut revision).ok()? {
+            idx = next_idx;
+            continue;
+        }
+        let text = arg.to_str()?;
+        match text {
+            "-n" => {
+                if count.is_some() {
+                    return None;
+                }
+                let val = tail.get(idx.saturating_add(1))?.to_str()?;
+                if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                count = Some(val.parse::<u64>().ok()?);
+                idx = idx.saturating_add(2);
+            }
+            "--all" if !all => {
+                all = true;
+                idx = idx.saturating_add(1);
+            }
+            "--no-graph" if !no_graph => {
+                no_graph = true;
+                idx = idx.saturating_add(1);
+            }
+            "--stat" if !stat => {
+                stat = true;
+                idx = idx.saturating_add(1);
+            }
+            "--reverse" if !reverse => {
+                reverse = true;
+                idx = idx.saturating_add(1);
+            }
+            _ => {
+                let rest = text.strip_prefix("-n")?;
+                if count.is_some() || rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                count = Some(rest.parse::<u64>().ok()?);
+                idx = idx.saturating_add(1);
+            }
+        }
+    }
+    Some(FastPathCommand::Log {
+        count,
+        revision,
+        all,
+        no_graph,
+        stat,
+        reverse,
+    })
+}
+
+fn parse_show_fast_path(
+    tail: &[OsString],
+    globals: &mut SharedGlobalFlags,
+) -> Option<FastPathCommand> {
+    let mut revision: Option<String> = None;
+    let mut stat = false;
     let mut idx: usize = 0;
     while let Some(arg) = tail.get(idx) {
         if let Some(next_idx) = globals.try_consume(tail, idx).ok()? {
@@ -429,29 +620,19 @@ fn parse_log_fast_path(
             continue;
         }
         let text = arg.to_str()?;
-        if text == "-n" {
-            if count.is_some() {
-                return None;
+        match text {
+            "--stat" if !stat => {
+                stat = true;
+                idx = idx.saturating_add(1);
             }
-            let val = tail.get(idx.saturating_add(1))?.to_str()?;
-            if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
+            val if revision.is_none() && !val.is_empty() && !val.starts_with('-') => {
+                revision = Some(val.to_owned());
+                idx = idx.saturating_add(1);
             }
-            count = Some(val.parse::<u64>().ok()?);
-            idx = idx.saturating_add(2);
-            continue;
+            _ => return None,
         }
-        if let Some(rest) = text.strip_prefix("-n") {
-            if count.is_some() || rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            count = Some(rest.parse::<u64>().ok()?);
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        return None;
     }
-    Some(FastPathCommand::Log { count })
+    Some(FastPathCommand::Show { revision, stat })
 }
 
 enum ConfigSubcommand {
@@ -511,275 +692,4 @@ fn parse_config_fast_path(
             local,
         }),
     }
-}
-
-pub(super) fn run_fast_path(
-    fast: &FastPath,
-    caller_cwd: Option<&Path>,
-    sinks: Option<(OutputBuffer, OutputBuffer)>,
-    presentation: Presentation,
-    pager_cmd: Option<String>,
-    preloaded_ctx: Option<RunContext>,
-) -> Result<(), CliError> {
-    let resolved = match preloaded_ctx {
-        Some(ctx) => ctx,
-        None if fast.is_directory_free() && caller_cwd.is_none() => {
-            RunContext::without_directory(presentation)
-        }
-        None => match caller_cwd {
-            Some(cwd) => {
-                RunContext::resolve_from(cwd, &fast.change_dir, fast.repository.as_deref())?
-            }
-            None => RunContext::resolve(&fast.change_dir, fast.repository.as_deref())?,
-        },
-    };
-    let base = match sinks {
-        Some((stdout, stderr)) => resolved.with_output_buffers(stdout, stderr),
-        None => resolved,
-    }
-    .with_pager_cmd(pager_cmd);
-    match &fast.command {
-        FastPathCommand::Version => {
-            let version_presentation = Presentation {
-                verbosity: fast.verbosity(),
-                ..if fast.json {
-                    Presentation::json()
-                } else {
-                    Presentation::plain()
-                }
-            };
-            if !fast.change_dir.is_empty() || fast.repository.is_some() {
-                version_presentation.verbose(&format!(
-                    "working directory: {}",
-                    crate::display::escape(base.repo_dir().as_os_str().as_encoded_bytes())
-                ));
-            } else {
-                version_presentation.verbose("running command: version");
-            }
-            version::version(
-                &VersionArgs {},
-                &base.with_presentation(version_presentation),
-            )
-        }
-        FastPathCommand::Status { no_snapshot } => {
-            presentation.verbose(&format!(
-                "working directory: {}",
-                crate::display::escape(base.repo_dir().as_os_str().as_encoded_bytes())
-            ));
-            status::status(
-                &StatusArgs {
-                    no_snapshot: *no_snapshot,
-                },
-                &base
-                    .with_presentation(presentation)
-                    .with_command_label("status"),
-            )
-        }
-        FastPathCommand::ConfigList { global, local } => {
-            if fast.is_directory_free() {
-                presentation.verbose("running command: config");
-            } else {
-                presentation.verbose(&format!(
-                    "working directory: {}",
-                    crate::display::escape(base.repo_dir().as_os_str().as_encoded_bytes())
-                ));
-            }
-            config::config(
-                &ConfigCommand::List(ConfigListArgs {
-                    global: *global,
-                    local: *local,
-                    when_path: None,
-                    when_remote: None,
-                }),
-                &base
-                    .with_presentation(presentation)
-                    .with_command_label("config"),
-            )
-        }
-        FastPathCommand::ConfigPath { global, local } => {
-            if fast.is_directory_free() {
-                presentation.verbose("running command: config");
-            } else {
-                presentation.verbose(&format!(
-                    "working directory: {}",
-                    crate::display::escape(base.repo_dir().as_os_str().as_encoded_bytes())
-                ));
-            }
-            config::config(
-                &ConfigCommand::Path(ConfigPathArgs {
-                    global: *global,
-                    local: *local,
-                }),
-                &base
-                    .with_presentation(presentation)
-                    .with_command_label("config"),
-            )
-        }
-        FastPathCommand::ConfigGet { key, global, local } => {
-            if fast.is_directory_free() {
-                presentation.verbose("running command: config");
-            } else {
-                presentation.verbose(&format!(
-                    "working directory: {}",
-                    crate::display::escape(base.repo_dir().as_os_str().as_encoded_bytes())
-                ));
-            }
-            config::config(
-                &ConfigCommand::Get(ConfigGetArgs {
-                    key: key.clone(),
-                    global: *global,
-                    local: *local,
-                    when_path: None,
-                    when_remote: None,
-                }),
-                &base
-                    .with_presentation(presentation)
-                    .with_command_label("config"),
-            )
-        }
-        FastPathCommand::Who => {
-            log_working_directory(presentation, &base);
-            who::who(
-                &WhoArgs {
-                    revision: None,
-                    count: None,
-                    owners: false,
-                    path: None,
-                },
-                &base
-                    .with_presentation(presentation)
-                    .with_command_label("who"),
-            )
-        }
-        FastPathCommand::BranchList => {
-            log_working_directory(presentation, &base);
-            branch::branch(
-                &BranchArgs {
-                    subcommand: Some(BranchCommand::List(BranchListArgs::default())),
-                },
-                &base
-                    .with_presentation(presentation)
-                    .with_command_label("branch"),
-            )
-        }
-        FastPathCommand::Diff => {
-            log_working_directory(presentation, &base);
-            diff::diff(
-                &DiffArgs::default(),
-                &base
-                    .with_presentation(presentation)
-                    .with_command_label("diff"),
-            )
-        }
-        FastPathCommand::Log { count } => {
-            log_working_directory(presentation, &base);
-            let mut args = LogArgs::default();
-            args.count = *count;
-            log::log(
-                &args,
-                &base
-                    .with_presentation(presentation)
-                    .with_command_label("log"),
-            )
-        }
-        FastPathCommand::Context => {
-            log_working_directory(presentation, &base);
-            context::context(
-                &ContextArgs::default(),
-                &base
-                    .with_presentation(presentation)
-                    .with_command_label("context"),
-            )
-        }
-        FastPathCommand::Show => {
-            log_working_directory(presentation, &base);
-            show::show(
-                &ShowArgs::default(),
-                &base
-                    .with_presentation(presentation)
-                    .with_command_label("show"),
-            )
-        }
-    }
-}
-
-fn log_working_directory(presentation: Presentation, base: &RunContext) {
-    presentation.verbose(&format!(
-        "working directory: {}",
-        crate::display::escape(base.repo_dir().as_os_str().as_encoded_bytes())
-    ));
-}
-
-pub(super) fn execute_fast_path_binary(
-    fast: &FastPath,
-    startup_state: &mut StartupState,
-) -> ExitCode {
-    if fast.command == FastPathCommand::Version
-        && fast.change_dir.is_empty()
-        && fast.repository.is_none()
-    {
-        let presentation = Presentation {
-            verbosity: fast.verbosity(),
-            ..if fast.is_json() {
-                Presentation::json()
-            } else {
-                Presentation::plain()
-            }
-        };
-        presentation.verbose("running command: version");
-        let ctx = RunContext::without_directory(presentation);
-        let result = version::version(&VersionArgs {}, &ctx);
-        return ExitCode::from(finish_exit_code(result, fast.json_command(), false, &ctx));
-    }
-    let is_json = fast.is_json();
-    let prefs_mode = fast.startup_prefs_mode();
-    let startup = if is_json || prefs_mode == StartupPrefsMode::None {
-        StartupUiContext {
-            ui_prefs: pqvcs_cli_runtime::term::UiPreferences::default(),
-            resolved_ctx: (fast.command != FastPathCommand::Version)
-                .then(|| {
-                    startup_state
-                        .take_matching_context(&fast.change_dir, fast.repository.as_deref())
-                })
-                .flatten(),
-        }
-    } else if prefs_mode == StartupPrefsMode::GlobalOnly && fast.is_directory_free() {
-        startup_state.load_global_ui_preferences_without_directory()
-    } else {
-        startup_state.load_ui_preferences(&fast.change_dir, fast.repository.as_deref(), prefs_mode)
-    };
-    let presentation = if is_json {
-        Presentation {
-            verbosity: fast.verbosity(),
-            ..Presentation::json()
-        }
-    } else if prefs_mode == StartupPrefsMode::None {
-        Presentation {
-            verbosity: fast.verbosity(),
-            ..Presentation::plain()
-        }
-    } else {
-        Presentation::resolve_with_prefs(
-            fast.color,
-            fast.no_pager,
-            None,
-            false,
-            fast.verbosity(),
-            &startup.ui_prefs,
-        )
-    };
-    let _stderr_guard = presentation.install_stderr_color_guard();
-    let result = run_fast_path(
-        fast,
-        None,
-        None,
-        presentation,
-        startup.ui_prefs.pager,
-        startup.resolved_ctx,
-    );
-    if result.is_ok() {
-        return ExitCode::SUCCESS;
-    }
-    let ctx = RunContext::without_directory(presentation);
-    ExitCode::from(finish_exit_code(result, fast.json_command(), false, &ctx))
 }

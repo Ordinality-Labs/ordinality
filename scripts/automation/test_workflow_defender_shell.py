@@ -18,8 +18,10 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS_DIR = ROOT / ".github" / "workflows"
 
 DEFENDER_STEP_NAME = "Disable Defender real-time scanning"
+DEFENDER_ACTION_USES = "./actions/disable-windows-defender"
+DEFENDER_ACTION_PATH = ROOT / "actions" / "disable-windows-defender" / "action.yml"
 EXPECTED_DEFENDER_JOBS: dict[str, tuple[str, ...]] = {
-    "check.yml": (
+    "windows-checks.yml": (
         "windows_build",
         "windows_static",
         "windows_e5",
@@ -48,6 +50,7 @@ class WorkflowStep:
     name: str | None
     shell: str | None
     run: str | None
+    uses: str | None = None
 
 
 @dataclass(frozen=True)
@@ -156,6 +159,7 @@ def extract_workflow_jobs(text: str) -> list[WorkflowJob]:
                 name: str | None = None
                 shell: str | None = None
                 run_text: str | None = None
+                uses: str | None = None
 
                 # Normalize first line `- key: val` to `  key: val` at key_indent
                 normalized = [
@@ -180,6 +184,9 @@ def extract_workflow_jobs(text: str) -> list[WorkflowJob]:
                     elif key == "shell":
                         shell = _strip_yaml_scalar(val)
                         sub_i += 1
+                    elif key == "uses":
+                        uses = _strip_yaml_scalar(val)
+                        sub_i += 1
                     elif key == "run":
                         val_stripped = val.strip()
                         if val_stripped and val_stripped[0] in ("|", ">"):
@@ -200,6 +207,7 @@ def extract_workflow_jobs(text: str) -> list[WorkflowJob]:
                         name=name,
                         shell=shell,
                         run=run_text,
+                        uses=uses,
                     )
                 )
 
@@ -231,32 +239,42 @@ def check_defender_steps_contract(
     matched_jobs: list[str] = []
     violations: list[str] = []
 
-    for step in extract_workflow_job_steps(text):
-        is_named_defender = step.name == DEFENDER_STEP_NAME
-        invokes_mp_pref = bool(step.run and "Set-MpPreference" in step.run)
-        if not is_named_defender and not invokes_mp_pref:
-            continue
+    for job in extract_workflow_jobs(text):
+        for step in job.steps:
+            is_named_defender = step.name == DEFENDER_STEP_NAME
+            invokes_mp_pref = bool(step.run and "Set-MpPreference" in step.run)
+            uses_defender_action = step.uses == DEFENDER_ACTION_USES
+            if not is_named_defender and not invokes_mp_pref and not uses_defender_action:
+                continue
 
-        matched_jobs.append(step.job_name)
-        loc = f"{workflow_name}:{step.line_no} (job '{step.job_name}', step[{step.step_index}])"
+            matched_jobs.append(step.job_name)
+            loc = f"{workflow_name}:{step.line_no} (job '{step.job_name}', step[{step.step_index}])"
 
-        if step.shell != "powershell":
-            violations.append(
-                f"{loc}: Defender step must specify `shell: powershell` "
-                f"(found {step.shell!r}) to avoid WinPSCompatSession overhead"
-            )
-        if step.step_index != 0:
-            violations.append(
-                f"{loc}: Defender step must stay at steps[0] before actions/checkout"
-            )
-        if not step.run or "Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop" not in step.run:
-            violations.append(
-                f"{loc}: Defender step must preserve `Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop`"
-            )
-        if not step.run or "Add-MpPreference -ExclusionPath" not in step.run:
-            violations.append(
-                f"{loc}: Defender step must preserve `Add-MpPreference -ExclusionPath` fallback"
-            )
+            if uses_defender_action:
+                first_uses = job.steps[0].uses if job.steps else None
+                if step.step_index != 1 or not (first_uses and first_uses.startswith("actions/checkout@")):
+                    violations.append(
+                        f"{loc}: composite Defender action must run at steps[1] immediately after actions/checkout"
+                    )
+                continue
+
+            if step.shell != "powershell":
+                violations.append(
+                    f"{loc}: Defender step must specify `shell: powershell` "
+                    f"(found {step.shell!r}) to avoid WinPSCompatSession overhead"
+                )
+            if step.step_index != 0:
+                violations.append(
+                    f"{loc}: Defender step must stay at steps[0] before actions/checkout"
+                )
+            if not step.run or "Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop" not in step.run:
+                violations.append(
+                    f"{loc}: Defender step must preserve `Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop`"
+                )
+            if not step.run or "Add-MpPreference -ExclusionPath" not in step.run:
+                violations.append(
+                    f"{loc}: Defender step must preserve `Add-MpPreference -ExclusionPath` fallback"
+                )
 
     return matched_jobs, violations
 
@@ -265,22 +283,36 @@ def check_windows_jobs_defender_coverage(
     workflow_name: str,
     text: str,
 ) -> list[str]:
-    """Ensure every `windows-*` job in a workflow runs the Defender disable step at `steps[0]`."""
+    """Ensure every `windows-*` job in a workflow runs the Defender disable step at `steps[0]` or `steps[1]` via composite action."""
     violations: list[str] = []
     for job in extract_workflow_jobs(text):
         if not job.runs_on or not job.runs_on.startswith("windows-"):
             continue
-        if not job.steps or job.steps[0].name != DEFENDER_STEP_NAME:
+        inline_ok = bool(job.steps and job.steps[0].name == DEFENDER_STEP_NAME)
+        composite_ok = bool(
+            len(job.steps) >= 2
+            and job.steps[0].uses
+            and job.steps[0].uses.startswith("actions/checkout@")
+            and job.steps[1].uses == DEFENDER_ACTION_USES
+        )
+        if not inline_ok and not composite_ok:
             first_step = job.steps[0].name if job.steps else None
             violations.append(
                 f"{workflow_name}:{job.line_no} (job '{job.job_name}', runs-on '{job.runs_on}'): "
-                f"Windows job must start with '{DEFENDER_STEP_NAME}' at steps[0] "
-                f"(found {first_step!r})"
+                f"Windows job must start with '{DEFENDER_STEP_NAME}' at steps[0] or "
+                f"'{DEFENDER_ACTION_USES}' at steps[1] after actions/checkout (found {first_step!r})"
             )
     return violations
 
 
 class WorkflowDefenderShellContractTest(unittest.TestCase):
+    def test_composite_defender_action_preserves_powershell_and_fallback(self) -> None:
+        text = DEFENDER_ACTION_PATH.read_text(encoding="utf-8")
+        self.assertIn("shell: powershell", text)
+        self.assertNotIn("shell: pwsh", text)
+        self.assertIn("Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop", text)
+        self.assertIn("Add-MpPreference -ExclusionPath", text)
+
     def test_all_workflows_use_windows_powershell_for_defender_steps(self) -> None:
         workflow_files = sorted(
             path
@@ -304,10 +336,11 @@ class WorkflowDefenderShellContractTest(unittest.TestCase):
         self.assertEqual(found_by_workflow, EXPECTED_DEFENDER_JOBS)
 
     def test_check_workflow_all_windows_jobs_disable_defender(self) -> None:
-        check_workflow = WORKFLOWS_DIR / "check.yml"
-        text = check_workflow.read_text(encoding="utf-8")
-        violations = check_windows_jobs_defender_coverage(check_workflow.name, text)
-        self.assertEqual(violations, [], "\n".join(violations))
+        for name in ("check.yml", "windows-checks.yml"):
+            wf_path = WORKFLOWS_DIR / name
+            text = wf_path.read_text(encoding="utf-8")
+            violations = check_windows_jobs_defender_coverage(wf_path.name, text)
+            self.assertEqual(violations, [], "\n".join(violations))
 
     def test_contract_rejects_pwsh_missing_shell_and_non_zero_step_index(self) -> None:
         valid_yaml = (

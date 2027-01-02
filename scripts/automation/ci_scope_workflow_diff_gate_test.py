@@ -113,17 +113,17 @@ class CiScopeWorkflowDiffGateMixin:
         repo, base_sha, shas = self.get_check_workflow_shared_repo()
         expected_check_modules = ",".join(sorted(path_maps.EXACT_PATH_MODULES[".github/workflows/check.yml"]))
 
-        # Isolated lane wiring edit in windows gate job scopes strictly to sentry_sidecar.
-        win_wire_out = self.run_gha_mode(
+        # Isolated lane wiring edit in linux gate job scopes strictly to sentry_sidecar.
+        lin_wire_out = self.run_gha_mode(
             repo,
-            {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": shas["win_sentry_wire"]},
+            {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": shas["lin_sentry_wire"]},
             mode="check",
             include_metadata=True,
         )
-        self.assertEqual(win_wire_out["sentry_sidecar"], "true")
-        self.assertEqual(win_wire_out["automation_modules"], expected_check_modules)
+        self.assertEqual(lin_wire_out["sentry_sidecar"], "true")
+        self.assertEqual(lin_wire_out["automation_modules"], expected_check_modules)
         for false_key in ("rust", "linux_rust", "windows_rust", "macos_rust", "pulumi", "site"):
-            self.assertEqual(win_wire_out[false_key], "false", f"{false_key} should be false")
+            self.assertEqual(lin_wire_out[false_key], "false", f"{false_key} should be false")
 
         # Unrecognized edit in windows gate job fails closed only for Windows (in-process matrix check).
         win_fc_res = wf_diff.classify_git_workflow_diff(repo, base_sha, shas["fc_win_gate"], "pull_request")
@@ -267,7 +267,7 @@ class CiScopeWorkflowDiffGateMixin:
         alt_index = self.tmp_root / "alt.index"
         shutil.copy2(repo / ".git" / "index", alt_index)
         alt_env = dict(os.environ, GIT_INDEX_FILE=str(alt_index))
-        wf_path.write_text(self._inject_comment_in_job(workflow_text, "macos_build"), encoding="utf-8")
+        wf_path.write_text(self._inject_comment_in_job(workflow_text, "macos_checks"), encoding="utf-8")
         git(repo, "add", ".github/workflows/check.yml", env=alt_env)
         # Put malformed YAML in default index.
         wf_path.write_text("jobs:\n\tlinux_pulumi:\n    runs-on: ubuntu-latest\n", encoding="utf-8")
@@ -350,11 +350,11 @@ class CiScopeWorkflowDiffGateMixin:
             "head_sha": shas["pulumi"],
             "event_name": "pull_request",
         }
-        req_appliance = {
+        req_satellites = {
             "op": "workflow_diff",
             "repo_root": str(repo),
             "base_sha": base_sha,
-            "head_sha": shas["appliance"],
+            "head_sha": shas["satellites"],
             "event_name": "pull_request",
         }
         with mock.patch.object(wf_diff, "parse_workflow_job_spans", side_effect=_counting_parse):
@@ -362,14 +362,14 @@ class CiScopeWorkflowDiffGateMixin:
             self.assertEqual(parse_calls, 2)
             resp2 = dispatcher.handle_request(req_pulumi)
             self.assertEqual(parse_calls, 2)
-            resp3 = dispatcher.handle_request(req_appliance)
+            resp3 = dispatcher.handle_request(req_satellites)
             self.assertEqual(parse_calls, 3)
 
         self.assertEqual(resp1, resp2)
         uncached_pulumi = wf_diff.classify_git_workflow_diff(repo, base_sha, shas["pulumi"], "pull_request")
-        uncached_appliance = wf_diff.classify_git_workflow_diff(repo, base_sha, shas["appliance"], "pull_request")
+        uncached_satellites = wf_diff.classify_git_workflow_diff(repo, base_sha, shas["satellites"], "pull_request")
         self.assertEqual(resp1, {"ok": True, "fail_closed": False, **{f: True for f in uncached_pulumi.flags}})
-        self.assertEqual(resp3, {"ok": True, "fail_closed": False, **{f: True for f in uncached_appliance.flags}})
+        self.assertEqual(resp3, {"ok": True, "fail_closed": False, **{f: True for f in uncached_satellites.flags}})
 
         template_repo, template_head = _SHARED_FIXTURES.get_template_repo()
         template_readme = (template_repo / "README.md").read_text(encoding="utf-8")
