@@ -164,3 +164,209 @@ fn log_export_dot_mermaid_html_clusters_and_empty_state() {
         "{empty_html}"
     );
 }
+
+#[test]
+fn log_export_html_inline_patches_root_binary_stat_and_default_omission() {
+    let mut b = Built::new("log-export-html-patch", Profile::Default, true);
+    let blob_root_txt = b.put(&Blob {
+        content: b"alpha <1>\nbeta & 2\n".to_vec(),
+    });
+    let blob_mod_txt = b.put(&Blob {
+        content: b"alpha <1>\nbeta & updated\n".to_vec(),
+    });
+    let blob_bin_v1 = b.put(&Blob {
+        content: vec![0x00, 0x01, 0x02, 0xff, 0xfe],
+    });
+    let blob_bin_v2 = b.put(&Blob {
+        content: vec![0x00, 0x01, 0x03, 0xee, 0xdd],
+    });
+
+    let t_root = b.tree(&[
+        (b"bin.dat", EntryKind::File, &blob_bin_v1),
+        (b"notes.txt", EntryKind::File, &blob_root_txt),
+    ]);
+    let t_mod = b.tree(&[
+        (b"bin.dat", EntryKind::File, &blob_bin_v2),
+        (b"notes.txt", EntryKind::File, &blob_mod_txt),
+    ]);
+
+    let r0 = make_change(&b, Vec::new(), &t_root, b"root commit", T0);
+    b.record(By::You, op_type::INIT, &r0, std::slice::from_ref(&r0), None);
+
+    let r1 = make_change(
+        &b,
+        vec![r0.clone()],
+        &t_mod,
+        b"edit text and bin",
+        T0 + 1000,
+    );
+    let v = View::new(r1.clone(), vec![(b"main".to_vec(), r1.clone())]).unwrap();
+    b.record_view(
+        By::You,
+        op_type::SNAPSHOT,
+        &v,
+        std::slice::from_ref(&r1),
+        None,
+    );
+
+    let ord = b.finish();
+
+    // Default output without -p omits "patch" completely.
+    let html_default = text(&ok(ord.run_in_process(["log", "--all", "--format=html"])));
+    assert!(
+        !html_default.contains("\"patch\":"),
+        "default HTML export without -p must omit patch field: {html_default}"
+    );
+
+    // `-p` embeds unified patches for root commit and modified files, with script-safe JSON escaping.
+    let html_patch = text(&ok(ord.run_in_process([
+        "log",
+        "--all",
+        "--format=html",
+        "-p",
+    ])));
+    assert!(
+        html_patch.contains("\"path\":\"notes.txt\",\"status\":\"A\",\"stat\":null,\"patch\":"),
+        "root commit added file must embed patch with stat:null: {html_patch}"
+    );
+    assert!(
+        html_patch.contains("--- /dev/null\\n+++ b/notes.txt\\n"),
+        "root commit patch must diff against /dev/null: {html_patch}"
+    );
+    assert!(
+        html_patch.contains("+alpha \\u003c1\\u003e\\n+beta \\u0026 2\\n"),
+        "patch JSON must escape <, >, and & safely: {html_patch}"
+    );
+    assert!(
+        html_patch.contains("\"path\":\"notes.txt\",\"status\":\"M\",\"stat\":null,\"patch\":"),
+        "modified text file must embed patch: {html_patch}"
+    );
+    assert!(
+        html_patch.contains("-beta \\u0026 2\\n+beta \\u0026 updated\\n"),
+        "modified text patch must contain unified diff hunk: {html_patch}"
+    );
+    assert!(
+        html_patch.contains("Binary files /dev/null and b/bin.dat differ"),
+        "root binary file must emit safe binary marker: {html_patch}"
+    );
+    assert!(
+        html_patch.contains("Binary files a/bin.dat and b/bin.dat differ"),
+        "modified binary file must emit safe binary marker: {html_patch}"
+    );
+    assert!(
+        !html_patch.contains('\0'),
+        "HTML export must never embed raw NUL bytes from binary files"
+    );
+
+    // `--stat -p` embeds both diffstat summaries and unified patches.
+    let html_stat_patch = text(&ok(ord.run_in_process([
+        "log",
+        "--all",
+        "--format=html",
+        "--stat",
+        "-p",
+    ])));
+    assert!(
+        html_stat_patch
+            .contains("\"path\":\"notes.txt\",\"status\":\"A\",\"stat\":\"+2 -0\",\"patch\":"),
+        "HTML --stat -p must include added stat and patch: {html_stat_patch}"
+    );
+    assert!(
+        html_stat_patch
+            .contains("\"path\":\"notes.txt\",\"status\":\"M\",\"stat\":\"+1 -1\",\"patch\":"),
+        "HTML --stat -p must include modified stat and patch: {html_stat_patch}"
+    );
+    assert!(
+        html_stat_patch
+            .contains("\"path\":\"bin.dat\",\"status\":\"M\",\"stat\":\"Bin\",\"patch\":"),
+        "HTML --stat -p must include Bin stat and binary patch marker: {html_stat_patch}"
+    );
+}
+
+#[test]
+fn log_export_html_patch_truncation_overflow_and_whitespace() {
+    let mut b = Built::new("log-export-html-bounds", Profile::Default, true);
+
+    // 1. Large file (> 16 KiB) with multi-byte UTF-8 characters to verify bounded truncation.
+    let mut large_content = String::new();
+    for i in 0..450 {
+        large_content.push_str(&format!(
+            "line-{i:04}-payload-é-0123456789abcdef0123456789\n"
+        ));
+    }
+    let blob_large = b.put(&Blob {
+        content: large_content.into_bytes(),
+    });
+    let blob_ws_v1 = b.put(&Blob {
+        content: b"hello world\n".to_vec(),
+    });
+    let blob_ws_v2 = b.put(&Blob {
+        content: b"hello    world\n".to_vec(),
+    });
+
+    let t0 = b.tree(&[
+        (b"big.txt", EntryKind::File, &blob_large),
+        (b"ws.txt", EntryKind::File, &blob_ws_v1),
+    ]);
+    let r0 = make_change(&b, Vec::new(), &t0, b"large root", T0);
+    b.record(By::You, op_type::INIT, &r0, std::slice::from_ref(&r0), None);
+
+    // 2. Pure-whitespace modification in r1 (should be suppressed with `-w -p`).
+    let t1 = b.tree(&[
+        (b"big.txt", EntryKind::File, &blob_large),
+        (b"ws.txt", EntryKind::File, &blob_ws_v2),
+    ]);
+    let r1 = make_change(&b, vec![r0.clone()], &t1, b"whitespace only", T0 + 1000);
+    b.record(
+        By::You,
+        op_type::SNAPSHOT,
+        &r1,
+        std::slice::from_ref(&r1),
+        None,
+    );
+
+    // 3. Revision with 53 changed files (> MAX_EXPORT_FILES_PER_REV = 50) to verify capping.
+    let blob_small = b.put(&Blob {
+        content: b"small\n".to_vec(),
+    });
+    let names: Vec<Vec<u8>> = (0..53)
+        .map(|i| format!("many_f{i:02}.txt").into_bytes())
+        .collect();
+    let entries: Vec<(&[u8], EntryKind, &ObjectId)> = names
+        .iter()
+        .map(|n| (n.as_slice(), EntryKind::File, &blob_small))
+        .collect();
+    let t2 = b.tree(&entries);
+    let r2 = make_change(&b, vec![r1.clone()], &t2, b"many files", T0 + 2000);
+    let v = View::new(r2.clone(), vec![(b"main".to_vec(), r2.clone())]).unwrap();
+    b.record_view(
+        By::You,
+        op_type::SNAPSHOT,
+        &v,
+        std::slice::from_ref(&r2),
+        None,
+    );
+
+    let ord = b.finish();
+
+    let html = text(&ok(ord.run_in_process([
+        "log",
+        "--all",
+        "--format=html",
+        "-p",
+        "-w",
+    ])));
+    assert!(
+        html.contains("... (patch truncated)"),
+        "patches over 16 KiB must be truncated with notice: {html}"
+    );
+    assert!(
+        html.contains("\"filesOverflow\":5"),
+        "revision changing 55 entries (2 deleted + 53 added) must retain 50 and report 5 overflow: {html}"
+    );
+    assert!(
+        html.contains("\"description\":\"whitespace only\"")
+            && html.contains("\"files\":[],\"filesOverflow\":0"),
+        "pure-whitespace edit with -w -p must not emit empty patch or unchanged entry: {html}"
+    );
+}
