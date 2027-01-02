@@ -576,7 +576,7 @@ pub(crate) enum ResolvedHead {
 /// loose ref file under `common_dir` before consulting `<common_dir>/packed-refs`
 /// so a concurrent `git pack-refs` cannot hide a ref. Returns `Ok(None)` when
 /// an unusual ref layout (chained symref, worktree-private ref, non-regular or
-/// oversized file, folded-name unborn ambiguity, or malformed data) requires
+/// oversized file, folded packed-ref collision, or malformed data) requires
 /// falling back to Git.
 pub(crate) fn resolve_head_fast(
     git_dir: &Path,
@@ -650,23 +650,14 @@ pub(crate) fn resolve_head_fast(
             if let Some(id) = packed.get(target) {
                 return Ok(Some(ResolvedHead::Commit(id.clone())));
             }
-            if folding.any() {
-                if let Some(canonical) = find_folded_ref(&packed, target, folding) {
-                    return Ok(packed.get(canonical).cloned().map(ResolvedHead::Commit));
-                }
-                // On a case/normalization-folding repo, an unborn check cannot rule
-                // out a differently-cased loose ref on a case-sensitive filesystem.
+            if folding.any() && find_folded_ref(&packed, target, folding).is_some() {
+                // A differently-cased/normalized ref exists in packed-refs; fall back to Git
+                // so resolution matches Git's exact packed-refs semantics.
                 return Ok(None);
             }
             Ok(Some(ResolvedHead::Unborn))
         }
-        Ok(BoundedFile::NotFound) => {
-            if folding.any() {
-                Ok(None)
-            } else {
-                Ok(Some(ResolvedHead::Unborn))
-            }
-        }
+        Ok(BoundedFile::NotFound) => Ok(Some(ResolvedHead::Unborn)),
         Ok(BoundedFile::NotRegular | BoundedFile::TooLarge) | Err(_) => Ok(None),
     }
 }

@@ -200,6 +200,41 @@ fn differential_in_process_matches_git_sha1_and_sha256() {
 }
 
 #[test]
+fn unborn_head_in_process_succeeds_with_case_and_unicode_folding() {
+    let dir = TestDir::new("synth-unborn-folding");
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, dir.path());
+
+    let root = dir.path().join("repo");
+    fs::create_dir_all(&root).unwrap();
+    run_git_ok(&root, &["init", "-b", "main"]);
+    run_git_ok(&root, &["config", "core.ignorecase", "true"]);
+    run_git_ok(&root, &["config", "core.precomposeunicode", "true"]);
+
+    let repo = Repo::init(&root, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let (git, cfg) = match find_and_read(&repo).unwrap() {
+        FoundGitConfig::Ready(g, c) => (g, *c),
+        FoundGitConfig::Unavailable(u) => panic!("git unavailable: {u:?}"),
+    };
+    assert!(cfg.ignorecase, "expected core.ignorecase=true");
+
+    let updates = vec![StagedEntryUpdate::Blob {
+        path: b"new.txt".to_vec(),
+        mode: 0o100644,
+        content: b"hello folding unborn\n".to_vec(),
+    }];
+    assert_in_process_matches_git(&git, &cfg, &updates, "folding/unborn-no-packed-refs");
+
+    // Also verify when packed-refs exists but does not contain HEAD's unborn branch.
+    fs::write(
+        git.common_dir().join("packed-refs"),
+        b"# pack-refs with: peeled fully-peeled sorted \n",
+    )
+    .unwrap();
+    assert_in_process_matches_git(&git, &cfg, &updates, "folding/unborn-with-packed-refs");
+}
+
+#[test]
 fn replacement_refs_fall_back_to_git_with_identical_diff() {
     let dir = TestDir::new("synth-fallback-replace");
     let mut env = EnvGuard::new();
