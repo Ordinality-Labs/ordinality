@@ -283,3 +283,106 @@ fn auxiliary_loaders_reject_fifos_and_symlinks_without_blocking() {
         Err(CliError::Io { source, .. }) if source.kind() == std::io::ErrorKind::InvalidData
     ));
 }
+
+#[test]
+fn proof_verify_decodes_envelope_and_capsule_once_without_redundant_parses() {
+    use pqvcs_cli_git::git::binary::test_support::EnvGuard;
+    use pqvcs_kernel::crypto::Profile;
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::hash::HashAlgorithm;
+    use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
+    use pqvcs_kernel::record::op_type;
+    use pqvcs_kernel::store::ObjectStore;
+    use pqvcs_keystore::KeyStore;
+    use pqvcs_wire_proofs::change_proof::{
+        change_proof_bundle_read_count, change_proof_envelope_decode_count,
+        projected_envelope_digest_count,
+    };
+    use pqvcs_wire_proofs::offline_bundle::offline_capsule_read_count;
+
+    use crate::commands::proof_create::{self, ProofCreateArgs};
+    use crate::commands::proof_verify::{self, ProofVerifyArgs};
+    use crate::commands::RunContext;
+    use crate::ops::record;
+    use crate::repo::Repo;
+
+    let mut env = EnvGuard::new();
+    let dir = TempDir::new("decode-counts");
+    let keys_dir = dir.0.join("keys");
+    let repo_root = dir.0.join("repo");
+    fs::create_dir_all(&repo_root).unwrap();
+    env.set("ORD_KEY_DIR", keys_dir.as_os_str());
+
+    {
+        let repo = Repo::init(&repo_root, HashAlgorithm::Sha384, Profile::Default).unwrap();
+        let mut idx = crate::commands::open_index_write(&repo).unwrap();
+        let key_store = KeyStore::file(keys_dir);
+        let device = crate::keys::device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
+        let empty = Tree::empty().encode().unwrap();
+        let tree = repo.store().put(&empty).unwrap();
+        let change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: Vec::new(),
+            predecessors: Vec::new(),
+            tree,
+            description: Vec::new(),
+            time: 0,
+        };
+        let rev = repo.store().put(&change.encode().unwrap()).unwrap();
+        let view = View::new(rev.clone(), Vec::new()).unwrap();
+        record(&repo, &mut idx, &device, op_type::INIT, &view, &[rev], None).unwrap();
+    }
+
+    let ctx = RunContext::resolve_from(&repo_root, &[], None).unwrap();
+    fs::write(repo_root.join("hello.txt"), b"single decode proof\n").unwrap();
+    let bundle_path = dir.0.join("proof.ocp");
+    proof_create::create(
+        &ProofCreateArgs {
+            message: Some("decode count check".to_owned()),
+            revision: None,
+            run: None,
+            warrant: None,
+            output: Some(bundle_path.clone()),
+        },
+        &ctx,
+    )
+    .unwrap();
+
+    let bundle_reads_before = change_proof_bundle_read_count();
+    let env_decodes_before = change_proof_envelope_decode_count();
+    let offline_cap_before = offline_capsule_read_count();
+    let cap_decodes_before = pqvcs_wire::capsule::capsule_decode_count();
+    let proj_before = projected_envelope_digest_count();
+
+    proof_verify::verify(
+        &ProofVerifyArgs {
+            path: bundle_path,
+            repo: Some(repo_root),
+            no_auto_repo: false,
+            trust_anchors: Vec::new(),
+            object_roots: Vec::new(),
+            witness_trust_anchors: None,
+            evaluation_time: None,
+        },
+        &ctx,
+    )
+    .unwrap();
+
+    assert_eq!(change_proof_bundle_read_count() - bundle_reads_before, 1);
+    assert_eq!(
+        change_proof_envelope_decode_count() - env_decodes_before,
+        1,
+        "ord proof verify must decode the outer .ocp envelope once"
+    );
+    assert_eq!(
+        offline_capsule_read_count() - offline_cap_before,
+        1,
+        "ord proof verify must scan the embedded capsule once via read_change_proof_bundle"
+    );
+    assert_eq!(
+        pqvcs_wire::capsule::capsule_decode_count() - cap_decodes_before,
+        1,
+        "ord proof verify must decode the embedded capsule once inside evaluator"
+    );
+    assert_eq!(projected_envelope_digest_count() - proj_before, 1);
+}
