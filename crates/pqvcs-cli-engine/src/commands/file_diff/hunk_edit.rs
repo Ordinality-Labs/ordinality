@@ -5,13 +5,17 @@
 //! edited hunk, and validates it against `base_bytes` via [`apply_hunks_exact`].
 
 use std::fmt::Write as _;
+use std::io::Write;
 
 use super::hunk_select::SelectedFile;
 use crate::commands::apply_core::hunk::apply_hunks_exact;
 use crate::commands::apply_core::parser::{Hunk, HunkLine, HunkLineKind};
 use crate::commands::editor::{prompt_raw_with, InteractiveEditor};
+use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
+use crate::prefs::{resolve_diff_syntax, DiffSyntaxMode};
+use crate::repo::Repo;
 use crate::term::Style;
 
 const NO_NEWLINE_MARKER: &str = "\\ No newline at end of file";
@@ -306,6 +310,42 @@ pub(super) fn format_selection_summary(
         format!("{} {body}\n", style.warning("quit:"))
     } else {
         format!("{} {body}\n", style.ok("done:"))
+    }
+}
+
+/// Resolves the effective `diff.syntax` preference for `repo` before dropping
+/// the repository read lock ahead of interactive hunk prompting.
+pub fn resolve_hunk_syntax_for_repo(
+    repo: &Repo,
+    ctx: &RunContext,
+) -> Result<DiffSyntaxMode, CliError> {
+    let prefs = ctx.layered_preferences(Some(repo.dir()))?;
+    resolve_diff_syntax(None, &prefs)
+}
+
+pub(super) fn write_text<W: Write>(writer: &mut W, text: &str) -> Result<(), CliError> {
+    writer
+        .write_all(text.as_bytes())
+        .and_then(|()| writer.flush())
+        .map_err(|source| CliError::io(std::path::Path::new("<stdout>"), source))
+}
+
+pub(super) fn is_regular(kind: pqvcs_kernel::history::EntryKind) -> bool {
+    matches!(
+        kind,
+        pqvcs_kernel::history::EntryKind::File | pqvcs_kernel::history::EntryKind::Executable
+    )
+}
+
+pub(super) fn kind_label(kind: pqvcs_kernel::history::EntryKind) -> &'static str {
+    use pqvcs_kernel::history::EntryKind;
+    match kind {
+        EntryKind::File => "file (100644)",
+        EntryKind::Executable => "executable (100755)",
+        EntryKind::Symlink => "symlink (120000)",
+        EntryKind::Directory => "directory",
+        EntryKind::Submodule => "submodule (160000)",
+        EntryKind::Conflict => "conflict",
     }
 }
 
