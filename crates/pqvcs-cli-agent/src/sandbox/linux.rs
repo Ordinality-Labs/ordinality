@@ -84,21 +84,49 @@ fn to_cstring(path: &Path) -> Result<CString, CliError> {
         .map_err(|_| CliError::BadAgentArgs("sandbox path must not contain NUL bytes"))
 }
 
+/// Translates `statvfs.f_flag` (`ST_*`) bits into `mount(2)` (`MS_*`) flags so
+/// `MS_BIND | MS_REMOUNT | MS_RDONLY` preserves locked flags in unprivileged
+/// user namespaces.
+///
+/// When `ST_NODIRATIME` is set without `ST_NOATIME` or `ST_RELATIME`, the
+/// kernel's default remount behavior would otherwise switch `strictatime` to
+/// `relatime` and fail `MNT_LOCK_ATIME` with `EPERM`, so `MS_STRICTATIME` is
+/// explicitly included.
+pub(super) fn translate_statvfs_flags(f_flag: libc::c_ulong) -> libc::c_ulong {
+    let mut flags: libc::c_ulong = 0;
+    if f_flag & libc::ST_NOSUID != 0 {
+        flags |= libc::MS_NOSUID;
+    }
+    if f_flag & libc::ST_NODEV != 0 {
+        flags |= libc::MS_NODEV;
+    }
+    if f_flag & libc::ST_NOEXEC != 0 {
+        flags |= libc::MS_NOEXEC;
+    }
+    if f_flag & libc::ST_NOATIME != 0 {
+        flags |= libc::MS_NOATIME;
+    }
+    if f_flag & libc::ST_NODIRATIME != 0 {
+        flags |= libc::MS_NODIRATIME;
+    }
+    if f_flag & libc::ST_RELATIME != 0 {
+        flags |= libc::MS_RELATIME;
+    }
+    if f_flag & libc::ST_NODIRATIME != 0 && f_flag & (libc::ST_NOATIME | libc::ST_RELATIME) == 0 {
+        flags |= libc::MS_STRICTATIME;
+    }
+    flags
+}
+
 /// Reads existing mount flags for `path` via `statvfs` so `MS_BIND | MS_REMOUNT | MS_RDONLY`
 /// preserves locked flags in unprivileged user namespaces.
-fn read_mount_flags(path: &CString) -> libc::c_ulong {
+pub(super) fn read_mount_flags(path: &CString) -> io::Result<libc::c_ulong> {
     let mut vfs: libc::statvfs = unsafe { mem::zeroed() };
     let rc = unsafe { libc::statvfs(path.as_ptr(), &mut vfs) };
     if rc != 0 {
-        return 0;
+        return Err(io::Error::last_os_error());
     }
-    let preserve = (libc::MS_NOSUID
-        | libc::MS_NODEV
-        | libc::MS_NOEXEC
-        | libc::MS_NOATIME
-        | libc::MS_NODIRATIME
-        | libc::MS_RELATIME) as libc::c_ulong;
-    (vfs.f_flag as libc::c_ulong) & preserve
+    Ok(translate_statvfs_flags(vfs.f_flag))
 }
 
 /// Joins an absolute host `path` underneath `staging_dir`.
@@ -143,10 +171,14 @@ fn push_staged_ancestors(
     Ok(())
 }
 
-struct MountBind {
-    src: CString,
-    dst: CString,
-    ro_flags: Option<libc::c_ulong>,
+pub(super) struct MountBind {
+    pub(super) src: CString,
+    pub(super) dst: CString,
+    pub(super) ro_flags: Option<libc::c_ulong>,
+    /// Skip if the initial `MS_BIND` fails with `EACCES` or `ENOENT` (only for
+    /// implicitly enumerated host `/` entries such as `/root`). Once a bind
+    /// mount succeeds, any `MS_RDONLY` remount failure always fails closed.
+    pub(super) best_effort_bind: bool,
 }
 
 struct SymlinkEntry {
@@ -245,6 +277,7 @@ fn build_mount_plan(
                 src,
                 dst,
                 ro_flags: None,
+                best_effort_bind: false,
             });
             continue;
         }
@@ -255,13 +288,20 @@ fn build_mount_plan(
         };
         if include {
             let src = to_cstring(&host_path)?;
+            let flags = match read_mount_flags(&src) {
+                Ok(flags) => flags,
+                Err(err) if matches!(err.raw_os_error(), Some(libc::EACCES | libc::ENOENT)) => {
+                    continue;
+                }
+                Err(err) => return Err(CliError::io(&host_path, err)),
+            };
             let dst = to_cstring(&staged_path(staging_dir, &host_path))?;
-            let flags = read_mount_flags(&src);
             mkdir_dirs.push(dst.clone());
             top_mounts.push(MountBind {
                 src,
                 dst,
                 ro_flags: Some(flags),
+                best_effort_bind: true,
             });
         }
     }
@@ -271,11 +311,12 @@ fn build_mount_plan(
     if dev_shm.is_dir() {
         let src = to_cstring(dev_shm)?;
         let dst = to_cstring(&staged_path(staging_dir, dev_shm))?;
-        let flags = read_mount_flags(&src);
+        let flags = read_mount_flags(&src).map_err(|e| CliError::io(dev_shm, e))?;
         extra_ro_mounts.push(MountBind {
             src,
             dst,
             ro_flags: Some(flags),
+            best_effort_bind: false,
         });
     }
 
@@ -302,11 +343,12 @@ fn build_mount_plan(
             push_staged_ancestors(staging_dir, &canonical, true, &mut mkdir_dirs)?;
             let src = to_cstring(&canonical)?;
             let dst = to_cstring(&staged_path(staging_dir, &canonical))?;
-            let flags = read_mount_flags(&src);
+            let flags = read_mount_flags(&src).map_err(|e| CliError::io(&canonical, e))?;
             extra_ro_mounts.push(MountBind {
                 src,
                 dst,
                 ro_flags: Some(flags),
+                best_effort_bind: false,
             });
         }
     }
@@ -338,6 +380,7 @@ fn build_mount_plan(
             src: src.clone(),
             dst,
             ro_flags: None,
+            best_effort_bind: false,
         });
         if !landlock_rw.contains(&src) {
             landlock_rw.push(src);
@@ -407,6 +450,41 @@ fn write_proc_file(path: &CStr, data: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Applies a single bind mount and optional read-only remount inside `pre_exec`.
+///
+/// Fails closed if a required bind mount fails or if any read-only remount fails.
+pub(super) fn apply_bind_mount(m: &MountBind) -> io::Result<()> {
+    unsafe {
+        if libc::mount(
+            m.src.as_ptr(),
+            m.dst.as_ptr(),
+            ptr::null(),
+            libc::MS_BIND | libc::MS_REC,
+            ptr::null(),
+        ) != 0
+        {
+            let err = io::Error::last_os_error();
+            if m.best_effort_bind && matches!(err.raw_os_error(), Some(libc::EACCES | libc::ENOENT))
+            {
+                return Ok(());
+            }
+            return Err(err);
+        }
+        if let Some(flags) = m.ro_flags
+            && libc::mount(
+                ptr::null(),
+                m.dst.as_ptr(),
+                ptr::null(),
+                libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | flags,
+                ptr::null(),
+            ) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// Applies the precomputed Linux user/mount/network namespace and optional
 /// Landlock restrictions inside `CommandExt::pre_exec`.
 fn apply_mount_plan(plan: &LinuxMountPlan) -> io::Result<()> {
@@ -455,56 +533,17 @@ fn apply_mount_plan(plan: &LinuxMountPlan) -> io::Result<()> {
 
         // Mount top-level host directories (read-only except /dev and /proc).
         for m in &plan.top_mounts {
-            let _ = libc::mount(
-                m.src.as_ptr(),
-                m.dst.as_ptr(),
-                ptr::null(),
-                libc::MS_BIND | libc::MS_REC,
-                ptr::null(),
-            );
-            if let Some(flags) = m.ro_flags {
-                let _ = libc::mount(
-                    ptr::null(),
-                    m.dst.as_ptr(),
-                    ptr::null(),
-                    libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | flags,
-                    ptr::null(),
-                );
-            }
+            apply_bind_mount(m)?;
         }
 
-        // Extra read-only binds (strict mode).
+        // Extra read-only binds (/dev/shm and strict-mode --allow-read / binary parents).
         for m in &plan.extra_ro_mounts {
-            let _ = libc::mount(
-                m.src.as_ptr(),
-                m.dst.as_ptr(),
-                ptr::null(),
-                libc::MS_BIND | libc::MS_REC,
-                ptr::null(),
-            );
-            if let Some(flags) = m.ro_flags {
-                let _ = libc::mount(
-                    ptr::null(),
-                    m.dst.as_ptr(),
-                    ptr::null(),
-                    libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | flags,
-                    ptr::null(),
-                );
-            }
+            apply_bind_mount(m)?;
         }
 
         // Read-write binds (workspace_root, repo_dir, git_dir, temp_dir, --allow-write).
         for m in &plan.rw_mounts {
-            if libc::mount(
-                m.src.as_ptr(),
-                m.dst.as_ptr(),
-                ptr::null(),
-                libc::MS_BIND | libc::MS_REC,
-                ptr::null(),
-            ) != 0
-            {
-                return Err(io::Error::last_os_error());
-            }
+            apply_bind_mount(m)?;
         }
 
         // Overmount denied directories with an unreadable 0000 tmpfs.
