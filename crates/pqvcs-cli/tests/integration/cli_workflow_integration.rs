@@ -39,6 +39,7 @@ mod cli_inline_patches;
 mod cli_integrate;
 mod cli_interactive_workflows;
 mod cli_non_interactive_guards;
+mod cli_op_export;
 mod cli_op_restore_log;
 mod cli_pr;
 mod cli_pr_checkout;
