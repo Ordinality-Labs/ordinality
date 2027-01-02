@@ -262,7 +262,7 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
         self.assertFalse(win_res.fail_closed, win_res.reason)
         self.assertEqual(
             win_res.flags,
-            frozenset({"actions", "action_pins", "automation", "windows_rust", "windows_pr_core", "windows_fault", "windows_no_default", "e5", "doctest", "sentry_sidecar", "ord_tui", "vscode_extension"}),
+            frozenset({"actions", "action_pins", "automation", "windows_rust", "windows_pr_core", "windows_static", "windows_fault", "windows_no_default", "e5", "doctest", "sentry_sidecar", "ord_tui", "vscode_extension"}),
         )
 
         # Secondary-only edit: linux_secondary enables linux_fault & linux_no_default without OS rust or Windows/macOS.
