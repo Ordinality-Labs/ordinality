@@ -1,13 +1,17 @@
 //! Read-only detection of colocated Git drift from the last recorded sync point.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::CliError;
-use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::git::{GitId, GitObjectType, GitSyncRecord, HeadState, ObjectFormat};
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::tag::Tag;
 
 use super::fast_files::{
     fast_files_state_with_mapping, resolve_fast_state, state_is_stale, FastFilesRead,
@@ -18,6 +22,7 @@ use crate::git::colocate;
 use crate::git::config::{self, FoundGitConfig};
 use crate::git::mapping::{self, Mapping};
 use crate::git::refs::GitState;
+use crate::git::tag_oid_cache::TagOidCache;
 
 pub(super) fn sync_head_commit(
     repo: &Repo,
@@ -106,7 +111,12 @@ pub(super) fn changed_values(
     values
 }
 
-pub(super) fn tag_objects_match_state(repo: &Repo, idx: &OpIndex, state: &GitState) -> bool {
+pub(super) fn tag_objects_match_state(
+    repo: &Repo,
+    idx: &OpIndex,
+    state: &GitState,
+    allow_write: bool,
+) -> bool {
     let has_tag_refs = state
         .refs
         .keys()
@@ -120,6 +130,14 @@ pub(super) fn tag_objects_match_state(repo: &Repo, idx: &OpIndex, state: &GitSta
     let Ok(view) = super::load::<View>(repo.store(), view_id) else {
         return false;
     };
+    if state.raw_tag_oids.is_empty() && view.tag_objects().is_empty() {
+        return true;
+    }
+
+    let mut tag_oid_cache = TagOidCache::load(repo);
+    let mut raw_misses: Vec<(&ObjectId, &GitId)> = Vec::new();
+    let mut demotion_misses: Vec<(&ObjectId, ObjectFormat)> = Vec::new();
+
     for (ref_name, raw_git_id) in &state.raw_tag_oids {
         let Some(tag_name) = ref_name.strip_prefix(b"refs/tags/") else {
             continue;
@@ -127,35 +145,112 @@ pub(super) fn tag_objects_match_state(repo: &Repo, idx: &OpIndex, state: &GitSta
         let Some(tag_obj_id) = view.tag_object(tag_name) else {
             return false;
         };
-        let Ok(tag_obj) = super::load::<pqvcs_kernel::tag::Tag>(repo.store(), tag_obj_id) else {
-            return false;
-        };
-        let matches_raw = tag_obj.git_tag_body.as_deref().is_some_and(|body| {
-            pqvcs_kernel::git::git_object_id(
-                raw_git_id.format(),
-                pqvcs_kernel::git::GitObjectType::Tag,
-                body,
-            ) == *raw_git_id
-        });
-        if !matches_raw {
-            return false;
+        if let Some(cached) = tag_oid_cache.get(tag_obj_id, raw_git_id.format()) {
+            if cached.raw_tag_git_id.as_ref() != Some(raw_git_id) {
+                return false;
+            }
+        } else {
+            raw_misses.push((tag_obj_id, raw_git_id));
         }
     }
+
     for (tag_name, tag_obj_id) in view.tag_objects() {
         let mut ref_name = Vec::with_capacity(b"refs/tags/".len().saturating_add(tag_name.len()));
         ref_name.extend_from_slice(b"refs/tags/");
         ref_name.extend_from_slice(tag_name);
-        if state.raw_tag_oids.contains_key(&ref_name) || !state.refs.contains_key(&ref_name) {
+        if state.raw_tag_oids.contains_key(&ref_name) {
             continue;
         }
-        let Ok(tag_obj) = super::load::<pqvcs_kernel::tag::Tag>(repo.store(), tag_obj_id) else {
+        let Some(ref_git_id) = state.refs.get(&ref_name) else {
+            continue;
+        };
+        let format = ref_git_id.format();
+        if let Some(cached) = tag_oid_cache.get(tag_obj_id, format) {
+            if cached.has_git_tag_body {
+                return false;
+            }
+        } else {
+            demotion_misses.push((tag_obj_id, format));
+        }
+    }
+
+    if raw_misses.is_empty() && demotion_misses.is_empty() {
+        return true;
+    }
+
+    let mut seen_ids: HashSet<&ObjectId> =
+        HashSet::with_capacity(raw_misses.len().saturating_add(demotion_misses.len()));
+    let mut unique_ids: Vec<&ObjectId> =
+        Vec::with_capacity(raw_misses.len().saturating_add(demotion_misses.len()));
+    for &(tag_obj_id, _) in &raw_misses {
+        if seen_ids.insert(tag_obj_id) {
+            unique_ids.push(tag_obj_id);
+        }
+    }
+    for &(tag_obj_id, _) in &demotion_misses {
+        if seen_ids.insert(tag_obj_id) {
+            unique_ids.push(tag_obj_id);
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    crate::git::tag_oid_cache::record_stale_tag_batch_read(unique_ids.len());
+    let Ok(blobs) = repo.store().get_batch(&unique_ids) else {
+        return false;
+    };
+    if blobs.len() != unique_ids.len() {
+        return false;
+    }
+
+    let mut loaded: HashMap<&ObjectId, Tag> = HashMap::with_capacity(unique_ids.len());
+    for (tag_obj_id, bytes) in unique_ids.into_iter().zip(blobs) {
+        let Ok(tag_obj) = Tag::decode(&bytes) else {
+            return false;
+        };
+        loaded.insert(tag_obj_id, tag_obj);
+    }
+
+    let mut matched = true;
+    for (tag_obj_id, raw_git_id) in raw_misses {
+        let Some(tag_obj) = loaded.get(tag_obj_id) else {
+            return false;
+        };
+        let format = raw_git_id.format();
+        if allow_write {
+            let entry = TagOidCache::derive(format, tag_obj);
+            if entry.raw_tag_git_id.as_ref() != Some(raw_git_id) {
+                matched = false;
+            }
+            tag_oid_cache.insert(tag_obj_id.clone(), format, entry);
+        } else {
+            let matches_raw = tag_obj.git_tag_body.as_deref().is_some_and(|body| {
+                pqvcs_kernel::git::git_object_id(format, GitObjectType::Tag, body) == *raw_git_id
+            });
+            if !matches_raw {
+                return false;
+            }
+        }
+    }
+
+    for (tag_obj_id, format) in demotion_misses {
+        let Some(tag_obj) = loaded.get(tag_obj_id) else {
             return false;
         };
         if tag_obj.git_tag_body.is_some() {
+            matched = false;
+        }
+        if allow_write {
+            let entry = TagOidCache::derive(format, tag_obj);
+            tag_oid_cache.insert(tag_obj_id.clone(), format, entry);
+        } else if !matched {
             return false;
         }
     }
-    true
+
+    if allow_write {
+        tag_oid_cache.save_best_effort(repo);
+    }
+    matched
 }
 
 pub(super) fn same_state_for_sync(
@@ -170,7 +265,7 @@ pub(super) fn same_state_for_sync(
     if !same_state(repo, state, sync) {
         return Ok(false);
     }
-    if !tag_objects_match_state(repo, idx, state) {
+    if !tag_objects_match_state(repo, idx, state, allow_write) {
         return Ok(false);
     }
     if state.head_commit.is_some() {
