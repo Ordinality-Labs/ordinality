@@ -277,42 +277,6 @@ function M.status_async(opts, callback)
   return M.call_json_async({ "status", "--no-snapshot" }, opts, callback)
 end
 
----@param query { limit?: integer, op_type?: string, author?: string, reverse?: boolean }|nil
-local function build_op_log_args(query)
-  query = query or {}
-  local args = { "op", "log" }
-  local limit = query.limit or config.values.log_limit or 50
-  if limit and limit > 0 then
-    table.insert(args, "-n")
-    table.insert(args, tostring(math.floor(limit)))
-  end
-  if query.op_type and query.op_type ~= "" then
-    table.insert(args, "--op-type")
-    table.insert(args, query.op_type)
-  end
-  if query.author and query.author ~= "" then
-    table.insert(args, "--author")
-    table.insert(args, query.author)
-  end
-  if query.reverse then
-    table.insert(args, "--reverse")
-  end
-  return args
-end
-
----@param query { limit?: integer, op_type?: string, author?: string, reverse?: boolean }|nil
----@param opts { repo_root?: string, env?: table }|nil
-function M.op_log(query, opts)
-  return M.call_json(build_op_log_args(query), opts)
-end
-
----@param query { limit?: integer, op_type?: string, author?: string, reverse?: boolean }|nil
----@param opts { repo_root?: string, env?: table }|nil
----@param callback fun(data: table|nil, err: string|nil)
-function M.op_log_async(query, opts, callback)
-  return M.call_json_async(build_op_log_args(query), opts, callback)
-end
-
 ---@param opts { repo_root?: string, env?: table }|nil
 function M.branch_list(opts)
   return M.call_json({ "branch", "list" }, opts)
@@ -920,5 +884,7 @@ end
 function M.agent_list_async(opts, callback)
   return M.call_json_async({ "agent", "list" }, opts, callback)
 end
+
+require("ordinality.cli_ops").attach(M)
 
 return M
