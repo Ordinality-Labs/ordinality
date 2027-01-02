@@ -16,7 +16,10 @@ INTERNAL_M8_SERVICE_RE = re.compile(r"\bpqvcs-m8-[a-z0-9-]*\b", re.IGNORECASE)
 LEGACY_PQVCS_KEY_DIR_RE = re.compile(r"\bPQVCS_KEY_DIR\b")
 BREW_INSTALL_ORDINALITY_RE = re.compile(r"\bbrew\s+install\s+ordinality(?![-/\w])", re.IGNORECASE)
 BREW_TAP_ORDINALITY_RE = re.compile(r"\bbrew\s+tap\s+Ordinality-Labs/tap\b", re.IGNORECASE)
-STALE_NO_OS_SANDBOX_RE = re.compile(r"\bnot\s+OS-level\s+sandboxing\b", re.IGNORECASE)
+STALE_NO_OS_SANDBOX_RE = re.compile(
+    r"\bnot\s+OS(?:(?:-level)?\s+sandboxing|\s+process\s+containment)\b",
+    re.IGNORECASE,
+)
 OS_SANDBOX_QUALIFICATION_RE = re.compile(
     r"(?:`?--sandbox(?:=|\s+)off`?|\bWindows\b[^.\n]{0,80}\b(?:preview|AppContainer)\b|\bpreview\s+Windows\b)",
     re.IGNORECASE,
@@ -48,18 +51,22 @@ def check_os_sandbox_block(
     *,
     in_non_goal_section: bool = False,
 ) -> list[str]:
-    """Flag unqualified `not OS-level sandboxing` or uncaveated Windows AppContainer claims."""
+    """Flag unqualified stale no-OS-sandboxing claims or uncaveated Windows AppContainer claims."""
     if in_non_goal_section:
         return []
     violations: list[str] = []
-    if STALE_NO_OS_SANDBOX_RE.search(joined) and not OS_SANDBOX_QUALIFICATION_RE.search(joined):
+    stale_match = STALE_NO_OS_SANDBOX_RE.search(joined)
+    if stale_match and not OS_SANDBOX_QUALIFICATION_RE.search(joined):
         lineno = block[0][0]
+        matched_phrase = re.sub(r"\s+", " ", stale_match.group(0))
         for cand_lineno, cand_line in block:
-            if STALE_NO_OS_SANDBOX_RE.search(cand_line):
+            line_match = STALE_NO_OS_SANDBOX_RE.search(cand_line)
+            if line_match:
                 lineno = cand_lineno
+                matched_phrase = re.sub(r"\s+", " ", line_match.group(0))
                 break
         violations.append(
-            f"{rel_path}:{lineno}: unqualified `not OS-level sandboxing` claim; scope to `--sandbox off` or preview Windows containment"
+            f"{rel_path}:{lineno}: unqualified `{matched_phrase}` claim; scope to `--sandbox off` or preview Windows containment"
         )
     if _is_public_guide_path(rel_path) and WINDOWS_APPCONTAINER_RE.search(joined) and not WINDOWS_PREVIEW_QUALIFICATION_RE.search(joined):
         lineno = block[0][0]
@@ -218,6 +225,16 @@ def make_onboarding_honesty_test_case(scan_repository):
                 demo.write_text("Passing `--sandbox off` opts out to cooperative-only attribution (not OS-level sandboxing).\n", encoding="utf-8")
                 self.assertEqual(scan_repository(root), [])
                 demo.write_text("Preview Windows AppContainer containment is not OS-level sandboxing yet.\n", encoding="utf-8")
+                self.assertEqual(scan_repository(root), [])
+                demo.write_text("Local `ord agent` attribution is cooperative (not OS process containment).\n", encoding="utf-8")
+                violations = scan_repository(root)
+                self.assertTrue(any("not OS process containment" in v for v in violations), violations)
+                demo.write_text("Passing `--sandbox off` opts out to cooperative-only attribution (not OS process containment).\n", encoding="utf-8")
+                self.assertEqual(scan_repository(root), [])
+                demo.write_text("Local `ord agent` attribution is cooperative and not OS sandboxing.\n", encoding="utf-8")
+                violations = scan_repository(root)
+                self.assertTrue(any("not OS sandboxing" in v for v in violations), violations)
+                demo.write_text("Passing `--sandbox off` opts out to cooperative-only attribution (not OS sandboxing).\n", encoding="utf-8")
                 self.assertEqual(scan_repository(root), [])
 
         def test_rejects_uncaveated_windows_appcontainer_and_false_proof_verify_fail_closed_claims(self) -> None:

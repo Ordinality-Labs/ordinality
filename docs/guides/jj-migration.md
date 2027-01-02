@@ -145,9 +145,12 @@ $ ord undo --run <run-prefix> --dry-run
 $ ord undo --run <run-prefix> --yes
 ```
 
-> **Note on cooperative local attribution:** Device keys are software keys
-> protected by OS filesystem permissions, and local `ord agent` attribution is
-> cooperative (not OS process containment). See the
+> **Note on sandboxing and local attribution:** Device keys are software keys
+> protected by OS filesystem permissions. By default, `ord agent` enforces
+> native OS sandboxing on Linux (Landlock, namespaces, or `bwrap`) and macOS
+> (Seatbelt); Windows AppContainer containment remains in preview. Passing
+> `--sandbox off` explicitly opts out to cooperative-only attribution and path
+> scoping (not OS process containment). See the
 > [Agent workflows and parallel workspaces guide](agent-workflows.md) for full
 > details and reusable `agent.profile.<name>.*` guardrails.
 
