@@ -162,19 +162,9 @@
   var DEFAULT_REPO_ID = shellBus.DEFAULT_REPO_ID || 'my-team/app-repo@main';
 
   function parseHashRoute(rawHash, rawSearch) {
+    if (window.OrdCommandPalette) return window.OrdCommandPalette.parseHashRoute(rawHash, rawSearch, ALL_VIEWS);
     var cleaned = String(rawHash || '').replace(/^#/, '');
-    var searchStr = rawSearch !== undefined ? String(rawSearch || '') : String((window.location && window.location.search) || '');
-    var cleanSearch = searchStr.replace(/^\?/, '');
-    if (!cleaned && !cleanSearch) return { view: null, repo: null, rev: null, cli: false, unknownView: null, search: '' };
-    var parts = cleaned ? cleaned.split('?') : ['', ''], rawView = parts[0] || null;
-    var unknownView = rawView && ALL_VIEWS.indexOf(rawView) === -1 ? rawView : null;
-    var hashParams = parts[1] ? new URLSearchParams(parts[1]) : null;
-    var searchParams = cleanSearch ? new URLSearchParams(cleanSearch) : null;
-    var repo = (hashParams && hashParams.has('repo') ? hashParams.get('repo') : null) || (searchParams ? searchParams.get('repo') : null);
-    var rev = (hashParams && hashParams.has('rev') ? hashParams.get('rev') : null) || (searchParams ? searchParams.get('rev') : null);
-    var rawCli = hashParams && hashParams.has('cli') ? hashParams.get('cli') : (searchParams ? searchParams.get('cli') : null);
-    var cli = rawCli === '1' || (rawCli !== null && rawCli.toLowerCase() === 'true');
-    return { view: unknownView ? 'working-copy' : rawView, repo: repo, rev: rev, cli: cli, unknownView: unknownView, search: parts[1] || '' };
+    return { view: cleaned || null, repo: null, rev: null, cli: false, unknownView: null, search: '' };
   }
 
   function serializeHashRoute(viewName, options) {
@@ -899,104 +889,17 @@
       syncSharedOverlay('cli-drawer', false);
       setOverlayOpen(cliDrawer, toggleCliBtn, false, { rootClass: 'cli-drawer-open' });
       if (opts.syncHash !== false && parseHashRoute(window.location.hash).cli) {
-        var nextUrl = serializeHashRoute(state.activeView, { cli: false });
-        if (window.location.search) {
-          var searchParams = new URLSearchParams(window.location.search);
-          if (searchParams.has('cli')) {
-            searchParams.delete('cli');
-            var qs = searchParams.toString();
-            nextUrl = window.location.pathname + (qs ? '?' + qs : '') + nextUrl;
-          }
-        }
+        var nextHash = serializeHashRoute(state.activeView, { cli: false });
+        var nextUrl = window.OrdCommandPalette ? window.OrdCommandPalette.stripCliQueryFromUrl(nextHash) : nextHash;
         window.history.replaceState({ view: state.activeView }, '', nextUrl);
       }
     }
     closeCliDrawerRef = function (options) { if (cliDrawer.classList.contains('is-open')) closeCliDrawer(options); };
 
-    var paletteAcController = null;
-    var paletteAcLoading = false;
-    function ensurePaletteAutocomplete() {
-      if (paletteAcController) return paletteAcController;
-      if (window.OrdCliDrawerAutocomplete && typeof window.OrdCliDrawerAutocomplete.create === 'function') {
-        paletteAcController = window.OrdCliDrawerAutocomplete.create({
-          containerId: 'command-palette-input-shell',
-          formId: 'command-palette-form',
-          inputId: 'command-palette-input',
-          popoverId: 'command-palette-autocomplete-popover',
-          placement: 'bottom',
-          overlayId: 'command-palette-autocomplete',
-          maxSuggestions: 5,
-          getState: function () { return state; },
-          escapeHtml: escapeHtml,
-          announceStatus: announceStatus,
-          onExecute: function (cmd) { return window.OrdShellCommandDispatcher(cmd); }
-        });
-        paletteAcController.ensureAutocompleteElements();
-        return paletteAcController;
-      }
-      return null;
-    }
-    function loadPaletteAutocompleteIfNeeded(refreshAfterLoad) {
-      if (ensurePaletteAutocomplete() || paletteAcLoading || !window.OrdWorkbenchLoader) return;
-      paletteAcLoading = true;
-      coreHelpers.loadChunkWithRecovery(['command-router', 'cli-drawer'], {
-        styles: ['cli-drawer'],
-        errorKey: 'cli-drawer',
-        container: coreHelpers.getCliChunkErrorContainer,
-        label: 'command palette autocomplete',
-        onLoaded: function () {
-          paletteAcLoading = false;
-          var ctrl = ensurePaletteAutocomplete();
-          var inputEl = document.getElementById('command-palette-input');
-          if (ctrl && refreshAfterLoad && inputEl && document.activeElement === inputEl) {
-            ctrl.updateAutocomplete(inputEl.value);
-          }
-        },
-        onRetry: function () { paletteAcLoading = false; loadPaletteAutocompleteIfNeeded(refreshAfterLoad); }
-      });
-    }
-    function isEditableTarget(el) {
-      if (!el || el.nodeType !== 1) return false;
-      var tag = el.tagName ? el.tagName.toLowerCase() : '';
-      if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
-      if (el.isContentEditable) return true;
-      return Boolean(el.closest && el.closest('[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]'));
-    }
-    function focusCommandPalette() {
-      var paletteInput = document.getElementById('command-palette-input');
-      if (!paletteInput) return;
-      if (mobileNavCtrl && typeof mobileNavCtrl.isExpanded === 'function' && !mobileNavCtrl.isExpanded() && window.innerWidth <= 960) {
-        mobileNavCtrl.setExpanded(true);
-      }
-      paletteInput.focus();
-      if (typeof paletteInput.select === 'function') paletteInput.select();
-      loadPaletteAutocompleteIfNeeded(false);
-    }
-
-    ensurePaletteAutocomplete();
-    var paletteInputEl = document.getElementById('command-palette-input');
-    if (paletteInputEl) {
-      paletteInputEl.addEventListener('focus', function () { loadPaletteAutocompleteIfNeeded(false); });
-      paletteInputEl.addEventListener('input', function () {
-        if (!ensurePaletteAutocomplete()) loadPaletteAutocompleteIfNeeded(true);
-      });
-    }
-    document.addEventListener('keydown', function (e) {
-      if (e.defaultPrevented) return;
-      var key = String(e.key || '').toLowerCase();
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && key === 'k') {
-        e.preventDefault();
-        focusCommandPalette();
-        return;
-      }
-      if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key === '/' && !isEditableTarget(e.target || document.activeElement)) {
-        e.preventDefault();
-        focusCommandPalette();
-      }
-    });
+    var paletteCtrl = window.OrdCommandPalette ? window.OrdCommandPalette.bindCommandPalette({ getState: function () { return state; }, escapeHtml: escapeHtml, announceStatus: announceStatus, coreHelpers: coreHelpers, mobileNavCtrl: mobileNavCtrl, onExecute: function (cmd) { return window.OrdShellCommandDispatcher(cmd); } }) : null;
 
     window.OrdShellCommandDispatcher = function (rawCmd) {
-      if (paletteAcController) paletteAcController.closeAutocomplete();
+      if (paletteCtrl) paletteCtrl.closeAutocomplete();
       var cleaned = String(rawCmd || '').replace(/^\$\s*/, '').trim();
       var paletteInput = document.getElementById('command-palette-input');
       if (paletteInput && cleaned) paletteInput.value = '$ ' + cleaned;
