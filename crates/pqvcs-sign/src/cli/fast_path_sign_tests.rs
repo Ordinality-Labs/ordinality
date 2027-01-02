@@ -1,6 +1,8 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use pqvcs_sign_cli_schema::SignerBackendArg;
+
 use super::fast_path::{match_fast_path_with_env_and_tty, FastPath, MAX_SIGN_FAST_PATH_ARGS};
 use super::{parse_cli_from, Command};
 use crate::keys::ProfileArg;
@@ -172,16 +174,32 @@ fn fast_path_sign_falls_back_to_clap_on_edge_and_invalid_cases() {
         // Missing files
         &["sign"],
         &["sign", "--force"],
-        // Help and end-of-options
+        // Help
         &["sign", "--help"],
         &["sign", "-h"],
-        &["sign", "--", "file.bin"],
-        &["sign", "--", "-weird.bin"],
+        // Empty or missing files after `--`
+        &["sign", "--"],
+        &["sign", "--", ""],
+        &["sign", "--", "file.bin", ""],
+        &["sign", "--name", "x", "--", "-a.bin", "-b.bin"],
         // Unknown / unsupported flags and short clusters
         &["sign", "--unknown", "file.bin"],
         &["sign", "-fq", "file.bin"],
-        &["sign", "--signer-backend", "software", "file.bin"],
-        &["sign", "--key-uri", "file:///tmp/k", "file.bin"],
+        // Duplicate or invalid --signer-backend / --key-uri
+        &["sign", "--signer-backend", "invalid", "file.bin"],
+        &["sign", "--signer-backend=PKCS11", "file.bin"],
+        &["sign", "--signer-backend=", "file.bin"],
+        &[
+            "sign",
+            "--signer-backend",
+            "software",
+            "--signer-backend=cloud-kms",
+            "file.bin",
+        ],
+        &["sign", "--key-uri", "", "file.bin"],
+        &["sign", "--key-uri=", "file.bin"],
+        &["sign", "--key-uri", "-f", "file.bin"],
+        &["sign", "--key-uri", "a", "--key-uri=b", "file.bin"],
         // Duplicate flags
         &["sign", "-f", "--force", "file.bin"],
         &["sign", "--force", "--force", "file.bin"],
@@ -239,6 +257,59 @@ fn fast_path_sign_falls_back_to_clap_on_edge_and_invalid_cases() {
     }
     assert!(over_cap.len() > MAX_SIGN_FAST_PATH_ARGS);
     assert_eq!(match_fast_path(&over_cap), None);
+}
+
+#[test]
+fn fast_path_sign_matches_backend_key_uri_and_separator_with_clap_parity() {
+    for (raw, expected) in [
+        ("software", SignerBackendArg::Software),
+        ("os-keychain", SignerBackendArg::OsKeychain),
+        ("pkcs11", SignerBackendArg::Pkcs11),
+        ("cloud-kms", SignerBackendArg::CloudKms),
+    ] {
+        let eq = format!("--signer-backend={raw}");
+        for args in [
+            vec!["sign", "--signer-backend", raw, "artifact.bin"],
+            vec!["sign", &eq, "artifact.bin"],
+        ] {
+            assert_sign_fast_path_matches_clap(&args);
+            match match_fast_path(&os_args(&args)).unwrap() {
+                FastPath::Sign { args: parsed, .. } => {
+                    assert_eq!(parsed.signer_backend, Some(expected), "args={args:?}");
+                }
+                other => panic!("unexpected variant: {other:?}"),
+            }
+        }
+    }
+
+    for args in [
+        &[
+            "sign",
+            "--signer-backend",
+            "cloud-kms",
+            "--key-uri",
+            "awskms://arn:aws:kms:us-east-1:123:key/abc?k=v",
+            "--ca-bundle",
+            "ca.pem",
+            "--",
+            "-weird.bin",
+            "--json",
+            "-",
+        ][..],
+        &[
+            "--json",
+            "sign",
+            "--signer-backend=pkcs11",
+            "--key-uri=pkcs11:token=hsm;object=rel",
+            "--name",
+            "custom.bin",
+            "--",
+            "-dash.bin",
+        ],
+        &["sign", "artifact.bin", "--"],
+    ] {
+        assert_sign_fast_path_matches_clap(args);
+    }
 }
 
 #[cfg(unix)]
