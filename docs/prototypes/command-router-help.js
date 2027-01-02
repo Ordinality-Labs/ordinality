@@ -562,32 +562,27 @@
       };
     }
 
-    if (yes && !selective && targetKind !== 'run' && targetKind !== 'revision') {
-      return {
-        ok: false,
-        error: 'error: --yes requires --run, --revision, or --selective in ord undo.'
-      };
-    }
+    var allowsPathFilters = selective || targetKind === 'run' || targetKind === 'revision';
 
-    if (exclude.length > 0 && targetKind !== 'run' && targetKind !== 'revision') {
+    if (exclude.length > 0 && !allowsPathFilters) {
       return {
         ok: false,
         error:
           targetKind === 'op'
-            ? 'error: --exclude cannot be combined with --op in ord undo.'
-            : 'error: --exclude requires --run or --revision in ord undo.'
+            ? 'error: --exclude cannot be combined with --op without --selective in ord undo.'
+            : 'error: --exclude requires --run or --revision (or --op --selective) in ord undo.'
       };
     }
 
-    if (paths.length > 0 && targetKind !== 'run' && targetKind !== 'revision') {
+    if (paths.length > 0 && !allowsPathFilters) {
       return {
         ok: false,
         error:
           targetKind === 'op'
-            ? 'error: positional path arguments cannot be combined with --op in ord undo.'
+            ? 'error: positional path arguments cannot be combined with --op without --selective in ord undo.'
             : 'error: positional path "' +
               paths[0] +
-              '" requires --run or --revision in ord undo (use --op, --run, or --revision to select an undo target).'
+              '" requires --run or --revision (or --op --selective) in ord undo (use --op --selective, --run, or --revision to select an undo target).'
       };
     }
 
