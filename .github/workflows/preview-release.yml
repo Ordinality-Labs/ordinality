@@ -481,6 +481,7 @@ jobs:
           $py = if (Get-Command python -ErrorAction SilentlyContinue) { 'python' } else { 'python3' }
           & $py scripts/check-pe-imports.py `
             --forbid-eager shell32.dll `
+            --forbid-eager userenv.dll `
             --forbid-eager ws2_32.dll `
             --require-delayload ws2_32.dll `
             dist-windows/ord.exe `
@@ -662,6 +663,7 @@ jobs:
           $py = if (Get-Command python -ErrorAction SilentlyContinue) { 'python' } else { 'python3' }
           & $py scripts/check-pe-imports.py `
             --forbid-eager shell32.dll `
+            --forbid-eager userenv.dll `
             --forbid-eager ws2_32.dll `
             --require-delayload ws2_32.dll `
             dist-windows/ord.exe `

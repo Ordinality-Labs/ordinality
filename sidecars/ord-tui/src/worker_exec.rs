@@ -229,6 +229,68 @@ pub(crate) fn execute_request(
                 result,
             },
         ),
+        RequestKind::PrDiff { number } => map_cancelled(
+            client.pr_diff_cancellable(*number, handle),
+            WorkerPayload::PrDiff,
+        ),
+        RequestKind::PrReview { params, dry_run } => map_cancelled(
+            client.pr_review_cancellable(
+                params.number,
+                &params.action,
+                params.body.as_deref(),
+                *dry_run,
+                handle,
+            ),
+            |result| WorkerPayload::PrReview {
+                params: params.clone(),
+                dry_run: *dry_run,
+                result,
+            },
+        ),
+        RequestKind::PrReply { params, dry_run } => map_cancelled(
+            client.pr_reply_cancellable(
+                params.number,
+                &params.thread_id,
+                &params.body,
+                *dry_run,
+                handle,
+            ),
+            |result| WorkerPayload::PrReply {
+                params: params.clone(),
+                dry_run: *dry_run,
+                result,
+            },
+        ),
+        RequestKind::PrResolveThread { params, dry_run } => map_cancelled(
+            client.pr_resolve_thread_cancellable(
+                params.number,
+                &params.thread_id,
+                params.undo,
+                *dry_run,
+                handle,
+            ),
+            |result| WorkerPayload::PrResolveThread {
+                params: params.clone(),
+                dry_run: *dry_run,
+                result,
+            },
+        ),
+        RequestKind::PrMerge { params, dry_run } => map_cancelled(
+            client.pr_merge_cancellable(
+                params.number,
+                &params.method,
+                params.delete_branch,
+                params.auto,
+                params.queue,
+                *dry_run,
+                handle,
+            ),
+            |result| WorkerPayload::PrMerge {
+                params: params.clone(),
+                dry_run: *dry_run,
+                result,
+            },
+        ),
         RequestKind::DescribePrefill => map_cancelled(
             client.log_revset_cancellable(Some("@"), 1, handle),
             WorkerPayload::DescribePrefill,

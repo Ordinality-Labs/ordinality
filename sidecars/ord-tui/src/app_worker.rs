@@ -679,13 +679,18 @@ impl App {
             | WorkerPayload::PrStackStatus(_)
             | WorkerPayload::PrList(_)
             | WorkerPayload::PrView(_)
+            | WorkerPayload::PrDiff(_)
             | WorkerPayload::PrChecks(_)
             | WorkerPayload::PrComments(_)
             | WorkerPayload::PrCheck(_)
             | WorkerPayload::PrCreate { .. }
             | WorkerPayload::PrSync { .. }
             | WorkerPayload::PrCheckout { .. }
-            | WorkerPayload::PrReady { .. }) => {
+            | WorkerPayload::PrReady { .. }
+            | WorkerPayload::PrReview { .. }
+            | WorkerPayload::PrReply { .. }
+            | WorkerPayload::PrResolveThread { .. }
+            | WorkerPayload::PrMerge { .. }) => {
                 self.apply_remote_worker_payload(id, payload);
                 self.refresh_pane_search_on_content_change(Tab::PullRequests);
             }

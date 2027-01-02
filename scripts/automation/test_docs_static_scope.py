@@ -234,13 +234,8 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
     def test_linux_aggregator_enforces_linux_docs_static_outcome(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         linux_gate_body = extract_job_block(workflow_text, "linux")
-        gate_match = re.search(
-            r"^      - name: Require Linux checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
-            linux_gate_body,
-            flags=re.MULTILINE | re.DOTALL,
-        )
-        self.assertIsNotNone(gate_match)
-        gate_script = textwrap.dedent(gate_match.group(1))
+        self.assertIn("scripts/ci-gate-linux.sh", linux_gate_body)
+        gate_script = (ROOT / "scripts" / "ci-gate-linux.sh").read_text(encoding="utf-8")
 
         base_env = {
             "SCOPE_RESULT": "success",
