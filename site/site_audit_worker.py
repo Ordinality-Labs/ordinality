@@ -111,6 +111,7 @@ const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
 const EXPECTED_RP = 'strict-origin-when-cross-origin';
 const ISO_LASTMOD_RE = /^\\d{4}-\\d{2}-\\d{2}(?:T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2}))?$/;
 let statusFaq = null;
+let docsDateModified = null;
 const IMMUTABLE_CC = 'public, max-age=31536000, immutable';
 const REDIRECT_CC = 'public, max-age=3600';
 const FINGERPRINTED_RE = /\\.[0-9a-f]{16}\\.(?:css|js|svg|jpg|png)$/;
@@ -225,7 +226,7 @@ for (const route of ['/', '/how-it-works/', '/try/', '/pricing/', '/portal/', '/
   if (r.text.includes('https://ordinality-labs.github.io/ordinality/prototypes/')) {
     errors.push(`${route}: contains off-site GitHub Pages walkthrough link`);
   }
-  validateRouteJsonLd(route, r.text);
+  validateRouteJsonLd(route, r.text, billingOrigin ? 'live' : 'preview');
   if (!r.text.includes(`<meta property="og:url" content="https://ordinality.dev${route}">`)) {
     errors.push(`${route}: missing og:url meta tag`);
   }
@@ -525,6 +526,8 @@ for (const [, entry] of sitemapUrls) {
     errors.push(`GET /sitemap.xml: missing <lastmod> in ${entry}`);
   } else if (!ISO_LASTMOD_RE.test(lastmod[1])) {
     errors.push(`GET /sitemap.xml: invalid <lastmod> ${lastmod[1]}`);
+  } else if (entry.includes('<loc>https://ordinality.dev/docs/</loc>') && docsDateModified && lastmod[1] !== docsDateModified) {
+    errors.push(`/docs/: TechArticle.dateModified (${docsDateModified}) does not match /sitemap.xml <lastmod> (${lastmod[1]})`);
   }
 }
 
