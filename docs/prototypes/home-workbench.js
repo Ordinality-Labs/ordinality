@@ -825,7 +825,7 @@
     captureWcBaseline(); syncProofVerifyVerbButton(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false); reportWcDirty();
   }
 
-  function executeWorkingCopyUndo(parsed, undoParsed) {
+  function executeWorkingCopyUndo(parsed, undoParsed, undoEval) {
     return global.OrdCommandRouter.executeWorkingCopyUndo({
       setActiveVerbButton: setActiveVerbButton,
       getActiveWorkspace: getActiveWorkspace,
@@ -838,7 +838,7 @@
         if (!ok || !capturedCommandResult) return null;
         const res = capturedCommandResult; capturedCommandResult = null; reportWcDirty(); return res;
       },
-    }, parsed, undoParsed);
+    }, parsed, undoParsed, undoEval);
   }
 
   let capturedCommandResult = null;
