@@ -101,7 +101,6 @@ class BatchUploadArtifactsTests(unittest.TestCase):
                     "linux-nextest-archive-shard-3",
                     "linux-nextest-archive-shard-4",
                     "linux-e5-nextest-archive",
-                    "linux-qualification-adapter",
                     "linux-e5-test-adapter",
                     "linux-ord-binary",
                 ],
