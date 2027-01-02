@@ -364,10 +364,26 @@ def run_offline_check(
     return errors
 
 
-def summarize_crates(crates: list[str]) -> dict[str, Any]:
-    import hashlib
+_SHA256_FN: Any = None
 
-    digest = hashlib.sha256("\n".join(sorted(crates)).encode("utf-8")).hexdigest()
+
+def _sha256(data: bytes) -> str:
+    """Compute lowercase SHA-256 hex digest using `_sha2` when available, else `hashlib`."""
+    global _SHA256_FN
+    fn = _SHA256_FN
+    if fn is None:
+        try:
+            from _sha2 import sha256 as fn
+        except ImportError:  # pragma: no cover - Python builds without _sha2
+            import hashlib
+
+            fn = hashlib.sha256
+        _SHA256_FN = fn
+    return fn(data).hexdigest()
+
+
+def summarize_crates(crates: list[str]) -> dict[str, Any]:
+    digest = _sha256("\n".join(sorted(crates)).encode("utf-8"))
     return {"count": len(crates), "sha256": digest}
 
 
@@ -452,13 +468,11 @@ def validate_snapshot(
         if not valid_count or not valid_sha:
             errors.append("snapshot.crates summary must have positive integer 'count' and 64-char hex 'sha256'")
         elif repo_root is not None:
-            import hashlib
-
             if resolved_crates is None:
                 resolved_crates = parse_crates_fn(repo_root)
             expected_crates = sorted(resolved_crates)
             expected_count = len(expected_crates)
-            expected_sha = hashlib.sha256("\n".join(expected_crates).encode("utf-8")).hexdigest()
+            expected_sha = _sha256("\n".join(expected_crates).encode("utf-8"))
             if count != expected_count or sha256 != expected_sha:
                 errors.append(
                     f"snapshot.crates summary does not match Cargo.toml "

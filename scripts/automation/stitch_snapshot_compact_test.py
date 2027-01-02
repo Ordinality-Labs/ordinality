@@ -468,3 +468,117 @@ class StitchSnapshotCompactTest(unittest.TestCase):
             self.assertTrue(any("default-members" in e and "defines 2" in e for e in drift), drift)
             self.assertTrue(any("site/smoke.mjs" in e and "45 routes" in e for e in drift), drift)
             self.assertTrue(any("02-objects.md" in e for e in drift), drift)
+
+    def test_doc_drift_and_hashing_skip_re_and_hashlib_and_share_cargo_toml_read(self) -> None:
+        import builtins
+        import os
+        import subprocess
+        import sys
+
+        repo_root = Path(__file__).resolve().parents[2]
+        probe = (
+            "import sys, scripts.automation.stitch_snapshot as s; "
+            f"h = s.collect_doc_hashes({str(repo_root)!r}); "
+            f"errs = s.check_context_doc_drift({str(repo_root)!r}, expected_hashes=h, actual_hashes=h); "
+            "assert errs == [], errs; "
+            "print(','.join(m for m in ('re', 'hashlib') if m in sys.modules))"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-B", "-c", probe],
+            cwd=str(repo_root),
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.assertEqual(proc.stdout.strip(), "")
+
+        # build_snapshot reads Cargo.toml once even when default-members is checked.
+        crates = ["pqvcs-kernel", "pqvcs-wire"]
+        clean_git = {
+            "branch": "main",
+            "head": "2290fcf0",
+            "head_full": "2" * 40,
+            "dirty_count": 0,
+            "dirty_sample": [],
+            "recent_commits": ["2290fcf0 test commit"],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _create_mini_repo(Path(tmp), crates)
+            (repo / "Cargo.toml").write_text(
+                '[workspace]\nresolver = "3"\n'
+                'members = ["crates/pqvcs-kernel", "crates/pqvcs-wire"]\n'
+                'default-members = ["crates/pqvcs-kernel"]\n',
+                encoding="utf-8",
+            )
+            (repo / "docs" / "agent-context" / "conventions.md").write_text(
+                "# Conventions\n\n- across all 1 `default-members`.\n", encoding="utf-8"
+            )
+            cargo_real = os.path.realpath(repo / "Cargo.toml")
+            cargo_opens = 0
+            real_open = builtins.open
+
+            def counting_open(file: object, *args: object, **kwargs: object) -> object:
+                nonlocal cargo_opens
+                if isinstance(file, (str, os.PathLike)) and os.path.realpath(os.fspath(file)) == cargo_real:
+                    cargo_opens += 1
+                return real_open(file, *args, **kwargs)  # type: ignore[arg-type]
+
+            with (
+                mock.patch.object(stitch_snapshot, "collect_git_state", return_value=clean_git),
+                mock.patch.object(stitch_snapshot, "collect_ord_cli", return_value=_sample_ord_cli()),
+                mock.patch("builtins.open", side_effect=counting_open),
+            ):
+                stitch_snapshot.build_snapshot(repo, spannercg=_sample_spannercg(), compact=True)
+            self.assertEqual(cargo_opens, 1)
+
+        # _sha256 falls back cleanly to hashlib.sha256 when _sha2 is unavailable.
+        sample = b"ordinality-sha2-fallback"
+        expected = hashlib.sha256(sample).hexdigest()
+        for mod in (stitch_snapshot._import_doc_drift(), stitch_snapshot._import_support()):
+            with (
+                mock.patch.dict(sys.modules, {"_sha2": None}),
+                mock.patch.object(mod, "_SHA256_FN", None),
+            ):
+                self.assertEqual(mod._sha256(sample), expected)
+
+    def test_string_scanners_preserve_edge_cases_and_tomllib_fallback(self) -> None:
+        crates = ["pqvcs-kernel", "pqvcs-wire"]
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _create_mini_repo(Path(tmp), crates)
+            # Single-quoted default-members exercises tomllib fallback with preloaded raw text.
+            (repo / "Cargo.toml").write_text(
+                "[workspace]\n"
+                "members = ['crates/pqvcs-kernel', 'crates/pqvcs-wire']\n"
+                "default-members = ['crates/pqvcs-kernel']\n",
+                encoding="utf-8",
+            )
+            (repo / "site").mkdir(parents=True, exist_ok=True)
+            (repo / "site" / "smoke.mjs").write_text(
+                "assert.equal(Object.keys(routes).length, 45, "
+                "'Worker routes manifest must contain 45 routes (13 non-static + 32 fingerprinted static).');\n",
+                encoding="utf-8",
+            )
+            (repo / "AGENTS.md").write_text(
+                "# Agents\n"
+                "Contact user@example.com or `@AGENTS.md`.\n"
+                "```sh\n@AGENTS.md\n```\n"
+                "See @.entire/guide.md.\n",
+                encoding="utf-8",
+            )
+            (repo / "CLAUDE.md").write_text("Follow (@AGENTS.md).\n", encoding="utf-8")
+            conventions = repo / "docs" / "agent-context" / "conventions.md"
+            conventions.write_text(
+                "# Conventions\n\n"
+                "- Double backticks ignored: ``crates/does-not-exist/``, ``a`b``, `a``b`.\n"
+                "- Fenced code ignored:\n```sh\n`crates/does-not-exist/` [bad](../missing.md)\n```\n"
+                "- Non-boundary ignored: install 99 routes, x9 `default-members`.\n"
+                "- Matching counts: 1 `default-members`, "
+                "all 45 routes (13 non-static + 32 fingerprinted static), "
+                "all 45 routes (13 non-static plus 32 static asset).\n",
+                encoding="utf-8",
+            )
+            raw_cargo = (repo / "Cargo.toml").read_text(encoding="utf-8")
+            self.assertEqual(
+                stitch_snapshot.check_context_doc_drift(repo, cargo_toml_text=raw_cargo), []
+            )
