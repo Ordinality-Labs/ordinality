@@ -260,8 +260,8 @@ fn loose_only_deletion_with_packed_refs_present_runs_in_process() {
 }
 
 #[test]
-fn packed_ref_deletion_falls_back_to_git() {
-    let scratch = init_scratch("files-txn-packed-del-fallback");
+fn packed_ref_deletion_applies_in_process_without_spawning_git() {
+    let scratch = init_scratch("files-txn-packed-del-in-process");
     let first = commit_file(&scratch, "a.txt", "first");
     git_ok(
         &scratch,
@@ -290,8 +290,8 @@ fn packed_ref_deletion_falls_back_to_git() {
 
     let logged = fs::read_to_string(&log_path).unwrap();
     assert!(
-        logged.contains("update-ref"),
-        "deleting a packed ref must fall back to git update-ref; got:\n{logged}"
+        logged.trim().is_empty(),
+        "deleting a packed ref must apply in process without spawning git; got:\n{logged}"
     );
     let state = read_state(git.git_dir(), &cfg, &git).unwrap();
     assert!(!state
