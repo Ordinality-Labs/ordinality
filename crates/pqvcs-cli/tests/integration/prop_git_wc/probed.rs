@@ -89,3 +89,20 @@ pub(super) fn decode_probed_children(mut bytes: &[u8]) -> ProbedChildren {
     assert!(bytes.is_empty(), "trailing bytes in probed child metadata");
     ProbedChildren { remove, change }
 }
+
+/// Temporarily references the probed child commits so `git repack -a -d -q`
+/// packs their objects alongside the base commit and deletes all loose object
+/// fanout directories.
+pub(super) fn repack_with_probed_children(
+    work: &Path,
+    remove_hex: &str,
+    change_hex: &str,
+    run_git: impl FnOnce(&Path, &[&str]),
+) {
+    let tmp_refs_dir = work.join(".git/refs/tmp-probe");
+    fs::create_dir_all(&tmp_refs_dir).unwrap();
+    fs::write(tmp_refs_dir.join("remove"), format!("{remove_hex}\n")).unwrap();
+    fs::write(tmp_refs_dir.join("change"), format!("{change_hex}\n")).unwrap();
+    run_git(work, &["repack", "-a", "-d", "-q"]);
+    fs::remove_dir_all(&tmp_refs_dir).unwrap();
+}
