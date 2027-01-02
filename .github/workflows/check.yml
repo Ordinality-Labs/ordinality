@@ -5395,6 +5395,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: 0
       RUSTC_WRAPPER: ""
+      ORD_TEST_NO_FSYNC: 1
       PROPTEST_CASES: 32
     steps:
       - name: Disable Defender real-time scanning

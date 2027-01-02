@@ -107,6 +107,9 @@ if [[ "$local_fg_rc" -ne 0 ]]; then exit "$local_fg_rc"; fi
 if [[ "$local_static_bg_rc" -ne 0 ]]; then exit "$local_static_bg_rc"; fi
 # The interim build reruns only signature-backend-sensitive tests matching `backend_`
 # (issue #20, .kiro/steering/rust-kernel.md) across the 5 --lib and 4 integration crates.
+if [[ -z "$compile_only" && -z "${ORD_TEST_NO_FSYNC+x}" ]]; then
+    export ORD_TEST_NO_FSYNC=1
+fi
 if command -v cargo-nextest >/dev/null 2>&1; then
     if [[ -n "$compile_only" ]]; then
         step "cargo nextest run (compile only)" "${nextest[@]}" --workspace ${feature_args[@]+"${feature_args[@]}"}
@@ -178,7 +181,7 @@ else
     step_tests "cargo test" cargo test --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
     step_tests "cargo test (no default features, lib backend_ tests)" cargo test --locked "${interim_lib[@]}" --lib backend_
     step_tests "cargo test (no default features, integration backend_ tests)" cargo test --locked "${interim_tests[@]}" --test integration --test unit_backend --test backend_integration backend_
-    step_tests "cargo test (checkout, bridge and export fault injection)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration -- prop_checkout_safety backend_prop_git_crash export_fault_env
+    step_tests "cargo test (checkout, bridge and export fault injection)" env -u ORD_TEST_NO_FSYNC cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration -- prop_checkout_safety backend_prop_git_crash export_fault_env
     step_tests "cargo test (pqvcs-sign https-transport)" cargo test --locked -p pqvcs-sign --features https-transport --lib --test integration
     step_tests "cargo test (pqvcs-build-firewall provenance)" cargo test --locked -p pqvcs-build-firewall --features provenance --test integration -- at_c20_provenance provenance_bounded_reads
 fi

@@ -585,6 +585,28 @@ class CheckPs1DebugInfoTest(unittest.TestCase):
         self.assertTrue(post.get("rustflags_present"), post)
         self.assertEqual(post.get("rustflags"), "-C link-arg=/opt:ref", post)
 
+    def test_check_sh_and_ps1_no_fsync_defaults_and_real_fsync_flag(self) -> None:
+        check_sh_text = read_check_sh_text(CHECK_SH)
+        check_ps1_text = read_check_ps1_text(CHECK_PS1)
+        self.assertIn("--real-fsync)", check_sh_text)
+        self.assertIn("export ORD_TEST_NO_FSYNC=0", check_sh_text)
+        self.assertIn('if [[ -z "$compile_only" && -z "${ORD_TEST_NO_FSYNC+x}" ]]; then', check_sh_text)
+        self.assertIn('if [[ -z "${ORD_TEST_NO_FSYNC+x}" ]]; then', check_sh_text)
+        self.assertIn("export ORD_TEST_NO_FSYNC=1", check_sh_text)
+        self.assertIn("env -u ORD_TEST_NO_FSYNC cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration", check_sh_text)
+        self.assertIn('env -u ORD_TEST_NO_FSYNC "${nextest[@]}" "${worker_tests[@]}"', check_sh_text)
+
+        self.assertIn("[switch]$RealFsync,", check_ps1_text)
+        self.assertIn('if ($RealFsync) { $env:ORD_TEST_NO_FSYNC = "0" }', check_ps1_text)
+        self.assertIn("Remove-Item Env:ORD_TEST_NO_FSYNC -ErrorAction SilentlyContinue", check_ps1_text)
+        fallback_start = check_ps1_text.rindex("} else {", 0, check_ps1_text.index("==> cargo-nextest not found"))
+        fallback_block = check_ps1_text[fallback_start:]
+        self.assertIn('if (-not $hadOrdTestNoFsync) { $env:ORD_TEST_NO_FSYNC = "1" }', fallback_block)
+        self.assertLess(
+            fallback_block.index("Remove-Item Env:ORD_TEST_NO_FSYNC"),
+            fallback_block.index("--features fault-injection --test fault_integration"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
