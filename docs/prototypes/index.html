@@ -32,9 +32,13 @@
             </select><span class="dirty-badge dirty-badge-repo" id="repo-dirty-badge" data-purpose="repo-dirty-badge" hidden></span>
             <div class="workspace-selector-wrap" data-purpose="workspace-selector"><button type="button" class="workspace-selector-btn" id="workspace-selector" aria-expanded="false" aria-controls="workspace-popover"><span id="workspace-selector-label">ws: default</span><span class="dirty-badge dirty-badge-ws" id="workspace-dirty-badge" data-purpose="workspace-dirty-badge" hidden></span><span aria-hidden="true">&#9662;</span></button><div class="workspace-popover" id="workspace-popover" role="region" aria-label="Workspace manager" hidden></div></div><button type="button" class="reset-repo-btn" id="reset-repo-fixtures-btn" data-purpose="reset-repo-fixtures-btn" title="Reset cached edits for the active repository only">Reset Repo Fixtures</button>
           </div>
-          <form class="command-palette" data-purpose="command-palette" id="command-palette-form">
+          <form class="command-palette" data-purpose="command-palette" id="command-palette-form" autocomplete="off">
             <div class="command-palette-wrap">
-              <input aria-label="Command palette" class="command-input" id="command-palette-input" type="text" value="$ ord status --json">
+              <div class="command-palette-input-shell" id="command-palette-input-shell">
+                <input aria-label="Command palette" aria-keyshortcuts="Meta+K Control+K /" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="command-palette-autocomplete-popover" class="command-input" id="command-palette-input" type="text" value="$ ord status --json">
+                <kbd class="command-palette-shortcut" aria-hidden="true">⌘K</kbd>
+                <div class="cli-autocomplete-popover is-placement-bottom is-hidden" id="command-palette-autocomplete-popover" role="listbox" aria-label="Registered ord command suggestions"></div>
+              </div>
               <button class="command-run-btn" id="command-run-btn" type="submit">Run</button>
             </div>
           </form>
