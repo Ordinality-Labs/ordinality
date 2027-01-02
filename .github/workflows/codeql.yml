@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: codeql-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: codeql-${{ github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   codeql_scope:
@@ -237,7 +237,7 @@ jobs:
     needs: [analyze_rust]
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.analyze_rust.result != 'skipped' && needs.analyze_rust.outputs.cache_saved == 'true'
     concurrency:
-      group: prune-target-caches-${{ github.ref }}
+      group: prune-target-caches-${{ github.run_id }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
