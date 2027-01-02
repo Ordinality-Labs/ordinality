@@ -126,7 +126,7 @@ fn dir_tree_contains_repo_marker_unix(
 /// Checks whether the directory tree rooted at `root` contains any `.git` or
 /// `.ord` marker file or directory without following symlinks or Windows
 /// reparse points.
-#[cfg(any(not(unix), not(target_os = "linux"), test))]
+#[cfg(any(all(unix, not(target_os = "linux")), test))]
 pub(super) fn dir_tree_contains_repo_marker_path(root: &Path) -> Result<bool, CliError> {
     let root_meta = match fs::symlink_metadata(root) {
         Ok(m) => m,
@@ -157,7 +157,7 @@ pub(super) fn dir_tree_contains_repo_marker_path(root: &Path) -> Result<bool, Cl
                 return Ok(true);
             }
             let child = entry.path();
-            let meta = match fs::symlink_metadata(&child) {
+            let meta = match entry.metadata() {
                 Ok(m) => m,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(CliError::io(child.as_path(), e)),
@@ -305,12 +305,81 @@ fn remove_path_verified_fallback_unchecked(abs: &Path) -> Result<(), CliError> {
     }
 }
 
-#[cfg(not(unix))]
-fn remove_dir_tree_non_unix(dir: &Path) -> Result<(), CliError> {
-    if dir_tree_contains_repo_marker_path(dir)? {
-        return Err(repo_marker_error(dir));
+/// Recursively removes `dir` in a single directory-enumeration pass without
+/// following symlinks or Windows reparse points, refusing removal before any
+/// filesystem mutation if any `.git` or `.ord` marker exists at any depth.
+///
+/// Each directory in the subtree is enumerated once via `fs::read_dir` and
+/// classified via `DirEntry::metadata()` (zero per-entry metadata syscalls on
+/// Windows). Buffering the removal plan uses memory proportional to the number
+/// of entries in the removed subtree.
+#[cfg(any(not(unix), test))]
+fn remove_dir_tree_non_unix_with_meta(dir: &Path, root_meta: fs::Metadata) -> Result<(), CliError> {
+    if !is_real_dir_metadata(&root_meta) {
+        pqvcs_cli_core::helpers::remove_non_dir_no_follow_with_metadata(dir, &root_meta)?;
+        return Ok(());
     }
-    pqvcs_cli_core::helpers::remove_dir_tree_no_follow(dir).map(|_| ())
+
+    let mut non_dirs: Vec<(PathBuf, fs::Metadata)> = Vec::new();
+    let mut dirs: Vec<(PathBuf, fs::Metadata)> = Vec::new();
+    let mut stack: Vec<(PathBuf, fs::Metadata)> = vec![(dir.to_path_buf(), root_meta)];
+
+    while let Some((current, current_meta)) = stack.pop() {
+        let entries = match fs::read_dir(&current) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(CliError::io(current.as_path(), e)),
+        };
+        dirs.push((current.clone(), current_meta));
+        for entry_res in entries {
+            let entry = entry_res.map_err(|e| CliError::io(current.as_path(), e))?;
+            let name_os = entry.file_name();
+            #[cfg(unix)]
+            let is_marker = is_repo_marker_name(name_os.as_bytes());
+            #[cfg(not(unix))]
+            let is_marker = name_os
+                .to_str()
+                .is_some_and(|s| is_repo_marker_name(s.as_bytes()));
+            if is_marker {
+                return Err(repo_marker_error(dir));
+            }
+            let child = entry.path();
+            let meta = match entry.metadata() {
+                Ok(m) => m,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(CliError::io(child.as_path(), e)),
+            };
+            if is_real_dir_metadata(&meta) {
+                stack.push((child, meta));
+            } else {
+                non_dirs.push((child, meta));
+            }
+        }
+    }
+
+    for (path, meta) in non_dirs {
+        pqvcs_cli_core::helpers::remove_non_dir_no_follow_with_metadata(&path, &meta)?;
+    }
+    for (dir_path, dir_meta) in dirs.into_iter().rev() {
+        match pqvcs_cli_core::helpers::remove_empty_dir_no_follow_with_metadata(
+            &dir_path, &dir_meta,
+        ) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(CliError::io(dir_path.as_path(), e)),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn remove_dir_tree_non_unix(dir: &Path) -> Result<(), CliError> {
+    let root_meta = match fs::symlink_metadata(dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(CliError::io(dir, e)),
+    };
+    remove_dir_tree_non_unix_with_meta(dir, root_meta)
 }
 
 impl<'a> Materializer<'a> {
@@ -425,12 +494,12 @@ impl<'a> Materializer<'a> {
             match fs::symlink_metadata(&abs) {
                 Ok(m) if is_real_dir_metadata(&m) => {
                     self.dir_cache.invalidate(rel, self.folding);
-                    remove_dir_tree_non_unix(&abs)?;
+                    remove_dir_tree_non_unix_with_meta(&abs, m)?;
                     self.note_removed_listing(rel, true);
                     Ok(())
                 }
-                Ok(_) => {
-                    pqvcs_cli_core::helpers::remove_non_dir_no_follow(&abs)?;
+                Ok(m) => {
+                    pqvcs_cli_core::helpers::remove_non_dir_no_follow_with_metadata(&abs, &m)?;
                     self.note_removed_listing(rel, false);
                     Ok(())
                 }
@@ -554,13 +623,16 @@ impl<'a> Materializer<'a> {
             let Some(dir_abs) = abs_path(self.root, dir) else {
                 return Ok(false);
             };
-            if !verified {
-                match fs::symlink_metadata(&dir_abs) {
-                    Ok(m) if is_real_dir_metadata(&m) => {}
+            let res = if verified {
+                pqvcs_cli_core::helpers::remove_empty_dir_no_follow(&dir_abs)
+            } else {
+                let meta = match fs::symlink_metadata(&dir_abs) {
+                    Ok(m) if is_real_dir_metadata(&m) => m,
                     _ => return Ok(false),
-                }
-            }
-            match pqvcs_cli_core::helpers::remove_empty_dir_no_follow(&dir_abs) {
+                };
+                pqvcs_cli_core::helpers::remove_empty_dir_no_follow_with_metadata(&dir_abs, &meta)
+            };
+            match res {
                 Ok(()) => {
                     self.dir_cache.invalidate(dir, self.folding);
                     self.note_removed_listing(dir, true);
@@ -576,3 +648,6 @@ impl<'a> Materializer<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
