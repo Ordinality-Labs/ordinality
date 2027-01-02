@@ -15,6 +15,7 @@ mod git_index_refresh;
 mod git_index_refresh_hints;
 mod git_index_refresh_ignorecase;
 mod git_index_refresh_safety;
+mod git_index_refresh_sharded;
 mod git_lfs;
 mod git_mapping;
 mod git_mapping_replay_batch;
