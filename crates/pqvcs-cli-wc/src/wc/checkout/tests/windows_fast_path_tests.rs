@@ -289,15 +289,14 @@ fn windows_settled_prepass_and_step4_reuse_and_fallbacks() {
 
     // Part 2: Just-written file is inside FAST_PATH_MARGIN_NS (racy), so it
     // must fall back to full reads in both Step 3 and Step 4.
-    // Write a distinct value and re-snapshot immediately so `snap` records
-    // a fresh racy fingerprint regardless of how long Part 1 took under load.
+    // Re-snapshot immediately; the epoch clock override keeps the file racy on slow runners.
     write(&f, "a.txt", b"alpha-v2-racy");
     assert!(snap(&mut f));
     let mut map2 = current_flat(&f);
     map2 = with(map2, "a.txt", Some(file(&f, b"alpha-v3")));
     let to2 = tree_of(&f, &map2);
     checkout_probe::reset();
-    let r2 = go(&mut f, &to2);
+    let r2 = checkout_probe::with_now_ns_override(Some(0), || go(&mut f, &to2));
     let c2 = checkout_probe::counts();
     assert_eq!(r2.written.len(), 1);
     assert_eq!(c2.settled_prepass_hits, 0, "racy must miss settled: {c2:?}");

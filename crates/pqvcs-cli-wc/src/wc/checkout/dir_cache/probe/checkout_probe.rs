@@ -65,10 +65,10 @@ impl Drop for NowNsOffsetGuard {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(in crate::wc::checkout) struct NowNsOverrideGuard(Option<u64>);
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl Drop for NowNsOverrideGuard {
     fn drop(&mut self) {
         NOW_NS_OVERRIDE.with(|c| c.set(self.0));
@@ -233,7 +233,7 @@ pub(in crate::wc::checkout::dir_cache) fn now_ns_offset() -> u64 {
     NOW_NS_OFFSET.with(Cell::get)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(in crate::wc::checkout) fn set_now_ns_override(override_ns: Option<u64>) -> NowNsOverrideGuard {
     let prev = NOW_NS_OVERRIDE.with(|c| {
         let old = c.get();
@@ -241,6 +241,15 @@ pub(in crate::wc::checkout) fn set_now_ns_override(override_ns: Option<u64>) -> 
         old
     });
     NowNsOverrideGuard(prev)
+}
+
+#[cfg(windows)]
+pub(in crate::wc::checkout) fn with_now_ns_override<R>(
+    override_ns: Option<u64>,
+    f: impl FnOnce() -> R,
+) -> R {
+    let _guard = set_now_ns_override(override_ns);
+    f()
 }
 
 #[cfg(any(unix, windows))]
