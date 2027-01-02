@@ -599,6 +599,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/review_check.py": ("test_preflight",),
     "scripts/automation/run_tests_batching.py": ("test_ci_scope_automation_runner", "test_run_tests"),
     "scripts/automation/run_tests_cargo_metadata_test.py": ("test_run_tests",),
+    "scripts/automation/run_tests_ci_scope_fixtures_test.py": ("test_run_tests",),
     "scripts/automation/run_tests_githooks_cache_test.py": ("test_run_tests",),
     "scripts/automation/run_tests_template_cache_test.py": ("test_run_tests",),
     "scripts/automation/repair_worker.py": ("test_repair_worker",),
