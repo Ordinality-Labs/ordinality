@@ -16,10 +16,11 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import hashlib
 import os
 import re
 import subprocess
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, MutableMapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -178,27 +179,35 @@ def parse_workflow_job_spans(workflow_text: str) -> tuple[JobSpan, ...]:
 
     in_jobs = False
     block_scalar_parent_indent: int | None = None
+    block_scalar_search = _BLOCK_SCALAR_RE.search
+    jobs_key_match = _JOBS_KEY_RE.match
+    job_id_match = _JOB_ID_RE.match
 
     for lineno, line in enumerate(lines, 1):
-        stripped = line.strip()
-        if not stripped:
+        lstrip_spaces = line.lstrip(" ")
+        if not lstrip_spaces:
             continue
 
-        if line.startswith("\t") or (line.startswith(" ") and "\t" in line[: _line_indent(line)]):
+        first_ch = lstrip_spaces[0]
+        if first_ch == "\t":
+            if not lstrip_spaces.strip():
+                continue
             raise WorkflowParseError(f"Tab indentation at line {lineno}")
+        if first_ch in "\r\v\f" and not lstrip_spaces.strip():
+            continue
 
-        indent = _line_indent(line)
+        indent = len(line) - len(lstrip_spaces)
 
         if block_scalar_parent_indent is not None:
             if indent > block_scalar_parent_indent:
                 continue
             block_scalar_parent_indent = None
 
-        if stripped.startswith("#"):
+        if first_ch == "#":
             continue
 
         if indent == 0:
-            if _JOBS_KEY_RE.match(line):
+            if jobs_key_match(line):
                 if jobs_start is not None:
                     raise WorkflowParseError(f"Duplicate top-level jobs: at line {lineno}")
                 jobs_start = lineno
@@ -209,12 +218,12 @@ def parse_workflow_job_spans(workflow_text: str) -> tuple[JobSpan, ...]:
             if in_jobs:
                 jobs_end = lineno - 1
                 in_jobs = False
-            if _BLOCK_SCALAR_RE.search(line):
+            if ("|" in lstrip_spaces or ">" in lstrip_spaces) and ":" in lstrip_spaces and block_scalar_search(lstrip_spaces):
                 block_scalar_parent_indent = 0
             continue
 
         if not in_jobs:
-            if _BLOCK_SCALAR_RE.search(line):
+            if ("|" in lstrip_spaces or ">" in lstrip_spaces) and ":" in lstrip_spaces and block_scalar_search(lstrip_spaces):
                 block_scalar_parent_indent = indent
             continue
 
@@ -222,7 +231,7 @@ def parse_workflow_job_spans(workflow_text: str) -> tuple[JobSpan, ...]:
             raise WorkflowParseError(f"Unexpected 1-space indentation under jobs: at line {lineno}")
 
         if indent == 2:
-            match = _JOB_ID_RE.match(line)
+            match = job_id_match(line)
             if match is None:
                 raise WorkflowParseError(f"Malformed job header under jobs: at line {lineno}")
             job_id = match.group(1)
@@ -235,7 +244,7 @@ def parse_workflow_job_spans(workflow_text: str) -> tuple[JobSpan, ...]:
         if not raw_jobs:
             raise WorkflowParseError(f"Content under jobs: before first job at line {lineno}")
 
-        if _BLOCK_SCALAR_RE.search(line):
+        if ("|" in lstrip_spaces or ">" in lstrip_spaces) and ":" in lstrip_spaces and block_scalar_search(lstrip_spaces):
             block_scalar_parent_indent = indent
 
     if jobs_start is None or not raw_jobs:
@@ -302,17 +311,36 @@ def parse_unified_diff_hunks(diff_text: str) -> tuple[DiffHunk, ...]:
     return tuple(hunks)
 
 
+def _parse_or_get_spans(
+    workflow_text: str,
+    span_cache: MutableMapping[str, tuple[JobSpan, ...]] | None,
+    cache_key: str | None = None,
+) -> tuple[JobSpan, ...]:
+    if span_cache is None:
+        return parse_workflow_job_spans(workflow_text)
+    key = cache_key or f"sha256:{hashlib.sha256(workflow_text.encode('utf-8')).hexdigest()}"
+    cached = span_cache.get(key)
+    if cached is not None:
+        return cached
+    spans = parse_workflow_job_spans(workflow_text)
+    span_cache[key] = spans
+    return spans
+
+
 def classify_workflow_diff_texts(
     base_text: str,
     head_text: str,
     diff_text: str,
     *,
     job_scope_map: dict[str, tuple[str, ...] | None] = CHECK_WORKFLOW_JOB_SCOPE_MAP,
+    span_cache: MutableMapping[str, tuple[JobSpan, ...]] | None = None,
+    base_cache_key: str | None = None,
+    head_cache_key: str | None = None,
 ) -> WorkflowDiffResult:
     """Classify a workflow diff given base text, head text, and unified `-U0` diff."""
     try:
-        base_spans = parse_workflow_job_spans(base_text)
-        head_spans = parse_workflow_job_spans(head_text)
+        base_spans = _parse_or_get_spans(base_text, span_cache, base_cache_key)
+        head_spans = _parse_or_get_spans(head_text, span_cache, head_cache_key)
         hunks = parse_unified_diff_hunks(diff_text)
     except WorkflowParseError as exc:
         return WorkflowDiffResult(
@@ -448,12 +476,20 @@ def _run_git(
     repo_root: Path, args: Iterable[str], *, env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["git", *args], cwd=repo_root, env=env, capture_output=True, text=True, encoding="utf-8", errors="strict", check=False,
+        ["git", *args],
+        cwd=repo_root,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="strict",
+        check=False,
     )
 
 
-def _read_git_blobs_batch(repo_root: Path, specs: Sequence[str]) -> list[str] | None:
-    """Read multiple git blobs in a single `git cat-file --batch` subprocess."""
+def _read_git_blobs_batch_with_oids(repo_root: Path, specs: Sequence[str]) -> list[tuple[str, str]] | None:
+    """Read multiple git blobs and their OIDs in a single `git cat-file --batch` subprocess."""
     payload = "".join(f"{spec}\n" for spec in specs).encode("utf-8")
     proc = subprocess.run(
         ["git", "cat-file", "--batch"],
@@ -467,7 +503,7 @@ def _read_git_blobs_batch(repo_root: Path, specs: Sequence[str]) -> list[str] | 
     raw = proc.stdout
     pos = 0
     total = len(raw)
-    blobs: list[str] = []
+    blobs: list[tuple[str, str]] = []
     for _ in specs:
         nl = raw.find(b"\n", pos)
         if nl < 0:
@@ -476,8 +512,9 @@ def _read_git_blobs_batch(repo_root: Path, specs: Sequence[str]) -> list[str] | 
         if len(parts) != 3 or parts[1] != b"blob":
             return None
         try:
+            oid = parts[0].decode("ascii")
             size = int(parts[2])
-        except ValueError:
+        except (UnicodeDecodeError, ValueError):
             return None
         start = nl + 1
         end = start + size
@@ -486,11 +523,17 @@ def _read_git_blobs_batch(repo_root: Path, specs: Sequence[str]) -> list[str] | 
         blob_bytes = raw[start:end]
         if b"\x00" in blob_bytes:
             return None
-        blobs.append(blob_bytes.decode("utf-8", errors="strict"))
+        blobs.append((oid, blob_bytes.decode("utf-8", errors="strict")))
         pos = end + 1
     if pos != total:
         return None
     return blobs
+
+
+def _read_git_blobs_batch(repo_root: Path, specs: Sequence[str]) -> list[str] | None:
+    """Read multiple git blobs in a single `git cat-file --batch` subprocess."""
+    blobs = _read_git_blobs_batch_with_oids(repo_root, specs)
+    return None if blobs is None else [text for _, text in blobs]
 
 
 def _format_unified_range(start: int, stop: int) -> str:
@@ -553,6 +596,7 @@ def classify_staged_workflow_diff(
     workflow_path: str = DEFAULT_WORKFLOW_PATH,
     job_scope_map: dict[str, tuple[str, ...] | None] = CHECK_WORKFLOW_JOB_SCOPE_MAP,
     git_index_file: str | None = None,
+    span_cache: MutableMapping[str, tuple[JobSpan, ...]] | None = None,
 ) -> WorkflowDiffResult:
     """Inspect the staged git diff for `workflow_path` (`HEAD` vs index).
 
@@ -610,6 +654,7 @@ def classify_staged_workflow_diff(
         head_blob.stdout,
         diff_proc.stdout,
         job_scope_map=job_scope_map,
+        span_cache=span_cache,
     )
 
 
@@ -622,66 +667,37 @@ def classify_git_workflow_diff(
     diff_mode: str | None = None,
     workflow_path: str = DEFAULT_WORKFLOW_PATH,
     job_scope_map: dict[str, tuple[str, ...] | None] = CHECK_WORKFLOW_JOB_SCOPE_MAP,
+    span_cache: MutableMapping[str, tuple[JobSpan, ...]] | None = None,
 ) -> WorkflowDiffResult:
     """Inspect a git diff for `workflow_path` between `base_sha` and `head_sha`."""
     if not _is_valid_oid(base_sha) or not _is_valid_oid(head_sha):
-        return WorkflowDiffResult(
-            fail_closed=True,
-            touched_jobs=(),
-            flags=frozenset(),
-            reason="Invalid base or head SHA",
-        )
+        return WorkflowDiffResult(fail_closed=True, touched_jobs=(), flags=frozenset(), reason="Invalid base or head SHA")
 
     if diff_mode is not None:
         if diff_mode == "three-dot":
             mb = _run_git(repo_root, ["merge-base", base_sha, head_sha])
             effective_base = mb.stdout.strip()
             if mb.returncode != 0 or not _is_valid_oid(effective_base):
-                return WorkflowDiffResult(
-                    fail_closed=True,
-                    touched_jobs=(),
-                    flags=frozenset(),
-                    reason="Unable to resolve merge-base for three-dot diff",
-                )
+                return WorkflowDiffResult(fail_closed=True, touched_jobs=(), flags=frozenset(), reason="Unable to resolve merge-base for three-dot diff")
         elif diff_mode == "two-dot":
             effective_base = base_sha
         else:
-            return WorkflowDiffResult(
-                fail_closed=True,
-                touched_jobs=(),
-                flags=frozenset(),
-                reason=f"Unsupported diff_mode {diff_mode!r}",
-            )
+            return WorkflowDiffResult(fail_closed=True, touched_jobs=(), flags=frozenset(), reason=f"Unsupported diff_mode {diff_mode!r}")
     elif event_name == "pull_request":
         mb = _run_git(repo_root, ["merge-base", base_sha, head_sha])
         effective_base = mb.stdout.strip()
         if mb.returncode != 0 or not _is_valid_oid(effective_base):
-            return WorkflowDiffResult(
-                fail_closed=True,
-                touched_jobs=(),
-                flags=frozenset(),
-                reason="Unable to resolve merge-base for pull_request diff",
-            )
+            return WorkflowDiffResult(fail_closed=True, touched_jobs=(), flags=frozenset(), reason="Unable to resolve merge-base for pull_request diff")
     elif event_name == "push":
         anc = _run_git(repo_root, ["merge-base", "--is-ancestor", base_sha, head_sha])
         if anc.returncode != 0:
-            return WorkflowDiffResult(
-                fail_closed=True,
-                touched_jobs=(),
-                flags=frozenset(),
-                reason="base_sha is not an ancestor of head_sha for push diff",
-            )
+            return WorkflowDiffResult(fail_closed=True, touched_jobs=(), flags=frozenset(), reason="base_sha is not an ancestor of head_sha for push diff")
         effective_base = base_sha
     else:
-        return WorkflowDiffResult(
-            fail_closed=True,
-            touched_jobs=(),
-            flags=frozenset(),
-            reason=f"Unsupported event_name {event_name!r}",
-        )
+        return WorkflowDiffResult(fail_closed=True, touched_jobs=(), flags=frozenset(), reason=f"Unsupported event_name {event_name!r}")
 
     try:
-        blobs = _read_git_blobs_batch(
+        blobs = _read_git_blobs_batch_with_oids(
             repo_root,
             (f"{effective_base}:{workflow_path}", f"{head_sha}:{workflow_path}"),
         )
@@ -701,13 +717,16 @@ def classify_git_workflow_diff(
             reason="Git cat-file batch read failed",
         )
 
-    base_text, head_text = blobs
+    (base_oid, base_text), (head_oid, head_text) = blobs
     diff_text = _compute_unified0_diff(base_text, head_text, workflow_path)
     return classify_workflow_diff_texts(
         base_text,
         head_text,
         diff_text,
         job_scope_map=job_scope_map,
+        span_cache=span_cache,
+        base_cache_key=f"blob:{base_oid}",
+        head_cache_key=f"blob:{head_oid}",
     )
 
 
