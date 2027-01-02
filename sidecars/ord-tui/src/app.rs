@@ -258,6 +258,7 @@ pub struct App {
     pub conflict_hunk_selected: usize,
     pub conflict_preview: Option<ResolveShowEntry>,
     pub conflict_scroll: u16,
+    pub conflict_hscroll: u16,
 
     pub agents: AgentListData,
     pub agent_selected: usize,
@@ -414,6 +415,7 @@ impl App {
             conflict_hunk_selected: 0,
             conflict_preview: None,
             conflict_scroll: 0,
+            conflict_hscroll: 0,
             agents: AgentListData::default(),
             agent_selected: 0,
             agent_detail: None,
