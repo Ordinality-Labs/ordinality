@@ -477,16 +477,28 @@ impl RunContext {
         let _ = self.stderr.write_all_and_flush(b"\n");
     }
 
+    fn stderr_style(&self) -> crate::term::Style {
+        let enabled = self.presentation.resolve_stderr_color_with(
+            || self.stderr_is_terminal(),
+            crate::console::enable_stderr_vt,
+        );
+        if enabled {
+            crate::term::Style::colored()
+        } else {
+            crate::term::Style::plain()
+        }
+    }
+
     /// Writes a warning line to stderr (best-effort), styling the
     /// `ord: warning:` prefix when interactive stderr color is active.
     pub fn write_warning(&self, text: &str) {
-        self.write_stderr_line(&self.presentation.stderr_style().format_warning(text));
+        self.write_stderr_line(&self.stderr_style().format_warning(text));
     }
 
     /// Writes an error line to stderr (best-effort), styling the `ord:`
     /// prefix when interactive stderr color is active.
     pub fn write_error(&self, text: &str) {
-        self.write_stderr_line(&self.presentation.stderr_style().format_error(text));
+        self.write_stderr_line(&self.stderr_style().format_error(text));
     }
 
     /// Attaches an optional CLI `--lock-timeout` override to this run context.

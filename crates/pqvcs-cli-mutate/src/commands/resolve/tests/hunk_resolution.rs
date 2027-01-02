@@ -426,7 +426,7 @@ fn interactive_hunk_stepper_prev_navigates_backward_with_wrap_around() {
 #[test]
 fn hunk_stepper_prompts_and_mark_resolved_preserve_strip_ansi_parity() {
     use crate::commands::resolve::interactive_hunk::{format_mark_resolved_prompt, hunk_prompt};
-    use crate::term::{strip_ansi, Presentation, Style, TimeFormat};
+    use crate::term::{strip_ansi, Presentation, Style};
     use pqvcs_cli_core::wc::conflict::hunks::parse_conflict_hunks;
 
     let sample = concat!(
@@ -475,10 +475,7 @@ fn hunk_stepper_prompts_and_mark_resolved_preserve_strip_ansi_parity() {
     let colored_ctx = base_colored_ctx.with_presentation(Presentation {
         color: true,
         stderr_color: true,
-        pager: false,
-        time: TimeFormat::Utc,
-        json: false,
-        verbosity: crate::term::Verbosity::Normal,
+        ..Presentation::plain()
     });
     let mut out_colored = Vec::new();
     resolve_interactive_in(
@@ -572,7 +569,7 @@ fn interactive_hunk_stepper_diff_toggle_sanitizes_control_bytes_and_preserves_an
     use crate::commands::resolve::interactive_hunk::{
         test_format_hunk_diff_preview, test_format_mark_resolved_prompt_with_undo,
     };
-    use crate::term::{strip_ansi, Presentation, Style, TimeFormat};
+    use crate::term::{strip_ansi, Presentation, Style};
     use pqvcs_cli_core::wc::conflict::hunks::parse_conflict_hunks;
 
     let base = b"top\nb1\nc1\nc2\nc3\nb2\nbot\n";
@@ -597,10 +594,7 @@ fn interactive_hunk_stepper_diff_toggle_sanitizes_control_bytes_and_preserves_an
     let colored_ctx = base_colored_ctx.with_presentation(Presentation {
         color: true,
         stderr_color: true,
-        pager: false,
-        time: TimeFormat::Utc,
-        json: false,
-        verbosity: crate::term::Verbosity::Normal,
+        ..Presentation::plain()
     });
     let mut out_colored = Vec::new();
     resolve_interactive_in(
