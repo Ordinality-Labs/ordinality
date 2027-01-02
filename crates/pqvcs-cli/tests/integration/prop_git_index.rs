@@ -391,7 +391,6 @@ fn decode_sparse_paths(mut bytes: &[u8]) -> BTreeSet<String> {
 impl ShardTemplates {
     fn new() -> Self {
         let base_files = base_files();
-
         let (full_template, (old_head, old_tree_entries)) = RepoTemplate::cached_with_metadata(
             "prop-git-index-full",
             |ord| {
@@ -402,6 +401,7 @@ impl ShardTemplates {
                 git_ok(ord, &["add", "--", "."]);
                 ok_ord_in_process(ord, &["save", "-m", "base"]);
                 let (head, _tree, entries) = head_and_tree_entries(ord);
+                git_ok(ord, &["repack", "-a", "-d", "-q"]);
                 (head, entries)
             },
             encode_head_and_tree,
