@@ -170,6 +170,11 @@ class StorefrontAuditTokenDiagnosticsTests(unittest.TestCase):
                     "find_site_drift",
                     return_value=[],
                 ),
+                mock.patch.object(
+                    storefront_audit.production_site_env,
+                    "find_production_site_env_drift",
+                    return_value=[],
+                ),
                 redirect_stdout(stdout_buf),
                 redirect_stderr(stderr_buf),
             ):

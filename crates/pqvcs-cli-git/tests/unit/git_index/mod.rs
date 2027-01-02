@@ -373,6 +373,7 @@ fn debug_entry(scratch: &Scratch, path: &str) -> String {
 }
 
 mod dirc_codec;
+mod dirc_extensions;
 mod dirc_prune;
 mod dirc_single_pass;
 mod dirc_v3_sparse;
