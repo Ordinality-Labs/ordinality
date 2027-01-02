@@ -174,3 +174,224 @@ fn restore_into_fresh_key_dir_works_across_machines() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+struct VectorCase {
+    id: String,
+    fields: Vec<(String, Vec<u8>)>,
+}
+
+impl VectorCase {
+    fn one(&self, key: &str) -> &[u8] {
+        let mut it = self.fields.iter().filter(|(k, _)| k == key);
+        let value = it
+            .next()
+            .unwrap_or_else(|| panic!("{}: missing {key}", self.id));
+        assert!(it.next().is_none(), "{}: duplicate {key}", self.id);
+        &value.1
+    }
+
+    fn has(&self, key: &str) -> bool {
+        self.fields.iter().any(|(k, _)| k == key)
+    }
+}
+
+fn parse_key_backup_vectors() -> Vec<VectorCase> {
+    const RAW: &str = include_str!("../../../pqvcs-kernel/vectors/keys/key-backup.txt");
+    let mut cases: Vec<VectorCase> = Vec::new();
+    for line in RAW.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (k, v) = line.split_once('=').expect("key = value");
+        let (k, v) = (k.trim(), v.trim());
+        if k == "tcId" {
+            cases.push(VectorCase {
+                id: v.to_owned(),
+                fields: Vec::new(),
+            });
+        } else {
+            let case = cases.last_mut().expect("tcId first");
+            case.fields
+                .push((k.to_owned(), hex::decode(v).expect("lowercase hex")));
+        }
+    }
+    assert!(!cases.is_empty());
+    cases
+}
+
+#[test]
+fn golden_key_backup_positive_vectors_decrypt_and_restore() {
+    let cases = parse_key_backup_vectors();
+    let mut positive_count = 0usize;
+
+    for case in cases.iter().filter(|c| !c.has("expect_error")) {
+        let profile = std::str::from_utf8(case.one("profile")).unwrap();
+        let expected_key_id = case.one("key_id");
+        let passphrase = case.one("passphrase");
+        let iterations = u32::from_be_bytes(case.one("iterations").try_into().unwrap());
+        let salt: [u8; 32] = case.one("salt").try_into().unwrap();
+        let nonce: [u8; 12] = case.one("nonce").try_into().unwrap();
+        let expected_aad = case.one("aad");
+        let expected_plaintext = std::str::from_utf8(case.one("plaintext")).unwrap();
+        let envelope = case.one("envelope");
+
+        // Verify the documented 99-byte binary AAD layout matches the vector byte-for-byte.
+        let mut aad = Vec::with_capacity(99);
+        aad.extend_from_slice(KEY_BACKUP_SCHEMA.as_bytes());
+        aad.push(0);
+        aad.extend_from_slice(b"pbkdf2-hmac-sha256");
+        aad.push(0);
+        aad.extend_from_slice(&iterations.to_be_bytes());
+        aad.extend_from_slice(b"aes-256-gcm");
+        aad.push(0);
+        aad.extend_from_slice(&salt);
+        aad.extend_from_slice(&nonce);
+        assert_eq!(aad.len(), 99, "{}: AAD must be 99 bytes", case.id);
+        assert_eq!(aad.as_slice(), expected_aad, "{}: AAD mismatch", case.id);
+
+        let root = temp_dir(&format!("golden-pos-{}", case.id));
+        let key_dir = root.join("keys");
+        let store = KeyStore::file(&key_dir);
+
+        let res = store.restore_from_backup_bytes(envelope, passphrase);
+        if profile == "default" && !cfg!(feature = "mldsa-context") {
+            // Interim_Build rejects RFC-bound composite keys after successful AEAD decryption.
+            assert!(
+                matches!(res, Err(KeyStoreError::BackupInvalid { .. })),
+                "{}: expected BackupInvalid under Interim_Build, got {res:?}",
+                case.id
+            );
+        } else {
+            let restored = res.unwrap_or_else(|e| panic!("{}: restore failed: {e}", case.id));
+            assert_eq!(
+                restored.key_pair.key_id().as_bytes(),
+                expected_key_id,
+                "{}: restored Key_ID mismatch",
+                case.id
+            );
+            let loaded = store.load(&restored.entry).unwrap().unwrap();
+            let loaded_text = loaded.to_text().unwrap();
+            assert_eq!(
+                loaded_text.as_str(),
+                expected_plaintext,
+                "{}: decrypted Secret_Key_Text mismatch",
+                case.id
+            );
+        }
+
+        let _ = fs::remove_dir_all(&root);
+        positive_count += 1;
+    }
+
+    assert!(
+        positive_count >= 2,
+        "expected at least 2 positive golden vectors (default + strict), found {positive_count}"
+    );
+}
+
+#[test]
+fn golden_key_backup_negative_vectors_are_rejected_without_mutating_key_dir() {
+    let cases = parse_key_backup_vectors();
+    let mut negative_count = 0usize;
+
+    for case in cases.iter().filter(|c| c.has("expect_error")) {
+        let passphrase = case.one("passphrase");
+        let envelope = case.one("envelope");
+        let expect_error = std::str::from_utf8(case.one("expect_error")).unwrap();
+
+        let root = temp_dir(&format!("golden-neg-{}", case.id));
+        let key_dir = root.join("keys");
+        let store = KeyStore::file(&key_dir);
+
+        let err = store
+            .restore_from_backup_bytes(envelope, passphrase)
+            .expect_err(&format!("{}: negative vector must be rejected", case.id));
+
+        match expect_error {
+            "backup_invalid" => assert!(
+                matches!(err, KeyStoreError::BackupInvalid { .. }),
+                "{}: expected BackupInvalid, got {err:?}",
+                case.id
+            ),
+            "backup_decrypt" => assert!(
+                matches!(err, KeyStoreError::BackupDecrypt),
+                "{}: expected BackupDecrypt, got {err:?}",
+                case.id
+            ),
+            other => panic!("{}: unknown expect_error `{other}`", case.id),
+        }
+
+        assert!(
+            !key_dir.exists(),
+            "{}: rejected backup must not create or mutate key_dir",
+            case.id
+        );
+
+        let _ = fs::remove_dir_all(&root);
+        negative_count += 1;
+    }
+
+    assert!(
+        negative_count >= 9,
+        "expected at least 9 negative golden vectors, found {negative_count}"
+    );
+}
+
+#[test]
+fn backup_emits_canonical_seven_keys_and_lowercase_hex_for_both_profiles() {
+    let allowed = [
+        "schema",
+        "kdf",
+        "iterations",
+        "aead",
+        "salt_hex",
+        "nonce_hex",
+        "ciphertext_hex",
+    ];
+    for (tag, profile, alg) in [
+        (
+            "default",
+            Profile::Default,
+            pqvcs_kernel::crypto::SigAlgorithm::CompositeMlDsa87EcdsaP384,
+        ),
+        (
+            "strict",
+            Profile::Strict,
+            pqvcs_kernel::crypto::SigAlgorithm::MlDsa87,
+        ),
+    ] {
+        let root = temp_dir(&format!("canonical-{tag}"));
+        let src = KeyStore::file(root.join("src"));
+        let dst = KeyStore::file(root.join("dst"));
+        let entry = device_entry_name(alg);
+        let (orig_pair, _) = src.load_or_create_key_pair(entry, profile).unwrap();
+
+        let backup_path = root.join("device.backup");
+        src.backup_entry_to_file(entry, &backup_path, b"canonical-passphrase")
+            .unwrap();
+        let bytes = fs::read(&backup_path).unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        let keys: Vec<&str> = text
+            .lines()
+            .map(|l| l.split_once('=').expect("key = value").0.trim())
+            .collect();
+        assert_eq!(keys, allowed, "{tag}: unexpected header key order/set");
+        for line in text.lines() {
+            let (k, v) = line.split_once('=').unwrap();
+            if k.trim().ends_with("_hex") {
+                assert!(
+                    v.trim()
+                        .bytes()
+                        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                    "{tag}: {k} must be lowercase hex"
+                );
+            }
+        }
+
+        let restored = dst
+            .restore_from_backup_bytes(&bytes, b"canonical-passphrase")
+            .unwrap();
+        assert_eq!(restored.key_pair.key_id(), orig_pair.key_id());
+        let _ = fs::remove_dir_all(&root);
+    }
+}
