@@ -165,6 +165,29 @@ export function runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs 
   const statDiffEnv = JSON.parse(jsonOutput.textContent);
   assert.equal(Object.hasOwn(statDiffEnv.data.files[0], 'patch'), false, 'diff --stat --json must omit patch');
 
+  // 2c. ord save --dry-run --json emits canonical dry-run schema without mutating working copy
+  exampleInput.value = 'ord save --dry-run --json';
+  runCmdBtn.click();
+  assert.match(statusPill.textContent, /dry-run · rev_4093/);
+  const saveDryEnv = JSON.parse(jsonOutput.textContent);
+  assert.equal(saveDryEnv.schema, 'ordinality.cli.v1');
+  assert.equal(saveDryEnv.command, 'save');
+  assert.equal(saveDryEnv.ok, true);
+  assert.equal(saveDryEnv.data.schema, 'pqvcs/save/v1');
+  assert.equal(saveDryEnv.data.dry_run, true);
+  assert.equal(saveDryEnv.data.op_id, null);
+  assert.equal(saveDryEnv.data.action, 'save');
+  assert.equal(saveDryEnv.data.target_branch, 'main');
+  assert.deepEqual(saveDryEnv.data.summary, { added: 1, modified: 0, deleted: 0 });
+  assert.deepEqual(saveDryEnv.data.added, ['toolbar/Export.tsx']);
+  assert.deepEqual(saveDryEnv.data.warnings, []);
+  assert.equal(saveDryEnv.data.replayed_descendants, 0);
+  assert.deepEqual(saveDryEnv.data.moved_branches, ['main']);
+  assert.deepEqual(saveDryEnv.data.conflicts, []);
+  assert.equal(Object.hasOwn(saveDryEnv.data, 'revision'), false, 'save --dry-run must omit revision');
+  assert.equal(Object.hasOwn(saveDryEnv.data, 'working_copy'), false, 'save --dry-run must omit working_copy');
+  assert.equal(Object.hasOwn(saveDryEnv.data, 'proof_path'), false, 'save --dry-run must omit proof_path');
+
   // 3. Editing #example to custom save message and pressing Enter mutates state
   exampleInput.value = 'ord save -m "Add billing export"';
   exampleInput.dispatchEvent(new MiniEvent('keydown', { key: 'Enter' }));
@@ -174,6 +197,20 @@ export function runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs 
   const saveEnv = JSON.parse(jsonOutput.textContent);
   assert.equal(saveEnv.command, 'save');
   assert.equal(saveEnv.data.description, 'Add billing export');
+
+  // 3b. Empty ord save without --allow-empty returns nothing_to_save; --allow-empty succeeds
+  exampleInput.value = 'ord save --json';
+  runCmdBtn.click();
+  const emptySaveErr = JSON.parse(jsonOutput.textContent);
+  assert.equal(emptySaveErr.ok, false);
+  assert.equal(emptySaveErr.error.kind, 'nothing_to_save');
+
+  exampleInput.value = 'ord save --allow-empty -m "Empty checkpoint" --json';
+  runCmdBtn.click();
+  const allowEmptyEnv = JSON.parse(jsonOutput.textContent);
+  assert.equal(allowEmptyEnv.ok, true);
+  assert.equal(allowEmptyEnv.data.description, 'Empty checkpoint');
+  assert.deepEqual(allowEmptyEnv.data.summary, { added: 0, modified: 0, deleted: 0 });
 
   // 4. Subsequent ord status reports clean working copy
   byCmd('status').click();
@@ -186,12 +223,13 @@ export function runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs 
   // 5. Subsequent ord log includes the custom saved revision message
   byCmd('log').click();
   runCmdBtn.click();
-  assert.match(statusPill.textContent, /3 revisions · signed/);
+  assert.match(statusPill.textContent, /4 revisions · signed/);
   assert.match(diffOutput.textContent, /Add billing export/);
   const logEnv = JSON.parse(jsonOutput.textContent);
   assert.equal(logEnv.data.schema, 'pqvcs/log/v1');
   assert.equal(logEnv.data.mode, 'revisions');
-  assert.equal(logEnv.data.revisions[0].description, 'Add billing export');
+  assert.equal(logEnv.data.revisions[0].description, 'Empty checkpoint');
+  assert.equal(logEnv.data.revisions[1].description, 'Add billing export');
   for (const rev of logEnv.data.revisions) {
     assert.ok(Array.isArray(rev.parents), 'log revision must include parents array');
     assert.ok(Array.isArray(rev.effective_parents), 'log revision must include effective_parents array');
@@ -209,10 +247,22 @@ export function runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs 
   assert.deepEqual(oldestRev.parents, []);
   assert.deepEqual(oldestRev.effective_parents, []);
 
-  // 5b. ord log --ops --json emits operations array instead of revisions
+  // 5b. ord log --ops --json emits operations array instead of revisions; -n limits count
+  exampleInput.value = 'ord log -n 1 --json';
+  runCmdBtn.click();
+  const logCountEnv = JSON.parse(jsonOutput.textContent);
+  assert.equal(logCountEnv.ok, true);
+  assert.equal(logCountEnv.data.revisions.length, 1);
+
+  exampleInput.value = 'ord log -n 0 --json';
+  runCmdBtn.click();
+  const logCountZeroErr = JSON.parse(jsonOutput.textContent);
+  assert.equal(logCountZeroErr.ok, false);
+  assert.equal(logCountZeroErr.error.kind, 'invalid_usage');
+
   exampleInput.value = 'ord log --ops --json';
   runCmdBtn.click();
-  assert.match(statusPill.textContent, /3 operations · signed/);
+  assert.match(statusPill.textContent, /4 operations · signed/);
   const logOpsEnv = JSON.parse(jsonOutput.textContent);
   assert.equal(logOpsEnv.schema, 'ordinality.cli.v1');
   assert.equal(logOpsEnv.command, 'log');
@@ -220,7 +270,7 @@ export function runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs 
   assert.equal(logOpsEnv.data.schema, 'pqvcs/log/v1');
   assert.equal(logOpsEnv.data.mode, 'operations');
   assert.equal(Object.hasOwn(logOpsEnv.data, 'revisions'), false, 'log --ops must not emit revisions');
-  assert.ok(Array.isArray(logOpsEnv.data.operations) && logOpsEnv.data.operations.length === 3);
+  assert.ok(Array.isArray(logOpsEnv.data.operations) && logOpsEnv.data.operations.length === 4);
   assert.equal(typeof logOpsEnv.data.operations[0].op_id, 'string');
   assert.equal(typeof logOpsEnv.data.operations[0].position, 'number');
   assert.equal(typeof logOpsEnv.data.operations[0].op_type, 'string');
@@ -311,9 +361,11 @@ export function runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs 
   // 8b. Error envelopes emit lowercase snake_case error.kind values
   const SNAKE_CASE_RE = /^[a-z][a-z0-9_]*$/;
   const errorCases = [
+    ['ord undo --json', 'undo', 'unsupported_in_sandbox'],
     ['ord undo --run deadbeef --json', 'undo', 'unknown_run'],
     ['ord undo --run 8f2a --json', 'undo', 'confirmation_required'],
     ['ord proof verify missing.ocp --json', 'proof verify', 'path_not_found'],
+    ['ord proof show missing.ocp --json', 'proof show', 'io'],
     ['ord proof bogus --json', 'proof', 'invalid_usage'],
     ['git status', 'cli', 'invalid_usage'],
     ['ord bisect --json', 'bisect', 'unsupported_in_sandbox']
@@ -343,7 +395,7 @@ export function runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs 
   assert.equal(undoPreviewEnv.data.dry_run, true);
   assert.equal(undoPreviewEnv.data.op_id, null);
 
-  exampleInput.value = 'ord undo --run 8f2a --yes --json';
+  exampleInput.value = 'ord undo --run 8f2a -y --json';
   runCmdBtn.click();
   const undoApplyEnv = JSON.parse(jsonOutput.textContent);
   assert.equal(undoApplyEnv.ok, true);
@@ -358,6 +410,12 @@ export function runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs 
     unmaterialized: 0,
     pending: 0
   });
+
+  exampleInput.value = 'ord log --ops --json';
+  runCmdBtn.click();
+  const postUndoOpsEnv = JSON.parse(jsonOutput.textContent);
+  assert.equal(postUndoOpsEnv.ok, true);
+  assert.equal(postUndoOpsEnv.data.operations[0].op_type, 'undo run');
 
   exampleInput.value = 'ord undo --run 8f2a --yes --json';
   runCmdBtn.click();
@@ -417,6 +475,20 @@ export function runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs 
   assert.equal(standaloneStatus.data.git, null, 'standalone ord status --json must emit git: null');
   vfSteps[1].click(); // ord proof create -m "signed change" --output change.ocp
   assert.match(statusPill.textContent, /created · change\.ocp/);
+  const humanProofEnv = JSON.parse(jsonOutput.textContent);
+  assert.equal(humanProofEnv.data.warrant_id, null);
+  assert.equal(humanProofEnv.data.warrant_path, null);
+  assert.deepEqual(humanProofEnv.data.evidence.warrant, {
+    status: 'verified',
+    present: false,
+    absence: 'explicit_human_device'
+  });
+  exampleInput.value = 'ord proof create --warrant allowed.acw --output warranted.ocp --json';
+  runCmdBtn.click();
+  const warrantedProofEnv = JSON.parse(jsonOutput.textContent);
+  assert.equal(warrantedProofEnv.ok, true);
+  assert.equal(typeof warrantedProofEnv.data.warrant_id, 'string');
+  assert.equal(typeof warrantedProofEnv.data.warrant_path, 'string');
   vfSteps[3].click(); // ord proof verify change.ocp --trust-anchors signers --json
   assert.equal(statusPill.textContent, 'accepted · OK');
   assert.equal(vfProgress.textContent, '3 of 4 steps run');

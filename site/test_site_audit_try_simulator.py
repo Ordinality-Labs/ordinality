@@ -56,7 +56,7 @@ class TrySimulatorAuditTests(unittest.TestCase):
                     1,
                 )
                 .replace("kind: 'unknown_run'", "kind: 'NOT_FOUND'", 1)
-                .replace("kind: 'unsupported_in_sandbox'", "kind: 'UNSUPPORTED_IN_SANDBOX'", 1)
+                .replace("kind: 'unsupported_in_sandbox'", "kind: 'UNSUPPORTED_IN_SANDBOX'")
             )
             self.assertNotEqual(text, drifted)
             engine_path.write_text(drifted, encoding="utf-8")
@@ -94,6 +94,38 @@ class TrySimulatorAuditTests(unittest.TestCase):
             self.assertTrue(any("undo_needs_yes" in e for e in errors), errors)
             self.assertTrue(any("undo_apply" in e and "'op_id'" in e for e in errors), errors)
             self.assertTrue(any("parse_eval_time" in e for e in errors), errors)
+
+    def test_rejects_drifted_save_flags_status_undo_and_proof(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = Path(tmp) / "site"
+            shutil.copytree(
+                site_audit.SITE_DIR,
+                site_copy,
+                ignore=shutil.ignore_patterns("dist", "__pycache__", "*.pyc"),
+            )
+            engine_path = site_copy / "site-try-engine.js"
+            text = engine_path.read_text(encoding="utf-8")
+            drifted = (
+                text.replace("if (pending.length === 0 && !allowEmpty) {", "if (false) {", 1)
+                .replace("op_id: null,\n          action: 'save',", "op_id: 'sha384:bad',\n          revision: 'sha384:bad',", 1)
+                .replace("else if (short === 'y') {\n          flags.yes = true;", "else if (short === 'y') {\n          flags.y = true;", 1)
+                .replace("if (!runPrefix) {", "if (false) {", 1)
+                .replace("'undo run'", "'undo'", 1)
+                .replace("line_endings: ch.line_endings || 'none'", "extra: true", 1)
+                .replace("if (!hasWarrant) {", "if (false) {", 1)
+                .replace("kind: 'io', message: `Proof bundle ${target} not found.`", "kind: 'path_not_found', message: `Proof bundle ${target} not found.`", 1)
+            )
+            self.assertNotEqual(text, drifted)
+            engine_path.write_text(drifted, encoding="utf-8")
+            errors = site_audit.audit_try_simulator_engine(site_copy, site_audit.REPO_ROOT)
+            self.assertTrue(any("save_empty_err" in e for e in errors), errors)
+            self.assertTrue(any("save_dry_run" in e and "'revision'" in e for e in errors), errors)
+            self.assertTrue(any("parse_undo_short_y" in e for e in errors), errors)
+            self.assertTrue(any("undo_bare_err" in e for e in errors), errors)
+            self.assertTrue(any("log_ops_after_undo" in e and "undo run" in e for e in errors), errors)
+            self.assertTrue(any("status_modified" in e and "line_endings" in e for e in errors), errors)
+            self.assertTrue(any("proof_create_human" in e for e in errors), errors)
+            self.assertTrue(any("err_proof_show_missing" in e for e in errors), errors)
 
 
 if __name__ == "__main__":
