@@ -34,6 +34,7 @@ pub type RequestId = u64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CancelSlot {
     Status,
+    StatusPreview,
     Log,
     Diff,
     Files,
@@ -76,6 +77,9 @@ pub enum BranchListPurpose {
 #[derive(Debug, Clone)]
 pub enum RequestKind {
     Status,
+    StatusPreview {
+        path: String,
+    },
     Log {
         revset: Option<String>,
         limit: usize,
@@ -365,6 +369,113 @@ pub enum RequestKind {
     WorkspaceUpdateStale,
 }
 
+impl RequestKind {
+    /// Returns the cancellation slot for this request kind.
+    pub const fn cancel_slot(&self) -> CancelSlot {
+        match self {
+            Self::Status => CancelSlot::Status,
+            Self::StatusPreview { .. } => CancelSlot::StatusPreview,
+            Self::Log { .. } => CancelSlot::Log,
+            Self::Diff { .. } => CancelSlot::Diff,
+            Self::Files => CancelSlot::Files,
+            Self::Blame { .. } => CancelSlot::Blame,
+            Self::Evolog { .. } => CancelSlot::Evolog,
+            Self::Conflicts => CancelSlot::Conflicts,
+            Self::ConflictShow { .. } => CancelSlot::ConflictShow,
+            Self::Agents => CancelSlot::Agents,
+            Self::AgentShow { .. } => CancelSlot::AgentShow,
+            Self::Verify => CancelSlot::Verify,
+            Self::ProofShow { .. } => CancelSlot::ProofShow,
+            Self::RehearsePlan => CancelSlot::RehearsePlan,
+            Self::OpLog { .. } => CancelSlot::OpLog,
+            Self::OpShow { .. } => CancelSlot::OpShow,
+            Self::UndoDryRun { .. } => CancelSlot::UndoDryRun,
+            Self::UndoConfirm { .. } => CancelSlot::UndoConfirm,
+            Self::Workspaces => CancelSlot::Workspaces,
+            Self::GitFetch { .. }
+            | Self::Pull { dry_run: true, .. }
+            | Self::GitPush { dry_run: true, .. } => CancelSlot::RemoteSync,
+            Self::PrStatus => CancelSlot::PrStatus,
+            Self::PrStackStatus => CancelSlot::PrStackStatus,
+            Self::PrList { .. } => CancelSlot::PrList,
+            Self::PrView { .. } => CancelSlot::PrDetail,
+            Self::PrChecks { .. } => CancelSlot::PrChecks,
+            Self::PrComments { .. } => CancelSlot::PrComments,
+            Self::PrCheck { .. } => CancelSlot::PrCheck,
+            Self::PrCreate { dry_run: true, .. }
+            | Self::PrSync { dry_run: true }
+            | Self::PrCheckout { dry_run: true, .. }
+            | Self::PrReady { dry_run: true, .. } => CancelSlot::PrAction,
+            Self::DescribePrefill
+            | Self::BranchList { .. }
+            | Self::LogRevsetFilter { .. }
+            | Self::SwitchStatusCheck { .. }
+            | Self::StashList { .. }
+            | Self::AgentCompare { .. } => CancelSlot::ModalRead,
+            Self::RestoreDryRun { .. }
+            | Self::ResolveMarkResolvedDryRun { .. }
+            | Self::ResolveTakeDryRun { .. }
+            | Self::UndoOpDryRun
+            | Self::RedoOpDryRun
+            | Self::OpRestoreDryRun { .. }
+            | Self::SwitchDryRun { .. }
+            | Self::SquashDryRun { .. }
+            | Self::RebaseDryRun { .. }
+            | Self::AbandonDryRun { .. }
+            | Self::MergeDryRun { .. }
+            | Self::SplitDryRun { .. }
+            | Self::RevertDryRun { .. }
+            | Self::CleanDryRun { .. }
+            | Self::StashPopDryRun { .. }
+            | Self::StashApplyDryRun { .. }
+            | Self::StashDropDryRun { .. }
+            | Self::AgentRollback { dry_run: true, .. }
+            | Self::AgentPromote { dry_run: true, .. }
+            | Self::WorkspacePrune { dry_run: true } => CancelSlot::ModalDryRun,
+            Self::GitColocate
+            | Self::GitSync
+            | Self::Pull { dry_run: false, .. }
+            | Self::GitPush { dry_run: false, .. }
+            | Self::PrCreate { dry_run: false, .. }
+            | Self::PrSync { dry_run: false }
+            | Self::PrCheckout { dry_run: false, .. }
+            | Self::PrReady { dry_run: false, .. }
+            | Self::Save { .. }
+            | Self::Describe { .. }
+            | Self::BranchCreate { .. }
+            | Self::BranchDelete { .. }
+            | Self::Switch { .. }
+            | Self::Restore { .. }
+            | Self::ResolveTake { .. }
+            | Self::ResolveMarkResolved { .. }
+            | Self::Squash { .. }
+            | Self::Rebase { .. }
+            | Self::Abandon { .. }
+            | Self::UndoOp
+            | Self::RedoOp
+            | Self::OpRestore { .. }
+            | Self::Merge { .. }
+            | Self::Split { .. }
+            | Self::Revert { .. }
+            | Self::Clean { .. }
+            | Self::StashPush { .. }
+            | Self::StashPop { .. }
+            | Self::StashApply { .. }
+            | Self::StashDrop { .. }
+            | Self::AgentClose { .. }
+            | Self::AgentCheckpoint { .. }
+            | Self::AgentRollback { dry_run: false, .. }
+            | Self::AgentPromote { dry_run: false, .. }
+            | Self::WorkspaceAdd { .. }
+            | Self::WorkspaceRename { .. }
+            | Self::WorkspaceRemove { .. }
+            | Self::WorkspaceForget { .. }
+            | Self::WorkspacePrune { dry_run: false }
+            | Self::WorkspaceUpdateStale => CancelSlot::WriteMutation,
+        }
+    }
+}
+
 /// Request sent from the UI thread to the background worker pool.
 #[derive(Debug, Clone)]
 pub struct WorkerRequest {
@@ -376,6 +487,10 @@ pub struct WorkerRequest {
 #[derive(Debug)]
 pub enum WorkerPayload {
     Status(Result<StatusData, ClientError>),
+    StatusPreview {
+        path: String,
+        result: Result<DiffData, ClientError>,
+    },
     Log(Result<LogData, ClientError>),
     Diff {
         label: String,
