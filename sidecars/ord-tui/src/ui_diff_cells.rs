@@ -23,7 +23,7 @@ use crate::ui_syntax::{detect_language, highlight_change_line, highlight_context
 const MIN_SPLIT_CONTENT_WIDTH: usize = 8;
 
 /// Center divider between left (old) and right (new) columns in split mode.
-const DIVIDER: &str = " │ ";
+pub(crate) const DIVIDER: &str = " │ ";
 const DIVIDER_WIDTH: usize = 3;
 
 #[derive(Debug, Clone, Copy)]
@@ -59,13 +59,13 @@ impl SplitGeometry {
         })
     }
 
-    fn left_total_width(self) -> usize {
+    pub(crate) fn left_total_width(self) -> usize {
         self.gutter_width
             .saturating_add(2)
             .saturating_add(self.left_content_width)
     }
 
-    fn right_total_width(self) -> usize {
+    pub(crate) fn right_total_width(self) -> usize {
         self.gutter_width
             .saturating_add(2)
             .saturating_add(self.right_content_width)
@@ -395,7 +395,7 @@ fn flush_split_run(
     }
 }
 
-fn push_full_width_line(
+pub(crate) fn push_full_width_line(
     out: &mut Vec<Line<'static>>,
     line: Line<'static>,
     inner_width: usize,
@@ -532,7 +532,7 @@ fn push_split_side(
     pad_to_width(out, rendered_w, content_width);
 }
 
-fn push_split_gutter(
+pub(crate) fn push_split_gutter(
     out: &mut Vec<Span<'static>>,
     lineno: Option<usize>,
     sign: char,
@@ -548,13 +548,17 @@ fn push_split_gutter(
     out.push(Span::styled(sign.to_string(), sign_style));
 }
 
-fn pad_to_width(out: &mut Vec<Span<'static>>, current_width: usize, target_width: usize) {
+pub(crate) fn pad_to_width(
+    out: &mut Vec<Span<'static>>,
+    current_width: usize,
+    target_width: usize,
+) {
     if current_width < target_width {
         out.push(Span::raw(" ".repeat(target_width - current_width)));
     }
 }
 
-fn strip_leading_prefix_char(line: Line<'static>) -> Vec<Span<'static>> {
+pub(crate) fn strip_leading_prefix_char(line: Line<'static>) -> Vec<Span<'static>> {
     let mut out = Vec::with_capacity(line.spans.len());
     let mut stripped = false;
     for span in line.spans {
@@ -584,7 +588,7 @@ fn char_display_width(ch: char) -> usize {
 /// Slices `spans` horizontally by skipping `hscroll` display columns and taking
 /// at most `max_width` display columns, preserving span styles and UTF-8 char
 /// boundaries without panicking on multibyte or wide characters.
-fn slice_spans_hscroll(
+pub(crate) fn slice_spans_hscroll(
     spans: &[Span<'static>],
     hscroll: usize,
     max_width: usize,
@@ -638,7 +642,7 @@ fn slice_spans_hscroll(
 
 /// Wraps `spans` into visual rows of display width `<= max_width.max(1)`,
 /// preserving span styles and UTF-8 char boundaries. Always returns at least one row.
-fn wrap_spans_to_width(
+pub(crate) fn wrap_spans_to_width(
     spans: &[Span<'static>],
     max_width: usize,
 ) -> Vec<(Vec<Span<'static>>, usize)> {

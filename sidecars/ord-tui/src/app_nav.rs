@@ -266,6 +266,7 @@ impl App {
         self.clear_cached_pane_scroll_bounds();
         self.mouse.list_scroll_offsets[tab.index()].set(0);
         match tab {
+            Tab::Status => self.sync_status_preview_after_filter(),
             Tab::Log => self.log_scroll = 0,
             Tab::Diff => {
                 self.diff_scroll = 0;
@@ -283,6 +284,7 @@ impl App {
             Tab::Conflicts => {
                 self.conflict_hunk_selected = 0;
                 self.conflict_scroll = 0;
+                self.conflict_hscroll = 0;
                 self.schedule_conflict_preview_debounce();
             }
             Tab::Agents => {
@@ -357,14 +359,18 @@ impl App {
     pub(crate) fn detail_content_lines(&self, pane: PaneFocus) -> usize {
         match (self.active_tab, pane) {
             (Tab::Status, _) => {
-                let mut count = 4;
-                if self.status.git.is_some() {
-                    count += 1;
+                if self.status_has_preview() {
+                    self.status_preview_rendered_line_count()
+                } else {
+                    let mut count = 4;
+                    if self.status.git.is_some() {
+                        count += 1;
+                    }
+                    if !self.status.warnings.is_empty() {
+                        count += 2 + self.status.warnings.len();
+                    }
+                    count
                 }
-                if !self.status.warnings.is_empty() {
-                    count += 2 + self.status.warnings.len();
-                }
-                count
             }
             (Tab::Log, _) => match self.selected_log_revision() {
                 Some(rev) => {
@@ -380,17 +386,7 @@ impl App {
             },
             (Tab::Diff, _) => self.diff_rendered_line_count(),
             (Tab::Blame, _) => self.blame.lines.len().max(1),
-            (Tab::Conflicts, _) => match &self.conflict_preview {
-                Some(entry) => {
-                    let preview_lines = if entry.preview.trim().is_empty() {
-                        1
-                    } else {
-                        entry.preview.lines().count().max(1)
-                    };
-                    crate::ui_conflicts::conflict_preview_header_line_count(entry) + preview_lines
-                }
-                None => 1,
-            },
+            (Tab::Conflicts, _) => self.conflict_rendered_line_count(),
             (Tab::Agents, _) => match &self.agent_detail {
                 Some(detail) => 8 + detail.changes.len().max(1),
                 None => 1,
@@ -544,7 +540,10 @@ impl App {
             Tab::Status => {
                 if next != self.status_selected {
                     self.status_selected = next;
+                    self.status_scroll = 0;
+                    self.status_hscroll = 0;
                     self.clear_cached_pane_scroll_bounds();
+                    self.schedule_status_preview_debounce();
                 }
             }
             Tab::Log => {
@@ -581,6 +580,7 @@ impl App {
                     self.conflict_selected = next;
                     self.conflict_hunk_selected = 0;
                     self.conflict_scroll = 0;
+                    self.conflict_hscroll = 0;
                     self.clear_cached_pane_scroll_bounds();
                     self.schedule_conflict_preview_debounce();
                 }

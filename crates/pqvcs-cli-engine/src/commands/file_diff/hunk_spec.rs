@@ -364,7 +364,7 @@ pub fn render_selection_diff_preview(selection: &HunkSelection) -> String {
                 line_count = line_count.saturating_add(2);
                 for hunk in accepted {
                     let mut rendered = String::new();
-                    render_hunk_styled(&mut rendered, hunk, style);
+                    render_hunk_styled(&mut rendered, hunk, None, style);
                     for line in rendered.lines() {
                         if line_count >= MAX_PREVIEW_LINES {
                             out.push_str("... (preview truncated)\n");

@@ -538,6 +538,11 @@ impl App {
                     self.open_log_revset_prompt();
                 }
             }
+            Action::LogCompare => {
+                if self.active_tab == Tab::Log {
+                    self.start_log_target_selection(LogTargetOp::Compare);
+                }
+            }
             Action::Filter => {
                 if self.active_tab.has_list() {
                     self.stop_pane_search_editing();
@@ -564,27 +569,35 @@ impl App {
             Action::OpenDiff => self.open_diff_for_active_tab(),
             Action::OpenEvolog => self.open_evolog_for_selected_log(),
             Action::ScrollLeft => {
-                if matches!(self.active_tab, Tab::Diff | Tab::Blame) {
+                if matches!(self.active_tab, Tab::Diff | Tab::Blame | Tab::Conflicts)
+                    || (self.active_tab == Tab::Status && self.status_has_preview())
+                {
                     self.scroll_code_left();
                 }
             }
             Action::ScrollRight => {
-                if matches!(self.active_tab, Tab::Diff | Tab::Blame) {
+                if matches!(self.active_tab, Tab::Diff | Tab::Blame | Tab::Conflicts)
+                    || (self.active_tab == Tab::Status && self.status_has_preview())
+                {
                     self.scroll_code_right();
                 }
             }
             Action::ResetHScroll => {
-                if matches!(self.active_tab, Tab::Diff | Tab::Blame) {
+                if matches!(self.active_tab, Tab::Diff | Tab::Blame | Tab::Conflicts)
+                    || (self.active_tab == Tab::Status && self.status_has_preview())
+                {
                     self.reset_code_hscroll();
                 }
             }
             Action::ToggleWrap => {
-                if matches!(self.active_tab, Tab::Diff | Tab::Blame) {
+                if matches!(self.active_tab, Tab::Diff | Tab::Blame | Tab::Conflicts)
+                    || (self.active_tab == Tab::Status && self.status_has_preview())
+                {
                     self.toggle_wrap_code();
                 }
             }
             Action::ToggleDiffLayout => {
-                if self.active_tab == Tab::Diff {
+                if matches!(self.active_tab, Tab::Diff | Tab::Conflicts) {
                     self.toggle_diff_layout();
                 }
             }
@@ -669,6 +682,16 @@ impl App {
             Action::OpRestore => {
                 if self.active_tab == Tab::Oplog {
                     self.preview_op_restore_selected();
+                }
+            }
+            Action::OpDiff => {
+                if self.active_tab == Tab::Oplog {
+                    self.open_op_diff_for_selected_oplog();
+                }
+            }
+            Action::OpCompare => {
+                if self.active_tab == Tab::Oplog {
+                    self.start_oplog_target_selection();
                 }
             }
             Action::Merge => {

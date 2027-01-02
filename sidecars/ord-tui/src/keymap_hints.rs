@@ -223,12 +223,14 @@ impl Keymap {
                     let diff = self.primary_key(Action::OpenDiff);
                     let desc = self.primary_key(Action::Describe);
                     let revset = self.primary_key(Action::LogRevset);
+                    let compare = self.primary_key(Action::LogCompare);
                     let squash = self.primary_key(Action::Squash);
                     let rebase = self.primary_key(Action::Rebase);
                     vec![
                         HintSegment::same(10, &diff, "Diff"),
                         HintSegment::pair(12, &desc, "Describe", "Desc"),
                         HintSegment::pair(24, &revset, "Revset", "Rev"),
+                        HintSegment::pair(28, &compare, "Compare", "Cmp"),
                         HintSegment::pair(32, &squash, "Squash", "Sq"),
                         HintSegment::pair(40, &rebase, "Rebase", "Reb"),
                         HintSegment::same(14, &palette, "Cmd"),
@@ -297,11 +299,13 @@ impl Keymap {
                     let mark = self.primary_key(Action::ConflictMarkResolved);
                     let next_h = self.primary_key(Action::ConflictNextHunk);
                     let prev_h = self.primary_key(Action::ConflictPrevHunk);
+                    let layout = self.primary_key(Action::ToggleDiffLayout);
                     vec![
                         HintSegment::same(10, &hunk, "Hunk"),
                         HintSegment::same(12, &take, "Take"),
                         HintSegment::pair(14, &mark, "Resolved", "Done"),
                         HintSegment::same(30, &format!("{next_h}/{prev_h}"), "Hunks"),
+                        HintSegment::pair(36, &layout, "Layout", "View"),
                         HintSegment::same(20, &palette, "Cmd"),
                         HintSegment::pair(24, &refresh, "Refresh", "Ref"),
                         HintSegment::same(15, &help, "Help"),
@@ -380,9 +384,13 @@ impl Keymap {
                 Tab::Oplog => {
                     let restore = self.primary_key(Action::OpRestore);
                     let diff = self.primary_key(Action::OpenDiff);
+                    let op_diff = self.primary_key(Action::OpDiff);
+                    let op_compare = self.primary_key(Action::OpCompare);
                     vec![
                         HintSegment::pair(10, &restore, "Restore Op", "Restore"),
                         HintSegment::same(12, &diff, "Diff"),
+                        HintSegment::pair(13, &op_diff, "Diff @", "Diff@"),
+                        HintSegment::pair(20, &op_compare, "Compare", "Cmp"),
                         HintSegment::same(26, &copy, "Copy"),
                         HintSegment::same(32, &filter, "Filter"),
                         HintSegment::same(14, &palette, "Cmd"),

@@ -1,5 +1,7 @@
 //! Syntax-highlighted line and intraline span rendering helpers for terminal diffs.
 
+use std::borrow::Cow;
+
 use super::super::syntax::{tokenize_line, Language, TokenKind};
 use super::MAX_INTRALINE_LINE_BYTES;
 use crate::term::Style;
@@ -12,6 +14,27 @@ fn paint_syntax_token(style: Style, kind: TokenKind, text: &str) -> String {
         TokenKind::Comment => style.syntax_comment(text),
         TokenKind::Number => style.syntax_number(text),
         TokenKind::Type => style.syntax_type(text),
+    }
+}
+
+/// Applies bounded single-line syntax highlighting to already-escaped UTF-8
+/// source text using the built-in tokenizer.
+///
+/// Returns `escaped` unchanged when `style` is disabled or when `escaped.len()`
+/// exceeds the line-length cap (`1024` bytes), preserving
+/// `strip_ansi(colored) == plain`.
+pub fn highlight_escaped_line(escaped: &str, lang: Language, style: Style) -> String {
+    render_context_line_syntax(escaped, lang, style)
+}
+
+pub(super) fn highlight_optional_line<'a>(
+    escaped: &'a str,
+    language: Option<Language>,
+    style: Style,
+) -> Cow<'a, str> {
+    match language {
+        Some(lang) => Cow::Owned(render_context_line_syntax(escaped, lang, style)),
+        None => Cow::Borrowed(escaped),
     }
 }
 

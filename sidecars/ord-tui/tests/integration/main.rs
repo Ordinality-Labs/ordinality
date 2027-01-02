@@ -7,6 +7,7 @@ mod blame_provenance;
 mod clipboard_yank;
 mod command_palette_and_actions;
 mod conflict_hunks;
+mod conflict_syntax_split;
 mod detail_scroll_and_scrollbars;
 mod diff_and_navigation;
 mod diff_hunk_focus_sync;
@@ -23,6 +24,7 @@ mod mouse_support;
 mod mutations;
 mod palette_picker_theme_footer;
 mod pane_search;
+mod range_selectors;
 #[cfg(unix)]
 mod remote_and_pr;
 mod remote_write_lock_and_pr_sync;

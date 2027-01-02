@@ -74,6 +74,7 @@ fn prompt_select_hunks_handles_split_accept_skip_all_drop_quit_help() {
         &mut input,
         &mut out,
         Style::plain(),
+        DiffSyntaxMode::Auto,
         &no_editor(),
     )
     .unwrap();
@@ -146,6 +147,7 @@ fn styled_output_matches_plain_after_strip_ansi_and_emits_intraline_emphasis() {
         &mut plain_in,
         &mut plain_out,
         Style::plain(),
+        DiffSyntaxMode::Auto,
         &editor,
     )
     .unwrap();
@@ -158,6 +160,7 @@ fn styled_output_matches_plain_after_strip_ansi_and_emits_intraline_emphasis() {
         &mut color_in,
         &mut color_out,
         Style::colored(),
+        DiffSyntaxMode::Auto,
         &editor,
     )
     .unwrap();
@@ -216,6 +219,7 @@ fn untrusted_ansi_bytes_are_escaped_before_styling() {
         &mut plain_in,
         &mut plain_out,
         Style::plain(),
+        DiffSyntaxMode::Auto,
         &editor,
     )
     .unwrap();
@@ -228,6 +232,7 @@ fn untrusted_ansi_bytes_are_escaped_before_styling() {
         &mut color_in,
         &mut color_out,
         Style::colored(),
+        DiffSyntaxMode::Auto,
         &editor,
     )
     .unwrap();
@@ -261,6 +266,7 @@ fn back_and_undo_navigation_updates_progress_and_undoes_splits() {
         &mut input,
         &mut out,
         Style::plain(),
+        DiffSyntaxMode::Auto,
         &no_editor(),
     )
     .unwrap();
@@ -313,6 +319,7 @@ fn progress_updates_across_multi_hunk_all_drop_and_invalid_hint() {
         &mut input,
         &mut out,
         Style::plain(),
+        DiffSyntaxMode::Auto,
         &editor,
     )
     .unwrap();
@@ -341,6 +348,7 @@ fn progress_updates_across_multi_hunk_all_drop_and_invalid_hint() {
         &mut input_d,
         &mut out_d,
         Style::plain(),
+        DiffSyntaxMode::Auto,
         &editor,
     )
     .unwrap();
@@ -381,6 +389,7 @@ fn quit_and_eof_emit_styled_selection_summary() {
         &mut q_in,
         &mut q_out,
         Style::colored(),
+        DiffSyntaxMode::Auto,
         &editor,
     )
     .unwrap();
@@ -397,6 +406,7 @@ fn quit_and_eof_emit_styled_selection_summary() {
         &mut eof_in,
         &mut eof_out,
         Style::plain(),
+        DiffSyntaxMode::Auto,
         &editor,
     )
     .unwrap();
@@ -545,6 +555,7 @@ fn missing_editor_error_is_deferred_until_e_and_crlf_display_has_no_x0d() {
         &mut input,
         &mut out,
         Style::plain(),
+        DiffSyntaxMode::Auto,
         &editor,
     )
     .unwrap();
@@ -561,4 +572,67 @@ fn missing_editor_error_is_deferred_until_e_and_crlf_display_has_no_x0d() {
     assert!(output.contains(" mid\\x0dinner\n"), "{output}");
     assert!(!output.contains("alpha\\x0d"), "{output}");
     assert!(!output.contains("BETA\\x0d"), "{output}");
+}
+
+#[test]
+fn prompt_select_hunks_highlights_syntax_and_honors_never_and_bounds() {
+    let long_ctx = format!("let s = \"{}\";\n", "a".repeat(1100));
+    let before = format!(
+        "fn main() {{\n    let msg = \"old\";\n    let n = 42;\n    // \x1b[31mraw\n{long_ctx}}}\n"
+    );
+    let after = format!(
+        "fn main() {{\n    let msg = \"new\";\n    let n = 42;\n    // \x1b[31mraw\n{long_ctx}}}\n"
+    );
+    let candidates = vec![
+        text_candidate(b"src/lib.rs", before.as_bytes(), after.as_bytes()),
+        text_candidate(b"notes.unknownext", b"fn a() {}\n", b"fn b() {}\n"),
+    ];
+    let editor = no_editor();
+    let style = Style::colored();
+
+    let run = |s: Style, mode: DiffSyntaxMode| {
+        let mut input = Cursor::new(b"y\ny\n");
+        let mut out = Vec::new();
+        prompt_select_hunks(&candidates, "Save", &mut input, &mut out, s, mode, &editor).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+
+    let plain = run(Style::plain(), DiffSyntaxMode::Auto);
+    let auto_colored = run(style, DiffSyntaxMode::Auto);
+    let never_colored = run(style, DiffSyntaxMode::Never);
+
+    assert!(!plain.contains('\x1b'));
+    assert_eq!(strip_ansi(&auto_colored), plain);
+    assert_eq!(strip_ansi(&never_colored), plain);
+
+    // Context and changed Rust tokens receive syntax SGR when enabled.
+    assert!(
+        auto_colored.contains(&style.syntax_keyword("fn")),
+        "expected Rust keyword highlight on context line:\n{auto_colored}"
+    );
+    assert!(
+        auto_colored.contains(&style.syntax_keyword("let")),
+        "expected Rust keyword highlight on changed line:\n{auto_colored}"
+    );
+    assert!(
+        auto_colored.contains(&style.syntax_number("42")),
+        "expected Rust number highlight on context line:\n{auto_colored}"
+    );
+    // Embedded ANSI control bytes are escaped before styling.
+    assert!(!auto_colored.contains("\x1b[31mraw"));
+    assert!(auto_colored.contains("\\x1b[31mraw"));
+    // Oversized line (> 1024 bytes) skips syntax tokenization.
+    assert!(auto_colored.contains(&format!(" {long_ctx}")));
+
+    // DiffSyntaxMode::Never suppresses syntax SGR while keeping diff/header styling.
+    assert!(!never_colored.contains(&style.syntax_keyword("fn")));
+    assert!(!never_colored.contains(&style.syntax_keyword("let")));
+    assert!(never_colored.contains(&style.header("--- a/src/lib.rs")));
+
+    // Unknown extension falls back to plain context line without syntax SGR.
+    let unknown_section = auto_colored
+        .split("--- a/notes.unknownext")
+        .nth(1)
+        .expect("unknownext section");
+    assert!(!unknown_section.contains(&style.syntax_keyword("fn")));
 }

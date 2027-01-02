@@ -24,6 +24,7 @@ use crate::ui_modals::{
 };
 use crate::ui_oplog;
 use crate::ui_pr;
+use crate::ui_status_preview;
 use crate::ui_views;
 use crate::ui_workspaces;
 
@@ -32,7 +33,17 @@ use crate::ui_workspaces;
 pub(crate) fn right_pane_lines_for_tab<'a>(app: &'a App, tab: Tab) -> Vec<Line<'a>> {
     let theme = &app.theme;
     match tab {
-        Tab::Status => ui_detail_lines::build_status_detail_lines(app, theme),
+        Tab::Status => {
+            if app.status_has_preview() {
+                ui_status_preview::build_status_preview_lines(
+                    app,
+                    theme,
+                    app.diff_right_pane_inner_width(),
+                )
+            } else {
+                ui_detail_lines::build_status_detail_lines(app, theme)
+            }
+        }
         Tab::Log => ui_detail_lines::build_log_detail_lines(app, theme),
         Tab::Diff => ui_diff::build_selected_diff_patch_lines(app, theme),
         Tab::Blame => ui_blame::build_blame_lines(app, theme),

@@ -31,6 +31,7 @@ extmarks). All repository reads and mutations execute asynchronously via
 Optional integrations (auto-detected when `picker = "auto"`):
 - `telescope.nvim`
 - `fzf-lua`
+- `snacks.nvim` (`Snacks.picker`)
 
 ==============================================================================
 3. SETUP & CONFIGURATION                                    *ordinality-setup*
@@ -42,7 +43,15 @@ Call `require("ordinality").setup(opts)` in your Neovim configuration: >lua
     lock_timeout = "5s",
     log_limit = 50,
     status_debounce_ms = 100,
-    picker = "auto", -- "auto" | "telescope" | "fzf-lua" | "select"
+    picker = "auto", -- "auto" | "telescope" | "fzf-lua" | "snacks" | "select"
+    pickers = {
+      preview = true,
+      actions = {
+        details = "<C-o>",
+        evolog = "<C-e>",
+        yank = "<C-y>",
+      },
+    },
     blame = {
       highlight = "Comment",
       prefix = "  ",
@@ -58,6 +67,19 @@ Call `require("ordinality").setup(opts)` in your Neovim configuration: >lua
       delete = "▁",
       topdelete = "‾",
       changedelete = "~",
+    },
+    conflicts = {
+      enabled = true,
+      highlights = true,
+      virtual_text = true,
+      debounce_ms = 80,
+      priority = 200,
+      keymaps = {
+        enabled = true,
+        next = "]x",
+        prev = "[x",
+        pick = nil, -- defaults to <keymaps.prefix>x when keymaps.enabled = true
+      },
     },
     keymaps = {
       enabled = false,
@@ -90,8 +112,9 @@ Inspection & Navigation ~
                                                                      *:OrdOps*
 :OrdOps [limit]         Open the operation log browser (`ord op log`).
                                                                     *:OrdPick*
-:OrdPick                Pick a revision via Telescope, fzf-lua, or
-                        `vim.ui.select` and switch to it.
+:OrdPick                Pick a revision via Telescope, fzf-lua, Snacks.picker,
+                        or `vim.ui.select` (with live async previews and
+                        `<C-o>` details / `<C-e>` evolog / `<C-y>` yank).
 
 Gutter Signs & Hunks ~
                                                                    *:OrdSigns*
@@ -118,6 +141,18 @@ Conflicts ~
 :OrdResolveMark [paths...]
                         Mark conflict path(s) resolved via
                         `ord resolve --mark-resolved`.
+                                                            *:OrdConflictNext*
+:OrdConflictNext        Jump to the next conflict hunk in the current buffer.
+                                                            *:OrdConflictPrev*
+:OrdConflictPrev        Jump to the previous conflict hunk in the current
+                        buffer.
+                                                            *:OrdConflictTake*
+:OrdConflictTake [side] Resolve the conflict hunk at cursor via
+                        `ord resolve --take <side> --hunk <N>`. Prompts for a
+                        valid side if omitted.
+                                                            *:OrdConflictPick*
+:OrdConflictPick        Interactively pick a valid side for the conflict hunk
+                        at cursor and resolve it.
 
 Daily Mutations & History Rewriting ~
 Destructive and history-rewriting commands run `--dry-run` first and present a
@@ -184,11 +219,14 @@ Default keymaps are disabled unless `keymaps.enabled = true`. When enabled
   `<leader>op` Preview hunk at cursor (`:OrdPreviewHunk`)
   `<leader>or` Reset hunk at cursor (`:OrdResetHunk`)
   `<leader>oc` Conflicts browser (`:OrdConflicts`)
+  `<leader>ox` Pick conflict hunk side at cursor (`:OrdConflictPick`)
   `<leader>oe` Evolution log (`:OrdEvolog`)
   `<leader>oz` Stash browser (`:OrdStash`)
   `<leader>oa` Agent runs browser (`:OrdAgents`)
   `]c`         Next diff hunk (`:OrdNextHunk`)
   `[c`         Previous diff hunk (`:OrdPrevHunk`)
+  `]x`         Next conflict hunk (`:OrdConflictNext`)
+  `[x`         Previous conflict hunk (`:OrdConflictPrev`)
 
 ==============================================================================
 6. GUTTER DIFF SIGNS & HUNKS                                *ordinality-signs*
@@ -228,7 +266,13 @@ override them cleanly:
   `OrdinalityAdded`     `DiffAdd`
   `OrdinalityModified`  `DiffChange`
   `OrdinalityDeleted`   `DiffDelete`
-  `OrdinalityConflict`  `DiagnosticError`
+  `OrdinalityConflict`        `DiagnosticError`
+  `OrdinalityConflictHeader`  `DiagnosticWarn`
+  `OrdinalityConflictOurs`    `DiffAdd`
+  `OrdinalityConflictBase`    `DiffChange`
+  `OrdinalityConflictTheirs`  `DiffText`
+  `OrdinalityConflictMulti`   `DiffChange`
+  `OrdinalityConflictHint`    `Comment`
   `OrdinalityBranch`    `Function`
   `OrdinalityRevision`  `Identifier`
   `OrdinalityCurrent`   `Special`
@@ -241,7 +285,7 @@ override them cleanly:
 Run `:checkhealth ordinality` to verify:
 - Neovim version >= 0.10
 - Configured `ord` executable availability and version
-- Optional picker availability (`telescope.nvim`, `fzf-lua`)
+- Optional picker availability (`telescope.nvim`, `fzf-lua`, `snacks.picker`)
 - Whether the current directory is inside an `.ord` repository
 
 vim:tw=78:ts=8:ft=help:norl:

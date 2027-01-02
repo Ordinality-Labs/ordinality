@@ -7,8 +7,8 @@ pub(super) const JS_VIEWS: &str = r##"
   const CTX = window.__ORD_CTX;
   if (!CTX) return;
   const {
-    DATA, CANDIDATES, GRAPH_EDGES, state, waveByCand, splitsByCand,
-    escHtml, shortId, getPair, candidateMatchesSearch, cellMatchesFilters,
+    DATA, CANDIDATES, GRAPH_EDGES, state, waveByCand,
+    escHtml, getPair, isDeferred, candidateMatchesSearch, cellMatchesFilters,
     candidateMatchesClassFilter, getSortedCandidateIndices, renderAll, renderDetails, announce
   } = CTX;
 
@@ -63,11 +63,13 @@ pub(super) const JS_VIEWS: &str = r##"
       hdr.className = "matrix-col-hdr";
       const lbl = document.createElement("button");
       lbl.type = "button";
+      const colDef = isDeferred(cIdx);
       lbl.className = "angled-label" +
         (cIdx === selB ? " highlighted" : "") +
+        (colDef ? " deferred" : "") +
         (!candidateMatchesSearch(cIdx) ? " dimmed" : "");
       lbl.textContent = cand.label;
-      lbl.title = cand.label;
+      lbl.title = colDef ? (cand.label + " (deferred)") : cand.label;
       lbl.addEventListener("click", () => {
         state.selectedCandidate = cIdx;
         state.selection = { type: "candidate", idx: cIdx };
@@ -87,12 +89,14 @@ pub(super) const JS_VIEWS: &str = r##"
 
       const rowLbl = document.createElement("button");
       rowLbl.type = "button";
+      const rowDef = isDeferred(rIdx);
       rowLbl.setAttribute("data-row-cand", String(rIdx));
       rowLbl.className = "matrix-row-label" +
         (rIdx === selA ? " highlighted" : "") +
+        (rowDef ? " deferred" : "") +
         (!candidateMatchesSearch(rIdx) ? " dimmed" : "");
       rowLbl.textContent = rowCand.label;
-      rowLbl.title = rowCand.label;
+      rowLbl.title = rowDef ? (rowCand.label + " (deferred)") : rowCand.label;
       rowLbl.addEventListener("click", () => {
         state.selectedCandidate = rIdx;
         state.selection = { type: "candidate", idx: rIdx };
@@ -111,10 +115,14 @@ pub(super) const JS_VIEWS: &str = r##"
         const cell = document.createElement("button");
         cell.type = "button";
         cell.disabled = isSelf;
+        const cellDef = rowDef || isDeferred(cIdx);
         cell.className = "m-cell" +
           (isSelected ? " selected" : isCrosshair ? " crosshair" : "") +
+          (cellDef ? " deferred" : "") +
           (dimmed ? " dimmed" : "");
-        cell.title = isSelf ? rowCand.label : (rowCand.label + " × " + CANDIDATES[cIdx].label + " (" + (pair ? pair.class : "unattempted") + ")");
+        cell.title = isSelf
+          ? (rowDef ? (rowCand.label + " (deferred)") : rowCand.label)
+          : (rowCand.label + " × " + CANDIDATES[cIdx].label + " (" + (pair ? pair.class : "unattempted") + (cellDef ? ", deferred" : "") + ")");
         cell.innerHTML = '<span class="' + g.cls + '">' + g.ch + '</span>';
 
         if (!isSelf) {
@@ -169,8 +177,10 @@ pub(super) const JS_VIEWS: &str = r##"
       const cIdx = order[ci];
       const colEl = document.createElement("button");
       colEl.type = "button";
+      const colDef = isDeferred(cIdx);
       colEl.className = "vmatrix-hdr-col" +
         (cIdx === selB ? " highlighted" : "") +
+        (colDef ? " deferred" : "") +
         (!candidateMatchesSearch(cIdx) ? " dimmed" : "");
       colEl.style.left = (m.rowHdr + ci * m.cell) + "px";
       colEl.style.top = scrollTop + "px";
@@ -194,8 +204,10 @@ pub(super) const JS_VIEWS: &str = r##"
       const top = m.colHdr + ri * m.cell;
       const rowEl = document.createElement("button");
       rowEl.type = "button";
+      const rowDef = isDeferred(rIdx);
       rowEl.className = "vmatrix-hdr-row" +
         (rIdx === selA ? " highlighted" : "") +
+        (rowDef ? " deferred" : "") +
         (!candidateMatchesSearch(rIdx) ? " dimmed" : "");
       rowEl.style.left = scrollLeft + "px";
       rowEl.style.top = top + "px";
@@ -224,8 +236,10 @@ pub(super) const JS_VIEWS: &str = r##"
         const cell = document.createElement("button");
         cell.type = "button";
         cell.disabled = isSelf;
+        const cellDef = rowDef || isDeferred(cIdx);
         cell.className = "vmatrix-cell" +
           (isSelected ? " selected" : isCrosshair ? " crosshair" : "") +
+          (cellDef ? " deferred" : "") +
           (dimmed ? " dimmed" : "");
         cell.style.left = (m.rowHdr + ci * m.cell) + "px";
         cell.style.top = top + "px";
@@ -448,14 +462,15 @@ pub(super) const JS_VIEWS: &str = r##"
       if (state.conflictOnly && !state.overlapOnly && !isConflictEdge) matchesFilter = false;
       if (state.overlapOnly && !state.conflictOnly && isConflictEdge) matchesFilter = false;
       const matchesSearch = !state.search || candidateMatchesSearch(e.a) || candidateMatchesSearch(e.b);
-      if (matchesFilter && matchesSearch) {
+      const edgeDef = isDeferred(e.a) || isDeferred(e.b);
+      if (matchesFilter && matchesSearch && !edgeDef) {
         legendMatchedNodes.add(e.a);
         legendMatchedNodes.add(e.b);
       }
       const inNeighborhood = neighbors.size === 0 || (selEdge != null ? eIdx === selEdge : (e.a === selNode || e.b === selNode));
       const dimmed = !matchesFilter || !matchesSearch || !inNeighborhood;
-      const cls = "g-edge kind-" + escHtml(e.kind) + (eIdx === selEdge ? " selected" : "") + (dimmed ? " dimmed" : "");
-      const edgeLabel = CANDIDATES[e.a].label + " — " + CANDIDATES[e.b].label + " (" + e.kind + ")";
+      const cls = "g-edge kind-" + escHtml(e.kind) + (eIdx === selEdge ? " selected" : "") + (edgeDef ? " deferred" : "") + (dimmed ? " dimmed" : "");
+      const edgeLabel = CANDIDATES[e.a].label + " — " + CANDIDATES[e.b].label + " (" + e.kind + (edgeDef ? ", deferred" : "") + ")";
       parts.push('<line class="' + cls + '" data-edge="' + eIdx + '" tabindex="0" role="button" aria-label="' + escHtml(edgeLabel) + '" x1="' + pa.x.toFixed(1) + '" y1="' + pa.y.toFixed(1) + '" x2="' + pb.x.toFixed(1) + '" y2="' + pb.y.toFixed(1) + '"><title>' + escHtml(edgeLabel) + '</title></line>');
     });
 
@@ -467,13 +482,15 @@ pub(super) const JS_VIEWS: &str = r##"
       const matches = candidateMatchesSearch(idx) && candidateMatchesClassFilter(idx) && matchesLegend;
       const inNeighborhood = neighbors.size === 0 || neighbors.has(idx);
       const isSelected = idx === selNode;
+      const nodeDef = isDeferred(idx);
       const dimmed = !matches || !inNeighborhood;
       const cls = "g-node state-" + escHtml(c.state) +
         (isSelected ? " selected" : (neighbors.has(idx) && neighbors.size > 0 ? " neighbor" : "")) +
+        (nodeDef ? " deferred" : "") +
         (dimmed ? " dimmed" : "");
       const waveInfo = waveByCand.get(idx);
       const badgeText = waveInfo ? ("W" + waveInfo.wave) : (idx + 1);
-      parts.push('<g class="' + cls + '" data-node="' + idx + '" tabindex="0" role="button" aria-label="' + escHtml(c.label + " (" + c.state + ")") + '">');
+      parts.push('<g class="' + cls + '" data-node="' + idx + '" tabindex="0" role="button" aria-label="' + escHtml(c.label + " (" + c.state + (nodeDef ? ", deferred" : "") + ")") + '">');
       parts.push('<circle class="g-node-circle" cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="' + nodeR + '"/>');
       parts.push('<text class="g-node-badge" x="' + p.x.toFixed(1) + '" y="' + (p.y + 3.5).toFixed(1) + '" text-anchor="middle">' + escHtml(badgeText) + '</text>');
       parts.push('<text class="g-node-label" x="' + p.x.toFixed(1) + '" y="' + (p.y + nodeR + 14).toFixed(1) + '" text-anchor="middle">' + escHtml(c.label.length > 26 ? c.label.slice(0, 25) + "…" : c.label) + '</text>');
@@ -577,15 +594,17 @@ pub(super) const JS_VIEWS: &str = r##"
       ".g-edge.kind-error{stroke:" + tok("--conflict") + ";stroke-width:2;stroke-dasharray:2 2}",
       ".g-edge.selected{stroke-width:3.6}",
       ".g-edge.dimmed{stroke:" + tok("--dimmed-stroke") + ";stroke-width:1.2}",
+      ".g-edge.deferred{stroke:" + tok("--dimmed-stroke") + ";stroke-width:1.2;stroke-dasharray:4 4}",
       ".g-node-circle{stroke-width:2;fill:" + tok("--surface") + ";stroke:" + tok("--accent") + "}",
       ".g-node.state-rehearsed .g-node-circle{stroke:" + tok("--ok") + "}",
       ".g-node.state-conflicts-with-base .g-node-circle{fill:" + tok("--conflict-soft") + ";stroke:" + tok("--conflict") + "}",
       ".g-node.state-unavailable .g-node-circle{fill:" + tok("--surface-subtle") + ";stroke:" + tok("--subtle-text") + ";stroke-dasharray:3 2}",
       ".g-node.selected .g-node-circle{stroke:" + tok("--accent") + ";stroke-width:3.2;fill:" + tok("--accent-bg") + "}",
       ".g-node.neighbor .g-node-circle{stroke-width:2.6}",
-      ".g-node.dimmed .g-node-circle{fill:" + tok("--dimmed-bg") + ";stroke:" + tok("--dimmed-border") + "}",
-      ".g-node.dimmed .g-node-label{fill:" + tok("--dimmed-text") + "}",
-      ".g-node.dimmed .g-node-badge{fill:" + tok("--dimmed-muted") + "}",
+      ".g-node.dimmed .g-node-circle,.g-node.deferred .g-node-circle{fill:" + tok("--dimmed-bg") + ";stroke:" + tok("--dimmed-border") + "}",
+      ".g-node.deferred .g-node-circle{stroke-dasharray:4 3}",
+      ".g-node.dimmed .g-node-label,.g-node.deferred .g-node-label{fill:" + tok("--dimmed-text") + "}",
+      ".g-node.dimmed .g-node-badge,.g-node.deferred .g-node-badge{fill:" + tok("--dimmed-muted") + "}",
       ".g-node-label{font-family:" + tok("--mono") + ";font-size:11px;fill:" + tok("--text") + "}",
       ".g-node-badge{font-family:" + tok("--mono") + ";font-size:9.5px;fill:" + tok("--muted") + "}"
     ].join("\n");
@@ -632,130 +651,6 @@ pub(super) const JS_VIEWS: &str = r##"
   }
   window.__ordExportStandaloneSvg = exportStandaloneSvg;
   window.__ordExportGraphSvg = exportStandaloneSvg;
-
-  // =========================================================================
-  // 3. WAVES VIEW (stage === "plan")
-  // =========================================================================
-  window.__ordRenderWaves = function () {
-    const container = document.getElementById("waves-scroll");
-    if (!container) return;
-    const wp = DATA.waves;
-    if (!wp) {
-      container.innerHTML = '<div class="empty-state"><h2>Waves unavailable</h2><p>Run <code>ord rehearse plan --format html</code> to generate verified waves and group simulations.</p></div>';
-      return;
-    }
-
-    const parts = [];
-    // Summary bar: real-conflict vs file-overlap waves
-    parts.push('<div class="waves-summary-bar"><div class="waves-metrics">');
-    parts.push('<span class="metric-chip">Real-conflict waves: <strong>' + wp.real_conflict_waves + '</strong></span>');
-    parts.push('<span class="metric-chip">File-overlap waves: <strong>' + wp.file_overlap_waves + '</strong></span>');
-    parts.push('<span class="metric-chip">Splits: <strong>' + (wp.splits || []).length + '</strong></span>');
-    parts.push('<span class="metric-chip">Excluded: <strong>' + (wp.excluded || []).length + '</strong></span>');
-    parts.push('</div><p class="waves-note">' + escHtml(wp.rule) + ' &mdash; ' + escHtml(wp.note) + '</p></div>');
-
-    const wFilter = state.wavesLegendFilter;
-    // Wave lanes
-    if (wp.waves && wp.waves.length > 0) {
-      parts.push('<div class="waves-grid">');
-      for (const w of wp.waves) {
-        const badgeCls = w.verified ? "verified" : "overlap";
-        const badgeTxt = w.verified ? ("verified · " + shortId(w.tree)) : "unverified";
-        parts.push('<div class="wave-lane"><div class="wave-lane-hdr"><h3 class="wave-lane-title">Wave ' + w.wave + ' (' + (w.members || []).length + ')</h3><span class="badge ' + badgeCls + '">' + escHtml(badgeTxt) + '</span></div><div class="wave-members">');
-        for (const m of w.members || []) {
-          const cand = CANDIDATES[m.index];
-          const isSel = state.selection && state.selection.type === "candidate" && state.selection.idx === m.index;
-          let matchesWaveLegend = true;
-          if (wFilter === "verified") matchesWaveLegend = !!w.verified;
-          else if (wFilter === "split") matchesWaveLegend = splitsByCand.has(m.index);
-          else if (wFilter === "excluded") matchesWaveLegend = false;
-          const matches = candidateMatchesSearch(m.index) && candidateMatchesClassFilter(m.index) && matchesWaveLegend;
-          parts.push('<button type="button" class="wave-member-btn' + (isSel ? ' selected' : '') + (!matches ? ' dimmed' : '') + '" data-cand="' + m.index + '">');
-          parts.push('<span class="wave-member-name">' + escHtml(cand ? cand.label : ("#" + m.index)) + '</span>');
-          parts.push('<span class="wave-member-exp">' + escHtml(m.explanation) + '</span>');
-          parts.push('</button>');
-        }
-        parts.push('</div></div>');
-      }
-      parts.push('</div>');
-    } else {
-      parts.push('<div class="section-card"><h3>Repair Waves</h3><p class="waves-note">No candidates were placed into repair waves.</p></div>');
-    }
-
-    // Wave Splits
-    if (wp.splits && wp.splits.length > 0) {
-      parts.push('<div class="section-card"><h3>Wave Splits (' + wp.splits.length + ')</h3><div class="callout-list">');
-      for (const sp of wp.splits) {
-        const cand = CANDIDATES[sp.moved_candidate];
-        const paths = (sp.conflicts || []).map(c => c.path + " (" + c.kind + ")").join(", ");
-        const splitDimmed = (wFilter && wFilter !== "split") || !candidateMatchesSearch(sp.moved_candidate);
-        parts.push('<button type="button" class="split-callout' + (splitDimmed ? ' dimmed' : '') + '" data-cand="' + sp.moved_candidate + '">');
-        parts.push('<strong>Wave ' + sp.original_wave + ' &rarr; Wave ' + sp.into_wave + ': ' + escHtml(cand ? cand.label : ("#" + sp.moved_candidate)) + '</strong>');
-        parts.push('<span>' + escHtml(sp.reason) + (paths ? ' · ' + escHtml(paths) : '') + '</span>');
-        parts.push('</button>');
-      }
-      parts.push('</div></div>');
-    }
-
-    // Excluded Candidates
-    if (wp.excluded && wp.excluded.length > 0) {
-      parts.push('<div class="section-card"><h3>Excluded Candidates (' + wp.excluded.length + ')</h3><div class="callout-list">');
-      for (const ex of wp.excluded) {
-        const cand = CANDIDATES[ex.index];
-        const exDimmed = (wFilter && wFilter !== "excluded") || !candidateMatchesSearch(ex.index);
-        parts.push('<button type="button" class="excluded-item' + (exDimmed ? ' dimmed' : '') + '" data-cand="' + ex.index + '">');
-        parts.push('<span><strong>' + escHtml(cand ? cand.label : ("#" + ex.index)) + '</strong>' + (ex.reason ? ' &mdash; ' + escHtml(ex.reason) : '') + '</span>');
-        parts.push('<span class="badge ' + escHtml(ex.state) + '">' + escHtml(ex.state) + '</span>');
-        parts.push('</button>');
-      }
-      parts.push('</div></div>');
-    }
-
-    // Group Order Simulations (non-clean groups highlighted)
-    if (DATA.groups && Array.isArray(DATA.groups.simulated) && DATA.groups.simulated.length > 0) {
-      const nonClean = [];
-      DATA.groups.simulated.forEach((g, idx) => {
-        if (g.class !== "clean") nonClean.push({ g, idx });
-      });
-      parts.push('<div class="section-card"><h3>Group Order Simulations (' + nonClean.length + ' non-clean / ' + DATA.groups.simulated.length + ' total)</h3><div class="callout-list">');
-      if (nonClean.length === 0) {
-        parts.push('<p class="waves-note">All ' + DATA.groups.simulated.length + ' simulated groups merged cleanly across every tested order.</p>');
-      } else {
-        for (const item of nonClean) {
-          const g = item.g;
-          const isSel = state.selection && state.selection.type === "group" && state.selection.groupIdx === item.idx;
-          const matches = !state.search || g.key.toLowerCase().includes(state.search) || (g.members || []).some(candidateMatchesSearch);
-          parts.push('<button type="button" class="group-card' + (isSel ? ' selected' : '') + (!matches ? ' dimmed' : '') + '" data-group="' + item.idx + '">');
-          parts.push('<div class="detail-sec-hdr"><span class="wave-member-name">' + escHtml(g.key) + '</span><span class="badge ' + escHtml(g.class) + '">' + escHtml(g.class) + '</span></div>');
-          for (const o of g.orders || []) {
-            parts.push('<div class="order-row"><span>' + escHtml((o.order_keys || []).join(" -> ")) + '</span><span>' + escHtml(o.outcome) + (o.tree ? ' · ' + escHtml(shortId(o.tree)) : '') + '</span></div>');
-          }
-          parts.push('</button>');
-        }
-      }
-      parts.push('</div></div>');
-    }
-
-    container.innerHTML = parts.join("");
-
-    container.querySelectorAll("[data-cand]").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const idx = Number(btn.getAttribute("data-cand"));
-        state.selectedCandidate = idx;
-        state.selection = { type: "candidate", idx: idx };
-        renderAll();
-      });
-    });
-    container.querySelectorAll("[data-group]").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const idx = Number(btn.getAttribute("data-group"));
-        const g = DATA.groups && DATA.groups.simulated ? DATA.groups.simulated[idx] : null;
-        if (g && g.members && g.members.length > 0) state.selectedCandidate = g.members[0];
-        state.selection = { type: "group", groupIdx: idx };
-        renderAll();
-      });
-    });
-  };
 
   window.__ordFocusCandidate = function (idx) {
     if (state.mode === "matrix") {

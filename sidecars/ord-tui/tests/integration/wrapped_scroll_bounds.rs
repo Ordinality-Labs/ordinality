@@ -251,11 +251,12 @@ fn wrapped_scroll_reaches_bottom_across_all_ten_tabs_in_narrow_terminal() {
         assert!(buffer_to_string(&draw_buffer(&app, width, height)).contains("TAIL_BLAME"));
     }
 
-    // 5. Conflicts
+    // 5. Conflicts (wrap_code = true)
     {
         let mut app = App::new_offline(dummy_client(), None);
         app.active_tab = Tab::Conflicts;
         app.focused_pane = PaneFocus::Right;
+        app.wrap_code = true;
         app.conflict_preview = Some(ResolveShowEntry {
             path: "src/conflict.rs".to_owned(),
             kind: "content".to_owned(),
