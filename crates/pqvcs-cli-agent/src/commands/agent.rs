@@ -278,7 +278,7 @@ fn run_agent(
         network_allowlist: sb_policy.network_allowlist.clone(),
         workspace_root: repo.root().to_path_buf(),
         repo_dir: repo.dir().to_path_buf(),
-        git_dir: isolated::resolve_colocated_git_dir(repo.root()),
+        git_dir: isolated::resolve_colocated_git_dir(&repo, isolated_workspace.is_some()),
         key_store_dir: verified_key_store.store().dir().to_path_buf(),
         deny_paths: crate::sandbox::extract_concrete_deny_paths(repo.root(), &deny_paths),
         allow_read: crate::sandbox::resolve_allow_paths(repo.root(), &sb_policy.allow_read),
