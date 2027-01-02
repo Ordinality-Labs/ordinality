@@ -683,6 +683,94 @@ class HookUnameCacheTest(GitHooksTestBase):
                 self.assertEqual(self._uname_count(count_file), 1)
                 self.assertIn(expected, check_log.read_text(encoding="utf-8"))
 
+    @unittest.skipIf(os.name == "nt", "POSIX sh hook cache test runs on POSIX hosts")
+    def test_hook_git_env_vars_cache_stays_unexported_ignores_stale_and_falls_back_standalone(self):
+        base_sha = self.init_hook_repo()
+        bin_dir = self.make_cargo_stubs()
+        write_executable(
+            bin_dir / "cargo",
+            "#!/bin/sh\n"
+            'printf "cargo|cache=%s|git_dir=%s|git_idx=%s|multi=%s\\n" '
+            '"${hook_git_env_vars-<unset>}" "${GIT_DIR-<unset>}" "${GIT_INDEX_FILE-<unset>}" '
+            '"${MULTILINE_NON_GIT:+set}" >> "$HOOK_TEST_GIT_CACHE_LOG"\n'
+            "exit 0\n",
+        )
+        write_text(
+            self.repo / "scripts" / "automation" / "run_tests.py",
+            "import os\n"
+            "with open(os.environ['HOOK_TEST_GIT_CACHE_LOG'], 'a', encoding='utf-8') as f:\n"
+            "    f.write(\n"
+            "        f\"run_tests|cache={os.environ.get('hook_git_env_vars', '<unset>')}\"\n"
+            "        f\"|git_dir={os.environ.get('GIT_DIR', '<unset>')}\"\n"
+            "        f\"|git_idx={os.environ.get('GIT_INDEX_FILE', '<unset>')}\"\n"
+            "        f\"|multi={'set' if os.environ.get('MULTILINE_NON_GIT') else '<unset>'}\\n\"\n"
+            "    )\n",
+        )
+        write_executable(
+            self.repo / "scripts" / "check.sh",
+            "#!/usr/bin/env bash\n"
+            'printf "check|cache=%s|git_dir=%s|git_idx=%s|multi=%s\\n" '
+            '"${hook_git_env_vars-<unset>}" "${GIT_DIR-<unset>}" "${GIT_INDEX_FILE-<unset>}" '
+            '"${MULTILINE_NON_GIT:+set}" >> "$HOOK_TEST_GIT_CACHE_LOG"\n',
+        )
+        git(self.repo, "add", "scripts/automation/run_tests.py", "scripts/check.sh")
+        git(self.repo, "commit", "-m", "add run_tests and check.sh loggers")
+        head_sha = git(self.repo, "rev-parse", "HEAD")
+
+        polluted = {
+            "GIT_DIR": str(self.repo / ".git"),
+            "GIT_INDEX_FILE": str(self.repo / ".git" / "index"),
+            "MULTILINE_NON_GIT": "line1\nexport GIT_FAKE=1\n*",
+            "hook_git_env_vars": "GIT_STALE_ONLY",
+        }
+
+        # 1. pre-commit clears stale inherited hook_git_env_vars, strips real GIT_* in launchers, and keeps cache unexported.
+        pc_log = self.tmp_root / "pc_git_cache.log"
+        write_text(self.repo / "scripts" / "check.sh", "#!/usr/bin/env bash\n# staged edit\n")
+        git(self.repo, "add", "scripts/check.sh")
+        pc_env = self.hook_env(bin_dir, HOOK_TEST_GIT_CACHE_LOG=pc_log, **polluted)
+        pc_res = self.run_hook(".githooks/pre-commit", pc_env)
+        self.assertEqual(pc_res.returncode, 0, pc_res.stdout + pc_res.stderr)
+        pc_out = pc_log.read_text(encoding="utf-8")
+        self.assertIn("cargo|cache=<unset>|", pc_out)
+        self.assertIn("run_tests|cache=<unset>|git_dir=<unset>|git_idx=<unset>|multi=set", pc_out)
+        git(self.repo, "reset", "--hard", "HEAD")
+
+        # 2. pre-push clears stale inherited hook_git_env_vars, strips real GIT_* in launchers, and keeps cache unexported.
+        pp_log = self.tmp_root / "pp_git_cache.log"
+        pp_env = self.hook_env(bin_dir, HOOK_TEST_GIT_CACHE_LOG=pp_log, **polluted)
+        ref_line = f"refs/heads/main {head_sha} refs/heads/main {base_sha}\n"
+        pp_res = self.run_hook(".githooks/pre-push", pp_env, ref_line)
+        self.assertEqual(pp_res.returncode, 0, pp_res.stdout + pp_res.stderr)
+        pp_out = pp_log.read_text(encoding="utf-8")
+        self.assertIn("run_tests|cache=<unset>|git_dir=<unset>|git_idx=<unset>|multi=set", pp_out)
+        self.assertIn("check|cache=<unset>|", pp_out)
+
+        # 3. Standalone _exec_without_hook_git_environment falls back to export -p when hook_git_env_vars is unset.
+        sh_bin = shutil.which("sh")
+        self.assertIsNotNone(sh_bin)
+        for hook_name in ("pre-push", "pre-commit"):
+            with self.subTest(hook=hook_name):
+                hook_text = (ROOT / ".githooks" / hook_name).read_text(encoding="utf-8")
+                match = re.search(
+                    r"^_exec_without_hook_git_environment\(\) \{.*?\n\}",
+                    hook_text,
+                    re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(match)
+                script = (
+                    "set -eu\n"
+                    "unset hook_git_env_vars\n"
+                    f"{match.group(0)}\n"
+                    "_exec_without_hook_git_environment sh -c "
+                    "'printf \"git=%s|multi=%s\\n\" \"${GIT_DIR-<unset>}\" \"${MULTILINE_NON_GIT:+set}\"'\n"
+                )
+                standalone_env = dict(os.environ, **polluted)
+                standalone_env.pop("hook_git_env_vars", None)
+                res = subprocess.run([sh_bin, "-c", script], env=standalone_env, capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertEqual(res.stdout.strip(), "git=<unset>|multi=set")
+
 
 if __name__ == "__main__":
     unittest.main()
