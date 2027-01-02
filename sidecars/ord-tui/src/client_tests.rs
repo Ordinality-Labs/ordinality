@@ -5,13 +5,13 @@ use crate::client_args::{
     build_branch_create_args, build_branch_delete_args, build_describe_args, build_log_args,
     build_op_log_args, build_op_restore_args, build_op_show_args, build_rebase_args,
     build_redo_args, build_resolve_mark_resolved_args, build_resolve_show_args,
-    build_resolve_take_args, build_restore_args, build_save_args, build_squash_args,
-    build_switch_args, build_undo_args,
+    build_resolve_take_args, build_restore_args, build_save_args, build_show_stat_args,
+    build_squash_args, build_switch_args, build_undo_args,
 };
 use crate::model::{
     BranchCreateData, BranchDeleteData, BranchListData, DescribeData, OpLogData, OpRestoreData,
     OpShowData, RebaseData, RedoOpData, ResolveApplyData, ResolveListData, ResolveShowData,
-    RestoreData, SaveData, SquashData, SwitchData, UndoOpData,
+    RestoreData, SaveData, ShowStatData, SquashData, SwitchData, UndoOpData,
 };
 
 #[test]
@@ -237,6 +237,32 @@ fn builds_op_log_show_and_restore_args() {
         build_op_restore_args("-weird-op", false),
         vec!["op", "restore", "--yes", "--", "-weird-op"]
     );
+    assert_eq!(
+        build_show_stat_args("sha384:abcd1234"),
+        vec!["show", "--stat", "--", "sha384:abcd1234"]
+    );
+    assert_eq!(
+        build_show_stat_args("-rev-leading-dash"),
+        vec!["show", "--stat", "--", "-rev-leading-dash"]
+    );
+}
+
+#[test]
+fn parses_show_stat_envelope() {
+    let raw = r#"{"schema":"ordinality.cli.v1","command":"show","ok":true,"data":{"change_id":"chg_1234","revision":"rev_5678","parents":["rev_0000"],"time":"2027-01-01T00:00:00Z","time_ms":1798761600000,"signer":"alice","description":"feat: inline stat","from":"rev_0000","to":"rev_5678","files":[{"path":"src/new.rs","change":"added","binary":false,"insertions":12,"deletions":0},{"path":"src/moved.rs","change":"renamed","binary":false,"insertions":3,"deletions":1,"old_path":"src/old.rs"},{"path":"assets/logo.png","change":"modified","binary":true}],"summary":{"files":3,"insertions":15,"deletions":1}}}"#;
+    let stat: ShowStatData = parse_envelope("show", raw, "", Some(0)).expect("show stat");
+    assert_eq!(stat.change_id, "chg_1234");
+    assert_eq!(stat.revision, "rev_5678");
+    assert_eq!(stat.from.as_deref(), Some("rev_0000"));
+    assert_eq!(stat.to, "rev_5678");
+    assert_eq!(stat.summary.files, 3);
+    assert_eq!(stat.summary.insertions, 15);
+    assert_eq!(stat.summary.deletions, 1);
+    assert_eq!(stat.files.len(), 3);
+    assert_eq!(stat.files[0].path, "src/new.rs");
+    assert_eq!(stat.files[0].change, "added");
+    assert_eq!(stat.files[1].old_path.as_deref(), Some("src/old.rs"));
+    assert!(stat.files[2].binary);
 }
 
 #[test]

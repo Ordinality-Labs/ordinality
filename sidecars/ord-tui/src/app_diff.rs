@@ -4,6 +4,7 @@
 use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::app::{App, PaneFocus, Tab, TabLoadState};
+use crate::app_log_preview::LogStatPreview;
 use crate::model::short_id;
 use crate::model_diff::DiffTarget;
 use crate::worker::{CancelSlot, RequestKind};
@@ -38,6 +39,9 @@ impl App {
         target: DiffTarget,
         label: String,
     ) {
+        if self.active_tab == Tab::Log {
+            self.cancel_log_stat_preview_request();
+        }
         if self.active_tab == Tab::Oplog {
             self.pending_oplog_debounce = None;
             self.latest_oplog_detail_req = None;
@@ -294,6 +298,17 @@ impl App {
             && self.status_preview.path() != self.selected_status_change().map(|c| c.path.as_str())
         {
             self.schedule_status_preview_debounce();
+        }
+        if return_tab == Tab::Log
+            && self.tab_states[Tab::Log.index()] == TabLoadState::Loaded
+            && self.selected_log_revision().is_some()
+            && !matches!(
+                &self.log_stat_preview,
+                LogStatPreview::Loaded { revision, .. }
+                    if self.selected_log_revision().is_some_and(|r| r.revision == *revision)
+            )
+        {
+            self.schedule_log_stat_preview_debounce();
         }
         true
     }

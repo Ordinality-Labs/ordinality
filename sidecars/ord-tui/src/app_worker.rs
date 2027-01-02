@@ -37,6 +37,7 @@ impl App {
                 self.latest_tab_req[Tab::Status.index()] = Some(id);
             }
             Tab::Log => {
+                self.invalidate_log_stat_preview();
                 let id = self.dispatch(RequestKind::Log {
                     revset: self.log_revset.clone(),
                     limit: 100,
@@ -325,6 +326,9 @@ impl App {
                 if self.latest_status_preview_req == Some(id) {
                     self.latest_status_preview_req = None;
                 }
+                if self.latest_log_stat_req == Some(id) {
+                    self.latest_log_stat_req = None;
+                }
                 if self.latest_modal_read_req == Some(id) {
                     self.latest_modal_read_req = None;
                 }
@@ -370,10 +374,13 @@ impl App {
                         self.log_graph_prefixes = render_graph_prefixes(&data.revisions);
                         self.log = data;
                         self.clamp_selection(Tab::Log);
-                        self.refresh_pane_search_on_content_change(Tab::Log);
+                        self.reset_log_stat_preview_after_load();
                     }
                     Err(err) => self.set_error(Tab::Log, &err),
                 }
+            }
+            WorkerPayload::LogShow { revision, result } => {
+                self.apply_log_stat_response(id, revision, result);
             }
             WorkerPayload::Diff { label, result } => {
                 if self.latest_tab_req[Tab::Diff.index()] != Some(id) {
