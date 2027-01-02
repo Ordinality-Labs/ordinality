@@ -491,6 +491,17 @@ for (const [path, expectedType] of expectedRoutes) {
   await assert304Variants(path, etag, expectedCacheControl, isWorkbench, isBilling);
 }
 
+const tryJsPath = assetRedirects['/assets/site-try.js'];
+const tryJsBody = new TextDecoder().decode(bodiesByRoute.get(tryJsPath));
+assert.ok(
+  tryJsBody.includes('createTrySimulatorEngine'),
+  `GET ${tryJsPath}: missing createTrySimulatorEngine`
+);
+assert.ok(
+  !tryJsBody.includes('OrdCliEnvelope'),
+  `GET ${tryJsPath}: must not bundle unused OrdCliEnvelope`
+);
+
 const workbenchCoreJsPath = workbenchRouteByAlias.get('/workbench/workbench-core.js');
 const workbenchCoreJs = new TextDecoder().decode(bodiesByRoute.get(workbenchCoreJsPath));
 const fingerprintedRefs = new Set([
