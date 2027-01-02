@@ -159,6 +159,26 @@ class SiteAuditBillingTests(unittest.TestCase):
             self.assertIn("Instant Stripe Checkout &amp; self-serve seat expansion", live_html)
             self.assertIn("Configure Team plan", live_html)
 
+            for rendered_html in (preview_html, live_html):
+                for tier in ("community", "pilot", "team", "enterprise"):
+                    self.assertIn(f'data-pricing-tier="{tier}"', rendered_html)
+                    self.assertIn(f'data-select-tier="{tier}"', rendered_html)
+                self.assertIn('aria-pressed="true"', rendered_html)
+                self.assertIn('aria-pressed="false"', rendered_html)
+                self.assertIn('id="license-quota-preview"', rendered_html)
+                self.assertIn("self-hosted-single-tenant", rendered_html)
+                self.assertIn('id="team-seats-range"', rendered_html)
+                self.assertIn('max="250"', rendered_html)
+
+    def test_portal_css_styles_range_slider_with_min_target_height_and_states(self) -> None:
+        portal_css = (site_audit.SITE_DIR / "site-portal.css").read_text(encoding="utf-8")
+        self.assertIn('.form-field input[type="range"]', portal_css)
+        self.assertIn("min-height: var(--target-size-min);", portal_css)
+        self.assertIn('.form-field input[type="range"]:focus-visible', portal_css)
+        self.assertIn('.form-field input[type="range"]:disabled', portal_css)
+        self.assertIn('.form-field input[type="range"]:hover:not(:disabled)', portal_css)
+        self.assertIn('.form-field input[type="range"]:active:not(:disabled)', portal_css)
+
     def test_build_validates_ord_billing_origin(self) -> None:
         base_env = {k: v for k, v in os.environ.items() if not k.startswith("ORD_BILLING_")}
         base_env["ORD_SKIP_WORKER_WRITE"] = "1"
