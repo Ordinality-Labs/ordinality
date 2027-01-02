@@ -107,6 +107,26 @@ class SiteAuditSocialCardTests(unittest.TestCase):
                 errors,
             )
 
+    def test_cli_contract_rejects_proof_verify_without_trust_anchors_or_repo_in_social_cards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site(tmp)
+            manifest_path = site_copy / "social-cards.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            for card in manifest["cards"]:
+                if card["route"] == "/how-it-works/":
+                    card["panelHeader"] = "$ ord proof verify change.ocp"
+            manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+            errors = site_audit.audit_cli_contract(site_copy, site_audit.REPO_ROOT)
+            self.assertTrue(
+                any(
+                    "site/social-cards.json:" in e
+                    and "runtime constraint: `ord proof verify` requires `--trust-anchors <PATH>` or `--repo <PATH>`" in e
+                    for e in errors
+                ),
+                errors,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

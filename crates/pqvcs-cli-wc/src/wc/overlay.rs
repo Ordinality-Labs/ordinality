@@ -29,12 +29,14 @@ use pqvcs_kernel::KernelError;
 use pqvcs_kernel_store::FsStore;
 
 mod cache;
+mod read_only;
 use cache::{KnownBackedSet, ReadCache};
 #[cfg(test)]
 use cache::{
     KNOWN_BACKED_MAX_ENTRIES, READ_CACHE_MAX_ENTRIES, READ_CACHE_MAX_OBJECT_BYTES,
     READ_CACHE_MAX_TOTAL_BYTES,
 };
+use read_only::read_staged_entry;
 
 /// Default in-memory byte budget for [`ScanOverlayStore`] before spilling new
 /// objects to a private temporary directory (2 MiB).
@@ -122,16 +124,7 @@ impl OverlayState {
     }
 
     fn read_staged(&self, id: &ObjectId, staged: &StagedObject) -> Result<Vec<u8>, KernelError> {
-        match staged {
-            StagedObject::InMemory(prepared) => Ok(prepared.as_bytes().to_vec()),
-            StagedObject::Spilled { seq, .. } => {
-                let Some(dir) = self.spill_dir.as_ref() else {
-                    return Err(KernelError::NotFound(id.clone()));
-                };
-                let bytes = fs::read(dir.object_path(*seq)).map_err(KernelError::Io)?;
-                verified(id, bytes)
-            }
-        }
+        read_staged_entry(self.spill_dir.as_ref(), id, staged)
     }
 
     fn insert_prepared(
@@ -459,6 +452,12 @@ impl<'a> ScanOverlayStore<'a> {
             spill_dir: state.spill_dir,
         }
     }
+
+    /// Freezes this overlay into a lock-free `Sync` [`ReadOnlyOverlayStore`]
+    /// paired with a `Sync` backing store without copying staged objects.
+    pub fn into_read_only<S: ObjectStore + Sync>(self, backing: S) -> ReadOnlyOverlayStore<S> {
+        ReadOnlyOverlayStore::new(self.into_detached(), backing)
+    }
 }
 
 /// Owned staged objects (in memory and/or spilled) extracted from a
@@ -467,6 +466,19 @@ impl<'a> ScanOverlayStore<'a> {
 pub struct DetachedOverlay {
     written: HashMap<ObjectId, StagedObject>,
     spill_dir: Option<SpillDir>,
+}
+
+/// Immutable, lock-free `Sync` read-only overlay store wrapping a frozen
+/// [`DetachedOverlay`] and a `Sync` backing [`ObjectStore`] (such as
+/// [`FsStore`]).
+///
+/// Staged in-memory [`PreparedObject`] entries are served directly from the
+/// immutable map without locking or `RefCell`, spilled entries are read and
+/// integrity-verified on demand, and all other reads delegate directly to the
+/// backing store. Writes are rejected with [`KernelError::InvalidParams`].
+pub struct ReadOnlyOverlayStore<S> {
+    overlay: DetachedOverlay,
+    backing: S,
 }
 
 impl DetachedOverlay {
@@ -770,6 +782,8 @@ impl ObjectStore for ScanOverlayStore<'_> {
 mod lru_batch_tests;
 #[cfg(test)]
 mod read_cache_tests;
+#[cfg(test)]
+mod read_only_tests;
 #[cfg(test)]
 mod spill_persist_tests;
 #[cfg(test)]

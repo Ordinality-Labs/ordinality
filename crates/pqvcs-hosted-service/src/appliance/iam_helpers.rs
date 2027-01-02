@@ -11,7 +11,7 @@ use serde_json::Value;
 use super::iam::{load_iam_state, save_iam_state, with_iam_state_lock};
 use super::iam_license::resolve_appliance_deployment_mode;
 use super::iam_types::{ApplianceIamState, RegisteredRepository, RevokeUserResult};
-use super::{write_file, write_file_atomic};
+use super::write_file;
 use crate::control_plane_audit::JsonlAuditExporter;
 
 /// Returns a shared process-wide [`JsonlAuditExporter`] for `appliance_dir`
@@ -448,15 +448,25 @@ pub(super) fn primary_scope_digest(state: &ApplianceIamState) -> Result<[u8; 48]
     decode_fixed_hex::<48>(&first.scope_digest_hex, "scope_digest_hex")
 }
 
+pub(super) fn merge_idp_and_scim_groups(
+    state: &ApplianceIamState,
+    subject: &str,
+    email: Option<&str>,
+    idp_groups: &[String],
+) -> Vec<String> {
+    let mut merged = idp_groups.to_vec();
+    for g in state.scim_groups_for_user(subject, email) {
+        if !merged.iter().any(|existing| existing == &g) {
+            merged.push(g);
+        }
+    }
+    merged
+}
+
 pub(super) fn load_service_config_json(appliance_dir: &Path) -> Result<Value, String> {
-    let path = appliance_dir.join("service-config.json");
-    let bytes = fs::read(&path).map_err(|err| format!("read {}: {err}", path.display()))?;
-    serde_json::from_slice(&bytes).map_err(|err| format!("parse {}: {err}", path.display()))
+    super::iam_cache::load_service_config_json_cached(appliance_dir)
 }
 
 pub(super) fn save_service_config_json(appliance_dir: &Path, val: &Value) -> Result<(), String> {
-    let path = appliance_dir.join("service-config.json");
-    let bytes = serde_json::to_vec_pretty(val)
-        .map_err(|err| format!("serialize service-config.json: {err}"))?;
-    write_file_atomic(&path, &bytes, false)
+    super::iam_cache::save_service_config_json_cached(appliance_dir, val)
 }

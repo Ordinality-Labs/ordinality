@@ -54,7 +54,109 @@ function collectIdRefs(value, out) {
   }
 }
 
-function validateRouteJsonLd(route, html) {
+const PREVIEW_AVAILABILITIES = new Set([
+  'https://schema.org/PreOrder',
+  'https://schema.org/LimitedAvailability'
+]);
+
+function decodeJsonLdHtmlEntities(text) {
+  return text
+    .replaceAll('&mdash;', '\u2014')
+    .replaceAll('&ndash;', '\u2013')
+    .replaceAll('&rsquo;', '\u2019')
+    .replaceAll('&lsquo;', '\u2018')
+    .replaceAll('&middot;', '\u00b7')
+    .replaceAll('&nbsp;', ' ')
+    .replaceAll('&amp;', '&')
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'");
+}
+
+function extractDocsHeadingsFromHtml(html) {
+  const headings = [];
+  for (const match of html.matchAll(/<h2\b[^>]*>([\s\S]*?)<\/h2>/gi)) {
+    const cleaned = decodeJsonLdHtmlEntities(match[1].replace(/<[^>]+>/g, ''))
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/\.+$/, '')
+      .trim();
+    if (cleaned) headings.push(cleaned);
+  }
+  return headings;
+}
+
+function classifyPricingTier(name) {
+  const lower = String(name || '').toLowerCase();
+  if (lower.startsWith('community')) return 'community';
+  if (lower.startsWith('pilot')) return 'pilot';
+  if (lower.startsWith('team')) return 'team';
+  if (lower.startsWith('enterprise')) return 'enterprise';
+  return 'unknown';
+}
+
+function validatePricingOffer(route, offer, billingMode) {
+  const name = offer.name || '';
+  const tier = classifyPricingTier(name);
+  const expectedItemId = tier === 'community'
+    ? 'https://ordinality.dev/#software'
+    : 'https://ordinality.dev/#appliance';
+  if (!offer.itemOffered || typeof offer.itemOffered !== 'object' || offer.itemOffered['@id'] !== expectedItemId) {
+    errors.push(`${route}: OfferCatalog Offer "${name}" missing itemOffered @id ${expectedItemId}`);
+  }
+  if (!offer.seller || typeof offer.seller !== 'object' || offer.seller['@id'] !== 'https://ordinality.dev/#organization') {
+    errors.push(`${route}: OfferCatalog Offer "${name}" missing seller @id https://ordinality.dev/#organization`);
+  }
+  if (tier === 'community') {
+    if (offer.availability !== 'https://schema.org/InStock') {
+      errors.push(`${route}: OfferCatalog Offer "${name}" availability must be https://schema.org/InStock, got ${JSON.stringify(offer.availability)}`);
+    }
+    return tier;
+  }
+  if (billingMode === 'live') {
+    if (offer.availability !== 'https://schema.org/InStock') {
+      errors.push(`${route}: OfferCatalog Offer "${name}" live-mode availability must be https://schema.org/InStock, got ${JSON.stringify(offer.availability)}`);
+    }
+  } else if (!PREVIEW_AVAILABILITIES.has(offer.availability)) {
+    errors.push(`${route}: OfferCatalog Offer "${name}" preview-mode availability must be PreOrder or LimitedAvailability, got ${JSON.stringify(offer.availability)}`);
+  }
+  if ((tier === 'team' || tier === 'enterprise') && Object.hasOwn(offer, 'price')) {
+    errors.push(`${route}: OfferCatalog Offer "${name}" must not emit flat top-level price on paid per-seat tier`);
+  }
+  const spec = offer.priceSpecification;
+  const expectedPrice = tier === 'pilot' ? '0' : tier === 'team' ? '49' : tier === 'enterprise' ? '99' : '';
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    !hasType(spec, 'UnitPriceSpecification') ||
+    String(spec.price) !== expectedPrice ||
+    spec.priceCurrency !== 'USD' ||
+    spec.unitText !== 'seat' ||
+    !spec.billingDuration ||
+    typeof spec.billingDuration !== 'object' ||
+    !hasType(spec.billingDuration, 'QuantitativeValue')
+  ) {
+    errors.push(`${route}: OfferCatalog Offer "${name}" missing valid UnitPriceSpecification (expected USD ${expectedPrice} per seat)`);
+  }
+  const eq = offer.eligibleQuantity;
+  const validEq =
+    eq &&
+    typeof eq === 'object' &&
+    hasType(eq, 'QuantitativeValue') &&
+    eq.unitText === 'seat' &&
+    (
+      (tier === 'pilot' && eq.minValue === 1 && eq.maxValue === 25) ||
+      (tier === 'team' && eq.minValue === 1 && eq.maxValue === 50) ||
+      (tier === 'enterprise' && eq.minValue === 50 && !Object.hasOwn(eq, 'maxValue'))
+    );
+  if (!validEq) {
+    errors.push(`${route}: OfferCatalog Offer "${name}" missing valid eligibleQuantity QuantitativeValue for ${tier}`);
+  }
+  return tier;
+}
+
+function validateRouteJsonLd(route, html, billingMode = 'preview') {
   const blocks = extractJsonLd(html);
   if (blocks.length !== 1) {
     errors.push(`${route}: expected 1 JSON-LD script block, got ${blocks.length}`);
@@ -125,6 +227,7 @@ function validateRouteJsonLd(route, html) {
       if (!Array.isArray(node.itemListElement) || node.itemListElement.length === 0) {
         errors.push(`${route}: OfferCatalog missing non-empty itemListElement array`);
       } else {
+        const seenTiers = new Set();
         for (const offer of node.itemListElement) {
           if (!offer || typeof offer !== 'object' || !hasType(offer, 'Offer')) {
             errors.push(`${route}: OfferCatalog.itemListElement entries must be Offer objects`);
@@ -133,11 +236,11 @@ function validateRouteJsonLd(route, html) {
           if (typeof offer.url !== 'string' || !offer.url.startsWith('https://')) {
             errors.push(`${route}: OfferCatalog Offer "${offer.name || ''}" url must start with https://, got ${JSON.stringify(offer.url)}`);
           }
-          if (!offer.itemOffered || typeof offer.itemOffered !== 'object' || offer.itemOffered['@id'] !== 'https://ordinality.dev/#software') {
-            errors.push(`${route}: OfferCatalog Offer "${offer.name || ''}" missing itemOffered @id https://ordinality.dev/#software`);
-          }
-          if (!offer.seller || typeof offer.seller !== 'object' || offer.seller['@id'] !== 'https://ordinality.dev/#organization') {
-            errors.push(`${route}: OfferCatalog Offer "${offer.name || ''}" missing seller @id https://ordinality.dev/#organization`);
+          seenTiers.add(validatePricingOffer(route, offer, billingMode));
+        }
+        for (const requiredTier of ['community', 'pilot', 'team', 'enterprise']) {
+          if (!seenTiers.has(requiredTier)) {
+            errors.push(`${route}: OfferCatalog missing required ${requiredTier} offer`);
           }
         }
       }
@@ -160,6 +263,57 @@ function validateRouteJsonLd(route, html) {
       }
       if (!String(sw.license || '').includes('LICENSE')) {
         errors.push(`/: SoftwareApplication missing license URL`);
+      }
+    }
+  }
+  if (route === '/pricing/') {
+    const appliance = doc['@graph'].find(node => node && node['@id'] === 'https://ordinality.dev/#appliance');
+    if (!appliance || !hasType(appliance, 'SoftwareApplication')) {
+      errors.push('/pricing/: missing commercial SoftwareApplication entity https://ordinality.dev/#appliance');
+    } else {
+      if (!String(appliance.license || '').includes('LICENSE-COMMERCIAL')) {
+        errors.push('/pricing/: #appliance entity must reference LICENSE-COMMERCIAL');
+      }
+      if (!String(appliance.softwareHelp || '').includes('deploy/appliance/README.md')) {
+        errors.push('/pricing/: #appliance entity must reference deploy/appliance/README.md');
+      }
+    }
+  }
+  if (route === '/docs/') {
+    const article = doc['@graph'].find(node => hasType(node, 'TechArticle'));
+    if (!article) {
+      errors.push('/docs/: missing TechArticle node');
+    } else {
+      const meop = article.mainEntityOfPage;
+      const validMeop =
+        meop === 'https://ordinality.dev/docs/' ||
+        (meop && typeof meop === 'object' && hasType(meop, 'WebPage') && meop['@id'] === 'https://ordinality.dev/docs/');
+      if (!validMeop) {
+        errors.push(`/docs/: TechArticle missing valid mainEntityOfPage targeting https://ordinality.dev/docs/`);
+      }
+      const img = article.image;
+      if (
+        !img ||
+        typeof img !== 'object' ||
+        !hasType(img, 'ImageObject') ||
+        img.width !== 1200 ||
+        img.height !== 630 ||
+        !/^https:\/\/ordinality\.dev\/assets\/social-docs\.[0-9a-f]{16}\.jpg$/.test(String(img.url || ''))
+      ) {
+        errors.push(`/docs/: TechArticle missing valid 1200x630 fingerprinted social-docs ImageObject`);
+      }
+      if (typeof article.dateModified !== 'string' || !ISO_LASTMOD_RE.test(article.dateModified)) {
+        errors.push(`/docs/: TechArticle missing valid ISO dateModified, got ${JSON.stringify(article.dateModified)}`);
+      } else {
+        docsDateModified = article.dateModified;
+      }
+      const expectedSections = extractDocsHeadingsFromHtml(html);
+      const actualSections = Array.isArray(article.articleSection) ? article.articleSection : [];
+      if (JSON.stringify(actualSections) !== JSON.stringify(expectedSections)) {
+        errors.push(`/docs/: TechArticle.articleSection ${JSON.stringify(actualSections)} does not match visible <h2> headings ${JSON.stringify(expectedSections)}`);
+      }
+      if (!actualSections.some(s => String(s).includes('MCP'))) {
+        errors.push('/docs/: TechArticle.articleSection must include MCP');
       }
     }
   }

@@ -6,22 +6,19 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError};
 
-use super::super::pack::{
-    self, DeltaWindow, LookupHit, PayloadBytes, StreamingPackWriter, VerifiedPackFile,
-};
-use super::super::pack_cache::PackReadSnapshot;
+use super::super::pack::{DeltaWindow, PayloadBytes, StreamingPackWriter};
 use super::batch::{BatchState, FsStoreBatch, StagedWrite};
-#[cfg(debug_assertions)]
-use super::batch_get_hook;
 use super::{read_object, FsStore};
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::store::{try_map_parallel_with_bytes, verified, ObjectStore};
+use pqvcs_kernel::store::try_map_parallel_with_bytes;
 
 mod config;
+mod lookup;
 mod stage;
 pub use config::BatchPackConfig;
 use config::DEFAULT_DIRECT_PACK_BYTE_THRESHOLD;
+pub(super) use lookup::{lookup_in_state, read_staged_or_store_lookup, StagedLookup};
 pub(super) use stage::{stage_direct_pack_payloads, stage_direct_pack_slice};
 
 /// Hard cap on pre-promotion in-memory staging bytes (32 MiB) so custom
@@ -36,14 +33,6 @@ const POST_PROMOTE_BATCH_MAX_OBJECTS: usize = 64;
 /// Maximum buffered post-promotion incremental `put` bytes (4 MiB) before
 /// flushing through parallel pack compression.
 const POST_PROMOTE_BATCH_MAX_BYTES: usize = 4 * 1024 * 1024;
-
-/// Read-your-writes lookup result for a staged object in [`FsStoreBatch`].
-pub(super) enum StagedLookup {
-    InMemory(Arc<[u8]>),
-    Loose(PathBuf),
-    Packed(Arc<VerifiedPackFile>, LookupHit),
-    None,
-}
 
 /// Cleans up remaining staged migration items and aborts the temporary
 /// packfile after a migration error so no orphaned temp files remain on disk.
@@ -142,6 +131,7 @@ fn encode_and_emit_chunk(
     store: &FsStore,
     chunk_items: Vec<(ObjectId, PayloadBytes)>,
     in_flight_ids: Option<&[ObjectId]>,
+    mut reclaim: Option<&mut Vec<Vec<u8>>>,
 ) -> Result<(), KernelError> {
     let prepared_entries = StreamingPackWriter::prepare_payloads_parallel(chunk_items)?;
     let _stream_guard = batch
@@ -153,13 +143,24 @@ fn encode_and_emit_chunk(
         let mut state = batch.state.lock().unwrap_or_else(PoisonError::into_inner);
         ensure_pack_writer(store, &mut state)?;
         let Some(pw) = state.pack_writer.as_mut() else {
+            for entry in prepared_entries {
+                entry
+                    .into_raw()
+                    .reclaim_if_requested(reclaim.as_deref_mut());
+            }
             return Ok(());
         };
         let mut seen = HashSet::with_capacity(prepared_entries.len());
-        let unique: Vec<_> = prepared_entries
-            .into_iter()
-            .filter(|entry| !pw.contains(entry.id()) && seen.insert(entry.id().clone()))
-            .collect();
+        let mut unique = Vec::with_capacity(prepared_entries.len());
+        for entry in prepared_entries {
+            if !pw.contains(entry.id()) && seen.insert(entry.id().clone()) {
+                unique.push(entry);
+            } else {
+                entry
+                    .into_raw()
+                    .reclaim_if_requested(reclaim.as_deref_mut());
+            }
+        }
         if unique.is_empty() {
             if let Some(ids) = in_flight_ids {
                 for id in ids {
@@ -183,7 +184,12 @@ fn encode_and_emit_chunk(
         let Some(shards) = shards_guard.shards.as_deref_mut() else {
             return Ok(());
         };
-        StreamingPackWriter::encode_prepared_parallel(shards, start_seq, unique_entries)?
+        StreamingPackWriter::encode_prepared_parallel(
+            shards,
+            start_seq,
+            unique_entries,
+            reclaim.as_deref_mut(),
+        )?
     };
 
     {
@@ -193,7 +199,7 @@ fn encode_and_emit_chunk(
                 pw.restore_delta_shards(shards);
             }
             for entry in encoded_entries {
-                pw.emit_encoded(entry)?;
+                pw.emit_encoded(entry, reclaim.as_deref_mut())?;
             }
         }
         if let Some(ids) = in_flight_ids {
@@ -243,7 +249,7 @@ fn compress_and_emit_pack_items(
             .map(|(id, bytes)| (id.clone(), PayloadBytes::Shared(Arc::clone(bytes))))
             .collect();
         let chunk_ids = cleanup.ids.get(start..end);
-        encode_and_emit_chunk(batch, store, chunk_items, chunk_ids)?;
+        encode_and_emit_chunk(batch, store, chunk_items, chunk_ids, None)?;
         cleanup.done_count = end;
         start = end;
     }
@@ -562,53 +568,4 @@ pub(super) fn try_stage_single_direct_pack(
         compress_and_emit_pack_items(batch, store, items)?;
     }
     Ok(true)
-}
-
-/// Reads an object from in-memory staging, loose staging, in-progress direct
-/// packfile, or `store`.
-pub(super) fn read_staged_or_store_lookup(
-    store: &FsStore,
-    id: &ObjectId,
-    lookup: StagedLookup,
-    snapshot: Option<&PackReadSnapshot<'_>>,
-) -> Result<Vec<u8>, KernelError> {
-    let read_store = || match snapshot {
-        Some(snap) => store.get_with_snapshot(id, snap),
-        None => store.get(id),
-    };
-    match lookup {
-        StagedLookup::InMemory(bytes) => Ok(bytes.to_vec()),
-        StagedLookup::Loose(temp) => {
-            #[cfg(debug_assertions)]
-            batch_get_hook::run();
-            let bytes = match read_object(&temp) {
-                Ok(bytes) => bytes,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return read_store(),
-                Err(e) => return Err(e.into()),
-            };
-            let canonical = super::loose::decode_loose_bytes(id, bytes)?;
-            verified(id, canonical)
-        }
-        StagedLookup::Packed(pack, hit) => pack::read_pack_entry_from_file(&pack, id, hit, None),
-        StagedLookup::None => read_store(),
-    }
-}
-
-/// Resolves a single `StagedLookup` under `state` (flushing the pack writer if needed).
-pub(super) fn lookup_in_state(
-    state: &mut BatchState,
-    id: &ObjectId,
-) -> Result<StagedLookup, KernelError> {
-    if let Some(bytes) = state.lookup_in_memory(id) {
-        return Ok(StagedLookup::InMemory(bytes));
-    }
-    if let Some(temp) = state.staged_paths.get(id) {
-        return Ok(StagedLookup::Loose(temp.clone()));
-    }
-    if let Some(pw) = state.pack_writer.as_mut()
-        && let Some((pack, hit)) = pw.read_handle_for(id)?
-    {
-        return Ok(StagedLookup::Packed(pack, hit));
-    }
-    Ok(StagedLookup::None)
 }

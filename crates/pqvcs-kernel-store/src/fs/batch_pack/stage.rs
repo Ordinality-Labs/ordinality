@@ -33,6 +33,7 @@ pub(in crate::fs) fn stage_direct_pack_slice(
         items
             .iter()
             .map(|&(ref id, bytes)| (id.clone(), DirectPackBytes::Borrowed(bytes))),
+        None,
     )
 }
 
@@ -42,6 +43,7 @@ pub(in crate::fs) fn stage_direct_pack_payloads(
     batch: &FsStoreBatch<'_>,
     store: &FsStore,
     items: Vec<(ObjectId, PayloadBytes)>,
+    reclaim: Option<&mut Vec<Vec<u8>>>,
 ) -> Result<(), KernelError> {
     let len = items.len();
     stage_direct_pack_iter(
@@ -51,6 +53,7 @@ pub(in crate::fs) fn stage_direct_pack_payloads(
         items
             .into_iter()
             .map(|(id, bytes)| (id, DirectPackBytes::Payload(bytes))),
+        reclaim,
     )
 }
 
@@ -71,6 +74,12 @@ impl DirectPackBytes<'_> {
         match self {
             Self::Borrowed(bytes) => PayloadBytes::Shared(Arc::from(bytes)),
             Self::Payload(bytes) => bytes,
+        }
+    }
+
+    fn reclaim_if_requested(self, reclaim: Option<&mut Vec<Vec<u8>>>) {
+        if let Self::Payload(payload) = self {
+            payload.reclaim_if_requested(reclaim);
         }
     }
 }
@@ -106,6 +115,7 @@ fn stage_direct_pack_iter<'a>(
     store: &FsStore,
     capacity: usize,
     items: impl Iterator<Item = (ObjectId, DirectPackBytes<'a>)>,
+    mut reclaim: Option<&mut Vec<Vec<u8>>>,
 ) -> Result<(), KernelError> {
     // Phase 1: Deduplicate `seen_in_call`, compute paths outside the lock,
     // then run one lock pass to filter already-staged items and read caches.
@@ -114,6 +124,7 @@ fn stage_direct_pack_iter<'a>(
         Vec::with_capacity(capacity);
     for (id, bytes) in items {
         if !seen_in_call.insert(id.clone()) {
+            bytes.reclaim_if_requested(reclaim.as_deref_mut());
             continue;
         }
         let target = store.object_path(&id);
@@ -133,6 +144,7 @@ fn stage_direct_pack_iter<'a>(
         let state = batch.state.lock().unwrap_or_else(PoisonError::into_inner);
         for (id, bytes, target, dir) in candidates {
             if state.contains_staged_or_packed(&id) {
+                bytes.reclaim_if_requested(reclaim.as_deref_mut());
                 continue;
             }
             let dir_status = if state.known_dirs.contains(&dir) {
@@ -223,7 +235,9 @@ fn stage_direct_pack_iter<'a>(
     let mut to_pack: Vec<(ObjectId, DirectPackBytes<'a>)> = Vec::with_capacity(pending.len());
     for (item, probe) in pending.into_iter().zip(probe_results) {
         match probe.action {
-            StageProbeAction::Skip => {}
+            StageProbeAction::Skip => {
+                item.bytes.reclaim_if_requested(reclaim.as_deref_mut());
+            }
             StageProbeAction::RepairLoose => {
                 // Repair corrupt loose file on disk rather than hiding it in a pack.
                 batch.stage_prepared_with_options(
@@ -232,6 +246,7 @@ fn stage_direct_pack_iter<'a>(
                     item.bytes.as_slice(),
                     true,
                 )?;
+                item.bytes.reclaim_if_requested(reclaim.as_deref_mut());
             }
             StageProbeAction::Pack => {
                 to_pack.push((item.id, item.bytes));
@@ -272,7 +287,7 @@ fn stage_direct_pack_iter<'a>(
                 chunk_items.push((id, bytes.into_payload()));
             }
         }
-        encode_and_emit_chunk(batch, store, chunk_items, None)?;
+        encode_and_emit_chunk(batch, store, chunk_items, None, reclaim.as_deref_mut())?;
     }
 
     Ok(())

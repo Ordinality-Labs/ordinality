@@ -292,8 +292,8 @@ struct ValidatedProofBundle {
 }
 
 fn validate_decoded_proof_bundle(
-    envelope_bytes: &[u8],
     envelope: crate::change_proof::ProofEnvelope,
+    envelope_digest: [u8; 48],
     profile: Profile,
 ) -> Result<ValidatedProofBundle, OfflineBundleError> {
     if profile != Profile::Strict {
@@ -316,25 +316,30 @@ fn validate_decoded_proof_bundle(
     let capsule_record = envelope
         .record(crate::change_proof::RecordKind::Capsule)
         .ok_or(OfflineBundleError::InvalidInput("missing capsule record"))?;
-    let capsule_bytes = capsule_record
-        .bytes(4)
-        .ok_or(OfflineBundleError::InvalidInput("missing capsule bytes"))?;
-    let mut capsule_source = SliceBundleBytes::new(capsule_bytes);
-    let capsule = read_offline_capsule(
-        &mut capsule_source,
-        profile,
-        &OfflineBundleBudget::default(),
-    )?;
+    let manifest_bytes = capsule_record
+        .bytes(2)
+        .ok_or(OfflineBundleError::InvalidInput("missing manifest bytes"))?;
+    if manifest_bytes.len() > MAX_CAPSULE_MANIFEST_BYTES {
+        return Err(OfflineBundleError::ResourceLimit {
+            resource: "manifest bytes",
+            limit: u64::try_from(MAX_CAPSULE_MANIFEST_BYTES)
+                .map_err(|_| StorageFailure::BoundsExceeded)?,
+            actual: u64::try_from(manifest_bytes.len())
+                .map_err(|_| StorageFailure::BoundsExceeded)?,
+        });
+    }
+    let manifest_hash: [u8; 48] = capsule_record
+        .bytes(3)
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or(OfflineBundleError::InvalidInput("missing manifest hash"))?;
     let result = envelope
         .record(crate::change_proof::RecordKind::Result)
         .ok_or(OfflineBundleError::InvalidInput("missing result record"))?;
-    if capsule_record.bytes(3) != Some(capsule.manifest_hash.as_slice())
-        || capsule_record.bytes(5) != Some(capsule.bundle_digest.as_slice())
+    if capsule_record.bytes(5) != Some(accepted.digests.capsule.as_slice())
         || capsule_record.uint(1) != Some(KIND_PROVENANCE_RECEIPT)
-        || capsule_record.bytes(2) != Some(capsule.manifest_bytes.as_slice())
         || capsule_record.bytes(6) != Some(crate::change_proof::STRICT_PROFILE)
         || result.bytes(6) != Some(envelope.transport_digest.as_slice())
-        || result.bytes(14) != Some(capsule.bundle_digest.as_slice())
+        || result.bytes(14) != Some(accepted.digests.capsule.as_slice())
     {
         return Err(OfflineBundleError::InvalidInput(
             "capsule integrity binding mismatch",
@@ -342,9 +347,9 @@ fn validate_decoded_proof_bundle(
     }
     Ok(ValidatedProofBundle {
         envelope,
-        envelope_digest: sha384(envelope_bytes),
+        envelope_digest,
         capsule_digest: accepted.digests.capsule,
-        manifest_hash: capsule.manifest_hash,
+        manifest_hash,
     })
 }
 
@@ -357,9 +362,16 @@ fn validate_proof_bundle(
             "M5 proof bundles require the strict profile",
         ));
     }
-    let envelope = crate::change_proof::decode(envelope_bytes)
-        .map_err(|_| OfflineBundleError::InvalidInput("invalid change-proof envelope"))?;
-    validate_decoded_proof_bundle(envelope_bytes, envelope, profile)
+    let pqvcs_wire_proofs::change_proof::DecodedEnvelopeWithDigests {
+        envelope,
+        envelope_digest,
+        ..
+    } = pqvcs_wire_proofs::change_proof::decode_with_work_limit_and_digests(
+        envelope_bytes,
+        crate::change_proof::PCC_MAX_PROOF_WORK,
+    )
+    .map_err(|_| OfflineBundleError::InvalidInput("invalid change-proof envelope"))?;
+    validate_decoded_proof_bundle(envelope, envelope_digest, profile)
 }
 
 fn verify_durable_acceptance(
@@ -635,9 +647,16 @@ pub fn export_change_proof_bundle<S: OfflineBundleExportSpool + ?Sized>(
             actual: u64::try_from(envelope_bytes.len()).unwrap_or(u64::MAX),
         });
     }
-    let envelope = crate::change_proof::decode(envelope_bytes)
-        .map_err(|_| OfflineBundleError::InvalidInput("invalid change-proof envelope"))?;
+    let pqvcs_wire_proofs::change_proof::DecodedEnvelopeWithDigests {
+        envelope,
+        envelope_digest,
+        ..
+    } = pqvcs_wire_proofs::change_proof::decode_with_work_limit_and_digests(
+        envelope_bytes,
+        crate::change_proof::PCC_MAX_PROOF_WORK,
+    )
+    .map_err(|_| OfflineBundleError::InvalidInput("invalid change-proof envelope"))?;
     verify_durable_acceptance(&envelope, durable_acceptance)?;
-    let validated = validate_decoded_proof_bundle(envelope_bytes, envelope, profile)?;
+    let validated = validate_decoded_proof_bundle(envelope, envelope_digest, profile)?;
     export_validated_change_proof_bundle(spool, envelope_bytes, &validated)
 }

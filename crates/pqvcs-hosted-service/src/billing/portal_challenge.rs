@@ -12,7 +12,9 @@ use super::store::{
     compact_snapshot, BillingState, BillingStore, JournalWriterState, StoreBackend,
     MAX_GCS_CAS_ATTEMPTS,
 };
-use super::store_codec::{load_gcs_state, serialize_snapshot};
+use super::store_codec::{
+    load_gcs_state, load_gcs_state_if_changed, serialize_snapshot, GcsLoadOutcome,
+};
 use super::{BillingError, PortalChallengeRecord, PORTAL_AUTH_FAILED_MSG};
 
 impl BillingStore {
@@ -266,124 +268,6 @@ impl BillingStore {
         outcome
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn verify_and_consume_pilot_challenge(
-        &self,
-        tenant_id_hex: &str,
-        email: &str,
-        candidate_mac: &[u8],
-        client_ip: Option<&str>,
-        now_secs: u64,
-        window_secs: u64,
-        max_attempts_per_window: usize,
-        max_attempts_per_ip_window: usize,
-        max_failed_per_challenge: u32,
-    ) -> Result<(), BillingError> {
-        let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-        self.refresh_if_remote();
-
-        let (outcome, snapshot_to_persist) = {
-            let mut guard = self.state.write().unwrap_or_else(PoisonError::into_inner);
-            let purged = purge_expired_portal_state(&mut guard, now_secs, window_secs);
-            let ip_limited = client_ip.is_some_and(|ip| {
-                rate_limit_exceeded(
-                    &guard.portal_auth_attempts_by_ip_secs,
-                    ip,
-                    max_attempts_per_ip_window,
-                )
-            });
-
-            if rate_limit_exceeded(
-                &guard.portal_auth_attempts_by_email_secs,
-                email,
-                max_attempts_per_window,
-            ) || rate_limit_exceeded(
-                &guard.portal_auth_attempts_by_tenant_secs,
-                tenant_id_hex,
-                max_attempts_per_window,
-            ) || ip_limited
-            {
-                (
-                    Err(BillingError::RateLimited(
-                        "too many Pilot verification attempts; please try again later".to_owned(),
-                    )),
-                    purged.then(|| guard.to_snapshot()),
-                )
-            } else {
-                guard
-                    .portal_auth_attempts_by_email_secs
-                    .entry(email.to_owned())
-                    .or_default()
-                    .push(now_secs);
-                guard
-                    .portal_auth_attempts_by_tenant_secs
-                    .entry(tenant_id_hex.to_owned())
-                    .or_default()
-                    .push(now_secs);
-                if let Some(ip) = client_ip {
-                    guard
-                        .portal_auth_attempts_by_ip_secs
-                        .entry(ip.to_owned())
-                        .or_default()
-                        .push(now_secs);
-                }
-
-                let dummy_mac = [0u8; 32];
-                if let Some(challenge) = guard.pilot_challenges.get_mut(tenant_id_hex) {
-                    if now_secs > challenge.expires_at_secs {
-                        guard.pilot_challenges.remove(tenant_id_hex);
-                        (
-                            Err(BillingError::Unauthorized(
-                                "invalid or expired Pilot verification code".to_owned(),
-                            )),
-                            Some(guard.to_snapshot()),
-                        )
-                    } else {
-                        let stored_mac = hex::decode(&challenge.code_mac_hex).unwrap_or_default();
-                        let mac_ok =
-                            constant_time::verify_slices_are_equal(candidate_mac, &stored_mac)
-                                .is_ok();
-                        let email_ok = challenge.billing_email == email;
-
-                        if mac_ok && email_ok {
-                            guard.pilot_challenges.remove(tenant_id_hex);
-                            (Ok(()), Some(guard.to_snapshot()))
-                        } else {
-                            challenge.failed_attempts = challenge.failed_attempts.saturating_add(1);
-                            if challenge.failed_attempts >= max_failed_per_challenge {
-                                guard.pilot_challenges.remove(tenant_id_hex);
-                            }
-                            (
-                                Err(BillingError::Unauthorized(
-                                    "invalid or expired Pilot verification code".to_owned(),
-                                )),
-                                Some(guard.to_snapshot()),
-                            )
-                        }
-                    }
-                } else {
-                    let _ = constant_time::verify_slices_are_equal(candidate_mac, &dummy_mac);
-                    (
-                        Err(BillingError::Unauthorized(
-                            "invalid or expired Pilot verification code".to_owned(),
-                        )),
-                        purged.then(|| guard.to_snapshot()),
-                    )
-                }
-            }
-        };
-
-        if matches!(self.backend, StoreBackend::Gcs(_))
-            && let Some(snapshot) = snapshot_to_persist
-        {
-            let persist_res = self.persist_portal_snapshot(&snapshot, &mut writer);
-            if outcome.is_ok() {
-                persist_res?;
-            }
-        }
-        outcome
-    }
-
     fn mutate_pilot_challenge<F, T>(&self, mut mutate: F) -> Result<T, BillingError>
     where
         F: FnMut(&mut BillingState) -> Result<T, BillingError>,
@@ -425,12 +309,31 @@ impl BillingStore {
                 Ok(res)
             }
             StoreBackend::Gcs(client) => {
-                for _ in 0..MAX_GCS_CAS_ATTEMPTS {
-                    let mut candidate = load_gcs_state(client)?;
-                    {
+                for attempt in 0..MAX_GCS_CAS_ATTEMPTS {
+                    let mut candidate = if attempt == 0 {
+                        let current_etag = {
+                            let guard = self.state.read().unwrap_or_else(PoisonError::into_inner);
+                            guard.gcs_etag.clone()
+                        };
+                        match load_gcs_state_if_changed(client, current_etag.as_deref())? {
+                            GcsLoadOutcome::NotModified => {
+                                let guard =
+                                    self.state.read().unwrap_or_else(PoisonError::into_inner);
+                                guard.clone()
+                            }
+                            GcsLoadOutcome::Loaded(mut remote) => {
+                                let guard =
+                                    self.state.read().unwrap_or_else(PoisonError::into_inner);
+                                copy_ephemeral_rate_limits(&guard, &mut remote);
+                                *remote
+                            }
+                        }
+                    } else {
+                        let mut remote = load_gcs_state(client)?;
                         let guard = self.state.read().unwrap_or_else(PoisonError::into_inner);
-                        copy_ephemeral_rate_limits(&guard, &mut candidate);
-                    }
+                        copy_ephemeral_rate_limits(&guard, &mut remote);
+                        remote
+                    };
                     let expected_gen = candidate.gcs_generation;
                     let res = mutate(&mut candidate)?;
                     let payload = serialize_snapshot(&candidate.to_snapshot());
@@ -438,8 +341,9 @@ impl BillingStore {
                         BillingError::Upstream(format!("encode billing state: {err}"))
                     })?;
                     match client.write_state_cas(&bytes, expected_gen)? {
-                        GcsWriteOutcome::Written(new_gen) => {
-                            candidate.gcs_generation = new_gen;
+                        GcsWriteOutcome::Written { generation, etag } => {
+                            candidate.gcs_generation = generation;
+                            candidate.gcs_etag = etag;
                             self.next_seq
                                 .fetch_max(candidate.next_seq, Ordering::Relaxed);
                             let mut guard =
@@ -483,9 +387,10 @@ impl BillingStore {
                     BillingError::Upstream(format!("encode billing state: {err}"))
                 })?;
                 match client.write_state_cas(&bytes, expected_gen)? {
-                    GcsWriteOutcome::Written(new_gen) => {
+                    GcsWriteOutcome::Written { generation, etag } => {
                         let mut guard = self.state.write().unwrap_or_else(PoisonError::into_inner);
-                        guard.gcs_generation = new_gen;
+                        guard.gcs_generation = generation;
+                        guard.gcs_etag = etag;
                         Ok(())
                     }
                     GcsWriteOutcome::PreconditionFailed => Err(BillingError::Upstream(
@@ -494,6 +399,111 @@ impl BillingStore {
                 }
             }
         }
+    }
+}
+
+/// Evaluates and consumes (or records failure accounting for) a single-use Pilot
+/// work-email challenge against `state`.
+///
+/// Returns `(outcome, mutated_persistent_state)` where `mutated_persistent_state`
+/// indicates whether persistent challenge records changed and must be written to GCS.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn evaluate_pilot_challenge_in_state(
+    state: &mut BillingState,
+    tenant_id_hex: &str,
+    email: &str,
+    candidate_mac: &[u8],
+    client_ip: Option<&str>,
+    now_secs: u64,
+    window_secs: u64,
+    max_attempts_per_window: usize,
+    max_attempts_per_ip_window: usize,
+    max_failed_per_challenge: u32,
+) -> (Result<(), BillingError>, bool) {
+    let purged = purge_expired_portal_state(state, now_secs, window_secs);
+    let ip_limited = client_ip.is_some_and(|ip| {
+        rate_limit_exceeded(
+            &state.portal_auth_attempts_by_ip_secs,
+            ip,
+            max_attempts_per_ip_window,
+        )
+    });
+
+    if rate_limit_exceeded(
+        &state.portal_auth_attempts_by_email_secs,
+        email,
+        max_attempts_per_window,
+    ) || rate_limit_exceeded(
+        &state.portal_auth_attempts_by_tenant_secs,
+        tenant_id_hex,
+        max_attempts_per_window,
+    ) || ip_limited
+    {
+        return (
+            Err(BillingError::RateLimited(
+                "too many Pilot verification attempts; please try again later".to_owned(),
+            )),
+            purged,
+        );
+    }
+
+    state
+        .portal_auth_attempts_by_email_secs
+        .entry(email.to_owned())
+        .or_default()
+        .push(now_secs);
+    state
+        .portal_auth_attempts_by_tenant_secs
+        .entry(tenant_id_hex.to_owned())
+        .or_default()
+        .push(now_secs);
+    if let Some(ip) = client_ip {
+        state
+            .portal_auth_attempts_by_ip_secs
+            .entry(ip.to_owned())
+            .or_default()
+            .push(now_secs);
+    }
+
+    let dummy_mac = [0u8; 32];
+    if let Some(challenge) = state.pilot_challenges.get_mut(tenant_id_hex) {
+        if now_secs > challenge.expires_at_secs {
+            state.pilot_challenges.remove(tenant_id_hex);
+            (
+                Err(BillingError::Unauthorized(
+                    "invalid or expired Pilot verification code".to_owned(),
+                )),
+                true,
+            )
+        } else {
+            let stored_mac = hex::decode(&challenge.code_mac_hex).unwrap_or_default();
+            let mac_ok = constant_time::verify_slices_are_equal(candidate_mac, &stored_mac).is_ok();
+            let email_ok = challenge.billing_email == email;
+
+            if mac_ok && email_ok {
+                state.pilot_challenges.remove(tenant_id_hex);
+                (Ok(()), true)
+            } else {
+                challenge.failed_attempts = challenge.failed_attempts.saturating_add(1);
+                if challenge.failed_attempts >= max_failed_per_challenge {
+                    state.pilot_challenges.remove(tenant_id_hex);
+                }
+                (
+                    Err(BillingError::Unauthorized(
+                        "invalid or expired Pilot verification code".to_owned(),
+                    )),
+                    true,
+                )
+            }
+        }
+    } else {
+        let _ = constant_time::verify_slices_are_equal(candidate_mac, &dummy_mac);
+        (
+            Err(BillingError::Unauthorized(
+                "invalid or expired Pilot verification code".to_owned(),
+            )),
+            purged,
+        )
     }
 }
 

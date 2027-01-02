@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_wire_proofs::change_proof::{
-    evaluate_verified_with_objects, missing_dependencies, IncompleteProof, MissingDependency,
-    PccRefusal, ProofVerdict, ProofVersion, RecordKind, RefusalCode, PCC_MAX_BYTES, W_EXPIRY,
-    W_NOT_BEFORE, W_PATHS, W_PRESENT,
+    evaluate_decoded_verified_with_objects, missing_dependencies_with_capsule_index,
+    IncompleteProof, MissingDependency, PccRefusal, ProofVerdict, ProofVersion, RecordKind,
+    RefusalCode, PCC_MAX_BYTES, W_EXPIRY, W_NOT_BEFORE, W_PATHS, W_PRESENT,
 };
 use pqvcs_wire_proofs::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, OfflineBundleError, SliceBundleBytes,
@@ -532,7 +532,11 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
     let objects = if effective_roots.is_empty() {
         BTreeMap::new()
     } else {
-        let initial_missing = missing_dependencies(&bundle.envelope, &BTreeSet::new());
+        let initial_missing = missing_dependencies_with_capsule_index(
+            &bundle.envelope,
+            &bundle.capsule,
+            &BTreeSet::new(),
+        );
         let required: BTreeSet<[u8; 48]> = initial_missing
             .iter()
             .filter_map(|item| match item {
@@ -576,13 +580,18 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
         None => None,
     };
     let evaluation_time = reported_evaluation_time.unwrap_or(0);
-    let mut verdict =
-        evaluate_verified_with_objects(&bytes, evaluation_time, &objects, &trust_anchors);
+    let mut verdict = evaluate_decoded_verified_with_objects(
+        &bundle.envelope,
+        evaluation_time,
+        &objects,
+        &trust_anchors,
+    );
     if matches!(verdict, ProofVerdict::Accepted(_))
         && (resolved_repo.is_some() || !effective_roots.is_empty())
     {
         let available = object_ids(&objects);
-        let missing = missing_dependencies(&bundle.envelope, &available);
+        let missing =
+            missing_dependencies_with_capsule_index(&bundle.envelope, &bundle.capsule, &available);
         if !missing.is_empty() {
             verdict = ProofVerdict::Incomplete(IncompleteProof { missing });
         }

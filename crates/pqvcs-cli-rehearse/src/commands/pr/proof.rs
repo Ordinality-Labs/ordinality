@@ -14,8 +14,9 @@ use pqvcs_cli_runtime::trust_anchors::{
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_wire_proofs::change_proof::{
-    self, evaluate_verified_with_objects, missing_dependencies, MissingDependency, ProofEnvelope,
-    ProofTrustAnchors, ProofVerdict, RecordKind, TrustedProofKey, PCC_MAX_BYTES,
+    self, evaluate_decoded_verified_with_objects, missing_dependencies_with_capsule_index,
+    MissingDependency, ProofEnvelope, ProofTrustAnchors, ProofVerdict, RecordKind, TrustedProofKey,
+    PCC_MAX_BYTES,
 };
 use pqvcs_wire_proofs::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
@@ -522,7 +523,11 @@ pub(crate) fn check_proof_file_with_options(
     };
 
     let mut objects = BTreeMap::new();
-    let initial_missing = missing_dependencies(&bundle.envelope, &BTreeSet::new());
+    let initial_missing = missing_dependencies_with_capsule_index(
+        &bundle.envelope,
+        &bundle.capsule,
+        &BTreeSet::new(),
+    );
     let objects_dir = repo_root.join(".ord").join("objects");
     if !initial_missing.is_empty() && objects_dir.is_dir() {
         for dep in initial_missing {
@@ -545,7 +550,12 @@ pub(crate) fn check_proof_file_with_options(
     }
 
     let eval_time = evaluation_time.unwrap_or_else(current_time_ms);
-    match evaluate_verified_with_objects(&bytes, eval_time, &objects, &trust_anchors) {
+    match evaluate_decoded_verified_with_objects(
+        &bundle.envelope,
+        eval_time,
+        &objects,
+        &trust_anchors,
+    ) {
         ProofVerdict::Accepted(_) => Ok(ProofCheckOutcome::Verified(extract_proof_summary(
             &bundle.envelope,
             display_path,

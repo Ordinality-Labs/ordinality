@@ -323,6 +323,7 @@ const bodiesByRoute = new Map();
 const etagsByRoute = new Map();
 let homeHtml = '';
 let workbenchHtml = '';
+let docsDateModified = '';
 
 for (const [path, expectedType] of expectedRoutes) {
   const isHtml = expectedType.startsWith('text/html');
@@ -386,7 +387,12 @@ for (const [path, expectedType] of expectedRoutes) {
       `GET ${path}: unexpected noindex robots meta tag`
     );
 
-    assertRouteJsonLd(path, html, origin);
+    const jsonLdInfo = assertRouteJsonLd(path, html, origin, {
+      billingMode: billingOrigin ? 'live' : 'preview'
+    });
+    if (path === '/docs/' && jsonLdInfo?.dateModified) {
+      docsDateModified = jsonLdInfo.dateModified;
+    }
     if (path === '/workbench/') {
       assert.ok(
         !/<title>[^<]*\(1280px\)[^<]*<\/title>/i.test(html),
@@ -450,6 +456,13 @@ for (const [path, expectedType] of expectedRoutes) {
         ISO_LASTMOD_RE,
         `GET /sitemap.xml: invalid <lastmod> value ${lastmodMatch[1]}`
       );
+      if (entry.includes(`<loc>${origin}/docs/</loc>`) && docsDateModified) {
+        assert.equal(
+          docsDateModified,
+          lastmodMatch[1],
+          `GET /docs/: TechArticle.dateModified (${docsDateModified}) must match /sitemap.xml <lastmod> (${lastmodMatch[1]})`
+        );
+      }
     }
   } else if (path === '/llms.txt' || path === '/llms-full.txt') {
     const text = new TextDecoder().decode(bytes);

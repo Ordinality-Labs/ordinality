@@ -18,6 +18,10 @@ pub(super) const CORE_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
         "single end-to-end binary smoke test (`ord completions bash`)",
     ),
     (
+        "cli_file_search.rs",
+        "end-to-end `ord file search` subprocess runs with process-scoped `ORD_TEST_WORKERS` overrides",
+    ),
+    (
         "cli_hooks.rs",
         "`ord agent -- ...` child runs (hook stdout/stderr capture runs in-process)",
     ),

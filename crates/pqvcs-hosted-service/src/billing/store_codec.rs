@@ -6,7 +6,7 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use super::gcs_store::GcsStateClient;
+use super::gcs_store::{GcsReadOutcome, GcsStateClient};
 use super::journal::{license_from_json, license_to_json};
 use super::store::{BillingSnapshot, BillingState};
 use super::{BillingError, CustomerSubscriptionRecord, PortalChallengeRecord};
@@ -65,14 +65,35 @@ fn challenge_to_json(c: &PortalChallengeRecord) -> Value {
     })
 }
 
+pub(super) enum GcsLoadOutcome {
+    Loaded(Box<BillingState>),
+    NotModified,
+}
+
 pub(super) fn load_gcs_state(client: &GcsStateClient) -> Result<BillingState, BillingError> {
-    match client.read_state()? {
-        Some((bytes, generation)) => {
+    match load_gcs_state_if_changed(client, None)? {
+        GcsLoadOutcome::Loaded(state) => Ok(*state),
+        GcsLoadOutcome::NotModified => Ok(BillingState::default()),
+    }
+}
+
+pub(super) fn load_gcs_state_if_changed(
+    client: &GcsStateClient,
+    if_none_match: Option<&str>,
+) -> Result<GcsLoadOutcome, BillingError> {
+    match client.read_state_if_changed(if_none_match)? {
+        GcsReadOutcome::Modified {
+            bytes,
+            generation,
+            etag,
+        } => {
             let mut state = deserialize_state(&bytes)?;
             state.gcs_generation = generation;
-            Ok(state)
+            state.gcs_etag = etag;
+            Ok(GcsLoadOutcome::Loaded(Box::new(state)))
         }
-        None => Ok(BillingState::default()),
+        GcsReadOutcome::NotModified => Ok(GcsLoadOutcome::NotModified),
+        GcsReadOutcome::NotFound => Ok(GcsLoadOutcome::Loaded(Box::default())),
     }
 }
 
@@ -85,8 +106,10 @@ pub(super) fn load_state_file(path: &Path) -> Result<BillingState, BillingError>
 fn deserialize_state(bytes: &[u8]) -> Result<BillingState, BillingError> {
     let val: Value = serde_json::from_slice(bytes)
         .map_err(|err| BillingError::Upstream(format!("parse billing state: {err}")))?;
-    let mut state = BillingState::default();
-    state.next_seq = val.get("next_seq").and_then(Value::as_u64).unwrap_or(0);
+    let mut state = BillingState {
+        next_seq: val.get("next_seq").and_then(Value::as_u64).unwrap_or(0),
+        ..BillingState::default()
+    };
     if let Some(obj) = val.get("processed_events").and_then(Value::as_object) {
         for (k, v) in obj {
             if let Some(s) = v.as_str() {

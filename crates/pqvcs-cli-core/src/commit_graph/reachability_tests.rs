@@ -315,3 +315,55 @@ fn benchmark_50000_commits_before_and_after_generation_pruning() {
         "50,000-commit benchmark:\n  trunk()..@ range: before={before_range_ms:.2}ms ({before_range_gets} gets) -> after={after_range_ms:.3}ms ({after_range_gets} gets)\n  {{immutable}} -n 10: before={before_imm_ms:.2}ms ({before_imm_gets} gets) -> after={after_imm_ms:.3}ms ({after_imm_gets} gets)"
     );
 }
+
+#[test]
+fn tree_cache_ancestry_helpers_match_reference_warm_and_cold() {
+    use crate::wc::tree::TreeCache;
+
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
+    let tree = empty_tree(&store);
+
+    let r0 = put_change(&store, &tree, vec![], 1_000, 1);
+    let mut base = r0.clone();
+    for seq in 2..=200u64 {
+        base = put_change(&store, &tree, vec![base], 1_000 + seq, seq);
+    }
+    let fork_point = base.clone();
+    for seq in 201..=205u64 {
+        base = put_change(&store, &tree, vec![base], 1_000 + seq, seq);
+    }
+    let mut feat = fork_point.clone();
+    let mut expected_feat_only = HashSet::new();
+    for seq in 1..=5u64 {
+        feat = put_change(&store, &tree, vec![feat], 2_000 + seq, 1_000 + seq);
+        expected_feat_only.insert(feat.clone());
+    }
+
+    let mut graph = CommitGraphCache::new([3u8; 16], HashAlgorithm::Sha384);
+    graph
+        .ingest_revisions(&store, [&base, &feat], None)
+        .unwrap();
+
+    // Warm TreeCache: zero store reads for indexed commits.
+    let mut warm = TreeCache::new(&store);
+    warm.set_commit_graph(graph);
+    store.reset();
+    assert!(warm.is_ancestor_of_any(&fork_point, [&base]).unwrap());
+    assert!(warm.is_ancestor_of_any(&fork_point, [&feat]).unwrap());
+    assert!(!warm.is_ancestor_of_any(&base, [&feat]).unwrap());
+    assert!(!warm.is_ancestor_of_any(&feat, [&base]).unwrap());
+    let warm_diff = warm.ancestors_excluding([&feat], [&base]).unwrap();
+    assert_eq!(warm_diff, expected_feat_only);
+    assert_eq!(
+        store.get_count(),
+        0,
+        "warm TreeCache ancestry queries must perform 0 store reads for indexed revisions"
+    );
+
+    // Cold TreeCache (no CommitGraphCache attached): identical results via ephemeral graph.
+    let mut cold = TreeCache::new(&store);
+    assert!(cold.is_ancestor_of_any(&fork_point, [&base]).unwrap());
+    assert!(!cold.is_ancestor_of_any(&base, [&feat]).unwrap());
+    let cold_diff = cold.ancestors_excluding([&feat], [&base]).unwrap();
+    assert_eq!(cold_diff, expected_feat_only);
+}

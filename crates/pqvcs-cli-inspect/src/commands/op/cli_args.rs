@@ -320,7 +320,21 @@ impl clap::FromArgMatches for OpDiffArgs {
 impl clap::Args for OpRestoreArgs {
     fn augment_args(cmd: clap::Command) -> clap::Command {
         let mut cmd = cmd;
-        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::string("op").required(true).value_name("OP").help("Operation to restore (`Op_ID` hex prefix, optional `<alg>:` prefix, or `@` for latest)"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("op")
+                .required_unless_present("interactive")
+                .conflicts_with("interactive")
+                .value_name("OP")
+                .help("Operation to restore (`Op_ID` hex prefix, optional `<alg>:` prefix, or `@` for latest)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("interactive")
+                .short('i')
+                .long("interactive")
+                .required_unless_present("op")
+                .conflicts_with_all(["op", "dry_run", "json"])
+                .help("Interactively pick an operation from the operation log to restore"),
+        );
         cmd = cmd.arg(
             pqvcs_cli_runtime::cli_args::flag("yes")
                 .short('y')
@@ -361,7 +375,8 @@ impl clap::FromArgMatches for OpRestoreArgs {
 
     fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
         Ok(Self {
-            op: pqvcs_cli_runtime::cli_args::take_req(matches, "op")?,
+            op: pqvcs_cli_runtime::cli_args::take_opt(matches, "op")?,
+            interactive: pqvcs_cli_runtime::cli_args::take_flag(matches, "interactive"),
             yes: pqvcs_cli_runtime::cli_args::take_flag(matches, "yes"),
             dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
             force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),

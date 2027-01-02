@@ -33,6 +33,7 @@ pub(crate) enum EffectiveDiffLayout {
 
 /// Result of projecting a unified patch into rendered [`Line`]s and exact visual
 /// hunk header row offsets in a single pass.
+#[derive(Debug)]
 pub(crate) struct ProjectedDiff {
     pub(crate) lines: Vec<Line<'static>>,
     pub(crate) hunk_row_offsets: Vec<u16>,
@@ -106,6 +107,21 @@ pub(crate) fn compute_gutter_width(patch: &str) -> usize {
     digits.max(4)
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static PROJECT_PATCH_LINES_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_project_patch_lines_call_count() {
+    PROJECT_PATCH_LINES_CALLS.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn project_patch_lines_call_count() -> usize {
+    PROJECT_PATCH_LINES_CALLS.with(std::cell::Cell::get)
+}
+
 /// Projects `patch` into styled Ratatui lines and exact visual hunk row offsets
 /// for the requested [`DiffLayout`] and pane geometry.
 #[allow(clippy::too_many_arguments)]
@@ -119,6 +135,9 @@ pub(crate) fn project_patch_lines(
     wrap_code: bool,
     hscroll: u16,
 ) -> ProjectedDiff {
+    #[cfg(test)]
+    PROJECT_PATCH_LINES_CALLS.with(|c| c.set(c.get() + 1));
+
     let gutter_width = compute_gutter_width(patch);
     match requested_layout {
         DiffLayout::Unified => project_unified_patch(
