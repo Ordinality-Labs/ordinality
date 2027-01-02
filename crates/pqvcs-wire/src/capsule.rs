@@ -254,8 +254,21 @@ fn decode_section<'a>(
     Ok(Section { kind, items })
 }
 
+thread_local! {
+    static CAPSULE_DECODE_COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Total number of `pqvcs_wire::capsule::decode` invocations on the current
+/// thread. Used by regression tests to ensure proof verifiers do not decode
+/// embedded capsules redundantly.
+#[doc(hidden)]
+pub fn capsule_decode_count() -> u64 {
+    CAPSULE_DECODE_COUNT.with(std::cell::Cell::get)
+}
+
 /// Decodes one kind-2 capsule. Offsets are absolute in `bytes`.
 pub fn decode(bytes: &[u8]) -> Result<Capsule<'_>, WireError> {
+    CAPSULE_DECODE_COUNT.with(|count| count.set(count.get().saturating_add(1)));
     if bytes.len() > MAX_CAPSULE_BYTES {
         return Err(Reader::err_at(WireErrorKind::Malformed, "capsule", 0));
     }
