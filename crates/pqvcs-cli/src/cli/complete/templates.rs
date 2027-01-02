@@ -5,13 +5,15 @@ use clap_complete::engine::CompletionCandidate;
 use pqvcs_cli_core::prefs::{BuiltinLogTemplate, LayeredPreferences, BUILTIN_LOG_TEMPLATES};
 use pqvcs_cli_core::repo::Repo;
 
+use super::in_process::completion_cwd;
+
 /// Completes built-in log template presets and configured `template-alias.<name>` entries.
 ///
 /// Always offers built-in presets and global aliases even outside a repository,
 /// and merges repository-local aliases (local overriding global) without blocking
 /// on `.ord/lock` or mutating the filesystem.
 pub(super) fn complete_templates(current: &OsStr) -> Vec<CompletionCandidate> {
-    let Ok(cwd) = std::env::current_dir() else {
+    let Some(cwd) = completion_cwd() else {
         return Vec::new();
     };
     complete_templates_in_dir(&cwd, current)

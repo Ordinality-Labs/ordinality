@@ -9,6 +9,7 @@ use super::portal_token::{
     compute_challenge_mac, compute_pilot_challenge_mac, sign_portal_token, verify_portal_token,
 };
 use super::service::BillingService;
+use super::store_atomic::AtomicPilotIssuanceParams;
 use super::stripe::StripeClient;
 use super::{
     parse_tenant_id_hex, validate_email, BillingError, CustomerSubscriptionRecord,
@@ -134,58 +135,42 @@ impl<S: StripeClient> BillingService<S> {
         }
         let max_seats = req.max_seats.clamp(1, PILOT_MAX_SEATS);
         let max_repos = req.max_repos.clamp(1, PILOT_MAX_REPOS);
-        self.store.check_pilot_rate_limit(
-            &email,
-            &tenant_id_hex,
-            now_ms,
-            self.config.pilot_rate_limit_ms,
-        )?;
         let normalized_code = req.challenge_code.trim().to_ascii_lowercase();
-        if normalized_code.is_empty() {
-            return Err(BillingError::InvalidRequest(
-                "challenge_code is required for Pilot trial issuance".to_owned(),
-            ));
-        }
-        let candidate_mac = compute_pilot_challenge_mac(
-            &self.config.portal_token_secret,
-            &tenant_id_hex,
-            &email,
-            &normalized_code,
-        );
-        self.store.verify_and_consume_pilot_challenge(
-            &tenant_id_hex,
-            &email,
-            &candidate_mac,
-            client_ip,
-            now_ms / 1000,
-            self.config.portal_challenge_rate_limit_window_secs,
-            self.config.portal_auth_max_attempts_per_window,
-            self.config.portal_auth_max_attempts_per_ip_window,
-            self.config.portal_challenge_max_attempts,
-        )?;
+        let candidate_mac = (!normalized_code.is_empty()).then(|| {
+            compute_pilot_challenge_mac(
+                &self.config.portal_token_secret,
+                &tenant_id_hex,
+                &email,
+                &normalized_code,
+            )
+        });
         let expires_at_ms = now_ms.saturating_add(DEFAULT_PILOT_VALIDITY_MS);
-        let license_text = self.sign_license_text(
-            tenant_id,
-            LicenseTier::EnterprisePilot,
-            max_seats,
-            max_repos,
+        let params = AtomicPilotIssuanceParams {
+            email: &email,
+            tenant_id_hex: &tenant_id_hex,
+            candidate_mac: candidate_mac.as_deref(),
+            client_ip,
             now_ms,
-            expires_at_ms,
-        )?;
-        let record = IssuedLicenseRecord {
-            license_id: self.store.next_license_id("pilot"),
-            tenant_id_hex,
-            billing_email: email,
-            tier: LicenseTier::EnterprisePilot.as_str().to_owned(),
+            pilot_rate_limit_ms: self.config.pilot_rate_limit_ms,
+            window_secs: self.config.portal_challenge_rate_limit_window_secs,
+            max_attempts_per_window: self.config.portal_auth_max_attempts_per_window,
+            max_attempts_per_ip_window: self.config.portal_auth_max_attempts_per_ip_window,
+            max_failed_per_challenge: self.config.portal_challenge_max_attempts,
+            tier: LicenseTier::EnterprisePilot.as_str(),
             max_seats,
             max_repos,
-            issued_at_ms: now_ms,
             expires_at_ms,
-            source_event: "pilot-trial".to_owned(),
-            license_text,
         };
-        self.store.record_pilot_issuance(record.clone(), now_ms)?;
-        Ok(record)
+        self.store.issue_pilot_license_atomic(params, || {
+            self.sign_license_text(
+                tenant_id,
+                LicenseTier::EnterprisePilot,
+                max_seats,
+                max_repos,
+                now_ms,
+                expires_at_ms,
+            )
+        })
     }
 
     /// Initiates a single-use out-of-band email verification challenge for `/portal/`.
@@ -360,9 +345,10 @@ impl<S: StripeClient> BillingService<S> {
         bearer_token: &str,
         now_secs: u64,
     ) -> Result<(), BillingError> {
-        let customer = self.authorize_portal_token(bearer_token, now_secs)?;
+        let (email, tenant_id_hex, token_session_version) =
+            verify_portal_token(&self.config.portal_token_secret, bearer_token, now_secs)?;
         self.store
-            .revoke_customer_sessions(&customer.tenant_id_hex, &customer.billing_email)?;
+            .authorize_and_revoke_sessions(&email, &tenant_id_hex, token_session_version)?;
         Ok(())
     }
 
@@ -397,8 +383,10 @@ impl<S: StripeClient> BillingService<S> {
         bearer_token: &str,
         now_secs: u64,
     ) -> Result<Vec<IssuedLicenseRecord>, BillingError> {
-        let customer = self.authorize_portal_token(bearer_token, now_secs)?;
-        Ok(self.store.list_licenses_for_tenant(&customer.tenant_id_hex))
+        let (email, tenant_id_hex, token_session_version) =
+            verify_portal_token(&self.config.portal_token_secret, bearer_token, now_secs)?;
+        self.store
+            .authorize_and_list_licenses(&email, &tenant_id_hex, token_session_version)
     }
 
     /// Downloads a specific signed `license.txt` artifact for the authenticated tenant.
@@ -408,9 +396,13 @@ impl<S: StripeClient> BillingService<S> {
         license_id: &str,
         now_secs: u64,
     ) -> Result<IssuedLicenseRecord, BillingError> {
-        let customer = self.authorize_portal_token(bearer_token, now_secs)?;
-        self.store
-            .get_license_for_tenant(&customer.tenant_id_hex, license_id)
-            .ok_or_else(|| BillingError::NotFound(format!("license `{license_id}` not found")))
+        let (email, tenant_id_hex, token_session_version) =
+            verify_portal_token(&self.config.portal_token_secret, bearer_token, now_secs)?;
+        self.store.authorize_and_get_license(
+            &email,
+            &tenant_id_hex,
+            token_session_version,
+            license_id,
+        )
     }
 }

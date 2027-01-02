@@ -236,6 +236,7 @@ pub mod integrate;
 pub mod log_graph;
 pub mod log_helpers;
 pub mod mergetool;
+pub mod op_picker;
 pub mod rebase_state;
 pub mod recovery_confirm;
 pub mod restore_paths;
