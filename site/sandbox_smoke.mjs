@@ -7,7 +7,7 @@ import { createLocalAssetsEnv } from './assets_shim.mjs';
 import { runDocsSandboxSmoke, runStatusSandboxSmoke } from './smoke_redirects.mjs';
 import { runBillingPortalSandboxSmoke } from './sandbox_smoke_billing.mjs';
 import { runWorkflowSandboxSmoke } from './sandbox_smoke_workflow.mjs';
-import { runTrySandboxSmoke } from './try_sandbox_smoke.mjs';
+import { runTryLazyLoadSmoke, runTrySandboxSmoke } from './try_sandbox_smoke.mjs';
 
 const VOID_TAGS = new Set([
   'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
@@ -38,6 +38,9 @@ class MiniEvent {
     this.type = type;
     this.detail = init.detail;
     this.key = init.key || '';
+    this.bubbles = Boolean(init.bubbles);
+    this.target = null;
+    this.currentTarget = null;
     this.defaultPrevented = false;
   }
   preventDefault() {
@@ -190,16 +193,30 @@ class MiniElement {
     this.listeners.get(type).push(fn);
   }
 
+  removeEventListener(type, fn) {
+    const list = this.listeners.get(type);
+    if (!list) return;
+    const idx = list.indexOf(fn);
+    if (idx !== -1) list.splice(idx, 1);
+  }
+
   dispatchEvent(event) {
-    for (const fn of this.listeners.get(event.type) || []) {
-      fn(event);
+    if (!event.target) event.target = this;
+    let cur = this;
+    while (cur) {
+      event.currentTarget = cur;
+      for (const fn of [...(cur.listeners.get(event.type) || [])]) {
+        fn(event);
+      }
+      if (!event.bubbles) break;
+      cur = cur.parentNode;
     }
     return !event.defaultPrevented;
   }
 
   click() {
     if (this.disabled) return;
-    this.dispatchEvent(new MiniEvent('click'));
+    this.dispatchEvent(new MiniEvent('click', { bubbles: true }));
   }
 
   focus() {
@@ -327,8 +344,10 @@ function parseHtml(html) {
 function loadPageIntoVm(html, scripts, overrides = {}) {
   const { beforeRun, ...contextOverrides } = overrides;
   const root = parseHtml(html);
+  const head = root.querySelector('head') || root;
   const body = root.querySelector('body') || root;
   const document = {
+    head,
     body,
     activeElement: body,
     getElementById: id => root.querySelector(`#${id}`),
@@ -407,6 +426,18 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
 
   // 2. /try/#commands stateful CLI simulator and runnable quickstart/verify steps
   runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs: tryScripts });
+
+  // 2b. /try/ lazy-loads site-cli-fixtures.js + site-try.js on first interaction, replays actions, and retries on failure
+  await runTryLazyLoadSmoke({
+    loadPageIntoVm,
+    MiniEvent,
+    tryHtml,
+    siteJs,
+    siteCliFixturesJs,
+    siteTryJs,
+    fixturesAssetPath: assetPaths[5],
+    tryAssetPath: assetPaths[2]
+  });
 
   // 3. /try/ clipboard fallback error class & 4-second reset handling
   {
