@@ -122,6 +122,15 @@ fn enable_case_insensitive(root: &Path) {
     fs::write(&cfg, updated).unwrap();
 }
 
+fn filesystem_supports_case_distinct_names() -> bool {
+    let probe = TestDir::new();
+    fs::write(probe.0.join("CaseProbe"), b"x\n").unwrap();
+    fs::write(probe.0.join("caseprobe"), b"x\n").unwrap();
+    fs::read_dir(&probe.0)
+        .map(|entries| entries.count() == 2)
+        .unwrap_or(false)
+}
+
 #[test]
 fn resolve_skips_unrelated_sibling_trees_and_reuses_cache_for_splice() {
     let mut f = fixture();
@@ -416,13 +425,15 @@ fn untrack_and_dry_run_match_errors_and_preserve_readonly_dry_run() {
 
     // Error parity between --dry-run and real untrack for missing/empty, non-ignored, and ambiguous paths.
     type ErrorCheck = fn(&CliError) -> bool;
-    let error_cases: &[(&str, ErrorCheck)] = &[
+    let mut error_cases: Vec<(&str, ErrorCheck)> = vec![
         ("empty", |e| matches!(e, CliError::PathNotFound(_))),
         ("missing.log", |e| matches!(e, CliError::PathNotFound(_))),
         ("keep.txt", |e| matches!(e, CliError::InvalidUsage(_))),
-        ("DIR", |e| matches!(e, CliError::AmbiguousPath(_))),
     ];
-    for &(path, check) in error_cases {
+    if filesystem_supports_case_distinct_names() {
+        error_cases.push(("DIR", |e| matches!(e, CliError::AmbiguousPath(_))));
+    }
+    for &(path, check) in &error_cases {
         let dry_err = untrack(
             &FileUntrackArgs {
                 dry_run: true,
