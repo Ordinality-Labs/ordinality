@@ -578,9 +578,8 @@ def audit_tablist_aria(site_dir: Path) -> list[str]:
 def audit_cli_contract(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]:
     """Run the shared static CLI and JSON contract verifier against site/."""
     report: dict[str, Any] | None = None
-    verifier = repo_root / "scripts" / "cli_contract_audit.py"
-    resolved_root = repo_root.resolve()
-    if resolved_root == REPO_ROOT.resolve() and verifier.is_file():
+    verifier = REPO_ROOT / "scripts" / "cli_contract_audit.py"
+    if verifier.is_file():
         try:
             from scripts.cli_contract_audit import audit_directory
 
@@ -603,7 +602,7 @@ def audit_cli_contract(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]
                 str(repo_root),
                 "--json",
             ],
-            cwd=str(repo_root),
+            cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,
             check=False,
