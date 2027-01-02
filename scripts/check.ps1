@@ -73,6 +73,7 @@ param(
     [string]$ScopeSignHttps = "true",
     [string]$ScopeFirewallProvenance = "true",
     [string]$ScopeClippyPackages = "workspace",
+    [string]$ScopePrCorePackages = "all",
     [ValidateSet("", "FaultTests", "NoDefaultTests", "E5")]
     [string]$CiLane = "",
     [ValidateRange(0, [int]::MaxValue)]
@@ -108,6 +109,7 @@ if ($CiShard -ne 0 -and $CiShard -gt $CiShardCount) { throw "-CiShard ($CiShard)
 if ($Quick -and ($CiBuild -or $CiStatic -or $CiDoctests -or $CiPrCore -or $CiLane -ne "")) { throw "-Quick cannot be used with -CiBuild, -CiStatic, -CiDoctests, -CiPrCore, or -CiLane." }
 if ($Worker -and ($Quick -or $CiBuild -or $CiStatic -or $CiDoctests -or $CiPrCore -or $CiLane -ne "" -or $CiShard -ne 0)) { throw "-Worker cannot be combined with other mode flags." }
 if (($PSBoundParameters.ContainsKey("ScopeFault") -or $PSBoundParameters.ContainsKey("ScopeNoDefault") -or $PSBoundParameters.ContainsKey("ScopeSignHttps") -or $PSBoundParameters.ContainsKey("ScopeFirewallProvenance") -or $PSBoundParameters.ContainsKey("ScopeClippyPackages")) -and -not $CiStatic) { throw "-ScopeFault, -ScopeNoDefault, -ScopeSignHttps, -ScopeFirewallProvenance, and -ScopeClippyPackages require -CiStatic." }
+if ($PSBoundParameters.ContainsKey("ScopePrCorePackages") -and -not $CiPrCore) { throw "-ScopePrCorePackages requires -CiPrCore." }
 if ($PSBoundParameters.ContainsKey("ScopeE5") -and -not $CiBuild) { throw "-ScopeE5 requires -CiBuild." }
 if ($Worker -and ($WorkerArgs.Count -eq 0 -or -not (Get-Command cargo-nextest -ErrorAction SilentlyContinue))) {
     [Console]::Error.WriteLine("Worker checks require cargo-nextest and explicit test arguments (e.g. -p pqvcs-cli -E 'test(prop_verify)').")
@@ -120,7 +122,7 @@ if ($ArchiveFile -ne "" -and $CiLane -ne "" -and -not $isArchiveCapableLane -and
     throw "-ArchiveFile cannot be combined with -CiLane $CiLane."
 }
 if ($BinariesMetadataJson -ne "" -or $CargoMetadataJson -ne "") {
-    if (-not $CiBuild -or $CiLane -ne "" -or $CiPrCore) { throw "-BinariesMetadataJson and -CargoMetadataJson require default workspace -CiBuild (without -CiLane or -CiPrCore)." }
+    if (-not $CiBuild -or $CiLane -ne "") { throw "-BinariesMetadataJson and -CargoMetadataJson require -CiBuild (without -CiLane)." }
     if ($BinariesMetadataJson -eq "" -or $CargoMetadataJson -eq "") { throw "-BinariesMetadataJson and -CargoMetadataJson must be specified together." }
     if ($ArchiveFile -ne "") { throw "-ArchiveFile cannot be combined with -BinariesMetadataJson / -CargoMetadataJson." }
 }
@@ -664,6 +666,34 @@ try {
     . (Join-Path $checkPs1Dir "worker_and_static.ps1")
     . Invoke-CheckWorkerAndStatic
     $prCorePackages = @("-p", "pqvcs-kernel", "-p", "pqvcs-kernel-store", "-p", "pqvcs-keystore", "-p", "pqvcs-sign-cli-schema", "-p", "pqvcs-sign", "-p", "pqvcs-cli-core", "-p", "pqvcs-cli-wc", "-p", "pqvcs-cli-git", "-p", "pqvcs-cli", "-p", "pqvcs-proof-verifier", "-p", "pqvcs-test-git-shim")
+    $activePrCorePackages = $prCorePackages
+    if ($CiPrCore) {
+        $allowedPrCoreSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        foreach ($tok in $prCorePackages) { if ($tok -ne "-p") { [void]$allowedPrCoreSet.Add($tok) } }
+        $rawPrCoreScope = $ScopePrCorePackages.Trim()
+        if ($rawPrCoreScope -eq "") {
+            throw "-ScopePrCorePackages must be 'all' or a comma-separated list of PR-core packages, got empty string."
+        } elseif ($rawPrCoreScope -ne "all") {
+            $resolvedPrCore = @()
+            $seenPrCore = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+            foreach ($rawPkg in ($rawPrCoreScope -split ",")) {
+                $pkg = $rawPkg.Trim()
+                if ($pkg -eq "" -or $pkg -notmatch '^[a-z0-9][a-z0-9_-]*$') {
+                    throw "-ScopePrCorePackages contains invalid package name '$rawPkg'."
+                }
+                if (-not $allowedPrCoreSet.Contains($pkg)) {
+                    throw "-ScopePrCorePackages contains package '$pkg' outside canonical PR-core packages."
+                }
+                if ($seenPrCore.Add($pkg)) {
+                    $resolvedPrCore += @("-p", $pkg)
+                }
+            }
+            if ($resolvedPrCore.Count -eq 0) {
+                throw "-ScopePrCorePackages resolved to an empty package list."
+            }
+            $activePrCorePackages = $resolvedPrCore
+        }
+    }
     $e5Packages = @("-p", "pqvcs-server-admission", "-p", "pqvcs-server-concealment", "-p", "pqvcs-server-foundation", "-p", "pqvcs-server-governance", "-p", "pqvcs-server-hosted-lifecycle", "-p", "pqvcs-server-hosted-ops", "-p", "pqvcs-server-hosted-runtime", "-p", "pqvcs-server-identity", "-p", "pqvcs-server-ops-core", "-p", "pqvcs-server-ops-workflows", "-p", "pqvcs-server-proofs-aux", "-p", "pqvcs-server-proofs-change", "-p", "pqvcs-server-proofs-core", "-p", "pqvcs-server-proofs-custody", "-p", "pqvcs-server-proofs-witness", "-p", "pqvcs-server-qualification")
     $ciArchiveExcludeArgs = @("--exclude", "pqvcs-e5-test-adapter", "--exclude", "pqvcs-feature-qualification-adapter")
     $e5ExcludeArgs = @("--exclude", "pqvcs-server-admission", "--exclude", "pqvcs-server-concealment", "--exclude", "pqvcs-server-foundation", "--exclude", "pqvcs-server-governance", "--exclude", "pqvcs-server-hosted", "--exclude", "pqvcs-server-hosted-lifecycle", "--exclude", "pqvcs-server-hosted-ops", "--exclude", "pqvcs-server-hosted-runtime", "--exclude", "pqvcs-server-identity", "--exclude", "pqvcs-server-ops", "--exclude", "pqvcs-server-ops-core", "--exclude", "pqvcs-server-ops-workflows", "--exclude", "pqvcs-server-proofs", "--exclude", "pqvcs-server-proofs-aux", "--exclude", "pqvcs-server-proofs-change", "--exclude", "pqvcs-server-proofs-core", "--exclude", "pqvcs-server-proofs-custody", "--exclude", "pqvcs-server-proofs-witness", "--exclude", "pqvcs-server-qualification") + $ciArchiveExcludeArgs

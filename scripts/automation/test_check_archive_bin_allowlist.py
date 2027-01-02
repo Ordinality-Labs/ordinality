@@ -237,13 +237,17 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
         self.assertIn('$prCoreTargetArgs = @("--tests")', check_ps1)
         self.assertNotIn("--print-bins", check_ps1)
         self.assertIn(
-            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)',
+            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $activePrCoreBuildPackages + $prCoreTargetArgs + $featureArgs)',
             check_ps1,
         )
+        self.assertIn(
+            'Invoke-NextestBinariesMetadata "cargo nextest list (Windows PR core binaries metadata)" (@("--locked") + $cargoWrapperArgs + $activePrCoreBuildPackages + $prCoreTargetArgs + $featureArgs) $BinariesMetadataJson',
+            check_ps1,
+        )
+        self.assertIn("scripts/check-archive-bin-allowlist.py --print-provider-packages @activePrCorePackages", check_ps1)
 
         workflow = CHECK_WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("macos_target_args=(--tests)", workflow)
-        self.assertIn("macos_pr_core_target_args=(--tests)", workflow)
         self.assertNotIn("--print-bins", workflow)
         self.assertIn(
             'cargo nextest list --list-type binaries-only --message-format json --locked "${macos_pkgs[@]}" "${macos_target_args[@]}" > "${RUNNER_TEMP}/macos-binaries-metadata.json"',
@@ -253,10 +257,12 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
             'cargo metadata --format-version 1 --locked > "${RUNNER_TEMP}/macos-cargo-metadata.json"',
             workflow,
         )
-        self.assertIn(
-            'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"',
-            workflow,
-        )
+        macos_pr_core_script = (ROOT / "scripts" / "macos-pr-core-build.sh").read_text(encoding="utf-8")
+        self.assertIn("target_args=(--tests)", macos_pr_core_script)
+        self.assertNotIn("--print-bins", macos_pr_core_script)
+        self.assertIn("scripts/check-archive-bin-allowlist.py --print-provider-packages", macos_pr_core_script)
+        self.assertIn('cargo nextest list --list-type binaries-only --message-format json --locked "${build_pkgs[@]}" "${target_args[@]}" > "$bins_meta_path"', macos_pr_core_script)
+        self.assertIn('cargo metadata --format-version 1 --locked > "$cargo_meta_path"', macos_pr_core_script)
 
     def test_print_crate_deps_and_verify_shard_manifest_fail_closed(self) -> None:
         deps_res = self._run_guard(ROOT, "--print-crate-deps")
