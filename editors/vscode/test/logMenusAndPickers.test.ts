@@ -589,7 +589,7 @@ test("ordinality.restoreOperation picks from client.opLog(50), supports custom e
         branches: [],
       },
     },
-    "op restore -- op_abcdef123456": {
+    "op restore --yes -- op_abcdef123456": {
       command: "op restore",
       data: {
         dry_run: false,
@@ -614,7 +614,7 @@ test("ordinality.restoreOperation picks from client.opLog(50), supports custom e
         branches: [],
       },
     },
-    "op restore -- custom_op_99": {
+    "op restore --yes -- custom_op_99": {
       command: "op restore",
       data: {
         dry_run: false,
