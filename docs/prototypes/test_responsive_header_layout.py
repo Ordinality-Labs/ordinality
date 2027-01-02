@@ -163,7 +163,7 @@ def _assert_zero_overflow_across_views(
 
 
 def _assert_workbench_settings_popover_clearance(browser: Browser, workbench_url: str) -> None:
-    """Assert #settings-popover clears sticky masthead on desktop/mobile and stays scrollable on short viewports."""
+    """Assert #settings-popover clears sticky masthead and workbench sub-bar on desktop/mobile and stays scrollable on short viewports."""
     for width, height, expect_sticky in ((1280, 800, True), (375, 812, True), (1280, 360, False)):
         page = browser.new_page(viewport={"width": width, "height": height})
         page.goto(f"{workbench_url}#working-copy", wait_until="load")
@@ -175,12 +175,14 @@ def _assert_workbench_settings_popover_clearance(browser: Browser, workbench_url
         geom = page.evaluate(
             """() => {
                 const masthead = document.querySelector('header.masthead.sticky');
+                const subbar = document.querySelector('.workbench-subbar.unified-header');
                 const popover = document.getElementById('settings-popover');
                 const heading = popover ? popover.querySelector('h2.section-label') : null;
-                if (!masthead || !popover || !heading) {
-                    return { error: 'missing masthead, settings-popover, or scope heading' };
+                if (!masthead || !subbar || !popover || !heading) {
+                    return { error: 'missing masthead, workbench sub-bar, settings-popover, or scope heading' };
                 }
                 const mr = masthead.getBoundingClientRect();
+                const sr = subbar.getBoundingClientRect();
                 const pr = popover.getBoundingClientRect();
                 const hr = heading.getBoundingClientRect();
                 const ms = window.getComputedStyle(masthead);
@@ -188,20 +190,46 @@ def _assert_workbench_settings_popover_clearance(browser: Browser, workbench_url
                 const cx = hr.left + hr.width / 2;
                 const cy = hr.top + hr.height / 2;
                 const hit = document.elementFromPoint(cx, cy);
+                const subbarOverlapDx = Math.max(0, Math.min(sr.right, pr.right) - Math.max(sr.left, pr.left));
+                const subbarOverlapDy = Math.max(0, Math.min(sr.bottom, pr.bottom) - Math.max(sr.top, pr.top));
+                const toggleControls = {};
+                for (const id of ['toggle-settings-btn', 'toggle-doctor-btn', 'toggle-cli-btn']) {
+                    const btn = document.getElementById(id);
+                    if (!btn) {
+                        toggleControls[id] = { missing: true };
+                        continue;
+                    }
+                    const br = btn.getBoundingClientRect();
+                    const bx = br.left + br.width / 2;
+                    const by = br.top + br.height / 2;
+                    const btnHit = document.elementFromPoint(bx, by);
+                    toggleControls[id] = {
+                        hitPasses: Boolean(btnHit && (btnHit === btn || btn.contains(btnHit))),
+                        hitId: btnHit ? (btnHit.id || null) : null,
+                        hitTag: btnHit ? btnHit.tagName.toLowerCase() : null,
+                        hitClass: btnHit ? String(btnHit.className || '') : null,
+                    };
+                }
                 return {
                     mastheadPosition: ms.position,
                     mastheadZ: Number.parseInt(ms.zIndex || '0', 10),
                     popoverZ: Number.parseInt(ps.zIndex || '0', 10),
                     popoverOverflowY: ps.overflowY,
                     mastheadBottom: Math.round(mr.bottom * 10) / 10,
+                    subbarBottom: Math.round(sr.bottom * 10) / 10,
                     popoverTop: Math.round(pr.top * 10) / 10,
                     popoverBottom: Math.round(pr.bottom * 10) / 10,
                     popoverLeft: Math.round(pr.left * 10) / 10,
                     popoverRight: Math.round(pr.right * 10) / 10,
                     overlapPx: Math.max(0, Math.round((mr.bottom - pr.top) * 10) / 10),
+                    subbarOverlapPx:
+                        subbarOverlapDx > 0 && subbarOverlapDy > 0
+                            ? Math.round(subbarOverlapDy * 10) / 10
+                            : 0,
                     headingHitPasses: Boolean(hit && (hit === heading || heading.contains(hit))),
                     hitTag: hit ? hit.tagName.toLowerCase() : null,
                     hitClass: hit ? String(hit.className || '') : null,
+                    toggleControls,
                     innerWidth: window.innerWidth,
                     innerHeight: window.innerHeight,
                 };
@@ -228,6 +256,15 @@ def _assert_workbench_settings_popover_clearance(browser: Browser, workbench_url
             assert geom["overlapPx"] == 0, (
                 f"worker-bundle {width}x{height}: #settings-popover overlaps sticky masthead by {geom['overlapPx']}px: {geom}"
             )
+            assert geom["subbarOverlapPx"] == 0, (
+                f"worker-bundle {width}x{height}: #settings-popover overlaps .workbench-subbar.unified-header "
+                f"by {geom['subbarOverlapPx']}px: {geom}"
+            )
+            for btn_id, ctrl in geom["toggleControls"].items():
+                assert not ctrl.get("missing"), f"worker-bundle {width}x{height}: missing #{btn_id}: {geom}"
+                assert ctrl["hitPasses"], (
+                    f"worker-bundle {width}x{height}: #{btn_id} center hit-test blocked while #settings-popover open: {ctrl}"
+                )
         else:
             assert geom["mastheadPosition"] == "static", (
                 f"worker-bundle {width}x{height}: expected static masthead on short viewport: {geom}"
