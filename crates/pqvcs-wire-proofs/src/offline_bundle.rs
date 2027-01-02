@@ -635,6 +635,7 @@ pub fn read_offline_capsule<R: OfflineBundleBytes + ?Sized>(
     profile: Profile,
     budget: &OfflineBundleBudget,
 ) -> Result<OfflineCapsuleIndex, OfflineBundleError> {
+    slice_reader::record_offline_capsule_read();
     validate_budget(budget)?;
     if let Some(slice) = bytes.as_slice() {
         return slice_reader::read_offline_capsule_slice(slice, profile, budget);
@@ -1142,26 +1143,9 @@ pub fn stream_encode_capsule<S: OfflineBundleChunkSink + ?Sized>(
     })
 }
 
-#[doc(hidden)]
-pub fn artifact_hex(bytes: &[u8]) -> String {
-    fn digit(nibble: u8) -> char {
-        let byte = if nibble < 10 {
-            b'0'.saturating_add(nibble)
-        } else {
-            b'a'.saturating_add(nibble.saturating_sub(10))
-        };
-        char::from(byte)
-    }
-    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
-    for byte in bytes {
-        out.push(digit(byte >> 4));
-        out.push(digit(byte & 0x0f));
-    }
-    out
-}
-
 pub use slice_reader::{
-    change_proof_bundle_decode_count, change_proof_bundle_read_count, read_change_proof_bundle,
+    artifact_hex, capsule_decode_count, change_proof_bundle_decode_count,
+    change_proof_bundle_read_count, offline_capsule_read_count, read_change_proof_bundle,
 };
 #[cfg(test)]
 mod tests;

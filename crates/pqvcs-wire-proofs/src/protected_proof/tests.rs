@@ -599,7 +599,7 @@ pub(super) fn build_signed_fixture(strict_profile: bool) -> SignedEpochFixture {
 
 type Corpus = (BTreeMap<String, Vec<u8>>, BTreeMap<Vec<u8>, Vec<u8>>);
 
-fn load_corpus() -> Corpus {
+pub(super) fn load_corpus() -> Corpus {
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/m7/wire-vectors/manifest.json");
     let text = std::fs::read_to_string(&path).expect("read wire vector manifest");
@@ -622,7 +622,7 @@ fn load_corpus() -> Corpus {
     (by_name, by_id)
 }
 
-fn encode_descriptor(desc: &WitnessEvidenceDescriptor) -> Vec<u8> {
+pub(super) fn encode_descriptor(desc: &WitnessEvidenceDescriptor) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(WITNESS_EVIDENCE_TAG);
     out.extend_from_slice(&desc.epoch.to_be_bytes());
