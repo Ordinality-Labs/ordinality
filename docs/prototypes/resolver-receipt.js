@@ -15,7 +15,7 @@
     var renderAgentGuardrails = ctx.renderAgentGuardrails;
     var switchView = ctx.switchView;
 
-    var expanded = { sig: false, hash: false };
+    var expanded = { cmd: false, sig: false, hash: false };
     var copyResetTimer = null;
     var cmdCopyResetTimer = null;
 
@@ -65,6 +65,21 @@
       return digest + ' \u00b7 ' + note;
     }
 
+    function syncCommandPreview() {
+      var cmdRow = document.getElementById('resolver-proof-cmd-row');
+      var toggleBtn = document.getElementById('resolver-toggle-cmd-btn');
+      if (cmdRow) {
+        cmdRow.classList.toggle('is-expanded', expanded.cmd);
+      }
+      if (toggleBtn) {
+        toggleBtn.setAttribute('aria-expanded', expanded.cmd ? 'true' : 'false');
+        toggleBtn.title = expanded.cmd ? 'Collapse verification command' : 'Show full verification command';
+        toggleBtn.innerHTML = expanded.cmd
+          ? 'Hide <span aria-hidden="true">&#9652;</span>'
+          : 'Expand <span aria-hidden="true">&#9662;</span>';
+      }
+    }
+
     function syncExpandedRows(file, info) {
       var sigBtn = document.getElementById('resolver-proof-sig-btn');
       var sigDetail = document.getElementById('resolver-proof-sig-detail');
@@ -80,14 +95,14 @@
 
       var hashBtn = document.getElementById('resolver-proof-hash-btn');
       var hashDetail = document.getElementById('resolver-proof-hash-detail');
-      var hashAction = document.getElementById('resolver-proof-hash-action');
+      var hashChevron = document.getElementById('resolver-proof-hash-chevron');
       if (hashBtn && hashDetail) {
         hashBtn.setAttribute('aria-expanded', expanded.hash ? 'true' : 'false');
         hashDetail.hidden = !expanded.hash;
         hashDetail.textContent = formatHashDetail(file, info);
       }
-      if (hashAction) {
-        hashAction.textContent = expanded.hash ? 'Hide' : 'Inspect';
+      if (hashChevron) {
+        hashChevron.textContent = expanded.hash ? '\u25b4' : '\u25be';
       }
     }
 
@@ -120,6 +135,7 @@
       document.getElementById('resolver-proof-parent').textContent = file.proof.parent;
       document.getElementById('resolver-proof-mode').textContent = file.proof.mode;
 
+      syncCommandPreview();
       syncExpandedRows(file, info);
 
       var statusEl = document.getElementById('resolver-proof-verify-status');
@@ -142,6 +158,15 @@
     }
 
     function bindEvents() {
+      var toggleCmdBtn = document.getElementById('resolver-toggle-cmd-btn');
+      if (toggleCmdBtn) {
+        toggleCmdBtn.addEventListener('click', function () {
+          expanded.cmd = !expanded.cmd;
+          syncCommandPreview();
+          announceStatus(expanded.cmd ? 'Expanded verification command.' : 'Collapsed verification command.');
+        });
+      }
+
       var copyCmdBtn = document.getElementById('resolver-copy-cmd-btn');
       if (copyCmdBtn) {
         copyCmdBtn.addEventListener('click', function () {

@@ -314,10 +314,10 @@
                 <button type="button" class="btn btn-sm" id="collapse-proof-rail-btn" aria-controls="resolver-proof-rail" aria-expanded="true" title="Hide Proof Rail">Collapse</button>
               </div>
               <div class="proof-cmd-strip">
-                <div class="proof-cmd-row"><span class="code-chip" id="resolver-proof-cmd" title="ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp">ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp</span><button type="button" class="btn btn-sm receipt-copy-btn" id="resolver-copy-cmd-btn" aria-label="Copy verification command">Copy</button></div>
+                <div class="proof-cmd-row" id="resolver-proof-cmd-row"><span class="code-chip" id="resolver-proof-cmd" title="ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp">ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp</span><button type="button" class="btn btn-sm" id="resolver-toggle-cmd-btn" aria-expanded="false" aria-controls="resolver-proof-cmd" title="Show full verification command">Expand <span aria-hidden="true">&#9662;</span></button><button type="button" class="btn btn-sm receipt-copy-btn" id="resolver-copy-cmd-btn" aria-label="Copy verification command">Copy</button></div>
                 <div class="proof-rail-actions">
-                  <button type="button" class="btn btn-sm" id="resolver-reverify-proof-btn">Re-verify Offline</button>
-                  <button type="button" class="btn btn-sm" id="resolver-open-proofs-btn">Open in Offline Proofs</button>
+                  <button type="button" class="btn btn-sm" id="resolver-reverify-proof-btn" title="Re-verify Offline">Re-verify Offline</button>
+                  <button type="button" class="btn btn-sm" id="resolver-open-proofs-btn" title="Open in Offline Proofs">Open in Offline Proofs</button>
                 </div>
                 <div class="proof-rail-status" id="resolver-proof-verify-status" aria-live="polite">Verified offline: PASS</div>
               </div>
@@ -331,7 +331,7 @@
                   <div class="receipt-row-detail" id="resolver-proof-sig-detail" hidden>Key: agent-runner-04 &middot; Verified offline</div>
                 </div>
                 <div class="receipt-row">
-                  <button type="button" class="receipt-row-btn" id="resolver-proof-hash-btn" aria-expanded="false" aria-controls="resolver-proof-hash-detail"><span class="receipt-row-title">SHA-384 tree hash match</span><span class="receipt-row-meta"><span class="badge badge-ok badge-mono" id="resolver-proof-hash">PASS</span><span class="receipt-row-action" id="resolver-proof-hash-action">Inspect</span></span></button>
+                  <button type="button" class="receipt-row-btn" id="resolver-proof-hash-btn" aria-expanded="false" aria-controls="resolver-proof-hash-detail"><span class="receipt-row-title">SHA-384 tree hash match</span><span class="receipt-row-meta"><span class="badge badge-ok badge-mono" id="resolver-proof-hash">PASS</span><span class="receipt-row-chevron" id="resolver-proof-hash-chevron" aria-hidden="true">&#9662;</span></span></button>
                   <div class="receipt-row-detail" id="resolver-proof-hash-detail" hidden>matches working-copy snapshot</div>
                 </div>
                 <div class="receipt-row">
