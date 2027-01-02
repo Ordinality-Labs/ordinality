@@ -50,8 +50,10 @@ function M.check()
 
   -- 4. Optional picker availability.
   local pref = config.values.picker or "auto"
+  local pickers = require("ordinality.pickers")
   local has_telescope = check_module_available("telescope.pickers")
   local has_fzf = check_module_available("fzf-lua")
+  local has_snacks = pickers.detect_snacks_picker() ~= nil
   if has_telescope then
     vim.health.ok("Optional picker available: telescope.nvim")
   else
@@ -61,6 +63,11 @@ function M.check()
     vim.health.ok("Optional picker available: fzf-lua")
   else
     vim.health.info("Optional picker fzf-lua not installed.")
+  end
+  if has_snacks then
+    vim.health.ok("Optional picker available: snacks.picker")
+  else
+    vim.health.info("Optional picker snacks.picker not installed.")
   end
   vim.health.ok(string.format("Built-in vim.ui.select fallback available (configured picker: %s).", pref))
 end

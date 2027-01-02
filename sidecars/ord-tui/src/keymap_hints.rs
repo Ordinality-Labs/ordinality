@@ -299,11 +299,13 @@ impl Keymap {
                     let mark = self.primary_key(Action::ConflictMarkResolved);
                     let next_h = self.primary_key(Action::ConflictNextHunk);
                     let prev_h = self.primary_key(Action::ConflictPrevHunk);
+                    let layout = self.primary_key(Action::ToggleDiffLayout);
                     vec![
                         HintSegment::same(10, &hunk, "Hunk"),
                         HintSegment::same(12, &take, "Take"),
                         HintSegment::pair(14, &mark, "Resolved", "Done"),
                         HintSegment::same(30, &format!("{next_h}/{prev_h}"), "Hunks"),
+                        HintSegment::pair(36, &layout, "Layout", "View"),
                         HintSegment::same(20, &palette, "Cmd"),
                         HintSegment::pair(24, &refresh, "Refresh", "Ref"),
                         HintSegment::same(15, &help, "Help"),

@@ -236,9 +236,8 @@ impl Action {
         match self {
             // Tab-specific highest-priority actions (priority 3)
             Self::LogRevset | Self::LogCompare if tab == Tab::Log => Some(3),
-            Self::ToggleHunk | Self::ClearHunks | Self::ToggleDiffLayout if tab == Tab::Diff => {
-                Some(3)
-            }
+            Self::ToggleHunk | Self::ClearHunks if tab == Tab::Diff => Some(3),
+            Self::ToggleDiffLayout if matches!(tab, Tab::Diff | Tab::Conflicts) => Some(3),
             Self::ConflictResolveHunk
             | Self::ConflictNextHunk
             | Self::ConflictPrevHunk
@@ -299,7 +298,7 @@ impl Action {
                 Some(2)
             }
             Self::ScrollLeft | Self::ScrollRight | Self::ResetHScroll | Self::ToggleWrap
-                if matches!(tab, Tab::Diff | Tab::Blame) =>
+                if matches!(tab, Tab::Diff | Tab::Blame | Tab::Conflicts) =>
             {
                 Some(2)
             }

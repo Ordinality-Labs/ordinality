@@ -338,7 +338,8 @@ impl Action {
     pub const fn scope_label(self) -> &'static str {
         match self {
             Self::LogRevset | Self::LogCompare | Self::Rebase | Self::Abandon => "Log",
-            Self::ToggleHunk | Self::ClearHunks | Self::ToggleDiffLayout => "Diff",
+            Self::ToggleHunk | Self::ClearHunks => "Diff",
+            Self::ToggleDiffLayout => "Diff, Conflicts",
             Self::ConflictResolveHunk
             | Self::ConflictNextHunk
             | Self::ConflictPrevHunk
@@ -378,7 +379,7 @@ impl Action {
             | Self::Revert
             | Self::Stash => "Status, Log",
             Self::ScrollLeft | Self::ScrollRight | Self::ResetHScroll | Self::ToggleWrap => {
-                "Diff, Blame"
+                "Diff, Blame, Conflicts"
             }
             Self::NextBlock | Self::PrevBlock => "Diff, Conflicts",
             Self::Filter => "List Tabs",
@@ -392,7 +393,7 @@ impl Action {
     pub const fn primary_tab(self) -> Option<Tab> {
         match self {
             Self::LogRevset | Self::LogCompare | Self::Rebase | Self::Abandon => Some(Tab::Log),
-            Self::ToggleHunk | Self::ClearHunks | Self::ToggleDiffLayout => Some(Tab::Diff),
+            Self::ToggleHunk | Self::ClearHunks => Some(Tab::Diff),
             Self::ConflictResolveHunk
             | Self::ConflictNextHunk
             | Self::ConflictPrevHunk

@@ -188,6 +188,7 @@ fn conflict_hunk_nav_synchronizes_wrapped_rows_inline_highlight_and_block_jumps(
     let mut app = App::new_offline(dummy_client(), None);
     app.active_tab = Tab::Conflicts;
     app.focused_pane = PaneFocus::Right;
+    app.wrap_code = true;
     let long_filler = "wrapped_context_token ".repeat(14);
     let preview = format!(
         "fn preamble() {{\n{long_filler}\n<<<<<<< Conflict One\n+ours_one\n=======\n+theirs_one\n>>>>>>> End One\n{long_filler}\n%%%%%%% Conflict Two\n-old_two\n+new_two\n>>>>>>> End Two\n}}\n"

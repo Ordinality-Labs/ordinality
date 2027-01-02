@@ -7,6 +7,7 @@ mod blame_provenance;
 mod clipboard_yank;
 mod command_palette_and_actions;
 mod conflict_hunks;
+mod conflict_syntax_split;
 mod detail_scroll_and_scrollbars;
 mod diff_and_navigation;
 mod diff_hunk_focus_sync;
