@@ -547,51 +547,8 @@ pub(super) fn collect_revision_changed_files(
     Ok(changed)
 }
 
-/// Collects bounded, deterministic per-revision changed files for HTML export.
-pub(super) fn collect_export_files(
-    repo: &Repo,
-    ordered: &[ObjectId],
-    changes: &mut HashMap<ObjectId, Change>,
-    tree_cache: &mut TreeCache<'_>,
-    include_stat: bool,
-) -> Result<HashMap<ObjectId, (Vec<ExportFile>, usize)>, CliError> {
-    let mut out = HashMap::with_capacity(ordered.len());
-    for id in ordered {
-        let Some(change) = changes.get(id).cloned() else {
-            continue;
-        };
-        let collected = collect_revision_changed_files(
-            repo,
-            &change,
-            changes,
-            tree_cache,
-            include_stat,
-            super::super::diff::WhitespaceOptions::default(),
-        )?;
-        let overflow = collected.len().saturating_sub(MAX_EXPORT_FILES_PER_REV);
-        let files = collected
-            .into_iter()
-            .take(MAX_EXPORT_FILES_PER_REV)
-            .map(|item| {
-                let stat = item.counts.map(|c| match c {
-                    StatCounts::Text {
-                        insertions,
-                        deletions,
-                    } => format!("+{insertions} -{deletions}"),
-                    StatCounts::Binary => "Bin".to_owned(),
-                });
-                ExportFile {
-                    path: item.path,
-                    status: item.status.code().to_string(),
-                    stat,
-                    patch: None,
-                }
-            })
-            .collect();
-        out.insert(id.clone(), (files, overflow));
-    }
-    Ok(out)
-}
+mod export;
+pub(super) use export::collect_export_files;
 
 /// Collects bounded, deterministic predecessor-diff file lists for `ord evolog --format html`.
 pub(in crate::commands) fn collect_evolog_html_files(
