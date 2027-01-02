@@ -182,7 +182,8 @@ impl BillingState {
         stripe_subscription_id: Option<String>,
         subscription_status: String,
         next_seq: u64,
-    ) {
+    ) -> Result<(), BillingError> {
+        check_stripe_tenant_ownership(self, &record.tenant_id_hex, &record.billing_email)?;
         self.next_seq = self
             .next_seq
             .max(next_seq)
@@ -195,13 +196,7 @@ impl BillingState {
         } else {
             record.billing_email.clone()
         };
-        let session_version = match prev.as_ref() {
-            Some(p) if !p.billing_email.is_empty() && p.billing_email != billing_email => {
-                p.session_version.saturating_add(1)
-            }
-            Some(p) => p.session_version,
-            None => 0,
-        };
+        let session_version = prev.as_ref().map(|p| p.session_version).unwrap_or(0);
         let customer = CustomerSubscriptionRecord {
             tenant_id_hex: record.tenant_id_hex.clone(),
             billing_email,
@@ -220,6 +215,7 @@ impl BillingState {
             .insert(event_id, record.license_id.clone());
         self.upsert_customer(customer);
         self.upsert_license(record);
+        Ok(())
     }
 
     fn apply_subscription_status(
@@ -265,13 +261,19 @@ impl BillingState {
         }
     }
 
-    pub(super) fn apply_journal_record(&mut self, entry: JournalRecord) {
+    pub(super) fn apply_journal_record(
+        &mut self,
+        entry: JournalRecord,
+    ) -> Result<(), BillingError> {
         match entry {
             JournalRecord::PilotIssuance {
                 next_seq,
                 now_ms,
                 record,
-            } => self.apply_pilot_issuance(record, now_ms, next_seq),
+            } => {
+                self.apply_pilot_issuance(record, now_ms, next_seq);
+                Ok(())
+            }
             JournalRecord::StripeIssuance {
                 next_seq,
                 event_id,
@@ -293,17 +295,23 @@ impl BillingState {
                 stripe_customer_id,
                 stripe_subscription_id,
                 subscription_status,
-            } => self.apply_subscription_status(
-                event_id,
-                tenant_id_hex,
-                stripe_customer_id,
-                stripe_subscription_id,
-                subscription_status,
-            ),
+            } => {
+                self.apply_subscription_status(
+                    event_id,
+                    tenant_id_hex,
+                    stripe_customer_id,
+                    stripe_subscription_id,
+                    subscription_status,
+                );
+                Ok(())
+            }
             JournalRecord::SessionRevoked {
                 tenant_id_hex,
                 session_version,
-            } => self.apply_session_revoked(tenant_id_hex, session_version),
+            } => {
+                self.apply_session_revoked(tenant_id_hex, session_version);
+                Ok(())
+            }
         }
     }
 }
@@ -386,7 +394,7 @@ impl BillingStore {
         {
             let replayed = replay_journal(journal_file)?;
             for rec in replayed.records {
-                state.apply_journal_record(rec);
+                state.apply_journal_record(rec)?;
             }
             writer_state.entries = replayed.entries;
             writer_state.bytes = replayed.bytes;
@@ -475,7 +483,7 @@ impl BillingStore {
             StoreBackend::Memory => {
                 let mut guard = self.state.write().unwrap_or_else(PoisonError::into_inner);
                 check_pilot_conflict(&guard, &entry)?;
-                guard.apply_journal_record(entry);
+                guard.apply_journal_record(entry)?;
                 Ok(())
             }
             StoreBackend::File {
@@ -499,7 +507,7 @@ impl BillingStore {
                 //    in-memory snapshot clone if compaction threshold was reached.
                 let snapshot_to_compact = {
                     let mut guard = self.state.write().unwrap_or_else(PoisonError::into_inner);
-                    guard.apply_journal_record(entry);
+                    guard.apply_journal_record(entry)?;
                     if self.should_compact(&writer) {
                         Some(guard.to_snapshot())
                     } else {
@@ -528,7 +536,7 @@ impl BillingStore {
                     };
                     let expected_gen = candidate.gcs_generation;
                     check_pilot_conflict(&candidate, &entry)?;
-                    candidate.apply_journal_record(entry.clone());
+                    candidate.apply_journal_record(entry.clone())?;
                     let payload = serialize_snapshot(&candidate.to_snapshot());
                     let bytes = serde_json::to_vec(&payload).map_err(|err| {
                         BillingError::Upstream(format!("encode billing state: {err}"))
@@ -597,6 +605,24 @@ fn check_pilot_conflict(state: &BillingState, entry: &JournalRecord) -> Result<(
     {
         return Err(BillingError::Conflict(
             "a billing record already exists for this tenant ID".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn check_stripe_tenant_ownership(
+    state: &BillingState,
+    tenant_id_hex: &str,
+    billing_email: &str,
+) -> Result<(), BillingError> {
+    if !billing_email.is_empty()
+        && let Some(existing) = state.customers.get(tenant_id_hex)
+        && !existing.billing_email.is_empty()
+        && existing.billing_email != billing_email
+    {
+        return Err(BillingError::Conflict(
+            "tenant ID is already owned by a different billing email; transfer ownership through the customer portal or support"
+                .to_owned(),
         ));
     }
     Ok(())

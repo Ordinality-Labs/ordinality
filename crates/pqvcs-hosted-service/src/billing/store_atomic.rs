@@ -9,8 +9,8 @@ use super::gcs_store::GcsWriteOutcome;
 use super::journal::{append_journal_line, encode_journal_line, JournalRecord};
 use super::portal_challenge::evaluate_pilot_challenge_in_state;
 use super::store::{
-    check_pilot_rate_limit_in_state, compact_snapshot, BillingState, BillingStore, StoreBackend,
-    MAX_GCS_CAS_ATTEMPTS,
+    check_pilot_rate_limit_in_state, check_stripe_tenant_ownership, compact_snapshot, BillingState,
+    BillingStore, StoreBackend, MAX_GCS_CAS_ATTEMPTS,
 };
 use super::store_codec::serialize_snapshot;
 use super::{
@@ -117,7 +117,7 @@ impl BillingStore {
 
                 let snapshot_to_compact = {
                     let mut guard = self.state.write().unwrap_or_else(PoisonError::into_inner);
-                    guard.apply_journal_record(entry);
+                    guard.apply_journal_record(entry)?;
                     if self.should_compact(&writer) {
                         Some(guard.to_snapshot())
                     } else {
@@ -306,7 +306,7 @@ impl BillingStore {
                 guard.apply_journal_record(JournalRecord::SessionRevoked {
                     tenant_id_hex: tenant_id_hex.to_owned(),
                     session_version: next_version,
-                });
+                })?;
                 Ok(next_version)
             }
             StoreBackend::File {
@@ -334,7 +334,7 @@ impl BillingStore {
 
                 let snapshot_to_compact = {
                     let mut guard = self.state.write().unwrap_or_else(PoisonError::into_inner);
-                    guard.apply_journal_record(entry);
+                    guard.apply_journal_record(entry)?;
                     if self.should_compact(&writer) {
                         Some(guard.to_snapshot())
                     } else {
@@ -363,7 +363,7 @@ impl BillingStore {
                     candidate.apply_journal_record(JournalRecord::SessionRevoked {
                         tenant_id_hex: tenant_id_hex.to_owned(),
                         session_version: next_version,
-                    });
+                    })?;
                     let payload = serialize_snapshot(&candidate.to_snapshot());
                     let bytes = serde_json::to_vec(&payload).map_err(|err| {
                         BillingError::Upstream(format!("encode billing state: {err}"))
@@ -440,6 +440,11 @@ impl BillingStore {
                 if let Some(existing) = guard.processed_events.get(&params.event_id) {
                     return Ok(StripeIssuanceOutcome::Duplicate(existing.clone()));
                 }
+                check_stripe_tenant_ownership(
+                    &guard,
+                    &params.tenant_id_hex,
+                    &params.billing_email,
+                )?;
                 let seq = self
                     .next_seq
                     .fetch_add(1, Ordering::Relaxed)
@@ -452,7 +457,7 @@ impl BillingStore {
                     stripe_subscription_id: params.stripe_subscription_id,
                     subscription_status: params.subscription_status,
                     record: record.clone(),
-                });
+                })?;
                 Ok(StripeIssuanceOutcome::Issued(record))
             }
             StoreBackend::File {
@@ -464,6 +469,11 @@ impl BillingStore {
                     if let Some(existing) = guard.processed_events.get(&params.event_id) {
                         return Ok(StripeIssuanceOutcome::Duplicate(existing.clone()));
                     }
+                    check_stripe_tenant_ownership(
+                        &guard,
+                        &params.tenant_id_hex,
+                        &params.billing_email,
+                    )?;
                 }
                 let seq = self
                     .next_seq
@@ -485,7 +495,7 @@ impl BillingStore {
 
                 let snapshot_to_compact = {
                     let mut guard = self.state.write().unwrap_or_else(PoisonError::into_inner);
-                    guard.apply_journal_record(entry);
+                    guard.apply_journal_record(entry)?;
                     if self.should_compact(&writer) {
                         Some(guard.to_snapshot())
                     } else {
@@ -514,6 +524,11 @@ impl BillingStore {
                         *guard = candidate;
                         return Ok(StripeIssuanceOutcome::Duplicate(dup));
                     }
+                    check_stripe_tenant_ownership(
+                        &candidate,
+                        &params.tenant_id_hex,
+                        &params.billing_email,
+                    )?;
                     let expected_gen = candidate.gcs_generation;
                     let seq = candidate
                         .next_seq
@@ -527,7 +542,7 @@ impl BillingStore {
                         stripe_subscription_id: params.stripe_subscription_id.clone(),
                         subscription_status: params.subscription_status.clone(),
                         record: record.clone(),
-                    });
+                    })?;
                     let payload = serialize_snapshot(&candidate.to_snapshot());
                     let bytes = serde_json::to_vec(&payload).map_err(|err| {
                         BillingError::Upstream(format!("encode billing state: {err}"))
