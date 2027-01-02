@@ -17,7 +17,9 @@ use pqvcs_server_admission::pause_recovery::{
 use pqvcs_server_admission::trace_oracle::AdmissionGate;
 use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
 use pqvcs_server_foundation::time::TimeIntervalMs;
-use pqvcs_server_governance::personal_recovery::build_personal_recovery;
+use pqvcs_server_governance::personal_recovery::{
+    build_personal_recovery, PersonalRecoveryChallenge, PersonalRecoveryPins,
+};
 use pqvcs_server_hosted::stop_priority::OrdinaryInstallFence;
 use pqvcs_server_identity::recovery_authorization::{
     authorize_recovery, RecoveryAuthorization, RecoveryCredential,
@@ -36,7 +38,7 @@ use pqvcs_server_proofs::witness_intake_reconciliation::{
 use pqvcs_server_sim::SimFs;
 
 use crate::at15_personal_recovery::{
-    authorization_input, derive_key, fixture, sign_challenges, verified_signatures,
+    authorization_input, derive_key, public_key_only_input, verified_signatures,
 };
 
 use pqvcs_server_sim_test_support::charge;
@@ -160,41 +162,58 @@ fn installed_hwm(root_fill: u8) -> Tuple {
     }
 }
 
+struct TestPins {
+    domain: [u8; 16],
+    journal: [u8; 16],
+    identity_log: [u8; 16],
+    account: [u8; 16],
+}
+
+fn test_pins() -> (TestPins, PauseRecoveryPins) {
+    let pins = TestPins {
+        domain: [0x01; 16],
+        journal: [0x02; 16],
+        identity_log: [0x03; 16],
+        account: [0x04; 16],
+    };
+    let controller_pins = PauseRecoveryPins::new(
+        pins.domain,
+        pins.journal,
+        pins.identity_log,
+        pins.journal,
+        NativeHash::Sha384,
+        StorageRole::B,
+        200,
+    )
+    .expect("controller pins");
+    (pins, controller_pins)
+}
+
 fn real_authorization() -> (
-    crate::at15_personal_recovery::Fixture,
-    pqvcs_server_governance::personal_recovery::PersonalRecoveryChallenge,
+    PersonalRecoveryPins,
+    PersonalRecoveryChallenge,
     RecoveryAuthorization,
 ) {
-    let fixture = fixture();
-    let challenge = build_personal_recovery(fixture.input.clone()).expect("recovery challenge");
-    let packages = sign_challenges(&fixture, &challenge);
-    let submission = challenge.bind_packages(&packages).expect("bound packages");
-    assert_eq!(submission.packages.len(), 5);
+    let input = public_key_only_input();
+    let pins = input.pins.clone();
+    let challenge = build_personal_recovery(input).expect("recovery challenge");
     let credential = RecoveryCredential {
-        typed_pk: fixture
-            .input
-            .pins
+        typed_pk: pins
             .state
             .personal_credential
             .clone()
             .expect("personal credential"),
     };
     let signatures = verified_signatures(&challenge);
-    let input = authorization_input(
-        &fixture.input.pins.state,
-        &credential,
-        &challenge,
-        &signatures,
-    );
+    let auth_input = authorization_input(&pins.state, &credential, &challenge, &signatures);
     let authorization =
-        authorize_recovery(input, &derive_key).expect("valid recovery authorization");
-    (fixture, challenge, authorization)
+        authorize_recovery(auth_input, &derive_key).expect("valid recovery authorization");
+    (pins, challenge, authorization)
 }
 
 #[test]
 fn at15_at21_positive_paused_publication_recovery_coverage_and_reopen() {
-    let (fixture, challenge, authorization) = real_authorization();
-    let pins = fixture.input.pins;
+    let (pins, challenge, authorization) = real_authorization();
     let controller_pins = PauseRecoveryPins::new(
         pins.domain,
         pins.journal,
@@ -431,18 +450,7 @@ fn at15_at21_positive_paused_publication_recovery_coverage_and_reopen() {
 
 #[test]
 fn at21_negative_uncovered_ticket_guard_fails_before_mutation() {
-    let (fixture, _challenge, _authorization) = real_authorization();
-    let pins = fixture.input.pins;
-    let controller_pins = PauseRecoveryPins::new(
-        pins.domain,
-        pins.journal,
-        pins.identity_log,
-        pins.journal,
-        NativeHash::Sha384,
-        StorageRole::B,
-        200,
-    )
-    .expect("controller pins");
+    let (pins, controller_pins) = test_pins();
     let mut controller = PauseRecoveryController::new_paused(controller_pins);
     let mut ledger = open_latched(pins.domain);
     let uncovered = uncovered_evaluation();
@@ -508,18 +516,7 @@ fn at21_negative_uncovered_ticket_guard_fails_before_mutation() {
 
 #[test]
 fn at15_negative_capacity_and_safety_reserve_are_not_recovery_power() {
-    let (fixture, _challenge, _authorization) = real_authorization();
-    let pins = fixture.input.pins;
-    let controller_pins = PauseRecoveryPins::new(
-        pins.domain,
-        pins.journal,
-        pins.identity_log,
-        pins.journal,
-        NativeHash::Sha384,
-        StorageRole::B,
-        200,
-    )
-    .expect("controller pins");
+    let (pins, controller_pins) = test_pins();
     let evaluation = healthy_evaluation();
 
     // A safety-lane obligation is rejected before the ledger is consulted.
@@ -629,18 +626,7 @@ fn at15_negative_capacity_and_safety_reserve_are_not_recovery_power() {
 
 #[test]
 fn at15_negative_new_deny_preempts_uninstalled_recovery_and_aborts_capacity() {
-    let (fixture, _challenge, _authorization) = real_authorization();
-    let pins = fixture.input.pins;
-    let controller_pins = PauseRecoveryPins::new(
-        pins.domain,
-        pins.journal,
-        pins.identity_log,
-        pins.journal,
-        NativeHash::Sha384,
-        StorageRole::B,
-        200,
-    )
-    .expect("controller pins");
+    let (pins, controller_pins) = test_pins();
     let mut controller = PauseRecoveryController::new_paused(controller_pins);
     let mut ledger = open_latched(pins.domain);
     let evaluation = healthy_evaluation();
@@ -706,8 +692,7 @@ fn at15_negative_new_deny_preempts_uninstalled_recovery_and_aborts_capacity() {
 
 #[test]
 fn at15_negative_expired_recovery_proof_returns_paused_before_install_authority() {
-    let (fixture, challenge, authorization) = real_authorization();
-    let pins = fixture.input.pins;
+    let (pins, challenge, authorization) = real_authorization();
     let controller_pins = PauseRecoveryPins::new(
         pins.domain,
         pins.journal,
