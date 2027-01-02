@@ -1672,8 +1672,9 @@ function M.confirm_undo_async(undo_opts, opts, on_done)
 end
 
 ---@param data table
+---@param compare_from_op table|nil
 ---@return string[] lines, table[] marks, table line_to_op
-local function render_ops_lines(data)
+local function render_ops_lines(data, compare_from_op)
   local header = "Ordinality Operations"
   local sep = string.rep("─", 76)
   local lines = { header, sep }
@@ -1682,6 +1683,7 @@ local function render_ops_lines(data)
     { 1, 0, #sep, "OrdinalitySeparator" },
   }
   local line_to_op = {}
+  local compare_from_id = compare_from_op and compare_from_op.op_id or nil
   local operations = data.operations or {}
   if #operations == 0 then
     local empty_line = "  (no operations recorded)"
@@ -1696,7 +1698,8 @@ local function render_ops_lines(data)
       local signer_col = string.format("%-18s", signer)
       local ts = (type(op.timestamp) == "string" and op.timestamp:sub(1, 19)) or ""
       local undone_tag = op.undone and " [undone]" or ""
-      local line = string.format("  %s  %s  %s  %s%s", op_short, op_type_col, signer_col, ts, undone_tag)
+      local from_tag = (compare_from_id and op.op_id == compare_from_id) and " [from]" or ""
+      local line = string.format("  %s  %s  %s  %s%s%s", op_short, op_type_col, signer_col, ts, undone_tag, from_tag)
       table.insert(lines, line)
       local row0 = #lines - 1
       if op.undone then
@@ -1715,24 +1718,753 @@ local function render_ops_lines(data)
           table.insert(marks, { row0, pos, pos + #ts, "OrdinalityDate" })
         end
       end
+      if #from_tag > 0 then
+        table.insert(marks, { row0, #line - #from_tag + 1, #line, "OrdinalityTag" })
+      end
       line_to_op[#lines] = op
     end
   end
+  if compare_from_id then
+    table.insert(lines, "")
+    local hint = string.format(
+      "  Compare source: %s — move to target op and press D to diff (D on same op to clear)",
+      cli.short_id(compare_from_id, 10)
+    )
+    table.insert(lines, hint)
+    table.insert(marks, { #lines - 1, 0, #hint, "OrdinalityTag" })
+  end
   table.insert(lines, "")
-  local footer = "[<CR> preview & undo · r refresh · y yank · ? help · q close]"
+  local footer = "[<CR> details · d diff @ · D diff range · u undo · R restore · r refresh · y yank · ? help · q close]"
   table.insert(lines, footer)
   table.insert(marks, { #lines - 1, 0, #footer, "OrdinalityFooter" })
 
   return lines, marks, line_to_op
 end
 
+---@param file table
+---@return string|nil
+local function format_file_stat_suffix(file)
+  if type(file) ~= "table" then
+    return nil
+  end
+  if file.binary then
+    return "binary"
+  end
+  if type(file.insertions) == "number" or type(file.deletions) == "number" then
+    return string.format("+%d -%d", tonumber(file.insertions) or 0, tonumber(file.deletions) or 0)
+  end
+  return nil
+end
+
+---@param branch table
+---@return string
+local function format_branch_delta_range(branch)
+  local before = is_non_empty_str(branch.before) and cli.short_id(branch.before, 8) or nil
+  local after = is_non_empty_str(branch.after) and cli.short_id(branch.after, 8) or nil
+  if before and after then
+    return before .. " → " .. after
+  elseif after then
+    return "→ " .. after
+  elseif before then
+    return before .. " → (deleted)"
+  end
+  return ""
+end
+
+--- Format a concise human-readable summary of an `ord op restore --dry-run --json` response.
+---@param preview table|nil
+---@return string
+function M.format_op_restore_preview(preview)
+  if type(preview) ~= "table" then
+    return "Restore operation"
+  end
+  local op_id = is_non_empty_str(preview.target_op_id) and cli.short_id(preview.target_op_id, 8) or "op"
+  local op_type = is_non_empty_str(preview.target_op_type) and preview.target_op_type or "op"
+  local sum = type(preview.working_copy_summary) == "table" and preview.working_copy_summary or {}
+  local total = tonumber(sum.total) or 0
+  local branch_count = type(preview.branches) == "table" and #preview.branches or 0
+  local file_desc
+  if total == 0 then
+    file_desc = "no working copy file changes"
+  else
+    local parts = {}
+    if (tonumber(sum.revert) or 0) > 0 then
+      table.insert(parts, tostring(sum.revert) .. " revert")
+    end
+    if (tonumber(sum.restore) or 0) > 0 then
+      table.insert(parts, tostring(sum.restore) .. " restore")
+    end
+    if (tonumber(sum.remove) or 0) > 0 then
+      table.insert(parts, tostring(sum.remove) .. " remove")
+    end
+    local detail = (#parts > 0) and table.concat(parts, ", ") or (tostring(total) .. " file(s)")
+    file_desc = string.format("%d file(s): %s", total, detail)
+  end
+  if branch_count > 0 then
+    return string.format("restore %s (%s) — %s, %d branch(es)", op_id, op_type, file_desc, branch_count)
+  end
+  return string.format("restore %s (%s) — %s", op_id, op_type, file_desc)
+end
+
+---@param preview table
+---@param on_confirm fun()
+---@param on_cancel fun()
+local function prompt_op_restore_confirmation(preview, on_confirm, on_cancel)
+  local summary = M.format_op_restore_preview(preview)
+  local choices = {
+    { id = "confirm", label = "Confirm: " .. summary },
+    { id = "cancel", label = "Cancel" },
+  }
+  local changed = type(preview.working_copy_changes) == "table" and preview.working_copy_changes or {}
+  local branches = type(preview.branches) == "table" and preview.branches or {}
+  local prompt_lines = { "Ordinality Op Restore Preview: " .. summary }
+  local max_paths = math.min(#changed, 5)
+  for i = 1, max_paths do
+    local c = changed[i]
+    table.insert(prompt_lines, string.format("  [%s] %s", c.action or "change", c.path or ""))
+  end
+  if #changed > max_paths then
+    table.insert(prompt_lines, string.format("  ... and %d more file(s)", #changed - max_paths))
+  end
+  local max_branches = math.min(#branches, 5)
+  for i = 1, max_branches do
+    local b = branches[i]
+    local range = format_branch_delta_range(b)
+    local detail = range ~= "" and (b.status .. " " .. range) or (b.status or "changed")
+    table.insert(prompt_lines, string.format("  [branch] %s (%s)", b.name or "", detail))
+  end
+  if #branches > max_branches then
+    table.insert(prompt_lines, string.format("  ... and %d more branch(es)", #branches - max_branches))
+  end
+
+  vim.ui.select(choices, {
+    prompt = table.concat(prompt_lines, "\n"),
+    format_item = function(item)
+      return item.label
+    end,
+  }, function(choice)
+    if not choice or choice.id ~= "confirm" then
+      vim.notify("Ordinality: op restore cancelled.", vim.log.levels.INFO)
+      on_cancel()
+      return
+    end
+    on_confirm()
+  end)
+end
+
+--- Preview an operation restore via `ord op restore --dry-run --json` and confirm with `vim.ui.select`.
+---@param op_id string
+---@param opts { repo_root?: string, env?: table }|nil
+---@param on_done fun(data: table|nil, err: string|nil, cancelled: boolean)|nil
+---@return table|nil preview, string|nil err
+function M.confirm_op_restore(op_id, opts, on_done)
+  local preview, err = cli.op_restore(op_id, { dry_run = true }, opts)
+  if err or not preview then
+    vim.notify(err or "Failed to preview operation restore.", vim.log.levels.ERROR)
+    if on_done then
+      on_done(nil, err or "Failed to preview operation restore.", false)
+    end
+    return nil, err or "Failed to preview operation restore."
+  end
+
+  prompt_op_restore_confirmation(preview, function()
+    local data, apply_err = cli.op_restore(op_id, { yes = true }, opts)
+    if apply_err then
+      vim.notify(apply_err, vim.log.levels.ERROR)
+      if on_done then
+        on_done(nil, apply_err, false)
+      end
+      return
+    end
+    vim.notify("Ordinality: operation restored.", vim.log.levels.INFO)
+    if on_done then
+      on_done(data, nil, false)
+    end
+  end, function()
+    if on_done then
+      on_done(nil, nil, true)
+    end
+  end)
+
+  return preview, nil
+end
+
+--- Preview and confirm an operation restore asynchronously without blocking Neovim.
+---@param op_id string
+---@param opts { repo_root?: string, env?: table }|nil
+---@param on_done fun(data: table|nil, err: string|nil, cancelled: boolean)|nil
+---@return integer generation
+function M.confirm_op_restore_async(op_id, opts, on_done)
+  local expected_gen = next_generation("confirm_op_restore")
+  cli.op_restore_async(op_id, { dry_run = true }, opts, function(preview, err)
+    if ui_generations.confirm_op_restore ~= expected_gen then
+      if on_done then
+        on_done(nil, "stale", false)
+      end
+      return
+    end
+    if err or not preview then
+      vim.notify(err or "Failed to preview operation restore.", vim.log.levels.ERROR)
+      if on_done then
+        on_done(nil, err or "Failed to preview operation restore.", false)
+      end
+      return
+    end
+    prompt_op_restore_confirmation(preview, function()
+      cli.op_restore_async(op_id, { yes = true }, opts, function(data, apply_err)
+        if apply_err then
+          vim.notify(apply_err, vim.log.levels.ERROR)
+          if on_done then
+            on_done(nil, apply_err, false)
+          end
+          return
+        end
+        vim.notify("Ordinality: operation restored.", vim.log.levels.INFO)
+        if on_done then
+          on_done(data, nil, false)
+        end
+      end)
+    end, function()
+      if on_done then
+        on_done(nil, nil, true)
+      end
+    end)
+  end)
+  return expected_gen
+end
+
+---@param data table
+---@return string[] lines, table[] marks, table line_to_item
+local function render_op_details_lines(data)
+  local op_short = cli.short_id(data.op_id, 12)
+  local op_type = is_non_empty_str(data.op_type) and data.op_type or "unknown"
+  local undone_suffix = data.undone and " [undone]" or ""
+  local hdr_prefix = "Operation "
+  local hdr_mid = " (" .. op_type .. ")" .. undone_suffix
+  local header = hdr_prefix .. op_short .. hdr_mid
+
+  local lines = { header }
+  local marks = {
+    { 0, 0, #hdr_prefix, "OrdinalityHeader" },
+    { 0, #hdr_prefix, #hdr_prefix + #op_short, "OrdinalityRevisionId" },
+    { 0, #hdr_prefix + #op_short, #header, data.undone and "OrdinalityDim" or "OrdinalityHeader" },
+  }
+
+  if is_non_empty_str(data.timestamp) then
+    local ts_line = "Time:   " .. data.timestamp
+    table.insert(lines, ts_line)
+    table.insert(marks, { #lines - 1, 0, 5, "OrdinalityDim" })
+    table.insert(marks, { #lines - 1, 8, #ts_line, "OrdinalityDate" })
+  end
+  if is_non_empty_str(data.signer) then
+    local signer_line = "Signer: " .. data.signer
+    table.insert(lines, signer_line)
+    table.insert(marks, { #lines - 1, 0, 7, "OrdinalityDim" })
+    table.insert(marks, { #lines - 1, 8, #signer_line, "OrdinalitySigner" })
+  end
+  if is_non_empty_str(data.workload) then
+    local wl_line = "Workload: " .. data.workload
+    table.insert(lines, wl_line)
+    table.insert(marks, { #lines - 1, 0, 9, "OrdinalityDim" })
+  end
+  if is_non_empty_str(data.agent_run) then
+    local run_line = "Agent Run: " .. data.agent_run
+    table.insert(lines, run_line)
+    table.insert(marks, { #lines - 1, 0, 10, "OrdinalityDim" })
+  end
+
+  local sep = string.rep("─", 72)
+  table.insert(lines, sep)
+  table.insert(marks, { #lines - 1, 0, #sep, "OrdinalitySeparator" })
+
+  local line_to_item = {}
+  local has_content = false
+
+  local wc = type(data.working_copy) == "table" and data.working_copy or nil
+  if wc then
+    local before = is_non_empty_str(wc.before) and cli.short_id(wc.before, 10) or "(none)"
+    local after = is_non_empty_str(wc.after) and cli.short_id(wc.after, 10) or "(none)"
+    local wc_line
+    if wc.changed then
+      has_content = true
+      wc_line = string.format("Working Copy: %s → %s", before, after)
+      table.insert(lines, wc_line)
+      table.insert(marks, { #lines - 1, 0, 13, "OrdinalitySection" })
+    else
+      wc_line = string.format("Working Copy: %s (unchanged)", after)
+      table.insert(lines, wc_line)
+      table.insert(marks, { #lines - 1, 0, 13, "OrdinalitySection" })
+      table.insert(marks, { #lines - 1, 14, #wc_line, "OrdinalityDim" })
+    end
+  end
+
+  local branches = type(data.branches) == "table" and data.branches or {}
+  if #branches > 0 then
+    has_content = true
+    local sec = string.format("Branches (%d):", #branches)
+    table.insert(lines, sec)
+    table.insert(marks, { #lines - 1, 0, #sec, "OrdinalitySection" })
+    for _, b in ipairs(branches) do
+      local range = format_branch_delta_range(b)
+      local status = is_non_empty_str(b.status) and b.status or "changed"
+      local b_line = range ~= "" and string.format("  %s  %s  %s", b.name or "", status, range)
+        or string.format("  %s  %s", b.name or "", status)
+      table.insert(lines, b_line)
+      local row0 = #lines - 1
+      local name_len = #(b.name or "")
+      if name_len > 0 then
+        table.insert(marks, { row0, 2, 2 + name_len, "OrdinalityRef" })
+      end
+      line_to_item[#lines] = { kind = "branch", branch = b }
+    end
+  end
+
+  local created = type(data.created_revisions) == "table" and data.created_revisions or {}
+  if #created > 0 then
+    has_content = true
+    local sec = string.format("Created Revisions (%d):", #created)
+    table.insert(lines, sec)
+    table.insert(marks, { #lines - 1, 0, #sec, "OrdinalitySection" })
+    for _, rev in ipairs(created) do
+      local chg = cli.short_id(rev.change_id, 8)
+      local rev_short = cli.short_id(rev.revision, 8)
+      local raw_desc = is_non_empty_str(rev.description) and rev.description or ""
+      local first_line = vim.split(raw_desc, "\n", { plain = true })[1]
+      local is_empty = not is_non_empty_str(first_line)
+      if is_empty then
+        first_line = "(no description)"
+      end
+      local r_line = string.format("  %s  %s  %s", chg, rev_short, first_line)
+      table.insert(lines, r_line)
+      local row0 = #lines - 1
+      local pos = 2
+      table.insert(marks, { row0, pos, pos + #chg, "OrdinalityChangeId" })
+      pos = pos + #chg + 2
+      table.insert(marks, { row0, pos, pos + #rev_short, "OrdinalityRevisionId" })
+      pos = pos + #rev_short + 2
+      if is_empty then
+        table.insert(marks, { row0, pos, pos + #first_line, "OrdinalityDim" })
+      end
+      line_to_item[#lines] = { kind = "revision", revision = rev }
+    end
+  end
+
+  local stat = type(data.stat) == "table" and data.stat or {}
+  if #stat > 0 then
+    has_content = true
+    local sec = string.format("Changed Files (%d):", #stat)
+    table.insert(lines, sec)
+    table.insert(marks, { #lines - 1, 0, #sec, "OrdinalitySection" })
+    for _, f in ipairs(stat) do
+      local tag, hl_group = change_tag_and_hl(f.status)
+      local suffix = format_file_stat_suffix(f)
+      local f_line = suffix and string.format("  %s %s  (%s)", tag, f.path or "", suffix)
+        or string.format("  %s %s", tag, f.path or "")
+      table.insert(lines, f_line)
+      local row0 = #lines - 1
+      table.insert(marks, { row0, 2, 2 + #tag, hl_group })
+      if suffix then
+        table.insert(marks, { row0, #f_line - #suffix - 2, #f_line, "OrdinalityDim" })
+      end
+      line_to_item[#lines] = { kind = "file", file = f }
+    end
+  end
+
+  if not has_content then
+    local empty_line = "  (no operation details)"
+    table.insert(lines, empty_line)
+    table.insert(marks, { #lines - 1, 0, #empty_line, "OrdinalityDim" })
+  end
+
+  table.insert(lines, "")
+  local footer = "[<CR> diff file · o open · r refresh · y yank · ? help · q close]"
+  table.insert(lines, footer)
+  table.insert(marks, { #lines - 1, 0, #footer, "OrdinalityFooter" })
+
+  return lines, marks, line_to_item
+end
+
+---@param op_id string
 ---@param repo_root string
 ---@param initial_data table|nil
----@param opts { repo_root?: string, limit?: integer, env?: table, on_undo?: fun(data: table, repo_root?: string), on_mutation?: fun(repo_root: string), async?: boolean }|nil
+---@param opts { repo_root?: string, env?: table, origin_win?: integer, parent_win?: integer, async?: boolean }|nil
+---@return integer bufnr, integer winid
+local function open_op_details_window(op_id, repo_root, initial_data, opts)
+  local cli_opts = { repo_root = repo_root, env = opts and opts.env }
+
+  local controller = create_managed_window({
+    title = "Operation Details",
+    filetype = "ordinality-op-show",
+    repo_root = repo_root,
+    origin_win = opts and opts.origin_win,
+    parent_win = opts and opts.parent_win,
+    initial_data = initial_data,
+    fetch_async = function(on_done)
+      cli.op_show_async(op_id, { stat = true }, cli_opts, on_done)
+    end,
+    render = render_op_details_lines,
+    help_items = {
+      { "<CR>", "Open side-by-side diff for selected changed file" },
+      { "o", "Open file in previous editing window" },
+      { "r", "Refresh operation details asynchronously" },
+      { "y", "Yank selected file path, revision ID, or operation ID" },
+      { "?", "Toggle this keymap legend" },
+      { "q", "Close window" },
+    },
+    get_open_path = function(row, line_map)
+      local item = line_map[row]
+      if item and item.kind == "file" and item.file and is_non_empty_str(item.file.path) then
+        return item.file.path
+      end
+      return nil
+    end,
+    get_yank_value = function(row, line_map, data)
+      local item = line_map[row]
+      if item and item.kind == "file" and item.file and is_non_empty_str(item.file.path) then
+        return item.file.path
+      end
+      if item and item.kind == "revision" and item.revision then
+        return item.revision.revision or item.revision.change_id
+      end
+      if item and item.kind == "branch" and item.branch and is_non_empty_str(item.branch.name) then
+        return item.branch.name
+      end
+      return (data and data.op_id) or op_id
+    end,
+  })
+
+  vim.keymap.set("n", "<CR>", function()
+    local row = controller.current_row()
+    local item = row and controller.state.line_map[row]
+    if not item or item.kind ~= "file" or not item.file or not is_non_empty_str(item.file.path) then
+      return
+    end
+    local data = controller.state.data or {}
+    local wc = type(data.working_copy) == "table" and data.working_copy or {}
+    local from_rev = is_non_empty_str(wc.before) and wc.before or nil
+    local to_rev = is_non_empty_str(wc.after) and wc.after or nil
+    local f = item.file
+    local diff_opts = vim.tbl_extend("force", opts or {}, {
+      status = f.status,
+      from_path = is_non_empty_str(f.old_path) and f.old_path or nil,
+      to_path = f.path,
+    })
+    if opts and opts.async then
+      M.open_file_diff_async(repo_root, f.path, from_rev, to_rev, diff_opts)
+    else
+      M.open_file_diff(repo_root, f.path, from_rev, to_rev, diff_opts)
+    end
+  end, { buffer = controller.bufnr, silent = true, desc = "Open side-by-side diff for changed file" })
+
+  return controller.bufnr, controller.winid
+end
+
+--- Open interactive Operation Details window (`ord op show --stat --json`).
+---@param op_id string
+---@param opts { repo_root?: string, env?: table, origin_win?: integer, parent_win?: integer, async?: boolean }|nil
+---@return integer|nil bufnr, integer|nil winid, string|nil err
+function M.open_op_details(op_id, opts)
+  local repo_root = (opts and opts.repo_root) or cli.find_repo_root()
+  if not repo_root then
+    return nil, nil, "Not inside an Ordinality (.ord) repository."
+  end
+  local cli_opts = { repo_root = repo_root, env = opts and opts.env }
+  local initial_data = nil
+  if not (opts and opts.async) then
+    local data, err = cli.op_show(op_id, { stat = true }, cli_opts)
+    if err or not data then
+      return nil, nil, err or "Failed to load operation details."
+    end
+    initial_data = data
+  end
+  local bufnr, winid = open_op_details_window(op_id, repo_root, initial_data, opts)
+  return bufnr, winid, nil
+end
+
+--- Open interactive Operation Details window asynchronously with generation guard.
+---@param op_id string
+---@param opts { repo_root?: string, env?: table, origin_win?: integer, parent_win?: integer }|nil
+---@param callback fun(bufnr: integer|nil, winid: integer|nil, err: string|nil)|nil
+---@return integer|nil generation
+function M.open_op_details_async(op_id, opts, callback)
+  local repo_root = (opts and opts.repo_root) or cli.find_repo_root()
+  if not repo_root then
+    if callback then
+      vim.schedule(function()
+        callback(nil, nil, "Not inside an Ordinality (.ord) repository.")
+      end)
+    end
+    return nil
+  end
+  local expected_gen = next_generation("op_show")
+  local cli_opts = { repo_root = repo_root, env = opts and opts.env }
+  local async_opts = vim.tbl_extend("force", opts or {}, { async = true })
+  cli.op_show_async(op_id, { stat = true }, cli_opts, function(data, err)
+    if ui_generations.op_show ~= expected_gen then
+      if callback then
+        callback(nil, nil, "stale")
+      end
+      return
+    end
+    if err or not data then
+      if callback then
+        callback(nil, nil, err or "Failed to load operation details.")
+      end
+      return
+    end
+    local bufnr, winid = open_op_details_window(op_id, repo_root, data, async_opts)
+    if callback then
+      callback(bufnr, winid, nil)
+    end
+  end)
+  return expected_gen
+end
+
+---@param query { from: string, to?: string }
+---@param data table
+---@return string[] lines, table[] marks, table line_to_file
+local function render_op_diff_lines(query, data)
+  local from_op = type(data.from) == "table" and data.from or {}
+  local to_op = type(data.to) == "table" and data.to or {}
+  local from_id = is_non_empty_str(from_op.op_id) and from_op.op_id or query.from
+  local to_id = is_non_empty_str(to_op.op_id) and to_op.op_id or query.to
+  local from_short = cli.short_id(from_id, 10)
+  local to_label = is_non_empty_str(query.to) and cli.short_id(to_id, 10) or "@"
+  local hdr_prefix = "Operation Diff "
+  local hdr_arrow = " → "
+  local header = hdr_prefix .. from_short .. hdr_arrow .. to_label
+
+  local lines = { header }
+  local marks = {
+    { 0, 0, #hdr_prefix, "OrdinalityHeader" },
+    { 0, #hdr_prefix, #hdr_prefix + #from_short, "OrdinalityRevisionId" },
+    { 0, #hdr_prefix + #from_short, #hdr_prefix + #from_short + #hdr_arrow, "OrdinalityHeader" },
+    { 0, #hdr_prefix + #from_short + #hdr_arrow, #header, "OrdinalityRevisionId" },
+  }
+
+  local from_meta = string.format(
+    "From: %s (%s%s)",
+    cli.short_id(from_id, 12),
+    is_non_empty_str(from_op.op_type) and from_op.op_type or "op",
+    is_non_empty_str(from_op.timestamp) and (", " .. from_op.timestamp:sub(1, 19)) or ""
+  )
+  table.insert(lines, from_meta)
+  table.insert(marks, { #lines - 1, 0, 5, "OrdinalityDim" })
+
+  local to_meta = string.format(
+    "To:   %s (%s%s)",
+    cli.short_id(to_id or "@", 12),
+    is_non_empty_str(to_op.op_type) and to_op.op_type or "op",
+    is_non_empty_str(to_op.timestamp) and (", " .. to_op.timestamp:sub(1, 19)) or ""
+  )
+  table.insert(lines, to_meta)
+  table.insert(marks, { #lines - 1, 0, 3, "OrdinalityDim" })
+
+  local sep = string.rep("─", 72)
+  table.insert(lines, sep)
+  table.insert(marks, { #lines - 1, 0, #sep, "OrdinalitySeparator" })
+
+  local wc = type(data.working_copy) == "table" and data.working_copy or nil
+  if wc then
+    local before = is_non_empty_str(wc.before) and cli.short_id(wc.before, 10) or "(none)"
+    local after = is_non_empty_str(wc.after) and cli.short_id(wc.after, 10) or "(none)"
+    local wc_line = wc.changed and string.format("Working Copy: %s → %s", before, after)
+      or string.format("Working Copy: %s (unchanged)", after)
+    table.insert(lines, wc_line)
+    table.insert(marks, { #lines - 1, 0, 13, "OrdinalitySection" })
+    if not wc.changed then
+      table.insert(marks, { #lines - 1, 14, #wc_line, "OrdinalityDim" })
+    end
+  end
+
+  local branches = type(data.branches) == "table" and data.branches or {}
+  if #branches > 0 then
+    local sec = string.format("Branches (%d):", #branches)
+    table.insert(lines, sec)
+    table.insert(marks, { #lines - 1, 0, #sec, "OrdinalitySection" })
+    for _, b in ipairs(branches) do
+      local range = format_branch_delta_range(b)
+      local status = is_non_empty_str(b.status) and b.status or "changed"
+      local b_line = range ~= "" and string.format("  %s  %s  %s", b.name or "", status, range)
+        or string.format("  %s  %s", b.name or "", status)
+      table.insert(lines, b_line)
+      local name_len = #(b.name or "")
+      if name_len > 0 then
+        table.insert(marks, { #lines - 1, 2, 2 + name_len, "OrdinalityRef" })
+      end
+    end
+  end
+
+  local line_to_file = {}
+  local stat = type(data.stat) == "table" and data.stat or {}
+  if #stat == 0 then
+    local empty_line = "  (no changed files)"
+    table.insert(lines, empty_line)
+    table.insert(marks, { #lines - 1, 0, #empty_line, "OrdinalityDim" })
+  else
+    local sec = string.format("Changed Files (%d):", #stat)
+    table.insert(lines, sec)
+    table.insert(marks, { #lines - 1, 0, #sec, "OrdinalitySection" })
+    for _, f in ipairs(stat) do
+      local tag, hl_group = change_tag_and_hl(f.status)
+      local suffix = format_file_stat_suffix(f)
+      local f_line = suffix and string.format("  %s %s  (%s)", tag, f.path or "", suffix)
+        or string.format("  %s %s", tag, f.path or "")
+      table.insert(lines, f_line)
+      local row0 = #lines - 1
+      table.insert(marks, { row0, 2, 2 + #tag, hl_group })
+      if suffix then
+        table.insert(marks, { row0, #f_line - #suffix - 2, #f_line, "OrdinalityDim" })
+      end
+      line_to_file[#lines] = f
+    end
+  end
+
+  table.insert(lines, "")
+  local footer = "[<CR> diff file · o open · r refresh · y yank · ? help · q close]"
+  table.insert(lines, footer)
+  table.insert(marks, { #lines - 1, 0, #footer, "OrdinalityFooter" })
+
+  return lines, marks, line_to_file
+end
+
+---@param query { from: string, to?: string }
+---@param repo_root string
+---@param initial_data table|nil
+---@param opts { repo_root?: string, env?: table, origin_win?: integer, parent_win?: integer, async?: boolean }|nil
+---@return integer bufnr, integer winid
+local function open_op_diff_window(query, repo_root, initial_data, opts)
+  local cli_opts = { repo_root = repo_root, env = opts and opts.env }
+  local diff_query = { from = query.from, to = query.to, stat = true }
+
+  local controller = create_managed_window({
+    title = "Operation Diff",
+    filetype = "ordinality-op-diff",
+    repo_root = repo_root,
+    origin_win = opts and opts.origin_win,
+    parent_win = opts and opts.parent_win,
+    initial_data = initial_data,
+    fetch_async = function(on_done)
+      cli.op_diff_async(diff_query, cli_opts, on_done)
+    end,
+    render = function(data)
+      return render_op_diff_lines(query, data)
+    end,
+    help_items = {
+      { "<CR>", "Open side-by-side diff for selected changed file" },
+      { "o", "Open file in previous editing window" },
+      { "r", "Refresh operation diff asynchronously" },
+      { "y", "Yank selected file path (or operation range)" },
+      { "?", "Toggle this keymap legend" },
+      { "q", "Close window" },
+    },
+    get_open_path = function(row, line_map)
+      local f = line_map[row]
+      return f and is_non_empty_str(f.path) and f.path or nil
+    end,
+    get_yank_value = function(row, line_map)
+      local f = line_map[row]
+      if f and is_non_empty_str(f.path) then
+        return f.path
+      end
+      return query.from .. ".." .. (is_non_empty_str(query.to) and query.to or "@")
+    end,
+  })
+
+  vim.keymap.set("n", "<CR>", function()
+    local row = controller.current_row()
+    local f = row and controller.state.line_map[row]
+    if not f or not is_non_empty_str(f.path) then
+      return
+    end
+    local data = controller.state.data or {}
+    local wc = type(data.working_copy) == "table" and data.working_copy or {}
+    local from_rev = is_non_empty_str(wc.before) and wc.before or nil
+    local to_rev = is_non_empty_str(wc.after) and wc.after or nil
+    local diff_opts = vim.tbl_extend("force", opts or {}, {
+      status = f.status,
+      from_path = is_non_empty_str(f.old_path) and f.old_path or nil,
+      to_path = f.path,
+    })
+    if opts and opts.async then
+      M.open_file_diff_async(repo_root, f.path, from_rev, to_rev, diff_opts)
+    else
+      M.open_file_diff(repo_root, f.path, from_rev, to_rev, diff_opts)
+    end
+  end, { buffer = controller.bufnr, silent = true, desc = "Open side-by-side diff for changed file" })
+
+  return controller.bufnr, controller.winid
+end
+
+--- Open interactive Operation Diff window (`ord op diff --from <op1> [--to <op2>] --stat --json`).
+---@param query { from: string, to?: string }
+---@param opts { repo_root?: string, env?: table, origin_win?: integer, parent_win?: integer, async?: boolean }|nil
+---@return integer|nil bufnr, integer|nil winid, string|nil err
+function M.open_op_diff(query, opts)
+  local repo_root = (opts and opts.repo_root) or cli.find_repo_root()
+  if not repo_root then
+    return nil, nil, "Not inside an Ordinality (.ord) repository."
+  end
+  local cli_opts = { repo_root = repo_root, env = opts and opts.env }
+  local initial_data = nil
+  if not (opts and opts.async) then
+    local data, err = cli.op_diff({ from = query.from, to = query.to, stat = true }, cli_opts)
+    if err or not data then
+      return nil, nil, err or "Failed to load operation diff."
+    end
+    initial_data = data
+  end
+  local bufnr, winid = open_op_diff_window(query, repo_root, initial_data, opts)
+  return bufnr, winid, nil
+end
+
+--- Open interactive Operation Diff window asynchronously with generation guard.
+---@param query { from: string, to?: string }
+---@param opts { repo_root?: string, env?: table, origin_win?: integer, parent_win?: integer }|nil
+---@param callback fun(bufnr: integer|nil, winid: integer|nil, err: string|nil)|nil
+---@return integer|nil generation
+function M.open_op_diff_async(query, opts, callback)
+  local repo_root = (opts and opts.repo_root) or cli.find_repo_root()
+  if not repo_root then
+    if callback then
+      vim.schedule(function()
+        callback(nil, nil, "Not inside an Ordinality (.ord) repository.")
+      end)
+    end
+    return nil
+  end
+  local expected_gen = next_generation("op_diff")
+  local cli_opts = { repo_root = repo_root, env = opts and opts.env }
+  local async_opts = vim.tbl_extend("force", opts or {}, { async = true })
+  cli.op_diff_async({ from = query.from, to = query.to, stat = true }, cli_opts, function(data, err)
+    if ui_generations.op_diff ~= expected_gen then
+      if callback then
+        callback(nil, nil, "stale")
+      end
+      return
+    end
+    if err or not data then
+      if callback then
+        callback(nil, nil, err or "Failed to load operation diff.")
+      end
+      return
+    end
+    local bufnr, winid = open_op_diff_window(query, repo_root, data, async_opts)
+    if callback then
+      callback(bufnr, winid, nil)
+    end
+  end)
+  return expected_gen
+end
+
+---@param repo_root string
+---@param initial_data table|nil
+---@param opts { repo_root?: string, limit?: integer, env?: table, on_undo?: fun(data: table, repo_root?: string), on_restore?: fun(data: table, repo_root?: string), on_mutation?: fun(repo_root: string), async?: boolean }|nil
 ---@return integer bufnr, integer winid
 local function render_ops_window(repo_root, initial_data, opts)
   local cli_opts = { repo_root = repo_root, env = opts and opts.env }
   local query = { limit = (opts and opts.limit) or 50 }
+  local compare_from_op = nil
 
   local controller = create_managed_window({
     title = "Ordinality Operations",
@@ -1742,9 +2474,15 @@ local function render_ops_window(repo_root, initial_data, opts)
     fetch_async = function(on_done)
       cli.op_log_async(query, cli_opts, on_done)
     end,
-    render = render_ops_lines,
+    render = function(data)
+      return render_ops_lines(data, compare_from_op)
+    end,
     help_items = {
-      { "<CR>", "Preview and undo selected operation (ord undo --op)" },
+      { "<CR>", "Open Operation Details (ord op show --stat)" },
+      { "d", "Open Operation Diff against current state @ (ord op diff)" },
+      { "D", "Mark source op, then press D on target op for range diff" },
+      { "u", "Preview and undo selected operation (ord undo --op)" },
+      { "R", "Preview and restore repository to selected operation (ord op restore)" },
       { "r", "Refresh operations log asynchronously in place" },
       { "y", "Yank selected operation ID" },
       { "?", "Toggle this keymap legend" },
@@ -1758,7 +2496,100 @@ local function render_ops_window(repo_root, initial_data, opts)
 
   local bufnr = controller.bufnr
 
+  local function child_window_opts()
+    return {
+      repo_root = repo_root,
+      env = opts and opts.env,
+      origin_win = controller.origin_win,
+      parent_win = controller.winid,
+      async = opts and opts.async,
+    }
+  end
+
   vim.keymap.set("n", "<CR>", function()
+    local row = controller.current_row()
+    local op = row and controller.state.line_map[row]
+    if not op or not is_non_empty_str(op.op_id) then
+      return
+    end
+    local detail_opts = child_window_opts()
+    if opts and opts.async then
+      M.open_op_details_async(op.op_id, detail_opts, function(_, _, detail_err)
+        if detail_err and detail_err ~= "stale" then
+          vim.notify(detail_err, vim.log.levels.ERROR)
+        end
+      end)
+    else
+      local _, _, detail_err = M.open_op_details(op.op_id, detail_opts)
+      if detail_err then
+        vim.notify(detail_err, vim.log.levels.ERROR)
+      end
+    end
+  end, { buffer = bufnr, silent = true, desc = "Open operation details" })
+
+  vim.keymap.set("n", "d", function()
+    local row = controller.current_row()
+    local op = row and controller.state.line_map[row]
+    if not op or not is_non_empty_str(op.op_id) then
+      return
+    end
+    local diff_opts = child_window_opts()
+    if opts and opts.async then
+      M.open_op_diff_async({ from = op.op_id }, diff_opts, function(_, _, diff_err)
+        if diff_err and diff_err ~= "stale" then
+          vim.notify(diff_err, vim.log.levels.ERROR)
+        end
+      end)
+    else
+      local _, _, diff_err = M.open_op_diff({ from = op.op_id }, diff_opts)
+      if diff_err then
+        vim.notify(diff_err, vim.log.levels.ERROR)
+      end
+    end
+  end, { buffer = bufnr, silent = true, desc = "Diff selected operation against @" })
+
+  vim.keymap.set("n", "D", function()
+    local row = controller.current_row()
+    local op = row and controller.state.line_map[row]
+    if not op or not is_non_empty_str(op.op_id) then
+      return
+    end
+    if not compare_from_op then
+      compare_from_op = op
+      if controller.state.data then
+        controller.render(controller.state.data)
+      end
+      vim.notify(
+        string.format("Compare source set to %s — select target op and press D to diff.", cli.short_id(op.op_id, 10)),
+        vim.log.levels.INFO
+      )
+      return
+    end
+    local from_id = compare_from_op.op_id
+    compare_from_op = nil
+    if controller.state.data then
+      controller.render(controller.state.data)
+    end
+    if from_id == op.op_id then
+      vim.notify("Target operation cannot be the same as source operation; compare mark cleared.", vim.log.levels.INFO)
+      return
+    end
+    local diff_opts = child_window_opts()
+    if opts and opts.async then
+      M.open_op_diff_async({ from = from_id, to = op.op_id }, diff_opts, function(_, _, diff_err)
+        if diff_err and diff_err ~= "stale" then
+          vim.notify(diff_err, vim.log.levels.ERROR)
+        end
+      end)
+    else
+      local _, _, diff_err = M.open_op_diff({ from = from_id, to = op.op_id }, diff_opts)
+      if diff_err then
+        vim.notify(diff_err, vim.log.levels.ERROR)
+      end
+    end
+  end, { buffer = bufnr, silent = true, desc = "Compare two operations (ord op diff)" })
+
+  vim.keymap.set("n", "u", function()
     local row = controller.current_row()
     local op = row and controller.state.line_map[row]
     if not op or not op.op_id then
@@ -1779,6 +2610,28 @@ local function render_ops_window(repo_root, initial_data, opts)
       M.confirm_undo({ op = op.op_id }, cli_opts, handle_undo)
     end
   end, { buffer = bufnr, silent = true, desc = "Preview and undo selected operation" })
+
+  vim.keymap.set("n", "R", function()
+    local row = controller.current_row()
+    local op = row and controller.state.line_map[row]
+    if not op or not is_non_empty_str(op.op_id) then
+      return
+    end
+    local function handle_restore(restore_data, restore_err, cancelled)
+      if not cancelled and not restore_err and restore_data then
+        notify_mutation(opts, repo_root)
+        if opts and type(opts.on_restore) == "function" then
+          opts.on_restore(restore_data, repo_root)
+        end
+        controller.refresh()
+      end
+    end
+    if opts and opts.async then
+      M.confirm_op_restore_async(op.op_id, cli_opts, handle_restore)
+    else
+      M.confirm_op_restore(op.op_id, cli_opts, handle_restore)
+    end
+  end, { buffer = bufnr, silent = true, desc = "Preview and restore repository to selected operation" })
 
   return controller.bufnr, controller.winid
 end
@@ -1843,10 +2696,237 @@ function M.open_ops_async(opts, callback)
   return expected_gen
 end
 
+---@param entry table|nil
+---@return string|nil
+local function first_predecessor(entry)
+  if type(entry) ~= "table" or type(entry.predecessors) ~= "table" then
+    return nil
+  end
+  for _, p in ipairs(entry.predecessors) do
+    if type(p) == "string" then
+      local trimmed = vim.trim(p)
+      if trimmed ~= "" then
+        return trimmed
+      end
+    end
+  end
+  return nil
+end
+
+---@param entry table
+---@param from_rev string
+---@param data table
+---@return string[] lines, table[] marks, table line_to_file
+local function render_evolog_diff_lines(entry, from_rev, data)
+  local actual_from = is_non_empty_str(data.from) and data.from or from_rev
+  local actual_to = is_non_empty_str(data.to) and data.to or entry.revision
+  local from_short = cli.short_id(actual_from, 10)
+  local to_short = cli.short_id(actual_to, 10)
+  local chg_short = is_non_empty_str(entry.change_id) and cli.short_id(entry.change_id, 10) or nil
+
+  local hdr_prefix = "Evolution Interdiff "
+  local hdr_arrow = " → "
+  local header = hdr_prefix .. from_short .. hdr_arrow .. to_short
+  local marks = {
+    { 0, 0, #hdr_prefix, "OrdinalityHeader" },
+    { 0, #hdr_prefix, #hdr_prefix + #from_short, "OrdinalityRevisionId" },
+    { 0, #hdr_prefix + #from_short, #hdr_prefix + #from_short + #hdr_arrow, "OrdinalityHeader" },
+    { 0, #hdr_prefix + #from_short + #hdr_arrow, #header, "OrdinalityRevisionId" },
+  }
+  if chg_short then
+    local chg_mid = " (Change "
+    local chg_start = #header + #chg_mid
+    header = header .. chg_mid .. chg_short .. ")"
+    table.insert(marks, { 0, chg_start - #chg_mid, chg_start, "OrdinalityHeader" })
+    table.insert(marks, { 0, chg_start, chg_start + #chg_short, "OrdinalityChangeId" })
+    table.insert(marks, { 0, #header - 1, #header, "OrdinalityHeader" })
+  end
+
+  local lines = { header }
+  local raw_desc = is_non_empty_str(entry.description) and entry.description or ""
+  if raw_desc == "" then
+    table.insert(lines, "(no description)")
+    table.insert(marks, { #lines - 1, 0, #lines[#lines], "OrdinalityDim" })
+  else
+    for _, desc_line in ipairs(vim.split(raw_desc:gsub("\r\n", "\n"), "\n", { plain = true })) do
+      table.insert(lines, desc_line)
+    end
+  end
+
+  local sep = string.rep("─", 72)
+  table.insert(lines, sep)
+  table.insert(marks, { #lines - 1, 0, #sep, "OrdinalitySeparator" })
+
+  local line_to_file = {}
+  local files = type(data.files) == "table" and data.files or {}
+  if #files == 0 then
+    local empty_line = "  (no file changes)"
+    table.insert(lines, empty_line)
+    table.insert(marks, { #lines - 1, 0, #empty_line, "OrdinalityDim" })
+  else
+    local sec = string.format("Changed Files (%d):", #files)
+    table.insert(lines, sec)
+    table.insert(marks, { #lines - 1, 0, #sec, "OrdinalitySection" })
+    for _, f in ipairs(files) do
+      local tag, hl_group = change_tag_and_hl(f.change)
+      local suffix = format_file_stat_suffix(f)
+      local f_line = suffix and string.format("  %s %s  (%s)", tag, f.path or "", suffix)
+        or string.format("  %s %s", tag, f.path or "")
+      table.insert(lines, f_line)
+      local row0 = #lines - 1
+      table.insert(marks, { row0, 2, 2 + #tag, hl_group })
+      if suffix then
+        table.insert(marks, { row0, #f_line - #suffix - 2, #f_line, "OrdinalityDim" })
+      end
+      line_to_file[#lines] = f
+    end
+  end
+
+  table.insert(lines, "")
+  local footer = "[<CR> diff file · o open · r refresh · y yank · ? help · q close]"
+  table.insert(lines, footer)
+  table.insert(marks, { #lines - 1, 0, #footer, "OrdinalityFooter" })
+
+  return lines, marks, line_to_file
+end
+
+---@param entry table
+---@param from_rev string
+---@param repo_root string
+---@param initial_data table|nil
+---@param opts { repo_root?: string, env?: table, origin_win?: integer, parent_win?: integer, async?: boolean }|nil
+---@return integer bufnr, integer winid
+local function open_evolog_diff_window(entry, from_rev, repo_root, initial_data, opts)
+  local cli_opts = { repo_root = repo_root, env = opts and opts.env }
+  local diff_query = { from = from_rev, to = entry.revision, stat = true }
+
+  local controller = create_managed_window({
+    title = "Evolution Interdiff",
+    filetype = "ordinality-evolog-diff",
+    repo_root = repo_root,
+    origin_win = opts and opts.origin_win,
+    parent_win = opts and opts.parent_win,
+    initial_data = initial_data,
+    fetch_async = function(on_done)
+      cli.diff_async(diff_query, cli_opts, on_done)
+    end,
+    render = function(data)
+      return render_evolog_diff_lines(entry, from_rev, data)
+    end,
+    help_items = {
+      { "<CR>", "Open side-by-side interdiff for selected file" },
+      { "o", "Open file in previous editing window" },
+      { "r", "Refresh predecessor interdiff asynchronously" },
+      { "y", "Yank selected file path (or revision ID)" },
+      { "?", "Toggle this keymap legend" },
+      { "q", "Close window" },
+    },
+    get_open_path = function(row, line_map)
+      local f = line_map[row]
+      return f and is_non_empty_str(f.path) and f.path or nil
+    end,
+    get_yank_value = function(row, line_map)
+      local f = line_map[row]
+      if f and is_non_empty_str(f.path) then
+        return f.path
+      end
+      return entry.revision or entry.change_id
+    end,
+  })
+
+  vim.keymap.set("n", "<CR>", function()
+    local row = controller.current_row()
+    local f = row and controller.state.line_map[row]
+    if not f or not is_non_empty_str(f.path) then
+      return
+    end
+    local data = controller.state.data or {}
+    local actual_from = is_non_empty_str(data.from) and data.from or from_rev
+    local actual_to = is_non_empty_str(data.to) and data.to or entry.revision
+    local diff_opts = vim.tbl_extend("force", opts or {}, {
+      status = f.change,
+      from_path = is_non_empty_str(f.old_path) and f.old_path or nil,
+      to_path = f.path,
+    })
+    if opts and opts.async then
+      M.open_file_diff_async(repo_root, f.path, actual_from, actual_to, diff_opts)
+    else
+      M.open_file_diff(repo_root, f.path, actual_from, actual_to, diff_opts)
+    end
+  end, { buffer = controller.bufnr, silent = true, desc = "Open side-by-side interdiff for file" })
+
+  return controller.bufnr, controller.winid
+end
+
+--- Open interactive Evolution Interdiff window (`ord diff --from <pred> --to <rev> --stat --json`).
+---@param entry table
+---@param from_rev string
+---@param opts { repo_root?: string, env?: table, origin_win?: integer, parent_win?: integer, async?: boolean }|nil
+---@return integer|nil bufnr, integer|nil winid, string|nil err
+function M.open_evolog_diff(entry, from_rev, opts)
+  local repo_root = (opts and opts.repo_root) or cli.find_repo_root()
+  if not repo_root then
+    return nil, nil, "Not inside an Ordinality (.ord) repository."
+  end
+  local cli_opts = { repo_root = repo_root, env = opts and opts.env }
+  local initial_data = nil
+  if not (opts and opts.async) then
+    local data, err = cli.diff({ from = from_rev, to = entry.revision, stat = true }, cli_opts)
+    if err or not data then
+      return nil, nil, err or "Failed to load predecessor interdiff."
+    end
+    initial_data = data
+  end
+  local bufnr, winid = open_evolog_diff_window(entry, from_rev, repo_root, initial_data, opts)
+  return bufnr, winid, nil
+end
+
+--- Open interactive Evolution Interdiff window asynchronously with generation guard.
+---@param entry table
+---@param from_rev string
+---@param opts { repo_root?: string, env?: table, origin_win?: integer, parent_win?: integer }|nil
+---@param callback fun(bufnr: integer|nil, winid: integer|nil, err: string|nil)|nil
+---@return integer|nil generation
+function M.open_evolog_diff_async(entry, from_rev, opts, callback)
+  local repo_root = (opts and opts.repo_root) or cli.find_repo_root()
+  if not repo_root then
+    if callback then
+      vim.schedule(function()
+        callback(nil, nil, "Not inside an Ordinality (.ord) repository.")
+      end)
+    end
+    return nil
+  end
+  local expected_gen = next_generation("evolog_diff")
+  local cli_opts = { repo_root = repo_root, env = opts and opts.env }
+  local async_opts = vim.tbl_extend("force", opts or {}, { async = true })
+  cli.diff_async({ from = from_rev, to = entry.revision, stat = true }, cli_opts, function(data, err)
+    if ui_generations.evolog_diff ~= expected_gen then
+      if callback then
+        callback(nil, nil, "stale")
+      end
+      return
+    end
+    if err or not data then
+      if callback then
+        callback(nil, nil, err or "Failed to load predecessor interdiff.")
+      end
+      return
+    end
+    local bufnr, winid = open_evolog_diff_window(entry, from_rev, repo_root, data, async_opts)
+    if callback then
+      callback(bufnr, winid, nil)
+    end
+  end)
+  return expected_gen
+end
+
 ---@param target_rev string
 ---@param data table
+---@param diff_mode string|nil
 ---@return string[] lines, table[] marks, table line_to_entry
-local function render_evolog_lines(target_rev, data)
+local function render_evolog_lines(target_rev, data, diff_mode)
+  local mode = (diff_mode == "parent") and "parent" or "predecessor"
   local entries = (type(data) == "table" and type(data.entries) == "table") and data.entries or {}
   local chg_label = (#entries > 0 and is_non_empty_str(entries[1].change_id)) and cli.short_id(entries[1].change_id, 12)
     or nil
@@ -1931,7 +3011,8 @@ local function render_evolog_lines(target_rev, data)
   end
 
   table.insert(lines, "")
-  local footer = "[<CR> details · r refresh · y yank · ? help · q close]"
+  local cr_label = (mode == "predecessor") and "interdiff" or "parent diff"
+  local footer = string.format("[<CR> %s · m mode:%s · r refresh · y yank · ? help · q close]", cr_label, mode)
   table.insert(lines, footer)
   table.insert(marks, { #lines - 1, 0, #footer, "OrdinalityFooter" })
 
@@ -1941,7 +3022,7 @@ end
 ---@param repo_root string
 ---@param revision string
 ---@param initial_data table|nil
----@param opts { repo_root?: string, limit?: integer, env?: table, origin_win?: integer, parent_win?: integer, async?: boolean }|nil
+---@param opts { repo_root?: string, limit?: integer, env?: table, origin_win?: integer, parent_win?: integer, async?: boolean, diff_mode?: string }|nil
 ---@return integer bufnr, integer winid
 local function open_evolog_window(repo_root, revision, initial_data, opts)
   local cli_opts = {
@@ -1949,6 +3030,7 @@ local function open_evolog_window(repo_root, revision, initial_data, opts)
     env = opts and opts.env,
     limit = opts and opts.limit,
   }
+  local diff_mode = (opts and opts.diff_mode == "parent") and "parent" or "predecessor"
 
   local controller = create_managed_window({
     title = "Ordinality Evolution Log",
@@ -1961,10 +3043,11 @@ local function open_evolog_window(repo_root, revision, initial_data, opts)
       cli.evolog_async(revision, cli_opts, on_done)
     end,
     render = function(data)
-      return render_evolog_lines(revision, data)
+      return render_evolog_lines(revision, data, diff_mode)
     end,
     help_items = {
-      { "<CR>", "Open Revision Details (drill down into file diffs)" },
+      { "<CR>", "Open predecessor interdiff (or parent details if mode=parent / no predecessor)" },
+      { "m", "Toggle diff mode between predecessor interdiff and parent diff" },
       { "r", "Refresh evolution log asynchronously in place" },
       { "y", "Yank selected revision ID or change ID" },
       { "?", "Toggle this keymap legend" },
@@ -1983,6 +3066,14 @@ local function open_evolog_window(repo_root, revision, initial_data, opts)
 
   local bufnr = controller.bufnr
 
+  vim.keymap.set("n", "m", function()
+    diff_mode = (diff_mode == "predecessor") and "parent" or "predecessor"
+    if controller.state.data then
+      controller.render(controller.state.data)
+    end
+    vim.notify("Ordinality Evolog: diff mode set to " .. diff_mode .. ".", vim.log.levels.INFO)
+  end, { buffer = bufnr, silent = true, desc = "Toggle evolog diff mode (predecessor/parent)" })
+
   vim.keymap.set("n", "<CR>", function()
     local row = controller.current_row()
     local entry = row and controller.state.line_map[row]
@@ -1996,6 +3087,22 @@ local function open_evolog_window(repo_root, revision, initial_data, opts)
       parent_win = controller.winid,
       async = opts and opts.async,
     }
+    local pred = first_predecessor(entry)
+    if diff_mode == "predecessor" and pred then
+      if opts and opts.async then
+        M.open_evolog_diff_async(entry, pred, detail_opts, function(_, _, diff_err)
+          if diff_err and diff_err ~= "stale" then
+            vim.notify(diff_err, vim.log.levels.ERROR)
+          end
+        end)
+      else
+        local _, _, diff_err = M.open_evolog_diff(entry, pred, detail_opts)
+        if diff_err then
+          vim.notify(diff_err, vim.log.levels.ERROR)
+        end
+      end
+      return
+    end
     if opts and opts.async then
       local expected_show_gen = next_generation("show")
       cli.show_async(entry.revision, { repo_root = repo_root, env = opts and opts.env }, function(shown, show_err)
@@ -2014,7 +3121,7 @@ local function open_evolog_window(repo_root, revision, initial_data, opts)
     if detail_err then
       vim.notify(detail_err, vim.log.levels.ERROR)
     end
-  end, { buffer = bufnr, silent = true, desc = "Inspect historical revision details" })
+  end, { buffer = bufnr, silent = true, desc = "Inspect evolution interdiff or revision details" })
 
   return controller.bufnr, controller.winid
 end
