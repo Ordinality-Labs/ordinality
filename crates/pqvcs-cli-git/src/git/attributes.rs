@@ -547,11 +547,10 @@ impl Attributes {
         cfg: &GitConfig,
         dirs: impl IntoIterator<Item = &'a [u8]>,
         tracked_attr_dirs: &HashSet<Vec<u8>>,
+        resolver: &mut WorktreeResolver,
     ) -> Result<Self, CliError> {
         let mut attrs = Self::new(cfg.ignorecase);
         let work_tree = git.work_tree();
-        // Keep symlink containment isolated; non-Unix still enforces exact-entry checks.
-        let mut resolver = WorktreeResolver::new(work_tree, false);
         if let Some(file) = &cfg.attributes_file {
             if needs_git_path_expansion(file) {
                 return Err(CliError::GitData(
@@ -565,7 +564,7 @@ impl Attributes {
         }
         let root_tracked = tracked_attr_dirs.contains(b"".as_slice());
         if let Some(contents) =
-            read_work_tree_attr_file(&mut resolver, work_tree, b".gitattributes", root_tracked)?
+            read_work_tree_attr_file(resolver, work_tree, b".gitattributes", root_tracked)?
         {
             attrs.add_file(b"", &contents);
         }
@@ -578,7 +577,7 @@ impl Attributes {
             let tracked = tracked_attr_dirs.contains(key.as_ref());
             seen.insert(key);
             let rel = [dir, b"/.gitattributes"].concat();
-            let read = read_work_tree_attr_file(&mut resolver, work_tree, &rel, tracked)?;
+            let read = read_work_tree_attr_file(resolver, work_tree, &rel, tracked)?;
             if let Some(contents) = read {
                 attrs.add_file(dir, &contents);
             }
@@ -759,7 +758,7 @@ fn read_work_tree_attr_file(
     #[cfg(debug_assertions)]
     record_disk_attribute_read();
     let display_path = || work_tree.join(String::from_utf8_lossy(rel_path).as_ref());
-    match resolver.read_regular_file(rel_path, MAX_ATTRIBUTES_FILE_BYTES) {
+    match resolver.read_regular_file_relaxed(rel_path, MAX_ATTRIBUTES_FILE_BYTES) {
         SafeRead::Bytes(bytes) => Ok(Some(bytes)),
         SafeRead::NotFound | SafeRead::Blocked | SafeRead::InvalidPath if !must_exist => Ok(None),
         SafeRead::NotFound => Err(CliError::Io {
