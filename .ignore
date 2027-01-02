@@ -131,6 +131,7 @@ site/sandbox_smoke_billing.mjs
 site/sandbox_smoke_workflow.mjs
 site/try_sandbox_smoke.mjs
 site/live_parity.mjs
+site/deploy_readiness.mjs
 site/smoke_jsonld.mjs
 site/smoke_redirects.mjs
 site/smoke_llms.mjs
