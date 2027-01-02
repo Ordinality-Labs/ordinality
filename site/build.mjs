@@ -560,6 +560,8 @@ if (existsSync(new URL('index.html', protoDir))) {
 // The live Worker serves an explicit route manifest backed by Cloudflare Workers Static Assets.
 if (process.env.ORD_SKIP_WORKER_WRITE !== '1') {
   const workbenchSourcePaths = [
+    'site/build_workbench.mjs',
+    'site/workbench-masthead.css',
     'docs/prototypes/index.html',
     'docs/prototypes/cli-envelope.js',
     ...workbenchCoreCssFiles.map(name => `docs/prototypes/${name}`),
@@ -567,8 +569,16 @@ if (process.env.ORD_SKIP_WORKER_WRITE !== '1') {
     ...workbenchCoreJsFiles.map(name => `docs/prototypes/${name}`),
     ...Object.values(workbenchLazyChunks).flat().map(name => `docs/prototypes/${name}`)
   ];
+  const routeExtraSources = {
+    '/try/': ['site/try-fixtures.generated.json'],
+    '/pricing/': ['site/build_billing.mjs'],
+    '/portal/': ['site/build_billing.mjs']
+  };
   const sitemapRoutes = [
-    ...pages.map(([path, id]) => [path, [`site/${id}.html`, 'site/layout.html']]),
+    ...pages.map(([path, id]) => [
+      path,
+      [`site/${id}.html`, 'site/layout.html', ...(routeExtraSources[path] || [])]
+    ]),
     ['/workbench/', workbenchSourcePaths]
   ];
   guardShallowGitHistory(repoRoot);

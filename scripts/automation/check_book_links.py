@@ -19,6 +19,7 @@ import tomllib
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import date
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -36,8 +37,26 @@ EXTERNAL_SCHEMES = frozenset({"http", "https", "mailto", "tel", "javascript", "d
 SKIP_HTML_FILES = frozenset({"print.html"})
 _HREF_ATTR_RE = re.compile(r'href=(["\'])([^"\']*)\1')
 
-REQUIRED_OG_PROPS = ("og:type", "og:title", "og:description", "og:url", "og:image")
-REQUIRED_TWITTER_NAMES = ("twitter:card", "twitter:title", "twitter:description", "twitter:image")
+REQUIRED_OG_PROPS = (
+    "og:type",
+    "og:locale",
+    "og:title",
+    "og:description",
+    "og:url",
+    "og:image",
+    "og:image:type",
+    "og:image:width",
+    "og:image:height",
+    "og:image:alt",
+)
+REQUIRED_TWITTER_NAMES = (
+    "twitter:card",
+    "twitter:title",
+    "twitter:description",
+    "twitter:image",
+    "twitter:image:alt",
+)
+_LASTMOD_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 PROTOTYPE_CANONICAL_PATHS: dict[str, str] = {
     "prototypes/index.html": "/workbench/",
     "prototypes/Home.html": "/workbench/",
@@ -339,6 +358,7 @@ class _HeadSeoParser(HTMLParser):
         self.og: dict[str, list[str]] = {}
         self.twitter: dict[str, list[str]] = {}
         self.json_ld_blocks: list[str] = []
+        self.has_meta_refresh = False
         self._in_json_ld = False
         self._json_ld_parts: list[str] = []
 
@@ -346,6 +366,8 @@ class _HeadSeoParser(HTMLParser):
         t = tag.lower()
         attr_map = {k.lower(): (v or "").strip() for k, v in attrs}
         if t == "meta":
+            if attr_map.get("http-equiv", "").lower() == "refresh":
+                self.has_meta_refresh = True
             name = attr_map.get("name", "").lower()
             prop = attr_map.get("property", "").lower()
             content = attr_map.get("content", "")
@@ -376,6 +398,91 @@ class _HeadSeoParser(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self._in_json_ld:
             self._json_ld_parts.append(data)
+
+
+def _validate_social_image_url(
+    *,
+    rel_posix: str,
+    tag_name: str,
+    image_url: str,
+    book_root: Path,
+    docs_base_url: str,
+    errors: list[SeoError],
+) -> None:
+    assets_prefix = f"{docs_base_url}assets/"
+    if not image_url.startswith(assets_prefix):
+        errors.append(
+            SeoError(
+                rel_posix,
+                f'{tag_name}="{image_url}" must be a same-origin asset under {assets_prefix}',
+            )
+        )
+        return
+    rel_asset = unquote(image_url[len(docs_base_url) :])
+    assets_root = (book_root / "assets").resolve()
+    target = (book_root / rel_asset).resolve()
+    try:
+        target.relative_to(assets_root)
+    except ValueError:
+        errors.append(SeoError(rel_posix, f'{tag_name}="{image_url}" escapes book/assets/'))
+        return
+    if not target.is_file():
+        errors.append(
+            SeoError(rel_posix, f'{tag_name}="{image_url}" references missing staged file {rel_asset}')
+        )
+
+
+def _validate_social_meta(
+    *,
+    rel_posix: str,
+    parser: _HeadSeoParser,
+    book_root: Path,
+    docs_base_url: str,
+    errors: list[SeoError],
+) -> None:
+    for prop in REQUIRED_OG_PROPS:
+        vals = [v for v in parser.og.get(prop, []) if v]
+        if not vals:
+            errors.append(SeoError(rel_posix, f'missing OpenGraph tag property="{prop}"'))
+
+    for name in REQUIRED_TWITTER_NAMES:
+        vals = [v for v in parser.twitter.get(name, []) if v]
+        if not vals:
+            errors.append(SeoError(rel_posix, f'missing Twitter Card tag name="{name}"'))
+
+    og_locale_vals = [v for v in parser.og.get("og:locale", []) if v]
+    if og_locale_vals and og_locale_vals[0] != "en_US":
+        errors.append(SeoError(rel_posix, f'expected og:locale="en_US", got {og_locale_vals[0]!r}'))
+
+    og_img_type_vals = [v for v in parser.og.get("og:image:type", []) if v]
+    if og_img_type_vals and og_img_type_vals[0] != "image/jpeg":
+        errors.append(
+            SeoError(rel_posix, f'expected og:image:type="image/jpeg", got {og_img_type_vals[0]!r}')
+        )
+
+    for dim_prop in ("og:image:width", "og:image:height"):
+        dim_vals = [v for v in parser.og.get(dim_prop, []) if v]
+        if dim_vals and (not dim_vals[0].isdigit() or int(dim_vals[0]) <= 0):
+            errors.append(SeoError(rel_posix, f'{dim_prop} must be a positive integer, got {dim_vals[0]!r}'))
+
+    for img_url in [v for v in parser.og.get("og:image", []) if v]:
+        _validate_social_image_url(
+            rel_posix=rel_posix,
+            tag_name="og:image",
+            image_url=img_url,
+            book_root=book_root,
+            docs_base_url=docs_base_url,
+            errors=errors,
+        )
+    for img_url in [v for v in parser.twitter.get("twitter:image", []) if v]:
+        _validate_social_image_url(
+            rel_posix=rel_posix,
+            tag_name="twitter:image",
+            image_url=img_url,
+            book_root=book_root,
+            docs_base_url=docs_base_url,
+            errors=errors,
+        )
 
 
 def check_book_seo(
@@ -421,6 +528,19 @@ def check_book_seo(
                         f'expected cross-origin rel="canonical"={expected_proto_canonical!r}, got {parser.canonicals!r}',
                     )
                 )
+            is_proto_redirect = (
+                rel_posix == "prototypes/Home.html"
+                or parser.has_meta_refresh
+                or any("noindex" in r.lower() for r in parser.robots)
+            )
+            if not is_proto_redirect:
+                _validate_social_meta(
+                    rel_posix=rel_posix,
+                    parser=parser,
+                    book_root=book_root,
+                    docs_base_url=docs_base_url,
+                    errors=errors,
+                )
             continue
 
         expected_canonical = docs_base_url if rel_posix == "index.html" else f"{docs_base_url}{rel_posix}"
@@ -444,15 +564,13 @@ def check_book_seo(
                 )
             )
 
-        for prop in REQUIRED_OG_PROPS:
-            vals = [v for v in parser.og.get(prop, []) if v]
-            if not vals:
-                errors.append(SeoError(rel_posix, f'missing OpenGraph tag property="{prop}"'))
-
-        for name in REQUIRED_TWITTER_NAMES:
-            vals = [v for v in parser.twitter.get(name, []) if v]
-            if not vals:
-                errors.append(SeoError(rel_posix, f'missing Twitter Card tag name="{name}"'))
+        _validate_social_meta(
+            rel_posix=rel_posix,
+            parser=parser,
+            book_root=book_root,
+            docs_base_url=docs_base_url,
+            errors=errors,
+        )
 
         if not parser.json_ld_blocks:
             errors.append(SeoError(rel_posix, 'missing <script type="application/ld+json"> block'))
@@ -485,11 +603,33 @@ def check_book_seo(
             errors.append(SeoError("sitemap.xml", f"invalid XML: {exc}"))
         else:
             ns = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
-            locs = [
-                (el.text or "").strip()
-                for el in root_el.findall(".//sm:url/sm:loc", ns)
-                if (el.text or "").strip()
-            ]
+            locs: list[str] = []
+            for url_el in root_el.findall(".//sm:url", ns):
+                loc_el = url_el.find("sm:loc", ns)
+                loc = (loc_el.text or "").strip() if loc_el is not None else ""
+                if loc:
+                    locs.append(loc)
+                lastmod_el = url_el.find("sm:lastmod", ns)
+                lastmod = (lastmod_el.text or "").strip() if lastmod_el is not None else ""
+                if not lastmod:
+                    errors.append(SeoError("sitemap.xml", f"missing <lastmod> for {loc or '<unknown>'}"))
+                elif not _LASTMOD_RE.fullmatch(lastmod):
+                    errors.append(
+                        SeoError(
+                            "sitemap.xml",
+                            f"invalid <lastmod> {lastmod!r} for {loc or '<unknown>'} (expected YYYY-MM-DD)",
+                        )
+                    )
+                else:
+                    try:
+                        date.fromisoformat(lastmod)
+                    except ValueError:
+                        errors.append(
+                            SeoError(
+                                "sitemap.xml",
+                                f"invalid calendar date in <lastmod> {lastmod!r} for {loc or '<unknown>'}",
+                            )
+                        )
             loc_set = set(locs)
             if len(locs) != len(loc_set):
                 errors.append(SeoError("sitemap.xml", "contains duplicate <loc> entries"))
