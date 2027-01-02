@@ -24,47 +24,25 @@ function selector(container, select) {
 for (const tablist of document.querySelectorAll('[role="tablist"]')) {
   const tabs = [...tablist.querySelectorAll('[role="tab"]')];
   if (!tabs.length) continue;
-  const panels = tabs.map(tab => {
-    const id = tab.getAttribute('aria-controls');
-    return id ? byId(id) : null;
-  });
+  const panels = tabs.map(t => (t.getAttribute('aria-controls') ? byId(t.getAttribute('aria-controls')) : null));
   const panelRefs = new Map();
-  for (const panel of panels) {
-    if (panel) panelRefs.set(panel, (panelRefs.get(panel) || 0) + 1);
-  }
+  for (const p of panels) if (p) panelRefs.set(p, (panelRefs.get(p) || 0) + 1);
   function activate(index, moveFocus = false) {
-    const activeTab = tabs[index];
-    const activePanel = panels[index];
-    tabs.forEach((tab, i) => {
-      const selected = i === index;
-      tab.setAttribute('aria-selected', String(selected));
-      tab.tabIndex = selected ? 0 : -1;
-    });
-    for (const panel of panelRefs.keys()) {
-      panel.hidden = panel !== activePanel;
-    }
-    if (activePanel && panelRefs.get(activePanel) > 1 && activeTab.id) {
-      activePanel.setAttribute('aria-labelledby', activeTab.id);
-    }
+    const activeTab = tabs[index], activePanel = panels[index];
+    tabs.forEach((t, i) => { const s = i === index; t.setAttribute('aria-selected', String(s)); t.tabIndex = s ? 0 : -1; });
+    for (const p of panelRefs.keys()) p.hidden = p !== activePanel;
+    if (activePanel && panelRefs.get(activePanel) > 1 && activeTab.id) activePanel.setAttribute('aria-labelledby', activeTab.id);
     if (moveFocus) activeTab.focus();
     tablist.dispatchEvent(new CustomEvent('tabchange', { detail: { index, tab: activeTab } }));
   }
-  tabs.forEach((tab, i) => {
-    tab.addEventListener('click', () => activate(i));
-    tab.addEventListener('keydown', event => {
-      let next = null;
-      if (event.key === 'ArrowRight') next = (i + 1) % tabs.length;
-      else if (event.key === 'ArrowLeft') next = (i - 1 + tabs.length) % tabs.length;
-      else if (event.key === 'Home') next = 0;
-      else if (event.key === 'End') next = tabs.length - 1;
-      if (next !== null) {
-        event.preventDefault();
-        activate(next, true);
-      }
+  tabs.forEach((t, i) => {
+    t.addEventListener('click', () => activate(i));
+    t.addEventListener('keydown', e => {
+      const next = e.key === 'ArrowRight' ? (i + 1) % tabs.length : e.key === 'ArrowLeft' ? (i - 1 + tabs.length) % tabs.length : e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : null;
+      if (next !== null) { e.preventDefault(); activate(next, true); }
     });
   });
-  const initial = Math.max(0, tabs.findIndex(tab => tab.getAttribute('aria-selected') === 'true'));
-  activate(initial);
+  activate(Math.max(0, tabs.findIndex(t => t.getAttribute('aria-selected') === 'true')));
   tablist.hidden = false;
 }
 
@@ -121,132 +99,74 @@ if (byId('workflow-sandbox')) {
   ];
 
   const historyButtons = [...document.querySelectorAll('#wf-history-list .history-item')];
-  const barsGroup = byId('wf-chart-bars');
-  const lineGroup = byId('wf-chart-line');
-  const salesSvg = byId('wf-sales-svg');
-  const exportBtn = byId('wf-export-btn');
-  const salesNote = byId('wf-sales-note');
-  const lensPanel = byId('wf-lens-panel');
-  const cliOutput = byId('wf-cli-output');
-  const openFullLink = byId('wf-open-full');
-  const applyUndoBtn = byId('wf-apply-undo');
-  const verifyProofBtn = byId('wf-verify-proof');
-  const resetProofBtn = byId('wf-reset-proof');
-  const proofCardVerifyBtn = byId('wf-proof-verify');
-  const proofCardResetBtn = byId('wf-proof-reset');
+  const [
+    barsGroup, lineGroup, salesSvg, exportBtn, salesNote, lensPanel, cliOutput, openFullLink,
+    applyUndoBtn, verifyProofBtn, resetProofBtn, proofCardVerifyBtn, proofCardResetBtn,
+    step4Title, step4Badge, proofCard, proofChanged, proofSig, proofIntact, proofVerdict, proofJson
+  ] = 'wf-chart-bars wf-chart-line wf-sales-svg wf-export-btn wf-sales-note wf-lens-panel wf-cli-output wf-open-full wf-apply-undo wf-verify-proof wf-reset-proof wf-proof-verify wf-proof-reset wf-step4-title wf-step4-badge wf-proof-card wf-proof-changed wf-proof-sig wf-proof-intact wf-proof-verdict wf-proof-json'.split(' ').map(byId);
   const verifyProofBtns = [verifyProofBtn, proofCardVerifyBtn].filter(Boolean);
   const resetProofBtns = [resetProofBtn, proofCardResetBtn].filter(Boolean);
-  const step4Title = byId('wf-step4-title');
-  const step4Badge = byId('wf-step4-badge');
-  const proofCard = byId('wf-proof-card');
-  const proofChanged = byId('wf-proof-changed');
-  const proofSig = byId('wf-proof-sig');
-  const proofIntact = byId('wf-proof-intact');
-  const proofVerdict = byId('wf-proof-verdict');
-  const proofJson = byId('wf-proof-json');
   const proofToggles = [...document.querySelectorAll('#wf-proof-card [data-proof-mode]')];
   const proofProfileToggles = [...document.querySelectorAll('#wf-proof-card [data-proof-profile]')];
   const tablist = document.querySelector('[data-sandbox-tabs="workflow"]');
 
-
-  let currentStep = 3;
-  let currentView = 'action-log';
-  let undoApplied = false;
-  let proofVerified = false;
-  let proofMode = 'valid';
-  let proofProfile = 'composite';
+  let currentStep = 3, currentView = 'action-log', undoApplied = false, proofVerified = false, proofMode = 'valid', proofProfile = 'composite';
 
   const proofProfiles = {
-    composite: {
-      label: 'ML-DSA-87 + ECDSA P-384'
-    },
-    strict: {
-      label: 'ML-DSA-87 (Strict)'
-    }
+    composite: { label: 'ML-DSA-87 + ECDSA P-384' },
+    strict: { label: 'ML-DSA-87 (Strict)' }
   };
   const PENDING_PROOF_JSON_TEXT =
     'Pending offline verification — click "Verify change.ocp" to inspect the ordinality.cli.v1 JSON envelope.';
 
-  function getProofEnvelope() {
-    const profileSet = workflowProofFixtures[proofProfile] || workflowProofFixtures.composite;
-    return profileSet?.[proofMode] || null;
-  }
+  const getProofEnvelope = () => (workflowProofFixtures[proofProfile] || workflowProofFixtures.composite)?.[proofMode] || null;
 
   function getProofState() {
     const profile = proofProfiles[proofProfile] || proofProfiles.composite;
-    const changedFiles =
-      proofMode === 'scope' ? 'charts/Sales.tsx, toolbar/Export.tsx' : 'charts/Sales.tsx';
+    const changedFiles = proofMode === 'scope' ? 'charts/Sales.tsx, toolbar/Export.tsx' : 'charts/Sales.tsx';
     const base = {
-      profile,
-      envelope: proofVerified ? getProofEnvelope() : null,
-      isError: false,
-      isPending: !proofVerified,
-      isEvaluated: proofVerified,
-      canReset: proofVerified,
-      changedFiles,
-      lensChangedLine: `Changed paths: ${changedFiles} (run 8f2a)`
+      profile, envelope: proofVerified ? getProofEnvelope() : null,
+      isError: false, isPending: !proofVerified, isEvaluated: proofVerified, canReset: proofVerified,
+      changedFiles, lensChangedLine: `Changed paths: ${changedFiles} (run 8f2a)`
     };
-    if (!proofVerified) {
-      return {
-        ...base,
-        intactText: 'Pending offline check',
-        verdictHtml: '<b>Pending offline verification</b> Click <code>Verify change.ocp</code> to check signatures and permission scope offline.',
-        cliClass: 'cli-pending',
-        cliText: 'Pending offline check',
-        lensSigLine: `Signature:     ${profile.label} · pending offline check`,
-        lensVerdictLine: 'Verdict:       pending — click "Verify change.ocp" to run offline check',
-        lensVerdictClass: 'lens-pending'
-      };
-    }
-    if (proofMode === 'tamper') {
-      return {
-        ...base,
-        isError: true,
-        intactText: '✗ Tampered (SHA-384 MISMATCH)',
-        verdictHtml: '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "ERR_PCC_DIGEST_MISMATCH"</code>, <code>kind: "proof_refused"</code>)</b> The recorded tree digest does not match the signed proof bundle.',
-        cliClass: 'cli-error',
-        cliText: 'Rejected (ERR_PCC_DIGEST_MISMATCH)',
-        lensSigLine: `Signature:     ${profile.label} · SHA-384 tree MISMATCH`,
-        lensVerdictLine: 'Verdict:       accepted: false · code: "ERR_PCC_DIGEST_MISMATCH"',
-        lensVerdictClass: 'diff-del'
-      };
-    }
-    if (proofMode === 'scope') {
-      return {
-        ...base,
-        isError: true,
-        intactText: '✗ Scope violation (toolbar/Export.tsx outside warrant)',
-        verdictHtml: '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "ERR_ACW_SCOPE"</code>, <code>kind: "proof_refused"</code>)</b> The recorded edit touched a file outside the granted permission.',
-        cliClass: 'cli-error',
-        cliText: 'Rejected (ERR_ACW_SCOPE)',
-        lensSigLine: `Signature:     ${profile.label} · SHA-384 tree PASS`,
-        lensVerdictLine: 'Verdict:       accepted: false · code: "ERR_ACW_SCOPE"',
-        lensVerdictClass: 'diff-del'
-      };
-    }
+    if (!proofVerified) return {
+      ...base, intactText: 'Pending offline check',
+      verdictHtml: '<b>Pending offline verification</b> Click <code>Verify change.ocp</code> to check signatures and permission scope offline.',
+      cliClass: 'cli-pending', cliText: 'Pending offline check',
+      lensSigLine: `Signature:     ${profile.label} · pending offline check`,
+      lensVerdictLine: 'Verdict:       pending — click "Verify change.ocp" to run offline check',
+      lensVerdictClass: 'lens-pending'
+    };
+    if (proofMode === 'tamper') return {
+      ...base, isError: true, intactText: '✗ Tampered (SHA-384 MISMATCH)',
+      verdictHtml: '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "ERR_PCC_DIGEST_MISMATCH"</code>, <code>kind: "proof_refused"</code>)</b> The recorded tree digest does not match the signed proof bundle.',
+      cliClass: 'cli-error', cliText: 'Rejected (ERR_PCC_DIGEST_MISMATCH)',
+      lensSigLine: `Signature:     ${profile.label} · SHA-384 tree MISMATCH`,
+      lensVerdictLine: 'Verdict:       accepted: false · code: "ERR_PCC_DIGEST_MISMATCH"',
+      lensVerdictClass: 'diff-del'
+    };
+    if (proofMode === 'scope') return {
+      ...base, isError: true, intactText: '✗ Scope violation (toolbar/Export.tsx outside warrant)',
+      verdictHtml: '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "ERR_ACW_SCOPE"</code>, <code>kind: "proof_refused"</code>)</b> The recorded edit touched a file outside the granted permission.',
+      cliClass: 'cli-error', cliText: 'Rejected (ERR_ACW_SCOPE)',
+      lensSigLine: `Signature:     ${profile.label} · SHA-384 tree PASS`,
+      lensVerdictLine: 'Verdict:       accepted: false · code: "ERR_ACW_SCOPE"',
+      lensVerdictClass: 'diff-del'
+    };
     return {
-      ...base,
-      intactText: '✓ Intact (SHA-384 PASS)',
+      ...base, intactText: '✓ Intact (SHA-384 PASS)',
       verdictHtml: '<b>&#10003; Verified (<code>accepted: true</code>, <code>code: "OK"</code>)</b> The recorded edit was within the agent&rsquo;s permission.',
-      cliClass: 'cli-ok',
-      cliText: 'Verified',
+      cliClass: 'cli-ok', cliText: 'Verified',
       lensSigLine: `Signature:     ${profile.label} · SHA-384 tree PASS`,
       lensVerdictLine: 'Verdict:       accepted: true · code: "OK" (Verified)',
       lensVerdictClass: 'lens-ok'
     };
   }
 
-  function renderProofCard(proofState) {
-    const state = proofState || getProofState();
-    proofToggles.forEach(btn => {
-      btn.setAttribute('aria-pressed', String(btn.dataset.proofMode === proofMode));
-    });
-    proofProfileToggles.forEach(btn => {
-      btn.setAttribute('aria-pressed', String(btn.dataset.proofProfile === proofProfile));
-    });
-    if (proofSig) {
-      proofSig.textContent = state.profile.label;
-    }
+  function renderProofCard(state = getProofState()) {
+    proofToggles.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.proofMode === proofMode)));
+    proofProfileToggles.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.proofProfile === proofProfile)));
+    if (proofSig) proofSig.textContent = state.profile.label;
     if (proofCard) {
       proofCard.classList.toggle('is-error', state.isError);
       proofCard.classList.toggle('is-pending', state.isPending);
@@ -254,232 +174,108 @@ if (byId('workflow-sandbox')) {
     if (proofChanged) proofChanged.textContent = state.changedFiles;
     if (proofIntact) proofIntact.textContent = state.intactText;
     if (proofVerdict) proofVerdict.innerHTML = state.verdictHtml;
-    if (proofJson) {
-      proofJson.textContent = state.envelope
-        ? JSON.stringify(state.envelope, null, 2)
-        : PENDING_PROOF_JSON_TEXT;
-    }
-    const verifyLabel = !state.isEvaluated
-      ? 'Verify change.ocp'
-      : state.isError
-        ? 'change.ocp Rejected ✗'
-        : 'change.ocp Verified ✓';
+    if (proofJson) proofJson.textContent = state.envelope ? JSON.stringify(state.envelope, null, 2) : PENDING_PROOF_JSON_TEXT;
+    const verifyLabel = !state.isEvaluated ? 'Verify change.ocp' : state.isError ? 'change.ocp Rejected ✗' : 'change.ocp Verified ✓';
     for (const btn of verifyProofBtns) {
       btn.disabled = state.isEvaluated;
       btn.classList.toggle('is-error', state.isEvaluated && state.isError);
       btn.textContent = verifyLabel;
     }
-    for (const btn of resetProofBtns) {
-      btn.hidden = !state.canReset;
-    }
+    for (const btn of resetProofBtns) btn.hidden = !state.canReset;
   }
 
+  const isBarChartActive = () => (currentStep === 3 ? undoApplied : steps[currentStep].chart === 'bar');
+  const renderChartInspector = createSalesChartInspector({ getStep: () => currentStep, isBarChartActive });
+  const divEl = (text, cls) => { const d = document.createElement('div'); if (cls) d.className = cls; d.textContent = text; return d; };
 
-  function isBarChartActive() {
-    const step = steps[currentStep];
-    return currentStep === 3 ? undoApplied : step.chart === 'bar';
-  }
-
-  const renderChartInspector = createSalesChartInspector({
-    getStep: () => currentStep,
-    isBarChartActive
-  });
   function renderWorkflow() {
-    const step = steps[currentStep];
-    const isBars = isBarChartActive();
-    const proofState = getProofState();
+    const step = steps[currentStep], isBars = isBarChartActive(), proofState = getProofState();
     barsGroup.toggleAttribute('hidden', !isBars);
     lineGroup.toggleAttribute('hidden', isBars);
-    salesSvg.setAttribute(
-      'aria-label',
-      `Monthly sales, January to June, ${isBars ? 'bar' : 'line'} chart`
-    );
+    salesSvg.setAttribute('aria-label', `Monthly sales, January to June, ${isBars ? 'bar' : 'line'} chart`);
     renderChartInspector(isBars);
     exportBtn.hidden = !step.exportCsv;
     if (!step.exportCsv) salesNote.hidden = true;
-
     historyButtons.forEach((btn, i) => {
       const selected = i === currentStep;
       btn.classList.toggle('is-selected', selected);
       btn.setAttribute('aria-pressed', String(selected));
     });
-
-    if (step4Title) {
-      step4Title.textContent = undoApplied
-        ? '4. Undo run 8f2a (applied)'
-        : '4. Undo run 8f2a (dry-run)';
-    }
-
+    if (step4Title) step4Title.textContent = undoApplied ? '4. Undo run 8f2a (applied)' : '4. Undo run 8f2a (dry-run)';
     if (step4Badge) {
       step4Badge.textContent = undoApplied ? 'Applied' : (currentStep === 3 ? 'Selected' : 'Preview');
       step4Badge.classList.toggle('is-selected', currentStep === 3);
       step4Badge.classList.toggle('is-applied', undoApplied && currentStep !== 3);
     }
-
-    const cmdText = currentStep === 3 && undoApplied
-      ? '$ ord undo --run 8f2a --yes  # applied as op_94c1a8'
-      : step.cmd;
-
+    const cmdText = currentStep === 3 && undoApplied ? '$ ord undo --run 8f2a --yes  # applied as op_94c1a8' : step.cmd;
     cliOutput.innerHTML = '';
-    const lines = [
-      ['cli-cmd', cmdText, ''],
-      ['cli-val', step.reverts, 'Reverts: '],
-      ['cli-val', step.preserves, 'Preserves: '],
-      [proofState.cliClass, proofState.cliText, 'Proof change.ocp: ']
-    ];
-    for (const [cls, value, prefix] of lines) {
+    for (const [cls, value, prefix] of [
+      ['cli-cmd', cmdText, ''], ['cli-val', step.reverts, 'Reverts: '],
+      ['cli-val', step.preserves, 'Preserves: '], [proofState.cliClass, proofState.cliText, 'Proof change.ocp: ']
+    ]) {
       const row = document.createElement('div');
       if (prefix) row.append(prefix);
       const span = document.createElement('span');
-      span.className = cls;
-      span.textContent = value;
-      row.append(span);
-      cliOutput.append(row);
+      span.className = cls; span.textContent = value;
+      row.append(span); cliOutput.append(row);
     }
-
+    const isLens = currentView === 'working-copy' || currentView === 'offline-proofs';
+    cliOutput.hidden = isLens;
+    lensPanel.hidden = !isLens;
     if (currentView === 'working-copy') {
-      cliOutput.hidden = true;
-      lensPanel.hidden = false;
       lensPanel.innerHTML = '';
-      const head = document.createElement('div');
-      head.className = 'lens-head';
-      head.textContent = 'Working Copy Diff Summary';
-      lensPanel.append(head);
+      lensPanel.append(divEl('Working Copy Diff Summary', 'lens-head'));
       const diffLines = currentStep === 3 && undoApplied
-        ? step.diff.map((line, idx) =>
-            idx === 0 ? line.replace('(dry-run undo of 8f2a)', '(applied undo of 8f2a)') : line
-          )
+        ? step.diff.map((l, i) => (i === 0 ? l.replace('(dry-run undo of 8f2a)', '(applied undo of 8f2a)') : l))
         : step.diff;
-      for (const line of diffLines) {
-        const div = document.createElement('div');
-        if (line.startsWith('+')) div.className = 'diff-add';
-        else if (line.startsWith('-')) div.className = 'diff-del';
-        div.textContent = line;
-        lensPanel.append(div);
-      }
+      for (const l of diffLines) lensPanel.append(divEl(l, l.startsWith('+') ? 'diff-add' : l.startsWith('-') ? 'diff-del' : ''));
     } else if (currentView === 'offline-proofs') {
-      cliOutput.hidden = true;
-      lensPanel.hidden = false;
       lensPanel.innerHTML = '';
-      const head = document.createElement('div');
-      head.className = 'lens-head';
-      head.textContent = 'Offline Proof Inspector · change.ocp';
-      lensPanel.append(head);
-      const rows = [
+      lensPanel.append(divEl('Offline Proof Inspector · change.ocp', 'lens-head'));
+      for (const t of [
         'Allowed scope: charts/** (ord proof warrant --run 8f2a --output allowed.acw)',
         'Proof bundle:  change.ocp (ord proof create --warrant allowed.acw --output change.ocp)',
-        proofState.lensChangedLine,
-        proofState.lensSigLine,
-        proofState.lensVerdictLine
-      ];
-      for (const text of rows) {
-        const div = document.createElement('div');
-        if (text.startsWith('Verdict:')) {
-          div.className = proofState.lensVerdictClass;
-        }
-        div.textContent = text;
-        lensPanel.append(div);
-      }
-    } else {
-      lensPanel.hidden = true;
-      cliOutput.hidden = false;
+        proofState.lensChangedLine, proofState.lensSigLine, proofState.lensVerdictLine
+      ]) lensPanel.append(divEl(t, t.startsWith('Verdict:') ? proofState.lensVerdictClass : ''));
     }
-
     renderProofCard(proofState);
   }
 
-
-  historyButtons.forEach(btn => {
-    btn.addEventListener('click', () => {
-      currentStep = Number(btn.dataset.step);
-      renderWorkflow();
-    });
+  historyButtons.forEach(b => b.addEventListener('click', () => { currentStep = Number(b.dataset.step); renderWorkflow(); }));
+  tablist?.addEventListener('tabchange', e => {
+    const tab = e.detail.tab;
+    currentView = tab.dataset.wfView || 'action-log';
+    if (openFullLink && tab.dataset.wfHref) openFullLink.href = tab.dataset.wfHref;
+    renderWorkflow();
   });
-
-  if (tablist) {
-    tablist.addEventListener('tabchange', event => {
-      const tab = event.detail.tab;
-      currentView = tab.dataset.wfView || 'action-log';
-      if (openFullLink && tab.dataset.wfHref) {
-        openFullLink.href = tab.dataset.wfHref;
-      }
-      renderWorkflow();
-    });
-  }
-
   applyUndoBtn.addEventListener('click', () => {
-    undoApplied = !undoApplied;
-    currentStep = 3;
+    undoApplied = !undoApplied; currentStep = 3;
     applyUndoBtn.textContent = undoApplied ? 'Reset Undo Preview' : 'Apply Selective Undo';
     renderWorkflow();
   });
 
-  function focusNoScroll(el) {
+  const focusNoScroll = el => {
     if (!el || el.hidden || el.disabled) return;
-    try {
-      el.focus({ preventScroll: true });
-    } catch {
-      el.focus();
-    }
-  }
-
-  function verifyProof(source) {
+    try { el.focus({ preventScroll: true }); } catch { el.focus(); }
+  };
+  const verifyProof = src => {
     if (proofVerified) return;
     proofVerified = true;
-    const proofTab = source === 'sandbox' ? byId('wf-tab-op') : null;
-    if (proofTab) {
-      proofTab.click();
-    } else {
-      renderWorkflow();
-    }
-    const focusTarget = source === 'card'
-      ? (proofCardResetBtn || resetProofBtn)
-      : (resetProofBtn || proofCardResetBtn);
-    focusNoScroll(focusTarget);
-  }
-
-  function resetProof(source) {
-    proofVerified = false;
-    renderWorkflow();
-    const focusTarget = source === 'card'
-      ? (proofCardVerifyBtn || verifyProofBtn)
-      : (verifyProofBtn || proofCardVerifyBtn);
-    focusNoScroll(focusTarget);
-  }
-
-  if (verifyProofBtn) {
-    verifyProofBtn.addEventListener('click', () => verifyProof('sandbox'));
-  }
-  if (proofCardVerifyBtn) {
-    proofCardVerifyBtn.addEventListener('click', () => verifyProof('card'));
-  }
-  if (resetProofBtn) {
-    resetProofBtn.addEventListener('click', () => resetProof('sandbox'));
-  }
-  if (proofCardResetBtn) {
-    proofCardResetBtn.addEventListener('click', () => resetProof('card'));
-  }
-
-  proofToggles.forEach(btn => {
-    btn.addEventListener('click', () => {
-      proofMode = btn.dataset.proofMode || 'valid';
-      proofVerified = false;
-      renderWorkflow();
-    });
-  });
-
-  proofProfileToggles.forEach(btn => {
-    btn.addEventListener('click', () => {
-      proofProfile = btn.dataset.proofProfile || 'composite';
-      renderWorkflow();
-    });
-  });
-
-  exportBtn.addEventListener('click', () => {
-    salesNote.textContent = 'Export CSV ready: human-authored toolbar/Export.tsx stayed intact.';
-    salesNote.hidden = false;
-  });
-
+    const proofTab = src === 'sandbox' ? byId('wf-tab-op') : null;
+    if (proofTab) proofTab.click(); else renderWorkflow();
+    focusNoScroll(src === 'card' ? (proofCardResetBtn || resetProofBtn) : (resetProofBtn || proofCardResetBtn));
+  };
+  const resetProof = src => {
+    proofVerified = false; renderWorkflow();
+    focusNoScroll(src === 'card' ? (proofCardVerifyBtn || verifyProofBtn) : (verifyProofBtn || proofCardVerifyBtn));
+  };
+  verifyProofBtn?.addEventListener('click', () => verifyProof('sandbox'));
+  proofCardVerifyBtn?.addEventListener('click', () => verifyProof('card'));
+  resetProofBtn?.addEventListener('click', () => resetProof('sandbox'));
+  proofCardResetBtn?.addEventListener('click', () => resetProof('card'));
+  proofToggles.forEach(b => b.addEventListener('click', () => { proofMode = b.dataset.proofMode || 'valid'; proofVerified = false; renderWorkflow(); }));
+  proofProfileToggles.forEach(b => b.addEventListener('click', () => { proofProfile = b.dataset.proofProfile || 'composite'; renderWorkflow(); }));
+  exportBtn.addEventListener('click', () => { salesNote.textContent = 'Export CSV ready: human-authored toolbar/Export.tsx stayed intact.'; salesNote.hidden = false; });
   renderWorkflow();
 }
 /* @workflow-only-end */
@@ -493,126 +289,68 @@ if (byId('commands')) {
       snippet.hidden = !targets.includes(system);
     }
   }
-  const availableSystems = new Set(systems.map(button => button.value));
+  const avail = new Set(systems.map(b => b.value));
   const ua = (navigator.userAgent || '').toLowerCase();
-  let initialSystem = systems[0]?.value;
-  if (ua.includes('mac') && availableSystems.has('macos')) initialSystem = 'macos';
-  else if (ua.includes('win') && availableSystems.has('windows')) initialSystem = 'windows';
-  else if (ua.includes('linux') && availableSystems.has('linux')) initialSystem = 'linux';
-  if (initialSystem) selectSystem(initialSystem);
-  for (const button of systems) {
-    button.closest('.system-picker').hidden = false;
-    button.addEventListener('click', () => selectSystem(button.value));
-  }
+  const initSys = [['mac', 'macos'], ['win', 'windows'], ['linux', 'linux']].find(([k, v]) => ua.includes(k) && avail.has(v))?.[1] ?? systems[0]?.value;
+  if (initSys) selectSystem(initSys);
+  for (const b of systems) { b.closest('.system-picker').hidden = false; b.addEventListener('click', () => selectSystem(b.value)); }
 
-  const setupTabs = document.querySelector('#build .setup-tabs');
-  const buildSystemPicker = document.querySelector('#build .system-picker');
-  function syncBuildSystemPicker(activeTab) {
-    if (!buildSystemPicker || !activeTab) return;
-    const panelId = activeTab.getAttribute('aria-controls');
-    const activePanel = panelId ? byId(panelId) : null;
-    const hasSystemSnippets = Boolean(activePanel && activePanel.querySelector('[data-system]'));
-    buildSystemPicker.hidden = activeTab.id === 'tab-source' || !hasSystemSnippets;
-  }
-  if (setupTabs && buildSystemPicker) {
-    setupTabs.addEventListener('tabchange', event => {
-      syncBuildSystemPicker(event.detail?.tab);
-    });
-    syncBuildSystemPicker(setupTabs.querySelector('[role="tab"][aria-selected="true"]'));
+  const setupTabs = document.querySelector('#build .setup-tabs'), buildPicker = document.querySelector('#build .system-picker');
+  const syncBuildPicker = tab => {
+    if (!buildPicker || !tab) return;
+    const panel = tab.getAttribute('aria-controls') ? byId(tab.getAttribute('aria-controls')) : null;
+    buildPicker.hidden = tab.id === 'tab-source' || !panel?.querySelector('[data-system]');
+  };
+  if (setupTabs && buildPicker) {
+    setupTabs.addEventListener('tabchange', e => syncBuildPicker(e.detail?.tab));
+    syncBuildPicker(setupTabs.querySelector('[role="tab"][aria-selected="true"]'));
   }
 
   const trySandbox = byId('try-sandbox');
   if (trySandbox?.dataset.trySrc && typeof createTrySimulatorEngine === 'undefined') {
     const { fixturesSrc = '', trySrc } = trySandbox.dataset;
-    const exIn = byId('example');
-    const statusEl = byId('cmd-run-status');
+    const exIn = byId('example'), statusEl = byId('cmd-run-status');
     const stepBtns = [...document.querySelectorAll('[data-run-step]')];
-    const preloadEvents = ['pointerenter', 'pointerdown', 'focusin'];
+    const preloadEv = ['pointerenter', 'pointerdown', 'focusin'];
     const isReady = () => trySandbox.dataset.tryReady === 'true';
-    let loadPromise = null;
-    let pending = null;
-
-    const loadScript = url => new Promise((resolve, reject) => {
-      const s = document.createElement('script');
-      s.src = url;
-      s.async = false;
-      s.onload = () => resolve();
-      s.onerror = () => { s.remove?.(); reject(new Error(`Failed to load ${url}`)); };
+    let inflight = null, pending = null;
+    const loadScript = url => new Promise((ok, err) => {
+      const s = Object.assign(document.createElement('script'), { src: url, async: false, onload: ok });
+      s.onerror = () => { s.remove?.(); err(new Error(`Failed to load ${url}`)); };
       (document.head || document.body).appendChild(s);
     });
-
     const replay = () => {
-      const act = pending;
-      pending = null;
-      if (!act || !isReady()) return;
-      if (exIn && act.val !== undefined) exIn.value = act.val;
-      if (act.type === 'click') act.el.click();
-      else if (act.type === 'input') act.el.dispatchEvent(typeof Event === 'function' ? new Event('input', { bubbles: true }) : new CustomEvent('input'));
-      else if (act.type === 'enter') {
-        act.el.dispatchEvent(
-          typeof KeyboardEvent === 'function'
-            ? new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
-            : Object.assign(new CustomEvent('keydown'), { key: 'Enter' })
-        );
-      }
+      const a = pending; pending = null;
+      if (!a || !isReady()) return;
+      if (exIn && a.val !== undefined) exIn.value = a.val;
+      if (a.type === 'click') a.el.click();
+      else if (a.type === 'input') a.el.dispatchEvent(typeof Event === 'function' ? new Event('input', { bubbles: true }) : new CustomEvent('input'));
+      else if (a.type === 'enter') a.el.dispatchEvent(typeof KeyboardEvent === 'function' ? new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }) : Object.assign(new CustomEvent('keydown'), { key: 'Enter' }));
     };
-
     const fail = () => {
-      loadPromise = null;
-      pending = null;
+      inflight = pending = null;
       if (statusEl) statusEl.textContent = 'Could not load the interactive CLI sandbox. Try again to retry.';
     };
-
-    const ensureLoaded = () => {
+    const ensure = () => {
       if (isReady()) { replay(); return Promise.resolve(); }
-      if (loadPromise) return loadPromise;
-      const urls = [];
-      if (fixturesSrc && !(typeof window !== 'undefined' && window.__ORD_CLI_FIXTURES__)) urls.push(fixturesSrc);
-      urls.push(trySrc);
-      loadPromise = Promise.all(urls.map(loadScript)).then(() => {
-        if (!isReady()) return fail();
-        unbind();
-        replay();
-      }, fail);
-      return loadPromise;
+      if (inflight) return inflight;
+      const urls = [...(fixturesSrc && !(typeof window !== 'undefined' && window.__ORD_CLI_FIXTURES__) ? [fixturesSrc] : []), trySrc];
+      return (inflight = Promise.all(urls.map(loadScript)).then(() => (!isReady() ? fail() : (unbind(), replay())), fail));
     };
-
-    const onPreload = () => (isReady() ? unbind() : ensureLoaded());
+    const onPreload = () => (isReady() ? unbind() : ensure());
     const onClick = e => {
       if (isReady()) return unbind();
-      const btn = e.target?.closest?.('.families button, .commands button, #run-cmd-btn, #reset-sandbox-btn, #guided-run-step-btn');
-      if (btn) pending = { type: 'click', el: btn, val: btn.id === 'run-cmd-btn' && exIn ? exIn.value : undefined };
-      ensureLoaded();
+      const b = e.target?.closest?.('.families button, .commands button, #run-cmd-btn, #reset-sandbox-btn, #guided-run-step-btn');
+      if (b) pending = { type: 'click', el: b, val: b.id === 'run-cmd-btn' && exIn ? exIn.value : undefined };
+      ensure();
     };
-    const onInput = e => {
-      if (isReady()) return unbind();
-      if (e.target === exIn) pending = { type: 'input', el: exIn, val: exIn.value };
-      ensureLoaded();
-    };
-    const onKeydown = e => {
-      if (isReady()) return unbind();
-      if (e.key === 'Enter' && e.target === exIn) {
-        e.preventDefault?.();
-        pending = { type: 'enter', el: exIn, val: exIn.value };
-      }
-      ensureLoaded();
-    };
-    const onStepClick = e => {
-      if (isReady()) return unbind();
-      const btn = e.currentTarget || e.target?.closest?.('[data-run-step]');
-      if (btn) pending = { type: 'click', el: btn };
-      ensureLoaded();
-    };
-
-    const bind = method => {
-      for (const ev of preloadEvents) trySandbox[method]?.(ev, onPreload);
-      trySandbox[method]?.('click', onClick);
-      trySandbox[method]?.('input', onInput);
-      trySandbox[method]?.('keydown', onKeydown);
-      for (const btn of stepBtns) {
-        for (const ev of preloadEvents) btn[method]?.(ev, onPreload);
-        btn[method]?.('click', onStepClick);
-      }
+    const onInput = e => { if (isReady()) return unbind(); if (e.target === exIn) pending = { type: 'input', el: exIn, val: exIn.value }; ensure(); };
+    const onKey = e => { if (isReady()) return unbind(); if (e.key === 'Enter' && e.target === exIn) { e.preventDefault?.(); pending = { type: 'enter', el: exIn, val: exIn.value }; } ensure(); };
+    const onStep = e => { if (isReady()) return unbind(); const b = e.currentTarget || e.target?.closest?.('[data-run-step]'); if (b) pending = { type: 'click', el: b }; ensure(); };
+    const bind = m => {
+      for (const ev of preloadEv) trySandbox[m]?.(ev, onPreload);
+      for (const [ev, fn] of [['click', onClick], ['input', onInput], ['keydown', onKey]]) trySandbox[m]?.(ev, fn);
+      for (const b of stepBtns) { for (const ev of preloadEv) b[m]?.(ev, onPreload); b[m]?.('click', onStep); }
     };
     const unbind = () => bind('removeEventListener');
     bind('addEventListener');
@@ -620,13 +358,9 @@ if (byId('commands')) {
 }
 
 for (const button of document.querySelectorAll('.copy')) {
-  const targetId = button.dataset.copyTarget;
   const block = button.closest('.snippet, .fixture-card, .probe-readout, .reference-example, .try-output-pane, .example, .step-row');
-  const code = targetId
-    ? byId(targetId)
-    : (block?.querySelector('code.step-code, pre > code') || block?.querySelector('code'));
-  const statusId = button.dataset.copyStatus;
-  const note = statusId ? byId(statusId) : block?.querySelector('[role="status"]');
+  const code = button.dataset.copyTarget ? byId(button.dataset.copyTarget) : (block?.querySelector('code.step-code, pre > code') || block?.querySelector('code'));
+  const note = button.dataset.copyStatus ? byId(button.dataset.copyStatus) : block?.querySelector('[role="status"]');
   if (!code) continue;
   const label = button.getAttribute('aria-label') || 'Copy';
   button.hidden = false;
@@ -635,31 +369,20 @@ for (const button of document.querySelectorAll('.copy')) {
     if (button.disabled) return;
     clearTimeout(timer);
     const isField = /^(?:input|textarea)$/i.test(code.tagName || '');
-    const copyText = isField ? code.value : code.textContent;
     try {
-      await navigator.clipboard.writeText(copyText);
+      await navigator.clipboard.writeText(isField ? code.value : code.textContent);
       button.textContent = 'Copied';
-      if (note) {
-        note.classList.remove('is-error');
-        note.textContent = 'Copied to clipboard.';
-      }
+      if (note) { note.classList.remove('is-error'); note.textContent = 'Copied to clipboard.'; }
     } catch {
       if (isField && typeof code.select === 'function') code.select();
       else window.getSelection()?.selectAllChildren(code);
       button.textContent = 'Selected';
-      if (note) {
-        note.classList.add('is-error');
-        note.textContent = 'Clipboard unavailable. Copy the selected text manually.';
-      }
+      if (note) { note.classList.add('is-error'); note.textContent = 'Clipboard unavailable. Copy the selected text manually.'; }
     }
     button.setAttribute('aria-label', label.replace('Copy', button.textContent));
     timer = setTimeout(() => {
-      button.textContent = 'Copy';
-      button.setAttribute('aria-label', label);
-      if (note) {
-        note.classList.remove('is-error');
-        note.textContent = '';
-      }
+      button.textContent = 'Copy'; button.setAttribute('aria-label', label);
+      if (note) { note.classList.remove('is-error'); note.textContent = ''; }
     }, 4000);
   });
 }
@@ -676,19 +399,13 @@ if (masthead && typeof window !== 'undefined' && typeof window.getComputedStyle 
   };
   const raf = typeof window.requestAnimationFrame === 'function' ? window.requestAnimationFrame.bind(window) : null;
   let queued = false;
-  const scheduleSync = () => {
-    if (!raf || queued) return;
-    queued = true;
-    raf(() => { queued = false; syncOffset(); });
-  };
+  const scheduleSync = () => { if (raf && !queued) { queued = true; raf(() => { queued = false; syncOffset(); }); } };
   if (typeof ResizeObserver === 'function') {
-    new ResizeObserver(entries => {
-      const e = Array.isArray(entries) ? entries[entries.length - 1] : null;
+    new ResizeObserver(es => {
+      const e = Array.isArray(es) ? es[es.length - 1] : null;
       const box = Array.isArray(e?.borderBoxSize) ? e.borderBoxSize[0] : e?.borderBoxSize;
       syncOffset(typeof box?.blockSize === 'number' ? box.blockSize : e?.contentRect?.height);
     }).observe(masthead);
-  } else {
-    scheduleSync();
-  }
+  } else scheduleSync();
   window.addEventListener?.('resize', scheduleSync);
 }
