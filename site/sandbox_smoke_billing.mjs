@@ -111,6 +111,7 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
     assert.match(previewDoc.getElementById('pilot-trial-status').textContent, /local-evaluation-pilot/i);
 
     const previewPortalReplaced = [];
+    const downloadedBlobs = [];
     const portalPreviewDoc = loadPageIntoVm(portalHtml, siteJs, {
       window: {
         getSelection: () => null,
@@ -126,6 +127,8 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
           replaceState: (_state, _title, url) => previewPortalReplaced.push(url)
         }
       },
+      URL: { createObjectURL: blob => { downloadedBlobs.push(blob); return 'blob:preview'; }, revokeObjectURL: () => {} },
+      Blob: class { constructor(parts, opts) { this.parts = parts; this.opts = opts; } },
       fetch: async (url, init) => {
         previewFetches.push({ url, init });
         throw new Error('should not fetch in preview mode');
@@ -143,6 +146,59 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
     );
     assert.equal(portalPreviewDoc.getElementById('portal-preview-gate').hidden, false, 'Portal preview gate must be visible in preview mode');
     assert.equal(portalPreviewDoc.getElementById('portal-live-workspace').hidden, true, 'Portal live workspace must be hidden in preview mode');
+
+    // Interactive preview simulator: presets, quota/expiry inputs, mailto CTA, and PREVIEW-UNSIGNED download
+    const pilotPreset = portalPreviewDoc.querySelector('[data-preview-preset="pilot-30d"]');
+    const expiringPreset = portalPreviewDoc.querySelector('[data-preview-preset="expiring-soon"]');
+    const pSeats = portalPreviewDoc.getElementById('portal-preview-seats');
+    const pRepos = portalPreviewDoc.getElementById('portal-preview-repos');
+    const pExpiry = portalPreviewDoc.getElementById('portal-preview-expiry');
+    const pMailto = portalPreviewDoc.getElementById('portal-preview-mailto');
+    assert.equal(portalPreviewDoc.getElementById('portal-preview-id').textContent, 'PREVIEW-TEAM-25');
+    assert.equal(portalPreviewDoc.getElementById('portal-preview-quotas').textContent, '25 seats / 15 repos');
+    assert.match(portalPreviewDoc.getElementById('portal-preview-status').textContent, /PREVIEW-UNSIGNED/);
+
+    pilotPreset.click();
+    assert.equal(pilotPreset.getAttribute('aria-pressed'), 'true');
+    assert.equal(portalPreviewDoc.getElementById('portal-preview-id').textContent, 'PREVIEW-PILOT-30D');
+    assert.equal(portalPreviewDoc.getElementById('portal-preview-tier').textContent, 'Pilot');
+    assert.equal(pSeats.value, '5');
+    assert.equal(pRepos.value, '3');
+    assert.match(parseMailtoParams(pMailto.href).get('subject') || '', /Pilot.*5 seats, 3 repos/);
+
+    pSeats.value = '18';
+    pRepos.value = '12';
+    pSeats.dispatchEvent(new MiniEvent('input'));
+    pRepos.dispatchEvent(new MiniEvent('change'));
+    assert.equal(portalPreviewDoc.getElementById('portal-preview-quotas').textContent, '18 seats / 12 repos');
+    assert.match(parseMailtoParams(pMailto.href).get('body') || '', /Seats: 18/);
+    assert.match(parseMailtoParams(pMailto.href).get('body') || '', /Repositories: 12/);
+
+    expiringPreset.click();
+    assert.equal(pExpiry.value, '7');
+    assert.match(portalPreviewDoc.getElementById('portal-preview-status').textContent, /Expiring soon/);
+    portalPreviewDoc.getElementById('portal-preview-download').click();
+    assert.equal(downloadedBlobs.length, 1);
+    assert.match(downloadedBlobs[0].parts.join(''), /PREVIEW-UNSIGNED/);
+
+    // Parameterized pqvcs-appliance license-install command builder (local & remote)
+    const cmdOut = portalPreviewDoc.getElementById('portal-cmd-output');
+    assert.match(cmdOut.textContent, /--license-file \.\/license\.txt/);
+    assert.match(cmdOut.textContent, /--appliance-dir \/var\/lib\/ordinality/);
+    assert.match(cmdOut.textContent, /--promote-production/);
+    portalPreviewDoc.getElementById('portal-cmd-appliance-dir').value = '/srv/ordinality';
+    portalPreviewDoc.getElementById('portal-cmd-appliance-dir').dispatchEvent(new MiniEvent('input'));
+    portalPreviewDoc.getElementById('portal-cmd-promote').checked = false;
+    portalPreviewDoc.getElementById('portal-cmd-promote').dispatchEvent(new MiniEvent('change'));
+    assert.match(cmdOut.textContent, /--appliance-dir \/srv\/ordinality/);
+    assert.ok(!cmdOut.textContent.includes('--promote-production'));
+
+    portalPreviewDoc.getElementById('portal-cmd-mode-remote').click();
+    assert.equal(portalPreviewDoc.getElementById('portal-cmd-mode-remote').getAttribute('aria-pressed'), 'true');
+    assert.match(cmdOut.textContent, /--admin-endpoint https:\/\/appliance\.internal:8448/);
+    assert.match(cmdOut.textContent, /--ca-cert \/etc\/ordinality\/ca\.der/);
+    assert.match(cmdOut.textContent, /--credentials \/etc\/ordinality\/operator-credentials\.conf/);
+
     portalPreviewDoc.getElementById('portal-auth-form').dispatchEvent(new MiniEvent('submit'));
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(previewFetches.length, 0, 'Preview mode must not send billing API requests on /portal/');

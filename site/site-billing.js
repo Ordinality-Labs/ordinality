@@ -381,6 +381,168 @@
     const refreshLock = createAsyncLock([refreshBtn], notSignedIn);
     const stripeLock = createAsyncLock([stripeBtn], notSignedIn);
 
+    const previewGate = byId('portal-preview-gate');
+    if (previewGate) {
+      const presetBtns = [...previewGate.querySelectorAll('[data-preview-preset]')];
+      const seatsInput = byId('portal-preview-seats');
+      const reposInput = byId('portal-preview-repos');
+      const expirySelect = byId('portal-preview-expiry');
+      const mailtoLink = byId('portal-preview-mailto');
+      const idEl = byId('portal-preview-id');
+      const tierEl = byId('portal-preview-tier');
+      const quotasEl = byId('portal-preview-quotas');
+      const expiresEl = byId('portal-preview-expires');
+      const statusEl = byId('portal-preview-status');
+      const downloadBtn = byId('portal-preview-download');
+
+      const modeBtns = [...previewGate.querySelectorAll('[data-install-mode]')];
+      const localFields = [...previewGate.querySelectorAll('[data-install-local-field]')];
+      const remoteFields = [...previewGate.querySelectorAll('[data-install-remote-field]')];
+      const licenseFileInput = byId('portal-cmd-license-file');
+      const applianceDirInput = byId('portal-cmd-appliance-dir');
+      const promoteCheckbox = byId('portal-cmd-promote');
+      const adminEndpointInput = byId('portal-cmd-admin-endpoint');
+      const caCertInput = byId('portal-cmd-ca-cert');
+      const credentialsInput = byId('portal-cmd-credentials');
+      const cmdOutput = byId('portal-cmd-output');
+
+      const previewState = {
+        preset: 'team-25',
+        licenseId: 'PREVIEW-TEAM-25',
+        tier: 'Team',
+        seats: 25,
+        repos: 15,
+        expiryDays: 365,
+        mode: 'local'
+      };
+
+      const shellArg = raw => (/[\s"'\\$`]/.test(raw) ? `'${raw.replace(/'/g, `'\\''`)}'` : raw);
+      const isChecked = el => Boolean(el && (typeof el.checked === 'boolean' ? el.checked : el.getAttribute('checked') !== null));
+      const computeExpiryUtc = days => {
+        const d = new Date();
+        d.setUTCDate(d.getUTCDate() + days);
+        return d.toISOString().slice(0, 10);
+      };
+
+      function renderPreviewLicense(commit = false) {
+        const seats = clampInt(seatsInput?.value, 1, 50, previewState.seats);
+        const repos = clampInt(reposInput?.value, 1, 50, previewState.repos);
+        const expiryDays = clampInt(expirySelect?.value, 1, 365, previewState.expiryDays);
+        previewState.seats = seats;
+        previewState.repos = repos;
+        previewState.expiryDays = expiryDays;
+        if (commit) {
+          if (seatsInput) seatsInput.value = String(seats);
+          if (reposInput) reposInput.value = String(repos);
+        }
+        if (expirySelect) expirySelect.value = String(expiryDays);
+        const seatLabel = `${seats} seat${seats === 1 ? '' : 's'}`;
+        const repoLabel = `${repos} repo${repos === 1 ? '' : 's'}`;
+        const expiresUtc = computeExpiryUtc(expiryDays);
+        const expiringSoon = expiryDays <= 14;
+
+        if (idEl) idEl.textContent = previewState.licenseId;
+        if (tierEl) tierEl.textContent = previewState.tier;
+        if (quotasEl) quotasEl.textContent = `${seatLabel} / ${repoLabel}`;
+        if (expiresEl) expiresEl.textContent = expiresUtc;
+        if (statusEl) {
+          statusEl.textContent = expiringSoon
+            ? `PREVIEW-UNSIGNED \u00b7 Expiring soon (${expiryDays}d)`
+            : 'PREVIEW-UNSIGNED \u00b7 Active';
+          statusEl.classList.toggle('is-expiring', expiringSoon);
+        }
+        if (mailtoLink) {
+          mailtoLink.textContent = `Email ${SUPPORT} (${seatLabel}, ${repoLabel})`;
+          const subject = `Ordinality ${previewState.tier} License Request (${seatLabel}, ${repoLabel})`;
+          const body = `Hello Ordinality team,\n\nI would like to request a signed ${previewState.tier} license.txt:\n- Tier: ${previewState.tier}\n- Seats: ${seats}\n- Repositories: ${repos}\n- Target expiry horizon: ${expiryDays} days\n- Organization: \n- Appliance Tenant ID (32-char hex): `;
+          mailtoLink.setAttribute('href', `mailto:${SUPPORT}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`);
+        }
+      }
+
+      function renderInstallCommand() {
+        if (!cmdOutput) return;
+        const licenseFile = (licenseFileInput?.value || '').trim() || './license.txt';
+        const lines = ['pqvcs-appliance license-install', `  --license-file ${shellArg(licenseFile)}`];
+        if (previewState.mode === 'remote') {
+          const endpoint = (adminEndpointInput?.value || '').trim() || 'https://appliance.internal:8448';
+          const caCert = (caCertInput?.value || '').trim() || '/etc/ordinality/ca.der';
+          const creds = (credentialsInput?.value || '').trim() || '/etc/ordinality/operator-credentials.conf';
+          lines.push(`  --admin-endpoint ${shellArg(endpoint)}`);
+          if (/\/\/127\.0\.0\.1(?:[:/]|$)/.test(endpoint)) {
+            lines.push('  --server-name appliance.ordinality.local');
+          }
+          lines.push(`  --ca-cert ${shellArg(caCert)}`);
+          lines.push(`  --credentials ${shellArg(creds)}`);
+        } else {
+          const applianceDir = (applianceDirInput?.value || '').trim() || '/var/lib/ordinality';
+          lines.push(`  --appliance-dir ${shellArg(applianceDir)}`);
+          if (isChecked(promoteCheckbox)) lines.push('  --promote-production');
+        }
+        cmdOutput.textContent = lines.join(' \\\n');
+      }
+
+      function setInstallMode(nextMode) {
+        previewState.mode = nextMode === 'remote' ? 'remote' : 'local';
+        const isRemote = previewState.mode === 'remote';
+        for (const btn of modeBtns) {
+          btn.setAttribute('aria-pressed', String(btn.dataset.installMode === previewState.mode));
+        }
+        for (const el of localFields) el.hidden = isRemote;
+        for (const el of remoteFields) el.hidden = !isRemote;
+        renderInstallCommand();
+      }
+
+      for (const btn of presetBtns) {
+        btn.addEventListener('click', () => {
+          previewState.preset = btn.dataset.previewPreset || 'team-25';
+          previewState.licenseId = btn.dataset.licenseId || 'PREVIEW-TEAM-25';
+          previewState.tier = btn.dataset.tier || 'Team';
+          previewState.seats = clampInt(btn.dataset.seats, 1, 50, 25);
+          previewState.repos = clampInt(btn.dataset.repos, 1, 50, 15);
+          previewState.expiryDays = clampInt(btn.dataset.expiry, 1, 365, 365);
+          for (const b of presetBtns) b.setAttribute('aria-pressed', String(b === btn));
+          if (seatsInput) seatsInput.value = String(previewState.seats);
+          if (reposInput) reposInput.value = String(previewState.repos);
+          if (expirySelect) expirySelect.value = String(previewState.expiryDays);
+          renderPreviewLicense(true);
+        });
+      }
+
+      for (const el of [seatsInput, reposInput]) {
+        el?.addEventListener('input', () => renderPreviewLicense(false));
+        el?.addEventListener('blur', () => renderPreviewLicense(true));
+        el?.addEventListener('change', () => renderPreviewLicense(true));
+      }
+      expirySelect?.addEventListener('change', () => renderPreviewLicense(true));
+
+      downloadBtn?.addEventListener('click', () => {
+        const expiresUtc = computeExpiryUtc(previewState.expiryDays);
+        const sample = [
+          '# ORDINALITY PREVIEW-UNSIGNED SAMPLE LICENSE ARTIFACT',
+          '# NOT ML-DSA-87 SIGNED - FOR LOCAL FORMAT INSPECTION ONLY',
+          'status=PREVIEW-UNSIGNED',
+          `license_id=${previewState.licenseId}`,
+          `tier=${previewState.tier}`,
+          `max_seats=${previewState.seats}`,
+          `max_repos=${previewState.repos}`,
+          `expires_utc=${expiresUtc}`,
+          'signature=PREVIEW-UNSIGNED-NOT-VALID-FOR-PRODUCTION'
+        ].join('\n');
+        triggerDownload(`license-${previewState.licenseId}.txt`, sample);
+      });
+
+      for (const btn of modeBtns) {
+        btn.addEventListener('click', () => setInstallMode(btn.dataset.installMode));
+      }
+      for (const el of [licenseFileInput, applianceDirInput, adminEndpointInput, caCertInput, credentialsInput]) {
+        el?.addEventListener('input', renderInstallCommand);
+      }
+      promoteCheckbox?.addEventListener('change', renderInstallCommand);
+
+      renderPreviewLicense(true);
+      setInstallMode('local');
+    }
+
     if (consumeCheckoutParam() === 'success' && live) {
       showBanner(
         'portal-checkout-banner',
