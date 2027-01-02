@@ -552,3 +552,103 @@ fn ord_agent_policy_reports_live_blast_radius_usage_and_headroom_in_active_run()
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn read_only_mode_blocks_rehearse_out_writes_and_allows_without_out() {
+    let ord = ord_binary();
+    let (base, repo, key_dir) = init_repo_and_keys("readonly-rehearse-out");
+
+    run_ord(&ord, &repo, &key_dir, &["init", "--no-git"]);
+    fs::write(repo.join("a.txt"), "base\n").unwrap();
+    run_ord(&ord, &repo, &key_dir, &["save", "-m", "base"]);
+    run_ord(&ord, &repo, &key_dir, &["switch", "-c", "feat-a"]);
+    fs::write(repo.join("a.txt"), "feat-a\n").unwrap();
+    run_ord(&ord, &repo, &key_dir, &["save", "-m", "feat a"]);
+    run_ord(&ord, &repo, &key_dir, &["switch", "main"]);
+
+    let canary_pairs = base.join("canary-pairs.json");
+    fs::write(&canary_pairs, "CANARY-UNTOUCHED\n").unwrap();
+    let canary_plan_dir = base.join("new-subdir");
+    let canary_plan = canary_plan_dir.join("canary-plan.json");
+
+    let key_dir_str = key_dir.to_string_lossy().into_owned();
+    let mut mcp = McpSession::spawn_with_args(
+        &ord,
+        &repo,
+        &["--toolset", "inspect", "--read-only"],
+        &[("PQVCS_KEY_DIR", &key_dir_str)],
+    );
+
+    // 1. Reject `out` even before `tools/list` is ever called.
+    let pairs_blocked = mcp.call_tool(
+        1,
+        "ord_rehearse_pairs",
+        json!({ "out": canary_pairs.to_string_lossy() }),
+    );
+    assert_eq!(pairs_blocked["error"]["code"], -32602);
+    let pairs_msg = pairs_blocked["error"]["message"].as_str().unwrap();
+    assert!(pairs_msg.contains("--read-only"), "msg: {pairs_msg}");
+    assert!(pairs_msg.contains("ord_rehearse_pairs"), "msg: {pairs_msg}");
+    assert_eq!(pairs_blocked["error"]["data"]["argument"], "out");
+
+    let plan_blocked = mcp.call_tool(
+        2,
+        "ord_rehearse_plan",
+        json!({ "out": canary_plan.to_string_lossy() }),
+    );
+    assert_eq!(plan_blocked["error"]["code"], -32602);
+    let plan_msg = plan_blocked["error"]["message"].as_str().unwrap();
+    assert!(plan_msg.contains("--read-only"), "msg: {plan_msg}");
+    assert!(plan_msg.contains("ord_rehearse_plan"), "msg: {plan_msg}");
+    assert_eq!(plan_blocked["error"]["data"]["argument"], "out");
+
+    // Also reject repository-relative `out` in `--read-only` mode.
+    let rel_blocked = mcp.call_tool(3, "ord_rehearse_plan", json!({ "out": "inside.json" }));
+    assert_eq!(rel_blocked["error"]["code"], -32602);
+    assert!(!repo.join("inside.json").exists());
+
+    // Target files and subdirectories must remain untouched.
+    assert_eq!(
+        fs::read_to_string(&canary_pairs).unwrap(),
+        "CANARY-UNTOUCHED\n"
+    );
+    assert!(!canary_plan_dir.exists());
+    assert!(!canary_plan.exists());
+
+    // 2. `tools/list` still exposes both tools, without `out` in their schemas.
+    let tools = list_tools(&mut mcp, 4);
+    for name in ["ord_rehearse_pairs", "ord_rehearse_plan"] {
+        let tool = tools
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap_or_else(|| panic!("{name} must remain available in --read-only mode"));
+        assert!(
+            tool["inputSchema"]["properties"].get("out").is_none(),
+            "{name} must not advertise `out` in --read-only mode"
+        );
+    }
+
+    // 3. Both tools succeed with `out` omitted and with `out: null`.
+    let (pairs_ok, pairs_is_err) = parse_tool_payload(&mcp.call_tool(
+        5,
+        "ord_rehearse_pairs",
+        json!({ "base": "main", "candidates": ["feat-a"] }),
+    ));
+    assert!(!pairs_is_err, "ord_rehearse_pairs failed: {pairs_ok}");
+    assert_eq!(pairs_ok["ok"], true);
+
+    let (plan_ok, plan_is_err) = parse_tool_payload(&mcp.call_tool(
+        6,
+        "ord_rehearse_plan",
+        json!({ "base": "main", "candidates": ["feat-a"], "out": null }),
+    ));
+    assert!(
+        !plan_is_err,
+        "ord_rehearse_plan with out:null failed: {plan_ok}"
+    );
+    assert_eq!(plan_ok["ok"], true);
+
+    let (status, stderr) = mcp.close_and_wait();
+    assert!(status.success(), "ord-mcp exited abnormally: {stderr}");
+    let _ = fs::remove_dir_all(&base);
+}

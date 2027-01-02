@@ -131,6 +131,52 @@ impl CapabilityPolicy {
         })
     }
 
+    pub(crate) fn block_argument_detail(
+        self,
+        tool_name: &str,
+        raw_args: Option<&Value>,
+    ) -> Option<PolicyBlock> {
+        if !self.read_only || !matches!(tool_name, "ord_rehearse_pairs" | "ord_rehearse_plan") {
+            return None;
+        }
+        let has_out = raw_args
+            .and_then(Value::as_object)
+            .and_then(|map| map.get("out"))
+            .is_some_and(|val| !val.is_null());
+        if !has_out {
+            return None;
+        }
+
+        let required_profiles: Vec<&'static str> = profiles_for_tool(tool_name)
+            .into_iter()
+            .map(|ts| ts.as_str())
+            .collect();
+        let active_toolsets: Vec<&'static str> = self
+            .toolsets
+            .active_toolsets()
+            .into_iter()
+            .map(|ts| ts.as_str())
+            .collect();
+        let hints = vec![
+            "omit `out` to receive the rehearsal JSON in the tool response without writing to disk"
+                .to_owned(),
+            "remove `--read-only` to allow writing rehearsal output files".to_owned(),
+        ];
+        let message = format!(
+            "argument `out` on `{tool_name}` is blocked by active server mode (`--read-only`); {}; {}",
+            hints[0], hints[1]
+        );
+        let data = json!({
+            "tool": tool_name,
+            "argument": "out",
+            "active_flags": ["--read-only"],
+            "active_toolsets": active_toolsets,
+            "required_toolsets": required_profiles,
+            "recovery_hints": hints,
+        });
+        Some(PolicyBlock { message, data })
+    }
+
     #[allow(dead_code)]
     pub(crate) fn block_reason(
         self,

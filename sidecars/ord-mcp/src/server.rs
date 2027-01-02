@@ -27,7 +27,7 @@ use crate::protocol::{
 use crate::resources;
 use crate::roots::RootsManager;
 use crate::subscriptions::{self, SubscriptionRegistry, DEFAULT_POLL_INTERVAL};
-use crate::tools::{build_tool_invocation, catalog, find_tool, ToolArgsError};
+use crate::tools::{build_tool_invocation, catalog_for_policy, find_tool, ToolArgsError};
 
 pub use crate::policy::CapabilityPolicy;
 
@@ -234,10 +234,7 @@ impl McpServer {
                 }
                 "tools/list" => {
                     if let Some(id) = msg.id {
-                        let tools: Vec<_> = catalog()
-                            .into_iter()
-                            .filter(|tool| self.policy.allows(&tool.name, &tool.annotations))
-                            .collect();
+                        let tools = catalog_for_policy(self.policy);
                         let result = json!({ "tools": tools });
                         write_response(&writer, &JsonRpcResponse::ok(id, result))?;
                     }
@@ -388,6 +385,19 @@ impl McpServer {
         let tool_def = find_tool(tool_name);
         if let Some(def) = &tool_def
             && let Some(block) = self.policy.block_detail(tool_name, &def.annotations)
+        {
+            let resp = JsonRpcResponse::err_with_data(
+                Some(id),
+                INVALID_PARAMS,
+                block.message,
+                Some(block.data),
+            );
+            write_response(writer, &resp)?;
+            return Ok(None);
+        }
+        if let Some(block) = self
+            .policy
+            .block_argument_detail(tool_name, params_obj.get("arguments"))
         {
             let resp = JsonRpcResponse::err_with_data(
                 Some(id),

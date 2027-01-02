@@ -147,7 +147,7 @@ pub(crate) fn execute_with_optional_workspace(
     handle: &Arc<ProcessHandle>,
     on_stderr_line: Option<StderrLineCallback>,
 ) -> Result<OrdSuccess, ClientError> {
-    if let Some(ws_name) = workspace_name {
+    let scoped_client = if let Some(ws_name) = workspace_name {
         let target_cmd = ord_args.first().map(String::as_str).unwrap_or("ord");
         let allow_stale =
             ord_args.len() == 2 && ord_args[0] == "workspace" && ord_args[1] == "update-stale";
@@ -158,11 +158,24 @@ pub(crate) fn execute_with_optional_workspace(
             target_cmd,
             allow_stale,
         )?;
-        let scoped_client = client.clone().with_repo_dir(resolved_dir);
-        scoped_client.call_json_cancellable_with_stderr(ord_args, handle, on_stderr_line)
+        Some(client.clone().with_repo_dir(resolved_dir))
     } else {
-        client.call_json_cancellable_with_stderr(ord_args, handle, on_stderr_line)
+        None
+    };
+    let effective_client = scoped_client.as_ref().unwrap_or(client);
+    if ord_args.len() >= 4
+        && ord_args[0] == "rehearse"
+        && matches!(ord_args[1].as_str(), "pairs" | "plan")
+        && ord_args[ord_args.len() - 2] == "--out"
+    {
+        let command = format!("rehearse {}", ord_args[1]);
+        crate::tools::validate_rehearse_out_in_repo(
+            effective_client.repo_dir(),
+            &ord_args[ord_args.len() - 1],
+            &command,
+        )?;
     }
+    effective_client.call_json_cancellable_with_stderr(ord_args, handle, on_stderr_line)
 }
 
 fn emit_progress<W: Write>(
