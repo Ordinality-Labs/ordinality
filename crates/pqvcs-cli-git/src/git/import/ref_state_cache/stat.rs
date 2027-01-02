@@ -13,6 +13,13 @@ const NANOS_PER_SEC: u64 = 1_000_000_000;
 /// ~15.6 ms system clock quantum used by `GetSystemTimeAsFileTime`).
 const WINDOWS_SUBSECOND_MARGIN_NS: u64 = 50_000_000;
 
+#[cfg(windows)]
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_DEVICE: u32 = 0x0000_0040;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+
 /// Platform-specific file or directory identity metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PlatformIdentity {
@@ -80,6 +87,10 @@ pub(super) fn entry_matches_present(
     if !expected.is_settled(written_ns) {
         return false;
     }
+    #[cfg(windows)]
+    if let Some(matched) = windows_fast_entry_matches_present(path, expect_dir, expected) {
+        return matched;
+    }
     stat_present(path, expect_dir).is_some_and(|actual| actual == *expected)
 }
 
@@ -91,7 +102,93 @@ pub(super) fn entry_matches_optional(
 ) -> bool {
     match expected {
         Some(expected_stat) => entry_matches_present(path, expect_dir, expected_stat, written_ns),
-        None => matches!(stat_optional(path, expect_dir), Some(None)),
+        None => {
+            #[cfg(windows)]
+            if let Some(absent) = windows_fast_entry_is_absent(path) {
+                return absent;
+            }
+            matches!(stat_optional(path, expect_dir), Some(None))
+        }
+    }
+}
+
+/// Validates a settled Windows entry using `std::fs::symlink_metadata`
+/// (`GetFileAttributesExW`) without opening a file handle.
+///
+/// Returns:
+/// - `Some(true)` when size, mtime, creation time, and attributes match and
+///   neither `FILE_ATTRIBUTE_REPARSE_POINT` nor `FILE_ATTRIBUTE_DEVICE` is set
+///   and `FILE_ATTRIBUTE_DIRECTORY` matches `expect_dir`;
+/// - `Some(false)` on `NotFound`/`NotADirectory` or a non-Windows cached
+///   identity;
+/// - `None` to fall back to `stat_present` (`entry_info_for_path`) on any
+///   attribute/metadata mismatch, reparse point, device, or unexpected error.
+#[cfg(windows)]
+fn windows_fast_entry_matches_present(
+    path: &Path,
+    expect_dir: bool,
+    expected: &StatFingerprint,
+) -> Option<bool> {
+    use std::os::windows::fs::MetadataExt;
+
+    let PlatformIdentity::Windows {
+        creation_time_ns,
+        file_attributes,
+        ..
+    } = expected.identity
+    else {
+        return Some(false);
+    };
+
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err)
+            if err.kind() == io::ErrorKind::NotFound
+                || err.kind() == io::ErrorKind::NotADirectory =>
+        {
+            return Some(false);
+        }
+        Err(_) => return None,
+    };
+
+    let attrs = meta.file_attributes();
+    if (attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)) != 0 {
+        return None;
+    }
+    let is_dir = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    if is_dir != expect_dir {
+        return None;
+    }
+
+    let mtime_ns =
+        pqvcs_cli_core::windows_file_info::filetime_ticks_to_unix_ns(meta.last_write_time());
+    let actual_creation_time_ns =
+        pqvcs_cli_core::windows_file_info::filetime_ticks_to_unix_ns(meta.creation_time());
+    if meta.file_size() == expected.size
+        && mtime_ns == expected.mtime_ns
+        && actual_creation_time_ns == creation_time_ns
+        && attrs == file_attributes
+    {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+/// Checks whether `path` is absent on Windows using `std::fs::symlink_metadata`
+/// without opening a file handle, falling back to `stat_optional` only on
+/// unexpected I/O errors.
+#[cfg(windows)]
+fn windows_fast_entry_is_absent(path: &Path) -> Option<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Some(false),
+        Err(err)
+            if err.kind() == io::ErrorKind::NotFound
+                || err.kind() == io::ErrorKind::NotADirectory =>
+        {
+            Some(true)
+        }
+        Err(_) => None,
     }
 }
 
@@ -159,8 +256,6 @@ pub(super) fn stat_optional(path: &Path, expect_dir: bool) -> Option<Option<Stat
 
 #[cfg(windows)]
 pub(super) fn stat_optional(path: &Path, expect_dir: bool) -> Option<Option<StatFingerprint>> {
-    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
-
     let info = match pqvcs_cli_core::windows_file_info::entry_info_for_path(path) {
         Ok(Some(info)) => info,
         Ok(None) => return None,
