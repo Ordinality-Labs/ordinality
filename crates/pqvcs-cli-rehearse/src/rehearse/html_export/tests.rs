@@ -576,3 +576,69 @@ fn html_includes_svg_export_and_sidebar_candidate_jump_controls() {
         "#export-svg must be disabled when no candidates exist"
     );
 }
+
+#[test]
+fn html_includes_hotspot_strip_and_client_side_deferral_controls() {
+    let plan = sample_plan_rehearsal();
+    let html1 = render_html(&plan);
+    let html2 = render_html(&plan);
+    assert_eq!(
+        html1, html2,
+        "HTML output with hotspot strip and deferral controls must remain deterministic"
+    );
+
+    // Hotspot strip markup and client-side hotspot indexing/sorting
+    for needle in [
+        "id=\"hotspot-strip\" class=\"hotspot-strip\" role=\"region\" aria-label=\"Conflict hotspots\" hidden",
+        "id=\"hotspot-list\" class=\"hotspot-list\"",
+        "function recomputeActiveMetrics()",
+        "function renderHotspotStrip()",
+        "function togglePathFilter(path)",
+        "data-hotspot-path=",
+        "aria-pressed=",
+    ] {
+        assert!(
+            html1.contains(needle),
+            "missing hotspot strip marker: {needle}"
+        );
+    }
+
+    // Topbar deferred pill, sidebar defer controls, preview honesty, and reduced CLI builder
+    for needle in [
+        "id=\"conflict-chip-label\"",
+        "id=\"overlap-chip-label\"",
+        "id=\"deferred-pill\" class=\"deferred-pill\" hidden",
+        "id=\"clear-deferred-btn\"",
+        "id=\"cli-preview-badge\"",
+        "Client-side preview",
+        "id=\"cli-preview-note\"",
+        "Client-side conflict preview only; run this command to verify merges.",
+        "function deferButtonHtml(candIdx, showName)",
+        "data-defer-cand=",
+        "function toggleDeferCandidate(idx)",
+        "function clearDeferred()",
+        "deferred: new Set()",
+        "params.get(\"defer\")",
+        "params.set(\"defer\"",
+        "\"ord rehearse \" + sub + \" \" + activeArgs",
+    ] {
+        assert!(
+            html1.contains(needle),
+            "missing deferral/preview marker: {needle}"
+        );
+    }
+
+    // Verify pairs stage also includes hotspot strip, deferral controls, and unchanged v1 schema
+    let pairs_html = render_html(&sample_pairs_rehearsal());
+    for doc in [&html1, &pairs_html] {
+        assert!(doc.contains("\"schema\":\"pqvcs/rehearsal/v1\""));
+        assert!(!doc.contains("rgba("));
+        assert!(!doc.contains("linear-gradient("));
+        assert!(!doc.contains("radial-gradient("));
+        assert!(!doc.contains("box-shadow"));
+        assert!(!doc.contains("transition:"));
+        assert!(!doc.contains("<script src="));
+        assert!(!doc.contains("https://"));
+        assert!(!doc.contains("http://"));
+    }
+}

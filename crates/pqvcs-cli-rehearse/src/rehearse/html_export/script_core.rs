@@ -155,9 +155,68 @@ pub(super) const JS_CORE: &str = r#"
     graphPanY: 0,
     graphScale: 1,
     theme: "auto",
+    deferred: new Set(),
     selectedCandidate: CANDIDATES.length > 0 ? 0 : null,
     selection: null
   };
+
+  let activeConflictPairs = 0;
+  let activeOverlapPairs = 0;
+  let activeHotspots = [];
+
+  function isDeferred(idx) {
+    return Boolean(state.deferred && state.deferred.has(idx));
+  }
+
+  function addHotspotPath(map, path) {
+    if (!path) return;
+    map.set(path, (map.get(path) || 0) + 1);
+  }
+
+  function recomputeActiveMetrics() {
+    conflictCountByCand.fill(0);
+    overlapCountByCand.fill(0);
+    activeConflictPairs = 0;
+    activeOverlapPairs = 0;
+    const hotspotMap = new Map();
+    for (let i = 0; i < CANDIDATES.length; i++) {
+      if (isDeferred(i)) continue;
+      const c = CANDIDATES[i];
+      if (Array.isArray(c.conflicts)) {
+        for (const cf of c.conflicts) addHotspotPath(hotspotMap, cf.path);
+      }
+    }
+    for (let i = 0; i < PAIRS.length; i++) {
+      const p = PAIRS[i];
+      if (isDeferred(p.a) || isDeferred(p.b)) continue;
+      const lo = Math.min(p.a, p.b);
+      const hi = Math.max(p.a, p.b);
+      if (p.class === "conflict" || p.class === "error") {
+        conflictCountByCand[lo]++;
+        conflictCountByCand[hi]++;
+        activeConflictPairs++;
+      } else if (p.class === "clean-overlap") {
+        overlapCountByCand[lo]++;
+        overlapCountByCand[hi]++;
+        activeOverlapPairs++;
+      }
+      if (Array.isArray(p.conflicts)) {
+        for (const cf of p.conflicts) addHotspotPath(hotspotMap, cf.path);
+      }
+    }
+    if (DATA.groups && Array.isArray(DATA.groups.simulated)) {
+      for (const g of DATA.groups.simulated) {
+        if ((g.members || []).some(isDeferred)) continue;
+        if (Array.isArray(g.conflicts)) {
+          for (const cf of g.conflicts) addHotspotPath(hotspotMap, cf.path);
+        }
+      }
+    }
+    activeHotspots = Array.from(hotspotMap.entries())
+      .map(([path, count]) => ({ path, count }))
+      .sort((a, b) => (b.count - a.count) || (a.path < b.path ? -1 : (a.path > b.path ? 1 : 0)));
+  }
+  recomputeActiveMetrics();
 
   // Pick a helpful initial selection
   function computeDefaultSelection(mode) {
@@ -261,10 +320,13 @@ pub(super) const JS_CORE: &str = r#"
     const el = document.getElementById("match-count");
     if (!el) return;
     let matched = 0;
+    let activeTotal = 0;
     for (let i = 0; i < CANDIDATES.length; i++) {
+      if (isDeferred(i)) continue;
+      activeTotal++;
       if (candidateMatchesSearch(i) && candidateMatchesClassFilter(i)) matched++;
     }
-    el.textContent = matched + "/" + CANDIDATES.length;
+    el.textContent = matched + "/" + activeTotal;
   }
 
   function announce(msg) {
@@ -405,6 +467,8 @@ pub(super) const JS_CORE: &str = r#"
   }
 
   function renderAll() {
+    recomputeActiveMetrics();
+    if (window.__ordRenderTriage) window.__ordRenderTriage();
     updateMatchCount();
     if (state.mode === "matrix" && window.__ordRenderMatrix) window.__ordRenderMatrix();
     if (state.mode === "graph" && window.__ordRenderGraph) window.__ordRenderGraph();
@@ -417,7 +481,9 @@ pub(super) const JS_CORE: &str = r#"
   window.__ORD_CTX = {
     DATA, CANDIDATES, PAIRS, GRAPH_EDGES, IS_PLAN,
     state, pairMap, conflictCountByCand, overlapCountByCand, waveByCand, splitsByCand, groupsByCand,
-    escHtml, shortId, shellArg, getPair, candidateMatchesSearch, pairMatchesFilters, cellMatchesFilters,
+    escHtml, shortId, shellArg, getPair, isDeferred,
+    getActiveMetrics: () => ({ conflictPairs: activeConflictPairs, overlapPairs: activeOverlapPairs, hotspots: activeHotspots }),
+    candidateMatchesSearch, pairMatchesFilters, cellMatchesFilters,
     candidateMatchesClassFilter, getSortedCandidateIndices, renderAll, renderDetails, setZoom, switchMode, announce, selectCandidate
   };
 
@@ -441,6 +507,13 @@ pub(super) const JS_CORE: &str = r#"
       state.overlapOnly = !state.overlapOnly;
       overlapBtn.setAttribute("aria-pressed", state.overlapOnly ? "true" : "false");
       renderAll();
+    });
+  }
+
+  const clearDeferredBtn = document.getElementById("clear-deferred-btn");
+  if (clearDeferredBtn) {
+    clearDeferredBtn.addEventListener("click", () => {
+      if (window.__ordClearDeferred) window.__ordClearDeferred();
     });
   }
 

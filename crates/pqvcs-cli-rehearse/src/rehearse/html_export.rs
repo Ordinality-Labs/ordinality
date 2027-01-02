@@ -16,6 +16,7 @@ mod script_core;
 mod script_details;
 mod script_hash;
 mod script_views;
+mod script_waves;
 mod styles;
 #[cfg(test)]
 mod tests;
@@ -25,6 +26,7 @@ use script_core::JS_CORE;
 use script_details::JS_DETAILS;
 use script_hash::JS_HASH;
 use script_views::JS_VIEWS;
+use script_waves::JS_WAVES;
 use styles::CSS;
 
 /// Escapes untrusted text for HTML attributes and HTML text nodes.
@@ -117,6 +119,7 @@ pub(crate) fn render_html(result: &Rehearsal) -> String {
             .saturating_add(JS_HASH.len())
             .saturating_add(JS_CORE.len())
             .saturating_add(JS_DETAILS.len())
+            .saturating_add(JS_WAVES.len())
             .saturating_add(JS_VIEWS.len())
             .saturating_add(json_payload.len())
             .saturating_add(4096),
@@ -147,14 +150,17 @@ pub(crate) fn render_html(result: &Rehearsal) -> String {
     }
     let _ = writeln!(
         out,
-        "    <button id=\"conflict-filter-btn\" type=\"button\" class=\"filter-chip conflict-chip\" aria-pressed=\"false\"><span class=\"dot\"></span><span>{conflict_count} {conflict_word}</span></button>"
+        "    <button id=\"conflict-filter-btn\" type=\"button\" class=\"filter-chip conflict-chip\" aria-pressed=\"false\"><span class=\"dot\"></span><span id=\"conflict-chip-label\">{conflict_count} {conflict_word}</span></button>"
     );
     if overlap_count > 0 {
         let _ = writeln!(
             out,
-            "    <button id=\"overlap-filter-btn\" type=\"button\" class=\"filter-chip overlap-chip\" aria-pressed=\"false\"><span class=\"dot\"></span><span>{overlap_count} {overlap_word}</span></button>"
+            "    <button id=\"overlap-filter-btn\" type=\"button\" class=\"filter-chip overlap-chip\" aria-pressed=\"false\"><span class=\"dot\"></span><span id=\"overlap-chip-label\">{overlap_count} {overlap_word}</span></button>"
         );
     }
+    out.push_str(
+        "    <span id=\"deferred-pill\" class=\"deferred-pill\" hidden><span id=\"deferred-count\">0 deferred</span><button id=\"clear-deferred-btn\" type=\"button\" class=\"deferred-clear-btn\" aria-label=\"Clear all deferred candidates\">Clear</button></span>\n",
+    );
     out.push_str("  </div>\n");
 
     // Center segmented mode switcher
@@ -202,6 +208,10 @@ pub(crate) fn render_html(result: &Rehearsal) -> String {
     // 1fr 340px desktop split workspace
     out.push_str("<main class=\"workspace\">\n");
     out.push_str("  <section class=\"canvas-pane\">\n");
+    out.push_str("    <div id=\"hotspot-strip\" class=\"hotspot-strip\" role=\"region\" aria-label=\"Conflict hotspots\" hidden>\n");
+    out.push_str("      <span class=\"hotspot-label\">Hotspots</span>\n");
+    out.push_str("      <div id=\"hotspot-list\" class=\"hotspot-list\"></div>\n");
+    out.push_str("    </div>\n");
 
     // Matrix panel
     let _ = writeln!(
@@ -279,7 +289,11 @@ pub(crate) fn render_html(result: &Rehearsal) -> String {
     out.push_str("    </div>\n");
     out.push_str("    <div id=\"detail-body\" class=\"sidebar-body\"></div>\n");
     out.push_str("    <div class=\"cli-footer\">\n");
-    out.push_str("      <span class=\"cli-footer-label\">Rehearsal Command</span>\n");
+    out.push_str("      <div class=\"cli-footer-hdr\">\n");
+    out.push_str("        <span id=\"cli-footer-label\" class=\"cli-footer-label\">Rehearsal Command</span>\n");
+    out.push_str("        <span id=\"cli-preview-badge\" class=\"badge preview-badge\" hidden>Client-side preview</span>\n");
+    out.push_str("      </div>\n");
+    out.push_str("      <p id=\"cli-preview-note\" class=\"cli-preview-note\" hidden>Client-side conflict preview only; run this command to verify merges.</p>\n");
     out.push_str("      <div class=\"cli-box\">\n");
     out.push_str("        <code id=\"cli-command\" class=\"cli-code\">ord rehearse package --candidate &lt;name&gt;</code>\n");
     out.push_str(
@@ -299,6 +313,8 @@ pub(crate) fn render_html(result: &Rehearsal) -> String {
     out.push_str(JS_CORE);
     out.push('\n');
     out.push_str(JS_DETAILS);
+    out.push('\n');
+    out.push_str(JS_WAVES);
     out.push('\n');
     out.push_str(JS_VIEWS);
     out.push_str("</script>\n</body>\n</html>\n");
