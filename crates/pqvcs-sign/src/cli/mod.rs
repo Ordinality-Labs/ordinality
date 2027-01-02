@@ -652,9 +652,19 @@ pub(crate) fn run_binary() -> ExitCode {
         Some(FastPath::Key {
             mode,
             key_file,
+            signer_backend,
+            key_uri,
+            ca_bundle,
             profile,
         }) => {
-            let args = KeyArgs::plain(key_file, profile);
+            let args = KeyArgs {
+                key_file,
+                signer_backend,
+                key_uri,
+                ca_bundle,
+                profile,
+                action: None,
+            };
             return finish_exit(keys::key_with_mode(&args, mode), "key", mode, false);
         }
         Some(FastPath::Inspect { mode, args }) => {
@@ -699,6 +709,8 @@ pub(crate) fn run_binary() -> ExitCode {
 mod error_dispatch_tests;
 #[cfg(test)]
 mod fast_path_flag_tests;
+#[cfg(test)]
+mod fast_path_key_tests;
 #[cfg(test)]
 mod fast_path_sign_tests;
 #[cfg(test)]
