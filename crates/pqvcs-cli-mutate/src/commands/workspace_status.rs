@@ -63,8 +63,7 @@ pub(super) fn list_with_status(
 ) -> Result<(), CliError> {
     let active_by_ws = collect_active_runs_by_workspace(repo, idx)?;
     let local_stats = TreeStatsIndex::load(repo);
-    let mut primary_tree_cache = TreeCache::new(repo.store());
-    primary_tree_cache.seed_stats_from_index(&local_stats);
+    let mut primary_tree_cache = TreeCache::new(repo.store()).with_stats_fallback(&local_stats);
     let mut rows = Vec::with_capacity(entries.len());
 
     for (scan_idx, (name, view_rev, current)) in entries.iter().enumerate() {
@@ -364,8 +363,7 @@ fn inspect_workspace(
             let live_tree = Change::decode(&overlay.get(wc_id)?)
                 .map_err(KernelError::from)?
                 .tree;
-            let mut tree_cache = TreeCache::new(&overlay);
-            tree_cache.seed_stats_from_index(local_stats);
+            let mut tree_cache = TreeCache::new(&overlay).with_stats_fallback(local_stats);
             let mut dirty_entries = BTreeMap::new();
             tree_cache.diff_entries_into(&change.tree, &live_tree, &mut |p, e| {
                 dirty_entries.insert(p, e);

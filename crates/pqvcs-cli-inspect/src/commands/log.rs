@@ -579,6 +579,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         query: &RevisionQuery<'_>,
         follow_info: Option<&HashMap<ObjectId, FollowRevInfo>>,
         line_range_info: Option<&HashMap<ObjectId, LineRangeRevInfo>>,
+        tree_cache: &mut TreeCache<'_>,
     ) -> Result<String, CliError> {
         if query.shortlog {
             return Ok(self.render_shortlog_text_output(ordered, changes, query));
@@ -586,7 +587,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
         let want_line_range_patch = line_range_info.is_some() && !query.no_patch;
         let want_details = query.stat || query.name_status || query.patch || want_line_range_patch;
-        let mut tree_cache = TreeCache::with_local_stats(self.store, self.repo);
         let style = self.presentation.style();
         let mut details_map = follow_rename_details_map(ordered, follow_info, query, style);
         if want_details && query.format == LogFormat::Text {
@@ -599,7 +599,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 let details = self.collect_revision_details(
                     &change,
                     changes,
-                    &mut tree_cache,
+                    tree_cache,
                     follow_info.and_then(|map| map.get(id)),
                     line_range_info.and_then(|map| map.get(id)),
                     &patch_filters,
@@ -610,7 +610,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             }
         }
 
-        let conflict_by_rev = collect_conflicts(&mut tree_cache, ordered, changes);
+        let conflict_by_rev = collect_conflicts(tree_cache, ordered, changes);
         let change_id_strings: HashMap<&ObjectId, String> = ordered
             .iter()
             .filter_map(|id| changes.get(id).map(|c| (id, c.id.render())))
@@ -640,7 +640,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
         if query.format != LogFormat::Text {
             let files_by_rev =
-                collect_html_export_files(query, self.repo, ordered, changes, &mut tree_cache)?;
+                collect_html_export_files(query, self.repo, ordered, changes, tree_cache)?;
             let input = ExportInput {
                 format: query.format,
                 mode: super::log_export::ExportMode::Log,

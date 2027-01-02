@@ -409,7 +409,7 @@ impl<S: ObjectStore> Listing<'_, S> {
         let grep_needle = query.grep.map(str::to_lowercase);
         let author_needle = query.author.map(str::to_lowercase);
         let mut path_cache: HashMap<ObjectId, Vec<TreeEntry>> = HashMap::new();
-        let mut tree_cache = TreeCache::new(self.store);
+        let mut tree_cache = TreeCache::with_local_stats(self.store, self.repo);
         let mut follow_state = query
             .follow
             .then(|| query.paths.first())
@@ -498,6 +498,7 @@ impl<S: ObjectStore> Listing<'_, S> {
             query,
             follow_info.as_ref(),
             line_range_info.as_ref(),
+            &mut tree_cache,
             json_ctx,
             emit,
         )
@@ -607,6 +608,7 @@ impl<S: ObjectStore> Listing<'_, S> {
         }
 
         let working_copy = view.and_then(|v| self.repo.workspace_working_copy(v).ok().cloned());
+        let mut tree_cache = TreeCache::with_local_stats(self.store, self.repo);
         let follow_info = if query.follow && query.paths.len() == 1 {
             let pre_parents = resolve_effective_parents(self.store, &selected, None, changes)?;
             let pre_ordered = topo_sort_revisions(
@@ -616,7 +618,6 @@ impl<S: ObjectStore> Listing<'_, S> {
                 self.idx,
                 working_copy.as_ref(),
             );
-            let mut tree_cache = TreeCache::new(self.store);
             let Some(initial_path) = query.paths.first() else {
                 return emit_empty_revisions(query, json_ctx, emit);
             };
@@ -646,7 +647,6 @@ impl<S: ObjectStore> Listing<'_, S> {
                 self.idx,
                 working_copy.as_ref(),
             );
-            let mut tree_cache = TreeCache::new(self.store);
             let mut lr_state = LineRangeState::new(
                 query.line_ranges,
                 query.find_renames.unwrap_or(DEFAULT_RENAME_THRESHOLD),
@@ -724,34 +724,16 @@ impl<S: ObjectStore> Listing<'_, S> {
             && !selected.is_empty()
         {
             let f = self.repo.config().name_folding();
-            if let Some(ref follow_map) = follow_info {
-                let mut tree_cache = TreeCache::new(self.store);
+            if follow_info.is_some() || line_range_info.is_some() {
                 let mut kept = HashSet::with_capacity(selected.len());
                 for id in &selected {
                     let active_slice;
-                    let filter_paths = if let Some(info) = follow_map.get(id) {
+                    let filter_paths = if let Some(info) =
+                        follow_info.as_ref().and_then(|m| m.get(id))
+                    {
                         active_slice = [info.segments.clone()];
                         &active_slice[..]
-                    } else {
-                        query.paths
-                    };
-                    if df.matches_revision_id(
-                        self.store,
-                        id,
-                        changes,
-                        &mut tree_cache,
-                        filter_paths,
-                        f,
-                    )? {
-                        kept.insert(id.clone());
-                    }
-                }
-                selected = kept;
-            } else if let Some(ref lr_map) = line_range_info {
-                let mut tree_cache = TreeCache::new(self.store);
-                let mut kept = HashSet::with_capacity(selected.len());
-                for id in &selected {
-                    let filter_paths = if let Some(info) = lr_map.get(id) {
+                    } else if let Some(info) = line_range_info.as_ref().and_then(|m| m.get(id)) {
                         info.active_segments.as_slice()
                     } else {
                         query.paths
@@ -769,7 +751,14 @@ impl<S: ObjectStore> Listing<'_, S> {
                 }
                 selected = kept;
             } else {
-                selected = df.filter_revisions(self.store, &selected, changes, query.paths, f)?;
+                selected = df.filter_revisions_with_cache(
+                    self.store,
+                    &selected,
+                    changes,
+                    &mut tree_cache,
+                    query.paths,
+                    f,
+                )?;
             }
         }
 
@@ -798,6 +787,7 @@ impl<S: ObjectStore> Listing<'_, S> {
             query,
             follow_info.as_ref(),
             line_range_info.as_ref(),
+            &mut tree_cache,
             json_ctx,
             emit,
         )
