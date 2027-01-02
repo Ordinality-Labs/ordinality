@@ -10,8 +10,9 @@ use pqvcs_kernel::object::FileManifest;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+#[cfg(target_os = "linux")]
 use super::sync::WRITE_BATCH_SIZE;
-use super::*;
+use super::{Action, Ctx, Entry, TreeCache, WcState};
 use crate::wc::test_support::{assert_no_temp_files, blob, current_tree, file, read, root, setup};
 
 #[derive(Clone, Copy)]
