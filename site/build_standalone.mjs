@@ -22,13 +22,13 @@ const standalonePages = [
   ]
 ];
 
-function rewriteStandaloneLinks(html, { origin, docs, repo }) {
+function rewriteStandaloneLinks(html, { origin, docsIndexUrl, repo }) {
   return html
     .replaceAll('href="/how-it-works/"', 'href="HowItWorks.html"')
     .replaceAll('href="/try/"', 'href="TryIt.html"')
     .replaceAll('href="/pricing/"', `href="${origin}/pricing/"`)
     .replaceAll('href="/portal/"', `href="${origin}/portal/"`)
-    .replaceAll('href="/docs/"', `href="${docs}/index.md"`)
+    .replaceAll('href="/docs/"', `href="${docsIndexUrl}"`)
     .replaceAll('href="/status/"', `href="${repo}#important-limitations"`)
     .replaceAll('href="/workbench/#', 'href="index.html#')
     .replaceAll('data-wf-href="/workbench/#', 'data-wf-href="index.html#')
@@ -56,10 +56,11 @@ export function writeStandalonePrototypes({
     return;
   }
 
+  const docsIndexUrl = expandDocsLinks('{{docs}}/index.md');
   const standaloneNavItems = [
     ['HowItWorks.html', 'How it works'],
     ['TryIt.html', 'Try it'],
-    [`${docs}/index.md`, 'Docs'],
+    [docsIndexUrl, 'Docs'],
     ['index.html#working-copy', 'Workbench']
   ];
 
@@ -91,7 +92,7 @@ export function writeStandalonePrototypes({
         .replaceAll('{{try_init_json_pill}}', () => tryInitJsonPillHtml)
         .replaceAll('{{try_init_json}}', () => tryInitJsonHtml);
     }
-    mainHtml = rewriteStandaloneLinks(mainHtml, { origin, docs, repo });
+    mainHtml = rewriteStandaloneLinks(mainHtml, { origin, docsIndexUrl, repo });
 
     const standaloneStyles =
       `<style>@layer control-primitives, site-base, control-states, site-overrides;</style>\n` +

@@ -36,6 +36,8 @@ FORBIDDEN_TRY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
 )
 
+_REPO_BLOB_DOCS_INDEX_RE = re.compile(r"/blob/[^/\s\"'<>)]+/docs/index\.md\b")
+
 _HTML_VOID_ELEMENTS = frozenset(
     {
         "area",
@@ -125,6 +127,10 @@ def audit_standalone_prototypes(site_dir: Path, repo_root: Path = REPO_ROOT) -> 
                     errors.append(
                         f"docs/prototypes/{file_name}: contains non-relative worker path {bad_ref!r}"
                     )
+            if _REPO_BLOB_DOCS_INDEX_RE.search(committed_text):
+                errors.append(
+                    f"docs/prototypes/{file_name}: contains raw docs/index.md URL in repo-blob mode (use docs/README.md)"
+                )
 
             if file_name == "TryIt.html":
                 lower = committed_text.lower()
