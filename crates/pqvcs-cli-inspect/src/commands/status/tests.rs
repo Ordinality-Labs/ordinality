@@ -439,36 +439,21 @@ fn render_status_json_emits_minified_cli_v1_envelope() {
         sparse: vec![],
         pending_index: false,
     };
-    let status = StatusReport {
-        working_copy: "ord-change:abcd1234ef567890".to_owned(),
-        working_copy_prefix: "ord-chan".to_owned(),
-        parent: Some(revision_full(&revision)),
-        parent_prefix: Some(revision_prefix(&revision)),
-        git: Some((observation, view)),
-        bisect: None,
-        rebase: None,
-        changes: vec![
-            PathChange {
-                path: b"added.txt".to_vec(),
-                kind: PathChangeKind::Added,
+    let mut status = empty_status_report(Some(&revision));
+    status.branch = Some(b"main".to_vec());
+    status.git = Some((observation, view));
+    status.changes = vec![
+        PathChange {
+            path: b"added.txt".to_vec(),
+            kind: PathChangeKind::Added,
+        },
+        PathChange {
+            path: b"mod.txt".to_vec(),
+            kind: PathChangeKind::Modified {
+                line_endings: LineEndings::Only,
             },
-            PathChange {
-                path: b"mod.txt".to_vec(),
-                kind: PathChangeKind::Modified {
-                    line_endings: LineEndings::Only,
-                },
-            },
-        ],
-        conflicts: vec![],
-        unmaterialized: vec![],
-        pending: vec![],
-        too_large: vec![],
-        submodules: vec![],
-        lfs_missing: vec![],
-        rescues: vec![],
-        portability: vec![],
-        warnings: vec![],
-    };
+        },
+    ];
     let rendered = render_status_json(&status);
     assert!(rendered.ends_with('\n'));
     assert!(rendered.starts_with(
@@ -481,6 +466,31 @@ fn render_status_json_emits_minified_cli_v1_envelope() {
     );
     assert!(rendered.contains("\"status\":\"active\""));
     assert!(rendered.contains("\"branch\":\"main\""));
+}
+
+fn empty_status_report(parent: Option<&ObjectId>) -> StatusReport {
+    StatusReport {
+        branch: None,
+        working_copy: "ord-change:abcd1234ef567890".to_owned(),
+        working_copy_prefix: "ord-chan".to_owned(),
+        working_copy_description: Vec::new(),
+        parent: parent.map(revision_full),
+        parent_prefix: parent.map(revision_prefix),
+        parent_description: parent.map(|_| Vec::new()),
+        git: None,
+        bisect: None,
+        rebase: None,
+        changes: vec![],
+        conflicts: vec![],
+        unmaterialized: vec![],
+        pending: vec![],
+        too_large: vec![],
+        submodules: vec![],
+        lfs_missing: vec![],
+        rescues: vec![],
+        portability: vec![],
+        warnings: vec![],
+    }
 }
 
 fn render_status_json(status: &StatusReport) -> String {
@@ -589,25 +599,9 @@ fn parked_branches_with_slashes_and_percents_resolve_in_text_and_json_status() {
         "{text}"
     );
 
-    let status = StatusReport {
-        working_copy: "ord-change:abcd1234ef567890".to_owned(),
-        working_copy_prefix: "ord-chan".to_owned(),
-        parent: Some(revision_full(&revision)),
-        parent_prefix: Some(revision_prefix(&revision)),
-        git: Some((observation, view)),
-        bisect: None,
-        rebase: None,
-        changes: vec![],
-        conflicts: vec![],
-        unmaterialized: vec![],
-        pending: vec![],
-        too_large: vec![],
-        submodules: vec![],
-        lfs_missing: vec![],
-        rescues: vec![],
-        portability: vec![],
-        warnings: vec![],
-    };
+    let mut status = empty_status_report(Some(&revision));
+    status.branch = Some(b"main".to_vec());
+    status.git = Some((observation, view));
     let json = render_status_json(&status);
     let slash_hex = "22".repeat(20);
     let percent_hex = "33".repeat(20);
@@ -865,24 +859,10 @@ fn status_renders_bisect_banner_and_json_fields() {
     let culprit = ObjectId::of_encoded(alg, b"culprit-rev");
     let tree = ObjectId::of_encoded(alg, b"checked-out-tree");
 
-    let base_report = |bisect: Option<bisect::BisectStatus>| StatusReport {
-        working_copy: "ord-change:abcd1234ef567890".to_owned(),
-        working_copy_prefix: "ord-chan".to_owned(),
-        parent: Some(revision_full(&orig)),
-        parent_prefix: Some(revision_prefix(&orig)),
-        git: None,
-        bisect,
-        rebase: None,
-        changes: vec![],
-        conflicts: vec![],
-        unmaterialized: vec![],
-        pending: vec![],
-        too_large: vec![],
-        submodules: vec![],
-        lfs_missing: vec![],
-        rescues: vec![],
-        portability: vec![],
-        warnings: vec![],
+    let base_report = |bisect: Option<bisect::BisectStatus>| {
+        let mut report = empty_status_report(Some(&orig));
+        report.bisect = bisect;
+        report
     };
 
     // Inactive bisect emits `"bisect":null` and no bisect banner.

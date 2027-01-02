@@ -245,18 +245,19 @@ fn resolve_policy_summary(
     })
 }
 
-fn effective_active_branch(
+pub(crate) fn effective_active_branch(
     repo: &Repo,
     store: &dyn ObjectStore,
     idx: &OpIndex,
     view: &View,
+    wc: &Change,
     colocated: bool,
-) -> Result<Option<Vec<u8>>, CliError> {
+) -> Option<Vec<u8>> {
     if let Ok(Some(local_head)) = head::read(repo) {
-        return Ok(match local_head {
+        return match local_head {
             LocalHead::Attached(name) if view.branch(&name).is_some() => Some(name),
             LocalHead::Attached(_) | LocalHead::Detached => None,
-        });
+        };
     }
     if colocated
         && let Some(sync_id) = idx.last_git_sync()
@@ -269,15 +270,14 @@ fn effective_active_branch(
             && !branch.is_empty()
             && view.branch(branch).is_some()
         {
-            return Ok(Some(branch.to_vec()));
+            return Some(branch.to_vec());
         }
-        return Ok(None);
+        return None;
     }
-    let wc = load_change(store, repo.workspace_working_copy(view)?)?;
     if !wc.parents.is_empty() && view.branch(b"main") == wc.parents.first() {
-        return Ok(Some(b"main".to_vec()));
+        return Some(b"main".to_vec());
     }
-    Ok(None)
+    None
 }
 
 fn load_branch_upstreams(
@@ -359,12 +359,13 @@ pub(super) fn collect_branches_section(
     store: &dyn ObjectStore,
     idx: &OpIndex,
     view: &View,
+    wc_change: &Change,
     parent_rev: Option<&ObjectId>,
     branches_by_rev: &HashMap<ObjectId, Vec<String>>,
     colocated: bool,
     bridge: &mut BridgeContext,
 ) -> Result<BranchesSection, CliError> {
-    let active = effective_active_branch(repo, store, idx, view, colocated)?;
+    let active = effective_active_branch(repo, store, idx, view, wc_change, colocated);
     let upstreams = load_branch_upstreams(repo, idx, bridge, colocated);
     let mut change_cache: HashMap<ObjectId, Change> = HashMap::new();
 

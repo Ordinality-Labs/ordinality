@@ -7,14 +7,44 @@ use std::path::PathBuf;
 use pqvcs_kernel::history::View;
 
 use super::{
-    line, render_git_section, render_parked_branches, status_json, ConflictItem, GitObservation,
-    PathReason, PortabilityItem, RescueItem, StatusReport, TooLargeItem,
+    kind_name, line, render_git_section, render_parked_branches, status_json, ConflictItem,
+    GitObservation, LineEndings, PathChange, PathChangeKind, PathReason, PortabilityItem,
+    RescueItem, StatusReport, TooLargeItem,
 };
 use crate::commands::log::prefix;
 use crate::commands::RunContext;
 use crate::display::{escape, shell_quote};
 use crate::error::CliError;
 use crate::term::{shortest_unique_prefixes, Style, CHANGE_PREFIX, HEX_PREFIX, MIN_UNIQUE_PREFIX};
+
+impl PathChange {
+    pub(super) fn render(&self, style: Style) -> String {
+        let path = escape(&self.path);
+        match self.kind {
+            PathChangeKind::Added => format!("  {} {path}", style.added("added")),
+            PathChangeKind::Modified { line_endings } => {
+                let marker = style.modified("modified");
+                match line_endings {
+                    LineEndings::No => format!("  {marker} {path}"),
+                    LineEndings::Only => {
+                        format!("  {marker} {path} {}", style.dim("(line endings only)"))
+                    }
+                    LineEndings::GitIgnoresOnly => format!(
+                        "  {marker} {path} {}",
+                        style.dim("(line endings only (Git sees no change))")
+                    ),
+                }
+            }
+            PathChangeKind::Deleted => format!("  {} {path}", style.deleted("deleted")),
+            PathChangeKind::KindChanged { from, to } => format!(
+                "  {} {path} ({} -> {})",
+                style.kind_changed("kind changed"),
+                kind_name(from),
+                kind_name(to)
+            ),
+        }
+    }
+}
 
 pub(crate) fn render_active_banners(out: &mut String, status: &StatusReport, style: Style) {
     if let Some(bisect) = &status.bisect {
@@ -319,6 +349,16 @@ pub(crate) fn render_git_alerts(
     }
 }
 
+fn render_description_summary(bytes: &[u8], style: Style) -> String {
+    let first_line = bytes.split(|&b| b == b'\n').next().unwrap_or_default();
+    let trimmed = first_line.strip_suffix(b"\r").unwrap_or(first_line);
+    if trimmed.is_empty() {
+        style.dim("(no description)")
+    } else {
+        escape(trimmed)
+    }
+}
+
 pub(super) fn render_status_text(status: &StatusReport, style: Style) -> String {
     let mut visible_changes: Vec<&str> = vec![status.working_copy.as_str()];
     for rescue in &status.rescues {
@@ -349,6 +389,18 @@ pub(super) fn render_status_text(status: &StatusReport, style: Style) -> String 
 
     let mut out = String::new();
     render_active_banners(&mut out, status, style);
+    if status.git.is_none()
+        && let Some(branch) = &status.branch
+    {
+        line(
+            &mut out,
+            &format!(
+                "{} {}",
+                style.header("branch:"),
+                style.branch_badge(&escape(branch))
+            ),
+        );
+    }
     let wc_u = change_unique
         .get(&status.working_copy)
         .copied()
@@ -356,13 +408,14 @@ pub(super) fn render_status_text(status: &StatusReport, style: Style) -> String 
     line(
         &mut out,
         &format!(
-            "{} {}",
+            "{} {} {}",
             style.header("working copy:"),
             style.format_unique_prefix(
                 prefix(&status.working_copy, CHANGE_PREFIX),
                 wc_u,
                 Style::change_id_unique,
-            )
+            ),
+            render_description_summary(&status.working_copy_description, style),
         ),
     );
     line(
@@ -370,14 +423,16 @@ pub(super) fn render_status_text(status: &StatusReport, style: Style) -> String 
         &match parent_parts {
             Some((alg, hex_id)) => {
                 let rev_u = rev_unique.get(hex_id).copied().unwrap_or(MIN_UNIQUE_PREFIX);
+                let parent_desc = status.parent_description.as_deref().unwrap_or_default();
                 format!(
-                    "{} {alg}:{}",
+                    "{} {alg}:{} {}",
                     style.header("parent:"),
                     style.format_unique_prefix(
                         prefix(hex_id, HEX_PREFIX),
                         rev_u,
                         Style::revision_id_unique,
-                    )
+                    ),
+                    render_description_summary(parent_desc, style),
                 )
             }
             None => format!("{} {}", style.header("parent:"), style.dim("none")),

@@ -379,6 +379,7 @@ pub(crate) fn collect_context(
             &overlay,
             &idx,
             &view,
+            &wc_change,
             parent_rev.as_ref(),
             &branches_by_rev,
             git_colocated,

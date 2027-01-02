@@ -22,16 +22,19 @@
   },
   "status": {
     "status": "1 added · main",
-    "diff": "working copy: kxyzkkkl\nparent: sha384:a1b2c3d40005\ngit:\n  branch: main\n  HEAD: f1e2d3c40001\nchanges:\n  added toolbar/Export.tsx",
+    "diff": "working copy: kxyzkkkl (no description)\nparent: sha384:a1b2c3d40005 Save dashboard\ngit:\n  branch: main\n  HEAD: f1e2d3c40001\nchanges:\n  added toolbar/Export.tsx",
     "json": {
       "schema": "ordinality.cli.v1",
       "command": "status",
       "ok": true,
       "data": {
+        "branch": "main",
         "working_copy": "kxyzkkklkkkkkkkkkkkkkkkkkkkkkkkk",
         "working_copy_prefix": "kxyzkkkl",
+        "working_copy_description": "",
         "parent": "sha384:a1b2c3d40005000000000000000000000000000000000000000000000000000000000000000000000000000000000005",
         "parent_prefix": "sha384:a1b2c3d40005",
+        "parent_description": "Save dashboard",
         "changes": [
           {
             "path": "toolbar/Export.tsx",
@@ -52,6 +55,7 @@
             "oid": "f1e2d3c400010000000000000000000000000001",
             "oid_prefix": "f1e2d3c40001"
           },
+          "upstream": null,
           "parked_branches": [],
           "pending_index": false,
           "operation": null,
@@ -1037,16 +1041,19 @@
   },
   "editors-vscode": {
     "status": "SCM active · multi-root",
-    "diff": "working copy: kxyzkkkl\nparent: sha384:a1b2c3d40005\ngit:\n  branch: main\n  HEAD: f1e2d3c40001\nchanges:\n  added toolbar/Export.tsx",
+    "diff": "working copy: kxyzkkkl (no description)\nparent: sha384:a1b2c3d40005 Save dashboard\ngit:\n  branch: main\n  HEAD: f1e2d3c40001\nchanges:\n  added toolbar/Export.tsx",
     "json": {
       "schema": "ordinality.cli.v1",
       "command": "status",
       "ok": true,
       "data": {
+        "branch": "main",
         "working_copy": "kxyzkkklkkkkkkkkkkkkkkkkkkkkkkkk",
         "working_copy_prefix": "kxyzkkkl",
+        "working_copy_description": "",
         "parent": "sha384:a1b2c3d40005000000000000000000000000000000000000000000000000000000000000000000000000000000000005",
         "parent_prefix": "sha384:a1b2c3d40005",
+        "parent_description": "Save dashboard",
         "changes": [
           {
             "path": "toolbar/Export.tsx",
@@ -1067,6 +1074,7 @@
             "oid": "f1e2d3c400010000000000000000000000000001",
             "oid_prefix": "f1e2d3c40001"
           },
+          "upstream": null,
           "parked_branches": [],
           "pending_index": false,
           "operation": null,
@@ -1081,16 +1089,19 @@
   },
   "editors-neovim": {
     "status": "Neovim 0.10+ · Lua plugin",
-    "diff": "working copy: kxyzkkkl\nparent: sha384:a1b2c3d40005\ngit:\n  branch: main\n  HEAD: f1e2d3c40001\nchanges:\n  added toolbar/Export.tsx",
+    "diff": "working copy: kxyzkkkl (no description)\nparent: sha384:a1b2c3d40005 Save dashboard\ngit:\n  branch: main\n  HEAD: f1e2d3c40001\nchanges:\n  added toolbar/Export.tsx",
     "json": {
       "schema": "ordinality.cli.v1",
       "command": "status",
       "ok": true,
       "data": {
+        "branch": "main",
         "working_copy": "kxyzkkklkkkkkkkkkkkkkkkkkkkkkkkk",
         "working_copy_prefix": "kxyzkkkl",
+        "working_copy_description": "",
         "parent": "sha384:a1b2c3d40005000000000000000000000000000000000000000000000000000000000000000000000000000000000005",
         "parent_prefix": "sha384:a1b2c3d40005",
+        "parent_description": "Save dashboard",
         "changes": [
           {
             "path": "toolbar/Export.tsx",
@@ -1111,6 +1122,7 @@
             "oid": "f1e2d3c400010000000000000000000000000001",
             "oid_prefix": "f1e2d3c40001"
           },
+          "upstream": null,
           "parked_branches": [],
           "pending_index": false,
           "operation": null,
