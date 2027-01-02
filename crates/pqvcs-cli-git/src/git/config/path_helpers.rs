@@ -1,11 +1,14 @@
 //! Path and home-directory resolution helpers for Git configuration files.
 
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use pqvcs_cli_core::CliError;
 
 use super::parse::{ascii_lower, parse_bool};
-use super::ConfigEntry;
+use super::{ConfigEntry, FileKey};
 
 /// Matches `git config --show-origin` `file:` origins against the repository's
 /// local `<common_dir>/config` file.
@@ -154,4 +157,19 @@ pub(super) fn path_from_bytes(bytes: &[u8]) -> Result<PathBuf, CliError> {
             .map(PathBuf::from)
             .map_err(|_| CliError::GitData("non-UTF-8 Git path"))
     }
+}
+
+/// The file's size and modification time in nanoseconds since the Unix epoch.
+pub(super) fn stat_key(path: &Path) -> io::Result<FileKey> {
+    let metadata = fs::metadata(path)?;
+    let mtime_ns = metadata
+        .modified()?
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    Ok(FileKey {
+        path: path.to_path_buf(),
+        size: metadata.len(),
+        mtime_ns,
+    })
 }
