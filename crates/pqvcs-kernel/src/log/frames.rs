@@ -294,7 +294,7 @@ pub(super) fn recover_tail(
         let sidecar = if torn_len > 0 {
             let sidecar = save_tail(file, path, end, torn_len)?;
             zero_range_file(file, end, torn_len)?;
-            file.sync_data()?;
+            crate::sync_policy::sync_file_data(file)?;
             Some(sidecar)
         } else {
             None
@@ -313,7 +313,7 @@ pub(super) fn recover_tail(
     let sidecar = if discarded_tail_bytes > 0 {
         let sidecar = save_tail(file, path, end, discarded_tail_bytes)?;
         file.set_len(end)?;
-        file.sync_data()?;
+        crate::sync_policy::sync_file_data(file)?;
         Some(sidecar)
     } else {
         None
@@ -719,7 +719,7 @@ pub(super) fn save_tail(
         }
     };
     let saved = copy_tail(file, offset, len, &mut sidecar)
-        .and_then(|()| sidecar.sync_data())
+        .and_then(|()| crate::sync_policy::sync_file_data(&sidecar))
         .and_then(|()| sync_dir(parent_dir(&path)));
     if let Err(e) = saved {
         drop(sidecar);

@@ -6704,6 +6704,7 @@ jobs:
         shard: [1, 2]
     env:
       CARGO_INCREMENTAL: 0
+      ORD_TEST_NO_FSYNC: 1
       PROPTEST_CASES: 32
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -6894,6 +6895,7 @@ jobs:
         shard: [1, 2, 3, 4]
     env:
       CARGO_INCREMENTAL: 0
+      ORD_TEST_NO_FSYNC: 1
       PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -46,6 +46,8 @@ thread_local! {
 /// at that point with an error.
 #[cfg(any(test, feature = "fault-injection"))]
 pub fn set(hook: impl FnMut(&Point) -> bool + 'static) {
+    #[cfg(feature = "fault-injection")]
+    pqvcs_kernel::sync_policy::disable_test_fsync_bypass_permanently();
     HOOK.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
 }
 

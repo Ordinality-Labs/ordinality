@@ -608,6 +608,7 @@ proptest! {
         ops in prop::collection::vec(op(), 1..=12),
         position in valid_position(),
     ) {
+        let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
         with_keys(&POOLS, profile, |keys| -> Result<(), TestCaseError> {
             let dir = TestDir::new("prop17");
             let path = dir.path().join("repo.log");

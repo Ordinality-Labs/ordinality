@@ -851,7 +851,7 @@ impl OpLogFile {
         let sidecar = if discarded_tail_bytes > 0 {
             let sidecar = frames::save_tail(file, &self.path, new_end, discarded_tail_bytes)?;
             file.set_len(new_end)?;
-            file.sync_data()?;
+            crate::sync_policy::sync_file_data(file)?;
             Some(sidecar)
         } else {
             None
@@ -976,7 +976,7 @@ impl<F: FnMut(&File) -> io::Result<()>> frames::AppendIo for CustomSyncFile<'_, 
 
     fn sync_data(&mut self) -> io::Result<()> {
         if self.rolling_back {
-            File::sync_data(self.file)
+            crate::sync_policy::sync_file_data(self.file)
         } else {
             (self.sync_fn)(self.file)
         }

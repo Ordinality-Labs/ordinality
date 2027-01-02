@@ -468,8 +468,7 @@ impl Repo {
             let oplog_lock_path = primary_dir.join(OPLOG_LOCK_FILE);
             match create_new_file_with_owner(&oplog_lock_path) {
                 Ok(created) => {
-                    created
-                        .sync_all()
+                    pqvcs_kernel::sync_policy::sync_file_all(&created)
                         .map_err(|e| io_err(&oplog_lock_path, e))?;
                     flush_dir(&primary_dir)?;
                 }
@@ -535,7 +534,7 @@ impl Repo {
         .map_err(|(path, source)| io_err(&path, source))?;
         let written = file
             .write_all(pointer.render().as_bytes())
-            .and_then(|()| file.sync_all());
+            .and_then(|()| pqvcs_kernel::sync_policy::sync_file_all(&file));
         drop(file);
         if let Err(e) = written {
             let _ = fs::remove_file(&temp);
@@ -633,7 +632,7 @@ impl Repo {
         let content = format!("{}\n", rev.render());
         let written = file
             .write_all(content.as_bytes())
-            .and_then(|()| file.sync_all());
+            .and_then(|()| pqvcs_kernel::sync_policy::sync_file_all(&file));
         drop(file);
         let renamed =
             written.and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target));

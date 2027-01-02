@@ -167,7 +167,7 @@ impl<F: FnMut(&File) -> io::Result<()>> AppendIo for CustomSyncFile<'_, F> {
 
     fn sync_data(&mut self) -> io::Result<()> {
         if self.rolling_back {
-            self.file.sync_data()
+            crate::sync_policy::sync_file_data(self.file)
         } else {
             (self.sync_fn)(self.file)
         }
@@ -185,7 +185,7 @@ impl<F: FnMut(&File) -> io::Result<()>> AppendIo for CustomSyncFile<'_, F> {
 
     fn extend_zeroed(&mut self, current_len: u64, grow_bytes: u64) -> io::Result<()> {
         frames::zero_range_file(self.file, current_len, grow_bytes)?;
-        self.file.sync_data()
+        crate::sync_policy::sync_file_data(self.file)
     }
 }
 

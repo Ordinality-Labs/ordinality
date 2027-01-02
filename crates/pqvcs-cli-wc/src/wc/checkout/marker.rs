@@ -86,7 +86,9 @@ pub(super) fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError>
         pqvcs_cli_core::temp_name::CHECKOUT_PENDING_TEMP_PREFIX,
     )
     .map_err(|(path, e)| CliError::io(path, e))?;
-    let written = f.write_all(text.as_bytes()).and_then(|()| f.sync_all());
+    let written = f
+        .write_all(text.as_bytes())
+        .and_then(|()| crate::wc::sync_policy::wc_sync_file_all(&f));
     drop(f);
     let renamed =
         written.and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target));

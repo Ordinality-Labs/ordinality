@@ -87,6 +87,10 @@ impl StagedWcState {
         #[cfg(any(test, debug_assertions))]
         staged_sync_hook::before_sync(&self.target);
 
+        if pqvcs_kernel::sync_policy::skip_os_fsync() {
+            return Ok(());
+        }
+
         // Windows' `FlushFileBuffers` requires write access (`GENERIC_WRITE`),
         // whereas `File::open` opens read-only and fails with `ERROR_ACCESS_DENIED`.
         let file = OpenOptions::new()
@@ -213,7 +217,9 @@ impl WcState {
         let (temp, mut file) =
             temp_name::create_prefixed_temp_file(dir, temp_name::WC_STATE_TEMP_PREFIX)
                 .map_err(|(path, source)| CliError::io(path, source))?;
-        let written = file.write_all(&disk_bytes).and_then(|()| file.sync_all());
+        let written = file
+            .write_all(&disk_bytes)
+            .and_then(|()| pqvcs_kernel::sync_policy::sync_file_all(&file));
         drop(file);
         let renamed =
             written.and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target));

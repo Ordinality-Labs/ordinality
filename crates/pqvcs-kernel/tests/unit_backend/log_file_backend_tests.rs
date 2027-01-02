@@ -74,6 +74,7 @@ fn check_clean(report: &OpenReport, len: usize) {
 
 #[test]
 fn reopen_returns_exactly_the_appended_entries() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     let dir = TestDir::new("log-reopen");
     let path = log_path(&dir);
     let (entries, _, end) = write_log(&path, 6);
@@ -158,6 +159,7 @@ fn appending_only_adds_bytes_at_the_end() {
 
 #[test]
 fn a_torn_final_frame_is_moved_to_a_sidecar_on_reopen() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     let dir = TestDir::new("log-torn");
     let path = log_path(&dir);
     let (entries, starts, end) = write_log(&path, 4);
@@ -199,6 +201,7 @@ fn a_torn_final_frame_is_moved_to_a_sidecar_on_reopen() {
 
 #[test]
 fn a_final_frame_that_fails_its_crc_is_moved_to_a_sidecar() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     let dir = TestDir::new("log-final-crc");
     let path = log_path(&dir);
     let (entries, starts, end) = write_log(&path, 3);
@@ -432,6 +435,7 @@ fn a_partial_length_prefix_is_a_torn_tail() {
 
 #[test]
 fn a_taken_sidecar_name_moves_on_instead_of_overwriting() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     let dir = TestDir::new("log-name-taken");
     let path = log_path(&dir);
     let (_, _, end) = write_log(&path, 1);
@@ -708,6 +712,7 @@ fn legacy_tightly_sized_file_reopens_cleanly_and_grows_in_extents() {
 
 #[test]
 fn torn_frame_inside_prezeroed_extent_copies_only_nonzero_bytes_and_zeroes_in_place() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     let dir = TestDir::new("log-torn-prezeroed");
     let path = log_path(&dir);
     let extent_size = 8192u64;
@@ -808,20 +813,18 @@ fn mid_log_corruption_inside_prezeroed_extent_returns_corrupt_without_modificati
 
 #[test]
 fn failed_append_rollback_zeroes_in_place_and_failed_rollback_poisons_state() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     use pqvcs_kernel::log::frames::AppendIo;
     use std::io::{self, Seek, SeekFrom, Write};
-
     struct FaultPreallocIo {
         file: fs::File,
         fail_write_after: Option<usize>,
         fail_zero_range: bool,
     }
-
     impl AppendIo for FaultPreallocIo {
         fn seek_to(&mut self, offset: u64) -> io::Result<()> {
             self.file.seek(SeekFrom::Start(offset)).map(|_| ())
         }
-
         fn write_frame(&mut self, frame: &[u8]) -> io::Result<()> {
             if let Some(keep) = self.fail_write_after.take() {
                 self.file.write_all(&frame[..keep.min(frame.len())])?;
@@ -829,15 +832,12 @@ fn failed_append_rollback_zeroes_in_place_and_failed_rollback_poisons_state() {
             }
             self.file.write_all(frame)
         }
-
         fn sync_data(&mut self) -> io::Result<()> {
             self.file.sync_data()
         }
-
         fn truncate(&mut self, _len: u64) -> io::Result<()> {
             panic!("preallocated rollback must not call truncate");
         }
-
         fn zero_range(&mut self, offset: u64, len: u64) -> io::Result<()> {
             if self.fail_zero_range {
                 return Err(io::Error::other("injected rollback zero failure"));
@@ -847,7 +847,6 @@ fn failed_append_rollback_zeroes_in_place_and_failed_rollback_poisons_state() {
                 .write_all(&vec![0u8; usize::try_from(len).unwrap()])
         }
     }
-
     let dir = TestDir::new("log-rollback-prezeroed");
     let path = log_path(&dir);
     let extent_size = 4096u64;

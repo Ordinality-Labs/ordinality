@@ -109,6 +109,7 @@ proptest! {
         steps in steps(),
         ending in ending(),
     ) {
+        let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
         let dir = TestDir::new("prop6-oplog");
         let path = dir.path().join("oplog");
 

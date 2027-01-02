@@ -337,6 +337,8 @@ if ($CiBuild) {
     if (Test-StepEnabled "FaultTests") {
         $hadOrdTestWorkers = Test-Path Env:ORD_TEST_WORKERS
         $originalOrdTestWorkers = $env:ORD_TEST_WORKERS
+        $hadOrdTestNoFsync = Test-Path Env:ORD_TEST_NO_FSYNC
+        $originalOrdTestNoFsync = $env:ORD_TEST_NO_FSYNC
         $faultTestWorkers = Resolve-OrdTestWorkers -DefaultWorkers "2" -CurrentValue $originalOrdTestWorkers
         $faultPartitionArgs = @()
         if ($CiShard -ne 0) {
@@ -346,6 +348,7 @@ if ($CiBuild) {
             if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) { throw "Nextest archive not found: $ArchiveFile" }
             $workspaceRoot = (Get-Location).Path
             try {
+                Remove-Item Env:ORD_TEST_NO_FSYNC -ErrorAction SilentlyContinue
                 $env:ORD_TEST_WORKERS = $faultTestWorkers
                 Step-TestRun "cargo nextest run (archive, checkout, bridge and export fault injection)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot --profile ci-fault @faultPartitionArgs -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)' }
             } finally {
@@ -354,9 +357,15 @@ if ($CiBuild) {
                 } else {
                     Remove-Item Env:ORD_TEST_WORKERS -ErrorAction SilentlyContinue
                 }
+                if ($hadOrdTestNoFsync) {
+                    $env:ORD_TEST_NO_FSYNC = $originalOrdTestNoFsync
+                } else {
+                    Remove-Item Env:ORD_TEST_NO_FSYNC -ErrorAction SilentlyContinue
+                }
             }
         } else {
             try {
+                Remove-Item Env:ORD_TEST_NO_FSYNC -ErrorAction SilentlyContinue
                 $env:ORD_TEST_WORKERS = $faultTestWorkers
                 Step-TestRun "cargo nextest run (checkout, bridge and export fault injection)$nextestShardSuffix" { cargo nextest run --locked --profile ci-fault @cargoWrapperArgs @faultPartitionArgs -p pqvcs-cli --features fault-injection --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)' }
             } finally {
@@ -364,6 +373,11 @@ if ($CiBuild) {
                     $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
                 } else {
                     Remove-Item Env:ORD_TEST_WORKERS -ErrorAction SilentlyContinue
+                }
+                if ($hadOrdTestNoFsync) {
+                    $env:ORD_TEST_NO_FSYNC = $originalOrdTestNoFsync
+                } else {
+                    Remove-Item Env:ORD_TEST_NO_FSYNC -ErrorAction SilentlyContinue
                 }
             }
             if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
@@ -374,16 +388,23 @@ if ($CiBuild) {
 } elseif ($CiShard -ne 0) {
     $hadOrdTestWorkers = Test-Path Env:ORD_TEST_WORKERS
     $originalOrdTestWorkers = $env:ORD_TEST_WORKERS
+    $hadOrdTestNoFsync = Test-Path Env:ORD_TEST_NO_FSYNC
+    $originalOrdTestNoFsync = $env:ORD_TEST_NO_FSYNC
     $shardTestWorkers = Resolve-OrdTestWorkers -DefaultWorkers "1" -CurrentValue $originalOrdTestWorkers
     $workspaceRoot = (Get-Location).Path
     $extractBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
     if ($ArchiveFile -ne "") {
         if ($CiShardCount -eq 8) {
-            Invoke-WeightedArchiveShard `
-                -WorkPrefix "nextest-extract-" -ConfigName "nextest-shard.toml" `
-                -LogLabel "shard" -StepLabel "cargo nextest run (archive)$nextestShardSuffix" `
-                -ListFailLabel "cargo nextest list (archive)$nextestShardSuffix" `
-                -CheckPreflight -OrdTestWorkers $shardTestWorkers
+            try {
+                if (-not $hadOrdTestNoFsync) { $env:ORD_TEST_NO_FSYNC = "1" }
+                Invoke-WeightedArchiveShard `
+                    -WorkPrefix "nextest-extract-" -ConfigName "nextest-shard.toml" `
+                    -LogLabel "shard" -StepLabel "cargo nextest run (archive)$nextestShardSuffix" `
+                    -ListFailLabel "cargo nextest list (archive)$nextestShardSuffix" `
+                    -CheckPreflight -OrdTestWorkers $shardTestWorkers
+            } finally {
+                if ($hadOrdTestNoFsync) { $env:ORD_TEST_NO_FSYNC = $originalOrdTestNoFsync } else { Remove-Item Env:ORD_TEST_NO_FSYNC -ErrorAction SilentlyContinue }
+            }
         } else {
             if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) { throw "Nextest archive not found: $ArchiveFile" }
             $shardWorkDir = Join-Path $extractBase ("nextest-extract-" + [Guid]::NewGuid().ToString("N"))
@@ -391,10 +412,12 @@ if ($CiBuild) {
             New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
             try {
                 try {
+                    if (-not $hadOrdTestNoFsync) { $env:ORD_TEST_NO_FSYNC = "1" }
                     $env:ORD_TEST_WORKERS = $shardTestWorkers
                     Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard @nextestShardPartitionArgs }
                 } finally {
                     if ($hadOrdTestWorkers) { $env:ORD_TEST_WORKERS = $originalOrdTestWorkers } else { Remove-Item Env:ORD_TEST_WORKERS -ErrorAction SilentlyContinue }
+                    if ($hadOrdTestNoFsync) { $env:ORD_TEST_NO_FSYNC = $originalOrdTestNoFsync } else { Remove-Item Env:ORD_TEST_NO_FSYNC -ErrorAction SilentlyContinue }
                 }
             } finally {
                 Copy-ShardJunitOutput @(
@@ -407,6 +430,7 @@ if ($CiBuild) {
     } else {
         $shardConfigDir = $null
         try {
+            if (-not $hadOrdTestNoFsync) { $env:ORD_TEST_NO_FSYNC = "1" }
             if ($CiShardCount -eq 8) {
                 $shardConfigDir = Join-Path $extractBase ("nextest-shard-config-" + [Guid]::NewGuid().ToString("N"))
                 New-Item -ItemType Directory -Force -Path $shardConfigDir | Out-Null
@@ -449,6 +473,11 @@ if ($CiBuild) {
                 $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
             } else {
                 Remove-Item Env:ORD_TEST_WORKERS -ErrorAction SilentlyContinue
+            }
+            if ($hadOrdTestNoFsync) {
+                $env:ORD_TEST_NO_FSYNC = $originalOrdTestNoFsync
+            } else {
+                Remove-Item Env:ORD_TEST_NO_FSYNC -ErrorAction SilentlyContinue
             }
             if ($shardConfigDir) {
                 Remove-Item -LiteralPath $shardConfigDir -Recurse -Force -ErrorAction SilentlyContinue
