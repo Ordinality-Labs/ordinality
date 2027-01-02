@@ -3,21 +3,11 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { routeToPublicPath } from './assets_shim.mjs';
-import {
-  buildMarketingJsBundles,
-  buildRouteStyles,
-  routeScriptUrls
-} from './build_bundles.mjs';
+import { buildMarketingJsBundles, buildRouteStyles, routeScriptUrls } from './build_bundles.mjs';
 import { guardShallowGitHistory, lastModDate } from './build_lastmod.mjs';
 import { buildLlmsFullTxt, buildLlmsTxt } from './build_llms.mjs';
 import { writeStandalonePrototypes } from './build_standalone.mjs';
-import {
-  bundleWorkbench,
-  workbenchCoreCssFiles,
-  workbenchCoreJsFiles,
-  workbenchLazyChunks,
-  workbenchLazyCssChunks
-} from './build_workbench.mjs';
+import { bundleWorkbench, workbenchCoreCssFiles, workbenchCoreJsFiles, workbenchLazyChunks, workbenchLazyCssChunks } from './build_workbench.mjs';
 import { applyBillingPlaceholders, resolveBillingConfig } from './build_billing.mjs';
 import { minifyCss, minifyHtml, minifyJs } from './minify.mjs';
 import { loadSocialCards } from './social_cards.mjs';
@@ -40,61 +30,38 @@ const navItems = [
   ['/status/', 'Status'],
   ['/workbench/', 'Workbench']
 ];
-const {
-  cards: socialCards,
-  byRoute: socialCardsByRoute,
-  getSocialCard
-} = loadSocialCards(import.meta.url);
+const { cards: socialCards, byRoute: socialCardsByRoute, getSocialCard } = loadSocialCards(import.meta.url);
+const cardAlt = p => getSocialCard(p).alt;
 const pages = [
   ['/', 'home', "Ordinality | Verifiable VCS for humans and coding agents",
     "See what you and your coding agent changed, undo a single task cleanly, and share a signed verifiable record of the work with any reviewer.",
-    'website',
-    getSocialCard('/').alt,
-    true],
+    'website', cardAlt('/'), true],
   ['/how-it-works/', 'workflow', "How Ordinality works | From snapshot to signed history",
     "Follow a dashboard update through signed saves, an agent run and a selective undo. See how a reviewer checks a change from a single file.",
-    'article',
-    getSocialCard('/how-it-works/').alt,
-    true],
+    'article', cardAlt('/how-it-works/'), true],
   ['/try/', 'try', "Try Ordinality | Prebuilt binaries, installers, container",
     "Install Ordinality 0.1.0 preview on macOS, Linux, or Windows via prebuilt binaries, installer scripts, the GHCR container, or Cargo source.",
-    'article',
-    getSocialCard('/try/').alt,
-    true],
+    'article', cardAlt('/try/'), true],
   ['/pricing/', 'pricing', "Pricing | Ordinality self-hosted licensing",
     "Compare Ordinality Community (Apache-2.0), 30-day Pilot evaluation, Team ($49/seat/mo annual), and Enterprise offline appliance licensing.",
-    'article',
-    getSocialCard('/pricing/').alt,
-    true],
+    'article', cardAlt('/pricing/'), true],
   ['/portal/', 'portal', "License portal | Ordinality",
     "Manage Ordinality offline license.txt installation, remote HTTPS hot reload, and billing owner portal access when self-serve billing is enabled.",
-    'article',
-    getSocialCard('/portal/').alt,
-    true],
+    'article', cardAlt('/portal/'), true],
   ['/docs/', 'docs', "Ordinality docs | Guides, Git colocation, and proof tools",
     "Browse Ordinality guides, Git colocation, CI verification actions, ord-tui, ord-mcp, editors/vscode, editors/neovim, demos, and format specs.",
-    'article',
-    getSocialCard('/docs/').alt,
-    true],
+    'article', cardAlt('/docs/'), true],
   ['/status/', 'status', "Project status | Ordinality",
     "Ordinality 0.1.0 preview status for macOS, Linux, Windows: CI verification actions, ord-tui, ord-mcp, editors/neovim, and sandbox caveats.",
-    'article',
-    getSocialCard('/status/').alt,
-    true]
+    'article', cardAlt('/status/'), true]
 ];
 const blob = `${repo}/blob/main`;
 function expandDocsLinks(html) {
-  if (docsIsRepoBlob) {
-    return html.replace(/\{\{docs\}\}\/([^\s"'<>]*)/g, (_, relPath) => {
-      const [, pathPart, suffix] = relPath.match(/^([^#?]*)(.*)$/);
-      if (!pathPart || pathPart === 'index.md') return `${docs}/README.md${suffix}`;
-      return `${docs}/${relPath}`;
-    }).replaceAll('{{docs}}', docs);
-  }
   return html.replace(/\{\{docs\}\}\/([^\s"'<>]*)/g, (_, relPath) => {
     const [, pathPart, suffix] = relPath.match(/^([^#?]*)(.*)$/);
+    if (docsIsRepoBlob) return !pathPart || pathPart === 'index.md' ? `${docs}/README.md${suffix}` : `${docs}/${relPath}`;
     if (!pathPart || pathPart === 'index.md' || pathPart === 'README.md') return `${docs}/${suffix}`;
-    if (pathPart.endsWith('/README.md')) return `${docs}/${pathPart.slice(0, -'README.md'.length)}index.html${suffix}`;
+    if (pathPart.endsWith('/README.md')) return `${docs}/${pathPart.slice(0, -9)}index.html${suffix}`;
     if (pathPart.endsWith('.md')) return `${docs}/${pathPart.slice(0, -3)}.html${suffix}`;
     return `${docs}/${relPath}`;
   }).replaceAll('{{docs}}', docs);
@@ -129,22 +96,12 @@ const layout = read('layout.html');
 const tokensCss = read('../docs/prototypes/tokens.css');
 const controlStatesCss = read('../docs/prototypes/control-states.css');
 const {
-  fullSiteCss: siteCss,
-  siteCssInlined,
-  defaultInlineStyles: inlineStyles,
-  billingInlineStyles,
-  routeInlineStyles,
-  cspHashes
+  fullSiteCss: siteCss, siteCssInlined, defaultInlineStyles: inlineStyles,
+  billingInlineStyles, routeInlineStyles, cspHashes
 } = buildRouteStyles({
-  tokensCss,
-  controlStatesCss,
-  siteCssRaw: read('site.css'),
-  siteSandboxCss: read('site-sandbox.css'),
-  sitePagesCss: read('site-pages.css'),
-  siteTryCss: read('site-try.css'),
-  siteChartCss: read('site-chart.css'),
-  sitePortalCss: read('site-portal.css'),
-  layout,
+  tokensCss, controlStatesCss, siteCssRaw: read('site.css'), siteSandboxCss: read('site-sandbox.css'),
+  sitePagesCss: read('site-pages.css'), siteTryCss: read('site-try.css'),
+  siteChartCss: read('site-chart.css'), sitePortalCss: read('site-portal.css'), layout,
   wrapInlineStyle: siteCss => `<style>${minifyCss(`@layer site-base, control-states, site-overrides;\n${tokensCss}\n${controlStatesCss}\n${siteCss}`)}</style>`
 });
 const tryFixtures = JSON.parse(read('try-fixtures.generated.json'));
@@ -181,24 +138,8 @@ function escapeHtmlAttr(value) {
     .replaceAll('>', '&gt;');
 }
 
-function decodeHtmlEntities(text) {
-  return text
-    .replaceAll('&mdash;', '\u2014')
-    .replaceAll('&ndash;', '\u2013')
-    .replaceAll('&rsquo;', '\u2019')
-    .replaceAll('&lsquo;', '\u2018')
-    .replaceAll('&middot;', '\u00b7')
-    .replaceAll('&nbsp;', ' ')
-    .replaceAll('&amp;', '&')
-    .replaceAll('&lt;', '<')
-    .replaceAll('&gt;', '>')
-    .replaceAll('&quot;', '"')
-    .replaceAll('&#39;', "'");
-}
-
-function stripHtml(html) {
-  return decodeHtmlEntities(html.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
-}
+const htmlEnt = { mdash: '\u2014', ndash: '\u2013', rsquo: '\u2019', lsquo: '\u2018', middot: '\u00b7', nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" };
+const stripHtml = html => html.replace(/<[^>]+>/g, '').replace(/&(mdash|ndash|rsquo|lsquo|middot|nbsp|amp|lt|gt|quot|#39);/g, (_, k) => htmlEnt[k]).replace(/\s+/g, ' ').trim();
 
 function extractStatusLimitationsFaq(statusHtml) {
   const asideMatch = statusHtml.match(/<aside\b[^>]*class="[^"]*\blimitations\b[^"]*"[^>]*>([\s\S]*?)<\/aside>/i);
@@ -499,20 +440,8 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '', 
     ? billingInlineStyles
     : (routeInlineStyles.get(path) || inlineStyles);
   const parts = {
-    id: bodyClass,
-    nav,
-    title: escapedTitle,
-    description: escapedDescription,
-    path,
-    origin,
-    repo,
-    docs,
-    walkthrough,
-    seoHead,
-    styles: pageStyles,
-    scripts,
-    jsonld,
-    main: mainHtml
+    id: bodyClass, nav, title: escapedTitle, description: escapedDescription, path, origin, repo, docs,
+    walkthrough, seoHead, styles: pageStyles, scripts, jsonld, main: mainHtml
   };
   return rewriteAssetRefs(layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]));
 }
@@ -540,37 +469,14 @@ const readProto = name => readFileSync(new URL(name, protoDir), 'utf8');
 let workbenchSummary = null;
 if (existsSync(new URL('index.html', protoDir))) {
   workbenchSummary = bundleWorkbench({
-    readProto,
-    read,
-    createHash,
-    addStaticText,
-    addText,
-    workbenchAssetUrls,
-    cspHashes,
-    origin,
-    workbenchSocialCard: getSocialCard('/workbench/'),
-    renderMasthead,
-    buildWorkbenchJsonLd,
-    escapeHtmlAttr,
-    escapeHtmlText,
-    rewriteAssetRefs,
-    minifyCss,
-    minifyJs,
-    minifyHtml
+    readProto, read, createHash, addStaticText, addText, workbenchAssetUrls, cspHashes, origin,
+    workbenchSocialCard: getSocialCard('/workbench/'), renderMasthead, buildWorkbenchJsonLd,
+    escapeHtmlAttr, escapeHtmlText, rewriteAssetRefs, minifyCss, minifyJs, minifyHtml
   });
 }
 
 addText('/llms.txt', 'text/plain', buildLlmsTxt({ origin, pages, repoDocEntries }));
-addText('/llms-full.txt', 'text/plain', buildLlmsFullTxt({
-  origin,
-  repo,
-  docs,
-  docsIndexUrl,
-  walkthrough,
-  pages,
-  renderedPages,
-  workbenchSummary
-}));
+addText('/llms-full.txt', 'text/plain', buildLlmsFullTxt({ origin, repo, docs, docsIndexUrl, walkthrough, pages, renderedPages, workbenchSummary }));
 
 // The live Worker serves an explicit route manifest backed by Cloudflare Workers Static Assets.
 if (process.env.ORD_SKIP_WORKER_WRITE !== '1') {
@@ -611,18 +517,6 @@ ${sitemapRoutes.map(([path, sources]) => `  <url><loc>${origin}${path}</loc><las
 }
 
 writeStandalonePrototypes({
-  read,
-  layout,
-  protoDir,
-  origin,
-  repo,
-  docs,
-  siteCssInlined,
-  siteJsBundled: siteJsWithoutEnvelope,
-  tryInitStatusHtml,
-  tryInitDiffHtml,
-  tryInitJsonPillHtml,
-  tryInitJsonHtml,
-  escapeHtmlAttr,
-  expandDocsLinks
+  read, layout, protoDir, origin, repo, docs, siteCssInlined, siteJsBundled: siteJsWithoutEnvelope,
+  tryInitStatusHtml, tryInitDiffHtml, tryInitJsonPillHtml, tryInitJsonHtml, escapeHtmlAttr, expandDocsLinks
 });

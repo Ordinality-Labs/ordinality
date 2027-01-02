@@ -20,130 +20,47 @@ export function extractWorkbenchViews(rawHtml) {
 }
 
 export const workbenchCoreCssFiles = [
-  'tokens.css',
-  'control-states.css',
-  'styles.css',
-  'workbench-layout.css',
-  'workbench-controls.css',
-  'workbench-extensions.css',
-  'interactive-readouts.css'
+  'tokens.css', 'control-states.css', 'styles.css', 'workbench-layout.css',
+  'workbench-controls.css', 'workbench-extensions.css', 'interactive-readouts.css'
 ];
 
 export const workbenchLazyCssChunks = {
   'cli-drawer': ['cli-drawer.css', 'cli-drawer-autocomplete.css'],
   'pr-workbench': ['pr-workbench.css', 'pr-workbench-readouts.css'],
   'workbench-views': [
-    'view-conflict-resolver.css',
-    'view-bridge-proofs.css',
-    'view-offline-proofs.css',
-    'view-more-secondary.css',
-    'view-agent-evolog.css',
-    'workbench-views.css',
-    'workbench-secondary-views.css'
+    'view-conflict-resolver.css', 'view-bridge-proofs.css', 'view-offline-proofs.css',
+    'view-more-secondary.css', 'view-agent-evolog.css', 'workbench-views.css', 'workbench-secondary-views.css'
   ],
   'workbench-agent-rehearsal': ['workbench-agent-rehearsal.css'],
   'walkthrough-chrome': ['walkthrough-chrome.css']
 };
 
 export const workbenchCoreJsFiles = [
-  'live-announcer.js',
-  'aria-state.js',
-  'keyboard-widgets.js',
-  'home-fixtures.js',
-  'hunk-selection.js',
-  'workbench-controls.js',
-  'home-workbench.js',
-  'fixtures.js',
-  'repo-fixtures.js',
-  'shell-bus.js',
-  'workbench-mobile-chrome.js',
-  'app.js'
+  'live-announcer.js', 'aria-state.js', 'keyboard-widgets.js', 'home-fixtures.js',
+  'hunk-selection.js', 'workbench-controls.js', 'home-workbench.js', 'fixtures.js',
+  'repo-fixtures.js', 'shell-bus.js', 'workbench-mobile-chrome.js', 'app.js'
 ];
 
 export const workbenchLazyChunks = {
-  'command-router': [
-    'ord-cli-builders.js',
-    'command-router.js'
-  ],
-  'shell-state-cache': [
-    'shell-state-cache.js'
-  ],
-  'focus-manager': [
-    'focus-manager.js'
-  ],
-  'app-view-adapters': [
-    'app-view-adapters.js'
-  ],
-  'hunk-patch-engine': [
-    'hunk-patch-engine.js'
-  ],
-  'proof-eval': [
-    'fixtures-offline-proofs.js',
-    'view-offline-proofs-eval.js'
-  ],
-  'view-conflict-resolver': [
-    'fixtures-conflict-resolver.js',
-    'resolver-receipt.js',
-    'view-conflict-resolver.js'
-  ],
-  'view-git-bridge': [
-    'fixtures-git-bridge.js',
-    'view-git-bridge.js'
-  ],
-  'view-offline-proofs': [
-    'view-offline-proofs.js'
-  ],
-  'view-action-log': [
-    'fixtures-action-log.js',
-    'action-log-controls.js',
-    'view-action-log.js'
-  ],
-  'view-rehearsal-matrix': [
-    'fixtures-rehearsal.js',
-    'view-rehearsal-matrix.js'
-  ],
-  'workbench-extensions': [
-    'workbench-extensions.js'
-  ],
-  'pr-workbench': [
-    'pr-fixtures.js',
-    'pr-workbench-comments.js',
-    'pr-workbench-cli.js',
-    'pr-workbench.js'
-  ],
-  'view-agent-ops': [
-    'fixtures-agent-ops.js',
-    'view-agent-controls.js',
-    'view-agent-cli.js',
-    'view-agent-events.js',
-    'view-agent-evolog.js',
-    'view-agent-ops.js'
-  ],
-  'view-trust-hosted': [
-    'fixtures-trust-hosted.js',
-    'view-trust-hosted-controls.js',
-    'view-trust-hosted-cli.js',
-    'view-trust-hosted-events.js',
-    'view-trust-hosted.js'
-  ],
-  'cli-drawer': [
-    'command-router-help.js',
-    'cli-drawer-autocomplete.js',
-    'cli-drawer.js'
-  ],
-  'workbench-controls-cmds': [
-    'repo-doctor.js',
-    'workbench-branches-history.js',
-    'workbench-controls-cmds.js'
-  ],
-  'repo-fixtures-auth-v2': [
-    'home-fixtures-auth-v2.js',
-    'repo-fixtures-auth-v2.js'
-  ],
-  'repo-fixtures-core-sdk': [
-    'home-fixtures-core-sdk.js',
-    'repo-fixtures-core-sdk.js'
-  ]
+  'command-router': ['ord-cli-builders.js', 'command-router.js'],
+  'shell-state-cache': ['shell-state-cache.js'],
+  'focus-manager': ['focus-manager.js'],
+  'app-view-adapters': ['app-view-adapters.js'],
+  'hunk-patch-engine': ['hunk-patch-engine.js'],
+  'proof-eval': ['fixtures-offline-proofs.js', 'view-offline-proofs-eval.js'],
+  'view-conflict-resolver': ['fixtures-conflict-resolver.js', 'resolver-receipt.js', 'view-conflict-resolver.js'],
+  'view-git-bridge': ['fixtures-git-bridge.js', 'view-git-bridge.js'],
+  'view-offline-proofs': ['view-offline-proofs.js'],
+  'view-action-log': ['fixtures-action-log.js', 'action-log-controls.js', 'view-action-log.js'],
+  'view-rehearsal-matrix': ['fixtures-rehearsal.js', 'view-rehearsal-matrix.js'],
+  'workbench-extensions': ['workbench-extensions.js'],
+  'pr-workbench': ['pr-fixtures.js', 'pr-workbench-comments.js', 'pr-workbench-cli.js', 'pr-workbench.js'],
+  'view-agent-ops': ['fixtures-agent-ops.js', 'view-agent-controls.js', 'view-agent-cli.js', 'view-agent-events.js', 'view-agent-evolog.js', 'view-agent-ops.js'],
+  'view-trust-hosted': ['fixtures-trust-hosted.js', 'view-trust-hosted-controls.js', 'view-trust-hosted-cli.js', 'view-trust-hosted-events.js', 'view-trust-hosted.js'],
+  'cli-drawer': ['command-router-help.js', 'cli-drawer-autocomplete.js', 'cli-drawer.js'],
+  'workbench-controls-cmds': ['repo-doctor.js', 'workbench-branches-history.js', 'workbench-controls-cmds.js'],
+  'repo-fixtures-auth-v2': ['home-fixtures-auth-v2.js', 'repo-fixtures-auth-v2.js'],
+  'repo-fixtures-core-sdk': ['home-fixtures-core-sdk.js', 'repo-fixtures-core-sdk.js']
 };
 
 export function splitCliEnvelope(rawSource) {
@@ -191,30 +108,20 @@ ${exportsMatch[1]}
   return { coreJs, buildersJs };
 }
 
-function escapeRegex(str) {
-  return String(str).replace(/[.+?^${}()|[\]\\]/g, '\\$&');
-}
+const escapeRegex = str => String(str).replace(/[.+?^${}()|[\]\\]/g, '\\$&');
 
 function matchesSparse(sparse, filePath) {
-  if (!sparse || !sparse.enabled || !Array.isArray(sparse.patterns) || sparse.patterns.length === 0) {
-    return true;
-  }
+  if (!sparse?.enabled || !Array.isArray(sparse.patterns) || sparse.patterns.length === 0) return true;
   return sparse.patterns.some(pat => {
     const normalized = String(pat || '').trim().replace(/^\/+/, '');
     if (!normalized) return true;
-    if (normalized.indexOf('*') === -1) {
-      const trimmed = normalized.replace(/\/+$/, '');
-      return new RegExp(`^${escapeRegex(trimmed)}(?:/|$)`).test(filePath);
-    }
-    const reStr = normalized
-      .split('**')
-      .map(part => part.split('*').map(escapeRegex).join('[^/]*'))
-      .join('.*');
+    if (!normalized.includes('*')) return new RegExp(`^${escapeRegex(normalized.replace(/\/+$/, ''))}(?:/|$)`).test(filePath);
+    const reStr = normalized.split('**').map(part => part.split('*').map(escapeRegex).join('[^/]*')).join('.*');
     return new RegExp(`^${reStr}$`).test(filePath);
   });
 }
 
-export function prerenderInitialWorkingCopy({ readProto, escapeHtmlAttr, escapeHtmlText }) {
+export function prerenderInitialWorkingCopy({ readProto, escapeHtmlAttr: ea, escapeHtmlText: et }) {
   const sandbox = { window: null };
   sandbox.window = sandbox;
   vm.createContext(sandbox);
@@ -235,7 +142,7 @@ export function prerenderInitialWorkingCopy({ readProto, escapeHtmlAttr, escapeH
       const linesWrapId = idx === 0 ? ' id="wc-diff-lines"' : '';
       const selectCtrl =
         hunk.status === 'modified'
-          ? `<label class="hunk-select-label"><input type="checkbox" class="hunk-select-checkbox" data-hunk-id="${escapeHtmlAttr(hunk.id)}" checked aria-label="Select hunk ${escapeHtmlAttr(hunk.header)} for patch operation">Select</label>`
+          ? `<label class="hunk-select-label"><input type="checkbox" class="hunk-select-checkbox" data-hunk-id="${ea(hunk.id)}" checked aria-label="Select hunk ${ea(hunk.header)} for patch operation">Select</label>`
           : '';
       const linesHtml = (hunk.lines || [])
         .map(line => {
@@ -243,14 +150,14 @@ export function prerenderInitialWorkingCopy({ readProto, escapeHtmlAttr, escapeH
           const newCls = line.type === 'add' ? 'line-num is-add' : 'line-num';
           const oldTxt = line.oldLine !== null ? String(line.oldLine) : '';
           const newTxt = line.newLine !== null ? String(line.newLine) : '';
-          return `<div class="diff-line diff-line-${escapeHtmlAttr(line.type)}"><span class="${oldCls}">${oldTxt}</span><span class="${newCls}">${newTxt}</span><span class="line-code">${escapeHtmlText(line.text)}</span></div>`;
+          return `<div class="diff-line diff-line-${ea(line.type)}"><span class="${oldCls}">${oldTxt}</span><span class="${newCls}">${newTxt}</span><span class="line-code">${et(line.text)}</span></div>`;
         })
         .join('');
       return (
-        `<div class="hunk-block" data-hunk-id="${escapeHtmlAttr(hunk.id)}">` +
+        `<div class="hunk-block" data-hunk-id="${ea(hunk.id)}">` +
         `<div class="hunk-header">` +
-        `<div class="hunk-header-left"><span class="hunk-range">${escapeHtmlText(hunk.header)}</span>` +
-        `<span class="hunk-status-pill is-${escapeHtmlAttr(hunk.status)}" data-hunk-status="${escapeHtmlAttr(hunk.status)}"${statusBadgeId}>${escapeHtmlText(hunk.status.toUpperCase())}</span></div>` +
+        `<div class="hunk-header-left"><span class="hunk-range">${et(hunk.header)}</span>` +
+        `<span class="hunk-status-pill is-${ea(hunk.status)}" data-hunk-status="${ea(hunk.status)}"${statusBadgeId}>${et(hunk.status.toUpperCase())}</span></div>` +
         `<div class="hunk-actions">${selectCtrl}<button type="button" class="btn-hunk btn-hunk-revert"${revertBtnId} data-hunk-action="revert">${hunk.status === 'reverted' ? 'Restore Hunk' : 'Revert Hunk'}</button></div>` +
         `</div>` +
         `<div class="diff-lines${hunk.status === 'reverted' ? ' is-reverted' : ''}"${linesWrapId}>${linesHtml}</div>` +
@@ -276,10 +183,10 @@ export function prerenderInitialWorkingCopy({ readProto, escapeHtmlAttr, escapeH
       if (status === 'M') badgeClass += ' is-modified';
       else if (status === 'REVERTED') badgeClass += ' is-reverted';
       return (
-        `<li class="${liClass}" data-file="${escapeHtmlAttr(filePath)}"${sparseAttr}>` +
-        `<button type="button" class="file-select-btn" data-file="${escapeHtmlAttr(filePath)}" aria-pressed="${isSelected ? 'true' : 'false'}">` +
-        `<span class="file-name">${escapeHtmlText(filePath)}</span>` +
-        `<span class="${badgeClass}">${escapeHtmlText(status)}</span>` +
+        `<li class="${liClass}" data-file="${ea(filePath)}"${sparseAttr}>` +
+        `<button type="button" class="file-select-btn" data-file="${ea(filePath)}" aria-pressed="${isSelected ? 'true' : 'false'}">` +
+        `<span class="file-name">${et(filePath)}</span>` +
+        `<span class="${badgeClass}">${et(status)}</span>` +
         `</button></li>`
       );
     })
@@ -293,13 +200,13 @@ export function prerenderInitialWorkingCopy({ readProto, escapeHtmlAttr, escapeH
             const label = item.kind === 'stash' ? `${item.ref} ${item.name}` : item.ref;
             const quickHtml =
               item.kind === 'stash'
-                ? `<button type="button" class="wb-link-btn" data-shelf-id="${escapeHtmlAttr(item.id)}" data-shelf-control="quick-apply">Apply</button>` +
-                  `<button type="button" class="wb-link-btn" data-shelf-id="${escapeHtmlAttr(item.id)}" data-shelf-control="quick-pop">Pop</button>`
-                : `<button type="button" class="wb-link-btn" data-shelf-id="${escapeHtmlAttr(item.id)}" data-shelf-control="quick-show">Show</button>`;
+                ? `<button type="button" class="wb-link-btn" data-shelf-id="${ea(item.id)}" data-shelf-control="quick-apply">Apply</button>` +
+                  `<button type="button" class="wb-link-btn" data-shelf-id="${ea(item.id)}" data-shelf-control="quick-pop">Pop</button>`
+                : `<button type="button" class="wb-link-btn" data-shelf-id="${ea(item.id)}" data-shelf-control="quick-show">Show</button>`;
             return (
-              `<li class="patch-shelf-item" data-shelf-id="${escapeHtmlAttr(item.id)}" data-shelf-kind="${escapeHtmlAttr(item.kind)}">` +
+              `<li class="patch-shelf-item" data-shelf-id="${ea(item.id)}" data-shelf-kind="${ea(item.kind)}">` +
               `<div class="patch-shelf-row">` +
-              `<button type="button" class="patch-shelf-name-btn" data-shelf-id="${escapeHtmlAttr(item.id)}" data-shelf-control="toggle" aria-expanded="false">${escapeHtmlText(label)}</button>` +
+              `<button type="button" class="patch-shelf-name-btn" data-shelf-id="${ea(item.id)}" data-shelf-control="toggle" aria-expanded="false">${et(label)}</button>` +
               `<div class="patch-shelf-quick-actions">${quickHtml}</div>` +
               `</div></li>`
             );
@@ -332,19 +239,9 @@ export function prerenderInitialWorkingCopy({ readProto, escapeHtmlAttr, escapeH
 }
 
 export function packageWorkbenchIndex({
-  rawHtml,
-  coreCssInline,
-  coreJsUrl,
-  ssrInit,
-  origin,
-  socialImagePath = '/assets/social-workbench.jpg',
-  socialImageAlt = 'Ordinality Workbench social card.',
-  renderMasthead,
-  buildWorkbenchJsonLd,
-  escapeHtmlAttr,
-  escapeHtmlText,
-  rewriteAssetRefs,
-  minifyHtml
+  rawHtml, coreCssInline, coreJsUrl, ssrInit, origin,
+  socialImagePath = '/assets/social-workbench.jpg', socialImageAlt = 'Ordinality Workbench social card.',
+  renderMasthead, buildWorkbenchJsonLd, escapeHtmlAttr: ea, escapeHtmlText: et, rewriteAssetRefs, minifyHtml
 }) {
   const headerRe = /<header class="topbar unified-header wb-topbar"[^>]*>([\s\S]*?)<\/header>/;
   const headerMatch = rawHtml.match(headerRe);
@@ -370,12 +267,10 @@ export function packageWorkbenchIndex({
   let coreCssInserted = false;
   let coreJsInserted = false;
 
-  const workbenchTitle = WORKBENCH_TITLE;
-  const workbenchDescription = WORKBENCH_DESCRIPTION;
-  const escapedSocialImageAlt = escapeHtmlAttr(socialImageAlt);
+  const escapedSocialImageAlt = ea(socialImageAlt);
   const workbenchHead = [
-    `<title>${workbenchTitle}</title>`,
-    `  <meta name="description" content="${workbenchDescription}">`,
+    `<title>${WORKBENCH_TITLE}</title>`,
+    `  <meta name="description" content="${WORKBENCH_DESCRIPTION}">`,
     '  <meta name="theme-color" content="#F8FAFC">',
     `  <link rel="canonical" href="${origin}/workbench/">`,
     '  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">',
@@ -383,34 +278,29 @@ export function packageWorkbenchIndex({
     '  <meta property="og:locale" content="en_US">',
     '  <meta property="og:site_name" content="Ordinality">',
     `  <meta property="og:url" content="${origin}/workbench/">`,
-    `  <meta property="og:title" content="${workbenchTitle}">`,
-    `  <meta property="og:description" content="${workbenchDescription}">`,
+    `  <meta property="og:title" content="${WORKBENCH_TITLE}">`,
+    `  <meta property="og:description" content="${WORKBENCH_DESCRIPTION}">`,
     `  <meta property="og:image" content="${origin}${socialImagePath}">`,
     '  <meta property="og:image:type" content="image/jpeg">',
     '  <meta property="og:image:width" content="1200">',
     '  <meta property="og:image:height" content="630">',
     `  <meta property="og:image:alt" content="${escapedSocialImageAlt}">`,
     '  <meta name="twitter:card" content="summary_large_image">',
-    `  <meta name="twitter:title" content="${workbenchTitle}">`,
-    `  <meta name="twitter:description" content="${workbenchDescription}">`,
+    `  <meta name="twitter:title" content="${WORKBENCH_TITLE}">`,
+    `  <meta name="twitter:description" content="${WORKBENCH_DESCRIPTION}">`,
     `  <meta name="twitter:image" content="${origin}${socialImagePath}">`,
     `  <meta name="twitter:image:alt" content="${escapedSocialImageAlt}">`
   ].join('\n');
 
   const fileTreeTarget = '<ul class="file-tree-list" data-purpose="file-tree-list" id="file-tree-list" aria-label="Working copy files"></ul>';
-  const fileTreePrerendered = `<ul class="file-tree-list" data-purpose="file-tree-list" id="file-tree-list" data-ssr-rev="${escapeHtmlAttr(ssrInit.revId)}" data-ssr-file="${escapeHtmlAttr(ssrInit.filePath)}" aria-label="Working copy files">${ssrInit.fileTreeHtml}</ul>`;
+  const fileTreePrerendered = `<ul class="file-tree-list" data-purpose="file-tree-list" id="file-tree-list" data-ssr-rev="${ea(ssrInit.revId)}" data-ssr-file="${ea(ssrInit.filePath)}" aria-label="Working copy files">${ssrInit.fileTreeHtml}</ul>`;
   const patchShelfTarget = '<div class="patch-shelf-section" id="patch-shelf-section" data-purpose="patch-shelf"></div>';
   const patchShelfPrerendered = `<div class="patch-shelf-section" id="patch-shelf-section" data-purpose="patch-shelf">${ssrInit.patchShelfHtml}</div>`;
   const diffContainerTarget = '<div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container" tabindex="0" role="region" aria-label="File diff code"></div>';
-  const diffContainerPrerendered = `<div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container" data-ssr-rev="${escapeHtmlAttr(ssrInit.revId)}" data-ssr-file="${escapeHtmlAttr(ssrInit.filePath)}" tabindex="0" role="region" aria-label="File diff for ${escapeHtmlAttr(ssrInit.filePath)} at ${escapeHtmlAttr(ssrInit.revId)}">${ssrInit.diffHtml}</div>`;
+  const diffContainerPrerendered = `<div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container" data-ssr-rev="${ea(ssrInit.revId)}" data-ssr-file="${ea(ssrInit.filePath)}" tabindex="0" role="region" aria-label="File diff for ${ea(ssrInit.filePath)} at ${ea(ssrInit.revId)}">${ssrInit.diffHtml}</div>`;
   const cmdPreTarget = '<pre class="command-output-pre" id="command-output-pre" tabindex="0" role="region" aria-label="Command output"></pre>';
-  const cmdPrePrerendered = `<pre class="command-output-pre" id="command-output-pre" tabindex="0" role="region" aria-label="Command output">${escapeHtmlText(ssrInit.statusOutput)}</pre>`;
-  if (
-    !rawHtml.includes(fileTreeTarget) ||
-    !rawHtml.includes(patchShelfTarget) ||
-    !rawHtml.includes(diffContainerTarget) ||
-    !rawHtml.includes(cmdPreTarget)
-  ) {
+  const cmdPrePrerendered = `<pre class="command-output-pre" id="command-output-pre" tabindex="0" role="region" aria-label="Command output">${et(ssrInit.statusOutput)}</pre>`;
+  if (!rawHtml.includes(fileTreeTarget) || !rawHtml.includes(patchShelfTarget) || !rawHtml.includes(diffContainerTarget) || !rawHtml.includes(cmdPreTarget)) {
     throw new Error('Failed to locate #file-tree-list, #patch-shelf-section, #diff-container, or #command-output-pre in docs/prototypes/index.html for pre-rendering');
   }
 
@@ -459,91 +349,47 @@ export function packageWorkbenchIndex({
 }
 
 export function bundleWorkbench({
-  readProto,
-  read,
-  createHash,
-  addStaticText,
-  addText,
-  workbenchAssetUrls,
-  cspHashes,
-  origin,
-  workbenchSocialCard,
-  renderMasthead,
-  buildWorkbenchJsonLd,
-  escapeHtmlAttr,
-  escapeHtmlText,
-  rewriteAssetRefs,
-  minifyCss,
-  minifyJs,
-  minifyHtml
+  readProto, read, createHash, addStaticText, addText, workbenchAssetUrls, cspHashes, origin,
+  workbenchSocialCard, renderMasthead, buildWorkbenchJsonLd, escapeHtmlAttr, escapeHtmlText,
+  rewriteAssetRefs, minifyCss, minifyJs, minifyHtml
 }) {
-  const coreCssRaw = [
-    ...workbenchCoreCssFiles.map(name =>
-      readProto(name).replaceAll('@import "./tokens.css";', '').replaceAll('@import "./control-states.css";', '')
-    ),
+  const stripProtoImports = name =>
+    readProto(name).replaceAll('@import "./tokens.css";', '').replaceAll('@import "./control-states.css";', '');
+  const coreCssInline = minifyCss([
+    ...workbenchCoreCssFiles.map(stripProtoImports),
     read('workbench-masthead.css')
-  ].join('\n');
-  const coreCssInline = minifyCss(coreCssRaw);
+  ].join('\n'));
   cspHashes.workbenchStyleHash = `'sha256-${createHash('sha256').update(coreCssInline).digest('base64')}'`;
 
   const styleUrlMap = {};
   for (const [styleName, files] of Object.entries(workbenchLazyCssChunks)) {
-    const styleRaw = files
-      .map(name => readProto(name).replaceAll('@import "./tokens.css";', '').replaceAll('@import "./control-states.css";', ''))
-      .join('\n');
     styleUrlMap[styleName] = addStaticText(
-      `/workbench/chunks/${styleName}.css`,
-      'text/css',
-      styleRaw,
-      workbenchAssetUrls
+      `/workbench/chunks/${styleName}.css`, 'text/css', files.map(stripProtoImports).join('\n'), workbenchAssetUrls
     );
   }
 
-  const { coreJs: cliEnvelopeCoreJs, buildersJs: cliEnvelopeBuildersJs } = splitCliEnvelope(
-    readProto('cli-envelope.js')
-  );
+  const { coreJs: cliEnvelopeCoreJs, buildersJs: cliEnvelopeBuildersJs } = splitCliEnvelope(readProto('cli-envelope.js'));
 
   const chunkUrlMap = {};
   for (const [chunkName, files] of Object.entries(workbenchLazyChunks)) {
     const prefix = chunkName === 'command-router' ? `${cliEnvelopeBuildersJs}\n;\n` : '';
     const chunkRaw = prefix + files.map(name => `${readProto(name)}\n;`).join('\n');
     chunkUrlMap[chunkName] = addStaticText(
-      `/workbench/chunks/${chunkName}.js`,
-      'text/javascript',
-      minifyJs(chunkRaw, `chunks/${chunkName}.js`),
-      workbenchAssetUrls
+      `/workbench/chunks/${chunkName}.js`, 'text/javascript', minifyJs(chunkRaw, `chunks/${chunkName}.js`), workbenchAssetUrls
     );
   }
 
   const chunkLoaderSnippet = `(function(global){'use strict';var CHUNKS=${JSON.stringify(chunkUrlMap)};var STYLES=${JSON.stringify(styleUrlMap)};var inflight=Object.create(null);var loaded=Object.create(null);var styleInflight=Object.create(null);var styleLoaded=Object.create(null);function loadChunk(name){if(loaded[name])return Promise.resolve();if(inflight[name])return inflight[name];var url=CHUNKS[name];if(!url)return Promise.resolve();inflight[name]=new Promise(function(resolve,reject){var s=document.createElement('script');s.src=url;s.async=false;s.onload=function(){loaded[name]=true;resolve();};s.onerror=function(){delete inflight[name];reject(new Error('Failed to load workbench chunk: '+name));};document.head.appendChild(s);});return inflight[name];}function loadStyle(name){if(styleLoaded[name])return Promise.resolve();if(styleInflight[name])return styleInflight[name];var url=STYLES[name];if(!url)return Promise.resolve();styleInflight[name]=new Promise(function(resolve,reject){var l=document.createElement('link');l.rel='stylesheet';l.href=url;l.onload=function(){styleLoaded[name]=true;resolve();};l.onerror=function(){delete styleInflight[name];reject(new Error('Failed to load workbench style: '+name));};document.head.appendChild(l);});return styleInflight[name];}global.OrdWorkbenchLoader={chunks:CHUNKS,styles:STYLES,loadChunk:loadChunk,loadStyle:loadStyle,isLoaded:function(name){return Boolean(loaded[name]);},isStyleLoaded:function(name){return Boolean(styleLoaded[name]);}};})(window);\n`;
 
-  const coreJsRaw =
-    chunkLoaderSnippet +
-    `${cliEnvelopeCoreJs}\n;\n` +
-    workbenchCoreJsFiles.map(name => `${readProto(name)}\n;`).join('\n');
-  const coreJsUrl = addStaticText(
-    '/workbench/workbench-core.js',
-    'text/javascript',
-    minifyJs(coreJsRaw, 'workbench-core.js'),
-    workbenchAssetUrls
-  );
+  const coreJsRaw = chunkLoaderSnippet + `${cliEnvelopeCoreJs}\n;\n` + workbenchCoreJsFiles.map(name => `${readProto(name)}\n;`).join('\n');
+  const coreJsUrl = addStaticText('/workbench/workbench-core.js', 'text/javascript', minifyJs(coreJsRaw, 'workbench-core.js'), workbenchAssetUrls);
 
   const rawIndexHtml = readProto('index.html');
   const ssrInit = prerenderInitialWorkingCopy({ readProto, escapeHtmlAttr, escapeHtmlText });
   addText('/workbench/', 'text/html', packageWorkbenchIndex({
-    rawHtml: rawIndexHtml,
-    coreCssInline,
-    coreJsUrl,
-    ssrInit,
-    origin,
-    socialImagePath: workbenchSocialCard.assetPath,
-    socialImageAlt: workbenchSocialCard.alt,
-    renderMasthead,
-    buildWorkbenchJsonLd,
-    escapeHtmlAttr,
-    escapeHtmlText,
-    rewriteAssetRefs,
-    minifyHtml
+    rawHtml: rawIndexHtml, coreCssInline, coreJsUrl, ssrInit, origin,
+    socialImagePath: workbenchSocialCard.assetPath, socialImageAlt: workbenchSocialCard.alt,
+    renderMasthead, buildWorkbenchJsonLd, escapeHtmlAttr, escapeHtmlText, rewriteAssetRefs, minifyHtml
   }));
   const otherRepos = ssrInit.repositories.filter(id => id !== ssrInit.repoId);
   const repoSummary = otherRepos.length > 0
