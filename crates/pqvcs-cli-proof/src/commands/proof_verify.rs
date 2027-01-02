@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::regular_file::{self, BoundedFile};
+use pqvcs_kernel_store::pack_cache::{PackCache, PackIndexSnapshot, PackReadSnapshot};
 use pqvcs_wire_proofs::change_proof::{
     evaluate_decoded_verified_with_objects, missing_dependencies_with_capsule_index,
     IncompleteProof, MissingDependency, PccRefusal, ProofVerdict, ProofVersion, RecordKind,
@@ -21,7 +22,7 @@ use super::proof_trust;
 use super::proof_verify_decode::{
     decode_object_root_bytes, detect_proof_version, load_verify_repo_config,
     load_verify_witness_trust_anchors, map_bundle_decode_error, map_trust_anchor_load_error,
-    VerifyRefusalContext,
+    verify_packed_object_candidate, VerifyRefusalContext,
 };
 use super::RunContext;
 use crate::error::CliError;
@@ -136,10 +137,10 @@ pub(crate) fn read_repo_config(repo: &Path) -> Result<Option<Config>, CliError> 
 }
 
 #[derive(Debug, Clone, Copy)]
-struct ObjectRootBudget {
-    max_file_bytes: u64,
-    max_files: usize,
-    max_total_bytes: u64,
+pub(super) struct ObjectRootBudget {
+    pub(super) max_file_bytes: u64,
+    pub(super) max_files: usize,
+    pub(super) max_total_bytes: u64,
 }
 
 impl Default for ObjectRootBudget {
@@ -249,7 +250,7 @@ fn read_object_root_file(
     Ok(bytes)
 }
 
-fn increment_files_seen(
+pub(super) fn increment_files_seen(
     files_seen: &mut usize,
     max_files: usize,
     path: &Path,
@@ -326,6 +327,18 @@ fn resolve_objects_from_roots_with_budget(
     let mut objects = BTreeMap::new();
     let mut files_seen = 0usize;
     let mut total_bytes = 0u64;
+    let pack_caches: Vec<Option<PackCache>> = roots
+        .iter()
+        .map(|root| {
+            let packs_dir = root.join("packs");
+            match fs::symlink_metadata(&packs_dir) {
+                Ok(metadata) if metadata.is_dir() => Some(PackCache::new(packs_dir)),
+                _ => None,
+            }
+        })
+        .collect();
+    let mut pack_snapshots: Vec<Option<(PackIndexSnapshot, PackReadSnapshot<'_>)>> =
+        (0..roots.len()).map(|_| None).collect();
 
     for object_id in required {
         let object_hex = hex::encode(object_id);
@@ -337,7 +350,7 @@ fn resolve_objects_from_roots_with_budget(
             continue;
         };
         let mut found = false;
-        for root in roots {
+        for (root_idx, root) in roots.iter().enumerate() {
             let candidates = [
                 root.join(&object_hex),
                 root.join(prefix_1).join(&object_hex),
@@ -357,6 +370,21 @@ fn resolve_objects_from_roots_with_budget(
                     found = true;
                     break;
                 }
+            }
+            if !found
+                && let Some(pack_snapshot) = pack_snapshots.get_mut(root_idx)
+                && let Some(object_bytes) = verify_packed_object_candidate(
+                    root,
+                    pack_caches.get(root_idx).and_then(Option::as_ref),
+                    pack_snapshot,
+                    object_id,
+                    budget,
+                    &mut files_seen,
+                    &mut total_bytes,
+                )?
+            {
+                objects.insert(object_id.to_vec(), object_bytes);
+                found = true;
             }
             if found {
                 break;

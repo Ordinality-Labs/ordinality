@@ -4,6 +4,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel_store::pack_cache::{PackCache, PackIndexSnapshot, PackReadSnapshot};
 use pqvcs_wire::wire::WireErrorKind;
 use pqvcs_wire_proofs::change_proof::{
     IncompleteProof, MissingDependency, PccRefusal, ProofVersion, RefusalCode, CHANGE_PROOF_TAG_V2,
@@ -13,7 +15,10 @@ use pqvcs_wire_proofs::protected_proof::{WitnessTrustAnchors, MAX_TRUST_ANCHORS_
 
 use super::proof_output;
 use super::proof_trust::TrustAnchorLoadError;
-use super::proof_verify::{load_witness_trust_anchors, read_repo_config, MAX_REPO_CONFIG_BYTES};
+use super::proof_verify::{
+    increment_files_seen, load_witness_trust_anchors, read_repo_config, ObjectRootBudget,
+    MAX_REPO_CONFIG_BYTES,
+};
 use crate::error::CliError;
 use crate::json::Json;
 use crate::repo::Config;
@@ -572,6 +577,118 @@ pub(super) fn decode_object_root_bytes(
         });
     }
     *total_bytes = next_total;
+    if pqvcs_wire_proofs::change_proof::sha384(&object_bytes) == *expected_id {
+        Ok(Some(object_bytes))
+    } else {
+        Ok(None)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn verify_packed_object_candidate<'a>(
+    root: &Path,
+    pack_cache: Option<&'a PackCache>,
+    pack_snapshot: &mut Option<(PackIndexSnapshot, PackReadSnapshot<'a>)>,
+    expected_id: &[u8; 48],
+    budget: ObjectRootBudget,
+    files_seen: &mut usize,
+    total_bytes: &mut u64,
+) -> Result<Option<Vec<u8>>, CliError> {
+    let Some(cache) = pack_cache else {
+        return Ok(None);
+    };
+    let packs_dir = root.join("packs");
+    if pack_snapshot.is_none() {
+        let index = cache.snapshot().map_err(CliError::Kernel)?;
+        let reader = cache.read_snapshot().map_err(CliError::Kernel)?;
+        *pack_snapshot = Some((index, reader));
+    }
+    let Some((index, reader)) = pack_snapshot.as_ref() else {
+        return Ok(None);
+    };
+    if index.pack_count() == 0 {
+        return Ok(None);
+    }
+
+    let object_id =
+        ObjectId::from_digest(HashAlgorithm::Sha384, expected_id).map_err(CliError::Kernel)?;
+    let Some(uncompressed_len) = index
+        .lookup_uncompressed_len(&object_id)
+        .map_err(CliError::Kernel)?
+    else {
+        return Ok(None);
+    };
+
+    increment_files_seen(files_seen, budget.max_files, &packs_dir)?;
+    let expected_len = u64::from(uncompressed_len);
+    if expected_len > budget.max_file_bytes {
+        return Err(CliError::Io {
+            path: packs_dir,
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "object root file exceeds per-file limit of {} bytes",
+                    budget.max_file_bytes
+                ),
+            ),
+        });
+    }
+    if total_bytes
+        .checked_add(expected_len)
+        .is_none_or(|sum| sum > budget.max_total_bytes)
+    {
+        return Err(CliError::Io {
+            path: packs_dir,
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "object root total bytes exceed budget of {} bytes",
+                    budget.max_total_bytes
+                ),
+            ),
+        });
+    }
+
+    let Some(object_bytes) = reader.get(&object_id).map_err(CliError::Kernel)? else {
+        return Ok(None);
+    };
+    let actual_len = u64::try_from(object_bytes.len()).map_err(|_| CliError::Io {
+        path: packs_dir.clone(),
+        source: std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "object root file exceeds per-file limit of {} bytes",
+                budget.max_file_bytes
+            ),
+        ),
+    })?;
+    if actual_len > budget.max_file_bytes {
+        return Err(CliError::Io {
+            path: packs_dir,
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "object root file exceeds per-file limit of {} bytes",
+                    budget.max_file_bytes
+                ),
+            ),
+        });
+    }
+    let next_total = total_bytes
+        .checked_add(actual_len)
+        .filter(|&sum| sum <= budget.max_total_bytes)
+        .ok_or_else(|| CliError::Io {
+            path: packs_dir,
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "object root total bytes exceed budget of {} bytes",
+                    budget.max_total_bytes
+                ),
+            ),
+        })?;
+    *total_bytes = next_total;
+
     if pqvcs_wire_proofs::change_proof::sha384(&object_bytes) == *expected_id {
         Ok(Some(object_bytes))
     } else {
