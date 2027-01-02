@@ -5,25 +5,52 @@ use std::path::Path;
 use pqvcs_cli_core::wc::portable::portability_warnings;
 use pqvcs_cli_git::git::lfs;
 use pqvcs_cli_git::git::promisor::PromisorEquivalence;
+use pqvcs_kernel::git::HeadState;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::EntryKind;
-use pqvcs_kernel::history::MultiConflict;
+use pqvcs_kernel::history::{Change, EntryKind, MultiConflict, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::attributes::LazyStatusAttributes;
 use super::bisect::BisectStatus;
 use super::{
-    changed_paths_from_diff, ConflictItem, LfsMissingItem, PathChange, PathChangeKind, PathReason,
-    PortabilityItem, SubmoduleItem,
+    changed_paths_from_diff, ConflictItem, GitObservation, LfsMissingItem, PathChange,
+    PathChangeKind, PathReason, PortabilityItem, SubmoduleItem,
 };
+use crate::commands::context::effective_active_branch;
 use crate::commands::log::prefix;
 use crate::error::CliError;
 use crate::git::submodule;
+use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::wc::conflict;
 use crate::wc::state::{FlatEntries, PathState, WcState};
 use crate::wc::tree::TreeCache;
+
+pub(super) fn resolve_active_branch(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    view: &View,
+    change: &Change,
+    git: Option<&GitObservation>,
+) -> Option<Vec<u8>> {
+    match git {
+        Some(GitObservation::Active { state, .. }) => match &state.head {
+            HeadState::Attached(name) | HeadState::Unborn(name) => {
+                let branch = name
+                    .strip_prefix(b"refs/heads/")
+                    .map_or(name.as_slice(), |branch| branch);
+                (!branch.is_empty()).then(|| branch.to_vec())
+            }
+            HeadState::Detached(_) => None,
+        },
+        Some(GitObservation::Unavailable(_) | GitObservation::OwnershipRefused(_)) => {
+            effective_active_branch(repo, store, idx, view, change, true)
+        }
+        None => effective_active_branch(repo, store, idx, view, change, false),
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn collect_changes(

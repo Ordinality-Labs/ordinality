@@ -152,10 +152,13 @@ pub(crate) struct LfsMissingItem {
 }
 
 pub(crate) struct StatusReport {
+    pub(crate) branch: Option<Vec<u8>>,
     pub(crate) working_copy: String,
     pub(crate) working_copy_prefix: String,
+    pub(crate) working_copy_description: Vec<u8>,
     pub(crate) parent: Option<String>,
     pub(crate) parent_prefix: Option<String>,
+    pub(crate) parent_description: Option<Vec<u8>>,
     pub(crate) git: Option<(GitObservation, View)>,
     pub(crate) bisect: Option<bisect::BisectStatus>,
     pub(crate) rebase: Option<rebase::RebaseStatus>,
@@ -235,12 +238,16 @@ pub(crate) fn collect_status_with_store_and_view(
         bisect_tree_override,
         bridge,
     )?;
-    let (parent_revision, parent_tree_id) = match change.parents.first() {
+    let (parent_revision, parent_tree_id, parent_description) = match change.parents.first() {
         Some(parent) => {
             let parent_change = load_change(store, parent)?;
-            (Some(parent.clone()), Some(parent_change.tree))
+            (
+                Some(parent.clone()),
+                Some(parent_change.tree),
+                Some(parent_change.description),
+            )
         }
-        None => (None, None),
+        None => (None, None, None),
     };
     let git = observe_git(repo, idx, bridge)?;
     let loaded_state;
@@ -320,8 +327,10 @@ pub(crate) fn collect_status_with_store_and_view(
         collect::collect_submodules(store, repo.root(), current_entries.get(&mut cache, state)?)?
     };
 
+    let branch = collect::resolve_active_branch(repo, store, idx, &view, &change, git.as_ref());
     let working_copy = change.id.render();
     let working_copy_prefix = prefix(&working_copy, CHANGE_PREFIX).to_owned();
+    let working_copy_description = change.description.clone();
     let git_report = if cache_view_change {
         if let Some(view_id) = idx.current_view() {
             match git {
@@ -344,10 +353,13 @@ pub(crate) fn collect_status_with_store_and_view(
         .as_ref()
         .map(rebase::RebaseStatus::from_state);
     Ok(StatusReport {
+        branch,
         working_copy,
         working_copy_prefix,
+        working_copy_description,
         parent: parent_revision.as_ref().map(revision_full),
         parent_prefix: parent_revision.as_ref().map(revision_prefix),
+        parent_description,
         git: git_report,
         bisect,
         rebase,
@@ -726,35 +738,6 @@ pub(crate) struct PathChange {
     kind: PathChangeKind,
 }
 
-impl PathChange {
-    fn render(&self, style: Style) -> String {
-        let path = escape(&self.path);
-        match self.kind {
-            PathChangeKind::Added => format!("  {} {path}", style.added("added")),
-            PathChangeKind::Modified { line_endings } => {
-                let marker = style.modified("modified");
-                match line_endings {
-                    LineEndings::No => format!("  {marker} {path}"),
-                    LineEndings::Only => {
-                        format!("  {marker} {path} {}", style.dim("(line endings only)"))
-                    }
-                    LineEndings::GitIgnoresOnly => format!(
-                        "  {marker} {path} {}",
-                        style.dim("(line endings only (Git sees no change))")
-                    ),
-                }
-            }
-            PathChangeKind::Deleted => format!("  {} {path}", style.deleted("deleted")),
-            PathChangeKind::KindChanged { from, to } => format!(
-                "  {} {path} ({} -> {})",
-                style.kind_changed("kind changed"),
-                kind_name(from),
-                kind_name(to)
-            ),
-        }
-    }
-}
-
 fn classify_path_change(
     cache: &mut TreeCache<'_>,
     path: &[u8],
@@ -869,6 +852,8 @@ pub(crate) mod bisect;
 mod crlf;
 #[cfg(test)]
 mod fast_path_tests;
+#[cfg(test)]
+mod header_tests;
 #[cfg(test)]
 mod lfs_tests;
 pub(crate) mod rebase;

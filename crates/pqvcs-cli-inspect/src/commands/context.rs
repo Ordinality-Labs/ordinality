@@ -19,6 +19,7 @@ mod budget_tests;
 mod budget_write;
 mod collect;
 mod collect_sections;
+pub(crate) use self::collect_sections::effective_active_branch;
 mod render;
 #[cfg(test)]
 mod render_tests;

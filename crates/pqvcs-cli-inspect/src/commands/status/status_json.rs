@@ -33,10 +33,16 @@ pub(super) fn write_status_json(
 
 pub(super) fn write_status_data<S: JsonSink>(w: &mut JsonWriter<S>, status: &StatusReport) {
     w.object(|obj| {
+        let branch = status.branch.as_deref().map(escape_cow);
+        let working_copy_description = escape_cow(&status.working_copy_description);
+        let parent_description = status.parent_description.as_deref().map(escape_cow);
+        obj.field_opt_str("branch", branch.as_deref());
         obj.field_str("working_copy", &status.working_copy);
         obj.field_str("working_copy_prefix", &status.working_copy_prefix);
+        obj.field_str("working_copy_description", &working_copy_description);
         obj.field_opt_str("parent", status.parent.as_deref());
         obj.field_opt_str("parent_prefix", status.parent_prefix.as_deref());
+        obj.field_opt_str("parent_description", parent_description.as_deref());
         obj.field_array("changes", |arr| {
             for change in &status.changes {
                 arr.object(|item| write_path_change(item, change));
@@ -146,6 +152,7 @@ pub(crate) fn write_git_observation<S: JsonSink>(
         }
         GitObservation::Active {
             state,
+            upstream,
             operation,
             sparse,
             pending_index,
@@ -185,6 +192,20 @@ pub(crate) fn write_git_observation<S: JsonSink>(
                     head.field_null("oid_prefix");
                 }
             });
+            match upstream.as_deref() {
+                Some(up) => {
+                    let name = escape_cow(&up.name);
+                    let full_ref = escape_cow(&up.full_ref);
+                    obj.field_object("upstream", |u| {
+                        u.field_str("name", &name);
+                        u.field_str("full_ref", &full_ref);
+                        u.field_u64("ahead", up.ahead);
+                        u.field_u64("behind", up.behind);
+                        u.field_bool("gone", up.gone);
+                    });
+                }
+                None => obj.field_null("upstream"),
+            }
             obj.field_array("parked_branches", |arr| {
                 for (name, revision) in view
                     .branches()

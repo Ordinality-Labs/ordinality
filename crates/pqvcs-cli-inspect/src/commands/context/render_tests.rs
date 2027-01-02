@@ -37,10 +37,13 @@ fn empty_packet_with_status(status: StatusReport) -> ContextPacket {
 #[test]
 fn render_context_text_surfaces_rebase_rescues_path_issues_git_alerts_and_warnings() {
     let status = StatusReport {
+        branch: None,
         working_copy: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
         working_copy_prefix: "aaaaaaaa".to_owned(),
+        working_copy_description: Vec::new(),
         parent: None,
         parent_prefix: None,
+        parent_description: None,
         git: Some((
             GitObservation::Unavailable("git not found"),
             View::new(
@@ -135,10 +138,13 @@ fn render_context_text_surfaces_rebase_rescues_path_issues_git_alerts_and_warnin
 fn render_context_text_caps_verbose_warnings_with_truncation_notice() {
     let warnings: Vec<String> = (0..25).map(|i| format!("warning {i:02}")).collect();
     let status = StatusReport {
+        branch: None,
         working_copy: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
         working_copy_prefix: "aaaaaaaa".to_owned(),
+        working_copy_description: Vec::new(),
         parent: None,
         parent_prefix: None,
+        parent_description: None,
         git: None,
         bisect: None,
         rebase: None,
@@ -350,10 +356,13 @@ fn render_context_text_styles_all_sections_and_preserves_strip_ansi_parity() {
             ],
         }),
         status: Some(StatusReport {
+            branch: None,
             working_copy: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
             working_copy_prefix: "aaaaaaaa".to_owned(),
+            working_copy_description: Vec::new(),
             parent: None,
             parent_prefix: None,
+            parent_description: None,
             git: None,
             bisect: None,
             rebase: None,

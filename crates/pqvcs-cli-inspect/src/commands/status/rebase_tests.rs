@@ -17,10 +17,13 @@ fn status_renders_paused_rebase_banner_and_json_fields() {
     let orig_view = ObjectId::of_encoded(HashAlgorithm::Sha384, b"orig-view");
 
     let base_report = |rebase_status: Option<rebase::RebaseStatus>| StatusReport {
+        branch: None,
         working_copy: "ord-change:abcd1234ef567890".to_owned(),
         working_copy_prefix: "ord-chan".to_owned(),
+        working_copy_description: Vec::new(),
         parent: Some(revision_full(&head)),
         parent_prefix: Some(revision_prefix(&head)),
+        parent_description: Some(Vec::new()),
         git: None,
         bisect: None,
         rebase: rebase_status,
