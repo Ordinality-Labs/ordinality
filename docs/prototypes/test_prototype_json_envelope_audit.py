@@ -475,6 +475,27 @@ console.log(JSON.stringify({ results, textTrust, textUntrust }));
             messages = [str(err.get("error", "")) for err in report["errors"]]
             self.assertTrue(any("key revoke must not emit label" in m for m in messages), messages)
 
+    def test_flags_inline_agent_rollback_review_checkpoint_and_watch_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            shutil.copy(PROTOTYPE_DIR / "cli-envelope.js", tmp_dir / "cli-envelope.js")
+            (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            (tmp_dir / "HowItWorks.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            (tmp_dir / "bad_agent.js").write_text(
+                "ctx.cliEnvelope('agent rollback', { target_checkpoint: 'cp_01' });\n"
+                "ctx.cliEnvelope('agent review', { promoted_hunks: 1 });\n"
+                "ctx.cliEnvelope('agent checkpoint', { checkpoint: 'cp_01', ops: 2 });\n"
+                "ctx.cliEnvelope('agent watch', { streaming: true });\n",
+                encoding="utf-8",
+            )
+            report = audit_json_envelopes(tmp_dir)
+            self.assertFalse(report["passed"])
+            rules = {err.get("rule") for err in report["errors"]}
+            self.assertIn("inline_agent_rollback_payload", rules)
+            self.assertIn("inline_agent_review_payload", rules)
+            self.assertIn("inline_agent_checkpoint_payload", rules)
+            self.assertIn("inline_agent_watch_envelope", rules)
+
     def test_pr_workbench_cli_handlers_emit_canonical_pr_and_rehearse_pr_envelopes(self) -> None:
         if not shutil.which("node"):
             self.skipTest("node is required to execute prototype JS handlers")

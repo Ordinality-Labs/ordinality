@@ -32,6 +32,7 @@ import subprocess
 
 try:
     from docs.prototypes.prototype_json_envelope_helpers import (
+        NODE_AGENT_CONTRACT_SCRIPT,
         NODE_PR_CONTRACT_SCRIPT,
         PROTOTYPE_DIR,
         REPO_ROOT,
@@ -42,6 +43,7 @@ try:
     )
 except ModuleNotFoundError:
     from prototype_json_envelope_helpers import (
+        NODE_AGENT_CONTRACT_SCRIPT,
         NODE_PR_CONTRACT_SCRIPT,
         PROTOTYPE_DIR,
         REPO_ROOT,
@@ -89,21 +91,13 @@ _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ..
         re.compile(r"ord key (?:un)?trust[^\n]{0,120}cliEnvelope\(\s*['\"]key list['\"]"),
         frozenset(),
     ),
-    (
-        "inline_agent_compare_payload",
-        re.compile(r"cliEnvelope\(\s*['\"]agent compare['\"]"),
-        frozenset({"cli-envelope.js"}),
-    ),
-    (
-        "inline_agent_promote_payload",
-        re.compile(r"cliEnvelope\(\s*['\"]agent promote['\"]"),
-        frozenset({"cli-envelope.js"}),
-    ),
-    (
-        "inline_merge_payload",
-        re.compile(r"cliEnvelope\(\s*['\"]merge['\"]"),
-        frozenset({"cli-envelope.js"}),
-    ),
+    ("inline_agent_compare_payload", re.compile(r"cliEnvelope\(\s*['\"]agent compare['\"]"), frozenset({"cli-envelope.js"})),
+    ("inline_agent_promote_payload", re.compile(r"cliEnvelope\(\s*['\"]agent promote['\"]"), frozenset({"cli-envelope.js"})),
+    ("inline_agent_rollback_payload", re.compile(r"cliEnvelope\(\s*['\"]agent rollback['\"]"), frozenset({"cli-envelope.js"})),
+    ("inline_agent_review_payload", re.compile(r"cliEnvelope\(\s*['\"]agent review['\"]"), frozenset({"cli-envelope.js"})),
+    ("inline_agent_checkpoint_payload", re.compile(r"cliEnvelope\(\s*['\"]agent checkpoint['\"]"), frozenset({"cli-envelope.js"})),
+    ("inline_agent_watch_envelope", re.compile(r"cliEnvelope\(\s*['\"]agent watch['\"]"), frozenset()),
+    ("inline_merge_payload", re.compile(r"cliEnvelope\(\s*['\"]merge['\"]"), frozenset({"cli-envelope.js"})),
     (
         "fabricated_proof_verify_contract",
         re.compile(r"pqvcs/proof-verify/v1"),
@@ -755,7 +749,12 @@ def audit_json_envelopes(
     node_checked = False
     if envelope_js.exists() and expected_unsupported is not None and shutil.which("node"):
         node_checked = True
-        node_script = _NODE_CONTRACT_SCRIPT.replace("__PR_CONTRACT_CHECKS__", NODE_PR_CONTRACT_SCRIPT)
+        node_script = _NODE_CONTRACT_SCRIPT.replace(
+            "__PR_CONTRACT_CHECKS__", NODE_PR_CONTRACT_SCRIPT
+        ).replace(
+            "console.log(JSON.stringify({ passed: errors.length === 0, errors }));",
+            NODE_AGENT_CONTRACT_SCRIPT + "\nconsole.log(JSON.stringify({ passed: errors.length === 0, errors }));",
+        )
         proc = subprocess.run(
             ["node", "-e", node_script, str(envelope_js), json.dumps(expected_unsupported)],
             capture_output=True,

@@ -185,6 +185,127 @@ def parse_rust_unsupported_json_commands(metadata_rs: Path = RUST_CLI_METADATA_R
     return sorted(unsupported)
 
 
+NODE_AGENT_CONTRACT_SCRIPT = r"""
+const rbLive = parseEnv(
+  env.buildAgentRollback({
+    dry_run: false,
+    run_id: 'dc1b867b08551005a822c134434a93e6',
+    to_start: false,
+    checkpoint: 'cp_02',
+    op_id: 'op_rb_1',
+    target_op_id: 'op_dc1b867b_cp_02',
+    view_id: 'view_dc1b867b_cp_02',
+    checkout: { written: 2, removed: 0, rescued: 0, unmaterialized: 0, pending: 0 }
+  }),
+  'agent rollback'
+);
+if (rbLive) {
+  assert(rbLive.data.dry_run === false && rbLive.data.run_id === 'dc1b867b08551005a822c134434a93e6', 'agent rollback live missing dry_run/run_id');
+  assert(rbLive.data.to_start === false && rbLive.data.checkpoint === 'cp_02', 'agent rollback live missing to_start/checkpoint');
+  assert(rbLive.data.op_id === 'op_rb_1' && rbLive.data.target_op_id === 'op_dc1b867b_cp_02' && rbLive.data.view_id === 'view_dc1b867b_cp_02', 'agent rollback live missing op_id/target_op_id/view_id');
+  assert(rbLive.data.checkout && rbLive.data.checkout.written === 2 && typeof rbLive.data.checkout.pending === 'number', 'agent rollback live missing checkout counts');
+  assert(!('target_checkpoint' in rbLive.data) && !('restored_ops' in rbLive.data), 'agent rollback live must not emit legacy drifted fields');
+}
+
+const rbDry = parseEnv(
+  env.buildAgentRollback({
+    dry_run: true,
+    run_id: 'dc1b867b08551005a822c134434a93e6',
+    to_start: true,
+    checkpoint: 'ignored_when_to_start',
+    working_copy_changes: [{ action: 'revert', path: 'src/auth/token.rs' }]
+  }),
+  'agent rollback'
+);
+if (rbDry) {
+  assert(rbDry.data.dry_run === true && rbDry.data.to_start === true && rbDry.data.checkpoint === null, 'agent rollback dry-run to_start must set checkpoint=null');
+  assert(Array.isArray(rbDry.data.working_copy_changes) && rbDry.data.working_copy_summary && rbDry.data.working_copy_summary.total === 1, 'agent rollback dry-run missing wc_diff fields');
+  assert(!('op_id' in rbDry.data) && !('checkout' in rbDry.data), 'agent rollback dry-run must not emit live-only fields');
+}
+
+const rv = parseEnv(
+  env.buildAgentReview({
+    run_id: 'dc1b867b08551005a822c134434a93e6',
+    start_op: 'op_dc1b867b_start',
+    files: [
+      { path: 'src/auth/token.rs', kind: 'text', hunks: 2 },
+      { path: 'assets/logo.png', kind: 'whole_file', summary: 'binary file' }
+    ]
+  }),
+  'agent review'
+);
+if (rv) {
+  assert(rv.data.dry_run === true && rv.data.run_id === 'dc1b867b08551005a822c134434a93e6' && rv.data.start_op === 'op_dc1b867b_start', 'agent review missing dry_run/run_id/start_op');
+  assert(rv.data.noop === false && rv.data.file_count === 2 && rv.data.change_count === 3, 'agent review counts mismatch');
+  assert(Array.isArray(rv.data.files) && rv.data.files[0].kind === 'text' && rv.data.files[0].hunks === 2 && rv.data.files[1].kind === 'whole_file' && rv.data.files[1].summary === 'binary file', 'agent review files schema mismatch');
+  assert(!('promoted_hunks' in rv.data) && !('decision' in rv.data) && !('excluded' in rv.data), 'agent review must not emit legacy drifted fields');
+}
+
+const rvEmpty = parseEnv(env.buildAgentReview({ run_id: 'dc1b867b08551005a822c134434a93e6', files: [] }), 'agent review');
+if (rvEmpty) {
+  assert(rvEmpty.data.noop === true && rvEmpty.data.file_count === 0 && rvEmpty.data.change_count === 0, 'agent review empty must set noop=true');
+}
+
+const cp = parseEnv(
+  env.buildAgentCheckpoint({
+    run_id: 'dc1b867b08551005a822c134434a93e6',
+    name: 'cp_03',
+    message: 'manual savepoint #3',
+    created_at: '2026-12-23T14:25:00Z',
+    op_id: 'op_dc1b867b_cp_03',
+    view_id: 'view_dc1b867b_cp_03',
+    snapshot_recorded: true
+  }),
+  'agent checkpoint'
+);
+if (cp) {
+  assert(cp.data.run_id === 'dc1b867b08551005a822c134434a93e6' && cp.data.name === 'cp_03' && cp.data.message === 'manual savepoint #3', 'agent checkpoint missing run_id/name/message');
+  assert(cp.data.created_at === '2026-12-23T14:25:00Z' && cp.data.op_id === 'op_dc1b867b_cp_03' && cp.data.view_id === 'view_dc1b867b_cp_03' && cp.data.snapshot_recorded === true, 'agent checkpoint missing created_at/op_id/view_id/snapshot_recorded');
+  assert(!('checkpoint' in cp.data) && !('ops' in cp.data), 'agent checkpoint must not emit legacy drifted fields');
+}
+
+const watchNdjson = env.buildAgentWatch([
+  {
+    event: 'change',
+    run_id: 'dc1b867b08551005a822c134434a93e6',
+    workspace: 'agent-dc1b867b',
+    status: 'active',
+    available: true,
+    scope: ['src/auth/**'],
+    deny_paths: ['.ord/**'],
+    files: [{ path: 'src/auth/token.rs', action: 'modified', in_scope: true, insertions: 14, deletions: 3, binary: false }],
+    reverted: []
+  },
+  {
+    event: 'ended',
+    run_id: 'dc1b867b08551005a822c134434a93e6',
+    workspace: 'agent-dc1b867b',
+    status: 'ended',
+    available: true,
+    scope: ['src/auth/**'],
+    deny_paths: ['.ord/**'],
+    files: [],
+    reverted: []
+  }
+]);
+const watchLines = watchNdjson.trim().split('\n');
+assert(watchLines.length === 2, `agent watch NDJSON expected 2 lines, got ${watchLines.length}`);
+for (const [idx, line] of watchLines.entries()) {
+  const ev = JSON.parse(line);
+  assert(!('schema' in ev) && !('ok' in ev), `agent watch line ${idx} must not wrap in ordinality.cli.v1`);
+  assert(typeof ev.event === 'string' && ev.run_id === 'dc1b867b08551005a822c134434a93e6' && ev.workspace === 'agent-dc1b867b', `agent watch line ${idx} missing event/run_id/workspace`);
+  assert(typeof ev.status === 'string' && ev.available === true && ev.availability === 'available', `agent watch line ${idx} missing status/available/availability`);
+  assert(Array.isArray(ev.scope) && Array.isArray(ev.deny_paths) && typeof ev.out_of_scope_count === 'number' && Array.isArray(ev.files) && Array.isArray(ev.reverted), `agent watch line ${idx} missing scope/deny_paths/out_of_scope_count/files/reverted`);
+}
+const ev0 = JSON.parse(watchLines[0]);
+assert(ev0.event === 'change' && ev0.files.length === 1 && ev0.files[0].path === 'src/auth/token.rs' && ev0.files[0].in_scope === true && ev0.files[0].out_of_scope === false && ev0.files[0].insertions === 14 && ev0.files[0].deletions === 3 && ev0.files[0].binary === false, 'agent watch change file entry mismatch');
+assert(JSON.parse(watchLines[1]).event === 'ended', 'agent watch second line must be ended');
+const prettyWatch = env.prettyEnvelope(watchNdjson);
+assert(prettyWatch.includes('"event": "change"') && prettyWatch.includes('"event": "ended"'), 'prettyEnvelope must format multi-line NDJSON cleanly');
+assert(env.prettyEnvelope('plain text output') === 'plain text output', 'prettyEnvelope must pass through plain text');
+"""
+
+
 NODE_PR_CONTRACT_SCRIPT = r"""
 const rehearsePr = parseEnv(
   env.buildRehearsePr({
