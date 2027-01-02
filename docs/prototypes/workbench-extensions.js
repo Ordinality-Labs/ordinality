@@ -353,22 +353,34 @@
       var base = reh.base || 'main';
       var waves = buildWaves(reh);
       st.rehearsalWaves = waves;
-
       var cmd = ['$ ord rehearse plan', '--base', base, '--json'].join(' ');
       var basePin = (reh.bases && (reh.bases[base] || reh.bases.main)) || { head: 'sha384:0123456789abcdef', tree: 'sha384:fedcba9876543210' };
-      var ordered = reh.candidates.filter(function (c) {
-        return c.availability === 'available' && c.selected;
-      }).slice().sort(function (a, c) {
-        return (a.overlayMib || 0) - (c.overlayMib || 0);
+      var ordered = reh.candidates.filter(function (c) { return c.availability === 'available' && c.selected && c.state !== 'conflicts-with-base'; }).slice().sort(function (a, c) { return (a.overlayMib || 0) - (c.overlayMib || 0); });
+      var indexById = {};
+      var planCandidates = ordered.map(function (c, idx) {
+        indexById[c.id] = idx;
+        return { index: idx, source: c.source, name: c.id + ' ' + c.name, head: c.head, availability: c.availability, state: 'rehearsed', reason: null, conflicts: [] };
       });
+      var excluded = reh.candidates.filter(function (c) { return c.availability !== 'available' || c.state === 'conflicts-with-base'; }).map(function (c) {
+        var idx = planCandidates.length;
+        var stLabel = c.state === 'conflicts-with-base' ? 'conflicts-with-base' : 'unavailable';
+        planCandidates.push({ index: idx, source: c.source, name: c.id + ' ' + c.name, head: c.head || null, availability: c.availability || 'unavailable', state: stLabel, reason: c.reason || null, conflicts: [] });
+        return { index: idx, state: stLabel, reason: c.reason || null };
+      });
+      var planPairs = [];
+      for (var pi = 0; pi < ordered.length; pi++) {
+        for (var pj = pi + 1; pj < ordered.length; pj++) {
+          var pe = pairStatus(reh, ordered[pi].id, ordered[pj].id) || { class: 'clean-disjoint', shared_paths: [], conflicts: [], error: null };
+          planPairs.push({ a: pi, b: pj, class: String(pe.class || 'clean-disjoint').replace(/_/g, '-'), shared_paths: pe.shared_paths || [], conflicts: (pe.conflicts || []).map(function (x) { return { path: x.path, kind: x.kind }; }), error: pe.error || null });
+        }
+      }
+      var waveRows = waves.map(function (w) {
+        return { wave: w.wave, members: w.candidates.map(function (c) { return { index: indexById[c.id] !== undefined ? indexById[c.id] : 0, explanation: w.wave === 1 ? 'wave 1: no real conflicts' : 'wave ' + w.wave + ': conflicts with earlier wave' }; }), verified: w.conflicts === 0, tree: w.conflicts === 0 ? basePin.tree : null };
+      });
+      var hasOverlap = planPairs.some(function (p) { return p.shared_paths.length > 0; });
       var payload = global.OrdCliEnvelope.buildRehearsePlan({
-        base: basePin,
-        overlay_cap_bytes: Math.round((reh.overlayCapMib || 64) * 1024 * 1024),
-        candidates: ordered.map(function (c, idx) {
-          return { index: idx, source: c.source, name: c.id + ' ' + c.name, head: c.head, availability: c.availability, state: c.state || 'rehearsed' };
-        }),
-        pairs: [],
-        waves: waves
+        base: basePin, overlay_cap_bytes: Math.round((reh.overlayCapMib || 64) * 1024 * 1024), candidates: planCandidates, pairs: planPairs,
+        waves: { rule: 'deterministic-greedy', note: 'The greedy wave rule is deterministic, not globally optimal.', real_conflict_waves: waveRows.length, file_overlap_waves: hasOverlap ? Math.max(waveRows.length, 2) : waveRows.length, waves: waveRows, splits: [], excluded: excluded }
       });
 
       st.rehearsalLastCmd = cmd;
