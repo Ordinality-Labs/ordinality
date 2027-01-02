@@ -89,11 +89,16 @@ fn execute_fast_path_in_process(
     startup_state: &mut StartupState,
 ) -> i32 {
     let is_json = fast.is_json();
+    let verbosity = fast.verbosity();
     let prefs_mode = fast.startup_prefs_mode();
-    let startup = if is_json || prefs_mode == StartupPrefsMode::None {
+    let skip_ui_prefs = is_json
+        || prefs_mode == StartupPrefsMode::None
+        || cli_flags_decide_ui_prefs(fast.color, fast.no_pager, fast.time, verbosity);
+    let startup = if skip_ui_prefs {
         StartupUiContext {
             ui_prefs: UiPreferences::default(),
-            resolved_ctx: (fast.command != FastPathCommand::Version)
+            resolved_ctx: (fast.command != FastPathCommand::Version
+                && prefs_mode != StartupPrefsMode::GlobalOnly)
                 .then(|| {
                     startup_state
                         .take_matching_context(&fast.change_dir, fast.repository.as_deref())
@@ -105,12 +110,12 @@ fn execute_fast_path_in_process(
     };
     let presentation = if is_json {
         Presentation {
-            verbosity: fast.verbosity(),
+            verbosity,
             ..Presentation::json()
         }
     } else if prefs_mode == StartupPrefsMode::None {
         Presentation {
-            verbosity: fast.verbosity(),
+            verbosity,
             ..Presentation::plain()
         }
     } else {
@@ -119,7 +124,7 @@ fn execute_fast_path_in_process(
             fast.no_pager,
             fast.time,
             false,
-            fast.verbosity(),
+            verbosity,
             &startup.ui_prefs,
             || base_ctx.stdout_is_terminal(),
             || base_ctx.stderr_is_terminal(),

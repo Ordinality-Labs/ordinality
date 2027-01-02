@@ -4,7 +4,9 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use super::{FastPath, FastPathCommand};
-use crate::cli::{finish_exit_code, StartupPrefsMode, StartupState, StartupUiContext};
+use crate::cli::{
+    cli_flags_decide_ui_prefs, finish_exit_code, StartupPrefsMode, StartupState, StartupUiContext,
+};
 use crate::commands::branch::{self, BranchArgs, BranchCommand, BranchListArgs};
 use crate::commands::config::{self, ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs};
 use crate::commands::context;
@@ -247,11 +249,16 @@ pub(in crate::cli) fn execute_fast_path_binary(
         return ExitCode::from(finish_exit_code(result, fast.json_command(), false, &ctx));
     }
     let is_json = fast.is_json();
+    let verbosity = fast.verbosity();
     let prefs_mode = fast.startup_prefs_mode();
-    let startup = if is_json || prefs_mode == StartupPrefsMode::None {
+    let skip_ui_prefs = is_json
+        || prefs_mode == StartupPrefsMode::None
+        || cli_flags_decide_ui_prefs(fast.color, fast.no_pager, fast.time, verbosity);
+    let startup = if skip_ui_prefs {
         StartupUiContext {
             ui_prefs: pqvcs_cli_runtime::term::UiPreferences::default(),
-            resolved_ctx: (fast.command != FastPathCommand::Version)
+            resolved_ctx: (fast.command != FastPathCommand::Version
+                && prefs_mode != StartupPrefsMode::GlobalOnly)
                 .then(|| {
                     startup_state
                         .take_matching_context(&fast.change_dir, fast.repository.as_deref())
@@ -265,12 +272,12 @@ pub(in crate::cli) fn execute_fast_path_binary(
     };
     let presentation = if is_json {
         Presentation {
-            verbosity: fast.verbosity(),
+            verbosity,
             ..Presentation::json()
         }
     } else if prefs_mode == StartupPrefsMode::None {
         Presentation {
-            verbosity: fast.verbosity(),
+            verbosity,
             ..Presentation::plain()
         }
     } else {
@@ -279,7 +286,7 @@ pub(in crate::cli) fn execute_fast_path_binary(
             fast.no_pager,
             fast.time,
             false,
-            fast.verbosity(),
+            verbosity,
             &startup.ui_prefs,
         )
     };
