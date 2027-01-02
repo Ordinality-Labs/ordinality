@@ -65,7 +65,6 @@ impl clap::Args for LogArgs {
             pqvcs_cli_runtime::cli_args::value_enum::<LogFormat>("format")
                 .long("format")
                 .value_name("FORMAT")
-                .conflicts_with("ops")
                 .default_value({
                     static DEFAULT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
                     DEFAULT
