@@ -573,6 +573,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "scripts/automation/agent_corpus_budget_support.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/agent_navigation_hygiene_support.py": ("test_agent_navigation_hygiene",),
+    "scripts/automation/ci_scope_fast_classify.py": (*CI_SCOPE_MODULES, "test_ci_scope_push_doctest", "test_docs_static_scope", "test_run_tests", "test_run_tests_precompute"),
     "scripts/automation/ci_scope_shared_fixtures.py": (
         *CI_SCOPE_MODULES,
         "test_ci_scope_push_doctest",
@@ -731,6 +732,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_run_tests",
         "test_worker_overlap",
     ),
+    "scripts/automation/githooks_template_cache.py": (*GITHOOKS_MODULES, "test_check_ps1", "test_githooks_zero_diff", "test_docs_static_scope", "test_naming_guard", "test_run_tests", "test_run_tests_precompute", "test_worker_overlap"),
     "scripts/automation/githooks_test_support.py": (
         *GITHOOKS_MODULES,
         "test_check_ps1",

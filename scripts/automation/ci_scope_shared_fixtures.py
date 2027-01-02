@@ -23,10 +23,22 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from scripts.automation.ci_scope_workflow_fixtures import build_check_workflow_pr_shas
+    from scripts.automation.ci_scope_fast_classify import classify_items_fast
+    from scripts.automation.ci_scope_workflow_fixtures import (
+        WORKSPACE_PR_FIXTURES as _WORKSPACE_PR_FIXTURES,
+        build_check_workflow_pr_shas,
+        build_treeless_remote_fixture,
+        build_workspace_pr_shas as _build_workspace_pr_shas_impl,
+    )
     from scripts.automation.harness_helpers import git as _harness_git
 except ModuleNotFoundError:
-    from ci_scope_workflow_fixtures import build_check_workflow_pr_shas
+    from ci_scope_fast_classify import classify_items_fast
+    from ci_scope_workflow_fixtures import (
+        WORKSPACE_PR_FIXTURES as _WORKSPACE_PR_FIXTURES,
+        build_check_workflow_pr_shas,
+        build_treeless_remote_fixture,
+        build_workspace_pr_shas as _build_workspace_pr_shas_impl,
+    )
     from harness_helpers import git as _harness_git
 
 from scripts import ci_scope_graph as _ci_scope_graph
@@ -68,20 +80,6 @@ _CLASSIFY_WORKER_SCRIPT = (
     + " ".join(f'"${field}"' for field in _CLASSIFY_WORKER_FIELDS)
     + "\n"
     "done\n"
-)
-
-_WORKSPACE_PR_FIXTURES: tuple[tuple[str, dict[str, str]], ...] = (
-    ("sim_tests_only", {"crates/pqvcs-server-sim/tests/pr545.rs": "// change sim_tests_only\n"}),
-    ("sim_tests_plus_ci_scope_fails_closed", {"crates/pqvcs-server-sim/tests/pr545.rs": "// fc\n", "scripts/ci_scope_graph.py": "# fc\n"}),
-    ("root_cargo_toml", {}),  # populated dynamically with root_cargo + "\n# touch\n"
-    ("static_only", {"scripts/file-size-ratchet-baseline.json": "{}\n"}),
-    ("static_plus_crate", {"scripts/file-size-ratchet-baseline.json": "{}\n", "crates/pqvcs-bench/src/lib.rs": "// bench\n"}),
-    ("sidecar_cargo", {"sidecars/sentry-telemetry/Cargo.toml": '[package]\nname = "sentry-telemetry"\n'}),
-    ("kernel_src", {"crates/pqvcs-kernel/src/lib.rs": "// kernel\n"}),
-    ("proof_verifier_src", {"crates/pqvcs-proof-verifier/src/lib.rs": "// verifier\n"}),
-    ("kernel_tests_only", {"crates/pqvcs-kernel/tests/example.rs": "// kernel test\n"}),
-    ("cli_tests_only", {"crates/pqvcs-cli/tests/smoke.rs": "// cli test\n"}),
-    ("bench_plus_fetch_release", {"crates/pqvcs-bench/src/lib.rs": "// bench\n", "scripts/fetch-release-binary.sh": "#!/bin/sh\n"}),
 )
 
 _MANIFEST_STR_KEYS: tuple[str, ...] = (
@@ -171,17 +169,18 @@ def _build_template_repo(dest: Path) -> tuple[Path, str]:
     (dest / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     with (dest / ".git" / "config").open("a", encoding="utf-8") as cfg:
         cfg.write(
-            "\n[user]\n\tname = Scope Test\n\temail = scope-test@example.invalid\n"
+            "\n[core]\n\tfsync = none\n"
+            "[user]\n\tname = Scope Test\n\temail = scope-test@example.invalid\n"
             "[commit]\n\tgpgsign = false\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n"
         )
     (dest / "README.md").write_text("init\n", encoding="utf-8")
     git(dest, "add", "README.md")
     git(dest, "commit", "-m", "initial")
-    return dest, git(dest, "rev-parse", "HEAD")
+    return dest, (dest / ".git" / "refs" / "heads" / "main").read_text(encoding="utf-8").strip()
 
 
 def _build_workspace_template_repo(base_repo: Path, dest: Path, root_cargo_bytes: bytes) -> tuple[Path, str]:
-    shutil.copytree(base_repo, dest, ignore=shutil.ignore_patterns("*.lock"))
+    _copy_repo_tree(base_repo, dest)
     (dest / "Cargo.toml").write_bytes(root_cargo_bytes)
     for manifest in sorted((ROOT / "crates").glob("*/Cargo.toml")):
         dest_dir = dest / manifest.parent.relative_to(ROOT)
@@ -192,48 +191,18 @@ def _build_workspace_template_repo(base_repo: Path, dest: Path, root_cargo_bytes
             (dest_dir / "src" / "lib.rs").write_text("// stub\n", encoding="utf-8")
     git(dest, "add", "Cargo.toml", "crates")
     git(dest, "commit", "-m", "workspace manifests")
-    return dest, git(dest, "rev-parse", "HEAD")
+    return dest, (dest / ".git" / "refs" / "heads" / "main").read_text(encoding="utf-8").strip()
 
 
 def _build_workspace_pr_shas(ws_repo: Path, base_sha: str, root_cargo_bytes: bytes) -> dict[str, str]:
-    root_cargo = root_cargo_bytes.decode("utf-8")
-    stream: list[bytes] = []
-    labels: list[str] = []
-    for label, files in _WORKSPACE_PR_FIXTURES:
-        effective_files = (
-            {"Cargo.toml": root_cargo + "\n# touch\n"} if label == "root_cargo_toml" else files
-        )
-        labels.append(label)
-        msg = f"{label}\n".encode("utf-8")
-        stream.extend(
-            [
-                f"commit refs/heads/pr-{label}\n".encode("utf-8"),
-                b"committer Scope Test <scope-test@example.invalid> 1700000000 +0000\n",
-                f"data {len(msg)}\n".encode("utf-8"),
-                msg,
-                f"from {base_sha}\n".encode("utf-8"),
-            ]
-        )
-        for rel_path, content in effective_files.items():
-            file_bytes = content.encode("utf-8")
-            stream.extend(
-                [f"M 100644 inline {rel_path}\ndata {len(file_bytes)}\n".encode("utf-8"), file_bytes, b"\n"]
-            )
-    stream.append(b"done\n")
-    proc = subprocess.run(
-        ["git", "fast-import", "--quiet", "--done"],
-        cwd=ws_repo,
-        input=b"".join(stream),
-        capture_output=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(f"git fast-import failed: {proc.stderr.decode('utf-8', errors='replace')}")
-    resolved = git(ws_repo, "rev-parse", *(f"refs/heads/pr-{label}" for label in labels)).splitlines()
-    return dict(zip(labels, resolved, strict=True))
+    return _build_workspace_pr_shas_impl(ws_repo, base_sha, root_cargo_bytes, git)
 
 
 def _copy_repo_tree(src: Path, dest: Path) -> Path:
+    if os.name != "nt" and shutil.which("cp"):
+        res = subprocess.run(["cp", "-a", str(src), str(dest)], capture_output=True, check=False)
+        if res.returncode == 0:
+            return dest
     shutil.copytree(src, dest, ignore=shutil.ignore_patterns("*.lock"))
     return dest
 
@@ -245,7 +214,7 @@ def _populate_check_workflow_template_repo(dest: Path) -> tuple[Path, str, str]:
     wf_path.write_text(workflow_text, encoding="utf-8")
     git(dest, "add", ".github/workflows/check.yml")
     git(dest, "commit", "-m", "add check.yml")
-    return dest, git(dest, "rev-parse", "HEAD"), workflow_text
+    return dest, (dest / ".git" / "refs" / "heads" / "main").read_text(encoding="utf-8").strip(), workflow_text
 
 
 def _build_check_workflow_template_repo(ws_repo: Path, dest: Path) -> tuple[Path, str, str]:
@@ -397,6 +366,7 @@ class _SharedCiScopeFixtures:
         self._workspace_docs_template_repo: Path | None = None
         self._workspace_docs_failed_sha: str | None = None
         self._workspace_docs_head_sha: str | None = None
+        self._treeless_remote_fixture: tuple[Path, dict[str, Any]] | None = None
         self._paths_from_shared_dir = False
 
     def _reset_process_local(self) -> None:
@@ -491,6 +461,12 @@ class _SharedCiScopeFixtures:
     ) -> list[dict[str, str]]:
         if not items:
             return []
+        if len(items) > 1:
+            fast = classify_items_fast(
+                items, mode=mode, include_metadata=include_metadata, script_path=SCRIPT
+            )
+            if fast is not None:
+                return fast
         return _run_classify_stdin_batch_on_worker(
             self.get_classify_worker(), items, mode=mode, include_metadata=include_metadata
         )
@@ -648,6 +624,22 @@ class _SharedCiScopeFixtures:
                 )
         return self._workspace_docs_template_repo, self._workspace_docs_failed_sha, self._workspace_docs_head_sha
 
+    def get_treeless_remote_fixture(self) -> tuple[Path, dict[str, Any]]:
+        self._ensure_pid()
+        shared = self._get_shared_dir_and_manifest()
+        if self._treeless_remote_fixture is None:
+            if shared is not None and isinstance(shared[1].get("treeless_remote"), dict):
+                shared_remote = shared[0] / "treeless_remote"
+                if (shared_remote / ".git").is_dir():
+                    self._treeless_remote_fixture = (shared_remote, dict(shared[1]["treeless_remote"]))
+                    self._paths_from_shared_dir = True
+                    return self._treeless_remote_fixture
+            ws_repo, base_sha = self.get_workspace_template_repo()
+            remote = _copy_repo_tree(ws_repo, self._ensure_tmp_dir() / "treeless_remote")
+            meta = build_treeless_remote_fixture(remote, base_sha, git)
+            self._treeless_remote_fixture = (remote, meta)
+        return self._treeless_remote_fixture
+
     @staticmethod
     def _close_worker(worker: subprocess.Popen[bytes] | None) -> None:
         if worker is None:
@@ -702,12 +694,16 @@ def precompute_shared_ci_scope_fixtures(
     target_dir = Path(tempfile.mkdtemp(prefix="ci_scope_shared_"))
     try:
         root_cargo_bytes = (ROOT / "Cargo.toml").read_bytes()
-        classify_workers = min(max(workers, 1), 4)
-        tracked: list[str] = []
-        classify_shards: list[Sequence[str]] = []
-        if include_tracked_non_crate_scopes:
+
+        def _build_tracked_scopes() -> dict[str, dict[str, str]] | None:
+            if not include_tracked_non_crate_scopes:
+                return None
             tracked = [p for p in git(ROOT, "ls-files").splitlines() if p and not p.startswith("crates/")]
-            classify_shards = _split_classify_shards([f"{p}\n" for p in tracked], classify_workers)
+            items = [f"{p}\n" for p in tracked]
+            classified = classify_items_fast(items, mode="check", include_metadata=True, script_path=SCRIPT)
+            if classified is None:
+                classified = _classify_stdin_batch_sharded(items, mode="check", include_metadata=True, workers=workers)
+            return dict(zip(tracked, classified, strict=True))
 
         def _build_graph_cache() -> Any:
             graph_mod = _load_ci_scope_graph_module()
@@ -722,14 +718,7 @@ def precompute_shared_ci_scope_fixtures(
             _, base_sha, wf_text = _populate_check_workflow_template_repo(wf_repo)
             return base_sha, wf_text, build_check_workflow_pr_shas(wf_repo, base_sha, wf_text, git)
 
-        pool_size = max(4, len(classify_shards) + (4 if include_referenced_repo_paths else 3))
-        with concurrent.futures.ThreadPoolExecutor(max_workers=pool_size) as executor:
-            graph_future = executor.submit(_build_graph_cache)
-            ref_paths_future = executor.submit(_extract_referenced_repo_paths_map) if include_referenced_repo_paths else None
-            shard_futures = [
-                executor.submit(_classify_shard_with_temp_worker, s, mode="check", include_metadata=True)
-                for s in classify_shards
-            ]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=7) as executor:
             base_repo, template_head_sha = _build_template_repo(target_dir / "repo")
             ws_repo, workspace_base_sha = _build_workspace_template_repo(
                 base_repo, target_dir / "workspace_repo", root_cargo_bytes
@@ -738,20 +727,27 @@ def precompute_shared_ci_scope_fixtures(
             # and never race with git fast-import mutating workspace_repo/.git.
             wf_copy_fut = executor.submit(_copy_repo_tree, ws_repo, target_dir / "check_workflow_repo")
             docs_copy_fut = executor.submit(_copy_repo_tree, ws_repo, target_dir / "workspace_docs_repo")
-            wf_repo, docs_repo = wf_copy_fut.result(), docs_copy_fut.result()
+            treeless_copy_fut = executor.submit(_copy_repo_tree, ws_repo, target_dir / "treeless_remote")
+            wf_repo = wf_copy_fut.result()
+            wf_fut = executor.submit(_build_check_workflow_repo_and_pr_shas, wf_repo)
+            # Hide GIL-bound graph/scope work behind wf_fut's C git fast-import.
+            graph_future = executor.submit(_build_graph_cache)
+            tracked_future = executor.submit(_build_tracked_scopes)
+            ref_paths_future = (
+                executor.submit(_extract_referenced_repo_paths_map) if include_referenced_repo_paths else None
+            )
+            docs_repo, treeless_repo = docs_copy_fut.result(), treeless_copy_fut.result()
 
             ws_pr_fut = executor.submit(_build_workspace_pr_shas, ws_repo, workspace_base_sha, root_cargo_bytes)
-            wf_fut = executor.submit(_build_check_workflow_repo_and_pr_shas, wf_repo)
             docs_fut = executor.submit(_populate_workspace_docs_template_repo, docs_repo)
+            treeless_fut = executor.submit(build_treeless_remote_fixture, treeless_repo, workspace_base_sha, git)
 
             graph = graph_future.result()
             workspace_pr_shas = ws_pr_fut.result()
             check_workflow_base_sha, check_workflow_text, check_workflow_pr_shas = wf_fut.result()
             _, workspace_docs_failed_sha, workspace_docs_head_sha = docs_fut.result()
-            tracked_scopes: dict[str, dict[str, str]] | None = None
-            if include_tracked_non_crate_scopes:
-                classified = [row for fut in shard_futures for row in fut.result()]
-                tracked_scopes = dict(zip(tracked, classified, strict=True))
+            treeless_meta = treeless_fut.result()
+            tracked_scopes = tracked_future.result()
             referenced_paths_raw = ref_paths_future.result() if ref_paths_future is not None else None
 
         if tracked_scopes is not None:
@@ -769,6 +765,7 @@ def precompute_shared_ci_scope_fixtures(
             "check_workflow_base_sha": check_workflow_base_sha, "check_workflow_text": check_workflow_text,
             "check_workflow_pr_shas": check_workflow_pr_shas,
             "workspace_docs_failed_sha": workspace_docs_failed_sha, "workspace_docs_head_sha": workspace_docs_head_sha,
+            "treeless_remote": treeless_meta,
         }
         (target_dir / SHARED_FIXTURES_MANIFEST_FILENAME).write_text(
             json.dumps(manifest, separators=(",", ":")), encoding="utf-8"

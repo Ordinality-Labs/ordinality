@@ -36,6 +36,7 @@ from typing import Any
 AUTOMATION_DIR = Path(__file__).resolve().parent
 CARGO_METADATA_ENV_VAR = "ORD_AUTOMATION_CARGO_METADATA_FILE"
 CI_SCOPE_FIXTURES_ENV_VAR = "ORD_AUTOMATION_CI_SCOPE_FIXTURES_DIR"
+GITHOOKS_TEMPLATE_ENV_VAR = "ORD_AUTOMATION_GITHOOKS_TEMPLATE_DIR"
 PARALLEL_RUNNER_ENV_VAR = "ORD_AUTOMATION_PARALLEL_RUNNER"
 ISOLATED_TIMING_SUFFIXES = (
     ".test_live_repo_compact_build_median_latency_under_80ms",
@@ -48,45 +49,21 @@ MAX_AUTOMATION_MODULES_OUTPUT_LEN = 4096
 
 try:
     from scripts.automation.path_maps import (
-        CI_SCOPE_MODULES,
-        EXACT_PATH_MODULES,
-        GITHOOKS_MODULES,
-        GLOB_PATH_MODULES,
-        PREFIX_PATH_MODULES,
+        CI_SCOPE_MODULES, EXACT_PATH_MODULES, GITHOOKS_MODULES, GLOB_PATH_MODULES, PREFIX_PATH_MODULES,
     )
     from scripts.automation.run_tests_batching import (
-        _DEFAULT_TEST_WEIGHT,
-        _MAX_BATCH_CHUNK,
-        _MAX_FAST_BATCH_CHUNK,
-        _MODULE_TEST_WEIGHTS,
-        _SLOW_METHOD_WEIGHTS,
-        _batch_priority,
-        _batch_weight,
-        _build_batches,
-        _is_singleton_test,
-        _module_name,
-        _test_weight,
+        _DEFAULT_TEST_WEIGHT, _MAX_BATCH_CHUNK, _MAX_FAST_BATCH_CHUNK, _MODULE_TEST_WEIGHTS,
+        _SLOW_METHOD_WEIGHTS, _batch_priority, _batch_weight, _build_batches, _is_singleton_test,
+        _module_name, _test_weight,
     )
 except ModuleNotFoundError:
     from path_maps import (
-        CI_SCOPE_MODULES,
-        EXACT_PATH_MODULES,
-        GITHOOKS_MODULES,
-        GLOB_PATH_MODULES,
-        PREFIX_PATH_MODULES,
+        CI_SCOPE_MODULES, EXACT_PATH_MODULES, GITHOOKS_MODULES, GLOB_PATH_MODULES, PREFIX_PATH_MODULES,
     )
     from run_tests_batching import (
-        _DEFAULT_TEST_WEIGHT,
-        _MAX_BATCH_CHUNK,
-        _MAX_FAST_BATCH_CHUNK,
-        _MODULE_TEST_WEIGHTS,
-        _SLOW_METHOD_WEIGHTS,
-        _batch_priority,
-        _batch_weight,
-        _build_batches,
-        _is_singleton_test,
-        _module_name,
-        _test_weight,
+        _DEFAULT_TEST_WEIGHT, _MAX_BATCH_CHUNK, _MAX_FAST_BATCH_CHUNK, _MODULE_TEST_WEIGHTS,
+        _SLOW_METHOD_WEIGHTS, _batch_priority, _batch_weight, _build_batches, _is_singleton_test,
+        _module_name, _test_weight,
     )
 
 CI_SCOPE_FIXTURE_MODULES: frozenset[str] = frozenset(
@@ -368,6 +345,32 @@ def _needs_referenced_repo_paths(batches: Sequence[Sequence[str]]) -> bool:
     return _batches_need_module(batches, REFERENCED_REPO_PATHS_MODULES)
 
 
+def _needs_githooks_template(batches: Sequence[Sequence[str]]) -> bool:
+    return _batches_need_module(batches, GITHOOKS_MODULES)
+
+
+def _is_valid_githooks_template_dir(path: Path) -> bool:
+    try:
+        from scripts.automation.githooks_template_cache import is_valid_githooks_template_dir
+    except ModuleNotFoundError:
+        try:
+            from githooks_template_cache import is_valid_githooks_template_dir
+        except ModuleNotFoundError:
+            return False
+    return is_valid_githooks_template_dir(path)
+
+
+def _precompute_githooks_template() -> Path | None:
+    try:
+        from scripts.automation.githooks_template_cache import precompute_shared_githooks_template
+    except ModuleNotFoundError:
+        try:
+            from githooks_template_cache import precompute_shared_githooks_template
+        except ModuleNotFoundError:
+            return None
+    return precompute_shared_githooks_template()
+
+
 def _is_valid_ci_scope_fixtures_dir(path: Path) -> bool:
     try:
         from scripts.automation.ci_scope_shared_fixtures import load_shared_ci_scope_fixtures_manifest
@@ -412,15 +415,20 @@ def _is_readable_nonempty_file(path: Path) -> bool:
 
 def _resolve_preinstalled_rustup_toolchain() -> str | None:
     try:
-        from scripts.automation.githooks_test_support import (
-            resolve_preinstalled_rustup_toolchain,
-        )
+        from scripts.automation.githooks_test_support import resolve_preinstalled_rustup_toolchain
     except ModuleNotFoundError:
         try:
             from githooks_test_support import resolve_preinstalled_rustup_toolchain
         except ModuleNotFoundError:
             return None
     return resolve_preinstalled_rustup_toolchain()
+
+
+def _restore_env_var(name: str, previous: str | None) -> None:
+    if previous is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = previous
 
 
 def _precompute_cargo_metadata(repo_root: Path) -> Path | None:
@@ -472,66 +480,16 @@ def main(argv: list[str] | None = None) -> int:
     default_start = AUTOMATION_DIR
     default_jobs = max(1, min(os.cpu_count() or 1, 8))
 
-    parser = argparse.ArgumentParser(
-        description="Run automation unittest suite in parallel using Python stdlib."
-    )
-    parser.add_argument(
-        "-s",
-        "--start-directory",
-        type=Path,
-        default=default_start,
-        help=f"Directory to start discovery (default: {default_start}).",
-    )
-    parser.add_argument(
-        "-p",
-        "--pattern",
-        default="test_*.py",
-        help="Pattern to match test files (default: test_*.py).",
-    )
+    parser = argparse.ArgumentParser(description="Run automation unittest suite in parallel using Python stdlib.")
+    parser.add_argument("-s", "--start-directory", type=Path, default=default_start, help=f"Directory to start discovery (default: {default_start}).")
+    parser.add_argument("-p", "--pattern", default="test_*.py", help="Pattern to match test files (default: test_*.py).")
     scope_group = parser.add_mutually_exclusive_group()
-    scope_group.add_argument(
-        "--paths-stdin",
-        action="store_true",
-        help=(
-            "Read newline-delimited repo-relative paths from stdin and run only "
-            "owning automation test modules (fails open on unknown/empty input)."
-        ),
-    )
-    scope_group.add_argument(
-        "--modules",
-        default=None,
-        help=(
-            "Comma-separated automation test module names to run, or 'all' for "
-            "the full discovered suite (fails open on unknown/empty input)."
-        ),
-    )
-    parser.add_argument(
-        "--print-modules",
-        action="store_true",
-        help=(
-            "Print selected module names (comma-separated, or 'all') to stdout "
-            "and exit without running tests."
-        ),
-    )
-    parser.add_argument(
-        "-j",
-        "--jobs",
-        type=int,
-        default=default_jobs,
-        help=f"Number of parallel worker processes (default: {default_jobs}).",
-    )
-    parser.add_argument(
-        "-v",
-        "--verbose",
-        action="store_true",
-        help="Print each executed test ID.",
-    )
-    parser.add_argument(
-        "--start-method",
-        choices=("fork", "spawn", "forkserver"),
-        default=None,
-        help="Optional multiprocessing start method override.",
-    )
+    scope_group.add_argument("--paths-stdin", action="store_true", help="Read newline-delimited repo-relative paths from stdin and run owning automation test modules.")
+    scope_group.add_argument("--modules", default=None, help="Comma-separated automation test module names to run, or 'all' for the full discovered suite.")
+    parser.add_argument("--print-modules", action="store_true", help="Print selected module names (comma-separated, or 'all') to stdout and exit.")
+    parser.add_argument("-j", "--jobs", type=int, default=default_jobs, help=f"Number of parallel worker processes (default: {default_jobs}).")
+    parser.add_argument("-v", "--verbose", action="store_true", help="Print each executed test ID.")
+    parser.add_argument("--start-method", choices=("fork", "spawn", "forkserver"), default=None, help="Optional multiprocessing start method override.")
     args = parser.parse_args(argv)
 
     start_dir = args.start_directory.resolve()
@@ -641,35 +599,68 @@ def main(argv: list[str] | None = None) -> int:
 
     shared_metadata_path: Path | None = None
     previous_metadata_env = os.environ.get(CARGO_METADATA_ENV_VAR)
-    has_existing_metadata = bool(
-        previous_metadata_env and _is_readable_nonempty_file(Path(previous_metadata_env))
-    )
-    if batches and not has_existing_metadata and _needs_cargo_metadata(batches):
-        shared_metadata_path = _precompute_cargo_metadata(repo_root)
-        if shared_metadata_path is not None:
-            os.environ[CARGO_METADATA_ENV_VAR] = str(shared_metadata_path)
+    has_existing_metadata = bool(previous_metadata_env and _is_readable_nonempty_file(Path(previous_metadata_env)))
+    need_cargo = bool(batches and not has_existing_metadata and _needs_cargo_metadata(batches))
 
     shared_ci_scope_fixtures_dir: Path | None = None
     previous_ci_scope_fixtures_env = os.environ.get(CI_SCOPE_FIXTURES_ENV_VAR)
-    has_existing_ci_scope_fixtures = bool(
-        previous_ci_scope_fixtures_env
-        and _is_valid_ci_scope_fixtures_dir(Path(previous_ci_scope_fixtures_env))
+    has_existing_ci_scope = bool(
+        previous_ci_scope_fixtures_env and _is_valid_ci_scope_fixtures_dir(Path(previous_ci_scope_fixtures_env))
     )
-    if (
+    need_ci_scope = bool(
         workers > 1
         and batches
-        and not has_existing_ci_scope_fixtures
+        and not has_existing_ci_scope
         and (start_dir / "ci_scope_shared_fixtures.py").is_file()
         and _needs_ci_scope_fixtures(batches)
-    ):
-        shared_ci_scope_fixtures_dir = _precompute_ci_scope_fixtures(
-            start_dir,
-            workers=workers,
-            include_tracked_non_crate_scopes=_needs_tracked_non_crate_scopes(batches),
-            include_referenced_repo_paths=_needs_referenced_repo_paths(batches),
-        )
-        if shared_ci_scope_fixtures_dir is not None:
-            os.environ[CI_SCOPE_FIXTURES_ENV_VAR] = str(shared_ci_scope_fixtures_dir)
+    )
+
+    shared_githooks_template_dir: Path | None = None
+    previous_githooks_template_env = os.environ.get(GITHOOKS_TEMPLATE_ENV_VAR)
+    has_existing_githooks = bool(
+        previous_githooks_template_env and _is_valid_githooks_template_dir(Path(previous_githooks_template_env))
+    )
+    need_githooks = bool(workers > 1 and batches and not has_existing_githooks and _needs_githooks_template(batches))
+
+    precompute_count = int(need_cargo) + int(need_ci_scope) + int(need_githooks)
+    if precompute_count >= 2:
+        include_tracked = _needs_tracked_non_crate_scopes(batches) if need_ci_scope else False
+        include_ref_paths = _needs_referenced_repo_paths(batches) if need_ci_scope else False
+        with concurrent.futures.ThreadPoolExecutor(max_workers=precompute_count) as pre_exec:
+            meta_fut = pre_exec.submit(_precompute_cargo_metadata, repo_root) if need_cargo else None
+            ci_fut = (
+                pre_exec.submit(
+                    _precompute_ci_scope_fixtures,
+                    start_dir,
+                    workers=workers,
+                    include_tracked_non_crate_scopes=include_tracked,
+                    include_referenced_repo_paths=include_ref_paths,
+                )
+                if need_ci_scope else None
+            )
+            gh_fut = pre_exec.submit(_precompute_githooks_template) if need_githooks else None
+            shared_metadata_path = meta_fut.result() if meta_fut is not None else None
+            shared_ci_scope_fixtures_dir = ci_fut.result() if ci_fut is not None else None
+            shared_githooks_template_dir = gh_fut.result() if gh_fut is not None else None
+    else:
+        if need_cargo:
+            shared_metadata_path = _precompute_cargo_metadata(repo_root)
+        if need_ci_scope:
+            shared_ci_scope_fixtures_dir = _precompute_ci_scope_fixtures(
+                start_dir,
+                workers=workers,
+                include_tracked_non_crate_scopes=_needs_tracked_non_crate_scopes(batches),
+                include_referenced_repo_paths=_needs_referenced_repo_paths(batches),
+            )
+        if need_githooks:
+            shared_githooks_template_dir = _precompute_githooks_template()
+
+    if shared_metadata_path is not None:
+        os.environ[CARGO_METADATA_ENV_VAR] = str(shared_metadata_path)
+    if shared_ci_scope_fixtures_dir is not None:
+        os.environ[CI_SCOPE_FIXTURES_ENV_VAR] = str(shared_ci_scope_fixtures_dir)
+    if shared_githooks_template_dir is not None:
+        os.environ[GITHOOKS_TEMPLATE_ENV_VAR] = str(shared_githooks_template_dir)
 
     previous_parallel_runner_env = os.environ.get(PARALLEL_RUNNER_ENV_VAR)
     set_parallel_runner_env = workers > 1 and len(batches) + len(isolated_test_ids) > 1
@@ -689,21 +680,15 @@ def main(argv: list[str] | None = None) -> int:
             unexpected_successes.extend(payload["unexpected_successes"])
     finally:
         if set_parallel_runner_env:
-            if previous_parallel_runner_env is None:
-                os.environ.pop(PARALLEL_RUNNER_ENV_VAR, None)
-            else:
-                os.environ[PARALLEL_RUNNER_ENV_VAR] = previous_parallel_runner_env
+            _restore_env_var(PARALLEL_RUNNER_ENV_VAR, previous_parallel_runner_env)
+        if shared_githooks_template_dir is not None:
+            _restore_env_var(GITHOOKS_TEMPLATE_ENV_VAR, previous_githooks_template_env)
+            shutil.rmtree(shared_githooks_template_dir, ignore_errors=True)
         if shared_ci_scope_fixtures_dir is not None:
-            if previous_ci_scope_fixtures_env is None:
-                os.environ.pop(CI_SCOPE_FIXTURES_ENV_VAR, None)
-            else:
-                os.environ[CI_SCOPE_FIXTURES_ENV_VAR] = previous_ci_scope_fixtures_env
+            _restore_env_var(CI_SCOPE_FIXTURES_ENV_VAR, previous_ci_scope_fixtures_env)
             shutil.rmtree(shared_ci_scope_fixtures_dir, ignore_errors=True)
         if shared_metadata_path is not None:
-            if previous_metadata_env is None:
-                os.environ.pop(CARGO_METADATA_ENV_VAR, None)
-            else:
-                os.environ[CARGO_METADATA_ENV_VAR] = previous_metadata_env
+            _restore_env_var(CARGO_METADATA_ENV_VAR, previous_metadata_env)
             try:
                 shared_metadata_path.unlink(missing_ok=True)
             except OSError:
