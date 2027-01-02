@@ -164,7 +164,6 @@ fn scan_revision_with_store_and_rules_configured(
     };
 
     let mut tree_cache = TreeCache::new(scan_store);
-    tree_cache.load_local_stats(repo);
 
     if can_use_state_fast_path {
         let fast_opaque = collect_fast_opaque(&old_state);
@@ -235,6 +234,7 @@ fn scan_revision_with_store_and_rules_configured(
         let changed_parts = if entry_delta.is_empty() {
             None
         } else {
+            tree_cache.load_local_stats(repo);
             seed_fast_path_tree_stats(&mut tree_cache, &old_state, &old_rev.tree)?;
             let root = tree_cache.patch_tree(scan_store, &old_rev.tree, &entry_delta)?;
             if root != old_rev.tree {
@@ -255,11 +255,10 @@ fn scan_revision_with_store_and_rules_configured(
         let effective_tree = changed_parts
             .as_ref()
             .map_or_else(|| old_rev.tree.clone(), |s| s.change.tree.clone());
-        let effective_tree_stats = tree_cache.cached_root_stats(&effective_tree).or_else(|| {
-            (effective_tree == old_rev.tree)
-                .then_some(old_state.base_tree_stats)
-                .flatten()
-        });
+        let effective_tree_stats = (effective_tree == old_rev.tree)
+            .then_some(old_state.base_tree_stats)
+            .flatten()
+            .or_else(|| tree_cache.cached_root_stats(&effective_tree));
         let pending_tree_stats = tree_cache.take_dirty_records();
         let (changed, created, snapshot_tree) = retention::finalize_fast_path_snapshot(
             repo.root(),
@@ -300,6 +299,7 @@ fn scan_revision_with_store_and_rules_configured(
         });
     }
 
+    tree_cache.load_local_stats(repo);
     let (old, opaque) = load_old_entries(&mut tree_cache, &old_state, base_tree_id)?;
 
     let mut skip_paths: BTreeSet<Vec<u8>> = git_rules.sparse.iter().cloned().collect();
