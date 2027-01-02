@@ -432,16 +432,17 @@ def scan_demo_contract_stdout(repo_root: Path) -> list[str]:
     return violations
 
 
-def scan_appliance_and_hosted(repo_root: Path) -> list[str]:
+def scan_appliance_and_hosted(repo_root: Path, *, include_entry_points: bool = True) -> list[str]:
     """Run all repository-level appliance, onboarding, and hosted CLI/prototype honesty checks."""
     return [
         *check_appliance_dockerfile_rust_pin(repo_root),
         *check_appliance_preview_disclaimer(repo_root),
         *check_appliance_enroll_credentials(repo_root), *check_appliance_curl_tls_commands(repo_root),
         *_appliance_cli.check_appliance_license_install_and_loopback(repo_root, _iter_shell_commands),
-        *_appliance_flags.check_appliance_cli_flags(repo_root, _iter_shell_commands, skip_subcommands=frozenset({"license-install"})),
+        *_appliance_flags.check_appliance_cli_flags(repo_root, _iter_shell_commands, skip_subcommands=frozenset({"license-install"})), *_appliance_flags.check_appliance_help_flag_parity(repo_root),
         *check_helm_upgrade_commands(repo_root), *scan_cli_help_and_prototype_sources(repo_root),
-        *scan_demo_contract_stdout(repo_root), *_onboarding.check_ord_mcp_entry_points(repo_root),
+        *scan_demo_contract_stdout(repo_root),
+        *(_onboarding.check_ord_mcp_entry_points(repo_root) if include_entry_points else ()),
     ]
 
 

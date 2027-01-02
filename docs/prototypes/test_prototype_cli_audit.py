@@ -171,26 +171,22 @@ class TestPrototypeCliAuditRegressions(_WarrantedProofAuditMixin, unittest.TestC
     def test_load_ord_cli_schema_caches_repeated_calls_and_rejects_missing_path(self) -> None:
         from scripts import cli_contract_schema
 
-        prototype_content_audit._load_ord_cli_schema_cached.cache_clear()
+        warm_default = load_ord_cli_schema()
         with patch(
             "scripts.cli_contract_schema.parse_rust_structs_and_enums",
             wraps=cli_contract_schema.parse_rust_structs_and_enums,
         ) as mock_parse:
-            first = load_ord_cli_schema()
-            second = load_ord_cli_schema()
-            third = load_ord_cli_schema(commands_dir=list(CLI_COMMAND_DIRS))
-            shared = cli_contract_schema.load_ord_cli_schema()
-            self.assertEqual(mock_parse.call_count, 1)
-            self.assertEqual(first, second)
-            self.assertEqual(first, third)
-            self.assertEqual(first, shared)
+            self.assertEqual(load_ord_cli_schema(), warm_default)
+            self.assertEqual(load_ord_cli_schema(commands_dir=list(CLI_COMMAND_DIRS)), warm_default)
+            self.assertEqual(cli_contract_schema.load_ord_cli_schema(), warm_default)
+            self.assertEqual(mock_parse.call_count, 0)
 
             with tempfile.TemporaryDirectory() as tmp:
                 tmp_path = Path(tmp)
                 missing_cli = tmp_path / "missing_cli.rs"
                 with self.assertRaises(FileNotFoundError):
                     load_ord_cli_schema(cli_rs=missing_cli)
-                self.assertEqual(mock_parse.call_count, 1)
+                self.assertEqual(mock_parse.call_count, 0)
 
                 custom_cli = tmp_path / "cli.rs"
                 custom_cli.write_text(
@@ -200,13 +196,14 @@ class TestPrototypeCliAuditRegressions(_WarrantedProofAuditMixin, unittest.TestC
                 )
                 custom_cmds_dir = tmp_path / "commands"
                 custom_cmds_dir.mkdir()
-                custom_flags, custom_commands = load_ord_cli_schema(
-                    cli_rs=custom_cli,
-                    commands_dir=custom_cmds_dir,
-                )
-                self.assertEqual(mock_parse.call_count, 2)
-                self.assertIn("--json", custom_flags)
-                self.assertIn("status", custom_commands)
+                first = load_ord_cli_schema(cli_rs=custom_cli, commands_dir=custom_cmds_dir)
+                second = load_ord_cli_schema(cli_rs=custom_cli, commands_dir=[custom_cmds_dir])
+                shared = cli_contract_schema.load_ord_cli_schema(cli_rs=custom_cli, commands_dir=custom_cmds_dir)
+                self.assertEqual(mock_parse.call_count, 1)
+                self.assertEqual(first, second)
+                self.assertEqual(first, shared)
+                self.assertIn("--json", first[0])
+                self.assertIn("status", first[1])
 
     def test_extracts_quick_cmd_placeholder_and_multiline_script_commands(self) -> None:
         html = (

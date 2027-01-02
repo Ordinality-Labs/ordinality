@@ -85,6 +85,36 @@ impl TreeCache<'_> {
         Ok(out)
     }
 
+    #[cfg(test)]
+    pub(super) fn diff_trees_with_budget(
+        &mut self,
+        old_root: &ObjectId,
+        new_root: &ObjectId,
+        empty_dirs: EmptyDirs,
+        mut old_budget: TreeBudget,
+        mut new_budget: TreeBudget,
+    ) -> Result<BTreeMap<Vec<u8>, TreeDiffEntry>, CliError> {
+        let mut out = BTreeMap::new();
+        if old_root == new_root {
+            return Ok(out);
+        }
+        let old = self.load(old_root)?;
+        let new = self.load(new_root)?;
+        self.diff_trees_at(
+            &old,
+            &new,
+            b"",
+            0,
+            empty_dirs,
+            &mut old_budget,
+            &mut new_budget,
+            &mut |path, diff| {
+                out.insert(path, diff);
+            },
+        )?;
+        Ok(out)
+    }
+
     /// Collects every leaf entry in `root` as an added [`TreeDiffEntry`]
     /// (`old: None, new: Some(...)`) under the requested [`EmptyDirs`]
     /// semantics. Used for diffing parentless root revisions against an empty
@@ -154,6 +184,35 @@ impl TreeCache<'_> {
         )
     }
 
+    #[cfg(test)]
+    pub(super) fn diff_entries_into_with_budget<F>(
+        &mut self,
+        old_root: &ObjectId,
+        new_root: &ObjectId,
+        mut old_budget: TreeBudget,
+        mut new_budget: TreeBudget,
+        emit: &mut F,
+    ) -> Result<(), CliError>
+    where
+        F: FnMut(Vec<u8>, TreeDiffEntry),
+    {
+        if old_root == new_root {
+            return Ok(());
+        }
+        let old = self.load(old_root)?;
+        let new = self.load(new_root)?;
+        self.diff_trees_at(
+            &old,
+            &new,
+            b"",
+            0,
+            EmptyDirs::Keep,
+            &mut old_budget,
+            &mut new_budget,
+            emit,
+        )
+    }
+
     /// Inserts every leaf path present in `root` into `out`.
     pub fn collect_paths_into(
         &mut self,
@@ -162,6 +221,27 @@ impl TreeCache<'_> {
     ) -> Result<(), CliError> {
         let tree = self.load(root)?;
         let mut budget = TreeBudget::default();
+        self.collect_tree_leaves(
+            &tree,
+            b"",
+            0,
+            true,
+            EmptyDirs::Keep,
+            &mut budget,
+            &mut |path, _| {
+                out.insert(path);
+            },
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn collect_paths_into_with_budget(
+        &mut self,
+        root: &ObjectId,
+        out: &mut BTreeSet<Vec<u8>>,
+        mut budget: TreeBudget,
+    ) -> Result<(), CliError> {
+        let tree = self.load(root)?;
         self.collect_tree_leaves(
             &tree,
             b"",

@@ -1,146 +1,153 @@
 import { createHash } from 'node:crypto';
-import { minifyCss, minifyJs } from './minify.mjs';
+import { minifyJs } from './minify.mjs';
 
-const SANDBOX_CSS_TAGS = [
-  'css-docs', 'css-fixtures', 'css-status', 'css-workflow', 'css-open-link', 'css-try', 'css-pill'
-];
-
+const SANDBOX_CSS_TAGS = 'css-docs css-fixtures css-status css-workflow css-open-link css-try css-pill'.split(' ');
 const ROUTE_SANDBOX_CSS_TAGS = {
   '/how-it-works/': new Set(['css-workflow', 'css-open-link']),
   '/try/': new Set(['css-open-link', 'css-try', 'css-pill']),
   '/docs/': new Set(['css-docs', 'css-fixtures']),
   '/status/': new Set(['css-fixtures', 'css-status'])
 };
-
-const makeTagRegex = tag => new RegExp(`/\\* @${tag}-start \\*/([\\s\\S]*?)/\\* @${tag}-end \\*/`, 'g');
-const stripTaggedSections = (source, tag) => source.replace(makeTagRegex(tag), '');
-
-function extractTaggedSections(source, tag, label) {
-  const parts = [...source.matchAll(makeTagRegex(tag))].map(m => m[1]);
-  if (!parts.length) throw new Error(`Missing /* @${tag}-start */ section in ${label}.`);
+const tagRe = t => new RegExp(`/\\* @${t}-start \\*/([\\s\\S]*?)/\\* @${t}-end \\*/`, 'g');
+const stripTagged = (s, t) => s.replace(tagRe(t), '');
+const extractTagged = (s, t, label) => {
+  const parts = [...s.matchAll(tagRe(t))].map(m => m[1]);
+  if (!parts.length) throw new Error(`Missing /* @${t}-start */ section in ${label}.`);
   return parts.join('\n');
-}
-
+};
 const stripControlStatesImport = css => css.replace(/@import\s+["']\.\/control-states\.css["'];\s*/g, '');
-
-function filterSandboxCss(css, included) {
-  let out = css;
-  for (const tag of SANDBOX_CSS_TAGS) {
-    if (!included.has(tag)) out = stripTaggedSections(out, tag);
-  }
-  return out;
-}
-
-const sha256CspHash = content => `'sha256-${createHash('sha256').update(content).digest('base64')}'`;
+const filterSandboxCss = (css, inc) => SANDBOX_CSS_TAGS.reduce((o, t) => inc.has(t) ? o : stripTagged(o, t), css);
+const sha256CspHash = s => `'sha256-${createHash('sha256').update(s).digest('base64')}'`;
 
 export const SITE_LAYER_ORDER = '@layer control-primitives, site-base, control-states, site-overrides;';
 
-export function buildRouteStyles({
-  tokensCss, controlStatesCss, siteCssRaw, siteSandboxCss,
-  sitePagesCss, siteTryCss, siteChartCss, sitePortalCss, layout, wrapInlineStyle
-}) {
-  const fullSiteCss = [siteCssRaw, siteSandboxCss, sitePagesCss, siteTryCss, siteChartCss].join('\n');
-  const siteCssInlined = stripControlStatesImport(fullSiteCss);
-  const siteBaseCss = stripControlStatesImport(siteCssRaw);
-  const wrap = wrapInlineStyle ??
-    (css => `<style>${minifyCss(`${SITE_LAYER_ORDER}\n${tokensCss}\n${controlStatesCss}\n${css}`)}</style>`);
+const HTML_FILES = 'layout home workflow try pricing portal docs status 404'.split(' ');
+const JS_FILES = 'site site-widgets site-try-engine site-try site-pages site-billing'.split(' ');
+const RETAIN = 'btn tab pill-control icon-btn input-control is-active is-selected'.split(' ');
 
-  const compileStyle = extra => {
-    const tag = wrap(`${siteBaseCss}\n${stripControlStatesImport(extra)}`);
-    return { tag, hash: sha256CspHash(tag.slice(7, -8)) };
-  };
+const findClose = (s, i, o, c) => {
+  for (let d = 0; i < s.length; i++) if (s[i] === o) d++; else if (s[i] === c && !--d) return i;
+  return -1;
+};
 
-  const defaultStyle = compileStyle(filterSandboxCss(siteSandboxCss, new Set()));
-  const billingStyle = compileStyle(`${filterSandboxCss(siteSandboxCss, new Set(['css-pill']))}\n${sitePortalCss}`);
-  const routeExtras = {
-    '/how-it-works/': siteChartCss,
-    '/try/': siteTryCss,
-    '/docs/': sitePagesCss,
-    '/status/': sitePagesCss
-  };
-
-  const routeInlineStyles = new Map();
-  const routeStyleHashes = {};
-  for (const [route, extra] of Object.entries(routeExtras)) {
-    const compiled = compileStyle(`${filterSandboxCss(siteSandboxCss, ROUTE_SANDBOX_CSS_TAGS[route])}\n${extra}`);
-    routeInlineStyles.set(route, compiled.tag);
-    routeStyleHashes[route] = compiled.hash;
+function pruneSel(s, used) {
+  const parts = [];
+  for (let i = 0, st = 0, p = 0, b = 0; i <= s.length; i++) {
+    const ch = s[i];
+    if (ch === '(') p++; else if (ch === ')') p--;
+    else if (ch === '[') b++; else if (ch === ']') b--;
+    else if ((!ch || ch === ',') && !p && !b) {
+      let item = s.slice(st, i).trim(), out = '', plain = '';
+      for (let j = 0; j < item.length; ) {
+        if (item.startsWith(':where(', j)) {
+          const e = findClose(item, j + 6, '(', ')'), inner = e > 0 ? pruneSel(item.slice(j + 7, e), used) : '';
+          if (!inner) { out = ''; break; }
+          out += `:where(${inner})`; j = e + 1;
+        } else { out += item[j]; plain += item[j++]; }
+      }
+      const clean = plain.replace(/\[[^\]]*\]/g, '');
+      if (out && !/#view-action-log(?![\w-])/.test(clean) && ![...clean.matchAll(/\.([a-zA-Z_-][\w-]*)/g)].some(m => !used.has(m[1]))) parts.push(out);
+      st = i + 1;
+    }
   }
-
-  const inlineScript = layout.match(/<script>([\s\S]*?)<\/script>/);
-  const cspHashes = {
-    styleHash: defaultStyle.hash,
-    billingStyleHash: billingStyle.hash,
-    routeStyleHashes,
-    ...(inlineScript ? { scriptHash: sha256CspHash(inlineScript[1]) } : {})
-  };
-
-  return {
-    fullSiteCss, siteCssInlined,
-    defaultInlineStyles: defaultStyle.tag,
-    billingInlineStyles: billingStyle.tag,
-    routeInlineStyles, cspHashes
-  };
+  return parts.join(', ');
 }
 
-function extractRouteCliFixtures(html, attr, tryFixtures, label) {
-  const re = new RegExp(`\\b${attr}\\s*=\\s*(?:"([^"]+)"|'([^']+)')`, 'g');
-  const subset = {};
-  for (const m of html.matchAll(re)) {
-    const key = (m[1] ?? m[2] ?? '').trim();
-    if (!key) continue;
-    if (!Object.hasOwn(tryFixtures, key)) {
-      throw new Error(`${label} references unknown tryFixtures key "${key}" via ${attr}.`);
-    }
-    subset[key] = tryFixtures[key];
+function pruneCss(css, used) {
+  const s = css.replace(/\/\*[\s\S]*?\*\//g, ''), out = [];
+  for (let i = 0; i < s.length; ) {
+    const b = s.indexOf('{', i), sc = s.indexOf(';', i);
+    if (sc >= 0 && (b < 0 || sc < b)) { out.push(s.slice(i, sc + 1).trim()); i = sc + 1; continue; }
+    const e = b >= 0 ? findClose(s, b, '{', '}') : -1;
+    if (e < 0) break;
+    const hdr = s.slice(i, b).trim(), body = s.slice(b + 1, e), layer = /^@layer\b/i.test(hdr);
+    const next = layer ? pruneCss(body, used) : pruneSel(hdr, used);
+    if (next) out.push(layer ? `${hdr}{${next}}` : `${next}{${body}}`);
+    i = e + 1;
   }
-  if (!Object.keys(subset).length) throw new Error(`${label} is missing ${attr} attributes.`);
-  return `window.__ORD_CLI_FIXTURES__=${JSON.stringify(subset)};`;
+  return out.join('\n');
+}
+
+export function buildRouteStyles({ read, tokensCss, controlStatesCss, layout, wrapInlineStyle }) {
+  const [base, sandbox, pages, tryCss, chart, portal] =
+    'site site-sandbox site-pages site-try site-chart site-portal'.split(' ').map(n => read(`${n}.css`));
+  const fullSiteCss = [base, sandbox, pages, tryCss, chart].join('\n');
+  const siteCssInlined = stripControlStatesImport(fullSiteCss);
+  const siteBaseCss = stripControlStatesImport(base);
+  const used = new Set(RETAIN);
+  for (const src of [...HTML_FILES.map(n => read(`${n}.html`)), ...JS_FILES.map(n => read(`${n}.js`))]) {
+    for (const m of src.matchAll(/["'`]([^"'`\n]{1,240})["'`]/g)) for (const t of m[1].matchAll(/[a-zA-Z_-][\w-]*/g)) used.add(t[0]);
+  }
+  const prunedCss = pruneCss(controlStatesCss, used);
+  const compile = extra => {
+    const tag = wrapInlineStyle(`${siteBaseCss}\n${stripControlStatesImport(extra)}`, prunedCss);
+    return { tag, hash: sha256CspHash(tag.slice(7, -8)) };
+  };
+  const def = compile(filterSandboxCss(sandbox, new Set()));
+  const bill = compile(`${filterSandboxCss(sandbox, new Set(['css-pill']))}\n${portal}`);
+  const routeInlineStyles = new Map(), routeStyleHashes = {};
+  for (const [r, ex] of Object.entries({ '/how-it-works/': chart, '/try/': tryCss, '/docs/': pages, '/status/': pages })) {
+    const c = compile(`${filterSandboxCss(sandbox, ROUTE_SANDBOX_CSS_TAGS[r])}\n${ex}`);
+    routeInlineStyles.set(r, c.tag); routeStyleHashes[r] = c.hash;
+  }
+  const inlineScript = layout.match(/<script>([\s\S]*?)<\/script>/);
+  const cspHashes = {
+    styleHash: def.hash, billingStyleHash: bill.hash, routeStyleHashes,
+    ...(inlineScript ? { scriptHash: sha256CspHash(inlineScript[1]) } : {})
+  };
+  return { fullSiteCss, siteCssInlined, defaultInlineStyles: def.tag, billingInlineStyles: bill.tag, routeInlineStyles, cspHashes };
+}
+
+function routeCliFx(html, attr, fx, label) {
+  const sub = {};
+  for (const m of html.matchAll(new RegExp(`\\b${attr}\\s*=\\s*(?:"([^"]+)"|'([^']+)')`, 'g'))) {
+    const k = (m[1] ?? m[2] ?? '').trim();
+    if (!k) continue;
+    if (!Object.hasOwn(fx, k)) throw new Error(`${label} references unknown tryFixtures key "${k}" via ${attr}.`);
+    sub[k] = fx[k];
+  }
+  if (!Object.keys(sub).length) throw new Error(`${label} is missing ${attr} attributes.`);
+  return `window.__ORD_CLI_FIXTURES__=${JSON.stringify(sub)};`;
+}
+
+const TRY_RUNTIME_CLI_FIXTURE_KEYS = 'init status save restore who verify agent agent-list agent-show undo resolve proof-verify proof-warrant proof-create proof-show proof-protect init-no-git config version git-colocate git-sync'.split(' ');
+
+function extractTryCliFixtures(fx) {
+  const sub = {};
+  for (const k of TRY_RUNTIME_CLI_FIXTURE_KEYS) {
+    if (!Object.hasOwn(fx, k)) throw new Error(`site/try-fixtures.generated.json is missing required /try/ fixture key "${k}".`);
+    sub[k] = fx[k];
+  }
+  return `window.__ORD_CLI_FIXTURES__=${JSON.stringify(sub)};`;
 }
 
 export function buildMarketingJsBundles({ read, workflowProofFixtures, tryFixtures }) {
-  const [siteJsRaw, siteWidgetsRaw, siteTryEngineRaw, siteTryRaw, sitePagesRaw, siteBillingRaw] = [
-    'site.js', 'site-widgets.js', 'site-try-engine.js', 'site-try.js',
-    'site-pages.js', 'site-billing.js'
-  ].map(read);
-
-  const fixturesMarker = '/*__TRY_CLI_FIXTURES__*/ {}';
-  const wfFixturesMarker = '/*__WORKFLOW_PROOF_FIXTURES__*/ {}';
-  for (const marker of [fixturesMarker, wfFixturesMarker]) {
-    if (!siteJsRaw.includes(marker)) throw new Error(`site/site.js is missing the ${marker} placeholder.`);
-  }
-
-  const coreSiteJs = `${stripTaggedSections(siteJsRaw, 'workflow-only').replace(fixturesMarker, '{}')}\n${stripTaggedSections(siteWidgetsRaw, 'workflow-only')}`;
-  const workflowJs = `${extractTaggedSections(siteWidgetsRaw, 'workflow-only', 'site/site-widgets.js')}\n${extractTaggedSections(siteJsRaw, 'workflow-only', 'site/site.js').replace(wfFixturesMarker, () => JSON.stringify(workflowProofFixtures))}`;
-  const tryJs = `${siteTryEngineRaw}\n${siteTryRaw}`;
-  const docsFixturesJs = extractRouteCliFixtures(read('docs.html'), 'data-fixture-cmd', tryFixtures, 'site/docs.html');
-  const statusFixturesJs = extractRouteCliFixtures(read('status.html'), 'data-probe-cmd', tryFixtures, 'site/status.html');
-  const cliFixturesJs = `window.__ORD_CLI_FIXTURES__=${JSON.stringify(tryFixtures)};`;
-
-  const siteJsWithoutEnvelope = [siteJsRaw, siteWidgetsRaw, siteTryEngineRaw, siteTryRaw, sitePagesRaw]
-    .join('\n')
-    .replace(wfFixturesMarker, () => JSON.stringify(workflowProofFixtures))
-    .replace(fixturesMarker, () => JSON.stringify(tryFixtures));
-
-  return {
-    assets: [
-      ['/assets/site.js', minifyJs(coreSiteJs, 'site.js')],
-      ['/assets/site-workflow.js', minifyJs(workflowJs, 'site-workflow.js')],
-      ['/assets/site-try.js', minifyJs(tryJs, 'site-try.js')],
-      ['/assets/site-docs.js', `${docsFixturesJs}${minifyJs(stripTaggedSections(sitePagesRaw, 'status-only'), 'site-docs.js')}`],
-      ['/assets/site-status.js', `${statusFixturesJs}${minifyJs(stripTaggedSections(sitePagesRaw, 'docs-only'), 'site-status.js')}`],
-      ['/assets/site-cli-fixtures.js', cliFixturesJs],
-      ['/assets/site-billing.js', minifyJs(siteBillingRaw, 'site-billing.js')]
-    ],
-    siteJsWithoutEnvelope
-  };
+  const [site, widgets, tryEng, tryJs, pages, billing] = JS_FILES.map(n => read(`${n}.js`));
+  const fm = '/*__TRY_CLI_FIXTURES__*/ {}', wm = '/*__WORKFLOW_PROOF_FIXTURES__*/ {}';
+  for (const m of [fm, wm]) if (!site.includes(m)) throw new Error(`site/site.js is missing the ${m} placeholder.`);
+  const core = `${stripTagged(site, 'workflow-only').replace(fm, '{}')}\n${stripTagged(widgets, 'workflow-only')}`;
+  const wf = `${extractTagged(widgets, 'workflow-only', 'site/site-widgets.js')}\n${extractTagged(site, 'workflow-only', 'site/site.js').replace(wm, () => JSON.stringify(workflowProofFixtures))}`;
+  const docsFx = routeCliFx(read('docs.html'), 'data-fixture-cmd', tryFixtures, 'site/docs.html');
+  const statusFx = routeCliFx(read('status.html'), 'data-probe-cmd', tryFixtures, 'site/status.html');
+  const siteJsWithoutEnvelope = [site, widgets, tryEng, tryJs, pages].join('\n')
+    .replace(wm, () => JSON.stringify(workflowProofFixtures)).replace(fm, () => JSON.stringify(tryFixtures));
+  const assets = [
+    ['site', minifyJs(core, 'site.js')],
+    ['site-workflow', minifyJs(wf, 'site-workflow.js')],
+    ['site-try', minifyJs(`${tryEng}\n${tryJs}`, 'site-try.js')],
+    ['site-docs', `${docsFx}${minifyJs(stripTagged(pages, 'status-only'), 'site-docs.js')}`],
+    ['site-status', `${statusFx}${minifyJs(stripTagged(pages, 'docs-only'), 'site-status.js')}`],
+    ['site-cli-fixtures', extractTryCliFixtures(tryFixtures)],
+    ['site-billing', minifyJs(billing, 'site-billing.js')]
+  ].map(([n, code]) => [`/assets/${n}.js`, code]);
+  return { assets, siteJsWithoutEnvelope };
 }
 
-export function routeScriptUrls(path, interactive, isBilling) {
-  if (!interactive) return [];
-  if (path === '/how-it-works/') return ['/assets/site.js', '/assets/site-workflow.js'];
-  if (path === '/try/') return ['/assets/site-cli-fixtures.js', '/assets/site.js', '/assets/site-try.js'];
-  if (path === '/docs/') return ['/assets/site.js', '/assets/site-docs.js'];
-  if (path === '/status/') return ['/assets/site.js', '/assets/site-status.js'];
-  return isBilling ? ['/assets/site.js', '/assets/site-billing.js'] : ['/assets/site.js'];
-}
+const ROUTE_SCRIPTS = {
+  '/how-it-works/': ['site', 'site-workflow'],
+  '/try/': ['site'],
+  '/docs/': ['site', 'site-docs'],
+  '/status/': ['site', 'site-status']
+};
+export const routeScriptUrls = (p, interactive, bill) =>
+  !interactive ? [] : (ROUTE_SCRIPTS[p] ?? (bill ? ['site', 'site-billing'] : ['site'])).map(n => `/assets/${n}.js`);

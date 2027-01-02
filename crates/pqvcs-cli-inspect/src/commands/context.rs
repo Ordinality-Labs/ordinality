@@ -14,6 +14,8 @@ use crate::repo::LockMode;
 
 mod active_run;
 mod budget;
+#[cfg(test)]
+mod budget_tests;
 mod budget_write;
 mod collect;
 mod collect_sections;
@@ -111,8 +113,7 @@ pub fn context(args: &ContextArgs, ctx: &RunContext) -> Result<(), CliError> {
     let packet = collect::collect_context(&repo, args, ctx)?;
 
     if ctx.is_json() {
-        let rendered = budget::render_budgeted_json(&packet, args.max_bytes);
-        return ctx.write_stdout(&rendered);
+        return budget::print_budgeted_json(ctx, &packet, args.max_bytes);
     }
 
     let text = render::render_context_text(&packet, ctx.presentation().style());

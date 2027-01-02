@@ -24,6 +24,8 @@ mod mouse_support;
 mod mutations;
 mod palette_picker_theme_footer;
 mod pane_search;
+#[cfg(unix)]
+mod pr_review_and_diff;
 mod range_selectors;
 #[cfg(unix)]
 mod remote_and_pr;

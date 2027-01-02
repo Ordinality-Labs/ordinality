@@ -1,8 +1,7 @@
 use super::{
-    build_tree, flatten, flatten_at, join, validate, validate_ord_tree_budget_cached, BTreeMap,
-    BTreeSet, CachedObject, CliError, DecodeError, EmptyDirs, Entry, EntryKind, KernelError,
-    ObjectId, ObjectKind, ObjectStore, Tree, TreeBudget, TreeCache, TreeDiffEntry, TreePatch,
-    MAX_DEPTH,
+    build_tree, flatten, flatten_at, join, validate_ord_tree_budget_cached, BTreeMap, BTreeSet,
+    CachedObject, CliError, DecodeError, EmptyDirs, Entry, EntryKind, KernelError, ObjectId,
+    ObjectKind, ObjectStore, Tree, TreeBudget, TreeCache, TreeDiffEntry, TreePatch, MAX_DEPTH,
 };
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::HashAlgorithm;
@@ -781,8 +780,9 @@ fn patch_tree_and_validate_cached_enforce_dag_budgets_identically() {
     let patch_err = cache.patch_tree(&store, &empty_root, &delta).unwrap_err();
     let val_cached_err =
         validate_ord_tree_budget_cached(&mut TreeCache::new(&store), &cur, b"").unwrap_err();
+    let budget = TreeBudget::with_limits(1_000, 64 << 10);
     let cur_tree = Tree::decode(&store.get(&cur).unwrap()).unwrap();
-    let validate_err = validate(&store, &cur_tree).unwrap_err();
+    let validate_err = super::budget::validate_with_budget(&store, &cur_tree, budget).unwrap_err();
     for err in [patch_err, val_cached_err, validate_err] {
         assert!(
             matches!(
