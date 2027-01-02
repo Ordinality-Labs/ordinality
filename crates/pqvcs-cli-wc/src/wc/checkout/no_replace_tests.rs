@@ -1,16 +1,25 @@
 //! Unit tests for the Step 4 no-replace rename fast path and lazy recheck batch.
 
+use std::collections::BTreeSet;
+use std::fs;
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use pqvcs_kernel::chunk::read_file;
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::history::Change;
+use pqvcs_kernel::store::ObjectStore;
+
 use super::dir_cache::checkout_probe;
 use super::no_replace::unsupported_no_replace_error;
 use super::tests::{current_flat, tree_of, with};
-use super::*;
+use super::{checkout, fault, load_flat, Ctx, Disk, Point};
+use crate::wc::state::WcState;
 use crate::wc::test_support::{
     current_tree, file, read, record_restore, root, setup, snap_changed as snap, write,
 };
+use crate::wc::tree::TreeCache;
 
 #[test]
 fn new_files_use_no_replace_rename_fast_path_without_recheck() {
@@ -27,7 +36,6 @@ fn new_files_use_no_replace_rename_fast_path_without_recheck() {
 
     checkout_probe::reset();
     let report = checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
-    let counts = checkout_probe::counts();
 
     assert_eq!(
         read(&f, "added_a.txt").as_deref(),
@@ -46,6 +54,7 @@ fn new_files_use_no_replace_rename_fast_path_without_recheck() {
 
     #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
     {
+        let counts = checkout_probe::counts();
         assert_eq!(
             counts.no_replace_rename_hits, 3,
             "all 3 new files should commit via no-replace rename fast path: {counts:?}"
@@ -93,7 +102,6 @@ fn concurrent_file_at_before_replace_triggers_no_replace_fallback_and_rescues() 
     let res = checkout(&f.repo, &mut f.idx, &f.device, &from, &to);
     fault::clear();
     let report = res.unwrap();
-    let counts = checkout_probe::counts();
 
     assert_eq!(
         before_replace_hits.load(Ordering::SeqCst),
@@ -115,6 +123,7 @@ fn concurrent_file_at_before_replace_triggers_no_replace_fallback_and_rescues() 
 
     #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
     {
+        let counts = checkout_probe::counts();
         assert_eq!(counts.no_replace_rename_hits, 0);
         assert_eq!(counts.no_replace_rename_fallbacks, 1);
         assert_eq!(counts.recheck_inspects, 1);
