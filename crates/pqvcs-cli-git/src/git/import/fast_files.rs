@@ -174,7 +174,7 @@ pub(super) fn state_is_stale(
     sync: Option<&GitSyncRecord>,
 ) -> bool {
     if let Some(sync) = sync {
-        !same_state(repo, state, sync) || !tag_objects_match_state(repo, idx, state)
+        !same_state(repo, state, sync) || !tag_objects_match_state(repo, idx, state, false)
     } else {
         !(state.refs.is_empty() && matches!(state.head, HeadState::Unborn(_)))
     }
@@ -273,9 +273,8 @@ pub(super) fn try_fast_import(
         effective_sync,
     ) {
         FastFilesRead::State { state, ignorecase } => {
-            if state.raw_tag_oids.is_empty()
-                && effective_sync.is_some_and(|sync| same_state(repo, &state, sync))
-                && tag_objects_match_state(repo, idx, &state)
+            if effective_sync.is_some_and(|sync| same_state(repo, &state, sync))
+                && tag_objects_match_state(repo, idx, &state, true)
             {
                 if !has_publish {
                     super::ref_state_cache::refresh_after_write(
