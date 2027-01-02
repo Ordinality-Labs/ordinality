@@ -97,9 +97,13 @@ if (( ${#worker_tests[@]} )); then
             if [[ "$worker_run_static" -eq 1 ]]; then
                 worker_static_args=()
                 worker_wildcard_args=()
+                worker_feature_parity_args=()
                 if [[ "$worker_scoped" -eq 1 ]]; then
                     worker_static_args=("${worker_existing_files[@]}")
                     worker_wildcard_args=("${worker_wildcard_files[@]}")
+                fi
+                if [[ -n "$worker_metadata_json" ]]; then
+                    worker_feature_parity_args=(--metadata-path "$worker_metadata_json")
                 fi
                 bg_pool_launch "$worker_bg_jobs" "$worker_tmp/visibility_ratchet" "$python" scripts/check-visibility-ratchet.py ${worker_static_args[@]+"${worker_static_args[@]}"}
                 bg_pool_launch "$worker_bg_jobs" "$worker_tmp/fmt" "$python" scripts/check_fmt.py ${worker_static_args[@]+"${worker_static_args[@]}"}
@@ -107,6 +111,7 @@ if (( ${#worker_tests[@]} )); then
                 [[ "$worker_skip_naming_guard" -eq 0 ]] && bg_pool_launch "$worker_bg_jobs" "$worker_tmp/legacy_names" "$python" scripts/naming-guard.py --strict-baseline ${worker_static_args[@]+"${worker_static_args[@]}"}
                 bg_pool_launch "$worker_bg_jobs" "$worker_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py ${worker_static_args[@]+"${worker_static_args[@]}"}
                 bg_pool_launch "$worker_bg_jobs" "$worker_tmp/cli_mldsa_cfg" "$python" scripts/check-cli-mldsa-cfg.py ${worker_static_args[@]+"${worker_static_args[@]}"}
+                bg_pool_launch "$worker_bg_jobs" "$worker_tmp/internal_feature_forwarding" "$python" scripts/check-feature-parity.py --internal-forwarding-only ${worker_feature_parity_args[@]+"${worker_feature_parity_args[@]}"}
                 bg_pool_launch "$worker_bg_jobs" "$worker_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py ${worker_static_args[@]+"${worker_static_args[@]}"}
                 bg_pool_launch "$worker_bg_jobs" "$worker_tmp/archive_bin_allowlist" "$python" scripts/check-archive-bin-allowlist.py ${worker_static_args[@]+"${worker_static_args[@]}"}
                 bg_pool_launch "$worker_bg_jobs" "$worker_tmp/test_target_hygiene" "$python" scripts/check-test-target-hygiene.py ${worker_static_args[@]+"${worker_static_args[@]}"}
@@ -164,6 +169,7 @@ if (( ${#worker_tests[@]} )); then
             fi
             flush_bg_step "no #[path] attributes" "$worker_tmp/no_path_attrs" || worker_bg_rc=$?
             flush_bg_step "CLI mldsa-context cfg guard" "$worker_tmp/cli_mldsa_cfg" || worker_bg_rc=$?
+            flush_bg_step "internal feature forwarding guard" "$worker_tmp/internal_feature_forwarding" || worker_bg_rc=$?
             flush_bg_step "archive binary allowlist" "$worker_tmp/archive_bin_allowlist" || worker_bg_rc=$?
             flush_bg_step "test-target hygiene guard" "$worker_tmp/test_target_hygiene" || worker_bg_rc=$?
             flush_bg_step "file-size ratchet" "$worker_tmp/file_size_ratchet" || worker_bg_rc=$?
