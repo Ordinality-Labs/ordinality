@@ -167,7 +167,7 @@ $ ord agent show f7a21458
 run:        f7a2145894f13b81d18e8ab9a4331381
 workload:   local:coder
 status:     ended
-command:    sh -c 'mkdir -p src && printf "fn add(a: i32, b: i32) -> i32 { a + b }\\n" > src/lib.rs && "$ORD" save -m "add helper"'
+command:    sh -c 'mkdir -p src && printf "fn add(a: i32, b: i32) -> i32 { a + b }\\n" > src/lib.rs && ord save -m "add helper"'
 exit_code:  0
 scope:      src/**
 deny:       src/secrets/**

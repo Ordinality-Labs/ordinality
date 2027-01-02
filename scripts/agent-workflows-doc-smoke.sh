@@ -4,6 +4,9 @@
 # linked workspace runs).
 set -euo pipefail
 
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+README_PATH="$REPO_ROOT/README.md"
+
 ORD_BIN="${ORD:-target/debug/ord}"
 
 while [[ $# -gt 0 ]]; do
@@ -93,17 +96,69 @@ if [[ "$bad_flag_out" != *"--remote-actions"* ]]; then
     exit 1
 fi
 
-echo "==> 2. Accepted path-scoped agent edit (src/** minus src/secrets/**)"
-"$ORD" agent --name coder --scope "src/**" --deny-path "src/secrets/**" --allow-env ORD -m "add helper" -- \
-    sh -c 'mkdir -p src && printf "fn add(a: i32, b: i32) -> i32 { a + b }\n" > src/lib.rs && "$ORD" save -m "add helper"'
+echo "==> 1c. Verify README.md Quick terminal walkthrough parity"
+if [[ ! -f "$README_PATH" ]]; then
+    echo "error: README.md not found at expected repo root: $README_PATH" >&2
+    exit 1
+fi
+
+readme_agent_cmds=()
+while IFS= read -r cmd_line; do
+    readme_agent_cmds+=("$cmd_line")
+done < <(
+    awk '
+        /^## Quick terminal walkthrough[[:space:]]*$/ { in_section = 1; next }
+        in_section && /^```console[[:space:]]*$/ { in_console = 1; next }
+        in_console && /^```[[:space:]]*$/ { exit }
+        in_console && /^\$ ("\$\{?ORD\}?"|ord)[[:space:]]+agent([[:space:]]|$)/ && $0 !~ /^\$ ("\$\{?ORD\}?"|ord)[[:space:]]+agent[[:space:]]+(list|show|policy|diff|review|help)([[:space:]]|$)/ {
+            sub(/^\$[[:space:]]+/, "")
+            print
+        }
+    ' "$README_PATH"
+)
+
+if [[ "${#readme_agent_cmds[@]}" -lt 2 ]]; then
+    echo "error: expected at least 2 ord agent commands in README.md Quick terminal walkthrough, found ${#readme_agent_cmds[@]}" >&2
+    exit 1
+fi
+
+for cmd in "${readme_agent_cmds[@]}"; do
+    if [[ "$cmd" != *" -- "* ]]; then
+        echo "error: README.md walkthrough agent command missing ' -- ' separator: $cmd" >&2
+        exit 1
+    fi
+    cmd_opts="${cmd%% -- *}"
+    cmd_child="${cmd#* -- }"
+    if [[ "$cmd_child" == *'$ORD'* || "$cmd_child" == *'${ORD}'* ]]; then
+        if ! printf '%s\n' "$cmd_opts" | grep -Eq '(^|[[:space:]])--allow-env([[:space:]]+|=)ORD([[:space:]]|$)'; then
+            echo "error: README.md walkthrough agent command references \$ORD inside sandboxed child without --allow-env ORD: $cmd" >&2
+            exit 1
+        fi
+    fi
+done
+
+readme_accepted_cmd="${readme_agent_cmds[0]}"
+readme_refused_cmd="${readme_agent_cmds[1]}"
+readme_refused_cmd="${readme_refused_cmd%; echo \"exit=\$?\"}"
+
+if [[ "$readme_accepted_cmd" != *"src/lib.rs"* ]]; then
+    echo "error: expected first README.md walkthrough agent command to target src/lib.rs: $readme_accepted_cmd" >&2
+    exit 1
+fi
+if [[ "$readme_refused_cmd" != *"src/secrets/key.txt"* ]]; then
+    echo "error: expected second README.md walkthrough agent command to target src/secrets/key.txt: $readme_refused_cmd" >&2
+    exit 1
+fi
+
+echo "==> 2. Accepted path-scoped agent edit (src/** minus src/secrets/**, from README.md)"
+bash -euo pipefail -c "$readme_accepted_cmd"
 
 git_head_before="$(git rev-parse HEAD)"
 ord_log_before="$("$ORD" log)"
 
-echo "==> 3. Refused out-of-scope agent edit (src/secrets/key.txt)"
+echo "==> 3. Refused out-of-scope agent edit (src/secrets/key.txt, from README.md)"
 set +e
-refusal_out="$("$ORD" agent --name coder --scope "src/**" --deny-path "src/secrets/**" --allow-env ORD -- \
-    sh -c 'mkdir -p src/secrets && printf "top-secret\n" > src/secrets/key.txt && "$ORD" save -m "leak secret"' 2>&1)"
+refusal_out="$(bash -euo pipefail -c "$readme_refused_cmd" 2>&1)"
 refusal_rc=$?
 set -e
 
