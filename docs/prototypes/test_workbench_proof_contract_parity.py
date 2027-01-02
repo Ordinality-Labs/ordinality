@@ -51,14 +51,14 @@ def parse_canonical_refusal_codes(refusal_rs_text: str) -> set[str]:
 
 def parse_rust_proof_verify_exit_codes(proof_verify_rs_text: str) -> dict[str, int]:
     incomplete_match = re.search(
-        r"ProofVerdict::Incomplete\([^)]*\)\s*=>\s*Err\(proof_output::verify_error\(.*?,\s*(\d+)\s*,\s*ctx\.is_json\(\)",
+        r"ProofVerdict::Incomplete\([^)]*\)\s*=>\s*\{?.*?proof_output::verify_error\(.*?,\s*(\d+)\s*,\s*(?:ctx\.is_json\(\)|is_json)",
         proof_verify_rs_text,
         re.DOTALL,
     )
     if not incomplete_match:
         raise ValueError("Could not parse ProofVerdict::Incomplete exit code from proof_verify.rs")
     refused_match = re.search(
-        r"ProofVerdict::Refused\([^)]*\)\s*=>\s*\{.*?proof_output::verify_error\(.*?,\s*(\d+)\s*,\s*ctx\.is_json\(\)",
+        r"ProofVerdict::Refused\([^)]*\)\s*=>\s*\{.*?proof_output::verify_error\(.*?,\s*(\d+)\s*,\s*(?:ctx\.is_json\(\)|is_json)",
         proof_verify_rs_text,
         re.DOTALL,
     )

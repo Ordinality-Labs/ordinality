@@ -14,6 +14,10 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+try:
+    from docs.prototypes.prototype_shared_viewer_audit import audit_html_shared_viewer as audit_html_shared_viewer
+except ModuleNotFoundError:
+    from prototype_shared_viewer_audit import audit_html_shared_viewer as audit_html_shared_viewer  # type: ignore[import-not-found,no-redef]
 
 try:
     from docs.prototypes.prototype_rehearse_viewer_audit import check_rehearse_viewer_css_parity
@@ -21,29 +25,17 @@ except ModuleNotFoundError:
     from prototype_rehearse_viewer_audit import check_rehearse_viewer_css_parity  # type: ignore[import-not-found,no-redef]
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DAG_VIEWER_ASSETS_RS = (
-    REPO_ROOT / "crates" / "pqvcs-cli-inspect" / "src" / "commands" / "log_export_html" / "assets.rs"
-)
-DAG_VIEWER_HTML_RS = (
-    REPO_ROOT / "crates" / "pqvcs-cli-inspect" / "src" / "commands" / "log_export_html.rs"
-)
-REHEARSE_VIEWER_DIR = (
-    REPO_ROOT / "crates" / "pqvcs-cli-rehearse" / "src" / "rehearse" / "html_export"
-)
+DAG_VIEWER_ASSETS_RS = REPO_ROOT / "crates/pqvcs-cli-inspect/src/commands/log_export_html/assets.rs"
+DAG_VIEWER_HTML_RS = REPO_ROOT / "crates/pqvcs-cli-inspect/src/commands/log_export_html.rs"
+REHEARSE_VIEWER_DIR = REPO_ROOT / "crates/pqvcs-cli-rehearse/src/rehearse/html_export"
 REHEARSE_VIEWER_STYLES_RS = REHEARSE_VIEWER_DIR / "styles.rs"
 REHEARSE_VIEWER_VIEWS_RS = REHEARSE_VIEWER_DIR / "script_views.rs"
 REHEARSE_VIEWER_CORE_RS = REHEARSE_VIEWER_DIR / "script_core.rs"
-REHEARSE_VIEWER_HTML_RS = (
-    REPO_ROOT / "crates" / "pqvcs-cli-rehearse" / "src" / "rehearse" / "html_export.rs"
-)
-OP_TIMELINE_VIEWER_DIR = (
-    REPO_ROOT / "crates" / "pqvcs-cli-inspect" / "src" / "commands" / "op_export_html"
-)
+REHEARSE_VIEWER_HTML_RS = REPO_ROOT / "crates/pqvcs-cli-rehearse/src/rehearse/html_export.rs"
+OP_TIMELINE_VIEWER_DIR = REPO_ROOT / "crates/pqvcs-cli-inspect/src/commands/op_export_html"
 OP_TIMELINE_VIEWER_STYLES_RS = OP_TIMELINE_VIEWER_DIR / "styles.rs"
 OP_TIMELINE_VIEWER_SCRIPT_RS = OP_TIMELINE_VIEWER_DIR / "script.rs"
-OP_TIMELINE_VIEWER_HTML_RS = (
-    REPO_ROOT / "crates" / "pqvcs-cli-inspect" / "src" / "commands" / "op_export_html.rs"
-)
+OP_TIMELINE_VIEWER_HTML_RS = REPO_ROOT / "crates/pqvcs-cli-inspect/src/commands/op_export_html.rs"
 _TRANSITION_RE = re.compile(r"\btransition\s*:", re.IGNORECASE)
 
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)

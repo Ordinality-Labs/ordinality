@@ -298,6 +298,69 @@ fn looks_like_json_projection(bytes: &[u8]) -> bool {
         == Some(b'{')
 }
 
+pub(crate) fn decode_error_for_html(
+    error: &OfflineBundleError,
+) -> (PccRefusal, Option<IncompleteProof>) {
+    match error {
+        OfflineBundleError::IncompleteEvidence {
+            field: "capsule.strict_head_section",
+            ..
+        } => (
+            PccRefusal::new(RefusalCode::PccCapsuleIncomplete, "capsule.sections"),
+            Some(IncompleteProof {
+                missing: BTreeSet::from([MissingDependency::CapsuleSection(11)]),
+            }),
+        ),
+        OfflineBundleError::IncompleteEvidence { field, offset } => (
+            PccRefusal::at_offset(RefusalCode::PccCapsuleIncomplete, field, *offset),
+            None,
+        ),
+        OfflineBundleError::ResourceLimit { resource, .. } => {
+            let field = if resource.contains("capsule") {
+                "capsule.bytes"
+            } else {
+                "envelope.bytes"
+            };
+            (PccRefusal::new(RefusalCode::PccResourceLimit, field), None)
+        }
+        OfflineBundleError::Wire(wire_err) => {
+            let code = match wire_err.kind {
+                WireErrorKind::UnknownRecord | WireErrorKind::NotEnabled => {
+                    RefusalCode::PccSchemaUnsupported
+                }
+                WireErrorKind::Truncated => RefusalCode::PccTruncated,
+                WireErrorKind::TrailingBytes => RefusalCode::PccTrailingBytes,
+                WireErrorKind::Malformed
+                | WireErrorKind::InvalidValue
+                | WireErrorKind::ScopeMismatch
+                | WireErrorKind::MonotonicityViolation
+                | WireErrorKind::NonAdjacentSeal => RefusalCode::PccCapsuleMalformed,
+            };
+            (
+                PccRefusal::at_offset(code, wire_err.field, wire_err.offset),
+                None,
+            )
+        }
+        OfflineBundleError::Proof(refusal) => (refusal.clone(), None),
+        OfflineBundleError::InvalidInput(_) => (
+            PccRefusal::at_offset(RefusalCode::PccSchemaUnsupported, "envelope.bytes", 0),
+            None,
+        ),
+        OfflineBundleError::Storage(_) => (
+            PccRefusal::new(RefusalCode::PccCapsuleMalformed, "envelope.bytes"),
+            None,
+        ),
+        OfflineBundleError::SpoolDigestMismatch { .. } => (
+            PccRefusal::new(RefusalCode::PccDigestMismatch, "envelope.bytes"),
+            None,
+        ),
+        OfflineBundleError::PublicationIndeterminate { stage, .. } => (
+            PccRefusal::new(RefusalCode::PccPublicationIndeterminate, stage),
+            None,
+        ),
+    }
+}
+
 pub(crate) fn map_bundle_decode_error(
     error: OfflineBundleError,
     bytes: &[u8],

@@ -38,7 +38,7 @@ Flags:
 - `--output <path>`: destination path for the signed `.acw` warrant.
 - `--json`: emit an `ordinality.cli.v1` JSON envelope.
 
-#### `ord proof verify <path> [--trust-anchors <path>...] [--repo <path>] [--no-auto-repo] [--object-root <path>...] [--witness-trust-anchors <path>] [--evaluation-time <ms>] [--json]`
+#### `ord proof verify <path> [--trust-anchors <path>...] [--repo <path>] [--no-auto-repo] [--object-root <path>...] [--witness-trust-anchors <path>] [--evaluation-time <ms>] [--format <text|json|html>] [--json]`
 
 Verifies a portable `.ocp` proof bundle completely offline without network access and without taking a repository write lock. When both `--trust-anchors` and `--repo` are omitted (and `--no-auto-repo` is not passed), `ord proof verify` automatically discovers a matching enclosing `.ord` repository whose repository ID matches the proof bundle and uses its read-only `.ord/signers` trust anchors and `.ord/objects` store. Outside a matching repository, or when `--no-auto-repo` is passed without `--trust-anchors` or `--repo`, verification fails closed with a refusal.
 
@@ -51,6 +51,7 @@ Arguments and flags:
 - `--object-root <path>`: explicit read-only content-addressed object root (may be repeated).
 - `--witness-trust-anchors <path>`: pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`).
 - `--evaluation-time <ms>`: logical evaluation time in milliseconds for warrant predicates. Required for warranted agent proofs; omitting it fails closed with `ERR_ACW_NOT_YET_VALID` (`warrant.notBefore`).
+- `--format <text|json|html>`: output format (default: `text`; conflicts with `--json`). `html` writes a self-contained offline HTML5 verification report to standard output while preserving exit codes (`0` accepted, `1` refused/malformed, `3` incomplete).
 - `--json`: emit a minified `ordinality.cli.v1` JSON envelope:
   - when accepted (exit status `0`), written to standard output with `ok: true` and the verify result under `data`;
   - when refused or malformed (exit status `1`), written to standard error with `ok: false` and `error.kind = "proof_refused"`;
@@ -84,13 +85,14 @@ Arguments and flags:
 - `--non-strict-witness`: compose non-strict protected evidence when policy permits it.
 - `--json`: emit a minified `ordinality.cli.v1` JSON envelope containing `output_path`, `bytes_written`, `evaluation_time`, and `strict_witness` on success (or a structured error envelope on standard error on failure).
 
-#### `ord proof show <path> [--json]`
+#### `ord proof show <path> [--format <text|json|html>] [--json]`
 
 Prints an explicitly **diagnostic-only** view of a `.ocp` proof bundle's IDs and producer-reported claims without verifying cryptographic acceptance and without opening a repository.
 
 Flags:
 
 - `<path>`: canonical `.ocp` proof bundle to inspect.
+- `--format <text|json|html>`: output format (default: `text`; conflicts with `--json`). `html` writes a self-contained offline HTML5 diagnostic-only report to standard output (never claiming acceptance or verification).
 - `--json`: emit an `ordinality.cli.v1` JSON envelope (with `"diagnosticOnly":true` and `"present_unverified"` evidence statuses).
 
 Example workflow:

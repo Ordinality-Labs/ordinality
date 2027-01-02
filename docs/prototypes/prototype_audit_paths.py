@@ -57,6 +57,9 @@ class PrototypeRepoPaths:
     op_styles_rs: Path
     op_script_rs: Path
     op_html_rs: Path
+    shared_styles_rs: Path
+    shared_script_rs: Path
+    shared_html_rs: Path
 
 
 def build_prototype_repo_paths(repo_root: Path) -> PrototypeRepoPaths:
@@ -66,6 +69,7 @@ def build_prototype_repo_paths(repo_root: Path) -> PrototypeRepoPaths:
     site_dir = root / "site"
     inspect_cmds = root / "crates" / "pqvcs-cli-inspect" / "src" / "commands"
     rehearse_dir = root / "crates" / "pqvcs-cli-rehearse" / "src" / "rehearse"
+    shared_dir = root / "crates" / "pqvcs-cli-core" / "src"
     return PrototypeRepoPaths(
         repo_root=root,
         prototype_dir=proto_dir,
@@ -85,6 +89,9 @@ def build_prototype_repo_paths(repo_root: Path) -> PrototypeRepoPaths:
         op_styles_rs=inspect_cmds / "op_export_html" / "styles.rs",
         op_script_rs=inspect_cmds / "op_export_html" / "script.rs",
         op_html_rs=inspect_cmds / "op_export_html.rs",
+        shared_styles_rs=shared_dir / "html_viewer" / "styles.rs",
+        shared_script_rs=shared_dir / "html_viewer" / "script.rs",
+        shared_html_rs=shared_dir / "html_viewer.rs",
     )
 
 

@@ -67,7 +67,7 @@ try:
     from docs.prototypes.prototype_cli_coverage import (
         CLI_FAMILY_PROTOTYPE_EXCLUSIONS, audit_cli_family_prototype_coverage, run_cli_only_audit,
     )
-    from docs.prototypes.prototype_dag_viewer_audit import audit_html_dag_viewer, audit_html_op_timeline_viewer, audit_html_rehearse_viewer
+    from docs.prototypes.prototype_dag_viewer_audit import audit_html_dag_viewer, audit_html_op_timeline_viewer, audit_html_rehearse_viewer, audit_html_shared_viewer
     from docs.prototypes.prototype_control_states_audit import CONTROL_STATE_CONTRAST_PAIRS, audit_control_states
     from docs.prototypes.prototype_inline_style_audit import INLINE_STYLE_PATTERNS, audit_inline_styles
     from docs.prototypes.prototype_site_audit import (
@@ -91,7 +91,7 @@ except ModuleNotFoundError:
     from prototype_cli_coverage import (  # type: ignore[import-not-found,no-redef]
         CLI_FAMILY_PROTOTYPE_EXCLUSIONS, audit_cli_family_prototype_coverage, run_cli_only_audit,
     )
-    from prototype_dag_viewer_audit import audit_html_dag_viewer, audit_html_op_timeline_viewer, audit_html_rehearse_viewer  # type: ignore[import-not-found,no-redef]
+    from prototype_dag_viewer_audit import audit_html_dag_viewer, audit_html_op_timeline_viewer, audit_html_rehearse_viewer, audit_html_shared_viewer  # type: ignore[import-not-found,no-redef]
     from prototype_control_states_audit import CONTROL_STATE_CONTRAST_PAIRS, audit_control_states  # type: ignore[import-not-found,no-redef]
     from prototype_inline_style_audit import INLINE_STYLE_PATTERNS, audit_inline_styles  # type: ignore[import-not-found,no-redef]
     from prototype_site_audit import (  # type: ignore[import-not-found,no-redef]
@@ -837,11 +837,10 @@ def audit(exec_ord_bin: Path | None = None, *, repo_root: Path | None = None) ->
     json_envelope_report = audit_json_envelopes(proto_dir)
     readme_anchor_report = audit_readme_anchors(proto_dir, paths.readme_md)
     walkthrough_report = audit_walkthrough_pages(proto_dir)
-    dag_viewer_report, rehearse_viewer_report, op_timeline_viewer_report = (
-        audit_html_dag_viewer(SUITE_CLUTTER_PATTERNS, paths.dag_assets_rs, paths.dag_html_rs),
-        audit_html_rehearse_viewer(SUITE_CLUTTER_PATTERNS, paths.rehearse_styles_rs, paths.rehearse_views_rs, paths.rehearse_core_rs, paths.rehearse_html_rs),
-        audit_html_op_timeline_viewer(SUITE_CLUTTER_PATTERNS, paths.op_styles_rs, paths.op_script_rs, paths.op_html_rs),
-    )
+    dag_viewer_report = audit_html_dag_viewer(SUITE_CLUTTER_PATTERNS, paths.dag_assets_rs, paths.dag_html_rs)
+    rehearse_viewer_report = audit_html_rehearse_viewer(SUITE_CLUTTER_PATTERNS, paths.rehearse_styles_rs, paths.rehearse_views_rs, paths.rehearse_core_rs, paths.rehearse_html_rs)
+    op_timeline_viewer_report = audit_html_op_timeline_viewer(SUITE_CLUTTER_PATTERNS, paths.op_styles_rs, paths.op_script_rs, paths.op_html_rs)
+    shared_viewer_report = audit_html_shared_viewer(SUITE_CLUTTER_PATTERNS, paths.shared_styles_rs, paths.shared_script_rs, paths.shared_html_rs)
     site_report = audit_site_assets(site_dir=paths.site_dir, tokens_path=paths.tokens_css, external_cdn_patterns=EXTERNAL_CDN_PATTERNS, prototype_dir=proto_dir, repo_root=paths.repo_root)
     token_report = audit_design_tokens(proto_dir, paths.site_css)
     control_states_report = audit_control_states(proto_dir)
@@ -850,7 +849,7 @@ def audit(exec_ord_bin: Path | None = None, *, repo_root: Path | None = None) ->
 
     reports = (
         home_report, contrast_report, crypto_report, cli_report, cli_contract_report, cli_family_report,
-        json_envelope_report, readme_anchor_report, walkthrough_report, dag_viewer_report, rehearse_viewer_report, op_timeline_viewer_report, site_report, token_report, control_states_report, inline_styles_report,
+        json_envelope_report, readme_anchor_report, walkthrough_report, dag_viewer_report, rehearse_viewer_report, op_timeline_viewer_report, shared_viewer_report, site_report, token_report, control_states_report, inline_styles_report,
     )
     passed = not (legacy_hits or honesty_hits or clutter_hits or missing_views or a11y_errors) and all(bool(r["passed"]) for r in reports)
 
@@ -862,7 +861,7 @@ def audit(exec_ord_bin: Path | None = None, *, repo_root: Path | None = None) ->
         },
         "home_workbench": home_report, "token_contrast": contrast_report, "forbidden_crypto": crypto_report, "cli_commands": cli_report, "cli_contract": cli_contract_report,
         "cli_family_prototype_coverage": cli_family_report, "json_envelopes": json_envelope_report, "readme_anchors": readme_anchor_report,
-        "walkthrough": walkthrough_report, "html_dag_viewer": dag_viewer_report, "html_rehearse_viewer": rehearse_viewer_report, "html_op_timeline_viewer": op_timeline_viewer_report, "site_audit": site_report, "design_tokens": token_report, "control_states": control_states_report, "inline_styles": inline_styles_report,
+        "walkthrough": walkthrough_report, "html_dag_viewer": dag_viewer_report, "html_rehearse_viewer": rehearse_viewer_report, "html_op_timeline_viewer": op_timeline_viewer_report, "html_shared_viewer": shared_viewer_report, "site_audit": site_report, "design_tokens": token_report, "control_states": control_states_report, "inline_styles": inline_styles_report,
         "legacy_naming_count": len(legacy_hits), "legacy_naming_hits": legacy_hits,
         "honesty_violation_count": len(honesty_hits), "honesty_violations": honesty_hits,
         "decorative_clutter_count": len(clutter_hits), "decorative_clutter_hits": clutter_hits,

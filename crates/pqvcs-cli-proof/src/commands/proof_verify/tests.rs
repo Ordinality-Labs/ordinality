@@ -363,6 +363,7 @@ fn proof_verify_decodes_envelope_and_capsule_once_without_redundant_parses() {
             object_roots: Vec::new(),
             witness_trust_anchors: None,
             evaluation_time: None,
+            format: crate::commands::proof_show::ProofFormat::Text,
         },
         &ctx,
     )
@@ -600,6 +601,7 @@ fn proof_verify_resolves_packed_objects_via_auto_repo_flag_and_object_root() {
             object_roots: Vec::new(),
             witness_trust_anchors: None,
             evaluation_time: None,
+            format: crate::commands::proof_show::ProofFormat::Text,
         },
         &in_repo_ctx,
     )
@@ -616,6 +618,7 @@ fn proof_verify_resolves_packed_objects_via_auto_repo_flag_and_object_root() {
             object_roots: Vec::new(),
             witness_trust_anchors: None,
             evaluation_time: None,
+            format: crate::commands::proof_show::ProofFormat::Text,
         },
         &outside_ctx,
     )
@@ -631,6 +634,7 @@ fn proof_verify_resolves_packed_objects_via_auto_repo_flag_and_object_root() {
             object_roots: vec![repo_root.join(".ord").join("objects")],
             witness_trust_anchors: None,
             evaluation_time: None,
+            format: crate::commands::proof_show::ProofFormat::Text,
         },
         &outside_ctx,
     )
@@ -656,6 +660,7 @@ fn proof_verify_resolves_packed_objects_via_auto_repo_flag_and_object_root() {
                 object_roots: Vec::new(),
                 witness_trust_anchors: None,
                 evaluation_time: None,
+                format: crate::commands::proof_show::ProofFormat::Text,
             },
             &outside_ctx,
         );
@@ -667,4 +672,76 @@ fn proof_verify_resolves_packed_objects_via_auto_repo_flag_and_object_root() {
             .collect();
         assert_eq!(entries_before, entries_after);
     }
+}
+
+#[test]
+fn proof_verify_html_renders_accepted_refused_incomplete_and_escapes_untrusted_text() {
+    use super::html_export::{render_html, VerifyHtmlInput, VerifyHtmlVerdict};
+    use pqvcs_wire_proofs::change_proof::{IncompleteProof, MissingDependency, ProofDigests};
+
+    let digests = ProofDigests {
+        change_proof_envelope: [0x11; 48],
+        proposal: [0x12; 48],
+        policy: [0x13; 48],
+        warrant: [0x14; 48],
+        authorization: [0x15; 48],
+        integration: [0x16; 48],
+        durability: [0x17; 48],
+        publication: [0x18; 48],
+        capsule: [0x22; 48],
+    };
+    let accepted_html = render_html(&VerifyHtmlInput {
+        bundle_path: Path::new("ok.ocp"),
+        cli_command: "ord proof verify ok.ocp".to_owned(),
+        envelope: None,
+        evaluation_time: Some(1_700_000_000_000),
+        version: ProofVersion::V1,
+        verdict: VerifyHtmlVerdict::Accepted {
+            digests: &digests,
+            witness_quorum: proof_output::WitnessQuorumState::Verified,
+        },
+    });
+    assert!(accepted_html.starts_with("<!DOCTYPE html>"));
+    assert!(!accepted_html.contains("http://"));
+    assert!(!accepted_html.contains("https://"));
+    assert!(accepted_html.contains("ACCEPTED (EXIT 0)"));
+    assert!(accepted_html.contains("ord proof verify ok.ocp"));
+
+    let mut refusal = PccRefusal::new(RefusalCode::AcwScope, "warrant.paths");
+    refusal.path = Some(b"src/</script>\"'\x07.rs".to_vec());
+    let scope = vec![b"src/<allowed>\"'.rs".to_vec()];
+    let refused_html = render_html(&VerifyHtmlInput {
+        bundle_path: Path::new("bad\"<.ocp"),
+        cli_command: "ord proof verify 'bad\"<.ocp'".to_owned(),
+        envelope: None,
+        evaluation_time: Some(42),
+        version: ProofVersion::V1,
+        verdict: VerifyHtmlVerdict::Refused {
+            refusal: &refusal,
+            expected_scope: Some(&scope),
+            next_action_detail: Some("reissue warrant with <safe> path"),
+        },
+    });
+    assert!(refused_html.contains("REFUSED (EXIT 1)"));
+    assert!(refused_html.contains("ERR_ACW_SCOPE"));
+    assert!(!refused_html.contains("</script>\"'"));
+    assert!(refused_html.contains("\\x07"));
+    assert!(refused_html.contains("reissue warrant with &lt;safe&gt; path"));
+
+    let incomplete = IncompleteProof {
+        missing: BTreeSet::from([MissingDependency::CapsuleSection(11)]),
+    };
+    let incomplete_html = render_html(&VerifyHtmlInput {
+        bundle_path: Path::new("partial.ocp"),
+        cli_command: "ord proof verify partial.ocp".to_owned(),
+        envelope: None,
+        evaluation_time: None,
+        version: ProofVersion::V2,
+        verdict: VerifyHtmlVerdict::Incomplete {
+            incomplete: &incomplete,
+        },
+    });
+    assert!(incomplete_html.contains("INCOMPLETE (EXIT 3)"));
+    assert!(incomplete_html.contains("capsule section 11"));
+    assert!(incomplete_html.contains("--object-root"));
 }
