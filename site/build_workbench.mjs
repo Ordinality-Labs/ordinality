@@ -233,7 +233,7 @@ export function prerenderInitialWorkingCopy({ readProto, escapeHtmlAttr: ea, esc
     branch: repoMeta.branch || repoData.branch || 'main',
     changes,
     conflicts
-  });
+  }, { pretty: true });
   const repositories = (fixtures.repositories || []).map(r => r.id).filter(Boolean);
   return { revId: rev.id, repoId, repositories, filePath: selectedFile, diffHtml: hunksHtml, fileTreeHtml, patchShelfHtml, statusOutput };
 }

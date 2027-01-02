@@ -51,7 +51,7 @@
 
   :where(
     :where(
-      .btn-primary, .btn-patch-cmd-primary, .al-btn-primary, .ord-btn-primary, .sandbox-btn.primary
+      .btn-primary, .al-btn-primary, .ord-btn-primary, .sandbox-btn.primary
     ):hover:not(:disabled):not([aria-disabled="true"])
   ) {
     background-color: var(--cobalt-hover);
@@ -84,7 +84,7 @@
   :where(
     :where(
       .btn, .btn.outline, .btn-sm, .btn-xs, .btn-full, .btn-confirm, .btn-ghost, .btn-outline,
-      .btn-hunk, .btn-hunk-revert, .btn-hunk-stage, .btn-graph-cmd, .btn-patch-cmd,
+      .btn-hunk, .btn-hunk-revert, .btn-hunk-stage, .btn-graph-cmd, .btn-patch-cmd, .btn-patch-cmd-primary,
       .command-run-btn, .doctor-toggle-btn, .doctor-cmd-btn, .workspace-selector-btn,
       .workspace-switch-btn, .reset-repo-btn, .pr-checks-summary-btn, .pr-line-comment-btn,
       .pr-inline-submit-btn, .pr-inline-cancel-btn, .dry-run-jump-btn, .dry-run-file-btn, .diff-tool-btn,
@@ -105,7 +105,7 @@
 
   :where(
     :where(
-      .btn-primary, .btn-patch-cmd-primary, .al-btn-primary, .ord-btn-primary, .sandbox-btn.primary
+      .btn-primary, .al-btn-primary, .ord-btn-primary, .sandbox-btn.primary
     ):active:not(:disabled):not([aria-disabled="true"])
   ) {
     background-color: var(--control-primary-active-bg);

@@ -140,7 +140,7 @@
 
   function formatStatusJson() {
     const p = getStatusPayload(), rev = getCurrentRevision();
-    return global.OrdCliEnvelope.buildStatus({ working_copy: p.working_copy, parent: (rev && rev.parents && rev.parents[0]) || null, branch: p.branch, changes: p.changes, conflicts: p.conflicts });
+    return global.OrdCliEnvelope.buildStatus({ working_copy: p.working_copy, parent: (rev && rev.parents && rev.parents[0]) || null, branch: p.branch, changes: p.changes, conflicts: p.conflicts }, { pretty: true });
   }
 
   function renderAsciiLogGraph() {
