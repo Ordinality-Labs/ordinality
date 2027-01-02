@@ -474,6 +474,7 @@ fn slash_filter_works_case_insensitively_across_all_seven_list_tabs() {
 #[test]
 fn jump_half_page_tab_focus_and_independent_detail_scroll_offsets() {
     let mut app = App::new_offline(dummy_client(), None);
+    app.tab_states[Tab::Status.index()] = ord_tui::app::TabLoadState::Loaded;
     app.viewport_height.set(10);
 
     // Populate 30 status changes + long warnings so both list and detail can scroll.
@@ -495,6 +496,40 @@ fn jump_half_page_tab_focus_and_independent_detail_scroll_offsets() {
     assert_eq!(app.status_selected, 29);
     app.handle_key(key(KeyCode::Char('g')));
     assert_eq!(app.status_selected, 0);
+
+    // Populate a multi-line unified diff preview for file_00.rs so the right-hand preview pane scrolls.
+    let mut patch = String::from(
+        "diff --ord a/file_00.rs b/file_00.rs\n--- a/file_00.rs\n+++ b/file_00.rs\n@@ -1,30 +1,30 @@\n",
+    );
+    for i in 0..30 {
+        patch.push_str(&format!("+let line_{i} = {i};\n"));
+    }
+    assert!(app.flush_debounced());
+    app.apply_worker_response(ord_tui::worker::WorkerResponse {
+        id: 1,
+        payload: ord_tui::worker::WorkerPayload::StatusPreview {
+            path: "file_00.rs".to_owned(),
+            result: Ok(ord_tui::model::DiffData {
+                from: None,
+                to: "@".to_owned(),
+                to_tree: None,
+                files: vec![ord_tui::model::DiffFile {
+                    path: "file_00.rs".to_owned(),
+                    change: "modified".to_owned(),
+                    binary: false,
+                    insertions: Some(30),
+                    deletions: Some(0),
+                    old_path: None,
+                    patch: Some(patch),
+                }],
+                summary: ord_tui::model::DiffSummary {
+                    files: 1,
+                    insertions: 30,
+                    deletions: 0,
+                },
+            }),
+        },
+    });
 
     // Tab toggles focus to Right pane, and j/Ctrl+d/G/g scroll status_scroll independently.
     assert_eq!(app.focused_pane, PaneFocus::Left);

@@ -246,9 +246,47 @@ fn split_pane_wheel_routing_scrolls_hovered_pane_without_changing_focus() {
 
     assert!(app.handle_mouse(wheel_down(70, 10)));
     assert_eq!(app.status_scroll, 0);
-    app.status.warnings = (0..usize::from(app.viewport_height.get()))
-        .map(|i| format!("warning {i}"))
-        .collect();
+
+    // Populate a multi-line unified diff preview for f0.rs so the right-hand preview pane overflows
+    // by 6 rows at height 24 (preview inner height = 12, rendered patch lines = 18).
+    let mut patch =
+        String::from("diff --ord a/f0.rs b/f0.rs\n--- a/f0.rs\n+++ b/f0.rs\n@@ -1,14 +1,14 @@\n");
+    for i in 0..14 {
+        patch.push_str(&format!("+let line_{i} = {i};\n"));
+    }
+    let status_data = app.status.clone();
+    app.refresh_tab(Tab::Status);
+    app.apply_worker_response(ord_tui::worker::WorkerResponse {
+        id: 1,
+        payload: ord_tui::worker::WorkerPayload::Status(Ok(status_data)),
+    });
+    assert!(app.flush_debounced());
+    app.apply_worker_response(ord_tui::worker::WorkerResponse {
+        id: 2,
+        payload: ord_tui::worker::WorkerPayload::StatusPreview {
+            path: "f0.rs".to_owned(),
+            result: Ok(ord_tui::model::DiffData {
+                from: None,
+                to: "@".to_owned(),
+                to_tree: None,
+                files: vec![ord_tui::model::DiffFile {
+                    path: "f0.rs".to_owned(),
+                    change: "modified".to_owned(),
+                    binary: false,
+                    insertions: Some(17),
+                    deletions: Some(0),
+                    old_path: None,
+                    patch: Some(patch),
+                }],
+                summary: ord_tui::model::DiffSummary {
+                    files: 1,
+                    insertions: 17,
+                    deletions: 0,
+                },
+            }),
+        },
+    });
+    draw_screen(&app, 100, 24);
 
     // Wheel down over right pane (x=70, y=10) scrolls status_scroll while keeping Left focus.
     assert!(app.handle_mouse(wheel_down(70, 10)));

@@ -148,6 +148,13 @@ impl App {
         self.stop_pane_search_editing();
         self.clear_cached_pane_scroll_bounds();
         self.ensure_tab_loaded(return_tab);
+        if return_tab == Tab::Status
+            && self.tab_states[Tab::Status.index()] == TabLoadState::Loaded
+            && self.status_has_preview()
+            && self.status_preview.path() != self.selected_status_change().map(|c| c.path.as_str())
+        {
+            self.schedule_status_preview_debounce();
+        }
         true
     }
 }
