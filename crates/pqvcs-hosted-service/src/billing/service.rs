@@ -90,6 +90,15 @@ impl<S: StripeClient> BillingService<S> {
                 "Team tier max_repos must be between 1 and {TEAM_MAX_REPOS}"
             )));
         }
+        if let Some(existing) = self.store.find_customer_by_tenant(&tenant_id_hex)
+            && !existing.billing_email.is_empty()
+            && existing.billing_email != email
+        {
+            return Err(BillingError::Conflict(
+                "tenant ID is already owned by a different billing email; transfer ownership through the customer portal or support"
+                    .to_owned(),
+            ));
+        }
         let origin = self.config.public_site_origin.trim_end_matches('/');
         let success_url = req
             .success_url

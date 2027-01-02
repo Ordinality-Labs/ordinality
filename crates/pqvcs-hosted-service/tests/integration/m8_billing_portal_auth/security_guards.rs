@@ -347,7 +347,7 @@ fn portal_logout_revokes_active_tokens_across_endpoints_and_restarts() {
 }
 
 #[test]
-fn portal_tokens_revoked_immediately_when_billing_owner_email_changes() {
+fn mismatched_checkout_webhook_rejected_and_preserves_owner_portal_session() {
     let cfg = BillingConfig::new("whsec_own", "price_own", "portal_secret_own");
     let emails = Arc::new(RecordingEmailSender::default());
     let svc = BillingService::with_email_sender(
@@ -408,7 +408,7 @@ fn portal_tokens_revoked_immediately_when_billing_owner_email_changes() {
         1
     );
 
-    // Billing owner email changes via signed Stripe webhook.
+    // A mismatched checkout.session.completed webhook for the same tenant must be rejected.
     let body2 = serde_json::to_vec(&json!({
         "id": "evt_own_2",
         "type": "checkout.session.completed",
@@ -427,47 +427,32 @@ fn portal_tokens_revoked_immediately_when_billing_owner_email_changes() {
     }))
     .unwrap();
     let sig2 = compute_stripe_signature("whsec_own", now_secs + 1, &body2);
-    svc.handle_stripe_webhook(&sig2, &body2, now_ms + 1000)
-        .expect("update owner2");
-
-    // owner1's previously issued token must immediately fail on every portal endpoint.
     assert!(matches!(
-        svc.list_portal_licenses(&auth1.access_token, now_secs + 2),
-        Err(BillingError::Unauthorized(_))
-    ));
-    assert!(matches!(
-        svc.download_portal_license(&auth1.access_token, &lic1.license_id, now_secs + 2),
-        Err(BillingError::Unauthorized(_))
-    ));
-    assert!(matches!(
-        svc.create_portal_session(&auth1.access_token, None, now_secs + 2),
-        Err(BillingError::Unauthorized(_))
-    ));
-    assert!(matches!(
-        svc.portal_subscription_status(&auth1.access_token, now_secs + 2),
-        Err(BillingError::Unauthorized(_))
+        svc.handle_stripe_webhook(&sig2, &body2, now_ms + 1000),
+        Err(BillingError::Conflict(_))
     ));
 
-    // owner2 can authenticate and access the portal.
-    svc.request_portal_challenge("owner2@acme.example", TENANT_KNOWN, now_secs + 2)
-        .expect("owner2 challenge");
-    let code2 = emails.take_messages()[0].1.clone();
-    let auth2 = svc
-        .authenticate_portal_owner(
-            PortalAuthRequest {
-                email: "owner2@acme.example".to_owned(),
-                tenant_id_hex: TENANT_KNOWN.to_owned(),
-                challenge_code: code2,
-            },
-            now_secs + 2,
-        )
-        .expect("owner2 auth");
+    // owner1's previously issued token must remain valid on every portal endpoint.
+    let owner1_licenses = svc
+        .list_portal_licenses(&auth1.access_token, now_secs + 2)
+        .expect("owner1 list still valid");
+    assert_eq!(owner1_licenses.len(), 1);
+    assert_eq!(owner1_licenses[0].license_id, lic1.license_id);
+    svc.download_portal_license(&auth1.access_token, &lic1.license_id, now_secs + 2)
+        .expect("owner1 download still valid");
+    svc.create_portal_session(&auth1.access_token, None, now_secs + 2)
+        .expect("owner1 portal session still valid");
     assert_eq!(
-        svc.list_portal_licenses(&auth2.access_token, now_secs + 2)
-            .expect("owner2 list")
-            .len(),
-        2
+        svc.portal_subscription_status(&auth1.access_token, now_secs + 2)
+            .expect("owner1 status still valid")
+            .as_deref(),
+        Some("active")
     );
+
+    // owner2 must not receive a portal challenge email for owner1's tenant.
+    svc.request_portal_challenge("owner2@acme.example", TENANT_KNOWN, now_secs + 2)
+        .expect("uniform accepted response");
+    assert!(emails.take_messages().is_empty());
 }
 
 #[test]
