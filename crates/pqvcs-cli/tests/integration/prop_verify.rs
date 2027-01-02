@@ -18,8 +18,9 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use pqvcs_cli::commands::verify::Summary;
+use pqvcs_cli::commands::verify::{verify_repo, Summary};
 use pqvcs_cli::keys::{signer_path, Signer};
+use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::CliError;
 use pqvcs_kernel::crypto::{Profile, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
@@ -34,7 +35,7 @@ use pqvcs_kernel_store::FsStore;
 use pqvcs_keystore::KeyStore;
 
 use pqvcs_cli_test_support::fixture::{
-    copy_dir_linking_objects, frames, verify_at, write_frames, DeferredBatch, Hist, Item,
+    copy_dir_linking_objects, frames, write_frames, DeferredBatch, Hist, Item,
 };
 use pqvcs_cli_test_support::git::RepoTemplate;
 use pqvcs_cli_test_support::TestDir;
@@ -43,7 +44,7 @@ use proptest::sample::Index;
 use proptest::test_runner::RngSeed;
 
 const CASES: u32 = 100;
-const VERIFY_SHARD_SEEDS: [u64; 8] = [
+const VERIFY_SHARD_SEEDS: [u64; 16] = [
     0x2e7b_94c1_58a3_f06d,
     0xd510_6f8e_b249_3c7a,
     0x7a39_c1e5_04d8_6b2f,
@@ -52,6 +53,14 @@ const VERIFY_SHARD_SEEDS: [u64; 8] = [
     0x93f8_1d4c_60a5_2b7e,
     0x0a5d_e381_c947_f263,
     0x61b4_892e_3f0a_c75d,
+    0x8d41_70b9_e52a_4f63,
+    0x37c6_0e54_a81b_9d2f,
+    0xf4a9_3b72_16c0_85e1,
+    0x5208_d6f3_c497_1ba6,
+    0xc963_481a_7f0e_2d5b,
+    0x1b7e_9c35_82d4_0a69,
+    0x60f2_b58d_43e1_79c4,
+    0xa538_14e6_d790_fc2b,
 ];
 
 fn shard_case_count(shard: usize) -> u32 {
@@ -505,6 +514,8 @@ fn run_case(case: &Case, template_ord: &Path, signer: Signer, tamper_key: &Publi
     let device_id = h.device.key().key_id();
     assert_eq!(s.signers[0].key_id, device_id);
     h.close();
+    let read_repo = Repo::open(&root, LockMode::Read).unwrap();
+    let signer_file = signer_path(&read_repo, &device_id);
 
     // The links, read independently from the log: first output to next
     // first input, and each record's previous hash is its predecessor's
@@ -528,9 +539,10 @@ fn run_case(case: &Case, template_ord: &Path, signer: Signer, tamper_key: &Publi
         }
     }
 
-    // verify_at opens read-only. Tamper directly in `root`, keeping the
-    // original oplog and target object bytes in memory so each check leaves a
-    // clean state for the next one without cloning the repository.
+    // Reuse one read-only Repo handle across checks 1–6 (LockMode::Read locks
+    // only `.ord/lock`). Tamper directly in `root`, keeping the original oplog
+    // and target object bytes in memory so each check leaves a clean state for
+    // the next one without cloning or reopening the repository.
 
     // 1. One changed byte in one Operation's payload.
     {
@@ -542,7 +554,7 @@ fn run_case(case: &Case, template_ord: &Path, signer: Signer, tamper_key: &Publi
         b[k] = stored.encode().unwrap();
         write_frames(&oplog, &b);
         assert_eq!(
-            failure(verify_at(&root), "payload byte"),
+            failure(verify_repo(&read_repo), "payload byte"),
             k as u64,
             "byte {i} of op {k}"
         );
@@ -556,7 +568,7 @@ fn run_case(case: &Case, template_ord: &Path, signer: Signer, tamper_key: &Publi
         b.swap(i, j);
         write_frames(&oplog, &b);
         assert_eq!(
-            failure(verify_at(&root), "swap"),
+            failure(verify_repo(&read_repo), "swap"),
             i as u64,
             "swap {i} and {j}"
         );
@@ -569,7 +581,7 @@ fn run_case(case: &Case, template_ord: &Path, signer: Signer, tamper_key: &Publi
         b.remove(k);
         write_frames(&oplog, &b);
         assert_eq!(
-            failure(verify_at(&root), "removed op"),
+            failure(verify_repo(&read_repo), "removed op"),
             k as u64,
             "removed {k}"
         );
@@ -579,33 +591,30 @@ fn run_case(case: &Case, template_ord: &Path, signer: Signer, tamper_key: &Publi
     // or removed. Its first Operation is init.
     {
         std::fs::write(&oplog, &original_oplog).unwrap();
-        let repo = pqvcs_cli::repo::Repo::open(&root, pqvcs_cli::repo::LockMode::Read).unwrap();
-        let path = signer_path(&repo, &device_id);
-        drop(repo);
-        let good = std::fs::read(&path).unwrap();
+        let good = std::fs::read(&signer_file).unwrap();
         // Unlink before writing so we never mutate a hardlinked template signer file.
-        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(&signer_file).unwrap();
         let how = p.signer_how;
         match how {
             0 => {
                 let key = tamper_key.clone();
-                std::fs::write(&path, PublicKeyFile { key }.encode().unwrap()).unwrap();
+                std::fs::write(&signer_file, PublicKeyFile { key }.encode().unwrap()).unwrap();
             }
-            1 => std::fs::write(&path, &good[..p.signer_at.index(good.len())]).unwrap(),
+            1 => std::fs::write(&signer_file, &good[..p.signer_at.index(good.len())]).unwrap(),
             2 => {
                 let mut bad = good.clone();
                 let i = p.signer_at.index(bad.len());
                 bad[i] ^= 1 << p.signer_bit;
-                std::fs::write(&path, bad).unwrap();
+                std::fs::write(&signer_file, bad).unwrap();
             }
             _ => {}
         }
         assert_eq!(
-            failure(verify_at(&root), "signer file"),
+            failure(verify_repo(&read_repo), "signer file"),
             0,
             "signer change {how}"
         );
-        std::fs::write(&path, good).unwrap();
+        std::fs::write(&signer_file, good).unwrap();
     }
 
     // 5. A reachable object changed or removed: fails at the first
@@ -615,8 +624,7 @@ fn run_case(case: &Case, template_ord: &Path, signer: Signer, tamper_key: &Publi
         ids.sort_by_key(|id| id.render());
         let id = (*p.object.get(&ids)).clone();
         let expected = first_reach[&id] as u64;
-        let store = FsStore::new(root.join(".ord"), hash);
-        let path = store.object_path(&id);
+        let path = read_repo.store().object_path(&id);
         let good = std::fs::read(&path).unwrap();
         if p.object_remove {
             std::fs::remove_file(&path).unwrap();
@@ -629,7 +637,7 @@ fn run_case(case: &Case, template_ord: &Path, signer: Signer, tamper_key: &Publi
             std::fs::write(&path, bytes).unwrap();
         }
         assert_eq!(
-            failure(verify_at(&root), "object"),
+            failure(verify_repo(&read_repo), "object"),
             expected,
             "object {}",
             id.render()
@@ -646,7 +654,7 @@ fn run_case(case: &Case, template_ord: &Path, signer: Signer, tamper_key: &Publi
         let mut b = bodies.clone();
         b[k] = StoredRecord::from_signed(&again).encode().unwrap();
         write_frames(&oplog, &b);
-        let s = verify_at(&root).unwrap_or_else(|e| panic!("re-signed op {k} fails: {e}"));
+        let s = verify_repo(&read_repo).unwrap_or_else(|e| panic!("re-signed op {k} fails: {e}"));
         assert_eq!(s.operations as usize, n);
     }
 
@@ -710,90 +718,35 @@ fn shard_keys_templates_match_each_hash_and_profile() {
 }
 
 // Feature: m2-local-daily-driver, Property 14: Operation histories verify and pinpoint tampering
-#[test]
-fn prop_operation_histories_verify_and_pinpoint_tampering_shard_0() {
-    prop_operation_histories_verify_and_pinpoint_tampering_shard(
-        0,
-        concat!(
-            module_path!(),
-            "::prop_operation_histories_verify_and_pinpoint_tampering_shard_0"
-        ),
-    );
+macro_rules! verify_shard_tests {
+    ($($name:ident => $shard:literal),+ $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                prop_operation_histories_verify_and_pinpoint_tampering_shard(
+                    $shard,
+                    concat!(module_path!(), "::", stringify!($name)),
+                );
+            }
+        )+
+    };
 }
 
-#[test]
-fn prop_operation_histories_verify_and_pinpoint_tampering_shard_1() {
-    prop_operation_histories_verify_and_pinpoint_tampering_shard(
-        1,
-        concat!(
-            module_path!(),
-            "::prop_operation_histories_verify_and_pinpoint_tampering_shard_1"
-        ),
-    );
-}
-
-#[test]
-fn prop_operation_histories_verify_and_pinpoint_tampering_shard_2() {
-    prop_operation_histories_verify_and_pinpoint_tampering_shard(
-        2,
-        concat!(
-            module_path!(),
-            "::prop_operation_histories_verify_and_pinpoint_tampering_shard_2"
-        ),
-    );
-}
-
-#[test]
-fn prop_operation_histories_verify_and_pinpoint_tampering_shard_3() {
-    prop_operation_histories_verify_and_pinpoint_tampering_shard(
-        3,
-        concat!(
-            module_path!(),
-            "::prop_operation_histories_verify_and_pinpoint_tampering_shard_3"
-        ),
-    );
-}
-
-#[test]
-fn prop_operation_histories_verify_and_pinpoint_tampering_shard_4() {
-    prop_operation_histories_verify_and_pinpoint_tampering_shard(
-        4,
-        concat!(
-            module_path!(),
-            "::prop_operation_histories_verify_and_pinpoint_tampering_shard_4"
-        ),
-    );
-}
-
-#[test]
-fn prop_operation_histories_verify_and_pinpoint_tampering_shard_5() {
-    prop_operation_histories_verify_and_pinpoint_tampering_shard(
-        5,
-        concat!(
-            module_path!(),
-            "::prop_operation_histories_verify_and_pinpoint_tampering_shard_5"
-        ),
-    );
-}
-
-#[test]
-fn prop_operation_histories_verify_and_pinpoint_tampering_shard_6() {
-    prop_operation_histories_verify_and_pinpoint_tampering_shard(
-        6,
-        concat!(
-            module_path!(),
-            "::prop_operation_histories_verify_and_pinpoint_tampering_shard_6"
-        ),
-    );
-}
-
-#[test]
-fn prop_operation_histories_verify_and_pinpoint_tampering_shard_7() {
-    prop_operation_histories_verify_and_pinpoint_tampering_shard(
-        7,
-        concat!(
-            module_path!(),
-            "::prop_operation_histories_verify_and_pinpoint_tampering_shard_7"
-        ),
-    );
-}
+verify_shard_tests!(
+    prop_operation_histories_verify_and_pinpoint_tampering_shard_0 => 0,
+    prop_operation_histories_verify_and_pinpoint_tampering_shard_1 => 1,
+    prop_operation_histories_verify_and_pinpoint_tampering_shard_2 => 2,
+    prop_operation_histories_verify_and_pinpoint_tampering_shard_3 => 3,
+    prop_operation_histories_verify_and_pinpoint_tampering_shard_4 => 4,
+    prop_operation_histories_verify_and_pinpoint_tampering_shard_5 => 5,
+    prop_operation_histories_verify_and_pinpoint_tampering_shard_6 => 6,
+    prop_operation_histories_verify_and_pinpoint_tampering_shard_7 => 7,
+    prop_operation_histories_verify_and_pinpoint_tampering_shard_8 => 8,
+    prop_operation_histories_verify_and_pinpoint_tampering_shard_9 => 9,
+    prop_operation_histories_verify_and_pinpoint_tampering_shard_10 => 10,
+    prop_operation_histories_verify_and_pinpoint_tampering_shard_11 => 11,
+    prop_operation_histories_verify_and_pinpoint_tampering_shard_12 => 12,
+    prop_operation_histories_verify_and_pinpoint_tampering_shard_13 => 13,
+    prop_operation_histories_verify_and_pinpoint_tampering_shard_14 => 14,
+    prop_operation_histories_verify_and_pinpoint_tampering_shard_15 => 15,
+);

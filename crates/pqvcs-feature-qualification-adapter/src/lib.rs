@@ -43,7 +43,7 @@ use weighted_partition::WEIGHTED_SHARD_PROFILE_NAME;
 
 use pqvcs_nextest_adapter_common::{
     decode_utf8, parse_test_events, run_cargo_with_env as run_cargo_process,
-    run_nextest_with_env as run_nextest_process, TestEventKind,
+    run_nextest_with_env as run_nextest_process, EnvEntry, TestEventKind,
 };
 use pqvcs_server_qualification::feature_qualification::{
     m4_feature_qualification_ref, ListedTest, OutcomeStatus, QualificationVerification,
@@ -308,7 +308,7 @@ pub(crate) fn nextest_program(archive_based: bool, args: &[OsString]) -> &'stati
 fn run_cargo(
     args: Vec<OsString>,
     libtest_json: bool,
-    extra_env: &[(&str, &str)],
+    extra_env: &[EnvEntry<'_>],
 ) -> Result<Output, AdapterError> {
     run_cargo_process(args, libtest_json, extra_env).map_err(|source| AdapterError::Spawn {
         program: "cargo",
@@ -319,7 +319,7 @@ fn run_cargo(
 fn run_cargo_nextest(
     args: Vec<OsString>,
     libtest_json: bool,
-    extra_env: &[(&str, &str)],
+    extra_env: &[EnvEntry<'_>],
 ) -> Result<Output, AdapterError> {
     run_nextest_process(args, libtest_json, extra_env).map_err(|source| AdapterError::Spawn {
         program: "cargo-nextest",
@@ -328,7 +328,7 @@ fn run_cargo_nextest(
 }
 
 type CargoRunner<'a> =
-    dyn FnMut(Vec<OsString>, bool, &[(&str, &str)]) -> Result<Output, AdapterError> + 'a;
+    dyn FnMut(Vec<OsString>, bool, &[EnvEntry<'_>]) -> Result<Output, AdapterError> + 'a;
 
 const RUSTC_WRAPPER_OVERRIDE: &str = "build.rustc-wrapper=''";
 const DIAGNOSTIC_STREAM_LIMIT: usize = 2_000;
@@ -1493,7 +1493,7 @@ pub fn write_lane_evidence(
         _ => unreachable!("invalid archive flag combinations rejected above"),
     };
     let archive_based = archive.is_some();
-    let mut runner = |args: Vec<OsString>, libtest_json: bool, extra_env: &[(&str, &str)]| {
+    let mut runner = |args: Vec<OsString>, libtest_json: bool, extra_env: &[EnvEntry<'_>]| {
         if nextest_program(archive_based, &args) == "cargo-nextest" {
             run_cargo_nextest(args, libtest_json, extra_env)
         } else {
