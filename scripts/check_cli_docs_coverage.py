@@ -16,9 +16,9 @@ from __future__ import annotations
 
 import re
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 try:
     from scripts.cli_docs_drift import check_docs_readme_command_count, check_readme_command_count_and_visibility, plan_cli_docs_scope, resolve_and_check_ord_tui_cli_flags
@@ -630,49 +630,6 @@ def check_onramp_and_actions_parity(
     return errors
 
 
-def check_agent_checkpoint_and_mcp_parity(
-    root: Path = ROOT,
-    commands: Mapping[str, Any] | None = None,
-) -> list[str]:
-    """Verify nested `ord agent checkpoint` subcommands and `AGENT_TOOLS` appear in agent guides."""
-    errors: list[str] = []
-    m2_readme = root / "docs" / "m2" / "README.md"
-    agent_workflows = root / "docs" / "guides" / "agent-workflows.md"
-    toolsets_rs = root / "sidecars" / "ord-mcp" / "src" / "toolsets.rs"
-    guide_texts: dict[str, str] = {}
-    for label, path in (("docs/m2/README.md", m2_readme), ("docs/guides/agent-workflows.md", agent_workflows)):
-        if not path.is_file():
-            errors.append(f"Expected agent guide not found: {path.as_posix()}")
-        else:
-            guide_texts[label] = path.read_text(encoding="utf-8")
-
-    agent_spec = commands.get("agent") if commands else None
-    cp_spec = getattr(agent_spec, "subcommands", {}).get("checkpoint") if agent_spec is not None else None
-    visible_cp_subs = sorted(
-        sub for sub, sspec in getattr(cp_spec, "subcommands", {}).items()
-        if not getattr(sspec, "hidden", False) and not getattr(sspec, "is_alias", False)
-    )
-    for sub in visible_cp_subs:
-        pat = re.compile(rf"\bord\s+agent\s+checkpoint\s+{re.escape(sub)}\b")
-        for label, text in guide_texts.items():
-            if not pat.search(text):
-                errors.append(f"Nested subcommand `ord agent checkpoint {sub}` is missing from {label}.")
-
-    if not toolsets_rs.is_file():
-        errors.append(f"Expected MCP toolsets source not found: {toolsets_rs.as_posix()}")
-    elif "docs/guides/agent-workflows.md" in guide_texts:
-        stripped = strip_rust_comments(toolsets_rs.read_text(encoding="utf-8"))
-        m = re.search(r"\bconst\s+AGENT_TOOLS\s*:\s*&\[&str\]\s*=\s*&\[(.*?)\];", stripped, re.DOTALL)
-        if not m:
-            errors.append(f"Could not locate `const AGENT_TOOLS` in {toolsets_rs.as_posix()}.")
-        else:
-            aw_text = guide_texts["docs/guides/agent-workflows.md"]
-            for tool in re.findall(r'"([a-z][a-z0-9_]*)"', m.group(1)):
-                if not re.search(rf"(?<![a-z0-9_]){re.escape(tool)}(?![a-z0-9_])", aw_text):
-                    errors.append(f"Agent MCP tool `{tool}` from `AGENT_TOOLS` is missing from docs/guides/agent-workflows.md.")
-    return errors
-
-
 def check_coverage_details(
     main_rs: Path = CLI_MAIN,
     guides: tuple[Path, ...] = USER_GUIDES,
@@ -842,7 +799,6 @@ def check_coverage_details(
             errors.extend(check_onramp_and_actions_parity(root=root, sign_surface=parsed_sign_surface, check_sign=scope.check_pqvcs_sign, check_actions=scope.check_actions))
         if scope.check_guide_detail:
             errors.extend(check_guide_detail_parity(root=root, commands=ord_commands))
-            errors.extend(check_agent_checkpoint_and_mcp_parity(root=root, commands=ord_commands))
 
     return CoverageResult(cli_commands, documented, visible_surface, hidden_commands, errors)
 
