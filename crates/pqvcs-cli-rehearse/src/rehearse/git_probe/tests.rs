@@ -254,3 +254,193 @@ fn new_objects_in_process_matches_git_rev_list_and_handles_missing_and_fallback(
     let actual_all: BTreeSet<String> = none_present.into_iter().collect();
     assert_eq!(actual_all, expected_all);
 }
+
+#[test]
+fn open_reuses_warm_config_cache_without_writing_ord_or_spawning_git() {
+    use crate::git::binary::test_support::{fake_git, isolate_git_env, EnvGuard};
+    use pqvcs_kernel::crypto::keys::Profile;
+    use pqvcs_kernel::hash::HashAlgorithm;
+
+    let repo = TempGitRepo::new("open-warm-cache");
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, &repo.dir);
+    env.remove("ORD_GIT");
+
+    let ord_repo = Repo::init(&repo.dir, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    colocate::colocate(&ord_repo).unwrap();
+
+    let writer = repo.writer();
+    let blob = writer.write(GitObjectType::Blob, b"hello\n").unwrap();
+    let tree = writer
+        .write(
+            GitObjectType::Tree,
+            &tree_body(&[GitTreeEntry {
+                mode: 0o100_644,
+                name: b"hello.txt".to_vec(),
+                id: blob,
+            }])
+            .unwrap(),
+        )
+        .unwrap();
+    let commit = write_commit(&writer, &tree, &[], "initial");
+    writer.flush().unwrap();
+    fs::write(
+        repo.dir
+            .join(".git")
+            .join("refs")
+            .join("heads")
+            .join("main"),
+        format!("{commit}\n"),
+    )
+    .unwrap();
+
+    let cache_path = ord_repo.dir().join("git").join("config-cache");
+    let _ = fs::remove_file(&cache_path);
+    assert!(!cache_path.exists());
+
+    // Cold miss: GitCtx::open succeeds and never creates `.ord/git/config-cache`.
+    let cold = GitCtx::open(&ord_repo).unwrap();
+    assert_eq!(cold.head.as_deref(), Some(commit.as_str()));
+    assert!(
+        !cache_path.exists(),
+        "GitCtx::open must not create config-cache on miss"
+    );
+
+    // Warm the cache via a wrapper that fails loudly once `marker` exists.
+    let real = cold.git.exe().to_path_buf();
+    let bin_dir = repo.dir.join("bin");
+    fs::create_dir(&bin_dir).unwrap();
+    let marker = repo.dir.join("disable-git");
+    #[cfg(not(windows))]
+    let wrapper = {
+        use crate::git::binary::test_support::shell_quote;
+        let unix = format!(
+            "#!/bin/sh\nif [ -e {} ]; then\n    echo 'git spawn forbidden' >&2\n    exit 42\nfi\nexec {} \"$@\"\n",
+            shell_quote(&marker),
+            shell_quote(&real)
+        );
+        fake_git(&bin_dir, "git-probe", &unix, "")
+    };
+    #[cfg(windows)]
+    let wrapper = {
+        let m = marker.to_string_lossy();
+        let r = real.to_string_lossy();
+        let windows = format!(
+            "@echo off\r\nif exist \"{m}\" (\r\n  echo git spawn forbidden 1>&2\r\n  exit /b 42\r\n)\r\n\"{r}\" %*\r\nexit /b %ERRORLEVEL%\r\n"
+        );
+        fake_git(&bin_dir, "git-probe", "", &windows)
+    };
+    env.set("ORD_GIT", &wrapper);
+
+    assert!(matches!(
+        config::find_and_read(&ord_repo).unwrap(),
+        FoundGitConfig::Ready(_, _)
+    ));
+    let before_bytes = fs::read(&cache_path).unwrap();
+
+    // Disable Git binary completely; warm GitCtx::open & GitAccess::open must succeed with 0 spawns.
+    fs::write(&marker, b"1").unwrap();
+    let warm = GitCtx::open(&ord_repo).unwrap();
+    assert_eq!(warm.head.as_deref(), Some(commit.as_str()));
+    assert!(matches!(GitAccess::open(&ord_repo), GitAccess::Ready(_)));
+    assert_eq!(
+        fs::read(&cache_path).unwrap(),
+        before_bytes,
+        "warm GitCtx::open must not modify config-cache"
+    );
+}
+
+#[test]
+fn open_head_matches_rev_parse_for_unborn_attached_detached_and_malformed() {
+    use crate::git::binary::test_support::{isolate_git_env, EnvGuard};
+    use pqvcs_kernel::crypto::keys::Profile;
+    use pqvcs_kernel::hash::HashAlgorithm;
+
+    let rev_parse_head = |git: &Git| -> Option<String> {
+        match run(git, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) {
+            Ok(out) => Some(text(&out)),
+            Err(error) if exit_status(&error) == Some(1) => None,
+            Err(error) => panic!("unexpected rev-parse error: {error}"),
+        }
+    };
+
+    let repo = TempGitRepo::new("open-head-parity");
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, &repo.dir);
+    env.remove("ORD_GIT");
+
+    let ord_repo = Repo::init(&repo.dir, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let git = Git::find(&repo.dir).unwrap();
+
+    // 1. Unborn HEAD.
+    let unborn_ctx = GitCtx::open(&ord_repo).unwrap();
+    assert_eq!(unborn_ctx.head, None);
+    assert_eq!(unborn_ctx.head, rev_parse_head(&git));
+
+    // Create two commits for attached and detached HEAD tests.
+    let writer = repo.writer();
+    let blob = writer.write(GitObjectType::Blob, b"x\n").unwrap();
+    let tree = writer
+        .write(
+            GitObjectType::Tree,
+            &tree_body(&[GitTreeEntry {
+                mode: 0o100_644,
+                name: b"x.txt".to_vec(),
+                id: blob,
+            }])
+            .unwrap(),
+        )
+        .unwrap();
+    let c1 = write_commit(&writer, &tree, &[], "c1");
+    let c2 = write_commit(&writer, &tree, &[&c1], "c2");
+    writer.flush().unwrap();
+
+    // 2. Attached HEAD.
+    fs::write(
+        repo.dir
+            .join(".git")
+            .join("refs")
+            .join("heads")
+            .join("main"),
+        format!("{c1}\n"),
+    )
+    .unwrap();
+    let attached_ctx = GitCtx::open(&ord_repo).unwrap();
+    assert_eq!(attached_ctx.head.as_deref(), Some(c1.as_str()));
+    assert_eq!(attached_ctx.head, rev_parse_head(&git));
+
+    // 3. Detached HEAD.
+    fs::write(repo.dir.join(".git").join("HEAD"), format!("{c2}\n")).unwrap();
+    let detached_ctx = GitCtx::open(&ord_repo).unwrap();
+    assert_eq!(detached_ctx.head.as_deref(), Some(c2.as_str()));
+    assert_eq!(detached_ctx.head, rev_parse_head(&git));
+
+    // 4. Unmanaged symbolic HEAD (both existing commit and dangling).
+    let custom_ref = repo
+        .dir
+        .join(".git")
+        .join("refs")
+        .join("custom")
+        .join("tip");
+    fs::create_dir_all(custom_ref.parent().unwrap()).unwrap();
+    fs::write(&custom_ref, format!("{c1}\n")).unwrap();
+    fs::write(
+        repo.dir.join(".git").join("HEAD"),
+        b"ref: refs/custom/tip\n",
+    )
+    .unwrap();
+    let custom_ctx = GitCtx::open(&ord_repo).unwrap();
+    assert_eq!(custom_ctx.head.as_deref(), Some(c1.as_str()));
+    assert_eq!(custom_ctx.head, rev_parse_head(&git));
+
+    fs::remove_file(&custom_ref).unwrap();
+    let dangling_custom_ctx = GitCtx::open(&ord_repo).unwrap();
+    assert_eq!(dangling_custom_ctx.head, None);
+    assert_eq!(dangling_custom_ctx.head, rev_parse_head(&git));
+
+    // 5. Malformed HEAD falls back to `git rev-parse --verify --quiet HEAD^{commit}`
+    // and surfaces an error (exit 128: not a git repository).
+    fs::write(repo.dir.join(".git").join("HEAD"), b"not-a-valid-head\n").unwrap();
+    assert!(GitCtx::open(&ord_repo).is_err());
+    assert!(run(&git, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).is_err());
+}
