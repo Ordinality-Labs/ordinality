@@ -1,7 +1,8 @@
 use super::{
-    clear_readonly_no_follow, filetime_ticks_to_unix_ns, query_record_metadata,
-    record_metadata_for_path, regular_file_info_for_file, regular_file_info_for_path,
-    rename_no_replace, same_entry_no_follow, WINDOWS_EPOCH_OFFSET_100NS,
+    clear_readonly_no_follow, entry_info_for_path, filetime_ticks_to_unix_ns,
+    query_record_metadata, record_metadata_for_path, regular_file_info_for_file,
+    regular_file_info_for_path, rename_no_replace, same_entry_no_follow, EntryInfoPathWatcher,
+    WINDOWS_EPOCH_OFFSET_100NS,
 };
 use std::fs::{self, File, FileTimes};
 use std::io::{self, Write};
@@ -468,4 +469,29 @@ fn rename_no_replace_supports_symlinks_when_permitted() {
             .file_type()
             .is_symlink());
     }
+}
+
+#[test]
+fn entry_info_path_watcher_counts_calls_under_root() {
+    let watched = TestDir::new("entry-watcher");
+    let other = TestDir::new("entry-watcher-other");
+    let file_in = watched.path().join("inside.txt");
+    let file_out = other.path().join("outside.txt");
+    fs::write(&file_in, b"in").unwrap();
+    fs::write(&file_out, b"out").unwrap();
+
+    let watcher = EntryInfoPathWatcher::under(watched.path());
+    assert_eq!(watcher.count(), 0);
+
+    let _ = entry_info_for_path(&file_out).unwrap();
+    assert_eq!(watcher.count(), 0);
+
+    let _ = entry_info_for_path(&file_in).unwrap();
+    assert_eq!(watcher.count(), 1);
+
+    let _ = entry_info_for_path(watched.path()).unwrap();
+    assert_eq!(watcher.count(), 2);
+
+    watcher.reset();
+    assert_eq!(watcher.count(), 0);
 }

@@ -137,6 +137,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         )
         self.assertIn('RUSTC_WRAPPER: ""', shard_body)
         self.assertIn('ORD_WINDOWS_SHARD_RUNNER_THREADS: "4"', shard_body)
+        self.assertIn("ORD_TEST_NO_FSYNC: 1", shard_body)
         self.assertIn("PROPTEST_CASES: 32", shard_body)
         self.assertIn("- name: Activate bundled cargo-nextest", shard_body)
         self.assertIn("nextest --version", shard_body)

@@ -556,6 +556,7 @@ fn monorepo_lfs_submodule_parity_and_opt_in_auto_sync() {
     }
 }
 
+mod in_process_tree_check;
 mod matcher_hydration;
 
 #[test]

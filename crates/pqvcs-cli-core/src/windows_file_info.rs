@@ -156,6 +156,8 @@ mod path_probe_tracker {
     static WATCHERS: Mutex<Vec<(PathBuf, Arc<AtomicUsize>)>> = Mutex::new(Vec::new());
     static ACTIVE_REPARSE_WATCHERS: AtomicUsize = AtomicUsize::new(0);
     static REPARSE_WATCHERS: Mutex<Vec<(PathBuf, Arc<AtomicUsize>)>> = Mutex::new(Vec::new());
+    static ACTIVE_ENTRY_WATCHERS: AtomicUsize = AtomicUsize::new(0);
+    static ENTRY_WATCHERS: Mutex<Vec<(PathBuf, Arc<AtomicUsize>)>> = Mutex::new(Vec::new());
 
     /// Scoped counter tracking `regular_file_info_for_path` calls under a root
     /// directory across all threads (including parallel scan workers).
@@ -270,11 +272,69 @@ mod path_probe_tracker {
             }
         }
     }
+
+    /// Scoped counter tracking `entry_info_for_path` calls under a root
+    /// directory across all threads.
+    #[derive(Debug)]
+    pub struct EntryInfoPathWatcher {
+        count: Arc<AtomicUsize>,
+    }
+
+    impl EntryInfoPathWatcher {
+        /// Starts counting `entry_info_for_path` calls for paths under `root`.
+        pub fn under(root: &Path) -> Self {
+            let count = Arc::new(AtomicUsize::new(0));
+            if let Ok(mut guard) = ENTRY_WATCHERS.lock() {
+                guard.push((root.to_path_buf(), Arc::clone(&count)));
+                ACTIVE_ENTRY_WATCHERS.fetch_add(1, Ordering::Relaxed);
+            }
+            Self { count }
+        }
+
+        /// Returns the number of matching `entry_info_for_path` calls observed
+        /// so far.
+        pub fn count(&self) -> usize {
+            self.count.load(Ordering::Relaxed)
+        }
+
+        /// Resets the observed call count to zero.
+        pub fn reset(&self) {
+            self.count.store(0, Ordering::Relaxed);
+        }
+    }
+
+    impl Drop for EntryInfoPathWatcher {
+        fn drop(&mut self) {
+            if let Ok(mut guard) = ENTRY_WATCHERS.lock() {
+                let before = guard.len();
+                guard.retain(|(_, c)| !Arc::ptr_eq(c, &self.count));
+                let removed = before.saturating_sub(guard.len());
+                if removed > 0 {
+                    ACTIVE_ENTRY_WATCHERS.fetch_sub(removed, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    pub(super) fn note_entry_path_query(path: &Path) {
+        if ACTIVE_ENTRY_WATCHERS.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        if let Ok(guard) = ENTRY_WATCHERS.lock() {
+            for (root, counter) in guard.iter() {
+                if path.starts_with(root) {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(any(test, debug_assertions))]
 #[doc(hidden)]
-pub use path_probe_tracker::{RegularFileInfoPathWatcher, ReparseTagProbeWatcher};
+pub use path_probe_tracker::{
+    EntryInfoPathWatcher, RegularFileInfoPathWatcher, ReparseTagProbeWatcher,
+};
 
 /// Queries [`WindowsFileInfo`] for `path` without following reparse points and
 /// without requesting read or write data access (`access_mode(0)`). Returns
@@ -377,6 +437,8 @@ pub fn same_entry_no_follow(a: &Path, b: &Path) -> io::Result<bool> {
 /// is a reparse point, device, or non-disk handle.
 #[doc(hidden)]
 pub fn entry_info_for_path(path: &Path) -> io::Result<Option<WindowsFileInfo>> {
+    #[cfg(any(test, debug_assertions))]
+    path_probe_tracker::note_entry_path_query(path);
     let file = open_entry_no_follow(path)?;
     let handle = file.as_raw_handle();
     // SAFETY: `handle` is borrowed from a live `std::fs::File` for the
