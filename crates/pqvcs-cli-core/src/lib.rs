@@ -47,6 +47,8 @@ mod ops_checkpoint_guard;
 mod ops_checkpoint_tail;
 #[cfg(test)]
 mod ops_checkpoint_tests;
+#[cfg(test)]
+mod ops_git_sync_tests;
 mod ops_lazy;
 mod ops_lazy_upgrade;
 mod ops_rebase;

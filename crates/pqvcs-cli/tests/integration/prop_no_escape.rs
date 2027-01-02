@@ -155,7 +155,7 @@ fn hostile_case() -> impl Strategy<Value = HostileCase> {
 }
 
 const CASES: u32 = 256;
-const NO_ESCAPE_SHARD_SEEDS: [u64; 8] = [
+const NO_ESCAPE_SHARD_SEEDS: [u64; 16] = [
     0xf142_9e6a_c738_50bd,
     0x3a85_d04c_1bf9_627e,
     0x90ce_5713_a2d4_8b06,
@@ -164,6 +164,14 @@ const NO_ESCAPE_SHARD_SEEDS: [u64; 8] = [
     0xb80e_63c5_49a7_1d42,
     0x5c39_f178_e064_a92b,
     0x7e60_2bd4_9381_5f0a,
+    0x419b_7c2e_05d8_a36f,
+    0xd074_38e1_b629_4c5a,
+    0x85a3_1f60_74cb_29e8,
+    0x1c6d_84b9_f203_7a51,
+    0xa920_5e47_3d86_c1bf,
+    0x6f84_c1d2_90a5_3e78,
+    0xe351_0a9c_68f4_b27d,
+    0x0b4e_9267_51c8_df30,
 ];
 
 #[derive(Debug, Clone)]
@@ -904,42 +912,28 @@ fn checkout_never_writes_outside_the_working_copy_shard(shard: usize) {
 }
 
 // Feature: m2-local-daily-driver, Property 13: Checkout never writes outside the working copy
-#[test]
-fn checkout_never_writes_outside_the_working_copy_shard_0() {
-    checkout_never_writes_outside_the_working_copy_shard(0);
+macro_rules! no_escape_shard_test {
+    ($name:ident, $shard:literal) => {
+        #[test]
+        fn $name() {
+            checkout_never_writes_outside_the_working_copy_shard($shard);
+        }
+    };
 }
 
-#[test]
-fn checkout_never_writes_outside_the_working_copy_shard_1() {
-    checkout_never_writes_outside_the_working_copy_shard(1);
-}
-
-#[test]
-fn checkout_never_writes_outside_the_working_copy_shard_2() {
-    checkout_never_writes_outside_the_working_copy_shard(2);
-}
-
-#[test]
-fn checkout_never_writes_outside_the_working_copy_shard_3() {
-    checkout_never_writes_outside_the_working_copy_shard(3);
-}
-
-#[test]
-fn checkout_never_writes_outside_the_working_copy_shard_4() {
-    checkout_never_writes_outside_the_working_copy_shard(4);
-}
-
-#[test]
-fn checkout_never_writes_outside_the_working_copy_shard_5() {
-    checkout_never_writes_outside_the_working_copy_shard(5);
-}
-
-#[test]
-fn checkout_never_writes_outside_the_working_copy_shard_6() {
-    checkout_never_writes_outside_the_working_copy_shard(6);
-}
-
-#[test]
-fn checkout_never_writes_outside_the_working_copy_shard_7() {
-    checkout_never_writes_outside_the_working_copy_shard(7);
-}
+no_escape_shard_test!(checkout_never_writes_outside_the_working_copy_shard_0, 0);
+no_escape_shard_test!(checkout_never_writes_outside_the_working_copy_shard_1, 1);
+no_escape_shard_test!(checkout_never_writes_outside_the_working_copy_shard_2, 2);
+no_escape_shard_test!(checkout_never_writes_outside_the_working_copy_shard_3, 3);
+no_escape_shard_test!(checkout_never_writes_outside_the_working_copy_shard_4, 4);
+no_escape_shard_test!(checkout_never_writes_outside_the_working_copy_shard_5, 5);
+no_escape_shard_test!(checkout_never_writes_outside_the_working_copy_shard_6, 6);
+no_escape_shard_test!(checkout_never_writes_outside_the_working_copy_shard_7, 7);
+no_escape_shard_test!(checkout_never_writes_outside_the_working_copy_shard_8, 8);
+no_escape_shard_test!(checkout_never_writes_outside_the_working_copy_shard_9, 9);
+no_escape_shard_test!(checkout_never_writes_outside_the_working_copy_shard_10, 10);
+no_escape_shard_test!(checkout_never_writes_outside_the_working_copy_shard_11, 11);
+no_escape_shard_test!(checkout_never_writes_outside_the_working_copy_shard_12, 12);
+no_escape_shard_test!(checkout_never_writes_outside_the_working_copy_shard_13, 13);
+no_escape_shard_test!(checkout_never_writes_outside_the_working_copy_shard_14, 14);
+no_escape_shard_test!(checkout_never_writes_outside_the_working_copy_shard_15, 15);

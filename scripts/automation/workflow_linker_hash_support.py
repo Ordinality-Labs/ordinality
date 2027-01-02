@@ -3,6 +3,11 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+try:
+    from scripts.automation.harness_helpers import check_workflow_suite_paths
+except ModuleNotFoundError:
+    from harness_helpers import check_workflow_suite_paths
+
 BUILD_DRIFT_REFRESH_JOBS = frozenset({
     "linux_build",
     "windows_build",
@@ -21,6 +26,7 @@ WINDOWS_DAILY_BUCKET_RESTORE_JOBS = DRIFT_REFRESH_JOBS | frozenset({
     "windows_vscode_extension",
 })
 STATIC_DRIFT_REFRESH_SUFFIX = "${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}-"
+REUSABLE_DRIFT_REFRESH_SUFFIX = "${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ inputs.cache_bucket }}-"
 
 
 def drift_refresh_threshold_suffix(job_id: str) -> str:
@@ -43,11 +49,12 @@ def static_drift_refresh_cache_clause(job_id: str) -> str:
             "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)"
         )
     elif job_id in ("linux_static", "windows_static"):
+        bucket_ref = "inputs.cache_bucket" if job_id == "windows_static" else "needs.scope.outputs.cache_bucket"
         prefix_expr = (
             "format('rust-target-static-{0}-{1}-awslc1-{2}-{3}-{4}-{5}-{6}-{7}-', "
             f"runner.os, runner.arch, {zstd_arg}, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), "
             "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), "
-            "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)"
+            f"hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), {bucket_ref})"
         )
     elif job_id == "windows_build":
         prefix_expr = (
@@ -55,21 +62,21 @@ def static_drift_refresh_cache_clause(job_id: str) -> str:
             f"runner.os, runner.arch, {zstd_arg}, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), "
             "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), "
             "steps.windows_linker.outputs.rustflags_hash, "
-            "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)"
+            "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), inputs.cache_bucket)"
         )
     elif job_id == "macos_build":
         prefix_expr = (
             "format('rust-target-macosbuild-{0}-{1}-awslc1-{2}-strip1-{3}-{4}-{5}-{6}-{7}-', "
             f"runner.os, runner.arch, {zstd_arg}, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), "
             "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), "
-            "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)"
+            "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), inputs.cache_bucket)"
         )
     elif job_id == "macos_clippy":
         prefix_expr = (
             "format('rust-target-macosclippy-{0}-{1}-awslc1-{2}-{3}-{4}-{5}-{6}-{7}-', "
             f"runner.os, runner.arch, {zstd_arg}, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), "
             "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), "
-            "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)"
+            "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), inputs.cache_bucket)"
         )
     else:
         raise ValueError(f"unsupported drift-refresh job: {job_id}")
@@ -91,9 +98,9 @@ def static_drift_refresh_prepare_clause(
         return f"{base} && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true'"
     if job_id == "windows_static":
         return (
-            f"{base} && needs.scope.outputs.fault == 'true' "
-            "&& needs.scope.outputs.no_default == 'true' "
-            "&& needs.scope.outputs.doctest == 'true'"
+            f"{base} && inputs.fault == 'true' "
+            "&& inputs.no_default == 'true' "
+            "&& inputs.doctest == 'true'"
         )
     return base
 
@@ -145,8 +152,10 @@ def assert_target_cache_encodes_linker_rustflags_hash(
     """Verify Windows rust-target-* jobs (and windows_sentry_sidecar) encode windows_linker rustflags_hash,
     and Linux target-cache jobs omit linux_linker (Linux selects mold via .cargo/linux-x86_64-linker.sh)."""
     pruner_expr = "${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}"
-    check_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
-    jobs_section = check_text.split("\njobs:\n", 1)[1]
+    jobs_section = "\n".join(
+        p.read_text(encoding="utf-8").split("\njobs:\n", 1)[1]
+        for p in check_workflow_suite_paths(ROOT)
+    )
     job_re = re.compile(
         r"^  ([A-Za-z0-9_-]+):\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
         flags=re.MULTILINE | re.DOTALL,
@@ -234,7 +243,7 @@ def assert_target_cache_encodes_linker_rustflags_hash(
             state_scoped = restore_keys[:half]
             fallbacks = restore_keys[half:]
             if job_id in WINDOWS_DAILY_BUCKET_RESTORE_JOBS:
-                bucket_seg = f"{expected_segment}{STATIC_DRIFT_REFRESH_SUFFIX}"
+                bucket_seg = f"{expected_segment}{REUSABLE_DRIFT_REFRESH_SUFFIX}"
                 test_case.assertTrue(
                     state_scoped[0].endswith(bucket_seg),
                     f"{job_id} first restore-key must end with {bucket_seg}: {state_scoped[0]}",
