@@ -8,6 +8,7 @@ mod app_diff;
 mod app_hunks;
 mod app_lifecycle;
 mod app_lifecycle_worker;
+mod app_log_preview;
 mod app_modal_worker;
 mod app_mouse;
 pub mod app_mutations;
@@ -42,6 +43,8 @@ pub mod keymap;
 mod keymap_help;
 mod keymap_hints;
 mod keymap_meta;
+#[cfg(test)]
+mod log_stat_preview_tests;
 pub mod modal;
 pub mod model;
 mod model_blame;
