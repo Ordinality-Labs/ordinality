@@ -664,3 +664,134 @@ fn collect_promisor_entries_deduplicates_targets_and_prunes_directories() {
         "nested pruned directory Tree must not be read"
     );
 }
+
+#[test]
+fn rewrite_tree_with_replacements_prunes_untouched_directories() {
+    let mem = MemoryStore::new(HashAlgorithm::Sha384);
+    let put_blob = |bytes: &[u8]| {
+        mem.put(
+            &Blob {
+                content: bytes.to_vec(),
+            }
+            .encode()
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let put_tree = |entries: Vec<TreeEntry>| {
+        mem.put(&Tree::new(entries).unwrap().encode().unwrap())
+            .unwrap()
+    };
+    let file_entry = |name: &[u8], target: &ObjectId| TreeEntry {
+        name: name.to_vec(),
+        kind: EntryKind::File,
+        target: target.clone(),
+    };
+    let dir_entry = |name: &[u8], target: &ObjectId| TreeEntry {
+        name: name.to_vec(),
+        kind: EntryKind::Directory,
+        target: target.clone(),
+    };
+
+    let old_blob = put_blob(b"old");
+    let new_blob = put_blob(b"new");
+
+    let app_untouched_sub = put_tree(vec![file_entry(b"skip.bin", &old_blob)]);
+    let app_dir = put_tree(vec![
+        file_entry(b"file.bin", &old_blob),
+        dir_entry(b"untouched_sub", &app_untouched_sub),
+    ]);
+    let app_old_nested = put_tree(vec![file_entry(b"file.bin", &old_blob)]);
+    let app_old_dir = put_tree(vec![dir_entry(b"nested", &app_old_nested)]);
+    let other_deep = put_tree(vec![file_entry(b"deep.bin", &old_blob)]);
+    let other_dir = put_tree(vec![dir_entry(b"deep", &other_deep)]);
+    let root_tree = put_tree(vec![
+        dir_entry(b"app", &app_dir),
+        dir_entry(b"app_old", &app_old_dir),
+        dir_entry(b"other", &other_dir),
+        file_entry(b"root.bin", &old_blob),
+    ]);
+
+    // 1. In-cone nested replacement reads only root and `app`, pruning `app_old`,
+    //    `app/untouched_sub`, and `other/deep`.
+    let counting = ProbeCountingStore::new(&mem);
+    let mut replacements = HashMap::new();
+    replacements.insert(
+        PromisorKey {
+            path: b"app/file.bin".to_vec(),
+            kind: EntryKind::File,
+            target: old_blob.clone(),
+        },
+        new_blob.clone(),
+    );
+    let rewritten = rewrite_tree_with_replacements(&counting, &root_tree, &replacements).unwrap();
+    assert_eq!(
+        lookup_entry(&mem, &rewritten, &[b"app", b"file.bin"]).target,
+        new_blob
+    );
+    assert_eq!(
+        lookup_entry(&mem, &rewritten, &[b"app", b"untouched_sub"]).target,
+        app_untouched_sub
+    );
+    assert_eq!(
+        lookup_entry(&mem, &rewritten, &[b"app_old"]).target,
+        app_old_dir
+    );
+    assert_eq!(
+        lookup_entry(&mem, &rewritten, &[b"other"]).target,
+        other_dir
+    );
+    assert_eq!(counting.get_count(&root_tree), 1);
+    assert_eq!(counting.get_count(&app_dir), 1);
+    assert_eq!(counting.get_count(&app_untouched_sub), 0);
+    assert_eq!(counting.get_count(&app_old_dir), 0);
+    assert_eq!(counting.get_count(&app_old_nested), 0);
+    assert_eq!(counting.get_count(&other_dir), 0);
+    assert_eq!(counting.get_count(&other_deep), 0);
+
+    // 2. Root-level file replacement reads only root and prunes all child directories.
+    let counting_root = ProbeCountingStore::new(&mem);
+    let mut root_replacements = HashMap::new();
+    root_replacements.insert(
+        PromisorKey {
+            path: b"root.bin".to_vec(),
+            kind: EntryKind::File,
+            target: old_blob.clone(),
+        },
+        new_blob.clone(),
+    );
+    let rewritten_root =
+        rewrite_tree_with_replacements(&counting_root, &root_tree, &root_replacements).unwrap();
+    assert_eq!(
+        lookup_entry(&mem, &rewritten_root, &[b"root.bin"]).target,
+        new_blob
+    );
+    assert_eq!(
+        lookup_entry(&mem, &rewritten_root, &[b"app"]).target,
+        app_dir
+    );
+    assert_eq!(counting_root.get_count(&root_tree), 1);
+    assert_eq!(counting_root.get_count(&app_dir), 0);
+    assert_eq!(counting_root.get_count(&app_old_dir), 0);
+    assert_eq!(counting_root.get_count(&other_dir), 0);
+
+    // 3. Non-matching kind/target leaves the tree ID unchanged while still pruning untouched dirs.
+    let counting_miss = ProbeCountingStore::new(&mem);
+    let mut miss_replacements = HashMap::new();
+    miss_replacements.insert(
+        PromisorKey {
+            path: b"app/file.bin".to_vec(),
+            kind: EntryKind::Executable,
+            target: old_blob,
+        },
+        new_blob,
+    );
+    let unchanged =
+        rewrite_tree_with_replacements(&counting_miss, &root_tree, &miss_replacements).unwrap();
+    assert_eq!(unchanged, root_tree);
+    assert_eq!(counting_miss.get_count(&root_tree), 1);
+    assert_eq!(counting_miss.get_count(&app_dir), 1);
+    assert_eq!(counting_miss.get_count(&app_untouched_sub), 0);
+    assert_eq!(counting_miss.get_count(&app_old_dir), 0);
+    assert_eq!(counting_miss.get_count(&other_dir), 0);
+}
