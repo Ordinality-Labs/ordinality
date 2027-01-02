@@ -2,6 +2,7 @@ use super::rich_nodes;
 use crate::commands::log_export::ExportNode;
 use crate::commands::log_export_html::render_html;
 use crate::commands::log_graph::NodeKind;
+use crate::display::escape;
 
 #[test]
 fn html_supports_search_stepping_compare_trigger_theme_persistence_and_wc_jump() {
@@ -207,4 +208,48 @@ fn html_syncs_state_with_url_hash_and_exposes_copy_link_button() {
     assert!(!html1.contains("box-shadow:"));
     assert!(!html1.contains("<script src="));
     assert!(!html1.contains("https://"));
+}
+
+#[test]
+fn html_clips_svg_card_text_docks_legend_and_emits_resizable_splitter() {
+    let mut nodes = rich_nodes();
+    if let Some(first) = nodes.first_mut() {
+        first.branches = vec![
+            escape(b"main"),
+            escape(b"feat/interactive-dag-viewer-v2-overflow-check"),
+        ];
+    }
+    let html = render_html(&nodes);
+
+    // SVG <clipPath id="card-text-clip"> wraps card text groups and truncates refs at 42 chars.
+    assert!(
+        html.contains("<defs><clipPath id=\"card-text-clip\"><rect "),
+        "SVG must define #card-text-clip inside <defs>"
+    );
+    assert!(
+        html.contains("<g class=\"card-text-group\" clip-path=\"url(#card-text-clip)\">"),
+        "SVG card text groups must apply clip-path=\"url(#card-text-clip)\""
+    );
+    assert!(
+        !html.contains("[feat/interactive-dag-viewer-v2-overflow-check]"),
+        "overlong ref lists must be truncated at MAX_SVG_REFS_CHARS (42)"
+    );
+
+    // Docked legend bar, flex-column viewport, #dag-svg bounds measurement, and 1240px breakpoint.
+    assert!(html.contains("@media (min-width: 1240px)"));
+    assert!(!html.contains("@media (min-width: 1120px)"));
+    assert!(html.contains(".viewport { position: relative; display: flex; flex-direction: column;"));
+    assert!(html.contains(".legend { flex-shrink: 0;"));
+    assert!(
+        !html.contains(".legend { position: absolute;"),
+        ".legend must be docked outside the SVG canvas rather than position: absolute"
+    );
+    assert!(html.contains("var rect = svg.getBoundingClientRect();"));
+
+    // Draggable and keyboard-accessible sidebar splitter.
+    assert!(html.contains(
+        "id=\"sidebar-splitter\" class=\"splitter\" role=\"separator\" aria-orientation=\"vertical\" aria-label=\"Resize revision details sidebar\" aria-controls=\"detail-panel\" aria-valuemin=\"320\" aria-valuemax=\"640\""
+    ));
+    assert!(html.contains("tabindex=\"0\"></div>"));
+    assert!(html.contains(".splitter { display: none; }"));
 }

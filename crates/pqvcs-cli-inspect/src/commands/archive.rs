@@ -25,7 +25,6 @@ use super::promisor_hydrate::hydrate_single_target;
 use super::wc_overlay::resolve_read_only_revision;
 use super::RunContext;
 use crate::error::CliError;
-use crate::json;
 use crate::repo::{LockMode, Repo};
 use crate::wc::portable::NameFolding;
 
@@ -35,6 +34,7 @@ mod cli_args;
 mod crc32;
 mod deflate;
 mod gzip_writer;
+mod output;
 mod tar_writer;
 mod zip_writer;
 
@@ -42,22 +42,14 @@ pub use cli_args::ArchiveArgs;
 pub(super) use cli_args::ArchiveFormat;
 
 use gzip_writer::GzipWriter;
+use output::{
+    confirm_overwrite, destination_exists, emit_dry_run, emit_submodule_warning,
+    emit_written_summary, ensure_stdout_allowed, ArchiveDryRunSummary, ArchiveSummary,
+};
 use tar_writer::TarWriter;
 use zip_writer::ZipWriter;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-/// Summary produced after writing an archive.
-#[derive(Debug)]
-struct ArchiveSummary {
-    revision_hex: String,
-    format: ArchiveFormat,
-    output_display: String,
-    entry_count: u64,
-    bytes: u64,
-    sha256_hex: String,
-    submodules: Vec<String>,
-}
 
 /// A validated, hydrated entry ready for deterministic archive streaming.
 #[derive(Debug)]
@@ -111,12 +103,34 @@ impl<W: Write> Write for CountingSha256Writer<W> {
 
 /// Runs `ord archive`.
 pub fn run(args: &ArchiveArgs, ctx: &RunContext) -> Result<(), CliError> {
-    if ctx.is_json() && args.output.is_none() {
-        return Err(CliError::InvalidUsage(
-            "cannot combine --json with archive output to stdout; pass -o/--output <PATH>"
-                .to_owned(),
-        ));
-    }
+    run_with_terminal_and_input(args, ctx, ctx.stdout_is_terminal(), None)
+}
+
+/// Test-only entrypoint allowing integration tests to exercise interactive TTY
+/// refusal and overwrite confirmation deterministically without a platform PTY.
+#[cfg(any(test, debug_assertions))]
+pub fn run_with_terminal_and_input_for_test<R: io::BufRead>(
+    args: &ArchiveArgs,
+    ctx: &RunContext,
+    stdout_is_terminal: bool,
+    stdin_is_terminal: bool,
+    input: &mut R,
+) -> Result<(), CliError> {
+    run_with_terminal_and_input(
+        args,
+        ctx,
+        stdout_is_terminal,
+        Some((stdin_is_terminal && stdout_is_terminal, input)),
+    )
+}
+
+fn run_with_terminal_and_input(
+    args: &ArchiveArgs,
+    ctx: &RunContext,
+    stdout_is_terminal: bool,
+    prompt_io: Option<(bool, &mut dyn io::BufRead)>,
+) -> Result<(), CliError> {
+    ensure_stdout_allowed(args, ctx, stdout_is_terminal)?;
 
     let format = resolve_format(args.format, args.output.as_deref())?;
     let normalized_prefix = normalize_prefix(args.prefix.as_deref())?;
@@ -133,7 +147,7 @@ pub fn run(args: &ArchiveArgs, ctx: &RunContext) -> Result<(), CliError> {
     let raw_filters = normalize_path_filters(repo.root(), ctx.work_dir(), &args.paths, folding)?;
     let resolved =
         resolve_read_only_revision(&repo, &idx, ctx, args.rev.as_deref(), &raw_filters, bridge)?;
-    archive_from_store(
+    archive_from_store_with_io(
         &repo,
         &resolved.overlay,
         &resolved.rev_id,
@@ -143,9 +157,11 @@ pub fn run(args: &ArchiveArgs, ctx: &RunContext) -> Result<(), CliError> {
         &raw_filters,
         folding,
         ctx,
+        prompt_io,
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn archive_from_store(
     repo: &Repo,
@@ -157,6 +173,33 @@ pub(super) fn archive_from_store(
     raw_filters: &[Vec<u8>],
     folding: NameFolding,
     ctx: &RunContext,
+) -> Result<(), CliError> {
+    archive_from_store_with_io(
+        repo,
+        store,
+        rev_id,
+        args,
+        format,
+        normalized_prefix,
+        raw_filters,
+        folding,
+        ctx,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn archive_from_store_with_io(
+    repo: &Repo,
+    store: &ScanOverlayStore<'_>,
+    rev_id: &ObjectId,
+    args: &ArchiveArgs,
+    format: ArchiveFormat,
+    normalized_prefix: &[u8],
+    raw_filters: &[Vec<u8>],
+    folding: NameFolding,
+    ctx: &RunContext,
+    prompt_io: Option<(bool, &mut dyn io::BufRead)>,
 ) -> Result<(), CliError> {
     let change = load_change(store, rev_id)?;
     let mtime_secs = change.time / 1_000;
@@ -179,14 +222,20 @@ pub(super) fn archive_from_store(
             return Err(CliError::PathConflicted(path.to_vec()));
         }
         let target = match entry.kind {
-            EntryKind::File | EntryKind::Executable | EntryKind::Symlink => hydrate_single_target(
-                repo,
-                store,
-                Some(&change.tree),
-                path,
-                entry.kind,
-                &entry.target,
-            )?,
+            EntryKind::File | EntryKind::Executable | EntryKind::Symlink => {
+                if args.dry_run {
+                    entry.target.clone()
+                } else {
+                    hydrate_single_target(
+                        repo,
+                        store,
+                        Some(&change.tree),
+                        path,
+                        entry.kind,
+                        &entry.target,
+                    )?
+                }
+            }
             EntryKind::Submodule => {
                 submodules.push(String::from_utf8_lossy(path).into_owned());
                 entry.target.clone()
@@ -209,6 +258,30 @@ pub(super) fn archive_from_store(
     let entry_count = u64::try_from(prepared.len()).unwrap_or(u64::MAX);
     let rev_hex = hex::encode(rev_id.digest());
 
+    if args.dry_run {
+        let (output_display, is_stdout, would_overwrite) = match args.output.as_deref() {
+            Some(raw_output) => {
+                let output_path = resolve_output_path(ctx.work_dir(), raw_output);
+                (
+                    raw_output.display().to_string(),
+                    false,
+                    destination_exists(&output_path),
+                )
+            }
+            None => ("stdout".to_owned(), true, false),
+        };
+        let summary = ArchiveDryRunSummary {
+            revision_hex: rev_hex,
+            format,
+            output_display,
+            is_stdout,
+            would_overwrite,
+            entry_count,
+            submodules,
+        };
+        return emit_dry_run(&summary, ctx);
+    }
+
     let Some(raw_output) = args.output.as_deref() else {
         let stdout = ctx.stdout_writer();
         let counting = CountingSha256Writer::new(stdout);
@@ -220,48 +293,42 @@ pub(super) fn archive_from_store(
             Err(err) => return Err(err),
         };
         match counting.finish() {
-            Ok((_w, _bytes, _sha)) => return Ok(()),
+            Ok((_w, _bytes, _sha)) => {
+                emit_submodule_warning(ctx, &submodules);
+                return Ok(());
+            }
             Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
             Err(e) => return Err(CliError::io(PathBuf::from("stdout"), e)),
         }
     };
 
     let output_path = resolve_output_path(ctx.work_dir(), raw_output);
+    let output_display = raw_output.display().to_string();
+    if destination_exists(&output_path)
+        && !confirm_overwrite(ctx, args.force || args.yes, &output_display, prompt_io)?
+    {
+        if !ctx.presentation().is_quiet() {
+            print(
+                &format!("Cancelled; existing file '{output_display}' was not modified.\n"),
+                ctx,
+            )?;
+        }
+        return Ok(());
+    }
+
     let (bytes, sha256_hex) =
         write_archive_atomically(&output_path, format, mtime_secs, store, &prepared)?;
 
     let summary = ArchiveSummary {
         revision_hex: rev_hex,
         format,
-        output_display: raw_output.display().to_string(),
+        output_display,
         entry_count,
         bytes,
         sha256_hex,
         submodules,
     };
-
-    if ctx.is_json() {
-        return print_archive_json(ctx, &summary);
-    }
-
-    if !ctx.presentation().is_quiet() {
-        let line = format!(
-            "Wrote {} ({}, {} {}, {} bytes, sha256:{})\n",
-            summary.output_display,
-            summary.format.as_str(),
-            summary.entry_count,
-            if summary.entry_count == 1 {
-                "entry"
-            } else {
-                "entries"
-            },
-            summary.bytes,
-            summary.sha256_hex,
-        );
-        print(&line, ctx)?;
-    }
-
-    Ok(())
+    emit_written_summary(&summary, ctx)
 }
 
 /// Resolves the output archive format from `--format` or the `-o` file extension.
@@ -498,24 +565,6 @@ fn read_symlink_target(store: &dyn ObjectStore, target_id: &ObjectId) -> Result<
         out.extend_from_slice(chunk);
     }
     Ok(out)
-}
-
-fn print_archive_json(ctx: &RunContext, summary: &ArchiveSummary) -> Result<(), CliError> {
-    json::print_success_stream(ctx, "archive", |w| {
-        w.object(|data| {
-            data.field_str("revision", &summary.revision_hex);
-            data.field_str("format", summary.format.as_str());
-            data.field_str("output", &summary.output_display);
-            data.field_u64("entry_count", summary.entry_count);
-            data.field_u64("bytes", summary.bytes);
-            data.field_str("sha256", &summary.sha256_hex);
-            data.field_array("submodules", |arr| {
-                for path in &summary.submodules {
-                    arr.str(path);
-                }
-            });
-        });
-    })
 }
 
 fn normalize_path_filters(

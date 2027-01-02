@@ -17,9 +17,6 @@ use windows_sys::Win32::Security::Authorization::{
     GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, REVOKE_ACCESS, SE_FILE_OBJECT, TRUSTEE_IS_SID,
     TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
-use windows_sys::Win32::Security::Isolation::{
-    CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
-};
 use windows_sys::Win32::Security::{
     AclSizeInformation, AddAce, CopySid, CreateWellKnownSid, EqualSid, GetAce, GetAclInformation,
     GetLengthSid, GetSecurityDescriptorControl, InitializeAcl, IsValidSid,
@@ -35,6 +32,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 use super::super::env::windows_path_is_within;
 use super::super::sandbox_unavailable;
+use super::userenv::userenv;
 use crate::error::CliError;
 
 /// Maximum number of 32-bit words needed for any valid Windows SID
@@ -585,11 +583,18 @@ pub(super) fn create_appcontainer_sid(
     profile_wide: &[u16],
     mode: SandboxMode,
 ) -> Result<Sid, CliError> {
+    let api = userenv().map_err(|e| {
+        sandbox_unavailable(
+            mode,
+            format!("Windows AppContainer APIs are unavailable: {e}"),
+            "ensure Windows AppContainer support is enabled or pass '--sandbox off' to run unconfined",
+        )
+    })?;
     let display_wide = to_wide_nul(OsStr::new("Ordinality Agent Sandbox"))?;
     let mut raw_sid: PSID = ptr::null_mut();
     // SAFETY: `profile_wide` and `display_wide` are NUL-terminated UTF-16.
     let hr = unsafe {
-        CreateAppContainerProfile(
+        (api.create_appcontainer_profile)(
             profile_wide.as_ptr(),
             display_wide.as_ptr(),
             display_wide.as_ptr(),
@@ -600,9 +605,7 @@ pub(super) fn create_appcontainer_sid(
     };
     if hr != S_OK && raw_sid.is_null() {
         // SAFETY: `profile_wide` is NUL-terminated UTF-16.
-        let hr2 = unsafe {
-            DeriveAppContainerSidFromAppContainerName(profile_wide.as_ptr(), &mut raw_sid)
-        };
+        let hr2 = unsafe { (api.derive_appcontainer_sid)(profile_wide.as_ptr(), &mut raw_sid) };
         if hr2 != S_OK || raw_sid.is_null() {
             return Err(sandbox_unavailable(
                 mode,

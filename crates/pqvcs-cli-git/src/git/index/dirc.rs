@@ -3,9 +3,9 @@
 //!
 //! This module provides one validated DIRC v2/v3/v4 parser shared by
 //! staged-tree capture, in-process index reset, and targeted stat refresh.
-//! Non-standard index layouts (split-index `"link"`, sparse-directory `"sdir"`
-//! / mode `0o040000`, non-zero merge stages, intent-to-add entries, or
-//! malformed data) return `None` so callers fall back to Git.
+//! Non-standard index layouts (unknown lowercase mandatory extensions such as
+//! `"link"` and `"sdir"`, mode `0o040000`, non-zero merge stages,
+//! intent-to-add entries, or malformed data) return `None` for Git fallback.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -582,9 +582,6 @@ pub(super) fn parse_dirc_validated(format: ObjectFormat, buf: &[u8]) -> Option<V
             return None;
         }
         let sig = buf.get(pos..ext_sig_end)?;
-        if sig == b"link" || sig == b"sdir" {
-            return None;
-        }
         let ext_size = usize::try_from(read_u32_be(buf, ext_sig_end)?).ok()?;
         let next_pos = ext_hdr_end.checked_add(ext_size)?;
         if next_pos > body_end {
@@ -597,6 +594,8 @@ pub(super) fn parse_dirc_validated(format: ObjectFormat, buf: &[u8]) -> Option<V
                 tree_extension_range = Some(ext_hdr_end..next_pos);
                 saw_tree_extension = true;
             }
+        } else if sig.first().is_some_and(u8::is_ascii_lowercase) {
+            return None;
         }
         pos = next_pos;
     }
@@ -632,8 +631,8 @@ pub(super) fn parse_dirc_validated_auto(
 }
 
 /// Parses and validates a DIRC v2/v3/v4 index buffer for `format`, rejecting
-/// split-index (`"link"`), sparse-directory (`"sdir"` / mode `0o040000`),
-/// bad checksums, and malformed layouts.
+/// unknown lowercase mandatory extensions (e.g. `"link"`, `"sdir"`),
+/// mode `0o040000`, bad checksums, and malformed layouts.
 #[doc(hidden)]
 pub fn parse_dirc(format: ObjectFormat, buf: &[u8]) -> Option<ParsedDirc<'_>> {
     parse_dirc_validated(format, buf)?.into_parsed(buf)

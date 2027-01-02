@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
+use std::sync::RwLock;
 
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel_store::pack_cache::{PackCache, PackIndexSnapshot, PackReadSnapshot};
@@ -588,7 +589,7 @@ pub(super) fn decode_object_root_bytes(
 pub(super) fn verify_packed_object_candidate<'a>(
     root: &Path,
     pack_cache: Option<&'a PackCache>,
-    pack_snapshot: &mut Option<(PackIndexSnapshot, PackReadSnapshot<'a>)>,
+    pack_snapshot: &RwLock<Option<(PackIndexSnapshot, PackReadSnapshot<'a>)>>,
     expected_id: &[u8; 48],
     budget: ObjectRootBudget,
     files_seen: &mut usize,
@@ -598,12 +599,29 @@ pub(super) fn verify_packed_object_candidate<'a>(
         return Ok(None);
     };
     let packs_dir = root.join("packs");
-    if pack_snapshot.is_none() {
-        let index = cache.snapshot().map_err(CliError::Kernel)?;
-        let reader = cache.read_snapshot().map_err(CliError::Kernel)?;
-        *pack_snapshot = Some((index, reader));
-    }
-    let Some((index, reader)) = pack_snapshot.as_ref() else {
+    let guard = {
+        let read_guard = pack_snapshot
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if read_guard.is_some() {
+            read_guard
+        } else {
+            drop(read_guard);
+            let mut write_guard = pack_snapshot
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if write_guard.is_none() {
+                let index = cache.snapshot().map_err(CliError::Kernel)?;
+                let reader = cache.read_snapshot().map_err(CliError::Kernel)?;
+                *write_guard = Some((index, reader));
+            }
+            drop(write_guard);
+            pack_snapshot
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        }
+    };
+    let Some((index, reader)) = guard.as_ref() else {
         return Ok(None);
     };
     if index.pack_count() == 0 {
