@@ -1,26 +1,34 @@
 //! Interactive conflict resolution wizard and inline preview (`ord resolve`, `ord resolve --show`).
 
-use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
-use std::str::FromStr;
-
-use pqvcs_kernel::clock::Clock;
 
 use crate::term::Style;
 
-use super::tree_lookup::{
-    collect_all_conflict_paths, open_tree_cache, open_tree_cache_for_root,
-    resolve_optional_list_conflicts, verify_expected_conflict,
+pub(super) mod ops;
+mod prompt;
+mod show;
+
+use self::ops::{
+    commit_wizard_bulk_resolution, commit_wizard_resolution, load_wizard_diff,
+    restore_wizard_undo_view, WizardCommitOutcome, WizardUndoEntry, WizardUndoStack,
 };
+pub(super) use self::prompt::{
+    parse_wizard_side, unrecognized_action_message_with_state, wizard_prompt_with_state,
+};
+#[cfg(test)]
+pub(super) use self::prompt::{
+    unrecognized_action_message, wizard_prompt, wizard_prompt_styled, wizard_prompt_with_options,
+};
+#[cfg(test)]
+pub(super) use self::show::format_show_header;
+pub(super) use self::show::show_conflicts;
+use super::preview_style::style_preview_for_path;
+use super::tree_lookup::{open_tree_cache, resolve_optional_list_conflicts};
 use super::{
-    after_snapshot, apply_conflict_side, apply_disk_state, cache, check_disk_markers, conflict,
-    escape, execute_rewrite_tx, format_conflict_entry, id_prefix, is_conflict_modified_on_disk,
-    json, load_conflict, load_revision_by_id, load_target_revision, paths_for_repo,
-    print_snapshot_warnings, render_conflict_list, render_resolved, rewrite_and_replay_in, scan,
-    select_side, write_stdout, CachedTrees, CheckoutReport, CliError, ConflictOrigin,
-    ConflictSideArg, EntryKind, LazySigner, LockMode, ObjectId, ResolutionMode, RunContext,
-    SystemClock, WcState, PREVIEW_CONTEXT_LINES, RESOLVE_JSON_SCHEMA,
+    conflict, escape, format_conflict_entry, is_conflict_modified_on_disk, load_conflict,
+    load_revision_by_id, load_target_revision, render_conflict_list, render_resolved, CliError,
+    EntryKind, LockMode, ObjectId, ResolutionMode, RunContext, WcState, PREVIEW_CONTEXT_LINES,
 };
 
 pub(super) fn resolve_interactive(
@@ -54,99 +62,6 @@ pub(super) fn write_out(output: &mut dyn Write, text: &str) -> Result<(), CliErr
         })
 }
 
-#[cfg(test)]
-pub(super) fn wizard_prompt(summary: &conflict::ConflictSummary) -> String {
-    wizard_prompt_with_options(summary, true, false, summary.kind.is_text(), Style::plain())
-}
-
-#[cfg(test)]
-pub(super) fn wizard_prompt_styled(
-    summary: &conflict::ConflictSummary,
-    allow_mark_resolved: bool,
-    allow_hunks: bool,
-    allow_edit: bool,
-    style: Style,
-) -> String {
-    wizard_prompt_with_options(summary, allow_mark_resolved, allow_hunks, allow_edit, style)
-}
-
-pub(super) fn wizard_prompt_with_options(
-    summary: &conflict::ConflictSummary,
-    allow_mark_resolved: bool,
-    allow_hunks: bool,
-    allow_edit: bool,
-    style: Style,
-) -> String {
-    let mut options = vec!["p=preview".to_owned()];
-    if allow_hunks {
-        options.push("h=hunks".to_owned());
-    }
-    if summary.is_multi_sided() {
-        options.push(format!("side-1..=side-{}", summary.adds.len()));
-        match summary.bases.len() {
-            0 => {}
-            1 => options.push("base-1".to_owned()),
-            m => options.push(format!("base-1..=base-{m}")),
-        }
-    } else {
-        let (cur, base, oth) = conflict::side_labels(summary.origin);
-        match summary.origin {
-            ConflictOrigin::UndoRun => {
-                options.push(format!("c={cur}"));
-                options.push(format!("a={base}"));
-                options.push(format!("t={oth}"));
-            }
-            ConflictOrigin::Merge | ConflictOrigin::Rebase => {
-                options.push(format!("o={cur}"));
-                options.push(format!("b={base}"));
-                options.push(format!("t={oth}"));
-            }
-        }
-    }
-    options.push("m=mergetool".to_owned());
-    if allow_edit {
-        options.push("e=edit".to_owned());
-    }
-    if allow_mark_resolved {
-        options.push("r=mark-resolved".to_owned());
-    }
-    options.push("s=skip".to_owned());
-    options.push("q=quit".to_owned());
-    super::interactive_hunk::format_prompt("Action", &options, style)
-}
-
-pub(super) fn unrecognized_action_message(
-    summary: &conflict::ConflictSummary,
-    allow_mark_resolved: bool,
-    allow_hunks: bool,
-    allow_edit: bool,
-) -> String {
-    let h_opt = if allow_hunks { "h, " } else { "" };
-    let e_opt = if allow_edit { "e, " } else { "" };
-    let r_opt = if allow_mark_resolved { "r, " } else { "" };
-    if summary.is_multi_sided() {
-        let base_opt = match summary.bases.len() {
-            0 => String::new(),
-            1 => ", base-1".to_owned(),
-            m => format!(", base-1..=base-{m}"),
-        };
-        return format!(
-            "unrecognized action; enter p, {h_opt}side-1..=side-{}{base_opt}, m, {e_opt}{r_opt}s, or q\n",
-            summary.adds.len(),
-        );
-    }
-    format!("unrecognized action; enter p, {h_opt}o/c, b/a, t, m, {e_opt}{r_opt}s, or q\n")
-}
-
-pub(super) fn parse_wizard_side(choice: &str) -> Option<ConflictSideArg> {
-    match choice {
-        "o" | "c" => Some(ConflictSideArg::Current),
-        "b" | "a" => Some(ConflictSideArg::After),
-        "t" | "other" => Some(ConflictSideArg::Before),
-        "k" => Some(ConflictSideArg::Both),
-        _ => ConflictSideArg::from_str(choice).ok(),
-    }
-}
 struct WizardFileSnapshot {
     conflict_id: ObjectId,
     summary: conflict::ConflictSummary,
@@ -202,7 +117,11 @@ fn load_wizard_preview(
     };
     let conflict = load_conflict(&repo, &entry.target)?;
     let plain = conflict::render_preview_multi(repo.store(), &conflict, PREVIEW_CONTEXT_LINES)?;
-    Ok(style_preview(&plain, ctx.presentation().style()))
+    Ok(style_preview_for_path(
+        &plain,
+        path,
+        ctx.presentation().style(),
+    ))
 }
 
 #[cfg(test)]
@@ -254,15 +173,21 @@ pub(super) fn resolve_interactive_for_rev_in(
     };
 
     let total = target_paths.len();
+    let mut index = 0usize;
     let mut resolved_count = 0usize;
     let mut skipped_count = 0usize;
+    let mut undo_stack = WizardUndoStack::new();
 
-    for (index, path) in target_paths.iter().enumerate() {
+    while index < total {
+        let Some(path) = target_paths.get(index) else {
+            break;
+        };
         let Some(snapshot) = load_wizard_file_snapshot(ctx, &current_rev_id, is_wc, path)? else {
             write_out(
                 output,
                 &format!("{} is already resolved; skipping\n", escape(path)),
             )?;
+            index = index.saturating_add(1);
             continue;
         };
 
@@ -274,6 +199,7 @@ pub(super) fn resolve_interactive_for_rev_in(
         );
         write_out(output, &header)?;
 
+        let mut offer_post_bulk_undo = false;
         loop {
             let allow_edit = is_wc && snapshot.summary.kind.is_text();
             let disk_hunks = if allow_edit {
@@ -282,11 +208,13 @@ pub(super) fn resolve_interactive_for_rev_in(
                 0
             };
             let allow_hunks = disk_hunks > 1;
-            let prompt = wizard_prompt_with_options(
+            let can_undo = !undo_stack.is_empty();
+            let prompt = wizard_prompt_with_state(
                 &snapshot.summary,
                 is_wc,
                 allow_hunks,
                 allow_edit,
+                can_undo,
                 style,
             );
             write_out(output, &prompt)?;
@@ -312,6 +240,25 @@ pub(super) fn resolve_interactive_for_rev_in(
                     let preview = load_wizard_preview(ctx, &current_rev_id, path)?;
                     write_out(output, &preview)?;
                 }
+                "d" | "diff" => {
+                    let diff_view = load_wizard_diff(ctx, &current_rev_id, path, style)?;
+                    write_out(output, &diff_view)?;
+                }
+                "u" | "undo" => {
+                    if perform_wizard_undo(
+                        ctx,
+                        force,
+                        &mut undo_stack,
+                        &mut index,
+                        &mut current_rev_id,
+                        &mut resolved_count,
+                        &mut skipped_count,
+                        output,
+                        style,
+                    )? {
+                        break;
+                    }
+                }
                 "h" | "hunk" | "hunks"
                     if is_wc && snapshot.summary.kind.is_text() && disk_hunks > 0 =>
                 {
@@ -325,9 +272,16 @@ pub(super) fn resolve_interactive_for_rev_in(
                         input,
                         output,
                     ) {
-                        Ok(super::interactive_hunk::HunkStepOutcome::ResolvedFile(new_rev)) => {
-                            current_rev_id = new_rev;
-                            resolved_count = resolved_count.saturating_add(1);
+                        Ok(super::interactive_hunk::HunkStepOutcome::ResolvedFile(outcome)) => {
+                            record_single_commit(
+                                &mut undo_stack,
+                                index,
+                                path,
+                                *outcome,
+                                &mut current_rev_id,
+                                &mut resolved_count,
+                            );
+                            index = index.saturating_add(1);
                             break;
                         }
                         Ok(super::interactive_hunk::HunkStepOutcome::BackToFileMenu) => {}
@@ -358,9 +312,16 @@ pub(super) fn resolve_interactive_for_rev_in(
                         output,
                         style,
                     )? {
-                        super::interactive_hunk::HunkStepOutcome::ResolvedFile(new_rev) => {
-                            current_rev_id = new_rev;
-                            resolved_count = resolved_count.saturating_add(1);
+                        super::interactive_hunk::HunkStepOutcome::ResolvedFile(outcome) => {
+                            record_single_commit(
+                                &mut undo_stack,
+                                index,
+                                path,
+                                *outcome,
+                                &mut current_rev_id,
+                                &mut resolved_count,
+                            );
+                            index = index.saturating_add(1);
                             break;
                         }
                         super::interactive_hunk::HunkStepOutcome::BackToFileMenu => {}
@@ -378,8 +339,13 @@ pub(super) fn resolve_interactive_for_rev_in(
                 }
                 "r" | "resolve" | "mark-resolved" => {
                     if !is_wc {
-                        let msg =
-                            unrecognized_action_message(&snapshot.summary, false, false, false);
+                        let msg = unrecognized_action_message_with_state(
+                            &snapshot.summary,
+                            false,
+                            false,
+                            false,
+                            can_undo,
+                        );
                         write_out(output, &msg)?;
                         continue;
                     }
@@ -394,12 +360,22 @@ pub(super) fn resolve_interactive_for_rev_in(
                             allow_markers: false,
                         },
                     ) {
-                        Ok((how, new_rev, report)) => {
-                            current_rev_id = new_rev;
-                            let rendered =
-                                render_resolved(&[(path.clone(), how)], report.as_ref(), style);
+                        Ok(outcome) => {
+                            let rendered = render_resolved(
+                                &[(path.clone(), outcome.how.clone())],
+                                outcome.report.as_ref(),
+                                style,
+                            );
                             write_out(output, &rendered)?;
-                            resolved_count = resolved_count.saturating_add(1);
+                            record_single_commit(
+                                &mut undo_stack,
+                                index,
+                                path,
+                                outcome,
+                                &mut current_rev_id,
+                                &mut resolved_count,
+                            );
+                            index = index.saturating_add(1);
                             break;
                         }
                         Err(err) => {
@@ -419,12 +395,22 @@ pub(super) fn resolve_interactive_for_rev_in(
                         path,
                         &snapshot.conflict_id,
                     ) {
-                        Ok((how, new_rev, report)) => {
-                            current_rev_id = new_rev;
-                            let rendered =
-                                render_resolved(&[(path.clone(), how)], report.as_ref(), style);
+                        Ok(outcome) => {
+                            let rendered = render_resolved(
+                                &[(path.clone(), outcome.how.clone())],
+                                outcome.report.as_ref(),
+                                style,
+                            );
                             write_out(output, &rendered)?;
-                            resolved_count = resolved_count.saturating_add(1);
+                            record_single_commit(
+                                &mut undo_stack,
+                                index,
+                                path,
+                                outcome,
+                                &mut current_rev_id,
+                                &mut resolved_count,
+                            );
+                            index = index.saturating_add(1);
                             break;
                         }
                         Err(err) => {
@@ -444,7 +430,12 @@ pub(super) fn resolve_interactive_for_rev_in(
                             style.path(&escape(path))
                         ),
                     )?;
+                    undo_stack.push(WizardUndoEntry::Skip {
+                        index,
+                        path: path.clone(),
+                    });
                     skipped_count = skipped_count.saturating_add(1);
+                    index = index.saturating_add(1);
                     break;
                 }
                 "q" | "quit" => {
@@ -457,8 +448,79 @@ pub(super) fn resolve_interactive_for_rev_in(
                     )?;
                     return Ok(());
                 }
+                "all" | "rest" => {
+                    write_out(
+                        output,
+                        "usage: all <side> (or rest <side>), e.g. 'all ours' or 'all theirs'\n",
+                    )?;
+                }
                 other => {
-                    if let Some(side_arg) = parse_wizard_side(other) {
+                    if let Some(rest_side) = other
+                        .strip_prefix("all ")
+                        .or_else(|| other.strip_prefix("rest "))
+                    {
+                        let trimmed_side = rest_side.trim();
+                        let Some(side_arg) = parse_wizard_side(trimmed_side) else {
+                            write_out(
+                                output,
+                                &format!(
+                                    "unrecognized side '{}' for bulk action; choose a valid side for remaining conflicts\n",
+                                    escape(trimmed_side.as_bytes()),
+                                ),
+                            )?;
+                            continue;
+                        };
+                        let remaining = target_paths.get(index..).unwrap_or(&[]);
+                        match commit_wizard_bulk_resolution(
+                            ctx,
+                            force,
+                            &current_rev_id,
+                            is_wc,
+                            remaining,
+                            side_arg,
+                        ) {
+                            Ok(Some(bulk)) => {
+                                let rendered = render_resolved(
+                                    &bulk.resolved_details,
+                                    bulk.report.as_ref(),
+                                    style,
+                                );
+                                write_out(output, &rendered)?;
+                                let count = bulk.resolved_details.len();
+                                let word = if count == 1 { "file" } else { "files" };
+                                undo_stack.push(WizardUndoEntry::Committed {
+                                    index,
+                                    resolved_delta: count,
+                                    pre_view_id: bulk.pre_view_id,
+                                    post_view_id: bulk.post_view_id,
+                                    pre_rev_id: bulk.pre_rev_id,
+                                    summary: format!("bulk resolution of {count} {word}"),
+                                });
+                                current_rev_id = bulk.new_rev;
+                                resolved_count = resolved_count.saturating_add(count);
+                                index = total;
+                                offer_post_bulk_undo = true;
+                                break;
+                            }
+                            Ok(None) => {
+                                index = total;
+                                break;
+                            }
+                            Err(err) => {
+                                if is_conflict_changed_error(&err) {
+                                    return Err(err);
+                                }
+                                if matches!(err, CliError::Resolve(_)) {
+                                    write_out(
+                                        output,
+                                        &format!("{} {err}\n", style.conflict("error:")),
+                                    )?;
+                                } else {
+                                    return Err(err);
+                                }
+                            }
+                        }
+                    } else if let Some(side_arg) = parse_wizard_side(other) {
                         match commit_wizard_resolution(
                             ctx,
                             force,
@@ -468,12 +530,22 @@ pub(super) fn resolve_interactive_for_rev_in(
                             &snapshot.conflict_id,
                             ResolutionMode::Take(side_arg),
                         ) {
-                            Ok((how, new_rev, report)) => {
-                                current_rev_id = new_rev;
-                                let rendered =
-                                    render_resolved(&[(path.clone(), how)], report.as_ref(), style);
+                            Ok(outcome) => {
+                                let rendered = render_resolved(
+                                    &[(path.clone(), outcome.how.clone())],
+                                    outcome.report.as_ref(),
+                                    style,
+                                );
                                 write_out(output, &rendered)?;
-                                resolved_count = resolved_count.saturating_add(1);
+                                record_single_commit(
+                                    &mut undo_stack,
+                                    index,
+                                    path,
+                                    outcome,
+                                    &mut current_rev_id,
+                                    &mut resolved_count,
+                                );
+                                index = index.saturating_add(1);
                                 break;
                             }
                             Err(err) => {
@@ -491,13 +563,57 @@ pub(super) fn resolve_interactive_for_rev_in(
                             }
                         }
                     } else {
-                        let msg = unrecognized_action_message(
+                        let msg = unrecognized_action_message_with_state(
                             &snapshot.summary,
                             is_wc,
                             allow_hunks,
                             allow_edit,
+                            can_undo,
                         );
                         write_out(output, &msg)?;
+                    }
+                }
+            }
+        }
+
+        if offer_post_bulk_undo && index >= total && !undo_stack.is_empty() {
+            loop {
+                let prompt = super::interactive_hunk::format_prompt(
+                    "Finish?",
+                    &["Enter=done".to_owned(), "u=undo".to_owned()],
+                    style,
+                );
+                write_out(output, &prompt)?;
+                let mut line = String::new();
+                let read_bytes = input.read_line(&mut line).map_err(|source| CliError::Io {
+                    path: PathBuf::from("<standard input>"),
+                    source,
+                })?;
+                if read_bytes == 0 {
+                    break;
+                }
+                match line.trim().to_ascii_lowercase().as_str() {
+                    "" | "y" | "yes" | "done" | "q" | "quit" => break,
+                    "u" | "undo" => {
+                        if perform_wizard_undo(
+                            ctx,
+                            force,
+                            &mut undo_stack,
+                            &mut index,
+                            &mut current_rev_id,
+                            &mut resolved_count,
+                            &mut skipped_count,
+                            output,
+                            style,
+                        )? {
+                            break;
+                        }
+                    }
+                    _ => {
+                        write_out(
+                            output,
+                            "unrecognized action; press Enter/y to finish or u to undo\n",
+                        )?;
                     }
                 }
             }
@@ -514,6 +630,90 @@ pub(super) fn resolve_interactive_for_rev_in(
     Ok(())
 }
 
+fn record_single_commit(
+    undo_stack: &mut WizardUndoStack,
+    index: usize,
+    path: &[u8],
+    outcome: WizardCommitOutcome,
+    current_rev_id: &mut ObjectId,
+    resolved_count: &mut usize,
+) {
+    undo_stack.push(WizardUndoEntry::Committed {
+        index,
+        resolved_delta: 1,
+        pre_view_id: outcome.pre_view_id,
+        post_view_id: outcome.post_view_id,
+        pre_rev_id: outcome.pre_rev_id,
+        summary: format!("{} ({})", escape(path), outcome.how),
+    });
+    *current_rev_id = outcome.new_rev;
+    *resolved_count = resolved_count.saturating_add(1);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn perform_wizard_undo(
+    ctx: &RunContext,
+    force: bool,
+    undo_stack: &mut WizardUndoStack,
+    index: &mut usize,
+    current_rev_id: &mut ObjectId,
+    resolved_count: &mut usize,
+    skipped_count: &mut usize,
+    output: &mut dyn Write,
+    style: Style,
+) -> Result<bool, CliError> {
+    let Some(entry) = undo_stack.pop() else {
+        write_out(output, "nothing to undo\n")?;
+        return Ok(false);
+    };
+    match entry {
+        WizardUndoEntry::Skip {
+            index: prev_index,
+            path,
+        } => {
+            *index = prev_index;
+            *skipped_count = skipped_count.saturating_sub(1);
+            write_out(
+                output,
+                &format!(
+                    "{} skip of {}\n",
+                    style.ok("undid"),
+                    style.path(&escape(&path))
+                ),
+            )?;
+            Ok(true)
+        }
+        WizardUndoEntry::Committed {
+            index: prev_index,
+            resolved_delta,
+            pre_view_id,
+            post_view_id,
+            pre_rev_id,
+            summary,
+        } => match restore_wizard_undo_view(ctx, force, &pre_view_id, &post_view_id) {
+            Ok(_report) => {
+                *current_rev_id = pre_rev_id;
+                *resolved_count = resolved_count.saturating_sub(resolved_delta);
+                *index = prev_index;
+                write_out(output, &format!("{} {summary}\n", style.ok("undid")))?;
+                Ok(true)
+            }
+            Err(err) => {
+                undo_stack.push(WizardUndoEntry::Committed {
+                    index: prev_index,
+                    resolved_delta,
+                    pre_view_id,
+                    post_view_id,
+                    pre_rev_id,
+                    summary,
+                });
+                write_out(output, &format!("{} {err}\n", style.conflict("error:")))?;
+                Ok(false)
+            }
+        },
+    }
+}
+
 pub(super) fn is_conflict_changed_error(err: &CliError) -> bool {
     matches!(
         err,
@@ -522,273 +722,5 @@ pub(super) fn is_conflict_changed_error(err: &CliError) -> bool {
     )
 }
 
-pub(super) fn commit_wizard_resolution(
-    ctx: &RunContext,
-    force: bool,
-    target_rev: &ObjectId,
-    is_wc: bool,
-    path: &[u8],
-    expected_conflict_id: &ObjectId,
-    mode: ResolutionMode,
-) -> Result<(String, ObjectId, Option<CheckoutReport>), CliError> {
-    let repo = ctx.open_repo(LockMode::Write)?;
-    crate::commands::undo::refuse_git_in_progress(&repo, force)?;
-    let mut idx = crate::commands::open_index_write(&repo)?;
-    let key_store = crate::keys::device_key_store()?;
-    let signer =
-        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
-    let mut bridge = crate::commands::prepare_before_snapshot_allowing_rebase(
-        &repo, &mut idx, &signer, &signer,
-    )?;
-
-    let pre_target = if is_wc {
-        load_target_revision(&repo, &idx, None)?
-    } else {
-        load_revision_by_id(&repo, &idx, target_rev)?
-    };
-    let mut pre_cache = open_tree_cache_for_root(
-        &repo,
-        repo.store(),
-        &pre_target.change.tree,
-        bridge.take_cached_trees(),
-    );
-    let pre_entry = verify_expected_conflict(
-        &mut pre_cache,
-        &pre_target.change.tree,
-        path,
-        expected_conflict_id,
-    )?;
-
-    match mode {
-        ResolutionMode::Take(side_arg) => {
-            let pre_conflict = load_conflict(&repo, &pre_entry.target)?;
-            select_side(&pre_conflict, side_arg, path)?;
-        }
-        ResolutionMode::MarkResolved {
-            allow_markers: false,
-        } => {
-            check_disk_markers(&repo, path)?;
-        }
-        ResolutionMode::MarkResolved {
-            allow_markers: true,
-        } => {}
-    }
-
-    let preserve_paths: Vec<Vec<u8>> = if is_wc {
-        collect_all_conflict_paths(&mut pre_cache, &pre_target.change.tree)?
-    } else {
-        Vec::new()
-    };
-    bridge.set_cached_trees(pre_cache.into_cached_trees());
-
-    let report = scan::snapshot_preserving_conflicts_with_context(
-        &repo,
-        &mut idx,
-        &signer,
-        &preserve_paths,
-        &mut bridge,
-    )?;
-    print_snapshot_warnings(ctx, &report);
-    let snapshot_op = report.op.clone();
-
-    let prepared = (|| -> Result<
-        (String, cache::PendingCacheEntry, super::RewritePlan, CachedTrees),
-        CliError,
-    > {
-        let target = if is_wc {
-            load_target_revision(&repo, &idx, None)?
-        } else {
-            load_revision_by_id(&repo, &idx, target_rev)?
-        };
-        let wc_state = match (mode, bridge.wc_state()) {
-            (ResolutionMode::MarkResolved { .. }, Some(state)) => state.clone(),
-            (ResolutionMode::MarkResolved { .. }, None) => WcState::load(&repo)?,
-            (ResolutionMode::Take(_), _) => WcState::default(),
-        };
-        let cached_trees = bridge.take_cached_trees();
-        repo.with_store_batch(|batch| {
-            let mut cache =
-                open_tree_cache_for_root(&repo, batch, &target.change.tree, cached_trees);
-            let entry = verify_expected_conflict(
-                &mut cache,
-                &target.change.tree,
-                path,
-                expected_conflict_id,
-            )?;
-            let conflict = load_conflict(&repo, &entry.target)?;
-            let (resolved_entry, how) = match mode {
-                ResolutionMode::Take(side_arg) => {
-                    let side = select_side(&conflict, side_arg, path)?;
-                    let resolved = apply_conflict_side(batch, side)?;
-                    (
-                        resolved,
-                        format!("took {}", side_arg.label_for_origin(conflict.origin)),
-                    )
-                }
-                ResolutionMode::MarkResolved { allow_markers } => {
-                    let resolved = apply_disk_state(
-                        &repo,
-                        batch,
-                        path,
-                        &conflict,
-                        &wc_state,
-                        allow_markers,
-                    )?;
-                    (resolved, "marked resolved".to_owned())
-                }
-            };
-            let cached = cache::extract_cached_resolution(resolved_entry.as_ref());
-            let cache_entry = cache::PendingCacheEntry {
-                conflict,
-                path: path.to_vec(),
-                resolution: cached,
-            };
-            let mut changes = BTreeMap::new();
-            changes.insert(path.to_vec(), resolved_entry);
-            let target_tree = cache.patch_tree(batch, &target.change.tree, &changes)?;
-            let rewrite = rewrite_and_replay_in(
-                &repo,
-                batch,
-                &mut cache,
-                &target.view,
-                &target.rev_id,
-                &target.change,
-                target_tree,
-            )?;
-            Ok((how, cache_entry, rewrite, cache.into_cached_trees()))
-        })
-    })();
-
-    let (how, cache_entry, rewrite, cached_trees) = match prepared {
-        Ok(v) => v,
-        Err(err) => return Err(after_snapshot(snapshot_op.as_ref(), err)),
-    };
-
-    let (op, checkout_report) = execute_rewrite_tx(
-        &repo,
-        &mut idx,
-        &signer,
-        &rewrite,
-        Some(cached_trees),
-        &mut bridge,
-    )
-    .map_err(|err| {
-        if matches!(err, CliError::RecordedThenFailed { .. }) {
-            err
-        } else {
-            after_snapshot(snapshot_op.as_ref(), err)
-        }
-    })?;
-    cache::record_entries_best_effort(&repo, &[cache_entry]);
-    crate::commands::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)).map_err(
-        |source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        },
-    )?;
-    Ok((how, rewrite.resolved_id, checkout_report))
-}
-
-pub(super) fn show_conflicts(
-    ctx: &RunContext,
-    rev_expr: Option<&str>,
-    all: bool,
-    raw_paths: &[PathBuf],
-    as_json: bool,
-) -> Result<(), CliError> {
-    if all && !raw_paths.is_empty() {
-        return Err(CliError::Resolve(
-            "--all cannot be combined with explicit path arguments".to_owned(),
-        ));
-    }
-    if !all && raw_paths.is_empty() {
-        return Err(CliError::Resolve(
-            "--show requires at least one conflicted path (or pass --all)".to_owned(),
-        ));
-    }
-    let repo = ctx.open_repo(LockMode::Read)?;
-    let idx = crate::commands::open_index_read_only(&repo)?;
-    let target = load_target_revision(&repo, &idx, rev_expr)?;
-    let mut cache = open_tree_cache(&repo, repo.store());
-    let folding = repo.config().name_folding();
-    let target_entries = if all {
-        let entries = super::tree_lookup::resolve_optional_list_conflicts(
-            &repo,
-            ctx,
-            &mut cache,
-            &target.change.tree,
-            &[],
-        )?;
-        if entries.is_empty() {
-            if as_json {
-                let out = json::success_stream("resolve", 192, |w| {
-                    w.object(|obj| {
-                        obj.field_str("schema", RESOLVE_JSON_SCHEMA);
-                        obj.field_str("mode", "show");
-                        obj.field_str("revision", &target.rev_id.render());
-                        obj.field_bool("is_working_copy", target.is_wc);
-                        obj.field_array("conflicts", |_| {});
-                    });
-                });
-                return write_stdout(ctx, &out);
-            }
-            return write_stdout(ctx, "no conflicts\n");
-        }
-        entries
-    } else {
-        let paths = paths_for_repo(&repo, ctx.work_dir(), raw_paths)?;
-        super::tree_lookup::resolve_target_conflicts(
-            &mut cache,
-            &target.change.tree,
-            false,
-            &paths,
-            folding,
-        )?
-    };
-
-    if as_json {
-        return super::hunk::show_conflicts_json(&repo, ctx, &target, &target_entries);
-    }
-
-    let style = ctx.presentation().style();
-    let mut out = String::new();
-    for (idx, (path, entry)) in target_entries.iter().enumerate() {
-        let conflict = load_conflict(&repo, &entry.target)?;
-        let summary = conflict::summarize_multi(repo.store(), &conflict)?;
-        let kind_desc = match conflict::origin_label(summary.origin) {
-            Some(origin) => format!("{}, {origin}", summary.kind.as_str()),
-            None => summary.kind.as_str().to_owned(),
-        };
-        let hunk_desc = match summary.hunk_count {
-            Some(1) => ", 1 hunk".to_owned(),
-            Some(n) => format!(", {n} hunks"),
-            None => String::new(),
-        };
-        if idx > 0 {
-            out.push('\n');
-        }
-        out.push_str(&format_show_header(path, &kind_desc, &hunk_desc, style));
-        let preview =
-            conflict::render_preview_multi(repo.store(), &conflict, PREVIEW_CONTEXT_LINES)?;
-        out.push_str(&style_preview(&preview, style));
-    }
-    write_stdout(ctx, &out)
-}
-
-pub(super) fn format_show_header(
-    path: &[u8],
-    kind_desc: &str,
-    hunk_desc: &str,
-    style: Style,
-) -> String {
-    let escaped_path = escape(path);
-    let meta = format!("[{kind_desc}{hunk_desc}] ===");
-    format!(
-        "{} {} {}\n",
-        style.header("==="),
-        style.path(&escaped_path),
-        style.header(&meta),
-    )
-}
-
+#[cfg(test)]
 pub(super) use super::preview_style::style_preview;

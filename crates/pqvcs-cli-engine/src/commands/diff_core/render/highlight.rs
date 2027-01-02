@@ -27,6 +27,42 @@ pub fn highlight_escaped_line(escaped: &str, lang: Language, style: Style) -> St
     render_context_line_syntax(escaped, lang, style)
 }
 
+/// Applies bounded single-line syntax highlighting to already-escaped UTF-8
+/// source text, painting [`TokenKind::Plain`] spans with `paint_base` and
+/// syntax tokens with the corresponding [`Style`] syntax helpers.
+///
+/// When `style` is disabled, `language` is `None`, `escaped.len()` exceeds the
+/// line-length cap (`1024` bytes), or all spans are plain text, delegates
+/// directly to `paint_base(escaped)`. Preserves `strip_ansi(colored) == plain`.
+pub fn highlight_escaped_line_with_base<FBase>(
+    escaped: &str,
+    language: Option<Language>,
+    style: Style,
+    paint_base: FBase,
+) -> String
+where
+    FBase: Fn(&str) -> String,
+{
+    let Some(lang) =
+        language.filter(|_| style.is_enabled() && escaped.len() <= MAX_INTRALINE_LINE_BYTES)
+    else {
+        return paint_base(escaped);
+    };
+    let spans = tokenize_line(escaped, lang, MAX_INTRALINE_LINE_BYTES);
+    if spans.iter().all(|span| span.kind == TokenKind::Plain) {
+        return paint_base(escaped);
+    }
+    let mut out = String::with_capacity(escaped.len().saturating_add(16));
+    for span in spans {
+        if span.kind == TokenKind::Plain {
+            out.push_str(&paint_base(span.text));
+        } else {
+            out.push_str(&paint_syntax_token(style, span.kind, span.text));
+        }
+    }
+    out
+}
+
 pub(super) fn highlight_optional_line<'a>(
     escaped: &'a str,
     language: Option<Language>,

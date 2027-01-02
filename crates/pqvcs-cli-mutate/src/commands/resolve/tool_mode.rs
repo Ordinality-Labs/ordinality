@@ -198,14 +198,7 @@ pub(super) fn run_wizard_mergetool(
     is_wc: bool,
     path: &[u8],
     expected_conflict_id: &pqvcs_kernel::hash::ObjectId,
-) -> Result<
-    (
-        String,
-        pqvcs_kernel::hash::ObjectId,
-        Option<super::CheckoutReport>,
-    ),
-    CliError,
-> {
+) -> Result<super::interactive::ops::WizardCommitOutcome, CliError> {
     let key_store;
     let (tool, configured_cmd, verified_key_store) = {
         let repo = ctx.open_repo(super::LockMode::Read)?;
@@ -232,6 +225,22 @@ pub(super) fn run_wizard_mergetool(
         &prepared.other_bytes,
         &prepared.initial_output,
     )?;
+    let (pre_view_id, pre_rev_id) = {
+        let repo = ctx.open_repo(super::LockMode::Read)?;
+        let idx = crate::commands::open_index_read_only(&repo)?;
+        let view_id =
+            idx.current_view()
+                .cloned()
+                .ok_or(pqvcs_kernel::KernelError::InvalidParams(
+                    "resolve needs the init operation first",
+                ))?;
+        let target = if is_wc {
+            super::load_target_revision(&repo, &idx, None)?
+        } else {
+            super::load_revision_by_id(&repo, &idx, target_rev)?
+        };
+        (view_id, target.rev_id)
+    };
     let (new_rev, checkout_report, _auto_resolved) = super::commit_tool_resolution(
         ctx,
         force,
@@ -243,9 +252,21 @@ pub(super) fn run_wizard_mergetool(
         prepared.resolved_kind,
         &merged_bytes,
     )?;
-    Ok((
-        format!("merged with {}", escape(tool.as_bytes())),
+    let post_view_id = {
+        let repo = ctx.open_repo(super::LockMode::Read)?;
+        let idx = crate::commands::open_index_read_only(&repo)?;
+        idx.current_view()
+            .cloned()
+            .ok_or(pqvcs_kernel::KernelError::InvalidParams(
+                "resolve needs the init operation first",
+            ))?
+    };
+    Ok(super::interactive::ops::WizardCommitOutcome {
+        how: format!("merged with {}", escape(tool.as_bytes())),
         new_rev,
-        checkout_report,
-    ))
+        pre_rev_id,
+        pre_view_id,
+        post_view_id,
+        report: checkout_report,
+    })
 }

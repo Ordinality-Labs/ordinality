@@ -15,10 +15,9 @@ use pqvcs_cli_core::wc::conflict::hunks as conflict_hunks;
 use super::super::editor;
 use super::super::RunContext;
 use super::hunk::{format_hunk_error, read_regular_conflict_file, side_arg_to_hunk_selector};
-use super::interactive::{
-    commit_wizard_resolution, is_conflict_changed_error, parse_wizard_side, style_preview,
-    write_out,
-};
+use super::interactive::ops::{commit_wizard_resolution, WizardCommitOutcome};
+use super::interactive::{is_conflict_changed_error, parse_wizard_side, write_out};
+use super::preview_style::style_preview_for_path;
 mod ui;
 
 use super::tree_lookup::{open_tree_cache, verify_expected_conflict};
@@ -40,7 +39,7 @@ use ui::{
 };
 
 pub(super) enum HunkStepOutcome {
-    ResolvedFile(ObjectId),
+    ResolvedFile(Box<WizardCommitOutcome>),
     BackToFileMenu,
     Quit,
 }
@@ -135,7 +134,7 @@ pub(super) fn run_hunk_stepper(
                 PREVIEW_CONTEXT_LINES,
             )
             .map_err(|err| CliError::Resolve(err.to_string()))?;
-            write_out(output, &style_preview(&plain, style))?;
+            write_out(output, &style_preview_for_path(&plain, path, style))?;
         }
 
         let prompt = hunk_prompt_with_state(
@@ -698,7 +697,7 @@ fn offer_mark_resolved_or_undo(
         return Ok(MarkResolvedChoice::Undo);
     }
     if matches!(answer.as_str(), "y" | "yes") {
-        let (how, new_rev, report) = commit_wizard_resolution(
+        let outcome = commit_wizard_resolution(
             ctx,
             force,
             current_rev_id,
@@ -709,10 +708,14 @@ fn offer_mark_resolved_or_undo(
                 allow_markers: false,
             },
         )?;
-        let rendered = render_resolved(&[(path.to_vec(), how)], report.as_ref(), style);
+        let rendered = render_resolved(
+            &[(path.to_vec(), outcome.how.clone())],
+            outcome.report.as_ref(),
+            style,
+        );
         write_out(output, &rendered)?;
         return Ok(MarkResolvedChoice::Outcome(HunkStepOutcome::ResolvedFile(
-            new_rev,
+            Box::new(outcome),
         )));
     }
     Ok(MarkResolvedChoice::Outcome(HunkStepOutcome::BackToFileMenu))
