@@ -5,11 +5,25 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
+use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::Profile;
-use pqvcs_kernel::hash::HashAlgorithm;
-use pqvcs_kernel::history::{ChangeId, Tree, View};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::history::{Change, ChangeId, Conflict, ConflictOrigin, EntryKind, Tree, View};
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::KernelError;
 
-use super::*;
+use crate::display::escape;
+use crate::error::CliError;
+use crate::helpers::load_change_from_store;
+use crate::repo::Repo;
+use crate::wc::state::Entry;
+use crate::wc::tree::{build_tree, TreeCache, TreeStatsIndex};
+
+use super::{
+    apply_shape, build_target, build_target_in_store, conflict_side, load_flat, Action, Plan,
+};
 
 static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
