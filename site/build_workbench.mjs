@@ -66,6 +66,81 @@ export const workbenchLazyChunks = {
   'repo-fixtures-core-sdk': ['home-fixtures-core-sdk.js', 'repo-fixtures-core-sdk.js']
 };
 
+export const workbenchLazyViewChunks = {
+  'conflict-resolver': 'view-conflict-resolver',
+  'git-bridge': 'view-git-bridge',
+  'offline-proofs': 'view-offline-proofs',
+  'action-log': 'view-action-log',
+  'rehearsal-matrix': 'view-rehearsal-matrix',
+  'agent-guardrails': 'view-agent-ops',
+  'op-diff-evolog': 'view-agent-ops',
+  'key-trust-blame': 'view-trust-hosted',
+  'hosted-policy-gates': 'view-trust-hosted'
+};
+
+const COLD_LOAD_LIVE_REGIONS = {
+  'rehearsal-matrix': '<div class="save-feedback" id="rehearsal-feedback" role="status" aria-live="polite"></div>',
+  'agent-guardrails': '<div class="save-feedback" id="agent-action-feedback" role="status" aria-live="polite"></div>',
+  'key-trust-blame': '<div class="save-feedback mt-0" id="key-trust-feedback" role="status" aria-live="polite"></div>',
+  'hosted-policy-gates': '<div class="save-feedback" id="hosted-sync-feedback" role="status" aria-live="polite"></div>'
+};
+
+export function extractLazyViewPanels(rawHtml, minifyHtml = s => s) {
+  const templates = {};
+  let shellHtml = rawHtml;
+  for (const viewName of Object.keys(workbenchLazyViewChunks)) {
+    const openRe = new RegExp(`<section\\b[^>]*id="view-${escapeRegex(viewName)}"[^>]*>`);
+    const openMatch = openRe.exec(shellHtml);
+    if (!openMatch) {
+      throw new Error(`Missing lazy view panel #view-${viewName} in docs/prototypes/index.html`);
+    }
+    const sectionStart = openMatch.index;
+    const innerStart = sectionStart + openMatch[0].length;
+    const tagRe = /<\/?section\b[^>]*>/gi;
+    tagRe.lastIndex = innerStart;
+    let depth = 1;
+    let closeStart = -1;
+    let closeEnd = -1;
+    for (let m = tagRe.exec(shellHtml); m; m = tagRe.exec(shellHtml)) {
+      if (m[0].startsWith('</')) {
+        depth -= 1;
+        if (depth === 0) {
+          closeStart = m.index;
+          closeEnd = m.index + m[0].length;
+          break;
+        }
+      } else {
+        depth += 1;
+      }
+    }
+    if (closeStart === -1) {
+      throw new Error(`Unclosed <section> for #view-${viewName} in docs/prototypes/index.html`);
+    }
+    const innerHtml = shellHtml.slice(innerStart, closeStart);
+    const h1Match = innerHtml.match(/^\s*(<h1\b[^>]*class="sr-only"[^>]*>[\s\S]*?<\/h1>)\s*([\s\S]*)$/);
+    if (!h1Match) {
+      throw new Error(`Missing <h1 class="sr-only"> in #view-${viewName}`);
+    }
+    const h1Tag = h1Match[1];
+    const bodyHtml = h1Match[2].trim();
+    const containerOpen = '<div class="workbench-container">';
+    const hasContainer = bodyHtml.startsWith(containerOpen) && bodyHtml.endsWith('</div>');
+    const templateRaw = hasContainer
+      ? bodyHtml.slice(containerOpen.length, -'</div>'.length).trim()
+      : bodyHtml;
+    templates[viewName] = minifyHtml(templateRaw);
+    const liveRegion = COLD_LOAD_LIVE_REGIONS[viewName] || '';
+    const replaceAttr = hasContainer ? '' : ' data-lazy-replace="outer"';
+    const minimalShell =
+      `${openMatch[0]}\n` +
+      `        ${h1Tag}\n` +
+      `        <div class="workbench-container" data-lazy-template="${viewName}"${replaceAttr}>${liveRegion}</div>\n` +
+      `      </section>`;
+    shellHtml = shellHtml.slice(0, sectionStart) + minimalShell + shellHtml.slice(closeEnd);
+  }
+  return { shellHtml, templates };
+}
+
 export function splitCliEnvelope(rawSource) {
   const buildersRe = /\/\* @cli-envelope-builders-start \*\/([\s\S]*?)\/\* @cli-envelope-builders-end \*\//;
   const exportsRe = /,?\s*\/\* @cli-envelope-builders-exports-start \*\/([\s\S]*?)\/\* @cli-envelope-builders-exports-end \*\//;
@@ -381,26 +456,38 @@ export function bundleWorkbench({
     );
   }
 
+  const rawIndexHtml = readProto('index.html');
+  const { shellHtml, templates: lazyViewTemplates } = extractLazyViewPanels(rawIndexHtml, minifyHtml);
+  const chunkTemplateSnippets = {};
+  for (const [viewName, chunkName] of Object.entries(workbenchLazyViewChunks)) {
+    const html = lazyViewTemplates[viewName];
+    if (!html) continue;
+    chunkTemplateSnippets[chunkName] =
+      (chunkTemplateSnippets[chunkName] || '') +
+      `if(window.OrdWorkbenchLoader&&window.OrdWorkbenchLoader.registerTemplate){window.OrdWorkbenchLoader.registerTemplate(${JSON.stringify(viewName)},${JSON.stringify(html)});}\n`;
+  }
+
   const { coreJs: cliEnvelopeCoreJs, buildersJs: cliEnvelopeBuildersJs } = splitCliEnvelope(readProto('cli-envelope.js'));
 
   const chunkUrlMap = {};
   for (const [chunkName, files] of Object.entries(workbenchLazyChunks)) {
-    const prefix = chunkName === 'command-router' ? `${cliEnvelopeBuildersJs}\n;\n` : '';
+    const prefix =
+      (chunkName === 'command-router' ? `${cliEnvelopeBuildersJs}\n;\n` : '') +
+      (chunkTemplateSnippets[chunkName] ? `${chunkTemplateSnippets[chunkName]};\n` : '');
     const chunkRaw = prefix + files.map(name => `${readProto(name)}\n;`).join('\n');
     chunkUrlMap[chunkName] = addStaticText(
       `/workbench/chunks/${chunkName}.js`, 'text/javascript', minifyJs(chunkRaw, `chunks/${chunkName}.js`), workbenchAssetUrls
     );
   }
 
-  const chunkLoaderSnippet = `(function(global){'use strict';var CHUNKS=${JSON.stringify(chunkUrlMap)};var STYLES=${JSON.stringify(styleUrlMap)};var inflight=Object.create(null);var loaded=Object.create(null);var styleInflight=Object.create(null);var styleLoaded=Object.create(null);function loadChunk(name){if(loaded[name])return Promise.resolve();if(inflight[name])return inflight[name];var url=CHUNKS[name];if(!url)return Promise.resolve();inflight[name]=new Promise(function(resolve,reject){var s=document.createElement('script');s.src=url;s.async=false;s.onload=function(){loaded[name]=true;resolve();};s.onerror=function(){delete inflight[name];reject(new Error('Failed to load workbench chunk: '+name));};document.head.appendChild(s);});return inflight[name];}function loadStyle(name){if(styleLoaded[name])return Promise.resolve();if(styleInflight[name])return styleInflight[name];var url=STYLES[name];if(!url)return Promise.resolve();styleInflight[name]=new Promise(function(resolve,reject){var l=document.createElement('link');l.rel='stylesheet';l.href=url;l.onload=function(){styleLoaded[name]=true;resolve();};l.onerror=function(){delete styleInflight[name];reject(new Error('Failed to load workbench style: '+name));};document.head.appendChild(l);});return styleInflight[name];}global.OrdWorkbenchLoader={chunks:CHUNKS,styles:STYLES,loadChunk:loadChunk,loadStyle:loadStyle,isLoaded:function(name){return Boolean(loaded[name]);},isStyleLoaded:function(name){return Boolean(styleLoaded[name]);}};})(window);\n`;
+  const chunkLoaderSnippet = `(function(g){'use strict';var C=${JSON.stringify(chunkUrlMap)},S=${JSON.stringify(styleUrlMap)},ci=Object.create(null),cl=Object.create(null),si=Object.create(null),sl=Object.create(null),T=Object.create(null),M=Object.create(null);function mt(v){if(!v||M[v]||!T[v])return false;var p=document.getElementById('view-'+v),e=p&&p.querySelector('[data-lazy-template="'+v+'"]');if(!e){M[v]=true;return false;}var sv={},ss=e.querySelectorAll('[role="status"][id]');for(var i=0;i<ss.length;i+=1)if(ss[i].textContent)sv[ss[i].id]=ss[i].textContent;if(e.getAttribute('data-lazy-replace')==='outer'){e.insertAdjacentHTML('afterend',T[v]);e.parentNode.removeChild(e);}else{e.innerHTML=T[v];e.removeAttribute('data-lazy-template');}var ks=Object.keys(sv);for(var j=0;j<ks.length;j+=1){var el=document.getElementById(ks[j]);if(el&&!el.textContent)el.textContent=sv[ks[j]];}M[v]=true;return true;}function rt(v,h){if(v&&typeof h==='string'){T[v]=h;mt(v);}}function mr(){var a=false,ks=Object.keys(T);for(var i=0;i<ks.length;i+=1)if(mt(ks[i]))a=true;return a;}function lc(n){if(cl[n])return Promise.resolve();if(ci[n])return ci[n];var u=C[n];if(!u)return Promise.resolve();return(ci[n]=new Promise(function(res,rej){var s=document.createElement('script');s.src=u;s.async=false;s.onload=function(){cl[n]=true;res();};s.onerror=function(){delete ci[n];rej(new Error('Failed to load workbench chunk: '+n));};document.head.appendChild(s);}));}function ls(n){if(sl[n])return Promise.resolve();if(si[n])return si[n];var u=S[n];if(!u)return Promise.resolve();return(si[n]=new Promise(function(res,rej){var l=document.createElement('link');l.rel='stylesheet';l.href=u;l.onload=function(){sl[n]=true;res();};l.onerror=function(){delete si[n];rej(new Error('Failed to load workbench style: '+n));};document.head.appendChild(l);}));}g.OrdWorkbenchLoader={chunks:C,styles:S,loadChunk:lc,loadStyle:ls,registerTemplate:rt,mountTemplate:mt,mountRegisteredTemplates:mr,isLoaded:function(n){return Boolean(cl[n]);},isStyleLoaded:function(n){return Boolean(sl[n]);}};})(window);\n`;
 
   const coreJsRaw = chunkLoaderSnippet + `${cliEnvelopeCoreJs}\n;\n` + workbenchCoreJsFiles.map(name => `${readProto(name)}\n;`).join('\n');
   const coreJsUrl = addStaticText('/workbench/workbench-core.js', 'text/javascript', minifyJs(coreJsRaw, 'workbench-core.js'), workbenchAssetUrls);
 
-  const rawIndexHtml = readProto('index.html');
   const ssrInit = prerenderInitialWorkingCopy({ readProto, escapeHtmlAttr, escapeHtmlText });
   addText('/workbench/', 'text/html', packageWorkbenchIndex({
-    rawHtml: rawIndexHtml, coreCssInline, coreJsUrl, ssrInit, origin,
+    rawHtml: shellHtml, coreCssInline, coreJsUrl, ssrInit, origin,
     socialImagePath: workbenchSocialCard.assetPath, socialImageAlt: workbenchSocialCard.alt,
     renderMasthead, buildWorkbenchJsonLd, escapeHtmlAttr, escapeHtmlText, rewriteAssetRefs, minifyHtml
   }));
