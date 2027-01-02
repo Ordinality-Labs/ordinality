@@ -345,6 +345,12 @@ def python3_noop_shim_script() -> str:
     bash_bin = shutil.which("bash")
     bash_exec = bash_bin.replace("\\", "/") if bash_bin else ""
     basenames_pat = "|".join(CANONICAL_SCRIPT_BASENAMES)
+    _win_tpl = (
+        'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; '
+        'cmd=sys.argv[{i}:]; cmd[0]=(__import__("shutil").which(cmd[0]) or cmd[0]) if sys.platform == "win32" else cmd[0]; '
+        'sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)'
+    )
+    win_strip_1, win_strip_2 = _sh_single_quote(_win_tpl.format(i=1)), _sh_single_quote(_win_tpl.format(i=2))
     warm_dispatch_block = ""
     if bash_exec:
         warm_bash_body = (
@@ -745,6 +751,15 @@ def python3_noop_shim_script() -> str:
         "  done\n"
         "  return 0\n"
         "}\n"
+        "_exec_strip_git_env() {\n"
+        '  set -f; _ev="$(export -p)"; _hifs=0; if [ "${IFS+set}" = "set" ]; then _hifs=1; _oifs="$IFS"; fi\n'
+        "  IFS='\n'\n"
+        "  for _l in $_ev; do\n"
+        '    case "$_l" in "export GIT_"*) _v="${_l#export }" ;; "declare -x GIT_"*) _v="${_l#declare -x }" ;; *) continue ;; esac\n'
+        '    _v="${_v%%=*}"; case "$_v" in ""|*[!A-Za-z0-9_]*) continue ;; GIT_*) unset "$_v" ;; esac\n'
+        "  done\n"
+        '  if [ "$_hifs" -eq 1 ]; then IFS="$_oifs"; else unset IFS; fi; unset _ev _hifs _oifs _l _v; exec "$@"\n'
+        "}\n"
         'if [ "${1:-}" = "-m" ] && [ "${2:-}" = "unittest" ]; then\n'
         '  if [ "${3:-}" = "discover" ]; then\n'
         '    if _maybe_noop_discover "$@"; then\n'
@@ -767,15 +782,14 @@ def python3_noop_shim_script() -> str:
         "        ;;\n"
         "    esac\n"
         "  fi\n"
+        'elif [ "${1:-}" = "-c" ]; then\n'
+        f'  if [ "$#" -ge 3 ] && [ "$2" = {win_strip_1} ]; then shift 2; _exec_strip_git_env "$@"\n'
+        f'  elif [ "$#" -ge 4 ] && [ "$2" = {win_strip_2} ] && [ "$3" = "hook-environment-launcher" ]; then shift 3; _exec_strip_git_env "$@"\n'
+        "  fi\n"
         "else\n"
         '  case "${1:-}" in\n'
         '    ""|-*) ;;\n'
-        "    *)\n"
-        '      if _is_noop_stub_file "$1"; then\n'
-        "        exit 0\n"
-        "      fi\n"
-        '      _maybe_run_posix_shim_stub "$@"\n'
-        "      ;;\n"
+        '    *) _is_noop_stub_file "$1" && exit 0; _maybe_run_posix_shim_stub "$@" ;;\n'
         "  esac\n"
         "fi\n"
         + warm_dispatch_block
