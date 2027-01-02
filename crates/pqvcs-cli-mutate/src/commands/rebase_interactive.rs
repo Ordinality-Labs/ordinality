@@ -165,7 +165,7 @@ fn continue_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> 
         let view = load_current_view(repo.store(), &idx)?;
         let active_wc = repo.workspace_working_copy(&view)?;
         let wc_change = load_change(repo.store(), active_wc)?;
-        let mut cache = TreeCache::new(repo.store());
+        let mut cache = TreeCache::with_local_stats(repo.store(), &repo);
         if cache.has_conflict(&wc_change.tree)? {
             return Err(after_snapshot(
                 snapshot_op.as_ref(),
@@ -885,7 +885,7 @@ fn finish_interactive_rebase(
             .workspace_working_copy(&next_view)
             .unwrap_or(&final_wc_rev);
         let conflicted_revs =
-            collect_live_conflicts(repo.store(), &state, &final_wc_rev).map_err(|source| {
+            collect_live_conflicts(&repo, &state, &final_wc_rev).map_err(|source| {
                 CliError::RecordedThenFailed {
                     op: id_prefix(&op),
                     source: Box::new(source),
