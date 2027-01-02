@@ -6,20 +6,19 @@
 //! working-copy snapshot or operation, and streams file chunks through
 //! `pqvcs_kernel::chunk::open_file`.
 
-use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pqvcs_cli_core::tree_path;
+use pqvcs_cli_wc::wc::overlay::ScanOverlayStore;
 use pqvcs_kernel::atomic_rename::rename_with_retry;
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{ObjectId, Sha256Hasher};
-use pqvcs_kernel::history::{EntryKind, Tree};
+use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::KernelError;
 
+use super::file::{flatten_revision_tree_scoped, resolve_path_filters};
 use super::integrate::load_change;
 use super::log::print;
 use super::promisor_hydrate::hydrate_single_target;
@@ -27,9 +26,8 @@ use super::wc_overlay::resolve_read_only_revision;
 use super::RunContext;
 use crate::error::CliError;
 use crate::json;
-use crate::repo::LockMode;
-use crate::wc::state::Entry;
-use crate::wc::tree::{flatten, EmptyDirs};
+use crate::repo::{LockMode, Repo};
+use crate::wc::portable::NameFolding;
 
 #[cfg(test)]
 mod archive_tests;
@@ -41,7 +39,7 @@ mod tar_writer;
 mod zip_writer;
 
 pub use cli_args::ArchiveArgs;
-use cli_args::ArchiveFormat;
+pub(super) use cli_args::ArchiveFormat;
 
 use gzip_writer::GzipWriter;
 use tar_writer::TarWriter;
@@ -135,17 +133,42 @@ pub fn run(args: &ArchiveArgs, ctx: &RunContext) -> Result<(), CliError> {
     let raw_filters = normalize_path_filters(repo.root(), ctx.work_dir(), &args.paths, folding)?;
     let resolved =
         resolve_read_only_revision(&repo, &idx, ctx, args.rev.as_deref(), &raw_filters, bridge)?;
-    let change = load_change(&resolved.overlay, &resolved.rev_id)?;
+    archive_from_store(
+        &repo,
+        &resolved.overlay,
+        &resolved.rev_id,
+        args,
+        format,
+        &normalized_prefix,
+        &raw_filters,
+        folding,
+        ctx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn archive_from_store(
+    repo: &Repo,
+    store: &ScanOverlayStore<'_>,
+    rev_id: &ObjectId,
+    args: &ArchiveArgs,
+    format: ArchiveFormat,
+    normalized_prefix: &[u8],
+    raw_filters: &[Vec<u8>],
+    folding: NameFolding,
+    ctx: &RunContext,
+) -> Result<(), CliError> {
+    let change = load_change(store, rev_id)?;
     let mtime_secs = change.time / 1_000;
 
-    let all_entries = flatten_revision_tree(&resolved.overlay, &change.tree)?;
-    let resolved_filters = resolve_path_filters(&all_entries, &raw_filters, folding)?;
+    let all_entries = flatten_revision_tree_scoped(store, &change.tree, raw_filters, folding)?;
+    let resolved_filters = resolve_path_filters(&all_entries, raw_filters, folding)?;
 
     // Pre-flight validation: reject conflicts and hydrate deferred promisor refs
     // BEFORE creating any output file or writing any bytes to stdout.
     let mut prepared = Vec::new();
     let mut submodules = Vec::new();
-    for (path, entry) in &all_entries {
+    for (path, entry) in all_entries.iter() {
         if is_forbidden_metadata_path(path) {
             continue;
         }
@@ -153,12 +176,12 @@ pub fn run(args: &ArchiveArgs, ctx: &RunContext) -> Result<(), CliError> {
             continue;
         }
         if entry.kind == EntryKind::Conflict {
-            return Err(CliError::PathConflicted(path.clone()));
+            return Err(CliError::PathConflicted(path.to_vec()));
         }
         let target = match entry.kind {
             EntryKind::File | EntryKind::Executable | EntryKind::Symlink => hydrate_single_target(
-                &repo,
-                &resolved.overlay,
+                repo,
+                store,
                 Some(&change.tree),
                 path,
                 entry.kind,
@@ -169,14 +192,14 @@ pub fn run(args: &ArchiveArgs, ctx: &RunContext) -> Result<(), CliError> {
                 entry.target.clone()
             }
             EntryKind::Directory => entry.target.clone(),
-            EntryKind::Conflict => return Err(CliError::PathConflicted(path.clone())),
+            EntryKind::Conflict => return Err(CliError::PathConflicted(path.to_vec())),
         };
         let mut archive_path =
             Vec::with_capacity(normalized_prefix.len().saturating_add(path.len()));
-        archive_path.extend_from_slice(&normalized_prefix);
+        archive_path.extend_from_slice(normalized_prefix);
         archive_path.extend_from_slice(path);
         prepared.push(PreparedEntry {
-            repo_path: path.clone(),
+            repo_path: path.to_vec(),
             archive_path,
             kind: entry.kind,
             target,
@@ -184,19 +207,18 @@ pub fn run(args: &ArchiveArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     let entry_count = u64::try_from(prepared.len()).unwrap_or(u64::MAX);
-    let rev_hex = hex::encode(resolved.rev_id.digest());
+    let rev_hex = hex::encode(rev_id.digest());
 
     let Some(raw_output) = args.output.as_deref() else {
         let stdout = ctx.stdout_writer();
         let counting = CountingSha256Writer::new(stdout);
-        let counting =
-            match write_archive(counting, format, mtime_secs, &resolved.overlay, &prepared) {
-                Ok(w) => w,
-                Err(CliError::Io { source, .. }) if source.kind() == io::ErrorKind::BrokenPipe => {
-                    return Ok(());
-                }
-                Err(err) => return Err(err),
-            };
+        let counting = match write_archive(counting, format, mtime_secs, store, &prepared) {
+            Ok(w) => w,
+            Err(CliError::Io { source, .. }) if source.kind() == io::ErrorKind::BrokenPipe => {
+                return Ok(());
+            }
+            Err(err) => return Err(err),
+        };
         match counting.finish() {
             Ok((_w, _bytes, _sha)) => return Ok(()),
             Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
@@ -205,13 +227,8 @@ pub fn run(args: &ArchiveArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
 
     let output_path = resolve_output_path(ctx.work_dir(), raw_output);
-    let (bytes, sha256_hex) = write_archive_atomically(
-        &output_path,
-        format,
-        mtime_secs,
-        &resolved.overlay,
-        &prepared,
-    )?;
+    let (bytes, sha256_hex) =
+        write_archive_atomically(&output_path, format, mtime_secs, store, &prepared)?;
 
     let summary = ArchiveSummary {
         revision_hex: rev_hex,
@@ -505,17 +522,6 @@ fn encode_archive_json(summary: &ArchiveSummary) -> String {
     })
 }
 
-fn flatten_revision_tree(
-    store: &dyn ObjectStore,
-    tree_id: &ObjectId,
-) -> Result<BTreeMap<Vec<u8>, Entry>, CliError> {
-    let tree_bytes = store.get(tree_id)?;
-    let tree = Tree::decode(&tree_bytes).map_err(KernelError::from)?;
-    let mut entries = BTreeMap::new();
-    flatten(store, &tree, &mut entries, None, EmptyDirs::Omit)?;
-    Ok(entries)
-}
-
 fn normalize_path_filters(
     root: &Path,
     cwd: &Path,
@@ -526,27 +532,6 @@ fn normalize_path_filters(
         .iter()
         .map(|p| Ok(join_names(&tree_path::repo_names(root, cwd, p, folding)?)))
         .collect()
-}
-
-fn resolve_path_filters(
-    entries: &BTreeMap<Vec<u8>, Entry>,
-    filters: &[Vec<u8>],
-    folding: crate::wc::portable::NameFolding,
-) -> Result<Vec<Vec<u8>>, CliError> {
-    let mut resolved = Vec::with_capacity(filters.len());
-    for filter in filters {
-        if filter.is_empty() {
-            resolved.push(Vec::new());
-            continue;
-        }
-        let Some(matched) =
-            tree_path::resolve_path_filter(entries.keys().map(Vec::as_slice), filter, folding)?
-        else {
-            return Err(CliError::PathNotFound(filter.clone()));
-        };
-        resolved.push(matched);
-    }
-    Ok(resolved)
 }
 
 fn matches_any_filter(path: &[u8], filters: &[Vec<u8>]) -> bool {
