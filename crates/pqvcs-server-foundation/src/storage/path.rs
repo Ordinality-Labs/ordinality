@@ -6,6 +6,57 @@ use std::sync::{Arc, LazyLock};
 
 static EMPTY_STORAGE_PATH_BYTES: LazyLock<Arc<[u8]>> = LazyLock::new(|| Arc::from([]));
 
+const STACK_PARSE_BUF_BYTES: usize = 256;
+
+fn parse_normalized_into(bytes: &[u8], out: &mut [u8]) -> Result<(), DomainError> {
+    if out.len() < bytes.len() {
+        return Err(DomainError::refused(RefusalReason::InvalidStoragePath));
+    }
+
+    let mut segment_count = 0usize;
+    let mut segment_len = 0usize;
+    let mut segment_all_dots = true;
+    let mut index = 0usize;
+
+    while let (Some(&byte), Some(slot)) = (bytes.get(index), out.get_mut(index)) {
+        if byte == b'/' {
+            if segment_len == 0 || (segment_all_dots && segment_len <= 2) {
+                return Err(DomainError::refused(RefusalReason::InvalidStoragePath));
+            }
+            segment_count = segment_count.saturating_add(1);
+            if segment_count > MAX_STORAGE_SEGMENTS {
+                return Err(DomainError::refused(RefusalReason::InvalidStoragePath));
+            }
+            *slot = 0;
+            segment_len = 0;
+            segment_all_dots = true;
+        } else {
+            if byte == b'\\' || byte < 0x20 {
+                return Err(DomainError::refused(RefusalReason::InvalidStoragePath));
+            }
+            segment_len = segment_len.saturating_add(1);
+            if segment_len > MAX_STORAGE_SEGMENT_BYTES {
+                return Err(DomainError::refused(RefusalReason::InvalidStoragePath));
+            }
+            if byte != b'.' {
+                segment_all_dots = false;
+            }
+            *slot = byte;
+        }
+        index = index.saturating_add(1);
+    }
+
+    if segment_len == 0 || (segment_all_dots && segment_len <= 2) {
+        return Err(DomainError::refused(RefusalReason::InvalidStoragePath));
+    }
+    segment_count = segment_count.saturating_add(1);
+    if segment_count > MAX_STORAGE_SEGMENTS {
+        return Err(DomainError::refused(RefusalReason::InvalidStoragePath));
+    }
+
+    Ok(())
+}
+
 /// A relative storage path made of nonempty non-traversing byte segments.
 ///
 /// The empty path is the storage root and is valid for `sync_dir` only. File
@@ -45,27 +96,20 @@ impl StoragePath {
         if bytes.len() > MAX_STORAGE_PATH_BYTES {
             return Err(DomainError::refused(RefusalReason::InvalidStoragePath));
         }
-        let mut segment_count = 0usize;
-        for segment in bytes.split(|byte| *byte == b'/') {
-            if segment.is_empty()
-                || segment == b"."
-                || segment == b".."
-                || segment.len() > MAX_STORAGE_SEGMENT_BYTES
-                || segment
-                    .iter()
-                    .any(|byte| *byte == b'\\' || *byte == 0 || *byte < 0x20)
-            {
+
+        let flat: Arc<[u8]> = if bytes.len() <= STACK_PARSE_BUF_BYTES {
+            let mut stack_buf = [0u8; STACK_PARSE_BUF_BYTES];
+            let Some(prefix) = stack_buf.get_mut(..bytes.len()) else {
                 return Err(DomainError::refused(RefusalReason::InvalidStoragePath));
-            }
-            segment_count = segment_count.saturating_add(1);
-            if segment_count > MAX_STORAGE_SEGMENTS {
-                return Err(DomainError::refused(RefusalReason::InvalidStoragePath));
-            }
-        }
-        let flat: Arc<[u8]> = bytes
-            .iter()
-            .map(|&byte| if byte == b'/' { 0 } else { byte })
-            .collect();
+            };
+            parse_normalized_into(bytes, prefix)?;
+            Arc::from(&*prefix)
+        } else {
+            let mut heap_buf = vec![0u8; bytes.len()];
+            parse_normalized_into(bytes, &mut heap_buf)?;
+            Arc::from(heap_buf)
+        };
+
         Ok(Self {
             bytes: flat,
             len: bytes.len(),
