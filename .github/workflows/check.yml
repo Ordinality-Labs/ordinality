@@ -1027,7 +1027,7 @@ jobs:
           key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_replay_key.outputs.hash }}
       - name: Prune stale target artifacts
         id: prune_target_cache
-        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-build-{0}-{1}-awslc1-zstd1-strip1-{2}-{3}-{4}-{5}-{6}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.build_archive.outputs.duration_refresh == 'true')) || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-build-{0}-{1}-awslc1-{2}-strip1-{3}-{4}-{5}-{6}-{7}-', runner.os, runner.arch, (steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0'), hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.build_archive.outputs.duration_refresh == 'true')) || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         env:
           EVENT_NAME: ${{ github.event_name }}
           CACHE_MATCHED_KEY: ${{ steps.target_cache.outputs.cache-matched-key }}
@@ -1044,32 +1044,18 @@ jobs:
             if ! python3 - "$marker_path" <<'PY'
           import json, os, sys
           from pathlib import Path
-          marker = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-          build_start = float(marker["build_start"])
-          target = Path("target")
-          profile_dirs = []
-          if target.is_dir():
-              for child in target.iterdir():
-                  if not child.is_dir():
-                      continue
-                  if any((child / sub).is_dir() for sub in ("deps", "build", ".fingerprint")):
-                      profile_dirs.append(child)
-                  else:
-                      for grandchild in child.iterdir():
-                          if grandchild.is_dir() and any((grandchild / sub).is_dir() for sub in ("deps", "build", ".fingerprint")):
-                              profile_dirs.append(grandchild)
-          for profile_dir in profile_dirs:
-              for sub in ("deps", "build", ".fingerprint"):
-                  sub_path = profile_dir / sub
-                  if not sub_path.is_dir():
-                      continue
-                  for root, _, files in os.walk(sub_path):
-                      for fname in files:
-                          try:
-                              if os.stat(os.path.join(root, fname)).st_mtime >= build_start:
-                                  raise SystemExit(0)
-                          except OSError:
-                              continue
+          bs = float(json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["build_start"])
+          subs, t = ("deps", "build", ".fingerprint"), Path("target")
+          pdirs = [d for c in (t.iterdir() if t.is_dir() else ()) if c.is_dir() for d in ([c] if any((c / s).is_dir() for s in subs) else [g for g in c.iterdir() if g.is_dir() and any((g / s).is_dir() for s in subs)])]
+          for pd in pdirs:
+              for s in subs:
+                  sp = pd / s
+                  if sp.is_dir():
+                      for r, _, fs in os.walk(sp):
+                          for f in fs:
+                              try:
+                                  if os.stat(os.path.join(r, f)).st_mtime >= bs: raise SystemExit(0)
+                              except OSError: pass
           raise SystemExit(1)
           PY
             then
@@ -1089,17 +1075,17 @@ jobs:
           path: ~/.cache/aws-lc-prefix
           key: ${{ steps.aws_lc_prefix.outputs.key }}
       - name: Extract Zstd static prefix
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.zstd_prefix.outputs.valid != 'true'
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.zstd_prefix.outputs.cache-hit != 'true'
         run: python3 scripts/zstd-prefix.py extract --prefix ~/.cache/zstd-prefix --target-dir target --os "${{ runner.os }}" --arch "${{ runner.arch }}" --build
       - name: Save Zstd static prefix cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.zstd_prefix.outputs.valid != 'true'
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.zstd_prefix.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
           path: ~/.cache/zstd-prefix
           key: ${{ steps.zstd_prefix.outputs.key }}
       - name: Save target cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-build-{0}-{1}-awslc1-zstd1-strip1-{2}-{3}-{4}-{5}-{6}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.build_archive.outputs.duration_refresh == 'true') && steps.prune_target_cache.outputs.should_save == 'true'
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-build-{0}-{1}-awslc1-{2}-strip1-{3}-{4}-{5}-{6}-{7}-', runner.os, runner.arch, (steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0'), hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.build_archive.outputs.duration_refresh == 'true') && steps.prune_target_cache.outputs.should_save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
@@ -1206,7 +1192,7 @@ jobs:
         if: needs.scope.outputs.linux_rust == 'true' && needs.scope.outputs.doctest == 'true'
         run: scripts/check.sh --ci-doctests
       - name: Prune stale target artifacts
-        if: (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-static-{0}-{1}-awslc1-zstd1-{2}-{3}-{4}-{5}-{6}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.static_checks.outputs.duration_refresh == 'true') && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        if: (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-static-{0}-{1}-awslc1-{2}-{3}-{4}-{5}-{6}-{7}-', runner.os, runner.arch, (steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0'), hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.static_checks.outputs.duration_refresh == 'true') && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
@@ -1216,7 +1202,7 @@ jobs:
           fi
           python3 scripts/prune-target-cache.py "${prune_args[@]}"
       - name: Save target cache
-        if: (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-static-{0}-{1}-awslc1-zstd1-{2}-{3}-{4}-{5}-{6}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.static_checks.outputs.duration_refresh == 'true') && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true'
+        if: (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-static-{0}-{1}-awslc1-{2}-{3}-{4}-{5}-{6}-{7}-', runner.os, runner.arch, (steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0'), hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.static_checks.outputs.duration_refresh == 'true') && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
@@ -4166,7 +4152,7 @@ jobs:
           key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_replay_key.outputs.hash }}
       - name: Prune stale target artifacts
         id: prune_target_cache
-        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-build-{0}-{1}-awslc1-zstd1-strip1-{2}-{3}-{4}-{5}-{6}-{7}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), steps.windows_linker.outputs.rustflags_hash, hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.build_archive.outputs.duration_refresh == 'true')) || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-build-{0}-{1}-awslc1-{2}-strip1-{3}-{4}-{5}-{6}-{7}-{8}-', runner.os, runner.arch, (steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0'), hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), steps.windows_linker.outputs.rustflags_hash, hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.build_archive.outputs.duration_refresh == 'true')) || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         shell: pwsh
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -4236,7 +4222,7 @@ jobs:
           }
           "should_save=$($shouldSave.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
       - name: Save target cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-build-{0}-{1}-awslc1-zstd1-strip1-{2}-{3}-{4}-{5}-{6}-{7}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), steps.windows_linker.outputs.rustflags_hash, hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.build_archive.outputs.duration_refresh == 'true') && steps.prune_target_cache.outputs.should_save == 'true'
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-build-{0}-{1}-awslc1-{2}-strip1-{3}-{4}-{5}-{6}-{7}-{8}-', runner.os, runner.arch, (steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0'), hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), steps.windows_linker.outputs.rustflags_hash, hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.build_archive.outputs.duration_refresh == 'true') && steps.prune_target_cache.outputs.should_save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
@@ -4365,7 +4351,7 @@ jobs:
         shell: pwsh
         run: ./scripts/check.ps1 -CiDoctests -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
       - name: Prune stale target artifacts
-        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-static-{0}-{1}-awslc1-zstd1-{2}-{3}-{4}-{5}-{6}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.static_checks.outputs.duration_refresh == 'true') && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true' && needs.scope.outputs.doctest == 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-static-{0}-{1}-awslc1-{2}-{3}-{4}-{5}-{6}-{7}-', runner.os, runner.arch, (steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0'), hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.static_checks.outputs.duration_refresh == 'true') && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true' && needs.scope.outputs.doctest == 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         shell: pwsh
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -4376,7 +4362,7 @@ jobs:
           }
           python scripts/prune-target-cache.py @pruneArgs
       - name: Save target cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-static-{0}-{1}-awslc1-zstd1-{2}-{3}-{4}-{5}-{6}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.static_checks.outputs.duration_refresh == 'true') && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true' && needs.scope.outputs.doctest == 'true'
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-static-{0}-{1}-awslc1-{2}-{3}-{4}-{5}-{6}-{7}-', runner.os, runner.arch, (steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0'), hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.static_checks.outputs.duration_refresh == 'true') && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true' && needs.scope.outputs.doctest == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
@@ -4412,11 +4398,11 @@ jobs:
           path: ~/.cache/aws-lc-prefix
           key: ${{ steps.aws_lc_prefix.outputs.key }}
       - name: Extract Zstd static prefix
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.zstd_prefix.outputs.valid != 'true'
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.zstd_prefix.outputs.cache-hit != 'true'
         shell: pwsh
         run: python scripts/zstd-prefix.py extract --prefix ~/.cache/zstd-prefix --target-dir target --os "${{ runner.os }}" --arch "${{ runner.arch }}" --build
       - name: Save Zstd static prefix cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.zstd_prefix.outputs.valid != 'true'
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.zstd_prefix.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
@@ -6336,7 +6322,7 @@ jobs:
           key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_replay_key.outputs.hash }}
       - name: Prune stale target artifacts
         id: prune_target_cache
-        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-macosbuild-{0}-{1}-awslc1-zstd1-strip1-{2}-{3}-{4}-{5}-{6}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.build_archive.outputs.duration_refresh == 'true')) || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-macosbuild-{0}-{1}-awslc1-{2}-strip1-{3}-{4}-{5}-{6}-{7}-', runner.os, runner.arch, (steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0'), hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.build_archive.outputs.duration_refresh == 'true')) || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         env:
           EVENT_NAME: ${{ github.event_name }}
           CACHE_MATCHED_KEY: ${{ steps.target_cache.outputs.cache-matched-key }}
@@ -6353,32 +6339,18 @@ jobs:
             if ! python3 - "$marker_path" <<'PY'
           import json, os, sys
           from pathlib import Path
-          marker = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-          build_start = float(marker["build_start"])
-          target = Path("target")
-          profile_dirs = []
-          if target.is_dir():
-              for child in target.iterdir():
-                  if not child.is_dir():
-                      continue
-                  if any((child / sub).is_dir() for sub in ("deps", "build", ".fingerprint")):
-                      profile_dirs.append(child)
-                  else:
-                      for grandchild in child.iterdir():
-                          if grandchild.is_dir() and any((grandchild / sub).is_dir() for sub in ("deps", "build", ".fingerprint")):
-                              profile_dirs.append(grandchild)
-          for profile_dir in profile_dirs:
-              for sub in ("deps", "build", ".fingerprint"):
-                  sub_path = profile_dir / sub
-                  if not sub_path.is_dir():
-                      continue
-                  for root, _, files in os.walk(sub_path):
-                      for fname in files:
-                          try:
-                              if os.stat(os.path.join(root, fname)).st_mtime >= build_start:
-                                  raise SystemExit(0)
-                          except OSError:
-                              continue
+          bs = float(json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["build_start"])
+          subs, t = ("deps", "build", ".fingerprint"), Path("target")
+          pdirs = [d for c in (t.iterdir() if t.is_dir() else ()) if c.is_dir() for d in ([c] if any((c / s).is_dir() for s in subs) else [g for g in c.iterdir() if g.is_dir() and any((g / s).is_dir() for s in subs)])]
+          for pd in pdirs:
+              for s in subs:
+                  sp = pd / s
+                  if sp.is_dir():
+                      for r, _, fs in os.walk(sp):
+                          for f in fs:
+                              try:
+                                  if os.stat(os.path.join(r, f)).st_mtime >= bs: raise SystemExit(0)
+                              except OSError: pass
           raise SystemExit(1)
           PY
             then
@@ -6398,17 +6370,17 @@ jobs:
           path: ~/.cache/aws-lc-prefix
           key: ${{ steps.aws_lc_prefix.outputs.key }}
       - name: Extract Zstd static prefix
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.zstd_prefix.outputs.valid != 'true'
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.zstd_prefix.outputs.cache-hit != 'true'
         run: python3 scripts/zstd-prefix.py extract --prefix ~/.cache/zstd-prefix --target-dir target --os "${{ runner.os }}" --arch "${{ runner.arch }}" --build
       - name: Save Zstd static prefix cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.zstd_prefix.outputs.valid != 'true'
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.zstd_prefix.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
           path: ~/.cache/zstd-prefix
           key: ${{ steps.zstd_prefix.outputs.key }}
       - name: Save target cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-macosbuild-{0}-{1}-awslc1-zstd1-strip1-{2}-{3}-{4}-{5}-{6}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.build_archive.outputs.duration_refresh == 'true') && steps.prune_target_cache.outputs.should_save == 'true'
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-macosbuild-{0}-{1}-awslc1-{2}-strip1-{3}-{4}-{5}-{6}-{7}-', runner.os, runner.arch, (steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0'), hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.build_archive.outputs.duration_refresh == 'true') && steps.prune_target_cache.outputs.should_save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
@@ -6523,7 +6495,7 @@ jobs:
           fi
           python3 scripts/prune-target-cache.py --check-duration --marker "${RUNNER_TEMP:-}/target-cache-marker.json" --min-duration-seconds 60
       - name: Prune stale target artifacts
-        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-macosclippy-{0}-{1}-awslc1-zstd1-{2}-{3}-{4}-{5}-{6}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.static_checks.outputs.duration_refresh == 'true')) || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-macosclippy-{0}-{1}-awslc1-{2}-{3}-{4}-{5}-{6}-{7}-', runner.os, runner.arch, (steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0'), hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.static_checks.outputs.duration_refresh == 'true')) || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
@@ -6533,7 +6505,7 @@ jobs:
           fi
           python3 scripts/prune-target-cache.py "${prune_args[@]}"
       - name: Save target cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-macosclippy-{0}-{1}-awslc1-zstd1-{2}-{3}-{4}-{5}-{6}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.static_checks.outputs.duration_refresh == 'true')
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-macosclippy-{0}-{1}-awslc1-{2}-{3}-{4}-{5}-{6}-{7}-', runner.os, runner.arch, (steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0'), hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true' || steps.static_checks.outputs.duration_refresh == 'true')
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
