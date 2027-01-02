@@ -246,7 +246,7 @@ impl Style {
 
 /// Strips ANSI CSI SGR sequences (`\x1b[...m`), preserving standalone `\x1b`
 /// bytes and all non-escape text.
-pub fn strip_ansi(s: &str) -> String {
+pub(super) fn strip_ansi_impl(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(ch) = chars.next() {
