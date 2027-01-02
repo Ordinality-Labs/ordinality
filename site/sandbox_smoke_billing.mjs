@@ -1,29 +1,23 @@
 import assert from 'node:assert/strict';
 
 export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, pricingHtml, portalHtml, siteJs }) {
+  const flushMicrotasks = () => new Promise(resolve => setImmediate(resolve));
+  const makeWindow = (pathname, { origin = 'https://ordinality.dev', hostname = 'ordinality.dev', search = '', hash = '', replaced, assigned } = {}) => ({
+    getSelection: () => null,
+    location: {
+      origin, hostname, pathname, search, hash, href: `${origin}${pathname}`,
+      assign: url => assigned?.push(url)
+    },
+    history: { replaceState: (_s, _t, url) => replaced?.push(url) }
+  });
+
   // 0. Default preview contact mode must never call billing.ordinality.dev
   if (pricingHtml.includes('data-billing-mode="preview"')) {
     const previewFetches = [];
     const previewPricingReplaced = [];
     const previewDoc = loadPageIntoVm(pricingHtml, siteJs, {
-      window: {
-        getSelection: () => null,
-        location: {
-          origin: 'https://ordinality.dev',
-          hostname: 'ordinality.dev',
-          pathname: '/pricing/',
-          search: '?checkout=cancelled&ref=preview',
-          hash: '#pricing-configurator',
-          assign: () => {}
-        },
-        history: {
-          replaceState: (_state, _title, url) => previewPricingReplaced.push(url)
-        }
-      },
-      fetch: async (url, init) => {
-        previewFetches.push({ url, init });
-        throw new Error('should not fetch in preview mode');
-      }
+      window: makeWindow('/pricing/', { search: '?checkout=cancelled&ref=preview', hash: '#pricing-configurator', replaced: previewPricingReplaced }),
+      fetch: async (url, init) => { previewFetches.push({ url, init }); throw new Error('should not fetch in preview mode'); }
     });
     assert.deepEqual(
       previewPricingReplaced,
@@ -174,26 +168,10 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
     const previewPortalReplaced = [];
     const downloadedBlobs = [];
     const portalPreviewDoc = loadPageIntoVm(portalHtml, siteJs, {
-      window: {
-        getSelection: () => null,
-        location: {
-          origin: 'https://ordinality.dev',
-          hostname: 'ordinality.dev',
-          pathname: '/portal/',
-          search: '?checkout=success&ref=preview',
-          hash: '',
-          href: 'https://ordinality.dev/portal/'
-        },
-        history: {
-          replaceState: (_state, _title, url) => previewPortalReplaced.push(url)
-        }
-      },
+      window: makeWindow('/portal/', { search: '?checkout=success&ref=preview', replaced: previewPortalReplaced }),
       URL: { createObjectURL: blob => { downloadedBlobs.push(blob); return 'blob:preview'; }, revokeObjectURL: () => {} },
       Blob: class { constructor(parts, opts) { this.parts = parts; this.opts = opts; } },
-      fetch: async (url, init) => {
-        previewFetches.push({ url, init });
-        throw new Error('should not fetch in preview mode');
-      }
+      fetch: async (url, init) => { previewFetches.push({ url, init }); throw new Error('should not fetch in preview mode'); }
     });
     assert.deepEqual(
       previewPortalReplaced,
@@ -280,24 +258,8 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
     const replacedUrls = [];
     const fetchCalls = [];
     const doc = loadPageIntoVm(livePricingHtml, siteJs, {
-      window: {
-        getSelection: () => null,
-        location: {
-          origin: 'https://ordinality.dev',
-          hostname: 'ordinality.dev',
-          pathname: '/pricing/',
-          search: '?checkout=cancelled&ref=stripe',
-          hash: '#pricing-configurator',
-          assign: () => {}
-        },
-        history: {
-          replaceState: (_state, _title, url) => replacedUrls.push(url)
-        }
-      },
-      fetch: async (url, init) => {
-        fetchCalls.push({ url, init });
-        throw new Error('network down');
-      }
+      window: makeWindow('/pricing/', { search: '?checkout=cancelled&ref=stripe', hash: '#pricing-configurator', replaced: replacedUrls }),
+      fetch: async (url, init) => { fetchCalls.push({ url, init }); throw new Error('network down'); }
     });
 
     const banner = doc.getElementById('pricing-checkout-banner');
@@ -378,23 +340,8 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
   {
     const replacedUrls = [];
     const doc = loadPageIntoVm(livePortalHtml, siteJs, {
-      window: {
-        getSelection: () => null,
-        location: {
-          origin: 'http://localhost:8787',
-          hostname: 'localhost',
-          pathname: '/portal/',
-          search: '?checkout=success',
-          hash: '',
-          href: 'http://localhost:8787/portal/'
-        },
-        history: {
-          replaceState: (_state, _title, url) => replacedUrls.push(url)
-        }
-      },
-      fetch: async () => {
-        throw new Error('offline');
-      }
+      window: makeWindow('/portal/', { origin: 'http://localhost:8787', hostname: 'localhost', search: '?checkout=success', replaced: replacedUrls }),
+      fetch: async () => { throw new Error('offline'); }
     });
 
     const banner = doc.getElementById('portal-checkout-banner');
@@ -406,24 +353,13 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
     doc.getElementById('portal-email').value = 'ops@company.com';
     doc.getElementById('portal-tenant').value = '00112233445566778899aabbccddeeff';
     doc.getElementById('portal-auth-form').dispatchEvent(new MiniEvent('submit'));
-    await new Promise(resolve => setImmediate(resolve));
+    await flushMicrotasks();
     assert.match(doc.getElementById('portal-auth-status').textContent, /local preview environment/i);
   }
   {
     const requests = [];
     const doc = loadPageIntoVm(livePortalHtml, siteJs, {
-      window: {
-        getSelection: () => null,
-        location: {
-          origin: 'https://ordinality.dev',
-          hostname: 'ordinality.dev',
-          pathname: '/portal/',
-          search: '',
-          hash: '',
-          href: 'https://ordinality.dev/portal/'
-        },
-        history: { replaceState: () => {} }
-      },
+      window: makeWindow('/portal/'),
       fetch: async (url, init = {}) => {
         requests.push({
           url,
@@ -569,7 +505,6 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
   }
 
   // 4. Concurrent async guards, button locking, aria-busy, redirect locks, and logout state restoration
-  const flushMicrotasks = () => new Promise(resolve => setImmediate(resolve));
   const createDeferred = () => {
     let resolve;
     const promise = new Promise(res => { resolve = res; });
@@ -585,19 +520,7 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
     const pendingFetches = [];
     const assignedUrls = [];
     const doc = loadPageIntoVm(html, siteJs, {
-      window: {
-        getSelection: () => null,
-        location: {
-          origin: 'https://ordinality.dev',
-          hostname: 'ordinality.dev',
-          pathname,
-          search: '',
-          hash: '',
-          href: `https://ordinality.dev${pathname}`,
-          assign: url => assignedUrls.push(url)
-        },
-        history: { replaceState: () => {} }
-      },
+      window: makeWindow(pathname, { assigned: assignedUrls }),
       fetch: (url, init = {}) => {
         const deferred = createDeferred();
         pendingFetches.push({ url, init, deferred });
