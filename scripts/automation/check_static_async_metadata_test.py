@@ -482,3 +482,126 @@ class CheckShCiStaticAsyncMetadataMixin:
             f"Worker B should run uncapped when --scope-linux-rust false: {no_rust_records}",
         )
         self.assertEqual(list(runner_tmp.glob("ord-ci-static-*")), [], "temp static_tmp dir leaked after exit")
+
+    @unittest.skipIf(os.name == "nt", "scripts/check.sh requires POSIX bash")
+    def test_ci_static_worker_a_runs_fmt_and_deny_concurrently_with_deterministic_flush(self) -> None:
+        repo = self._init_check_sh_repo("worker-a-parallel", with_aux_scripts=True)
+        bin_dir = self.tmp_root / "worker-a-parallel-bin"
+        bin_dir.mkdir()
+        target_dir = self.tmp_root / "worker-a-parallel-target"
+        fmt_started = self.tmp_root / "worker-a-fmt.started"
+        deny_started = self.tmp_root / "worker-a-deny.started"
+        events_log = self.tmp_root / "worker-a-events.jsonl"
+
+        cargo_stub = textwrap.dedent(
+            """\
+            import json
+            import os
+            import sys
+            import time
+            from pathlib import Path
+
+            args = sys.argv[1:]
+            cmd = args[0] if args else ""
+            debug_dir = Path(os.environ["CARGO_TARGET_DIR"]) / "debug"
+            debug_dir.mkdir(parents=True, exist_ok=True)
+            events = Path(os.environ["STUB_EVENTS_LOG"])
+
+            if cmd == "metadata":
+                print(json.dumps({"packages": [{"name": "pqvcs-kernel", "targets": []}]}))
+                raise SystemExit(0)
+
+            if cmd == "build":
+                for name in ("pqvcs-build-firewall", "pqvcs-sign"):
+                    if name in args:
+                        stub = debug_dir / name
+                        stub.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+                        stub.chmod(0o755)
+                raise SystemExit(0)
+
+            if cmd == "deny":
+                fmt_started = Path(os.environ["STUB_FMT_STARTED"])
+                deny_started = Path(os.environ["STUB_DENY_STARTED"])
+                deny_started.write_text("1\\n", encoding="utf-8")
+                deadline = time.monotonic() + 5.0
+                while not fmt_started.exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                saw_fmt = fmt_started.exists()
+                with events.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps({"event": "deny_done", "saw_fmt_concurrent": saw_fmt}) + "\\n")
+                print("stub cargo deny ok")
+                raise SystemExit(0 if saw_fmt else 51)
+
+            if cmd == "test":
+                print("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out")
+                raise SystemExit(0)
+
+            raise SystemExit(0)
+            """
+        )
+
+        python_stub = textwrap.dedent(
+            """\
+            import json
+            import os
+            import sys
+            import time
+            from pathlib import Path
+
+            args = sys.argv[1:]
+            if args[:1] == ["scripts/check_fmt.py"]:
+                fmt_started = Path(os.environ["STUB_FMT_STARTED"])
+                deny_started = Path(os.environ["STUB_DENY_STARTED"])
+                events = Path(os.environ["STUB_EVENTS_LOG"])
+                fmt_started.write_text("1\\n", encoding="utf-8")
+                deadline = time.monotonic() + 5.0
+                while not deny_started.exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                saw_deny = deny_started.exists()
+                # Let cargo deny finish first to verify flush order stays deterministic.
+                time.sleep(0.05)
+                with events.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps({"event": "fmt_done", "saw_deny_concurrent": saw_deny}) + "\\n")
+                print("stub check_fmt ok")
+                raise SystemExit(0 if saw_deny else 52)
+            raise SystemExit(0)
+            """
+        )
+
+        _write_python_stub_binary(bin_dir, "cargo", cargo_stub)
+        _write_python_stub_binary(bin_dir, "python3", python_stub)
+
+        env = os.environ.copy()
+        env.update(
+            {
+                "PATH": f"{bin_dir}{os.pathsep}{env.get('PATH', '')}",
+                "CARGO_TARGET_DIR": str(target_dir),
+                "STUB_FMT_STARTED": str(fmt_started),
+                "STUB_DENY_STARTED": str(deny_started),
+                "STUB_EVENTS_LOG": str(events_log),
+            }
+        )
+        env.pop("CI", None)
+
+        proc = subprocess.run(
+            ["bash", str(repo / "scripts" / "check.sh"), "--ci-static"],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        events = [json.loads(line) for line in events_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        deny_event = next(e for e in events if e.get("event") == "deny_done")
+        fmt_event = next(e for e in events if e.get("event") == "fmt_done")
+        self.assertTrue(deny_event["saw_fmt_concurrent"], events)
+        self.assertTrue(fmt_event["saw_deny_concurrent"], events)
+
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", proc.stdout)
+        self.assertLess(
+            plain.index("==> cargo fmt --check"),
+            plain.index("==> cargo deny check"),
+            plain,
+        )
+        self.assertIn("stub check_fmt ok", plain)
+        self.assertIn("stub cargo deny ok", plain)

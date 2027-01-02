@@ -115,10 +115,7 @@ if ($Worker) {
 
     if ($workerRunFirewall) {
         $workerMetadataPath = Join-Path $staticTmpDir "cargo-metadata.json"
-        $workerMetadataPrefix = Join-Path $staticTmpDir "metadata"
-        $workerMetadataBg = Start-StaticCargoMetadataBg $workerWorkspaceRoot $workerMetadataPrefix $workerMetadataPath $cargoWrapperArgs
-        $workerMetadataPool = $workerMetadataBg.Pool
-        $workerMetadataHandles = $workerMetadataBg.Handles
+        Step "cargo metadata (shared static graph)" { Invoke-StaticCargoMetadata $workerMetadataPath }
 
         if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
             $activeUnitsParent = Split-Path -Parent $ActiveUnitsFile
@@ -160,10 +157,6 @@ if ($Worker) {
             $workerFirewallExeName = if ($IsLinux -or $IsMacOS) { "pqvcs-build-firewall" } else { "pqvcs-build-firewall.exe" }
             $workerFirewallExe = Join-Path (Join-Path $workerTargetDir "debug") $workerFirewallExeName
         }
-
-        Complete-StaticCargoMetadataBg $workerMetadataPrefix $workerMetadataPool $workerMetadataHandles
-        $workerMetadataHandles = $null
-        $workerMetadataPool = $null
     } else {
         Write-Host "==> locked dependency qualification and build firewall (skipped; no dependency or manifest changes)" -ForegroundColor Cyan
     }
@@ -369,26 +362,18 @@ $hasLocalPreClippyBgSteps = $runFormat -or $runLegacyNames -or $runNoPathAttrs -
 $localWorkspaceRoot = (Get-Location).Path
 $localPreClippyOrderedSteps = [System.Collections.Generic.List[object]]::new()
 $localStaticMetadataPath = $null; $localStaticFmtReceiptPath = $null; $localStaticWildcardReceiptPath = $null; $localStaticPythonImportsReceiptPath = $null
-$localMetadataOverlapped = $false
 if ($hasLocalPreClippyBgSteps) {
     $localPreClippyTmpBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
     $localPreClippyTmpDir = Join-Path $localPreClippyTmpBase ("ord-local-preclippy-{0}" -f [Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Force -Path $localPreClippyTmpDir | Out-Null
     if ($needsLocalSharedMetadata) {
         $localStaticMetadataPath = Join-Path $localPreClippyTmpDir "cargo-metadata.json"
+        Step "cargo metadata (shared static graph)" { Invoke-StaticCargoMetadata $localStaticMetadataPath }
     }
 }
 
 $firewallExe = $null
 if ($runBuildFirewall) {
-    $localMetadataPrefix = $null
-    if ($needsLocalSharedMetadata -and $localStaticMetadataPath) {
-        $localMetadataPrefix = Join-Path $localPreClippyTmpDir "metadata"
-        $localMetadataBg = Start-StaticCargoMetadataBg $localWorkspaceRoot $localMetadataPrefix $localStaticMetadataPath $cargoWrapperArgs
-        $localMetadataPool = $localMetadataBg.Pool
-        $localMetadataHandles = $localMetadataBg.Handles
-        $localMetadataOverlapped = $true
-    }
     if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
         $activeUnitsParent = Split-Path -Parent $ActiveUnitsFile
         if ($activeUnitsParent -and -not (Test-Path -LiteralPath $activeUnitsParent)) {
@@ -429,20 +414,11 @@ if ($runBuildFirewall) {
         $firewallExeName = if ($IsLinux -or $IsMacOS) { "pqvcs-build-firewall" } else { "pqvcs-build-firewall.exe" }
         $firewallExe = Join-Path (Join-Path $localTargetDir "debug") $firewallExeName
     }
-    if ($localMetadataOverlapped) {
-        Complete-StaticCargoMetadataBg $localMetadataPrefix $localMetadataPool $localMetadataHandles
-        $localMetadataHandles = $null
-        $localMetadataPool = $null
-    }
 } elseif ($CiShard -ne 0 -and $CiLane -eq "" -and -not $CiPrCore -and -not $isDeferred8WayArchiveShard -and -not $hasPrecomputedFirewallGraph) {
     Ensure-OfflineCargoMetadata
 }
 
 if ($hasLocalPreClippyBgSteps) {
-    if ($needsLocalSharedMetadata -and -not $localMetadataOverlapped) {
-        Step "cargo metadata (shared static graph)" { Invoke-StaticCargoMetadata $localStaticMetadataPath }
-    }
-
     $localPreClippyPython = $null
     if ($runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runTestTargetHygiene -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runFeatureParity -or $runThirdPartyNotice) {
         $localPreClippyPython = Resolve-PythonCommand "the static Python guard and formatting checks"

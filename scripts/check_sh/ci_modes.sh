@@ -103,8 +103,16 @@ if [[ -n "$ci_static" ]]; then
         # Worker A: unified formatting + 1-to-1 discovery parity and cargo-deny policy checks
         # (do not lock target/ or package cache).
         (
-            run_bg_step "$static_tmp/fmt" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$python" scripts/check_fmt.py --metadata-path "$static_metadata_json" --verify-parity --parity-receipt "$static_fmt_receipt"
-            run_bg_step "$static_tmp/deny" run_after_bg_step "$static_tmp/metadata.rc" "$$" run_cargo_deny "$static_metadata_json"
+            pid_fmt=""; pid_deny=""
+            trap '[[ -n "$pid_fmt" ]] && kill_pid_tree "$pid_fmt"; [[ -n "$pid_deny" ]] && kill_pid_tree "$pid_deny"' EXIT INT TERM
+            run_bg_step "$static_tmp/fmt" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$python" scripts/check_fmt.py --metadata-path "$static_metadata_json" --verify-parity --parity-receipt "$static_fmt_receipt" &
+            pid_fmt=$!
+            run_bg_step "$static_tmp/deny" run_after_bg_step "$static_tmp/metadata.rc" "$$" run_cargo_deny "$static_metadata_json" &
+            pid_deny=$!
+            wait "$pid_fmt" || true
+            wait "$pid_deny" || true
+            pid_fmt=""; pid_deny=""
+            trap - EXIT INT TERM
         ) &
         pid_a=$!
 
