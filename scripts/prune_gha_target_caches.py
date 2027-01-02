@@ -9,7 +9,7 @@ the target git ref (default: `refs/heads/main`) across managed cache families
 `ord-tui-target-*`, `ord-mcp-target-*`, `aws-lc-prefix-*`,
 `aws-lc-primitive-boundary-*`, `appliance-builder-base-*`, `node-cache-*`,
 `rust-toolchain-*`, `playwright-chromium-*`, `playwright-venv-*`, `ci-tools-*`,
-`homebrew-bash-*`, `sccache-gha-*`, `buildkit-index`, `buildkit-gha`
+`homebrew-bash-*`, `neovim-*`, `sccache-gha-*`, `buildkit-index`, `buildkit-gha`
 [purged by default when `--buildkit-max-mib 0`]), keeps `--keep` newest per
 group, expires aged entries (skipping `--main-max-age-days` for superseded-only
 pinned tool/runtime families), and prunes closed/stale PR caches.
@@ -69,8 +69,8 @@ ORD_MCP_TARGET_KEY_RE = re.compile(r"^(ord-mcp-target-(?:Linux|Windows|macOS)-[^
 ORD_REPLAY_KEY_RE = re.compile(r"^(ord-replay-(?:Linux|Windows|macOS)-[^-]+)-", re.IGNORECASE)
 AWS_LC_PREFIX_KEY_RE = re.compile(r"^(aws-lc-prefix|zstd-prefix)-(?:v\d+-)?((?:Linux|Windows|macOS)-[^-]+)-([^-]+)-.+$", re.IGNORECASE)
 AWS_LC_PRIMITIVE_BOUNDARY_KEY_RE = re.compile(r"^(aws-lc-primitive-boundary-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
-SIMPLE_OS_ARCH_FAMILIES = ("appliance-builder-base", "playwright-chromium", "playwright-venv", "ci-tools", "homebrew-bash")
-SIMPLE_OS_ARCH_KEY_RE = re.compile(r"^((?:appliance-builder-base|playwright-chromium|playwright-venv|ci-tools|homebrew-bash)-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
+SIMPLE_OS_ARCH_FAMILIES = ("appliance-builder-base", "playwright-chromium", "playwright-venv", "ci-tools", "homebrew-bash", "neovim")
+SIMPLE_OS_ARCH_KEY_RE = re.compile(r"^((?:appliance-builder-base|playwright-chromium|playwright-venv|ci-tools|homebrew-bash|neovim)-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
 NODE_CACHE_KEY_RE = re.compile(r"^(node-cache-(?:Linux|Windows|macOS)-[^-]+-[^-]+(?:-[^-]+)*)-[^-]+$", re.IGNORECASE)
 RUST_TOOLCHAIN_KEY_RE = re.compile(r"^rust-toolchain-((?:Linux|Windows|macOS)-[^-]+)-[^-]+(?:-([^-]+(?:-[^-]+)*))?$", re.IGNORECASE)
 SCCACHE_GHA_KEY_RE = re.compile(r"^(sccache-gha-[^-]+-[^-]+)-")
@@ -87,7 +87,7 @@ AGE_ONLY_FAMILIES = frozenset({"sccache-gha", "buildkit-gha"})
 
 # Pinned tool/runtime cache families that retain `--keep` newest entries per
 # group indefinitely (deleting only superseded entries, skipping `--main-max-age-days`).
-SUPERSEDED_ONLY_FAMILIES = frozenset({"rust-toolchain", "playwright-chromium", "playwright-venv", "ci-tools", "homebrew-bash"})
+SUPERSEDED_ONLY_FAMILIES = frozenset({"rust-toolchain", "playwright-chromium", "playwright-venv", "ci-tools", "homebrew-bash", "neovim"})
 
 # PR cache key prefixes that are always purged on `refs/pull/*/merge` regardless
 # of whether the pull request is open or closed.
@@ -108,7 +108,7 @@ FAMILY_ORDER = (
     "sentry-sidecar", "ord-tui-target", "ord-mcp-target", "ord-replay",
     "aws-lc-prefix", "zstd-prefix", "aws-lc-primitive-boundary", "appliance-builder-base",
     "node-cache", "rust-toolchain", "playwright-chromium", "playwright-venv",
-    "ci-tools", "homebrew-bash", "sccache-gha", "buildkit-index", "buildkit-gha",
+    "ci-tools", "homebrew-bash", "neovim", "sccache-gha", "buildkit-index", "buildkit-gha",
     "stale-pr",
 )
 
@@ -606,7 +606,7 @@ def main(argv: list[str]) -> int:
             "ord-verify-provenance-build-*, pqvcs-sign-build-*, pqvcs-build-firewall-*, cargo-deny-advisory-db-*, "
             "sentry-sidecar-target-*, sentry-sidecar-cargo-registry-*, ord-tui-target-*, aws-lc-prefix-*, "
             "aws-lc-primitive-boundary-*, appliance-builder-base-*, node-cache-*, rust-toolchain-*, "
-            "playwright-chromium-*, playwright-venv-*, ci-tools-*, homebrew-bash-*, "
+            "playwright-chromium-*, playwright-venv-*, ci-tools-*, homebrew-bash-*, neovim-*, "
             "sccache-gha-*, index-<scope>-*, and buildkit-* "
             "GitHub Actions caches on main, plus all caches on stale PR refs."
         )
