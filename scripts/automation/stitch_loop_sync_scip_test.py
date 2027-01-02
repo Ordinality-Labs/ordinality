@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -375,7 +377,7 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             "scip-artifact-js-repo-${{ runner.os }}-${{ runner.arch }}-${{ steps.scip_input_hash.outputs.hash }}",
             "scip-ts-node-modules-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles(matrix.lockfile) }}",
             "bypass_scip_cache:",
-            "!(github.event_name == 'workflow_dispatch' && inputs.bypass_scip_cache)",
+            "if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.bypass_scip_cache) }}",
             "steps.scip_artifact_cache.outputs.cache-hit != 'true'",
             "steps.scip_artifact_cache.outputs.cache-hit != 'true' && steps.ts_node_modules_cache.outputs.cache-hit != 'true'",
             "scip_index_helper.py compute-input-hash",
@@ -403,6 +405,63 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             publish_section.index('"$spannercg_bin" "$subcommand"'),
         )
         self.assertEqual(wf_text.count("id-token: write"), 1)
+        self.assertEqual(
+            wf_text.count("if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.bypass_scip_cache) }}"),
+            4,
+        )
+
+    def test_scip_index_workflow_is_valid_yaml_without_unquoted_bang_expressions(self) -> None:
+        wf_path = ROOT / ".github" / "workflows" / "spannercg-scip-index.yml"
+        wf_text = wf_path.read_text(encoding="utf-8")
+        bad_if_lines = [
+            f"line {lineno}: {line.strip()}"
+            for lineno, line in enumerate(wf_text.splitlines(), start=1)
+            if re.match(r"^\s*if:\s*!", line)
+        ]
+        self.assertEqual(
+            bad_if_lines,
+            [],
+            f"unquoted leading '!' in if: is parsed as a YAML tag by GitHub Actions: {bad_if_lines}",
+        )
+
+        expected_jobs = {
+            "gate",
+            "index_rust",
+            "index_python",
+            "index_typescript",
+            "index_javascript",
+            "publish",
+            "prune_caches",
+        }
+        try:
+            import yaml  # type: ignore[import-not-found]
+        except ModuleNotFoundError:
+            yaml = None
+
+        if yaml is not None:
+            parsed = yaml.safe_load(wf_text)
+            self.assertIsInstance(parsed, dict)
+            self.assertTrue(expected_jobs.issubset(set((parsed.get("jobs") or {}).keys())))
+        elif shutil.which("ruby") is not None:
+            ruby_check = (
+                "require 'psych'; require 'json'; "
+                "ast = Psych.parse_file(ARGV[0]); "
+                "tags = ast.grep(Psych::Nodes::Node)"
+                ".select { |n| n.respond_to?(:tag) && n.tag&.start_with?('!') }"
+                ".map { |n| [n.start_line + 1, n.tag] }; "
+                "doc = ast.to_ruby; "
+                "puts JSON.generate({tags: tags, jobs: (doc['jobs'] || {}).keys})"
+            )
+            proc = subprocess.run(
+                ["ruby", "-e", ruby_check, str(wf_path)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"YAML parse failed: {proc.stderr}")
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["tags"], [], f"unexpected YAML local tags: {payload['tags']}")
+            self.assertTrue(expected_jobs.issubset(set(payload["jobs"])))
 
     def test_scip_index_workflow_cancels_push_indexing_and_protects_publish(self) -> None:
         try:
