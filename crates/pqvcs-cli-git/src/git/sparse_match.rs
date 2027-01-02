@@ -1,8 +1,8 @@
 //! Target-tree sparse-checkout rule matcher evaluating
 //! `<git_dir>/info/sparse-checkout` in both cone and non-cone modes.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
-use std::ffi::OsStr;
 use std::io::ErrorKind;
 
 use pqvcs_cli_core::wc::ignore::IgnoreRules;
@@ -32,6 +32,9 @@ enum MatchMode {
         parent_dirs: HashSet<Vec<u8>>,
         /// Directories whose entire subtrees are included recursively.
         recursive_dirs: HashSet<Vec<u8>>,
+        /// Strict non-empty ancestor directories of all `parent_dirs` and
+        /// `recursive_dirs`, precomputed for `O(path depth)` pruning.
+        ancestor_dirs: HashSet<Vec<u8>>,
         ignore_case: bool,
     },
     /// Git non-cone (gitignore-style) sparse checkout.
@@ -54,7 +57,7 @@ impl SparseCheckoutMatcher {
                 mode: MatchMode::MatchAll,
             });
         };
-        let cone_mode = read_sparse_checkout_cone_opt(git).unwrap_or(false);
+        let cone_mode = cfg.sparse_checkout_cone.unwrap_or(false);
         Ok(Self::from_bytes(&bytes, cone_mode, cfg.ignorecase))
     }
 
@@ -62,7 +65,7 @@ impl SparseCheckoutMatcher {
     /// activate for `paths` (normalizing `\` separators to `/` and respecting
     /// `core.sparseCheckoutCone` and `cfg.ignorecase`).
     pub fn project_set(
-        git: &Git,
+        _git: &Git,
         cfg: &GitConfig,
         no_cone: bool,
         paths: &[String],
@@ -70,7 +73,7 @@ impl SparseCheckoutMatcher {
         let cone_mode = if no_cone {
             false
         } else {
-            read_sparse_checkout_cone_opt(git).unwrap_or(true)
+            cfg.sparse_checkout_cone.unwrap_or(true)
         };
         Ok(Self::from_set_paths(paths, cone_mode, cfg.ignorecase))
     }
@@ -80,7 +83,7 @@ impl SparseCheckoutMatcher {
     /// existing `<git_dir>/info/sparse-checkout` rules.
     pub fn project_add(git: &Git, cfg: &GitConfig, paths: &[String]) -> Result<Self, CliError> {
         let existing = read_sparse_checkout_file(git)?;
-        let cone_mode = read_sparse_checkout_cone_opt(git).unwrap_or(true);
+        let cone_mode = cfg.sparse_checkout_cone.unwrap_or(true);
         Ok(Self::from_add_paths(
             existing.as_deref(),
             paths,
@@ -99,11 +102,7 @@ impl SparseCheckoutMatcher {
                 };
             }
             return Self {
-                mode: MatchMode::Cone {
-                    parent_dirs: cone.parent_dirs,
-                    recursive_dirs: cone.recursive_dirs,
-                    ignore_case,
-                },
+                mode: cone.into_match_mode(ignore_case),
             };
         }
         Self::from_non_cone_lines(None, paths, ignore_case)
@@ -130,11 +129,7 @@ impl SparseCheckoutMatcher {
                     };
                 }
                 return Self {
-                    mode: MatchMode::Cone {
-                        parent_dirs: cone.parent_dirs,
-                        recursive_dirs: cone.recursive_dirs,
-                        ignore_case,
-                    },
+                    mode: cone.into_match_mode(ignore_case),
                 };
             }
         }
@@ -165,11 +160,7 @@ impl SparseCheckoutMatcher {
     pub fn from_bytes(bytes: &[u8], cone_mode: bool, ignore_case: bool) -> Self {
         if cone_mode && let Some(cone) = parse_cone_patterns(bytes, ignore_case) {
             return Self {
-                mode: MatchMode::Cone {
-                    parent_dirs: cone.parent_dirs,
-                    recursive_dirs: cone.recursive_dirs,
-                    ignore_case,
-                },
+                mode: cone.into_match_mode(ignore_case),
             };
         }
         let mut rules = IgnoreRules::with_ignore_case(ignore_case);
@@ -191,6 +182,7 @@ impl SparseCheckoutMatcher {
             MatchMode::Cone {
                 parent_dirs,
                 recursive_dirs,
+                ancestor_dirs: _,
                 ignore_case,
             } => matches_cone(path, parent_dirs, recursive_dirs, *ignore_case),
             MatchMode::NonCone { rules } => matches_non_cone(path, rules),
@@ -215,8 +207,15 @@ impl SparseCheckoutMatcher {
             MatchMode::Cone {
                 parent_dirs,
                 recursive_dirs,
+                ancestor_dirs,
                 ignore_case,
-            } => may_match_cone_dir(dir, parent_dirs, recursive_dirs, *ignore_case),
+            } => may_match_cone_dir(
+                dir,
+                parent_dirs,
+                recursive_dirs,
+                ancestor_dirs,
+                *ignore_case,
+            ),
         }
     }
 }
@@ -237,21 +236,6 @@ fn read_sparse_checkout_file(git: &Git) -> Result<Option<Vec<u8>>, CliError> {
     }
 }
 
-fn read_sparse_checkout_cone_opt(git: &Git) -> Option<bool> {
-    match git.run(
-        &[
-            OsStr::new("config"),
-            OsStr::new("--bool"),
-            OsStr::new("--get"),
-            OsStr::new("core.sparseCheckoutCone"),
-        ],
-        b"",
-    ) {
-        Ok(out) => Some(out.trim_ascii().eq_ignore_ascii_case(b"true")),
-        Err(_) => None,
-    }
-}
-
 fn has_active_rule_line(bytes: &[u8]) -> bool {
     bytes.split(|&b| b == b'\n').any(|raw| {
         let line = raw.strip_suffix(b"\r").unwrap_or(raw);
@@ -259,32 +243,31 @@ fn has_active_rule_line(bytes: &[u8]) -> bool {
     })
 }
 
-fn is_dir_ancestor(ancestor: &[u8], descendant: &[u8]) -> bool {
-    if ancestor.is_empty() {
-        return true;
-    }
-    descendant.starts_with(ancestor) && descendant.get(ancestor.len()) == Some(&b'/')
-}
-
 fn may_match_cone_dir(
     dir: &[u8],
     parent_dirs: &HashSet<Vec<u8>>,
     recursive_dirs: &HashSet<Vec<u8>>,
+    ancestor_dirs: &HashSet<Vec<u8>>,
     ignore_case: bool,
 ) -> bool {
     let folded = fold_dir(dir, ignore_case);
-    if parent_dirs.contains(&folded) || recursive_dirs.contains(&folded) {
-        return true;
-    }
-    if recursive_dirs
-        .iter()
-        .any(|rec| is_dir_ancestor(rec, &folded) || is_dir_ancestor(&folded, rec))
+    let bytes = folded.as_ref();
+    if parent_dirs.contains(bytes)
+        || recursive_dirs.contains(bytes)
+        || ancestor_dirs.contains(bytes)
     {
         return true;
     }
-    parent_dirs
-        .iter()
-        .any(|parent| is_dir_ancestor(&folded, parent))
+    for (idx, &byte) in bytes.iter().enumerate() {
+        if byte == b'/'
+            && let Some(prefix) = bytes.get(..idx)
+            && !prefix.is_empty()
+            && recursive_dirs.contains(prefix)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Inserts normalized cone directory `paths` into `cone`, adding strict
@@ -307,7 +290,7 @@ fn insert_cone_paths(cone: &mut ConePatterns, paths: &[String], ignore_case: boo
                 prefix.push(b'/');
             }
             prefix.extend_from_slice(seg.as_bytes());
-            let key = fold_dir(&prefix, ignore_case);
+            let key = fold_dir(&prefix, ignore_case).into_owned();
             if idx.saturating_add(1) == segments.len() {
                 cone.recursive_dirs.insert(key);
             } else {
@@ -318,11 +301,11 @@ fn insert_cone_paths(cone: &mut ConePatterns, paths: &[String], ignore_case: boo
     false
 }
 
-fn fold_dir(dir: &[u8], ignore_case: bool) -> Vec<u8> {
-    if ignore_case {
-        dir.iter().map(u8::to_ascii_lowercase).collect()
+fn fold_dir(dir: &[u8], ignore_case: bool) -> Cow<'_, [u8]> {
+    if ignore_case && dir.iter().any(u8::is_ascii_uppercase) {
+        Cow::Owned(dir.iter().map(u8::to_ascii_lowercase).collect())
     } else {
-        dir.to_vec()
+        Cow::Borrowed(dir)
     }
 }
 
@@ -332,23 +315,25 @@ fn matches_cone(
     recursive_dirs: &HashSet<Vec<u8>>,
     ignore_case: bool,
 ) -> bool {
+    let folded = fold_dir(path, ignore_case);
+    let bytes = folded.as_ref();
     // Check every ancestor directory prefix against `recursive_dirs`.
-    for (idx, &byte) in path.iter().enumerate() {
+    for (idx, &byte) in bytes.iter().enumerate() {
         if byte == b'/'
-            && let Some(prefix) = path.get(..idx)
+            && let Some(prefix) = bytes.get(..idx)
             && !prefix.is_empty()
-            && recursive_dirs.contains(&fold_dir(prefix, ignore_case))
+            && recursive_dirs.contains(prefix)
         {
             return true;
         }
     }
     // Check the immediate parent directory against `parent_dirs` (empty slice
     // represents root files).
-    let immediate_parent = match path.iter().rposition(|&b| b == b'/') {
-        Some(idx) => path.get(..idx).unwrap_or_default(),
+    let immediate_parent = match bytes.iter().rposition(|&b| b == b'/') {
+        Some(idx) => bytes.get(..idx).unwrap_or_default(),
         None => b"",
     };
-    parent_dirs.contains(&fold_dir(immediate_parent, ignore_case))
+    parent_dirs.contains(immediate_parent)
 }
 
 fn matches_non_cone(path: &[u8], rules: &IgnoreRules) -> bool {
@@ -379,6 +364,26 @@ impl ConePatterns {
         Self {
             parent_dirs,
             recursive_dirs: HashSet::new(),
+        }
+    }
+
+    fn into_match_mode(self, ignore_case: bool) -> MatchMode {
+        let mut ancestor_dirs = HashSet::new();
+        for dir in self.parent_dirs.iter().chain(self.recursive_dirs.iter()) {
+            for (idx, &byte) in dir.iter().enumerate() {
+                if byte == b'/'
+                    && let Some(prefix) = dir.get(..idx)
+                    && !prefix.is_empty()
+                {
+                    ancestor_dirs.insert(prefix.to_vec());
+                }
+            }
+        }
+        MatchMode::Cone {
+            parent_dirs: self.parent_dirs,
+            recursive_dirs: self.recursive_dirs,
+            ancestor_dirs,
+            ignore_case,
         }
     }
 }
@@ -413,7 +418,7 @@ fn parse_cone_patterns(bytes: &[u8], ignore_case: bool) -> Option<ConePatterns> 
                 return None;
             }
             let unescaped = unescape_cone_dir(dir)?;
-            let key = fold_dir(&unescaped, ignore_case);
+            let key = fold_dir(&unescaped, ignore_case).into_owned();
             recursive_dirs.remove(&key);
             parent_dirs.insert(key);
             continue;
@@ -424,7 +429,7 @@ fn parse_cone_patterns(bytes: &[u8], ignore_case: bool) -> Option<ConePatterns> 
                 return None;
             }
             let unescaped = unescape_cone_dir(dir)?;
-            let key = fold_dir(&unescaped, ignore_case);
+            let key = fold_dir(&unescaped, ignore_case).into_owned();
             if !parent_dirs.contains(&key) {
                 recursive_dirs.insert(key);
             }
