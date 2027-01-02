@@ -5,6 +5,7 @@ mod app_code_nav;
 pub mod app_commands;
 mod app_conflicts;
 mod app_diff;
+mod app_evolog_preview;
 mod app_hunks;
 mod app_lifecycle;
 mod app_lifecycle_worker;
@@ -35,6 +36,8 @@ pub mod config;
 pub mod custom_commands;
 #[cfg(test)]
 mod diff_drilldown_tests;
+#[cfg(test)]
+mod evolog_preview_tests;
 pub mod graph;
 #[cfg(test)]
 mod graph_tests;
@@ -72,6 +75,7 @@ mod ui_detail_lines;
 mod ui_diff;
 mod ui_diff_cells;
 mod ui_diff_split;
+mod ui_evolog_preview;
 mod ui_log;
 #[cfg(test)]
 mod ui_log_tests;

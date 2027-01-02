@@ -281,6 +281,7 @@ impl App {
                     self.schedule_blame_debounce(path);
                 }
             }
+            Tab::Evolog => self.sync_evolog_preview_after_filter(),
             Tab::Conflicts => {
                 self.conflict_hunk_selected = 0;
                 self.conflict_scroll = 0;
@@ -333,6 +334,7 @@ impl App {
             (Tab::Log, PaneFocus::Right) => Some(&mut self.log_scroll),
             (Tab::Diff, PaneFocus::Right) => Some(&mut self.diff_scroll),
             (Tab::Blame, PaneFocus::Right) => Some(&mut self.blame_scroll),
+            (Tab::Evolog, PaneFocus::Right) => Some(&mut self.evolog_scroll),
             (Tab::Conflicts, PaneFocus::Right) => Some(&mut self.conflict_scroll),
             (Tab::Agents, PaneFocus::Right) => Some(&mut self.agent_scroll),
             (Tab::ProofAndWaves, PaneFocus::Left) => Some(&mut self.proof_scroll),
@@ -386,6 +388,7 @@ impl App {
             },
             (Tab::Diff, _) => self.diff_rendered_line_count(),
             (Tab::Blame, _) => self.blame.lines.len().max(1),
+            (Tab::Evolog, _) => self.evolog_right_pane_rendered_line_count(),
             (Tab::Conflicts, _) => self.conflict_rendered_line_count(),
             (Tab::Agents, _) => match &self.agent_detail {
                 Some(detail) => 8 + detail.changes.len().max(1),
@@ -479,7 +482,6 @@ impl App {
                 }
                 None => 1,
             },
-            _ => 0,
         }
     }
 
@@ -574,7 +576,15 @@ impl App {
                     }
                 }
             }
-            Tab::Evolog => self.evolog_selected = next,
+            Tab::Evolog => {
+                if next != self.evolog_selected {
+                    self.evolog_selected = next;
+                    self.evolog_scroll = 0;
+                    self.evolog_hscroll = 0;
+                    self.clear_cached_pane_scroll_bounds();
+                    self.schedule_evolog_preview_debounce();
+                }
+            }
             Tab::Conflicts => {
                 if next != self.conflict_selected {
                     self.conflict_selected = next;

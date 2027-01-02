@@ -56,6 +56,7 @@ impl App {
                 self.latest_tab_req[Tab::Blame.index()] = Some(id);
             }
             Tab::Evolog => {
+                self.invalidate_evolog_preview();
                 let id = self.dispatch(RequestKind::Evolog {
                     target: self.evolog_target.clone(),
                 });
@@ -138,6 +139,7 @@ impl App {
         self.evolog_target = target.to_owned();
         self.tab_states[Tab::Evolog.index()] = TabLoadState::Loading;
         self.loaded_tabs[Tab::Evolog.index()] = true;
+        self.invalidate_evolog_preview();
         let id = self.dispatch(RequestKind::Evolog {
             target: target.to_owned(),
         });
@@ -325,6 +327,9 @@ impl App {
                 if self.latest_status_preview_req == Some(id) {
                     self.latest_status_preview_req = None;
                 }
+                if self.latest_evolog_preview_req == Some(id) {
+                    self.latest_evolog_preview_req = None;
+                }
                 if self.latest_modal_read_req == Some(id) {
                     self.latest_modal_read_req = None;
                 }
@@ -450,9 +455,20 @@ impl App {
                         self.evolog_target = target;
                         self.evolog = data;
                         self.evolog_selected = 0;
+                        self.clamp_selection(Tab::Evolog);
+                        self.invalidate_evolog_preview();
+                        self.schedule_evolog_preview_debounce();
+                        self.refresh_pane_search_on_content_change(Tab::Evolog);
                     }
                     Err(err) => self.set_error(Tab::Evolog, &err),
                 }
+            }
+            WorkerPayload::EvologPreview {
+                revision,
+                predecessor,
+                result,
+            } => {
+                self.apply_evolog_preview_response(id, revision, predecessor, result);
             }
             WorkerPayload::Conflicts(result) => {
                 if self.latest_tab_req[Tab::Conflicts.index()] != Some(id) {

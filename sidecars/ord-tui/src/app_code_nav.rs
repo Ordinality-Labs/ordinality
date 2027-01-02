@@ -182,7 +182,7 @@ impl App {
             Tab::PullRequests => Some(&mut self.pr_scroll),
             Tab::Workspaces => Some(&mut self.watch_scroll),
             Tab::Oplog => Some(&mut self.oplog_scroll),
-            Tab::Evolog => None,
+            Tab::Evolog => Some(&mut self.evolog_scroll),
         }
     }
 
@@ -215,6 +215,17 @@ impl App {
             let width = self.diff_right_pane_inner_width();
             let lines =
                 crate::ui_status_preview::build_status_preview_lines(self, &self.theme, width);
+            let prefix = m.line.min(lines.len());
+            let row = crate::ui_modals::wrapped_lines_rows(&lines[..prefix], width);
+            let total = row.saturating_add(crate::ui_modals::wrapped_lines_rows(
+                &lines[prefix..],
+                width,
+            ));
+            (row, total, false)
+        } else if tab == Tab::Evolog && self.evolog_uses_preview_pane() && self.wrap_code {
+            let width = self.diff_right_pane_inner_width();
+            let lines =
+                crate::ui_evolog_preview::build_evolog_preview_lines(self, &self.theme, width);
             let prefix = m.line.min(lines.len());
             let row = crate::ui_modals::wrapped_lines_rows(&lines[..prefix], width);
             let total = row.saturating_add(crate::ui_modals::wrapped_lines_rows(
@@ -260,7 +271,8 @@ impl App {
         if !self.wrap_code
             && !is_split_view
             && (matches!(tab, Tab::Diff | Tab::Blame | Tab::Conflicts)
-                || (tab == Tab::Status && self.status_has_preview()))
+                || (tab == Tab::Status && self.status_has_preview())
+                || (tab == Tab::Evolog && self.evolog_uses_preview_pane()))
         {
             let pane_width = self
                 .mouse
@@ -272,6 +284,7 @@ impl App {
                 Tab::Status => &mut self.status_hscroll,
                 Tab::Diff => &mut self.diff_hscroll,
                 Tab::Blame => &mut self.blame_hscroll,
+                Tab::Evolog => &mut self.evolog_hscroll,
                 Tab::Conflicts => &mut self.conflict_hscroll,
                 _ => return,
             };
@@ -292,11 +305,20 @@ impl App {
         }
     }
 
+    pub(crate) fn active_tab_supports_code_view(&self) -> bool {
+        matches!(
+            self.active_tab,
+            Tab::Diff | Tab::Blame | Tab::Conflicts | Tab::PullRequests
+        ) || (self.active_tab == Tab::Status && self.status_has_preview())
+            || (self.active_tab == Tab::Evolog && self.evolog_uses_preview_pane())
+    }
+
     fn active_hscroll_mut(&mut self) -> Option<&mut u16> {
         match self.active_tab {
             Tab::Status if self.status_has_preview() => Some(&mut self.status_hscroll),
             Tab::Diff => Some(&mut self.diff_hscroll),
             Tab::Blame => Some(&mut self.blame_hscroll),
+            Tab::Evolog if self.evolog_uses_preview_pane() => Some(&mut self.evolog_hscroll),
             Tab::Conflicts => Some(&mut self.conflict_hscroll),
             Tab::PullRequests if self.pr_detail_view == crate::model_remote::PrDetailView::Diff => {
                 Some(&mut self.pr_diff_hscroll)
@@ -353,6 +375,8 @@ impl App {
             self.refresh_pane_search_on_content_change(Tab::Diff);
         } else if self.active_tab == Tab::Status && self.status_has_preview() {
             self.refresh_pane_search_on_content_change(Tab::Status);
+        } else if self.active_tab == Tab::Evolog && self.evolog_uses_preview_pane() {
+            self.refresh_pane_search_on_content_change(Tab::Evolog);
         } else if self.active_tab == Tab::Conflicts {
             self.refresh_pane_search_on_content_change(Tab::Conflicts);
         } else if self.active_tab == Tab::Blame {

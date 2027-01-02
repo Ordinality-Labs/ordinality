@@ -671,7 +671,12 @@ impl Action {
             Self::ScrollLeft | Self::ScrollRight | Self::ResetHScroll | Self::ToggleWrap
                 if matches!(
                     tab,
-                    Tab::Status | Tab::Diff | Tab::Blame | Tab::Conflicts | Tab::PullRequests
+                    Tab::Status
+                        | Tab::Diff
+                        | Tab::Blame
+                        | Tab::Evolog
+                        | Tab::Conflicts
+                        | Tab::PullRequests
                 ) =>
             {
                 Some(2)

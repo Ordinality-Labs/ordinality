@@ -9,6 +9,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app_commands::{LogTargetSelection, PendingExternalCommand};
 use crate::app_diff::OplogTargetSelection;
+use crate::app_evolog_preview::EvologDiffPreview;
 use crate::app_mouse::MouseState;
 use crate::app_status_preview::StatusDiffPreview;
 use crate::client::OrdClient;
@@ -138,7 +139,8 @@ impl Tab {
 
     /// Returns `true` if this tab renders a left/right split view.
     pub const fn is_split(self) -> bool {
-        !matches!(self, Self::Evolog)
+        let _ = self;
+        true
     }
 
     /// Returns `true` if this tab has a filterable list pane.
@@ -258,6 +260,9 @@ pub struct App {
     pub evolog: EvologData,
     pub evolog_target: String,
     pub evolog_selected: usize,
+    pub evolog_scroll: u16,
+    pub(crate) evolog_hscroll: u16,
+    pub(crate) evolog_preview: EvologDiffPreview,
 
     pub conflicts: ResolveListData,
     pub conflict_selected: usize,
@@ -314,6 +319,7 @@ pub struct App {
     pub(crate) in_flight: HashSet<RequestId>,
     pub(crate) latest_tab_req: [Option<RequestId>; Tab::ALL.len()],
     pub(crate) latest_status_preview_req: Option<RequestId>,
+    pub(crate) latest_evolog_preview_req: Option<RequestId>,
     pub(crate) latest_blame_req: Option<RequestId>,
     pub(crate) latest_conflict_preview_req: Option<RequestId>,
     pub(crate) latest_agent_detail_req: Option<RequestId>,
@@ -339,6 +345,7 @@ pub struct App {
     pub spinner_tick: u64,
     pub(crate) selection_debounce: Duration,
     pub(crate) pending_status_preview_debounce: Option<(String, Instant)>,
+    pub(crate) pending_evolog_preview_debounce: Option<(String, Option<String>, Instant)>,
     pub(crate) pending_blame_debounce: Option<(String, Instant)>,
     pub(crate) pending_conflict_debounce: Option<(String, Instant)>,
     pub(crate) pending_agent_debounce: Option<(String, Instant)>,
@@ -427,6 +434,9 @@ impl App {
             evolog: EvologData::default(),
             evolog_target: "@".to_owned(),
             evolog_selected: 0,
+            evolog_scroll: 0,
+            evolog_hscroll: 0,
+            evolog_preview: EvologDiffPreview::Idle,
             conflicts: ResolveListData::default(),
             conflict_selected: 0,
             conflict_hunk_selected: 0,
@@ -476,6 +486,7 @@ impl App {
             in_flight: HashSet::new(),
             latest_tab_req: [None; Tab::ALL.len()],
             latest_status_preview_req: None,
+            latest_evolog_preview_req: None,
             latest_blame_req: None,
             latest_conflict_preview_req: None,
             latest_agent_detail_req: None,
@@ -501,6 +512,7 @@ impl App {
             spinner_tick: 0,
             selection_debounce: SELECTION_DEBOUNCE,
             pending_status_preview_debounce: None,
+            pending_evolog_preview_debounce: None,
             pending_blame_debounce: None,
             pending_conflict_debounce: None,
             pending_agent_debounce: None,
@@ -512,6 +524,7 @@ impl App {
     pub fn is_loading(&self) -> bool {
         !self.in_flight.is_empty()
             || self.pending_status_preview_debounce.is_some()
+            || self.pending_evolog_preview_debounce.is_some()
             || self.pending_blame_debounce.is_some()
             || self.pending_conflict_debounce.is_some()
             || self.pending_agent_debounce.is_some()
@@ -582,6 +595,8 @@ impl App {
     pub fn shutdown(&mut self) {
         self.pending_status_preview_debounce = None;
         self.latest_status_preview_req = None;
+        self.pending_evolog_preview_debounce = None;
+        self.latest_evolog_preview_req = None;
         self.pending_blame_debounce = None;
         self.pending_conflict_debounce = None;
         self.pending_agent_debounce = None;
@@ -667,6 +682,7 @@ impl App {
         self.tab_states.fill(TabLoadState::Dirty);
         self.loaded_tabs = [false; Tab::ALL.len()];
         self.invalidate_status_preview();
+        self.invalidate_evolog_preview();
     }
 
     /// Marks all tabs dirty and refreshes only the currently active tab in the background.

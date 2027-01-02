@@ -129,6 +129,7 @@ impl App {
 
     pub(crate) fn flush_due_debounces(&mut self, now: Instant) -> bool {
         let mut dispatched = self.flush_due_status_preview_debounce(now);
+        dispatched |= self.flush_due_evolog_preview_debounce(now);
         if self
             .pending_blame_debounce
             .as_ref()
@@ -171,6 +172,7 @@ impl App {
     /// Immediately dispatches any pending debounced fetches without waiting for the timer.
     pub fn flush_debounced(&mut self) -> bool {
         let mut dispatched = self.flush_status_preview_debounce();
+        dispatched |= self.flush_evolog_preview_debounce();
         if let Some((path, _)) = self.pending_blame_debounce.take() {
             self.request_blame(&path);
             dispatched = true;
