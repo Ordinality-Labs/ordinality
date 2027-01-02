@@ -23,6 +23,7 @@ pub(in crate::wc::checkout) struct Counts {
     pub(in crate::wc::checkout) windows_set_record_path_opens: u64,
     pub(in crate::wc::checkout) windows_inspect_read_opens: u64,
     pub(in crate::wc::checkout) windows_inspect_metadata_opens: u64,
+    pub(in crate::wc::checkout) step5_prune_tree_lookups: u64,
 }
 
 thread_local! {
@@ -44,6 +45,7 @@ thread_local! {
     static WINDOWS_SET_RECORD_PATH_OPENS: Cell<u64> = const { Cell::new(0) };
     static WINDOWS_INSPECT_READ_OPENS: Cell<u64> = const { Cell::new(0) };
     static WINDOWS_INSPECT_METADATA_OPENS: Cell<u64> = const { Cell::new(0) };
+    static STEP5_PRUNE_TREE_LOOKUPS: Cell<u64> = const { Cell::new(0) };
     static BLOB_BUDGET_OVERRIDE: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
     #[cfg(unix)]
     static DIR_FD_CAP_OVERRIDE: Cell<Option<usize>> = const { Cell::new(None) };
@@ -96,6 +98,7 @@ pub(in crate::wc::checkout) fn reset() {
     WINDOWS_SET_RECORD_PATH_OPENS.with(|c| c.set(0));
     WINDOWS_INSPECT_READ_OPENS.with(|c| c.set(0));
     WINDOWS_INSPECT_METADATA_OPENS.with(|c| c.set(0));
+    STEP5_PRUNE_TREE_LOOKUPS.with(|c| c.set(0));
 }
 
 pub(in crate::wc::checkout) fn note_ancestor_lookup() {
@@ -153,6 +156,10 @@ pub(in crate::wc::checkout) fn note_blob_cache_peak(bytes: usize) {
 
 pub(in crate::wc::checkout) fn note_plan_run() {
     PLAN_RUNS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+pub(in crate::wc::checkout) fn note_step5_prune_tree_lookup() {
+    STEP5_PRUNE_TREE_LOOKUPS.with(|c| c.set(c.get().saturating_add(1)));
 }
 
 #[cfg(target_os = "linux")]
@@ -277,5 +284,6 @@ pub(in crate::wc::checkout) fn counts() -> Counts {
         windows_set_record_path_opens: WINDOWS_SET_RECORD_PATH_OPENS.with(Cell::get),
         windows_inspect_read_opens: WINDOWS_INSPECT_READ_OPENS.with(Cell::get),
         windows_inspect_metadata_opens: WINDOWS_INSPECT_METADATA_OPENS.with(Cell::get),
+        step5_prune_tree_lookups: STEP5_PRUNE_TREE_LOOKUPS.with(Cell::get),
     }
 }

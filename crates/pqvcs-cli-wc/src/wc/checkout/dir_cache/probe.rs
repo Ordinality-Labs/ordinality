@@ -96,6 +96,16 @@ pub(in crate::wc::checkout) fn note_plan_run() {
 #[inline]
 pub(in crate::wc::checkout) fn note_plan_run() {}
 
+#[cfg(test)]
+#[inline]
+pub(in crate::wc::checkout) fn note_step5_prune_tree_lookup() {
+    checkout_probe::note_step5_prune_tree_lookup();
+}
+
+#[cfg(not(test))]
+#[inline]
+pub(in crate::wc::checkout) fn note_step5_prune_tree_lookup() {}
+
 #[cfg(all(test, target_os = "linux"))]
 #[inline]
 pub(in crate::wc::checkout) fn note_staged_file_fstat() {

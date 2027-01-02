@@ -421,6 +421,8 @@ mod journal_tests;
 mod plan_reuse_tests;
 #[cfg(test)]
 mod plan_tests;
+#[cfg(test)]
+mod step5_prune_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod syncfs_tests;
 #[cfg(test)]
