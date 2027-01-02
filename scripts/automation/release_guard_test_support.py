@@ -7,8 +7,8 @@ import re
 import subprocess
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
 
 def _extract_step_run_script(step_body: str) -> str:
