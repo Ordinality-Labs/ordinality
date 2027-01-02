@@ -420,14 +420,13 @@ function Initialize-ReleaseDownloadContext([string]$RequestedVersion) {
     return $script:releaseDownloadContext
 }
 
-function Test-ArchiveAttestation([string]$ArchivePath, [string]$ArchiveName, [string]$Repo) {
-    if ($SkipAttestation) {
-        return
-    }
+function Test-ArchiveAttestation([string]$ArchivePath, [string]$ArchiveName, [string]$Repo, [string]$Tag) {
+    if ($SkipAttestation) { return }
     $ghCmd = Get-Command gh -CommandType Application, ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($null -eq $ghCmd -or [string]::IsNullOrWhiteSpace($ghCmd.Source)) {
         Exit-InstallFailure 'gh CLI is required for build provenance attestation verification; install gh (https://cli.github.com/), rerun with -FromSource, or pass -SkipAttestation to bypass provenance checks'
     }
+    $signerWorkflow = if ($Tag -clike 'v0.1.0-preview.*') { "$Repo/.github/workflows/preview-release.yml" } else { "$Repo/.github/workflows/release.yml" }
 
     $savedEnv = @{}
     foreach ($varName in @('PQVCS_SIGNING_KEY', 'INPUT_KEY', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN')) {
@@ -442,7 +441,7 @@ function Test-ArchiveAttestation([string]$ArchivePath, [string]$ArchiveName, [st
         $ghOutput = & {
             $ErrorActionPreference = 'Continue'
             $PSNativeCommandUseErrorActionPreference = $false
-            & $ghCmd.Source attestation verify $ArchivePath --repo $Repo 2>&1
+            & $ghCmd.Source attestation verify $ArchivePath --repo $Repo --signer-workflow $signerWorkflow 2>&1
         }
         $ghExit = $LASTEXITCODE
         foreach ($line in $ghOutput) {
@@ -497,7 +496,7 @@ function Get-PrebuiltReleaseBinary([string]$Tool, [string]$RequestedVersion) {
         Exit-InstallFailure "SHA-256 checksum mismatch for ${archiveName}: expected $expectedSha, got $actualSha"
     }
 
-    Test-ArchiveAttestation $archivePath $archiveName $repo
+    Test-ArchiveAttestation $archivePath $archiveName $repo $tag
 
     $extractDir = Join-Path $stagePath ("extract-$Tool")
     New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
