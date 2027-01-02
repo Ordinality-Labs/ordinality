@@ -347,21 +347,21 @@ if (byId('status-profile-controls')) {
   const caveatItems = [...document.querySelectorAll('.limitations dl div[data-caveat-id]')];
 
   const platformCaveats = {
-    macos: ['preview', 'macos-signing'],
-    linux: ['preview', 'draft-formats'],
-    windows: ['draft-formats', 'software-keys']
+    macos: ['preview', 'macos-signing', 'agent-sandbox'],
+    linux: ['preview', 'draft-formats', 'agent-sandbox'],
+    windows: ['draft-formats', 'software-keys', 'agent-sandbox']
   };
   const profileCaveats = {
     composite: ['software-keys'],
     strict: ['compliance', 'software-keys']
   };
   const summaries = {
-    'macos:composite': 'macOS + Composite ML-DSA-87 + P-384: Clear Gatekeeper quarantine for ad-hoc signed archives; device keys are software-only and formats remain unfrozen drafts.',
-    'macos:strict': 'macOS + Strict ML-DSA-87: Clear Gatekeeper quarantine for ad-hoc signed archives; strict ML-DSA-87 is not CNSA 2.0 or FIPS compliant and uses software-only keys.',
-    'linux:composite': 'Linux + Composite ML-DSA-87 + P-384: Prebuilt archives and GHCR containers are evaluation-only with unfrozen draft formats and software-only device keys.',
-    'linux:strict': 'Linux + Strict ML-DSA-87: Prebuilt archives and GHCR containers are evaluation-only; strict ML-DSA-87 is not CNSA 2.0 or FIPS compliant and uses software-only keys.',
-    'windows:composite': 'Windows + Composite ML-DSA-87 + P-384: Unfrozen draft file formats may change before 1.0, and device keys are protected by OS filesystem permissions (software-only).',
-    'windows:strict': 'Windows + Strict ML-DSA-87: Strict ML-DSA-87 is not CNSA 2.0 or FIPS compliant, device keys are software-only, and file formats remain unfrozen drafts.'
+    'macos:composite': 'macOS + Composite ML-DSA-87 + P-384: Clear Gatekeeper quarantine for ad-hoc signed archives; ord agent uses macOS Seatbelt (sandbox-exec) by default (--sandbox off opts out); device keys are software-only and formats are unfrozen drafts.',
+    'macos:strict': 'macOS + Strict ML-DSA-87: Clear Gatekeeper quarantine for ad-hoc signed archives; ord agent uses macOS Seatbelt (sandbox-exec) by default (--sandbox off opts out); strict ML-DSA-87 is not CNSA 2.0 or FIPS compliant and uses software-only keys.',
+    'linux:composite': 'Linux + Composite ML-DSA-87 + P-384: ord agent fails closed without unprivileged userns or bwrap (--sandbox off opts out); prebuilt archives and GHCR containers are evaluation-only with draft formats and software-only keys.',
+    'linux:strict': 'Linux + Strict ML-DSA-87: ord agent fails closed without unprivileged userns or bwrap (--sandbox off opts out); strict ML-DSA-87 is not CNSA 2.0 or FIPS compliant and uses software-only keys.',
+    'windows:composite': 'Windows + Composite ML-DSA-87 + P-384: ord agent uses Windows AppContainer + Job Objects (preview, --sandbox off opts out); file formats are unfrozen drafts and device keys are software-only.',
+    'windows:strict': 'Windows + Strict ML-DSA-87: ord agent uses Windows AppContainer + Job Objects (preview, --sandbox off opts out); strict ML-DSA-87 is not CNSA 2.0 or FIPS compliant, device keys are software-only, and formats are drafts.'
   };
 
   let activePlatform = 'macos';

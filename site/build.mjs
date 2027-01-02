@@ -72,12 +72,12 @@ const pages = [
     getSocialCard('/portal/').alt,
     true],
   ['/docs/', 'docs', "Ordinality docs | Guides, Git colocation, and proof tools",
-    "Browse repository docs, built-in browser walkthrough, Git colocation and proof guides, ord-tui, editors/vscode, and draft format specs.",
+    "Browse Ordinality guides, Git colocation, CI verification actions, ord-tui, ord-mcp, editors/vscode, editors/neovim, demos, and format specs.",
     'article',
     getSocialCard('/docs/').alt,
     true],
   ['/status/', 'status', "Project status | Ordinality",
-    "Ordinality 0.1.0 early developer preview status for macOS, Linux, and Windows: Git colocation, ord-tui, VS Code, and draft format limits.",
+    "Ordinality 0.1.0 preview status for macOS, Linux, Windows: CI verification actions, ord-tui, ord-mcp, editors/neovim, and sandbox caveats.",
     'article',
     getSocialCard('/status/').alt,
     true]
@@ -86,14 +86,22 @@ const repoDocEntries = [
   ['Repository documentation index', `${docs}/index.md`, 'Repository documentation covering tutorials, CLI reference, Git colocation, proofs, and draft file formats.'],
   ['Five-minute onboarding tutorial', `${docs}/guides/tutorial.md`, 'Step-by-step guide to initializing a repository and recording signed changes.'],
   ['Five-minute proof demo', `${docs}/guides/five-minute-demo.md`, 'End-to-end demonstration of creating and verifying portable .ocp proof bundles offline.'],
+  ['Parallel agents sandbox demo (examples/parallel-agents-demo)', `${repo}/blob/main/examples/parallel-agents-demo/README.md`, 'Runnable local multi-agent workspace and guardrail demo.'],
   ['CLI command reference', `${docs}/reference/cli-commands.md`, 'Reference for ord commands, flags, and ordinality.cli.v1 JSON envelopes.'],
   ['Local CLI guide', `${docs}/m2/README.md`, 'Local history, agent runs, and selective undo guide.'],
   ['Git colocation guide', `${docs}/m3/README.md`, 'Using ord init beside .git with ord git sync and ord git mapping.'],
   ['Core format specification (DRAFT)', `${docs}/format-spec/README.md`, 'Unfrozen draft file format specification.'],
   ['Interactive browser walkthrough', `${origin}${walkthrough}`, 'Zero-install client-side walkthrough built from docs/prototypes/.'],
+  ['GitHub proof verification Action (actions/verify-proof)', `${repo}/blob/main/actions/verify-proof/README.md`, 'Composite GitHub Action verifying portable .ocp change proofs in CI.'],
+  ['GitHub provenance verification Action (actions/verify-provenance)', `${repo}/blob/main/actions/verify-provenance/README.md`, 'Composite GitHub Action verifying signed release provenance in CI.'],
+  ['Starter CI workflows (examples/ci/)', `${repo}/tree/main/examples/ci`, 'Starter GitHub Actions workflows for artifact signing, proof checks, and provenance verification.'],
+  ['Self-hosted governance appliance (deploy/appliance)', `${repo}/blob/main/deploy/appliance/README.md`, 'Early preview single-tenant self-hosted governance appliance deployment guide.'],
+  ['Kubernetes Helm chart (deploy/helm/ordinality-appliance)', `${repo}/blob/main/deploy/helm/ordinality-appliance/README.md`, 'Helm chart for deploying the self-hosted governance appliance on Kubernetes.'],
+  ['Commercial license terms (LICENSE-COMMERCIAL)', `${repo}/blob/main/LICENSE-COMMERCIAL`, 'Commercial license terms for the self-hosted enterprise governance appliance.'],
+  ['Support and contact paths (SUPPORT.md)', `${repo}/blob/main/SUPPORT.md`, 'Community support, security reporting, and commercial licensing contact paths.'],
   ['MCP stdio server (ord-mcp)', `${repo}/blob/main/sidecars/ord-mcp/README.md`, 'Standalone local-first MCP JSON-RPC 2.0 server over stdio backed by ord --json.'],
   ['Neovim plugin (editors/neovim)', `${repo}/blob/main/editors/neovim/README.md`, 'Dependency-light Neovim 0.10+ Lua plugin (ordinality.nvim) backed by ord --json.'],
-  ['GitHub repository', repo, 'Source code, releases, ord-tui, ord-mcp, editors/vscode, and editors/neovim companion tools.']
+  ['GitHub repository', repo, 'Source code, releases, CI verification actions, demos, ord-tui, ord-mcp, editors/vscode, and editors/neovim companion tools.']
 ];
 const billingRoutes = new Set(['/pricing/', '/portal/']);
 const layout = read('layout.html');
@@ -204,8 +212,8 @@ function extractStatusLimitationsFaq(statusHtml) {
       }
     });
   }
-  if (entries.length !== 5) {
-    throw new Error(`Expected 5 status limitation FAQ entries, found ${entries.length}`);
+  if (entries.length !== 6) {
+    throw new Error(`Expected 6 status limitation FAQ entries, found ${entries.length}`);
   }
   return entries;
 }
