@@ -123,6 +123,8 @@ class AuditRootSplitTreeTests(unittest.TestCase):
     ) -> subprocess.CompletedProcess[str]:
         env = dict(os.environ)
         env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["SOURCE_DATE_EPOCH"] = "1700000000"
+        env["ORD_ALLOW_SHALLOW_LASTMOD"] = "1"
         if with_pythonpath:
             env["PYTHONPATH"] = str(TOOL_ROOT)
         else:
