@@ -48,6 +48,7 @@ from docs.prototypes.prototype_audit_a11y import (
     audit_html_prohibited_generic_aria,
     audit_js_prohibited_generic_aria,
 )
+from docs.prototypes.prototype_audit_receipt import write_prototype_audit_receipt
 from docs.prototypes.test_prototype_cli_audit import TestPrototypeCliAuditRegressions  # noqa: F401
 from docs.prototypes.test_pr_workbench_and_cli_coverage import TestPrWorkbenchAndCliCoverage  # noqa: F401
 
@@ -58,6 +59,7 @@ class PrototypeAuditTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls._shipped_audit_report = audit()
+        write_prototype_audit_receipt(cls._shipped_audit_report, PROTOTYPES_DIR)
 
     def test_shipped_1280px_prototypes_have_zero_clutter_and_zero_legacy_naming(self) -> None:
         results, total_clutter, total_legacy_naming, total_unshipped = run_audit([PROTOTYPES_DIR])
@@ -905,7 +907,11 @@ class PrototypeAuditTest(unittest.TestCase):
 
         with patch("docs.prototypes.prototype_audit.audit", side_effect=AssertionError("full audit must not run")):
             out = io.StringIO()
-            with redirect_stdout(out):
+            with (
+                patch("docs.prototypes.prototype_cli_coverage.audit_cli_commands", return_value=self._shipped_audit_report["cli_commands"]),
+                patch("docs.prototypes.prototype_cli_coverage.audit_cli_family_prototype_coverage", return_value=self._shipped_audit_report["cli_family_prototype_coverage"]),
+                redirect_stdout(out),
+            ):
                 rc = main(["--cli-only", "--json"])
             self.assertEqual(rc, 0)
             payload = json.loads(out.getvalue())
@@ -914,25 +920,11 @@ class PrototypeAuditTest(unittest.TestCase):
             self.assertEqual(payload["cli_error_count"], 0)
             self.assertEqual(payload["cli_family_uncategorized_count"], 0)
 
-            failing_cli = {
-                "passed": False,
-                "checked_command_count": 1,
-                "error_count": 1,
-                "errors": [{"file": "TryIt.html", "line": 10, "command": "ord nope", "error": "unknown subcommand"}],
-            }
+            failing_cli = {"passed": False, "checked_command_count": 1, "error_count": 1, "errors": [{"file": "TryIt.html", "line": 10, "command": "ord nope", "error": "unknown subcommand"}]}
             passing_family = {
-                "passed": True,
-                "total_families": 1,
-                "covered_count": 1,
-                "excluded_count": 0,
-                "uncategorized_count": 0,
-                "coverage_percent": 100.0,
-                "categorized_percent": 100.0,
-                "covered": ["status"],
-                "covered_sources": {"status": ["index.html"]},
-                "excluded": {},
-                "uncategorized": [],
-                "stale_exclusions": [],
+                "passed": True, "total_families": 1, "covered_count": 1, "excluded_count": 0, "uncategorized_count": 0,
+                "coverage_percent": 100.0, "categorized_percent": 100.0, "covered": ["status"],
+                "covered_sources": {"status": ["index.html"]}, "excluded": {}, "uncategorized": [], "stale_exclusions": [],
             }
             with (
                 patch("docs.prototypes.prototype_cli_coverage.audit_cli_commands", return_value=failing_cli),
