@@ -258,48 +258,18 @@ class HelperDispatcher:
         if not isinstance(cache_file, str):
             cache_file = ""
         graph = self._load_graph_cached(Path(repo_root), graph_cache_file=cache_file)
-        lanes = _graph_mod.classify_secondary_lanes_for_graph(
-            graph,
-            paths,
-            check_workflow_scoped=scoped,
-            cargo_lock_internal_only=lock_internal_only,
-            cargo_lock_crates=lock_crates,
-        )
-        action_lanes = _graph_mod.classify_action_lanes_for_graph(
-            graph,
-            paths,
-            check_workflow_scoped=scoped,
-            cargo_lock_internal_only=lock_internal_only,
-            cargo_lock_crates=lock_crates,
-        )
-        visual_tool_lanes = _graph_mod.classify_visual_tool_lanes_for_graph(
-            graph,
-            paths,
-            check_workflow_scoped=scoped,
-            cargo_lock_internal_only=lock_internal_only,
-            cargo_lock_crates=lock_crates,
-        )
-        appliance_container = _graph_mod.classify_appliance_container_for_graph(
-            graph,
-            paths,
-            check_workflow_scoped=scoped,
-            cargo_lock_internal_only=lock_internal_only,
-            cargo_lock_crates=lock_crates,
-        )
-        cross_os_pr_lanes = _graph_mod.classify_cross_os_pr_lanes_for_graph(
-            graph,
-            paths,
-            check_workflow_scoped=scoped,
-            cargo_lock_internal_only=lock_internal_only,
-            cargo_lock_crates=lock_crates,
-        )
-        static_clippy = _graph_mod.compute_static_clippy_plan_for_graph(
-            graph,
-            paths,
-            check_workflow_scoped=scoped,
-            cargo_lock_internal_only=lock_internal_only,
-            cargo_lock_crates=lock_crates,
-        )
+        repo_path = Path(repo_root)
+        kw = {
+            "check_workflow_scoped": scoped,
+            "cargo_lock_internal_only": lock_internal_only,
+            "cargo_lock_crates": lock_crates,
+        }
+        lanes = _graph_mod.classify_secondary_lanes_for_graph(graph, paths, **kw)
+        action_lanes = _graph_mod.classify_action_lanes_for_graph(graph, paths, **kw)
+        visual_tool_lanes = _graph_mod.classify_visual_tool_lanes_for_graph(graph, paths, **kw)
+        appliance_container = _graph_mod.classify_appliance_container_for_graph(graph, paths, **kw)
+        cross_os_pr_lanes = _graph_mod.classify_cross_os_pr_lanes_for_graph(graph, paths, **kw)
+        static_clippy = _graph_mod.compute_static_clippy_plan_for_graph(graph, paths, **kw)
         static_pkgs = (
             "workspace"
             if (static_clippy.fail_closed or not static_clippy.packages)
@@ -308,10 +278,8 @@ class HelperDispatcher:
         linux_test = _graph_mod.compute_linux_test_plan_for_graph(
             graph,
             paths,
-            check_workflow_scoped=scoped,
-            cargo_lock_internal_only=lock_internal_only,
-            cargo_lock_crates=lock_crates,
-            weights_path=Path(repo_root) / ".config" / "linux-shard-weights.json",
+            **kw,
+            weights_path=repo_path / ".config" / "linux-shard-weights.json",
         )
         linux_pkgs = (
             "workspace"
@@ -323,33 +291,8 @@ class HelperDispatcher:
             or visual_tool_lanes["ord_tui"]
             or visual_tool_lanes["vscode_extension"]
         )
-        win_pr_core = _graph_mod.compute_windows_pr_core_plan_for_graph(
-            graph,
-            paths,
-            check_workflow_scoped=scoped,
-            cargo_lock_internal_only=lock_internal_only,
-            cargo_lock_crates=lock_crates,
-            ensure_cli=include_cli,
-            weights_path=Path(repo_root) / ".config" / "windows-shard-weights.json",
-        )
-        win_pr_core_pkgs = (
-            "all"
-            if (win_pr_core.fail_closed or not win_pr_core.packages)
-            else ",".join(win_pr_core.packages)
-        )
-        mac_pr_core = _graph_mod.compute_macos_pr_core_plan_for_graph(
-            graph,
-            paths,
-            check_workflow_scoped=scoped,
-            cargo_lock_internal_only=lock_internal_only,
-            cargo_lock_crates=lock_crates,
-            ensure_cli=include_cli,
-            weights_path=Path(repo_root) / ".config" / "macos-shard-weights.json",
-        )
-        mac_pr_core_pkgs = (
-            "all"
-            if (mac_pr_core.fail_closed or not mac_pr_core.packages)
-            else ",".join(mac_pr_core.packages)
+        pr_core_fields = _compute_pr_core_fields(
+            graph, repo_path, paths, kw, ensure_cli=include_cli
         )
         return {
             "ok": True,
@@ -378,12 +321,7 @@ class HelperDispatcher:
             "linux_test_packages": linux_pkgs,
             "linux_shard_matrix": linux_test.shard_matrix,
             "linux_shard_count": str(linux_test.shard_count),
-            "windows_pr_core_packages": win_pr_core_pkgs,
-            "windows_pr_core_shard_matrix": win_pr_core.shard_matrix,
-            "windows_pr_core_shard_count": str(win_pr_core.shard_count),
-            "macos_pr_core_packages": mac_pr_core_pkgs,
-            "macos_pr_core_shard_matrix": mac_pr_core.shard_matrix,
-            "macos_pr_core_shard_count": str(mac_pr_core.shard_count),
+            **pr_core_fields,
         }
 
     @staticmethod
@@ -510,6 +448,33 @@ def serve_tcp(bind_addr: str, *, auth_token: str = "") -> int:
     return 0
 
 
+def _compute_pr_core_fields(
+    graph: _WorkspaceGraph,
+    repo_root: Path,
+    paths: list[str],
+    kw: dict[str, Any],
+    *,
+    ensure_cli: bool = False,
+) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for os_name, fn in (
+        ("windows", _graph_mod.compute_windows_pr_core_plan_for_graph),
+        ("macos", _graph_mod.compute_macos_pr_core_plan_for_graph),
+    ):
+        plan = fn(
+            graph,
+            paths,
+            **kw,
+            ensure_cli=ensure_cli,
+            weights_path=repo_root / ".config" / f"{os_name}-shard-weights.json",
+        )
+        pkgs = "all" if (plan.fail_closed or not plan.packages) else ",".join(plan.packages)
+        fields[f"{os_name}_pr_core_packages"] = pkgs
+        fields[f"{os_name}_pr_core_shard_matrix"] = plan.shard_matrix
+        fields[f"{os_name}_pr_core_shard_count"] = str(plan.shard_count)
+    return fields
+
+
 def format_worker_plan_stdout(
     repo_root: Path,
     graph: _WorkspaceGraph,
@@ -566,34 +531,8 @@ def format_worker_plan_stdout(
     lines.append(f"linux_test_packages={linux_pkgs}")
     lines.append(f"linux_shard_matrix={linux_test.shard_matrix}")
     lines.append(f"linux_shard_count={linux_test.shard_count}")
-    win_pr_core = _graph_mod.compute_windows_pr_core_plan_for_graph(
-        graph,
-        raw_paths,
-        **kw,
-        weights_path=repo_root / ".config" / "windows-shard-weights.json",
-    )
-    win_pr_pkgs = (
-        "all"
-        if (win_pr_core.fail_closed or not win_pr_core.packages)
-        else ",".join(win_pr_core.packages)
-    )
-    lines.append(f"windows_pr_core_packages={win_pr_pkgs}")
-    lines.append(f"windows_pr_core_shard_matrix={win_pr_core.shard_matrix}")
-    lines.append(f"windows_pr_core_shard_count={win_pr_core.shard_count}")
-    mac_pr_core = _graph_mod.compute_macos_pr_core_plan_for_graph(
-        graph,
-        raw_paths,
-        **kw,
-        weights_path=repo_root / ".config" / "macos-shard-weights.json",
-    )
-    mac_pr_pkgs = (
-        "all"
-        if (mac_pr_core.fail_closed or not mac_pr_core.packages)
-        else ",".join(mac_pr_core.packages)
-    )
-    lines.append(f"macos_pr_core_packages={mac_pr_pkgs}")
-    lines.append(f"macos_pr_core_shard_matrix={mac_pr_core.shard_matrix}")
-    lines.append(f"macos_pr_core_shard_count={mac_pr_core.shard_count}")
+    for key, value in _compute_pr_core_fields(graph, repo_root, raw_paths, kw).items():
+        lines.append(f"{key}={value}")
     plan = _graph_mod.compute_worker_plan(repo_root, raw_paths, **kw)
     lines.append(f"FAIL_CLOSED={int(plan.fail_closed)}")
     if not plan.fail_closed:
