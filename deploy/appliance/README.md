@@ -58,7 +58,7 @@ operations CLI.
 | Component | Tier | Behavior Without Active License or When Quota Reached |
 | --- | --- | --- |
 | `ord`, `pqvcs-sign`, `pqvcs-kernel`, `ord proof verify` | Community (`Apache-2.0`) | Always free and zero-network |
-| Read-only audit inspection & `pqvcs-appliance export` | Permanently unlocked | Always unlocked, including after license expiration or quota exhaustion |
+| Read-only audit inspection, `pqvcs-appliance export`, `pqvcs-appliance doctor`, & `pqvcs-appliance bugreport` | Permanently unlocked | Always unlocked, including after license expiration or quota exhaustion |
 | `witness-operator`, `backup-custody`, `telemetry-server` daemons | Enterprise (`LICENSE-COMMERCIAL`) | Fail closed on startup if license is missing, tampered, or expired past grace; hot-reload renewed `license.txt` automatically without daemon restart |
 | Enterprise governance writes (`policy-publish`, `witness-submit`, `archive`, retention mutations) | Enterprise (`LICENSE-COMMERCIAL`) | Fail closed at `ScopedServiceAdmission` against compiled-in Ordinality Labs ML-DSA-87 vendor root keys (`ERR_LICENSE_*`) |
 | `pqvcs-appliance repo-add` & OIDC seat issuance (`exchange_oidc_token`) | Enterprise (`LICENSE-COMMERCIAL`) | Fail closed with `ERR_LICENSE_QUOTA_EXCEEDED` once active repositories reach `max_repos` or active non-revoked OIDC subjects reach `max_seats`; existing active seats may still refresh short-lived certs and `user-revoke` frees seats immediately |
@@ -173,8 +173,9 @@ completely untouched.
   `grace-period` with renewal instructions.
 - **Post-grace fail-closed writes**: Once the grace period ends, enterprise
   write operations and enterprise daemons fail closed with `ERR_LICENSE_EXPIRED`.
-- **Permanent offline exit**: Even after license expiration or appliance
-  shutdown, `pqvcs-appliance export` and read-only audit inspection remain
+- **Permanent offline exit & diagnostics**: Even after license expiration or
+  appliance shutdown, `pqvcs-appliance export`, `pqvcs-appliance doctor`,
+  `pqvcs-appliance bugreport`, and read-only audit inspection remain
   permanently unlocked, and developers can verify exported `.ocp` proofs
   offline forever with `ord proof verify`.
 
@@ -390,6 +391,26 @@ For local offline recovery when the HTTPS endpoint is unreachable, all five
 management subcommands (`repo-add`, `oidc-configure`, `saml-configure`,
 `user-revoke`, and `audit-export`) continue to accept
 `--appliance-dir /var/lib/ordinality`.
+
+## Read-Only Diagnostics and Support Bundles
+
+`pqvcs-appliance doctor` and `pqvcs-appliance bugreport` are permanently
+unlocked read-only diagnostic commands—they run locally against
+`--appliance-dir` even without an active license or when quotas are exhausted:
+
+```sh
+# Inspect appliance config, IAM, license, TLS, and readiness health
+# (add --json for machine-readable output or --strict to fail on warnings/errors):
+docker compose -f deploy/appliance/docker-compose.yml exec hosted-service \
+  pqvcs-appliance doctor \
+    --appliance-dir /var/lib/ordinality
+
+# Generate a redacted Markdown (or --json) support bundle for troubleshooting:
+docker compose -f deploy/appliance/docker-compose.yml exec hosted-service \
+  pqvcs-appliance bugreport \
+    --appliance-dir /var/lib/ordinality \
+    --output /tmp/appliance-bugreport.md
+```
 
 ## Published Container Image & Kubernetes Helm Chart
 

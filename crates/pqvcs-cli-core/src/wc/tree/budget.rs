@@ -168,6 +168,16 @@ impl TreeBudget {
         (MAX_ENTRIES, MAX_PATH_BYTES, MAX_DEPTH)
     }
 
+    /// Constructs a [`TreeBudget`] with custom entry-count and path-byte
+    /// limits for unit tests.
+    #[doc(hidden)]
+    pub const fn with_limits(entries: usize, path_bytes: usize) -> Self {
+        Self {
+            entries,
+            path_bytes,
+        }
+    }
+
     /// Verifies that `depth` stays within the maximum tree nesting limit.
     pub fn check_depth(&self, depth: usize) -> Result<(), CliError> {
         if depth >= MAX_DEPTH {
@@ -439,4 +449,76 @@ pub fn tree_stats_from_sorted_leaf_paths<'a>(
         max_depth,
         max_depth_exact: true,
     })
+}
+
+#[cfg(test)]
+pub(super) fn validate_with_budget(
+    store: &dyn pqvcs_kernel::store::ObjectStore,
+    root: &Tree,
+    mut budget: TreeBudget,
+) -> Result<(), CliError> {
+    super::flatten_at(
+        store,
+        root,
+        b"",
+        None,
+        None,
+        super::EmptyDirs::Omit,
+        &mut budget,
+    )
+}
+
+#[cfg(test)]
+impl TreeCache<'_> {
+    pub(super) fn has_descendant_not_under_with_budget(
+        &mut self,
+        root: &ObjectId,
+        path: &[u8],
+        empty_dirs: super::EmptyDirs,
+        excluded_prefixes: &std::collections::BTreeSet<Vec<u8>>,
+        mut budget: TreeBudget,
+    ) -> Result<bool, CliError> {
+        if path.is_empty() || super::path_at_or_below(excluded_prefixes, path) {
+            return Ok(false);
+        }
+        let Some(entry) = self.entry_at(root, path)? else {
+            return Ok(false);
+        };
+        if entry.kind != EntryKind::Directory {
+            return Ok(false);
+        }
+        let Some(sub) = self.try_load(&entry.target)? else {
+            return Ok(false);
+        };
+        let depth = path.split(|&b| b == b'/').count();
+        self.subtree_has_leaf_not_under(
+            &sub,
+            path,
+            depth,
+            empty_dirs,
+            &mut budget,
+            excluded_prefixes,
+        )
+    }
+
+    pub(super) fn collect_dirs_not_under_with_budget(
+        &mut self,
+        root: &ObjectId,
+        empty_dirs: super::EmptyDirs,
+        excluded_prefixes: &std::collections::BTreeSet<Vec<u8>>,
+        mut budget: TreeBudget,
+    ) -> Result<std::collections::BTreeSet<Vec<u8>>, CliError> {
+        let root_tree = self.load(root)?;
+        let mut out = std::collections::BTreeSet::new();
+        self.collect_dirs_at(
+            &root_tree,
+            b"",
+            0,
+            empty_dirs,
+            excluded_prefixes,
+            &mut budget,
+            &mut out,
+        )?;
+        Ok(out)
+    }
 }
