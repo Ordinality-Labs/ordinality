@@ -1,6 +1,7 @@
 # Merge queue for a user-owned repo, where GitHub's own merge queue is unavailable.
-# Every non-draft PR targeting main that passes all six required checks auto-queues
-# (add the `hold` label or convert to Draft to pause a PR). Core changes use one-PR
+# Every non-draft same-repository PR targeting main that passes all six required checks
+# auto-queues (add the `hold` label or convert to Draft to pause a PR); fork PRs require
+# maintainer approval before entering the queue. Core changes use one-PR
 # batches; the default queue batches 1–6 PRs with at most a one-minute wait to fill
 # a batch. Mergify runs speculative checks and bisects failed multi-PR batches.
 # The `trunk-fix` label gives trunk repairs priority and can interrupt queue checks.
@@ -26,6 +27,9 @@ queue_rules:
           - files~=^crates/pqvcs-keystore/
           - 'files~=^\.github/workflows/'
           - files=.mergify.yml
+      - or:
+          - head-repo-full-name=Ordinality-Labs/ordinality
+          - "#approved-reviews-by>=1"
       - check-success=check (linux)
       - check-success=check (windows)
       - check-success=check (macos apple silicon)
@@ -56,6 +60,9 @@ queue_rules:
       - base=main
       - -draft
       - -label=hold
+      - or:
+          - head-repo-full-name=Ordinality-Labs/ordinality
+          - "#approved-reviews-by>=1"
       - check-success=check (linux)
       - check-success=check (windows)
       - check-success=check (macos apple silicon)
@@ -87,6 +94,9 @@ merge_protections_settings:
     - base = main
     - -draft
     - -label = hold
+    - or:
+        - head-repo-full-name = Ordinality-Labs/ordinality
+        - "#approved-reviews-by >= 1"
 
 merge_protections:
   - name: required checks

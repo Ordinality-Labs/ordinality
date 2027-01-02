@@ -69,7 +69,11 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
         "test_workflow_permissions",
     ),
-    ".github/workflows/gitleaks.yml": ("test_required_checks", "test_workflow_concurrency"),
+    ".github/workflows/gitleaks.yml": (
+        "test_required_checks",
+        "test_trunk_integrity_guard",
+        "test_workflow_concurrency",
+    ),
     ".github/workflows/privacy-guard.yml": ("test_required_checks", "test_workflow_concurrency"),
     ".github/workflows/ruleset-drift.yml": (
         "test_check_action_pins",
