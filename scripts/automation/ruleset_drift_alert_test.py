@@ -175,6 +175,7 @@ class RulesetDriftAlertTestMixin:
                 ".github/workflows/check.yml",
                 ".github/workflows/gitleaks.yml",
                 ".github/workflows/privacy-guard.yml",
+                ".github/workflows/trunk-integrity-guard.yml",
             ],
         )
         self.assertIn("schedule:", text)
