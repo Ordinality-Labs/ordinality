@@ -55,6 +55,7 @@ DEFAULT_BOOK_DESCRIPTION = (
     "signed operation history, offline proof receipts, and one-command rollback."
 )
 DEFAULT_PUBLISHER_NAME = "Ordinality Labs"
+DEFAULT_GIT_REPO_URL = "https://github.com/Ordinality-Labs/ordinality"
 DEFAULT_LANGUAGE = "en"
 DEFAULT_BOOK_SRC_DIR = "docs"
 MAX_DESCRIPTION_LEN = 160
@@ -82,8 +83,8 @@ PROTOTYPE_DESCRIPTIONS: Mapping[str, str] = {
         "selective undo into verifiable change history."
     ),
     "prototypes/TryIt.html": (
-        "Try Ordinality locally via prebuilt binaries, Homebrew, installer scripts, "
-        "the GHCR container, or a source build."
+        "Install Ordinality 0.1.0 preview on macOS, Linux, or Windows via prebuilt "
+        "binaries, installer scripts, the GHCR container, or Cargo source."
     ),
 }
 
@@ -122,6 +123,7 @@ class BookConfig:
     docs_origin: str = DEFAULT_DOCS_ORIGIN
     primary_origin: str = DEFAULT_PRIMARY_ORIGIN
     publisher_name: str = DEFAULT_PUBLISHER_NAME
+    git_repo_url: str = DEFAULT_GIT_REPO_URL
     redirects: frozenset[str] = frozenset()
 
     @property
@@ -286,6 +288,12 @@ def load_book_config(
         if isinstance(key, str) and key.strip()
     )
 
+    raw_git_repo = html_cfg.get("git-repository-url")
+    git_repo_url = (
+        str(raw_git_repo).strip().rstrip("/")
+        if isinstance(raw_git_repo, str) and raw_git_repo.strip()
+        else DEFAULT_GIT_REPO_URL
+    )
     norm_primary = primary_origin.rstrip("/")
     return BookConfig(
         title=title,
@@ -296,6 +304,7 @@ def load_book_config(
         docs_origin=docs_origin.rstrip("/"),
         primary_origin=norm_primary,
         publisher_name=publisher,
+        git_repo_url=git_repo_url,
         redirects=redirects,
     )
 
@@ -320,9 +329,14 @@ def extract_page_metadata(html_text: str, fallback_description: str, fallback_ti
     title = parser.title or parser.h1 or fallback_title
     raw_desc = ""
     for para in parser.prose_paragraphs:
-        if len(para) >= 20:
+        if len(para) >= 20 and not para.endswith(":"):
             raw_desc = para
             break
+    if not raw_desc:
+        for para in parser.prose_paragraphs:
+            if len(para) >= 20:
+                raw_desc = para
+                break
     if not raw_desc and parser.prose_paragraphs:
         raw_desc = parser.prose_paragraphs[0]
     if not raw_desc and parser.blockquote_paragraphs:
@@ -330,7 +344,12 @@ def extract_page_metadata(html_text: str, fallback_description: str, fallback_ti
     if not raw_desc:
         raw_desc = fallback_description
 
-    return title, truncate_description(raw_desc)
+    cleaned = _collapse_ws(raw_desc)
+    if cleaned.endswith(":"):
+        cleaned = cleaned.rstrip(":").rstrip()
+        if cleaned and cleaned[-1] not in ".!?…":
+            cleaned = f"{cleaned}."
+    return title, truncate_description(cleaned)
 
 
 def canonical_url_for_chapter(rel_posix: str, config: BookConfig) -> str:
@@ -408,28 +427,29 @@ def _build_chapter_seo_block(
     description: str,
     canonical_url: str,
     card: book_seo_support.SocialCardMeta,
+    date_modified: str,
+    summary_chapters: Mapping[str, book_seo_support.SummaryChapter],
     config: BookConfig,
 ) -> str:
     og_type = "website" if rel_posix == "index.html" else "article"
-    json_ld = {
-        "@context": "https://schema.org",
-        "@type": "TechArticle",
-        "headline": title,
-        "description": description,
-        "url": canonical_url,
-        "inLanguage": config.language,
-        "publisher": {
-            "@type": "Organization",
-            "name": config.publisher_name,
-            "url": f"{config.primary_origin}/",
-        },
-        "isPartOf": {
-            "@type": "WebSite",
-            "name": config.title,
-            "url": config.docs_base_url,
-        },
-    }
     image_url = f"{config.docs_base_url}{card.fingerprinted_rel}"
+    json_ld = book_seo_support.build_chapter_json_ld(
+        rel_posix=rel_posix,
+        title=title,
+        description=description,
+        canonical_url=canonical_url,
+        image_url=image_url,
+        card=card,
+        date_modified=date_modified,
+        book_title=config.title,
+        book_description=config.description,
+        language=config.language,
+        docs_base_url=config.docs_base_url,
+        primary_origin=config.primary_origin,
+        publisher_name=config.publisher_name,
+        git_repo_url=config.git_repo_url,
+        summary_chapters=summary_chapters,
+    )
     lines = _social_meta_lines(
         og_type=og_type,
         site_name=config.title,
@@ -567,6 +587,12 @@ def postprocess_book_seo(
     if "/docs/" not in social_cards:
         raise ValueError(f"Social card manifest in {resolved_site_dir} is missing '/docs/' entry")
     docs_card = social_cards["/docs/"]
+    summary_path = (
+        resolved_repo_root / config.src_dir / "SUMMARY.md"
+        if config.src_dir
+        else resolved_repo_root / "SUMMARY.md"
+    )
+    summary_chapters = book_seo_support.load_summary_chapters(summary_path)
     book_seo_support.guard_shallow_git_history(resolved_repo_root, env=env)
 
     chapter_pages = 0
@@ -651,12 +677,26 @@ def postprocess_book_seo(
         used_cards[docs_card.route] = docs_card
         title, description = extract_page_metadata(original, config.description, config.title)
         canonical_url = canonical_url_for_chapter(rel_posix, config)
+        source_candidates = book_seo_support.chapter_source_candidates(
+            rel_posix,
+            config.src_dir,
+            resolved_repo_root,
+        )
+        last_mod = book_seo_support.last_mod_date(
+            resolved_repo_root,
+            source_candidates,
+            env=env,
+            fallback_file=html_file,
+        )
+        sitemap_entries[canonical_url] = last_mod
         block = _build_chapter_seo_block(
             rel_posix=rel_posix,
             title=title,
             description=description,
             canonical_url=canonical_url,
             card=docs_card,
+            date_modified=last_mod,
+            summary_chapters=summary_chapters,
             config=config,
         )
         updated = _inject_head_block(
@@ -669,17 +709,6 @@ def postprocess_book_seo(
         if updated != original:
             html_file.write_text(updated, encoding="utf-8")
         chapter_pages += 1
-        source_candidates = book_seo_support.chapter_source_candidates(
-            rel_posix,
-            config.src_dir,
-            resolved_repo_root,
-        )
-        sitemap_entries[canonical_url] = book_seo_support.last_mod_date(
-            resolved_repo_root,
-            source_candidates,
-            env=env,
-            fallback_file=html_file,
-        )
 
     book_seo_support.stage_book_social_cards(
         book_root,

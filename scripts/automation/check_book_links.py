@@ -485,6 +485,66 @@ def _validate_social_meta(
         )
 
 
+def _validate_chapter_json_ld(
+    rel_posix: str,
+    json_ld_blocks: Sequence[str],
+    errors: list[SeoError],
+) -> None:
+    if not json_ld_blocks:
+        errors.append(SeoError(rel_posix, 'missing <script type="application/ld+json"> block'))
+        return
+    expected_primary = "CollectionPage" if rel_posix == "index.html" else "TechArticle"
+    for idx, raw_block in enumerate(json_ld_blocks, start=1):
+        try:
+            payload = json.loads(raw_block)
+        except json.JSONDecodeError as exc:
+            errors.append(SeoError(rel_posix, f"invalid JSON-LD block #{idx}: {exc}"))
+            continue
+        if not isinstance(payload, dict) or payload.get("@context") != "https://schema.org":
+            errors.append(SeoError(rel_posix, f"JSON-LD block #{idx} missing @context='https://schema.org'"))
+            continue
+        graph = payload.get("@graph")
+        if not isinstance(graph, list) or not graph:
+            errors.append(SeoError(rel_posix, f"JSON-LD block #{idx} missing non-empty @graph list"))
+            continue
+        nodes_by_type: dict[str, dict[str, object]] = {}
+        for node_idx, node in enumerate(graph, start=1):
+            if not isinstance(node, dict) or not node.get("@type"):
+                errors.append(SeoError(rel_posix, f"JSON-LD block #{idx} @graph[{node_idx}] missing @type"))
+                continue
+            raw_type = node["@type"]
+            types = raw_type if isinstance(raw_type, list) else [raw_type]
+            for t in types:
+                if isinstance(t, str) and t.strip():
+                    nodes_by_type.setdefault(t, node)
+        for req_type in ("Organization", "WebSite", "BreadcrumbList", expected_primary):
+            if req_type not in nodes_by_type:
+                errors.append(SeoError(rel_posix, f"JSON-LD block #{idx} @graph missing {req_type} node"))
+        org_node = nodes_by_type.get("Organization")
+        if org_node is not None:
+            logo = org_node.get("logo")
+            if not isinstance(logo, dict) or not isinstance(logo.get("url"), str) or not logo["url"].strip():
+                errors.append(SeoError(rel_posix, f"JSON-LD block #{idx} Organization missing logo.url"))
+        bc_node = nodes_by_type.get("BreadcrumbList")
+        if bc_node is not None:
+            items = bc_node.get("itemListElement")
+            if not isinstance(items, list) or not items:
+                errors.append(SeoError(rel_posix, f"JSON-LD block #{idx} BreadcrumbList missing itemListElement"))
+        primary = nodes_by_type.get(expected_primary)
+        if primary is not None:
+            dm = primary.get("dateModified")
+            if not isinstance(dm, str) or not _LASTMOD_RE.fullmatch(dm):
+                errors.append(SeoError(rel_posix, f"JSON-LD block #{idx} {expected_primary} missing valid dateModified"))
+            else:
+                try:
+                    date.fromisoformat(dm)
+                except ValueError:
+                    errors.append(SeoError(rel_posix, f"JSON-LD block #{idx} {expected_primary} has invalid dateModified {dm!r}"))
+            img = primary.get("image")
+            if not isinstance(img, dict) or img.get("@type") != "ImageObject" or not isinstance(img.get("url"), str) or not img["url"].strip():
+                errors.append(SeoError(rel_posix, f"JSON-LD block #{idx} {expected_primary} missing ImageObject image"))
+
+
 def check_book_seo(
     book_dir: Path,
     *,
@@ -572,17 +632,7 @@ def check_book_seo(
             errors=errors,
         )
 
-        if not parser.json_ld_blocks:
-            errors.append(SeoError(rel_posix, 'missing <script type="application/ld+json"> block'))
-        else:
-            for idx, raw_block in enumerate(parser.json_ld_blocks, start=1):
-                try:
-                    payload = json.loads(raw_block)
-                except json.JSONDecodeError as exc:
-                    errors.append(SeoError(rel_posix, f"invalid JSON-LD block #{idx}: {exc}"))
-                    continue
-                if not isinstance(payload, dict) or not payload.get("@context") or not payload.get("@type"):
-                    errors.append(SeoError(rel_posix, f"JSON-LD block #{idx} missing @context or @type"))
+        _validate_chapter_json_ld(rel_posix, parser.json_ld_blocks, errors)
 
     robots_path = book_root / "robots.txt"
     expected_sitemap_line = f"Sitemap: {docs_base_url}sitemap.xml"

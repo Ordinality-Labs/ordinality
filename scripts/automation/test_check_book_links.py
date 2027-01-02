@@ -347,6 +347,52 @@ class CheckBookLinksTest(unittest.TestCase):
             ):
                 self.assertIn(expected, formatted)
 
+    def test_check_book_seo_fails_on_malformed_graph_json_ld(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "book"
+            self._build_valid_seo_book(book)
+
+            # Replace index.html JSON-LD with a legacy flat TechArticle (no @graph, wrong type)
+            idx = book / "index.html"
+            idx.write_text(
+                re.sub(
+                    r'<script type="application/ld\+json">.*?</script>',
+                    '<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle"}</script>',
+                    idx.read_text(encoding="utf-8"),
+                ),
+                encoding="utf-8",
+            )
+
+            # Strip BreadcrumbList, dateModified, and image from guides/tutorial.html @graph
+            tut = book / "guides/tutorial.html"
+            tut_text = tut.read_text(encoding="utf-8")
+            broken_graph = (
+                '{"@context":"https://schema.org","@graph":['
+                '{"@type":"Organization","name":"Ordinality Labs"},'
+                '{"@type":"WebSite","name":"Ordinality Documentation"},'
+                '{"@type":"TechArticle","headline":"Tutorial"}'
+                ']}'
+            )
+            tut.write_text(
+                re.sub(
+                    r'<script type="application/ld\+json">.*?</script>',
+                    f'<script type="application/ld+json">{broken_graph}</script>',
+                    tut_text,
+                ),
+                encoding="utf-8",
+            )
+
+            errors = check_book_links.check_book_seo(book, site_url="/ordinality/")
+            formatted = "\n".join(e.format() for e in errors)
+            for expected in (
+                "missing non-empty @graph list",
+                "@graph missing BreadcrumbList node",
+                "Organization missing logo.url",
+                "TechArticle missing valid dateModified",
+                "TechArticle missing ImageObject image",
+            ):
+                self.assertIn(expected, formatted)
+
 
 if __name__ == "__main__":
     unittest.main()

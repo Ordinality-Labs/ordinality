@@ -180,6 +180,19 @@ class PostprocessBookSeoTest(unittest.TestCase):
             self.assertEqual(summary.prototype_pages, prototype_chapters)
             self.assertEqual(summary.sitemap_urls, non_prototype_chapters)
 
+            sitemap_root = ET.fromstring((book_dir / "sitemap.xml").read_text(encoding="utf-8"))
+            sm_ns = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+            sitemap_lastmods = {
+                el.findtext("sm:loc", default="", namespaces=sm_ns): el.findtext(
+                    "sm:lastmod", default="", namespaces=sm_ns
+                )
+                for el in sitemap_root.findall(".//sm:url", sm_ns)
+            }
+            cards = book_seo_support.load_social_card_manifest(ROOT / "site")
+            expected_docs_img = (
+                f"https://ordinality-labs.github.io/ordinality/{cards['/docs/'].fingerprinted_rel}"
+            )
+
             descriptions: dict[str, str] = {}
             for _, rel_md in chapters:
                 html_rel = _md_rel_to_html_rel(rel_md)
@@ -205,9 +218,76 @@ class PostprocessBookSeoTest(unittest.TestCase):
                 if html_rel.startswith("prototypes/"):
                     self.assertEqual(parser.canonicals[0], "https://ordinality.dev/workbench/")
                 else:
-                    self.assertEqual(ld["@type"], "TechArticle")
+                    self.assertFalse(desc.endswith(":"), f"{html_rel}: description ends with colon: {desc!r}")
+                    graph = ld.get("@graph")
+                    self.assertIsInstance(graph, list, f"{html_rel}: expected @graph list")
+                    by_type = {node["@type"]: node for node in graph}
+                    self.assertIn("Organization", by_type)
+                    self.assertIn("WebSite", by_type)
+                    self.assertIn("BreadcrumbList", by_type)
+                    org = by_type["Organization"]
+                    self.assertEqual(
+                        org["logo"],
+                        {
+                            "@type": "ImageObject",
+                            "url": "https://ordinality.dev/assets/ordinality-logo.png",
+                            "width": 512,
+                            "height": 512,
+                        },
+                    )
+                    self.assertEqual(org["sameAs"], ["https://github.com/Ordinality-Labs/ordinality"])
+                    expected_lastmod = sitemap_lastmods[parser.canonicals[0]]
+                    if html_rel == "index.html":
+                        self.assertIn("CollectionPage", by_type)
+                        self.assertNotIn("TechArticle", by_type)
+                        page_node = by_type["CollectionPage"]
+                    else:
+                        self.assertIn("TechArticle", by_type)
+                        page_node = by_type["TechArticle"]
+                        self.assertTrue(page_node.get("articleSection"), f"{html_rel}: missing articleSection")
+                    self.assertEqual(page_node["dateModified"], expected_lastmod)
+                    self.assertEqual(
+                        page_node["image"],
+                        {
+                            "@type": "ImageObject",
+                            "url": expected_docs_img,
+                            "width": 1200,
+                            "height": 630,
+                        },
+                    )
+                    self.assertEqual(
+                        page_node["mainEntityOfPage"],
+                        {"@type": "WebPage", "@id": parser.canonicals[0]},
+                    )
+                    self.assertEqual(page_node["author"], {"@id": "https://ordinality.dev/#organization"})
+                    self.assertEqual(page_node["publisher"], {"@id": "https://ordinality.dev/#organization"})
+                    self.assertEqual(
+                        page_node["isPartOf"],
+                        {"@id": "https://ordinality-labs.github.io/ordinality/#website"},
+                    )
+                    if html_rel == "format-spec/05-logs.html":
+                        self.assertEqual(page_node["articleSection"], "Format Specifications (Draft)")
+                        bc_items = by_type["BreadcrumbList"]["itemListElement"]
+                        self.assertEqual(
+                            [(i["position"], i["name"], i["item"]) for i in bc_items],
+                            [
+                                (1, "Ordinality Documentation", "https://ordinality-labs.github.io/ordinality/"),
+                                (
+                                    2,
+                                    "Core File-Format Specification",
+                                    "https://ordinality-labs.github.io/ordinality/format-spec/index.html",
+                                ),
+                                (
+                                    3,
+                                    "Logs and Checkpoints",
+                                    "https://ordinality-labs.github.io/ordinality/format-spec/05-logs.html",
+                                ),
+                            ],
+                        )
 
             self.assertIn("format-spec/bundle.html", descriptions.values())
+            for checked_rel in ("format-spec/05-logs.html", "m3/index.html", "guides/tutorial.html"):
+                self.assertIn(checked_rel, descriptions.values())
 
     def test_staged_book_generates_robots_sitemap_noindex_and_prototype_canonicals(self) -> None:
         chapters = _summary_chapter_pairs()
@@ -299,6 +379,12 @@ class PostprocessBookSeoTest(unittest.TestCase):
                     self.assertEqual(parser.og.get("og:image:alt"), [proto_card.alt])
                     self.assertEqual(parser.twitter.get("twitter:image"), [expected_proto_img])
                     self.assertEqual(parser.twitter.get("twitter:image:alt"), [proto_card.alt])
+                if rel == "prototypes/TryIt.html":
+                    self.assertEqual(len(parser.descriptions), 1)
+                    try_desc = parser.descriptions[0]
+                    self.assertNotIn("Homebrew", try_desc)
+                    for token in ("0.1.0 preview", "prebuilt binaries", "installer scripts", "GHCR container", "Cargo source"):
+                        self.assertIn(token, try_desc)
 
             # Verify check_book_seo passes cleanly
             seo_errors = check_book_links.check_book_seo(
@@ -394,6 +480,65 @@ class PostprocessBookSeoTest(unittest.TestCase):
             parser.close()
             self.assertEqual(len(parser.descriptions), 1)
             self.assertIn("Local-first version control beside Git", parser.descriptions[0])
+
+    def test_summary_parser_degrades_gracefully_without_summary_or_for_unlisted_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            fake_repo = Path(td) / "repo"
+            fake_repo.mkdir(parents=True, exist_ok=True)
+            book_dir = fake_repo / "book"
+            (book_dir / "custom").mkdir(parents=True, exist_ok=True)
+            (book_dir / "index.html").write_text(
+                "<!DOCTYPE HTML><html><head><title>Ordinality Documentation</title></head>"
+                "<body><main><h1>Home</h1><p>Welcome to the custom synthetic documentation hub.</p></main></body></html>\n",
+                encoding="utf-8",
+            )
+            (book_dir / "custom" / "unlisted.html").write_text(
+                "<!DOCTYPE HTML><html><head><title>Unlisted Guide - Ordinality Documentation</title></head>"
+                "<body><main><h1>Unlisted Guide</h1><p>This chapter is not present in SUMMARY.md.</p></main></body></html>\n",
+                encoding="utf-8",
+            )
+            postprocess_book_seo.postprocess_book_seo(
+                book_dir,
+                book_toml=BOOK_TOML,
+                repo_root=fake_repo,
+                site_dir=ROOT / "site",
+                env={**_allow_shallow_env(), "SOURCE_DATE_EPOCH": "1700000000"},
+            )
+
+            parser = check_book_links._HeadSeoParser()
+            parser.feed((book_dir / "custom" / "unlisted.html").read_text(encoding="utf-8"))
+            parser.close()
+            ld = json.loads(parser.json_ld_blocks[0])
+            by_type = {node["@type"]: node for node in ld["@graph"]}
+            self.assertNotIn("articleSection", by_type["TechArticle"])
+            self.assertEqual(by_type["TechArticle"]["dateModified"], "2023-11-14")
+            bc_items = by_type["BreadcrumbList"]["itemListElement"]
+            self.assertEqual(
+                [(i["position"], i["name"], i["item"]) for i in bc_items],
+                [
+                    (1, "Ordinality Documentation", "https://ordinality-labs.github.io/ordinality/"),
+                    (2, "Unlisted Guide", "https://ordinality-labs.github.io/ordinality/custom/unlisted.html"),
+                ],
+            )
+
+    def test_extract_page_metadata_handles_colon_terminated_opening_paragraphs(self) -> None:
+        html_with_followup = (
+            "<html><head><title>Logs</title></head><body><main>"
+            "<p>A log is an append-only list of entries numbered from 0. M1 has two kinds:</p>"
+            "<p>Every entry of a log declares the log profile and uses one hash algorithm.</p>"
+            "</main></body></html>"
+        )
+        _, desc1 = postprocess_book_seo.extract_page_metadata(html_with_followup, "fallback", "Logs")
+        self.assertFalse(desc1.endswith(":"))
+        self.assertIn("Every entry of a log declares", desc1)
+
+        html_only_colon = (
+            "<html><head><title>OnlyColon</title></head><body><main>"
+            "<p>This guide walks through the core Ordinality workflow in five minutes:</p>"
+            "</main></body></html>"
+        )
+        _, desc2 = postprocess_book_seo.extract_page_metadata(html_only_colon, "fallback", "OnlyColon")
+        self.assertEqual(desc2, "This guide walks through the core Ordinality workflow in five minutes.")
 
     def test_pages_workflow_triggers_and_runs_postprocess_before_link_check(self) -> None:
         text = PAGES_WORKFLOW.read_text(encoding="utf-8")
