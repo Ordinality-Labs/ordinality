@@ -179,11 +179,15 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                 "if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')",
                 upload_match.group(1),
             )
+        self.assertIn(
+            "windows_static: ${{ steps.scope.outputs.windows_static || steps.scope.outputs.windows_rust }}",
+            workflow_text,
+        )
         windows_static = self._extract_check_workflow_job_body(
             windows_text, "windows_static"
         )
         self.assertIn(
-            "if: inputs.skip != 'true' && inputs.windows_rust == 'true'",
+            "if: inputs.skip != 'true' && inputs.windows_rust == 'true' && inputs.windows_static == 'true'",
             windows_static,
         )
         self.assertNotIn("-CiLane E5", windows_static)
