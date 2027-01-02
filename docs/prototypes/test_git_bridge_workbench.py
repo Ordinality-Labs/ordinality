@@ -309,7 +309,9 @@ def run_verification(screenshots_dir: Path | None) -> None:
                 (320, 568, False, 1, None),
                 (375, 812, False, 1, "git-bridge-375x812.png"),
                 (1024, 768, False, 2, "git-bridge-1024x768.png"),
-                (1280, 800, False, 3, None),
+                (1200, 800, False, 3, "git-bridge-1200x800.png"),
+                (1280, 800, False, 3, "git-bridge-1280x800.png"),
+                (1440, 900, False, 3, "git-bridge-1440x900.png"),
                 (1280, 800, True, 2, "git-bridge-1280x800-doctor-open.png"),
             )
             for width, height, open_doctor, expected_tracks, screenshot_name in responsive_cases:
@@ -338,6 +340,19 @@ def run_verification(screenshots_dir: Path | None) -> None:
                         const children = grid ? Array.from(grid.children) : [];
                         const firstRect = children[0] ? children[0].getBoundingClientRect() : null;
                         const thirdRect = children[2] ? children[2].getBoundingClientRect() : null;
+                        const tableWrapEl = document.querySelector('#view-git-bridge .wb-2d-scroll.overflow-x-auto');
+                        const tableWrapRect = tableWrapEl ? tableWrapEl.getBoundingClientRect() : null;
+                        const tableWrap = tableWrapEl ? {
+                            clientWidth: tableWrapEl.clientWidth,
+                            scrollWidth: tableWrapEl.scrollWidth,
+                            left: Math.round(tableWrapRect.left * 10) / 10,
+                            right: Math.round(tableWrapRect.right * 10) / 10,
+                        } : null;
+                        const sidePanels = [children[0], children[2]].filter(Boolean).map((panel) => ({
+                            label: panel.getAttribute('aria-label') || panel.tagName,
+                            clientWidth: panel.clientWidth,
+                            scrollWidth: panel.scrollWidth,
+                        }));
                         const buttons = Array.from(
                             document.querySelectorAll('#view-git-bridge .data-table .table-actions .btn-sm')
                         ).map((btn) => {
@@ -345,6 +360,8 @@ def run_verification(screenshots_dir: Path | None) -> None:
                             const cs = window.getComputedStyle(btn);
                             return {
                                 text: (btn.textContent || '').trim(),
+                                left: Math.round(r.left * 10) / 10,
+                                right: Math.round(r.right * 10) / 10,
                                 width: Math.round(r.width * 10) / 10,
                                 height: Math.round(r.height * 10) / 10,
                                 clientWidth: btn.clientWidth,
@@ -358,6 +375,8 @@ def run_verification(screenshots_dir: Path | None) -> None:
                             const r = th.getBoundingClientRect();
                             return {
                                 text: (th.textContent || '').trim(),
+                                left: Math.round(r.left * 10) / 10,
+                                right: Math.round(r.right * 10) / 10,
                                 height: Math.round(r.height * 10) / 10,
                                 whiteSpace: window.getComputedStyle(th).whiteSpace,
                             };
@@ -397,6 +416,8 @@ def run_verification(screenshots_dir: Path | None) -> None:
                             firstTop: firstRect ? Math.round(firstRect.top) : 0,
                             thirdTop: thirdRect ? Math.round(thirdRect.top) : 0,
                             thirdWidth: thirdRect ? Math.round(thirdRect.width) : 0,
+                            tableWrap,
+                            sidePanels,
                             buttons,
                             headers,
                             badges,
@@ -417,6 +438,29 @@ def run_verification(screenshots_dir: Path | None) -> None:
                     assert abs(layout["thirdWidth"] - layout["gridWidth"]) <= 2, (
                         f"{case_label}: expected Ref & Tree Inspector to span full grid width, got {layout}"
                     )
+                if expected_tracks == 3:
+                    wrap = layout["tableWrap"]
+                    assert wrap is not None, f"{case_label}: missing .wb-2d-scroll.overflow-x-auto wrapper"
+                    assert wrap["scrollWidth"] <= wrap["clientWidth"] + 1, (
+                        f"{case_label}: revisions table overflows horizontally ({wrap['scrollWidth']} > {wrap['clientWidth']})"
+                    )
+                    for th in layout["headers"]:
+                        assert th["left"] >= wrap["left"] - 1 and th["right"] <= wrap["right"] + 1, (
+                            f"{case_label}: table header clipped outside scroll wrapper: {th} vs {wrap}"
+                        )
+                    for btn in layout["buttons"]:
+                        assert btn["left"] >= wrap["left"] - 1 and btn["right"] <= wrap["right"] + 1, (
+                            f"{case_label}: action button clipped outside scroll wrapper: {btn} vs {wrap}"
+                        )
+                    button_labels = {btn["text"] for btn in layout["buttons"]}
+                    for required_label in ("Preview Import", "Re-park", "Inspect Diff"):
+                        assert required_label in button_labels, (
+                            f"{case_label}: missing expected action button {required_label!r}, got {button_labels}"
+                        )
+                    for panel in layout["sidePanels"]:
+                        assert panel["scrollWidth"] <= panel["clientWidth"] + 1, (
+                            f"{case_label}: side panel overflows horizontally: {panel}"
+                        )
                 assert len(layout["buttons"]) >= 4, (
                     f"{case_label}: expected Revisions Table action buttons, got {layout['buttons']}"
                 )
