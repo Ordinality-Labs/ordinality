@@ -95,88 +95,63 @@
       document.getElementById('resolver-bridge-status').textContent =
         parked === 0 ? '0 parked, .git synced' : parked + ' parked, .git synced';
     }
+    function markDiffLines(lines, target) {
+      (lines || []).forEach(function (line, idx) {
+        if (line.diff) target[idx] = true;
+      });
+    }
+    function collectSidePicks(lines, selMap) {
+      var indices = [];
+      var picked = [];
+      (lines || []).forEach(function (line, idx) {
+        if (!line.diff) return;
+        indices.push(idx);
+        if (selMap && selMap[idx]) picked.push(line.text);
+      });
+      return { indices: indices, picked: picked };
+    }
     function ensureHunkLineSelections(hunk) {
       if (typeof hunk.initialResolvedText !== 'string') {
         hunk.initialResolvedText = String(hunk.resolvedText || '');
       }
       if (hunk.selectedLines && hunk.selectedLines.ours && hunk.selectedLines.theirs) {
+        if (!hunk.selectedLines.base) hunk.selectedLines.base = {};
         return hunk.selectedLines;
       }
-      var selected = { ours: {}, theirs: {} };
-      if (hunk.choice === 'ours' || hunk.choice === 'both') {
-        (hunk.oursLines || []).forEach(function (line, idx) {
-          if (line.diff) {
-            selected.ours[idx] = true;
-          }
-        });
-      }
-      if (hunk.choice === 'theirs' || hunk.choice === 'both') {
-        (hunk.theirsLines || []).forEach(function (line, idx) {
-          if (line.diff) {
-            selected.theirs[idx] = true;
-          }
-        });
-      }
+      var selected = { base: {}, ours: {}, theirs: {} };
+      if (hunk.choice === 'ours' || hunk.choice === 'both') markDiffLines(hunk.oursLines, selected.ours);
+      if (hunk.choice === 'theirs' || hunk.choice === 'both') markDiffLines(hunk.theirsLines, selected.theirs);
       hunk.selectedLines = selected;
       return selected;
     }
     function syncHunkLineSelectionsFromChoice(hunk, choice) {
-      var selected = { ours: {}, theirs: {} };
-      if (choice === 'ours' || choice === 'both') {
-        (hunk.oursLines || []).forEach(function (line, idx) {
-          if (line.diff) {
-            selected.ours[idx] = true;
-          }
-        });
-      }
-      if (choice === 'theirs' || choice === 'both') {
-        (hunk.theirsLines || []).forEach(function (line, idx) {
-          if (line.diff) {
-            selected.theirs[idx] = true;
-          }
-        });
-      }
+      var selected = { base: {}, ours: {}, theirs: {} };
+      if (choice === 'base') markDiffLines(hunk.baseLines, selected.base);
+      if (choice === 'ours' || choice === 'both') markDiffLines(hunk.oursLines, selected.ours);
+      if (choice === 'theirs' || choice === 'both') markDiffLines(hunk.theirsLines, selected.theirs);
       hunk.selectedLines = selected;
     }
     function applyLinePickerSelection(hunk) {
       var selected = ensureHunkLineSelections(hunk);
-      var oursDiffIndices = [];
-      var theirsDiffIndices = [];
-      var pickedOurs = [];
-      var pickedTheirs = [];
-      (hunk.oursLines || []).forEach(function (line, idx) {
-        if (line.diff) {
-          oursDiffIndices.push(idx);
-          if (selected.ours[idx]) {
-            pickedOurs.push(line.text);
-          }
-        }
-      });
-      (hunk.theirsLines || []).forEach(function (line, idx) {
-        if (line.diff) {
-          theirsDiffIndices.push(idx);
-          if (selected.theirs[idx]) {
-            pickedTheirs.push(line.text);
-          }
-        }
-      });
-      var pickedLines = pickedOurs.concat(pickedTheirs);
+      var basePick = collectSidePicks(hunk.baseLines, selected.base);
+      var oursPick = collectSidePicks(hunk.oursLines, selected.ours);
+      var theirsPick = collectSidePicks(hunk.theirsLines, selected.theirs);
+      var pickedLines = basePick.picked.concat(oursPick.picked, theirsPick.picked);
       if (pickedLines.length === 0) {
-        if (hunk.initialResolvedText && hunk.initialResolvedText.indexOf('<<<<<<<') !== -1) {
-          hunk.resolvedText = hunk.initialResolvedText;
-          hunk.status = 'pending';
-          hunk.choice = null;
-        } else {
-          hunk.resolvedText = '';
-          hunk.status = 'pending';
-          hunk.choice = null;
-        }
+        hunk.resolvedText =
+          hunk.initialResolvedText && hunk.initialResolvedText.indexOf('<<<<<<<') !== -1
+            ? hunk.initialResolvedText
+            : '';
+        hunk.status = 'pending';
+        hunk.choice = null;
         return;
       }
-      var allOurs = oursDiffIndices.length > 0 && pickedOurs.length === oursDiffIndices.length;
-      var noneOurs = pickedOurs.length === 0;
-      var allTheirs = theirsDiffIndices.length > 0 && pickedTheirs.length === theirsDiffIndices.length;
-      var noneTheirs = pickedTheirs.length === 0;
+      var allBase = basePick.indices.length > 0 && basePick.picked.length === basePick.indices.length;
+      var noneBase = basePick.picked.length === 0;
+      var allOurs = oursPick.indices.length > 0 && oursPick.picked.length === oursPick.indices.length;
+      var noneOurs = oursPick.picked.length === 0;
+      var allTheirs = theirsPick.indices.length > 0 && theirsPick.picked.length === theirsPick.indices.length;
+      var noneTheirs = theirsPick.picked.length === 0;
       var baseLines = hunk.baseLines || [];
       var firstDiffIdx = baseLines.findIndex(function (l) {
         return Boolean(l.diff);
@@ -205,20 +180,22 @@
         : formattedPicked;
       hunk.resolvedText = combined.join('\n');
       hunk.status = hunk.resolvedText.indexOf('<<<<<<<') === -1 ? 'resolved' : 'pending';
-      if (allOurs && noneTheirs) {
+      if (allBase && noneOurs && noneTheirs) {
+        hunk.choice = 'base';
+      } else if (noneBase && allOurs && noneTheirs) {
         hunk.choice = 'ours';
-      } else if (noneOurs && allTheirs) {
+      } else if (noneBase && noneOurs && allTheirs) {
         hunk.choice = 'theirs';
-      } else if (allOurs && allTheirs) {
+      } else if (noneBase && allOurs && allTheirs) {
         hunk.choice = 'both';
       } else {
         hunk.choice = 'custom';
       }
     }
     function renderDiffColumn(title, badge, headClass, lines, sideType, hunk) {
-      var selectedLines = hunk ? ensureHunkLineSelections(hunk) : { ours: {}, theirs: {} };
-      var hasPickerCol = sideType === 'ours' || sideType === 'theirs';
-      var sideLabel = sideType === 'ours' ? 'Ours' : 'Theirs';
+      var selectedLines = hunk ? ensureHunkLineSelections(hunk) : { base: {}, ours: {}, theirs: {} };
+      var hasPickerCol = sideType === 'base' || sideType === 'ours' || sideType === 'theirs';
+      var sideLabel = sideType === 'base' ? 'Base' : sideType === 'ours' ? 'Ours' : 'Theirs';
       var linesHtml = lines
         .map(function (line, idx) {
           var rowClass = 'code-line';
@@ -428,7 +405,9 @@
             var isResolved = h.status === 'resolved';
             var cardCls = isResolved ? 'hunk-card is-resolved' : 'hunk-card is-pending';
             var choiceTitle = 'Pending Selection';
-            if (h.choice === 'ours') {
+            if (h.choice === 'base') {
+              choiceTitle = 'Base (' + h.baseVersion + ')';
+            } else if (h.choice === 'ours') {
               choiceTitle = h.oursLabel;
             } else if (h.choice === 'theirs') {
               choiceTitle = h.theirsLabel;

@@ -553,7 +553,7 @@
         announceStatus: announceStatus,
         appendCliLog: appendCliLog,
         cliEnvelope: cliEnvelope,
-        copyCliText: copyCliText,
+        copyCliText: copyCliText, copyValueText: copyValueText,
         escapeHtml: escapeHtml,
         getParkedCount: getParkedCount,
         preserveFocus: preserveFocus,
