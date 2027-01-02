@@ -235,7 +235,7 @@ fn builds_op_log_show_and_restore_args() {
     );
     assert_eq!(
         build_op_restore_args("-weird-op", false),
-        vec!["op", "restore", "--", "-weird-op"]
+        vec!["op", "restore", "--yes", "--", "-weird-op"]
     );
 }
 
