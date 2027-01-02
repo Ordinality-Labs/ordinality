@@ -30,6 +30,7 @@ use super::input::ScanInput;
 use super::old_tree::{collect_added_paths, store_changed_view, OldTree};
 use super::parallel;
 use super::paths::resolve_include_path;
+use super::visited::VisitedTracker;
 use super::Scan;
 
 /// Read-only scoped working-copy scan used when `path_scope` is non-empty and
@@ -144,9 +145,8 @@ pub(super) fn scan_revision_read_only_scoped(
         params: ChunkerParams::default(),
         input,
         rules: IgnoreRules::with_ignore_case(git_rules.ignore_case),
-        visited_old: vec![false; old.len()],
+        visited: VisitedTracker::new(OldTree::Flattened(&old), old_state.records.len()),
         entry_delta: BTreeMap::new(),
-        visited_records: vec![false; old_state.records.len()],
         upserts: BTreeMap::new(),
         gains_freshness: false,
         seen: HashSet::new(),
@@ -167,16 +167,16 @@ pub(super) fn scan_revision_read_only_scoped(
     scan.add_back(&opaque);
 
     let Scan {
-        visited_old,
+        visited,
         mut entry_delta,
         mut report,
         ..
     } = scan;
-    for (idx, &visited) in visited_old.iter().enumerate() {
-        if !visited && let Some((path, _)) = old.get_index(idx) {
+    visited.for_each_unvisited_old(|idx| {
+        if let Some((path, _)) = old.get_index(idx) {
             entry_delta.insert(path.to_vec(), None);
         }
-    }
+    });
 
     let (changed, created) = if entry_delta.is_empty() {
         (None, Vec::new())

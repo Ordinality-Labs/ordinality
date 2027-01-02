@@ -453,12 +453,7 @@ impl<'a> Scan<'a> {
                 && rec.mtime_ns == mtime
                 && rec.fingerprint.is_none()
             {
-                if let Some(slot) = self.visited_old.get_mut(oi) {
-                    *slot = true;
-                }
-                if let Some(slot) = self.visited_records.get_mut(ri) {
-                    *slot = true;
-                }
+                self.visited.mark_both(oi, ri);
                 return Ok(());
             }
             let entry = entry.clone();
@@ -581,12 +576,7 @@ impl<'a> Scan<'a> {
                 && rec.mtime_ns == mtime
                 && rec.fingerprint == fp
             {
-                if let Some(slot) = self.visited_old.get_mut(oi) {
-                    *slot = true;
-                }
-                if let Some(slot) = self.visited_records.get_mut(ri) {
-                    *slot = true;
-                }
+                self.visited.mark_both(oi, ri);
                 return Ok(());
             }
             self.apply_file_outcome(
@@ -772,50 +762,58 @@ impl<'a> Scan<'a> {
                 },
             );
         }
-        for (idx, (path, rec)) in old_state.records.iter().enumerate() {
-            if self.visited_records.get(idx).copied().unwrap_or(false) {
-                continue;
-            }
-            let keep = match &rec.state {
-                // Requirement 8.9.
-                PathState::Unmaterialized { entry, .. } => {
-                    let displaced = self.put_entry(path.to_vec(), entry.clone());
-                    if displaced || self.seen.contains(path) {
-                        self.warn(Warning::UnmaterializedKept {
-                            path: path.to_vec(),
-                        });
+        if !self.visited.all_records_visited()
+            && (old_state.has_unmaterialized()
+                || old_state.has_pending()
+                || old_state.has_conflicts())
+        {
+            #[cfg(test)]
+            super::visited::note_add_back_record_sweep();
+            for (idx, (path, rec)) in old_state.records.iter().enumerate() {
+                if self.visited.is_record_visited(idx) {
+                    continue;
+                }
+                let keep = match &rec.state {
+                    // Requirement 8.9.
+                    PathState::Unmaterialized { entry, .. } => {
+                        let displaced = self.put_entry(path.to_vec(), entry.clone());
+                        if displaced || self.seen.contains(path) {
+                            self.warn(Warning::UnmaterializedKept {
+                                path: path.to_vec(),
+                            });
+                        }
+                        true
                     }
-                    true
-                }
-                // Not on disk at all: a Pending_Path's file gone missing is
-                // not a deletion to record (Requirement 8.12), and a conflict
-                // that Checkout wrote no file for is untouched (Requirement 8.10).
-                PathState::Pending {
-                    wanted: Some(w), ..
-                } if !self.seen.contains(path) => {
-                    self.put_entry(path.to_vec(), w.clone());
-                    true
-                }
-                PathState::ConflictWritten {
-                    conflict,
-                    written: None,
-                } if !self.seen.contains(path) => {
-                    let entry = Entry {
-                        kind: EntryKind::Conflict,
-                        target: conflict.clone(),
-                    };
-                    self.put_entry(path.to_vec(), entry);
-                    true
-                }
-                _ => false,
-            };
-            if keep {
-                let rec = WcRecord {
-                    mtime_ns: 0,
-                    fingerprint: None,
-                    ..rec.clone()
+                    // Not on disk at all: a Pending_Path's file gone missing is
+                    // not a deletion to record (Requirement 8.12), and a conflict
+                    // that Checkout wrote no file for is untouched (Requirement 8.10).
+                    PathState::Pending {
+                        wanted: Some(w), ..
+                    } if !self.seen.contains(path) => {
+                        self.put_entry(path.to_vec(), w.clone());
+                        true
+                    }
+                    PathState::ConflictWritten {
+                        conflict,
+                        written: None,
+                    } if !self.seen.contains(path) => {
+                        let entry = Entry {
+                            kind: EntryKind::Conflict,
+                            target: conflict.clone(),
+                        };
+                        self.put_entry(path.to_vec(), entry);
+                        true
+                    }
+                    _ => false,
                 };
-                self.record_state_only(path, rec);
+                if keep {
+                    let rec = WcRecord {
+                        mtime_ns: 0,
+                        fingerprint: None,
+                        ..rec.clone()
+                    };
+                    self.record_state_only(path, rec);
+                }
             }
         }
         kept_missing_record

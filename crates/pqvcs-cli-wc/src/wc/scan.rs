@@ -192,9 +192,8 @@ fn scan_revision_with_store_and_rules_configured(
             params: ChunkerParams::default(),
             input,
             rules: IgnoreRules::with_ignore_case(git_rules.ignore_case),
-            visited_old: vec![false; old_tree.len()],
+            visited: VisitedTracker::new(old_tree, old_state.records.len()),
             entry_delta: BTreeMap::new(),
-            visited_records: vec![false; old_state.records.len()],
             upserts: BTreeMap::new(),
             gains_freshness: false,
             seen: HashSet::new(),
@@ -219,19 +218,18 @@ fn scan_revision_with_store_and_rules_configured(
         scan.preserve_unscoped();
         let _ = scan.add_back(&fast_opaque);
         let Scan {
-            visited_old,
+            visited,
             mut entry_delta,
-            visited_records,
             upserts,
             gains_freshness,
             mut report,
             ..
         } = scan;
-        for (idx, &visited) in visited_old.iter().enumerate() {
-            if !visited && let Some((path, _, _)) = old_tree.get_index_ref(idx) {
+        visited.for_each_unvisited_old(|idx| {
+            if let Some((path, _, _)) = old_tree.get_index_ref(idx) {
                 entry_delta.insert(path.to_vec(), None);
             }
-        }
+        });
         let changed_parts = if entry_delta.is_empty() {
             None
         } else {
@@ -277,7 +275,7 @@ fn scan_revision_with_store_and_rules_configured(
         );
         let (save_state, state_delta) = helpers::finalize_state_delta(
             &mut old_state,
-            &visited_records,
+            &visited,
             upserts,
             gains_freshness,
             changed.is_some(),
@@ -348,9 +346,8 @@ fn scan_revision_with_store_and_rules_configured(
         params: ChunkerParams::default(),
         input,
         rules: IgnoreRules::with_ignore_case(git_rules.ignore_case),
-        visited_old: vec![false; old.len()],
+        visited: VisitedTracker::new(OldTree::Flattened(&old), old_state.records.len()),
         entry_delta: BTreeMap::new(),
-        visited_records: vec![false; old_state.records.len()],
         upserts: BTreeMap::new(),
         gains_freshness: false,
         seen: HashSet::new(),
@@ -379,19 +376,18 @@ fn scan_revision_with_store_and_rules_configured(
     let kept_missing_record = scan.add_back(&opaque);
     // Step 5.
     let Scan {
-        visited_old,
+        visited,
         mut entry_delta,
-        visited_records,
         upserts,
         gains_freshness,
         mut report,
         ..
     } = scan;
-    for (idx, &visited) in visited_old.iter().enumerate() {
-        if !visited && let Some((path, _)) = old.get_index(idx) {
+    visited.for_each_unvisited_old(|idx| {
+        if let Some((path, _)) = old.get_index(idx) {
             entry_delta.insert(path.to_vec(), None);
         }
-    }
+    });
     let changed_parts = if entry_delta.is_empty() {
         None
     } else {
@@ -450,7 +446,7 @@ fn scan_revision_with_store_and_rules_configured(
     );
     let (save_state, state_delta) = helpers::finalize_state_delta(
         &mut old_state,
-        &visited_records,
+        &visited,
         upserts,
         gains_freshness,
         changed.is_some(),
@@ -479,6 +475,7 @@ mod parallel;
 mod parallel_worker;
 mod paths;
 mod scoped;
+mod visited;
 mod walk;
 use batch::PendingSmallFile;
 #[cfg(test)]
@@ -487,6 +484,7 @@ use input::{ExplicitView, ScanInput, ScanTimestamp, ScopeMatch};
 use paths::{ancestors, has_key_under, keys_under, resolve_include_path, shown_path};
 #[cfg(test)]
 use paths::{iter_under, under};
+use visited::VisitedTracker;
 
 /// One Snapshot's working state (coordinator-only mutable accumulators plus
 /// read-only [`ScanInput`]).
@@ -496,13 +494,13 @@ struct Scan<'a> {
     params: ChunkerParams,
     input: ScanInput<'a>,
     rules: IgnoreRules,
-    /// Tracks which `old` indices remain live in the logical new Tree.
-    visited_old: Vec<bool>,
+    /// Tracks which `old` entries and `old_state.records` remain live, with
+    /// exact visited counts (packed into one `Vec<u8>` when `OldTree::State`
+    /// is active).
+    visited: VisitedTracker,
     /// Added or modified entries relative to `old` during the walk and
     /// `add_back`; missing-path deletions (`None`) are appended in Step 5.
     entry_delta: BTreeMap<Vec<u8>, Option<Entry>>,
-    /// Tracks which `old_state.records` indices remain live in the new state.
-    visited_records: Vec<bool>,
     /// Added or modified `WcRecord`s relative to `old_state.records`.
     upserts: BTreeMap<Vec<u8>, WcRecord>,
     /// Whether any unchanged record newly satisfies `is_fresh` at `started`.
@@ -545,16 +543,13 @@ impl<'a> Scan<'a> {
             if let Some((k, _, _)) = old.get_index_ref(idx)
                 && !self.in_path_scope(k)
                 && !self.overlaps_new_entry(k)
-                && let Some(slot) = self.visited_old.get_mut(idx)
             {
-                *slot = true;
+                self.visited.mark_old(idx);
             }
         }
         for (idx, (path, _)) in old_state.records.iter().enumerate() {
-            if !self.in_path_scope(path)
-                && let Some(slot) = self.visited_records.get_mut(idx)
-            {
-                *slot = true;
+            if !self.in_path_scope(path) {
+                self.visited.mark_record(idx);
             }
         }
     }
@@ -590,9 +585,7 @@ impl<'a> Scan<'a> {
     /// a full `WcState` map.
     pub(super) fn record_state_only(&mut self, path: &[u8], new_rec: WcRecord) {
         if let Some(idx) = self.input.old_state.records.index_of(path) {
-            if let Some(slot) = self.visited_records.get_mut(idx) {
-                *slot = true;
-            }
+            self.visited.mark_record(idx);
             if let Some((_, old_rec)) = self.input.old_state.records.get_index(idx)
                 && *old_rec == new_rec
             {
@@ -623,10 +616,8 @@ impl<'a> Scan<'a> {
     /// Removes `path` from the tracked state delta.
     fn remove_state_record(&mut self, path: &[u8]) {
         self.upserts.remove(path);
-        if let Some(idx) = self.input.old_state.records.index_of(path)
-            && let Some(slot) = self.visited_records.get_mut(idx)
-        {
-            *slot = false;
+        if let Some(idx) = self.input.old_state.records.index_of(path) {
+            self.visited.unmark_record(idx);
         }
     }
 
@@ -642,7 +633,7 @@ impl<'a> Scan<'a> {
             return Some((entry.kind, &entry.target));
         }
         if let Some(idx) = self.input.old.index_of(path)
-            && self.visited_old.get(idx).copied().unwrap_or(false)
+            && self.visited.is_old_visited(idx)
         {
             return self.input.old.get_index_ref(idx).map(|(_, k, t)| (k, t));
         }
@@ -657,7 +648,7 @@ impl<'a> Scan<'a> {
         self.input
             .old
             .index_of(path)
-            .is_some_and(|idx| self.visited_old.get(idx).copied().unwrap_or(false))
+            .is_some_and(|idx| self.visited.is_old_visited(idx))
     }
 
     /// Whether any entry at `path` or below it is currently live in the logical
@@ -667,26 +658,22 @@ impl<'a> Scan<'a> {
             return true;
         }
         if path.is_empty() {
-            return self.visited_old.iter().any(|&v| v);
+            return self.visited.any_old_visited();
         }
         if let Some(idx) = self.input.old.index_of(path)
-            && self.visited_old.get(idx).copied().unwrap_or(false)
+            && self.visited.is_old_visited(idx)
         {
             return true;
         }
         let desc = self.input.old.descendant_indices(path);
-        self.visited_old
-            .get(desc)
-            .is_some_and(|slice| slice.iter().any(|&v| v))
+        self.visited.any_old_visited_in(desc)
     }
 
     /// Records `entry` at `path` in the logical new Tree without allocating or
     /// inserting into `entry_delta` when it matches `old`.
     pub(super) fn set_logical_entry(&mut self, path: Vec<u8>, entry: Entry) {
         if let Some(idx) = self.input.old.index_of(&path) {
-            if let Some(slot) = self.visited_old.get_mut(idx) {
-                *slot = true;
-            }
+            self.visited.mark_old(idx);
             if self
                 .input
                 .old
@@ -709,10 +696,8 @@ impl<'a> Scan<'a> {
         let delta_gone = keys_under(&self.entry_delta, &path);
         for k in &delta_gone {
             self.entry_delta.remove(k);
-            if let Some(idx) = self.input.old.index_of(k)
-                && let Some(slot) = self.visited_old.get_mut(idx)
-            {
-                *slot = false;
+            if let Some(idx) = self.input.old.index_of(k) {
+                self.visited.unmark_old(idx);
             }
             // A record for displaced disk content would tell Checkout it is
             // stored in the Tree, so it would replace it without a rescue.
@@ -720,33 +705,26 @@ impl<'a> Scan<'a> {
             removed_any = true;
         }
         if path.is_empty() {
-            for idx in 0..self.input.old.len() {
-                if self.visited_old.get(idx).copied().unwrap_or(false) {
-                    if let Some(slot) = self.visited_old.get_mut(idx) {
-                        *slot = false;
+            if self.visited.any_old_visited() {
+                for idx in 0..self.input.old.len() {
+                    if self.visited.unmark_old(idx) {
+                        if let Some((k, _, _)) = self.input.old.get_index_ref(idx) {
+                            self.remove_state_record(k);
+                        }
+                        removed_any = true;
                     }
-                    if let Some((k, _, _)) = self.input.old.get_index_ref(idx) {
-                        self.remove_state_record(k);
-                    }
-                    removed_any = true;
                 }
             }
         } else {
             if let Some(idx) = self.input.old.index_of(&path)
-                && self.visited_old.get(idx).copied().unwrap_or(false)
+                && self.visited.unmark_old(idx)
             {
-                if let Some(slot) = self.visited_old.get_mut(idx) {
-                    *slot = false;
-                }
                 self.remove_state_record(&path);
                 removed_any = true;
             }
             let desc = self.input.old.descendant_indices(&path);
             for idx in desc {
-                if self.visited_old.get(idx).copied().unwrap_or(false) {
-                    if let Some(slot) = self.visited_old.get_mut(idx) {
-                        *slot = false;
-                    }
+                if self.visited.unmark_old(idx) {
                     if let Some((k, _, _)) = self.input.old.get_index_ref(idx) {
                         self.remove_state_record(k);
                     }
@@ -757,11 +735,8 @@ impl<'a> Scan<'a> {
         for ancestor in ancestors(&path) {
             let mut was_live = self.entry_delta.remove(ancestor).is_some();
             if let Some(idx) = self.input.old.index_of(ancestor)
-                && self.visited_old.get(idx).copied().unwrap_or(false)
+                && self.visited.unmark_old(idx)
             {
-                if let Some(slot) = self.visited_old.get_mut(idx) {
-                    *slot = false;
-                }
                 was_live = true;
             }
             if was_live {
@@ -804,3 +779,5 @@ impl<'a> Scan<'a> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod visited_and_sweeps_tests;

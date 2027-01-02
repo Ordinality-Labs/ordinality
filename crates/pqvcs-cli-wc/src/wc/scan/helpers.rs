@@ -28,6 +28,29 @@ use pqvcs_cli_core::wc::tree::{TreeStatsIndex, TreeStatsRecord};
 use pqvcs_cli_core::wc::MAX_EXCLUDE_FILE_BYTES;
 
 use super::meta::{list_dir_std, DirEntryKind};
+use super::visited::VisitedTracker;
+
+#[cfg(test)]
+std::thread_local! {
+    static WATCH_SEEN_RECORD_SWEEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static FINALIZE_DELTA_DELETE_SWEEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn reset_helper_sweep_counts() {
+    WATCH_SEEN_RECORD_SWEEPS.with(|c| c.set(0));
+    FINALIZE_DELTA_DELETE_SWEEPS.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub(super) fn watch_seen_record_sweeps() -> usize {
+    WATCH_SEEN_RECORD_SWEEPS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(super) fn finalize_delta_delete_sweeps() -> usize {
+    FINALIZE_DELTA_DELETE_SWEEPS.with(std::cell::Cell::get)
+}
 
 /// Something a Snapshot skipped or kept, named for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -484,14 +507,18 @@ pub(super) fn build_watch_seen<'a>(
             watch_seen.insert(path.as_slice());
         }
     }
-    for (path, rec) in old_state.records.iter() {
-        if matches!(
-            rec.state,
-            PathState::Unmaterialized { .. }
-                | PathState::Pending { .. }
-                | PathState::ConflictWritten { written: None, .. }
-        ) {
-            watch_seen.insert(path);
+    if old_state.has_unmaterialized() || old_state.has_pending() || old_state.has_conflicts() {
+        #[cfg(test)]
+        WATCH_SEEN_RECORD_SWEEPS.with(|c| c.set(c.get().saturating_add(1)));
+        for (path, rec) in old_state.records.iter() {
+            if matches!(
+                rec.state,
+                PathState::Unmaterialized { .. }
+                    | PathState::Pending { .. }
+                    | PathState::ConflictWritten { written: None, .. }
+            ) {
+                watch_seen.insert(path);
+            }
         }
     }
     watch_seen
@@ -515,14 +542,18 @@ pub(super) fn build_watch_seen_from_state<'a>(
     for path in opaque_submodules {
         watch_seen.insert(path.as_slice());
     }
-    for (path, rec) in old_state.records.iter() {
-        if matches!(
-            rec.state,
-            PathState::Unmaterialized { .. }
-                | PathState::Pending { .. }
-                | PathState::ConflictWritten { written: None, .. }
-        ) {
-            watch_seen.insert(path);
+    if old_state.has_unmaterialized() || old_state.has_pending() || old_state.has_conflicts() {
+        #[cfg(test)]
+        WATCH_SEEN_RECORD_SWEEPS.with(|c| c.set(c.get().saturating_add(1)));
+        for (path, rec) in old_state.records.iter() {
+            if matches!(
+                rec.state,
+                PathState::Unmaterialized { .. }
+                    | PathState::Pending { .. }
+                    | PathState::ConflictWritten { written: None, .. }
+            ) {
+                watch_seen.insert(path);
+            }
         }
     }
     watch_seen
@@ -533,7 +564,7 @@ pub(super) fn build_watch_seen_from_state<'a>(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn finalize_state_delta(
     old_state: &mut WcState,
-    visited_records: &[bool],
+    visited: &VisitedTracker,
     upserts: BTreeMap<Vec<u8>, WcRecord>,
     gains_freshness: bool,
     changed: bool,
@@ -543,13 +574,19 @@ pub(super) fn finalize_state_delta(
     new_base_tree_stats: Option<pqvcs_cli_core::wc::tree::TreeStats>,
     has_empty_dirs: bool,
 ) -> (bool, Option<WcStateDelta>) {
-    let deletes: Vec<Vec<u8>> = old_state
-        .records
-        .iter()
-        .zip(visited_records.iter())
-        .filter(|&(_, &visited)| !visited)
-        .map(|((path, _), _)| path.to_vec())
-        .collect();
+    let deletes: Vec<Vec<u8>> = if visited.all_records_visited() {
+        Vec::new()
+    } else {
+        #[cfg(test)]
+        FINALIZE_DELTA_DELETE_SWEEPS.with(|c| c.set(c.get().saturating_add(1)));
+        let mut out = Vec::with_capacity(visited.unvisited_records_count());
+        visited.for_each_unvisited_record(|idx| {
+            if let Some((path, _)) = old_state.records.get_index(idx) {
+                out.push(path.to_vec());
+            }
+        });
+        out
+    };
     let records_changed = !upserts.is_empty() || !deletes.is_empty();
     let gains_freshness = !records_changed && gains_freshness;
     let upserts_vec: Vec<(Vec<u8>, WcRecord)> = upserts.into_iter().collect();
