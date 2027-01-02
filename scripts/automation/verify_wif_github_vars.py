@@ -2,15 +2,17 @@
 """Read-only verification of GitHub Actions repository variables for SpannerCG and Stitch.
 
 Queries ``GET /repos/{owner}/{repo}/actions/variables`` (strictly read-only GET
-requests with pagination) and verifies that all four non-secret variables
-required by ``.github/workflows/spannercg-scip-index.yml`` and
+requests with pagination) and verifies that the non-secret variables required by
+``.github/workflows/spannercg-scip-index.yml`` and
 ``.github/workflows/stitch-loop-sync.yml`` are present and well-formed:
 
-- ``GCP_WIF_PROVIDER``: full Workload Identity Provider resource path
-- ``GCP_WIF_SERVICE_ACCOUNT``: read-only SpannerCG status service account email
-- ``GCP_WIF_INDEX_SERVICE_ACCOUNT``: dedicated write service account email
-  (must be distinct from ``GCP_WIF_SERVICE_ACCOUNT``)
+- ``GCP_WIF_PROVIDER``: full Workload Identity Provider resource path (required)
+- ``GCP_WIF_SERVICE_ACCOUNT``: read-only SpannerCG status service account email (required)
+- ``GCP_WIF_INDEX_SERVICE_ACCOUNT``: dedicated write service account email (required;
+  must be distinct from ``GCP_WIF_SERVICE_ACCOUNT``)
 - ``STITCH_API_URL``: non-placeholder ``https://`` Stitch snapshot ingestion URL
+  (strictly validated whenever present; mandatory only when ``--require-stitch-url``
+  is passed)
 
 Never reads, mutates, or prints repository secrets (such as ``STITCH_API_KEY``).
 """
@@ -38,12 +40,19 @@ DEFAULT_REPO = "Ordinality-Labs/ordinality"
 DEFAULT_API_URL = "https://api.github.com"
 MAX_PAGINATION_PAGES = 20
 
-REQUIRED_VARIABLES: tuple[str, ...] = (
+REQUIRED_WIF_VARIABLES: tuple[str, ...] = (
     "GCP_WIF_PROVIDER",
     "GCP_WIF_SERVICE_ACCOUNT",
     "GCP_WIF_INDEX_SERVICE_ACCOUNT",
+)
+
+OPTIONAL_VARIABLES: tuple[str, ...] = (
     "STITCH_API_URL",
 )
+
+REQUIRED_VARIABLES: tuple[str, ...] = REQUIRED_WIF_VARIABLES
+
+ALL_VARIABLES: tuple[str, ...] = REQUIRED_WIF_VARIABLES + OPTIONAL_VARIABLES
 
 WIF_PROVIDER_RE = re.compile(
     r"^projects/[^/\s]+/locations/[^/\s]+/workloadIdentityPools/[^/\s]+/providers/[^/\s]+$"
@@ -68,6 +77,7 @@ class VariableCheckResult:
     present: bool
     valid: bool
     reason: str | None = None
+    required: bool = True
 
 
 def resolve_token(token_env: str | None = None) -> str:
@@ -157,28 +167,47 @@ def _validate_https_url(value: str) -> str | None:
     parsed = urllib.parse.urlparse(value)
     if parsed.scheme != "https" or not parsed.hostname:
         return "must be a valid https:// URL with a non-empty hostname"
+    if parsed.username or parsed.password:
+        return "embedded credentials are not allowed; keep STITCH_API_KEY in GitHub Actions secrets"
     if PLACEHOLDER_HOST_RE.search(parsed.hostname):
         return f"uses a placeholder or localhost hostname ({parsed.hostname})"
     return None
 
 
-def evaluate_variables(variables: dict[str, str]) -> list[VariableCheckResult]:
-    """Validate presence, format, and principal separation for required variables."""
+def evaluate_variables(
+    variables: dict[str, str],
+    *,
+    require_stitch_url: bool = False,
+) -> list[VariableCheckResult]:
+    """Validate presence, format, and principal separation for WIF and Stitch variables."""
     results: list[VariableCheckResult] = []
     read_sa = (variables.get("GCP_WIF_SERVICE_ACCOUNT") or "").strip()
 
-    for name in REQUIRED_VARIABLES:
+    for name in ALL_VARIABLES:
+        is_required = name != "STITCH_API_URL" or require_stitch_url
         raw_value = variables.get(name)
         value = raw_value.strip() if isinstance(raw_value, str) else ""
         if not value:
-            results.append(
-                VariableCheckResult(
-                    name=name,
-                    present=False,
-                    valid=False,
-                    reason="missing or empty",
+            if is_required:
+                results.append(
+                    VariableCheckResult(
+                        name=name,
+                        present=False,
+                        valid=False,
+                        reason="missing or empty",
+                        required=True,
+                    )
                 )
-            )
+            else:
+                results.append(
+                    VariableCheckResult(
+                        name=name,
+                        present=False,
+                        valid=True,
+                        reason="optional; not configured",
+                        required=False,
+                    )
+                )
             continue
 
         reason: str | None = None
@@ -208,6 +237,7 @@ def evaluate_variables(variables: dict[str, str]) -> list[VariableCheckResult]:
                 present=True,
                 valid=reason is None,
                 reason=reason,
+                required=is_required,
             )
         )
 
@@ -217,9 +247,9 @@ def evaluate_variables(variables: dict[str, str]) -> list[VariableCheckResult]:
 def read_env_actions_variables(
     environ: dict[str, str] | os._Environ[str] | None = None,
 ) -> dict[str, str]:
-    """Read required non-secret GitHub Actions variables from environment variables."""
+    """Read tracked non-secret GitHub Actions variables from environment variables."""
     source = os.environ if environ is None else environ
-    return {name: source[name] for name in REQUIRED_VARIABLES if name in source}
+    return {name: source[name] for name in ALL_VARIABLES if name in source}
 
 
 def write_json_report(report_path: str | Path, payload: dict[str, Any]) -> None:
@@ -261,6 +291,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--require-stitch-url",
+        action="store_true",
+        help=(
+            "Require STITCH_API_URL to be configured. By default STITCH_API_URL is "
+            "optional when unset, but strictly validated whenever present."
+        ),
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         dest="json_output",
@@ -294,16 +332,21 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"ERROR: {exc}", file=sys.stderr)
             return 1
 
-    results = evaluate_variables(variables)
-    all_ok = all(item.present and item.valid for item in results)
+    results = evaluate_variables(
+        variables,
+        require_stitch_url=args.require_stitch_url,
+    )
+    all_ok = all(item.valid and (item.present or not item.required) for item in results)
     payload = {
         "ok": all_ok,
         "repo": args.repo,
+        "require_stitch_url": args.require_stitch_url,
         "variables": [
             {
                 "name": item.name,
                 "present": item.present,
                 "valid": item.valid,
+                "required": item.required,
                 "reason": item.reason,
             }
             for item in results
@@ -319,12 +362,20 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"GitHub Actions variable verification for {args.repo}:")
     for item in results:
-        status = "OK" if (item.present and item.valid) else "FAIL"
+        if item.present and item.valid:
+            status = "OK"
+        elif not item.present and not item.required and item.valid:
+            status = "SKIP"
+        else:
+            status = "FAIL"
         detail = f" ({item.reason})" if item.reason else ""
         print(f"  [{status}] {item.name}{detail}")
 
     if all_ok:
-        print("All required SpannerCG WIF and Stitch GitHub Actions variables are configured.")
+        if args.require_stitch_url:
+            print("All required SpannerCG WIF and Stitch GitHub Actions variables are configured.")
+        else:
+            print("All required SpannerCG WIF GitHub Actions variables are configured.")
         return 0
 
     print(
