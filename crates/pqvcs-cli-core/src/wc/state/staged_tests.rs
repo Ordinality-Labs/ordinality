@@ -10,6 +10,7 @@ use super::{WcState, FILE_NAME};
 
 #[test]
 fn staged_wc_state_sync_file_commit_nosync_and_drop_cleanup() {
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     let dir = TestDir::new();
     let base_path = dir.0.join(FILE_NAME);
     let jpath = dir.0.join(JOURNAL_FILE_NAME);

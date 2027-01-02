@@ -978,7 +978,7 @@ fn resumed_checkout_succeeds_beneath_unchanged_search_only_ancestor() {
 #[test]
 fn resumed_checkout_fails_closed_when_changed_parent_is_unreadable() {
     use std::os::unix::fs::PermissionsExt;
-
+    let _real_fsync = pqvcs_kernel::sync_policy::ForceRealFsyncGuard::enter();
     let mut f = with_folding(setup(), NameFolding::default());
     write(&f, "private/keep.txt", b"keep");
     assert!(snap(&mut f));
