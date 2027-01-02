@@ -4,7 +4,7 @@ on:
   pull_request:
     types: [closed]
   workflow_run:
-    workflows: [Privacy Guard, Gitleaks]
+    workflows: [Privacy Guard, Gitleaks, Trunk Integrity Guard]
     types: [completed]
 
 permissions:

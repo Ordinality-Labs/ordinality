@@ -66,6 +66,7 @@ class CancelClosedPrRunsWorkflowContractTest(unittest.TestCase):
         wf_run_text = "\n".join(wf_run_block)
         self.assertIn("Privacy Guard", wf_run_text)
         self.assertIn("Gitleaks", wf_run_text)
+        self.assertIn("Trunk Integrity Guard", wf_run_text)
 
     def test_permissions_are_read_only_top_level_and_actions_write_per_job(self) -> None:
         self.assertEqual(

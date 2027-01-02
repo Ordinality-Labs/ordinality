@@ -1,17 +1,19 @@
 name: Trunk Integrity Guard
 
 on:
-  pull_request_target:
+  push:
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
   pull-requests: read
 
 concurrency:
-  group: trunk-integrity-guard-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
+  group: trunk-integrity-guard-${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   trunk-integrity-guard:
@@ -22,6 +24,7 @@ jobs:
       - name: Verify fork PR does not modify CI workflows or scope scripts
         shell: bash
         env:
+          EVENT_NAME: ${{ github.event_name }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -55,9 +58,15 @@ jobs:
               )
 
 
+          event_name = os.environ.get("EVENT_NAME", "").strip()
           gh_repo = os.environ.get("GH_REPO", "").strip()
           head_repo = os.environ.get("HEAD_REPO", "").strip()
           pr_number = os.environ.get("PR_NUMBER", "").strip()
+
+          if event_name != "pull_request":
+              event_label = event_name or "<unset>"
+              print(f"Non-pull_request event ({event_label}): trunk integrity guard passed.")
+              sys.exit(0)
 
           if not gh_repo or not pr_number:
               print("ERROR: GH_REPO and PR_NUMBER must be set.", file=sys.stderr)
