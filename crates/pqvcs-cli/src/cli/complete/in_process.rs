@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use clap_complete::engine::CompletionCandidate;
@@ -324,13 +324,25 @@ fn run_env_completion<W: Write>(
         .get(..initial_prefix_end)
         .map(scan_leading_for_completion)
         .unwrap_or_default();
-    let alias_target_dir = resolve_completion_target_dir(
-        cwd,
-        &initial_scan.change_dir,
-        initial_scan.repository.as_deref(),
-    );
-    let command_aliases = load_completion_command_aliases(alias_target_dir.as_deref());
-    rewrite_leading_command_alias(&mut args, &mut index, &command_aliases);
+    let needs_leading_alias = !(!initial_scan.change_dir.is_empty()
+        && initial_scan.repository.is_some())
+        && initial_scan
+            .candidate_idx
+            .filter(|&candidate_idx| candidate_idx < index)
+            .and_then(|candidate_idx| args.get(candidate_idx))
+            .and_then(|arg| arg.to_str())
+            .is_some_and(|token| !is_builtin_command(token));
+    let mut command_aliases: Option<BTreeMap<String, String>> = None;
+    if needs_leading_alias {
+        let alias_target_dir = resolve_completion_target_dir(
+            cwd,
+            &initial_scan.change_dir,
+            initial_scan.repository.as_deref(),
+        );
+        let aliases = load_completion_command_aliases(alias_target_dir.as_deref());
+        rewrite_leading_command_alias(&mut args, &mut index, &aliases);
+        command_aliases = Some(aliases);
+    }
 
     let final_prefix_end = index.min(args.len());
     let final_scan = args
@@ -357,7 +369,15 @@ fn run_env_completion<W: Write>(
         return true;
     };
     if let Some(prefix) = alias_prefix.as_deref() {
-        append_root_command_alias_candidates(prefix, &command_aliases, &mut completions);
+        let aliases = command_aliases.get_or_insert_with(|| {
+            let alias_target_dir = resolve_completion_target_dir(
+                cwd,
+                &initial_scan.change_dir,
+                initial_scan.repository.as_deref(),
+            );
+            load_completion_command_aliases(alias_target_dir.as_deref())
+        });
+        append_root_command_alias_candidates(prefix, aliases, &mut completions);
     }
     match shell_name {
         "bash" | "elvish" => {
@@ -422,15 +442,17 @@ pub(super) fn run_process_env_completion() -> bool {
     let complete_index = std::env::var_os("_CLAP_COMPLETE_INDEX");
     let ifs = std::env::var("_CLAP_IFS").ok();
     let current_dir = std::env::current_dir().ok();
-    let mut stdout = std::io::stdout().lock();
-    run_env_completion(
+    let mut stdout = BufWriter::new(std::io::stdout().lock());
+    let handled = run_env_completion(
         &val,
         complete_index.as_deref(),
         ifs.as_deref(),
         &raw_args,
         current_dir.as_deref(),
         &mut stdout,
-    )
+    );
+    let _ = stdout.flush();
+    handled
 }
 
 /// In-process counterpart to [`super::try_handle_env_completion`] that reads
