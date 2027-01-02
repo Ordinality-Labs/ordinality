@@ -13,8 +13,8 @@ use super::iam::{
     save_service_config_json,
 };
 use super::iam_cache::{
-    ca_load_count_for, iam_state_parse_count_for, read_lock_hold_stats, reset_lock_hold_stats,
-    service_config_parse_count_for,
+    ca_load_count_for, iam_state_parse_count_for, needs_serial_resign, read_lock_hold_stats,
+    reserve_candidate_serial, reset_lock_hold_stats, service_config_parse_count_for,
 };
 use super::oidc::{generate_es256_signing_key, sign_es256_jwt, OidcConfig, OidcGroupBinding};
 use super::{random_bytes, BootstrapOptions};
@@ -350,5 +350,40 @@ fn oidc_8_worker_64_login_concurrency_benchmark_seeded_200_users() {
         SEEDED_USERS + TOTAL_LOGINS
     );
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn needs_serial_resign_catches_dropped_lower_serials_at_seat_quota_boundary_and_keeps_headroom_offlock(
+) {
+    let dir = temp_appliance_dir("pqvcs-serial-resign-gap");
+    fs::create_dir_all(&dir).expect("create temp appliance dir");
+
+    let r100 = reserve_candidate_serial(&dir, 100);
+    let r101 = reserve_candidate_serial(&dir, 100);
+    let r102 = reserve_candidate_serial(&dir, 100);
+    assert_eq!(r100.serial(), 100);
+    assert_eq!(r101.serial(), 101);
+    assert_eq!(r102.serial(), 102);
+
+    // Lower-serial reservations are dropped without committing (e.g., denied or aborted).
+    drop(r100);
+    drop(r101);
+
+    // With state_next_serial = 100, active_seats = 0, max_seats = 2, remaining_seats = 2,
+    // committing candidate_serial = 102 would skip past 100 + 2 and advance next_cert_serial to 103.
+    assert!(
+        needs_serial_resign(&dir, r102.serial(), 100, false, 0, 2),
+        "candidate serial 102 must resign when remaining_seats is 2 from state_next_serial 100"
+    );
+
+    // With ample seat headroom (max_seats = 10, active_seats = 0, in_flight.len() == 1 <= 10),
+    // steady-state concurrent logins stay on the off-lock fast path without resigning.
+    assert!(
+        !needs_serial_resign(&dir, r102.serial(), 100, false, 0, 10),
+        "candidate serial 102 should stay off-lock when max_seats has ample headroom"
+    );
+
+    drop(r102);
     let _ = fs::remove_dir_all(&dir);
 }
