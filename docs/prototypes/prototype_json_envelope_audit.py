@@ -32,6 +32,7 @@ import subprocess
 
 try:
     from docs.prototypes.prototype_json_envelope_helpers import (
+        NODE_PR_CONTRACT_SCRIPT,
         PROTOTYPE_DIR,
         REPO_ROOT,
         RUST_CLI_METADATA_RS,
@@ -41,6 +42,7 @@ try:
     )
 except ModuleNotFoundError:
     from prototype_json_envelope_helpers import (
+        NODE_PR_CONTRACT_SCRIPT,
         PROTOTYPE_DIR,
         REPO_ROOT,
         RUST_CLI_METADATA_RS,
@@ -135,6 +137,11 @@ _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ..
     (
         "drifted_key_rotate_active_key",
         re.compile(r"\bactive_key\b"),
+        frozenset(),
+    ),
+    (
+        "fabricated_pr_payload_keys",
+        re.compile(r"\b(?:merge_dry_run|target_base|clean_merge|colocated_sync)\b"),
         frozenset(),
     ),
 )
@@ -516,8 +523,7 @@ if (klb) {
   assert(klb.data.key_id === '9c3f11d05a62' && klb.data.label === 'ci-v2' && klb.data.scope === 'local', 'key label missing canonical fields');
 }
 
-const pr = parseEnv(env.buildPr('list', { prs: [] }), 'pr list');
-if (pr) assert(Array.isArray(pr.data.prs), 'pr list data mismatch');
+__PR_CONTRACT_CHECKS__
 
 const hp = parseEnv(env.buildHosted('preview', { target: 'refs/heads/main' }), 'hosted preview');
 if (hp) assert(hp.data.schema === 'ordinality.hosted-enrollment-preview.v1', 'hosted preview inner schema mismatch');
@@ -749,8 +755,9 @@ def audit_json_envelopes(
     node_checked = False
     if envelope_js.exists() and expected_unsupported is not None and shutil.which("node"):
         node_checked = True
+        node_script = _NODE_CONTRACT_SCRIPT.replace("__PR_CONTRACT_CHECKS__", NODE_PR_CONTRACT_SCRIPT)
         proc = subprocess.run(
-            ["node", "-e", _NODE_CONTRACT_SCRIPT, str(envelope_js), json.dumps(expected_unsupported)],
+            ["node", "-e", node_script, str(envelope_js), json.dumps(expected_unsupported)],
             capture_output=True,
             text=True,
             check=False,
