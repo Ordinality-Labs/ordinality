@@ -235,13 +235,13 @@ class StorefrontSyncHomepageOnlyTests(unittest.TestCase):
             r"(?ms)^      homepage_only:\n\s+description: .+\n\s+type: boolean\n\s+required: false\n\s+default: false$",
         )
         self.assertGreaterEqual(text.count("--homepage-only"), 2)
-        self.assertIn("HOMEPAGE_ONLY: ${{ github.event_name == 'schedule' && 'false' || inputs.homepage_only }}", text)
+        self.assertIn("HOMEPAGE_ONLY: ${{ inputs.homepage_only }}", text)
         self.assertIn(
-            "if: steps.token_check.outputs.token_configured == 'true' && (github.event_name == 'schedule' || inputs.homepage_only != true)",
+            "if: steps.token_check.outputs.token_configured == 'true' && inputs.homepage_only != true",
             text,
         )
         self.assertIn(
-            "if: steps.token_check.outputs.token_configured == 'true' && github.event_name == 'workflow_dispatch' && inputs.homepage_only == true",
+            "if: steps.token_check.outputs.token_configured == 'true' && inputs.homepage_only == true",
             text,
         )
         self.assertIn("scripts/automation/storefront_sync_support.py", text)
