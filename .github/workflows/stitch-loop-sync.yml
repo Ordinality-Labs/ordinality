@@ -66,9 +66,105 @@ jobs:
           fetch-depth: 5
       - name: Run offline snapshot and doc-drift checks
         run: python3 scripts/automation/stitch_snapshot.py check
+      - name: Gate push sync on indexed code path diffs
+        id: push_diff_gate
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before || '' }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import subprocess
+          from pathlib import Path
+
+          from scripts.automation.stitch_loop_sync_support import (
+              load_indexed_code_paths,
+              matches_indexed_code_path,
+          )
+
+          event_name = os.environ.get("EVENT_NAME", "").strip()
+          github_output = os.environ.get("GITHUB_OUTPUT", "")
+          github_summary = os.environ.get("GITHUB_STEP_SUMMARY", "")
+
+          def write_output(skip: bool) -> None:
+              if github_output:
+                  with open(github_output, "a", encoding="utf-8") as fh:
+                      fh.write(f"skip_for_scip={'true' if skip else 'false'}\n")
+
+          if event_name != "push":
+              write_output(False)
+              raise SystemExit(0)
+
+          repo_root = Path.cwd()
+          before_sha = os.environ.get("BEFORE_SHA", "").strip()
+          head_sha = os.environ.get("HEAD_SHA", "").strip() or "HEAD"
+
+          def run_git(*args: str) -> subprocess.CompletedProcess[str]:
+              return subprocess.run(
+                  ["git", *args],
+                  cwd=str(repo_root),
+                  check=False,
+                  stdout=subprocess.PIPE,
+                  stderr=subprocess.PIPE,
+                  text=True,
+              )
+
+          diff_range = ""
+          changed_files: list[str] = []
+          use_before = (
+              len(before_sha) == 40
+              and before_sha != "0" * 40
+              and run_git("cat-file", "-e", f"{before_sha}^{{commit}}").returncode == 0
+              and run_git("merge-base", "--is-ancestor", before_sha, head_sha).returncode == 0
+          )
+          if use_before:
+              diff_range = f"{before_sha}..{head_sha}"
+              proc = run_git("diff", "--name-only", "--no-renames", "-z", diff_range)
+              if proc.returncode == 0:
+                  changed_files = [p for p in proc.stdout.split("\0") if p]
+          elif run_git("rev-parse", "--verify", "--quiet", "HEAD^1").returncode == 0:
+              diff_range = "HEAD^1..HEAD"
+              proc = run_git("diff", "--name-only", "--no-renames", "-z", diff_range)
+              if proc.returncode == 0:
+                  changed_files = [p for p in proc.stdout.split("\0") if p]
+          else:
+              diff_range = "HEAD"
+              proc = run_git("diff-tree", "--no-commit-id", "--name-only", "-r", "--root", "-z", "HEAD")
+              if proc.returncode == 0:
+                  changed_files = [p for p in proc.stdout.split("\0") if p]
+
+          patterns = load_indexed_code_paths(repo_root)
+          matched = [path for path in changed_files if matches_indexed_code_path(path, patterns)]
+          if matched:
+              write_output(True)
+              sample = ", ".join(matched[:5])
+              extra = f" (+{len(matched) - 5} more)" if len(matched) > 5 else ""
+              print(
+                  f"Skipping push live sync ({diff_range}); matched indexed code paths: {sample}{extra}. "
+                  "SpannerCG SCIP Index workflow_run will publish the snapshot once indexing completes."
+              )
+              if github_summary:
+                  with open(github_summary, "a", encoding="utf-8") as fh:
+                      fh.write("## Stitch Loop Sync (SKIPPED — Waiting for SpannerCG SCIP Index)\n\n")
+                      fh.write(f"- **Event:** `{event_name}`\n")
+                      fh.write(f"- **Commit:** `{head_sha}`\n")
+                      fh.write(f"- **Diff range:** `{diff_range}`\n")
+                      fh.write(
+                          "- **Reason:** Push modified SCIP-indexed code paths; deferring live sync "
+                          "to the `workflow_run` triggered by `SpannerCG SCIP Index`.\n"
+                      )
+                      fh.write(f"- **Matched indexed paths:** `{sample}{extra}`\n")
+          else:
+              write_output(False)
+              print(f"Push diff ({diff_range}) touched no indexed code paths; proceeding with live sync.")
+          PY
       - name: Check live sync credentials
         id: gate
-        if: github.repository == 'Ordinality-Labs/ordinality'
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.push_diff_gate.outputs.skip_for_scip != 'true'
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -197,31 +293,32 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Set up Node.js for SpannerCG CLI
-        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.status_source == 'cli' && steps.gate.outputs.spannercg_status_enabled == 'true'
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.push_diff_gate.outputs.skip_for_scip != 'true' && steps.gate.outputs.status_source == 'cli' && steps.gate.outputs.spannercg_status_enabled == 'true'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22'
       - name: Cache SpannerCG CLI
         id: spannercg_cli_cache
-        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.status_source == 'cli' && steps.gate.outputs.spannercg_status_enabled == 'true'
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.push_diff_gate.outputs.skip_for_scip != 'true' && steps.gate.outputs.status_source == 'cli' && steps.gate.outputs.spannercg_status_enabled == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .github/npm-tools/node_modules
           key: spannercg-cli-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('.github/npm-tools/package-lock.json') }}
+          save-always: true
       - name: Install SpannerCG CLI
-        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.status_source == 'cli' && steps.gate.outputs.spannercg_status_enabled == 'true' && steps.spannercg_cli_cache.outputs.cache-hit != 'true'
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.push_diff_gate.outputs.skip_for_scip != 'true' && steps.gate.outputs.status_source == 'cli' && steps.gate.outputs.spannercg_status_enabled == 'true' && steps.spannercg_cli_cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
           npm --prefix .github/npm-tools ci --ignore-scripts
       - name: Authenticate to Google Cloud for SpannerCG CLI
-        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.status_source == 'cli' && steps.gate.outputs.spannercg_status_enabled == 'true'
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.push_diff_gate.outputs.skip_for_scip != 'true' && steps.gate.outputs.status_source == 'cli' && steps.gate.outputs.spannercg_status_enabled == 'true'
         uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_WIF_SERVICE_ACCOUNT }}
       - name: Query SpannerCG status via CLI
-        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.status_source == 'cli' && steps.gate.outputs.spannercg_status_enabled == 'true'
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.push_diff_gate.outputs.skip_for_scip != 'true' && steps.gate.outputs.status_source == 'cli' && steps.gate.outputs.spannercg_status_enabled == 'true'
         shell: bash
         env:
           SPANNERCG_SPANNER_BACKEND: cloud
@@ -236,7 +333,7 @@ jobs:
           .github/npm-tools/node_modules/.bin/spannercg status --json --repo "$SPANNERCG_REPO_ID" \
             > "${RUNNER_TEMP}/spannercg-status.json"
       - name: Run Stitch Loop sync
-        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.spannercg_status_enabled == 'true'
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.push_diff_gate.outputs.skip_for_scip != 'true' && steps.gate.outputs.spannercg_status_enabled == 'true'
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
