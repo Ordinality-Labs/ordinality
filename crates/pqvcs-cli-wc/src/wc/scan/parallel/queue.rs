@@ -41,6 +41,8 @@ impl DirSlot {
     pub(in crate::wc::scan) fn complete(&self, result: DirResult, queue: &WorkQueue) {
         *self.inner.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
         queue.notify_slot_ready(self.id());
+        #[cfg(test)]
+        queue.maybe_wait_for_preread_drain();
     }
 
     /// Takes the completed [`DirResult`], blocking until a worker finishes it
@@ -135,6 +137,16 @@ struct ResultWaitState {
     aborted: bool,
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static WAIT_FOR_PREREAD_DRAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(in crate::wc::scan) fn set_wait_for_preread_drain(enabled: bool) {
+    WAIT_FOR_PREREAD_DRAIN.with(|c| c.set(enabled));
+}
+
 pub(in crate::wc::scan) struct WorkQueue {
     lock: Mutex<QueueState>,
     cv: Condvar,
@@ -152,6 +164,12 @@ pub(in crate::wc::scan) struct WorkQueue {
     preread_fallbacks: AtomicUsize,
     #[cfg(test)]
     notify_count: AtomicUsize,
+    #[cfg(test)]
+    wait_for_preread_drain: bool,
+    #[cfg(test)]
+    preread_drain_lock: Mutex<bool>,
+    #[cfg(test)]
+    preread_drain_cv: Condvar,
 }
 
 impl WorkQueue {
@@ -181,6 +199,12 @@ impl WorkQueue {
             preread_fallbacks: AtomicUsize::new(0),
             #[cfg(test)]
             notify_count: AtomicUsize::new(0),
+            #[cfg(test)]
+            wait_for_preread_drain: WAIT_FOR_PREREAD_DRAIN.with(std::cell::Cell::get),
+            #[cfg(test)]
+            preread_drain_lock: Mutex::new(false),
+            #[cfg(test)]
+            preread_drain_cv: Condvar::new(),
         }
     }
 
@@ -212,7 +236,52 @@ impl WorkQueue {
     /// Releases `bytes` back to the shared pre-read memory budget.
     pub(in crate::wc::scan) fn release_preread(&self, bytes: usize) {
         if bytes > 0 {
-            self.preread_bytes.fetch_sub(bytes, Ordering::AcqRel);
+            let prev = self.preread_bytes.fetch_sub(bytes, Ordering::AcqRel);
+            #[cfg(test)]
+            if self.wait_for_preread_drain && prev == bytes {
+                let _guard = self
+                    .preread_drain_lock
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                self.preread_drain_cv.notify_all();
+            }
+            #[cfg(not(test))]
+            let _ = prev;
+        }
+    }
+
+    #[cfg(test)]
+    fn maybe_wait_for_preread_drain(&self) {
+        if !self.wait_for_preread_drain || self.preread_bytes.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let start = std::time::Instant::now();
+        let timeout = std::time::Duration::from_secs(2);
+        let mut aborted = self
+            .preread_drain_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        while !*aborted && self.preread_bytes.load(Ordering::Acquire) > 0 {
+            let Some(remaining) = timeout.checked_sub(start.elapsed()) else {
+                *aborted = true;
+                self.preread_drain_cv.notify_all();
+                break;
+            };
+            if remaining.is_zero() {
+                *aborted = true;
+                self.preread_drain_cv.notify_all();
+                break;
+            }
+            let (next, wait_res) = self
+                .preread_drain_cv
+                .wait_timeout(aborted, remaining)
+                .unwrap_or_else(PoisonError::into_inner);
+            aborted = next;
+            if wait_res.timed_out() {
+                *aborted = true;
+                self.preread_drain_cv.notify_all();
+                break;
+            }
         }
     }
 
@@ -439,6 +508,16 @@ impl WorkQueue {
         drop(state);
         if notify {
             self.notify_all();
+        }
+        #[cfg(test)]
+        if self.wait_for_preread_drain {
+            let mut aborted = self
+                .preread_drain_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *aborted = true;
+            drop(aborted);
+            self.preread_drain_cv.notify_all();
         }
     }
 

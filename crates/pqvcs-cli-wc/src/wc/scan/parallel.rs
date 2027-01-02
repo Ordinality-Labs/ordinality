@@ -31,6 +31,8 @@ mod queue;
 use super::parallel_worker::{walk_dir_task, worker_loop};
 use super::paths::store_blob;
 use super::{Scan, ScanInput};
+#[cfg(test)]
+pub(super) use queue::set_wait_for_preread_drain;
 pub(super) use queue::{DirSlot, WorkItem, WorkQueue};
 
 /// Upper bound on total worker threads (including the calling thread) for

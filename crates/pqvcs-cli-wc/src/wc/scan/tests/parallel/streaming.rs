@@ -5,11 +5,26 @@ use crate::wc::ignore::IgnoreRules;
 use crate::wc::scan::dir_fd::OwnedDirAnchor;
 use crate::wc::scan::parallel::{
     last_scan_preread_fallbacks, last_scan_preread_files, run_coordinator_slot_panic_probe,
-    DirSlot, WorkItem, WorkQueue,
+    set_wait_for_preread_drain, DirSlot, WorkItem, WorkQueue,
 };
 use crate::wc::test_support::{setup, snap_report as snap, write};
 
 use super::{assert_scans_equivalent, scan_with_config, PrereadBudgetGuard};
+
+struct WaitForPrereadDrainGuard;
+
+impl WaitForPrereadDrainGuard {
+    fn enable() -> Self {
+        set_wait_for_preread_drain(true);
+        Self
+    }
+}
+
+impl Drop for WaitForPrereadDrainGuard {
+    fn drop(&mut self) {
+        set_wait_for_preread_drain(false);
+    }
+}
 
 #[test]
 fn parallel_streaming_reuses_preread_budget_across_directories() {
@@ -47,9 +62,14 @@ fn parallel_streaming_reuses_preread_budget_across_directories() {
     // Streaming completed directories on the coordinator must continuously
     // release consumed pre-read bytes so workers pre-read well beyond the
     // single-budget capacity across the 32 directories.
+    //
+    // Enable deterministic preread-drain pacing so fast background workers
+    // cannot exhaust all 32 tiny directories with fallback entries before the
+    // coordinator is scheduled on busy/low-core CI runners.
     let budget_bytes = 4096usize;
     let single_budget_capacity = budget_bytes / file_size;
-    let _guard = PrereadBudgetGuard::set(budget_bytes);
+    let _budget_guard = PrereadBudgetGuard::set(budget_bytes);
+    let _drain_guard = WaitForPrereadDrainGuard::enable();
     let (par, par_bg) = scan_with_config(&f, &[], 4, 0);
     let preread = last_scan_preread_files();
     let fallbacks = last_scan_preread_fallbacks();
