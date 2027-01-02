@@ -25,6 +25,7 @@ mod delta;
 mod direct_encode;
 mod export_ops;
 mod indexes;
+mod input_digest;
 mod package_codec;
 mod service;
 mod snapshot_codec;
@@ -33,10 +34,10 @@ mod types;
 pub use delta::{
     HostedArchiveDelta, LIFECYCLE_CHECKPOINT_TAG, LIFECYCLE_DELTA_TAG, MAX_AUDIT_OPERATIONS,
 };
+pub use input_digest::{intake_input_digest, update_n};
 pub use package_codec::{
     decode_archive_package, decode_export_package, encode_archive_package, encode_export_package,
-    intake_input_digest, object_closure_incomplete, update_n, verify_archive_inventory,
-    verify_export_inventory,
+    object_closure_incomplete, verify_archive_inventory, verify_export_inventory,
 };
 pub use pqvcs_server_foundation::storage::HostedArchiveStore;
 pub use snapshot_codec::{decode_state_snapshot, encode_state_snapshot};
@@ -68,6 +69,7 @@ pub const STATE_SNAPSHOT_V2_TAG: &[u8] = b"pqvcs/hosted-archive-state/v2\0";
 
 thread_local! {
     static STATE_SNAPSHOT_DECODE_COUNT: Cell<u64> = const { Cell::new(0) };
+    static ARCHIVE_OBJECT_DECODE_COUNT: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Total number of `HostedArchiveService::decode_state_snapshot` invocations
@@ -75,6 +77,13 @@ thread_local! {
 /// that committed retries skip snapshot decoding.
 pub fn state_snapshot_decode_count() -> u64 {
     STATE_SNAPSHOT_DECODE_COUNT.with(Cell::get)
+}
+
+/// Total number of per-object archive decode invocations on the current
+/// thread. Used by regression tests to verify that `create_export` splices
+/// verified archive slices without per-object payload decoding.
+pub fn archive_object_decode_count() -> u64 {
+    ARCHIVE_OBJECT_DECODE_COUNT.with(Cell::get)
 }
 
 /// Maximum aggregate object bytes in one archive request.
