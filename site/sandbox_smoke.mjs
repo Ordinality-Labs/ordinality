@@ -314,6 +314,7 @@ function parseHtml(html) {
 }
 
 function loadPageIntoVm(html, scripts, overrides = {}) {
+  const { beforeRun, ...contextOverrides } = overrides;
   const root = parseHtml(html);
   const body = root.querySelector('body') || root;
   const document = {
@@ -343,8 +344,9 @@ function loadPageIntoVm(html, scripts, overrides = {}) {
     URLSearchParams,
     setTimeout: () => 0,
     clearTimeout: () => {},
-    ...overrides
+    ...contextOverrides
   };
+  if (typeof beforeRun === 'function') beforeRun(document, context);
   const vmContext = vm.createContext(context);
   (Array.isArray(scripts) ? scripts : [scripts]).forEach((src, i) =>
     vm.runInContext(src, vmContext, { filename: `site/script-${i}.js` })
@@ -495,6 +497,158 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
 
   // 6. /pricing/ and /portal/ forms, validation, connectivity errors, and Stripe return banners
   await runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, pricingHtml, portalHtml, siteJs: billingScripts });
+
+  // 7. Deferred masthead offset sync via ResizeObserver and requestAnimationFrame without synchronous reflow
+  {
+    const mastheadHtml = `<body>
+      <header class="masthead sticky"><div class="masthead-inner"></div></header>
+      <div class="snippet"><pre><code>ord status</code></pre><button type="button" class="copy" hidden>Copy</button></div>
+    </body>`;
+
+    const createStyleStore = () => {
+      const props = new Map();
+      return {
+        props,
+        style: {
+          setProperty: (k, v) => props.set(k, String(v)),
+          removeProperty: k => props.delete(k)
+        }
+      };
+    };
+
+    // 7a. ResizeObserver path: no synchronous reads on load, uses observed box sizes, coalesces resize rAF, clears on static
+    let styleCalls = 0;
+    let rectCalls = 0;
+    let mastheadPos = 'sticky';
+    let rectHeight = 70.4;
+    let observerCallback = null;
+    let observedTarget = null;
+    const rafQueue = [];
+    const resizeListeners = [];
+    const { props: roProps, style: roStyle } = createStyleStore();
+    const roDoc = loadPageIntoVm(mastheadHtml, [siteJs], {
+      window: {
+        getSelection: () => null,
+        getComputedStyle: () => {
+          styleCalls += 1;
+          return { position: mastheadPos };
+        },
+        requestAnimationFrame: cb => {
+          rafQueue.push(cb);
+          return rafQueue.length;
+        },
+        addEventListener: (type, fn) => {
+          if (type === 'resize') resizeListeners.push(fn);
+        }
+      },
+      ResizeObserver: class MockResizeObserver {
+        constructor(cb) {
+          observerCallback = cb;
+        }
+        observe(target) {
+          observedTarget = target;
+        }
+      },
+      beforeRun: doc => {
+        doc.documentElement = { style: roStyle };
+        const masthead = doc.querySelector('header.masthead');
+        masthead.getBoundingClientRect = () => {
+          rectCalls += 1;
+          return { height: rectHeight };
+        };
+      }
+    });
+    assert.equal(styleCalls, 0, 'site.js must not call getComputedStyle synchronously during load');
+    assert.equal(rectCalls, 0, 'site.js must not call getBoundingClientRect synchronously during load');
+    assert.equal(observedTarget, roDoc.querySelector('header.masthead'), 'ResizeObserver must observe header.masthead');
+    assert.equal(rafQueue.length, 0, 'ResizeObserver path must not schedule an initial rAF');
+
+    observerCallback([{ borderBoxSize: [{ blockSize: 64.2 }], contentRect: { height: 60 } }]);
+    assert.equal(roProps.get('--sticky-header-offset'), '80px', 'ResizeObserver must prefer borderBoxSize[0].blockSize');
+    assert.equal(rectCalls, 0, 'ResizeObserver borderBoxSize update must not call getBoundingClientRect');
+
+    observerCallback([{ contentRect: { height: 92.1 } }]);
+    assert.equal(roProps.get('--sticky-header-offset'), '108px', 'ResizeObserver must fall back to contentRect.height');
+    assert.equal(rectCalls, 0, 'ResizeObserver contentRect update must not call getBoundingClientRect');
+
+    assert.equal(resizeListeners.length, 1, 'site.js must register a window resize listener');
+    resizeListeners[0]();
+    resizeListeners[0]();
+    assert.equal(rafQueue.length, 1, 'Multiple resize events in one frame must coalesce into a single rAF');
+
+    mastheadPos = 'static';
+    rafQueue.shift()();
+    assert.ok(!roProps.has('--sticky-header-offset'), 'Resize to static masthead must remove --sticky-header-offset');
+
+    mastheadPos = 'fixed';
+    resizeListeners[0]();
+    assert.equal(rafQueue.length, 1, 'Subsequent resize after rAF flush must schedule a new rAF');
+    rafQueue.shift()();
+    assert.equal(rectCalls, 1, 'Resize fallback without observer entry must read getBoundingClientRect once');
+    assert.equal(roProps.get('--sticky-header-offset'), '86px', 'Fixed masthead resize must set --sticky-header-offset');
+
+    // 7b. Fallback path without ResizeObserver: defers initial measurement to requestAnimationFrame
+    let rafStyleCalls = 0;
+    let rafRectCalls = 0;
+    const fallbackRafQueue = [];
+    const { props: rafProps, style: rafStyle } = createStyleStore();
+    loadPageIntoVm(mastheadHtml, [siteJs], {
+      window: {
+        getSelection: () => null,
+        getComputedStyle: () => {
+          rafStyleCalls += 1;
+          return { position: 'sticky' };
+        },
+        requestAnimationFrame: cb => {
+          fallbackRafQueue.push(cb);
+          return fallbackRafQueue.length;
+        },
+        addEventListener: () => {}
+      },
+      beforeRun: doc => {
+        doc.documentElement = { style: rafStyle };
+        doc.querySelector('header.masthead').getBoundingClientRect = () => {
+          rafRectCalls += 1;
+          return { height: 65 };
+        };
+      }
+    });
+    assert.equal(rafStyleCalls, 0, 'rAF fallback must not call getComputedStyle synchronously during load');
+    assert.equal(rafRectCalls, 0, 'rAF fallback must not call getBoundingClientRect synchronously during load');
+    assert.equal(fallbackRafQueue.length, 1, 'Without ResizeObserver, initial sync must schedule one rAF');
+    fallbackRafQueue.shift()();
+    assert.equal(rafRectCalls, 1, 'rAF fallback flush must measure masthead height once');
+    assert.equal(rafProps.get('--sticky-header-offset'), '80px', 'rAF fallback must set --sticky-header-offset');
+
+    // 7c. Minimal environment without ResizeObserver or requestAnimationFrame: safe no-op
+    let minStyleCalls = 0;
+    let minRectCalls = 0;
+    const minResizeListeners = [];
+    const { props: minProps, style: minStyle } = createStyleStore();
+    loadPageIntoVm(mastheadHtml, [siteJs], {
+      window: {
+        getSelection: () => null,
+        getComputedStyle: () => {
+          minStyleCalls += 1;
+          return { position: 'sticky' };
+        },
+        addEventListener: (type, fn) => {
+          if (type === 'resize') minResizeListeners.push(fn);
+        }
+      },
+      beforeRun: doc => {
+        doc.documentElement = { style: minStyle };
+        doc.querySelector('header.masthead').getBoundingClientRect = () => {
+          minRectCalls += 1;
+          return { height: 65 };
+        };
+      }
+    });
+    minResizeListeners.forEach(fn => fn());
+    assert.equal(minStyleCalls, 0, 'Absent ResizeObserver and rAF must not read getComputedStyle');
+    assert.equal(minRectCalls, 0, 'Absent ResizeObserver and rAF must not read getBoundingClientRect');
+    assert.equal(minProps.size, 0, 'Absent ResizeObserver and rAF must leave CSS fallback offset untouched');
+  }
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
