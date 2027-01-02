@@ -99,12 +99,12 @@
     return write.then(function () {
       var msg = 'Copied ' + label + ': ' + text;
       if (feedbackEl) feedbackEl.textContent = msg;
-      if (triggerBtn && coreHelpers.flashCopyButton) coreHelpers.flashCopyButton(triggerBtn, 'Copied', 1200);
+      if (triggerBtn && coreHelpers.flashCopyButton) coreHelpers.flashCopyButton(coreHelpers.resolveCopyTriggerButton ? coreHelpers.resolveCopyTriggerButton(triggerBtn) : triggerBtn, 'Copied', 1200);
       announceStatus(msg); return true;
     }, function () {
       var errMsg = 'Clipboard unavailable. Unable to copy ' + label + '.';
       if (feedbackEl) feedbackEl.textContent = errMsg;
-      if (triggerBtn && coreHelpers.flashCopyButton) coreHelpers.flashCopyButton(triggerBtn, 'Copy failed', 2000);
+      if (triggerBtn && coreHelpers.flashCopyButton) coreHelpers.flashCopyButton(coreHelpers.resolveCopyTriggerButton ? coreHelpers.resolveCopyTriggerButton(triggerBtn) : triggerBtn, 'Copy failed', 2000);
       announceAlert(errMsg); return false;
     });
   }

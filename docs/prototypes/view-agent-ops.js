@@ -199,7 +199,7 @@
               state.revealedFields[key] = !state.revealedFields[key];
               var val = key === 'agent-run-id' ? selected.run_id : selected.message;
               var lbl = key === 'agent-run-id' ? 'Run ID' : 'run message';
-              copyValueText(lbl, val, document.getElementById('agent-action-feedback'));
+              copyValueText(lbl, val, document.getElementById('agent-action-feedback'), '[data-copy-reveal="' + key + '"]');
               appendCliLog(
                 '$ ord agent show ' + selected.prefix + ' --stat --json',
                 cliEnvelope('agent show', { run_id: selected.run_id, message: selected.message })
