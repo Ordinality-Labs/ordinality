@@ -11,7 +11,8 @@ use crate::error::ToolError;
 use crate::output::{BatchOut, OutputMode};
 use crate::tlog::{
     default_tlog_proof_path, stage_tlog_proof_nosync, submit_statement_to_tlog,
-    write_tlog_proof_atomic_nosync, TlogSubmissionContext, VerifiedTlogProof, TLOG_URL_VAR,
+    write_tlog_proof_atomic_nosync, SubmittedTlogProof, TlogSubmissionContext, VerifiedTlogProof,
+    TLOG_URL_VAR,
 };
 
 use super::{sync, sync_dir_for_publish, SignArgs};
@@ -36,7 +37,7 @@ pub(super) struct TlogPublishTarget<'a> {
 
 /// In-memory outcome of submitting one `.pqsig` statement to a transparency log
 /// and verifying its inclusion proof and signed checkpoint.
-pub(super) type TlogSubmissionOutcome = Result<(String, VerifiedTlogProof), ToolError>;
+pub(super) type TlogSubmissionOutcome = Result<SubmittedTlogProof, ToolError>;
 
 /// Configuration for pipelined transparency log submission during batch staging.
 #[derive(Clone, Copy)]
@@ -194,14 +195,14 @@ pub(super) fn publish_tlog_outcomes<'a>(
 
     for (target, outcome) in targets.into_iter().zip(outcomes) {
         match outcome {
-            Ok((proof_json, verified)) => {
+            Ok(submitted) => {
                 let proof_path = default_tlog_proof_path(target.sig_path);
-                match stage_tlog_proof_nosync(&proof_path, &proof_json) {
+                match stage_tlog_proof_nosync(&proof_path, &submitted.proof_json) {
                     Ok(tmp) => staged.push(StagedProof {
                         target,
                         proof_path,
                         tmp,
-                        verified,
+                        verified: submitted.verified,
                     }),
                     Err(e) => {
                         if first_err.is_none() {
@@ -316,9 +317,9 @@ fn publish_tlog_outcomes_single<'a>(
 
     for (target, outcome) in targets.into_iter().zip(outcomes) {
         match outcome {
-            Ok((proof_json, verified)) => {
+            Ok(submitted) => {
                 let proof_path = default_tlog_proof_path(target.sig_path);
-                match write_tlog_proof_atomic_nosync(&proof_path, &proof_json) {
+                match write_tlog_proof_atomic_nosync(&proof_path, &submitted.proof_json) {
                     Ok(()) => {
                         if !dir_groups
                             .iter()
@@ -330,7 +331,7 @@ fn publish_tlog_outcomes_single<'a>(
                                 first_proof: proof_path.clone(),
                             });
                         }
-                        succeeded.push((proof_path, verified));
+                        succeeded.push((proof_path, submitted.verified));
                     }
                     Err(e) => {
                         if first_err.is_none() {
