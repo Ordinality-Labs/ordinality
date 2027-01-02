@@ -316,11 +316,7 @@ class SiteAuditMetadataTests(unittest.TestCase):
             updated = (
                 text.replace("        ...canonicalSiteEntities(),\n", "")
                 .replace("      ...canonicalSiteEntities(),\n", "")
-                .replace(
-                    "        offers: {\n          '@type': 'Offer',\n          price: '0',\n          priceCurrency: 'USD'\n        },\n",
-                    "",
-                    1,
-                )
+                .replace("        offers: freeOffer,\n", "", 1)
             )
             self.assertNotEqual(text, updated)
             build_jsonld.write_text(updated, encoding="utf-8")
@@ -335,22 +331,10 @@ class SiteAuditMetadataTests(unittest.TestCase):
             build_jsonld = site_copy / "build_jsonld.mjs"
             text = build_jsonld.read_text(encoding="utf-8")
             target = (
-                "      {\n"
-                "        '@type': 'Offer',\n"
-                "        name: 'Enterprise (per seat / month, custom annual)',\n"
-                "        priceCurrency: 'USD',\n"
-                "        url,\n"
-                "        availability: commercialAvailability,\n"
-                "        itemOffered: applianceRef,\n"
-                "        seller: orgRef,"
+                "      commercialOffer('Enterprise (per seat / month, custom annual)', url, avail, '99', 50, 0, 1, 'MON', 'month', '$99 USD per seat per month on custom annual terms for 50 or more seats.')"
             )
             replacement = (
-                "      {\n"
-                "        '@type': 'Offer',\n"
-                "        name: 'Enterprise (per seat / month, custom annual)',\n"
-                "        priceCurrency: 'USD',\n"
-                "        url: 'mailto:enterprise@ordinality.dev',\n"
-                "        availability: commercialAvailability,"
+                "      { '@type': 'Offer', name: 'Enterprise (per seat / month, custom annual)', priceCurrency: 'USD', url: 'mailto:enterprise@ordinality.dev', availability: avail }"
             )
             self.assertIn(target, text)
             build_jsonld.write_text(text.replace(target, replacement, 1), encoding="utf-8")

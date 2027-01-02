@@ -47,34 +47,13 @@ class SiteAuditJsonLdTests(unittest.TestCase):
             build_jsonld = site_copy / "build_jsonld.mjs"
             text = build_jsonld.read_text(encoding="utf-8")
             team_target = (
-                "      {\n"
-                "        '@type': 'Offer',\n"
-                "        name: 'Team (per seat / month, billed annually)',\n"
-                "        priceCurrency: 'USD',\n"
-                "        url: `${url}#pricing-configurator`,\n"
-                "        availability: commercialAvailability,\n"
-                "        itemOffered: applianceRef,"
+                "      commercialOffer('Team (per seat / month, billed annually)', `${url}#pricing-configurator`, avail, '49', 1, 50, 1, 'MON', 'month', '$49 USD per seat per month, billed annually ($588 USD per seat per year) for 1 to 50 seats.'),"
             )
             team_replacement = (
-                "      {\n"
-                "        '@type': 'Offer',\n"
-                "        name: 'Team (per seat / month, billed annually)',\n"
-                "        price: '49',\n"
-                "        priceCurrency: 'USD',\n"
-                "        url: `${url}#pricing-configurator`,\n"
-                "        availability: commercialAvailability,\n"
-                "        itemOffered: swRef,"
+                "      { ...commercialOffer('Team (per seat / month, billed annually)', `${url}#pricing-configurator`, avail, '49', 1, 50, 1, 'MON', 'month', '$49 USD per seat per month, billed annually ($588 USD per seat per year) for 1 to 50 seats.'), price: '49', itemOffered: swRef, priceSpecification: { '@type': 'PriceSpecification', price: '49', priceCurrency: 'USD' } },"
             )
             self.assertIn(team_target, text)
-            updated = text.replace(team_target, team_replacement, 1).replace(
-                "        priceSpecification: {\n"
-                "          '@type': 'UnitPriceSpecification',\n"
-                "          price: '49',",
-                "        priceSpecification: {\n"
-                "          '@type': 'PriceSpecification',\n"
-                "          price: '49',",
-                1,
-            )
+            updated = text.replace(team_target, team_replacement, 1)
             self.assertNotEqual(text, updated)
             build_jsonld.write_text(updated, encoding="utf-8")
             errors = site_audit.audit_build_and_worker(site_copy)
@@ -98,16 +77,12 @@ class SiteAuditJsonLdTests(unittest.TestCase):
             site_copy = self._copy_site_with_prototypes(tmp)
             build_jsonld = site_copy / "build_jsonld.mjs"
             text = build_jsonld.read_text(encoding="utf-8")
-            target = (
-                "    const commercialAvailability = billingMode === 'live'\n"
-                "      ? 'https://schema.org/InStock'\n"
-                "      : 'https://schema.org/LimitedAvailability';"
-            )
+            target = "    const avail = `https://schema.org/${billingMode === 'live' ? 'InStock' : 'LimitedAvailability'}`;"
             self.assertIn(target, text)
 
             # Preview mode wrongly emitting InStock
             build_jsonld.write_text(
-                text.replace(target, "    const commercialAvailability = 'https://schema.org/InStock';", 1),
+                text.replace(target, "    const avail = 'https://schema.org/InStock';", 1),
                 encoding="utf-8",
             )
             with mock.patch.dict(os.environ, base_env, clear=True):
@@ -119,7 +94,7 @@ class SiteAuditJsonLdTests(unittest.TestCase):
 
             # Live mode wrongly emitting LimitedAvailability
             build_jsonld.write_text(
-                text.replace(target, "    const commercialAvailability = 'https://schema.org/LimitedAvailability';", 1),
+                text.replace(target, "    const avail = 'https://schema.org/LimitedAvailability';", 1),
                 encoding="utf-8",
             )
             live_env = dict(base_env, ORD_BILLING_ENABLED="1")
@@ -136,22 +111,9 @@ class SiteAuditJsonLdTests(unittest.TestCase):
             build_jsonld = site_copy / "build_jsonld.mjs"
             text = build_jsonld.read_text(encoding="utf-8")
             updated = (
-                text.replace(
-                    "          mainEntityOfPage: { '@type': 'WebPage', '@id': url },\n",
-                    "",
-                    1,
-                )
-                .replace(
-                    "          image: {\n"
-                    "            '@type': 'ImageObject',\n"
-                    "            url: `${origin}${socialImagePath}`,\n"
-                    "            width: 1200,\n"
-                    "            height: 630\n"
-                    "          },\n",
-                    "",
-                    1,
-                )
-                .replace("          dateModified,\n", "", 1)
+                text.replace("          mainEntityOfPage: { '@type': 'WebPage', '@id': url },\n", "", 1)
+                .replace("          image: { '@type': 'ImageObject', url: `${origin}${socialImagePath}`, width: 1200, height: 630 },\n", "", 1)
+                .replace("          dateModified, ", "          ", 1)
                 .replace(
                     "          articleSection: extractDocsArticleSections(mainHtml)",
                     "          articleSection: ['Signed history', 'TUI, editor & walkthrough']",
