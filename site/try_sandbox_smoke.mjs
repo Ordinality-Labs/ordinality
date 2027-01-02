@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 
 export function runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs }) {
   const copiedTexts = [];
@@ -461,5 +462,124 @@ export function runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs 
     assert.ok(!/--out\s+/.test(diffOutput.textContent));
     assert.equal(jsonPill.textContent, 'plain text');
     assert.ok(!jsonPill.classList.contains('is-ok'));
+  }
+}
+
+export async function runTryLazyLoadSmoke({
+  loadPageIntoVm,
+  MiniEvent,
+  tryHtml,
+  siteJs,
+  siteCliFixturesJs,
+  siteTryJs,
+  fixturesAssetPath,
+  tryAssetPath
+}) {
+  const scriptsByUrl = new Map([
+    [fixturesAssetPath, siteCliFixturesJs],
+    [tryAssetPath, siteTryJs]
+  ]);
+  const setupLazyTryVm = () => {
+    let vmCtx = null;
+    const appendedScripts = [];
+    const doc = loadPageIntoVm(tryHtml, [siteJs], {
+      beforeRun: (d, ctx) => {
+        const origAppendChild = d.head.appendChild.bind(d.head);
+        d.head.appendChild = node => {
+          if (node.tagName === 'script') appendedScripts.push(node);
+          return origAppendChild(node);
+        };
+        vmCtx = ctx;
+      }
+    });
+    const flushScripts = ({ failUrl = null } = {}) => {
+      const pending = appendedScripts.splice(0, appendedScripts.length);
+      for (const s of pending) {
+        assert.equal(s.async, false, `Lazy script ${s.src} must set async = false`);
+        if (failUrl && s.src === failUrl) {
+          s.onerror?.();
+          continue;
+        }
+        const code = scriptsByUrl.get(s.src);
+        assert.ok(code, `Unexpected lazy script src: ${s.src}`);
+        vm.runInContext(code, vmCtx, { filename: s.src });
+        s.onload?.();
+      }
+    };
+    return { doc, appendedScripts, flushScripts };
+  };
+
+  // Cold load appends 0 scripts, copy/tabs work immediately, command pill click loads & replays
+  {
+    const { doc, appendedScripts, flushScripts } = setupLazyTryVm();
+    assert.equal(appendedScripts.length, 0, '/try/ cold load must not eagerly append sandbox scripts');
+    const tabSource = doc.getElementById('tab-source');
+    const buildPicker = doc.querySelector('#build .system-picker');
+    tabSource.click();
+    assert.equal(buildPicker.hidden, true, 'Setup tabs must work before sandbox scripts load');
+    assert.equal(appendedScripts.length, 0, 'Setup tab click must not trigger sandbox script load');
+
+    const statusBtn = doc.querySelectorAll('.commands button').find(b => b.dataset.cmd === 'status');
+    statusBtn.click();
+    // Duplicate trigger while in-flight must reuse single Promise and not append duplicate scripts
+    doc.getElementById('try-sandbox').dispatchEvent(new MiniEvent('pointerenter'));
+    assert.deepEqual(
+      appendedScripts.map(s => s.src),
+      [fixturesAssetPath, tryAssetPath],
+      'First interaction must append fingerprinted fixtures and try scripts once'
+    );
+    flushScripts();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(doc.getElementById('try-sandbox').dataset.tryReady, 'true');
+    assert.equal(doc.getElementById('example').value, 'ord status', 'Triggering command click must replay after load');
+    assert.ok(doc.getElementById('try-sandbox-output').classList.contains('is-ready'));
+  }
+
+  // [data-run-step] click outside #try-sandbox loads & replays step execution
+  {
+    const { doc, appendedScripts, flushScripts } = setupLazyTryVm();
+    const qsStep = doc.querySelector('#quickstart [data-run-step]');
+    qsStep.click();
+    assert.equal(appendedScripts.length, 2, '[data-run-step] click must trigger sandbox script load');
+    flushScripts();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(doc.querySelector('#quickstart [data-step-progress]').textContent, '1 of 5 steps run');
+  }
+
+  // Typing custom command + Enter before load replays Enter with typed value
+  {
+    const { doc, appendedScripts, flushScripts } = setupLazyTryVm();
+    const exampleInput = doc.getElementById('example');
+    exampleInput.value = 'ord save -m "Lazy replay"';
+    exampleInput.dispatchEvent(new MiniEvent('keydown', { key: 'Enter', bubbles: true }));
+    assert.equal(appendedScripts.length, 2);
+    flushScripts();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(doc.getElementById('cmd-diff-output').textContent, /Lazy replay/);
+    assert.match(doc.getElementById('cmd-status-pill').textContent, /saved · rev_4093/);
+  }
+
+  // Network error writes plain-text status to #cmd-run-status and clears Promise so retry succeeds
+  {
+    const { doc, appendedScripts, flushScripts } = setupLazyTryVm();
+    const statusBtn = doc.querySelectorAll('.commands button').find(b => b.dataset.cmd === 'status');
+    statusBtn.click();
+    assert.equal(appendedScripts.length, 2);
+    flushScripts({ failUrl: tryAssetPath });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(
+      doc.getElementById('cmd-run-status').textContent,
+      /Could not load the interactive CLI sandbox/i,
+      'Network failure must write plain-text status message to #cmd-run-status'
+    );
+    assert.notEqual(doc.getElementById('try-sandbox').dataset.tryReady, 'true');
+
+    // Retry click only needs to re-fetch the failed script (fixtures already loaded)
+    statusBtn.click();
+    assert.deepEqual(appendedScripts.map(s => s.src), [tryAssetPath], 'Retry must re-append only the unloaded try script');
+    flushScripts();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(doc.getElementById('try-sandbox').dataset.tryReady, 'true');
+    assert.equal(doc.getElementById('example').value, 'ord status');
   }
 }
