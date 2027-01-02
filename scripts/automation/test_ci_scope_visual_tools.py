@@ -694,6 +694,20 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
                 else:
                     self.assertIn("id: windows_linker", body)
                     self.assertIn("steps.windows_linker.outputs.rustflags_hash", body)
+                if job_name == "windows_vscode_extension":
+                    self.assertNotIn("~/AppData/Local/npm-cache", body)
+                    self.assertRegex(
+                        body,
+                        r"- name: Restore npm cache\n(?:      (?:  |\s*$).*\n)*?          path: \$\{\{ runner\.temp \}\}/npm-cache\n",
+                    )
+                    self.assertRegex(
+                        body,
+                        r"- name: Test and package VS Code extension\n(?:      (?:  |\s*$).*\n)*?          NPM_CONFIG_CACHE: \$\{\{ runner\.temp \}\}/npm-cache\n",
+                    )
+                    self.assertRegex(
+                        body,
+                        r"- name: Save npm cache\n(?:      (?:  |\s*$).*\n)*?          path: \$\{\{ runner\.temp \}\}/npm-cache\n",
+                    )
                 self.assertNotIn("- name: Save target cache", body)
 
         windows_gate = extract_job_body(text, "windows")
