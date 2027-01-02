@@ -342,6 +342,57 @@
           switchView('agent-guardrails');
         });
       }
+
+      var attestationBtns = [
+        {
+          id: 'resolver-attestation-signer-btn',
+          field: 'signer',
+          label: 'Attestation signer',
+          getValue: function (file) { return file.proof.signer; }
+        },
+        {
+          id: 'resolver-attestation-parent-btn',
+          field: 'parent',
+          label: 'Attestation parent receipt',
+          getValue: function (file) { return file.proof.parent; }
+        },
+        {
+          id: 'resolver-attestation-mode-btn',
+          field: 'mode',
+          label: 'Verification mode',
+          getValue: function (file) { return file.proof.mode; }
+        }
+      ];
+      attestationBtns.forEach(function (item) {
+        var btn = document.getElementById(item.id);
+        if (!btn) return;
+        btn.addEventListener('click', function () {
+          var file = getSelectedConflict();
+          var val = item.getValue(file);
+          var statusEl = document.getElementById('resolver-proof-verify-status');
+          var msg = item.label + ': ' + val + ' (' + file.proof.bundleId + ').';
+          if (statusEl) {
+            statusEl.textContent = msg;
+            statusEl.classList.remove('is-warn');
+          }
+          getState().resolverProofStatus[file.proof.bundleId] = {
+            verdict: 'accepted',
+            text: msg
+          };
+          appendCliLog(
+            '$ ord proof verify --trust-anchors .ord/signers ' + file.proof.filePath + ' --json',
+            cliEnvelope('proof verify', {
+              bundle_id: file.proof.bundleId,
+              field: item.field,
+              value: val
+            })
+          );
+          if (typeof copyValueText === 'function') {
+            copyValueText(item.label, val, null);
+          }
+          announceStatus(msg);
+        });
+      });
     }
 
     return {
