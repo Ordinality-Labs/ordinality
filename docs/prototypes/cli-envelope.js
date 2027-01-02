@@ -166,35 +166,52 @@
 
   function buildProofCreate(input, options) { return cliEnvelope('proof create', buildProofCreateData(input), options); }
 
-  function computeRehearseTotals(candidates, pairs) {
-    var cleanDisjoint = 0, cleanOverlap = 0, conflict = 0, error = 0;
-    (pairs || []).forEach(function (pair) {
-      if (pair.class === 'clean-disjoint' || pair.class === 'clean_disjoint') cleanDisjoint += 1;
-      else if (pair.class === 'clean-overlap' || pair.class === 'clean_overlap') cleanOverlap += 1;
-      else if (pair.class === 'conflict') conflict += 1;
-      else if (pair.class === 'error') error += 1;
-    });
-    return { candidates: (candidates || []).length, pairs: (pairs || []).length, clean_disjoint: cleanDisjoint, clean_overlap: cleanOverlap, conflict: conflict, error: error };
+  function normPairClass(cls) {
+    var v = String(cls || 'clean-disjoint').replace(/_/g, '-');
+    return (v === 'clean-disjoint' || v === 'clean-overlap' || v === 'conflict' || v === 'error') ? v : 'clean-disjoint';
   }
-
+  function normConflict(c) { return { path: String(c && c.path || ''), kind: String(c && c.kind || 'content') }; }
+  function normPair(pair) {
+    var p = pair && typeof pair === 'object' ? pair : {};
+    return { a: Number(p.a) || 0, b: Number(p.b) || 0, class: normPairClass(p.class), shared_paths: arrVal(p.shared_paths).map(String), conflicts: arrVal(p.conflicts).map(normConflict), error: optVal(p.error) };
+  }
+  function computeRehearseTotals(candidates, pairs) {
+    var cd = 0, co = 0, cf = 0, er = 0;
+    (pairs || []).forEach(function (pair) {
+      var cls = normPairClass(pair && pair.class);
+      if (cls === 'clean-disjoint') cd += 1; else if (cls === 'clean-overlap') co += 1; else if (cls === 'conflict') cf += 1; else if (cls === 'error') er += 1;
+    });
+    return { candidates: (candidates || []).length, pairs: (pairs || []).length, clean_disjoint: cd, clean_overlap: co, conflict: cf, error: er };
+  }
   function buildRehearsePairsData(input) {
-    var src = input || {}, baseSrc = src.base || {}, candidates = arrVal(src.candidates), pairs = arrVal(src.pairs);
+    var src = input || {}, baseSrc = src.base || {}, candidates = arrVal(src.candidates), pairs = arrVal(src.pairs).map(normPair);
     var capBytes = typeof src.overlay_cap_bytes === 'number' ? src.overlay_cap_bytes : Math.round((Number(src.overlay_cap_mib) || 64) * MIB_BYTES);
     return {
       schema: 'pqvcs/rehearsal/v1', stage: 'pairs',
       base: { head: String(baseSrc.head || 'sha384:0123456789abcdef'), tree: String(baseSrc.tree || 'sha384:fedcba9876543210') },
-      complete: src.complete !== undefined ? Boolean(src.complete) : true,
-      incomplete_reason: src.incomplete_reason !== undefined ? src.incomplete_reason : null,
+      complete: src.complete !== undefined ? Boolean(src.complete) : true, incomplete_reason: src.incomplete_reason !== undefined ? src.incomplete_reason : null,
       overlay_cap_bytes: capBytes, candidates: candidates, pairs: pairs, totals: src.totals || computeRehearseTotals(candidates, pairs)
     };
   }
   function buildRehearsePairs(input, options) { return cliEnvelope('rehearse pairs', buildRehearsePairsData(input), options); }
-
+  function normWavePlan(wp) {
+    var waveRows = (Array.isArray(wp) ? wp : arrVal(wp.waves)).map(function (w, idx) {
+      var r = w && typeof w === 'object' ? w : {};
+      return { wave: Number(r.wave) || (idx + 1), members: arrVal(r.members).map(function (m) { return { index: Number(m && m.index) || 0, explanation: String(m && m.explanation || '') }; }), verified: Boolean(r.verified), tree: optVal(r.tree) };
+    });
+    var splits = arrVal(wp.splits).map(function (s) { return { original_wave: Number(s && s.original_wave) || 0, moved_candidate: Number(s && s.moved_candidate) || 0, into_wave: Number(s && s.into_wave) || 0, reason: String(s && s.reason || ''), conflicts: arrVal(s && s.conflicts).map(normConflict) }; });
+    var excluded = arrVal(wp.excluded).map(function (ex) { return { index: Number(ex && ex.index) || 0, state: String(ex && ex.state || 'unavailable'), reason: optVal(ex && ex.reason) }; });
+    return {
+      rule: String((wp && wp.rule) || 'deterministic-greedy'), note: String((wp && wp.note) || 'The greedy wave rule is deterministic, not globally optimal.'),
+      real_conflict_waves: typeof (wp && wp.real_conflict_waves) === 'number' ? wp.real_conflict_waves : waveRows.length,
+      file_overlap_waves: typeof (wp && wp.file_overlap_waves) === 'number' ? wp.file_overlap_waves : waveRows.length,
+      waves: waveRows, splits: splits, excluded: excluded
+    };
+  }
   function buildRehearsePlanData(input) {
     var src = input || {}, pairsData = buildRehearsePairsData(src);
     pairsData.stage = 'plan';
-    if (Array.isArray(src.waves)) pairsData.waves = src.waves;
-    else if (Array.isArray(src.steps)) pairsData.waves = src.steps;
+    if (src.waves && typeof src.waves === 'object') pairsData.waves = normWavePlan(src.waves);
     return pairsData;
   }
   function buildRehearsePlan(input, options) { return cliEnvelope('rehearse plan', buildRehearsePlanData(input), options); }
