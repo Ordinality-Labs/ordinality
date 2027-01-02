@@ -796,13 +796,10 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     /// Matching Operations, newest first (or oldest first with `--reverse`),
     /// at most `query.limit`.
     pub(super) fn operations(&mut self, query: &OpsQuery<'_>) -> Result<String, CliError> {
-        let positions = self.matching_op_positions(query);
+        let ops = self.matching_ops(query);
         let mut tree_cache = TreeCache::new(self.repo.store());
-        let mut matched = Vec::with_capacity(positions.len());
-        for pos in positions {
-            let Some(op) = self.idx.ops().get(pos) else {
-                continue;
-            };
+        let mut matched = Vec::with_capacity(ops.len());
+        for op in &ops {
             let op_type_label = type_name(op.op_type);
             let time = self.time(op);
             let signer = self.signer(op);
@@ -812,19 +809,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                         format!("  {}", render_git_operation(op.op_type, info))
                     })
             } else {
-                let fallback_created;
-                let created: &[ObjectId] = if !op.created.is_empty() {
-                    op.created.as_slice()
-                } else {
-                    fallback_created = self
-                        .operation_details(op.position)?
-                        .outputs
-                        .get(1..)
-                        .unwrap_or(&[])
-                        .to_vec();
-                    &fallback_created
-                };
-                render_local_operation(self.repo, &mut tree_cache, created)
+                render_local_operation(self.repo, &mut tree_cache, op.created.as_slice())
                     .map_or_else(String::new, |summary| format!("  {summary}"))
             };
             let op_hex = hex::encode(op.op_id.digest());

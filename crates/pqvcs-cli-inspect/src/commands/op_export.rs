@@ -207,14 +207,11 @@ pub(super) fn collect_export_ops(
     listing: &mut Listing<'_>,
     query: &OpsQuery<'_>,
 ) -> Result<Vec<ExportOp>, CliError> {
-    let positions = listing.matching_op_positions(query);
+    let ops = listing.matching_ops(query);
     let mut view_cache: HashMap<ObjectId, View> = HashMap::new();
-    let mut out = Vec::with_capacity(positions.len());
+    let mut out = Vec::with_capacity(ops.len());
 
-    for pos in positions {
-        let Some(op) = listing.idx.ops().get(pos).cloned() else {
-            continue;
-        };
+    for op in ops {
         let time_ms = listing.time(&op);
         let timestamp = format_time(time_ms);
         let signer = listing.signer(&op);
@@ -240,12 +237,7 @@ pub(super) fn collect_export_ops(
             .git_operation_info(&op)?
             .map(|info| render_git_operation(op.op_type, info));
 
-        let created_ids: Vec<ObjectId> =
-            if matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
-                listing.idx.created_revisions(op.position).to_vec()
-            } else {
-                op.created.clone()
-            };
+        let created_ids = listing.idx.created_revisions_for_op(&op);
         let created_overflow = created_ids
             .len()
             .saturating_sub(MAX_EXPORT_CREATED_REVS_PER_OP);

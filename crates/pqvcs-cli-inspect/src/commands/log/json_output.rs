@@ -17,6 +17,7 @@ use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json;
+use crate::ops::IndexedOp;
 use crate::repo::Repo;
 use crate::wc::merge::split_lines;
 use crate::wc::state::Entry;
@@ -33,17 +34,14 @@ impl<'a> Listing<'a, FsStore> {
     /// Emits filtered operations as an `ordinality.cli.v1` JSON envelope
     /// with payload schema `pqvcs/log/v1` (`mode: "operations"`).
     pub(super) fn operations_json(&mut self, query: &OpsQuery<'_>) -> Result<String, CliError> {
-        let matched = self.matching_op_positions(query);
+        let matched = self.matching_ops(query);
         let capacity = 160usize.saturating_add(matched.len().saturating_mul(512));
         json::try_success_stream("log", capacity, |w| {
             w.object(|data| -> Result<(), CliError> {
                 data.field_str("schema", LOG_JSON_SCHEMA);
                 data.field_str("mode", "operations");
                 data.field_array("operations", |arr| -> Result<(), CliError> {
-                    for pos in matched {
-                        let Some(op) = self.idx.ops().get(pos) else {
-                            continue;
-                        };
+                    for op in &matched {
                         arr.object(|item| {
                             crate::commands::op::write_op_metadata_fields(item, self, op)
                         })?;
@@ -56,47 +54,101 @@ impl<'a> Listing<'a, FsStore> {
 }
 
 impl<'a, S: ObjectStore> Listing<'a, S> {
-    /// Returns operation positions matching `query`, newest first (or oldest
-    /// first when `query.reverse` is set), bounded by `query.limit`.
-    pub(in crate::commands) fn matching_op_positions(
+    fn op_matches_query(
         &mut self,
+        op: &IndexedOp,
         query: &OpsQuery<'_>,
-    ) -> Vec<usize> {
+        want_op_type: Option<&str>,
+        author_needle: Option<&str>,
+    ) -> bool {
+        if let Some(want) = want_op_type
+            && normalize_op_type(&type_name(op.op_type)) != want
+        {
+            return false;
+        }
+        let time = self.time(op);
+        if let Some(since) = query.since_ms
+            && time < since
+        {
+            return false;
+        }
+        if let Some(until) = query.until_ms
+            && time > until
+        {
+            return false;
+        }
+        if let Some(needle) = author_needle {
+            let signer = self.signer(op);
+            let signer_matches = signer.to_lowercase().contains(needle);
+            let run_matches = op
+                .run
+                .as_ref()
+                .is_some_and(|run| hex::encode(run).contains(needle));
+            if !signer_matches && !run_matches {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Returns operations matching `query`, newest first (or oldest first when
+    /// `query.reverse` is set), bounded by `query.limit`.
+    ///
+    /// Uses [`crate::ops::OpIndex::recent_ops`] when the index is lazily backed
+    /// and the query can be satisfied from the tail window, falling back to
+    /// full index hydration only when older operations must be scanned.
+    pub(in crate::commands) fn matching_ops(&mut self, query: &OpsQuery<'_>) -> Vec<IndexedOp> {
+        if query.limit == 0 {
+            return Vec::new();
+        }
         let want_op_type = query.op_type.map(normalize_op_type);
         let author_needle = query.author.map(str::to_lowercase);
+        let has_filters = want_op_type.is_some()
+            || author_needle.is_some()
+            || query.since_ms.is_some()
+            || query.until_ms.is_some();
+
+        if let Some((window_cap, total_ops)) = self.idx.lazy_recent_ops_window() {
+            if !has_filters && (query.limit <= window_cap || window_cap >= total_ops) {
+                let mut matched = self.idx.recent_ops(query.limit);
+                if query.reverse {
+                    matched.reverse();
+                }
+                return matched;
+            }
+            if has_filters {
+                let recent = self.idx.recent_ops(window_cap);
+                let mut matched = Vec::new();
+                for op in recent {
+                    if matched.len() >= query.limit {
+                        break;
+                    }
+                    if self.op_matches_query(
+                        &op,
+                        query,
+                        want_op_type.as_deref(),
+                        author_needle.as_deref(),
+                    ) {
+                        matched.push(op);
+                    }
+                }
+                if matched.len() >= query.limit || window_cap >= total_ops {
+                    if query.reverse {
+                        matched.reverse();
+                    }
+                    return matched;
+                }
+            }
+        }
+
         let mut matched = Vec::new();
         for op in self.idx.ops().iter().rev() {
             if matched.len() >= query.limit {
                 break;
             }
-            if let Some(ref want) = want_op_type
-                && normalize_op_type(&type_name(op.op_type)) != *want
-            {
-                continue;
+            if self.op_matches_query(op, query, want_op_type.as_deref(), author_needle.as_deref()) {
+                matched.push(op.clone());
             }
-            let time = self.time(op);
-            if let Some(since) = query.since_ms
-                && time < since
-            {
-                continue;
-            }
-            if let Some(until) = query.until_ms
-                && time > until
-            {
-                continue;
-            }
-            if let Some(ref needle) = author_needle {
-                let signer = self.signer(op);
-                let signer_matches = signer.to_lowercase().contains(needle);
-                let run_matches = op
-                    .run
-                    .as_ref()
-                    .is_some_and(|run| hex::encode(run).contains(needle));
-                if !signer_matches && !run_matches {
-                    continue;
-                }
-            }
-            matched.push(op.position);
         }
         if query.reverse {
             matched.reverse();
