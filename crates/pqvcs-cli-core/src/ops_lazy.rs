@@ -453,17 +453,23 @@ impl OpIndex {
             return Some(op);
         }
         let index = self.index_data();
-        if index.unhydrated_git_syncs.is_empty() {
-            index
+        match index.unhydrated_git_syncs.first() {
+            None => index
                 .revision_creator
                 .get(revision)
-                .and_then(|&p| index.ops.get(p))
-        } else {
-            let hydrated = self.get_or_hydrate();
-            hydrated
-                .revision_creator
-                .get(revision)
-                .and_then(|&p| hydrated.ops.get(p))
+                .and_then(|&p| index.ops.get(p)),
+            Some(&(earliest_unhydrated, _)) => {
+                if let Some(&pos) = index.revision_creator.get(revision)
+                    && pos < earliest_unhydrated
+                {
+                    return index.ops.get(pos);
+                }
+                let hydrated = self.get_or_hydrate();
+                hydrated
+                    .revision_creator
+                    .get(revision)
+                    .and_then(|&p| hydrated.ops.get(p))
+            }
         }
     }
 

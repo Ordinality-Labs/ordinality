@@ -30,38 +30,26 @@ import sys
 from pathlib import Path
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent
+REPO_ROOT = PROTOTYPE_DIR.parent.parent
 
-if __name__ == "__main__" and "--cli-only" in sys.argv[1:] and "--exec-ord-bin" not in sys.argv[1:]:
+try:
+    from prototype_audit_paths import add_root_arguments, build_prototype_repo_paths, resolve_audit_root, run_fast_path_if_requested  # type: ignore[import-not-found]
+except ModuleNotFoundError:
     try:
-        from prototype_cli_coverage import run_cli_only_audit as _fast_run_cli_only_audit  # type: ignore[import-not-found]
+        from docs.prototypes.prototype_audit_paths import add_root_arguments, build_prototype_repo_paths, resolve_audit_root, run_fast_path_if_requested
     except ModuleNotFoundError:
-        from docs.prototypes.prototype_cli_coverage import run_cli_only_audit as _fast_run_cli_only_audit
-    raise SystemExit(_fast_run_cli_only_audit(PROTOTYPE_DIR, emit_json="--json" in sys.argv[1:]))
+        if __name__ == "__main__" and "--readme-anchors-only" in sys.argv[1:]:
+            from prototype_docs_audit import README_MD as _FAST_README_MD, audit_readme_anchors as _fast_audit_readme_anchors  # type: ignore[import-not-found]
+            _r = _fast_audit_readme_anchors(PROTOTYPE_DIR, _FAST_README_MD)
+            print(f"README ANCHORS: checked={_r['checked_anchor_count']}, errors={_r['error_count']}")
+            for _e in _r["errors"]:
+                print(f"  FAIL: {_e['file']}:{_e['line']}: {_e['error']}", file=sys.stderr)
+            raise SystemExit(0 if _r["passed"] else 1)
+        raise
 
-if __name__ == "__main__" and "--readme-anchors-only" in sys.argv[1:]:
-    try:
-        from prototype_docs_audit import README_MD as _FAST_README_MD, audit_readme_anchors as _fast_audit_readme_anchors  # type: ignore[import-not-found]
-    except ModuleNotFoundError:
-        from docs.prototypes.prototype_docs_audit import README_MD as _FAST_README_MD, audit_readme_anchors as _fast_audit_readme_anchors
-    _report = _fast_audit_readme_anchors(PROTOTYPE_DIR, _FAST_README_MD)
-    if "--json" in sys.argv[1:]:
-        import json
-        print(json.dumps(_report, indent=2))
-        raise SystemExit(0 if _report["passed"] else 1)
-    print(f"README ANCHORS: checked={_report['checked_anchor_count']}, errors={_report['error_count']}")
-    for _err in _report["errors"]:
-        print(f"  FAIL: {_err['file']}:{_err['line']}: {_err['error']}", file=sys.stderr)
-    if not _report["passed"]:
-        print(f"AUDIT FAILED: Prototype README anchor audit failed: {_report['error_count']} error(s)", file=sys.stderr)
-        raise SystemExit(1)
-    raise SystemExit(0)
-
-if __name__ == "__main__" and "--site-only" in sys.argv[1:]:
-    try:
-        from prototype_site_audit import run_site_only_audit as _fast_run_site_only_audit  # type: ignore[import-not-found]
-    except ModuleNotFoundError:
-        from docs.prototypes.prototype_site_audit import run_site_only_audit as _fast_run_site_only_audit
-    raise SystemExit(_fast_run_site_only_audit(emit_json="--json" in sys.argv[1:]))
+if __name__ == "__main__":
+    if (_fast_rc := run_fast_path_if_requested(sys.argv[1:], REPO_ROOT)) is not None:
+        raise SystemExit(_fast_rc)
 
 import argparse
 import json
@@ -134,8 +122,8 @@ APP_SCRIPT_FILES = discover_prototype_files(PROTOTYPE_DIR, "*.js")
 APP_STYLE_FILES = discover_prototype_files(PROTOTYPE_DIR, "*.css")
 
 
-def read_prototype_sources(names: tuple[str, ...]) -> str:
-    paths = [PROTOTYPE_DIR / name for name in names]
+def read_prototype_sources(names: tuple[str, ...], prototype_dir: Path = PROTOTYPE_DIR) -> str:
+    paths = [prototype_dir / name for name in names]
     return "\n".join(path.read_text(encoding="utf-8") for path in paths if path.exists())
 
 
@@ -711,14 +699,19 @@ def audit_walkthrough_pages(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, ob
     }
 
 
-def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
+def audit(exec_ord_bin: Path | None = None, *, repo_root: Path | None = None) -> dict[str, object]:
+    paths = build_prototype_repo_paths(REPO_ROOT if repo_root is None else repo_root)
+    proto_dir = PROTOTYPE_DIR if repo_root is None else paths.prototype_dir
+    app_script_files = APP_SCRIPT_FILES if repo_root is None else discover_prototype_files(proto_dir, "*.js")
+    app_style_files = APP_STYLE_FILES if repo_root is None else discover_prototype_files(proto_dir, "*.css")
+    asset_files = ASSET_FILES if repo_root is None else ("index.html", *app_style_files, *app_script_files, "README.md")
     legacy_hits: list[dict[str, object]] = []
     honesty_hits: list[dict[str, object]] = []
     clutter_hits: list[dict[str, object]] = []
     a11y_errors: list[str] = []
 
-    for rel_name in ASSET_FILES:
-        path = PROTOTYPE_DIR / rel_name
+    for rel_name in asset_files:
+        path = proto_dir / rel_name
         if not path.exists():
             a11y_errors.append(f"missing required prototype file: {rel_name}")
             continue
@@ -731,8 +724,8 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
                 if pattern.search(line):
                     honesty_hits.append({"file": rel_name, "line": line_no, "rule": rule})
 
-    for asset_path in collect_html_files([PROTOTYPE_DIR]) + collect_css_files([PROTOTYPE_DIR]):
-        rel_name = asset_path.relative_to(PROTOTYPE_DIR).as_posix()
+    for asset_path in collect_html_files([proto_dir]) + collect_css_files([proto_dir]):
+        rel_name = asset_path.relative_to(proto_dir).as_posix()
         text = asset_path.read_text(encoding="utf-8")
         is_html = asset_path.suffix.lower() == ".html"
         for line_no, line in enumerate(text.splitlines(), start=1):
@@ -744,11 +737,11 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
                     if pattern.search(line):
                         clutter_hits.append({"file": rel_name, "line": line_no, "rule": rule})
 
-    scanned_rel = set(ASSET_FILES)
-    for extra_path in sorted(PROTOTYPE_DIR.rglob("*")):
+    scanned_rel = set(asset_files)
+    for extra_path in sorted(proto_dir.rglob("*")):
         if not extra_path.is_file() or extra_path.suffix.lower() not in {".html", ".js"}:
             continue
-        rel_name = extra_path.relative_to(PROTOTYPE_DIR).as_posix()
+        rel_name = extra_path.relative_to(proto_dir).as_posix()
         if rel_name in scanned_rel:
             continue
         text = extra_path.read_text(encoding="utf-8")
@@ -760,10 +753,10 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
                 if pattern.search(line):
                     honesty_hits.append({"file": rel_name, "line": line_no, "rule": rule})
 
-    html_path = PROTOTYPE_DIR / "index.html"
+    html_path = proto_dir / "index.html"
     html_text = html_path.read_text(encoding="utf-8") if html_path.exists() else ""
-    app_js_text = read_prototype_sources(APP_SCRIPT_FILES)
-    layout_css_path = PROTOTYPE_DIR / "workbench-layout.css"
+    app_js_text = read_prototype_sources(app_script_files, proto_dir)
+    layout_css_path = proto_dir / "workbench-layout.css"
     layout_css_text = layout_css_path.read_text(encoding="utf-8") if layout_css_path.exists() else ""
 
     panel_index = index_panel_interactive_controls(html_text)
@@ -782,9 +775,9 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
             a11y_errors.append(f"missing accessibility/semantic token in index.html: {required_token}")
 
     a11y_errors.extend(audit_core_suite_structure(html_text, app_js_text, layout_css_text))
-    tokens_css_text = (PROTOTYPE_DIR / "tokens.css").read_text(encoding="utf-8") if (PROTOTYPE_DIR / "tokens.css").exists() else ""
-    a11y_errors.extend(audit_target_size_rules(tokens_css_text, read_prototype_sources(APP_STYLE_FILES), app_js_text))
-    a11y_errors.extend(audit_prototype_css(PROTOTYPE_DIR, APP_STYLE_FILES, tokens_css_text))
+    tokens_css_text = (proto_dir / "tokens.css").read_text(encoding="utf-8") if (proto_dir / "tokens.css").exists() else ""
+    a11y_errors.extend(audit_target_size_rules(tokens_css_text, read_prototype_sources(app_style_files, proto_dir), app_js_text))
+    a11y_errors.extend(audit_prototype_css(proto_dir, app_style_files, tokens_css_text))
 
     sync_feedback_match = re.search(r'<[^>]*\bid="sync-rail-feedback"[^>]*>', html_text)
     if not sync_feedback_match:
@@ -807,7 +800,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
                 f'index.html #{feedback_id} must not declare inline aria-live or role="status"'
             )
 
-    announcer_path = PROTOTYPE_DIR / "live-announcer.js"
+    announcer_path = proto_dir / "live-announcer.js"
     if announcer_path.exists():
         announcer_text = announcer_path.read_text(encoding="utf-8")
         for token in (
@@ -824,7 +817,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
                 a11y_errors.append(f"live-announcer.js missing required live-region token: {token}")
 
     for page_name in LIVE_ANNOUNCER_PAGES:
-        page_path = PROTOTYPE_DIR / page_name
+        page_path = proto_dir / page_name
         if not page_path.exists():
             a11y_errors.append(f"missing prototype page for live-announcer check: {page_name}")
             continue
@@ -832,24 +825,28 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
         if "live-announcer.js" not in page_text:
             a11y_errors.append(f"{page_name} must load live-announcer.js")
 
-    a11y_errors.extend(audit_prototype_html_a11y(PROTOTYPE_DIR))
-    a11y_errors.extend(audit_walkthrough_structural_a11y(PROTOTYPE_DIR, WALKTHROUGH_PAGES))
+    a11y_errors.extend(audit_prototype_html_a11y(proto_dir))
+    a11y_errors.extend(audit_walkthrough_structural_a11y(proto_dir, WALKTHROUGH_PAGES))
 
-    home_report = audit_home_workbench(PROTOTYPE_DIR)
-    contrast_report = audit_token_contrast(PROTOTYPE_DIR / "tokens.css")
-    crypto_report = audit_forbidden_crypto(PROTOTYPE_DIR, FIREWALL_RS)
-    cli_contract_report = audit_prototype_cli_contract(PROTOTYPE_DIR)
-    cli_report = audit_cli_commands(PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS, exec_ord_bin=exec_ord_bin, cli_contract_report=cli_contract_report)
-    cli_family_report = audit_cli_family_prototype_coverage(PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS)
-    json_envelope_report = audit_json_envelopes(PROTOTYPE_DIR)
-    readme_anchor_report = audit_readme_anchors(PROTOTYPE_DIR, README_MD)
-    walkthrough_report = audit_walkthrough_pages(PROTOTYPE_DIR)
-    dag_viewer_report, rehearse_viewer_report, op_timeline_viewer_report = audit_html_dag_viewer(SUITE_CLUTTER_PATTERNS), audit_html_rehearse_viewer(SUITE_CLUTTER_PATTERNS), audit_html_op_timeline_viewer(SUITE_CLUTTER_PATTERNS)
-    site_report = audit_site_assets(external_cdn_patterns=EXTERNAL_CDN_PATTERNS)
-    token_report = audit_design_tokens(PROTOTYPE_DIR, PROTOTYPE_DIR.parent.parent / "site" / "site.css")
-    control_states_report = audit_control_states(PROTOTYPE_DIR)
-    inline_styles_report = audit_inline_styles(PROTOTYPE_DIR)
-    honesty_hits.extend(audit_distribution_honesty(PROTOTYPE_DIR))
+    home_report = audit_home_workbench(proto_dir)
+    contrast_report = audit_token_contrast(paths.tokens_css)
+    crypto_report = audit_forbidden_crypto(proto_dir, paths.firewall_rs)
+    cli_contract_report = audit_prototype_cli_contract(proto_dir, repo_root=paths.repo_root)
+    cli_report = audit_cli_commands(proto_dir, paths.cli_rs, paths.cli_command_dirs, exec_ord_bin=exec_ord_bin, repo_root=paths.repo_root, cli_contract_report=cli_contract_report)
+    cli_family_report = audit_cli_family_prototype_coverage(proto_dir, paths.cli_rs, paths.cli_command_dirs)
+    json_envelope_report = audit_json_envelopes(proto_dir)
+    readme_anchor_report = audit_readme_anchors(proto_dir, paths.readme_md)
+    walkthrough_report = audit_walkthrough_pages(proto_dir)
+    dag_viewer_report, rehearse_viewer_report, op_timeline_viewer_report = (
+        audit_html_dag_viewer(SUITE_CLUTTER_PATTERNS, paths.dag_assets_rs, paths.dag_html_rs),
+        audit_html_rehearse_viewer(SUITE_CLUTTER_PATTERNS, paths.rehearse_styles_rs, paths.rehearse_views_rs, paths.rehearse_core_rs, paths.rehearse_html_rs),
+        audit_html_op_timeline_viewer(SUITE_CLUTTER_PATTERNS, paths.op_styles_rs, paths.op_script_rs, paths.op_html_rs),
+    )
+    site_report = audit_site_assets(site_dir=paths.site_dir, tokens_path=paths.tokens_css, external_cdn_patterns=EXTERNAL_CDN_PATTERNS, prototype_dir=proto_dir, repo_root=paths.repo_root)
+    token_report = audit_design_tokens(proto_dir, paths.site_css)
+    control_states_report = audit_control_states(proto_dir)
+    inline_styles_report = audit_inline_styles(proto_dir)
+    honesty_hits.extend(audit_distribution_honesty(proto_dir))
 
     reports = (
         home_report, contrast_report, crypto_report, cli_report, cli_contract_report, cli_family_report,
@@ -888,6 +885,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Audit 1280px Ordinality HTML prototypes for decorative clutter, legacy naming, and core workflow coverage.")
+    add_root_arguments(parser, default=None)
     parser.add_argument("--json", action="store_true", help="Emit the JSON audit report for the core workflow prototype suite.")
     parser.add_argument("--readme-anchors-only", action="store_true", help="Audit only prototype README.md fragment anchors (fast path for README.md edits).")
     parser.add_argument("--cli-only", action="store_true", help="Audit only prototype `ord` CLI commands and CLI-family coverage (fast path for CLI edits).")
@@ -895,16 +893,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--exec-ord-bin", type=Path, default=None, help="Optional path to a compiled `ord` binary for live execution of TryIt.html sequences and installer invocations.")
     parser.add_argument("paths", nargs="*", type=Path, help="HTML files or directories to audit (defaults to docs/prototypes/).")
     args = parser.parse_args(argv)
+    try:
+        repo_root = resolve_audit_root(args.root, REPO_ROOT) if args.root is not None else None
+    except ValueError as exc:
+        print(f"AUDIT FAILED: {exc}", file=sys.stderr)
+        return 2
+    paths = build_prototype_repo_paths(REPO_ROOT if repo_root is None else repo_root)
 
     if args.cli_only:
-        return run_cli_only_audit(
-            PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS, exec_ord_bin=args.exec_ord_bin, emit_json=args.json)
-
+        return run_cli_only_audit(paths.prototype_dir, paths.cli_rs, paths.cli_command_dirs, exec_ord_bin=args.exec_ord_bin, emit_json=args.json)
     if args.site_only:
-        return run_site_only_audit(emit_json=args.json, external_cdn_patterns=EXTERNAL_CDN_PATTERNS, audit_fn=audit_site_assets)
-
+        return run_site_only_audit(site_dir=paths.site_dir, tokens_path=paths.tokens_css, prototype_dir=paths.prototype_dir, repo_root=paths.repo_root, emit_json=args.json, external_cdn_patterns=EXTERNAL_CDN_PATTERNS, audit_fn=audit_site_assets)
     if args.readme_anchors_only:
-        report = audit_readme_anchors(PROTOTYPE_DIR, README_MD)
+        report = audit_readme_anchors(paths.prototype_dir, paths.readme_md)
         if args.json:
             print(json.dumps(report, indent=2))
             return 0 if report["passed"] else 1
@@ -913,13 +914,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  FAIL: {err['file']}:{err['line']}: {err['error']}", file=sys.stderr)
         assert report["passed"], f"Prototype README anchor audit failed: {json.dumps(report)}"
         return 0
-
     if args.json:
-        report = audit(exec_ord_bin=args.exec_ord_bin)
+        report = audit(exec_ord_bin=args.exec_ord_bin, repo_root=repo_root)
         print(json.dumps(report, indent=2))
         return 0 if report["passed"] else 1
 
-    targets = args.paths if args.paths else [PROTOTYPE_DIR]
+    targets = [p if (repo_root is None or p.is_absolute()) else (repo_root / p) for p in args.paths] if args.paths else [paths.prototype_dir]
 
     results, total_clutter, total_legacy_naming, total_unshipped = run_audit(targets)
     for res in results:
@@ -939,8 +939,8 @@ def main(argv: list[str] | None = None) -> int:
     assert total_legacy_naming == 0, f"Expected total_legacy_naming == 0, found {total_legacy_naming}"
     assert total_unshipped == 0, f"Expected total_unshipped == 0, found {total_unshipped}"
 
-    if any(target.resolve() == PROTOTYPE_DIR for target in targets):
-        report = audit(exec_ord_bin=args.exec_ord_bin)
+    if any(target.resolve() == paths.prototype_dir.resolve() for target in targets):
+        report = audit(exec_ord_bin=args.exec_ord_bin, repo_root=repo_root)
         cov = report["core_view_prototype_coverage"]
         print(
             f"CORE SUITE: coverage={cov['covered']}/{cov['total']} ({cov['percent']}%), "
