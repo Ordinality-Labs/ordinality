@@ -92,11 +92,11 @@ fn builds_diff_range_and_op_patch_args() {
     );
     assert_eq!(
         build_op_diff_patch_args("op1", None),
-        vec!["op", "diff", "--patch", "--", "op1"]
+        vec!["op", "diff", "--patch", "--from", "op1"]
     );
     assert_eq!(
         build_op_diff_patch_args("op1", Some("op2")),
-        vec!["op", "diff", "--patch", "--", "op1", "op2"]
+        vec!["op", "diff", "--patch", "--from", "op1", "--to", "op2"]
     );
     assert_eq!(
         build_agent_diff_args("run-001"),

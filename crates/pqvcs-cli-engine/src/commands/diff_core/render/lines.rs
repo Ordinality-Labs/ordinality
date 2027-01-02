@@ -164,3 +164,34 @@ pub(super) fn render_word_diff_line_styled(
     }
     out.push('\n');
 }
+
+pub(super) fn stat_markers(entry: &super::FileDiff) -> Vec<String> {
+    use pqvcs_kernel::history::EntryKind;
+    let mut markers = Vec::new();
+    if entry.binary {
+        markers.push("binary".to_owned());
+    }
+    match (entry.before_kind, entry.after_kind) {
+        (Some(EntryKind::File), Some(EntryKind::Executable)) => {
+            markers.push("mode 100644 -> 100755".to_owned());
+        }
+        (Some(EntryKind::Executable), Some(EntryKind::File)) => {
+            markers.push("mode 100755 -> 100644".to_owned());
+        }
+        (None, Some(EntryKind::Executable)) | (Some(EntryKind::Executable), None) => {
+            markers.push("executable".to_owned());
+        }
+        _ => {}
+    }
+    for (kind, label) in [
+        (EntryKind::Symlink, "symlink"),
+        (EntryKind::Conflict, "conflict"),
+        (EntryKind::Directory, "directory"),
+        (EntryKind::Submodule, "submodule"),
+    ] {
+        if entry.before_kind == Some(kind) || entry.after_kind == Some(kind) {
+            markers.push(label.to_owned());
+        }
+    }
+    markers
+}

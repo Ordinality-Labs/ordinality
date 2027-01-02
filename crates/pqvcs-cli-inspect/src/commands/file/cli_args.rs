@@ -1,5 +1,6 @@
 //! Manual `clap` trait implementations for `file`.
 
+use super::super::diff::SyntaxChoice;
 use super::{
     FileAnnotateArgs, FileCheckIgnoreArgs, FileCommand, FileListArgs, FileSearchArgs, FileShowArgs,
     FileTrackArgs, FileUntrackArgs,
@@ -145,6 +146,12 @@ impl clap::Args for FileAnnotateArgs {
                 .help("Detect renamed files (optional similarity percentage 0..=100, default 50)"),
         );
         cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::value_enum::<SyntaxChoice>("syntax")
+                .long("syntax")
+                .value_name("MODE")
+                .help("Control built-in syntax highlighting on annotated lines (`auto`, `always`, or `never`; defaults to `diff.syntax` or `auto`)"),
+        );
+        cmd = cmd.arg(
             pqvcs_cli_runtime::cli_args::path("path")
                 .required(true)
                 .value_name("PATH")
@@ -172,6 +179,7 @@ impl clap::FromArgMatches for FileAnnotateArgs {
             ignore_revs_file: pqvcs_cli_runtime::cli_args::take_opt(matches, "ignore_revs_file")?,
             no_follow: pqvcs_cli_runtime::cli_args::take_flag(matches, "no_follow"),
             find_renames: pqvcs_cli_runtime::cli_args::take_opt(matches, "find_renames")?,
+            syntax: pqvcs_cli_runtime::cli_args::take_opt(matches, "syntax")?,
             path: pqvcs_cli_runtime::cli_args::take_req(matches, "path")?,
         })
     }

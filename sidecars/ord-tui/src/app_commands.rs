@@ -39,6 +39,7 @@ pub struct ExternalCommandOutcome {
 pub enum LogTargetOp {
     Squash,
     Rebase,
+    Compare,
 }
 
 impl LogTargetOp {
@@ -46,6 +47,14 @@ impl LogTargetOp {
         match self {
             Self::Squash => "Squash",
             Self::Rebase => "Rebase",
+            Self::Compare => "Compare",
+        }
+    }
+
+    pub(crate) const fn confirm_verb(self) -> &'static str {
+        match self {
+            Self::Squash | Self::Rebase => "preview",
+            Self::Compare => "diff",
         }
     }
 }
@@ -512,8 +521,9 @@ impl App {
             target_index,
         });
         self.set_info(format!(
-            "{} {short}: move target with j/k, Enter to preview, m for manual revset, Esc to cancel",
-            op.label()
+            "{} {short}: move target with j/k, Enter to {}, m for manual revset, Esc to cancel",
+            op.label(),
+            op.confirm_verb()
         ));
     }
 
@@ -532,6 +542,7 @@ impl App {
 
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => {
+                self.log_selected = sel.source_index.min(max_idx);
                 self.set_info("canceled (no repository changes made)");
             }
             KeyCode::Down | KeyCode::Char('j') => {
@@ -562,6 +573,7 @@ impl App {
                 match sel.op {
                     LogTargetOp::Squash => self.open_squash_prompt(),
                     LogTargetOp::Rebase => self.open_rebase_prompt(),
+                    LogTargetOp::Compare => self.open_compare_prompt(),
                 }
             }
             KeyCode::Enter => {
@@ -579,6 +591,10 @@ impl App {
                     }
                     LogTargetOp::Rebase => {
                         self.preview_rebase(sel.source_revision, target_rev);
+                    }
+                    LogTargetOp::Compare => {
+                        self.log_selected = sel.source_index.min(max_idx);
+                        self.open_diff_for_log_range(sel.source_revision, target_rev);
                     }
                 }
             }
