@@ -16,6 +16,7 @@ use super::http_proxy::{
     establish_connect_tunnel, matches_no_proxy, parse_proxy_url, resolve_proxy_for,
 };
 use super::http_retry::parse_retry_after;
+#[cfg(feature = "forge-https")]
 use super::http_tls::{cached_tls_config, resolve_ca_source, CaSource};
 use super::native_http_tests::{clear_all_forge_tokens, MockServer};
 use super::{adapter_for, CheckStatus, ForgeKind, ForgeTarget};
@@ -216,6 +217,7 @@ fn http_proxy_routes_requests_with_proxy_authorization_and_connect_tunnel_negoti
     );
 }
 
+#[cfg(feature = "forge-https")]
 #[test]
 fn tls_ca_env_precedence_and_native_os_trust_store_loading() {
     let mut env = crate::env::EnvGuard::new();
@@ -244,6 +246,60 @@ fn tls_ca_env_precedence_and_native_os_trust_store_loading() {
     assert_eq!(
         resolve_ca_source(),
         CaSource::ExplicitFile("/tmp/ord-ca.pem".into())
+    );
+}
+
+#[cfg(not(feature = "forge-https"))]
+#[test]
+fn native_https_reports_feature_required_and_falls_back_to_cli_without_forge_https() {
+    use super::http::native_transport_available;
+
+    let mut env = crate::env::EnvGuard::new();
+    clear_all_forge_tokens(&mut env);
+    env.remove("ORD_FORGE_API_BASE");
+    assert!(
+        !native_transport_available(),
+        "native transport should be unavailable without forge-https and without http:// override"
+    );
+
+    let err = ForgeHttpClient
+        .get_text(
+            "https://api.github.com/repos/acme/app",
+            None,
+            "*/*",
+            &[],
+            "github",
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("forge-https"),
+        "expected error mentioning forge-https feature, got: {err}"
+    );
+
+    env.set("ORD_FORGE_API_BASE", "http://127.0.0.1:18080");
+    assert!(
+        native_transport_available(),
+        "loopback http:// override should remain usable without forge-https"
+    );
+
+    // Even with a token set, CLI-backed adapters fall back to external CLI when
+    // forge-https is disabled and no http:// override is active.
+    env.remove("ORD_FORGE_API_BASE");
+    env.set("GITHUB_TOKEN", "tok-present-in-env");
+    env.set("ORD_GH", "/nonexistent/ord-gh-fallback-probe");
+    let target = ForgeTarget {
+        kind: ForgeKind::GitHub,
+        host: None,
+        repo: "acme/app".to_owned(),
+    };
+    let cli_err = adapter_for(ForgeKind::GitHub)
+        .view(&target, 1)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        !cli_err.contains("forge-https"),
+        "GitHub adapter should fall back to external gh CLI instead of failing on native HTTPS: {cli_err}"
     );
 }
 

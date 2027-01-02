@@ -12,6 +12,7 @@ on:
       - '.github/ISSUE_TEMPLATE/**'
       - 'docs/github-storefront-and-branch-hygiene.md'
       - 'site/**'
+      - 'scripts/automation/production_site_env.py'
       - 'scripts/automation/site_audit.py'
       - 'scripts/automation/storefront_audit.py'
       - 'scripts/automation/storefront_workflow_runs.py'

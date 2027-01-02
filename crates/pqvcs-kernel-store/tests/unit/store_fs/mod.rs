@@ -165,5 +165,6 @@ mod loose_counter;
 mod pack_migration_tests;
 mod part_1;
 mod part_2;
+mod remove_loose_tests;
 mod sim_pilot_tests;
 mod snapshot_tests;

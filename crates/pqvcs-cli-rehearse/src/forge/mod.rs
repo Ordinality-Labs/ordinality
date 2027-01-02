@@ -1,10 +1,11 @@
 //! Multi-forge adapter trait and shared types for pull/merge request workflows.
 //!
-//! Native synchronous HTTPS transport (`rustls` + `aws-lc-rs`) with deterministic
-//! credential resolution (environment tokens -> `git credential fill`) is used by
-//! default, with automatic fallback to external forge CLIs (`gh`/`ORD_GH`,
-//! `glab`/`ORD_GLAB`, `tea`/`ORD_TEA`, `az`/`ORD_AZ`) when native credentials are
-//! absent.
+//! Native synchronous HTTPS transport (`rustls` + `aws-lc-rs`, enabled via the
+//! optional `forge-https` Cargo feature) with deterministic credential
+//! resolution (environment tokens -> `git credential fill`) is used when
+//! compiled in, with automatic fallback to external forge CLIs (`gh`/`ORD_GH`,
+//! `glab`/`ORD_GLAB`, `tea`/`ORD_TEA`, `az`/`ORD_AZ`) when native HTTPS or
+//! native credentials are absent.
 
 mod adapter;
 pub(crate) mod auth;
@@ -38,8 +39,9 @@ pub(crate) mod http_paginate;
 mod http_pagination_tests;
 pub(crate) mod http_proxy;
 pub(crate) mod http_retry;
+#[cfg(feature = "forge-https")]
 pub(crate) mod http_tls;
-#[cfg(target_os = "windows")]
+#[cfg(all(feature = "forge-https", target_os = "windows"))]
 mod http_tls_windows;
 #[cfg(test)]
 mod http_transport_tests;

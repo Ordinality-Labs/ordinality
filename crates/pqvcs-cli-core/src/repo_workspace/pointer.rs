@@ -1,7 +1,18 @@
-use std::path::PathBuf;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
 
 use crate::error::CliError;
 use crate::repo::{Repo, FORMAT};
+
+/// Attempts to open `<dir>/workspace` without following symlinks.
+pub(super) fn open_workspace_pointer_file(dir: &Path) -> Option<(PathBuf, File, fs::Metadata)> {
+    #[cfg(test)]
+    crate::repo::discovered::tests::test_hooks::record_workspace_pointer_probe();
+    let ws_path = dir.join(super::WORKSPACE_POINTER_FILE);
+    let (ws_file, ws_meta) =
+        crate::repo::open_file_nofollow(&ws_path, super::FileAccess::Read).ok()?;
+    Some((ws_path, ws_file, ws_meta))
+}
 
 /// Parsed `.ord/workspace` pointer file in a secondary workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
