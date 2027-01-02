@@ -31,4 +31,26 @@ impl<'a> TreeCache<'a> {
         )?;
         Ok(out)
     }
+
+    #[cfg(test)]
+    pub(super) fn diff_from_empty_with_budget(
+        &mut self,
+        new_root: &ObjectId,
+        mut budget: TreeBudget,
+    ) -> Result<BTreeMap<Vec<u8>, TreeDiffEntry>, CliError> {
+        let mut out = BTreeMap::new();
+        let new = self.load(new_root)?;
+        self.collect_tree_leaves(
+            &new,
+            b"",
+            0,
+            true,
+            EmptyDirs::Keep,
+            &mut budget,
+            &mut |path, diff| {
+                out.insert(path, diff);
+            },
+        )?;
+        Ok(out)
+    }
 }
