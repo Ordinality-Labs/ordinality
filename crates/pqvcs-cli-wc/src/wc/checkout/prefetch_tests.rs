@@ -56,6 +56,7 @@ impl<'a> CountingStore<'a> {
         self.get_batch_calls.load(Ordering::Relaxed)
     }
 
+    #[cfg(target_os = "linux")]
     fn get_batch_batches(&self) -> Vec<Vec<ObjectId>> {
         self.get_batch_batches.lock().unwrap().clone()
     }
