@@ -225,7 +225,7 @@ pub(super) fn try_commit_staged_scan(
             repo,
             idx,
             signer,
-            &staged.overlay,
+            staged.overlay,
             staged.scan,
         )?;
     let mut bridge = BridgeContext::default();

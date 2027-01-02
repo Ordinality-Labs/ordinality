@@ -162,11 +162,11 @@ pub fn record_detached_scan_returning_context(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
-    overlay: &DetachedOverlay,
+    overlay: DetachedOverlay,
     scan: RevisionScan,
 ) -> Result<(SnapshotReport, WcState, Option<SnapshotTreeState>), CliError> {
     let batch = repo.store().batch();
-    overlay.persist_into(&batch)?;
+    overlay.into_persist_into(&batch)?;
     super::commit::record_scan_returning_context_with_batch(repo, idx, signer, scan, Some(batch))
 }
 

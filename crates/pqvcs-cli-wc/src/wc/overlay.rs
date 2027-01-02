@@ -6,6 +6,7 @@
 //! budget spill into a lazily created private temporary directory that is
 //! deleted automatically on drop.
 
+use std::borrow::Borrow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -187,14 +188,7 @@ impl OverlayState {
     }
 }
 
-fn persist_staged_map(
-    written: &HashMap<ObjectId, StagedObject>,
-    spill_dir: Option<&SpillDir>,
-    target: &dyn ObjectStore,
-) -> Result<(), KernelError> {
-    if written.is_empty() {
-        return Ok(());
-    }
+fn hint_staged_size(written: &HashMap<ObjectId, StagedObject>, target: &dyn ObjectStore) {
     let expected_objects = u64::try_from(written.len()).unwrap_or(u64::MAX);
     let expected_bytes = written.values().fold(0u64, |acc, staged| match staged {
         StagedObject::InMemory(prepared) => {
@@ -203,45 +197,74 @@ fn persist_staged_map(
         StagedObject::Spilled { len, .. } => acc.saturating_add(*len),
     });
     target.hint_expected_size(expected_objects, expected_bytes);
-    if spill_dir.is_none() {
-        let mut objects = Vec::with_capacity(written.len());
-        for staged in written.values() {
-            if let StagedObject::InMemory(prepared) = staged {
-                objects.push(prepared.clone());
-            }
-        }
-        if !objects.is_empty() {
-            target.put_prepared_batch(objects)?;
-        }
+}
+
+fn persist_spilled_entries<I: Borrow<ObjectId> + Sync>(
+    spilled: &mut [(I, u64, u64)],
+    spill_dir: Option<&SpillDir>,
+    target: &dyn ObjectStore,
+) -> Result<(), KernelError> {
+    if spilled.is_empty() {
         return Ok(());
     }
-
-    let mut batch: Vec<PreparedObject> = Vec::new();
-    let mut batch_bytes: usize = 0;
-    for (id, staged) in written {
-        let prepared = match staged {
-            StagedObject::InMemory(prepared) => prepared.clone(),
-            StagedObject::Spilled { seq, .. } => {
-                let Some(dir) = spill_dir else {
-                    return Err(KernelError::NotFound(id.clone()));
-                };
-                let bytes = fs::read(dir.object_path(*seq)).map_err(KernelError::Io)?;
-                let bytes = verified(id, bytes)?;
-                PreparedObject::new_validated(id.clone(), bytes)
-            }
-        };
-        let obj_len = prepared.as_bytes().len();
-        if !batch.is_empty() && batch_bytes.saturating_add(obj_len) > SPILL_PERSIST_BATCH_BYTES {
-            target.put_prepared_batch(std::mem::take(&mut batch))?;
-            batch_bytes = 0;
+    let Some(dir) = spill_dir else {
+        if let Some((id, _, _)) = spilled.first() {
+            return Err(KernelError::NotFound(id.borrow().clone()));
         }
-        batch_bytes = batch_bytes.saturating_add(obj_len);
-        batch.push(prepared);
-    }
-    if !batch.is_empty() {
-        target.put_prepared_batch(batch)?;
+        return Ok(());
+    };
+    spilled.sort_unstable_by_key(|(_, seq, _)| *seq);
+
+    let mut rest: &[(I, u64, u64)] = spilled;
+    while !rest.is_empty() {
+        let mut chunk_len: usize = 0;
+        let mut chunk_bytes: usize = 0;
+        for &(_, _, len) in rest {
+            let obj_len = usize::try_from(len).unwrap_or(usize::MAX);
+            if chunk_len > 0 && chunk_bytes.saturating_add(obj_len) > SPILL_PERSIST_BATCH_BYTES {
+                break;
+            }
+            chunk_bytes = chunk_bytes.saturating_add(obj_len);
+            chunk_len = chunk_len.saturating_add(1);
+        }
+        let Some((chunk, next_rest)) = rest.split_at_checked(chunk_len) else {
+            break;
+        };
+        rest = next_rest;
+
+        let prepared = try_map_parallel_with_bytes(chunk, chunk_bytes, |(id, seq, _)| {
+            let id = id.borrow();
+            let bytes = fs::read(dir.object_path(*seq)).map_err(KernelError::Io)?;
+            let bytes = verified(id, bytes)?;
+            Ok(PreparedObject::new_validated(id.clone(), bytes))
+        })?;
+        target.put_prepared_batch(prepared)?;
     }
     Ok(())
+}
+
+fn persist_staged_map(
+    written: &HashMap<ObjectId, StagedObject>,
+    spill_dir: Option<&SpillDir>,
+    target: &dyn ObjectStore,
+) -> Result<(), KernelError> {
+    if written.is_empty() {
+        return Ok(());
+    }
+    hint_staged_size(written, target);
+
+    let mut in_memory = Vec::new();
+    let mut spilled = Vec::new();
+    for (id, staged) in written {
+        match staged {
+            StagedObject::InMemory(prepared) => in_memory.push(prepared.clone()),
+            StagedObject::Spilled { seq, len } => spilled.push((id, *seq, *len)),
+        }
+    }
+    if !in_memory.is_empty() {
+        target.put_prepared_batch(in_memory)?;
+    }
+    persist_spilled_entries(&mut spilled, spill_dir, target)
 }
 
 fn persist_staged_map_owned(
@@ -252,53 +275,20 @@ fn persist_staged_map_owned(
     if written.is_empty() {
         return Ok(());
     }
-    let expected_objects = u64::try_from(written.len()).unwrap_or(u64::MAX);
-    let expected_bytes = written.values().fold(0u64, |acc, staged| match staged {
-        StagedObject::InMemory(prepared) => {
-            acc.saturating_add(u64::try_from(prepared.as_bytes().len()).unwrap_or(u64::MAX))
-        }
-        StagedObject::Spilled { len, .. } => acc.saturating_add(*len),
-    });
-    target.hint_expected_size(expected_objects, expected_bytes);
-    if spill_dir.is_none() {
-        let mut objects = Vec::with_capacity(written.len());
-        for (_, staged) in written {
-            if let StagedObject::InMemory(prepared) = staged {
-                objects.push(prepared);
-            }
-        }
-        if !objects.is_empty() {
-            target.put_prepared_batch(objects)?;
-        }
-        return Ok(());
-    }
+    hint_staged_size(&written, target);
 
-    let mut batch: Vec<PreparedObject> = Vec::new();
-    let mut batch_bytes: usize = 0;
+    let mut in_memory = Vec::new();
+    let mut spilled = Vec::new();
     for (id, staged) in written {
-        let prepared = match staged {
-            StagedObject::InMemory(prepared) => prepared,
-            StagedObject::Spilled { seq, .. } => {
-                let Some(dir) = spill_dir.as_ref() else {
-                    return Err(KernelError::NotFound(id));
-                };
-                let bytes = fs::read(dir.object_path(seq)).map_err(KernelError::Io)?;
-                let bytes = verified(&id, bytes)?;
-                PreparedObject::new_validated(id, bytes)
-            }
-        };
-        let obj_len = prepared.as_bytes().len();
-        if !batch.is_empty() && batch_bytes.saturating_add(obj_len) > SPILL_PERSIST_BATCH_BYTES {
-            target.put_prepared_batch(std::mem::take(&mut batch))?;
-            batch_bytes = 0;
+        match staged {
+            StagedObject::InMemory(prepared) => in_memory.push(prepared),
+            StagedObject::Spilled { seq, len } => spilled.push((id, seq, len)),
         }
-        batch_bytes = batch_bytes.saturating_add(obj_len);
-        batch.push(prepared);
     }
-    if !batch.is_empty() {
-        target.put_prepared_batch(batch)?;
+    if !in_memory.is_empty() {
+        target.put_prepared_batch(in_memory)?;
     }
-    Ok(())
+    persist_spilled_entries(&mut spilled, spill_dir.as_ref(), target)
 }
 
 /// Bounded-memory overlay over a backing [`ObjectStore`]. New objects written
@@ -780,5 +770,7 @@ impl ObjectStore for ScanOverlayStore<'_> {
 mod lru_batch_tests;
 #[cfg(test)]
 mod read_cache_tests;
+#[cfg(test)]
+mod spill_persist_tests;
 #[cfg(test)]
 mod tests;
