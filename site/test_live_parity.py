@@ -528,6 +528,7 @@ class LiveParityTests(unittest.TestCase):
             )
             # Overlay working-tree build scripts so the guard is exercised even before committing.
             shutil.copy2(BUILD_SCRIPT, shallow_dir / "site" / "build.mjs")
+            shutil.copy2(SITE_DIR / "build_jsonld.mjs", shallow_dir / "site" / "build_jsonld.mjs")
             shutil.copy2(SITE_DIR / "build_lastmod.mjs", shallow_dir / "site" / "build_lastmod.mjs")
 
             base_env = {
@@ -582,6 +583,16 @@ class LiveParityTests(unittest.TestCase):
             )
             self.assertEqual(epoch_proc.returncode, 0, epoch_proc.stderr)
             self.assertEqual(epoch_proc.stderr.strip(), "")
+            epoch_sitemap = (shallow_dir / "site" / "dist" / "public" / "sitemap.xml").read_text(
+                encoding="utf-8"
+            )
+            epoch_lastmods = re.findall(r"<lastmod>([^<]+)</lastmod>", epoch_sitemap)
+            self.assertGreater(len(epoch_lastmods), 0, "expected <lastmod> entries in sitemap.xml")
+            self.assertEqual(
+                set(epoch_lastmods),
+                {"2023-11-14"},
+                f"SOURCE_DATE_EPOCH=1700000000 must override git log <lastmod>: {epoch_lastmods!r}",
+            )
 
             standalone_out = Path(tmp) / "standalone"
             standalone_out.mkdir()

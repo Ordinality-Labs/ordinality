@@ -187,7 +187,8 @@ fn plan_branch_replay_skips_unrelated_branches_and_matches_full_walk() {
 
     // Now run the optimized `plan_branch_replay` with a fresh counting baseline.
     store.reset();
-    let mut orig_base_ancestors = HashMap::new();
+    let mut commit_graph =
+        pqvcs_cli_core::commit_graph::CommitGraphCache::new_ephemeral(HashAlgorithm::Sha384);
     let mut change_cache = HashMap::new();
 
     let actual_feat2 = plan_branch_replay(
@@ -196,7 +197,7 @@ fn plan_branch_replay_skips_unrelated_branches_and_matches_full_walk() {
         Some(&a2),
         &t1,
         true,
-        &mut orig_base_ancestors,
+        &mut commit_graph,
         &mut change_cache,
     )
     .expect("feat2");
@@ -206,7 +207,7 @@ fn plan_branch_replay_skips_unrelated_branches_and_matches_full_walk() {
         Some(&b2),
         &t1,
         false,
-        &mut orig_base_ancestors,
+        &mut commit_graph,
         &mut change_cache,
     )
     .expect("feat3");
@@ -216,7 +217,7 @@ fn plan_branch_replay_skips_unrelated_branches_and_matches_full_walk() {
         Some(&t1),
         &t1,
         false,
-        &mut orig_base_ancestors,
+        &mut commit_graph,
         &mut change_cache,
     )
     .expect("up to date");
@@ -297,7 +298,8 @@ fn benchmark_bounded_sync_and_stack_ordering_vs_unbounded_full_walks() {
     // Optimized (after): bounded plan_branch_replay for the 8 stack branches with shared cache.
     store.reset();
     let t_after = Instant::now();
-    let mut orig_base_ancestors = HashMap::new();
+    let mut commit_graph =
+        pqvcs_cli_core::commit_graph::CommitGraphCache::new_ephemeral(HashAlgorithm::Sha384);
     let mut change_cache = HashMap::new();
     for (idx, tip) in stack_tips.iter().enumerate() {
         let old_base = if idx == 0 {
@@ -311,7 +313,7 @@ fn benchmark_bounded_sync_and_stack_ordering_vs_unbounded_full_walks() {
             Some(old_base),
             &trunk_new,
             false,
-            &mut orig_base_ancestors,
+            &mut commit_graph,
             &mut change_cache,
         )
         .expect("bounded sync replay");
@@ -435,4 +437,125 @@ fn plan_stack_nav_edits_combines_retarget_and_body_skips_unchanged_and_removes_s
     let mut single_body = c_body.clone();
     sync_stack_section(&mut single_body, &initial_links[..1], "feat/c");
     assert_eq!(single_body, "Layer C");
+}
+
+#[test]
+fn plan_branch_replay_h5000_d10_warm_and_cold_cache_benchmark_and_regression() {
+    use std::time::Instant;
+
+    use pqvcs_cli_core::commit_graph::CommitGraphCache;
+
+    const HISTORY: u64 = 5_000;
+    const DIVERGENCE: u64 = 10;
+
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
+    let tree = empty_tree(&store);
+
+    let mut base = commit(&store, &tree, Vec::new(), "root", 1);
+    for seq in 2..=HISTORY {
+        base = commit(&store, &tree, vec![base], &format!("trunk-{seq}"), seq);
+    }
+    let old_base = base.clone();
+    let mut new_base = old_base.clone();
+    for step in 1..=DIVERGENCE {
+        new_base = commit(
+            &store,
+            &tree,
+            vec![new_base],
+            &format!("trunk-new-{step}"),
+            10_000 + step,
+        );
+    }
+
+    let mut branch_tip = old_base.clone();
+    let mut expected_replay = HashSet::new();
+    for step in 1..=DIVERGENCE {
+        branch_tip = commit(
+            &store,
+            &tree,
+            vec![branch_tip],
+            &format!("feat-{step}"),
+            20_000 + step,
+        );
+        expected_replay.insert(branch_tip.clone());
+    }
+
+    // Baseline (before): full-history ancestors_of_with walks.
+    store.reset();
+    let t_before = Instant::now();
+    let old_anc = ancestors_of_with(&store, [branch_tip.clone()]).expect("baseline old");
+    let base_anc = ancestors_of_with(&store, [old_base.clone()]).expect("baseline base");
+    let baseline_replay: HashSet<ObjectId> = old_anc
+        .into_iter()
+        .filter(|id| !base_anc.contains(id))
+        .collect();
+    let before_time = t_before.elapsed();
+    let before_gets = store.get_count();
+    assert_eq!(baseline_replay, expected_replay);
+    assert!(
+        before_gets >= (HISTORY as usize) * 2,
+        "baseline should decode full history twice, got {before_gets}"
+    );
+
+    // Warm CommitGraphCache (pre-indexed up to old_base + new_base; branch_tip unindexed).
+    let mut warm_graph = CommitGraphCache::new_ephemeral(HashAlgorithm::Sha384);
+    warm_graph
+        .ingest_revisions(&store, [&old_base, &new_base], None)
+        .expect("warm ingest");
+
+    store.reset();
+    let mut warm_changes = HashMap::new();
+    let t_after = Instant::now();
+    let warm_replay = plan_branch_replay(
+        &store,
+        &branch_tip,
+        Some(&old_base),
+        &new_base,
+        false,
+        &mut warm_graph,
+        &mut warm_changes,
+    )
+    .expect("warm plan_branch_replay");
+    let after_time = t_after.elapsed();
+    let after_gets = store.get_count();
+    assert_eq!(warm_replay, Some(expected_replay.clone()));
+    assert!(
+        after_gets <= (DIVERGENCE as usize) + 2,
+        "warm-cache plan_branch_replay must stay O(D), got {after_gets} gets"
+    );
+
+    // Already-indexed second query performs 0 store reads.
+    store.reset();
+    let warm_replay_again = plan_branch_replay(
+        &store,
+        &branch_tip,
+        Some(&old_base),
+        &new_base,
+        false,
+        &mut warm_graph,
+        &mut warm_changes,
+    )
+    .expect("warm repeat");
+    assert_eq!(warm_replay_again, Some(expected_replay.clone()));
+    assert_eq!(store.get_count(), 0);
+
+    // Cold CommitGraphCache (empty): produces exact same result.
+    let mut cold_graph = CommitGraphCache::new_ephemeral(HashAlgorithm::Sha384);
+    let mut cold_changes = HashMap::new();
+    let cold_replay = plan_branch_replay(
+        &store,
+        &branch_tip,
+        Some(&old_base),
+        &new_base,
+        false,
+        &mut cold_graph,
+        &mut cold_changes,
+    )
+    .expect("cold plan_branch_replay");
+    assert_eq!(cold_replay, Some(expected_replay));
+
+    eprintln!(
+        "H={HISTORY}, D={DIVERGENCE} plan_branch_replay benchmark: \
+         before=({before_gets} gets, {before_time:?}) -> after=({after_gets} gets, {after_time:?})"
+    );
 }

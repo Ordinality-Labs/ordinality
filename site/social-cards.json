@@ -56,7 +56,7 @@
       "headline": "Snapshot to",
       "headlineAccent": "signed proof.",
       "subtitle": "Trace human edits, coding agent runs, and selective undo offline.",
-      "panelHeader": "$ ord proof verify change.ocp",
+      "panelHeader": "$ ord proof verify change.ocp --repo .",
       "panelBadge": "PASS",
       "panelBadgeTone": "ok",
       "rows": [
@@ -88,7 +88,7 @@
         "Selective undo",
         "Offline .ocp proofs"
       ],
-      "alt": "How Ordinality works social card: Snapshot to signed proof, showing ord proof verify change.ocp passing offline with agent run 8f2a, selective undo, and ML-DSA-87 + ECDSA P-384 verification."
+      "alt": "How Ordinality works social card: Snapshot to signed proof, showing ord proof verify change.ocp --repo . passing offline with agent run 8f2a, selective undo, and ML-DSA-87 + ECDSA P-384 verification."
     },
     {
       "route": "/try/",
@@ -114,14 +114,14 @@
           "code": "ord save",
           "tag": "git-colocate",
           "title": "Record first signed change beside .git",
-          "detail": "ord git mapping --json ready"
+          "detail": "ord git mapping --json \u00b7 ready"
         },
         {
           "dot": "ok-ring",
           "code": "change.ocp",
           "tag": "proof",
           "title": "Export & verify offline proof bundle",
-          "detail": "ord proof verify change.ocp --json"
+          "detail": "ord proof verify change.ocp --trust-anchors signers --json"
         }
       ],
       "footerLeft": "ordinality.dev/try/",

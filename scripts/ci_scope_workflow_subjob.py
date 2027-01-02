@@ -88,6 +88,12 @@ def build_scope_output_flag_map(valid_scope_flags: frozenset[str]) -> dict[str, 
         "linux_test_packages": ("linux_rust",),
         "linux_shard_matrix": ("linux_rust",),
         "linux_shard_count": ("linux_rust",),
+        "windows_pr_core_packages": ("windows_rust", "windows_pr_core"),
+        "windows_pr_core_shard_matrix": ("windows_rust", "windows_pr_core"),
+        "windows_pr_core_shard_count": ("windows_rust", "windows_pr_core"),
+        "macos_pr_core_packages": ("macos_rust", "macos_pr_core"),
+        "macos_pr_core_shard_matrix": ("macos_rust", "macos_pr_core"),
+        "macos_pr_core_shard_count": ("macos_rust", "macos_pr_core"),
     }
 
 

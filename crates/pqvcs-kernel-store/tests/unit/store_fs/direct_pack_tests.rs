@@ -124,7 +124,11 @@ fn direct_pack_promotes_by_byte_threshold_and_supports_put_batch_and_prepared_ba
         .collect();
     let (prep_ids, reclaimed) = batch.put_prepared_batch_reclaim(prepared).unwrap();
     assert_eq!(prep_ids.len(), expected_prepared.len());
-    assert_eq!(reclaimed.len(), expected_prepared.len());
+    // Fresh compressible objects <= 2 MiB transfer ownership directly into DeltaWindow.
+    assert!(
+        reclaimed.is_empty(),
+        "expected fresh compressible objects to move into DeltaWindow without copying"
+    );
 
     // Read-your-writes across both sets before finish().
     let mut all_refs: Vec<&ObjectId> = batch_ids.iter().collect();
@@ -687,4 +691,105 @@ fn direct_pack_duplicate_ids_and_drop_cleanup() {
     for (id, expected) in &unique {
         assert_eq!(&store.get(id).unwrap(), expected);
     }
+}
+
+#[test]
+fn direct_pack_reclaim_handles_duplicates_oversized_and_window_eviction() {
+    let make_prepared = |bytes: Vec<u8>| {
+        PreparedObject::new_validated(ObjectId::of_encoded(HashAlgorithm::Sha384, &bytes), bytes)
+    };
+    let assert_cleared = |bufs: &[Vec<u8>]| {
+        assert!(bufs.iter().all(|b| b.is_empty() && b.capacity() > 0));
+    };
+
+    let oversized_comp = encoded_blob(&vec![b'C'; 2 * 1024 * 1024 + 4096]);
+    let mut prng = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut raw_incomp = vec![0u8; 2 * 1024 * 1024 + 4096];
+    for chunk in raw_incomp.chunks_mut(8) {
+        prng = prng.wrapping_mul(6364136223846793005).wrapping_add(1);
+        chunk.copy_from_slice(&prng.to_le_bytes()[..chunk.len()]);
+    }
+    let oversized_incomp = encoded_blob(&raw_incomp);
+    let fresh_small: Vec<Vec<u8>> = (0..48usize)
+        .map(|i| {
+            let mut payload = vec![b'a'.wrapping_add((i % 26) as u8); 512 * 1024];
+            payload[..8].copy_from_slice(&(i as u64).to_be_bytes());
+            encoded_blob(&payload)
+        })
+        .collect();
+    let cfg = BatchPackConfig {
+        object_threshold: 1,
+        byte_threshold: 0,
+    };
+
+    let run = |label: &str, use_reclaim: bool| {
+        let dir = TestDir::new(label);
+        let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+        let batch = store.batch_with_pack_config(cfg);
+        let mut expected: Vec<(ObjectId, Vec<u8>)> = Vec::new();
+
+        let put = |items: Vec<PreparedObject>| -> (Vec<ObjectId>, usize) {
+            if use_reclaim {
+                let (ids, reclaimed) = batch.put_prepared_batch_reclaim(items).unwrap();
+                assert_cleared(&reclaimed);
+                (ids, reclaimed.len())
+            } else {
+                (batch.put_prepared_batch(items).unwrap(), 0)
+            }
+        };
+
+        // 1. Oversized (> 2 MiB) compressible + incompressible + in-call duplicate: immediate reclaim.
+        let (ids1, r1) = put(vec![
+            make_prepared(oversized_comp.clone()),
+            make_prepared(oversized_incomp.clone()),
+            make_prepared(oversized_comp.clone()),
+        ]);
+        assert!(!use_reclaim || r1 == 3);
+        expected.extend([
+            (ids1[0].clone(), oversized_comp.clone()),
+            (ids1[1].clone(), oversized_incomp.clone()),
+        ]);
+
+        // 2. Already-packed duplicate: immediate reclaim.
+        let (_, r2) = put(vec![make_prepared(oversized_comp.clone())]);
+        assert!(!use_reclaim || r2 == 1);
+
+        // 3. Exceed 16 MiB MAX_WINDOW_TOTAL_BYTES (48 x 512 KiB = 24 MiB): steady-state eviction reclaim.
+        let mut evicted_reclaimed = 0usize;
+        for chunk in fresh_small.chunks(16) {
+            let (ids, r) = put(chunk.iter().cloned().map(&make_prepared).collect());
+            evicted_reclaimed += r;
+            expected.extend(ids.into_iter().zip(chunk.iter().cloned()));
+        }
+        assert!(!use_reclaim || evicted_reclaimed > 0);
+        for (id, bytes) in &expected {
+            assert!(batch.contains(id).unwrap() && &batch.get(id).unwrap() == bytes);
+        }
+        batch.finish().unwrap();
+        assert_eq!(
+            (
+                count_pack_files_with_ext(&store, "pack"),
+                count_pack_files_with_ext(&store, "idx")
+            ),
+            (1, 1)
+        );
+        assert_no_temp_files(dir.path());
+        for (id, bytes) in &expected {
+            assert_eq!(&store.get(id).unwrap(), bytes);
+        }
+        let mut pack_and_idx = (Vec::new(), Vec::new());
+        for entry in fs::read_dir(store.packs_dir()).unwrap().flatten() {
+            match entry.path().extension().and_then(|s| s.to_str()) {
+                Some("pack") => pack_and_idx.0 = fs::read(entry.path()).unwrap(),
+                Some("idx") => pack_and_idx.1 = fs::read(entry.path()).unwrap(),
+                _ => {}
+            }
+        }
+        pack_and_idx
+    };
+
+    assert_eq!(
+        run("direct-pack-reclaim-yes", true),
+        run("direct-pack-reclaim-no", false)
+    );
 }

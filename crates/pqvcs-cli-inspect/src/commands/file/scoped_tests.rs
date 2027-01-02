@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Instant;
 
 use pqvcs_cli_core::error::CliError;
@@ -25,7 +26,7 @@ use super::super::archive::{archive_from_store, ArchiveArgs, ArchiveFormat};
 use super::super::file_search::PatternMatcher;
 use super::super::integrate::load_change;
 use super::super::RunContext;
-use super::search::search_from_store;
+use super::search::{search_from_store, SearchDispatchStats};
 use super::track::{current_tracked_entries, track, track_dry_run_with_store, FileTrackArgs};
 use super::{
     flatten_revision_tree_scoped, list_from_store, matches_any_filter, resolve_path_filters,
@@ -35,14 +36,14 @@ use crate::ops::test_support::{fixture, init, Fixture, TestDir};
 use crate::term::Presentation;
 
 /// `ObjectStore` wrapper that counts both total `get` calls and `Tree` decodes.
-struct TreeCountingStore<'a> {
-    inner: &'a dyn ObjectStore,
+struct TreeCountingStore<S> {
+    inner: S,
     total_gets: AtomicUsize,
     tree_gets: AtomicUsize,
 }
 
-impl<'a> TreeCountingStore<'a> {
-    fn new(inner: &'a dyn ObjectStore) -> Self {
+impl<S: ObjectStore> TreeCountingStore<S> {
+    fn new(inner: S) -> Self {
         Self {
             inner,
             total_gets: AtomicUsize::new(0),
@@ -64,7 +65,7 @@ impl<'a> TreeCountingStore<'a> {
     }
 }
 
-impl ObjectStore for TreeCountingStore<'_> {
+impl<S: ObjectStore> ObjectStore for TreeCountingStore<S> {
     fn put(&self, bytes: &[u8]) -> Result<ObjectId, KernelError> {
         self.inner.put(bytes)
     }
@@ -367,12 +368,12 @@ fn scoped_commands_read_only_ancestor_and_scoped_trees_on_200_dir_repo() {
     let rev_id = current_wc_rev(&f);
     let folding = f.repo.config().name_folding();
     let scope = vec![b"dir_042".to_vec()];
-    let counted = TreeCountingStore::new(f.repo.store());
+    let counted = Arc::new(TreeCountingStore::new(f.repo.store().clone()));
 
     // 1. `ord file list dir_042`
     counted.reset();
     let (ctx, stdout) = captured_ctx(&root, &key_store_path);
-    list_from_store(&counted, &rev_id, &scope, folding, &ctx).unwrap();
+    list_from_store(counted.as_ref(), &rev_id, &scope, folding, &ctx).unwrap();
     let list_out = String::from_utf8(stdout.take_bytes()).unwrap();
     assert_eq!(list_out.lines().count(), FILES_PER_DIR);
     assert!(list_out.contains("dir_042/file_07.txt"));
@@ -397,17 +398,18 @@ fn scoped_commands_read_only_ancestor_and_scoped_trees_on_200_dir_repo() {
         pattern: "target-needle".to_owned(),
         paths: vec![PathBuf::from("dir_042")],
     };
-    let matcher = PatternMatcher::compile(&search_args.pattern, true, false).unwrap();
-    let mut scratch = matcher.new_scratch();
+    let matcher = Arc::new(PatternMatcher::compile(&search_args.pattern, true, false).unwrap());
+    let mut stats = SearchDispatchStats::default();
     search_from_store(
-        &counted,
+        Arc::clone(&counted),
         &rev_id,
         &search_args,
-        &matcher,
-        &mut scratch,
+        matcher,
         &scope,
         folding,
+        4,
         &ctx,
+        &mut stats,
     )
     .unwrap();
     let search_out = String::from_utf8(stdout.take_bytes()).unwrap();
@@ -433,7 +435,7 @@ fn scoped_commands_read_only_ancestor_and_scoped_trees_on_200_dir_repo() {
         output: Some(archive_path.clone()),
         paths: vec![PathBuf::from("dir_042")],
     };
-    let overlay = ScanOverlayStore::new(&counted, f.repo.config().hash);
+    let overlay = ScanOverlayStore::new(counted.as_ref(), f.repo.config().hash);
     archive_from_store(
         &f.repo,
         &overlay,
@@ -465,7 +467,15 @@ fn scoped_commands_read_only_ancestor_and_scoped_trees_on_200_dir_repo() {
 
     counted.reset();
     let (ctx, stdout) = captured_ctx(&root, &key_store_path);
-    track_dry_run_with_store(&f.repo, &counted, &f.idx, &track_scope, folding, &ctx).unwrap();
+    track_dry_run_with_store(
+        &f.repo,
+        counted.as_ref(),
+        &f.idx,
+        &track_scope,
+        folding,
+        &ctx,
+    )
+    .unwrap();
     let dry_out = String::from_utf8(stdout.take_bytes()).unwrap();
     assert!(
         dry_out.contains("would track dir_042/new_untracked.txt"),
@@ -480,7 +490,8 @@ fn scoped_commands_read_only_ancestor_and_scoped_trees_on_200_dir_repo() {
     // 5. `ord file track dir_042/new_untracked.txt` (non-dry-run)
     // Verify `current_tracked_entries` before and after tracking reads only 2 trees each.
     counted.reset();
-    let before = current_tracked_entries(&f.repo, &counted, &f.idx, &track_scope, folding).unwrap();
+    let before =
+        current_tracked_entries(&f.repo, counted.as_ref(), &f.idx, &track_scope, folding).unwrap();
     assert!(!before.contains_key(&new_file_rel));
     assert_eq!(
         counted.tree_gets(),
@@ -509,7 +520,7 @@ fn scoped_commands_read_only_ancestor_and_scoped_trees_on_200_dir_repo() {
 
     let repo_after = crate::repo::Repo::open(&root, crate::repo::LockMode::Read).unwrap();
     let idx_after = crate::commands::open_index_read_only(&repo_after).unwrap();
-    let counted_after = TreeCountingStore::new(repo_after.store());
+    let counted_after = TreeCountingStore::new(repo_after.store().clone());
     let after = current_tracked_entries(
         &repo_after,
         &counted_after,
@@ -539,7 +550,7 @@ fn bench_scoped_inspect_commands() {
     let change = load_change(f.repo.store(), &rev_id).unwrap();
     let folding = f.repo.config().name_folding();
     let scope = vec![b"dir_042".to_vec()];
-    let counted = TreeCountingStore::new(f.repo.store());
+    let counted = Arc::new(TreeCountingStore::new(f.repo.store().clone()));
 
     // Baseline full-tree flatten (simulating pre-patch flatten_revision_tree).
     counted.reset();
@@ -548,7 +559,7 @@ fn bench_scoped_inspect_commands() {
         let bytes = counted.get(&change.tree).unwrap();
         let tree = Tree::decode(&bytes).unwrap();
         let mut map = BTreeMap::new();
-        flatten(&counted, &tree, &mut map, None, EmptyDirs::Omit).unwrap();
+        flatten(counted.as_ref(), &tree, &mut map, None, EmptyDirs::Omit).unwrap();
         std::hint::black_box(map.len());
     }
     let baseline_flatten_ms = t0.elapsed().as_secs_f64() * 1000.0 / (ITERS as f64);
@@ -560,7 +571,7 @@ fn bench_scoped_inspect_commands() {
     let t0 = Instant::now();
     for _ in 0..ITERS {
         let (ctx, _) = captured_ctx(&root, &key_store_path);
-        list_from_store(&counted, &rev_id, &scope, folding, &ctx).unwrap();
+        list_from_store(counted.as_ref(), &rev_id, &scope, folding, &ctx).unwrap();
     }
     let list_ms = t0.elapsed().as_secs_f64() * 1000.0 / (ITERS as f64);
     let list_gets = counted.total_gets() / ITERS;
@@ -579,21 +590,22 @@ fn bench_scoped_inspect_commands() {
         pattern: "target-needle".to_owned(),
         paths: vec![PathBuf::from("dir_042")],
     };
-    let matcher = PatternMatcher::compile(&search_args.pattern, true, false).unwrap();
-    let mut scratch = matcher.new_scratch();
+    let matcher = Arc::new(PatternMatcher::compile(&search_args.pattern, true, false).unwrap());
+    let mut stats = SearchDispatchStats::default();
     counted.reset();
     let t0 = Instant::now();
     for _ in 0..ITERS {
         let (ctx, _) = captured_ctx(&root, &key_store_path);
         search_from_store(
-            &counted,
+            Arc::clone(&counted),
             &rev_id,
             &search_args,
-            &matcher,
-            &mut scratch,
+            Arc::clone(&matcher),
             &scope,
             folding,
+            4,
             &ctx,
+            &mut stats,
         )
         .unwrap();
     }
@@ -615,7 +627,7 @@ fn bench_scoped_inspect_commands() {
     let t0 = Instant::now();
     for _ in 0..ITERS {
         let (ctx, _) = captured_ctx(&root, &key_store_path);
-        let overlay = ScanOverlayStore::new(&counted, f.repo.config().hash);
+        let overlay = ScanOverlayStore::new(counted.as_ref(), f.repo.config().hash);
         archive_from_store(
             &f.repo,
             &overlay,
@@ -640,7 +652,15 @@ fn bench_scoped_inspect_commands() {
     let t0 = Instant::now();
     for _ in 0..ITERS {
         let (ctx, _) = captured_ctx(&root, &key_store_path);
-        track_dry_run_with_store(&f.repo, &counted, &f.idx, &track_scope, folding, &ctx).unwrap();
+        track_dry_run_with_store(
+            &f.repo,
+            counted.as_ref(),
+            &f.idx,
+            &track_scope,
+            folding,
+            &ctx,
+        )
+        .unwrap();
     }
     let track_ms = t0.elapsed().as_secs_f64() * 1000.0 / (ITERS as f64);
     let track_gets = counted.total_gets() / ITERS;

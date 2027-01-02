@@ -37,6 +37,10 @@ use crate::wc::checkout::{self, CheckoutTx};
 use crate::wc::scan::{record_scan_returning_state, scan_revision_with_store_and_context};
 use pqvcs_cli_runtime::op_resolve::resolve_op;
 
+use pqvcs_cli_engine::commands::op_picker::{
+    pick_operation, pick_operation_with_terminal, verify_no_drift as verify_op_picker_no_drift,
+    OpPickerDriftBaseline, OpPickerMode, OpPickerOutcome,
+};
 use pqvcs_cli_engine::commands::recovery_confirm::{
     confirm_tree_transition, confirm_tree_transition_with_terminal, TreeTransitionConfirm,
 };
@@ -121,13 +125,17 @@ pub enum UndoTargetKind<'a> {
     Redo,
 }
 
-/// Undoes the latest Operation, or the one `--op` names.
+/// Undoes the latest Operation, or the one `--op` names, or lets the user pick
+/// an operation interactively with `-i`/`--interactive`.
 pub fn undo(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.revision.is_some() {
         return super::undo_revision::undo_revision(args, ctx);
     }
     if args.selective {
         return super::undo_selective::undo_selective(args, ctx);
+    }
+    if args.interactive {
+        return undo_interactive_pick(args, ctx, None);
     }
     if args.dry_run {
         return undo_dry_run(args, ctx);
@@ -149,7 +157,7 @@ pub fn undo(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 /// Test-only entrypoint allowing integration tests to drive interactive
 /// `ord undo -i` and `ord undo --op` deterministically across `--revision`,
-/// `--run`, `--op --selective`, and `--op` without allocating a platform PTY.
+/// `--run`, `--op --selective`, bare `-i`, and `--op` without allocating a PTY.
 #[cfg(any(test, debug_assertions))]
 pub fn undo_with_terminal_and_input_for_test<R: std::io::BufRead>(
     args: &UndoArgs,
@@ -176,6 +184,9 @@ pub fn undo_with_terminal_and_input_for_test<R: std::io::BufRead>(
             input,
         );
     }
+    if args.interactive {
+        return undo_interactive_pick(args, ctx, Some((is_terminal, input)));
+    }
     if args.dry_run {
         return undo_dry_run(args, ctx);
     }
@@ -192,6 +203,51 @@ pub fn undo_with_terminal_and_input_for_test<R: std::io::BufRead>(
         ctx.is_json(),
         ctx,
         Some((is_terminal, input)),
+        None,
+    )
+}
+
+fn undo_interactive_pick(
+    args: &UndoArgs,
+    ctx: &RunContext,
+    mut confirm_io: Option<(bool, &mut dyn std::io::BufRead)>,
+) -> Result<(), CliError> {
+    if args.dry_run {
+        return Err(CliError::InvalidUsage(
+            "cannot combine -i/--interactive with --dry-run".to_owned(),
+        ));
+    }
+    if !args.hunks.is_empty() {
+        return Err(CliError::InvalidUsage(
+            "cannot combine -i/--interactive with --hunks".to_owned(),
+        ));
+    }
+    if args.op.is_some() {
+        return Err(CliError::InvalidUsage(
+            "cannot combine -i/--interactive with --op without --selective".to_owned(),
+        ));
+    }
+    let outcome = match confirm_io.as_mut() {
+        Some((is_terminal, input)) => {
+            pick_operation_with_terminal(ctx, OpPickerMode::Undo, args.force, *is_terminal, *input)?
+        }
+        None => pick_operation(ctx, OpPickerMode::Undo, args.force)?,
+    };
+    let (op_id, baseline) = match outcome {
+        OpPickerOutcome::Selected { op_id, baseline } => (op_id, baseline),
+        OpPickerOutcome::Cancelled => return Ok(()),
+    };
+    let rendered = op_id.render();
+    apply_undo_operation_with_confirm_io(
+        UndoTargetKind::OpPrefix(&rendered),
+        args.yes,
+        args.force,
+        args.stat,
+        args.patch,
+        ctx.is_json(),
+        ctx,
+        confirm_io,
+        Some(&baseline),
     )
 }
 
@@ -206,7 +262,7 @@ pub fn apply_undo_operation(
     as_json: bool,
     ctx: &RunContext,
 ) -> Result<(), CliError> {
-    apply_undo_operation_with_confirm_io(kind, yes, force, stat, patch, as_json, ctx, None)
+    apply_undo_operation_with_confirm_io(kind, yes, force, stat, patch, as_json, ctx, None, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -219,6 +275,7 @@ fn apply_undo_operation_with_confirm_io(
     as_json: bool,
     ctx: &RunContext,
     confirm_io: Option<(bool, &mut dyn std::io::BufRead)>,
+    drift_baseline: Option<&OpPickerDriftBaseline>,
 ) -> Result<(), CliError> {
     let requires_confirmation = matches!(kind, UndoTargetKind::OpPrefix(_));
     if requires_confirmation && as_json && !yes {
@@ -228,6 +285,9 @@ fn apply_undo_operation_with_confirm_io(
     let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
+    if let Some(baseline) = drift_baseline {
+        verify_op_picker_no_drift(&repo, &idx, baseline, OpPickerMode::Undo)?;
+    }
     let key_store = ctx.key_store()?;
     let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
 

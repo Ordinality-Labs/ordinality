@@ -99,8 +99,9 @@ impl BatchSync {
 type TryWorkerBatch<U> = Vec<(usize, Result<U, KernelError>)>;
 type MapWorkerBatch<U> = Vec<(usize, U)>;
 
-struct TryMapRun<T, U, F> {
+struct TryMapRun<T, U, Init, F> {
     items: Vec<T>,
+    init: Init,
     f: F,
     next: AtomicUsize,
     first_err_idx: AtomicUsize,
@@ -109,32 +110,36 @@ struct TryMapRun<T, U, F> {
     sync: BatchSync,
 }
 
-impl<T, U, F> TryMapRun<T, U, F>
+impl<T, U, S, Init, F> TryMapRun<T, U, Init, F>
 where
     T: Send + Sync,
     U: Send,
-    F: Fn(&T) -> Result<U, KernelError> + Send + Sync,
+    Init: Fn() -> S + Send + Sync,
+    F: Fn(&mut S, &T) -> Result<U, KernelError> + Send + Sync,
 {
     fn run_participant(&self) {
         let mut local = Vec::new();
-        let outcome = catch_unwind(AssertUnwindSafe(|| loop {
-            if self.panicked.load(Ordering::Acquire) {
-                break;
-            }
-            let limit = self.first_err_idx.load(Ordering::Relaxed);
-            let idx = self.next.fetch_add(1, Ordering::Relaxed);
-            if idx >= limit {
-                break;
-            }
-            let Some(item) = self.items.get(idx) else {
-                break;
-            };
-            match (self.f)(item) {
-                Ok(val) => local.push((idx, Ok(val))),
-                Err(err) => {
-                    self.first_err_idx.fetch_min(idx, Ordering::Relaxed);
-                    local.push((idx, Err(err)));
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let mut state = (self.init)();
+            loop {
+                if self.panicked.load(Ordering::Acquire) {
                     break;
+                }
+                let limit = self.first_err_idx.load(Ordering::Relaxed);
+                let idx = self.next.fetch_add(1, Ordering::Relaxed);
+                if idx >= limit {
+                    break;
+                }
+                let Some(item) = self.items.get(idx) else {
+                    break;
+                };
+                match (self.f)(&mut state, item) {
+                    Ok(val) => local.push((idx, Ok(val))),
+                    Err(err) => {
+                        self.first_err_idx.fetch_min(idx, Ordering::Relaxed);
+                        local.push((idx, Err(err)));
+                        break;
+                    }
                 }
             }
         }));
@@ -294,6 +299,28 @@ impl BatchWorkerPool {
         U: Send + 'static,
         F: Fn(&T) -> Result<U, KernelError> + Send + Sync + 'static,
     {
+        self.try_map_owned_with_init(items, || (), move |(), item| f(item))
+    }
+
+    /// Applies `f` to every item in `items` across the pool, initializing one
+    /// reusable per-worker state via `init` on each participating thread, while
+    /// preserving exact input order and deterministic lowest-index error
+    /// reporting.
+    ///
+    /// If any worker panics, stops remaining work without hanging and returns
+    /// [`KernelError::Io`].
+    pub fn try_map_owned_with_init<T, U, S, Init, F>(
+        &self,
+        items: Vec<T>,
+        init: Init,
+        f: F,
+    ) -> Result<Vec<U>, KernelError>
+    where
+        T: Send + Sync + 'static,
+        U: Send + 'static,
+        Init: Fn() -> S + Send + Sync + 'static,
+        F: Fn(&mut S, &T) -> Result<U, KernelError> + Send + Sync + 'static,
+    {
         if items.is_empty() {
             return Ok(Vec::new());
         }
@@ -305,9 +332,10 @@ impl BatchWorkerPool {
         };
         if bg_workers == 0 {
             let inline = catch_unwind(AssertUnwindSafe(|| {
+                let mut state = init();
                 let mut out = Vec::with_capacity(items.len());
                 for item in &items {
-                    out.push(f(item)?);
+                    out.push(f(&mut state, item)?);
                 }
                 Ok(out)
             }));
@@ -321,6 +349,7 @@ impl BatchWorkerPool {
         let total_participants = bg_workers.saturating_add(1);
         let run = Arc::new(TryMapRun {
             items,
+            init,
             f,
             next: AtomicUsize::new(0),
             first_err_idx: AtomicUsize::new(usize::MAX),
