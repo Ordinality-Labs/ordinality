@@ -1,8 +1,20 @@
-//! Read-only workspace and pull request status MCP tools (`ord workspace`, `ord pr`).
+//! Workspace and pull request MCP tools (`ord workspace`, `ord pr`).
+
+mod lifecycle;
+mod review_stack;
 
 use serde_json::{json, Map, Value};
 
 use crate::protocol::ToolDefinition;
+
+pub(super) use self::lifecycle::{
+    build_pr_checkout_args, build_pr_close_args, build_pr_edit_args, build_pr_ready_args,
+    build_pr_reopen_args,
+};
+pub(super) use self::review_stack::{
+    build_pr_merge_args, build_pr_reply_args, build_pr_resolve_thread_args, build_pr_review_args,
+    build_pr_sync_args,
+};
 
 use super::{
     open_world_mutation_annotations, opt_bool, opt_str, opt_str_list, opt_u64,
@@ -54,6 +66,15 @@ fn opt_pr_number(map: &Map<String, Value>) -> Result<Option<u64>, ToolArgsError>
         ));
     }
     Ok(number)
+}
+
+fn req_pr_number(map: &Map<String, Value>) -> Result<u64, ToolArgsError> {
+    match opt_pr_number(map)? {
+        Some(n) => Ok(n),
+        None => Err(ToolArgsError::InvalidParams(
+            "`number` is required and must be at least 1".to_owned(),
+        )),
+    }
 }
 
 /// Read-only workspace and PR inspection tools.
@@ -223,12 +244,31 @@ pub(super) fn read_only_tools() -> Vec<ToolDefinition> {
             }),
             annotations: read_only_open_world_annotations("List Pull Requests"),
         },
+        ToolDefinition {
+            name: "ord_pr_diff".to_owned(),
+            description: "Print the unified diff for a pull request or merge request (`ord pr diff --json`).".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "number": { "type": "integer", "minimum": 1, "description": "Pull/merge request number (inferred from current branch when omitted)." },
+                    "forge": {
+                        "type": "string",
+                        "enum": ["github", "gitlab", "gitea", "forgejo", "azure-devops"],
+                        "description": "Override the detected forge."
+                    },
+                    "remote": { "type": "string", "description": "Override the Git remote used to detect the forge repository." },
+                    "repo": { "type": "string", "description": "Override the forge repository (`OWNER/REPO`, etc.)." }
+                },
+                "additionalProperties": false
+            }),
+            annotations: read_only_open_world_annotations("Pull Request Diff"),
+        },
     ]
 }
 
-/// Mutating pull request creation tool (`openWorldHint: true`; omits `--web`).
+/// Mutating pull request tools (`openWorldHint: true`; omits `--web`).
 pub(super) fn mutation_tools() -> Vec<ToolDefinition> {
-    vec![ToolDefinition {
+    let mut tools = vec![ToolDefinition {
         name: "ord_pr_create".to_owned(),
         description: "Create a single or stacked pull request / merge request on the detected forge (`ord pr create --json`).".to_owned(),
         input_schema: json!({
@@ -275,7 +315,10 @@ pub(super) fn mutation_tools() -> Vec<ToolDefinition> {
             "additionalProperties": false
         }),
         annotations: open_world_mutation_annotations("Create Pull Request", false, false),
-    }]
+    }];
+    tools.extend(review_stack::mutation_tools());
+    tools.extend(lifecycle::mutation_tools());
+    tools
 }
 
 pub(super) fn build_workspace_list_args(
@@ -594,5 +637,15 @@ pub(super) fn build_pr_create_args(map: &Map<String, Value>) -> Result<Vec<Strin
         }
     }
     push_forge_overrides(map, &mut out)?;
+    Ok(out)
+}
+
+pub(super) fn build_pr_diff_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsError> {
+    let number = opt_pr_number(map)?;
+    let mut out = vec!["pr".to_owned(), "diff".to_owned()];
+    push_forge_overrides(map, &mut out)?;
+    if let Some(n) = number {
+        out.push(n.to_string());
+    }
     Ok(out)
 }

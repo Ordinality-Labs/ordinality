@@ -7,6 +7,80 @@ use pqvcs_kernel::{DecodeError, KernelError};
 use super::{TreeCache, TreeStats, MAX_DEPTH, MAX_ENTRIES, MAX_PATH_BYTES};
 use crate::error::CliError;
 
+/// Computes exact [`TreeStats`] from a strictly ascending sequence of leaf
+/// `/`-separated paths (containing no empty directories and no directory leaf
+/// entries) in O(total path bytes) with zero store reads.
+pub fn tree_stats_from_sorted_leaf_paths<'a>(
+    paths: impl IntoIterator<Item = &'a [u8]>,
+) -> Result<TreeStats, CliError> {
+    let exceeded = |field| KernelError::from(DecodeError::InvalidValue { field });
+    let mut entries = 0usize;
+    let mut path_bytes = 0usize;
+    let mut max_depth = 0usize;
+    let mut prev_dir: &[u8] = b"";
+
+    for path in paths {
+        let dir_prefix = match path.iter().rposition(|&b| b == b'/') {
+            Some(pos) => path.get(..pos).unwrap_or_default(),
+            None => b"",
+        };
+        if dir_prefix != prev_dir && !dir_prefix.is_empty() {
+            let mut prev_parts = if prev_dir.is_empty() {
+                None
+            } else {
+                Some(prev_dir.split(|&b| b == b'/'))
+            };
+            let mut diverged = false;
+            let mut depth = 0usize;
+            let mut prefix_len = 0usize;
+            for comp in dir_prefix.split(|&b| b == b'/') {
+                depth = depth.saturating_add(1);
+                if depth >= MAX_DEPTH {
+                    return Err(exceeded("working-copy tree depth limit").into());
+                }
+                if prefix_len > 0 {
+                    prefix_len = prefix_len.saturating_add(1);
+                }
+                prefix_len = prefix_len.saturating_add(comp.len());
+                if !diverged {
+                    let prev_comp = prev_parts.as_mut().and_then(Iterator::next);
+                    if prev_comp == Some(comp) {
+                        continue;
+                    }
+                    diverged = true;
+                }
+                entries = entries
+                    .checked_add(1)
+                    .filter(|&n| n <= MAX_ENTRIES)
+                    .ok_or_else(|| exceeded("working-copy tree entry limit"))?;
+                path_bytes = path_bytes
+                    .checked_add(prefix_len)
+                    .filter(|&n| n <= MAX_PATH_BYTES)
+                    .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
+                if depth > max_depth {
+                    max_depth = depth;
+                }
+            }
+        }
+        entries = entries
+            .checked_add(1)
+            .filter(|&n| n <= MAX_ENTRIES)
+            .ok_or_else(|| exceeded("working-copy tree entry limit"))?;
+        path_bytes = path_bytes
+            .checked_add(path.len())
+            .filter(|&n| n <= MAX_PATH_BYTES)
+            .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
+        prev_dir = dir_prefix;
+    }
+
+    Ok(TreeStats {
+        entries,
+        path_bytes,
+        max_depth,
+        max_depth_exact: true,
+    })
+}
+
 impl Default for TreeStats {
     fn default() -> Self {
         Self {
@@ -27,6 +101,36 @@ impl TreeStats {
             max_depth,
             max_depth_exact: true,
         }
+    }
+
+    /// Constructs a [`TreeStats`] from raw counts after verifying that they
+    /// satisfy [`MAX_ENTRIES`], [`MAX_PATH_BYTES`], and [`MAX_DEPTH`].
+    pub fn from_verified_parts(
+        entries: usize,
+        path_bytes: usize,
+        max_depth: usize,
+    ) -> Option<Self> {
+        Self::from_verified_parts_with_exact(entries, path_bytes, max_depth, true)
+    }
+
+    /// Constructs a [`TreeStats`] from raw counts and exactness flag after
+    /// verifying that they satisfy [`MAX_ENTRIES`], [`MAX_PATH_BYTES`], and
+    /// [`MAX_DEPTH`].
+    pub(crate) fn from_verified_parts_with_exact(
+        entries: usize,
+        path_bytes: usize,
+        max_depth: usize,
+        max_depth_exact: bool,
+    ) -> Option<Self> {
+        if entries > MAX_ENTRIES || path_bytes > MAX_PATH_BYTES || max_depth >= MAX_DEPTH {
+            return None;
+        }
+        Some(Self {
+            entries,
+            path_bytes,
+            max_depth,
+            max_depth_exact: max_depth_exact || max_depth == 0,
+        })
     }
 
     /// Total expanded entry count in this subtree.
@@ -166,6 +270,16 @@ impl TreeBudget {
     /// enforced by [`TreeBudget`].
     pub const fn limits() -> (usize, usize, usize) {
         (MAX_ENTRIES, MAX_PATH_BYTES, MAX_DEPTH)
+    }
+
+    /// Constructs a [`TreeBudget`] with custom entry-count and path-byte
+    /// limits for unit tests.
+    #[doc(hidden)]
+    pub const fn with_limits(entries: usize, path_bytes: usize) -> Self {
+        Self {
+            entries,
+            path_bytes,
+        }
     }
 
     /// Verifies that `depth` stays within the maximum tree nesting limit.
@@ -364,5 +478,77 @@ pub fn validate_ord_tree_budget_cached(
             frame.stats.check_at(initial_depth, prefix.len())?;
             return Ok(());
         }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn validate_with_budget(
+    store: &dyn pqvcs_kernel::store::ObjectStore,
+    root: &Tree,
+    mut budget: TreeBudget,
+) -> Result<(), CliError> {
+    super::flatten_at(
+        store,
+        root,
+        b"",
+        None,
+        None,
+        super::EmptyDirs::Omit,
+        &mut budget,
+    )
+}
+
+#[cfg(test)]
+impl TreeCache<'_> {
+    pub(super) fn has_descendant_not_under_with_budget(
+        &mut self,
+        root: &ObjectId,
+        path: &[u8],
+        empty_dirs: super::EmptyDirs,
+        excluded_prefixes: &std::collections::BTreeSet<Vec<u8>>,
+        mut budget: TreeBudget,
+    ) -> Result<bool, CliError> {
+        if path.is_empty() || super::path_at_or_below(excluded_prefixes, path) {
+            return Ok(false);
+        }
+        let Some(entry) = self.entry_at(root, path)? else {
+            return Ok(false);
+        };
+        if entry.kind != EntryKind::Directory {
+            return Ok(false);
+        }
+        let Some(sub) = self.try_load(&entry.target)? else {
+            return Ok(false);
+        };
+        let depth = path.split(|&b| b == b'/').count();
+        self.subtree_has_leaf_not_under(
+            &sub,
+            path,
+            depth,
+            empty_dirs,
+            &mut budget,
+            excluded_prefixes,
+        )
+    }
+
+    pub(super) fn collect_dirs_not_under_with_budget(
+        &mut self,
+        root: &ObjectId,
+        empty_dirs: super::EmptyDirs,
+        excluded_prefixes: &std::collections::BTreeSet<Vec<u8>>,
+        mut budget: TreeBudget,
+    ) -> Result<std::collections::BTreeSet<Vec<u8>>, CliError> {
+        let root_tree = self.load(root)?;
+        let mut out = std::collections::BTreeSet::new();
+        self.collect_dirs_at(
+            &root_tree,
+            b"",
+            0,
+            empty_dirs,
+            excluded_prefixes,
+            &mut budget,
+            &mut out,
+        )?;
+        Ok(out)
     }
 }

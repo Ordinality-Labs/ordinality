@@ -107,6 +107,9 @@ if [[ "$local_fg_rc" -ne 0 ]]; then exit "$local_fg_rc"; fi
 if [[ "$local_static_bg_rc" -ne 0 ]]; then exit "$local_static_bg_rc"; fi
 # The interim build reruns only signature-backend-sensitive tests matching `backend_`
 # (issue #20, .kiro/steering/rust-kernel.md) across the 5 --lib and 4 integration crates.
+if [[ -z "$compile_only" && -z "${ORD_TEST_NO_FSYNC+x}" ]]; then
+    export ORD_TEST_NO_FSYNC=1
+fi
 if command -v cargo-nextest >/dev/null 2>&1; then
     if [[ -n "$compile_only" ]]; then
         step "cargo nextest run (compile only)" "${nextest[@]}" --workspace ${feature_args[@]+"${feature_args[@]}"}
@@ -178,7 +181,7 @@ else
     step_tests "cargo test" cargo test --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
     step_tests "cargo test (no default features, lib backend_ tests)" cargo test --locked "${interim_lib[@]}" --lib backend_
     step_tests "cargo test (no default features, integration backend_ tests)" cargo test --locked "${interim_tests[@]}" --test integration --test unit_backend --test backend_integration backend_
-    step_tests "cargo test (checkout, bridge and export fault injection)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration -- prop_checkout_safety backend_prop_git_crash export_fault_env
+    step_tests "cargo test (checkout, bridge and export fault injection)" env -u ORD_TEST_NO_FSYNC cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration -- prop_checkout_safety backend_prop_git_crash export_fault_env
     step_tests "cargo test (pqvcs-sign https-transport)" cargo test --locked -p pqvcs-sign --features https-transport --lib --test integration
     step_tests "cargo test (pqvcs-build-firewall provenance)" cargo test --locked -p pqvcs-build-firewall --features provenance --test integration -- at_c20_provenance provenance_bounded_reads
 fi
@@ -198,7 +201,7 @@ bg_pool_launch "$local_tail_jobs" "$local_tmp/prototype_css_audit_tests" "$pytho
 bg_pool_launch "$local_tail_jobs" "$local_tmp/prototype_json_envelope_audit_tests" "$python" -m unittest docs/prototypes/test_prototype_json_envelope_audit.py
 bg_pool_launch "$local_tail_jobs" "$local_tmp/cli_contract_audit" "$python" scripts/cli_contract_audit.py
 bg_pool_launch "$local_tail_jobs" "$local_tmp/check_fmt_tests" env ORD_CARGO_METADATA_PATH="$local_static_metadata_json" ORD_FMT_PARITY_RECEIPT="$local_static_fmt_receipt" "$python" -m unittest scripts/test_check_fmt.py
-bg_pool_launch "$local_tail_jobs" "$local_tmp/static_guard_tests" env ORD_PYTHON_IMPORTS_RECEIPT="$local_static_python_imports_receipt" ORD_WILDCARD_REEXPORTS_RECEIPT="$local_static_wildcard_receipt" "$python" -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py scripts/test_check_feature_parity.py scripts/test_check_test_target_hygiene.py
+bg_pool_launch "$local_tail_jobs" "$local_tmp/static_guard_tests" env ORD_PYTHON_IMPORTS_RECEIPT="$local_static_python_imports_receipt" ORD_WILDCARD_REEXPORTS_RECEIPT="$local_static_wildcard_receipt" "$python" -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py scripts/test_check_feature_parity.py scripts/test_check_test_target_hygiene.py scripts/test_audit_root_split_tree.py
 bg_pool_launch "$local_tail_jobs" "$local_tmp/artifact_schemas" "$python" -m unittest scripts/test_artifact_schemas.py scripts/test_artifact_schemas_batch.py
 bg_pool_launch "$local_tail_jobs" "$local_tmp/experiment2" bash scripts/experiment-2/selftest.sh
 bg_pool_launch "$local_tail_jobs" "$local_tmp/conformance_m8_binary" run_m8_binary_conformance_suite

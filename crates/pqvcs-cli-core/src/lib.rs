@@ -47,6 +47,8 @@ mod ops_checkpoint_guard;
 mod ops_checkpoint_tail;
 #[cfg(test)]
 mod ops_checkpoint_tests;
+#[cfg(test)]
+mod ops_git_sync_tests;
 mod ops_lazy;
 mod ops_rebase;
 mod ops_recovery;
@@ -64,6 +66,8 @@ pub mod tree_path;
 pub mod wc;
 #[cfg(windows)]
 pub mod windows_file_info;
+#[cfg(windows)]
+pub mod windows_find_entry;
 #[cfg(windows)]
 mod windows_owner;
 pub mod workspace_registry;

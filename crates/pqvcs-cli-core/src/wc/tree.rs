@@ -33,14 +33,14 @@ pub(super) const DEFAULT_STATS_CACHE_CAPACITY: usize = 65_536;
 pub(super) const DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY: usize = 65_536;
 
 mod budget;
-pub use budget::{validate_ord_tree_budget_cached, TreeBudget};
+pub use budget::{tree_stats_from_sorted_leaf_paths, validate_ord_tree_budget_cached, TreeBudget};
 mod merge_base;
 mod prefetch;
 mod stats_index;
 mod stats_journal;
-pub use stats_index::{tree_stats_from_sorted_leaf_paths, TreeStatsIndex, TreeStatsRecord};
 #[cfg(test)]
 pub(crate) use stats_index::{ConflictState, TREE_STATS_CACHE_FILE};
+pub use stats_index::{TreeStatsIndex, TreeStatsRecord};
 
 /// Aggregated expanded-tree counts for O(unique nodes) DAG budget validation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

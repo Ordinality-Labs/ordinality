@@ -2,6 +2,8 @@
 
 mod support;
 
+mod appliance_help_parity;
+mod daemon_backup_restore_verify;
 mod daemon_concurrency;
 mod exit_drill;
 mod lifecycle;

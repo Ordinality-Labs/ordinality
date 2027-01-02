@@ -10,7 +10,7 @@ use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json;
-use crate::prefs::{validate_agent_profile_name, AgentDuration, LayeredPreferences};
+use crate::prefs::{validate_agent_profile_name, AgentDuration};
 use crate::repo::Repo;
 
 use super::metadata::MAX_RUN_MESSAGE_BYTES;
@@ -157,8 +157,8 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
         return run_active_agent_policy(&args.check_path, ctx);
     }
 
-    let repo_dir = Repo::discover_dir(ctx.repo_dir())?;
-    let layered = LayeredPreferences::load(repo_dir.as_deref())?;
+    let repo_dir = ctx.discover_repo_dir()?;
+    let layered = ctx.layered_preferences(repo_dir.as_deref())?;
     let policy = resolve_agent_policy(
         &layered,
         &CliPolicyOverrides {

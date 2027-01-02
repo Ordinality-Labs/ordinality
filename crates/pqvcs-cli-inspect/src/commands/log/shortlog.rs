@@ -13,6 +13,7 @@ use super::super::sig_verify::{
     render_trust_and_sig_suffix, write_trust_and_sig_json, RevisionTrustAndSig, SigStatus,
     TrustStatus,
 };
+use super::super::RunContext;
 use super::{
     hex_prefix, Listing, LogArgs, LogFormat, RevisionQuery, HEX_PREFIX, LOG_JSON_SCHEMA, RUN_PREFIX,
 };
@@ -91,20 +92,16 @@ pub(super) fn validate_shortlog_args(args: &LogArgs) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Output emitted when `--shortlog` matches zero revisions.
-pub(super) fn empty_shortlog_output(is_json: bool) -> String {
-    if is_json {
-        json::success_stream("log", 128, |w| {
-            w.object(|data| {
-                data.field_str("schema", LOG_JSON_SCHEMA);
-                data.field_str("mode", "shortlog");
-                data.field_u64("total_revisions", 0);
-                data.field_array("groups", |_| {});
-            });
-        })
-    } else {
-        String::new()
-    }
+/// Emits empty `--shortlog --json` output directly to `ctx`.
+pub(super) fn print_empty_shortlog_json(ctx: &RunContext) -> Result<(), CliError> {
+    json::print_success_stream(ctx, "log", |w| {
+        w.object(|data| {
+            data.field_str("schema", LOG_JSON_SCHEMA);
+            data.field_str("mode", "shortlog");
+            data.field_u64("total_revisions", 0);
+            data.field_array("groups", |_| {});
+        });
+    })
 }
 
 fn first_line_escaped(description: &[u8]) -> String {
@@ -154,13 +151,40 @@ fn cmp_group_identity(a: &ShortlogGroup, b: &ShortlogGroup) -> Ordering {
 
 impl<S: ObjectStore> Listing<'_, S> {
     /// Groups `ordered` revisions by signer identity (human device key or
-    /// delegated agent run) and renders text or `pqvcs/log/v1` JSON output.
-    pub(super) fn render_shortlog(
+    /// delegated agent run) and streams `pqvcs/log/v1` JSON output directly.
+    pub(super) fn print_shortlog_json(
         &mut self,
         ordered: &[ObjectId],
         changes: &HashMap<ObjectId, Change>,
         query: &RevisionQuery<'_>,
-    ) -> Result<String, CliError> {
+        ctx: &RunContext,
+    ) -> Result<(), CliError> {
+        let (groups, total_revisions) = self.collect_shortlog_groups(ordered, changes, query);
+        print_shortlog_groups_json(ctx, &groups, total_revisions, query.summary)
+    }
+
+    /// Groups `ordered` revisions by signer identity and renders text output.
+    pub(super) fn render_shortlog_text_output(
+        &mut self,
+        ordered: &[ObjectId],
+        changes: &HashMap<ObjectId, Change>,
+        query: &RevisionQuery<'_>,
+    ) -> String {
+        let (groups, _) = self.collect_shortlog_groups(ordered, changes, query);
+        render_shortlog_text(
+            &groups,
+            self.presentation.style(),
+            query.summary,
+            query.show_signature,
+        )
+    }
+
+    fn collect_shortlog_groups(
+        &mut self,
+        ordered: &[ObjectId],
+        changes: &HashMap<ObjectId, Change>,
+        query: &RevisionQuery<'_>,
+    ) -> (Vec<ShortlogGroup>, usize) {
         let mut group_map: HashMap<ShortlogIdentity, ShortlogGroup> = HashMap::new();
         let mut total_revisions: usize = 0;
 
@@ -266,19 +290,7 @@ impl<S: ObjectStore> Listing<'_, S> {
             groups.sort_by(cmp_group_identity);
         }
 
-        if query.json {
-            return Ok(render_shortlog_json(
-                &groups,
-                total_revisions,
-                query.summary,
-            ));
-        }
-        Ok(render_shortlog_text(
-            &groups,
-            self.presentation.style(),
-            query.summary,
-            query.show_signature,
-        ))
+        (groups, total_revisions)
     }
 }
 
@@ -323,9 +335,13 @@ fn render_shortlog_text(
     out
 }
 
-fn render_shortlog_json(groups: &[ShortlogGroup], total_revisions: usize, summary: bool) -> String {
-    let capacity = 160usize.saturating_add(groups.len().saturating_mul(384));
-    json::success_stream("log", capacity, |w| {
+fn print_shortlog_groups_json(
+    ctx: &RunContext,
+    groups: &[ShortlogGroup],
+    total_revisions: usize,
+    summary: bool,
+) -> Result<(), CliError> {
+    json::print_success_stream(ctx, "log", |w| {
         w.object(|data| {
             data.field_str("schema", LOG_JSON_SCHEMA);
             data.field_str("mode", "shortlog");

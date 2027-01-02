@@ -223,6 +223,7 @@ fn test_config(sparse_checkout: bool) -> GitConfig {
         object_format: ObjectFormat::Sha1,
         ref_storage: RefStorage::Files,
         sparse_checkout,
+        sparse_checkout_cone: None,
         worktree: None,
         bare: false,
         hooks_path: None,
@@ -373,6 +374,7 @@ fn debug_entry(scratch: &Scratch, path: &str) -> String {
 }
 
 mod dirc_codec;
+mod dirc_extensions;
 mod dirc_prune;
 mod dirc_single_pass;
 mod dirc_v3_sparse;

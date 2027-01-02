@@ -778,7 +778,7 @@ name = "pqvcs-cli"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = ["default", "fault-injection", "fault-injection-bin", "hosted-client", "mldsa-context", "pkcs11"]
+features = ["default", "fault-injection", "fault-injection-bin", "forge-https", "hosted-client", "mldsa-context", "pkcs11"]
 
 [[package]]
 name = "pqvcs-cli-agent"
@@ -855,7 +855,7 @@ name = "pqvcs-cli-rehearse"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = ["default", "fault-injection", "mldsa-context"]
+features = ["default", "fault-injection", "forge-https", "mldsa-context"]
 
 [[package]]
 name = "pqvcs-cli-runtime"
