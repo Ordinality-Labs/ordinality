@@ -20,7 +20,7 @@ use crate::error::CliError;
 use crate::json::{JsonArray, JsonObject, JsonSink};
 use crate::term::{Presentation, Style};
 use crate::wc::myers::collect_matches;
-pub use highlight::highlight_escaped_line;
+pub use highlight::{highlight_escaped_line, highlight_escaped_line_with_base};
 use highlight::{
     highlight_optional_line, render_change_line_styled, render_context_line_syntax,
     render_intraline_spans_with_syntax,

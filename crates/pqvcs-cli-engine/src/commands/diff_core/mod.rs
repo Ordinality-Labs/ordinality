@@ -31,11 +31,12 @@ pub use self::rename::{
 #[cfg(test)]
 pub(crate) use self::render::render_patches;
 pub use self::render::{
-    collect_matching_paths, highlight_escaped_line, render_name_only, render_name_status_styled,
-    render_patches_styled, render_patches_styled_with_options, render_patches_with_layout,
-    render_stat_entries_styled, render_stat_summary_styled, resolve_changed_filter,
-    write_diff_files, write_diff_summary, write_diff_summary_counts, PatchLayout, PatchRenderMode,
-    PatchRenderOptions, SideBySideOverflow, DEFAULT_SIDE_BY_SIDE_WIDTH,
+    collect_matching_paths, highlight_escaped_line, highlight_escaped_line_with_base,
+    render_name_only, render_name_status_styled, render_patches_styled,
+    render_patches_styled_with_options, render_patches_with_layout, render_stat_entries_styled,
+    render_stat_summary_styled, resolve_changed_filter, write_diff_files, write_diff_summary,
+    write_diff_summary_counts, PatchLayout, PatchRenderMode, PatchRenderOptions,
+    SideBySideOverflow, DEFAULT_SIDE_BY_SIDE_WIDTH,
 };
 pub use self::syntax::{detect_language, tokenize_line, Language, TokenKind, TokenSpan};
 

@@ -712,3 +712,11 @@ fn wizard_file_menu_edit_is_lock_free_and_fails_closed_on_conflict_drift() {
         "{drift_err}"
     );
 }
+
+#[test]
+fn wizard_diff_renders_two_sided_undo_run_multi_sided_and_binary_fallback() {
+    undo_bulk::assert_wizard_diff_kinds();
+}
+
+mod preview_style;
+mod undo_bulk;
