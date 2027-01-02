@@ -226,8 +226,8 @@
       "own_test_only_pub": 0
     },
     "pqvcs-server-sim": {
-      "unreferenced_pub": 18,
-      "own_test_only_pub": 60
+      "unreferenced_pub": 17,
+      "own_test_only_pub": 59
     },
     "pqvcs-server-sim-fs": {
       "unreferenced_pub": 0,
