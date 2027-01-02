@@ -418,7 +418,7 @@ def latest_check_conclusions(
 
 
 def pr_passes_required_checks(check_runs: Sequence[dict[str, Any]]) -> tuple[bool, str]:
-    """Return ``(True, '')`` iff all five required checks succeeded and no full-ci check failed."""
+    """Return ``(True, '')`` iff all six ``EXPECTED_REQUIRED_CHECKS`` succeeded and no ``full-ci`` check failed."""
     conclusions = latest_check_conclusions(check_runs)
     missing_or_failed: list[str] = []
     for check_name in EXPECTED_REQUIRED_CHECKS:

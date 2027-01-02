@@ -626,3 +626,117 @@ def assert_ruleset_apply_preflight_behavior(test_case: Any, script: str) -> None
         test_case.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
         test_case.assertNotIn(secret_value, proc_ok.stdout + proc_ok.stderr)
         test_case.assertFalse(summary_ok.exists())
+
+
+_COUNT_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight"}
+
+
+def assert_contributor_docs_align_with_queue_and_checks(test_case: Any, root: Path) -> None:
+    try:
+        from scripts.automation import trunk_fix_labeler
+    except ModuleNotFoundError:
+        import trunk_fix_labeler  # type: ignore[no-redef]
+    mergify_text = (root / ".mergify.yml").read_text(encoding="utf-8")
+    agents_text = (root / "AGENTS.md").read_text(encoding="utf-8")
+    contributing_text = (root / "CONTRIBUTING.md").read_text(encoding="utf-8")
+    expected_required_checks = ruleset_sync.EXPECTED_REQUIRED_CHECKS
+    main_required_checks = trunk_fix_labeler.MAIN_REQUIRED_CHECKS
+    pr_checks_docstring = trunk_fix_labeler.pr_passes_required_checks.__doc__
+    rules = extract_mergify_queue_rules(mergify_text)
+    core_batch_match = re.search(r"(?m)^    batch_size:\s*(\d+)\s*$", rules["core-solo"])
+    test_case.assertIsNotNone(core_batch_match, "core-solo must define scalar batch_size in .mergify.yml")
+    assert core_batch_match is not None
+    core_batch = core_batch_match.group(1)
+
+    default_batch_lines = [line.strip() for line in extract_mergify_block(rules["default"], "batch_size")]
+    default_min_match = re.search(r"(?m)^min:\s*(\d+)$", "\n".join(default_batch_lines))
+    default_max_match = re.search(r"(?m)^max:\s*(\d+)$", "\n".join(default_batch_lines))
+    test_case.assertIsNotNone(default_min_match, "default queue must define batch_size.min in .mergify.yml")
+    test_case.assertIsNotNone(default_max_match, "default queue must define batch_size.max in .mergify.yml")
+    assert default_min_match is not None and default_max_match is not None
+    default_min, default_max = default_min_match.group(1), default_max_match.group(1)
+
+    wait_match = re.search(r"(?m)^    batch_max_wait_time:\s*(.+?)\s*$", rules["default"])
+    test_case.assertIsNotNone(wait_match, "default queue must define batch_max_wait_time in .mergify.yml")
+    assert wait_match is not None
+    wait_time = strip_yaml_scalar(wait_match.group(1))
+
+    parallel_match = re.search(
+        r"(?m)^\s*max_parallel_checks:\s*(\d+)\s*$",
+        "\n".join(extract_mergify_block(mergify_text, "merge_queue")),
+    )
+    test_case.assertIsNotNone(parallel_match, "merge_queue must define max_parallel_checks in .mergify.yml")
+    assert parallel_match is not None
+    max_parallel = parallel_match.group(1)
+
+    queue_bullet_match = re.search(r"^- .*?\.mergify\.yml.*$", agents_text, flags=re.MULTILINE)
+    test_case.assertIsNotNone(queue_bullet_match, "AGENTS.md must document .mergify.yml merge-queue settings")
+    assert queue_bullet_match is not None
+    queue_bullet = queue_bullet_match.group(0)
+    test_case.assertRegex(
+        queue_bullet,
+        rf"`default` batches `{re.escape(default_min)}[–-]{re.escape(default_max)}`",
+        f"AGENTS.md default batch range must match .mergify.yml ({default_min}-{default_max})",
+    )
+    test_case.assertIn(
+        f"`{wait_time}` max wait",
+        queue_bullet,
+        f"AGENTS.md batch wait time must match .mergify.yml ({wait_time!r})",
+    )
+    test_case.assertIn(
+        f"`max_parallel_checks: {max_parallel}`",
+        queue_bullet,
+        f"AGENTS.md max_parallel_checks must match .mergify.yml ({max_parallel})",
+    )
+    test_case.assertRegex(
+        queue_bullet,
+        rf"`core-solo` uses {re.escape(core_batch)}-PR batches",
+        f"AGENTS.md core-solo batch size must match .mergify.yml ({core_batch})",
+    )
+
+    labeler_para_match = re.search(
+        r"When one or more of the .*?trunk_fix_labeler\.py.*?(?:\n\n|\Z)",
+        contributing_text,
+        flags=re.DOTALL,
+    )
+    test_case.assertIsNotNone(
+        labeler_para_match,
+        "CONTRIBUTING.md must document trunk_fix_labeler.py eligibility and main-branch checks",
+    )
+    assert labeler_para_match is not None
+    labeler_para = " ".join(labeler_para_match.group(0).split())
+    pr_count_word = _COUNT_WORDS[len(expected_required_checks)]
+    main_count_word = _COUNT_WORDS[len(main_required_checks)]
+    test_case.assertRegex(
+        labeler_para,
+        rf"one or more of the (?:{main_count_word}|{len(main_required_checks)}) push-triggered required checks fail on `main`",
+        "CONTRIBUTING.md must keep the push-triggered main-branch check count distinct from PR eligibility",
+    )
+    test_case.assertRegex(
+        labeler_para,
+        rf"repair PRs .*?pass all (?:{pr_count_word}|{len(expected_required_checks)}) required checks",
+        "CONTRIBUTING.md must state that eligible repair PRs pass all EXPECTED_REQUIRED_CHECKS",
+    )
+    test_case.assertNotRegex(
+        labeler_para,
+        rf"repair PRs .*?pass all (?:{main_count_word}|{len(main_required_checks)}) required checks",
+        "CONTRIBUTING.md must not claim repair PRs only pass MAIN_REQUIRED_CHECKS",
+    )
+    test_case.assertIn(
+        "`Trunk integrity guard`",
+        labeler_para,
+        "CONTRIBUTING.md repair-PR eligibility should call out Trunk integrity guard",
+    )
+
+    doc_text = pr_checks_docstring or ""
+    test_case.assertRegex(
+        doc_text,
+        rf"\ball (?:{pr_count_word}|{len(expected_required_checks)})\b",
+        "pr_passes_required_checks docstring must match len(EXPECTED_REQUIRED_CHECKS)",
+    )
+    test_case.assertIn("EXPECTED_REQUIRED_CHECKS", doc_text)
+    test_case.assertNotRegex(
+        doc_text,
+        rf"\ball (?:{main_count_word}|{len(main_required_checks)})\b",
+        "pr_passes_required_checks docstring must not cite the stale main-branch check count",
+    )

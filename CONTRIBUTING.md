@@ -261,14 +261,15 @@ such as fixing a broken required check or a ratchet regression that blocks the
 merge queue. Never use it for feature work, refactors, or routine fixes. Remove
 the label if the PR stops being a trunk repair.
 
-When one or more of the five required checks fail on `main`,
+When one or more of the five push-triggered required checks fail on `main`,
 `.github/workflows/trunk-fix-labeler.yml`
 (`scripts/automation/trunk_fix_labeler.py`) automatically labels up to 3 oldest
 eligible, non-draft repair PRs targeting `main` (excluding `hold` and
-`app/mergify` batch PRs) that pass all five required checks and meet bounded
-diff criteria, and posts a deduplicated status comment. Once all five required
-checks on `main` return to green, the workflow automatically removes
-automation-applied `trunk-fix` labels. Maintainers retain full override
-authority: manually adding `hold` or removing `trunk-fix` prevents the labeler
-from re-applying it to the same commit, and automated cleanup does not strip
-manually applied `trunk-fix` labels.
+`app/mergify` batch PRs) that pass all six required checks (including
+`Trunk integrity guard`) and meet bounded diff criteria, and posts a
+deduplicated status comment. Once all five push-triggered required checks on
+`main` return to green, the workflow automatically removes automation-applied
+`trunk-fix` labels. Maintainers retain full override authority: manually adding
+`hold` or removing `trunk-fix` prevents the labeler from re-applying it to the
+same commit, and automated cleanup does not strip manually applied `trunk-fix`
+labels.
