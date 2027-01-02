@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import html as html_lib
 import json
 import os
@@ -15,6 +16,18 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SITE_DIR = REPO_ROOT / "site"
 PROTOTYPE_DIR = Path(__file__).resolve().parent
 TOKENS_CSS = PROTOTYPE_DIR / "tokens.css"
+
+_STANDALONE_BUILD_CACHE: dict[Path, tuple[tempfile.TemporaryDirectory[str], Path]] = {}
+
+
+def clear_standalone_build_cache() -> None:
+    """Clean up and drop cached standalone site build temporary directories."""
+    while _STANDALONE_BUILD_CACHE:
+        _, (tmp_obj, _) = _STANDALONE_BUILD_CACHE.popitem()
+        tmp_obj.cleanup()
+
+
+atexit.register(clear_standalone_build_cache)
 
 _FORBIDDEN_HOMEBREW_CODE_RE = re.compile(r"<pre><code>[^<]*\bbrew\s+(?:tap|install)\b", re.IGNORECASE)
 _REPO_BLOB_DOCS_INDEX_RE = re.compile(r"/blob/[^/\s\"'<>)]+/docs/index\.md\b")
@@ -196,6 +209,114 @@ def _validate_cli_v1_json_block(raw_text: str | None, label: str) -> list[str]:
     return errors
 
 
+def _build_standalone_prototypes(site_dir: Path, out_dir: Path) -> str | None:
+    build_mjs = site_dir / "build.mjs"
+    env = dict(os.environ)
+    env["ORD_STANDALONE_OUT_DIR"] = str(out_dir)
+    env["ORD_SKIP_WORKER_WRITE"] = "1"
+    proc = subprocess.run(
+        ["node", str(build_mjs)],
+        cwd=str(site_dir.parent),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        return f"site/build.mjs standalone build failed (exit {proc.returncode}): {detail}"
+    return None
+
+
+def _get_cached_standalone_build_dir(site_dir: Path) -> tuple[Path | None, str | None]:
+    resolved = site_dir.resolve()
+    cached = _STANDALONE_BUILD_CACHE.get(resolved)
+    if cached is not None:
+        _, cached_out = cached
+        if cached_out.is_dir():
+            return cached_out, None
+        _STANDALONE_BUILD_CACHE.pop(resolved, None)
+
+    tmp_obj = tempfile.TemporaryDirectory(prefix="ord-standalone-build-")
+    tmp_out = Path(tmp_obj.name)
+    err = _build_standalone_prototypes(site_dir, tmp_out)
+    if err is not None:
+        tmp_obj.cleanup()
+        return None, err
+    _STANDALONE_BUILD_CACHE[resolved] = (tmp_obj, tmp_out)
+    return tmp_out, None
+
+
+def _compare_standalone_prototypes(
+    expected_dir: Path,
+    proto_dir: Path,
+    external_cdn_patterns: tuple[tuple[str, re.Pattern[str]], ...],
+) -> list[str]:
+    errors: list[str] = []
+    for file_name in ("HowItWorks.html", "TryIt.html"):
+        expected_path = expected_dir / file_name
+        committed_path = proto_dir / file_name
+        if not expected_path.is_file():
+            errors.append(f"site/build.mjs: did not emit standalone {file_name}")
+            continue
+        if not committed_path.is_file():
+            errors.append(f"docs/prototypes/{file_name}: missing generated standalone prototype")
+            continue
+
+        expected_text = expected_path.read_text(encoding="utf-8")
+        committed_text = committed_path.read_text(encoding="utf-8")
+        if committed_text != expected_text:
+            errors.append(
+                f"docs/prototypes/{file_name}: drifted from site/build.mjs standalone output (run `node site/build.mjs`)"
+            )
+
+        for line_no, line in enumerate(committed_text.splitlines(), start=1):
+            for rule, pattern in external_cdn_patterns:
+                if pattern.search(line):
+                    errors.append(f"docs/prototypes/{file_name}:{line_no}: {rule}")
+            for rule, pattern in SITE_HTML_CLUTTER_PATTERNS:
+                if pattern.search(line):
+                    errors.append(f"docs/prototypes/{file_name}:{line_no}: {rule}")
+            if _REPO_BLOB_DOCS_INDEX_RE.search(line):
+                errors.append(
+                    f"docs/prototypes/{file_name}:{line_no}: raw docs/index.md URL found in repo-blob mode (use docs/README.md)"
+                )
+
+        if file_name == "TryIt.html":
+            lower = committed_text.lower()
+            if _FORBIDDEN_HOMEBREW_CODE_RE.search(committed_text):
+                errors.append(
+                    "docs/prototypes/TryIt.html: advertises copyable Homebrew commands for 0.1.0 preview"
+                )
+            if "homebrew" in lower and "numbered stable releases" not in lower:
+                errors.append(
+                    "docs/prototypes/TryIt.html: Homebrew mention must be scoped to numbered stable releases"
+                )
+            errors.extend(
+                _validate_cli_v1_json_block(
+                    _extract_element_text_by_id(committed_text, "cmd-json-output"),
+                    "docs/prototypes/TryIt.html#cmd-json-output",
+                )
+            )
+        elif file_name == "HowItWorks.html":
+            proof_json_raw = _extract_element_text_by_id(committed_text, "wf-proof-json")
+            if not proof_json_raw:
+                errors.append(
+                    "docs/prototypes/HowItWorks.html#wf-proof-json: missing pending placeholder"
+                )
+            else:
+                if "Pending offline verification" not in proof_json_raw:
+                    errors.append(
+                        "docs/prototypes/HowItWorks.html#wf-proof-json: must show pending offline verification placeholder"
+                    )
+                compact = re.sub(r"\s+", "", proof_json_raw)
+                if '"ok":true' in compact or '"accepted":true' in compact:
+                    errors.append(
+                        "docs/prototypes/HowItWorks.html#wf-proof-json: must not pre-render accepted verification JSON"
+                    )
+    return errors
+
+
 def audit_standalone_prototypes(
     site_dir: Path = SITE_DIR,
     prototype_dir: Path | None = None,
@@ -212,87 +333,18 @@ def audit_standalone_prototypes(
     if not build_mjs.is_file():
         return ["site/build.mjs: missing build script"]
 
-    errors: list[str] = []
+    if site_dir.resolve() == SITE_DIR.resolve():
+        cached_out, err = _get_cached_standalone_build_dir(site_dir)
+        if err is not None or cached_out is None:
+            return [err or "site/build.mjs standalone build failed"]
+        return _compare_standalone_prototypes(cached_out, proto_dir, external_cdn_patterns)
+
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_out = Path(tmpdir)
-        env = dict(os.environ)
-        env["ORD_STANDALONE_OUT_DIR"] = str(tmp_out)
-        env["ORD_SKIP_WORKER_WRITE"] = "1"
-        proc = subprocess.run(
-            ["node", str(build_mjs)],
-            cwd=str(site_dir.parent),
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode != 0:
-            detail = (proc.stderr or proc.stdout).strip()
-            return [f"site/build.mjs standalone build failed (exit {proc.returncode}): {detail}"]
-
-        for file_name in ("HowItWorks.html", "TryIt.html"):
-            expected_path = tmp_out / file_name
-            committed_path = proto_dir / file_name
-            if not expected_path.is_file():
-                errors.append(f"site/build.mjs: did not emit standalone {file_name}")
-                continue
-            if not committed_path.is_file():
-                errors.append(f"docs/prototypes/{file_name}: missing generated standalone prototype")
-                continue
-
-            expected_text = expected_path.read_text(encoding="utf-8")
-            committed_text = committed_path.read_text(encoding="utf-8")
-            if committed_text != expected_text:
-                errors.append(
-                    f"docs/prototypes/{file_name}: drifted from site/build.mjs standalone output (run `node site/build.mjs`)"
-                )
-
-            for line_no, line in enumerate(committed_text.splitlines(), start=1):
-                for rule, pattern in external_cdn_patterns:
-                    if pattern.search(line):
-                        errors.append(f"docs/prototypes/{file_name}:{line_no}: {rule}")
-                for rule, pattern in SITE_HTML_CLUTTER_PATTERNS:
-                    if pattern.search(line):
-                        errors.append(f"docs/prototypes/{file_name}:{line_no}: {rule}")
-                if _REPO_BLOB_DOCS_INDEX_RE.search(line):
-                    errors.append(
-                        f"docs/prototypes/{file_name}:{line_no}: raw docs/index.md URL found in repo-blob mode (use docs/README.md)"
-                    )
-
-            if file_name == "TryIt.html":
-                lower = committed_text.lower()
-                if _FORBIDDEN_HOMEBREW_CODE_RE.search(committed_text):
-                    errors.append(
-                        "docs/prototypes/TryIt.html: advertises copyable Homebrew commands for 0.1.0 preview"
-                    )
-                if "homebrew" in lower and "numbered stable releases" not in lower:
-                    errors.append(
-                        "docs/prototypes/TryIt.html: Homebrew mention must be scoped to numbered stable releases"
-                    )
-                errors.extend(
-                    _validate_cli_v1_json_block(
-                        _extract_element_text_by_id(committed_text, "cmd-json-output"),
-                        "docs/prototypes/TryIt.html#cmd-json-output",
-                    )
-                )
-            elif file_name == "HowItWorks.html":
-                proof_json_raw = _extract_element_text_by_id(committed_text, "wf-proof-json")
-                if not proof_json_raw:
-                    errors.append(
-                        "docs/prototypes/HowItWorks.html#wf-proof-json: missing pending placeholder"
-                    )
-                else:
-                    if "Pending offline verification" not in proof_json_raw:
-                        errors.append(
-                            "docs/prototypes/HowItWorks.html#wf-proof-json: must show pending offline verification placeholder"
-                        )
-                    compact = re.sub(r"\s+", "", proof_json_raw)
-                    if '"ok":true' in compact or '"accepted":true' in compact:
-                        errors.append(
-                            "docs/prototypes/HowItWorks.html#wf-proof-json: must not pre-render accepted verification JSON"
-                        )
-
-    return errors
+        err = _build_standalone_prototypes(site_dir, tmp_out)
+        if err is not None:
+            return [err]
+        return _compare_standalone_prototypes(tmp_out, proto_dir, external_cdn_patterns)
 
 
 def audit_site_assets(
