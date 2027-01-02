@@ -59,6 +59,40 @@
     return { res, data: await res.json().catch(() => ({})) };
   }
 
+  function createAsyncLock(buttons, options = {}) {
+    let locked = false;
+    const list = (Array.isArray(buttons) ? buttons : [buttons]).filter(Boolean);
+    const shouldDisable = options.shouldDisable || (() => false);
+
+    return {
+      isLocked: () => locked,
+      async run(task) {
+        if (locked) return;
+        locked = true;
+        let keepLocked = false;
+        for (const btn of list) {
+          btn.disabled = true;
+          btn.setAttribute('aria-busy', 'true');
+        }
+        try {
+          return await task({
+            keepLocked: () => {
+              keepLocked = true;
+            }
+          });
+        } finally {
+          if (!keepLocked) {
+            locked = false;
+            for (const btn of list) {
+              btn.disabled = Boolean(shouldDisable(btn));
+              btn.removeAttribute('aria-busy');
+            }
+          }
+        }
+      }
+    };
+  }
+
   function createChallengeFlow(cfg) {
     let pending = false;
     function setPending(next) {
@@ -66,7 +100,11 @@
       if (cfg.codeField) cfg.codeField.hidden = !next;
       if (cfg.resendBtn) cfg.resendBtn.hidden = !next;
       if (cfg.submitBtn) cfg.submitBtn.textContent = next ? cfg.pendingLabel : 'Send verification code';
-      if (!next && cfg.codeInput) cfg.codeInput.value = '';
+      if (next) {
+        cfg.codeInput?.focus();
+      } else if (cfg.codeInput) {
+        cfg.codeInput.value = '';
+      }
     }
     for (const id of cfg.resetIds) {
       byId(id)?.addEventListener('input', () => {
@@ -109,9 +147,12 @@
     const breakdownEl = byId('team-summary-breakdown');
     const previewGate = byId('team-preview-gate');
     const checkoutForm = byId('team-checkout-form');
+    const checkoutSubmitBtn = byId('team-checkout-submit');
     const checkoutStatus = byId('team-checkout-status');
+    const checkoutLock = createAsyncLock([checkoutSubmitBtn]);
 
-    if (consumeCheckoutParam() === 'cancelled') {
+    const checkoutState = consumeCheckoutParam();
+    if (liveBilling && checkoutState === 'cancelled') {
       showCheckoutBanner(
         'pricing-checkout-banner',
         'Stripe Checkout was cancelled. No charge was made\u2014adjust your seats or repositories below to try again.',
@@ -166,6 +207,7 @@
 
     checkoutForm?.addEventListener('submit', async event => {
       event.preventDefault();
+      if (checkoutLock.isLocked()) return;
       if (!liveBilling) {
         checkoutStatus.textContent = billingPreviewModeMessage('checkout');
         return;
@@ -193,36 +235,41 @@
         checkoutStatus.textContent = 'Enter a valid 32-character non-zero hex Tenant ID.';
         return;
       }
-      checkoutStatus.textContent = 'Creating Stripe Checkout session...';
-      try {
-        const { res, data } = await postJson(`${apiBase}/v1/billing/checkout`, {
-          email,
-          tenant_id_hex: tenant,
-          max_seats: maxSeats,
-          max_repos: maxRepos,
-          success_url: `${window.location.origin}/portal/?checkout=success`,
-          cancel_url: `${window.location.origin}/pricing/?checkout=cancelled`
-        });
-        if (!res.ok || !data.checkout_url) {
-          checkoutStatus.textContent = data.error || `Checkout request failed (HTTP ${res.status}).`;
-          return;
+      await checkoutLock.run(async ({ keepLocked }) => {
+        checkoutStatus.textContent = 'Creating Stripe Checkout session...';
+        try {
+          const { res, data } = await postJson(`${apiBase}/v1/billing/checkout`, {
+            email,
+            tenant_id_hex: tenant,
+            max_seats: maxSeats,
+            max_repos: maxRepos,
+            success_url: `${window.location.origin}/portal/?checkout=success`,
+            cancel_url: `${window.location.origin}/pricing/?checkout=cancelled`
+          });
+          if (!res.ok || !data.checkout_url) {
+            checkoutStatus.textContent = data.error || `Checkout request failed (HTTP ${res.status}).`;
+            return;
+          }
+          checkoutStatus.textContent = 'Redirecting to Stripe Checkout...';
+          window.location.assign(data.checkout_url);
+          keepLocked();
+        } catch {
+          checkoutStatus.textContent = billingUnreachableMessage('checkout');
         }
-        checkoutStatus.textContent = 'Redirecting to Stripe Checkout...';
-        window.location.assign(data.checkout_url);
-      } catch {
-        checkoutStatus.textContent = billingUnreachableMessage('checkout');
-      }
+      });
     });
 
     const pilotForm = byId('pilot-trial-form');
     const pilotStatus = byId('pilot-trial-status');
     const pilotCodeInput = byId('pilot-code');
+    const pilotSubmitBtn = byId('pilot-trial-submit');
     const pilotResendBtn = byId('pilot-resend-btn');
     const pilotResult = byId('pilot-result');
+    const pilotLock = createAsyncLock([pilotSubmitBtn, pilotResendBtn]);
     const pilotChallenge = createChallengeFlow({
       codeField: byId('pilot-code-field'),
       resendBtn: pilotResendBtn,
-      submitBtn: byId('pilot-trial-submit'),
+      submitBtn: pilotSubmitBtn,
       codeInput: pilotCodeInput,
       pendingLabel: 'Verify & issue 30-day Pilot license',
       resetIds: ['pilot-email', 'pilot-tenant']
@@ -253,25 +300,27 @@
         pilotStatus.textContent = billingPreviewModeMessage('pilot issuance');
         return;
       }
-      pilotStatus.textContent = 'Sending verification code to your work email...';
-      if (pilotResult) pilotResult.hidden = true;
-      try {
-        const { res, data } = await postJson(`${apiBase}/v1/billing/pilot/challenge`, {
-          work_email: workEmail,
-          organization,
-          tenant_id_hex: tenant
-        });
-        if (!res.ok) {
-          pilotStatus.textContent = data.error || `Unable to send verification code (HTTP ${res.status}).`;
-          return;
+      await pilotLock.run(async () => {
+        pilotStatus.textContent = 'Sending verification code to your work email...';
+        if (pilotResult) pilotResult.hidden = true;
+        try {
+          const { res, data } = await postJson(`${apiBase}/v1/billing/pilot/challenge`, {
+            work_email: workEmail,
+            organization,
+            tenant_id_hex: tenant
+          });
+          if (!res.ok) {
+            pilotStatus.textContent = data.error || `Unable to send verification code (HTTP ${res.status}).`;
+            return;
+          }
+          pilotChallenge.setPending(true);
+          pilotStatus.textContent =
+            data.message ||
+            'Verification code sent to your work email. Enter the code below to issue your 30-day Pilot license.';
+        } catch {
+          pilotStatus.textContent = billingUnreachableMessage('pilot verification');
         }
-        pilotChallenge.setPending(true);
-        pilotStatus.textContent =
-          data.message ||
-          'Verification code sent to your work email. Enter the code below to issue your 30-day Pilot license.';
-      } catch {
-        pilotStatus.textContent = billingUnreachableMessage('pilot verification');
-      }
+      });
     }
 
     byId('pilot-download-btn')?.addEventListener('click', () => {
@@ -279,12 +328,14 @@
     });
 
     pilotResendBtn?.addEventListener('click', async () => {
+      if (pilotLock.isLocked()) return;
       const identity = readPilotIdentity();
       if (identity) await requestPilotChallenge(identity);
     });
 
     pilotForm?.addEventListener('submit', async event => {
       event.preventDefault();
+      if (pilotLock.isLocked()) return;
       if (!liveBilling) {
         pilotStatus.textContent = billingPreviewModeMessage('pilot issuance');
         return;
@@ -310,28 +361,30 @@
         pilotStatus.textContent = 'Enter the verification code sent to your work email.';
         return;
       }
-      pilotStatus.textContent = 'Verifying code and issuing 30-day ML-DSA-87 Pilot license...';
-      if (pilotResult) pilotResult.hidden = true;
-      try {
-        const { res, data } = await postJson(`${apiBase}/v1/billing/pilot`, {
-          work_email: identity.workEmail,
-          organization: identity.organization,
-          tenant_id_hex: identity.tenant,
-          max_seats: maxSeats,
-          max_repos: maxRepos,
-          challenge_code: challengeCode
-        });
-        if (!res.ok || !data.license_text) {
-          pilotStatus.textContent = data.error || `Pilot issuance failed (HTTP ${res.status}).`;
-          return;
+      await pilotLock.run(async () => {
+        pilotStatus.textContent = 'Verifying code and issuing 30-day ML-DSA-87 Pilot license...';
+        if (pilotResult) pilotResult.hidden = true;
+        try {
+          const { res, data } = await postJson(`${apiBase}/v1/billing/pilot`, {
+            work_email: identity.workEmail,
+            organization: identity.organization,
+            tenant_id_hex: identity.tenant,
+            max_seats: maxSeats,
+            max_repos: maxRepos,
+            challenge_code: challengeCode
+          });
+          if (!res.ok || !data.license_text) {
+            pilotStatus.textContent = data.error || `Pilot issuance failed (HTTP ${res.status}).`;
+            return;
+          }
+          issuedPilotText = data.license_text;
+          pilotChallenge.setPending(false);
+          pilotStatus.textContent = `Issued 30-day Pilot license ${data.license_id || ''} (${data.max_seats} seats, ${data.max_repos} repos).`;
+          if (pilotResult) pilotResult.hidden = false;
+        } catch {
+          pilotStatus.textContent = billingUnreachableMessage('pilot issuance');
         }
-        issuedPilotText = data.license_text;
-        pilotChallenge.setPending(false);
-        pilotStatus.textContent = `Issued 30-day Pilot license ${data.license_id || ''} (${data.max_seats} seats, ${data.max_repos} repos).`;
-        if (pilotResult) pilotResult.hidden = false;
-      } catch {
-        pilotStatus.textContent = billingUnreachableMessage('pilot issuance');
-      }
+      });
     });
   }
 
@@ -340,6 +393,7 @@
     const apiBase = (root.dataset.billingApi || '').replace(/\/+$/, '');
     const liveBilling = isBillingLive(root, apiBase);
     const authForm = byId('portal-auth-form');
+    const authSubmitBtn = byId('portal-auth-submit');
     const authStatus = byId('portal-auth-status');
     const resendBtn = byId('portal-resend-btn');
     const logoutBtn = byId('portal-logout-btn');
@@ -351,14 +405,18 @@
     const portalChallenge = createChallengeFlow({
       codeField: byId('portal-code-field'),
       resendBtn,
-      submitBtn: byId('portal-auth-submit'),
+      submitBtn: authSubmitBtn,
       codeInput: byId('portal-code'),
       pendingLabel: 'Verify & sign in',
       resetIds: ['portal-email', 'portal-tenant']
     });
     let portalToken = '';
+    const portalAuthLock = createAsyncLock([authSubmitBtn, resendBtn]);
+    const portalRefreshLock = createAsyncLock([refreshBtn], { shouldDisable: () => !portalToken });
+    const portalStripeLock = createAsyncLock([stripeBtn], { shouldDisable: () => !portalToken });
 
-    if (consumeCheckoutParam() === 'success') {
+    const checkoutState = consumeCheckoutParam();
+    if (liveBilling && checkoutState === 'success') {
       showCheckoutBanner(
         'portal-checkout-banner',
         'Payment received. Sign in below with your billing owner email and appliance Tenant ID to download your ML-DSA-87 signed license.txt.',
@@ -412,54 +470,60 @@
 
     async function loadPortalLicenses() {
       if (!portalToken) return;
-      if (countPill) countPill.textContent = 'Loading...';
-      try {
-        const res = await fetch(`${apiBase}/v1/billing/portal/licenses`, {
-          headers: { Authorization: `Bearer ${portalToken}` }
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !Array.isArray(data.licenses)) {
-          if (countPill) countPill.textContent = 'Error';
-          renderEmptyRow(data.error || `Failed to load licenses (HTTP ${res.status}).`);
-          return;
-        }
-        const list = data.licenses;
-        if (countPill) {
-          countPill.textContent = `${list.length} license${list.length === 1 ? '' : 's'}`;
-          countPill.classList.toggle('is-ok', list.length > 0);
-        }
-        if (!list.length) {
-          renderEmptyRow('No signed licenses issued yet for this tenant.');
-          return;
-        }
-        tbody.textContent = '';
-        for (const rec of list) {
-          const tr = document.createElement('tr');
-          for (const text of [
-            rec.license_id || '',
-            rec.tier || '',
-            `${rec.max_seats || 0} seats / ${rec.max_repos || 0} repos`,
-            rec.expires_at_ms ? new Date(rec.expires_at_ms).toISOString().slice(0, 10) : '',
-            rec.source_event || ''
-          ]) {
-            const td = document.createElement('td');
-            td.textContent = text;
-            tr.appendChild(td);
+      await portalRefreshLock.run(async () => {
+        if (countPill) countPill.textContent = 'Loading...';
+        try {
+          const res = await fetch(`${apiBase}/v1/billing/portal/licenses`, {
+            headers: { Authorization: `Bearer ${portalToken}` }
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !Array.isArray(data.licenses)) {
+            if (countPill) countPill.textContent = 'Error';
+            renderEmptyRow(data.error || `Failed to load licenses (HTTP ${res.status}).`);
+            return;
           }
-          const actionTd = document.createElement('td');
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'btn outline portal-dl-btn';
-          btn.textContent = 'Download license.txt';
-          btn.addEventListener('click', () => downloadLicense(rec.license_id));
-          actionTd.appendChild(btn);
-          tr.appendChild(actionTd);
-          tbody.appendChild(tr);
+          const list = data.licenses;
+          if (countPill) {
+            countPill.textContent = `${list.length} license${list.length === 1 ? '' : 's'}`;
+            countPill.classList.toggle('is-ok', list.length > 0);
+          }
+          if (!list.length) {
+            renderEmptyRow('No signed licenses issued yet for this tenant.');
+            return;
+          }
+          tbody.textContent = '';
+          for (const rec of list) {
+            const tr = document.createElement('tr');
+            for (const text of [
+              rec.license_id || '',
+              rec.tier || '',
+              `${rec.max_seats || 0} seats / ${rec.max_repos || 0} repos`,
+              rec.expires_at_ms ? new Date(rec.expires_at_ms).toISOString().slice(0, 10) : '',
+              rec.source_event || ''
+            ]) {
+              const td = document.createElement('td');
+              td.textContent = text;
+              tr.appendChild(td);
+            }
+            const actionTd = document.createElement('td');
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'btn outline portal-dl-btn';
+            btn.textContent = 'Download license.txt';
+            const downloadLock = createAsyncLock([btn]);
+            btn.addEventListener('click', () => {
+              if (!portalToken) return;
+              return downloadLock.run(() => downloadLicense(rec.license_id));
+            });
+            actionTd.appendChild(btn);
+            tr.appendChild(actionTd);
+            tbody.appendChild(tr);
+          }
+        } catch {
+          if (countPill) countPill.textContent = 'Offline';
+          renderEmptyRow(billingUnreachableMessage('license list'));
         }
-      } catch {
-        if (countPill) countPill.textContent = 'Offline';
-        renderEmptyRow(billingUnreachableMessage('license list'));
-      }
+      });
     }
 
     async function requestChallenge({ email, tenant }) {
@@ -467,27 +531,30 @@
         authStatus.textContent = billingPreviewModeMessage('portal authentication');
         return;
       }
-      authStatus.textContent = 'Sending verification code...';
-      try {
-        const { res, data } = await postJson(`${apiBase}/v1/billing/portal/auth/challenge`, {
-          email,
-          tenant_id_hex: tenant
-        });
-        if (!res.ok) {
-          authStatus.textContent = data.error || `Unable to send verification code (HTTP ${res.status}).`;
-          return;
+      await portalAuthLock.run(async () => {
+        authStatus.textContent = 'Sending verification code...';
+        try {
+          const { res, data } = await postJson(`${apiBase}/v1/billing/portal/auth/challenge`, {
+            email,
+            tenant_id_hex: tenant
+          });
+          if (!res.ok) {
+            authStatus.textContent = data.error || `Unable to send verification code (HTTP ${res.status}).`;
+            return;
+          }
+          portalChallenge.setPending(true);
+          authStatus.textContent =
+            data.message ||
+            'If the email and tenant ID match a billing account, a verification code has been sent.';
+        } catch {
+          authStatus.textContent = billingUnreachableMessage('authentication');
         }
-        portalChallenge.setPending(true);
-        authStatus.textContent =
-          data.message ||
-          'If the email and tenant ID match a billing account, a verification code has been sent.';
-      } catch {
-        authStatus.textContent = billingUnreachableMessage('authentication');
-      }
+      });
     }
 
     authForm?.addEventListener('submit', async event => {
       event.preventDefault();
+      if (portalAuthLock.isLocked()) return;
       if (!liveBilling) {
         authStatus.textContent = billingPreviewModeMessage('portal authentication');
         return;
@@ -503,28 +570,31 @@
         authStatus.textContent = 'Enter the verification code sent to your billing owner email.';
         return;
       }
-      authStatus.textContent = 'Verifying code...';
-      try {
-        const { res, data } = await postJson(`${apiBase}/v1/billing/portal/auth`, {
-          email: identity.email,
-          tenant_id_hex: identity.tenant,
-          challenge_code: challengeCode
-        });
-        if (!res.ok || !data.access_token) {
-          authStatus.textContent = data.error || `Authentication failed (HTTP ${res.status}).`;
-          return;
+      await portalAuthLock.run(async () => {
+        authStatus.textContent = 'Verifying code...';
+        try {
+          const { res, data } = await postJson(`${apiBase}/v1/billing/portal/auth`, {
+            email: identity.email,
+            tenant_id_hex: identity.tenant,
+            challenge_code: challengeCode
+          });
+          if (!res.ok || !data.access_token) {
+            authStatus.textContent = data.error || `Authentication failed (HTTP ${res.status}).`;
+            return;
+          }
+          portalToken = data.access_token;
+          portalChallenge.setPending(false);
+          setSignedIn(true);
+          authStatus.textContent = `Signed in as ${data.email} for tenant ${data.tenant_id_hex}.`;
+          await loadPortalLicenses();
+        } catch {
+          authStatus.textContent = billingUnreachableMessage('authentication');
         }
-        portalToken = data.access_token;
-        portalChallenge.setPending(false);
-        setSignedIn(true);
-        authStatus.textContent = `Signed in as ${data.email} for tenant ${data.tenant_id_hex}.`;
-        await loadPortalLicenses();
-      } catch {
-        authStatus.textContent = billingUnreachableMessage('authentication');
-      }
+      });
     });
 
     resendBtn?.addEventListener('click', async () => {
+      if (portalAuthLock.isLocked()) return;
       const identity = readPortalIdentity();
       if (identity) await requestChallenge(identity);
     });
@@ -557,21 +627,24 @@
 
     stripeBtn?.addEventListener('click', async () => {
       if (!portalToken) return;
-      sessionStatus.textContent = 'Opening Stripe Customer Portal...';
-      try {
-        const { res, data } = await postJson(
-          `${apiBase}/v1/billing/portal/session`,
-          { return_url: window.location.href },
-          { Authorization: `Bearer ${portalToken}` }
-        );
-        if (!res.ok || !data.portal_url) {
-          sessionStatus.textContent = data.error || `Unable to open Stripe Customer Portal (HTTP ${res.status}).`;
-          return;
+      await portalStripeLock.run(async ({ keepLocked }) => {
+        sessionStatus.textContent = 'Opening Stripe Customer Portal...';
+        try {
+          const { res, data } = await postJson(
+            `${apiBase}/v1/billing/portal/session`,
+            { return_url: window.location.href },
+            { Authorization: `Bearer ${portalToken}` }
+          );
+          if (!res.ok || !data.portal_url) {
+            sessionStatus.textContent = data.error || `Unable to open Stripe Customer Portal (HTTP ${res.status}).`;
+            return;
+          }
+          window.location.assign(data.portal_url);
+          keepLocked();
+        } catch {
+          sessionStatus.textContent = billingUnreachableMessage('Stripe Customer Portal');
         }
-        window.location.assign(data.portal_url);
-      } catch {
-        sessionStatus.textContent = billingUnreachableMessage('Stripe Customer Portal');
-      }
+      });
     });
   }
 })();
