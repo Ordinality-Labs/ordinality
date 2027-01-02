@@ -14,7 +14,7 @@ pub enum Toolset {
     Mutate,
     /// Delegated agent run lifecycle, checkpoint, rollback, and policy tools.
     Agent,
-    /// Pull-request readiness and forge inspection/creation tools.
+    /// Pull-request readiness, review, stack sync, and forge lifecycle tools.
     Pr,
     /// All registered MCP tools.
     Full,
@@ -46,7 +46,7 @@ impl ValueEnum for Toolset {
             Self::Agent => PossibleValue::new("agent")
                 .help("Delegated agent run lifecycle, checkpoint, rollback, and policy tools."),
             Self::Pr => PossibleValue::new("pr")
-                .help("Pull-request readiness and forge inspection/creation tools."),
+                .help("Pull-request readiness, review, stack sync, and forge lifecycle tools."),
             Self::Full => PossibleValue::new("full").help("All registered MCP tools."),
         })
     }
@@ -116,6 +116,7 @@ pub const INSPECT_TOOLS: &[&str] = &[
     "ord_doctor",
     "ord_verify",
     "ord_proof_show",
+    "ord_proof_verify",
     "ord_resolve_list",
     "ord_resolve_show",
     "ord_stash_list",
@@ -165,6 +166,7 @@ pub const MUTATE_TOOLS: &[&str] = &[
     "ord_workspace_prune",
     "ord_workspace_update_stale",
     "ord_doctor_fix",
+    "ord_proof_create",
     "ord_fetch",
     "ord_pull",
     "ord_push",
@@ -186,7 +188,7 @@ pub const AGENT_TOOLS: &[&str] = &[
     "ord_agent_close",
 ];
 
-/// Pull-request readiness and forge tools.
+/// Pull-request readiness, review, stack sync, and forge lifecycle tools.
 pub const PR_TOOLS: &[&str] = &[
     "ord_pr_check",
     "ord_pr_status",
@@ -194,7 +196,18 @@ pub const PR_TOOLS: &[&str] = &[
     "ord_pr_comments",
     "ord_pr_checks",
     "ord_pr_list",
+    "ord_pr_diff",
     "ord_pr_create",
+    "ord_pr_review",
+    "ord_pr_reply",
+    "ord_pr_resolve_thread",
+    "ord_pr_sync",
+    "ord_pr_merge",
+    "ord_pr_ready",
+    "ord_pr_edit",
+    "ord_pr_close",
+    "ord_pr_reopen",
+    "ord_pr_checkout",
 ];
 
 /// Returns the focused [`Toolset`] profiles (excluding [`Toolset::Full`]) that include `tool_name`.

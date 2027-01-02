@@ -646,15 +646,21 @@ class SiteAuditMetadataTests(unittest.TestCase):
         self.assertTrue(full_report["passed"], full_report["errors"])
         self.assertIn("cli_contract", full_report["checks"])
 
-    def test_cli_contract_custom_repo_root_uses_subprocess_without_mutating_sys_path(self) -> None:
+    def test_cli_contract_custom_repo_root_uses_trusted_verifier_without_mutating_sys_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             custom_root = Path(tmp) / "custom-repo"
-            custom_root.mkdir()
+            poisoned_scripts = custom_root / "scripts"
+            poisoned_scripts.mkdir(parents=True)
+            (poisoned_scripts / "cli_contract_audit.py").write_text(
+                'raise AssertionError("untrusted custom_root verifier executed")\n',
+                encoding="utf-8",
+            )
             custom_root_str = str(custom_root.resolve())
             before_sys_path = list(sys.path)
             errors = site_audit.audit_cli_contract(site_audit.SITE_DIR, custom_root)
             self.assertEqual(len(errors), 1)
-            self.assertIn("missing shared verifier", errors[0])
+            self.assertIn("CLI definition not found", errors[0])
+            self.assertIn("custom-repo", errors[0])
             self.assertNotIn(custom_root_str, sys.path)
             self.assertEqual(sys.path, before_sys_path)
 
@@ -734,27 +740,22 @@ class SiteAuditMetadataTests(unittest.TestCase):
 
     def test_sitemap_lastmod_tracks_manifest_derived_inputs(self) -> None:
         all_routes = ("/", "/how-it-works/", "/try/", "/pricing/", "/portal/", "/docs/", "/status/", "/workbench/")
-        marketing_routes = all_routes[:-1]
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, repo_dir = self._copy_site_with_prototypes(tmp), Path(tmp)
             base_env = {k: v for k, v in os.environ.items() if k not in {"SOURCE_DATE_EPOCH", "ORD_ALLOW_SHALLOW_LASTMOD", "CI"}}
-
             def git_run(args: list[str], date: str | None = None) -> None:
                 env = {**base_env, **({"GIT_AUTHOR_DATE": f"{date}T12:00:00Z", "GIT_COMMITTER_DATE": f"{date}T12:00:00Z"} if date else {})}
                 subprocess.run(["git", *args], cwd=str(repo_dir), env=env, check=True, capture_output=True, text=True)
-
             def build_dates() -> tuple[dict[str, str], str]:
                 proc = subprocess.run(["node", "site/build.mjs"], cwd=str(repo_dir), env=base_env, capture_output=True, text=True, check=False)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 xml = (site_copy / "dist" / "public" / "sitemap.xml").read_text(encoding="utf-8")
                 by_route = dict(re.findall(r"<url><loc>https://ordinality\.dev([^<]+)</loc><lastmod>([^<]+)</lastmod></url>", xml))
                 self.assertEqual(set(by_route), set(all_routes))
-                docs_html = (site_copy / "dist" / "public" / "docs" / "index.html").read_text(encoding="utf-8")
-                m = re.search(r'<script type="application/ld\+json">([\s\S]*?)</script>', docs_html)
+                m = re.search(r'<script type="application/ld\+json">([\s\S]*?)</script>', (site_copy / "dist" / "public" / "docs" / "index.html").read_text(encoding="utf-8"))
                 self.assertIsNotNone(m)
                 articles = [n for n in json.loads(m.group(1)).get("@graph", []) if n.get("@type") == "TechArticle"]  # type: ignore[union-attr]
                 return by_route, str(articles[0].get("dateModified", ""))
-
             for args in (["init"], ["config", "user.name", "Test"], ["config", "user.email", "test@ordinality.dev"], ["config", "commit.gpgsign", "false"], ["add", "-A"]):
                 git_run(args)
             git_run(["commit", "-m", "baseline"], date="2026-01-01")
@@ -765,16 +766,14 @@ class SiteAuditMetadataTests(unittest.TestCase):
                 ("workflow-proof-fixtures.generated.json", b"\n", "2026-01-03", ("/how-it-works/",)),
                 ("try-fixtures.generated.json", b"\n", "2026-01-04", ("/try/", "/docs/", "/status/")),
                 ("site-chart.css", b"\n/* touch */\n", "2026-01-05", ("/how-it-works/",)),
-                ("site.css", b"\n/* touch */\n", "2026-01-06", marketing_routes),
+                ("site.css", b"\n/* touch */\n", "2026-01-06", all_routes[:-1]),
                 ("layout.html", b"\n<!-- touch -->\n", "2026-01-07", all_routes),
                 ("social-cards.json", b"\n", "2026-01-08", all_routes),
                 ("build_jsonld.mjs", b"\n// touch\n", "2026-01-09", all_routes),
             ]
             for rel, suffix, date, affected in cases:
-                target = site_copy / rel
-                target.write_bytes(target.read_bytes() + suffix)
-                git_run(["add", "-A"])
-                git_run(["commit", "-m", f"update {rel}"], date=date)
+                (p := site_copy / rel).write_bytes(p.read_bytes() + suffix)
+                git_run(["add", "-A"]); git_run(["commit", "-m", f"update {rel}"], date=date)
                 expected.update(dict.fromkeys(affected, date))
                 self.assertEqual(build_dates(), (expected, expected["/docs/"]), f"after updating {rel}")
 

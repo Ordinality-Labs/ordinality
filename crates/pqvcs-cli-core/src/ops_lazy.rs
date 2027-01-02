@@ -104,6 +104,7 @@ pub(crate) struct LazyReadOnlyIndex {
     pub(crate) oplog_path: PathBuf,
     pub(crate) oplog_file: File,
     pub(crate) oplog_end: u64,
+    pub(crate) oplog_stat: Option<crate::ops_checkpoint_guard::OplogStatFingerprint>,
     pub(crate) alg: HashAlgorithm,
     pub(crate) tail_frames: Vec<Frame>,
     pub(crate) tail_ops: Vec<StreamedTailOp>,
@@ -390,6 +391,18 @@ static EMPTY_INDEX: OnceLock<IndexData> = OnceLock::new();
 #[cfg(any(test, debug_assertions))]
 thread_local! {
     static THREAD_FULL_INDEX_LOADS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static THREAD_WRITE_OPENS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static THREAD_READ_ONLY_OPENS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, debug_assertions))]
+pub(crate) fn record_thread_write_open() {
+    THREAD_WRITE_OPENS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+#[cfg(any(test, debug_assertions))]
+pub(crate) fn record_thread_read_only_open() {
+    THREAD_READ_ONLY_OPENS.with(|c| c.set(c.get().saturating_add(1)));
 }
 
 impl OpIndex {
@@ -440,17 +453,23 @@ impl OpIndex {
             return Some(op);
         }
         let index = self.index_data();
-        if index.unhydrated_git_syncs.is_empty() {
-            index
+        match index.unhydrated_git_syncs.first() {
+            None => index
                 .revision_creator
                 .get(revision)
-                .and_then(|&p| index.ops.get(p))
-        } else {
-            let hydrated = self.get_or_hydrate();
-            hydrated
-                .revision_creator
-                .get(revision)
-                .and_then(|&p| hydrated.ops.get(p))
+                .and_then(|&p| index.ops.get(p)),
+            Some(&(earliest_unhydrated, _)) => {
+                if let Some(&pos) = index.revision_creator.get(revision)
+                    && pos < earliest_unhydrated
+                {
+                    return index.ops.get(pos);
+                }
+                let hydrated = self.get_or_hydrate();
+                hydrated
+                    .revision_creator
+                    .get(revision)
+                    .and_then(|&p| hydrated.ops.get(p))
+            }
         }
     }
 
@@ -460,6 +479,16 @@ impl OpIndex {
         match &self.state {
             OpIndexState::Eager(full) => full.index.ops.last().map(|op| &op.output_view),
             OpIndexState::Lazy(lazy) => lazy.current_view.as_ref(),
+        }
+    }
+
+    /// Total number of operations in the operation log, answered in O(1)
+    /// from the checkpoint header + tail overlay without hydrating the full
+    /// checkpoint body on read-only opens.
+    pub fn op_count(&self) -> usize {
+        match &self.state {
+            OpIndexState::Eager(full) => full.index.ops.len(),
+            OpIndexState::Lazy(lazy) => lazy.total_op_count,
         }
     }
 
@@ -614,5 +643,157 @@ impl OpIndex {
     #[doc(hidden)]
     pub fn thread_full_index_load_count() -> u64 {
         THREAD_FULL_INDEX_LOADS.with(std::cell::Cell::get)
+    }
+
+    /// Returns the number of times [`OpIndex::open`] has been invoked on the
+    /// current thread. Used by tests to verify that dirty `ord status` reuses
+    /// the read-mode [`OpIndex`] across lock escalation when `.ord/oplog` is
+    /// unchanged.
+    #[cfg(any(test, debug_assertions))]
+    #[doc(hidden)]
+    pub fn thread_write_open_count() -> u64 {
+        THREAD_WRITE_OPENS.with(std::cell::Cell::get)
+    }
+
+    /// Returns the number of times [`OpIndex::open_read_only`] has been invoked
+    /// on the current thread.
+    #[cfg(any(test, debug_assertions))]
+    #[doc(hidden)]
+    pub fn thread_read_only_open_count() -> u64 {
+        THREAD_READ_ONLY_OPENS.with(std::cell::Cell::get)
+    }
+
+    /// Attempts to upgrade a read-only [`OpIndex`] to a writable [`OpIndex`]
+    /// in place under [`crate::repo::LockMode::Write`] without re-reading
+    /// `.ord/opindex.cache` from disk or re-parsing `.ord/oplog` from byte 0.
+    ///
+    /// Returns `Ok(Some((idx, report)))` when the index came from a matching
+    /// checkpoint with no unrecovered tail bytes and no uncheckpointed tail
+    /// operations, and `.ord/oplog`'s file identity and length are unchanged
+    /// after acquiring the write lock. Returns `Ok(None)` whenever `.ord/oplog`
+    /// changed concurrently or the index cannot be upgraded in place, signaling
+    /// the caller to fall back to [`Self::open`].
+    pub fn try_upgrade_to_write(
+        self,
+        repo: &crate::repo::Repo,
+    ) -> Result<Option<(Self, pqvcs_kernel::log::OpenReport)>, CliError> {
+        use crate::ops_checkpoint_guard::{
+            current_time_ns, is_settled, stat_matches, stat_matches_and_settled,
+            verify_unsettled_tail_from_file, ChainDigestState,
+        };
+        use crate::repo::LockMode;
+
+        if repo.lock_mode() != LockMode::Write {
+            return Err(KernelError::InvalidParams(
+                "upgrading the operation log for writing requires LockMode::Write",
+            )
+            .into());
+        }
+        let OpIndexState::Lazy(lazy) = self.state else {
+            return Ok(None);
+        };
+        let LazyReadOnlyIndex {
+            header,
+            ckpt_file,
+            oplog_path,
+            oplog_end,
+            oplog_stat,
+            alg,
+            tail_frames,
+            tail_ops,
+            full,
+            ..
+        } = *lazy;
+        if !tail_ops.is_empty()
+            || !tail_frames.is_empty()
+            || header.oplog_offset == 0
+            || oplog_end != header.oplog_offset
+            || self.log_file_len != header.oplog_offset
+        {
+            return Ok(None);
+        }
+        let Some(pre_stat) = oplog_stat else {
+            return Ok(None);
+        };
+
+        let _oplog_lock = repo.lock_oplog(LockMode::Write)?;
+        let Ok((file, metadata)) =
+            pqvcs_kernel::regular_file::open_with_metadata(&oplog_path, true)
+        else {
+            return Ok(None);
+        };
+        if repo
+            .verify_opened_oplog_owner(&oplog_path, &file, &metadata)
+            .is_err()
+        {
+            return Ok(None);
+        }
+        if metadata.len() != header.oplog_offset || !stat_matches(pre_stat, &file, &metadata) {
+            return Ok(None);
+        }
+
+        let (frames, index) = match full.into_inner() {
+            Some(Ok(loaded)) => (loaded.log.frames().to_vec(), loaded.index),
+            Some(Err(_)) => return Ok(None),
+            None => {
+                let Some(decoded) = decode_checkpoint_body(alg, &header, &ckpt_file) else {
+                    return Ok(None);
+                };
+                decoded
+            }
+        };
+
+        let (settled_prefix_offset, settled_prefix_digest, needs_settle) =
+            if stat_matches_and_settled(header.stat, header.written_ns, &file, &metadata) {
+                (header.oplog_offset, header.chain_digest.clone(), false)
+            } else if stat_matches(header.stat, &file, &metadata) {
+                if !verify_unsettled_tail_from_file(
+                    &file,
+                    alg,
+                    header.oplog_offset,
+                    header.settled_prefix_offset,
+                    &header.settled_prefix_digest,
+                    &header.chain_digest,
+                    &frames,
+                ) {
+                    return Ok(None);
+                }
+                if is_settled(header.stat, current_time_ns()) {
+                    (header.oplog_offset, header.chain_digest.clone(), true)
+                } else {
+                    (
+                        header.settled_prefix_offset,
+                        header.settled_prefix_digest,
+                        true,
+                    )
+                }
+            } else {
+                return Ok(None);
+            };
+
+        let log = OpLogFile::from_writable_parts(oplog_path, file, frames, header.oplog_offset);
+        let chain_state = Some(ChainDigestState {
+            oplog_offset: header.oplog_offset,
+            digest: header.chain_digest,
+            settled_prefix_offset,
+            settled_prefix_digest,
+            needs_settle,
+        });
+        let report = pqvcs_kernel::log::OpenReport {
+            discarded_tail_bytes: 0,
+            discarded_tail_offset: header.oplog_offset,
+            sidecar: None,
+        };
+        Ok(Some((
+            Self {
+                state: OpIndexState::Eager(Box::new(FullIndex { log, index })),
+                store: self.store,
+                hydrated: OnceLock::new(),
+                log_file_len: header.oplog_offset,
+                chain_state,
+                git_recovery_interference: self.git_recovery_interference,
+            },
+            report,
+        )))
     }
 }
