@@ -668,3 +668,23 @@ fn proof_verify_resolves_packed_objects_via_auto_repo_flag_and_object_root() {
         assert_eq!(entries_before, entries_after);
     }
 }
+
+#[test]
+fn proof_verify_help_documents_evaluation_time_unit_and_default() {
+    use clap::Args;
+
+    let mut cmd = super::ProofVerifyArgs::augment_args(clap::Command::new("verify"));
+    let help = cmd.render_long_help().to_string();
+    assert!(
+        help.contains("--evaluation-time"),
+        "expected --evaluation-time flag in help output:\n{help}"
+    );
+    assert!(
+        help.contains("Unix milliseconds"),
+        "expected Unix milliseconds unit in --evaluation-time help:\n{help}"
+    );
+    assert!(
+        help.contains("current system clock") && help.contains("warranted proofs"),
+        "expected system clock default for warranted proofs in --evaluation-time help:\n{help}"
+    );
+}
