@@ -166,6 +166,12 @@ body {
     --desktop-view-h: calc(100vh - var(--shell-header-h) - var(--shell-footer-h));
   }
 
+  @supports (height: 100dvh) {
+    :root {
+      --desktop-view-h: calc(100dvh - var(--shell-header-h) - var(--shell-footer-h));
+    }
+  }
+
   html:not(.cli-drawer-open) .app-shell {
     min-height: 100vh;
   }
