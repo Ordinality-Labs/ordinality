@@ -755,3 +755,59 @@ fn concurrent_best_effort_refreshes_never_corrupt_config_cache() {
         "concurrent refreshes must not leave temp files behind: {leftover:?}"
     );
 }
+
+#[test]
+fn read_read_only_hits_warm_cache_and_never_writes_on_miss() {
+    use pqvcs_cli_git::git::binary::test_support::real_git;
+    use pqvcs_cli_git::git::config::read_read_only;
+
+    let dir = TestDir::new("config-read-read-only");
+    let root = dir.path().join("repo");
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, dir.path());
+    env.remove("ORD_GIT");
+
+    let repo = init_repos(&root);
+    let git = Git::find(&root).unwrap();
+    let cache_path = repo.dir().join("git").join("config-cache");
+    assert!(!cache_path.exists());
+
+    // Cold miss: reads config without creating `.ord/git/config-cache`.
+    let cold = read_read_only(&git, &repo).unwrap();
+    assert!(
+        !cache_path.exists(),
+        "read_read_only must not create config-cache on miss"
+    );
+
+    // Warm the cache via `read`, then point a logging wrapper at the warm cache.
+    let real = git.exe().to_path_buf();
+    read(&git, &repo).unwrap();
+    let bin_dir = dir.path().join("bin");
+    fs::create_dir(&bin_dir).unwrap();
+    let log_path = dir.path().join("git-spawns-rro.log");
+    let wrapper = logging_git(&bin_dir, "git-rro", &real, &log_path);
+    rebind_cache_to_fresh_wrapper(&repo, &wrapper);
+    env.set("ORD_GIT", &wrapper);
+    let wrapped_git = Git::find(&root).unwrap();
+    let _ = fs::remove_file(&log_path);
+
+    // Warm hit: zero Git spawns and matches cold config.
+    let warm = read_read_only(&wrapped_git, &repo).unwrap();
+    assert_eq!(warm.object_format, cold.object_format);
+    assert!(
+        read_logged_subcommands(&log_path).is_empty(),
+        "warm read_read_only must not spawn git"
+    );
+
+    // Stale cache miss: falls back to uncached probing without modifying config-cache.
+    let before_bytes = fs::read(&cache_path).unwrap();
+    let edit = real_git(&root, &["config", "--local", "user.name", "ReadOnlyStale"]);
+    assert!(edit.status.success(), "{edit:?}");
+    let stale = read_read_only(&wrapped_git, &repo).unwrap();
+    assert_eq!(stale.name.as_deref(), Some(b"ReadOnlyStale".as_slice()));
+    assert_eq!(
+        fs::read(&cache_path).unwrap(),
+        before_bytes,
+        "read_read_only must not modify config-cache on stale miss"
+    );
+}
