@@ -51,3 +51,92 @@ fn paged_writer_does_not_spawn_pager_when_no_chunks_written() {
     assert!(matches!(writer.target, PagedTarget::PendingPager { .. }));
     writer.finish().unwrap();
 }
+
+#[test]
+fn paged_writer_avoids_bufwriter_allocation_for_unpaged_and_single_write() {
+    let mut writer = PagedWriter::stdout_or_pager(Presentation::plain(), None);
+    assert!(matches!(
+        writer.target,
+        PagedTarget::DirectStdoutUnbuffered { written: false }
+    ));
+
+    // Empty write leaves writer untouched and unallocated.
+    writer.write_str("").unwrap();
+    assert!(matches!(
+        writer.target,
+        PagedTarget::DirectStdoutUnbuffered { written: false }
+    ));
+
+    // write_chunk flushes directly without promoting to a 64 KiB BufWriter.
+    assert!(writer.write_chunk("chunk 1\n").unwrap());
+    assert!(matches!(
+        writer.target,
+        PagedTarget::DirectStdoutUnbuffered { written: false }
+    ));
+
+    // First write_str stays unbuffered for single-write callers.
+    writer.write_str("first\n").unwrap();
+    assert!(matches!(
+        writer.target,
+        PagedTarget::DirectStdoutUnbuffered { written: true }
+    ));
+
+    // Second write_str promotes to the 64 KiB BufWriter for multi-chunk streaming.
+    writer.write_str("second\n").unwrap();
+    assert!(matches!(writer.target, PagedTarget::DirectStdout(_)));
+
+    writer.finish().unwrap();
+}
+
+#[test]
+fn print_direct_to_writes_complete_output_and_handles_broken_pipe() {
+    struct FailingWriter {
+        write_err: Option<io::ErrorKind>,
+        flush_err: Option<io::ErrorKind>,
+    }
+
+    impl Write for FailingWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if let Some(kind) = self.write_err {
+                return Err(io::Error::new(kind, "injected write error"));
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            if let Some(kind) = self.flush_err {
+                return Err(io::Error::new(kind, "injected flush error"));
+            }
+            Ok(())
+        }
+    }
+
+    let mut out = Vec::new();
+    print_direct_to(&mut out, "hello\nworld\n").unwrap();
+    assert_eq!(out, b"hello\nworld\n");
+
+    let mut broken_write = FailingWriter {
+        write_err: Some(io::ErrorKind::BrokenPipe),
+        flush_err: None,
+    };
+    print_direct_to(&mut broken_write, "ignored on broken pipe\n").unwrap();
+
+    let mut broken_flush = FailingWriter {
+        write_err: None,
+        flush_err: Some(io::ErrorKind::BrokenPipe),
+    };
+    print_direct_to(&mut broken_flush, "ignored on broken flush\n").unwrap();
+
+    let mut real_err = FailingWriter {
+        write_err: Some(io::ErrorKind::PermissionDenied),
+        flush_err: None,
+    };
+    let err = print_direct_to(&mut real_err, "should fail\n").unwrap_err();
+    match err {
+        CliError::Io { path, source } => {
+            assert_eq!(path, PathBuf::from("standard output"));
+            assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
+        }
+        other => panic!("expected CliError::Io, got {other:?}"),
+    }
+}

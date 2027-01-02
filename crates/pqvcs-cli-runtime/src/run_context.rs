@@ -461,9 +461,22 @@ impl RunContext {
         if self.presentation.is_quiet() || text.is_empty() {
             return Ok(());
         }
-        let mut writer = self.paged_writer();
-        writer.write_str(text)?;
-        writer.finish()
+        match &self.stdout {
+            OutputSink::Buffer(buf) => {
+                buf.append(text.as_bytes());
+                Ok(())
+            }
+            OutputSink::Stdout | OutputSink::Stderr => {
+                if !self.presentation.pager {
+                    return crate::term::print_direct(text);
+                }
+                crate::term::print_paged_with_cmd(
+                    text,
+                    self.presentation,
+                    self.pager_cmd.as_deref(),
+                )
+            }
+        }
     }
 
     /// Writes `text` to stderr (best-effort, matching `eprint!`).
