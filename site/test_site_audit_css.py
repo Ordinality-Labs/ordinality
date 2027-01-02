@@ -230,11 +230,18 @@ class SiteAuditCssTests(unittest.TestCase):
             bundles_js = site_copy / "build_bundles.mjs"
             original_bundles = bundles_js.read_text(encoding="utf-8")
             bundles_js.write_text(
-                original_bundles.replace("@layer site-base, control-states, site-overrides;", "", 1),
+                original_bundles.replace("@layer control-primitives, site-base, control-states, site-overrides;", "", 1),
                 encoding="utf-8",
             )
             errors = site_audit.audit_css_layer_order(site_copy)
-            self.assertTrue(any("build_bundles.mjs" in e and "@layer site-base, control-states, site-overrides;" in e for e in errors), errors)
+            self.assertTrue(
+                any(
+                    "build_bundles.mjs" in e
+                    and "@layer control-primitives, site-base, control-states, site-overrides;" in e
+                    for e in errors
+                ),
+                errors,
+            )
             bundles_js.write_text(original_bundles, encoding="utf-8")
 
             sandbox_css = site_copy / "site-sandbox.css"

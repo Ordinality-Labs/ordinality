@@ -4,10 +4,11 @@
  * Five canonical primitives: .btn, .tab, .pill-control, .icon-btn, .input-control.
  * Strict flat zero-clutter aesthetic: no gradients, no drop shadows, no animations or transitions.
  * Every control provides explicit :hover, :focus-visible, :active/selected, and :disabled/[aria-disabled="true"] states.
- * All selectors sit at (0,0,0) specificity inside @layer control-states so page-level state rules win cleanly.
+ * All selectors sit at (0,0,0) specificity: base geometry defaults live in @layer control-primitives
+ * (before @layer site-base) and interaction states live in @layer control-states (after @layer site-base).
  */
 
-@layer control-states {
+@layer control-primitives {
   /* ── 1. Canonical Primitives: Zero-Specificity Base Geometry ───────────── */
 
   :where(.btn, .tab, .pill-control, .icon-btn) {
@@ -23,7 +24,9 @@
     background-color: var(--panel);
     color: var(--ink);
   }
+}
 
+@layer control-states {
   /* ── 2. Primitive: .btn & Mapped Action Buttons ────────────────────────── */
 
   :where(

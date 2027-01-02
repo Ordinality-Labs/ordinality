@@ -85,7 +85,7 @@ const { fullSiteCss: siteCss, siteCssInlined, defaultInlineStyles: inlineStyles,
   tokensCss, controlStatesCss, siteCssRaw: read('site.css'), siteSandboxCss: read('site-sandbox.css'),
   sitePagesCss: read('site-pages.css'), siteTryCss: read('site-try.css'), siteChartCss: read('site-chart.css'),
   sitePortalCss: read('site-portal.css'), layout,
-  wrapInlineStyle: siteCss => `<style>${minifyCss(`@layer site-base, control-states, site-overrides;\n${tokensCss}\n${controlStatesCss}\n${siteCss}`)}</style>`
+  wrapInlineStyle: siteCss => `<style>${minifyCss(`@layer control-primitives, site-base, control-states, site-overrides;\n${tokensCss}\n${controlStatesCss}\n${siteCss}`)}</style>`
 });
 const tryFixtures = JSON.parse(read('try-fixtures.generated.json'));
 const initFixture = tryFixtures.init;
