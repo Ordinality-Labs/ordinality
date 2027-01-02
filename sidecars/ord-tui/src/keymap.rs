@@ -292,7 +292,7 @@ impl Action {
                 Some(2)
             }
             Self::ScrollLeft | Self::ScrollRight | Self::ResetHScroll | Self::ToggleWrap
-                if matches!(tab, Tab::Diff | Tab::Blame | Tab::Conflicts) =>
+                if matches!(tab, Tab::Status | Tab::Diff | Tab::Blame | Tab::Conflicts) =>
             {
                 Some(2)
             }
