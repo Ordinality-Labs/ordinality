@@ -3,22 +3,29 @@
 
   const SUPPORT = 'enterprise@ordinality.dev';
   const TENANT_ERR = 'Enter a valid 32-character non-zero hex Tenant ID.';
-  const byId = id => document.getElementById(id);
-  const val = id => String(byId(id)?.value || '').trim();
+  const $ = id => document.getElementById(id);
+  const val = id => String($(id)?.value || '').trim();
   const mk = (tag, props) => Object.assign(document.createElement(tag), props);
+  const txt = (el, s) => { if (el) el.textContent = s; };
+  const hide = (el, f) => { if (el) el.hidden = f; };
+  const on = (el, ev, fn) => el?.addEventListener(ev, fn);
+  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  const validEmail = s => Boolean(s && s.includes('@'));
+  const authHdr = tok => ({ Authorization: `Bearer ${tok}` });
+  const rangeErr = (k, max) => `Enter a whole number of ${k} between 1 and ${max}.`;
 
-  function triggerDownload(filename, text) {
+  function downloadFile(name, text) {
     const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
-    const a = mk('a', { href: url, download: filename });
+    const a = mk('a', { href: url, download: name });
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  function normalizeTenant(raw) {
-    const hex = String(raw || '').trim().toLowerCase();
-    return /^[0-9a-f]{32}$/.test(hex) && !/^0{32}$/.test(hex) ? hex : null;
+  function normTenant(raw) {
+    const h = String(raw || '').trim().toLowerCase();
+    return /^[0-9a-f]{32}$/.test(h) && !/^0{32}$/.test(h) ? h : null;
   }
 
   function clampInt(raw, min, max, fallback) {
@@ -46,10 +53,16 @@
   const previewMsg = action =>
     `Online self-serve billing (${action}) is disabled during the early developer preview. Run pqvcs-appliance bootstrap --local-evaluation-pilot for local evaluation or contact ${SUPPORT}.`;
 
-  function billingConfig(root) {
-    const apiBase = (root.dataset.billingApi || '').replace(/\/+$/, '');
-    const live = String(root.dataset.billingMode || '').trim().toLowerCase() === 'live' && Boolean(apiBase);
-    return { apiBase, live };
+  function requireLive(live, el, action) {
+    if (live) return true;
+    el.textContent = previewMsg(action);
+    return false;
+  }
+
+  function billingCfg(root) {
+    const base = (root.dataset.billingApi || '').replace(/\/+$/, '');
+    const live = String(root.dataset.billingMode || '').trim().toLowerCase() === 'live' && Boolean(base);
+    return { api: p => `${base}/v1/billing${p}`, live };
   }
 
   async function postJson(url, body, headers) {
@@ -61,7 +74,24 @@
     return { res, data: await res.json().catch(() => ({})) };
   }
 
-  function createAsyncLock(buttons, shouldDisable = () => false) {
+  async function runPost(lock, opts) {
+    await lock.run(async ctx => {
+      opts.el.textContent = opts.pending;
+      opts.before?.();
+      try {
+        const { res, data } = await postJson(opts.url, opts.body, opts.headers);
+        if (!res.ok || (opts.ok && !opts.ok(data))) {
+          opts.el.textContent = data.error || `${opts.fail} (HTTP ${res.status}).`;
+          return;
+        }
+        await opts.done(data, ctx);
+      } catch {
+        opts.el.textContent = unreachableMsg(opts.action);
+      }
+    });
+  }
+
+  function createLock(buttons, shouldDisable = () => false) {
     let locked = false;
     const list = (Array.isArray(buttons) ? buttons : [buttons]).filter(Boolean);
     return {
@@ -70,69 +100,53 @@
         if (locked) return;
         locked = true;
         let keep = false;
-        for (const b of list) {
-          b.disabled = true;
-          b.setAttribute('aria-busy', 'true');
-        }
+        for (const b of list) { b.disabled = true; b.setAttribute('aria-busy', 'true'); }
         try {
           return await task({ keepLocked: () => { keep = true; } });
         } finally {
           if (!keep) {
             locked = false;
-            for (const b of list) {
-              b.disabled = Boolean(shouldDisable(b));
-              b.removeAttribute('aria-busy');
-            }
+            for (const b of list) { b.disabled = Boolean(shouldDisable(b)); b.removeAttribute('aria-busy'); }
           }
         }
       }
     };
   }
 
-  function createChallengeFlow(cfg) {
+  function createChallenge(cfg) {
+    const p = cfg.prefix;
+    const codeField = $(`${p}-code-field`);
+    const resendBtn = $(`${p}-resend-btn`);
+    const codeInput = $(`${p}-code`);
     let pending = false;
-    const lock = createAsyncLock([cfg.submitBtn, cfg.resendBtn]);
+    const lock = createLock([cfg.submitBtn, resendBtn]);
     function setPending(next) {
       pending = next;
-      if (cfg.codeField) cfg.codeField.hidden = !next;
-      if (cfg.resendBtn) cfg.resendBtn.hidden = !next;
-      if (cfg.submitBtn) cfg.submitBtn.textContent = next ? cfg.pendingLabel : 'Send verification code';
-      if (next) cfg.codeInput?.focus();
-      else if (cfg.codeInput) cfg.codeInput.value = '';
+      hide(codeField, !next);
+      hide(resendBtn, !next);
+      txt(cfg.submitBtn, next ? cfg.pendingLabel : 'Send verification code');
+      if (next) codeInput?.focus();
+      else if (codeInput) codeInput.value = '';
     }
-    for (const id of cfg.resetIds) {
-      byId(id)?.addEventListener('input', () => { if (pending) setPending(false); });
-    }
-    async function request(identity) {
-      if (!cfg.live) {
-        cfg.statusEl.textContent = previewMsg(cfg.previewAction);
-        return;
-      }
-      await lock.run(async () => {
-        cfg.statusEl.textContent = cfg.sendingMsg;
-        cfg.onStart?.();
-        try {
-          const { res, data } = await postJson(cfg.challengeUrl, cfg.buildBody(identity));
-          if (!res.ok) {
-            cfg.statusEl.textContent = data.error || `Unable to send verification code (HTTP ${res.status}).`;
-            return;
-          }
-          setPending(true);
-          cfg.statusEl.textContent = data.message || cfg.sentMsg;
-        } catch {
-          cfg.statusEl.textContent = unreachableMsg(cfg.unreachableAction);
-        }
+    for (const id of [`${p}-email`, `${p}-tenant`]) on($(id), 'input', () => { if (pending) setPending(false); });
+    async function request(id) {
+      if (!requireLive(cfg.live, cfg.el, cfg.previewAction)) return;
+      await runPost(lock, {
+        url: cfg.url, body: cfg.body(id), el: cfg.el,
+        pending: cfg.sending, action: cfg.unreach, fail: 'Unable to send verification code',
+        before: cfg.onStart,
+        done: d => { setPending(true); cfg.el.textContent = d.message || cfg.sent; }
       });
     }
-    cfg.resendBtn?.addEventListener('click', async () => {
+    on(resendBtn, 'click', async () => {
       if (lock.isLocked()) return;
-      const identity = cfg.readIdentity();
-      if (identity) await request(identity);
+      const id = cfg.readId();
+      if (id) await request(id);
     });
     return { isPending: () => pending, setPending, lock, request };
   }
 
-  function consumeCheckoutParam() {
+  function consumeCheckout() {
     const search = window.location?.search || '';
     if (!search) return null;
     const params = new URLSearchParams(search);
@@ -140,259 +154,242 @@
     if (!state) return null;
     params.delete('checkout');
     const qs = params.toString();
-    window.history?.replaceState?.(
-      null,
-      '',
-      `${window.location.pathname || ''}${qs ? `?${qs}` : ''}${window.location.hash || ''}`
-    );
+    window.history?.replaceState?.(null, '', `${window.location.pathname || ''}${qs ? `?${qs}` : ''}${window.location.hash || ''}`);
     return state;
   }
 
-  function showBanner(id, message, cls) {
-    const el = byId(id);
+  function showBanner(id, msg, cls) {
+    const el = $(id);
     if (!el) return;
-    el.textContent = message;
+    el.textContent = msg;
     el.classList.remove('is-success', 'is-cancelled');
     if (cls) el.classList.add(cls);
     el.hidden = false;
   }
 
-  if (byId('pricing-configurator')) {
-    const root = byId('pricing-configurator');
-    const { apiBase, live } = billingConfig(root);
-    const seatsRange = byId('team-seats-range');
-    const seatsInput = byId('team-seats');
-    const reposInput = byId('team-repos');
-    const totalEl = byId('team-annual-total');
-    const breakdownEl = byId('team-summary-breakdown');
-    const previewGate = byId('team-preview-gate');
-    const checkoutStatus = byId('team-checkout-status');
-    const checkoutLock = createAsyncLock([byId('team-checkout-submit')]);
+  if ($('pricing-configurator')) {
+    const { api, live } = billingCfg($('pricing-configurator'));
+    const sRange = $('team-seats-range');
+    const sIn = $('team-seats');
+    const rIn = $('team-repos');
+    const totalEl = $('team-annual-total');
+    const brkEl = $('team-summary-breakdown');
+    const licEl = $('license-quota-preview');
+    const gate = $('team-preview-gate');
+    const coStatus = $('team-checkout-status');
+    const coLock = createLock([$('team-checkout-submit')]);
+    const cards = Array.from(document.querySelectorAll('.pricing-card[data-pricing-tier]'));
+    const btns = Array.from(document.querySelectorAll('[data-select-tier]'));
+    const TIERS = {
+      community: ['Community', 1, 250, 10],
+      pilot: ['Pilot', 1, 25, 10],
+      team: ['Team', 1, 50, 10],
+      enterprise: ['Enterprise', 51, 250, 60]
+    };
+    const FOOTER = 'mode: self-hosted-single-tenant\nsignature: ML-DSA-87 (offline verified)';
+    let tier = 'team';
 
-    if (consumeCheckoutParam() === 'cancelled' && live) {
-      showBanner(
-        'pricing-checkout-banner',
-        'Stripe Checkout was cancelled. No charge was made\u2014adjust your seats or repositories below to try again.',
-        'is-cancelled'
-      );
+    if (consumeCheckout() === 'cancelled' && live) {
+      showBanner('pricing-checkout-banner', 'Stripe Checkout was cancelled. No charge was made\u2014adjust your seats or repositories below to try again.', 'is-cancelled');
+    }
+
+    function syncCards() {
+      for (const c of cards) {
+        const sel = c.dataset.pricingTier === tier;
+        c.classList.toggle('is-featured', sel);
+        c.setAttribute('data-selected', String(sel));
+      }
+      for (const b of btns) {
+        const t = b.dataset.selectTier;
+        const sel = t === tier;
+        b.setAttribute('aria-pressed', String(sel));
+        if (TIERS[t]) b.textContent = `${sel ? 'Selected: ' : 'Select '}${TIERS[t][0]}`;
+      }
+    }
+
+    function syncMailto(label, seatsTxt, reposTxt, estTxt) {
+      if (!gate) return;
+      const subj = `Ordinality ${label} License (${seatsTxt}, ${reposTxt})`;
+      const body = `Hello Ordinality team,\n\nI would like to request a signed ${label} license.txt with the following estimate:\n- Tier: ${label}\n- Seats: ${seatsTxt}\n- Repositories: ${reposTxt}\n- Estimated annual total: ${estTxt}\n- Organization: \n- Appliance Tenant ID (32-char hex): `;
+      const href = `mailto:${SUPPORT}?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(body)}`;
+      for (const a of gate.querySelectorAll('a')) {
+        if (String(a.getAttribute('href') || '').startsWith(`mailto:${SUPPORT}`)) a.setAttribute('href', href);
+      }
     }
 
     function updateEstimate(commit = false) {
-      const seats = clampInt(seatsInput?.value, 1, 50, 10);
-      const repos = clampInt(reposInput?.value, 1, 50, 10);
-      if (seatsRange) seatsRange.value = String(seats);
+      const isComm = tier === 'community';
+      for (const c of [sRange, sIn, rIn]) if (c) c.disabled = isComm;
+      if (isComm) {
+        syncCards();
+        txt(totalEl, '$0 / forever');
+        txt(brkEl, 'Apache-2.0 open core \u00b7 Unlimited local repos and contributors');
+        txt(licEl, 'tier: community\nmax_seats: unlimited\nmax_repos: unlimited\nmode: local-cli (Apache-2.0, no license.txt required)\nverification: self-hosted-single-tenant appliance requires Pilot, Team, or Enterprise');
+        syncMailto('Community', 'unlimited', 'unlimited', '$0 / forever (Apache-2.0)');
+        return;
+      }
+
+      const raw = Number.parseInt(String(sIn?.value ?? '').trim(), 10);
+      if (!Number.isNaN(raw)) {
+        if (raw > 50) tier = 'enterprise';
+        else if ((tier === 'enterprise' && raw >= 1) || (tier === 'pilot' && raw > 25)) tier = 'team';
+      }
+
+      const [label, minS, maxS, def] = TIERS[tier] || TIERS.team;
+      const seats = clampInt(sIn?.value, minS, maxS, def);
+      const repos = clampInt(rIn?.value, 1, maxS, def);
+      if (sRange) sRange.value = String(seats);
       if (commit) {
-        if (seatsInput) seatsInput.value = String(seats);
-        if (reposInput) reposInput.value = String(repos);
+        if (sIn) sIn.value = String(seats);
+        if (rIn) rIn.value = String(repos);
       }
-      const annual = `$${(seats * 49 * 12).toLocaleString('en-US')} / year`;
-      const seatLabel = `${seats} seat${seats === 1 ? '' : 's'}`;
-      const repoLabel = `${repos} repo${repos === 1 ? '' : 's'}`;
-      if (totalEl) totalEl.textContent = annual;
-      if (breakdownEl) breakdownEl.textContent = `${seatLabel} \u00d7 $49/mo \u00d7 12 months \u00b7 ${repoLabel}`;
-      if (previewGate) {
-        const subject = `Ordinality Team License (${seatLabel}, ${repoLabel})`;
-        const body = `Hello Ordinality team,\n\nI would like to request a signed Team license.txt with the following estimate:\n- Seats: ${seats}\n- Repositories: ${repos}\n- Estimated annual total: ${annual}\n- Organization: \n- Appliance Tenant ID (32-char hex): `;
-        const href = `mailto:${SUPPORT}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-        for (const a of previewGate.querySelectorAll('a')) {
-          if (String(a.getAttribute('href') || '').startsWith(`mailto:${SUPPORT}`)) a.setAttribute('href', href);
-        }
-      }
+      syncCards();
+
+      const sLbl = plural(seats, 'seat');
+      const rLbl = plural(repos, 'repo');
+      const rate = tier === 'enterprise' ? 99 : 49;
+      const total = tier === 'pilot' ? '$0 / 30 days' : `$${(seats * rate * 12).toLocaleString('en-US')} / year`;
+      const brk = tier === 'pilot'
+        ? `${sLbl} \u00b7 ${rLbl} \u00b7 30-day Pilot evaluation (1\u201325 seats)`
+        : `${sLbl} \u00d7 $${rate}/mo \u00d7 12 months \u00b7 ${rLbl}${tier === 'enterprise' ? ' \u00b7 Enterprise custom contract' : ''}`;
+      txt(totalEl, total);
+      txt(brkEl, brk);
+      txt(licEl, [`tier: ${tier}`, `max_seats: ${seats}`, `max_repos: ${repos}`, ...(tier === 'pilot' ? ['duration: 30 days'] : []), FOOTER].join('\n'));
+      syncMailto(label, sLbl, rLbl, total);
     }
 
-    seatsRange?.addEventListener('input', () => {
-      if (seatsInput) seatsInput.value = seatsRange.value;
-      updateEstimate(false);
-    });
-    for (const el of [seatsInput, reposInput]) {
-      el?.addEventListener('input', () => updateEstimate(false));
-      el?.addEventListener('blur', () => updateEstimate(true));
-      el?.addEventListener('change', () => updateEstimate(true));
+    function selectTier(next) {
+      const m = TIERS[next];
+      if (!m) return;
+      tier = next;
+      if (next !== 'community') {
+        const [, minS, maxS, def] = m;
+        for (const el of [sIn, rIn]) {
+          if (!el) continue;
+          const cur = clampInt(el.value, 1, 250, def);
+          el.value = String(next === 'enterprise' ? (cur < 51 ? 60 : cur) : Math.min(maxS, Math.max(minS, cur)));
+        }
+      }
+      updateEstimate(true);
+    }
+
+    for (const b of btns) on(b, 'click', e => { e?.stopPropagation?.(); selectTier(b.dataset.selectTier); });
+    for (const c of cards) on(c, 'click', e => { if (!e?.target?.closest?.('a, button')) selectTier(c.dataset.pricingTier); });
+    on(sRange, 'input', () => { if (sIn) sIn.value = sRange.value; updateEstimate(false); });
+    for (const el of [sIn, rIn]) {
+      on(el, 'input', () => updateEstimate(false));
+      on(el, 'blur', () => updateEstimate(true));
+      on(el, 'change', () => updateEstimate(true));
     }
     updateEstimate(true);
 
-    byId('team-checkout-form')?.addEventListener('submit', async e => {
+    on($('team-checkout-form'), 'submit', async e => {
       e.preventDefault();
-      if (checkoutLock.isLocked()) return;
-      if (!live) {
-        checkoutStatus.textContent = previewMsg('checkout');
-        return;
-      }
-      if (seatsInput && !val('team-seats')) seatsInput.value = '10';
-      if (reposInput && !val('team-repos')) reposInput.value = '10';
+      if (coLock.isLocked() || !requireLive(live, coStatus, 'checkout')) return;
+      if (sIn && !val('team-seats')) sIn.value = '10';
+      if (rIn && !val('team-repos')) rIn.value = '10';
       const email = val('team-email');
-      const tenant = normalizeTenant(byId('team-tenant')?.value);
-      const maxSeats = strictInt(seatsInput?.value, 1, 50);
-      const maxRepos = strictInt(reposInput?.value, 1, 50);
-      if (maxSeats === null) {
-        checkoutStatus.textContent = 'Enter a whole number of seats between 1 and 50.';
-        return;
-      }
-      if (maxRepos === null) {
-        checkoutStatus.textContent = 'Enter a whole number of repositories between 1 and 50.';
-        return;
-      }
+      const tenant = normTenant($('team-tenant')?.value);
+      const maxSeats = strictInt(sIn?.value, 1, 50);
+      const maxRepos = strictInt(rIn?.value, 1, 50);
+      if (maxSeats === null) { coStatus.textContent = rangeErr('seats', 50); return; }
+      if (maxRepos === null) { coStatus.textContent = rangeErr('repositories', 50); return; }
       updateEstimate(true);
-      if (!email || !email.includes('@')) {
-        checkoutStatus.textContent = 'Enter a valid billing owner email address.';
-        return;
-      }
-      if (!tenant) {
-        checkoutStatus.textContent = TENANT_ERR;
-        return;
-      }
-      await checkoutLock.run(async ({ keepLocked }) => {
-        checkoutStatus.textContent = 'Creating Stripe Checkout session...';
-        try {
-          const { res, data } = await postJson(`${apiBase}/v1/billing/checkout`, {
-            email,
-            tenant_id_hex: tenant,
-            max_seats: maxSeats,
-            max_repos: maxRepos,
-            success_url: `${window.location.origin}/portal/?checkout=success`,
-            cancel_url: `${window.location.origin}/pricing/?checkout=cancelled`
-          });
-          if (!res.ok || !data.checkout_url) {
-            checkoutStatus.textContent = data.error || `Checkout request failed (HTTP ${res.status}).`;
-            return;
-          }
-          checkoutStatus.textContent = 'Redirecting to Stripe Checkout...';
-          window.location.assign(data.checkout_url);
-          keepLocked();
-        } catch {
-          checkoutStatus.textContent = unreachableMsg('checkout');
-        }
+      if (!validEmail(email)) { coStatus.textContent = 'Enter a valid billing owner email address.'; return; }
+      if (!tenant) { coStatus.textContent = TENANT_ERR; return; }
+      await runPost(coLock, {
+        url: api('/checkout'),
+        body: {
+          email, tenant_id_hex: tenant, max_seats: maxSeats, max_repos: maxRepos,
+          success_url: `${window.location.origin}/portal/?checkout=success`,
+          cancel_url: `${window.location.origin}/pricing/?checkout=cancelled`
+        },
+        el: coStatus, pending: 'Creating Stripe Checkout session...', action: 'checkout',
+        ok: d => Boolean(d.checkout_url), fail: 'Checkout request failed',
+        done: (d, { keepLocked }) => { coStatus.textContent = 'Redirecting to Stripe Checkout...'; window.location.assign(d.checkout_url); keepLocked(); }
       });
     });
 
-    const pilotStatus = byId('pilot-trial-status');
-    const pilotResult = byId('pilot-result');
-    let issuedPilotText = '';
+    const pStatus = $('pilot-trial-status');
+    const pResult = $('pilot-result');
+    let pilotLicense = '';
 
-    function readPilotIdentity() {
-      const workEmail = val('pilot-email');
-      const organization = val('pilot-org');
-      const tenant = normalizeTenant(byId('pilot-tenant')?.value);
-      if (!workEmail || !workEmail.includes('@')) {
-        pilotStatus.textContent = 'Enter a valid work email address.';
-        return null;
-      }
-      if (!organization) {
-        pilotStatus.textContent = 'Enter your organization name.';
-        return null;
-      }
-      if (!tenant) {
-        pilotStatus.textContent = TENANT_ERR;
-        return null;
-      }
-      return { workEmail, organization, tenant };
+    function readPilotId() {
+      const email = val('pilot-email');
+      const org = val('pilot-org');
+      const tenant = normTenant($('pilot-tenant')?.value);
+      if (!validEmail(email)) { pStatus.textContent = 'Enter a valid work email address.'; return null; }
+      if (!org) { pStatus.textContent = 'Enter your organization name.'; return null; }
+      if (!tenant) { pStatus.textContent = TENANT_ERR; return null; }
+      return { email, org, tenant };
     }
 
-    const pilot = createChallengeFlow({
-      live,
-      codeField: byId('pilot-code-field'),
-      resendBtn: byId('pilot-resend-btn'),
-      submitBtn: byId('pilot-trial-submit'),
-      codeInput: byId('pilot-code'),
-      statusEl: pilotStatus,
+    const pilot = createChallenge({
+      prefix: 'pilot', live, submitBtn: $('pilot-trial-submit'), el: pStatus,
       pendingLabel: 'Verify & issue 30-day Pilot license',
-      resetIds: ['pilot-email', 'pilot-tenant'],
-      previewAction: 'pilot issuance',
-      unreachableAction: 'pilot verification',
-      sendingMsg: 'Sending verification code to your work email...',
-      sentMsg: 'Verification code sent to your work email. Enter the code below to issue your 30-day Pilot license.',
-      challengeUrl: `${apiBase}/v1/billing/pilot/challenge`,
-      buildBody: id => ({ work_email: id.workEmail, organization: id.organization, tenant_id_hex: id.tenant }),
-      readIdentity: readPilotIdentity,
-      onStart: () => { if (pilotResult) pilotResult.hidden = true; }
+      previewAction: 'pilot issuance', unreach: 'pilot verification',
+      sending: 'Sending verification code to your work email...',
+      sent: 'Verification code sent to your work email. Enter the code below to issue your 30-day Pilot license.',
+      url: api('/pilot/challenge'),
+      body: id => ({ work_email: id.email, organization: id.org, tenant_id_hex: id.tenant }),
+      readId: readPilotId, onStart: () => hide(pResult, true)
     });
 
-    byId('pilot-download-btn')?.addEventListener('click', () => {
-      if (issuedPilotText) triggerDownload('license.txt', issuedPilotText);
-    });
+    on($('pilot-download-btn'), 'click', () => { if (pilotLicense) downloadFile('license.txt', pilotLicense); });
 
-    byId('pilot-trial-form')?.addEventListener('submit', async e => {
+    on($('pilot-trial-form'), 'submit', async e => {
       e.preventDefault();
-      if (pilot.lock.isLocked()) return;
-      if (!live) {
-        pilotStatus.textContent = previewMsg('pilot issuance');
-        return;
-      }
-      const id = readPilotIdentity();
+      if (pilot.lock.isLocked() || !requireLive(live, pStatus, 'pilot issuance')) return;
+      const id = readPilotId();
       if (!id) return;
-      const maxSeats = strictInt(byId('pilot-seats')?.value, 1, 25);
-      const maxRepos = strictInt(byId('pilot-repos')?.value, 1, 25);
-      if (maxSeats === null) {
-        pilotStatus.textContent = 'Enter a whole number of seats between 1 and 25.';
-        return;
-      }
-      if (maxRepos === null) {
-        pilotStatus.textContent = 'Enter a whole number of repositories between 1 and 25.';
-        return;
-      }
-      if (!pilot.isPending()) {
-        await pilot.request(id);
-        return;
-      }
+      const maxSeats = strictInt($('pilot-seats')?.value, 1, 25);
+      const maxRepos = strictInt($('pilot-repos')?.value, 1, 25);
+      if (maxSeats === null) { pStatus.textContent = rangeErr('seats', 25); return; }
+      if (maxRepos === null) { pStatus.textContent = rangeErr('repositories', 25); return; }
+      if (!pilot.isPending()) { await pilot.request(id); return; }
       const code = val('pilot-code');
-      if (!code) {
-        pilotStatus.textContent = 'Enter the verification code sent to your work email.';
-        return;
-      }
-      await pilot.lock.run(async () => {
-        pilotStatus.textContent = 'Verifying code and issuing 30-day ML-DSA-87 Pilot license...';
-        if (pilotResult) pilotResult.hidden = true;
-        try {
-          const { res, data } = await postJson(`${apiBase}/v1/billing/pilot`, {
-            work_email: id.workEmail,
-            organization: id.organization,
-            tenant_id_hex: id.tenant,
-            max_seats: maxSeats,
-            max_repos: maxRepos,
-            challenge_code: code
-          });
-          if (!res.ok || !data.license_text) {
-            pilotStatus.textContent = data.error || `Pilot issuance failed (HTTP ${res.status}).`;
-            return;
-          }
-          issuedPilotText = data.license_text;
+      if (!code) { pStatus.textContent = 'Enter the verification code sent to your work email.'; return; }
+      await runPost(pilot.lock, {
+        url: api('/pilot'),
+        body: {
+          work_email: id.email, organization: id.org, tenant_id_hex: id.tenant,
+          max_seats: maxSeats, max_repos: maxRepos, challenge_code: code
+        },
+        el: pStatus, pending: 'Verifying code and issuing 30-day ML-DSA-87 Pilot license...',
+        action: 'pilot issuance', ok: d => Boolean(d.license_text), fail: 'Pilot issuance failed',
+        before: () => hide(pResult, true),
+        done: d => {
+          pilotLicense = d.license_text;
           pilot.setPending(false);
-          pilotStatus.textContent = `Issued 30-day Pilot license ${data.license_id || ''} (${data.max_seats} seats, ${data.max_repos} repos).`;
-          if (pilotResult) pilotResult.hidden = false;
-        } catch {
-          pilotStatus.textContent = unreachableMsg('pilot issuance');
+          pStatus.textContent = `Issued 30-day Pilot license ${d.license_id || ''} (${d.max_seats} seats, ${d.max_repos} repos).`;
+          hide(pResult, false);
         }
       });
     });
   }
 
-  if (byId('license-portal')) {
-    const root = byId('license-portal');
-    const { apiBase, live } = billingConfig(root);
-    const authStatus = byId('portal-auth-status');
-    const logoutBtn = byId('portal-logout-btn');
-    const stripeBtn = byId('portal-stripe-btn');
-    const refreshBtn = byId('portal-refresh-btn');
-    const sessionStatus = byId('portal-session-status');
-    const countPill = byId('portal-license-count');
-    const tbody = byId('portal-licenses-tbody');
-    let portalToken = '';
-    const notSignedIn = () => !portalToken;
-    const refreshLock = createAsyncLock([refreshBtn], notSignedIn);
-    const stripeLock = createAsyncLock([stripeBtn], notSignedIn);
+  if ($('license-portal')) {
+    const { api, live } = billingCfg($('license-portal'));
+    const authEl = $('portal-auth-status');
+    const logoutBtn = $('portal-logout-btn');
+    const stripeBtn = $('portal-stripe-btn');
+    const refreshBtn = $('portal-refresh-btn');
+    const sessEl = $('portal-session-status');
+    const pill = $('portal-license-count');
+    const tbody = $('portal-licenses-tbody');
+    let token = '';
+    const signedOut = () => !token;
+    const refreshLock = createLock([refreshBtn], signedOut);
+    const stripeLock = createLock([stripeBtn], signedOut);
 
-    if (consumeCheckoutParam() === 'success' && live) {
-      showBanner(
-        'portal-checkout-banner',
-        'Payment received. Sign in below with your billing owner email and appliance Tenant ID to download your ML-DSA-87 signed license.txt.',
-        'is-success'
-      );
+    if (consumeCheckout() === 'success' && live) {
+      showBanner('portal-checkout-banner', 'Payment received. Sign in below with your billing owner email and appliance Tenant ID to download your ML-DSA-87 signed license.txt.', 'is-success');
     }
 
-    function setSignedIn(on) {
-      if (stripeBtn) stripeBtn.disabled = !on;
-      if (refreshBtn) refreshBtn.disabled = !on;
-      if (logoutBtn) logoutBtn.hidden = !on;
+    function setSignedIn(onState) {
+      if (stripeBtn) stripeBtn.disabled = !onState;
+      if (refreshBtn) refreshBtn.disabled = !onState;
+      hide(logoutBtn, !onState);
     }
 
     function renderEmpty(msg) {
@@ -403,184 +400,123 @@
       tbody.appendChild(tr);
     }
 
-    function readPortalIdentity() {
+    function readPortalId() {
       const email = val('portal-email');
-      const tenant = normalizeTenant(byId('portal-tenant')?.value);
-      if (!email || !email.includes('@') || !tenant) {
-        authStatus.textContent = 'Enter a valid billing owner email and 32-character hex Tenant ID.';
+      const tenant = normTenant($('portal-tenant')?.value);
+      if (!validEmail(email) || !tenant) {
+        authEl.textContent = 'Enter a valid billing owner email and 32-character hex Tenant ID.';
         return null;
       }
       return { email, tenant };
     }
 
-    const portal = createChallengeFlow({
-      live,
-      codeField: byId('portal-code-field'),
-      resendBtn: byId('portal-resend-btn'),
-      submitBtn: byId('portal-auth-submit'),
-      codeInput: byId('portal-code'),
-      statusEl: authStatus,
+    const portal = createChallenge({
+      prefix: 'portal', live, submitBtn: $('portal-auth-submit'), el: authEl,
       pendingLabel: 'Verify & sign in',
-      resetIds: ['portal-email', 'portal-tenant'],
-      previewAction: 'portal authentication',
-      unreachableAction: 'authentication',
-      sendingMsg: 'Sending verification code...',
-      sentMsg: 'If the email and tenant ID match a billing account, a verification code has been sent.',
-      challengeUrl: `${apiBase}/v1/billing/portal/auth/challenge`,
-      buildBody: id => ({ email: id.email, tenant_id_hex: id.tenant }),
-      readIdentity: readPortalIdentity
+      previewAction: 'portal authentication', unreach: 'authentication',
+      sending: 'Sending verification code...',
+      sent: 'If the email and tenant ID match a billing account, a verification code has been sent.',
+      url: api('/portal/auth/challenge'),
+      body: id => ({ email: id.email, tenant_id_hex: id.tenant }),
+      readId: readPortalId
     });
 
-    async function downloadLicense(licenseId) {
-      if (!portalToken) return;
+    async function downloadLicense(id) {
+      if (!token) return;
       try {
-        const res = await fetch(`${apiBase}/v1/billing/portal/licenses/${encodeURIComponent(licenseId)}/download`, {
-          headers: { Authorization: `Bearer ${portalToken}` }
-        });
-        if (!res.ok) {
-          sessionStatus.textContent = `Download failed (HTTP ${res.status}).`;
-          return;
-        }
-        triggerDownload(`license-${licenseId}.txt`, await res.text());
+        const res = await fetch(api(`/portal/licenses/${encodeURIComponent(id)}/download`), { headers: authHdr(token) });
+        if (!res.ok) { sessEl.textContent = `Download failed (HTTP ${res.status}).`; return; }
+        downloadFile(`license-${id}.txt`, await res.text());
       } catch {
-        sessionStatus.textContent = unreachableMsg('license download');
+        sessEl.textContent = unreachableMsg('license download');
       }
     }
 
     async function loadLicenses() {
-      if (!portalToken) return;
+      if (!token) return;
       await refreshLock.run(async () => {
-        if (countPill) countPill.textContent = 'Loading...';
+        txt(pill, 'Loading...');
         try {
-          const res = await fetch(`${apiBase}/v1/billing/portal/licenses`, {
-            headers: { Authorization: `Bearer ${portalToken}` }
-          });
+          const res = await fetch(api('/portal/licenses'), { headers: authHdr(token) });
           const data = await res.json().catch(() => ({}));
           if (!res.ok || !Array.isArray(data.licenses)) {
-            if (countPill) countPill.textContent = 'Error';
+            txt(pill, 'Error');
             renderEmpty(data.error || `Failed to load licenses (HTTP ${res.status}).`);
             return;
           }
           const list = data.licenses;
-          if (countPill) {
-            countPill.textContent = `${list.length} license${list.length === 1 ? '' : 's'}`;
-            countPill.classList.toggle('is-ok', list.length > 0);
-          }
-          if (!list.length) {
-            renderEmpty('No signed licenses issued yet for this tenant.');
-            return;
-          }
+          if (pill) { pill.textContent = plural(list.length, 'license'); pill.classList.toggle('is-ok', list.length > 0); }
+          if (!list.length) { renderEmpty('No signed licenses issued yet for this tenant.'); return; }
           tbody.textContent = '';
           for (const rec of list) {
             const tr = document.createElement('tr');
             for (const textContent of [
-              rec.license_id || '',
-              rec.tier || '',
+              rec.license_id || '', rec.tier || '',
               `${rec.max_seats || 0} seats / ${rec.max_repos || 0} repos`,
               rec.expires_at_ms ? new Date(rec.expires_at_ms).toISOString().slice(0, 10) : '',
               rec.source_event || ''
-            ]) {
-              tr.appendChild(mk('td', { textContent }));
-            }
+            ]) tr.appendChild(mk('td', { textContent }));
             const td = document.createElement('td');
             const btn = mk('button', { type: 'button', className: 'btn outline portal-dl-btn', textContent: 'Download license.txt' });
-            const dlLock = createAsyncLock([btn]);
-            btn.addEventListener('click', () => (portalToken ? dlLock.run(() => downloadLicense(rec.license_id)) : undefined));
+            const dlLock = createLock([btn]);
+            on(btn, 'click', () => (token ? dlLock.run(() => downloadLicense(rec.license_id)) : undefined));
             td.appendChild(btn);
             tr.appendChild(td);
             tbody.appendChild(tr);
           }
         } catch {
-          if (countPill) countPill.textContent = 'Offline';
+          txt(pill, 'Offline');
           renderEmpty(unreachableMsg('license list'));
         }
       });
     }
 
-    byId('portal-auth-form')?.addEventListener('submit', async e => {
+    on($('portal-auth-form'), 'submit', async e => {
       e.preventDefault();
-      if (portal.lock.isLocked()) return;
-      if (!live) {
-        authStatus.textContent = previewMsg('portal authentication');
-        return;
-      }
-      const id = readPortalIdentity();
+      if (portal.lock.isLocked() || !requireLive(live, authEl, 'portal authentication')) return;
+      const id = readPortalId();
       if (!id) return;
-      if (!portal.isPending()) {
-        await portal.request(id);
-        return;
-      }
+      if (!portal.isPending()) { await portal.request(id); return; }
       const code = val('portal-code');
-      if (!code) {
-        authStatus.textContent = 'Enter the verification code sent to your billing owner email.';
-        return;
-      }
-      await portal.lock.run(async () => {
-        authStatus.textContent = 'Verifying code...';
-        try {
-          const { res, data } = await postJson(`${apiBase}/v1/billing/portal/auth`, {
-            email: id.email,
-            tenant_id_hex: id.tenant,
-            challenge_code: code
-          });
-          if (!res.ok || !data.access_token) {
-            authStatus.textContent = data.error || `Authentication failed (HTTP ${res.status}).`;
-            return;
-          }
-          portalToken = data.access_token;
+      if (!code) { authEl.textContent = 'Enter the verification code sent to your billing owner email.'; return; }
+      await runPost(portal.lock, {
+        url: api('/portal/auth'),
+        body: { email: id.email, tenant_id_hex: id.tenant, challenge_code: code },
+        el: authEl, pending: 'Verifying code...', action: 'authentication',
+        ok: d => Boolean(d.access_token), fail: 'Authentication failed',
+        done: async d => {
+          token = d.access_token;
           portal.setPending(false);
           setSignedIn(true);
-          authStatus.textContent = `Signed in as ${data.email} for tenant ${data.tenant_id_hex}.`;
+          authEl.textContent = `Signed in as ${d.email} for tenant ${d.tenant_id_hex}.`;
           await loadLicenses();
-        } catch {
-          authStatus.textContent = unreachableMsg('authentication');
         }
       });
     });
 
-    logoutBtn?.addEventListener('click', async () => {
-      const token = portalToken;
-      portalToken = '';
+    on(logoutBtn, 'click', async () => {
+      const prev = token;
+      token = '';
       portal.setPending(false);
       setSignedIn(false);
-      authStatus.textContent = 'Signed out.';
-      if (sessionStatus) sessionStatus.textContent = '';
-      if (countPill) {
-        countPill.textContent = 'Sign in to view';
-        countPill.classList.remove('is-ok');
-      }
+      authEl.textContent = 'Signed out.';
+      txt(sessEl, '');
+      if (pill) { pill.textContent = 'Sign in to view'; pill.classList.remove('is-ok'); }
       renderEmpty('Authenticate above to list and download ML-DSA-87 signed licenses for your tenant.');
-      if (token && live) {
-        try {
-          await fetch(`${apiBase}/v1/billing/portal/logout`, {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${token}` }
-          });
-        } catch {}
+      if (prev && live) {
+        try { await fetch(api('/portal/logout'), { method: 'POST', headers: authHdr(prev) }); } catch {}
       }
     });
 
-    refreshBtn?.addEventListener('click', loadLicenses);
+    on(refreshBtn, 'click', loadLicenses);
 
-    stripeBtn?.addEventListener('click', async () => {
-      if (!portalToken) return;
-      await stripeLock.run(async ({ keepLocked }) => {
-        sessionStatus.textContent = 'Opening Stripe Customer Portal...';
-        try {
-          const { res, data } = await postJson(
-            `${apiBase}/v1/billing/portal/session`,
-            { return_url: window.location.href },
-            { Authorization: `Bearer ${portalToken}` }
-          );
-          if (!res.ok || !data.portal_url) {
-            sessionStatus.textContent = data.error || `Unable to open Stripe Customer Portal (HTTP ${res.status}).`;
-            return;
-          }
-          window.location.assign(data.portal_url);
-          keepLocked();
-        } catch {
-          sessionStatus.textContent = unreachableMsg('Stripe Customer Portal');
-        }
+    on(stripeBtn, 'click', async () => {
+      if (!token) return;
+      await runPost(stripeLock, {
+        url: api('/portal/session'), body: { return_url: window.location.href }, headers: authHdr(token),
+        el: sessEl, pending: 'Opening Stripe Customer Portal...', action: 'Stripe Customer Portal',
+        ok: d => Boolean(d.portal_url), fail: 'Unable to open Stripe Customer Portal',
+        done: (d, { keepLocked }) => { window.location.assign(d.portal_url); keepLocked(); }
       });
     });
   }
