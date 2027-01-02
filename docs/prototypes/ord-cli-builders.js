@@ -614,74 +614,81 @@
     return parts.join(' ');
   }
 
-  function evaluateUndoRunInvocation(input) {
-    var runId = null;
-    var dryRun = false;
-    var yes = false;
-    var json = false;
+  function formatUndoNeedsYesHint(targetKind, selective) {
+    if (targetKind === 'run') return NEEDS_YES_HINT;
+    var modeFlag =
+      targetKind === 'revision' ? '--revision'
+        : targetKind === 'op' && selective ? '--op --selective'
+        : targetKind === 'op' ? '--op'
+        : selective ? '--selective' : '';
+    return ['confirmation_required: --json mode requires --yes for non-interactive', 'ord', 'undo', modeFlag, 'execution'].filter(Boolean).join(' ');
+  }
 
+  function buildUndoEvalResult(ok, status, requiresConfirmation, exitCode, code, targetKind, targetToken, selective, message) {
+    return {
+      ok: ok, status: status, requiresConfirmation: requiresConfirmation, exitCode: exitCode, code: code,
+      targetKind: targetKind, targetToken: targetToken, selective: selective,
+      runId: targetKind === 'run' ? targetToken : null, message: message
+    };
+  }
+
+  function evaluateUndoInvocation(input) {
+    var targetKind = null, targetToken = null, dryRun = false, yes = false, json = false, selective = false;
     if (typeof input === 'string') {
       var tokens = tokenizeCommand(input);
-      runId = getFlagValue(tokens, '--run');
       dryRun = hasFlag(tokens, '--dry-run', '-n');
       yes = hasFlag(tokens, '--yes', '-y');
       json = hasFlag(tokens, '--json', null);
+      selective = hasFlag(tokens, '--selective', null);
+      var runVal = getFlagValue(tokens, '--run');
+      var revVal = getFlagValue(tokens, '--revision') || getFlagValue(tokens, '-r');
+      var opVal = getFlagValue(tokens, '--op');
+      if (runVal !== null || hasFlag(tokens, '--run', null)) { targetKind = 'run'; targetToken = runVal; }
+      else if (revVal !== null || hasFlag(tokens, '--revision', '-r')) { targetKind = 'revision'; targetToken = revVal; }
+      else if (opVal !== null || hasFlag(tokens, '--op', null)) { targetKind = 'op'; targetToken = opVal; }
     } else if (input && typeof input === 'object') {
-      runId = input.runId ? String(input.runId) : null;
       dryRun = Boolean(input.dryRun);
       yes = Boolean(input.yes);
       json = Boolean(input.json);
+      selective = Boolean(input.selective);
+      targetKind = input.targetKind || (input.runId ? 'run' : input.revision ? 'revision' : input.opId ? 'op' : null);
+      targetToken = input.targetToken != null ? String(input.targetToken)
+        : input.runId ? String(input.runId)
+        : input.revision ? String(input.revision)
+        : input.opId ? String(input.opId) : null;
     }
 
-    if (dryRun) {
-      return {
-        ok: true,
-        status: 'dry-run',
-        requiresConfirmation: false,
-        exitCode: 0,
-        code: null,
-        runId: runId,
-        message: null
-      };
-    }
-
+    var confirmable = Boolean(targetKind === 'run' || targetKind === 'revision' || targetKind === 'op' || selective);
+    if (dryRun) return buildUndoEvalResult(true, 'dry-run', false, 0, null, targetKind, targetToken, selective, null);
+    if (!confirmable) return buildUndoEvalResult(true, 'execute', false, 0, null, targetKind, targetToken, selective, null);
     if (json && !yes) {
-      return {
-        ok: false,
-        status: 'refused',
-        requiresConfirmation: false,
-        exitCode: 1,
-        code: 'confirmation_required',
-        runId: runId,
-        message: NEEDS_YES_HINT
-      };
+      return buildUndoEvalResult(false, 'refused', false, 1, 'confirmation_required', targetKind, targetToken, selective, formatUndoNeedsYesHint(targetKind, selective));
     }
-
     if (!yes) {
-      var label = runId ? 'run ' + runId : 'selected operation';
-      return {
-        ok: true,
-        status: 'needs-confirmation',
-        requiresConfirmation: true,
-        exitCode: 0,
-        code: null,
-        runId: runId,
-        message:
-          'Confirmation required before applying undo for ' +
-          label +
-          '. Confirm interactively or pass --yes.'
-      };
+      var label =
+        targetKind === 'run' ? (targetToken ? 'run ' + targetToken : 'selected operation')
+          : targetKind === 'revision' ? (targetToken ? 'revision ' + targetToken : 'selected revision')
+          : targetKind === 'op' && selective ? (targetToken ? 'selective operation ' + targetToken : 'selected operation')
+          : targetToken ? 'operation ' + targetToken : 'selected operation';
+      return buildUndoEvalResult(
+        true, 'needs-confirmation', true, 0, null, targetKind, targetToken, selective,
+        'Confirmation required before applying undo for ' + label + '. Confirm interactively or pass --yes.'
+      );
     }
+    return buildUndoEvalResult(true, 'execute', false, 0, null, targetKind, targetToken, selective, null);
+  }
 
-    return {
-      ok: true,
-      status: 'execute',
-      requiresConfirmation: false,
-      exitCode: 0,
-      code: null,
-      runId: runId,
-      message: null
-    };
+  function evaluateUndoRunInvocation(input) {
+    var normalized;
+    if (typeof input === 'string') {
+      var tokens = tokenizeCommand(input);
+      normalized = { targetKind: 'run', targetToken: getFlagValue(tokens, '--run'), dryRun: hasFlag(tokens, '--dry-run', '-n'), yes: hasFlag(tokens, '--yes', '-y'), json: hasFlag(tokens, '--json', null) };
+    } else {
+      var opts = input && typeof input === 'object' ? input : {};
+      normalized = { targetKind: 'run', targetToken: opts.runId ? String(opts.runId) : null, dryRun: Boolean(opts.dryRun), yes: Boolean(opts.yes), json: Boolean(opts.json) };
+    }
+    var res = evaluateUndoInvocation(normalized);
+    return { ok: res.ok, status: res.status, requiresConfirmation: res.requiresConfirmation, exitCode: res.exitCode, code: res.code, runId: res.runId, message: res.message };
   }
 
   global.OrdCliBuilders = Object.freeze({
@@ -704,6 +711,7 @@
     parseProofInvocation: parseProofInvocation,
     dispatchProofCommand: dispatchProofCommand,
     buildUndoRunCommand: buildUndoRunCommand,
+    evaluateUndoInvocation: evaluateUndoInvocation,
     evaluateUndoRunInvocation: evaluateUndoRunInvocation
   });
 })(window);
