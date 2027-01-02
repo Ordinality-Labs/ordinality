@@ -9,13 +9,13 @@ use pqvcs_wire::hosted_enrollment::HostedScope;
 use pqvcs_wire::sha384;
 
 use super::delta::HostedArchiveDelta;
-use super::package_codec::{
-    decode_archive_package_with_cached_closure, encode_export_package, export_input_digest,
-};
+use super::direct_encode::encode_export_package_from_slices;
+use super::input_digest::export_input_digest;
+use super::package_codec::scan_verified_archive_package_for_export;
 use super::snapshot_codec::{decode_state_snapshot, encode_state_snapshot};
 use super::types::{
-    checked_u64_add, u64_len, ArchiveRestoreReport, CancellationReceipt, CancellationState,
-    DeletionReport, EntryState, ExportArtifact, ExportReceipt, ExportRecord, HostedArchiveError,
+    checked_u64_add, ArchiveRestoreReport, CancellationReceipt, CancellationState, DeletionReport,
+    EntryState, ExportArtifact, ExportReceipt, ExportRecord, HostedArchiveError,
     HostedArchiveService,
 };
 use super::{MAX_EXPORT_AGGREGATE_BYTES, MAX_EXPORT_OBJECTS, MAX_SELECTED_PROOFS_PER_EXPORT};
@@ -94,40 +94,40 @@ impl HostedArchiveService {
         if packages.len() != ordered_entries.len() {
             return Ok(HostOutcome::Incomplete);
         }
-        let mut sets = Vec::with_capacity(ordered_entries.len());
+        let mut slices = Vec::with_capacity(ordered_entries.len());
         let mut aggregate_bytes = 0_u64;
         let mut object_count = 0_usize;
         let mut portable_names = BTreeSet::new();
-        for ((proof_id, entry), package) in ordered_entries.into_iter().zip(packages) {
-            if sha384(&package) != entry.package_digest {
+        for ((proof_id, entry), package) in ordered_entries.into_iter().zip(packages.iter()) {
+            if sha384(package) != entry.package_digest {
                 return Ok(HostOutcome::Incomplete);
             }
-            let Ok(proof) =
-                decode_archive_package_with_cached_closure(&package, &entry.closure_roots)
+            let Ok(scanned) =
+                scan_verified_archive_package_for_export(package, &entry.closure_roots)
             else {
                 return Ok(HostOutcome::Incomplete);
             };
-            if proof.scope != *scope
-                || proof.proof_id != proof_id
-                || proof.inventory_revision != entry.receipt.inventory_revision
-                || proof.expires_at_ms != entry.expires_at_ms
+            if scanned.scope != *scope
+                || scanned.proof_id != proof_id
+                || scanned.inventory_revision != entry.receipt.inventory_revision
+                || scanned.expires_at_ms != entry.expires_at_ms
             {
                 return Ok(HostOutcome::Incomplete);
             }
             object_count = object_count
-                .checked_add(proof.objects.len())
+                .checked_add(scanned.object_count)
                 .ok_or(HostedArchiveError::ResourceLimit("export object count"))?;
-            for object in &proof.objects {
-                if !portable_names.insert(object.name.to_ascii_lowercase()) {
+            for name in scanned.portable_names {
+                if !portable_names.insert(name) {
                     return Err(HostedArchiveError::MalformedInput("duplicate object name"));
                 }
-                aggregate_bytes = checked_u64_add(
-                    aggregate_bytes,
-                    u64_len(object.bytes.len())?,
-                    "export aggregate bytes",
-                )?;
             }
-            sets.push(proof);
+            aggregate_bytes = checked_u64_add(
+                aggregate_bytes,
+                scanned.aggregate_bytes,
+                "export aggregate bytes",
+            )?;
+            slices.push((scanned.prefix_slice, scanned.objects_slice));
         }
         if object_count > MAX_EXPORT_OBJECTS {
             return Err(HostedArchiveError::ResourceLimit("export object count"));
@@ -141,8 +141,7 @@ impl HostedArchiveService {
             .copied()
             .unwrap_or(0)
             .saturating_add(1);
-        let bytes = encode_export_package(revision, &sets)?;
-        let export_digest = sha384(&bytes);
+        let (bytes, export_digest) = encode_export_package_from_slices(revision, &slices)?;
         match store.publish_export_no_replace(scope, &export_digest, &bytes) {
             Ok(true) => {}
             Ok(false) | Err(StorageFailure::AlreadyExists) => return Ok(HostOutcome::Conflict),
