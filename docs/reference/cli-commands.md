@@ -100,9 +100,9 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord range-diff` | Compare two revision ranges or a revision against its predecessor using `Change_ID`s. |
 | `ord log` | List revisions or signed operations. |
 | `ord evolog` | Trace how a change evolved across rewrites (`save`, `restore`, `rebase`). |
-| `ord op` | Inspect signed operations, compare repository views between operations, restore prior views, and compact old operation-log prefixes into checkpoints (`log`, `show`, `diff`, `restore`, `abandon`). |
+| `ord op` | Inspect and filter signed operations (`--op-type`, `--author`, `--since`, `--until`, `--reverse`), export operation timelines (`--format <text\|dot\|mermaid\|html>`), compare repository views between operations, restore prior views interactively or by ID, and compact old operation-log prefixes into checkpoints (`log`, `show`, `diff`, `restore`, `abandon`). |
 | `ord file` | Inspect files at any revision, diagnose ignore rules, or explicitly track and untrack paths in `@` (`annotate`, `show`, `list`, `search`, `untrack`, `track`, `check-ignore`). |
-| `ord blame` | Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`). |
+| `ord blame` | Attribute each line of a file to its originating revision and signer with built-in syntax highlighting (`--syntax`), whitespace/ignore-rev filtering (`-w`, `--ignore-rev`, `--ignore-revs-file`), and rename tracking (`-M`/`--find-renames`, `--no-follow`) (alias for `ord file annotate`). |
 | `ord archive` | Export a reproducible `.tar`, `.tar.gz`, or `.zip` source archive from any revision without `.ord/`, `.git/`, or ignored files (`--rev`, `--format`, `--prefix`, `-o`/`--output`, `[PATH...]`, `--json`). |
 | `ord bisect` | Binary-search revision history with local-only state and offline signer/run attribution (`start`, `good`, `bad`, `skip`, `run`, `status`, `reset`). |
 | `ord git` | Set up, sync, or bridge a colocated Git repository (`colocate`, `sync`, `clone`, `fetch`, `pull`, `push`, `remote`, `lfs`, `submodule`, `sparse`, `mapping`, `setup-signing`, and drift handling), including LFS/submodule parity subcommands, batched sparse promisor hydration, and opt-in auto-sync preferences. |

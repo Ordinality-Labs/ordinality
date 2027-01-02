@@ -105,120 +105,77 @@ def _parse_on_scope_violation_modes(args_text: str) -> list[str]:
     return _parse_value_enum_variants(args_text, "OnScopeViolation")
 
 
-def check_agent_exit_status_subcommands(
-    m2_readme: Path,
-    visible_agent_subcommands: set[str],
-) -> list[str]:
+def check_agent_exit_status_subcommands(m2_readme: Path, visible_agent_subcommands: set[str]) -> list[str]:
     """Verify `docs/m2/README.md` `### Exit statuses` lists all visible `ord agent` subcommands."""
     if not visible_agent_subcommands:
         return []
     if not m2_readme.is_file():
         return [f"M2 user guide not found: {m2_readme.as_posix()}"]
-
     section = _extract_section(m2_readme.read_text(encoding="utf-8"), _EXIT_STATUSES_HEADING_RE)
     if section is None:
         return ["docs/m2/README.md is missing the `### Exit statuses` section."]
-
     match = _AGENT_EXIT_SUBS_RE.search(section)
     if not match:
-        return [
-            "docs/m2/README.md `### Exit statuses` is missing the `ord agent <...>` subcommand list."
-        ]
-
+        return ["docs/m2/README.md `### Exit statuses` is missing the `ord agent <...>` subcommand list."]
     documented = {tok.strip() for tok in match.group(1).split("|") if tok.strip()}
-    errors: list[str] = []
-    for sub in sorted(visible_agent_subcommands):
-        if sub not in documented:
-            errors.append(
-                f"docs/m2/README.md `### Exit statuses` omits visible `ord agent` subcommand `{sub}`."
-            )
-    return errors
+    return [
+        f"docs/m2/README.md `### Exit statuses` omits visible `ord agent` subcommand `{sub}`."
+        for sub in sorted(visible_agent_subcommands) if sub not in documented
+    ]
 
 
-def check_agent_scope_violation_modes(
-    args_rs: Path,
-    agent_workflows_md: Path,
-) -> list[str]:
+def check_agent_scope_violation_modes(args_rs: Path, agent_workflows_md: Path) -> list[str]:
     """Verify every `OnScopeViolation` enum value appears in `docs/guides/agent-workflows.md`."""
     if not args_rs.is_file():
         return [f"Agent CLI args source not found: {args_rs.as_posix()}"]
     if not agent_workflows_md.is_file():
         return [f"Agent workflows guide not found: {agent_workflows_md.as_posix()}"]
-
     modes = _parse_on_scope_violation_modes(args_rs.read_text(encoding="utf-8"))
-    guide_text = agent_workflows_md.read_text(encoding="utf-8")
-    bullet_m = _ON_SCOPE_VIOLATION_BULLET_RE.search(guide_text)
+    bullet_m = _ON_SCOPE_VIOLATION_BULLET_RE.search(agent_workflows_md.read_text(encoding="utf-8"))
     if not bullet_m:
-        return [
-            "docs/guides/agent-workflows.md is missing the `--on-scope-violation` flag description."
-        ]
-
+        return ["docs/guides/agent-workflows.md is missing the `--on-scope-violation` flag description."]
     bullet_text = bullet_m.group(0)
-    errors: list[str] = []
-    for mode in modes:
-        if not re.search(rf"(?<![a-z0-9-]){re.escape(mode)}(?![a-z0-9-])", bullet_text):
-            errors.append(
-                f"docs/guides/agent-workflows.md `--on-scope-violation` omits `OnScopeViolation` mode `{mode}`."
-            )
-    return errors
+    return [
+        f"docs/guides/agent-workflows.md `--on-scope-violation` omits `OnScopeViolation` mode `{mode}`."
+        for mode in modes if not re.search(rf"(?<![a-z0-9-]){re.escape(mode)}(?![a-z0-9-])", bullet_text)
+    ]
 
 
-def check_agent_workflows_shipped_flags(
-    agent_workflows_md: Path,
-    commands: Mapping[str, Any],
-) -> list[str]:
+def check_agent_workflows_shipped_flags(agent_workflows_md: Path, commands: Mapping[str, Any]) -> list[str]:
     """Verify `docs/guides/agent-workflows.md` `### Shipped ord agent flags` lists every primary long flag."""
     spec = commands.get("agent")
     if spec is None:
         return []
     if not agent_workflows_md.is_file():
         return [f"Agent workflows guide not found: {agent_workflows_md.as_posix()}"]
-
-    section = _extract_section(
-        agent_workflows_md.read_text(encoding="utf-8"), _SHIPPED_AGENT_FLAGS_HEADING_RE
-    )
+    section = _extract_section(agent_workflows_md.read_text(encoding="utf-8"), _SHIPPED_AGENT_FLAGS_HEADING_RE)
     if section is None:
         return ["docs/guides/agent-workflows.md is missing the `### Shipped `ord agent` flags` section."]
-
-    errors: list[str] = []
-    for flag in getattr(spec, "primary_longs", ()):
-        if not re.search(rf"(?<![a-z0-9-]){re.escape(flag)}(?![a-z0-9-])", section):
-            errors.append(
-                f"docs/guides/agent-workflows.md `### Shipped `ord agent` flags` omits primary flag `{flag}`."
-            )
-    return errors
+    return [
+        f"docs/guides/agent-workflows.md `### Shipped `ord agent` flags` omits primary flag `{flag}`."
+        for flag in getattr(spec, "primary_longs", ()) if not re.search(rf"(?<![a-z0-9-]){re.escape(flag)}(?![a-z0-9-])", section)
+    ]
 
 
-def check_m3_git_surface_and_push_flags(
-    m3_readme: Path,
-    commands: Mapping[str, Any],
-) -> list[str]:
+def check_m3_git_surface_and_push_flags(m3_readme: Path, commands: Mapping[str, Any]) -> list[str]:
     """Verify `docs/m3/README.md` documents all visible `ord git` subcommands and `ord git push` flags."""
     visible_git_subs = _visible_subcommands_for(commands, "git")
     if not visible_git_subs:
         return []
     if not m3_readme.is_file():
         return [f"M3 user guide not found: {m3_readme.as_posix()}"]
-
     text = m3_readme.read_text(encoding="utf-8")
     heading_m = _M3_GIT_HEADING_RE.search(text)
     if not heading_m:
         return ["docs/m3/README.md is missing the `### `ord git <...>`` heading."]
-
     heading_subs = {tok.strip() for tok in heading_m.group(1).split("|") if tok.strip()}
     section = _extract_section(text, _M3_GIT_HEADING_RE) or ""
-
     errors: list[str] = []
     for sub in sorted(visible_git_subs):
         if sub not in heading_subs:
-            errors.append(
-                f"docs/m3/README.md `### `ord git <...>`` heading omits visible subcommand `{sub}`."
-            )
+            errors.append(f"docs/m3/README.md `### `ord git <...>`` heading omits visible subcommand `{sub}`.")
         if not re.search(rf"(?<![a-z0-9-]){re.escape(sub)}(?![a-z0-9-])", section):
-            errors.append(
-                f"docs/m3/README.md `ord git` section omits visible subcommand `{sub}`."
-            )
-
+            errors.append(f"docs/m3/README.md `ord git` section omits visible subcommand `{sub}`.")
     git_spec = commands.get("git")
     push_spec = getattr(git_spec, "subcommands", {}).get("push") if git_spec is not None else None
     if push_spec is not None:
@@ -227,16 +184,8 @@ def check_m3_git_surface_and_push_flags(
             errors.append("docs/m3/README.md `ord git` section is missing the `ord git push` entry.")
         else:
             push_blob = push_m.group(0)
-            for flag in getattr(push_spec, "primary_longs", ()):
-                if not re.search(rf"(?<![a-z0-9-]){re.escape(flag)}(?![a-z0-9-])", push_blob):
-                    errors.append(
-                        f"docs/m3/README.md `ord git push` entry omits primary flag `{flag}`."
-                    )
-            for short_flag in getattr(push_spec, "primary_shorts", ()):
-                if not re.search(rf"(?<![A-Za-z0-9-]){re.escape(short_flag)}(?![A-Za-z0-9-])", push_blob):
-                    errors.append(
-                        f"docs/m3/README.md `ord git push` entry omits short flag `{short_flag}`."
-                    )
+            errors.extend(f"docs/m3/README.md `ord git push` entry omits primary flag `{flag}`." for flag in getattr(push_spec, "primary_longs", ()) if not re.search(rf"(?<![a-z0-9-]){re.escape(flag)}(?![a-z0-9-])", push_blob))
+            errors.extend(f"docs/m3/README.md `ord git push` entry omits short flag `{sf}`." for sf in getattr(push_spec, "primary_shorts", ()) if not re.search(rf"(?<![A-Za-z0-9-]){re.escape(sf)}(?![A-Za-z0-9-])", push_blob))
     return errors
 
 
@@ -394,25 +343,17 @@ _TUI_FIELD_NAME_RE = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?(?:r#)?([a-z_][a-z0-9
 
 
 def _split_top_level_commas(text: str) -> list[str]:
-    parts: list[str] = []
-    buf: list[str] = []
+    parts, buf = [], []
     paren = bracket = brace = 0
     for ch in text:
-        if ch == "(":
-            paren += 1
-        elif ch == ")":
-            paren = max(0, paren - 1)
-        elif ch == "[":
-            bracket += 1
-        elif ch == "]":
-            bracket = max(0, bracket - 1)
-        elif ch == "{":
-            brace += 1
-        elif ch == "}":
-            brace = max(0, brace - 1)
+        if ch == "(": paren += 1
+        elif ch == ")": paren = max(0, paren - 1)
+        elif ch == "[": bracket += 1
+        elif ch == "]": bracket = max(0, bracket - 1)
+        elif ch == "{": brace += 1
+        elif ch == "}": brace = max(0, brace - 1)
         if ch == "," and paren == 0 and bracket == 0 and brace == 0:
-            parts.append("".join(buf))
-            buf = []
+            parts.append("".join(buf)); buf = []
         else:
             buf.append(ch)
     if "".join(buf).strip():
@@ -428,7 +369,6 @@ def extract_ord_tui_cli_flags(cli_rs: Path) -> list[str]:
     if not struct_m:
         raise ValueError(f"could not locate `struct Args {{` in {cli_rs.as_posix()}")
     body = _extract_balanced(stripped, struct_m.end() - 1)
-
     flags: list[str] = []
     for raw_entry in _split_top_level_commas(body):
         entry = raw_entry.strip()
@@ -439,41 +379,28 @@ def extract_ord_tui_cli_flags(cli_rs: Path) -> list[str]:
             while pos < len(entry) and entry[pos].isspace():
                 pos += 1
             if entry[pos : pos + 2] == "#[":
-                depth = 0
-                pos += 1
+                depth = 0; pos += 1
                 while pos < len(entry):
-                    if entry[pos] == "[":
-                        depth += 1
+                    if entry[pos] == "[": depth += 1
                     elif entry[pos] == "]":
                         depth -= 1
-                        if depth == 0:
-                            pos += 1
-                            break
+                        if depth == 0: pos += 1; break
                     pos += 1
             else:
                 break
         attrs, rest = entry[:pos], entry[pos:]
         arg_attrs = _TUI_ARG_ATTR_RE.findall(attrs)
-        if not arg_attrs:
-            continue
         combined = ",".join(arg_attrs)
-        if _TUI_ARG_HIDE_RE.search(combined):
+        if not arg_attrs or _TUI_ARG_HIDE_RE.search(combined):
             continue
         field_m = _TUI_FIELD_NAME_RE.search(rest)
         if not field_m:
             continue
-        field_name = field_m.group(1)
         long_val = _TUI_ARG_LONG_VALUE_RE.search(combined)
-        flag: str | None = None
-        if long_val:
-            flag = f"--{long_val.group(1)}"
-        elif _TUI_ARG_LONG_BARE_RE.search(combined):
-            flag = f"--{field_name.replace('_', '-')}"
+        flag = f"--{long_val.group(1)}" if long_val else (f"--{field_m.group(1).replace('_', '-')}" if _TUI_ARG_LONG_BARE_RE.search(combined) else None)
         if flag and flag not in flags:
             flags.append(flag)
-    if not flags:
-        flags = _extract_manual_args_long_flags(raw_text, "Args", include_hidden=False)
-    return flags
+    return flags or _extract_manual_args_long_flags(raw_text, "Args", include_hidden=False)
 
 
 def check_ord_tui_cli_flags(tui_cli_rs: Path, tui_readme: Path) -> list[str]:
@@ -482,34 +409,90 @@ def check_ord_tui_cli_flags(tui_cli_rs: Path, tui_readme: Path) -> list[str]:
         return [f"ord-tui CLI source not found: {tui_cli_rs.as_posix()}"]
     if not tui_readme.is_file():
         return [f"ord-tui README not found: {tui_readme.as_posix()}"]
-
-    flags = extract_ord_tui_cli_flags(tui_cli_rs)
     readme_text = tui_readme.read_text(encoding="utf-8")
+    return [
+        f"Public `ord-tui` CLI flag `{flag}` is missing from sidecars/ord-tui/README.md."
+        for flag in extract_ord_tui_cli_flags(tui_cli_rs)
+        if not re.search(rf"(?<![a-z0-9-]){re.escape(flag)}(?![a-z0-9-])", readme_text)
+    ]
+
+
+def resolve_and_check_ord_tui_cli_flags(root: Path, default_root: Path, ord_tui_cli: Path | None = None, ord_tui_readme: Path | None = None) -> list[str]:
+    """Resolve `ord-tui` CLI and README paths for `root` and run flag coverage checks."""
+    default_cli, default_readme = root / "sidecars/ord-tui/src/cli.rs", root / "sidecars/ord-tui/README.md"
+    if ord_tui_cli is not None or ord_tui_readme is not None:
+        return check_ord_tui_cli_flags(ord_tui_cli or default_cli, ord_tui_readme or default_readme)
+    if root.resolve() == default_root.resolve() or default_cli.is_file():
+        return check_ord_tui_cli_flags(default_cli, default_readme)
+    return []
+
+
+_TUI_KEYBINDINGS_HEADING_RE = re.compile(r"^##\s+Keybindings\s*$", re.MULTILINE)
+_TUI_KEYCODE_DISPLAY: dict[str, str] = {"BackTab": "Shift+Tab", "PageUp": "PgUp", "PageDown": "PgDn"}
+
+
+def _pascal_to_snake(name: str) -> str:
+    s1 = re.sub(r"(.)([A-Z][a-z]+)", r"\1_\2", name)
+    return re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", s1).lower()
+
+
+def extract_ord_tui_keymap(keymap_meta_rs: Path, keymap_rs: Path) -> tuple[list[str], dict[str, list[str]]]:
+    """Extract ordered `Action::ALL` names and `Keymap::default()` bindings from `ord-tui` sources."""
+    meta_stripped = _strip_comments(keymap_meta_rs.read_text(encoding="utf-8"))
+    all_m = re.search(r"pub\s+const\s+ALL\s*:\s*&'static\s*\[Self\]\s*=\s*&\[(.*?)\];", meta_stripped, re.DOTALL)
+    if not all_m:
+        raise ValueError(f"could not locate `Action::ALL` in {keymap_meta_rs.as_posix()}")
+    all_actions = re.findall(r"Self::([A-Z][A-Za-z0-9_]*)", all_m.group(1))
+    km_stripped = _strip_comments(keymap_rs.read_text(encoding="utf-8"))
+    def_m = re.search(r"let\s+defaults\s*:[^=]*=\s*&\[(.*?)\];", km_stripped, re.DOTALL)
+    if not def_m:
+        raise ValueError(f"could not locate default keymap table in {keymap_rs.as_posix()}")
+    bindings: dict[str, list[str]] = {}
+    for entry_m in re.finditer(r"\(\s*Action::([A-Z][A-Za-z0-9_]*)\s*,\s*&\[(.*?)\]\s*,?\s*\)", def_m.group(1), re.DOTALL):
+        keys: list[str] = []
+        for k_m in re.finditer(r"KeyBinding::(char|ctrl)\('([^']*)'\)|KeyCode::([A-Za-z0-9_]+)", entry_m.group(2)):
+            if k_m.group(1) == "char":
+                keys.append("Space" if k_m.group(2) == " " else k_m.group(2))
+            elif k_m.group(1) == "ctrl":
+                keys.append(f"Ctrl+{k_m.group(2)}")
+            elif k_m.group(3):
+                keys.append(_TUI_KEYCODE_DISPLAY.get(k_m.group(3), k_m.group(3)))
+        bindings[entry_m.group(1)] = keys
+    return all_actions, bindings
+
+
+def check_ord_tui_keymap_coverage(keymap_meta_rs: Path, keymap_rs: Path, tui_readme: Path) -> list[str]:
+    """Verify every `Action::ALL` / `Keymap::default()` normal-mode binding is covered in `sidecars/ord-tui/README.md`."""
+    for label, path in (("keymap_meta.rs", keymap_meta_rs), ("keymap.rs", keymap_rs), ("ord-tui README", tui_readme)):
+        if not path.is_file():
+            return [f"{label} not found: {path.as_posix()}"]
+    all_actions, bindings = extract_ord_tui_keymap(keymap_meta_rs, keymap_rs)
+    section = _extract_h2_section(tui_readme.read_text(encoding="utf-8"), _TUI_KEYBINDINGS_HEADING_RE)
+    if section is None:
+        return ["sidecars/ord-tui/README.md is missing the `## Keybindings` section."]
     errors: list[str] = []
-    for flag in flags:
-        if not re.search(rf"(?<![a-z0-9-]){re.escape(flag)}(?![a-z0-9-])", readme_text):
-            errors.append(
-                f"Public `ord-tui` CLI flag `{flag}` is missing from sidecars/ord-tui/README.md."
-            )
+    for act in all_actions:
+        if act not in bindings:
+            errors.append(f"`Action::{act}` in keymap_meta.rs `Action::ALL` has no default binding in keymap.rs.")
+    ordered = list(dict.fromkeys([*all_actions, *bindings.keys()]))
+    for act in ordered:
+        snake = _pascal_to_snake(act)
+        if not re.search(rf"(?<![A-Za-z0-9_])(?:{re.escape(act)}|{re.escape(snake)})(?![A-Za-z0-9_])", section):
+            errors.append(f"`ord-tui` keymap action `{act}` is missing from sidecars/ord-tui/README.md `## Keybindings`.")
+            continue
+        for key in bindings.get(act, ()):
+            if f"`{key}`" not in section:
+                errors.append(f"`ord-tui` keybinding `{key}` for action `{act}` is missing from sidecars/ord-tui/README.md `## Keybindings`.")
     return errors
 
 
-def resolve_and_check_ord_tui_cli_flags(
-    root: Path,
-    default_root: Path,
-    ord_tui_cli: Path | None = None,
-    ord_tui_readme: Path | None = None,
-) -> list[str]:
-    """Resolve `ord-tui` CLI and README paths for `root` and run flag coverage checks."""
-    default_cli = root / "sidecars" / "ord-tui" / "src" / "cli.rs"
-    default_readme = root / "sidecars" / "ord-tui" / "README.md"
-    if ord_tui_cli is not None or ord_tui_readme is not None:
-        return check_ord_tui_cli_flags(
-            ord_tui_cli if ord_tui_cli is not None else default_cli,
-            ord_tui_readme if ord_tui_readme is not None else default_readme,
-        )
-    if root.resolve() == default_root.resolve() or default_cli.is_file():
-        return check_ord_tui_cli_flags(default_cli, default_readme)
+def resolve_and_check_ord_tui_keymap(root: Path, default_root: Path, keymap_meta_rs: Path | None = None, keymap_rs: Path | None = None, ord_tui_readme: Path | None = None) -> list[str]:
+    """Resolve `ord-tui` keymap and README paths for `root` and run keymap coverage checks."""
+    d_meta, d_km, d_readme = root / "sidecars/ord-tui/src/keymap_meta.rs", root / "sidecars/ord-tui/src/keymap.rs", root / "sidecars/ord-tui/README.md"
+    if keymap_meta_rs is not None or keymap_rs is not None:
+        return check_ord_tui_keymap_coverage(keymap_meta_rs or d_meta, keymap_rs or d_km, ord_tui_readme or d_readme)
+    if root.resolve() == default_root.resolve() or (d_meta.is_file() and d_km.is_file()):
+        return check_ord_tui_keymap_coverage(d_meta, d_km, ord_tui_readme or d_readme)
     return []
 
 
@@ -762,6 +745,24 @@ def check_log_format_variants(log_format_rs: Path, m2_readme: Path) -> list[str]
         return ["docs/m2/README.md `ord log` section is missing the `--format` flag description."]
     return [
         f"docs/m2/README.md `ord log --format` omits `LogFormat` variant `{v}`."
+        for v in variants
+        if not re.search(rf"(?<![a-z0-9-]){re.escape(v)}(?![a-z0-9-])", bullet_m.group(0))
+    ]
+
+
+def check_op_log_format_variants(log_format_rs: Path, m2_readme: Path) -> list[str]:
+    """Verify every `LogFormat` variant appears in `docs/m2/README.md` `ord op log --format`."""
+    if not log_format_rs.is_file() or not m2_readme.is_file():
+        return [f"Expected file not found for OpLogFormat check: {log_format_rs.as_posix()} / {m2_readme.as_posix()}"]
+    variants = _parse_value_enum_variants(log_format_rs.read_text(encoding="utf-8"), "LogFormat")
+    section = _extract_section(m2_readme.read_text(encoding="utf-8"), _M2_OP_HEADING_RE)
+    if section is None:
+        return ["docs/m2/README.md is missing the `### `ord op <...>`` section."]
+    bullet_m = re.search(r"^-\s+`ord\s+op\s+log\b[^\n]*(?:\n(?:  |\t)[^\n]*)*", section, re.MULTILINE)
+    if not bullet_m:
+        return ["docs/m2/README.md `ord op` section is missing the `ord op log` entry."]
+    return [
+        f"docs/m2/README.md `ord op log --format` omits `LogFormat` variant `{v}`."
         for v in variants
         if not re.search(rf"(?<![a-z0-9-]){re.escape(v)}(?![a-z0-9-])", bullet_m.group(0))
     ]

@@ -210,7 +210,7 @@ If any inverse merge produces a conflict, `ord revert` records the conflicted tr
 
 ---
 
-### `ord resolve [-r <rev>] [--list | --show | --extract <dest> --side <side> | --take <side> | --mark-resolved [--allow-markers] | --tool [<tool>] | --cache-list | --cache-clear | --cache-export <path> [--cache-key <key>...] | --cache-import <path> [--overwrite] [--dry-run]] [--all | <path>...] [--force]`
+### `ord resolve [-r <rev>] [--list | --show | --extract <dest> --side <side> | --take <side> [--hunk <N>] | --mark-resolved [--allow-markers] | --tool [<tool>] | --cache-list | --cache-clear | --cache-export <path> [--cache-key <key>...] | --cache-import <path> [--overwrite] [--dry-run]] [--all | <path>...] [--dry-run] [--force]`
 
 Inspects and resolves conflicts in the working copy (`@`) or a targeted revision (`-r` / `--revision`) created by `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord revert`, or `ord undo --run`, and manages the local conflict resolution cache under `.ord/resolution-cache/`.
 
@@ -218,11 +218,11 @@ Committed resolutions from `--take`, `--mark-resolved`, and `--tool` are recorde
 
 Mode flags are optional (at most one mode flag may be passed):
 
-- **Interactive mode (default when no mode flag is passed)**: `ord resolve [-r <rev>] [<path>...]` launches an interactive conflict-resolution wizard showing bounded diff3 hunks and prompting to resolve each conflicted path (exclusive write lock). When `-r <rev>` targets a non-`@` mutable revision, each accepted resolution rewrites `<rev>` and replays its descendants in one signed operation, and the on-disk `r=mark-resolved` action is hidden. Passing `--all` without a mode flag launches the configured merge tool (`merge.tool`, `merge.tool_cmd`, or `$ORD_MERGETOOL`) when one is configured.
+- **Interactive mode (default when no mode flag is passed)**: `ord resolve [-r <rev>] [<path>...]` launches an interactive conflict-resolution wizard showing bounded diff3 hunks and prompting to resolve each conflicted path (exclusive write lock). For working-copy text conflicts, choose `h` to enter the interactive hunk-by-hunk stepper, which supports picking a side per hunk (`ours`/`theirs`/`base`/`both`), toggling unified diff vs raw conflict preview (`d` / `diff`), undoing previous hunk edits (`u` / `undo`, also offered at the mark-resolved prompt after clearing all hunks), applying a side to all remaining hunks at once (`all <side>` or `rest <side>`, for example `all ours`, `all theirs`, or `all both`), stepping (`n`/`p`), and opening `$EDITOR` (`e`). When `-r <rev>` targets a non-`@` mutable revision, each accepted resolution rewrites `<rev>` and replays its descendants in one signed operation, and the on-disk `r=mark-resolved` action is hidden. Passing `--all` without a mode flag launches the configured merge tool (`merge.tool`, `merge.tool_cmd`, or `$ORD_MERGETOOL`) when one is configured.
 - `--list`: lists all conflicted paths along with their conflict kind, hunk counts, and sides. Runs under a shared read lock, modifies nothing, and cannot be combined with `--all` or `<path>...`.
 - `--show [--all | <path>...]`: shows bounded inline diff3 conflict hunks (or non-text summaries) for conflicted paths. Runs under a shared read lock.
 - `--extract <dest> --side <side> <path>`: writes one side of a single conflicted `<path>` to `<dest>` without changing repository state. Runs under a shared read lock, requires `--side`, and cannot be combined with `--all`.
-- `--take <side> (--all | <path>...)`: resolves the selected conflicted paths by taking one side directly (exclusive write lock).
+- `--take <side> [--hunk <N>] (--all | <path>...)`: resolves the selected conflicted paths by taking one side directly (exclusive write lock). Pass `--hunk <N>` (1-based; requires `--take`) to resolve only the Nth conflict hunk in a working-copy text conflict (including `--take both --hunk <N>`).
 - `--mark-resolved [--allow-markers] (--all | <path>...)`: resolves the selected conflicted paths using their current on-disk content (exclusive write lock). By default, `ord resolve --mark-resolved` refuses text files that still contain Ordinality conflict markers unless `--allow-markers` is passed.
 - `--tool [<tool>] (--all | <path>...)`: launches an external 3-way merge tool for the selected conflicted paths and records the resolved results (exclusive write lock). The `<tool>` value is optional: when omitted, `ord` resolves the tool from repository/user preferences (`mergetool`, `merge.tool`, `merge.tool_cmd`), `$ORD_MERGETOOL`, or an installed preset on `PATH`. Built-in presets are `vimdiff`, `meld`, `kdiff3`, `code`, `smerge`, and `opendiff` (plus `custom` and `env`).
 - `--cache-list`: lists valid, non-expired cached conflict resolutions in `.ord/resolution-cache/` (newest first). Runs under a shared read lock, modifies nothing, cannot be combined with `-r`, `--all`, `--dry-run`, or `<path>...`, and emits `pqvcs/resolve/v1` JSON (`mode: "cache_list"`) with `--json`.
@@ -242,6 +242,7 @@ Common flags:
 
 - `-r <rev>` / `--revision <rev>`: target revision to inspect or resolve (defaults to the working copy `@`).
 - `--all`: target all conflicted paths in the targeted revision (valid with `--show`, `--take`, `--mark-resolved`, `--tool`, or bare `ord resolve --all` with a configured merge tool; mutually exclusive with `<path>...`, `--list`, `--extract`, `--cache-list`, and `--cache-clear`).
+- `--dry-run`: preview conflict resolution, descendant replays, or `--cache-import` without mutating `.ord/` or the working copy.
 - `--force`: allow mutating resolution while a colocated Git operation is in progress.
 
 Examples:

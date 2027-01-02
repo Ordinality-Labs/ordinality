@@ -663,8 +663,8 @@ def check_revsets_help_paths(help_rs: Path, root: Path) -> list[str]:
 
 
 REVERSE_FLAG_PARITY_COMMANDS: tuple[str, ...] = (
-    "doctor", "merge", "agent", "agent promote", "rebase", "next", "prev", "edit", "push", "apply",
-    "verify", "key import", "restore", "squash", "split", "who", "pr check", "pr create", "pr checkout", "diff", "log", "hosted unenroll", "hosted logout", "proof create", "proof verify",
+    "doctor", "merge", "agent", "agent promote", "rebase", "next", "prev", "edit", "push", "apply", "op log", "op restore", "undo",
+    "verify", "key import", "restore", "squash", "split", "who", "pr check", "pr create", "pr checkout", "diff", "log", "hosted unenroll", "hosted logout", "proof create", "proof verify", "blame", "file annotate", "resolve",
 )
 
 try:
@@ -674,8 +674,8 @@ try:
         check_agent_readonly_lock_classification, check_agent_scope_violation_modes, check_agent_workflows_pref_keys,
         check_agent_workflows_shipped_flags, check_context_min_max_bytes, check_diff_exit_codes,
         check_docs_editor_links_parity, check_hosted_diagnostics_docs_parity, check_hosted_guide_subcommands_parity,
-        check_log_format_variants, check_m2_global_flags_parity, check_m2_op_subcommands_parity,
-        check_m3_git_surface_and_push_flags, check_ord_mcp_guide_parity, check_ord_tui_cli_flags, extract_ord_tui_cli_flags, resolve_and_check_ord_tui_cli_flags,
+        check_log_format_variants, check_m2_global_flags_parity, check_m2_op_subcommands_parity, check_op_log_format_variants,
+        check_m3_git_surface_and_push_flags, check_ord_mcp_guide_parity, check_ord_tui_cli_flags, check_ord_tui_keymap_coverage, extract_ord_tui_cli_flags, extract_ord_tui_keymap, resolve_and_check_ord_tui_cli_flags, resolve_and_check_ord_tui_keymap,
     )
 except ModuleNotFoundError:
     from cli_docs_hosted_checks import check_agent_workflows_policy_precedence, check_command_section_standalone_flags, scope_subcommand_section  # type: ignore[import-not-found,no-redef]
@@ -684,8 +684,8 @@ except ModuleNotFoundError:
         check_agent_readonly_lock_classification, check_agent_scope_violation_modes, check_agent_workflows_pref_keys,
         check_agent_workflows_shipped_flags, check_context_min_max_bytes, check_diff_exit_codes,
         check_docs_editor_links_parity, check_hosted_diagnostics_docs_parity, check_hosted_guide_subcommands_parity,
-        check_log_format_variants, check_m2_global_flags_parity, check_m2_op_subcommands_parity,
-        check_m3_git_surface_and_push_flags, check_ord_mcp_guide_parity, check_ord_tui_cli_flags, extract_ord_tui_cli_flags, resolve_and_check_ord_tui_cli_flags,
+        check_log_format_variants, check_m2_global_flags_parity, check_m2_op_subcommands_parity, check_op_log_format_variants,
+        check_m3_git_surface_and_push_flags, check_ord_mcp_guide_parity, check_ord_tui_cli_flags, check_ord_tui_keymap_coverage, extract_ord_tui_cli_flags, extract_ord_tui_keymap, resolve_and_check_ord_tui_cli_flags, resolve_and_check_ord_tui_keymap,
     )
 
 
@@ -738,7 +738,7 @@ def check_guide_detail_parity(root: Path, *, commands: Mapping[str, Any] | None 
     errors.extend(check_ord_mcp_guide_parity(root / "sidecars/ord-mcp/src/main.rs", root / "sidecars/ord-mcp/src/resources.rs", agent_workflows_md) + check_docs_editor_links_parity(root / "docs/index.md", root / "docs/README.md"))
     errors.extend(check_context_min_max_bytes(inspect_cmds / "context.rs", m2_readme) + check_agent_base_default(agent_args_rs, m2_readme))
     errors.extend(check_agent_readonly_lock_classification(m2_readme, agent_dir / "close.rs", agent_dir / "review.rs"))
-    errors.extend(check_hosted_diagnostics_docs_parity(inspect_cmds / "doctor/hosted.rs", inspect_cmds / "bugreport/hosted.rs", m2_readme, m3_readme) + check_agent_promote_drift_merge_docs(m2_readme, agent_workflows_md) + check_log_format_variants(inspect_cmds / "log/format.rs", m2_readme) + check_diff_exit_codes(inspect_cmds / "diff.rs", m2_readme))
+    errors.extend(check_hosted_diagnostics_docs_parity(inspect_cmds / "doctor/hosted.rs", inspect_cmds / "bugreport/hosted.rs", m2_readme, m3_readme) + check_agent_promote_drift_merge_docs(m2_readme, agent_workflows_md) + check_log_format_variants(inspect_cmds / "log/format.rs", m2_readme) + check_op_log_format_variants(inspect_cmds / "log/format.rs", m2_readme) + check_diff_exit_codes(inspect_cmds / "diff.rs", m2_readme))
     return errors
 
 
@@ -795,7 +795,7 @@ def plan_cli_docs_scope(changed_files: Sequence[str] | None) -> CliDocsCheckScop
         elif p.startswith(("crates/pqvcs-sign/src/", "crates/pqvcs-sign-cli-schema/src/")) or p == "docs/onramp/README.md":
             matched_any = True
             check_pqvcs_sign = True
-        elif p in ("sidecars/ord-tui/src/cli.rs", "sidecars/ord-tui/README.md"):
+        elif p in ("sidecars/ord-tui/src/cli.rs", "sidecars/ord-tui/src/keymap.rs", "sidecars/ord-tui/src/keymap_meta.rs", "sidecars/ord-tui/README.md"):
             matched_any = True
             check_ord_tui = True
         elif p.startswith("actions/") and p.endswith(("/README.md", "/action.yml", "/action.yaml")):
