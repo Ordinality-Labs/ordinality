@@ -12,7 +12,7 @@
 //! [`OpIndex::open_read_only_uncached`]) rather than warm-cache writes.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::error::KernelError;
@@ -23,6 +23,7 @@ use pqvcs_kernel::record::{op_type, StoredRecord};
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::error::CliError;
+use crate::ops::git_sync_cache::PartialGitSyncCache;
 use crate::ops::{IndexData, IndexedOp, OpIndex};
 pub(crate) use crate::ops_checkpoint_codec::{
     read_checkpoint, read_checkpoint_header, write_checkpoint,
@@ -480,6 +481,7 @@ impl OpIndex {
                         state: OpIndexState::Eager(Box::new(FullIndex { log, index })),
                         store: repo.store().clone(),
                         hydrated: OnceLock::new(),
+                        partial_git_syncs: Mutex::new(PartialGitSyncCache::default()),
                         log_file_len,
                         chain_state,
                         git_recovery_interference: false,
@@ -522,6 +524,7 @@ impl OpIndex {
                 state: OpIndexState::Eager(Box::new(FullIndex { log, index })),
                 store: repo.store().clone(),
                 hydrated: OnceLock::new(),
+                partial_git_syncs: Mutex::new(PartialGitSyncCache::default()),
                 log_file_len,
                 chain_state,
                 git_recovery_interference: false,
@@ -622,11 +625,12 @@ impl OpIndex {
                             last_git_sync,
                             git_sync_count,
                             total_op_count,
-                            last_op: OnceLock::new(),
+                            recent_window: OnceLock::new(),
                             full: OnceLock::new(),
                         })),
                         store: repo.store().clone(),
                         hydrated: OnceLock::new(),
+                        partial_git_syncs: Mutex::new(PartialGitSyncCache::default()),
                         log_file_len,
                         chain_state: None,
                         git_recovery_interference: false,
@@ -679,6 +683,7 @@ impl OpIndex {
                 state: OpIndexState::Eager(Box::new(FullIndex { log, index })),
                 store: repo.store().clone(),
                 hydrated: OnceLock::new(),
+                partial_git_syncs: Mutex::new(PartialGitSyncCache::default()),
                 log_file_len,
                 chain_state: None,
                 git_recovery_interference: false,
