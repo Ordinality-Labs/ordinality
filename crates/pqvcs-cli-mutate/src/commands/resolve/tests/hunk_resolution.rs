@@ -426,7 +426,7 @@ fn interactive_hunk_stepper_prev_navigates_backward_with_wrap_around() {
 #[test]
 fn hunk_stepper_prompts_and_mark_resolved_preserve_strip_ansi_parity() {
     use crate::commands::resolve::interactive_hunk::{format_mark_resolved_prompt, hunk_prompt};
-    use crate::term::{strip_ansi, Presentation, Style};
+    use crate::term::{strip_ansi, Presentation, Style, TimeFormat};
     use pqvcs_cli_core::wc::conflict::hunks::parse_conflict_hunks;
 
     let sample = concat!(
@@ -475,6 +475,7 @@ fn hunk_stepper_prompts_and_mark_resolved_preserve_strip_ansi_parity() {
     let colored_ctx = base_colored_ctx.with_presentation(Presentation {
         color: true,
         stderr_color: true,
+        time: TimeFormat::Utc,
         ..Presentation::plain()
     });
     let mut out_colored = Vec::new();

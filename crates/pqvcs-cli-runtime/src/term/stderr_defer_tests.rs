@@ -1,6 +1,6 @@
 use std::cell::Cell;
 
-use super::*;
+use super::{ColorChoice, Presentation, UiPreferences, Verbosity, VtEnableResult};
 use crate::env::EnvGuard;
 
 #[test]
