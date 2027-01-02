@@ -340,10 +340,10 @@
               </div>
               <div class="attestation-box">
                 <h3 class="section-label">ATTESTATION SUMMARY</h3>
-                <div class="attestation-card">
-                  <div class="attestation-row"><span>Signer:</span><strong id="resolver-proof-signer">agent-runner-04</strong></div>
-                  <div class="attestation-row"><span>Parent:</span><strong id="resolver-proof-parent">4a91e0c..8f2a</strong></div>
-                  <div class="attestation-row"><span>Mode:</span><strong id="resolver-proof-mode">airgapped / offline</strong></div>
+                <div class="attestation-card" role="group" aria-label="Attestation metadata controls">
+                  <button type="button" class="attestation-row attestation-row-btn" id="resolver-attestation-signer-btn" data-attestation-field="signer"><span>Signer:</span><strong id="resolver-proof-signer">agent-runner-04</strong></button>
+                  <button type="button" class="attestation-row attestation-row-btn" id="resolver-attestation-parent-btn" data-attestation-field="parent"><span>Parent:</span><strong id="resolver-proof-parent">4a91e0c..8f2a</strong></button>
+                  <button type="button" class="attestation-row attestation-row-btn" id="resolver-attestation-mode-btn" data-attestation-field="mode"><span>Mode:</span><strong id="resolver-proof-mode">airgapped / offline</strong></button>
                 </div>
               </div>
             </div>
@@ -370,15 +370,15 @@
                   <span class="mono text-sm font-medium">.ord &lt;-&gt; .git</span>
                   <span class="badge badge-accent" id="bridge-colocation-badge">synced</span>
                 </div>
-                <div class="stat-grid-2">
-                  <div class="stat-box">
-                    <div class="stat-box-label">Parked</div>
-                    <div class="stat-box-val" id="bridge-parked-count">1 revision</div>
-                  </div>
-                  <div class="stat-box">
-                    <div class="stat-box-label">Uncommitted</div>
-                    <div class="stat-box-val" id="bridge-drift-count">0 drift</div>
-                  </div>
+                <div class="stat-grid-2" role="group" aria-label="Colocation status filters">
+                  <button type="button" class="stat-box stat-box-btn" id="bridge-stat-parked-btn" data-bridge-stat="parked" aria-pressed="false">
+                    <span class="stat-box-label">Parked</span>
+                    <span class="stat-box-val" id="bridge-parked-count">1 revision</span>
+                  </button>
+                  <button type="button" class="stat-box stat-box-btn" id="bridge-stat-drift-btn" data-bridge-stat="drift" aria-pressed="false">
+                    <span class="stat-box-label">Uncommitted</span>
+                    <span class="stat-box-val" id="bridge-drift-count">0 drift</span>
+                  </button>
                 </div>
                 <div class="drift-controls-row">
                   <button type="button" class="btn btn-sm drift-toggle-btn" id="simulate-drift-btn" aria-pressed="false">Simulate Drift</button>
@@ -1296,7 +1296,7 @@
   <script src="./cli-envelope.js"></script><script src="./ord-cli-builders.js"></script><script src="./live-announcer.js"></script><script src="./focus-manager.js"></script><script src="./aria-state.js"></script>
   <script src="./keyboard-widgets.js"></script><script src="./command-router-help.js"></script><script src="./command-router.js"></script>
   <script src="./home-fixtures.js"></script><script src="./home-fixtures-auth-v2.js"></script><script src="./home-fixtures-core-sdk.js"></script>
-  <script src="./hunk-patch-engine.js"></script><script src="./hunk-selection.js"></script><script src="./repo-doctor.js"></script><script src="./workbench-branches-history.js"></script><script src="./workbench-controls-cmds.js"></script><script src="./workbench-controls.js"></script>
+  <script src="./hunk-patch-engine.js"></script><script src="./hunk-selection.js"></script><script src="./interactive-diff-surface.js"></script><script src="./repo-doctor.js"></script><script src="./workbench-branches-history.js"></script><script src="./workbench-controls-cmds.js"></script><script src="./workbench-controls.js"></script>
   <script src="./home-workbench.js"></script>
   <script src="./pr-fixtures.js"></script>
   <script src="./fixtures.js"></script>
