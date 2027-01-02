@@ -484,18 +484,18 @@ impl Git {
         discovery::check_discovered_git_dir(&self.git_dir, &discovered)
     }
 
-    /// Reads effective `core.hooksPath` for this repository without applying
-    /// [`HOOKS_OVERRIDE`], so opt-in `pre-commit` hook bridging honors the
-    /// user's and repository's configured hooks directory while internal Git
-    /// plumbing keeps hooks disabled.
+    /// Reads effective `core.hooksPath` without applying [`HOOKS_OVERRIDE`].
     pub(crate) fn read_hooks_path(&self) -> Result<GitHooksPath, CliError> {
         crate::git::colocate::validate_git_dir(&self.git_dir)?;
-        crate::git::config::check_repo_config_regular(
-            self.common_dir(),
-            crate::git::colocate::is_colocated_at(&self.work_tree)
-                || self.git_dir != self.common_dir,
-        )?;
+        let req = crate::git::colocate::is_colocated_at(&self.work_tree)
+            || self.git_dir != self.common_dir;
+        crate::git::config::check_repo_config_regular(self.common_dir(), req)?;
         self.check_discovery()?;
+        self.read_hooks_path_without_discovery()
+    }
+
+    /// Reads `core.hooksPath` via `git config --path` after discovery has run.
+    pub(crate) fn read_hooks_path_without_discovery(&self) -> Result<GitHooksPath, CliError> {
         let mut command = Command::new(&self.exe);
         command
             .arg(prefixed_os("--git-dir=", &self.git_dir))
@@ -507,25 +507,17 @@ impl Git {
             .stderr(Stdio::piped());
         pqvcs_cli_core::env::apply_to_command(&mut command);
         scrub_environment(&mut command);
-        let child =
-            spawn_command(&mut command).map_err(|e| git_error("config", None, e.to_string()))?;
-        let output = child
-            .wait_with_output()
+        let output = spawn_command(&mut command)
+            .and_then(|child| child.wait_with_output())
             .map_err(|e| git_error("config", None, e.to_string()))?;
         if output.status.code() == Some(1) && output.stderr.is_empty() {
             return Ok(GitHooksPath::Unset);
         }
         if !output.status.success() {
-            return Err(git_error(
-                "config",
-                output.status.code(),
-                String::from_utf8_lossy(cut_stderr(&output.stderr)).into_owned(),
-            ));
+            let stderr = String::from_utf8_lossy(cut_stderr(&output.stderr)).into_owned();
+            return Err(git_error("config", output.status.code(), stderr));
         }
-        let raw = output
-            .stdout
-            .strip_suffix(&[0])
-            .unwrap_or(output.stdout.as_slice());
+        let raw = output.stdout.strip_suffix(&[0]).unwrap_or(&output.stdout);
         if raw.is_empty() {
             return Ok(GitHooksPath::Disabled);
         }

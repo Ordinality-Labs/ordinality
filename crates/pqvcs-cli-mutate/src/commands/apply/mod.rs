@@ -179,7 +179,8 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
                 let repo_root = repo.root().to_path_buf();
                 let config = repo.config().clone();
                 drop(repo);
-                crate::hooks::run_pre_save_with_changes(
+                let mut hook_resolver = crate::hooks::GitHookResolver::new();
+                hook_resolver.run_pre_save_with_changes(
                     &repo_root,
                     &config,
                     colocated,
@@ -188,7 +189,7 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
                 )?;
                 let initial = resolved_message.as_deref().unwrap_or("");
                 let source = resolved_message.as_deref().map(|_| "message");
-                let prepared = crate::hooks::run_prepare_commit_msg(
+                let prepared = hook_resolver.run_prepare_commit_msg(
                     &repo_root,
                     &config,
                     colocated,
@@ -196,7 +197,7 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
                     initial,
                     source,
                 )?;
-                let final_msg = crate::hooks::run_commit_msg(
+                let final_msg = hook_resolver.run_commit_msg(
                     &repo_root,
                     &config,
                     colocated,

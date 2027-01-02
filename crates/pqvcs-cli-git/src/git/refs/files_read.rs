@@ -560,6 +560,108 @@ pub(super) fn read_files_state_with_limits(
     }))
 }
 
+/// Result of resolving `HEAD` in process for a `RefStorage::Files` repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ResolvedHead {
+    /// `HEAD` resolves to a commit (or object) OID.
+    Commit(GitId),
+    /// `HEAD` is an unborn symbolic ref whose target does not exist yet.
+    Unborn,
+}
+
+/// Resolves `HEAD` in process for a `RefStorage::Files` repository without
+/// spawning Git.
+///
+/// Checks `<git_dir>/HEAD`, then (for a symbolic ref under `refs/`) reads the
+/// loose ref file under `common_dir` before consulting `<common_dir>/packed-refs`
+/// so a concurrent `git pack-refs` cannot hide a ref. Returns `Ok(None)` when
+/// an unusual ref layout (chained symref, worktree-private ref, non-regular or
+/// oversized file, folded packed-ref collision, or malformed data) requires
+/// falling back to Git.
+pub(crate) fn resolve_head_fast(
+    git_dir: &Path,
+    common_dir: &Path,
+    format: ObjectFormat,
+    folding: NameFolding,
+) -> Result<Option<ResolvedHead>, CliError> {
+    let head_path = git_dir.join("HEAD");
+    let head_data = match read_bounded(&head_path, MAX_REF_FILE_BYTES) {
+        Ok(BoundedFile::Bytes(data)) => data,
+        Ok(BoundedFile::NotFound | BoundedFile::NotRegular | BoundedFile::TooLarge) | Err(_) => {
+            return Ok(None);
+        }
+    };
+    let lines = byte_lines(&head_data);
+    let [raw_line] = lines.as_slice() else {
+        return Ok(None);
+    };
+    let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+    let Some(rest) = line.strip_prefix(b"ref:") else {
+        return Ok(parse_git_id(format, line).map(ResolvedHead::Commit));
+    };
+
+    let target = trim_ascii_whitespace(rest);
+    if !valid_ref_name(target) || !target.starts_with(b"refs/") {
+        return Ok(None);
+    }
+    // Worktree-private refs live in `git_dir` rather than `common_dir`; fall back to Git.
+    if target.starts_with(b"refs/worktree/")
+        || target.starts_with(b"refs/bisect/")
+        || target.starts_with(b"refs/rewritten/")
+    {
+        return Ok(None);
+    }
+
+    // Check loose ref file first.
+    let mut loose_path = common_dir.to_path_buf();
+    for segment in target.split(|&b| b == b'/') {
+        if segment.is_empty() || segment == b"." || segment == b".." {
+            return Ok(None);
+        }
+        let Some(os) = os_str_from_bytes(segment) else {
+            return Ok(None);
+        };
+        loose_path.push(os);
+    }
+    match read_bounded(&loose_path, MAX_REF_FILE_BYTES) {
+        Ok(BoundedFile::Bytes(ref_data)) => {
+            if ref_data.starts_with(b"ref:") {
+                // Chained symbolic ref: fall back to Git.
+                return Ok(None);
+            }
+            let ref_lines = byte_lines(&ref_data);
+            let [raw_ref_line] = ref_lines.as_slice() else {
+                return Ok(None);
+            };
+            let ref_line = raw_ref_line.strip_suffix(b"\r").unwrap_or(raw_ref_line);
+            return Ok(parse_git_id(format, ref_line).map(ResolvedHead::Commit));
+        }
+        Ok(BoundedFile::NotFound) => {}
+        Ok(BoundedFile::NotRegular | BoundedFile::TooLarge) | Err(_) => return Ok(None),
+    }
+
+    // Fall back to `packed-refs`.
+    let packed_path = common_dir.join("packed-refs");
+    match read_bounded(&packed_path, MAX_PACKED_REFS_BYTES) {
+        Ok(BoundedFile::Bytes(packed_data)) => {
+            let Ok((packed, _)) = packed_refs(&packed_data, format) else {
+                return Ok(None);
+            };
+            if let Some(id) = packed.get(target) {
+                return Ok(Some(ResolvedHead::Commit(id.clone())));
+            }
+            if folding.any() && find_folded_ref(&packed, target, folding).is_some() {
+                // A differently-cased/normalized ref exists in packed-refs; fall back to Git
+                // so resolution matches Git's exact packed-refs semantics.
+                return Ok(None);
+            }
+            Ok(Some(ResolvedHead::Unborn))
+        }
+        Ok(BoundedFile::NotFound) => Ok(Some(ResolvedHead::Unborn)),
+        Ok(BoundedFile::NotRegular | BoundedFile::TooLarge) | Err(_) => Ok(None),
+    }
+}
+
 /// Local `refs/heads/*` and remote-tracking `refs/remotes/<remote>/*` OID maps
 /// keyed by short branch name.
 pub(crate) type BranchRefOidMaps = (HashMap<String, String>, HashMap<String, String>);

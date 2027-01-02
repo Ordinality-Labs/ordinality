@@ -285,8 +285,8 @@ fn stale_cache_on_local_or_global_config_change_falls_back_without_mutating_cach
 }
 
 #[test]
-fn hooks_path_with_prefix_or_tilde_user_falls_back_to_git_read_hooks_path() {
-    let dir = TestDir::new("hook-git-expansion-fallback");
+fn hooks_path_with_prefix_or_tilde_user_caches_resolved_path_and_falls_back_on_unknown_user() {
+    let dir = TestDir::new("hook-git-expansion-cache");
     let home = TestDir::new("hook-git-expansion-home");
     let mut env = EnvGuard::new();
     isolate_git_env(&mut env, home.path());
@@ -304,7 +304,9 @@ fn hooks_path_with_prefix_or_tilde_user_falls_back_to_git_read_hooks_path() {
         .success());
     let repo = Repo::init(&root, HashAlgorithm::Sha384, Profile::Default).unwrap();
 
-    // 1. `%(prefix)/...` triggers fallback to `git config --path -z --get core.hooksPath`.
+    // 1. `%(prefix)/...` is resolved once during `config-cache` population
+    //    (without repeating `rev-parse --absolute-git-dir`), so warm lookups
+    //    spawn 0 `git` processes.
     assert!(real_git(
         &root,
         &[
@@ -315,26 +317,37 @@ fn hooks_path_with_prefix_or_tilde_user_falls_back_to_git_read_hooks_path() {
     )
     .status
     .success());
+    let _ = fs::remove_file(&log_file);
     warm_config_cache(&repo);
-    let _ = fs::remove_file(&log_file);
+    let warm_log = fs::read_to_string(&log_file).unwrap_or_default();
+    assert_eq!(
+        warm_log
+            .lines()
+            .filter(|line| line.contains("--get core.hooksPath"))
+            .count(),
+        1,
+        "expected config-cache population to resolve %(prefix)/ once, log={warm_log:?}"
+    );
+    assert_eq!(
+        warm_log
+            .lines()
+            .filter(|line| line.contains("--absolute-git-dir"))
+            .count(),
+        1,
+        "expected no redundant check_discovery when resolving interpolated hooksPath, log={warm_log:?}"
+    );
 
+    let _ = fs::remove_file(&log_file);
     assert_eq!(resolve_git_hook(&root, "pre-commit").unwrap(), None);
-    let log = fs::read_to_string(&log_file).unwrap_or_default();
-    assert!(
-        log.contains("core.hooksPath"),
-        "expected %(prefix)/ to fall back to git config --path, log={log:?}"
-    );
-
-    // `detect_git_hooks` also falls back on `%(prefix)/`.
-    let _ = fs::remove_file(&log_file);
     assert!(detect_git_hooks(&root).is_empty());
-    let log = fs::read_to_string(&log_file).unwrap_or_default();
+    let warm_lookup_log = fs::read_to_string(&log_file).unwrap_or_default();
     assert!(
-        log.contains("core.hooksPath"),
-        "expected detect_git_hooks on %(prefix)/ to fall back, log={log:?}"
+        warm_lookup_log.is_empty(),
+        "expected warm lookups for %(prefix)/ to spawn 0 git processes, log={warm_lookup_log:?}"
     );
 
-    // 2. `~user/...` triggers fallback to `git config --path -z --get core.hooksPath`.
+    // 2. Unknown `~user/...` does not break `find_and_read`, and falls back to
+    //    `git config --path -z --get core.hooksPath` when hooks are resolved.
     assert!(real_git(
         &root,
         &["config", "core.hooksPath", "~ordnonexistentuser99999/hooks"]
@@ -344,12 +357,76 @@ fn hooks_path_with_prefix_or_tilde_user_falls_back_to_git_read_hooks_path() {
     warm_config_cache(&repo);
     let _ = fs::remove_file(&log_file);
 
-    // `git config --path` fails on an unknown user, proving fallback was invoked.
     let res = resolve_git_hook(&root, "pre-commit");
+    assert!(
+        res.is_err(),
+        "expected unknown ~user to fail on hook lookup"
+    );
     let log = fs::read_to_string(&log_file).unwrap_or_default();
     assert!(
         log.contains("core.hooksPath"),
-        "expected ~user/ to fall back to git config --path (res={res:?}), log={log:?}"
+        "expected unknown ~user/ to fall back to git config --path (res={res:?}), log={log:?}"
+    );
+}
+
+#[test]
+fn git_hook_resolver_reuses_cold_cache_hooks_path_across_stages() {
+    let dir = TestDir::new("hook-resolver-cold-reuse");
+    let home = TestDir::new("hook-resolver-cold-home");
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, home.path());
+    env.remove("ORD_GIT");
+
+    let real_exe = pqvcs_cli_git::git::binary::selected_executable().expect("real git on PATH");
+    let log_file = dir.path().join("git-spawns.log");
+    let wrapper = logging_git_wrapper(dir.path(), &real_exe, &log_file);
+    env.set("ORD_GIT", &wrapper);
+
+    let root = dir.path().join("repo");
+    fs::create_dir_all(&root).unwrap();
+    assert!(real_git(&root, &["init", "--quiet", "--template="])
+        .status
+        .success());
+    let _repo = Repo::init(&root, HashAlgorithm::Sha384, Profile::Default).unwrap();
+
+    #[cfg(windows)]
+    let pre_push_file = "pre-push.cmd";
+    #[cfg(not(windows))]
+    let pre_push_file = "pre-push";
+    let hook = root.join(".githooks").join(pre_push_file);
+    write_hook(&hook, "#!/bin/sh\nexit 0\n", "@echo off\r\nexit /b 0\r\n");
+    assert!(real_git(&root, &["config", "core.hooksPath", ".githooks"])
+        .status
+        .success());
+
+    // Cold cache: no .ord/git/config-cache exists yet.
+    let _ = fs::remove_file(&log_file);
+    let mut resolver = pqvcs_cli_git::hooks::GitHookResolver::new();
+    assert_eq!(
+        resolver.resolve_git_hook(&root, "pre-commit").unwrap(),
+        None
+    );
+    assert_eq!(
+        resolver
+            .resolve_git_hook(&root, "prepare-commit-msg")
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        resolver.resolve_git_hook(&root, "commit-msg").unwrap(),
+        None
+    );
+    resolver.validate_git_hook(&root, "pre-push").unwrap();
+    assert!(resolver.has_git_hook(&root, "pre-push"));
+
+    let log = fs::read_to_string(&log_file).unwrap_or_default();
+    let hooks_path_calls = log
+        .lines()
+        .filter(|line| line.contains("--get core.hooksPath"))
+        .count();
+    assert_eq!(
+        hooks_path_calls, 1,
+        "expected GitHookResolver to call core.hooksPath at most once across all stages, log={log:?}"
     );
 }
 

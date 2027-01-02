@@ -27,9 +27,11 @@ use self::parse::{
 };
 #[doc(hidden)]
 pub use self::parse::{parse_bool, parse_entry_autocrlf};
+pub(crate) use self::path_helpers::hooks_path_needs_git_expansion;
 use self::path_helpers::{
     default_config_file, expand_tilde_path, home_dir, optional_config_path, path_from_bytes,
-    system_config_disabled, system_config_paths, LocalConfigMatcher,
+    resolve_interpolated_hooks_path, system_config_disabled, system_config_paths,
+    LocalConfigMatcher,
 };
 
 #[doc(hidden)]
@@ -239,6 +241,13 @@ pub(super) fn config_cache_path(repo: &Repo) -> PathBuf {
     repo.workspace_dir().join("git").join("config-cache")
 }
 
+fn binary_stat_key(exe: &Path, policy: CacheWritePolicy) -> Result<Option<FileKey>, CliError> {
+    match policy {
+        CacheWritePolicy::Required => Ok(Some(stat_key(exe).map_err(|e| CliError::io(exe, e))?)),
+        CacheWritePolicy::BestEffort | CacheWritePolicy::Never => Ok(stat_key(exe).ok()),
+    }
+}
+
 fn find_and_read_inner(
     repo: &Repo,
     write_policy: CacheWritePolicy,
@@ -250,9 +259,7 @@ fn find_and_read_inner(
     };
     let cache_path = config_cache_path(repo);
     let cached_binary = match validate_warm_cache(&root, &cache_path, true, None)? {
-        WarmCacheLookup::Hit(git, config) => {
-            return Ok(FoundGitConfig::Ready(git, config));
-        }
+        WarmCacheLookup::Hit(git, config) => return Ok(FoundGitConfig::Ready(git, config)),
         WarmCacheLookup::BinaryOnly { binary, version } => Some((binary, version)),
         WarmCacheLookup::Miss => None,
     };
@@ -265,12 +272,7 @@ fn find_and_read_inner(
         let Some(exe) = super::binary::selected_executable() else {
             return Ok(FoundGitConfig::Unavailable(Unavailable("git not found")));
         };
-        let binary = match write_policy {
-            CacheWritePolicy::Required => {
-                Some(stat_key(&exe).map_err(|e| CliError::io(exe.as_path(), e))?)
-            }
-            CacheWritePolicy::BestEffort | CacheWritePolicy::Never => stat_key(&exe).ok(),
-        };
+        let binary = binary_stat_key(&exe, write_policy)?;
         let git = match Git::find_without_config_cache(root, exe) {
             Ok(git) => git,
             Err(unavailable) => return Ok(FoundGitConfig::Unavailable(unavailable)),
@@ -307,12 +309,7 @@ pub(crate) fn read_with_discovery(
 ) -> Result<GitConfig, CliError> {
     super::colocate::validate_git_dir(git.git_dir())?;
     let cache_path = config_cache_path(repo);
-    let binary = match write_policy {
-        CacheWritePolicy::Required => {
-            Some(stat_key(git.exe()).map_err(|e| CliError::io(git.exe(), e))?)
-        }
-        CacheWritePolicy::BestEffort | CacheWritePolicy::Never => stat_key(git.exe()).ok(),
-    };
+    let binary = binary_stat_key(git.exe(), write_policy)?;
     if let Some(binary) = &binary
         && let Some(cache) = read_cache(&cache_path)
         && cache.version == git.version()
@@ -416,6 +413,7 @@ fn probe_uncached_with_binary(
     let entries = parse_config_output(&output)?;
     let files = config_files(&entries, root)?;
     let mut config = effective_config_in(&entries, Some((root, git.common_dir())))?;
+    resolve_interpolated_hooks_path(git, &mut config);
     let (candidates, attributes_file_exists, info_attributes_exists) = config_candidates(
         git.exe(),
         git.git_dir(),
@@ -484,6 +482,7 @@ fn read_uncached_for(git: &Git, repo: Option<&Repo>) -> Result<GitConfig, CliErr
         &parse_config_output(&output)?,
         Some((git.work_tree(), git.common_dir())),
     )?;
+    resolve_interpolated_hooks_path(git, &mut config);
     config.attributes_file_exists = config
         .attributes_file
         .as_ref()
