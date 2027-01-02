@@ -48,6 +48,10 @@ export function guardShallowGitHistory(repoRoot, env = process.env) {
 }
 
 export function lastModDate(repoRoot, relPaths, env = process.env) {
+  const sourceDateEpoch = env.SOURCE_DATE_EPOCH?.trim();
+  if (sourceDateEpoch && /^\d+$/.test(sourceDateEpoch)) {
+    return formatUtcDate(Number(sourceDateEpoch) * 1000);
+  }
   const existing = relPaths.filter(rel => existsSync(resolve(repoRoot, rel)));
   const candidates = existing.length > 0 ? existing : relPaths;
   try {
@@ -60,11 +64,7 @@ export function lastModDate(repoRoot, relPaths, env = process.env) {
       return formatUtcDate(Number(raw) * 1000);
     }
   } catch {
-    // Fall through to SOURCE_DATE_EPOCH or source file mtime when Git history is unavailable.
-  }
-  const sourceDateEpoch = env.SOURCE_DATE_EPOCH?.trim();
-  if (sourceDateEpoch && /^\d+$/.test(sourceDateEpoch)) {
-    return formatUtcDate(Number(sourceDateEpoch) * 1000);
+    // Fall through to source file mtime when Git history is unavailable.
   }
   let latestMs = 0;
   for (const rel of existing) {
