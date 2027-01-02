@@ -182,7 +182,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
 
         expected_windows_ifs = {
             "windows_build": "if: inputs.skip != 'true' && inputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
-            "windows_static": "if: inputs.skip != 'true' && inputs.windows_rust == 'true'",
+            "windows_static": "if: inputs.skip != 'true' && inputs.windows_rust == 'true' && inputs.windows_static == 'true'",
             "windows_e5": "if: \"!cancelled() && inputs.skip != 'true' && (needs.windows_build.result == 'success' || needs.windows_build.result == 'skipped') && ((inputs.windows_rust == 'true' && inputs.e5 == 'true') || inputs.binary_replay == 'true')\"",
             "windows_secondary_fault_build": "if: inputs.skip != 'true' && inputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             "windows_secondary_fault_shard": "if: inputs.skip != 'true' && inputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
