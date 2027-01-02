@@ -574,6 +574,7 @@ fn collect_barrier_paths(
                 };
                 if sync_packed {
                     files.insert(packed_path);
+                    dirs.insert(common_dir.to_path_buf());
                 }
                 for name in names {
                     let path = loose_ref_path(common_dir, name)?;

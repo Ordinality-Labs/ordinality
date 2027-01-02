@@ -6,17 +6,15 @@
 //! per-ref logs are routed through `common_dir`, while `HEAD` and `logs/HEAD`
 //! use `git_dir` so linked worktrees are handled in process. Any unsupported
 //! scenario (reftable, case-folded collisions or mixed-case `HEAD` on
-//! `core.ignorecase=true` repos, deletions of refs present in `packed-refs`,
-//! lock contention, or malformed ref files) falls back to the existing
-//! `git update-ref --stdin -z` subprocess path.
+//! `core.ignorecase=true` repos, lock contention, or malformed ref files) falls
+//! back to the existing `git update-ref --stdin -z` subprocess path.
 
-use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::git::{GitId, HeadState, ObjectFormat};
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
@@ -30,12 +28,15 @@ use super::{
 use pqvcs_cli_core::helpers::{os_bytes, os_str_from_bytes};
 use pqvcs_cli_core::{wc::portable::NameFolding, CliError};
 
+mod lock;
 mod packed;
 mod reflog;
 
+use lock::{prune_empty_ref_dirs, LockFile};
+
+use packed::{has_btree_df_conflict, PackedLookup, PackedRefsLoader, RewriteOutcome};
 #[cfg(test)]
-use packed::has_folded_packed_df_conflict;
-use packed::{has_btree_df_conflict, has_packed_df_conflict, PackedRefsLoader};
+use packed::{has_folded_packed_df_conflict, has_packed_df_conflict};
 use reflog::{append_reflog_entry, reflog_identity, sanitize_reflog_message, should_write_reflog};
 
 /// Outcome of attempting an in-process `RefStorage::Files` ref transaction.
@@ -82,89 +83,6 @@ pub(super) fn finish_txn_barriers(
             .map_err(RefError::Cli)?;
     }
     Ok(())
-}
-
-struct LockFile {
-    lock_path: PathBuf,
-    target_path: PathBuf,
-    prune_root: Option<PathBuf>,
-    file: Option<File>,
-    armed: bool,
-}
-
-impl LockFile {
-    fn acquire(
-        target_path: PathBuf,
-        prune_root: Option<PathBuf>,
-    ) -> Result<Result<Self, io::ErrorKind>, CliError> {
-        let mut lock_os = target_path.as_os_str().to_os_string();
-        lock_os.push(".lock");
-        let lock_path = PathBuf::from(lock_os);
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock_path)
-        {
-            Ok(file) => Ok(Ok(Self {
-                lock_path,
-                target_path,
-                prune_root,
-                file: Some(file),
-                armed: true,
-            })),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::AlreadyExists
-                        | io::ErrorKind::NotFound
-                        | io::ErrorKind::NotADirectory
-                        | io::ErrorKind::IsADirectory
-                ) =>
-            {
-                Ok(Err(e.kind()))
-            }
-            Err(e) => Err(CliError::io(&lock_path, e)),
-        }
-    }
-
-    fn write_and_close(&mut self, bytes: &[u8]) -> Result<(), CliError> {
-        let Some(mut file) = self.file.take() else {
-            return Err(CliError::GitData("ref lock file already closed"));
-        };
-        file.write_all(bytes)
-            .map_err(|e| CliError::io(&self.lock_path, e))?;
-        drop(file);
-        Ok(())
-    }
-
-    fn commit(mut self) -> Result<(), CliError> {
-        drop(self.file.take());
-        rename_with_retry(&self.lock_path, &self.target_path)
-            .map_err(|e| CliError::io(&self.target_path, e))?;
-        self.armed = false;
-        Ok(())
-    }
-
-    fn cleanup(&mut self) {
-        drop(self.file.take());
-        if self.armed {
-            let _ = fs::remove_file(&self.lock_path);
-            self.armed = false;
-            if let Some(prune_root) = self.prune_root.as_deref() {
-                prune_empty_ref_dirs(prune_root, &self.target_path);
-            }
-        }
-    }
-
-    fn release(mut self) {
-        self.cleanup();
-    }
-}
-
-impl Drop for LockFile {
-    fn drop(&mut self) {
-        self.cleanup();
-    }
 }
 
 enum LooseRefRead {
@@ -216,36 +134,6 @@ fn read_head_link_raw(git_dir: &Path, format: ObjectFormat) -> Result<Option<Hea
         Ok(Some(HeadLink::Symbolic(target.to_vec())))
     } else {
         Ok(parse_git_id(format, line).map(HeadLink::Detached))
-    }
-}
-
-/// Removes empty ancestor directories of `leaf_path` under `base_dir` using
-/// non-recursive `fs::remove_dir`, stopping strictly before the top-level
-/// namespace roots (`base_dir`, `refs`, `refs/heads`, `refs/tags`,
-/// `refs/remotes`).
-fn prune_empty_ref_dirs(base_dir: &Path, leaf_path: &Path) {
-    let refs_dir = base_dir.join("refs");
-    let heads_dir = refs_dir.join("heads");
-    let tags_dir = refs_dir.join("tags");
-    let remotes_dir = refs_dir.join("remotes");
-
-    let mut current = leaf_path.parent();
-    while let Some(dir) = current {
-        if !dir.starts_with(base_dir)
-            || dir == base_dir
-            || dir == refs_dir
-            || dir == heads_dir
-            || dir == tags_dir
-            || dir == remotes_dir
-        {
-            break;
-        }
-        match fs::remove_dir(dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => break,
-        }
-        current = dir.parent();
     }
 }
 
@@ -535,7 +423,7 @@ pub(super) fn try_apply_files_transaction(
         }
     }
 
-    let packed_lock = if has_deletions {
+    let mut packed_lock = if has_deletions {
         match LockFile::acquire(common_dir.join("packed-refs"), None).map_err(RefError::Cli)? {
             Ok(lock) => Some(lock),
             Err(_) => return Ok(FilesTxnOutcome::FallbackToGit),
@@ -548,32 +436,38 @@ pub(super) fn try_apply_files_transaction(
     // deletion, folding, D/F, and reflog checks never see a pre-lock view.
     let mut packed_loader = PackedRefsLoader::new(common_dir, cfg.object_format, folding);
 
-    if folding.any() && !sorted_updates.is_empty() {
-        if packed_loader
+    if folding.any()
+        && !sorted_updates.is_empty()
+        && packed_loader
             .has_folding_packed_conflict(&sorted_updates)
             .map_err(RefError::Cli)?
-        {
-            return Ok(FilesTxnOutcome::FallbackToGit);
-        }
-    } else if has_deletions {
-        let Some(packed) = packed_loader.packed().map_err(RefError::Cli)? else {
-            return Ok(FilesTxnOutcome::FallbackToGit);
-        };
-        let deletes_packed = updates
-            .iter()
-            .any(|u| u.new.is_none() && u.old.is_some() && packed.contains_key(&u.name));
-        if deletes_packed {
-            return Ok(FilesTxnOutcome::FallbackToGit);
+    {
+        return Ok(FilesTxnOutcome::FallbackToGit);
+    }
+
+    let mut packed_deletions: BTreeSet<&[u8]> = BTreeSet::new();
+    if has_deletions {
+        for &u in &sorted_updates {
+            if u.new.is_none() && u.old.is_some() {
+                match packed_loader.lookup_oid(&u.name).map_err(RefError::Cli)? {
+                    PackedLookup::Found(_) => {
+                        packed_deletions.insert(&u.name);
+                    }
+                    PackedLookup::NotFound => {}
+                    PackedLookup::Fallback => return Ok(FilesTxnOutcome::FallbackToGit),
+                }
+            }
         }
     }
 
     for &update in &sorted_updates {
         if update.old.is_none() {
-            let Some(packed) = packed_loader.packed().map_err(RefError::Cli)? else {
-                return Ok(FilesTxnOutcome::FallbackToGit);
-            };
-            if has_packed_df_conflict(packed, &update.name) {
-                return Ok(FilesTxnOutcome::FallbackToGit);
+            match packed_loader
+                .has_df_conflict(&update.name)
+                .map_err(RefError::Cli)?
+            {
+                Some(false) => {}
+                Some(true) | None => return Ok(FilesTxnOutcome::FallbackToGit),
             }
         }
     }
@@ -627,12 +521,14 @@ pub(super) fn try_apply_files_transaction(
                     }
                     Some(id)
                 }
-                LooseRefRead::Missing => {
-                    let Some(packed) = packed_loader.packed().map_err(RefError::Cli)? else {
-                        return Ok(FilesTxnOutcome::FallbackToGit);
-                    };
-                    packed.get(&update.name).cloned()
-                }
+                LooseRefRead::Missing => match packed_loader
+                    .lookup_oid(&update.name)
+                    .map_err(RefError::Cli)?
+                {
+                    PackedLookup::Found(id) => Some(id),
+                    PackedLookup::NotFound => None,
+                    PackedLookup::Fallback => return Ok(FilesTxnOutcome::FallbackToGit),
+                },
                 LooseRefRead::Symbolic | LooseRefRead::Malformed => {
                     return Ok(FilesTxnOutcome::FallbackToGit);
                 }
@@ -698,7 +594,26 @@ pub(super) fn try_apply_files_transaction(
         lock.write_and_close(&content).map_err(RefError::Cli)?;
     }
 
-    // Step 4: Commit all ref updates and HEAD.
+    if !packed_deletions.is_empty() {
+        let Some(lock) = packed_lock.as_mut() else {
+            return Ok(FilesTxnOutcome::FallbackToGit);
+        };
+        let outcome = lock
+            .write_with_and_close(|w| packed_loader.rewrite_omitting(&packed_deletions, w))
+            .map_err(RefError::Cli)?;
+        if matches!(outcome, RewriteOutcome::Fallback) {
+            return Ok(FilesTxnOutcome::FallbackToGit);
+        }
+    }
+
+    // Step 4: Commit packed-refs before removing deleted loose ref files (while
+    // all per-ref locks are held), then commit ref updates and HEAD.
+    if !packed_deletions.is_empty()
+        && let Some(lock) = packed_lock.take()
+    {
+        lock.commit().map_err(RefError::Cli)?;
+    }
+
     for (update, lock) in ref_locks {
         match (&update.new, &update.old) {
             (Some(_), _) => {
@@ -811,11 +726,10 @@ fn resolve_ref_oid(
     let path = loose_ref_path(common_dir, name).ok()?;
     match read_loose_ref(&path, format).ok()? {
         LooseRefRead::Direct(id) => Some(id),
-        LooseRefRead::Missing => packed_loader
-            .packed()
-            .ok()
-            .flatten()
-            .and_then(|packed| packed.get(name).cloned()),
+        LooseRefRead::Missing => match packed_loader.lookup_oid(name).ok()? {
+            PackedLookup::Found(id) => Some(id),
+            PackedLookup::NotFound | PackedLookup::Fallback => None,
+        },
         LooseRefRead::Symbolic | LooseRefRead::Malformed => None,
     }
 }
@@ -832,5 +746,7 @@ fn resolve_head_oid(
     }
 }
 
+#[cfg(test)]
+mod packed_tests;
 #[cfg(test)]
 mod tests;
