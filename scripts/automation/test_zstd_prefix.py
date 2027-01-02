@@ -570,7 +570,10 @@ class ZstdPrefixTest(unittest.TestCase):
         ):
             self.assertIn(token, action_text)
 
-        check_text = CHECK_YML.read_text(encoding="utf-8")
+        check_text = "\n".join(
+            (CHECK_YML.parent / name).read_text(encoding="utf-8")
+            for name in ("check.yml", "windows-checks.yml", "macos-checks.yml")
+        )
         self.assertIn("uses: ./actions/restore-zstd-prefix", check_text)
         self.assertIn("Extract Zstd static prefix", check_text)
         self.assertIn("Save Zstd static prefix cache", check_text)
